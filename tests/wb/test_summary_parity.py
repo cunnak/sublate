@@ -5,7 +5,7 @@
 | `WB_SUMMARY_PARITY_STRICT` | 档位 | ①时间线补密 | ②输出预算抬升 | ③坏 JSON 阶梯 |
 |---|---|---|---|---|
 | **未设**（用户的常态） | **严格（默认）** | 生效（task-11 的只读捕获，实测 25 条留住、仍 3 次请求） | 关 | 关，一次即失败并报出开关 |
-| `0` / `false` / `off` | 宽松 | 生效 | 12288/翻倍/封顶 16384 | 修复→续写→拆分→重问 |
+| `0` / `false` / `off` | 宽松 | 生效 | 补救步按阶梯重算（规则与数字的 owner 在 `test_summary_truncate.py`，别在这里复述） | 修复→续写→拆分→重问 |
 | 其它任何值（`1`/`TRUE`/`2`…） | 严格 | 同上 | 关 | 关 |
 
 实测这行表来自 `video_workbench/core/summarizer.py:73-78`
@@ -1035,11 +1035,15 @@ def test_timeline_is_emptied_when_the_material_has_no_timestamps():
 #: task-9 之前这张表挂在「默认模式」名下，那是错的：默认档现在是严格档，
 #: 这三处只有在有人显式设 0 时才成立。下面两条 H 组用例就是这张表的实测证据，
 #: 每条都钉在 `loose_env` 上。默认档的一致性由 B 组与 I 组负责。
+#: **本清单是文档，没有任何用例读它**（现读核对：`grep -rn ALLOWED_DIFFERENCES
+#: tests/ scripts/ video_workbench/` 去掉 `__pycache__` 只剩下面这一行定义）。
+#: 真在守差异的是 H 组那几条用例——它们红了才是信号。改差异请同时改这里，
+#: 否则这份「WB 与 bs 允许差在哪」的唯一总览会先过期，而测试仍然全绿。
 ALLOWED_DIFFERENCES = (
     "1) timeline 长度：bs 硬截 20 条，宽松档下 WB 的 `_apply_dense` 会把模型给的更长时间线"
     "覆盖回去（默认档由 task-11 的只读捕获承担同一职责）；"
     "2) max_tokens：bs 不写这个参数（由客户端按 cfg.llm.max_tokens 走），"
-    "WB 的 `_json_budget` 在修复/续写/拆分各步抬到 max(cfg*2, 12288) 封顶 16384；"
+    "WB 的 `_json_budget` 在修复/续写/拆分各步按阶梯重算预算：以 12288 为下限、向上抬、有封顶，且 task-53 起**不低于本轮预算**（具体数与三面的 owner 在 `test_summary_truncate.py::test_budget_floors_at_twelve_thousand`）；"
     "3) 额外请求：WB 的 jsonfix→续写→拆分→重问阶梯会多发请求，bs 一次失败就抛。",
 )
 
@@ -1095,9 +1099,14 @@ def test_loose_mode_repair_ladder_costs_extra_requests_and_budget(loose_env):
     档位归位（原名 `test_default_mode_repair_ladder_costs_extra_requests_and_budget`，
     task-9 连名字一起改）：③在默认档整条不走（一次就抛，见 B 组与 I 组），阶梯只能在
     显式 `=0` 上测。留成「未设」就是 C 条点名的写法——永远绿，但什么都没守。
-    预算公式的另外两头（翻倍、封顶 16384）与拆分/重问都在宽松档，见
-    `test_summary_truncate.py` / `test_summary_split.py` / `test_jsonfix.py` 里钉了
-    `loose_env` 的那几条。
+    预算公式的另外两头（向上抬、有封顶，以及 task-53 加的「不低于本轮预算」下界）与
+    拆分/重问都在宽松档，见 `test_summary_truncate.py` / `test_summary_split.py` /
+    `test_jsonfix.py` 里钉了 `loose_env` 的那几条。**注意本条只覆盖 `make_cfg()` 默认
+    的 4096 那一档**：base 高于封顶时的发出层形状归
+    `test_the_repair_budget_never_falls_below_the_main_request`（正向常驻；它曾经是
+    strict xfail，task-57 接上调用点后以 XPASS 变红、由本单摘掉标记——摘的是标记，
+    不是断言）。
+    这条与本条不重叠：那条钉「抬到 12288 + 多一次请求」的登记差异，新那条钉「不许倒挂」。
 
     实测：同一份「JSON 断在半路」的回复——
       · bs：1 次请求，然后 `SummarizeError`（它没有修复阶梯）；
@@ -1157,6 +1166,110 @@ def test_loose_mode_repair_ladder_costs_extra_requests_and_budget(loose_env):
 #: 证明这个数是从配置流过去的，不是用例里写死的。
 #: 上游 `bili_scribe/infra/llm.py:259` 是 `max_tokens or self.cfg.max_tokens`，
 #: 所以 bs 每次请求实际带的就是 cfg 里那个数；默认档要求两侧同值才算一致。
+
+def _repair_budget_cap_from_source() -> int:
+    """从产品源码里现读「补救预算的封顶值」，不在用例里再造一个常量。
+
+    16384 在 `video_workbench/core/summarizer.py` 里是 **裸字面量**（`MIN_JSON_TOKENS`
+    才是可导入的常量），所以这里用 AST 在 `_json_budget` 函数体里找那个整数，而不是
+    从别的模块 import 一个同名数字——后者会变成「用例自己造的 owner」。
+    读不到就 fail：这条锁的整个前提就是「有这么一个比配置低的封顶」，读不到说明产品
+    已经把这件事改了，那时应该改判据，而不是让这条静默通过。
+    """
+    import ast
+
+    source = ADAPTER_PY.read_text(encoding="utf-8")
+    tree = ast.parse(source)
+    fn = next((n for n in tree.body
+               if isinstance(n, ast.FunctionDef) and n.name == "_json_budget"), None)
+    if fn is None:
+        raise AssertionError("`_json_budget` 在产品里不见了，封顶值的读法要重新定")
+    ints = {n.value for n in ast.walk(fn) if isinstance(n, ast.Constant) and isinstance(n.value, int)}
+    cap = max(ints - {12288})            # MIN_JSON_TOKENS 是下限，封顶是另一个数
+    if cap <= 12288:
+        raise AssertionError(f"读到的封顶不像话：{cap}（比下限还小），判据要重新想")
+    return cap
+
+
+def test_the_repair_budget_never_falls_below_the_main_request(loose_env):
+    """**宽松档**：坏 JSON 之后真发出去的补救预算，一律**不低于主请求拿到的预算**。
+
+    这条是 task-53 立的规则（commit `c8b3376`）。以前为什么是反的：task-52 把默认
+    `llm.max_tokens` 从 4096 抬到 32768 之后，旧公式
+    `min(max(MIN_JSON_TOKENS, base*2), 16384)` 在 base 高于封顶时**反向削**——
+    配置 20000 掉到 16384，也就是「越修越小」，被截断的正文重问时反而更容易再断。
+    task-53 给它补了下界。
+
+    为什么钉规则不钉数：断言写成 `>= base`，`base` 从**封顶现读**推出（比封顶大一点），
+    所以将来 vendor 把 16384 提成常量、或者把封顶抬高，这条照旧成立；
+    反过来，只要有人把下界摘掉、或者在调用点再夹一刀把补救步改小，这条必红。
+
+    **这笔债已经还了（2026-11-05，task-57）**，摘标记的证据链留着，因为它同时是
+    「这条锁真的抓得到东西」的读数：
+    · 病形状：`summarize()` 链路把 `max_tokens` 传成 None ⇒ 补救步恒拿
+      `_json_budget(None)`=12288，配置值从头到尾没参与；task-53 在**函数层**加的
+      `max(base, …)` 下界对这条路径**完全无效**（base 压根是 None）。
+      ⇒ 一句可复用的口径：**修在函数层、病在调用点的缺陷，只有走真链路的锁抓得到。**
+    · 摘标记前一步：`pytest "tests/wb/test_summary_parity.py::test_the_repair_budget_never_falls_below_the_main_request" -q -rA`
+      → `[XPASS(strict)] …` 被 strict 判成 FAILED —— 这正是 lead 定的验收信号。
+    · 改前/改后（同一探针 `%TEMP%/parity-t56/t56_t57_probe.py`、同一夹具，
+      量的是**真发出去的 `max_tokens` 序列**，宽松档 `=0`）：
+      - 改前（helper 只有定义、零调用点）：base=4096/16384/20480/32768 →
+        `[None, 12288, None, None]` **四格一模一样**（倒挂仍在）。
+      - 改后（vendor 在 `SummaryLLM` 里补 `if max_tokens is None:
+        max_tokens = _request_max_tokens(self.app_cfg)`）：→
+        `[None, 12288, None, None]` / `[None, 16384, None, None]` /
+        `[None, 20480, None, None]` / `[None, 32768, None, None]`
+        ⇒ 4096 那一格仍是 12288（**下限该抬还得抬**，没有被改坏），其余三格不低于本轮预算。
+      - 严格档（默认档）逐值零变化：base=4096/16384/20480/32768 →
+        首请求就是 `[base]`，阶梯整条不走（第二次请求前抛 `WBError`），与改前同形。
+    · 函数层对照（同一轮，供比对用）：宽松档 `_json_budget(None)`=12288、
+      传 base 时 4096→12288 / 16384→16384 / 20480→20480 / 32768→32768；
+      严格档 `_json_budget` 直通（`None`→0，但那条链在 `_parity_max_tokens` 就填了配置值）。
+
+    与其它几条的分工（lead 的「一个 owner」要求，别开第二份等价断言）：
+    * `tests/wb/test_summary_truncate.py::test_budget_floors_at_twelve_thousand`
+      ＝ `_json_budget()` **函数**的三面（下限 / 封顶 / 下界）——算法 owner；
+    * `test_default_tier_every_round_budget_equals_the_configured_value`（B4）
+      ＝ **严格档**每轮预算 == 配置值——档位 owner；
+    * 本条 ＝ **宽松档真发出去的 `max_tokens`**。前两条一个在函数层、一个在严格档，
+      抓不到「函数没改、调用点被改小」这一类写法；只有走真链路才看得见。
+      与 `test_loose_mode_repair_ladder_costs_extra_requests_and_budget` 也不重叠：
+      那条钉的是「默认配置 4096 时补救步抬到 12288、并多花一次请求」（差异清单第 2、3 项
+      的登记），本条钉的是「base 高于封顶时不许倒挂」——同一阶梯的两个不同区间。
+    """
+    from video_workbench.core import summarizer as adapter
+
+    cap = _repair_budget_cap_from_source()
+    base = cap + 4096                     # 严格高于封顶：倒挂那一格的定义
+    cfg = make_cfg(max_tokens=base)
+
+    head = ('{"one_line":"三件事","summary_md":"## 开头\\n这里讲到一半')
+    tail = ('被截住了","key_points":["第一件"],"timeline":[],"caution":"",'
+            '"comment_short":"短版"}')
+    project = {"title": "对账素材", "up_name": "UP对账", "bvid": "BV1paritycheck",
+               "duration_sec": 60, "desc": "固定简介"}
+    segments = [{"start_ms": 0, "text": "内容"}]
+
+    client = FakeLLM([head, tail, CRITIQUE_NOTE,
+                      {**PAYLOAD, "summary_md": "## 开头\n这里讲到一半被截住了"}])
+    result = adapter.run(project, segments, client=client, cfg=cfg, ctx=QuietCtx(),
+                         role="jinglian")
+    assert result["summary"]["summary_md"].endswith("被截住了"), (
+        "夹具没走到补救步就等于没测：先看这条，别去怀疑判据")
+
+    # 主请求不写这个参数（None ＝「按客户端配置原样」），它的预算就是 base。
+    assert client.requests[0]["max_tokens"] is None, (
+        "主请求的预算写法变了，这条锁的基准线要重新定")
+
+    repair = [r["max_tokens"] for r in client.requests[1:] if r["max_tokens"] is not None]
+    assert repair, (
+        "一条补救请求都没读到 `max_tokens`——夹具空跑，这条锁什么都没守；"
+        "要么阶梯没触发，要么产品改成不写这个参数，两种都得重新登记")
+    below = [n for n in repair if n < base]
+    assert not below, (
+        f"补救预算比主请求还小（倒挂回来了）：base={base}、封顶现读={cap}、补救步拿到 {below}")
+
 
 #: 模型给出超过 bs 硬上限的时间线条数（`_coerce_timeline` 的 `out[:20]` 会咬到）。
 OVER_CAP_ROWS = 25
@@ -1372,6 +1485,13 @@ def test_default_tier_every_round_budget_equals_the_configured_value(default_env
     灵敏度不在本条重复，由 `tests/wb/test_summary_parity_teeth.py::
     test_a_per_round_budget_boost_is_caught_by_the_b4_check` 只证「抓得到」。
 
+    ## 与 `test_strict_mode_adapter_requests_are_identical_to_bs` **会同时红，这是有意的**
+    B 方案同时破坏两件事：逐轮抬预算 ⇒ 有效值不再等于配置值（本条），而抬出来的那一次
+    与 bili_scribe 的请求不再逐字一致（那条）。两条各钉一面——本条钉「预算从哪来」，
+    那条钉「跟 bs 像不像」。把它们拆成一条、或者为了少一条连带红去放宽任何一边，
+    都会把「用户为什么否决 B」这层因果关系藏掉（lead 2026-11-05 判 T54-3 的原话）。
+    牙齿读数：A 变体（第三轮翻倍）实测红名单就是这两条，`额外红 = []`。
+
     ## `max_tokens` 为什么必须比「还原后的有效值」而不是原始 kwargs
     它是唯一一处看原始 kwargs 会看错的参数：上游 `summarize()` 调 `llm.chat` 时根本不写它
     （bs 那边由客户端补配置值），而 WB 的 `ChatClient` 在 `None` 时干脆不发这个字段——
@@ -1383,10 +1503,14 @@ def test_default_tier_every_round_budget_equals_the_configured_value(default_env
       配置值原样补上、不抬不封，4096/8192/12288/16384/32768 全都**原样回去**
       ⇒ 抬默认值对默认档没有回归，一个值都没变。
     - **宽松档（`WB_SUMMARY_PARITY_STRICT=0`）＝本条不管的那一档**：`_json_budget()` 的阶梯
-      生效（`min(max(MIN_JSON_TOKENS=12288, base*2), 16384)`），同一组入参得到
-      12288/16384/16384/16384/**16384** ⇒ base 高于 16384 时补救请求**低于主请求**（倒挂）。
-      这条只在关掉对账那条路上成立；「补救预算 ≥ 主请求」的规则锁等产品改完 `_json_budget`
-      （vendor 的 task-53）落地后再钉，且只写在宽松档语境里，不与本条重叠。
+      生效，task-53（commit `c8b3376`）之后的形状是
+      `max(base, min(max(MIN_JSON_TOKENS=12288, base*2), 16384))`，同一组入参得到
+      12288/16384/16384/16384/**32768**：base 高于 16384 时**不再被削**（改之前那一格是
+      16384，正是「补救比主请求还小」的倒挂）。
+      **阶梯规则的 owner 不在本条**——在
+      `tests/wb/test_summary_truncate.py::test_budget_floors_at_twelve_thousand`
+      （三面：下限 / 封顶 / 下界）。本条只在文字里指路，不重复断言（lead 的「一个 owner」
+      要求，task-56）；两处分工：本条看**发出去的请求**，那条看**补救那几步的算法**。
 
     ## 期望值现读配置，不写死任何一个数
     早先把 4096 抄进断言过一次，那等于把配置值当合同抄一遍，默认值一改就假红。现在参数表跑
