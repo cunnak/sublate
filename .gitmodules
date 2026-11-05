@@ -1,0 +1,3 @@
+[submodule "bili_scribe"]
+	path = bili_scribe
+	url = https://github.com/cunnak/bili-scribe.git
