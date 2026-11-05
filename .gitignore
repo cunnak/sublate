@@ -53,3 +53,6 @@ docs/acceptance/matrix/
 
 # 某次脚本把 %APPDATA% 当字面量建出来的日志目录
 %APPDATA%/
+
+# 目录联接（junction），由 scripts/link_bili_scribe.py 生成，不入库
+/bili_scribe
