@@ -1,0 +1,75 @@
+# bili-scribe 配置示例
+# 复制为 config.yaml 后修改。config.yaml 已被 .gitignore 排除，不会随仓库外传。
+
+server:
+  host: 127.0.0.1      # 只监听本机。不要改成 0.0.0.0 —— 这个进程持有你的 B站 登录凭据
+  port: 8818
+
+llm:
+  # 任意 OpenAI 兼容端点。默认 DeepSeek。
+  base_url: https://api.deepseek.com/v1
+  api_key: ""
+  model: deepseek-chat
+  temperature: 0.3
+  max_tokens: 32768
+  # 思考模型（Qwen3 系列、QwQ、带 -thinking 的型号等）会先产出一大段推理再作答，
+  # 而这段推理不吃 max_tokens 的限制 —— 实测设 4096 却跑了 5125 tokens，其中 5120 是思考。
+  # 后果有两个：耗时失控撞上读超时；或者预算被思考吃光、正文返回空（HTTP 200，看不出来）。
+  #   auto = 不发任何相关参数（对非思考模型最兼容）
+  #   off  = 显式发 enable_thinking: false（用思考模型时建议这个，实测 49s → 10s）
+  #   on   = 显式发 enable_thinking: true
+  # 即使填 auto 或 on，客户端发现「空正文 + 有思考 token」时也会自动关掉重试一次。
+  thinking: auto
+  # 单次请求的读超时（秒）。思考模型开着的话，调大它只是缓解，根治靠把 thinking 关掉。
+  timeout_seconds: 300
+  # 调用模型时走的 HTTP 代理。留空 = 直连，并且**不读** HTTP_PROXY / HTTPS_PROXY 环境变量。
+  #
+  # 为什么要显式配置：requests 默认 trust_env=True 会读环境变量，于是"走不走代理"
+  # 实际由启动本程序的 shell 决定。踩过的坑是从一个设了代理的会话里启动，所有模型请求
+  # 被送进那个代理，界面报 ProxyError / Tunnel connection failed: 502 —— 看起来像
+  # 模型服务挂了，其实请求压根没出去。
+  #
+  # 有些站点的 DNS 被污染（例如 aihubmix.com 被解析到境外无关 IP），直连必然超时，
+  # 这时必须填代理，例如：proxy: "http://127.0.0.1:7897"
+  # 只影响模型请求；抓 B站 的请求不走这里。
+  proxy: ""
+  # 总结角色。可选：standard / xueshu（学术分析）/ renhua（说人话）/ wengao（文稿编辑）
+  # / xiezuo（写作专家）/ fenxi（分析报告）/ jinglian（首席思想精炼师）。
+  # 除 standard 外都是三轮回（生成 → 自我批判 → 修订），调用数与耗时约为三倍。
+  # 主页面上还能针对单次任务临时选。
+  role: standard
+  max_input_chars: 24000   # 素材超过这个长度就走分块归约
+  chunk_size: 6000
+  chunk_overlap: 400
+
+collect:
+  # 字幕语言优先级。ai-zh 是平台语音识别，误差高于人工字幕。
+  prefer_subtitle_lang: ["zh-CN", "zh-Hans", "zh-Hant", "ai-zh"]
+  # 平台自带的 AI 摘要，仅作对照展示，不参与生成
+  include_platform_summary: true
+  danmaku:
+    enabled: true
+    # 有字幕时是否也抓弹幕。开启会显著增加 token 消耗。
+    also_with_subtitle: false
+    max_items: 800
+    hot_items: 200       # 取高频弹幕条数（反映观众情绪高点）
+    sample_items: 200    # 沿时间轴均匀采样条数（保留叙事推进）
+
+publish:
+  require_confirm: true        # 人工闸门。设成 false 等于放弃最后一道防线，不建议
+  min_interval_seconds: 60     # 两次发布之间的最短间隔，防止触发 -509 限流
+  max_comment_chars: 900       # 评论上限 1000，留出余量
+  disclose_ai: true            # 是否在评论里注明 AI 生成
+  disclosure_text: "（本总结由 AI 依据视频字幕／弹幕生成）"
+
+storage:
+  db_path: ~/.bili-scribe/bili-scribe.db
+  key_path: ~/.bili-scribe/key.bin      # 凭据加密密钥，单独存放
+
+ui:
+  # 界面皮肤。可选：ark（深色，默认，明日方舟 / 终末地取色）/ exhibition（浅色，异客巡展海报取色）。
+  # 只影响配色，不影响任何处理逻辑。改完立刻生效，不需要重启；
+  # 唯一例外是窗口底色——它建窗口时就定死了，换成浅色皮肤后启动那一瞬的底色
+  # 要到下次启动才跟上（界面本身不会闪，只有窗口那一层会）。
+  # 也可以直接在界面顶栏的「皮肤」按钮里切，那样会回写到这个文件。
+  skin: ark
