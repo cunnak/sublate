@@ -29,6 +29,16 @@ from dataclasses import dataclass
 from typing import Any, Callable
 
 from bili_scribe.core.collector import Bundle
+from video_workbench.app.errors import WBError
+from video_workbench.core import prompt_source
+
+# 显示名一律**经这个模块属性现取**（下面 `role_label(...)` 的三个调用点都是），不用 import
+# 时绑进来的那个别名：别名在导入时就固定了函数对象，谁改了权威层的 `role_label`（或测试
+# monkeypatch 它）都传不到这里，于是「改 owner 的输出，下游必须跟着变」这条行为锁会假绿。
+# 别名本身留在上面的 from-import 清单里不动，那是 `summarizer.role_label` 这种取法的入口
+# （`tests/wb/test_summary.py:558` 就在这么取）。副作用要说清：改成走模块属性之后，
+# **patch 这个别名不再影响下面那几个调用点**，要换输出请 patch 权威层 `summary.role_label`。
+from video_workbench.core import summary as summary_pkg
 
 # 方法论本体在 video_workbench/core/summary/：那份副本与 bili_scribe 逐字节一致
 # （只换了 import 段），角色字典/默认角色/退役角色由它的 __init__ 权威层给出。
@@ -38,23 +48,21 @@ from video_workbench.core.summary import (
     PreparedMaterial,
     Refinement,
     SummarizeError,
-    Summary,
     UnknownRole,
     describe_roles,
     get_role,
-    role_label,
+)
+from video_workbench.core.summary import (
+    # `Summary` 与 `role_label` 是**有意保留的公开别名**，不是死 import：
+    # `tests/wb/test_summary.py` 直接用 `summarizer.role_label('standard')`，
+    # 下游也按 `summarizer.Summary` 取类型。写成 `X as X` 是 ruff 认的显式重导出写法，
+    # 既让 F401 不再把它当「可以删」的建议，又不加 noqa、不删名字。
+    Summary as Summary,
+)
+from video_workbench.core.summary import (
+    role_label as role_label,
 )
 from video_workbench.core.summary import summarizer as bs_summarizer
-# 显示名一律**经这个模块属性现取**（下面 `role_label(...)` 的三个调用点都是），不用 import
-# 时绑进来的那个别名：别名在导入时就固定了函数对象，谁改了权威层的 `role_label`（或测试
-# monkeypatch 它）都传不到这里，于是「改 owner 的输出，下游必须跟着变」这条行为锁会假绿。
-# 别名本身留在上面的 from-import 清单里不动，那是 `summarizer.role_label` 这种取法的入口
-# （`tests/wb/test_summary.py:558` 就在这么取）。副作用要说清：改成走模块属性之后，
-# **patch 这个别名不再影响下面那几个调用点**，要换输出请 patch 权威层 `summary.role_label`。
-from video_workbench.core import summary as summary_pkg
-from video_workbench.core import prompt_source
-
-from video_workbench.app.errors import WBError
 from video_workbench.infra.jsonfix import repair_json
 from video_workbench.infra.llm import ChatClient, ChatError
 
@@ -106,12 +114,10 @@ def _strict_hint(message: str) -> str:
     """
     if not _parity_strict():
         return message
-    return (f"{message} 对账模式（默认）不抢救坏 JSON；"
-            f"需要抢救请设 {PARITY_ENV}=0 后重试。")
+    return f"{message} 对账模式（默认）不抢救坏 JSON；需要抢救请设 {PARITY_ENV}=0 后重试。"
 
 
-def resolve_role(explicit: "str | None",
-                 fallback: "str | None" = None) -> tuple[str, str]:
+def resolve_role(explicit: "str | None", fallback: "str | None" = None) -> tuple[str, str]:
     """取总结角色的**唯一**去处。返回 ``(role_key, notice)``。
 
     优先级是「调用方这次显式传的 > 配置或历史存的 > 默认角色」，但两类来源的
@@ -141,8 +147,9 @@ def resolve_role(explicit: "str | None",
         role_obj = get_role(wanted)
     except UnknownRole as exc:
         if from_fallback and wanted in RETIRED_ROLES:
-            return DEFAULT_ROLE, (f"{exc}；本次按默认角色"
-                                  f"「{summary_pkg.role_label(DEFAULT_ROLE)}」")
+            return DEFAULT_ROLE, (
+                f"{exc}；本次按默认角色「{summary_pkg.role_label(DEFAULT_ROLE)}」"
+            )
         raise WBError("VALIDATION", str(exc)) from exc
     return role_obj.key, ""
 
@@ -162,11 +169,14 @@ def configured_role_issue(role_value: "str | None") -> tuple[str, str]:
     try:
         _key, notice = resolve_role("", value)
     except WBError as exc:
-        return value, (f"配置里的默认角色「{value}」不是可用角色：{exc.message}，"
-                       f"请改成下面列表里的一个")
+        return value, (
+            f"配置里的默认角色「{value}」不是可用角色：{exc.message}，请改成下面列表里的一个"
+        )
     if notice:
-        return value, (f"配置里的默认角色「{value}」已停用，"
-                       f"生成时会自动按「{summary_pkg.role_label(DEFAULT_ROLE)}」走")
+        return value, (
+            f"配置里的默认角色「{value}」已停用，"
+            f"生成时会自动按「{summary_pkg.role_label(DEFAULT_ROLE)}」走"
+        )
     return "", ""
 
 
@@ -261,8 +271,7 @@ class SummaryLLM:
                 self.notes.append("这个模型不认 JSON 模式，已退回普通请求")
                 sink("模型不支持 JSON 模式，改按普通请求重试")
                 self.calls += 1
-                text = self.client.chat(
-                    messages, temperature=temperature, max_tokens=max_tokens)
+                text = self.client.chat(messages, temperature=temperature, max_tokens=max_tokens)
             else:
                 raise
         if json_mode:
@@ -330,6 +339,11 @@ class SummaryLLM:
         """
         if max_tokens is None:
             max_tokens = _request_max_tokens(self.app_cfg)
+        # 四条补救腿（重问 / 续写 / 分批 / 补时间线）都从这里往下发，而它们全是
+        # `list(messages) + [...]` 的形状：主请求带的画面块会被再传一遍。
+        # 在这一处降成纯文本，四条腿一起干净——画面只属于"这次讲了什么"，
+        # 补救腿要的是"JSON 形状对不对"，用不上图。见 `_text_only`。
+        messages = _text_only(messages)
         fixed = repair_json(text)
         if fixed:
             return self._finalize(fixed, messages, sink, temperature, max_tokens)
@@ -387,8 +401,10 @@ class SummaryLLM:
             return self._finalize(split, messages, sink, temperature, max_tokens)
         hint = ""
         if not tail.endswith("}"):
-            hint = ("（输出看起来被截断了——把「上下文与长素材」里的单次输出上限调大，"
-                    "或换一个更听话的模型）")
+            hint = (
+                "（输出看起来被截断了——把「上下文与长素材」里的单次输出上限调大，"
+                "或换一个更听话的模型）"
+            )
         # 直接抛 WBError：SummarizeError 只在自己这一层的 run() 里被翻译成错误码，
         # 合集总览走的是 core/overview.py 的另一条路，漏出去就成了「内部错误」。
         raise WBError("LLM_BAD_RESPONSE", f"模型连续两次都没有给出可解析的 JSON{hint}：{tail}")
@@ -431,8 +447,12 @@ class SummaryLLM:
             return ""
 
         timeline = self._timeline_reply(
-            messages, body, temperature, max_tokens,
-            _timeline_target(messages, self.duration_ms), sink
+            messages,
+            body,
+            temperature,
+            max_tokens,
+            _timeline_target(messages, self.duration_ms),
+            sink,
         )
         body["timeline"] = timeline
         return json.dumps(body, ensure_ascii=False)
@@ -450,24 +470,28 @@ class SummaryLLM:
         ]
         marks = (self.timeline_index or "").strip()
         if marks:
-            time_messages.append({
+            time_messages.append(
+                {
+                    "role": "user",
+                    "content": (
+                        "这是全片的时间轴索引（每 60 秒取一条，格式「时间 内容」），"
+                        "时间戳请从这些里面挑，覆盖到片尾：\n" + marks
+                    ),
+                }
+            )
+        time_messages.append(
+            {
                 "role": "user",
                 "content": (
-                    "这是全片的时间轴索引（每 60 秒取一条，格式「时间 内容」），"
-                    "时间戳请从这些里面挑，覆盖到片尾：\n" + marks
+                    "只输出时间线，一个 JSON 对象，形如 "
+                    '{"timeline": [{"t": "03:12", "text": "这里讲了什么"}]}。'
+                    f"{want}、每条不超过 30 字，覆盖全片的关键转折与结论，"
+                    "前后两条之间不要隔太久；"
+                    "时间戳只能引用素材里真实出现过的。不要输出其它键，不要解释文字。"
+                    f"（时间线批次 {_short_nonce()}）"
                 ),
-            })
-        time_messages.append({
-            "role": "user",
-            "content": (
-                "只输出时间线，一个 JSON 对象，形如 "
-                '{"timeline": [{"t": "03:12", "text": "这里讲了什么"}]}。'
-                f"{want}、每条不超过 30 字，覆盖全片的关键转折与结论，"
-                "前后两条之间不要隔太久；"
-                "时间戳只能引用素材里真实出现过的。不要输出其它键，不要解释文字。"
-                f"（时间线批次 {_short_nonce()}）"
-            ),
-        })
+            }
+        )
         try:
             raw = self.client.chat(
                 time_messages,
@@ -497,9 +521,7 @@ class SummaryLLM:
         target = _timeline_target(messages, self.duration_ms)
         if target and len(rows) < max(6, int(target * 0.6)):
             sink(f"时间线只有 {len(rows)} 条，按 {target} 条补一轮")
-            extra = self._timeline_reply(
-                messages, data, temperature, max_tokens, target, sink
-            )
+            extra = self._timeline_reply(messages, data, temperature, max_tokens, target, sink)
             if len(extra) > len(rows):
                 data["timeline"] = extra
                 self.dense_timeline = extra
@@ -615,8 +637,8 @@ def build_bundle(
         up_name=str(project.get("up_name") or ""),
         up_mid=int(project.get("up_mid") or 0),
         # 项目表没有时长列，片长从字幕末条推（见 `_segment_end_ms`）。
-        duration=int(round(_segment_end_ms(segments) / 1000.0)) or int(
-            round(float(project.get("duration_sec") or 0))),
+        duration=int(round(_segment_end_ms(segments) / 1000.0))
+        or int(round(float(project.get("duration_sec") or 0))),
         tname=str(project.get("tname") or ""),
         tags=list(project.get("tags") or []),
         hot_replies=hot,
@@ -636,8 +658,9 @@ def _mmss(ms: int) -> str:
     return f"{total // 3600:02d}:{total % 3600 // 60:02d}:{total % 60:02d}"
 
 
-def timeline_marks(segments: list[dict[str, Any]], *, step_ms: int = 60000,
-                   limit: int = 140) -> str:
+def timeline_marks(
+    segments: list[dict[str, Any]], *, step_ms: int = 60000, limit: int = 140
+) -> str:
     """把字幕压成「每 60 秒一条」的时间轴索引，给补写时间线那一步当锚点。
 
     没有这份索引，模型只能从分段摘要里看到开头十几分钟的时间戳，写出来的时间线
@@ -699,8 +722,9 @@ def _clean_dense(rows: list[Any]) -> list[dict[str, str]]:
         text = bs_summarizer._coerce_text(item.get("text") or item.get("content"))
         if not text:
             continue
-        out.append({"t": bs_summarizer._coerce_text(item.get("t") or item.get("time")),
-                    "text": text})
+        out.append(
+            {"t": bs_summarizer._coerce_text(item.get("t") or item.get("time")), "text": text}
+        )
     return out
 
 
@@ -730,8 +754,9 @@ def _apply_dense(summary: Any, llm: "SummaryLLM") -> Any:
     return summary
 
 
-def _attach_timeline(llm: "SummaryLLM", project: dict[str, Any],
-                     segments: list[dict[str, Any]]) -> None:
+def _attach_timeline(
+    llm: "SummaryLLM", project: dict[str, Any], segments: list[dict[str, Any]]
+) -> None:
     """把片长与全片索引接到适配器上（时间线密度靠它称重）。"""
     duration = _segment_end_ms(segments)
     if not duration:
@@ -867,6 +892,7 @@ def run(
     cache: Any = None,
     task_key: str = "",
     extra_prompt: "bool | None" = None,
+    frameset: Any = None,
 ) -> dict[str, Any]:
     """跑一次总结。返回 ``{summary, usage, model, role, calls, notes, chars}``。
 
@@ -876,9 +902,14 @@ def run(
 
     ``extra_prompt`` 覆盖配置里的 ``llm.extra_prompt``（默认关）。它按**请求**生效：
     只有归约那一段被包在开关里，预读不吃它（预读用的是 MAP_SYSTEM，与角色无关）。
+
+    ``frameset`` 是画面帧（``bili_scribe.core.frames.FrameSet`` 形状，由
+    ``video_workbench.core.frames.collect`` 用本地 ffmpeg 抽出来）。**只有它一路透到副本**：
+    副本把它接在最终归约那一次请求上（见 ``core/summary/summarizer.py` 里
+    ``as_content_blocks(frameset)`` 那句，以及它上面那段"为什么只接归约"的注释）。
+    这里不传就是老行为——一次请求都不带图，parity 的"逐请求一致"照旧成立。
     """
-    bundle = build_bundle(project, segments, danmaku=danmaku,
-                          platform_summary=platform_summary)
+    bundle = build_bundle(project, segments, danmaku=danmaku, platform_summary=platform_summary)
     llm = SummaryLLM(client, model=model, cfg=cfg)
     _attach_timeline(llm, project, segments)
     key, notice = resolve_role(role, getattr(cfg.llm, "role", ""))
@@ -894,8 +925,7 @@ def run(
         # 复用（见 refine()）。缓存的是**笔记版**：body 已被换成分段笔记，素材原文不进来。
         # 传 cache 是为了跨任务复用——同一个视频重开成第二个项目时，这一整段预读直接命中
         # 磁盘、一次模型调用都不发。
-        material = bs_summarizer.prepare_material(
-            bundle, llm, cfg, progress=notify, cache=cache)
+        material = bs_summarizer.prepare_material(bundle, llm, cfg, progress=notify, cache=cache)
         note_bundle = copy.copy(bundle)
         note_bundle.body = material.body
         remember_prepared(task_key, RefineContext(bundle=note_bundle, material=material))
@@ -904,11 +934,18 @@ def run(
         # 上面的预读用的是 MAP_SYSTEM，与角色无关，不该被这个开关影响。
         with prompt_source.use_extra_prompt(extra_prompt_on(cfg, extra_prompt)):
             summary = bs_summarizer.summarize(
-                bundle, llm, cfg, progress=notify, role_key=role_obj.key,
-                prepared=material)
+                bundle,
+                llm,
+                cfg,
+                progress=notify,
+                role_key=role_obj.key,
+                prepared=material,
+                frameset=frameset,
+            )
     except SummarizeError as exc:
-        raise WBError("LLM_BAD_RESPONSE",
-                      _strict_hint(f"模型没给出可用的总结 JSON：{exc}")) from exc
+        raise WBError(
+            "LLM_BAD_RESPONSE", _strict_hint(f"模型没给出可用的总结 JSON：{exc}")
+        ) from exc
     except ChatError as exc:
         raise WBError(exc.code, exc.message, exc.detail) from exc
 
@@ -944,6 +981,7 @@ def refine(
     cache: Any = None,
     task_key: str = "",
     extra_prompt: "bool | None" = None,
+    frameset: Any = None,
 ) -> dict[str, Any]:
     """按用户的话改一版。素材**仍然带着**——只给上一版会像传话游戏一样越改越远。
 
@@ -951,6 +989,11 @@ def refine(
     「不重新采集、不重新预读——素材笔记直接从 ctx 拿」）。这就是迭代打磨的全部意义：
     同一份素材改很多版，只付一次预读的钱（4 小时视频省下 32,663 tokens，占一次总结
     输入的 38%）。没命中就看磁盘缓存 ``cache``，还没有才真的重跑一次预读。
+
+    ``frameset`` 要**重新采一次**，不能复用上一版那次采的：上一版里那些只有画面才有的
+    信息（PPT、图表上的字）如果不重新给，修订版会悄悄丢掉它们——这条与 bs 的
+    ``run_refine`` 里重新调 ``collect_frames`` 同一个理由。采集本身不在这里做
+    （要 ffmpeg 与源视频路径，那两样在服务层），这里只负责把它透到副本。
     """
     demand = (requirement or "").strip()
     if len(demand) < 4:
@@ -960,9 +1003,9 @@ def refine(
     bundle = build_bundle(project, segments, danmaku=danmaku)
     llm = SummaryLLM(client, model=model, cfg=cfg)
     _attach_timeline(llm, project, segments)
-    key, notice = resolve_role(role,
-                               str(previous.get("role") or "")
-                               or getattr(cfg.llm, "role", ""))
+    key, notice = resolve_role(
+        role, str(previous.get("role") or "") or getattr(cfg.llm, "role", "")
+    )
     if notice:
         # 上一版很可能就是退役角色生成的（历史行里存着 standard）。这里不静默换：
         # 按默认角色重做，同时把「为什么换了角色」写进日志，用户看得见。
@@ -981,7 +1024,8 @@ def refine(
             work_bundle = context.bundle
         else:
             material = bs_summarizer.prepare_material(
-                bundle, llm, cfg, progress=notify, cache=cache)
+                bundle, llm, cfg, progress=notify, cache=cache
+            )
             work_bundle = copy.copy(bundle)
             work_bundle.body = material.body
             remember_prepared(task_key, RefineContext(bundle=work_bundle, material=material))
@@ -998,10 +1042,12 @@ def refine(
                     requirement=demand,
                     previous=_json(previous),
                 ),
+                frameset=frameset,
             )
     except SummarizeError as exc:
-        raise WBError("LLM_BAD_RESPONSE",
-                      _strict_hint(f"模型没给出可用的总结 JSON：{exc}")) from exc
+        raise WBError(
+            "LLM_BAD_RESPONSE", _strict_hint(f"模型没给出可用的总结 JSON：{exc}")
+        ) from exc
     except ChatError as exc:
         raise WBError(exc.code, exc.message, exc.detail) from exc
     # ① 同 run()：补密不受对账模式影响，dense 为空时逐字节原样返回。
@@ -1248,6 +1294,41 @@ def _loads_timeline(text: str) -> list[dict[str, str]]:
     return rows
 
 
+def _text_only(messages: Any) -> Any:
+    """把带画面块的消息降成纯文本版，专给「补救腿」用。
+
+    为什么需要这一步：副本只把帧放进**最终归约那一次**请求（`frameset` 接缝，见
+    `core/summary/summarizer.py` 里那句 `as_content_blocks(frameset)`），而适配器的四条补救腿
+    （`_json_or_retry` / `_split_reply` / `_continue` / `_timeline_reply`）全都是
+    `list(messages) + [...]` 再发一次——照原样发，同一批图会**再传一遍**。
+    12 帧 ≈ 1,464 image_tokens（见 `bili_scribe/core/frames.py` 模块注释），翻倍就是白烧。
+
+    补救腿要做的事是「把 JSON 形状修对」「补几条时间线」，用不上画面：画面只对
+    「这一次到底讲了什么」有用，而那是主请求的活。所以主请求带帧、补救腿不带。
+
+    只做一件事：块列表里 `type == "text"` 的片段拼回一条字符串，`image_url` 块丢掉。
+    `content` 本来就是字符串的消息原样返回——那条路一个字节都不改。
+    """
+    if not isinstance(messages, list):
+        return messages
+    out: list[Any] = []
+    for item in messages:
+        if not isinstance(item, dict):
+            out.append(item)
+            continue
+        content = item.get("content")
+        if isinstance(content, list):
+            texts = [
+                str(part.get("text") or "")
+                for part in content
+                if isinstance(part, dict) and part.get("type") == "text"
+            ]
+            out.append({**item, "content": "\n".join(text for text in texts if text)})
+        else:
+            out.append(item)
+    return out
+
+
 def _plain(text: str) -> str:
     """把 Markdown 压成一段连续文字，用来当时间线那一步的上下文摘要。"""
     return re.sub(r"\s+", " ", (text or "").replace("#", " ").replace("*", " ")).strip()
@@ -1285,7 +1366,9 @@ def _timeline_target(messages, duration_ms: int = 0) -> int:
     最终那次 JSON 请求里常常只剩分段摘要，时间戳只覆盖开头十几分钟，按它算分母
     会得出"片长 13 分钟、20 条就够"的自洽假象——两小时视频因此永远只有 20 条。
     """
-    minutes = int(duration_ms) // 60000 if int(duration_ms or 0) > 0 else _estimate_minutes(messages)
+    minutes = (
+        int(duration_ms) // 60000 if int(duration_ms or 0) > 0 else _estimate_minutes(messages)
+    )
     if minutes < 10:
         return 0
     return max(20, min(60, int(round(minutes / 2.0))))
