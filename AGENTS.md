@@ -161,18 +161,36 @@ WB 没有 HTTP 服务模式：`run.py` 是 **bili-scribe** 的 uvicorn + webbrow
   靠的是脏面判据（它不等于主仓 HEAD 版 ⇒ `not_head`），不是那一行 —— 所以控制组 L15c 必须证明干净时同一笔照常同步，
   否则这两条腿会一起退化成恒真。**同类判据（只活在对话或临时区的验证脚本）落地时就写进 `scripts/`，
   别等别人来问「那个哨兵呢」。**
+- **判「某个模块在不在冻结包里」只准用 `build/**/PYZ-00.toc`，不许对 exe/`_internal` 裸串 grep；读 `--check` 载荷的字段必须先确认层级。**
+  实录（2026-11-06，发布 v0.9.3）：拿 `bytes.find(b"video_workbench.core.frames")` 扫包得 False，差点判成「打包版还是旧的」——函数名在压缩 marshal 里，裸串永远搜不到；同一份包在 `build/video_workbench/PYZ-00.toc`（554460 B）里逐字命中 `'video_workbench.core.frames'`。另一半同族错：`--check` 的版本在 **`report["info"]["version"]`**（`app.info` 那一层），按顶层 `report["version"]` 读就是 None，又读成一次「包是旧的」。**落地**：冻结验收落成 `scripts/accept_frozen_package.py`，九条一条命令跑完（名单现读自 `build_wb.PROMPT_TXT_NAMES`，不抄第二份；读数落 `%TEMP%` 不落仓库根，免得被 `sync_mirror` 当成漂移）。
 - **中文关键词从 run_code 递给 pwsh 会被控制台编码弄乱，「0 命中」不等于「文件里没有」。** 事故实录（2026-11-06，task-70）：
   我用 `Select-String -Pattern "落地记录"` 扫 `docs/decisions-product-defaults.md` 得 0 命中，据此判定「上一轮写进决策档的
   落地记录是假交付」，还把这个结论写进了压缩摘要——`read` 现读才发现那一节好好在 157–195 行。同一次调用里三个 ASCII 模式
   （`MIN_SIZE`/`min_size`）都正常命中，只有中文那条空，报错信息里模式串显示成乱码 ⇒ **是传参被 GBK 折了一遍**，不是文件问题。
   **判据**：中文关键词的存在性判据要么用 `read`/`grep` 工具，要么先 `$OutputEncoding = [Text.UTF8Encoding]::new()` 再传；
   拿 pwsh 的中文 grep 0 命中去定罪别人的工作「没落盘」，和拿 `git diff` 判未跟踪文件是同一类错误。
+- **界面文案里「关掉会怎样」这类收益承诺，没实测过就不许写；改一处 help 要连同段 hint 和下一行 help 一起核。**
+  事故实录（2026-11-06，task-70）：`settings.js` 的截帧开关写着「给总结配图用；关掉可明显提速。」，同分区 hint 写着
+  「省流量就把截帧关掉。」——前一句是假开关时代留下的（那时 WB 侧 0 个调用点，关掉确实什么都不省），后一句方向就是错的
+  （帧从**已下载到本地**的源视频抽，不走网络）。task-70 把帧真接上之后 help 换成实测站得住的那句，但**新句子又和下一行
+  `max_frames` 的 help 重复讲「帧会作为图片发给模型」**——两句话讲同一件事就是 slop，按删除测试只留一句。⇒ 动界面一句话时：
+  ①这句收益有没有对应实测数据（没有就删掉收益半句，只留机制半句）；②同分区 hint 与相邻字段 help 有没有说重；
+  ③可见性要在真浏览器里量（藏在 `display:none` 里不算跟用户说过）。常驻判据：`tests/wb/test_settings_frames_help.py`
+  （源码级两条 + 真 chromium 两条）。**窄态视口取产品自己的窗口下限**（`MIN_SIZE`），不拿 390 宽当合同：
+  390 下实测 `label.field__label` 解析得到 6 个但一个都不可见，那是「要不要做手机宽度」的待定决策输入，不是缺陷。
 - **真模型调用要有预算闸，起跑前先报预估，单张任务卡上限 3 次真实调用。** 今天已经烧掉的两笔（写在这里当例子，不是抽象教条）：task-52 长素材 11 次调用 `prompt 154748 / completion 141260`（≈29.6 万 token，602s）；实配抬到 32768 之后走真配置又跑一遍同样的长素材（11 次、约 770s，出处 `%TEMP%/wb_live32768.log`，149 行）。**两张卡的正文都没写过「真模型能花多少」**，所以谁都不觉得自己在花钱。四句口径：
   ① **起跑前必须写一句预估**：模型名 × 预计调用次数 × 单次大概 token 形状。写不出预估 = 不许起跑。
   ② **单张卡真实调用上限 3 次**，超过要先拿到 lead 显式放行（lead 拿去问用户）。
   ③ **桩不算真调用**：像 task-59 那种只记「真发出去的 `max_tokens`」的 `StubClient`（不联网、不建库、不改 HOME 之外）可以放开跑；**不要为了让读数像端到端而给它接真网络**。
   ④ **真跑过必须报 `calls=N`**，不许只写「跑通了」。只报结论不报次数，下一轮没人在预算里。
+  ⑤ **预估调用次数只准量 `len(build_bundle(...).body)`，不许拿字幕字符数当数。** 副本 `prepare_material` 的门槛比的是 `bundle.body`（加了时间戳行）与 `cfg.llm.max_input_chars`：2026-11-06 那发我按 transcript 17,036 字判「不会预读」，实际 `bundle.body` 是 31,138 字 ⇒ 真发出 6 次预读调用，而我的桩把预读答成固定文本，**带帧那发的文本腿被自己喂成 1,086 字的桩笔记**——次数还是 1 次，但那次的输入不是真素材。判「会不会预读」用 `video_workbench.core.summarizer.build_bundle(...).body` 现量；端到端脚本里对非目标请求一律抛，不要回桩文本。
+  ⑥ **端点会吐不合法的 JSON，别把「解析失败」直接当「数据坏了」。** `json_mode=true` 发了 `response_format=json_object`，端点照样可以返回带裸引号的字符串；对账档（`WB_SUMMARY_PARITY_STRICT` 没设就是默认档）不抢救，所以用户看到的是报错，而 `video_workbench/infra/jsonfix.parse_json` 能在同一份 raw 上零成本还原全部键。报这类失败时必须同时给出「能不能抢救」的读数。
 - `roles` 载荷里 `retired`（裸 key，前端 `summary.js` 用 `indexOf`）与 `retired_labels`（`{key, display}`，CLI 用）**并存是有意差异，不许合并、不许前端改吃 `display`**。两字段必须**同序**——断言要写成 `list == list`，写成集合相等就白钉（两边各自 `sorted()`，同序本来只是巧合）。
+
+- **归因没跑同形对照之前，不许落成文案或修复。** 实录（task-70 坏 JSON）：带帧那一发失败在 char 121，我据此写成「大概是帧把输出带偏了，关掉截帧能躲过」，并准备把这句话写进产品报错；用户放行 1 次真调用跑无帧同形对照，**同样坏 JSON**（char 141）——锅在端点不遵守 `response_format=json_object` 的转义，跟帧无关。差别只是那一次我手里只有 n=1。⇒ 凡是「A 之后出现了 B」型判断，动手改文案/改行为之前先跑一次**只差 A** 的同形对照；跑不了真调用就跑离线孪生（`tests/wb/test_summary_bad_json_copy.py` 那条 parametrize 有帧/无帧就是干这个的）。顺带一条口径：token 成本必须写明**哪个端点、哪种计数**——本机实测 12 帧 +7818 prompt（≈651/帧），而 `bili_scribe/core/frames.py` 文档记的 122 image_tokens/帧是 magpie 端点的另一把尺，两个数不能混着报。
+- **界面/文案里凡是「关掉 X 就不出问题」这类否定式承诺，必须配一条形状锁。** 拦住的做法不是禁词，而是把句子形状钉死：提到「截帧」的那一句必须同时带「不解决」。这条比字面量禁令耐改——未来有人重写文案，只要还想把截帧说成办法，判据就红（`test_the_sentence_mentioning_the_frames_switch_denies_it`）。
+- **窗口探针只准测自己创建的窗。** 实录：`FindWindowW(None, title)` 抓到桌上一扇同名**最小化**残留窗（读数 `initial 160x28 @ (-32000,-32000)`），三条尺寸判据全红在别人的窗上，看着像产品坏了。正解：建窗前先快照同名 hwnd，建完只取「新出现 ∩ IsWindowVisible ∩ showCmd∉{0,2}」，并优先从 pywebview 对象拿句柄。另外**别在窗口的 UI 线程回调里 EnumWindows 全桌面**：实测把 pywebview 炸穿到 `maximum recursion depth exceeded`（`window.native.AccessibilityObject.Bounds.Empty` 一路刷），进程挂住不退还占着日志文件。
+- **牙齿/哨兵驱动起子进程时只覆盖需要的环境变量，别手写一份「干净 env」。** 实录：`env = {"PYTHONIOENCODING": ..., "PATH": ...}` 让四个变体**全部** `rc=3`、逐字 `OSError: [WinError 10106] 无法加载或初始化请求的服务提供程序`（`import _overlapped`），读数长得像「判据没牙」。正解 `env = dict(os.environ)` 再改一两个键；而 `rc ∉ (0,1)` 一律按「没跑起来」报，不许记成红或不红。
 
 ## 七、规则表
 
@@ -182,6 +200,7 @@ WB 没有 HTTP 服务模式：`run.py` 是 **bili-scribe** 的 uvicorn + webbrow
 | 6 个 txt 真源不许被改一个字节 | `tests/wb/test_summary_prompt_source.py` P1 的 sha256 登记表 + 打包期字节比对 |
 | 被字节锁住的路径不许被 git 规范化 | `tests/wb/test_git_no_normalization_on_locked_paths.py`（自动闸：锁清单现读自 `scripts/build_wb.py:PROMPT_TXT_NAMES` + `tests/wb/test_summary_drift.py`；四道判据 J1–J4，含 `core.autocrlf=true` 与 `* text=auto eol=lf` 组合在场的读数）+ `.gitattributes` 的 `-text` 行 |
 | 界面字段必须真的可达可点 | `tests/wb/test_settings_role_warning_ui.py` N1/N2/N3（同快照三条件：内容盒高>0、行在盒内、`elementFromPoint` 命中） |
+| 界面 help/hint 不许写没有实测支撑的收益，也不许两句话讲同一件事 | `tests/wb/test_settings_frames_help.py`（旧两句字面不许回来 + 新那句必须还在 + 真浏览器里 `.field__help` 可读且高度 > 0）。窄态视口取 `MIN_SIZE`，不写手机宽度 |
 | 配置搬家不改任何值 | `tests/wb/test_*_migration*` 反向常驻用例（旧家 `max_tokens:4096` → 新家仍 4096） |
 | 只读诊断口不许写用户配置、不许建库建 logs | `tests/wb/test_cli_roles_route.py` C4（首次运行即不写）+ C5（无 `workbench.json`/`cli.db`/`logs`）+ **正向对照**（`info` 真会落 `cli.db` 与 `logs/`，防四个 `not exists` 因路径写错变永真） |
 | 退役显示名只有一个 owner，且必须**现取**（不许 import 别名） | `tests/wb/test_cli_roles_route.py` D 组两条行为锁：patch 权威层 `video_workbench.core.summary.role_label` 后，CLI 那句退役与 `resolve_role` 的两条 notice 必须跟着变。牙齿变体 T-6（把三处取法退回别名）→ 只红这两条 |
@@ -194,11 +213,11 @@ WB 没有 HTTP 服务模式：`run.py` 是 **bili-scribe** 的 uvicorn + webbrow
 | 新建 / 收紧 `tests/wb/*.py` 后，报数之前先贴一行 `git status --porcelain` | 事故实录：`test_git_no_normalization_on_locked_paths.py` 的 task-49 收紧（工作区 18 个用例 / HEAD 17 个，ghost 常驻锁 HEAD 里没有）拖了一整天没入库，双方都把「staged」当成「已交付」——那正是「未入库的闸被当垃圾删」的同族事故。已随 `5c4d956` 收掉 |
 | 真模型调用不许无预算：起跑前报预估，单卡上限 3 次，真跑必须报 `calls=N` | 见第六节那条（含今天两笔实际用量当例子：`prompt 154748 / completion 141260` 与 `%TEMP%/wb_live32768.log`）。**拦住它的是交付正文里必须出现的 `calls=N` 这一个数**——leader 核板时看见真跑却没报次数就退回；这是需要判断的规则，没有机器闸（桩与真调用的区别靠 `StubClient` 不联网的形状自证，不额外造锁） |
 | 一份 `tests/wb` 跨两种仓库形状（原库真目录 / 镜像联接）不许写成恒真或恒假 | `tests/wb/test_junction_content_not_tracked.py`（6 条：形状锁按联接⇒跟踪必空 / 真目录⇒必非空分支、第三种形状红 + 已知真目录对照锁 + 机制锁在 `tmp_path` 两个各自独立的最小仓库里自己起 `git add -A` 数 `git diff --cached`，不调形状锁的 helper）+ 牙齿六变体 V1–V6 与 V7「用主仓 `.gitignore` 覆盖镜像」逐字复现事故。镜像里实测 `LinkType: Junction`、`git ls-files -- bili_scribe` = 0，走第一支 |
-| 镜像同步不许手工 `cp -p` + `git add -A`，只能走入口 | `scripts/sync_mirror.py` 的 `preflight()` + 显式 pathspec（`.gitignore` 在 `NEVER_SYNC` 里、镜像那份必须含 `/bili_scribe`、形状与索引面自洽、工作区只放行 gitlink 那一种脏）。常驻判据是 `scripts/sync_mirror_sentinel.py`（37 腿，每条腿在临时最小仓库对里跑真子进程，不碰工作区也不碰真镜像）：`$env:PYTHONIOENCODING='utf-8'; .venv/Scripts/python.exe -u scripts/sync_mirror_sentinel.py` → 实测 `ok=37 red=0`、`EXIT=0 ELAPSED=31s`。腿位覆盖：L1–L3 同步范围（在途不搬／只搬 HEAD／staged 不搬）、L4–L5b 未入库 adopt/from-head rc=2 且零写入、L6 `head_bytes`/`rel_exists_in_head` 读法、L7 缺 `-m` 先验后写、L8–L9 `[resume]` 正反例、L10 判据自动搬且搬进去能 collect、L11 非产品独树不新建 + 幂等、L12 `--from-head` 救「工作区已删」、L13 落点越界（联接逃逸）、L14 半截写不留残骸、L15 镜像 `.gitignore` 被改脏（rc=1 那两条）、L16 主仓删除传播与「面只认 HEAD」正反两半。**它不住 `tests/wb`**：同步入口的判据归这个驱动，`tests/wb` 那半边归 parity，不在两处造第二个 owner。**旧的那份 %TEMP% 六组驱动（①④⑥ 绿／②③⑤ 红）已被这 37 腿取代。** |
+| 镜像同步不许手工 `cp -p` + `git add -A`，只能走入口 | `scripts/sync_mirror.py` 的 `preflight()` + 显式 pathspec（`.gitignore` 在 `NEVER_SYNC` 里、镜像那份必须含 `/bili_scribe`、形状与索引面自洽、工作区只放行 gitlink 那一种脏）。常驻判据是 `scripts/sync_mirror_sentinel.py`（40 腿，每条腿在临时最小仓库对里跑真子进程，不碰工作区也不碰真镜像；号位 L1–L16 + L18，没有 L17）：`$env:PYTHONIOENCODING='utf-8'; .venv/Scripts/python.exe -u scripts/sync_mirror_sentinel.py` → 实测 `ok=40 red=0`、`EXIT=0`。腿位覆盖：L1–L3 同步范围（在途不搬／只搬 HEAD／staged 不搬）、L4–L5b 未入库 adopt/from-head rc=2 且零写入、L6 `head_bytes`/`rel_exists_in_head` 读法、L7 缺 `-m` 先验后写、L8–L9 `[resume]` 正反例、L10 判据自动搬且搬进去能 collect、L11 非产品独树不新建 + 幂等、L12 `--from-head` 救「工作区已删」、L13 落点越界（联接逃逸）、L14 半截写不留残骸、L15 镜像 `.gitignore` 被改脏（rc=1 那两条）、L16 主仓删除传播与「面只认 HEAD」正反两半、L18 规划与提交之间主仓前进则拒绝提交（三条腿，含「拿上一版实现做 A/B 跑崩也必须记红」那条自证腿）。**它不住 `tests/wb`**：同步入口的判据归这个驱动，`tests/wb` 那半边归 parity，不在两处造第二个 owner。**旧的那份 %TEMP% 六组驱动（①④⑥ 绿／②③⑤ 红）已被这 40 腿取代。** |
 | 失败原因不许只到「生成失败」为止 | **已落地（task-55，commit b2471b8）**：拼接 owner 是 video_workbench/app/jobs.py 的 error_message_for_row（同文件的常量 ERROR_DETAIL_JOINER 值为「 —— 」、常量 ERROR_MESSAGE_MAX_CHARS 为 600），在 to_payload() 里写进 error_message 那一列；前端在 summary.js 的失败分支里逐字写 new Error(job.error_message ‖「生成失败」)。判据归 tests/wb/test_summary_error_display.py（7 条，lead 复跑 7 passed in 0.22s）。牙齿＝把前端取法改回 job.error.message 必红。**别再把它写成「待落地」**（本轮 lead 就差点拿旧规则表当现状读） |
 | 包内自显示的版本号只有一个 owner | **已落地（task-69 连带三，commit 2e47868；`git log --diff-filter=A -- tests/wb/test_version_owner.py` 现读）**：判据是 tests/wb/test_version_owner.py 六条（lead 现跑 6 passed in 1.28s），断言「载荷／关于显示的版本 == video_workbench.__version__」而**不钉字面量**；同文件里还有一条机械闸——产品码非注释行里版本号字面量只准 video_workbench/__init__.py 那一行出现（扫描前先剥整行与行尾注释，docs 与 tests 不扫，理由写在 docstring）。牙齿＝把那一行的字面量写回 0.2.0 而显示层不动 ⇒ 机械闸与 owner 形状锁必红。归 lead，不派 vendor，与 test_summary_error_display.py 不撞文件。**别再把它写成「待落」**（本轮这条规则表就差一点又变成过期口径） |
 | 镜像 `.gitignore` 被人改过（哪怕 junction 排除行还在）不许照样同步 | `scripts/sync_mirror_sentinel.py` 的 L15a/L15b/L15c/L15d：删排除行 → `rc=1`（preflight blocker，不是参数错）+ 产品文件零改动 + 文案点名 `'/bili_scribe'`；排除行还在、但那份文件被改脏（多吞了一个同步范围内的产品文件——夹具里的主仓独有件）→ 同样 `rc=1`；L15d 拿 L15b 自己的读数比两半——必须有「不等于」那条、必须**没有** junction 那两条，这才证明第二种形状不是被排除行单独兜住的；`.gitignore` 干净 → `rc=0` 且真的搬进 HEAD 版（控制组，防三条腿变恒真） |
-| 主仓 HEAD 删掉产品面文件，镜像必须跟着删；非删除面只报不动 | `scripts/sync_mirror_sentinel.py` 的 L16a–L16f（`ok=37 red=0`，命令 `$env:PYTHONIOENCODING='utf-8'; .venv/Scripts/python.exe -u scripts/sync_mirror_sentinel.py`）：L16a/L16b 删除真的落进那一笔提交（镜像 `ls-tree HEAD` 不再含它）；L16c/L16d 反向——`scripts/` 下镜像自有工具不许被误删，主仓真删它也只按 `mirror_only` 报出来；L16e/L16f 是同一族「面只认 HEAD」的正反两半：只 staged 的删除不许搬，commit 之后必须立刻搬 |
+| 主仓 HEAD 删掉产品面文件，镜像必须跟着删；非删除面只报不动 | `scripts/sync_mirror_sentinel.py` 的 L16a–L16f（现读整份 `ok=40 red=0`，命令 `$env:PYTHONIOENCODING='utf-8'; .venv/Scripts/python.exe -u scripts/sync_mirror_sentinel.py`）：L16a/L16b 删除真的落进那一笔提交（镜像 `ls-tree HEAD` 不再含它）；L16c/L16d 反向——`scripts/` 下镜像自有工具不许被误删，主仓真删它也只按 `mirror_only` 报出来；L16e/L16f 是同一族「面只认 HEAD」的正反两半：只 staged 的删除不许搬，commit 之后必须立刻搬 |
 | 常驻判据（哨兵 / 验证驱动）必须住进仓库，`%TEMP%` 里的那份等于不存在 | 实录：sync_mirror 最早那 27 腿哨兵在 `%TEMP%` 活了好几天，只有我能跑，交接文档写成「%TEMP% 那份」就等于一句没有执行入口的话（评审 R73-9）。现已落成 `scripts/sync_mirror_sentinel.py`。**拦住这类事的是判断，不是机器闸**：结板时看见「判据 = 某个临时路径下的脚本」就退回，要求落到 `scripts/`（或 `tests/wb/`）并贴出可复跑的命令原文。落地时顺带给「开局会删工作目录」这类脚本加一条命名自证（哨兵实测：非哨兵名目录 → `RC=1` 且目录完好） |
 | 改大文件不许「read 全文 + write 整写」（read 会被 token 上限截断，静默删掉尾部） | 第六节那条事故读数（2290 行只回 960 行 ⇒ 工作区 51314 B）+ 交付里必须附 `git diff --numstat` 与 `py_compile` 读数；需要整文件重写时从 `git show HEAD:路径` 取原文，不拿 `read` 的返回值当基线 |
 | 中文关键词的「0 命中」不许当「文件里没有」——从 run_code 递给 pwsh 的中文模式串会被控制台编码折成乱码 | 实录见第六节那条（`落地记录` 那条假阴性把我自己的决策档判成了假交付）。**拦住它的是判断，不是机器闸**：中文存在性判据走 `read`/`grep` 工具，或在 pwsh 之前显式设 `$OutputEncoding`；ASCII 模式命中、中文模式空命中这一组合出现时，先怀疑传参编码再怀疑文件 |
