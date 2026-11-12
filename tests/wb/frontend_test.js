@@ -121,13 +121,14 @@ async function main() {
     assert.ok(WB.isMock(), "没进 mock 模式：mock=1 的检测逻辑失效了");
   });
 
-  await check("左栏渲染出 6 个入口且顺序稳定", () => {
+  await check("左栏渲染出 7 个入口且顺序稳定", () => {
     const items = [...window.document.querySelectorAll("#rail-nav .rail__item, #rail-nav button, #rail-nav a")];
-    assert.strictEqual(items.length, 6, `左栏条目 ${items.length} 个，应为 6`);
+    assert.strictEqual(items.length, 7, `左栏条目 ${items.length} 个，应为 7`);
     // 顺序也是契约：用户靠肌肉记忆点左栏，插一个入口不该把别的挤走。
     // 「发布」2026-11-02 并进总结页：路由还在（nav:false，兼容老链接），入口不再有。
+    // 「字幕」2026-11-07 升成一级入口（plan-subtitles-entry §2 决策 1）：不必再从素材库点进。
     const labels = items.map((item) => item.textContent.trim().replace(/\s+/g, ""));
-    const order = ["新建任务", "素材库", "总结", "切片台", "合并", "设置"];
+    const order = ["新建任务", "素材库", "字幕", "总结", "切片台", "合并", "设置"];
     order.forEach((name, index) => {
       assert.ok(labels[index] && labels[index].indexOf(name) >= 0,
         `第 ${index + 1} 个入口应该是「${name}」，实际是「${labels[index]}」`);
@@ -153,6 +154,31 @@ async function main() {
     assert.ok(view.innerHTML.length > 200, "视图几乎是空的");
     const rows = view.querySelectorAll("tbody tr, .card, .row");
     assert.ok(rows.length >= 1, "列表一条都没渲染出来");
+  });
+
+  await check("素材库：点合集只显示合集内素材，点全部项目恢复", async () => {
+    WB.router.go("library");
+    await tick(300);
+    const groups = [...window.document.querySelectorAll(".lib-tree__group")];
+    const group = groups.find((node) => node.getAttribute("data-collection"));
+    assert.ok(group, "mock 素材库里没有合集组");
+    const title = group.getAttribute("data-collection");
+    group.click();
+    await until(
+      () => WB.pages.library.state.collection === title && !WB.pages.library.state.loading,
+      "点合集组后进入来源筛选"
+    );
+    const scopedRows = window.document.querySelectorAll(".lib-row");
+    assert.strictEqual(scopedRows.length, 3, "mock 合集应有 3 条素材，实际 " + scopedRows.length);
+    const all = [...window.document.querySelectorAll(".tree__row")]
+      .find((node) => (node.textContent || "").indexOf("全部项目") >= 0);
+    assert.ok(all, "没有「全部项目」入口");
+    all.click();
+    await until(
+      () => WB.pages.library.state.collection === "" && !WB.pages.library.state.loading,
+      "点全部项目后清空来源"
+    );
+    assert.ok(window.document.querySelectorAll(".lib-row").length >= 4, "清来源后没有恢复全部素材");
   });
 
   // ---------------------------------------------------------------- 源语言
@@ -391,6 +417,172 @@ async function main() {
     await WB.rpc("subtitle.save", { project_id: "p_demo_1", segments: before.segments });
   });
 
+  // ---- 字幕页一级入口（plan-subtitles-entry §5.5）----
+
+  await check("字幕一级入口：无参数进入自动选默认项目", async () => {
+    WB.router.go("subtitles");
+    await until(() => {
+      const params = WB.router.current().params || {};
+      return params.project === "p_demo_1";
+    }, "无参数进入后默认项目落位（应为第一个有字幕的项目）");
+    await tick(200);
+    const select = window.document.getElementById("sub-project-select");
+    assert.ok(select, "字幕页没有项目下拉（#sub-project-select 缺失）");
+    assert.strictEqual(select.value, "p_demo_1", "项目下拉没选中 p_demo_1");
+    // 不钉第一行原文：前序编辑用例会改 p_demo_1 第一行，这里只验"行真的渲染出来了"
+    assert.ok(window.document.querySelectorAll(".sub-row").length > 0,
+      "行列表没渲染出 p_demo_1 的字幕行");
+  });
+
+  await check("项目条切换项目用 replace：地址更新但历史不增长", async () => {
+    WB.router.go("subtitles", { project: "p_demo_1" });
+    await until(() => (WB.router.current().params || {}).project === "p_demo_1", "进入 p_demo_1");
+    await tick(150);
+    const before = window.history.length;
+    const select = window.document.getElementById("sub-project-select");
+    assert.ok(select, "没有项目下拉");
+    select.value = "p_demo_2";
+    select.dispatchEvent(new window.Event("change", { bubbles: true }));
+    await until(() => (WB.router.current().params || {}).project === "p_demo_2", "切换到 p_demo_2");
+    await tick(150);
+    assert.ok(window.location.hash.indexOf("project=p_demo_2") >= 0,
+      "hash 没带上 project=p_demo_2");
+    assert.strictEqual(window.history.length, before,
+      "项目切换不该产生历史条目（后退应回进入字幕页之前的页面）");
+  });
+
+  await check("切换项目会先保存旧项目的未保存草稿", async () => {
+    const before = await WB.rpc("subtitle.get", { project_id: "p_demo_1" });
+    WB.router.go("subtitles", { project: "p_demo_1" });
+    await until(() => window.document.querySelectorAll(".sub-row").length > 0
+      && (WB.router.current().params || {}).project === "p_demo_1", "进入 p_demo_1 并渲染行");
+    await tick(150);
+    const first = window.document.querySelectorAll(".sub-row")[0];
+    first.dispatchEvent(new window.MouseEvent("dblclick", { bubbles: true }));
+    await tick(30);
+    const input = window.document.querySelector(".sub-row__input");
+    assert.ok(input, "双击没进入编辑态");
+    input.value = "切换前保存测试";
+    input.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    await tick(50);
+    const select = window.document.getElementById("sub-project-select");
+    select.value = "p_demo_2";
+    select.dispatchEvent(new window.Event("change", { bubbles: true }));
+    await tick(500);
+    const saved = await WB.rpc("subtitle.get", { project_id: "p_demo_1" });
+    const texts = (saved.segments || []).map((s) => s.text);
+    assert.ok(texts.indexOf("切换前保存测试") >= 0, "切走之后旧项目的草稿丢了（flush 没生效）");
+    // 切回 p_demo_1，列表里要真的出现这句
+    const back = window.document.getElementById("sub-project-select");
+    back.value = "p_demo_1";
+    back.dispatchEvent(new window.Event("change", { bubbles: true }));
+    await until(() => (WB.router.current().params || {}).project === "p_demo_1"
+      && window.document.querySelectorAll(".sub-row").length > 0, "切回 p_demo_1");
+    await tick(150);
+    assert.ok($("#view").textContent.indexOf("切换前保存测试") >= 0, "切回后列表没显示保存过的文本");
+    await WB.rpc("subtitle.save", { project_id: "p_demo_1", segments: before.segments });
+  });
+
+  await check("保存失败时阻断切换：留在原项目、下拉回弹、给出提示", async () => {
+    const before = await WB.rpc("subtitle.get", { project_id: "p_demo_1" });
+    WB.router.go("subtitles", { project: "p_demo_1" });
+    await until(() => window.document.querySelectorAll(".sub-row").length > 0
+      && (WB.router.current().params || {}).project === "p_demo_1", "进入 p_demo_1");
+    await tick(150);
+    const realRpc = WB.rpc;
+    WB.rpc = function (method, params, options) {
+      if (method === "subtitle.save") {
+        return Promise.reject(new WB.RpcError("PROCESS_FAILED", "模拟保存失败"));
+      }
+      return realRpc(method, params, options);
+    };
+    try {
+      const first = window.document.querySelectorAll(".sub-row")[0];
+      first.dispatchEvent(new window.MouseEvent("dblclick", { bubbles: true }));
+      await tick(30);
+      const input = window.document.querySelector(".sub-row__input");
+      input.value = "阻断切换测试";
+      input.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+      await tick(50);
+      const select = window.document.getElementById("sub-project-select");
+      select.value = "p_demo_2";
+      select.dispatchEvent(new window.Event("change", { bubbles: true }));
+      await tick(400);
+      assert.strictEqual((WB.router.current().params || {}).project, "p_demo_1",
+        "保存失败还把项目切走了");
+      assert.strictEqual(select.value, "p_demo_1", "下拉没回弹到 p_demo_1");
+      assert.ok(window.document.getElementById("sub-notice").textContent.indexOf("切换失败") >= 0,
+        "页面上没有「切换失败」提示");
+    } finally {
+      WB.rpc = realRpc;
+      await WB.rpc("subtitle.save", { project_id: "p_demo_1", segments: before.segments });
+    }
+  });
+
+  await check("离开字幕页会先把未保存草稿落盘", async () => {
+    const before = await WB.rpc("subtitle.get", { project_id: "p_demo_1" });
+    WB.router.go("subtitles", { project: "p_demo_1" });
+    await until(() => window.document.querySelectorAll(".sub-row").length > 0, "进入 p_demo_1");
+    await tick(150);
+    const first = window.document.querySelectorAll(".sub-row")[0];
+    first.dispatchEvent(new window.MouseEvent("dblclick", { bubbles: true }));
+    await tick(30);
+    const input = window.document.querySelector(".sub-row__input");
+    input.value = "离页保存测试";
+    input.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    await tick(50);
+    WB.router.go("library");
+    await tick(300);
+    assert.strictEqual(WB.router.current().route, "library");
+    const saved = await WB.rpc("subtitle.get", { project_id: "p_demo_1" });
+    const texts = (saved.segments || []).map((s) => s.text);
+    assert.ok(texts.indexOf("离页保存测试") >= 0, "离开字幕页时草稿丢了");
+    await WB.rpc("subtitle.save", { project_id: "p_demo_1", segments: before.segments });
+  });
+
+  await check("重复进入字幕页播放器不消失", async () => {
+    WB.router.go("subtitles", { project: "p_demo_1" });
+    await until(() => (WB.router.current().params || {}).project === "p_demo_1", "进入 p_demo_1");
+    await tick(250);
+    assert.strictEqual(window.document.querySelectorAll("#sub-video video").length, 1,
+      "首次进入没挂上播放器");
+    WB.router.go("library");
+    await tick(150);
+    WB.router.go("subtitles", { project: "p_demo_1" });
+    await until(() => (WB.router.current().params || {}).project === "p_demo_1", "再次进入 p_demo_1");
+    await tick(250);
+    assert.strictEqual(window.document.querySelectorAll("#sub-video video").length, 1,
+      "离开再回来播放器消失了（旧实现 video 非空直接 return）");
+  });
+
+  await check("「在文件夹中显示」传 root_dir，不带 project_id", async () => {
+    const list = await WB.rpc("library.list", { query: "", limit: 50, offset: 0 });
+    const demo = (list.items || []).find((row) => row.id === "p_demo_1");
+    assert.ok(demo && demo.root_dir, "mock 里 p_demo_1 没有 root_dir");
+    WB.router.go("subtitles", { project: "p_demo_1" });
+    await until(() => (WB.router.current().params || {}).project === "p_demo_1", "进入 p_demo_1");
+    await tick(200);
+    const calls = [];
+    const realRpc = WB.rpc;
+    WB.rpc = function (method, params, options) {
+      if (method === "fs.reveal") calls.push(params);
+      return realRpc(method, params, options);
+    };
+    try {
+      const btn = window.document.getElementById("sub-reveal");
+      assert.ok(btn, "字幕页没有「在文件夹中显示」按钮");
+      assert.strictEqual(btn.disabled, false, "有 root_dir 时按钮不该是灰的");
+      btn.click();
+      await tick(80);
+      assert.strictEqual(calls.length, 1, "fs.reveal 应该恰好被调一次");
+      assert.strictEqual(calls[0].path, demo.root_dir, "fs.reveal 的 path 不是 root_dir");
+      assert.strictEqual(Object.prototype.hasOwnProperty.call(calls[0], "project_id"), false,
+        "fs.reveal 不该带 project_id");
+    } finally {
+      WB.rpc = realRpc;
+    }
+  });
+
   await check("未知路由回落到素材库而不是白屏", async () => {
     WB.router.go("no-such-page");
     await tick(60);
@@ -527,10 +719,13 @@ async function main() {
     assert.strictEqual(adv.querySelector(".adv__title").textContent.trim(), "上下文与长素材");
     adv.open = true;
     await tick(30);
-    assert.ok(adv.querySelectorAll(".seg__item").length >= 3, "深度思考不是三档分段");
+    // 「深度思考」三档分段控件已在 task-26 删除（WB 自己不发送 enable_thinking，
+    // 留着按钮等于假承诺；理由逐字写在 settings.js 的字段表里）。这里改成反向锁：
+    // 它不许回来。原来那条 >= 3 的断言在控件删掉当天就该跟着删，留着的结果是
+    // 整个套件在 HEAD 上常年红一条，谁也不敢把它当闸用。
+    assert.strictEqual(adv.querySelectorAll(".seg__item").length, 0,
+                       "「深度思考」分段控件不该回来（WB 不发这个参数）");
     assert.strictEqual(adv.querySelectorAll(".taskmap__row").length, 7, "任务模型该有七行");
-    const thinkBtns = [...adv.querySelectorAll(".seg__item")].slice(0, 3);
-    assert.strictEqual(thinkBtns.filter((b) => b.classList.contains("is-on")).length, 1, "分段控件该只有一个选中");
 
     // 保存：providers 整个数组 + active_provider 一起发出去（mock 的 merge 对数组是整体替换）
     const save = [...body.querySelectorAll("button")].find((b) => b.textContent.trim() === "保存");
@@ -1564,7 +1759,7 @@ async function main() {
     assert.ok(chars, "保存后详情卡不见了");
   });
 
-  await check("总结页发布卡：列表带 UP 与更新时间，详情亮三道门禁，重新生成只换摘要", async () => {
+  await check("总结页发布卡：列表带 UP 与更新时间，详情亮三道门禁，重新生成只换标题", async () => {
     // 上一条用例已经存了一份草稿，这里接着用同一份
     const view = $("#view");
     const row = view.querySelector(".pb-row");
@@ -1583,27 +1778,30 @@ async function main() {
     assert.strictEqual(card.getAttribute("data-ready"), "0", "还没勾确认，不该显示三关都过");
     assert.ok(card.textContent.indexOf("还不能发") >= 0, "门禁卡抬头没说清现在不能发");
 
-    // 重新生成摘要：标题是用户手改的，不能被冲掉
-    const before = view.querySelector("#pb-title").value;
-    const oldSummary = view.querySelector("#pb-summary").value;
+    // 摘要字段已下线（2026-11-07）：界面上不该再有摘要输入框
+    assert.strictEqual(view.querySelector("#pb-summary"), null,
+      "摘要字段已经下线，不该还有输入框");
+    assert.ok(view.textContent.indexOf("摘要") < 0,
+      "界面上还有「摘要」字样：" + view.textContent.slice(0, 120));
+
+    // 重新生成标题：正文是用户可能改过的东西，不能被冲掉
+    const beforeBody = view.querySelector("#pb-body").textContent;
     const regen = [...view.querySelectorAll("button")]
-      .find((b) => b.textContent.trim() === "重新生成摘要");
-    assert.ok(regen, "没有「重新生成摘要」按钮");
+      .find((b) => b.textContent.trim() === "重新生成标题");
+    assert.ok(regen, "没有「重新生成标题」按钮");
     regen.click();
     await tick(420);
     const after = $("#view");
-    assert.strictEqual(after.querySelector("#pb-title").value, before,
-      "只重算摘要时标题被打回原样了");
-    assert.ok(after.querySelector("#pb-summary").value.length > 0, "摘要被清空了");
-    assert.ok(after.querySelector("#pb-summary").value !== undefined);
-    assert.ok(oldSummary !== null || oldSummary === null);
+    assert.ok(after.querySelector("#pb-title").value.length > 0, "标题被清空了");
+    assert.strictEqual(after.querySelector("#pb-body").textContent, beforeBody,
+      "只重算标题时正文被打回原样了");
   });
 
   await check("总结页发布卡：没勾确认发布按钮点不动，勾了能发出去、也能撤回", async () => {
     // 接上一项：库里已经有一份草稿，详情卡在右栏
     const view = $("#view");
 
-    // 上一步刚重新生成过摘要 → 屏幕上是还没落库的预览，发布会用库里旧的那一版，
+    // 上一步刚重新生成过标题 → 屏幕上是还没落库的预览，发布会用库里旧的那一版，
     // 所以这里必须先拦住并说清原因（S1：双真相源）。
     assert.ok(view.textContent.indexOf("先点「保存草稿」") >= 0,
       "没提示「先保存」：" + view.textContent.slice(-90));
@@ -1646,6 +1844,27 @@ async function main() {
     st.confirmedFor = mine;
     WB.pages.publish._internals.paint();
     assert.strictEqual($("#view").querySelector("#pb-confirm").checked, true, "还原后勾该回来");
+
+    // 事故现场（2026-11-07）：确认框只给两个按钮 resolve，用户按 ESC 或点遮罩关掉时
+    // Promise 永远悬着 ⇒ state.publishing 停在 true ⇒ 按钮永久显示「发布中…」且点不动，
+    // 后端日志里连一条发布请求都没有。onClose 兜底之后，ESC 必须等价于「再想想」。
+    publishBtn().click();
+    await tick(60);
+    assert.ok(window.document.getElementById("modal-root").querySelector(".modal"),
+      "点发布没有弹出确认框");
+    window.document.dispatchEvent(
+      new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true })
+    );
+    await tick(300);
+    assert.strictEqual(window.document.querySelector(".modal"), null, "ESC 没关掉确认框");
+    const afterEsc = $("#view");
+    const stillBtn = [...afterEsc.querySelectorAll("button")]
+      .find((b) => b.textContent.trim().startsWith("发布"));
+    assert.ok(stillBtn, "ESC 之后发布按钮不见了");
+    assert.ok(stillBtn.textContent.indexOf("发布中") < 0,
+      "ESC 关掉确认框之后按钮卡在「发布中…」：" + stillBtn.textContent);
+    assert.strictEqual(stillBtn.disabled, false, "ESC 之后按钮该还能再点");
+    assert.strictEqual(WB.pages.publish.state.publishing, false, "ESC 之后 publishing 该复位");
 
     // 点发布 → 弹确认框 → 确认
     publishBtn().click();
@@ -1731,6 +1950,154 @@ async function main() {
       "点「查看详情」之后右栏该是这条记录的内容");
   });
 
+
+
+  await check("总结页发布卡：标题改了没保存，发布按钮不该能点（发出去的会是旧标题）", async () => {
+    // 自造一份"能发"的状态，不去碰 mock 里的草稿（后面的用例还要用它）：
+    // 这条判的是 publishReady() 的第五个条件，与数据来源无关。
+    const st = WB.pages.publish.state;
+    const keep = {
+      current: st.current, editTitle: st.editTitle, confirmedFor: st.confirmedFor,
+      gates: st.gates, draft: st.draft
+    };
+    st.current = { id: "draft_probe_title", title: "库里的标题", status: "draft",
+      project_id: "pj_probe", content: '[{"insert":"x\\n"}]', content_text: "x" };
+    st.editTitle = "库里的标题";
+    st.draft = null;
+    st.confirmedFor = "draft_probe_title";
+    st.gates = { ready: true, gates: [] };
+    assert.strictEqual(WB.pages.publish._internals.publishReady(), true,
+      "前提没成立：这份草稿本来就该能发");
+
+    // 改标题但不保存：发布读的是库里那一行，发出去的会是旧标题，
+    // 而勾选框写的正是「确认标题与正文都要发出去」（2026-11-07 补）
+    st.editTitle = "库里的标题（改了没存）";
+    assert.strictEqual(WB.pages.publish._internals.publishReady(), false,
+      "标题改过还没保存，发布按钮不该能点");
+    assert.ok(WB.pages.publish._internals.gateBlockedText().indexOf("标题改过还没保存") >= 0,
+      "没告诉用户为什么不能发：" + WB.pages.publish._internals.gateBlockedText());
+    st.editTitle = "库里的标题";
+    assert.strictEqual(WB.pages.publish._internals.publishReady(), true,
+      "把标题改回去之后按钮该恢复");
+
+    st.current = keep.current;
+    st.editTitle = keep.editTitle;
+    st.confirmedFor = keep.confirmedFor;
+    st.gates = keep.gates;
+    st.draft = keep.draft;
+  });
+
+  await check("总结页发布卡：发布收尾那一步失败，按钮也要复位（不能卡在「发布中…」）", async () => {
+    const st = WB.pages.publish.state;
+    const keep = {
+      current: st.current, editTitle: st.editTitle, confirmedFor: st.confirmedFor,
+      gates: st.gates, draft: st.draft, notes: st.notes, records: st.records
+    };
+    st.current = { id: "draft_probe_reset", title: "探针草稿", status: "draft",
+      project_id: "pj_probe", content: '[{"insert":"x\\n"}]', content_text: "x" };
+    st.editTitle = "探针草稿";
+    st.draft = null;
+    st.confirmedFor = "draft_probe_reset";
+    st.gates = { ready: true, gates: [] };
+    assert.strictEqual(WB.pages.publish._internals.publishReady(), true, "前提没成立");
+
+    // 事故现场：发布成功后要 Promise.all([loadNotes, loadRecords]) 收尾，
+    // 以前复位写在那个 all 的 .then 里 ⇒ 只要列表接口失败，复位整段被跳过，
+    // 按钮永久「发布中…」且点不动，而后端其实已经发出去了。
+    const realRpc = WB.rpc;
+    WB.rpc = function (method, params, opts) {
+      if (method === "publish.list") return Promise.reject(new Error("列表接口挂了"));
+      if (method === "publish.publish") {
+        return Promise.resolve({ note: { id: "draft_probe_reset", status: "published",
+          title: "探针草稿", note_id: "note_probe", project_id: "pj_probe",
+          content: '[{"insert":"x\\n"}]', content_text: "x" } });
+      }
+      return realRpc.call(WB, method, params, opts);
+    };
+    const run = WB.pages.publish._internals.publishNow();
+    await tick(80);
+    const root = window.document.getElementById("modal-root");
+    const confirmBtn = [...root.querySelectorAll("button")]
+      .find((b) => b.textContent.trim() === "发布");
+    assert.ok(confirmBtn, "点发布没有弹出确认框");
+    confirmBtn.click();
+    await tick(600);
+    WB.rpc = realRpc;
+    await run;
+
+    assert.strictEqual(st.publishing, false,
+      "收尾那步失败之后 publishing 没复位 ⇒ 按钮永久「发布中…」");
+
+    st.current = keep.current;
+    st.editTitle = keep.editTitle;
+    st.confirmedFor = keep.confirmedFor;
+    st.gates = keep.gates;
+    st.draft = keep.draft;
+    st.notes = keep.notes;
+    st.records = keep.records;
+  });
+  await check("总结页发布卡：弹窗挂载点缺失时也不许把 Promise 悬住", async () => {
+    // 和 ESC 那条同一个形状：ui.modal 在没有 #modal-root 时返回一个空 close()，
+    // 谁拿它兜底（ui.confirm / 发布确认框）就永远等不到 resolve。
+    // 这里把挂载点临时摘掉，走完一次「点发布」，按钮必须自己复位。
+    const st = WB.pages.publish.state;
+    const keep = {
+      current: st.current, editTitle: st.editTitle, confirmedFor: st.confirmedFor,
+      gates: st.gates, draft: st.draft
+    };
+    st.current = { id: "draft_probe_noroot", title: "探针草稿", status: "draft",
+      project_id: "pj_probe", content: '[{"insert":"x\\n"}]', content_text: "x" };
+    st.editTitle = "探针草稿";
+    st.draft = null;
+    st.confirmedFor = "draft_probe_noroot";
+    st.gates = { ready: true, gates: [] };
+
+    const mount = window.document.getElementById("modal-root");
+    const holder = window.document.createElement("div");
+    mount.parentNode.replaceChild(holder, mount);
+    try {
+      const run = WB.pages.publish._internals.publishNow();
+      await tick(200);
+      assert.strictEqual(st.publishing, false,
+        "挂载点缺失时 publishing 卡在 true ⇒ 按钮永久「发布中…」");
+      await run;
+    } finally {
+      holder.parentNode.replaceChild(mount, holder);
+      st.current = keep.current;
+      st.editTitle = keep.editTitle;
+      st.confirmedFor = keep.confirmedFor;
+      st.gates = keep.gates;
+      st.draft = keep.draft;
+    }
+  });
+  await check("全局提示：后端发的 app.toast 能真的弹出来（名字与字段都要对）", async () => {
+    // 后端两处都在发 app.toast（events.toast 与发布重试回调），而 app.js 以前只认
+    // toast ⇒ 所有后端提示从来没显示过。名字与字段各收两种。
+    const host = window.document.getElementById("toasts");
+    assert.ok(host, "页面没有 toast 容器");
+    host.textContent = "";
+    window.__wbEvent("app.toast", JSON.stringify({ level: "info", message: "后端提示·message" }));
+    await tick(80);
+    assert.ok(host.textContent.indexOf("后端提示·message") >= 0,
+      "app.toast 没弹出来：" + host.textContent);
+    host.textContent = "";
+    window.__wbEvent("app.toast", JSON.stringify({ level: "info", text: "后端提示·text" }));
+    await tick(80);
+    assert.ok(host.textContent.indexOf("后端提示·text") >= 0,
+      "app.toast 的 text 字段没被认：" + host.textContent);
+  });
+
+  await check("事件总线：页面订阅走的是 WB.events.on，别再让它静默失效", async () => {
+    assert.strictEqual(typeof window.WB.events, "object", "WB.events 不存在");
+    assert.strictEqual(window.WB.events.on, window.WB.on,
+      "WB.events.on 与 WB.on 必须是同一根总线，不能是第二份监听表");
+    let hit = 0;
+    const off = window.WB.events.on("probe.events", function () { hit += 1; });
+    window.__wbEvent("probe.events", JSON.stringify({}));
+    await tick(60);
+    off();
+    assert.strictEqual(hit, 1, "通过 WB.events.on 订阅收不到事件");
+  });
   await check("样式页：两个内置预设、改字号能存成新样式、真实渲染出图", async () => {
     WB.router.go("styles", {});
     await tick(420);
@@ -1987,6 +2354,372 @@ async function main() {
     // 输出文件名要跟着段数走，不能勾了两段还挂着"合并_1段"
     const nameInput = [...view.querySelectorAll("input")].find((i) => (i.value || "").indexOf("合并_") === 0);
     assert.ok(nameInput && nameInput.value.indexOf("2段") >= 0, "文件名没跟上段数：" + (nameInput && nameInput.value));
+  });
+
+  await check("合并页：添加本地文件支持一次多选，按 | 拆开后全部进顺序表", async () => {
+    WB.router.go("merge");
+    await tick(400);
+    const view = $("#view");
+    const clear = [...view.querySelectorAll("button")].find((b) => b.textContent === "清空");
+    if (clear) { clear.click(); await tick(200); }
+
+    const realRpc = WB.rpc;
+    const calls = [];
+    WB.rpc = function (method, params, opts) {
+      if (method === "fs.pick") {
+        calls.push(params || {});
+        return Promise.resolve({ path: "C:/local/a.mp4|C:/local/b.mp4" });
+      }
+      return realRpc.call(WB, method, params, opts);
+    };
+    [...view.querySelectorAll("button")].find((b) => b.textContent === "添加本地文件").click();
+    await tick(800);
+    WB.rpc = realRpc;
+
+    assert.equal(calls.length, 1, "没有发起 fs.pick");
+    assert.equal(calls[0].kind, "files", "合并页应该按多文件语义要路径：" + JSON.stringify(calls[0]));
+    const names = [...view.querySelectorAll(".merge-row__name")].map((n) => n.textContent);
+    assert.deepStrictEqual(names, ["a.mp4", "b.mp4"], "多选回来的路径没有全部进顺序表：" + names.join("|"));
+  });
+
+  await check("合并页：选过的分辨率和帧率会随提交传给后端", async () => {
+    WB.router.go("merge");
+    await tick(400);
+    const view = $("#view");
+    const clear = [...view.querySelectorAll("button")].find((b) => b.textContent === "清空");
+    if (clear) { clear.click(); await tick(200); }
+
+    const realRpc = WB.rpc;
+    WB.rpc = function (method, params, opts) {
+      if (method === "fs.pick") return Promise.resolve({ path: "C:/local/a.mp4|C:/local/b.mp4" });
+      return realRpc.call(WB, method, params, opts);
+    };
+    [...view.querySelectorAll("button")].find((b) => b.textContent === "添加本地文件").click();
+    await tick(800);
+    WB.rpc = realRpc;
+
+    const selects = [...view.querySelectorAll("select")];
+    assert.ok(selects.length >= 2, "没有分辨率和帧率下拉");
+    selects[0].value = "1080";
+    selects[0].dispatchEvent(new dom.window.Event("change"));
+    selects[1].value = "30";
+    selects[1].dispatchEvent(new dom.window.Event("change"));
+    await tick(800);
+
+    let started = null;
+    const beforeStart = WB.rpc;
+    WB.rpc = function (method, params, opts) {
+      if (method === "merge.start") { started = params || {}; }
+      return beforeStart.call(WB, method, params, opts);
+    };
+    [...view.querySelectorAll("button")].find((b) => b.textContent === "开始合并").click();
+    await tick(80);
+    WB.rpc = beforeStart;
+
+    assert.ok(started, "没有提交 merge.start");
+    assert.equal(started.width, 1080, "宽度没传：" + JSON.stringify(started));
+    assert.equal(started.height, 608, "高度没按 16:9 推：" + JSON.stringify(started));
+    assert.equal(started.fps, 30, "帧率没传：" + JSON.stringify(started));
+  });
+
+  await check("合并页：有缺失文件时开始按钮禁用并提示先移出列表", async () => {
+    WB.router.go("merge");
+    await tick(400);
+    const view = $("#view");
+    const clear = [...view.querySelectorAll("button")].find((b) => b.textContent === "清空");
+    if (clear) { clear.click(); await tick(200); }
+
+    const realRpc = WB.rpc;
+    WB.rpc = function (method, params, opts) {
+      if (method === "fs.pick") return Promise.resolve({ path: "C:/local/a.mp4|C:/local/b.mp4" });
+      if (method === "merge.preflight") {
+        return realRpc.call(WB, method, params, opts).then(function (data) {
+          data.missing = [{ path: "C:/local/gone.mp4", name: "gone.mp4" }];
+          return data;
+        });
+      }
+      return realRpc.call(WB, method, params, opts);
+    };
+    [...view.querySelectorAll("button")].find((b) => b.textContent === "添加本地文件").click();
+    await tick(900);
+    WB.rpc = realRpc;
+
+    const table = view.querySelector(".merge-table").textContent;
+    assert.ok(table.indexOf("1 个不在") >= 0, "预检没显示缺失数：" + table.slice(0, 160));
+    const start = [...view.querySelectorAll("button")].find((b) => b.textContent === "开始合并");
+    assert.ok(start && start.disabled, "有缺失文件时开始按钮应该禁用");
+    assert.ok((start.title || "").indexOf("标红") >= 0, "禁用原因没写在 title：" + start.title);
+  });
+
+  await check("合并页：输出目录路径按钮能选文件夹，预检不再把手选目录盖回默认", async () => {
+    WB.router.go("merge");
+    await tick(400);
+    const view = $("#view");
+    const st = WB.pages.merge._internals.state;
+    // 模块级 state 跨用例保留：显式清干净，别让上一个用例的目录漏进来
+    st.order = []; st.preflight = null; st.outDir = ""; st.outDirManual = false;
+    st.lastMergeId = ""; st.lastOutput = "";
+    WB.router.go("merge");
+    await tick(300);
+
+    const pathBtn = () => view.querySelector(".merge-outdir-path");
+    assert.ok(pathBtn(), "输出目录没有做成按钮");
+    assert.equal(pathBtn().tagName, "BUTTON", "输出目录应该是按钮而不是只读输入框");
+    assert.ok(pathBtn().textContent.indexOf("选择输出目录") >= 0,
+      "空态没有可点的占位文案：" + pathBtn().textContent);
+
+    // 加两段，预检给出默认目录
+    const srcs = [...view.querySelectorAll(".merge-src")];
+    srcs[0].click();
+    srcs[1].click();
+    await tick(700);
+    assert.ok(pathBtn().textContent.indexOf("merge") >= 0,
+      "预检后没显示默认输出目录：" + pathBtn().textContent);
+
+    // 点路径按钮：走 fs.pick 的 dir 语义
+    const calls = [];
+    const realRpc = WB.rpc;
+    WB.rpc = function (method, params, opts) {
+      if (method === "fs.pick") {
+        calls.push(params || {});
+        return Promise.resolve({ path: "D:/chosen/out" });
+      }
+      return realRpc.call(WB, method, params, opts);
+    };
+    pathBtn().click();
+    await tick(300);
+    WB.rpc = realRpc;
+
+    assert.equal(calls.length, 1, "没有发起 fs.pick");
+    assert.equal(calls[0].kind, "dir", "选输出目录要按 dir 语义要路径：" + JSON.stringify(calls[0]));
+    assert.equal(pathBtn().textContent, "D:/chosen/out", "选完路径没显示出来");
+    assert.equal(pathBtn().title, "D:/chosen/out", "完整路径没放进 title");
+
+    // 再加一段触发预检：手选目录不能被默认值盖回去
+    [...view.querySelectorAll(".merge-src")][2].click();
+    await tick(800);
+    assert.equal(pathBtn().textContent, "D:/chosen/out", "预检把手选的输出目录盖回去了");
+
+    // 提交时传的就是手选目录
+    let started = null;
+    const beforeStart = WB.rpc;
+    WB.rpc = function (method, params, opts) {
+      if (method === "merge.start") started = params || {};
+      return beforeStart.call(WB, method, params, opts);
+    };
+    [...view.querySelectorAll("button")].find((b) => b.textContent === "开始合并").click();
+    await tick(120);
+    WB.rpc = beforeStart;
+    assert.ok(started, "没有提交 merge.start");
+    assert.equal(started.out_dir, "D:/chosen/out", "提交的 out_dir 不是手选目录：" + JSON.stringify(started));
+    await tick(1400);
+  });
+
+  await check("合并页：取消选择输出目录不改原值，也不报错", async () => {
+    WB.router.go("merge");
+    await tick(300);
+    const view = $("#view");
+    const st = WB.pages.merge._internals.state;
+    st.order = []; st.preflight = null; st.outDir = "D:/keep/me"; st.outDirManual = true;
+    st.lastMergeId = ""; st.lastOutput = "";
+    WB.router.go("merge");
+    await tick(300);
+
+    const pathBtn = view.querySelector(".merge-outdir-path");
+    assert.equal(pathBtn.textContent, "D:/keep/me");
+
+    const realRpc = WB.rpc;
+    WB.rpc = function (method, params, opts) {
+      if (method === "fs.pick") return Promise.resolve({ path: null });
+      return realRpc.call(WB, method, params, opts);
+    };
+    pathBtn.click();
+    await tick(300);
+    WB.rpc = realRpc;
+
+    assert.equal(pathBtn.textContent, "D:/keep/me", "取消选择把已选目录清掉了");
+    const err = view.querySelector(".merge-flash--error");
+    assert.ok(!err || err.style.display === "none" || !err.textContent,
+      "取消选择不该报错：" + (err && err.textContent));
+  });
+
+  await check("合并页：合并成功后才能打开输出目录，且按 merge_id 打开", async () => {
+    WB.router.go("merge");
+    await tick(300);
+    const view = $("#view");
+    const st = WB.pages.merge._internals.state;
+    st.order = []; st.preflight = null; st.outDir = ""; st.outDirManual = false;
+    st.lastMergeId = ""; st.lastOutput = "";
+    WB.router.go("merge");
+    await tick(300);
+
+    const openBtn = () => [...view.querySelectorAll("button")]
+      .find((b) => b.textContent === "打开输出目录");
+    assert.ok(openBtn(), "没有「打开输出目录」按钮");
+    assert.ok(openBtn().disabled, "还没合并，打开按钮不该可点");
+
+    const srcs = [...view.querySelectorAll(".merge-src")];
+    srcs[0].click();
+    srcs[1].click();
+    await tick(700);
+    [...view.querySelectorAll("button")].find((b) => b.textContent === "开始合并").click();
+    await tick(1600);
+
+    assert.ok(!openBtn().disabled, "合并成功了，打开按钮还是禁用");
+
+    const opened = [];
+    const realRpc = WB.rpc;
+    WB.rpc = function (method, params, opts) {
+      if (method === "merge.reveal_output") {
+        opened.push(params || {});
+        return Promise.resolve({ path: "C:/mock/export/merge" });
+      }
+      return realRpc.call(WB, method, params, opts);
+    };
+    openBtn().click();
+    await tick(200);
+    WB.rpc = realRpc;
+
+    assert.equal(opened.length, 1, "没有调用 merge.reveal_output");
+    assert.ok(opened[0].merge_id, "打开时没带 merge_id：" + JSON.stringify(opened[0]));
+    assert.ok(!("path" in opened[0]), "不该把路径递给后端：" + JSON.stringify(opened[0]));
+  });
+
+  await check("合并页：打开输出目录失败时错误可见，不静默吞掉", async () => {
+    WB.router.go("merge");
+    await tick(300);
+    const view = $("#view");
+    const st = WB.pages.merge._internals.state;
+    st.order = []; st.preflight = null; st.lastMergeId = "mg_mock_999"; st.lastOutput = "";
+    WB.router.go("merge");
+    await tick(300);
+
+    const openBtn = [...view.querySelectorAll("button")]
+      .find((b) => b.textContent === "打开输出目录");
+    assert.ok(openBtn && !openBtn.disabled, "有上次合并记录时打开按钮应可点");
+
+    const realRpc = WB.rpc;
+    WB.rpc = function (method, params, opts) {
+      if (method === "merge.reveal_output") {
+        const err = new Error("成片和它所在的目录都不在了");
+        err.code = "NOT_FOUND";
+        return Promise.reject(err);
+      }
+      return realRpc.call(WB, method, params, opts);
+    };
+    openBtn.click();
+    await tick(200);
+    WB.rpc = realRpc;
+
+    const flash = view.querySelector(".merge-flash--error");
+    assert.ok(flash && flash.style.display !== "none" && flash.textContent.indexOf("不在了") >= 0,
+      "打开失败没有可见错误：" + (flash && flash.textContent));
+  });
+
+  await check("合并页：清空列表把输出目录和打开按钮一起复位", async () => {
+    WB.router.go("merge");
+    await tick(300);
+    const view = $("#view");
+    const st = WB.pages.merge._internals.state;
+    st.order = []; st.preflight = null; st.outDir = ""; st.outDirManual = false;
+    st.lastMergeId = ""; st.lastOutput = "";
+    WB.router.go("merge");
+    await tick(300);
+
+    const srcs = [...view.querySelectorAll(".merge-src")];
+    srcs[0].click();
+    await tick(600);
+    const st2 = WB.pages.merge._internals.state;
+    st2.outDir = "D:/hand/picked";
+    st2.outDirManual = true;
+    st2.lastMergeId = "mg_mock_1";
+    WB.pages.merge._internals.refreshPreflight();
+    await tick(600);
+
+    const pathBtn = view.querySelector(".merge-outdir-path");
+    assert.equal(pathBtn.textContent, "D:/hand/picked");
+
+    [...view.querySelectorAll("button")].find((b) => b.textContent === "清空").click();
+    await tick(300);
+
+    assert.ok(pathBtn.textContent.indexOf("选择输出目录") >= 0,
+      "清空后输出目录没复位：" + pathBtn.textContent);
+    assert.equal(WB.pages.merge._internals.state.outDirManual, false, "清空后手选标记没复位");
+    assert.equal(WB.pages.merge._internals.state.lastMergeId, "", "清空后还留着上次合并 id");
+    const openBtn = [...view.querySelectorAll("button")]
+      .find((b) => b.textContent === "打开输出目录");
+    assert.ok(openBtn && openBtn.disabled, "清空后打开按钮应该禁用");
+  });
+
+  await check("合并页：切到别的页再回来，手选输出目录还在", async () => {
+    WB.router.go("merge");
+    await tick(300);
+    const st = WB.pages.merge._internals.state;
+    st.order = []; st.preflight = null; st.outDir = ""; st.outDirManual = false;
+    st.lastMergeId = ""; st.lastOutput = "";
+    WB.router.go("merge");
+    await tick(300);
+
+    const view = $("#view");
+    [...view.querySelectorAll(".merge-src")][0].click();
+    await tick(500);
+    const st2 = WB.pages.merge._internals.state;
+    st2.outDir = "E:/keep/across-pages";
+    st2.outDirManual = true;
+
+    WB.router.go("library");
+    await tick(300);
+    WB.router.go("merge");
+    await tick(400);
+
+    const pathBtn = $("#view").querySelector(".merge-outdir-path");
+    assert.equal(pathBtn.textContent, "E:/keep/across-pages",
+      "切页回来手选目录丢了：" + pathBtn.textContent);
+  });
+
+  await check("合并页：长任务不会在 12 分钟假装失败", async () => {
+    // 现场 bug：轮询到 900 次（12 分钟）就静默停下，按钮永远显示「合并中…」，
+    // 而那次合并实际跑了 20 分钟才成功。
+    const poll = WB._mergePoll;
+    assert.ok(poll, "没暴露轮询策略（WB._mergePoll）");
+    assert.ok(poll.limit > 0 && poll.hard > poll.limit, "阈值不合理");
+    assert.equal(poll.gaveUp(poll.limit + 1), false, "刚到 12 分钟就放弃了");
+    assert.equal(poll.gaveUp(poll.limit + 200), false, "还在正常区间就放弃了");
+    assert.equal(poll.gaveUp(poll.hard + 1), true, "到了硬上限也不放手");
+    assert.ok(poll.delay(1) < poll.slow, "正常阶段不该已经是慢速");
+    assert.equal(poll.delay(poll.limit + 1), poll.slow, "过了 12 分钟没有放慢节奏");
+  });
+
+  await check("合并页：任务结束事件能把界面收尾（轮询兜底）", async () => {
+    WB.router.go("merge");
+    await tick(300);
+    const view = $("#view");
+    const st = WB.pages.merge._internals.state;
+    const api = WB.pages.merge._internals;
+
+    st.order = []; st.preflight = null;
+    st.lastMergeId = ""; st.lastOutput = "";
+    st.running = true; st.jobId = "job_merge_event"; st.progress = 0.4;
+    api.watchJob("job_merge_event");
+
+    window.__wbEvent("job.finished", JSON.stringify({
+      id: "job_merge_event",
+      status: "succeeded",
+      result: { merge_id: "mg_event", path: "C:/mock/out/x.mp4", name: "x.mp4", count: 2 },
+      error: null,
+      job: { id: "job_merge_event", type: "merge.run", status: "succeeded", progress: 1 }
+    }));
+    await tick(120);
+
+    assert.equal(st.running, false, "任务结束了页面还在「合并中」");
+    assert.equal(st.jobId, "", "任务结束后还留着 jobId");
+    assert.equal(st.lastMergeId, "mg_event", "事件里的 merge_id 没写进页面");
+    assert.ok(view.textContent.indexOf("合并完成：x.mp4（2 段）") >= 0,
+      "完成提示没出现：" + view.textContent);
+    const openBtn = [...view.querySelectorAll("button")]
+      .find((b) => b.textContent === "打开输出目录");
+    assert.ok(openBtn && !openBtn.disabled, "事件收尾后打开按钮仍禁用");
+    api.unwatchJob();
   });
 
   // 44/45 号之后：关于页的日志与诊断包
@@ -2423,6 +3156,204 @@ async function main() {
     } finally {
       WB.rpc = realRpc;
     }
+  });
+
+
+  // ---------------------------------------------------------------- 三态与交互规格
+  //
+  // 上面那批用例钉的是"功能对不对"，这一段钉的是"状态说没说真话"。
+  // 三态改造最容易犯的错是：加载中先画一句"还没有 X"——数据一到又变，
+  // 但那一瞬间用户已经去点「重新生成」了。
+
+  await check("状态条：磁盘那一格从载荷读，三种状态三种字", async () => {
+    const disk = window.document.getElementById("status-disk");
+    assert.ok(disk, "状态条没有 #status-disk");
+    // mock 的 INFO.disk 是具体值 → 必须画成「磁盘 <大小>」
+    assert.ok(/^磁盘\s/.test(disk.textContent), "磁盘槽没有画成「磁盘 …」：" + disk.textContent);
+    assert.ok(/\d/.test(disk.textContent), "磁盘槽没有数字：" + disk.textContent);
+    assert.ok(disk.getAttribute("title").indexOf("素材盘剩余空间") >= 0,
+      "磁盘槽的 title 没说清这是什么：" + disk.getAttribute("title"));
+    assert.notStrictEqual(disk.textContent.trim(), "磁盘 —", "磁盘槽还是占位符（没人给数）");
+  });
+
+  await check("状态条：后端未连接是独立一格，不写进依赖槽", async () => {
+    const conn = window.document.getElementById("status-conn");
+    assert.ok(conn, "状态条没有 #status-conn（连接状态没地方放）");
+    // 演示态：连接正常 ⇒ 这一格收起来，不占位置
+    assert.strictEqual(conn.hidden, true, "演示态下连接状态那一格不该露出来");
+    const deps = window.document.getElementById("status-deps").textContent;
+    assert.notStrictEqual(deps, "后端未连接", "「后端未连接」又写进依赖槽了（用户会去重装 ffmpeg）");
+  });
+
+  await check("加载态：转圈带 role=status，不是一句「正在加载」", async () => {
+    const host = window.document.createElement("div");
+    host.appendChild(WB.ui.loading("正在读取素材库…"));
+    const box = host.querySelector(".empty--loading");
+    assert.ok(box, "ui.loading 没有 .empty--loading");
+    assert.strictEqual(box.getAttribute("role"), "status", "加载态没有 role=status（读屏用户听不到）");
+    assert.strictEqual(box.getAttribute("aria-live"), "polite", "加载态没有 aria-live");
+    assert.ok(box.textContent.indexOf("正在读取素材库") >= 0, "加载文案丢了");
+    assert.strictEqual(box.querySelectorAll(".empty__title").length, 0,
+      "加载态不该有标题——它是「还没有结论」，不是「结论是空的」");
+  });
+
+  await check("错误态：可重试才给按钮，不可重试就不给", async () => {
+    // 可重试：有按钮，点了会回调
+    let hits = 0;
+    const retryable = WB.ui.errorFrom(
+      { message: "网络断了", retryable: true },
+      () => { hits += 1; },
+      "读不到任务"
+    );
+    assert.strictEqual(retryable.getAttribute("role"), "alert", "错误块没有 role=alert");
+    const btn = retryable.querySelector("button");
+    assert.ok(btn, "可重试的错误没有重试按钮");
+    btn.click();
+    assert.strictEqual(hits, 1, "重试按钮没触发回调");
+    assert.ok(retryable.textContent.indexOf("网络断了") >= 0, "错误原文丢了");
+
+    // 不可重试：不给按钮（点了也白点，还会让人以为是网络问题）
+    const fatal = WB.ui.errorFrom(
+      { message: "接口地址没填", retryable: false },
+      () => { hits += 1; },
+      "读不到任务"
+    );
+    assert.strictEqual(fatal.querySelectorAll("button").length, 0,
+      "不可重试的错误也长了重试按钮");
+    assert.ok(fatal.textContent.indexOf("接口地址没填") >= 0, "不可重试的错误文案丢了");
+  });
+
+  await check("任务中心空态：给按钮，不让人去点右下角", async () => {
+    const realRpc = WB.rpc;
+    WB.rpc = function (method, params, opts) {
+      if (method === "job.list") return Promise.resolve([]);
+      return realRpc.call(WB, method, params, opts);
+    };
+    try {
+      Array.prototype.slice.call(window.document.querySelectorAll(".modal__x")).forEach((b) => b.click());
+      await tick(60);
+      // 先把前面检查可能留下的弹窗全关掉，否则拿到的是旧的那个。
+      Array.prototype.slice.call(window.document.querySelectorAll(".modal__x")).forEach((b) => b.click());
+      await tick(80);
+      window.document.getElementById("status-jobs").click();
+      // 按标题挑，不按位置挑：前面几项检查可能还留着别的弹窗，
+      // `.modal .modal__body` 拿到的是 DOM 里第一个，未必是刚开的这个。
+      const dialogs = [...window.document.querySelectorAll(".modal")];
+      const target = dialogs.find((d) => {
+        const head = d.querySelector(".modal__head");
+        return head && head.textContent.indexOf("任务中心") >= 0;
+      });
+      assert.ok(target, "任务中心没打开（现存弹窗 " + dialogs.length + " 个）");
+      const body = target.querySelector(".modal__body");
+      // 等的是"填充完成"，不是"有子节点"：.modal__body 里一创建就有一个空的
+      // div.col（那是 openJobsModal 传进去的容器本身），children.length > 0
+      // 在 job.list 回来之前就已经成立，判据会抢跑读到空容器。
+      await until(() => body.textContent.trim().length > 0, "任务中心填充完成");
+      const text = body.textContent;
+      assert.ok(text.indexOf("还没有任务") >= 0,
+        "空态文案不对：[" + text.slice(0, 120) + "] html=" + body.innerHTML.slice(0, 400));
+      assert.ok(text.indexOf("右下角") < 0, "空态还在让人去点右下角（那里没有按钮）");
+      const demo = [...body.querySelectorAll("button")].find((b) => b.textContent.indexOf("演示任务") >= 0);
+      assert.ok(demo, "空态里没有「跑一个演示任务」按钮");
+    } finally {
+      WB.rpc = realRpc;
+      Array.prototype.slice.call(window.document.querySelectorAll(".modal__x")).forEach((b) => b.click());
+      await tick(60);
+    }
+  });
+
+  await check("弹窗：Tab 在内部循环，关闭后焦点还给原处", async () => {
+    const opener = window.document.getElementById("status-jobs");
+    opener.focus();
+    await tick(40);
+    const dlg = WB.ui.modal({
+      title: "焦点陷阱自检",
+      body: WB.ui.h("p", { text: "两个按钮之间循环" }),
+      footer: [
+        WB.ui.h("button", { class: "btn", type: "button", text: "甲" }),
+        WB.ui.h("button", { class: "btn btn--primary", type: "button", text: "乙" })
+      ]
+    });
+    await tick(60);
+    const panel = window.document.querySelector(".modal__panel");
+    assert.ok(panel, "弹窗没挂出来");
+    assert.strictEqual(panel.getAttribute("tabindex"), "-1", "panel 没有 tabindex=-1，焦点落不进去");
+    assert.ok(panel.contains(window.document.activeElement) || window.document.activeElement === panel,
+      "打开弹窗后焦点还在页面别处");
+
+    // 焦点落在最后一个可聚焦控件上再按 Tab，必须回到第一个。
+    //
+    // jsdom 里 offsetParent 恒为 null，而 focusables() 用 offsetParent 过滤
+    // "看得见"的控件（那条规则在真浏览器里是对的：display:none 的控件不该进循环）。
+    // 所以在 jsdom 里它会过滤掉全部控件、走"没有可聚焦控件"那一支，把焦点留在 panel。
+    // 这不是缺陷，是 jsdom 没有布局。判据因此断**不变量**：焦点必须还在 panel 里，
+    // 而且绝不能跑到遮罩后面 —— 那才是这一条真正要守的东西。
+    const focusables = [...panel.querySelectorAll("button")];
+    assert.ok(focusables.length >= 3, "弹窗里的可聚焦控件太少：" + focusables.length);
+    focusables[focusables.length - 1].focus();
+    const ev = new window.KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true });
+    window.document.dispatchEvent(ev);
+    await tick(40);
+    const active = window.document.activeElement;
+    assert.ok(active === panel || panel.contains(active),
+      "按 Tab 后焦点跑到弹窗外面了（role=dialog aria-modal 是空承诺）");
+
+    dlg.close();
+    await tick(60);
+    assert.strictEqual(window.document.activeElement, opener,
+      "关闭弹窗后焦点没有还给打开它的那个按钮");
+  });
+
+  await check("三态：切页时上一页的 destroy 真的跑了", async () => {
+    // 用一个临时路由验证机制本身：注册 → 进入 → 离开，destroy 必须被调用一次
+    let destroyed = 0;
+    WB.router.define("_tristate_probe", {
+      title: "探针",
+      render: function () { return WB.ui.h("div", { class: "page", text: "探针" }); },
+      destroy: function () { destroyed += 1; }
+    });
+    WB.router.go("_tristate_probe");
+    await tick(120);
+    WB.router.go("library");
+    await tick(120);
+    assert.strictEqual(destroyed, 1, "离开页面时 destroy 没被调用（或调用了多次）：" + destroyed);
+  });
+
+  await check("三态：destroy 抛异常不阻断路由", async () => {
+    WB.router.define("_tristate_boom", {
+      title: "炸的探针",
+      render: function () { return WB.ui.h("div", { class: "page", text: "炸的探针" }); },
+      destroy: function () { throw new Error("清理失败"); }
+    });
+    WB.router.go("_tristate_boom");
+    await tick(120);
+    WB.router.go("library");
+    await tick(160);
+    assert.strictEqual(WB.router.current().route, "library",
+      "上一页 destroy 抛异常把路由卡住了（用户点左栏没反应）");
+    assert.strictEqual($("#page-title").textContent.trim(), "素材库", "没落到素材库");
+  });
+
+  await check("字幕页：Ctrl+F 开的是批量替换，不是全局搜索", async () => {
+    WB.router.go("subtitles");
+    await tick(400);
+    const search = window.document.getElementById("global-search");
+    search.blur();
+    const view = $("#view");
+    assert.ok(view, "字幕页没渲染");
+    // 字幕页的 Ctrl+F 监听挂在列表滚动容器上（onKeyDown 是列表的 handler），
+    // 事件从那里冒泡到 document —— 这正是真实路径：焦点在列表里，按 Ctrl+F。
+    const listScroll = window.document.getElementById("sub-scroll");
+    assert.ok(listScroll, "字幕页没有列表容器，没法复现键盘路径");
+    const ev = new window.KeyboardEvent("keydown", {
+      key: "f", ctrlKey: true, bubbles: true, cancelable: true
+    });
+    listScroll.dispatchEvent(ev);
+    await tick(120);
+    assert.strictEqual(ev.defaultPrevented, true,
+      "字幕页的 Ctrl+F 没有被页面自己拦下（全局搜索会把它吃掉）");
+    assert.notStrictEqual(window.document.activeElement, search,
+      "在字幕页按 Ctrl+F，焦点被全局搜索抢走了（替换框根本没开）");
   });
 
   dom.window.close();

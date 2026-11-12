@@ -121,6 +121,7 @@
       max_comment_chars: 900,
       disclose_ai: true,
       disclosure_text: "本条总结由 AI 依据视频字幕生成。",
+      // 摘要字段已下线（2026-11-07）：界面上没有摘要输入框，键留着只为兼容老配置
       max_summary_chars: 400,
       auto_comment: true
     }
@@ -137,6 +138,9 @@
     log_dir: "C:\Users\demo\AppData\Roaming\VideoWorkbench\logs",
     log_file: "C:\Users\demo\AppData\Roaming\VideoWorkbench\logs\wb-20261030.log",
     uptime: 12.4,
+    // 素材盘剩余空间。真后端由 infra/files.py 的 disk_usage() 现算，探测失败给 null；
+    // 演示态必须也有一组具体值——否则截图与真机长得不一样，那一格会被读成缺陷。
+    disk: { free_bytes: 482344960000, total_bytes: 1024209543168 },
     // 演示数据按"装好了"给：缺依赖是状态提示，不该混进样张里干扰判断。
     deps: { ffmpeg: true, yt_dlp: true, faster_whisper: true },
     // 截图默认不弹向导：向导另有 #/onboard 路由可单独拍
@@ -181,6 +185,7 @@
     {
       id: "p_demo_1",
       title: "【硬核】三十分钟讲透注意力机制",
+      source_kind: "bilibili",
       up_name: "示例UP",
       bvid: "BV1xx411c7mD",
       source_url: "https://www.bilibili.com/video/BV1xx411c7mD",
@@ -201,6 +206,7 @@
     {
       id: "p_demo_2",
       title: "线性代数期末速通（第一讲）",
+      source_kind: "bilibili",
       up_name: "示例UP",
       bvid: "BV1yy411c7mE",
       source_url: "https://www.bilibili.com/video/BV1yy411c7mE",
@@ -221,6 +227,7 @@
     {
       id: "p_demo_3",
       title: "本地素材：讲座录像 2026-10-27.mp4",
+      source_kind: "local",
       up_name: "本地文件",
       bvid: "",
       source_url: "",
@@ -241,6 +248,7 @@
     {
       id: "p_demo_4",
       title: "【第三讲】残差连接为什么好用",
+      source_kind: "bilibili",
       up_name: "示例UP",
       bvid: "BV1zz411c7mF",
       source_url: "https://www.bilibili.com/video/BV1zz411c7mF",
@@ -736,7 +744,6 @@
       bvid: proj.bvid || "",
       aid: proj.aid || 0,
       title: title,
-      summary: "一句话摘要。",
       // 真库里 content 是 Delta 的 JSON 字符串，不是数组：mock 存成数组会让
       // mockPlain 解析失败 → 门禁判「正文是空的」，界面上就变成一句谎话。
       content: '[{"insert":"这一段是已经发出去的正文。"}]',
@@ -780,7 +787,7 @@
     var text = mockPlain(row.content);
     return {
       id: row.id, project_id: row.project_id, bvid: row.bvid, aid: row.aid,
-      title: row.title, summary: row.summary, content: row.content,
+      title: row.title, content: row.content,
       status: row.status, created_at: row.created_at,
       updated_at: row.updated_at || row.created_at,
       note_id: row.note_id || "",
@@ -789,7 +796,6 @@
       error: row.error || "",
       content_text: text, chars: mockChars(text),
       title_chars: Array.from(String(row.title || "")).length,
-      summary_chars: Array.from(String(row.summary || "")).length,
       project_title: (projectById(row.project_id) || {}).title || "",
       up_name: (projectById(row.project_id) || {}).up_name || ""
     };
@@ -797,6 +803,18 @@
 
   var GATE_INTERVAL = 60;
   var NOTE_SEQ = 0;
+
+  function mockVideo(project) {
+    project = project || {};
+    var aid = 0;
+    try { aid = Number(project.publish_aid || project.aid || 0) || 0; } catch (err) { aid = 0; }
+    return {
+      bvid: String(project.publish_bvid || project.bvid || ""),
+      aid: aid,
+      source_kind: String(project.source_kind || ""),
+      bound: !!(project.publish_bvid || project.publish_aid)
+    };
+  }
   // 演示环境里当成「扫码登录过」：真后端读的是本地登录态（service.py 里 _gateway.is_logged_in），
   // mock 没有登录流程，写死成已登录才走得到「三关全绿」那一步。
   var MOCK_LOGGED_IN = true;
@@ -805,19 +823,21 @@
   function mockGates(draft, project, note, opts) {
     var o = opts || {};
     var title = String(draft.title || "");
-    var summary = String(draft.summary || "");
     var body = String(draft.content_text || "").trim();
     var items = [
       { text: "标题 " + Array.from(title).length + " / 80 字", ok: !!title && Array.from(title).length <= 80 },
-      { text: "摘要 " + Array.from(summary).length + " / 400 字", ok: Array.from(summary).length <= 400 },
       { text: "正文 " + mockChars(body) + " 字", ok: !!body },
-      { text: "已阅读并确认标题/摘要/正文", ok: !!o.confirmed }
+      { text: "已阅读并确认标题与正文", ok: !!o.confirmed }
     ];
-    var contentStatus = !title || !body ? "blocked" : (items[0].ok && items[1].ok ? (o.confirmed ? "ok" : "todo") : "blocked");
+    var contentStatus = !title || !body ? "blocked" : (items[0].ok ? (o.confirmed ? "ok" : "todo") : "blocked");
 
-    var bvid = (project && project.bvid) || (note && note.bvid) || "";
+    var bvid = (project && (project.publish_bvid || project.bvid)) ||
+      (note && note.bvid) || "";
+    var aid = (project && (project.publish_aid || project.aid)) ||
+      (note && note.aid) || draft.aid || null;
     var accountItems = [
       { text: "视频 BV 号 " + (bvid || "（没有）"), ok: !!bvid },
+      { text: aid ? "视频 aid（av 号）" + aid : "视频 aid（av 号）：库里没有，发布时自动补", ok: !!aid },
       { text: "草稿指向的是同一个视频", ok: !!bvid },
       { text: "登录状态：" + (o.loggedIn === false ? "未登录" : o.loggedIn ? "已登录" : "发布时再确认"), ok: o.loggedIn !== false }
     ];
@@ -831,13 +851,15 @@
 
     return {
       ready: contentStatus === "ok" && accountStatus === "ok" && paceStatus === "ok",
-      limits: { summary: 400, interval: GATE_INTERVAL },
+      limits: { title: 80 },
       gates: [
         { id: "content", label: "内容确认", status: contentStatus,
           reason: contentStatus === "blocked" ? "标题或正文是空的" : (contentStatus === "todo" ? "发布前要勾一下「我已阅读并确认」" : ""),
           items: items },
         { id: "account", label: "账号与视频", status: accountStatus,
-          reason: accountStatus === "blocked" ? "这个项目没有 BV 号，发不了笔记" : (accountStatus === "todo" ? "发布时会再核一次登录态与视频可访问性" : ""),
+          reason: accountStatus === "blocked"
+            ? "这个项目没有 BV 号，发不了笔记：在发布卡「视频号」里填 BV 号或 av 号，保存草稿后生效"
+            : (accountStatus === "todo" ? "发布时会再核一次登录态与视频可访问性" : ""),
           items: accountItems },
         { id: "pace", label: "频率与重复", status: paceStatus,
           reason: paceStatus === "ok" ? "" : "正文是空的",
@@ -872,7 +894,9 @@
       });
       lines.push("");
     }
-    if (content.caution) lines.push("注意：" + content.caution);
+    // 正文里只放总结本体 + 一行 AI 声明。caution（「素材为机器转录…」那类注意事项）
+    // 和 comment_short（评论区短版）都不进来：前者是写给作者的自查清单，
+    // 后者是另一个发布位的内容，混进正文等于把内部话术发给读者。
     lines.push("（本总结由 AI 依据视频字幕生成，发布前请自己过一遍）");
     var markdown = lines.join("\n");
     var text = markdown
@@ -883,17 +907,16 @@
       project_id: projectId,
       project_title: project.title,
       title: project.title,
-      summary: content.comment_short || content.one_line || "",
       content: mockDelta(text),
       content_text: text + "\n",
       markdown: markdown,
       chars: mockChars(text),
       title_chars: Array.from(project.title).length,
-      summary_chars: Array.from(content.comment_short || content.one_line || "").length,
-      limits: { title: 80, summary: 400 },
+      limits: { title: 80 },
       warnings: [],
       summary_id: box.summary.id || "",
       version: box.summary.version || 1,
+      video: mockVideo(project),
       note: null
     };
   }
@@ -1227,7 +1250,8 @@
       case "app.info":
         return ok(INFO);
       case "app.bootstrap":
-        return ok({ info: INFO, settings: SETTINGS, library: listProjects("", 50, 0), jobs: JOBS,
+        return ok({ info: INFO, settings: SETTINGS,
+                    library: listProjects({ query: "", limit: 50, offset: 0 }), jobs: JOBS,
                     styles: STYLES.map(function (row) { return styleRow(row.config, row.builtin); }) });
       case "app.settings.get":
         return ok(SETTINGS);
@@ -1242,7 +1266,7 @@
         SETTINGS.ui.rail_collapsed = !!p.collapsed;
         return ok({ collapsed: !!p.collapsed });
       case "library.list":
-        return ok(listProjects(p.query || "", p.limit || 50, p.offset || 0));
+        return ok(listProjects(p));
       case "library.get":
         for (var i = 0; i < PROJECTS.length; i++) {
           if (PROJECTS[i].id === p.id) {
@@ -1668,32 +1692,49 @@
         if (!project) return fail("NOT_FOUND", "项目不存在");
         var built = mockPreview(p.project_id);
         if (!built) return fail("CONFLICT", "这个项目还没有总结，先去「总结」页出一版");
+        var bvInput = String(p.bvid || "").trim();
+        var aidInput = String(p.aid || "").trim();
+        if (bvInput || aidInput) {
+          var bvValue = bvInput.toUpperCase();
+          if (bvValue && !/^BV[0-9A-Za-z]{10}$/.test(bvValue)) {
+            return fail("VALIDATION", "BV 号格式不对：应形如 BV1xx411c7mD");
+          }
+          var aidValue = 0;
+          if (aidInput) {
+            var avText = aidInput.toLowerCase().indexOf("av") === 0 ? aidInput.slice(2) : aidInput;
+            if (!/^\d+$/.test(avText) || Number(avText) <= 0) {
+              return fail("VALIDATION", "AV 号格式不对：应形如 av123456");
+            }
+            aidValue = Number(avText);
+          }
+          project.publish_bvid = bvValue || project.publish_bvid ||
+            (aidValue ? "BVmock" + String(1000000 + aidValue).slice(-6) : "");
+          project.publish_aid = aidValue || project.publish_aid || project.aid || 0;
+        }
         var target = null;
         DRAFTS.forEach(function (row) {
           if (p.note_pk ? row.id === p.note_pk : row.project_id === p.project_id) target = row;
         });
         var title = String(p.title || built.title).trim();
-        var summaryText = String(p.summary || built.summary).trim();
         var content = String(p.content || built.content);
         var plain = mockPlain(content);
         if (!title) return fail("VALIDATION", "标题不能为空");
         if (!plain.trim()) return fail("VALIDATION", "正文不能为空，先给这个项目出一版总结");
         if (Array.from(title).length > 80) return fail("VALIDATION", "标题超过 80 字");
-        if (Array.from(summaryText).length > 400) return fail("VALIDATION", "摘要超过 400 字");
         if (target) {
           target.title = title;
-          target.summary = summaryText;
           target.content = content;
+          target.bvid = project.publish_bvid || project.bvid || "";
+          target.aid = project.publish_aid || project.aid || target.aid;
         } else {
           DRAFT_SEQ += 1;
           target = {
             id: "draft_mock_" + DRAFT_SEQ,
             project_id: p.project_id,
-            bvid: project.bvid || "",
-            aid: 1000 + DRAFT_SEQ,
+            bvid: project.publish_bvid || project.bvid || "",
+            aid: project.publish_aid || project.aid || (1000 + DRAFT_SEQ),
             note_id: null,
             title: title,
-            summary: summaryText,
             content: content,
             status: "draft",
             created_at: new Date().toISOString().slice(0, 16).replace("T", " "),
@@ -1706,6 +1747,7 @@
           note: mockDraftView(target),
           draft: built,
           warnings: [],
+          video: mockVideo(project),
           gates: mockGates(mockDraftView(target), project, target, { confirmed: true })
         });
       }
@@ -1716,16 +1758,18 @@
             if ((row.status || "draft") !== "draft") return false;
             return !p.project_id || row.project_id === p.project_id;
           }).map(mockDraftView),
-          limits: { title: 80, summary: 400 }
+          limits: { title: 80 }
         });
       case "publish.get": {
         var hit = null;
         DRAFTS.forEach(function (row) { if (row.id === p.id) hit = row; });
         if (!hit) return fail("NOT_FOUND", "草稿不存在");
+        var hitProject = projectById(hit.project_id) || {};
         return ok({
           note: mockDraftView(hit),
-          limits: { title: 80, summary: 400 },
-          gates: mockGates(mockDraftView(hit), projectById(hit.project_id), hit, {
+          limits: { title: 80 },
+          video: mockVideo(hitProject),
+          gates: mockGates(mockDraftView(hit), hitProject, hit, {
             confirmed: !!p.confirmed,
             loggedIn: MOCK_LOGGED_IN
           })
@@ -1739,8 +1783,8 @@
         if (!fresh) return fail("CONFLICT", "这个项目还没有总结，重新生成也没有素材");
         var merged = JSON.parse(JSON.stringify(fresh));
         if (p.part !== "all") {
-          merged.title = p.part === "summary" ? hit2.title : fresh.title;
-          merged.summary = p.part === "title" ? hit2.summary : fresh.summary;
+          // 只重算标题：正文是用户可能改过的东西，摘要是已下线的字段
+          merged.title = p.part === "title" ? fresh.title : hit2.title;
           merged.content = hit2.content;
           merged.content_text = mockPlain(hit2.content);
           merged.chars = mockChars(merged.content_text);
@@ -1748,7 +1792,7 @@
         merged.note = mockDraftView(hit2);
         return ok({
           draft: merged,
-          part: p.part || "summary",
+          part: p.part || "title",
           gates: mockGates(merged, projectById(hit2.project_id), hit2, {})
         });
       }
@@ -2397,6 +2441,16 @@
         }, 400);
         return ok({ job: MERGE_JOB, merge_id: mergeId, output: MERGES[0].output_path, name: outName, count: pre.data.count });
       }
+      case "merge.reveal_output": {
+        var mergeRow = null;
+        for (var mi = 0; mi < MERGES.length; mi += 1) {
+          if (MERGES[mi].id === p.merge_id) mergeRow = MERGES[mi];
+        }
+        if (!mergeRow) return fail("NOT_FOUND", "找不到这次合并记录", String(p.merge_id || ""));
+        var outPath = String(mergeRow.output_path || "");
+        var folder = outPath.replace(/[\\/][^\\/]*$/, "");
+        return ok({ path: folder });
+      }
       case "merge.list": {
         return ok({
           items: MERGES.map(function (row) {
@@ -2618,27 +2672,102 @@
       case "fs.reveal":
         return ok({ path: p.path });
       case "fs.pick":
-        return ok({ path: "C:\\Users\\demo\\AppData\\Roaming\\VideoWorkbench\\media" });
+        // 选文件夹给一个像样的外部目录：mock 里也要能演示「输出目录换成素材盘」。
+        // 选文件仍给媒体库路径（合并页「添加本地文件」走这条路）。
+        return ok({
+          path: String(p.kind || "").toLowerCase() === "dir"
+            ? "C:\\Users\\demo\\Videos\\merge_out"
+            : "C:\\Users\\demo\\AppData\\Roaming\\VideoWorkbench\\media"
+        });
       default:
         return fail("NOT_FOUND", "未知接口：" + method);
     }
   }
 
-  function listProjects(query, limit, offset) {
-    var q = String(query || "").trim().toLowerCase();
-    var rows = PROJECTS.filter(function (row) {
+  var MOCK_STAGE_ORDER = [
+    "new", "downloaded", "subtitle", "transcribed",
+    "summarized", "clipped", "merged", "published"
+  ];
+  var MOCK_STAGE_LABELS = {
+    new: "待转录",
+    downloaded: "已下载",
+    subtitle: "有字幕",
+    transcribed: "已转录",
+    summarized: "已总结",
+    clipped: "已切片",
+    merged: "已合并",
+    published: "已发布"
+  };
+
+  function listProjects(params) {
+    params = params || {};
+    var q = String(params.query || "").trim().toLowerCase();
+    var stage = String(params.stage || "");
+    var collection = String(params.collection || "");
+    var group = String(params.group || "");
+    var includeArchived = !!params.include_archived;
+    var limit = Math.max(1, Math.min(Number(params.limit) || 50, 200));
+    var offset = Math.max(0, Number(params.offset) || 0);
+
+    function matchesQuery(row) {
       if (!q) return true;
       return (
-        String(row.title).toLowerCase().indexOf(q) >= 0 ||
-        String(row.up_name).toLowerCase().indexOf(q) >= 0 ||
-        String(row.bvid).toLowerCase().indexOf(q) >= 0
+        String(row.title || "").toLowerCase().indexOf(q) >= 0 ||
+        String(row.up_name || "").toLowerCase().indexOf(q) >= 0 ||
+        String(row.bvid || "").toLowerCase().indexOf(q) >= 0 ||
+        String(row.collection_title || "").toLowerCase().indexOf(q) >= 0
       );
+    }
+
+    function matchesSource(row) {
+      var title = String(row.collection_title || "");
+      if (collection) return title === collection;
+      if (group === "local") return !title && row.source_kind === "local";
+      if (group === "unassigned") return !title && row.source_kind !== "local" && !!row.bvid;
+      if (group === "other") return !title && row.source_kind !== "local" && !row.bvid;
+      return true;
+    }
+
+    var sourceRows = PROJECTS.filter(function (row) {
+      if (!includeArchived && row.archived_at) return false;
+      return matchesSource(row) && matchesQuery(row);
     });
+
+    var counts = {};
+    sourceRows.forEach(function (row) {
+      counts[row.stage || ""] = (counts[row.stage || ""] || 0) + 1;
+    });
+    var facets = MOCK_STAGE_ORDER.map(function (key) {
+      return { key: key, label: MOCK_STAGE_LABELS[key], count: counts[key] || 0 };
+    });
+    Object.keys(counts).forEach(function (key) {
+      if (MOCK_STAGE_ORDER.indexOf(key) < 0) {
+        facets.push({ key: key, label: key, count: counts[key] });
+      }
+    });
+
+    var rows = sourceRows.filter(function (row) {
+      return !stage || row.stage === stage;
+    });
+    rows = rows.slice().sort(function (a, b) {
+      if (params.sort === "title") {
+        return String(a.title || "").localeCompare(String(b.title || ""), "zh-CN");
+      }
+      if (params.sort === "collection_index") {
+        return (Number(a.collection_index) || 0) - (Number(b.collection_index) || 0)
+          || String(a.created_at || "").localeCompare(String(b.created_at || ""));
+      }
+      return String(b.created_at || "").localeCompare(String(a.created_at || ""));
+    });
+
     return {
       items: rows.slice(offset, offset + limit),
       total: rows.length,
       limit: limit,
-      offset: offset
+      offset: offset,
+      facets: facets,
+      stage_labels: MOCK_STAGE_LABELS,
+      archived_total: 0
     };
   }
 

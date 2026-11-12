@@ -72,6 +72,8 @@
     return null;
   }
 
+  // chars 仍然导出在 _internals 里（前端用例拿它算字数），所以别删——
+  // 删了会让页面在加载期 ReferenceError，整页白屏。
   function chars(text) {
     return String(text || "").replace(/\s+/g, "").length;
   }
@@ -280,13 +282,20 @@
       state.versions = [];
       return Promise.resolve(null);
     }
+    state.loading = true;
     return call("summary.get", { id: state.projectId }).then(function (data) {
+      state.loading = false;
       state.found = !!(data && data.found);
       state.summary = (data && data.summary) || null;
       state.versions = (data && data.versions) || [];
       state.totals = (data && data.totals) || null;
       adoptRole(state.summary && state.summary.role);
       return state.summary;
+    }).catch(function (err) {
+      // 不清 loading 就会永远停在"读取中"——错误条在下面照样画得出来，
+      // 但正文区会一直是转圈，用户以为还没读完。
+      state.loading = false;
+      throw err;
     });
   }
 
@@ -295,12 +304,19 @@
   function pollDelay(attempts) { return attempts > POLL_LIMIT ? SLOW_MS : POLL_MS; }
   function pollGaveUp(attempts) { return attempts > HARD_LIMIT; }
 
+  // 离开页面时把在飞的那条轮询作废：以前只有 state.projectId 变了才会自己停，
+  // 而 destroy 之后 DOM 已经不在，轮询还会每 1.2 秒往 #sum-note 写一次进度。
+  var pollToken = 0;
+
   function pollJob(jobId) {
     var attempts = 0;
+    var myToken = pollToken;
     return new Promise(function (resolve, reject) {
       function tick() {
+        if (myToken !== pollToken) { resolve(null); return; }
         attempts += 1;
         call("job.get", { id: jobId }).then(function (job) {
+          if (myToken !== pollToken) { resolve(null); return; }
           if (!job) { reject(new Error("任务不见了")); return; }
           if (job.status === "succeeded") { resolve(job); return; }
           if (job.status === "failed" || job.status === "canceled") {
@@ -907,6 +923,11 @@
 
   function bodyCard() {
     var data = (state.summary && state.summary.content) || {};
+    // 读取中：不能先画「还没有总结」——那句话是结论，而此刻我们还没有结论。
+    // 首屏一进来就闪一下"还没有总结"，用户会以为生成的东西丢了。
+    if (state.loading) {
+      return ui.h("div", { class: "sum-card" }, [ui.loading("正在读取这一条的总结…")]);
+    }
     if (!state.found) {
       return ui.h("div", { class: "sum-card" }, [
         ui.h("div", { class: "idx", text: "NO DOC" }),
@@ -956,23 +977,9 @@
     var caution = String(data.caution || "");
     if (caution) section("注意", [ui.h("p", { class: "sum-tx", text: caution })]);
 
-    var short = String(data.comment_short || "");
-    if (short) {
-      var box = ui.h("div", { class: "sum-short" });
-      box.appendChild(ui.h("p", { class: "sum-short__text", text: short }));
-      box.appendChild(ui.h("div", { class: "row row--end" }, [
-        ui.h("span", { class: "muted", text: chars(short) + " 字" }),
-        ui.h("button", {
-          class: "btn btn--ghost btn--sm",
-          text: "复制",
-          onclick: function () {
-            if (navigator.clipboard) navigator.clipboard.writeText(short);
-            WB.toast("复制了");
-          }
-        })
-      ]));
-      section("评论区短版", [box]);
-    }
+    // 「评论区短版」这一节 2026-11-07 下线：它和发布卡原来的「摘要」是同一段文字
+    // （摘要默认就取 comment_short），两处显示同一份 268 字只会让人以为有两版。
+    // 数据还在（模型照旧产出 comment_short），只是不再渲染——要恢复就把这一节加回来。
 
     var ver = (state.summary && state.summary.version) || 1;
     return ui.h("div", { class: "sum-card", id: "sum-body" }, [
@@ -1330,6 +1337,16 @@
     crumb: "结构化笔记与版本",
     icon: "note",
     nav: true,
-    render: render
+    render: render,
+    // 轮询、事件订阅、发布卡都挂在全局对象上：不在这里收，离开页面后
+    // 它们还会往已经不存在的 DOM 上写。
+    destroy: function () {
+      // 作废在飞的轮询：自增即让上一轮 tick 在下一个检查点退出。
+      pollToken += 1;
+      // 发布卡挂在 summary 的两个容器里，容器随页面一起没了，它自己的
+      // 缓存与监听也要一起收，否则下次进页面拿到的还是上一条视频的草稿。
+      var publish = WB.pages && WB.pages.publish;
+      if (publish && publish.unmount) publish.unmount();
+    }
   });
 })();

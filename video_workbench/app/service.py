@@ -17,9 +17,9 @@ import csv
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
-import tempfile
 import threading
 import time
 from importlib.util import find_spec
@@ -31,7 +31,7 @@ from pydantic import BaseModel, Field, field_validator
 from video_workbench import APP_NAME, __version__
 from video_workbench.app.errors import ERROR_CODES, WBError
 from video_workbench.app.events import EventBus
-from video_workbench.app.jobs import JobContext, JobManager
+from video_workbench.app.jobs import JobContext, JobManager, exit_conflict_error
 from video_workbench.app.rpc import Router
 from video_workbench.config import (
     TRANSLATE_TARGETS,
@@ -70,7 +70,9 @@ from video_workbench.core.bili import default_gateway
 from video_workbench.core.downloader import BACKENDS
 from video_workbench.core.importer import import_videos
 from video_workbench.core.probe import make_thumbnail, probe_file
+from video_workbench.core.stages import STAGE_LABELS, STAGE_ORDER, stage_label
 from video_workbench.core.transcriber import format_srt, make_transcribe_handler
+from video_workbench.infra import cookies as cookies_mod
 from video_workbench.infra import languages
 from video_workbench.infra import log as log_mod
 from video_workbench.infra import models as models_mod
@@ -79,6 +81,7 @@ from video_workbench.infra.db import open_and_migrate, schema_version
 from video_workbench.infra.ffmpeg import FFmpeg, subtitle_filter
 from video_workbench.infra.files import (
     atomic_write_text,
+    disk_usage,
     ensure_free_space,
     is_within,
     sanitize_name,
@@ -86,7 +89,7 @@ from video_workbench.infra.files import (
 )
 from video_workbench.infra.llm import ChatClient, ChatError
 from video_workbench.infra.notecache import NoteCache
-from video_workbench.infra.repo import Repo, new_id
+from video_workbench.infra.repo import Repo, RepoClosed, new_id
 from video_workbench.workers.batch_worker import (
     BATCH_TYPE,
     CHILD_TYPE,
@@ -94,6 +97,22 @@ from video_workbench.workers.batch_worker import (
     make_batch_handler,
 )
 from video_workbench.workers.download_worker import make_download_handler
+
+
+def natural_key(text: str) -> tuple[tuple[int, str], ...]:
+    """自然序排序 key：连续数字段按数值比，而不是按字符比。
+
+    没有它，「第10讲」会排在「第2讲」前面（'1' < '2'），用户看到的是乱序目录。
+    返回的元素统一是 `(数字, 文本)` 二元组，保证不同段之间也能比较。
+    """
+    parts = re.split(r"(\d+)", str(text or ""))
+    return tuple((int(part), "") if part.isdigit() else (0, part.casefold()) for part in parts)
+
+
+# 删除/归档一次最多处理多少个项目。1000 条以上要用户先缩小筛选——
+# 一个 IN (...) 绑一千个参数是 SQLite 的常规上限，再往上没有现实意义。
+MAX_BATCH_PROJECTS = 1000
+
 
 # ============================================================ 参数模型
 #
@@ -134,10 +153,48 @@ class LogTailParams(BaseModel):
     lines: int = 200
 
 
+#: 左栏「来源」树的非合集分组键。合集走 collection_title 精确匹配，不在这里。
+SOURCE_GROUPS = ("local", "unassigned", "other")
+
+
 class ListParams(BaseModel):
     query: str = ""
     limit: int = 50
     offset: int = 0
+    # 空串 = 全部阶段。前端 chips 的"全部"传的就是空串。
+    stage: str = ""
+    # 排序白名单在 repo.SORTS；title 走自然序（service 层算）。
+    sort: str = "created_desc"
+    # 归档箱：默认不看归档，勾上才混进来。
+    include_archived: bool = False
+    # 左栏来源筛选：collection 是合集名（collection_title），group 是
+    # local / unassigned / other 之一。两者互斥，空串都表示不过滤。
+    collection: str = ""
+    group: str = ""
+
+
+class ArchiveParams(BaseModel):
+    ids: list[str] = Field(default_factory=list)
+    archived: bool = True
+
+
+class DeletePreviewParams(BaseModel):
+    # 二选一：给了 ids 就按 id；否则按 query/stage/来源现算。
+    ids: list[str] = Field(default_factory=list)
+    query: str = ""
+    stage: str = ""
+    collection: str = ""
+    group: str = ""
+
+
+class DeleteManyParams(BaseModel):
+    ids: list[str] = Field(default_factory=list)
+    query: str = ""
+    stage: str = ""
+    collection: str = ""
+    group: str = ""
+    # 必填：调用方必须先看过预览的数字，删除数量对不上就拒绝（防"看着 3 条删了 300 条"）。
+    expect_total: int
 
 
 class IdParams(BaseModel):
@@ -422,6 +479,10 @@ class PublishNoteParams(BaseModel):
     title: str = ""
     summary: str = ""
     content: str = ""
+    # 本地导入项目没有 bvid/aid：用户在发布卡手填的“视频号”。
+    # 空串表示不改动；只写 publish_bvid/publish_aid，不碰项目身份列。
+    bvid: str = ""
+    aid: str = ""
 
 
 class PublishListParams(BaseModel):
@@ -598,6 +659,16 @@ class MergeStartParams(BaseModel):
     fps: float = 0.0
 
 
+class MergeRevealOutputParams(BaseModel):
+    """打开某次合并的成片目录。
+
+    **只收 merge_id，不收路径。** 授权来源是库里的 `wb_merge.output_path`，
+    不是页面递上来的字符串——否则这个接口就成了「打开任意目录」的原语。
+    """
+
+    merge_id: str = ""
+
+
 class PeaksParams(BaseModel):
     project_id: str = ""
     refresh: bool = False
@@ -715,6 +786,10 @@ class WorkbenchService:
         # picker 由桌面层注入（需要 webview 窗口句柄才能弹系统对话框）。
         # 调试模式下为 None，相关接口直接报 UNSUPPORTED。
         self.picker = picker
+        # 用户从系统对话框亲手选过的目录（进程内）。merge.start 接受「允许根之外」
+        # 的输出目录只有这一条通道：选过才算数，页面递一个字符串过来不算。
+        # 只活在内存里——重启即清，与「重启恢复默认」的产品决策一致。
+        self._picked_dirs: list[str] = []
         self._cookie_file: str | None = None
 
         self.cfg = WorkbenchConfig.load(config_path)
@@ -900,6 +975,9 @@ class WorkbenchService:
         r.add("library.list", self.library_list, ListParams)
         r.add("library.get", self.library_get, IdParams)
         r.add("library.delete", self.library_delete, IdParams)
+        r.add("library.archive", self.library_archive, ArchiveParams)
+        r.add("library.delete_preview", self.library_delete_preview, DeletePreviewParams)
+        r.add("library.delete_many", self.library_delete_many, DeleteManyParams)
         r.add("style.list", self.style_list)
         r.add("style.get", self.style_get, StyleKeyParams)
         r.add("style.save", self.style_save, StyleSaveParams)
@@ -985,6 +1063,7 @@ class WorkbenchService:
         r.add("merge.preflight", self.merge_preflight, MergePreflightParams)
         r.add("merge.start", self.merge_start, MergeStartParams)
         r.add("merge.list", self.merge_list)
+        r.add("merge.reveal_output", self.merge_reveal_output, MergeRevealOutputParams)
         r.add("publish.preview", self.publish_preview, PublishPreviewParams)
         r.add("publish.note", self.publish_note, PublishNoteParams)
         r.add("publish.list", self.publish_list, PublishListParams)
@@ -1042,6 +1121,11 @@ class WorkbenchService:
             # 这里必须给一个能看见的地方：`info` / `--check` 的 json 里能看到，
             # 启动日志里同一条是 warning。空列表 = 干净，界面无需为此多画一栏。
             "foreign_keys": list(getattr(self.cfg, "foreign_keys", [])),
+            # 素材盘剩余空间：状态条那一格今天恒显示「磁盘 —」，因为从来没人给过数。
+            # 探测失败一律 None（盘拔了 / 网络盘断线 / 目录权限被改），界面画成
+            # 「磁盘 ?」——看得懂是「读不到」，不是「没空间」。绝不在这里抛：
+            # app.info 一挂，界面连"哪里出错"都显示不出来。
+            "disk": disk_usage(self.cfg.media_root),
             "deps": {
                 "ffmpeg": bool(shutil.which("ffmpeg") or self._ffmpeg_in_config_dir()),
                 "yt_dlp": find_spec("yt_dlp") is not None,
@@ -1059,7 +1143,7 @@ class WorkbenchService:
             "info": self.app_info(),
             "settings": self.cfg.public_view(),
             "library": self.library_list("", 50, 0),
-            "jobs": self.repo.job_list(limit=20),
+            "jobs": self.jobs.list(limit=20),
             "styles": self.style_list(),
         }
 
@@ -1151,15 +1235,127 @@ class WorkbenchService:
             )
         return row
 
-    def library_list(self, query: str = "", limit: int = 50, offset: int = 0) -> dict[str, Any]:
+    @staticmethod
+    def _library_source_keys(collection: str, group: str) -> tuple[str, str]:
+        """来源筛选参数只在这一处校验，列表与批量操作共用同一口径。"""
+        collection_key = str(collection or "")
+        group_key = str(group or "").strip()
+        if group_key and group_key not in SOURCE_GROUPS:
+            raise WBError("VALIDATION", f"不支持的来源分组：{group_key}")
+        if collection_key and group_key:
+            raise WBError("VALIDATION", "collection 与 group 只能二选一")
+        return collection_key, group_key
+
+    def _library_facets(
+        self,
+        query: str,
+        include_archived: bool,
+        collection: str = "",
+        group: str = "",
+    ) -> list[dict[str, Any]]:
+        """阶段计数（一次 GROUP BY），按 STAGE_ORDER 顺序；历史脏值追加在末尾。
+
+        facets 不带 stage 过滤——它回答"当前搜索/来源下每个阶段各有多少"，
+        先按阶段筛就只剩一个桶。stage=="" 时 sum(count)==total 是不变量。
+        """
+        counts = {
+            str(row["stage"] or ""): int(row["count"])
+            for row in self.repo.project_stage_counts(
+                query,
+                include_archived=include_archived,
+                collection=collection,
+                group=group,
+            )
+        }
+        facets: list[dict[str, Any]] = []
+        for key in STAGE_ORDER:
+            facets.append({"key": key, "label": stage_label(key), "count": counts.get(key, 0)})
+        known = set(STAGE_ORDER)
+        for key in sorted(counts):
+            if key in known:
+                continue
+            facets.append({"key": key, "label": stage_label(key), "count": counts[key]})
+        return facets
+
+    def library_list(
+        self,
+        query: str = "",
+        limit: int = 50,
+        offset: int = 0,
+        stage: str = "",
+        sort: str = "created_desc",
+        include_archived: bool = False,
+        collection: str = "",
+        group: str = "",
+    ) -> dict[str, Any]:
         limit = max(1, min(int(limit), 200))
         offset = max(0, int(offset))
-        items = [self._decorate(p) for p in self.repo.project_list(query, limit, offset)]
+        query_text = str(query or "")
+        stage_key = str(stage or "").strip()
+        sort_key = str(sort or "created_desc")
+        collection_key, group_key = self._library_source_keys(collection, group)
+
+        total = self.repo.project_count(
+            query_text,
+            stage=stage_key,
+            include_archived=include_archived,
+            collection=collection_key,
+            group=group_key,
+        )
+        if sort_key == "title":
+            # 自然序只能整段算：先拿轻量投影排序，再按排好的 id 取回整行（不是 N+1）。
+            projected = self.repo.project_title_rows(
+                query_text,
+                stage=stage_key,
+                include_archived=include_archived,
+                collection=collection_key,
+                group=group_key,
+            )
+            projected.sort(
+                key=lambda row: (natural_key(str(row.get("title") or "")), str(row.get("id") or ""))
+            )
+            page = projected[offset : offset + limit]
+            projects = self.repo.project_get_many([str(row["id"]) for row in page])
+        else:
+            projects = self.repo.project_list(
+                query_text,
+                limit,
+                offset,
+                stage=stage_key,
+                include_archived=include_archived,
+                sort=sort_key,
+                collection=collection_key,
+                group=group_key,
+            )
+        items = [self._decorate(p) for p in projects]
+
+        visible_total = self.repo.project_count(
+            query_text,
+            stage=stage_key,
+            include_archived=False,
+            collection=collection_key,
+            group=group_key,
+        )
+        all_total = self.repo.project_count(
+            query_text,
+            stage=stage_key,
+            include_archived=True,
+            collection=collection_key,
+            group=group_key,
+        )
         return {
             "items": items,
-            "total": self.repo.project_count(query),
+            "total": total,
             "limit": limit,
             "offset": offset,
+            "facets": self._library_facets(
+                query_text,
+                include_archived,
+                collection=collection_key,
+                group=group_key,
+            ),
+            "stage_labels": dict(STAGE_LABELS),
+            "archived_total": max(0, all_total - visible_total),
         }
 
     def library_get(self, id: str) -> dict[str, Any]:
@@ -1176,6 +1372,145 @@ class WorkbenchService:
         self.repo.project_delete(id)
         self.events.emit_now("library.changed", {"id": id, "op": "delete"})
         return {"id": id, "removed": True}
+
+    # ------------------------------------------------------- 素材库批量操作
+
+    def _library_target_ids(
+        self,
+        ids: list[str],
+        query: str,
+        stage: str,
+        collection: str = "",
+        group: str = "",
+    ) -> list[str]:
+        """批量操作的 id 集合：给了 ids 用它，否则按当前筛选现算（只算未归档的）。"""
+        collection_key, group_key = self._library_source_keys(collection, group)
+        wanted = [str(item) for item in (ids or [])]
+        if wanted:
+            return list(dict.fromkeys(wanted))
+        rows = self.repo.project_title_rows(
+            str(query or ""),
+            stage=str(stage or ""),
+            collection=collection_key,
+            group=group_key,
+        )
+        return [str(row["id"]) for row in rows]
+
+    def library_archive(self, ids: list[str] = [], archived: bool = True) -> dict[str, Any]:
+        """批量归档/取消归档。一次调用只发一次 `library.changed`。"""
+        wanted = [str(item) for item in (ids or [])]
+        if len(wanted) > MAX_BATCH_PROJECTS:
+            raise WBError("VALIDATION", f"一次最多归档 {MAX_BATCH_PROJECTS} 个项目")
+        result = self.repo.project_archive(wanted, bool(archived))
+        if result["changed"]:
+            skipped_ids = {str(item["id"]) for item in result["skipped"]}
+            self.events.emit_now(
+                "library.changed",
+                {
+                    "op": "archive",
+                    "archived": bool(archived),
+                    "ids": [pid for pid in dict.fromkeys(wanted) if pid not in skipped_ids],
+                },
+            )
+        return result
+
+    def library_delete_preview(
+        self,
+        ids: list[str] = [],
+        query: str = "",
+        stage: str = "",
+        collection: str = "",
+        group: str = "",
+    ) -> dict[str, Any]:
+        """删除前给用户看的数字：删几条、其中几条带草稿/切片/候选。"""
+        wanted = self._library_target_ids(ids, query, stage, collection, group)
+        projects = self.repo.project_get_many(wanted)
+        counts = self.repo.project_related_counts([str(p["id"]) for p in projects])
+        return {
+            "total": len(projects),
+            "with_draft": counts["with_draft"],
+            "with_clip": counts["with_clip"],
+            "with_candidate": counts["with_candidate"],
+            "sample_titles": [str(p.get("title") or "") for p in projects[:5]],
+        }
+
+    def _write_removed_snapshot(self, projects: list[dict[str, Any]]) -> Path:
+        """把要删项目连同三张关联表落一份 json，返回文件路径。
+
+        这是删除前的**唯一退路**：候选片的 start/end 与文案是用户手调过的，
+        重建要花模型钱。写到项目自己的目录下（`<root_dir>/_removed/`），
+        删库不删盘，所以文件还在用户看得见的地方。
+        """
+        root = ""
+        for project in projects:
+            candidate = str(project.get("root_dir") or "")
+            if candidate:
+                root = candidate
+                break
+        base = Path(root or self.cfg.media_root) / "_removed"
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        target = base / f"{stamp}.json"
+        index = 2
+        while target.exists():
+            target = base / f"{stamp}-{index}.json"
+            index += 1
+        ids = [str(p["id"]) for p in projects]
+        related = self.repo.project_related_rows(ids)
+        payload = {
+            "created_at": db_now_iso(),
+            "projects": projects,
+            "publish_note": related["publish_note"],
+            "clip": related["clip"],
+            "candidate": related["candidate"],
+        }
+        atomic_write_text(target, json.dumps(payload, ensure_ascii=False, indent=2, default=str))
+        return target
+
+    def library_delete_many(
+        self,
+        ids: list[str] = [],
+        query: str = "",
+        stage: str = "",
+        expect_total: int = 0,
+        collection: str = "",
+        group: str = "",
+    ) -> dict[str, Any]:
+        """批量删除：先对账、再留证、最后单事务删。
+
+        `expect_total` 是调用方在预览里看到的数字。对不上说明筛选结果在两次调用之间
+        变了（别的窗口刚导入/删除），这时**一条都不删**，让用户刷新后重看。
+        """
+        raw_ids = [str(item) for item in (ids or [])]
+        if len(raw_ids) > MAX_BATCH_PROJECTS:
+            raise WBError("VALIDATION", f"一次最多删除 {MAX_BATCH_PROJECTS} 个项目")
+        wanted = self._library_target_ids(raw_ids, query, stage, collection, group)
+        if len(wanted) > MAX_BATCH_PROJECTS:
+            raise WBError(
+                "VALIDATION",
+                f"筛选结果超过 {MAX_BATCH_PROJECTS} 条，请先缩小范围",
+                f"当前筛选命中 {len(wanted)} 条",
+            )
+        projects = self.repo.project_get_many(wanted)
+        existing = {str(p["id"]) for p in projects}
+        skipped = [{"id": pid, "reason": "项目不存在"} for pid in wanted if pid not in existing]
+        if len(projects) != int(expect_total):
+            raise WBError(
+                "CONFLICT",
+                f"要删除的项目数已变化（预览 {int(expect_total)}，现在 {len(projects)}），请刷新后重试",
+            )
+        if not projects:
+            return {"removed": 0, "skipped": skipped, "snapshot_path": ""}
+        snapshot = self._write_removed_snapshot(projects)
+        removed = self.repo.project_delete_many([str(p["id"]) for p in projects])
+        self.events.emit_now(
+            "library.changed",
+            {
+                "op": "delete",
+                "ids": [str(p["id"]) for p in projects],
+                "removed": removed,
+            },
+        )
+        return {"removed": removed, "skipped": skipped, "snapshot_path": str(snapshot)}
 
     def style_list(self) -> list[dict[str, Any]]:
         rows = self.repo.style_list()
@@ -1464,33 +1799,41 @@ class WorkbenchService:
 
     # ------------------------------------------------------- 下载 / 导入
 
+    def _cookie_path(self) -> str:
+        """导出的明文 Cookie 落点：缓存目录，不是系统临时目录。
+
+        以前写在 ``tempfile.gettempdir()`` 下、固定名 ``video-workbench-cookies.txt``，
+        两个问题：① 那是**全机器共用**的目录，任何本机进程都能读到 SESSDATA；
+        ② ``close()`` 从来不删它，docstring 承诺的"退出即失效"从没兑现
+        （实测 ``$TEMP/video-workbench-cookies.txt`` 715 B、7 个键全非空）。
+        现在落到 ``cache_root``（跟着配置走，隔离夹具能把它关在临时目录里），
+        写入走 ``infra/cookies.write_netscape``（原子替换 + chmod 0600），
+        退出时 ``close()`` 删掉。
+        """
+        return str(Path(self.cfg.cache_root) / "cookies.bili.txt")
+
     def _cookies(self) -> str | None:
         """把共用的登录态导成 Netscape cookie 文件，路径交给 yt-dlp。
 
         裸登录失败时 yt-dlp 还能下 480P，但"用户明明登录了却只能看 480P"
         是最容易被当成 bug 报上来的事，所以有 cookie 就一定带上。
-        文件写在临时目录、进程存活期间复用，退出即失效——不往用户家里多塞一份凭据。
+
+        **这是明文凭据**：只挑 B站 的键（``cookies_mod.BILI_COOKIE_KEYS``）、
+        权限 0600、超 6 小时重新导（SESSDATA 会滚）、进程退出删除。
         """
-        if self._cookie_file and os.path.isfile(self._cookie_file):
-            return self._cookie_file
+        path = self._cookie_path()
+        if os.path.isfile(path) and not cookies_mod.is_stale(path):
+            self._cookie_file = path
+            return path
         try:
-            jar = dict(self._gateway.client().cookies or {})
+            client = self._gateway.client()
         except WBError:
             return None
-        if not jar.get("SESSDATA"):
+        written = cookies_mod.export_from_client(client, path)
+        if written is None:
             return None
-        lines = ["# Netscape HTTP Cookie File", ""]
-        for name, value in jar.items():
-            if not value:
-                continue
-            lines.append(
-                "	".join([".bilibili.com", "TRUE", "/", "FALSE", "0", name, str(value)])
-            )
-        path = os.path.join(tempfile.gettempdir(), "video-workbench-cookies.txt")
-        with open(path, "w", encoding="utf-8", newline=chr(10)) as fh:
-            fh.write(chr(10).join(lines) + chr(10))
-        self._cookie_file = path
-        return path
+        self._cookie_file = str(written)
+        return self._cookie_file
 
     @staticmethod
     def _probe(path: str | os.PathLike[str]) -> Any:
@@ -3275,23 +3618,124 @@ class WorkbenchService:
             raise WBError("VALIDATION", "这版总结不属于当前项目")
         return record
 
-    def publish_preview(
-        self, project_id: str, summary_id: str = "", confirmed: bool = False
-    ) -> dict[str, Any]:
+    def _with_publish_video(self, project: dict[str, Any]) -> dict[str, Any]:
+        """把“发布用的视频号”叠加到项目副本上。
+
+        本地导入项目的 bvid/aid 是空的；publish_bvid/publish_aid 是用户在发布卡
+        手填的绑定。所有发布链路只看这个副本，不去改 wb_project.bvid/aid
+        （那两列是下载去重身份，project_find_by_bvid 靠它们认“同一集”）。
+        """
+        if not project:
+            return {}
+        out = dict(project)
+        out["bvid"] = str(project.get("publish_bvid") or project.get("bvid") or "")
+        raw_aid = project.get("publish_aid") or project.get("aid")
+        try:
+            out["aid"] = int(raw_aid) if raw_aid else None
+        except (TypeError, ValueError):
+            out["aid"] = None
+        return out
+
+    def _publish_project(self, project_id: str) -> dict[str, Any]:
         project = self.repo.project_get(project_id)
         if not project:
             raise WBError("NOT_FOUND", "项目不存在")
+        return self._with_publish_video(project)
+
+    def _publish_video_view(self, project: dict[str, Any]) -> dict[str, Any]:
+        project = project or {}
+        try:
+            aid = int(project.get("aid") or 0)
+        except (TypeError, ValueError):
+            aid = 0
+        return {
+            "bvid": str(project.get("bvid") or ""),
+            "aid": aid,
+            "source_kind": str(project.get("source_kind") or ""),
+            "bound": bool(project.get("publish_bvid") or project.get("publish_aid")),
+        }
+
+    def _bind_publish_video(
+        self, project: dict[str, Any], *, bvid: str, aid: str
+    ) -> dict[str, Any]:
+        """保存用户手填的 BV/AV 号。只写 publish_bvid/publish_aid。"""
+        raw_bv = str(bvid or "").strip()
+        raw_av = str(aid or "").strip()
+        if not raw_bv and not raw_av:
+            return project
+
+        bv = ""
+        av: int | None = None
+        if raw_bv:
+            kind, value, _ = resolver_mod.identify(raw_bv)
+            if kind != "bv":
+                raise WBError("VALIDATION", "BV 号格式不对：应形如 BV1xx411c7mD")
+            bv = value
+        if raw_av:
+            text = raw_av
+            if text.isdigit():
+                av = int(text)
+            else:
+                kind, value, _ = resolver_mod.identify(text)
+                if kind != "av":
+                    raise WBError("VALIDATION", "AV 号格式不对：应形如 av123456")
+                av = int(value)
+            if not av:
+                raise WBError("VALIDATION", "AV 号必须大于 0")
+
+        if bv and av:
+            try:
+                resolution = self._resolver.resolve(bv)
+            except WBError as exc:
+                raise WBError(
+                    "BILI_ERROR", f"核对视频号失败：{exc.message}", detail=exc.detail
+                ) from exc
+            items = list(getattr(resolution, "items", []) or [])
+            found = [int(item.aid) for item in items if getattr(item, "aid", None)]
+            if not found:
+                raise WBError("BILI_ERROR", "没查到这条视频的 av 号，检查 BV 号是否正确")
+            if av not in found:
+                raise WBError("VALIDATION", "BV 号与 AV 号不是同一个视频")
+        elif av is not None:
+            try:
+                resolution = self._resolver.resolve(f"av{av}")
+            except WBError as exc:
+                raise WBError(
+                    "BILI_ERROR", f"核对视频号失败：{exc.message}", detail=exc.detail
+                ) from exc
+            items = list(getattr(resolution, "items", []) or [])
+            bv = str(getattr(items[0], "bvid", "") or "") if items else ""
+            if not bv:
+                raise WBError("BILI_ERROR", "没查到这条视频的 BV 号，检查 av 号是否正确")
+
+        old_bv = str(project.get("publish_bvid") or "")
+        old_aid = project.get("publish_aid")
+        keep_aid = av
+        if bv and av is None and old_bv == bv and old_aid:
+            try:
+                keep_aid = int(old_aid)
+            except (TypeError, ValueError):
+                keep_aid = None
+        self.repo.project_set_publish_video(
+            str(project.get("id") or ""), bvid=bv or None, aid=keep_aid
+        )
+        return self._publish_project(str(project.get("id") or ""))
+
+    def publish_preview(
+        self, project_id: str, summary_id: str = "", confirmed: bool = False
+    ) -> dict[str, Any]:
+        project = self._publish_project(project_id)
         record = self._publish_content(project_id, summary_id)
         draft = publisher_core.build_draft(
             project,
             record.get("content") or {},
-            max_summary_chars=self.cfg.publish.max_summary_chars,
             disclose=self.cfg.publish.disclose_ai,
         )
         draft["summary_id"] = record.get("id", "")
         draft["version"] = record.get("version", 1)
         note_row = self.repo.publish_for_project(project_id)
         draft["note"] = publisher_core.row_view(note_row)
+        draft["video"] = self._publish_video_view(project)
         draft["gates"] = self._publish_gates(
             draft, project=project, note=note_row or {}, confirmed=confirmed
         )
@@ -3305,10 +3749,10 @@ class WorkbenchService:
         title: str = "",
         summary: str = "",
         content: str = "",
+        bvid: str = "",
+        aid: str = "",
     ) -> dict[str, Any]:
-        project = self.repo.project_get(project_id)
-        if not project:
-            raise WBError("NOT_FOUND", "项目不存在")
+        project = self._publish_project(project_id)
         if note_pk:
             # 草稿行是按 id 更新的。id 若属于另一个项目，这次「保存」会把那个项目的
             # 草稿标题/摘要/正文整份覆盖掉（D1：跨项目覆盖）。
@@ -3316,13 +3760,13 @@ class WorkbenchService:
             if target and str(target.get("project_id") or "") != str(project_id):
                 raise WBError("CONFLICT", "这份草稿属于另一个视频，不能在这里覆盖")
         record = self._publish_content(project_id, summary_id)
+        if str(bvid).strip() or str(aid).strip():
+            project = self._bind_publish_video(project, bvid=bvid, aid=aid)
         draft = publisher_core.build_draft(
             project,
             record.get("content") or {},
-            max_summary_chars=self.cfg.publish.max_summary_chars,
             disclose=self.cfg.publish.disclose_ai,
             title=title,
-            summary_text=summary,
         )
         # 用户手改过正文时以他的为准：Delta 是他能看到的最终形态，
         # 拿 Markdown 覆盖回去等于把他的编辑丢掉。
@@ -3336,7 +3780,7 @@ class WorkbenchService:
         row = self.repo.publish_note_upsert(
             project_id,
             bvid=str(project.get("bvid") or ""),
-            aid=project.get("aid"),
+            aid=self._publish_aid(project),
             title=draft["title"],
             summary=draft["summary"],
             content=use_content,
@@ -3348,6 +3792,7 @@ class WorkbenchService:
             "note": view,
             "draft": draft,
             "warnings": draft["warnings"],
+            "video": self._publish_video_view(project),
             "gates": self._publish_gates(view, project=project, note=row, confirmed=True),
         }
 
@@ -3382,17 +3827,36 @@ class WorkbenchService:
         row = self.repo.publish_get(id)
         if not row:
             raise WBError("NOT_FOUND", "草稿不存在")
-        project = self.repo.project_get(str(row.get("project_id", ""))) or {}
+        project = self._with_publish_video(
+            self.repo.project_get(str(row.get("project_id", ""))) or {}
+        )
         view = publisher_core.row_view(row)
         view["project_title"] = project.get("title", "")
         view["up_name"] = project.get("up_name", "")
         return {
             "note": view,
             "limits": self._publish_limits(),
+            "video": self._publish_video_view(project),
             "gates": self._publish_gates(view, project=project, note=row, confirmed=confirmed),
         }
 
     def publish_delete(self, id: str = "") -> dict[str, Any]:
+        """只删本地草稿行。
+
+        守卫只看一件事：**这条记录有没有真的发出去过**。发出去的笔记在 B站 上
+        还挂着，删掉本地这一行只会让界面再也找不到它（撤回也撤回不了），
+        所以已发布/已撤回的记录必须留着。状态是 failed 的照删 —— 那行本来就
+        只说明"发失败了"，没有对应的线上对象。
+        """
+        row = self.repo.publish_get(id) if id else None
+        if not row:
+            raise WBError("NOT_FOUND", "草稿不存在")
+        status = str(row.get("status") or "draft")
+        if status in ("published", "withdrawn"):
+            raise WBError(
+                "CONFLICT",
+                "这条已经发到 B站 了，本地记录不能删；要下架请先「撤回笔记」",
+            )
         removed = self.repo.publish_delete(id)
         if not removed:
             raise WBError("NOT_FOUND", "草稿不存在")
@@ -3425,7 +3889,9 @@ class WorkbenchService:
         if not confirmed:
             raise WBError("CONFLICT", "还没勾「我已阅读并确认」，这条不发布")
 
-        project = self.repo.project_get(str(row.get("project_id", ""))) or {}
+        project = self._with_publish_video(
+            self.repo.project_get(str(row.get("project_id", ""))) or {}
+        )
         view = publisher_core.row_view(row)
         gates = self._publish_gates(view, project=project, note=row, confirmed=True)
         if not gates.get("ready"):
@@ -3439,8 +3905,27 @@ class WorkbenchService:
                 detail=json.dumps(gates, ensure_ascii=False),
             )
 
-        if not row.get("aid"):
-            raise WBError("CONFLICT", "这条草稿没有 aid，定位不到视频")
+        # aid 缺了就地补：老草稿（2026-11-07 之前存的）这一列必然是空的，
+        # 而发布必须拿 aid 当 oid。补不到才报错，且报错里说清楚"哪个项目"。
+        aid = row.get("aid") or self._publish_aid(project)
+        if not aid:
+            raise WBError(
+                "CONFLICT",
+                "这个视频没有 aid（av 号），发不了笔记。"
+                "项目目录里也找不到 source.wb.json，重新下载这一集会把它补上。",
+            )
+        if aid != row.get("aid"):
+            # 顺手补回草稿行，下次发布不用再走一遍解析
+            self.repo.publish_note_upsert(
+                str(row.get("project_id") or ""),
+                bvid=str(row.get("bvid") or ""),
+                aid=aid,
+                title=str(row.get("title") or ""),
+                summary=str(row.get("summary") or ""),
+                content=str(row.get("content") or ""),
+                note_pk=str(row.get("id") or ""),
+            )
+            row = self.repo.publish_get(str(row.get("id") or "")) or row
 
         try:
             client = self._gateway.client()
@@ -3493,7 +3978,10 @@ class WorkbenchService:
         except WBError as exc:
             raise WBError(exc.code, f"登录态用不了：{exc.message}", detail=exc.detail) from exc
 
-        publisher_core.withdraw_note(client, aid=row.get("aid"), note_id=str(row["note_id"]))
+        aid = row.get("aid") or self._publish_aid(
+            self._with_publish_video(self.repo.project_get(str(row.get("project_id", ""))) or {})
+        )
+        publisher_core.withdraw_note(client, aid=aid, note_id=str(row["note_id"]))
         self.repo.publish_set_status(id, "withdrawn")
         self.events.emit_now("publish.updated", {"id": id, "status": "withdrawn"})
         return {
@@ -3502,40 +3990,46 @@ class WorkbenchService:
         }
 
     def publish_regenerate(self, id: str, part: str = "all") -> dict[str, Any]:
-        """按当前项目的最新总结重算标题/摘要（**不落库**）。
+        """按当前项目的最新总结重算标题与正文（**不落库**）。
 
-        用户点它通常是因为"AI 给的标题不满意，但正文我想留着"——所以默认只换
-        标题与摘要，正文仍然用存下来的那份，除非他明确要整份重来。
+        摘要字段已下线（2026-11-07），所以这里只剩两种用法：
+
+        - `part="title"`：用户对正文满意、只想换标题 —— 标题取最新的，
+          正文沿用库里那一份（他可能已经手改过）。
+        - `part="all"`（或其它值）：标题与正文都按最新总结重写。
         """
         row = self.repo.publish_get(id)
         if not row:
             raise WBError("NOT_FOUND", "草稿不存在")
-        project = self.repo.project_get(str(row.get("project_id", ""))) or {}
+        project = self._with_publish_video(
+            self.repo.project_get(str(row.get("project_id", ""))) or {}
+        )
         record = self.repo.summary_latest(str(row.get("project_id", "")))
         if not record:
             raise WBError("CONFLICT", "这个项目还没有总结，重新生成也没有素材")
         fresh = publisher_core.build_draft(
             project,
             record.get("content") or {},
-            max_summary_chars=self.cfg.publish.max_summary_chars,
             disclose=self.cfg.publish.disclose_ai,
         )
-        keep_content = str(row.get("content", "") or "")
+        # 库里那份可能还带着老版本写进去的注意事项（2026-11-07 之前落的行）。
+        # 读出来先洗一遍：否则「只换标题」会把那段又塞回预览，用户看着不对再点保存，
+        # 就等于把已经下线的字段偷偷复活了一次。
+        keep_content = publisher_core.strip_caution_lines(str(row.get("content", "") or ""))
         draft = fresh
-        if part != "all" and keep_content.strip():
-            # 只换指定的一小块，其余保留用户已经编辑过的版本
+        if part == "title" and keep_content.strip():
+            # 只换标题（拿最新总结的），正文保留用户已经编辑过的版本
             draft = dict(fresh)
-            draft["title"] = row.get("title") if part == "summary" else fresh["title"]
-            draft["summary"] = row.get("summary") if part == "title" else fresh["summary"]
+            draft["title"] = fresh["title"]
             text = publisher_core.plain_text(keep_content)
             draft["content"] = keep_content
             draft["content_text"] = text
             draft["chars"] = publisher_core.count_chars(text)
             draft["title_chars"] = len(str(draft["title"] or ""))
-            draft["summary_chars"] = len(str(draft["summary"] or ""))
         draft["note"] = publisher_core.row_view(row)
         draft["summary_id"] = record.get("id", "")
         draft["version"] = record.get("version", 1)
+        draft["video"] = self._publish_video_view(project)
         return {
             "draft": draft,
             "part": part,
@@ -3579,14 +4073,57 @@ class WorkbenchService:
             note=note or {},
             published_note=published_note,
             last_publish_at=last_publish_at,
-            summary_limit=self.cfg.publish.max_summary_chars,
             min_interval_seconds=self.cfg.publish.min_interval_seconds,
             confirmed=confirmed,
             logged_in=logged_in,
         )
 
     def _publish_limits(self) -> dict[str, int]:
-        return {"title": publisher_core.TITLE_MAX, "summary": self.cfg.publish.max_summary_chars}
+        # 摘要字段已下线（2026-11-07）：界面上不再有摘要输入框，这里也不再回上限。
+        return {"title": publisher_core.TITLE_MAX}
+
+    def _publish_aid(self, project: dict[str, Any]) -> int | None:
+        """这个项目的 aid（av 号）。三条腿按代价从低到高走。
+
+        为什么必须在这里兜底：`wb_project.aid` 历史上**从来没被写过**——
+        下载 worker 组装项目字段时把解析器给的 aid 丢了（sidecar 里其实有）。
+        于是发布一律死在「这条草稿没有 aid，定位不到视频」，
+        而门禁只看 bvid，界面上三道门全绿，用户点下去只得到一句看不懂的报错。
+
+        1. 项目行里的 aid（新下载的项目会有）；
+        2. 项目目录下的 `source.wb.json`（老项目都有，里面写着 aid）；
+        3. 拿 bvid 现问一次解析器（最贵，只在上面两条都空时才走）。
+        """
+        project = project or {}
+        aid = project.get("aid")
+        if aid:
+            return int(aid)
+        root = str(project.get("root_dir") or "").strip()
+        if root:
+            try:
+                from video_workbench.core.layout import SIDECAR, read_sidecar
+
+                side = read_sidecar(Path(root) / SIDECAR)
+            except Exception:  # noqa: BLE001 - 读不到 sidecar 只说明这条路不通
+                side = {}
+            if side.get("aid"):
+                try:
+                    return int(side["aid"])
+                except (TypeError, ValueError):
+                    pass
+        bvid = str(project.get("bvid") or "").strip()
+        if not bvid:
+            return None
+        try:
+            resolution = self._resolver.resolve(bvid)
+            items = list(getattr(resolution, "items", []) or [])
+            found = getattr(items[0], "aid", None) if items else None
+        except Exception:  # noqa: BLE001 - 解析失败就把 None 交回，让上层报原话
+            return None
+        try:
+            return int(found) if found else None
+        except (TypeError, ValueError):
+            return None
 
     # ------------------------------------------------------- 切片候选（P3-01/02/03）
 
@@ -4450,7 +4987,11 @@ class WorkbenchService:
 
         done = set()
         if skip_exported:
-            for job in self.repo.job_list(limit=500, project_id=project_id):
+            try:
+                exported = self.repo.job_list(limit=500, project_id=project_id)
+            except RepoClosed:
+                raise exit_conflict_error() from None
+            for job in exported:
                 if job.get("type") != "clip.export" or job.get("status") != "succeeded":
                     continue
                 path = str((job.get("result") or {}).get("path") or "")
@@ -4557,7 +5098,11 @@ class WorkbenchService:
             if a.get("kind") == "export"
         }
         out = []
-        for job in self.repo.job_list(limit=200, project_id=project_id):
+        try:
+            export_jobs = self.repo.job_list(limit=200, project_id=project_id)
+        except RepoClosed:
+            raise exit_conflict_error() from None
+        for job in export_jobs:
             if job.get("type") != "clip.export":
                 continue
             result = job.get("result") or {}
@@ -4793,7 +5338,13 @@ class WorkbenchService:
         candidate_id = str(candidate.get("id") or "")
         best = ""
         best_at = ""
-        for job in self.repo.job_list(limit=300, project_id=str(candidate.get("project_id") or "")):
+        try:
+            export_jobs = self.repo.job_list(
+                limit=300, project_id=str(candidate.get("project_id") or "")
+            )
+        except RepoClosed:
+            raise exit_conflict_error() from None
+        for job in export_jobs:
             if str(job.get("type") or "") != "clip.export":
                 continue
             body = job.get("payload") or {}
@@ -5669,7 +6220,8 @@ class WorkbenchService:
         result = merger.preflight(self._ffmpeg, wanted, width=width, height=height, fps=fps)
         usable = [i for i in result["items"] if i.get("ok")]
         # 预检里的"能不能快速拼接"只对 quick 是把关；precise 存在的意义就是兜住不一致，
-        # 所以这里只拦"文件不够/读不出"，不拦"规格不一致"。
+        # 所以这里不拦"规格不一致"。但缺失/坏文件两种模式都拦——precise 也不能
+        # 静默把列表里的坏段丢掉，只合并剩下的可用子集。
         reason = merger.block_reason(result, "quick" if mode == "quick" else "precise")
         if len(usable) < 2 or reason:
             raise WBError(
@@ -5678,11 +6230,20 @@ class WorkbenchService:
                 json.dumps(result.get("differences") or [], ensure_ascii=False),
             )
 
-        directory = (
-            Path(out_dir)
-            if out_dir
-            else merger.default_output_dir(str(Path(usable[0]["path"]).parent), self.cfg.media_root)
-        )
+        # 留空 = 走默认目录（第一个可用源文件父目录下的 `merge/`），自动建；
+        # 非空 = 用户手选的目录，必须过 `_resolve_manual_out_dir` 的四条判据。
+        # 默认目录也建出来：`ensure_free_space` 会往上找已存在祖先，但 ffmpeg 自己
+        # 不会建父目录，不先建的话快速拼接会在收尾时才失败。
+        if str(out_dir or "").strip():
+            directory = self._resolve_manual_out_dir(out_dir)
+        else:
+            directory = merger.default_output_dir(
+                str(Path(usable[0]["path"]).parent), self.cfg.media_root
+            )
+            try:
+                directory.mkdir(parents=True, exist_ok=True)
+            except OSError as exc:
+                raise WBError("IO", "输出目录建不出来", str(exc)) from exc
         suffix = "_quick" if mode == "quick" else "_precise"
         name = out_name.strip() or merger.output_name(usable, suffix=suffix)
         if not name.lower().endswith(".mp4"):
@@ -5691,10 +6252,16 @@ class WorkbenchService:
 
         estimate = merger.estimate(result, mode)
         # 守卫在提交前：不足就直接拒，不留半成品。估不准是常态，宁可略高。
-        ensure_free_space(
-            str(directory),
-            int(estimate.get("size_bytes") or 0) * 2 + 2 * 1024**3,
-        )
+        # `OSError` 必须转成 `IO`：盘符不存在时 `shutil.disk_usage` 抛的是
+        # `FileNotFoundError`，不接住就会经 RPC 变成 INTERNAL，用户看到"内部错误"
+        # 却不知道该去改哪个路径。
+        try:
+            ensure_free_space(
+                str(directory),
+                int(estimate.get("size_bytes") or 0) * 2 + 2 * 1024**3,
+            )
+        except OSError as exc:
+            raise WBError("IO", "输出目录不可写", str(exc)) from exc
 
         record = self.repo.merge_insert(
             items=[i.get("path") for i in usable],
@@ -5745,6 +6312,46 @@ class WorkbenchService:
             row["name"] = Path(path).name if path else ""
             row["bytes"] = Path(path).stat().st_size if row["exists"] else 0
         return {"items": rows, "total": len(rows)}
+
+    def merge_reveal_output(self, merge_id: str = "") -> dict[str, Any]:
+        """打开某次合并的成片所在目录。
+
+        **只认 `merge_id`。** 授权来源是库里的 `wb_merge.output_path`，不是页面
+        递上来的路径——`fs.reveal` 的白名单是故意收紧的（防止页面探测本机目录），
+        这里不能为了一个"打开文件夹"就把它放开。
+
+        快速拼接失败转精确时成片名会变（`_precise` 后缀），但
+        `repo.merge_update` 同步更新了 `output_path`，所以这里读到的永远是
+        最终那一个。
+        """
+        wanted = str(merge_id or "").strip()
+        if not wanted:
+            raise WBError("VALIDATION", "要先有一次合并")
+        row = self.repo.merge_get(wanted)
+        if not row:
+            raise WBError("NOT_FOUND", "找不到这次合并记录", wanted)
+        output = str(row.get("output_path") or "").strip()
+        if not output:
+            raise WBError("NOT_FOUND", "这次合并没有记录成片路径", wanted)
+        target = Path(output)
+        if target.is_file():
+            folder = target.parent
+        elif target.parent.is_dir():
+            # 成片被用户挪走/删掉了：父目录还在就打开父目录，比报"找不到"有用
+            folder = target.parent
+        else:
+            raise WBError("NOT_FOUND", "成片和它所在的目录都不在了", str(target))
+        try:
+            if os.name == "nt":
+                os.startfile(str(folder))  # noqa: S606 - 本机 GUI 应用，路径来自库
+            else:  # pragma: no cover - 非目标平台
+                opener = shutil.which("open") or shutil.which("xdg-open")
+                if not opener:
+                    raise WBError("UNSUPPORTED", "这个系统没有可用的打开方式")
+                subprocess.Popen([opener, str(folder)])  # noqa: S603
+        except OSError as exc:
+            raise WBError("PROCESS_FAILED", "无法打开资源管理器", str(exc)) from exc
+        return {"path": str(folder)}
 
     def _merge_job(self, ctx: Any, payload: dict[str, Any]) -> dict[str, Any]:
         """合并本体：快速拼接优先，失败自动切精确重编码（只切一次），全程可取消。
@@ -5920,6 +6527,53 @@ class WorkbenchService:
         if self.cfg.source_path:
             roots.append(os.path.dirname(self.cfg.source_path))
         return [os.path.abspath(r) for r in roots if r]
+
+    def _remember_picked_dir(self, path: str | None) -> None:
+        """记下用户从系统对话框亲手选的目录（进程内，最多留 32 个）。
+
+        **为什么要有这份名单。** 输出目录可以落在工作区外（用户的素材盘），
+        但 `merge_start` 不能因此接受页面递来的任意字符串——那就成了一个
+        「往任意目录写文件」的原语。判据是「这个人真的在系统对话框里点过它」，
+        而对话框是桌面层弹的，只有服务端这边记得住。
+        """
+        raw = str(path or "").strip()
+        if not raw:
+            return
+        target = os.path.normcase(os.path.abspath(os.path.expandvars(os.path.expanduser(raw))))
+        if target in self._picked_dirs:
+            self._picked_dirs.remove(target)
+        self._picked_dirs.append(target)
+        del self._picked_dirs[:-32]
+
+    def _resolve_manual_out_dir(self, out_dir: str) -> Path:
+        """校验用户手选/手填的输出目录，返回规范化后的 Path。
+
+        四条判据缺一不可：绝对路径、不是设备命名空间伪路径、是已存在的目录、
+        在工作区内或本次进程里被对话框选过。失败一律 `VALIDATION`——这是用户
+        能自己改的错，不该报成内部错误。
+        """
+        from video_workbench.infra.files import is_within
+
+        raw = str(out_dir or "").strip()
+        expanded = os.path.expandvars(os.path.expanduser(raw))
+        if not os.path.isabs(expanded):
+            raise WBError("VALIDATION", "输出目录要给绝对路径", raw)
+        if expanded.startswith("\\\\?\\") or expanded.startswith("\\\\.\\"):
+            raise WBError("VALIDATION", "输出目录不能是设备路径", raw)
+        target = os.path.abspath(expanded)
+        if os.path.isfile(target):
+            raise WBError("VALIDATION", "输出目录指向的是一个文件，不是文件夹", target)
+        if not os.path.isdir(target):
+            raise WBError("VALIDATION", "输出目录不存在，先在资源管理器里建好", target)
+        in_roots = any(is_within(root, target) for root in self._allowed_roots())
+        picked = os.path.normcase(target) in self._picked_dirs
+        if not (in_roots or picked):
+            raise WBError(
+                "VALIDATION",
+                "输出目录要在工作区内，或者用「选择输出目录」按钮选一次",
+                target,
+            )
+        return Path(target)
 
     def fs_reveal(self, path: str) -> dict[str, Any]:
         """在资源管理器里定位一个文件。
@@ -6125,10 +6779,17 @@ class WorkbenchService:
         return {"path": self.cfg.media_root, "exists": os.path.isdir(self.cfg.media_root)}
 
     def fs_pick(self, kind: str = "dir") -> dict[str, Any]:
-        """打开系统选择框。桌面层注入的 ``picker`` 才有实现。"""
+        """打开系统选择框。桌面层注入的 ``picker`` 才有实现。
+
+        选文件夹时顺手记一笔（见 `_remember_picked_dir`）：`merge.start` 之后
+        才敢接受这个目录当输出位置。选文件不记——那是素材，不是写盘目标。
+        """
         if self.picker is None:
             raise WBError("UNSUPPORTED", "当前运行方式不支持系统对话框")
-        picked = self.picker(str(kind))
+        normalized = str(kind or "").strip().lower() or "dir"
+        picked = self.picker(normalized)
+        if normalized == "dir":
+            self._remember_picked_dir(picked)
         return {"path": picked}
 
     # ------------------------------------------------------- 退出
@@ -6144,6 +6805,11 @@ class WorkbenchService:
         self.jobs.shutdown()
         self.events.close()
         self.repo.close()
+        # 明文 Cookie 不留在盘上：docstring 一直承诺"退出即失效"，
+        # 之前只做了前半句（写在临时目录），删除这一步从来没写过（2026-11-07）。
+        if self._cookie_file:
+            cookies_mod.remove(self._cookie_file)
+            self._cookie_file = None
 
 
 class _PickParams(BaseModel):
