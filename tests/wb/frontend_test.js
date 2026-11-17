@@ -25,6 +25,7 @@ const ROUTES = [
   ["merge", "合并"],
   ["publish", "发布"],
   ["subtitles", "字幕"],
+  ["light", "轻量总结"],
   ["settings", "设置"]
 ];
 
@@ -121,14 +122,14 @@ async function main() {
     assert.ok(WB.isMock(), "没进 mock 模式：mock=1 的检测逻辑失效了");
   });
 
-  await check("左栏渲染出 7 个入口且顺序稳定", () => {
+  await check("左栏渲染出 8 个入口且顺序稳定", () => {
     const items = [...window.document.querySelectorAll("#rail-nav .rail__item, #rail-nav button, #rail-nav a")];
-    assert.strictEqual(items.length, 7, `左栏条目 ${items.length} 个，应为 7`);
+    assert.strictEqual(items.length, 8, `左栏条目 ${items.length} 个，应为 8`);
     // 顺序也是契约：用户靠肌肉记忆点左栏，插一个入口不该把别的挤走。
     // 「发布」2026-11-02 并进总结页：路由还在（nav:false，兼容老链接），入口不再有。
     // 「字幕」2026-11-07 升成一级入口（plan-subtitles-entry §2 决策 1）：不必再从素材库点进。
     const labels = items.map((item) => item.textContent.trim().replace(/\s+/g, ""));
-    const order = ["新建任务", "素材库", "字幕", "总结", "切片台", "合并", "设置"];
+    const order = ["新建任务", "素材库", "字幕", "总结", "轻量总结", "切片台", "合并", "设置"];
     order.forEach((name, index) => {
       assert.ok(labels[index] && labels[index].indexOf(name) >= 0,
         `第 ${index + 1} 个入口应该是「${name}」，实际是「${labels[index]}」`);
@@ -1197,6 +1198,9 @@ async function main() {
     assert.ok(host.querySelectorAll("#sum-body .md__h").length >= 2,
               "正文没渲染：" + host.textContent.slice(0, 60));
     assert.ok(host.querySelectorAll(".sum-time__row").length >= 1, "没有时间线");
+    const versionNoteLabel = host.querySelector(".ver-row__note b");
+    assert.ok(versionNoteLabel, "版本行没有说明标签");
+    assert.strictEqual(versionNoteLabel.textContent, "它说", "模型自述被标成了实际改动");
 
     // ① 换角色重新生成 → 版本数涨到 3
     const before = host.querySelectorAll(".ver-row").length;
@@ -1221,8 +1225,7 @@ async function main() {
     assert.ok(/压到三条/.test(view.querySelector("#summary-host").textContent),
       "修改说明没显示：" + view.querySelector("#summary-host").textContent.slice(0, 120));
 
-    // ③ 恢复旧版：列表按版本倒序，第一行是当前版（没有恢复按钮），
-    //    最末行才是最早的那一版。点它，版本数继续涨而不是替换。
+    // ③ 恢复旧版：版本总数不变，当前标记落到被恢复的那一版。
     const rows = [...view.querySelectorAll(".ver-row")];
     const oldest = rows[rows.length - 1];
     assert.ok(rows[0].classList.contains("is-active"), "当前版本没标出来");
@@ -1232,11 +1235,10 @@ async function main() {
     const counted = rows.length;
     restoreBtn.click();
     await tick(700);
-    const rows2 = view.querySelectorAll(".ver-row");
-    assert.ok(rows2.length > counted, "恢复应该新增一版：" + counted + " → " + rows2.length);
-    assert.ok(/恢复自第\d+版/.test(view.querySelector("#summary-host").textContent.replace(/ /g, "")) ||
-      /恢复自第 \d+ 版/.test(view.querySelector("#summary-host").textContent),
-      "没标出恢复来源");
+    const rows2 = [...view.querySelectorAll(".ver-row")];
+    assert.strictEqual(rows2.length, counted, "恢复不应该新增版本：" + counted + " → " + rows2.length);
+    assert.ok(rows2[rows2.length - 1].classList.contains("is-active"), "恢复后当前版没落到目标版本");
+    assert.ok(!/恢复自第/.test(view.querySelector("#summary-host").textContent), "恢复不应再写恢复说明");
   });
 
   await check("总结页：用量卡给出这一版开销与这条视频累计", async () => {
@@ -1364,6 +1366,133 @@ async function main() {
     assert.ok(after > before, "生成总览没有加版本：" + before + " → " + after);
   });
 
+  await check("总结页与轻量总结是两条独立路由", async () => {
+    if (WB.pages.summary.state.mode !== "video") {
+      WB.pages.summary._internals.switchMode("video");
+      await tick(300);
+    }
+    WB.router.go("summary", {});
+    await tick(300);
+    let view = $("#view");
+    assert.strictEqual(view.querySelectorAll(".sum-src").length, 0, "本地项目页不该再有来源切换");
+    assert.ok(view.querySelector("#sum-project"), "本地项目页没有项目下拉");
+    assert.ok(view.querySelector("#sum-role"), "本地项目页没有角色下拉");
+    assert.ok(view.querySelector("#sum-model"), "本地项目页没有模型下拉");
+    assert.strictEqual(view.querySelectorAll(".sum-tab").length, 2, "本地项目页的标签条不对");
+
+    WB.router.go("light", {});
+    await tick(300);
+    view = $("#view");
+    assert.ok(WB.pages.summaryLight, "没有注册轻量总结页面");
+    assert.notStrictEqual(WB.pages.summary.state, WB.pages.summaryLight.state, "两个页面共用了同一份 state");
+    assert.strictEqual(view.querySelectorAll(".sum-tab").length, 0, "轻量页不该有单条/合集标签");
+    assert.ok(!view.querySelector("#sum-project"), "轻量页不该有本地项目下拉");
+    assert.ok(!view.querySelector("#sum-title"), "轻量空态不该出现本地正文的项目标题");
+    assert.strictEqual(view.querySelectorAll(".sum-side .card").length, 0, "轻量空态不该挂本地总结的版本/打磨/用量侧栏");
+    assert.strictEqual(view.querySelector("#sum-light-title").textContent.trim(), "轻量总结");
+    const url = view.querySelector("#sum-light-url");
+    const role = view.querySelector("#sum-light-role");
+    const model = view.querySelector("#sum-light-model");
+    const probeBtn = view.querySelector("#sum-light-probe");
+    const fileBtn = view.querySelector("#sum-light-file");
+    const go = view.querySelector("#sum-light-go");
+    assert.ok(url && role && model && probeBtn && fileBtn && go, "轻量面板字段不全");
+    assert.strictEqual(go.disabled, false, "「提取字幕并总结」是灰的");
+  });
+
+  await check("轻量页：角色/模型随开始一起提交", async () => {
+    const view = $("#view");
+    await until(() => view.querySelectorAll("#sum-light-role option").length >= 2, "轻量角色选项");
+    await until(() => view.querySelectorAll("#sum-light-model option").length >= 2, "轻量模型选项");
+    const role = view.querySelector("#sum-light-role");
+    const roleTarget = [...role.options].map((o) => o.value).filter((v) => v)[0];
+    assert.ok(roleTarget, "没有可选角色");
+    role.value = roleTarget;
+    role.dispatchEvent(new window.Event("change", { bubbles: true }));
+    const model = view.querySelector("#sum-light-model");
+    const modelTarget = [...model.options].map((o) => o.value).filter((v) => v)[0];
+    assert.ok(modelTarget, "没有可选模型");
+    model.value = modelTarget;
+    model.dispatchEvent(new window.Event("change", { bubbles: true }));
+    await tick(60);
+
+    const input = view.querySelector("#sum-light-url");
+    input.value = "BV1xx411c7mD";
+    input.dispatchEvent(new window.Event("input", { bubbles: true }));
+    const seen = [];
+    const realRpc = WB.rpc;
+    WB.rpc = function (method, params, opts) {
+      if (method === "summary.start") seen.push(params || {});
+      return realRpc.call(WB, method, params, opts);
+    };
+    try {
+      view.querySelector("#sum-light-go").click();
+      await until(() => seen.length === 1, "轻量页发出 summary.start", 40);
+      await tick(500);
+    } finally {
+      WB.rpc = realRpc;
+    }
+    assert.strictEqual(seen[0].role, roleTarget, "轻量页带上去的角色不对：" + JSON.stringify(seen[0]));
+    assert.strictEqual(seen[0].model, modelTarget, "轻量页带上去的模型不对：" + JSON.stringify(seen[0]));
+    const lightProject = WB.pages.summaryLight.state.projectId;
+    assert.ok(lightProject, "轻量页没有拿到自己的项目");
+    assert.strictEqual(WB.pages.publish.state.filterProjectId, lightProject, "发布卡没有按轻量页的项目过滤");
+  });
+
+  await check("轻量页：空输入提示、解析字幕、选文件", async () => {
+    const view = $("#view");
+    const input = view.querySelector("#sum-light-url");
+    input.value = "";
+    input.dispatchEvent(new window.Event("input", { bubbles: true }));
+    view.querySelector("#sum-light-go").click();
+    await tick(120);
+    const note = view.querySelector("#sum-light-note") || view.querySelector("#sum-light-error");
+    assert.ok(note && note.textContent.trim().length > 0, "空输入点下去没有任何提示");
+
+    input.value = "BV1yy411c7mD";
+    input.dispatchEvent(new window.Event("input", { bubbles: true }));
+    view.querySelector("#sum-light-probe").click();
+    await tick(400);
+    const picker2 = $("#view").querySelector("#sum-light-subs");
+    assert.ok(picker2, "解析完没有字幕轨下拉");
+    assert.strictEqual(picker2.options.length, 2, "字幕轨数量不对：" + picker2.options.length);
+    assert.ok(picker2.textContent.indexOf("AI") >= 0, "AI 字幕没标出来：" + picker2.textContent);
+
+    $("#view").querySelector("#sum-light-file").click();
+    await tick(300);
+    const srt = $("#view").querySelector("#sum-light-srt");
+    assert.ok(srt, "选了文件但界面上看不到文件名");
+  });
+
+  await check("本地项目与轻量页的 state 互不覆盖", async () => {
+    WB.router.go("summary", {});
+    await tick(300);
+    let view = $("#view");
+    const pick = view.querySelector("#sum-project");
+    const projects = WB.pages.summary.state.projects;
+    const current = WB.pages.summary.state.projectId;
+    const other = projects.find((item) => item.id !== current);
+    if (other) {
+      pick.value = other.id;
+      pick.dispatchEvent(new window.Event("change", { bubbles: true }));
+      await tick(300);
+      view = $("#view");
+    }
+    const localId = WB.pages.summary.state.projectId;
+    const localTitle = view.querySelector("#sum-title").textContent;
+    WB.router.go("light", {});
+    await tick(300);
+    const lightUrl = $("#view").querySelector("#sum-light-url");
+    lightUrl.value = "BV1isolation";
+    lightUrl.dispatchEvent(new window.Event("input", { bubbles: true }));
+    WB.router.go("summary", {});
+    await tick(300);
+    assert.strictEqual(WB.pages.summary.state.projectId, localId, "本地项目被轻量页改写");
+    assert.strictEqual($("#view").querySelector("#sum-title").textContent, localTitle, "本地正文标题被轻量页改写");
+    WB.router.go("light", {});
+    await tick(300);
+    assert.strictEqual($("#view").querySelector("#sum-light-url").value, "BV1isolation", "轻量输入被本地页改写");
+  });
   await check("设置页：字幕分区带术语表，能保存", async () => {
     WB.router.go("settings", { section: "subtitle" });
     await tick(200);
@@ -2098,9 +2227,10 @@ async function main() {
     off();
     assert.strictEqual(hit, 1, "通过 WB.events.on 订阅收不到事件");
   });
-  await check("样式页：两个内置预设、改字号能存成新样式、真实渲染出图", async () => {
+  await check("样式页：作用域可见、改字号自动保存、精确预览失败说清楚", async () => {
+    // 全局作用域：不带 project_id 进样式页
     WB.router.go("styles", {});
-    await tick(420);
+    await tick(520);
     const view = $("#view");
     assert.ok(view.querySelector(".styles__grid2"), "样式页没有两栏布局");
 
@@ -2108,47 +2238,83 @@ async function main() {
     assert.ok(items.length >= 2, "预设列表少于两个：" + items.length);
     assert.ok(items.some((n) => n.textContent.indexOf("圆角") >= 0), "没有圆角预设");
 
-    // 默认选中第一个，右侧表单与画布都该在
+    // 作用域条：全局页必须说清「改的是全局」
+    const pill = view.querySelector("#styles-scope-pill");
+    assert.ok(pill, "没有作用域标记");
+    assert.equal(pill.textContent.trim(), "全局默认", "全局页作用域写错了：" + pill.textContent);
+
     const host = view.querySelector("#styles-canvas-host");
     assert.ok(host, "没有预览画布容器");
     assert.ok(host.querySelector("canvas"), "画布没建出来");
+
+    // 改主字幕字号 → 400ms 后自动落盘（不再要求手动点保存）
     const sizeInput = [...view.querySelectorAll(".styles__num")].find(
-      (n) => n.getAttribute("aria-label") === "字号"
+      (n) => n.getAttribute("aria-label") === "字号" && n.getAttribute("data-face") === "primary"
     );
     assert.ok(sizeInput, "主字幕字号输入框没找到");
     const before = Number(sizeInput.value);
-
-    // 改字号 → 顶部提示有未保存改动（不落盘）
     sizeInput.value = String(before + 6);
     sizeInput.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
-    await tick(60);
-    assert.ok(view.textContent.indexOf("有未保存的改动") >= 0, "改了值却没提示未保存");
+    await tick(80);
+    assert.ok($("#view").textContent.indexOf("有改动未保存") >= 0, "改了值却没提示未保存");
+    await tick(700);
+    assert.ok($("#view").textContent.indexOf("有改动未保存") < 0, "自动保存没生效：还挂着未保存");
+    const live = WB.pages.styles._internals.state;
+    assert.equal(live.draft.primary.size, before + 6, "自动保存后的字号不对");
+    assert.equal(live.dirty, false, "自动保存后 dirty 没清");
 
-    // 保存：内置改不动，这里走「另存为新样式」
-    const save = [...view.querySelectorAll("button")].find(
-      (b) => b.textContent.trim() === "另存为新样式" || b.textContent.trim() === "保存"
+    // 精确预览：mock 不产真 PNG，页面必须给一句说明而不是破图
+    const exact = [...$("#view").querySelectorAll("button")].find(
+      (b) => b.textContent.trim() === "精确预览"
     );
-    assert.ok(save, "没有保存按钮");
-    save.click();
-    await tick(420);
-    const after = [...$("#view").querySelectorAll(".styles__item")];
-    assert.ok(after.length > items.length, "另存后预设列表没变长：" + items.length + " → " + after.length);
-    const picked = after.find((n) => n.className.indexOf("is-active") >= 0);
-    assert.ok(picked, "另存后没有选中新样式");
-    assert.ok(picked.textContent.indexOf(String(before + 6) + " 号") >= 0,
-      "新样式的字号不是刚改的值：" + picked.textContent);
-
-    // 真实渲染：mock 不产真 PNG（没有可读文件），页面要给出明确说明而不是破图
-    const render = [...$("#view").querySelectorAll("button")].find(
-      (b) => b.textContent.trim() === "真实渲染"
-    );
-    assert.ok(render, "没有真实渲染按钮");
-    render.click();
-    await tick(300);
+    assert.ok(exact, "没有精确预览按钮");
+    exact.click();
+    await tick(360);
     const renderBox = $("#view").querySelector("#styles-render");
-    assert.ok(renderBox.textContent.trim().length > 0, "渲染完没有任何说明");
+    assert.ok(renderBox.textContent.trim().length > 0, "精确预览完没有任何说明");
     assert.equal($("#view").querySelectorAll(".styles__render-img").length, 0,
       "mock 下不该出现读不到的图片");
+  });
+
+  await check("样式页：项目作用域显示继承、改动建立独立覆盖、恢复继承回全局", async () => {
+    const pid = "p_demo_1";
+    WB.router.go("styles", { project_id: pid });
+    await tick(520);
+    let view = $("#view");
+    let pill = view.querySelector("#styles-scope-pill");
+    assert.ok(pill, "项目作用域没有标记");
+    assert.equal(pill.textContent.trim(), "正在继承全局",
+      "还没覆盖时该显示继承：" + pill.textContent);
+
+    const sizeInput = [...view.querySelectorAll(".styles__num")].find(
+      (n) => n.getAttribute("aria-label") === "字号" && n.getAttribute("data-face") === "primary"
+    );
+    assert.ok(sizeInput, "项目作用域没有主字幕字号输入框");
+    sizeInput.value = "88";
+    sizeInput.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+    await tick(800);
+    view = $("#view");
+    pill = view.querySelector("#styles-scope-pill");
+    assert.equal(pill.textContent.trim(), "项目覆盖", "改动后没变成项目覆盖：" + pill.textContent);
+
+    // 全局页不该被项目覆盖带跑
+    WB.router.go("styles", {});
+    await tick(520);
+    const globalSize = WB.pages.styles._internals.state.draft.primary.size;
+    assert.notEqual(globalSize, 88, "项目覆盖把全局改掉了");
+
+    WB.router.go("styles", { project_id: pid });
+    await tick(520);
+    view = $("#view");
+    const reset = [...view.querySelectorAll("button")].find(
+      (b) => b.textContent.indexOf("恢复继承") >= 0
+    );
+    assert.ok(reset, "没有恢复继承按钮");
+    reset.click();
+    await tick(500);
+    pill = $("#view").querySelector("#styles-scope-pill");
+    assert.equal(pill.textContent.trim(), "正在继承全局",
+      "恢复继承后没回到继承：" + pill.textContent);
   });
 
   await check("切片台批量导出：勾两条一起导、一条失败不挡另一条、重试能补上", async () => {

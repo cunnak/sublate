@@ -2052,7 +2052,9 @@ select,
 #sum-project,
 #sum-role,
 #sum-model,
-#sum-coll-model {
+#sum-coll-model,
+#sum-light-role,
+#sum-light-model {
   text-align: center;
   text-align-last: center;
   padding-left: var(--gap-3);
@@ -2061,7 +2063,8 @@ select,
 
 /* 模型名比角色名长，不给宽度会截成「跟随设置 · deepseek-cha」 */
 #sum-model,
-#sum-coll-model {
+#sum-coll-model,
+#sum-light-model {
   min-width: 200px;
   max-width: 280px;
 }
@@ -2331,6 +2334,7 @@ select,
   font-family: var(--mono); font-size: 9px; letter-spacing: .16em;
   color: var(--dim); font-weight: 400; margin-right: 4px;
 }
+.ver-row__note-line + .ver-row__note-line { margin-top: 4px; }
 .ver-empty { font-size: 11.5px; color: var(--dim); line-height: 1.8; margin: 0; }
 
 /* ---------------------------------------------------------------- 源语言选择 */

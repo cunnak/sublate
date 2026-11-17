@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 
 import pytest
+import requests
 
 from bili_scribe.infra.bili_client import BiliError
 from bili_scribe.infra.endpoints import NOTE_ADD, NOTE_DEL
@@ -31,6 +32,8 @@ class FakeClient:
         self.calls: list[tuple[str, dict]] = []
         self.script = list(script or [])
         self.note_id = note_id
+        # BiliClient 真正发请求时会把 bili_jct 作为 csrf 补进表单；这里模拟同样的 32 字符。
+        self.csrf = "a" * 32
 
     def post_form(self, url, payload):
         self.calls.append((url, payload))
@@ -105,6 +108,7 @@ def ok(service, method, params):
         (-509, "限流"),
         (12035, "黑名单"),
         (-102, "封停"),
+        (79501, "20000"),
     ],
 )
 def test_note_error_text_has_actionable_hint(code, expect):
@@ -130,25 +134,36 @@ def test_post_note_builds_bilibili_payload():
     assert url == NOTE_ADD
     assert payload["oid"] == 42 and payload["oid_type"] == 0
     assert payload["title"] == "标题"
+    assert payload["cont_len"] == len(pub.plain_text(payload["content"]))
     # 摘要字段已下线（2026-11-07）：界面上没有这个输入框，库里也不认老值。
     # 但接口把它标成"必要"，所以这个位置发的是**正文开头**（不是空串，空串在必填位
     # 上可能直接被平台 -400 —— 那正是"点了发布发不出去"的一种死法）。
-    # auto_comment 恒 0：那个开关的语义是「把摘要自动发成评论区评论」。
+    # auto_comment=1：平台把摘要预览作为评论卡同步到视频评论区。
     assert payload["summary"] == "x"
-    assert payload["auto_comment"] == 0
+    assert payload["auto_comment"] == 1
     assert payload["publish"] == 1
     assert out["note_id"] == "9001" and out["attempts"] == 1
+
+
+def test_auto_comment_can_be_explicitly_disabled():
+    """默认同步到评论区；只有显式传 False 才关闭评论卡。"""
+    payload = pub.note_payload(
+        {"aid": 1, "content": '[{"insert":"x\\n"}]'},
+        auto_comment=False,
+    )
+    assert payload["auto_comment"] == 0
 
 
 def test_a_legacy_summary_in_the_row_is_not_sent():
     """老草稿行里还留着下线前算好的摘要：发出去时**不许**认它。
 
     实录：draft_8dfe01d36c95 的 summary 列是 268 字（与 comment_short 逐字同源），
-    用户界面上早就看不到这个字段了，但 payload 里带着它 + auto_comment=1
-    ⇒ 发一条没人看过的评论。库里的老行没有清零路径，只能在出口这一处不认。
+    用户界面上早就看不到这个字段了；如果认它，就会把用户删掉的摘要作为评论卡
+    同步到评论区。库里的老行没有清零路径，只能在出口这一处不认。
 
-    现在那个位置发的是**正文开头**：正文是用户确认过的那一份，前 200 字天然属于
-    它，既不会空着（必填位），也不会多出用户没见过的话。
+    现在那个位置发的是**正文开头**：正文是用户确认过的那一份，前 80 字天然属于
+    它，既不会空着（必填位），也不会多出用户没见过的话；auto_comment=1 让它
+    作为评论卡同步到视频评论区。
     """
     client = FakeClient()
     pub.post_note(
@@ -162,7 +177,7 @@ def test_a_legacy_summary_in_the_row_is_not_sent():
     payload = client.calls[0][1]
     assert "旧草稿" not in payload["summary"]
     assert payload["summary"] == "正文第一句。 第二句。"
-    assert payload["auto_comment"] == 0
+    assert payload["auto_comment"] == 1
 
 
 def test_the_summary_slot_is_filled_from_the_body_and_capped():
@@ -170,8 +185,85 @@ def test_the_summary_slot_is_filled_from_the_body_and_capped():
     body = "".join(f"第{i}段。" for i in range(60))
     payload = pub.note_payload({"aid": 1, "content": json.dumps([{"insert": body + "\\n"}])})
     assert payload["summary"], "必填位被发成了空串"
-    assert len(payload["summary"]) == pub.NOTE_PREVIEW_CHARS
+    assert len(payload["summary"]) == pub.NOTE_PREVIEW_CHARS == 80
     assert body.startswith(payload["summary"])
+
+
+def _multiline_delta(lines: int = 100, line_chars: int = 20) -> str:
+    """合成一份约 2,000 字、逐行一个 op 的 Delta（不依赖真实草稿内容）。"""
+    ops = []
+    for index in range(lines):
+        text = (f"第{index}段" + "内容" * 20)[:line_chars]
+        ops.append({"insert": text + "\n"})
+    return json.dumps(ops, ensure_ascii=False)
+
+
+def test_compact_delta_merges_adjacent_same_attribute_ops():
+    raw = json.dumps(
+        [
+            {"insert": "a"},
+            {"insert": "b"},
+            {"insert": "\n", "attributes": {"bold": True}},
+            {"insert": "c"},
+        ],
+        ensure_ascii=False,
+    )
+    assert json.loads(pub.compact_delta(raw)) == [
+        {"insert": "ab"},
+        {"insert": "\n", "attributes": {"bold": True}},
+        {"insert": "c"},
+    ]
+
+
+def test_form_body_bytes_matches_requests_encoding():
+    payload = {
+        "oid": 42,
+        "title": "标题",
+        "summary": "预览",
+        "content": '[{"insert":"正文"}]',
+        "csrf": "a" * 32,
+    }
+    expected = len(requests.Request("POST", NOTE_ADD, data=payload).prepare().body)
+    assert pub.form_body_bytes(payload) == expected
+
+
+def test_note_payload_compacts_delta_and_sends_cont_len():
+    raw = json.dumps([{"insert": "第一行\n"}, {"insert": "第二行\n"}], ensure_ascii=False)
+    payload = pub.note_payload({"aid": 1, "title": "标题", "content": raw})
+    assert json.loads(payload["content"]) == [{"insert": "第一行\n第二行\n"}]
+    assert payload["cont_len"] == len(pub.plain_text(payload["content"]))
+
+
+def test_a_two_thousand_char_multiline_note_fits_after_compaction():
+    """2,000 字逐行 op 的 Delta：未压缩会过 20,000 B，压缩后必须回到安全线内。"""
+    raw = _multiline_delta()
+    raw_payload = {
+        "oid": 1,
+        "oid_type": 0,
+        "title": "标题",
+        "summary": "预览",
+        "content": raw,
+        "cls": 1,
+        "from": "save",
+        "platform": "web",
+        "publish": 1,
+        "auto_comment": 1,
+    }
+    assert pub.form_body_bytes(raw_payload, csrf="a" * 32) > 20_000
+    payload = pub.note_payload({"aid": 1, "title": "标题", "content": raw})
+    assert pub.form_body_bytes(payload, csrf="a" * 32) <= pub.NOTE_BODY_MAX_BYTES
+
+
+def test_post_note_rejects_oversize_body_before_any_request():
+    client = FakeClient()
+    with pytest.raises(WBError) as info:
+        pub.post_note(
+            client,
+            {"aid": 1, "title": "标题", "content": json.dumps([{"insert": "中" * 12_000}])},
+        )
+    assert info.value.code == "VALIDATION"
+    assert "20000" in info.value.message
+    assert client.calls == []
 
 
 def test_post_note_rejects_empty_content_before_any_request():
@@ -241,6 +333,7 @@ def test_publish_success_writes_note_id_and_status(service):
     assert row["note_id"] == "123456"
     assert row["published_at"]
     assert client.calls[0][0] == NOTE_ADD
+    assert client.calls[0][1]["auto_comment"] == 1, "服务层发布也要同步到评论区"
 
 
 def test_publish_twice_is_blocked(service):

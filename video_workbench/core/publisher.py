@@ -13,20 +13,22 @@
   未知属性很敏感（多塞一个 header 可能直接 -400），这套保守映射已经被真站验过。
 
 字数口径（界面上要显示，所以必须写清楚）：
-- **正文字数** = Delta 里所有 insert 文本去掉空白后的字符数。B站 的限制按字符算，
-  而中文正文里的换行与缩进对限制没有贡献，算进去只会让人以为超了。
+- **正文字数** = Delta 里所有 insert 文本去掉空白后的字符数，这是界面计数口径。
+- **正文请求体**：B站 x/note/add 按表单编码后的请求体字节数校验，约 20000 B 上限；
+  中文经 urlencode 后每字约 9 字节，逐行 op 的 Delta 很容易把请求体顶过线。
 - 标题 ≤ 80：接口硬限制，超了发不出去，所以在**存草稿之前**就报出来。
 
-**摘要字段已下线（2026-11-07）**：笔记接口的 `summary` 会被 `auto_comment`
-自动发成评论区评论，而同一段话在正文里已经有了。界面上不再给这个输入框，
-库里老行存的那份也不再认。接口里那个位置仍然要填（文档标的是"必要"），
-填的是**正文开头**（`note_preview`），`auto_comment` 恒关。
+**摘要字段已下线（2026-11-07）**：界面上不再给这个输入框，库里老行存的那份
+也不再认。接口里那个位置仍然要填（文档标的是"必要"），填的是**正文开头**
+（`note_preview`）；`auto_comment=1` 让平台把这段预览以【评论卡】形态
+同步到评论区——这也是长文突破普通评论 1000 字上限的正规通道。
 """
 
 from __future__ import annotations
 
 import json
 from typing import Any
+from urllib.parse import urlencode
 
 from bili_scribe.core import composer
 from bili_scribe.core.summarizer import Summary
@@ -41,6 +43,9 @@ from bili_scribe.infra.endpoints import (
 from ..app.errors import WBError
 
 TITLE_MAX = 80
+# B站 x/note/add 的实测表单请求体上限约 20000 B；留 200 B 余量，
+# 避免 csrf/cookie 长度差异把刚好卡线的草稿再送进 79501。
+NOTE_BODY_MAX_BYTES = 19_800
 DISCLOSURE = "（本总结由 AI 依据视频字幕生成，发布前请自己过一遍）"
 
 # 方案书 §5.9.3 第 3 条：距上次发布 ≥ 60s。写成常量是因为界面上要显示
@@ -128,6 +133,59 @@ def plain_text(delta_json: str) -> str:
         if isinstance(op, dict) and isinstance(op.get("insert"), str):
             out.append(op["insert"])
     return "".join(out)
+
+
+def compact_delta(delta_json: str) -> str:
+    """把相邻且 attributes 相同的文本 op 合并，减少重复的 Delta 包装。
+
+    B站 笔记接口按 form-urlencoded 后的请求体大小校验。逐行一个
+    ``{"insert": "\\n"}`` 的 Delta 会产生大量重复的 JSON 键与百分号转义；
+    合并后纯文本与格式属性完全不变，只是请求体明显变小。
+
+    非法 JSON 或非 list 输入原样返回，保持老草稿的降级路径不变。
+    """
+    try:
+        ops = json.loads(delta_json) if delta_json else []
+    except (TypeError, ValueError):
+        return delta_json or ""
+    if not isinstance(ops, list):
+        return delta_json or ""
+
+    merged: list[Any] = []
+    for op in ops:
+        if not isinstance(op, dict):
+            merged.append(op)
+            continue
+        insert = op.get("insert")
+        attrs = op.get("attributes") or {}
+        if (
+            merged
+            and isinstance(merged[-1], dict)
+            and isinstance(insert, str)
+            and isinstance(merged[-1].get("insert"), str)
+            and (merged[-1].get("attributes") or {}) == attrs
+        ):
+            merged[-1]["insert"] = str(merged[-1]["insert"]) + insert
+            continue
+        item = dict(op)
+        if attrs:
+            item["attributes"] = attrs
+        else:
+            item.pop("attributes", None)
+        merged.append(item)
+    return json.dumps(merged, ensure_ascii=False, separators=(",", ":"))
+
+
+def form_body_bytes(payload: dict[str, Any], csrf: str = "") -> int:
+    """按 ``BiliClient.post_form`` 的编码方式计算请求体字节数。
+
+    ``csrf`` 是真实发布时 ``post_form`` 会补上的 32 字符 token；门禁阶段
+    用占位串计算，真实发送前再用客户端的 csrf 重算，二者只差长度相同的 token。
+    """
+    data = dict(payload or {})
+    if csrf and "csrf" not in data:
+        data["csrf"] = csrf
+    return len(urlencode(data, encoding="utf-8", errors="strict").encode("utf-8"))
 
 
 def count_chars(text: str) -> int:
@@ -391,10 +449,31 @@ def gate_report(
             "ok": bool(title) and len(title) <= TITLE_MAX,
         }
     )
-    items.append({"text": f"正文 {len(''.join(body.split()))} 字", "ok": bool(body)})
+    content_delta = str(draft.get("content") or "")
+    if not content_delta and body:
+        # 单测/老调用方可能只给 content_text；按同一份正文估算请求体，
+        # 真实服务路径始终会带完整 content。
+        content_delta = json.dumps([{"insert": body}], ensure_ascii=False)
+    body_bytes = form_body_bytes(
+        note_payload(
+            {"aid": draft.get("aid"), "title": draft.get("title"), "content": content_delta}
+        ),
+        csrf="x" * 32,
+    )
+    body_bytes_ok = bool(body) and body_bytes <= NOTE_BODY_MAX_BYTES
+    items.append(
+        {
+            "text": f"正文 {len(''.join(body.split()))} 字 / 表单编码 {body_bytes} 字节",
+            "ok": body_bytes_ok,
+        }
+    )
     items.append({"text": "已阅读并确认标题与正文", "ok": bool(confirmed)})
-    # 只有标题这一项会「超限」，正文那一项是"有没有内容"，不参与 over。
+    # 标题和请求体是两个独立的「超限」；正文空只算空，不算「超限」。
     over = [items[0]["text"]] if not items[0]["ok"] else []
+    if body and body_bytes > NOTE_BODY_MAX_BYTES:
+        over.append(
+            f"正文 {body_bytes} 字节（B站 约 20000 字节上限，本机安全线 {NOTE_BODY_MAX_BYTES} 字节）"
+        )
     if not title or not body:
         content_status, content_reason = "blocked", "标题或正文是空的"
     elif over:
@@ -532,8 +611,8 @@ def gate_report(
 # ------------------------------------------------------------------ 发布
 
 NOTE_TITLE_MAX = TITLE_MAX
-# 摘要字段已下线（2026-11-07）：WB 不再往笔记里塞摘要，payload 里那个键固定发空串。
-# 平台侧对摘要的口径是「约 200 字」，这个常量留着只作参考，不参与任何判定。
+# 摘要字段已下线（2026-11-07）：payload 的 summary 位发正文开头（note_preview），
+# 不是用户可编辑的摘要。平台侧口径约 200 字；这个常量只作历史参考，不参与判定。
 NOTE_SUMMARY_MAX = 200
 NOTE_ATTEMPTS = 3
 
@@ -552,6 +631,7 @@ _NOTE_HINTS = {
     # 这两个都不能靠重试解决，也不能自动覆盖——重复笔记一旦被平台判成刷量更麻烦。
     79508: "这个视频下已经有你创建的笔记了。先去 B站 删掉旧的那条，再回来发；本应用不会覆盖它。",
     79513: "这个视频不支持笔记功能。可以改成发一条普通评论（本阶段还没做这个入口）。",
+    79501: "笔记正文超过平台约 20000 字节的表单请求体上限。先删减正文再发；这不是登录态问题，重试不会变好。",
 }
 
 
@@ -603,33 +683,34 @@ def record_view(row: dict[str, Any] | None) -> dict[str, Any] | None:
     return view
 
 
-NOTE_PREVIEW_CHARS = 200
+NOTE_PREVIEW_CHARS = 80
 
 
 def note_preview(content_delta: str, limit: int = NOTE_PREVIEW_CHARS) -> str:
     """笔记接口那个 `summary` 位置发什么：**正文开头的纯文本**，不是用户删掉的摘要。
 
-    接口文档把这个字段标成"必要"，而它的原用途是笔记列表里的预览文本
-    （`auto_comment=1` 时还会被拿去发一条评论区评论——本应用恒关）。
+    接口文档把这个字段标成"必要"，它的用途是笔记列表里的预览文本；
+    发布时 `auto_comment=1` 会把它作为【评论卡】同步到评论区。
 
     发空串的风险：平台可能按"必填留空"直接 -400，用户看到的就是"点了发布发不出去"，
     而且这类失败本应用拿不到真站回执去验证，赌不起。
     发老草稿里那份的风险：那是用户已经在界面上删掉的摘要，发出去等于没删。
 
-    两头都躲开的做法是**从正文现算**：正文就是用户确认过的那一份，前 200 字
-    天然是它的开头，既不为空，也不多出任何用户没见过的话。
+    真实客户端 BiliPai 的 `VideoNoteContentCodec.encode` 把 summary 截到 80 字，
+    WB 跟着 80 走：既不为空、不多出用户没见过的话，也少占表单请求体。
     """
     text = " ".join(plain_text(content_delta).split())
     return text[:limit]
 
 
-def note_payload(draft: dict[str, Any]) -> dict[str, Any]:
+def note_payload(draft: dict[str, Any], *, auto_comment: bool = True) -> dict[str, Any]:
     """按笔记接口的形状组 payload（标题不截断：超长要在发之前被拦）。
 
     摘要字段已下线（2026-11-07）。`summary` 这个键仍要发——接口文档把它标成
-    "必要"，而它的原用途是笔记列表里的预览文本（`auto_comment=1` 时还会被拿去
-    发一条评论区评论，本应用恒关）。发什么见 `note_preview`：**正文开头**，
+    "必要"，用途是笔记列表里的预览文本。发什么见 `note_preview`：**正文开头**，
     既不空着（必填位留空可能直接 -400），也不多出用户没见过的话。
+    发布时 `auto_comment=1`，平台会把这段预览以【评论卡】同步到评论区；
+    `auto_comment=False` 只保留为测试/显式关闭用，生产默认开启。
 
     注意这里**故意不读 `draft["summary"]`**：老草稿行里还留着下线前算好的那份，
     认它等于把用户已经删掉的摘要又发出去。调用方传什么都不影响结果。
@@ -637,10 +718,10 @@ def note_payload(draft: dict[str, Any]) -> dict[str, Any]:
     draft = draft or {}
     # **不读 draft["summary"]。** 摘要在 2026-11-07 下线了，但老草稿行里还留着
     # 当年算好的那一份（实测 draft_8dfe01d36c95 里是 268 字，与 comment_short 同源）。
-    # 只要这里还认它，发老草稿时就会把它塞进 payload 并把 auto_comment 打开，
+    # 只要这里还认它，发老草稿时就会把它作为评论卡同步到评论区，
     # 等于用户明明已经把摘要删掉了，发出去还是多一条评论——库里没清零路径，
     # 只能在出口这一处不认它（一处改动覆盖所有老行，不需要数据迁移）。
-    content = strip_caution_lines(str(draft.get("content") or ""))
+    content = compact_delta(strip_caution_lines(str(draft.get("content") or "")))
     return {
         "oid": draft.get("aid"),
         "oid_type": 0,
@@ -649,14 +730,17 @@ def note_payload(draft: dict[str, Any]) -> dict[str, Any]:
         # 里存的那份：那份是用户已经在界面上删掉的，认它等于把删掉的东西又发出去。
         # 之所以不干脆发空串：空串在接口里是"必填字段留空"，平台很可能直接 -400，
         # 而那正是"点了发布发不出去"的一种死法——本应用拿不到真站回执来赌这一把。
-        # auto_comment 恒 0 ⇒ 这段预览只出现在笔记列表的预览位，不会被发成评论。
+        # auto_comment 1 ⇒ 平台把这段预览作为评论卡同步到视频评论区。
         "summary": note_preview(content),
         "content": content,
+        # 真实客户端（BiliPai VideoNoteRepository）会带 cont_len；补上它，
+        # 让平台按与真实客户端一致的形状计算正文长度。
+        "cont_len": len(plain_text(content)),
         "cls": 1,
         "from": "save",
         "platform": "web",
         "publish": 1,
-        "auto_comment": 0,
+        "auto_comment": 1 if auto_comment else 0,
     }
 
 
@@ -667,20 +751,29 @@ def post_note(
     attempts: int = NOTE_ATTEMPTS,
     sleep: Any = None,
     on_retry: Any = None,
+    auto_comment: bool = True,
 ) -> dict[str, Any]:
-    """发布一篇笔记。成功返回 ``{note_id, attempts, raw}``。
+    """发布一篇笔记，并让平台把摘要预览作为评论卡同步到视频评论区。
 
-    只对 ``-509``（限流）重试；其余错误一律原样交回——验证码/敏感/重复这类
-    重试一百次也一样，重试只会让风控更认定这是脚本。
+    `auto_comment` 默认开启；只有显式传 False 才关闭评论卡同步。
+    成功返回 ``{note_id, attempts, raw}``。只对 ``-509``（限流）重试；
+    其余错误一律原样交回——验证码/敏感/重复这类重试一百次也一样，
+    重试只会让风控更认定这是脚本。
     """
     import time as _time
 
     wait = sleep or _time.sleep
-    payload = note_payload(draft)
+    payload = note_payload(draft, auto_comment=auto_comment)
     if not str(payload.get("content") or "").strip() or payload["content"].strip() == "[]":
         raise WBError("VALIDATION", "笔记正文是空的，先出一版总结")
     if not payload.get("oid"):
         raise WBError("CONFLICT", "这条草稿没有 aid，定位不到视频")
+    body_bytes = form_body_bytes(payload, csrf=str(getattr(client, "csrf", "") or ""))
+    if body_bytes > NOTE_BODY_MAX_BYTES:
+        raise WBError(
+            "VALIDATION",
+            f"笔记正文超过 B站接口上限（约 20000 字节，当前 {body_bytes} 字节），请删减正文后再发",
+        )
 
     last: BiliError | None = None
     for index in range(max(1, attempts)):

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import copy
 import csv
+import hashlib
 import io
 import json
 import os
@@ -57,15 +58,18 @@ from video_workbench.core import (
     translator,
     waveform,
 )
+from video_workbench.core import bili_subs as bili_subs_core
 from video_workbench.core import cover as cover_core
 from video_workbench.core import downloader as downloader_mod
 from video_workbench.core import frames as frames_core
+from video_workbench.core import layout as layout_mod
 from video_workbench.core import onboard as onboard_core
 from video_workbench.core import overview as overview_core
 from video_workbench.core import publisher as publisher_core
 from video_workbench.core import recovery as recovery_core
 from video_workbench.core import resolver as resolver_mod
 from video_workbench.core import styles as styles_core
+from video_workbench.core import summary_source as summary_source_mod
 from video_workbench.core.bili import default_gateway
 from video_workbench.core.downloader import BACKENDS
 from video_workbench.core.importer import import_videos
@@ -267,6 +271,24 @@ class ModelParams(BaseModel):
     name: str = ""
 
 
+class LightProbeParams(BaseModel):
+    """轻量总结第一步：只解析，不建任务、不抓字幕。"""
+
+    url: str = ""
+
+
+class LightPrepareParams(BaseModel):
+    """轻量总结第二步：拿到素材并落成一个可总结的项目。
+
+    ``path`` 非空就走本地字幕文件，**不去碰 B站**——用户在未登录或没有字幕时
+    仍然能总结，这是这条路存在的意义。``lang`` 留空表示按配置偏好自动选轨。
+    """
+
+    url: str = ""
+    lang: str = ""
+    path: str = ""
+
+
 class SubtitleGetParams(BaseModel):
     project_id: str = ""
 
@@ -380,11 +402,41 @@ class StyleRenderParams(BaseModel):
     """真实渲染：用 ffmpeg 渲一张 PNG 检查 ASS 实际效果。
 
     ``config`` 优先于 ``id``——界面上改了没保存也要能试渲染。
+    ``project_id`` + ``time_ms`` 给了就抽真实帧与该时刻的真实字幕（Q13）。
     """
 
     id: str = ""
     config: dict[str, Any] = Field(default_factory=dict)
     text: str = ""
+    project_id: str = ""
+    time_ms: int = -1
+
+
+class StyleEffectiveParams(BaseModel):
+    """读当前作用域的有效样式。
+
+    ``project_id`` 留空 ＝ 全局（设置页）；给了 ＝ 那个视频（字幕模块）。
+    """
+
+    project_id: str = ""
+
+
+class StyleEffectivePutParams(BaseModel):
+    """保存当前作用域的样式。
+
+    ``revision`` 是乐观锁：与当前 revision 不一致就报冲突，防"两个窗口互相覆盖"。
+    """
+
+    project_id: str = ""
+    config: dict[str, Any] = Field(default_factory=dict)
+    base_preset_id: str = ""
+    revision: str = ""
+
+
+class StyleEffectiveResetParams(BaseModel):
+    """恢复继承：项目清覆盖（回到全局），全局回到内置 default。"""
+
+    project_id: str = ""
 
 
 class SummaryStartParams(BaseModel):
@@ -882,7 +934,7 @@ class WorkbenchService:
             limits=limits,
             # 每个任务的临时目录由 JobManager 在收尾时删：handler 里漏一个 finally
             # 就会在用户盘上留一堆中间文件，清理不该靠每个 handler 自己记得。
-            tmp_root=Path(self.cfg.storage.cache_root) / "tmp",
+            tmp_root=Path(self.cfg.cache_root) / "tmp",
             # 任务日志同时落盘（界面抽屉关掉之后还得留得住）
             logger=log_mod.log_line,
         )
@@ -906,7 +958,7 @@ class WorkbenchService:
 
         # 真实业务：单集下载 + 批量下载。并发由 limits 里的 semaphore 控制，
         # batch 只派活，所以它自己的 limit=1 不影响子项并行度。
-        self._gateway = default_gateway(self.cfg.db_path, self.cfg.storage.key_path)
+        self._gateway = default_gateway(self.cfg.db_path, self.cfg.key_path)
         self._resolver = resolver_mod.Resolver(self._gateway)
         self.jobs.register(
             CHILD_TYPE,
@@ -986,6 +1038,9 @@ class WorkbenchService:
         r.add("style.export", self.style_export, StyleFileParams)
         r.add("style.fonts", self.style_fonts)
         r.add("style.render", self.style_render, StyleRenderParams)
+        r.add("style.effective.get", self.style_effective_get, StyleEffectiveParams)
+        r.add("style.effective.put", self.style_effective_put, StyleEffectivePutParams)
+        r.add("style.effective.reset", self.style_effective_reset, StyleEffectiveResetParams)
         r.add("job.list", self.job_list)
         r.add("job.get", self.job_get, IdParams)
         r.add("job.cancel", self.job_cancel, IdParams)
@@ -1024,6 +1079,10 @@ class WorkbenchService:
         r.add("summary.refine", self.summary_refine, SummaryRefineParams)
         r.add("summary.restore", self.summary_restore, SummaryRestoreParams)
         r.add("summary.roles", self.summary_roles)
+        # 轻量总结：不下载视频，只拿字幕。两步分开是因为「有哪些字幕」与「取哪一条」
+        # 是两个决定，而第一步要在未登录时也能回答（返回 logged_in=false + 说明）。
+        r.add("summary.light.probe", self._light_probe, LightProbeParams)
+        r.add("summary.light.prepare", self._light_prepare, LightPrepareParams)
         # 预读缓存的两个入口（↔ bs 的 notes_stats / clear_notes）。名字跟着 WB 的点号
         # 命名域走（summary. 域下已有 9 个），返回体形状照 bs：stats() 的键名与
         # {"removed": n} 都不改，将来两侧对照不用动结构。
@@ -1538,7 +1597,7 @@ class WorkbenchService:
     # 界面列表就空。所以 save 一次写三处，delete 一次清两处。
 
     def _style_dir(self) -> Path:
-        path = Path(str(self.cfg.storage.media_root)) / "styles"
+        path = Path(str(self.cfg.media_root)) / "styles"
         path.mkdir(parents=True, exist_ok=True)
         return path
 
@@ -1702,9 +1761,20 @@ class WorkbenchService:
         }
 
     def style_render(
-        self, id: str = "", config: dict[str, Any] | None = None, text: str = ""
+        self,
+        id: str = "",
+        config: dict[str, Any] | None = None,
+        text: str = "",
+        project_id: str = "",
+        time_ms: int = -1,
     ) -> dict[str, Any]:
-        """真渲一张 PNG。失败就该失败——界面自己退画布预览，别在这里返回假图。"""
+        """真渲一张 PNG。失败就该失败——界面自己退画布预览，别在这里返回假图。
+
+        project_id + time_ms 给了就抽**真实帧**（决策档 Q13）：有项目时优先用该时刻
+        的真实字幕文本，没有可用字幕才回落到演示内容。抽帧失败（项目没视频、ffmpeg
+        抽不出来）不抛错，退回色块背景并在 note 里说清楚——「预览」这个动作本身
+        不该被素材缺失卡死。
+        """
         if config:
             base = None
             if id:
@@ -1718,22 +1788,42 @@ class WorkbenchService:
         style, warnings = styles_core.validate(style)
         canvas = styles_core.canvas_size(style)
         height = int(canvas["height"])
-        texts = [text] if str(text or "").strip() else None
+
+        note = ""
+        frame_path = ""
+        texts: list[str] | None = [text] if str(text or "").strip() else None
+        pid = str(project_id or "").strip()
+        at_ms = int(time_ms if time_ms is not None else -1)
+        if pid:
+            picked = self._style_preview_texts(pid, at_ms)
+            if picked:
+                texts = picked
+            else:
+                note = "这个视频还没有可用字幕，预览用的是示例文本"
+            frame_path = self._style_preview_frame(pid, at_ms)
+
         ass_body = styles_core.preview_ass(style, height=height, texts=texts)
         ffmpeg, _probe = self._ffmpeg.require()
-        cache = Path(str(self.cfg.storage.cache_root)) / "previews"
+        cache = Path(str(self.cfg.cache_root)) / "previews"
         cache.mkdir(parents=True, exist_ok=True)
         # 文件名带时间戳只到秒：同一秒里连点两次「真实渲染」会互相覆盖，
         # 用户看到的可能是上一次的图。unique_path 保证每次都留一张。
         stamp = time.strftime("%Y%m%d-%H%M%S")
         ass_path = unique_path(cache / f"style-{stamp}.ass")
-        png_path = unique_path(
-            Path(str(self.cfg.storage.media_root)) / "previews" / f"style-{stamp}.png"
-        )
+        png_path = unique_path(Path(str(self.cfg.media_root)) / "previews" / f"style-{stamp}.png")
         png_path.parent.mkdir(parents=True, exist_ok=True)
         ass_path.write_text(ass_body, encoding="utf-8")
-        background = str((style.get("preview") or {}).get("background") or "dark")
-        color = {"light": "0xF7F6F1", "image": "0x14181A"}.get(background, "0x14181A")
+        if frame_path:
+            source = ["-i", frame_path]
+        else:
+            background = str((style.get("preview") or {}).get("background") or "dark")
+            color = {"light": "0xF7F6F1", "image": "0x14181A"}.get(background, "0x14181A")
+            source = [
+                "-f",
+                "lavfi",
+                "-i",
+                f"color=c={color}:s={canvas['width']}x{canvas['height']}:d=1",
+            ]
         self._ffmpeg.run(
             [
                 ffmpeg,
@@ -1741,10 +1831,7 @@ class WorkbenchService:
                 "-loglevel",
                 "error",
                 "-y",
-                "-f",
-                "lavfi",
-                "-i",
-                f"color=c={color}:s={canvas['width']}x{canvas['height']}:d=1",
+                *source,
                 "-vf",
                 subtitle_filter(ass_path),
                 "-frames:v",
@@ -1762,7 +1849,276 @@ class WorkbenchService:
             "warnings": warnings,
             "ass": str(ass_path),
             "bytes": png_path.stat().st_size,
+            "frame": frame_path,
+            "real_frame": bool(frame_path),
+            "note": note,
         }
+
+    def _style_preview_texts(self, project_id: str, time_ms: int) -> list[str] | None:
+        """该时刻真实字幕的两行文本；没有可用字幕返回 None（调用方退演示内容）。"""
+        try:
+            segments = self._candidate_segments({"project_id": project_id})
+        except WBError:
+            return None
+        if not segments:
+            return None
+        pick = segments[0]
+        if time_ms >= 0:
+            hit = [s for s in segments if int(s["start_ms"]) <= time_ms < int(s["end_ms"])]
+            if hit:
+                pick = hit[0]
+            else:
+                # 该时刻没有字幕：取时间上最近的一条，别让预览空着
+                pick = min(segments, key=lambda s: abs(int(s["start_ms"]) - time_ms))
+        lines = pick.get("lines")
+        if isinstance(lines, list) and lines:
+            return [str(line) for line in lines if str(line).strip()] or None
+        text = str(pick.get("text") or "").strip()
+        return [text] if text else None
+
+    def _style_preview_frame(self, project_id: str, time_ms: int) -> str:
+        """抽一张真实帧当预览底图。抽不出来就返回空串（调用方退色块）。"""
+        try:
+            assets = [a for a in self.repo.asset_list(project_id) if a.get("kind") == "video"]
+        except Exception:  # noqa: BLE001 —— 预览不该因为读库失败整块挂掉
+            return ""
+        if not assets:
+            return ""
+        src = str(assets[0].get("path") or "")
+        if not src or not Path(src).is_file():
+            return ""
+        at = max(0.0, float(time_ms) / 1000.0) if time_ms and time_ms > 0 else 0.0
+        cache = Path(str(self.cfg.cache_root)) / "previews"
+        cache.mkdir(parents=True, exist_ok=True)
+        target = unique_path(cache / f"frame-{time.strftime('%Y%m%d-%H%M%S')}.png")
+        ffmpeg, _probe = self._ffmpeg.require()
+        try:
+            self._ffmpeg.run(
+                [
+                    ffmpeg,
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-y",
+                    "-ss",
+                    f"{at:.3f}",
+                    "-i",
+                    src,
+                    "-frames:v",
+                    "1",
+                    str(target),
+                ]
+            )
+        except WBError:
+            return ""
+        return str(target) if target.is_file() and target.stat().st_size > 0 else ""
+
+    # ------------------------------------------------ 有效样式（作用域 / 覆盖 / 快照）
+    #
+    # 优先级（决策档与规划书 §3 同一条）：
+    #   显式 style_id > 项目覆盖 > 全局 default_style_config > 全局 default_style > 内置 default
+    # 每一次"取有效样式"都必须走 effective_style()，别在别处再拼一遍优先级——
+    # 预览、导出、烧录三处各拼一次，迟早有一处顺序写反，表现为"预览对、成片不对"。
+
+    def _project_or_404(self, project_id: str) -> dict[str, Any]:
+        row = self.repo.project_get(str(project_id or ""))
+        if not row:
+            raise WBError("NOT_FOUND", "找不到这个视频", str(project_id))
+        return row
+
+    def _global_style_config(self) -> dict[str, Any]:
+        """全局工作配置：配过就是那份，没配过就由 default_style 现推一份。"""
+        raw = getattr(self.cfg.subtitle, "default_style_config", None) or {}
+        if isinstance(raw, dict) and raw:
+            return styles_core.normalize(raw)
+        style_id = str(getattr(self.cfg.subtitle, "default_style", "") or "default")
+        conf, _builtin, _file = self._style_resolve(style_id)
+        return styles_core.normalize(conf)
+
+    def effective_style(
+        self, project_id: str = "", style_id: str = ""
+    ) -> tuple[dict[str, Any], str]:
+        """取有效样式，返回 (样式, 作用域)。作用域 ∈ {style_id, project, global}。"""
+        explicit = str(style_id or "").strip()
+        if explicit:
+            conf, _builtin, _file = self._style_resolve(explicit)
+            return styles_core.normalize(conf), "style_id"
+        pid = str(project_id or "").strip()
+        if pid:
+            override = self.repo.project_style_get(pid)
+            if isinstance(override, dict) and override:
+                return styles_core.normalize(override), "project"
+        return self._global_style_config(), "global"
+
+    @staticmethod
+    def style_hash(style: dict[str, Any]) -> str:
+        """样式指纹：同一份配置永远同一串，任何字段变了就变。
+
+        任务 payload 里存这个，用来判断"这个任务的成片是按哪一版样式烧的"。
+        用 sort_keys 而不是有序序列化：字段顺序不是语义，键值才是。
+        """
+        body = json.dumps(style, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        return hashlib.sha1(body.encode("utf-8")).hexdigest()[:16]
+
+    def _actual_fonts(self, style: dict[str, Any]) -> dict[str, Any]:
+        """实际会用的字体：请求的字体不在系统里就说明用了哪个后备（Q16）。
+
+        只读注册表，不扫描字体文件——扫描要解析 TTF，慢且没必要。
+        """
+        available = {name.lower(): name for name in self.style_fonts().get("fonts") or []}
+        fallback = styles_core.FONT_FALLBACK
+        used: dict[str, str] = {}
+        missing: list[str] = []
+        for key in ("primary", "secondary"):
+            face = style.get(key) or {}
+            wanted = str(face.get("font") or "").strip()
+            hit = available.get(wanted.lower())
+            if hit:
+                used[key] = hit
+                continue
+            missing.append(wanted or "(空)")
+            used[key] = available.get(fallback.lower(), fallback)
+        rnd = style.get("rounded") or {}
+        rounded_font = str(rnd.get("font") or "").strip()
+        if rounded_font and rounded_font.lower() not in available:
+            missing.append(rounded_font)
+        return {
+            "fonts": used,
+            "missing": missing,
+            "fallback": fallback,
+            "note": (
+                f"这些字体这台机器上没有：{'、'.join(missing)}；实际用 {fallback} 渲染"
+                if missing
+                else ""
+            ),
+        }
+
+    def _style_digest(self, project_id: str = "", style_id: str = "") -> tuple[dict[str, Any], str]:
+        """有效样式 + 指纹，一次算好。
+
+        导出计划与 skip_exported 判断都从这里取：**签名只能有一个 owner**。
+        两处各拼一份的后果已经出现过——签名里加了 style_hash、跳过逻辑没跟，
+        于是「同样的参数」永远匹配不上，skip_exported 形同关闭。
+        """
+        style, _scope = self.effective_style(project_id=project_id, style_id=style_id)
+        validated, _warnings = styles_core.validate(style)
+        return validated, self.style_hash(validated)
+
+    def style_effective_get(self, project_id: str = "") -> dict[str, Any]:
+        """当前作用域的有效样式。**只读**：查看项目不会创建覆盖（决策档补充约束）。"""
+        pid = str(project_id or "").strip()
+        if pid:
+            self._project_or_404(pid)
+        style, scope = self.effective_style(project_id=pid)
+        validated, warnings = styles_core.validate(style)
+        global_conf = self._global_style_config()
+        return {
+            "config": validated,
+            "scope": scope,
+            "inherited": scope != "project",
+            "base_preset_id": str(validated.get("base_preset_id") or ""),
+            "revision": self.style_hash(validated),
+            "global_revision": self.style_hash(global_conf),
+            "warnings": warnings,
+            "actual_fonts": self._actual_fonts(validated),
+            # 两个画布不是一回事：canvas 是预览用的缩略尺寸（1280×720），
+            # reference 是字号的实际基准（1920×1080）。界面要同时显示——
+            # 只给 canvas，用户会以为"72 号"是按 1280 宽算的，换到成片上对不上。
+            "canvas": styles_core.canvas_size(validated),
+            "reference": styles_core.reference_canvas(validated),
+        }
+
+    def style_effective_put(
+        self,
+        project_id: str = "",
+        config: dict[str, Any] | None = None,
+        base_preset_id: str = "",
+        revision: str = "",
+    ) -> dict[str, Any]:
+        """保存当前作用域。
+
+        - 全局：写进 config.subtitle.default_style_config 并落盘（显式保存才写文件）。
+        - 项目：写 wb_project.subtitle_style_json（整份覆盖）。
+
+        无效输入**不落盘**：validate 先跑，错了整份拒收，上一份有效配置原样保留
+        （决策档补充约束）。revision 是乐观锁，只防"旧窗口覆盖新改动"。
+        """
+        pid = str(project_id or "").strip()
+        if pid:
+            self._project_or_404(pid)
+        current, scope = self.effective_style(project_id=pid)
+        if str(revision or "").strip() and str(revision) != self.style_hash(current):
+            raise WBError(
+                "CONFLICT",
+                "这份样式已经被别处改过了，刷新后再改",
+                {"current_revision": self.style_hash(current)},
+            )
+        base = styles_core.normalize(current)
+        merged = styles_core.normalize(config or {}, base=base)
+        if base_preset_id:
+            merged["base_preset_id"] = str(base_preset_id)
+        style, warnings = styles_core.validate(merged)
+        if pid:
+            self.repo.project_style_put(pid, style)
+            self.events.emit("library.changed", {"project_id": pid, "reason": "style.effective"})
+        else:
+            self.cfg.subtitle.default_style_config = style
+            self.cfg.save()
+            self.events.emit("config.changed", {"scope": "subtitle.default_style_config"})
+        # 返回**保存后**的作用域，不是保存前解析到的那个：在项目页第一次保存时
+        # 前一刻还是 global（在继承），保存完就是 project。回保存前的值会让界面
+        # 继续显示"正在继承"，用户以为没存上，再点一次才发现其实存了。
+        saved_scope = "project" if pid else "global"
+        return {
+            "config": style,
+            "scope": saved_scope,
+            # get / put / reset 三处返回同构：前端只看 inherited，不用各处猜 scope
+            "inherited": saved_scope != "project",
+            "previous_scope": scope,
+            "revision": self.style_hash(style),
+            "warnings": warnings,
+            "saved": True,
+        }
+
+    def style_effective_reset(self, project_id: str = "") -> dict[str, Any]:
+        """恢复继承：项目写 NULL（回到全局），全局清掉工作配置（回到内置 default）。"""
+        pid = str(project_id or "").strip()
+        if pid:
+            self._project_or_404(pid)
+            self.repo.project_style_clear(pid)
+            self.events.emit("library.changed", {"project_id": pid, "reason": "style.effective"})
+        else:
+            self.cfg.subtitle.default_style_config = {}
+            self.cfg.subtitle.default_style = "default"
+            self.cfg.save()
+            self.events.emit("config.changed", {"scope": "subtitle.default_style_config"})
+        style, scope = self.effective_style(project_id=pid)
+        validated, warnings = styles_core.validate(style)
+        return {
+            "config": validated,
+            "scope": scope,
+            # 与 get / put 同构：前端拿同一份字段判断「还在继承吗」，
+            # 少一个 inherited，页面就只能靠 scope 猜，两处判法迟早不一致。
+            "inherited": scope != "project",
+            "revision": self.style_hash(validated),
+            "warnings": warnings,
+            "reset": True,
+        }
+
+    def _style_ass_text(
+        self,
+        style: dict[str, Any],
+        segments: list[dict[str, Any]],
+        *,
+        height: int = 0,
+        start_ms: int = 0,
+        end_ms: int = 0,
+    ) -> str:
+        """把样式与字幕段渲成一份 ASS 文本（导出与烧录共用同一入口）。"""
+        items = segments
+        if start_ms or end_ms:
+            items = subtitles.window(segments, start_ms, end_ms)
+        return subtitles.format_ass(items, style=style, height=height)
 
     # ------------------------------------------------------- 任务
 
@@ -2954,8 +3310,12 @@ class WorkbenchService:
                     want = int(self._ffmpeg.probe(source_path).height or 0)
                 except WBError:
                     want = 0
-            want = want or subtitles.ASS_BASE_HEIGHT
-        style = self.repo.style_get(style_id or self.cfg.subtitle.default_style) or {}
+            want = want or styles_core.REF_HEIGHT["landscape"]
+        # 有效样式：显式 style_id > 项目覆盖 > 全局 > 内置（同一入口，别在这里再拼一遍）
+        style, scope = self.effective_style(project_id=project_id, style_id=style_id)
+        style, style_warnings = styles_core.validate(style)
+        style_digest = self.style_hash(style)
+        fonts = self._actual_fonts(style)
 
         suffix = lang or "orig"
         files: list[dict[str, Any]] = []
@@ -2982,6 +3342,10 @@ class WorkbenchService:
             "mode": mode,
             "height": want,
             "style_id": str(style.get("id") or ""),
+            "style_scope": scope,
+            "style_hash": style_digest,
+            "style_warnings": style_warnings,
+            "actual_fonts": fonts,
             "files": files,
             "job_id": "",
         }
@@ -2999,22 +3363,44 @@ class WorkbenchService:
         if not self._ffmpeg.available:
             self._ffmpeg.require()  # 抛 DEPENDENCY_MISSING，文案统一
         output = out_dir / f"{source_path.stem}.{want}p.{mode}.mp4"
+        # 任务吃的是自己那份快照，不是会被下次导出覆盖的 subtitle.orig.ass
+        job_ass = self._style_snapshot_ass(ass_path, style_digest)
         job = self.jobs.submit(
             "video.export",
             project_id,
             {
                 "source": str(source_path),
-                "subtitle": str(ass_path),
+                "subtitle": str(job_ass),
                 "output": str(output),
                 "mode": mode,
                 "height": want,
                 "language": suffix,
+                # 快照：任务启动那一刻的样式与字体，后续再改样式不影响这一版成片
+                "style_snapshot": style,
+                "style_hash": style_digest,
+                "actual_fonts": fonts,
             },
         )
         result["job_id"] = job.get("id") or ""
         result["job"] = job
         result["output"] = str(output)
         return result
+
+    def _style_snapshot_ass(self, ass_path: Path, style_digest: str) -> Path:
+        """给一个任务单独留一份 ASS，文件名带样式指纹。
+
+        导出产物 `subtitle.orig.ass` 是**用户可见的那一份**，下次导出会被覆盖。
+        任务如果直接吃它，就出现「任务启动之后改样式、又点了一次导出，先前那条
+        任务烧出来的却是新样式」——成片和它记录的快照对不上。指纹写进文件名，
+        同名同内容，不同样式各占一份，谁都不覆盖谁。
+        """
+        digest = (style_digest or "").strip()[:16] or "nohash"
+        target = ass_path.with_name(f"{ass_path.stem}@{digest}{ass_path.suffix}")
+        # 落盘即冻结：存在就不再写。任务可能已经读完它开始烧了，
+        # 「内容不一样就覆盖一遍」等于把正在跑的任务的输入换掉。
+        if not target.is_file():
+            target.write_bytes(ass_path.read_bytes())
+        return target
 
     def _export_job(self, ctx: JobContext, payload: dict[str, Any]) -> dict[str, Any]:
         mode = str(payload.get("mode") or "soft")
@@ -3073,11 +3459,17 @@ class WorkbenchService:
             "duration_ms": info.duration_ms,
         }
 
-    def _store_subtitles(self, project_id: str, items: list[dict[str, Any]]) -> None:
+    def _store_subtitles(
+        self, project_id: str, items: list[dict[str, Any]], *, origin: str = ""
+    ) -> None:
         """写三处：数据库、``transcript.json``、``transcript.srt``。
 
         少写任何一处都会造成"界面上是对的、导出出来是旧的"这类很难查的问题，
         所以干脆一次写完。写文件失败只记日志不抛——数据库已经是最新，导出会重建。
+
+        ``origin``（素材来源，见 ``core/summary_source.py``）只在**首次取到素材**时由
+        调用方给。留空表示"沿用这份 transcript.json 里已有的值"——用户编辑字幕、优化、
+        翻译之后来源没变，把 B站 AI 字幕改回"本机 ASR"会让下一版总结的可信度说明失真。
         """
         project = self.repo.project_get(project_id)
         if not project:
@@ -3096,6 +3488,12 @@ class WorkbenchService:
         payload["duration_ms"] = items[-1]["end_ms"] if items else 0
         payload.setdefault("language", row.get("language") or "")
         payload.setdefault("model", row.get("model") or "")
+        # 来源跟着字幕走：显式给了就用新的，没给就保住盘上那份（老项目没有这个键 ⇒ asr）
+        payload["origin"] = (
+            summary_source_mod.normalize_origin(origin)
+            if str(origin or "").strip()
+            else summary_source_mod.normalize_origin(payload.get("origin"))
+        )
         try:
             json_path.parent.mkdir(parents=True, exist_ok=True)
             json_path.write_text(
@@ -3169,6 +3567,313 @@ class WorkbenchService:
                 )
             return card.id, model
         return "", model
+
+    # ------------------------------------------------------------- 轻量总结
+    #
+    # 这两步把"不下载视频也能总结"接进来：先解析出 aid/cid 与字幕清单（probe），
+    # 再取素材落成一个可总结的项目（prepare）。**取到素材之后的一切都与本地项目
+    # 模式共用同一条路**——同一个 wb_transcript 表、同一个 transcript.json、
+    # 同一个 summary.start 任务。复制一份总结逻辑是这里最容易犯的错：那会让
+    # 两条路的产出（版本、成本账、发布草稿）慢慢长成两个东西。
+
+    def _light_probe(self, url: str) -> dict[str, Any]:
+        """解析链接 + 列字幕轨。**不建项目、不抓字幕**。
+
+        为什么先分一步：用户要能看见"这条视频有哪些字幕"再决定用哪一条；也要能
+        在未登录时**先看到**"需要登录"而不是点下去才报错。一次把两者都做完的话，
+        未登录的用户连"这个视频有没有字幕"都问不出来。
+        """
+        raw = str(url or "").strip()
+        if not raw:
+            raise WBError("VALIDATION", "请先输入 av/BV 号或视频链接")
+        res = self._resolver.resolve(raw)
+        items = [item.to_payload() for item in res.items]
+        # Resolver 对合集返回整季，这是下载器需要的形状；轻量总结只处理用户
+        # 输入的那一条。按输入里的 BV/av 找 items 里的对应项，绝不能拿 items[0]：
+        # 合集里的第二集会被错拿成第一集的 cid，字幕与总结内容就会对不上。
+        selected = items[0] if items else {}
+        wanted_kind = ""
+        wanted_value = ""
+        try:
+            wanted_kind, wanted_value, _ = resolver_mod.identify(raw)
+        except WBError:
+            pass
+        if items and wanted_kind == "bv" and wanted_value:
+            hit = next(
+                (
+                    item
+                    for item in items
+                    if str(item.get("bvid") or "").lower() == wanted_value.lower()
+                ),
+                None,
+            )
+            if hit is not None:
+                selected = hit
+        elif items and wanted_kind == "av" and wanted_value:
+            hit = next(
+                (item for item in items if str(item.get("aid") or "") == str(wanted_value)),
+                None,
+            )
+            if hit is not None:
+                selected = hit
+        aid = int(selected.get("aid") or 0)
+        cid = int(selected.get("cid") or 0)
+        logged_in = False
+        subtitles: list[dict[str, Any]] = []
+        note = ""
+        if aid and cid:
+            logged_in = bool(self._gateway.is_logged_in())
+            subtitles, note = bili_subs_core.list_tracks(self._gateway, aid, cid)
+        else:
+            note = "这个链接里没有可用的稿件"
+        return {
+            "raw": raw,
+            "kind": res.kind,
+            "title": str(selected.get("title") or res.title or ""),
+            "up_name": res.up_name,
+            "up_mid": int(res.up_mid or 0),
+            "collection_title": res.collection_title,
+            "page_count": len(items) or 1,
+            "bvid": str(selected.get("bvid") or ""),
+            "aid": aid,
+            "cid": cid,
+            "page": int(selected.get("page") or 1),
+            "duration_ms": int(selected.get("duration_ms") or 0),
+            "collection_index": selected.get("collection_index"),
+            "part_title": str(selected.get("part_title") or ""),
+            "items": items,
+            "logged_in": logged_in,
+            "subtitles": subtitles,
+            "note": note,
+        }
+
+    def _light_project(
+        self,
+        *,
+        bvid: str,
+        aid: int,
+        cid: int,
+        page: int,
+        title: str,
+        up_name: str,
+        up_mid: int,
+        collection_title: str,
+        collection_index: int | None,
+        part_title: str,
+        url: str,
+    ) -> tuple[dict[str, Any], bool]:
+        """找到或建出这条视频的项目行，返回 ``(project, reused)``。
+
+        **去重只有一个入口**：``project_find_by_bvid``。下载 worker 也用它，所以
+        "轻量总结过的视频后来又下载了"与"下载过的视频又来轻量总结"落到同一行，
+        不会出现两条记录抢同一份字幕。
+
+        **为什么也写 sidecar**：``layout.allocate`` 靠 ``source.wb.json`` 判"这个目录
+        是不是同一集"。写了它，之后真的去下载这一集时会**复用**这个目录；不写就会
+        在旁边多出一个 " (2)" 的空目录，两份字幕各说各话。
+        """
+        if bvid:
+            found = self.repo.project_find_by_bvid(bvid, cid)
+            if found:
+                return found, True
+        else:
+            # 没有 bvid（只给了一份 srt）：目录就是身份。这里必须先查**没被避让过**的
+            # 那个路径——allocate 发现目录存在会直接给出 " (2)"，拿它查库永远查不到
+            # 上一行，同一个文件选两次就长出两个项目。
+            base = layout_mod.base_root(
+                self.cfg.media_root,
+                up_name=up_name,
+                title=title,
+                collection_title=collection_title,
+                part_index=page if page > 1 else None,
+                part_title=part_title,
+            )
+            found = self.repo.project_find_by_root(str(base))
+            if found:
+                return found, True
+        spot = layout_mod.allocate(
+            self.cfg.media_root,
+            up_name=up_name,
+            title=title,
+            collection_title=collection_title,
+            part_index=page if page > 1 else None,
+            part_title=part_title,
+            bvid=bvid,
+            cid=cid,
+        )
+        root = Path(str(spot.root))
+        root.mkdir(parents=True, exist_ok=True)
+        try:
+            layout_mod.write_sidecar(
+                spot,
+                layout_mod.build_sidecar(
+                    bvid=bvid,
+                    aid=aid,
+                    cid=cid,
+                    page=page,
+                    title=title,
+                    up=up_name,
+                    collection=collection_title,
+                    url=url,
+                    extra={"light": True},
+                ),
+            )
+        except OSError as exc:  # pragma: no cover - 目录不可写时不该挡住总结
+            self.events.toast(f"侧车文件写入失败：{exc}", "warning")
+        project = self.repo.project_create(
+            title=title or bvid or "未命名视频",
+            # 有 bvid 就是「轻量」——它在库页归到未分组，因为它确实是一条 B站视频；
+            # 没有 bvid（只给了一份 srt）就是本地素材，归本地分组才对得上它的身份。
+            source_kind="bili_light" if bvid else "local",
+            bvid=bvid,
+            aid=aid,
+            cid=cid,
+            page_no=page,
+            up_mid=up_mid,
+            up_name=up_name,
+            collection_title=collection_title,
+            collection_index=collection_index,
+            root_dir=str(root),
+            stage="subtitle",
+        )
+        return project, False
+
+    def _existing_with_subtitles(self, bvid: str, cid: int | None) -> dict[str, Any] | None:
+        """这条视频已经有项目、而且已经有字幕，就返回它。
+
+        **只认「不是轻量项目」的那一类**：轻量项目本身就是「只有字幕、没有视频」，
+        它被再次命中时应当照常重取一次（用户可能换了字幕轨），而不是被当成
+        「已有本地项目」挡回去。
+        """
+        if not bvid:
+            return None
+        found = self.repo.project_find_by_bvid(bvid, cid)
+        if not found:
+            return None
+        if str(found.get("source_kind") or "") == "bili_light":
+            return None
+        row = self.repo.transcript_get(str(found.get("id") or "")) or {}
+        if not row.get("segments"):
+            return None
+        root = Path(str(found.get("root_dir") or ""))
+        if not (root / "transcript.json").is_file():
+            # 库里有行、盘上没有文件 ⇒ 页面会判 has_transcript=false，那条总结点不动。
+            # 这种项目按「还没有字幕」处理，让这次轻量总结把它补齐。
+            return None
+        return found
+
+    @staticmethod
+    def _light_payload(
+        project: dict[str, Any],
+        *,
+        origin: str,
+        segments: int,
+        duration_ms: int,
+        reused: bool,
+        encoding: str = "",
+        warnings: list[str] | None = None,
+    ) -> dict[str, Any]:
+        """两个出口（复用 / 新取）共用的返回形状——写两遍必然会漂。"""
+        return {
+            "project_id": str(project.get("id") or ""),
+            "title": str(project.get("title") or ""),
+            "origin": origin,
+            "segments": int(segments or 0),
+            "duration_sec": round(int(duration_ms or 0) / 1000.0, 1),
+            "reused": bool(reused),
+            "encoding": encoding,
+            "warnings": list(warnings or []),
+        }
+
+    def _light_prepare(self, url: str = "", lang: str = "", path: str = "") -> dict[str, Any]:
+        """拿到素材并落成一个可总结的项目。返回给页面的只是"可以开始总结了"。"""
+        file_path = str(path or "").strip()
+        raw = str(url or "").strip()
+        if not file_path and not raw:
+            raise WBError("VALIDATION", "输入 av/BV 号，或选一个字幕文件")
+        # 文件这条路不强制解析链接：用户可能压根没有视频，只有一份别人给的字幕。
+        # 所以链接解析失败**不拦**——它只用来把标题和时长补得好看一点。为了一个锦上添花
+        # 的元信息，把用户手上那份字幕挡在门外，是最不值得的失败方式。
+        info: dict[str, Any] = {}
+        if raw:
+            try:
+                info = self._light_probe(raw)
+            except WBError:
+                if not file_path:
+                    raise
+                info = {}
+        if file_path:
+            title = str(info.get("title") or "") or Path(file_path).stem
+            try:
+                blob = Path(file_path).read_bytes()
+            except OSError as exc:
+                raise WBError("IO", f"读不了这个字幕文件：{exc}", file_path) from exc
+            segments, warnings, encoding = summary_source_mod.segments_from_srt(
+                blob, duration_ms=int(info.get("duration_ms") or 0)
+            )
+            origin = "user_srt"
+        else:
+            aid = int(info.get("aid") or 0)
+            cid = int(info.get("cid") or 0)
+            if not aid or not cid:
+                raise WBError("BILI_ERROR", "这个链接里没有可用的稿件", raw)
+            title = str(info.get("title") or "")
+            # 先看这条视频是不是已经有项目、而且已经有字幕。**这一步必须在抓取之前**：
+            # 已经花过 ASR 时间的本地项目，不该因为我们多点了一次就去请求平台接口——
+            # 那既不省钱也不安全（一次没必要的网络往返），而且抓回来还得再判一次要不要覆盖。
+            existing = self._existing_with_subtitles(str(info.get("bvid") or ""), cid)
+            if existing:
+                return self._light_payload(
+                    existing,
+                    origin=summary_source_mod.origin_of(existing),
+                    segments=len(
+                        (self.repo.transcript_get(str(existing.get("id"))) or {}).get("segments")
+                        or []
+                    ),
+                    duration_ms=int(info.get("duration_ms") or 0),
+                    reused=True,
+                    encoding="",
+                    warnings=["这条视频已有本地项目，直接用它自己的字幕，没有重新抓取"],
+                )
+            got = bili_subs_core.fetch(
+                self._gateway,
+                aid,
+                cid,
+                self.cfg.collect.prefer_subtitle_lang,
+                lang=lang,
+                duration_ms=int(info.get("duration_ms") or 0),
+            )
+            segments = got["segments"]
+            warnings = []
+            encoding = ""
+            origin = str(got["origin"])
+
+        project, reused = self._light_project(
+            bvid=str(info.get("bvid") or ""),
+            aid=int(info.get("aid") or 0),
+            cid=int(info.get("cid") or 0),
+            page=int(info.get("page") or 1),
+            title=title,
+            up_name=str(info.get("up_name") or ""),
+            up_mid=int(info.get("up_mid") or 0),
+            collection_title=str(info.get("collection_title") or ""),
+            collection_index=info.get("collection_index"),
+            part_title=str(info.get("part_title") or ""),
+            url=raw or file_path,
+        )
+        project_id = str(project.get("id") or "")
+        # 走到这里说明手上是刚取到的素材。已有本地项目那一支在上面就早退了，
+        # 所以这里不需要再判一次「要不要覆盖」——两处都判会让后来的人以为判据有两条。
+        self._store_subtitles(project_id, segments, origin=origin)
+        return self._light_payload(
+            project,
+            origin=origin,
+            segments=len(segments),
+            duration_ms=int(info.get("duration_ms") or 0),
+            reused=reused,
+            encoding=encoding,
+            warnings=list(warnings),
+        )
 
     def summary_models(self) -> dict[str, Any]:
         """列出总结能选的模型：所有服务商卡里的模型 + 当前的默认选择。"""
@@ -3252,7 +3957,7 @@ class WorkbenchService:
         return {
             "found": bool(latest),
             "summary": latest or {},
-            "versions": [_version_row(item) for item in versions],
+            "versions": _version_rows(versions),
             "totals": _usage_totals(versions),
         }
 
@@ -3260,7 +3965,7 @@ class WorkbenchService:
         if not id:
             raise WBError("VALIDATION", "缺少项目 id")
         rows = self.repo.summary_list(id, limit=100)
-        return {"versions": [_version_row(item) for item in rows]}
+        return {"versions": _version_rows(rows)}
 
     def summary_refine(
         self,
@@ -3318,7 +4023,7 @@ class WorkbenchService:
         return {"job": job, "requirement": demand, "base": base.get("version")}
 
     def summary_restore(self, project_id: str = "", summary_id: str = "") -> dict[str, Any]:
-        """把旧版恢复成新的一版。**不删历史**——所以这不是回滚，是"照这版再存一份"。"""
+        """把旧版设为当前版：只移动当前指针，不新增版本，历史仍全部保留。"""
         if not project_id or not summary_id:
             raise WBError("VALIDATION", "缺少 project_id 或 summary_id")
         old = self.repo.summary_get(summary_id)
@@ -3326,19 +4031,9 @@ class WorkbenchService:
             raise WBError("NOT_FOUND", "找不到这一版总结")
         if str(old.get("project_id") or "") != project_id:
             raise WBError("VALIDATION", "这一版不属于这个项目")
-        content = dict(old.get("content") or {})
-        content["revise_note"] = f"恢复自第 {old.get('version')} 版"
-        saved = self.repo.summary_insert(
-            project_id,
-            content=content,
-            content_md=summarizer.to_markdown(content),
-            role=str(old.get("role") or ""),
-            model=str(old.get("model") or ""),
-            usage={"restored_from": old.get("id")},
-            status="ready",
-        )
-        self._write_summary_files(project_id, saved)
-        return {"summary": saved, "restored_from": old.get("version")}
+        self.repo.summary_set_current(project_id, str(old.get("id") or ""), "video")
+        self._write_summary_files(project_id, old)
+        return {"summary": old, "restored_from": old.get("version")}
 
     # ------------------------------------------------------- 合集总览（P2-08）
     #
@@ -3492,7 +4187,7 @@ class WorkbenchService:
                 "root_dir": str((row or {}).get("root_dir") or ""),
             },
             "overview": latest or {},
-            "versions": [_version_row(item) for item in versions],
+            "versions": _version_rows(versions),
             "children": [
                 {
                     "id": str((entry.get("project") or {}).get("id") or ""),
@@ -3941,6 +4636,7 @@ class WorkbenchService:
                     "summary": row.get("summary"),
                     "content": row.get("content"),
                 },
+                auto_comment=bool(self.cfg.publish.auto_comment),
                 on_retry=lambda msg: self.events.emit_now(
                     "app.toast", {"level": "info", "text": msg}
                 ),
@@ -4727,13 +5423,15 @@ class WorkbenchService:
                     want = int(self._ffmpeg.probe(str(sources[0]["path"])).height or 0)
                 except WBError:
                     want = 0
-            want = want or subtitles.ASS_BASE_HEIGHT
+            want = want or styles_core.REF_HEIGHT["landscape"]
         shift_ms = int(start_ms or 0)
         if shift_ms > 0:
             items = subtitles.window(items, shift_ms, int(end_ms or 0))
             if not items:
                 raise WBError("CONFLICT", "这个切片的时间窗内没有字幕，换切点或去掉烧字幕")
-        style, _builtin, _file = self._style_resolve(style_id)
+        # 与整片导出同一个入口：显式 style_id > 项目覆盖 > 全局 > 内置
+        style, _scope = self.effective_style(project_id=project_id, style_id=style_id)
+        style, _warnings = styles_core.validate(style)
         body = subtitles.format_ass(items, style=style, height=want)
         # 用毫秒而不是秒：两条切片起点只差半秒也会生成不同文件，不会互相覆盖
         name = (
@@ -4836,6 +5534,10 @@ class WorkbenchService:
             audio_path = str(candidate_path.resolve())
         span_ms = max(1, int(candidate["end_ms"]) - int(candidate["start_ms"]))
 
+        # 有效样式只解析一次：硬字幕用它现生成 ASS，payload 里存快照 + 指纹。
+        # 快照是「这个任务按哪一版样式烧的」的唯一凭据——之后再改样式，
+        # 这一版成片不受影响。
+        style_snapshot, style_digest = self._style_digest(project_id, style_id)
         subtitle = ""
         if subtitle_mode != "none":
             subs = [a for a in self.repo.asset_list(project_id) if a.get("kind") == "subtitle"]
@@ -4902,6 +5604,8 @@ class WorkbenchService:
             "vertical_mode": vertical_mode,
             "crop_x": reframe.clamp_x(crop_x),
             "style_id": style_id,
+            "style_snapshot": style_snapshot,
+            "style_hash": style_digest,
             "bgm": audio_path,
             "bgm_volume": audio_mix.clamp_volume(
                 bgm_volume if bgm_volume >= 0 else self.cfg.clip.bgm_volume
@@ -4931,6 +5635,9 @@ class WorkbenchService:
             str(body.get("vertical_mode") or ""),
             str(body.get("bgm") or ""),
             str(int(body.get("fade_ms") or 0)),
+            # 换了样式就是另一版片子：不把 style_hash 算进去，改了字号再点导出
+            # 会被 skip_exported 当成"已经导过"，用户拿到的还是旧样式那一条。
+            str(body.get("style_hash") or ""),
         )
 
     def _export_estimate(self, project_id: str, candidates: list[dict[str, Any]]) -> int:
@@ -5013,6 +5720,7 @@ class WorkbenchService:
             bgm_sig = ""
             if str(bgm or "").strip():
                 bgm_sig = str(Path(str(bgm).strip()).expanduser().resolve())
+            # 与 _export_signature 逐字段同源：少写一个字段，这条就永远匹配不上
             sig = (
                 candidate_id,
                 mode,
@@ -5026,6 +5734,7 @@ class WorkbenchService:
                         self.cfg.clip.fade_ms if fade_ms < 0 else fade_ms,
                     )
                 ),
+                self._style_digest(project_id, style_id)[1],
             )
             if skip_exported and sig in done:
                 skipped.append({"candidate_id": candidate_id, "reason": "这条已经导出过（同参数）"})
@@ -5786,7 +6495,7 @@ class WorkbenchService:
             source,
             start_ms=0,
             end_ms=duration_ms or 1,
-            models_root=str(self.cfg.storage.models_root),
+            models_root=str(self.cfg.models_root),
             proxy=str(getattr(self.cfg.llm, "proxy", "") or ""),
             log=ctx.log,
             enhance=enhance,
@@ -6005,6 +6714,10 @@ class WorkbenchService:
         # 画面帧是加分项：抽不出来就是 None，总结照跑（失败原因已经在 ctx.log 里）。
         # 放在分支之前，是因为 refine 也要重抽一次——理由见 summarizer.refine 的 docstring。
         frameset = self._summary_frameset(ctx, project_id)
+        # 素材来源跟着项目走（本机 ASR / B站 AI 字幕 / B站人工字幕 / 用户 srt），
+        # 它决定提示词里那句「素材类型／可信度」怎么写。判据只有一处：
+        # core/summary_source.py，这里不自己判。
+        origin = summary_source_mod.origin_of(project)
 
         if str(payload.get("kind")) == "refine":
             previous = self.repo.summary_get(str(payload.get("previous_id") or ""))
@@ -6027,6 +6740,7 @@ class WorkbenchService:
                 cache=self.notes,
                 task_key=project_id,
                 frameset=frameset,
+                origin=origin,
             )
         else:
             result = summarizer.run(
@@ -6041,6 +6755,7 @@ class WorkbenchService:
                 cache=self.notes,
                 task_key=project_id,
                 frameset=frameset,
+                origin=origin,
             )
         ctx.check_cancel()
         content = dict(result["summary"])
@@ -6909,9 +7624,36 @@ def _usage_totals(rows: list[dict[str, Any]]) -> dict[str, Any]:
     return out
 
 
-def _version_row(row: dict[str, Any]) -> dict[str, Any]:
-    """版本列表的一行。只挑界面要显示的，别把整篇正文塞进列表。"""
+def _version_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """按时间正序算相邻版本的字段差异，再按界面顺序（新→旧）返回。"""
+    ordered = sorted(rows, key=lambda item: int(item.get("version") or 0))
+    out: list[dict[str, Any]] = []
+    previous = None
+    for row in ordered:
+        out.append(_version_row(row, previous))
+        previous = row
+    out.reverse()
+    return out
+
+
+def _version_row(row: dict[str, Any], previous: dict[str, Any] | None = None) -> dict[str, Any]:
+    """版本列表的一行。只挑界面要显示的，别把整篇正文塞进列表。
+
+    ``changed_fields`` 是这一版相对上一版的**实际内容差异**，不是模型自述：
+    ``revise_note`` 由模型自己写，恢复版还会被写成“恢复自第 N 版”，把它当
+    “实际改动”展示会把来源误读成内容变化（bili-scribe 的版本列表也把两者分开）。
+    回退版不参与字段级比对：它没有“改”这回事，``changed_fields`` 为 ``None``。
+    """
     content = dict(row.get("content") or {})
+    usage = dict(row.get("usage") or {})
+    restored_version = 0
+    try:
+        restored_version = int(usage.get("restored_version") or 0)
+    except (TypeError, ValueError):
+        restored_version = 0
+    changed_fields = None
+    if not usage.get("restored_from") and previous is not None:
+        changed_fields = summarizer.diff_fields(dict(previous.get("content") or {}), content)
     return {
         "id": row.get("id"),
         "version": int(row.get("version") or 1),
@@ -6925,6 +7667,8 @@ def _version_row(row: dict[str, Any]) -> dict[str, Any]:
         "one_line": str(content.get("one_line") or content.get("theme") or ""),
         "theme": str(content.get("theme") or ""),
         "revise_note": str(content.get("revise_note") or ""),
+        "restored_version": restored_version,
+        "changed_fields": changed_fields,
         # 版本列表要能直接显示每版花了多少，不必再逐版回查。
-        "usage": dict(row.get("usage") or {}),
+        "usage": usage,
     }

@@ -96,9 +96,7 @@ def _project_where(
     text = str(query or "").strip()
     if text:
         like = f"%{text}%"
-        clauses.append(
-            "(title LIKE ? OR up_name LIKE ? OR bvid LIKE ? OR collection_title LIKE ?)"
-        )
+        clauses.append("(title LIKE ? OR up_name LIKE ? OR bvid LIKE ? OR collection_title LIKE ?)")
         params.extend([like, like, like, like])
     stage_key = str(stage or "").strip()
     if stage_key:
@@ -347,6 +345,20 @@ class Repo:
             )
         return self._one("SELECT * FROM wb_project WHERE bvid=? AND cid=?", (bvid, cid))
 
+    def project_find_by_root(self, root_dir: str) -> dict[str, Any] | None:
+        """按项目目录找项目。
+
+        轻量总结（只给一份 srt、没有 bvid）没有 bvid 可去重，而目录就是它的身份：
+        layout.allocate 对空 bvid 恒判「不是同一集」，同一个文件选两次会在旁边长出
+        「 (2)」，两份字幕各说各话。有了这个入口，srt 那条路也能落到同一行。
+        """
+        text = str(root_dir or "").strip()
+        if not text:
+            return None
+        return self._one(
+            "SELECT * FROM wb_project WHERE root_dir=? ORDER BY created_at LIMIT 1", (text,)
+        )
+
     def project_list(
         self,
         query: str = "",
@@ -454,9 +466,7 @@ class Repo:
         if not wanted:
             return {"changed": 0, "skipped": []}
         marks = ",".join("?" for _ in wanted)
-        rows = self._all(
-            f"SELECT id, archived_at FROM wb_project WHERE id IN ({marks})", wanted
-        )
+        rows = self._all(f"SELECT id, archived_at FROM wb_project WHERE id IN ({marks})", wanted)
         state = {str(row["id"]): row["archived_at"] for row in rows}
         skipped = [{"id": pid, "reason": "项目不存在"} for pid in wanted if pid not in state]
         stamp = now_iso()
@@ -540,8 +550,7 @@ class Repo:
                 wanted,
             ),
             "candidate": self._all(
-                f"SELECT * FROM wb_candidate WHERE project_id IN ({marks})"
-                " ORDER BY created_at, id",
+                f"SELECT * FROM wb_candidate WHERE project_id IN ({marks}) ORDER BY created_at, id",
                 wanted,
             ),
         }
@@ -841,7 +850,7 @@ class Repo:
     # 用户会想回去看"上一版是怎么写的"——删掉历史就等于让他没法反悔。
     #
     # 版本号按 (project_id, scope) 自增，删版本不重排（``version`` 只是显示用的序号，
-    # 不是主键）。恢复旧版也是**新增一版**，见 service.summary_restore。
+    # 不是主键）。恢复旧版只切换当前指针，不新增版本，历史仍只增不改；见 service.summary_restore。
 
     def summary_next_version(self, project_id: str, scope: str = "video") -> int:
         row = self._one(
@@ -849,6 +858,23 @@ class Repo:
             (project_id, scope),
         )
         return int((row or {}).get("v") or 0) + 1
+
+    def summary_current(self, subject_id: str, scope: str = "video") -> dict[str, Any] | None:
+        """取当前指针指向的版本；老库没有指针时由 summary_latest 回落到最新版。"""
+        key = f"summary_current:{scope}:{subject_id}"
+        row = self._one("SELECT value FROM wb_meta WHERE key=?", (key,))
+        return self.summary_get(str(row["value"])) if row else None
+
+    def summary_set_current(self, subject_id: str, summary_id: str, scope: str = "video") -> None:
+        """只移动当前指针，不插入/复制 summary 行。"""
+        if not subject_id or not summary_id:
+            return
+        key = f"summary_current:{scope}:{subject_id}"
+        self._exec(
+            "INSERT INTO wb_meta (key, value) VALUES (?, ?)"
+            " ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            (key, summary_id),
+        )
 
     def summary_insert(
         self,
@@ -882,13 +908,19 @@ class Repo:
         columns = ",".join(row)
         marks = ",".join("?" for _ in row)
         self._exec(f"INSERT INTO wb_summary ({columns}) VALUES ({marks})", list(row.values()))
-        return self.summary_get(str(row["id"])) or {}
+        saved = self.summary_get(str(row["id"])) or {}
+        subject_id = str(collection_id or project_id or "")
+        self.summary_set_current(subject_id, str(saved.get("id") or ""), scope)
+        return saved
 
     def summary_get(self, summary_id: str) -> dict[str, Any] | None:
         row = self._one("SELECT * FROM wb_summary WHERE id=?", (summary_id,))
         return self._summary_row(row)
 
     def summary_latest(self, project_id: str, scope: str = "video") -> dict[str, Any] | None:
+        current = self.summary_current(project_id, scope)
+        if current is not None:
+            return current
         row = self._one(
             "SELECT * FROM wb_summary WHERE project_id=? AND scope=? ORDER BY version DESC LIMIT 1",
             (project_id, scope),
@@ -1058,9 +1090,14 @@ class Repo:
         columns = ",".join(row)
         marks = ",".join("?" for _ in row)
         self._exec(f"INSERT INTO wb_summary ({columns}) VALUES ({marks})", list(row.values()))
-        return self.summary_get(str(row["id"])) or {}
+        saved = self.summary_get(str(row["id"])) or {}
+        self.summary_set_current(collection_id, str(saved.get("id") or ""), "collection")
+        return saved
 
     def collection_summary_latest(self, collection_id: str) -> dict[str, Any] | None:
+        current = self.summary_current(collection_id, "collection")
+        if current is not None:
+            return current
         row = self._one(
             "SELECT * FROM wb_summary WHERE collection_id=? AND scope='collection'"
             " ORDER BY version DESC LIMIT 1",
@@ -1432,6 +1469,36 @@ class Repo:
             (style_id, name, mode, _dumps(config) or "{}", now_iso()),
         )
         return self.style_get(style_id) or {}
+
+    # ------------------------------------------------ 项目样式覆盖（v7）
+    #
+    # **不走 project_update 白名单**：那一列的语义是"整份覆盖或继承"，和
+    # 项目身份/状态字段完全不是一类东西；混进白名单会让任何一次 project_update
+    # 都能顺手把用户的样式覆盖清掉。三个专用入口，clear 写 NULL。
+
+    def project_style_get(self, project_id: str) -> dict[str, Any] | None:
+        """项目样式覆盖。返回 None ＝ 该项目继承全局（NULL 或项目不存在）。"""
+        row = self._one("SELECT subtitle_style_json FROM wb_project WHERE id=?", (project_id,))
+        if not row:
+            return None
+        return _loads(row.get("subtitle_style_json"))
+
+    def project_style_put(self, project_id: str, config: Any) -> dict[str, Any] | None:
+        """写项目覆盖（整份）。config 为 None 时等同 clear。"""
+        if config is None:
+            return self.project_style_clear(project_id)
+        self._exec(
+            "UPDATE wb_project SET subtitle_style_json=?, updated_at=? WHERE id=?",
+            (_dumps(config) or "{}", now_iso(), project_id),
+        )
+        return self.project_style_get(project_id)
+
+    def project_style_clear(self, project_id: str) -> None:
+        """恢复继承：写 NULL，不删行、不碰其他列。"""
+        self._exec(
+            "UPDATE wb_project SET subtitle_style_json=NULL, updated_at=? WHERE id=?",
+            (now_iso(), project_id),
+        )
 
     def style_delete(self, key: str) -> dict[str, Any]:
         """删自建样式。内置只读——被删掉后所有引用它的项目会掉回兜底值。"""

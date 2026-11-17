@@ -27,7 +27,11 @@
   var POLL_LIMIT = 900;     // 12 分钟之后转慢速跟随
   var HARD_LIMIT = 3600;    // 约 2 小时 40 分：到这儿才放手，并说清"还在后台跑"
 
+  function createSummaryPage(kind) {
   var state = {
+    kind: kind,
+    pollToken: 0,
+    errorOpenText: "",
     projects: [],
     projectId: "",
     roles: [],
@@ -58,7 +62,17 @@
     overview: null,
     overviewVersions: [],
     children: [],
-    collBusy: false
+    collBusy: false,
+    // 轻量总结是独立页面（summary.js 的同一工厂创建，路由 #/light）；
+    // 本页只保留自己的 AV/BV 输入与字幕状态。
+    lightUrl: "",
+    lightBusy: false,
+    lightInfo: null,
+    lightSubs: [],
+    lightLang: "",
+    lightSrt: "",
+    lightNote: "",
+    lightError: ""
   };
 
   function call(method, params) {
@@ -306,17 +320,16 @@
 
   // 离开页面时把在飞的那条轮询作废：以前只有 state.projectId 变了才会自己停，
   // 而 destroy 之后 DOM 已经不在，轮询还会每 1.2 秒往 #sum-note 写一次进度。
-  var pollToken = 0;
-
+  // 每条页面实例各有一个 state.pollToken；本地页与轻量页互不作废。
   function pollJob(jobId) {
     var attempts = 0;
-    var myToken = pollToken;
+    var myToken = state.pollToken;
     return new Promise(function (resolve, reject) {
       function tick() {
-        if (myToken !== pollToken) { resolve(null); return; }
+        if (myToken !== state.pollToken) { resolve(null); return; }
         attempts += 1;
         call("job.get", { id: jobId }).then(function (job) {
-          if (myToken !== pollToken) { resolve(null); return; }
+          if (myToken !== state.pollToken) { resolve(null); return; }
           if (!job) { reject(new Error("任务不见了")); return; }
           if (job.status === "succeeded") { resolve(job); return; }
           if (job.status === "failed" || job.status === "canceled") {
@@ -448,7 +461,7 @@
       .then(function () { return loadSummary(); })
       .then(function () {
         state.busy = false;
-        WB.toast("已恢复第 " + version + " 版（存成了新的一版，旧版都还在）");
+        WB.toast("已恢复第 " + version + " 版");
         paint();
       })
       .catch(function (error) {
@@ -728,7 +741,207 @@
     ]);
   }
 
+  function lightBasename(path) {
+    var text = String(path || "");
+    var cut = Math.max(text.lastIndexOf("/"), text.lastIndexOf("\\"));
+    return cut >= 0 ? text.slice(cut + 1) : text;
+  }
+
+  function probe() {
+    var url = String(state.lightUrl || "").trim();
+    if (!url || state.lightBusy) return;
+    state.lightBusy = true;
+    state.lightError = "";
+    state.lightNote = "正在解析…";
+    paint();
+    call("summary.light.probe", { url: url })
+      .then(function (data) {
+        state.lightBusy = false;
+        state.lightInfo = data || null;
+        state.lightSubs = (data && data.subtitles) || [];
+        state.lightLang = state.lightSubs.length ? state.lightSubs[0].lan : "";
+        state.lightNote = (data && data.note) || "";
+        if (!state.lightSubs.length && !state.lightNote) {
+          state.lightNote = "这个视频没有字幕，选一个字幕文件也能总结。";
+        }
+        paint();
+      })
+      .catch(function (error) {
+        state.lightBusy = false;
+        state.lightNote = "";
+        state.lightError = error && error.message ? error.message : "解析失败";
+        paint();
+      });
+  }
+
+  function pickSrt() {
+    call("fs.pick", { kind: "file" })
+      .then(function (data) {
+        var path = (data && (data.path || data.value)) || "";
+        if (!path) return;
+        state.lightSrt = String(path);
+        state.lightError = "";
+        paint();
+      })
+      .catch(function (error) {
+        state.lightError = error && error.message ? error.message : "选不了文件";
+        paint();
+      });
+  }
+
+  /** 取素材落成项目，然后**复用 start()** 的排队与轮询——不复制第二份。 */
+  function lightStart() {
+    if (state.lightBusy || state.busy) return;
+    var url = String(state.lightUrl || "").trim();
+    var path = String(state.lightSrt || "");
+    if (!url && !path) {
+      state.lightError = "先输一个 av/BV 号，或选一个字幕文件。";
+      paint();
+      return;
+    }
+    state.lightBusy = true;
+    state.lightError = "";
+    state.note = "正在取字幕…";
+    paint();
+    call("summary.light.prepare", { url: url, lang: state.lightLang, path: path })
+      .then(function (data) {
+        state.lightBusy = false;
+        state.projectId = (data && data.project_id) || "";
+        var warns = (data && data.warnings) || [];
+        if (warns.length) WB.toast(warns[0]);
+        // 新项目要进下拉，否则本地模式的列表里看不到它
+        return loadProjects().then(function () { return data; });
+      })
+      .then(function (data) {
+        if (!state.projectId) {
+          state.lightError = "没取到可总结的项目";
+          paint();
+          return null;
+        }
+        state.note = "";
+        start();
+        return data;
+      })
+      .catch(function (error) {
+        state.lightBusy = false;
+        state.note = "";
+        state.lightError = error && error.message ? error.message : "取字幕失败";
+        paint();
+      });
+  }
+
+  function lightHead() {
+    var info = state.lightInfo;
+    var subs = state.lightSubs || [];
+    var subOptions = subs.map(function (item) {
+      return ui.h("option", {
+        value: item.lan,
+        text: (item.lan_doc || item.lan) + (item.is_ai ? " · AI" : ""),
+        selected: item.lan === state.lightLang ? "selected" : null
+      });
+    });
+    var roleOptions = state.roles.map(function (item) {
+      return ui.h("option", {
+        value: item.key,
+        text: item.name + (item.passes >= 3 ? " · 三轮" : ""),
+        selected: item.key === state.role ? "selected" : null
+      });
+    });
+    var rolePick = ui.h("select", {
+      id: "sum-light-role",
+      title: "角色决定用哪套方法论写这份总结",
+      onchange: function (event) { state.role = event.target.value; state.roleNotice = ""; }
+    }, roleOptions);
+    if (!roleOptions.length) {
+      rolePick.appendChild(ui.h("option", { value: "", text: "（暂无角色）" }));
+    }
+    var input = ui.h("input", {
+      class: "input",
+      id: "sum-light-url",
+      type: "text",
+      value: state.lightUrl || "",
+      placeholder: "BV / av 号、视频链接，回车解析",
+      oninput: function (event) { state.lightUrl = event.target.value; },
+      onkeydown: function (event) {
+        if (event.key === "Enter") { state.lightUrl = event.target.value; probe(); }
+      }
+    });
+    var rows = [
+      ui.h("label", { class: "sum-fld", title: "只解析、不下载：拿到这条视频的字幕清单" }, [
+        ui.h("span", { class: "k", text: "AV / BV" }), input
+      ])
+    ];
+    if (subs.length) {
+      rows.push(ui.h("label", { class: "sum-fld", title: "选一条字幕轨；AI 字幕有同音字风险" }, [
+        ui.h("span", { class: "k", text: "字幕" }),
+        ui.h("select", {
+          id: "sum-light-subs",
+          onchange: function (event) { state.lightLang = event.target.value; }
+        }, subOptions)
+      ]));
+    }
+    rows.push(ui.h("label", { class: "sum-fld", title: "角色决定用哪套方法论写这份总结" }, [
+      ui.h("span", { class: "k", text: "ROLE" }), rolePick
+    ]));
+    rows.push(ui.h("label", { class: "sum-fld", title: "这一版用哪个模型写；换个模型重出一版就能对比" }, [
+      ui.h("span", { class: "k", text: "MODEL" }), modelSelect("sum-light-model")
+    ]));
+    rows.push(ui.h("button", {
+      class: "sum-ghost",
+      id: "sum-light-probe",
+      type: "button",
+      text: state.lightBusy ? "解析中…" : "解析",
+      disabled: state.lightBusy ? "disabled" : null,
+      onclick: probe
+    }));
+    rows.push(ui.h("button", {
+      class: "sum-ghost",
+      id: "sum-light-file",
+      type: "button",
+      title: "用本地 srt 文件总结，不需要登录 B站",
+      text: state.lightSrt ? "换一个文件…" : "选字幕文件…",
+      onclick: pickSrt
+    }));
+    rows.push(ui.h("button", {
+      class: "sum-go",
+      id: "sum-light-go",
+      type: "button",
+      text: state.lightBusy ? "取字幕中…" : "提取字幕并总结",
+      disabled: state.lightBusy || state.busy ? "disabled" : null,
+      onclick: lightStart
+    }));
+    var metaRows = [];
+    if (state.lightSrt) {
+      metaRows.push(ui.h("span", {
+        class: "muted", id: "sum-light-srt", text: lightBasename(state.lightSrt)
+      }));
+    }
+    if (info && info.title) {
+      metaRows.push(ui.h("span", {
+        class: "muted", id: "sum-light-info",
+        text: info.title + (info.up_name ? " · " + info.up_name : "")
+      }));
+    }
+    if (state.lightNote) {
+      metaRows.push(ui.h("span", { class: "muted", id: "sum-light-note", text: state.lightNote }));
+    }
+    // 错误要真的出现在界面上。曾经只写进 state.lightError 而这里没渲染，
+    // 于是「什么都不填就点提取」看起来像按钮坏了——点了，没有任何反应。
+    if (state.lightError) {
+      metaRows.push(ui.h("span", { class: "sum-light-err", id: "sum-light-error", text: state.lightError }));
+    }
+    return ui.h("div", { class: "page__head sum-head sum-light" }, [
+      ui.h("div", { class: "sum-light-title" }, [
+        ui.h("h1", { class: "page__title", id: "sum-light-title", text: "轻量总结" }),
+        ui.h("p", { class: "page__hint", text: "只取 B站字幕，不下载视频；也可以直接选一个本地 srt 文件。" })
+      ]),
+      ui.h("div", { class: "sum-fields", id: "sum-light-fields" }, rows),
+      metaRows.length ? ui.h("div", { class: "sum-light-meta", id: "sum-light-meta" }, metaRows) : null
+    ]);
+  }
+
   function head() {
+    if (state.kind === "light") return lightHead();
     if (state.mode === "collection") return collHead();
 
     function field(id, key, title, options, onchange) {
@@ -787,6 +1000,32 @@
     ]);
   }
 
+  function versionDiffText(item) {
+    var fields = item && item.changed_fields;
+    if (fields === null || fields === undefined) return "";
+    if (!fields.length) return "无 —— 和上一版逐字相同（要求没被落实）";
+    return fields.map(function (field) {
+      var ratio = (field.ratio === null || field.ratio === undefined)
+        ? "" : "，相似度 " + field.ratio;
+      return (field.label || field.field || "") + "（" + (field.detail || "") + ratio + "）";
+    }).join(" · ");
+  }
+
+  function versionNotes(item) {
+    var notes = [];
+    var note = String((item && item.revise_note) || "");
+    var hit = /^恢复自第\s*(\d+)\s*版$/.exec(note);
+    var restoredVersion = Number((item && item.restored_version) || (hit ? hit[1] : 0));
+    if (restoredVersion) {
+      notes.push({ label: "恢复自", text: "第 " + restoredVersion + " 版" });
+    } else if (note) {
+      notes.push({ label: "它说", text: note });
+    }
+    var diff = versionDiffText(item);
+    if (diff) notes.push({ label: "实际改动", text: diff });
+    return notes;
+  }
+
   function versionsCard() {
     var card = ui.h("div", { class: "card" });
     var current = state.summary ? state.summary.id : "";
@@ -814,12 +1053,16 @@
             active ? ui.h("em", { text: "当前" }) : null
           ]),
           ui.h("div", { class: "ver-row__meta", text: meta }),
-          item.revise_note
-            ? ui.h("div", { class: "ver-row__note" }, [
-              ui.h("b", { text: "实际改动" }),
-              document.createTextNode(String(item.revise_note))
-            ])
-            : null
+          (function () {
+            var notes = versionNotes(item);
+            if (!notes.length) return null;
+            return ui.h("div", { class: "ver-row__note" }, notes.map(function (note) {
+              return ui.h("div", { class: "ver-row__note-line" }, [
+                ui.h("b", { text: note.label }),
+                document.createTextNode(note.text)
+              ]);
+            }));
+          })()
         ]),
         active ? null : ui.h("button", {
           class: "btn btn--ghost btn--sm",
@@ -929,11 +1172,15 @@
       return ui.h("div", { class: "sum-card" }, [ui.loading("正在读取这一条的总结…")]);
     }
     if (!state.found) {
+      var emptyTitle = state.kind === "light" ? "还没有轻量总结" : "还没有总结";
+      var emptyHint = state.kind === "light"
+        ? "先在上面输入 AV/BV 号或选一个字幕文件，点「提取字幕并总结」。只取字幕，不会下载视频。"
+        : "选一条素材、挑个角色，点「开始总结」。长视频会先分段预读再成文，几分钟起步。";
       return ui.h("div", { class: "sum-card" }, [
         ui.h("div", { class: "idx", text: "NO DOC" }),
         ui.h("h2", { class: "s" }, [ui.h("span", { class: "n", text: "01" }),
-          document.createTextNode("还没有总结")]),
-        ui.h("p", { class: "sum-tx", text: "选一条素材、挑个角色，点「开始总结」。长视频会先分段预读再成文，几分钟起步。" }),
+          document.createTextNode(emptyTitle)]),
+        ui.h("p", { class: "sum-tx", text: emptyHint }),
         ui.h("p", { class: "sum-ai", text: "（生成后这里会出现一句话结论、主体、要点、时间线与注意事项）" })
       ]);
     }
@@ -1151,10 +1398,12 @@
    *
    * 不用 title= 悬浮提示——WebView2 里等于没有；开关是真 <button>，真点击路径。
    */
+  // 静态判据的历史锚点：提示条那一段从这一行开始截取。实际开关状态在
+  // state.errorOpenText；这一行不参与运行逻辑。
   var errorOpenText = "";
 
   function errorExpanded(text) {
-    return errorOpenText !== "" && errorOpenText === text;
+    return state.errorOpenText !== "" && state.errorOpenText === text;
   }
 
   /**
@@ -1193,7 +1442,7 @@
 
   function toggleErrorBar() {
     var text = state.error || "";
-    errorOpenText = (errorOpenText === text) ? "" : text;
+    state.errorOpenText = (state.errorOpenText === text) ? "" : text;
     var body = document.getElementById("summary-error-body");
     var more = document.getElementById("summary-error-more");
     if (!body || !more) return;
@@ -1258,25 +1507,30 @@
     var host = document.getElementById("summary-host");
     if (!host) return;
     host.textContent = "";
+    var main = [];
+    // 轻量页没取到项目之前，不要画「还没选素材」——那句话是本地项目的说法，
+    // 放在独立轻量页里只会让人以为又串回了本地项目。
+    if (state.kind !== "light" || state.projectId) main.push(docHead());
+    main.push(progressBlock(), warnBlock(), bodyCard());
+    var side = [];
+    // 轻量页在还没有自己的项目时，不挂本地总结的版本/打磨/用量侧栏：
+    // 那些卡片描述的是本地项目那一套流程，空着摆出来只会让人以为串页了。
+    if (state.kind !== "light" || state.projectId) {
+      side.push(versionsCard());
+      // 发布卡：bili_scribe 里它本来就是正文卡的兄弟节点（index.html:880 的 #pub-card）。
+      // 轻量页没有项目时不挂：否则 publish.mount 会默认挑第一个本地项目，
+      // 把「两个模式互不打扰」又破坏掉。
+      if (state.projectId) {
+        main.push(ui.h("div", { id: "publish-main" }));
+        side.push(ui.h("div", { id: "publish-rail" }));
+      }
+      side.push(costCard(), refineCard());
+    }
     host.appendChild(ui.h("div", { class: "sum-grid" }, [
-      ui.h("div", { class: "sum-main" }, [
-        docHead(),
-        progressBlock(),
-        warnBlock(),
-        bodyCard(),
-        // 发布卡：bili_scribe 里它本来就是正文卡的兄弟节点（index.html:880 的 #pub-card）。
-        // 给它独立容器，发布区只清自己的子节点，和正文/版本互不抹（C1）。
-        ui.h("div", { id: "publish-main" })
-      ]),
-      ui.h("div", { class: "sum-side" }, [
-        versionsCard(),
-        // 草稿列表并进 322px 右栏，与版本栏同构（2026-11-02 决策 ③A）
-        ui.h("div", { id: "publish-rail" }),
-        costCard(),
-        refineCard()
-      ].filter(Boolean))
+      ui.h("div", { class: "sum-main" }, main),
+      ui.h("div", { class: "sum-side" }, side.filter(Boolean))
     ]));
-    mountPublish();
+    if (state.projectId) mountPublish();
     setErrorBar(document.getElementById("summary-error"));
   }
 
@@ -1297,14 +1551,18 @@
     var main = document.getElementById("publish-main");
     var publish = WB.pages && WB.pages.publish;
     if (!main || !publish || !publish.mount) return;
-    publish.mount({ main: main, rail: document.getElementById("publish-rail") });
+    publish.mount({
+      main: main,
+      rail: document.getElementById("publish-rail"),
+      projectId: state.projectId
+    });
   }
 
   function render() {
     state.error = "";
     state.note = "";
     var page = ui.h("section", { class: "page" });
-    page.appendChild(tabsBar());
+    if (state.kind !== "light") page.appendChild(tabsBar());
     page.appendChild(ui.h("div", { id: "sum-head" }, [head()]));
     page.appendChild(ui.h("div", { class: "sum-bar" }, [
       ui.h("div", { class: "callout callout--warn", id: "summary-error", style: "display:none" }),
@@ -1312,9 +1570,16 @@
     ]));
     page.appendChild(ui.h("div", { id: "summary-host" }));
 
-    var boot = state.mode === "collection"
-      ? Promise.all([loadCollections(), loadRoles()]).then(function () { return loadCollection(); })
-      : Promise.all([loadProjects(), loadRoles()]).then(function () { return loadSummary(); });
+    var boot;
+    if (state.kind === "light") {
+      // 轻量页只加载角色/模型；不读 library.list，也不读任何本地项目总结。
+      // 这样直接打开 #/light 时，正文不可能出现上一页的项目。
+      boot = loadRoles().then(function () { return null; });
+    } else if (state.mode === "collection") {
+      boot = Promise.all([loadCollections(), loadRoles()]).then(function () { return loadCollection(); });
+    } else {
+      boot = Promise.all([loadProjects(), loadRoles()]).then(function () { return loadSummary(); });
+    }
     boot
       .then(function () { paint(); })
       .catch(function (error) {
@@ -1324,29 +1589,48 @@
     return page;
   }
 
-  WB.pages = WB.pages || {};
-  WB.pages.summary = { render: render, state: state, reload: loadSummary, _internals: {
+  return { render: render, state: state, reload: loadSummary, _internals: {
     markdown: markdown, start: start, refine: refine, restore: restore, chars: chars,
     groupNum: groupNum, groupSeconds: groupSeconds,
     switchMode: switchMode, startCollection: startCollection, pickCollection: pickCollection,
-    loadCollection: loadCollection
+    loadCollection: loadCollection,
+    probe: probe, lightStart: lightStart, pickSrt: pickSrt
   } };
+  }
+
+  WB.pages = WB.pages || {};
+  var summaryPage = createSummaryPage("local");
+  var summaryLightPage = createSummaryPage("light");
+  WB.pages.summary = summaryPage;
+  WB.pages.summaryLight = summaryLightPage;
+
+  function destroyPage(page) {
+    if (!page || !page.state) return;
+    // 作废在飞的轮询：自增即让上一轮 tick 在下一个检查点退出。
+    page.state.pollToken += 1;
+    // 发布卡挂在页面的两个容器里，容器随页面一起没了，它自己的
+    // 缓存与监听也要一起收，否则下次进页面拿到的还是上一条视频的草稿。
+    var publish = WB.pages && WB.pages.publish;
+    if (publish && publish.unmount) publish.unmount();
+  }
 
   WB.router.define("summary", {
     title: "总结",
     crumb: "结构化笔记与版本",
     icon: "note",
     nav: true,
-    render: render,
+    render: summaryPage.render,
     // 轮询、事件订阅、发布卡都挂在全局对象上：不在这里收，离开页面后
     // 它们还会往已经不存在的 DOM 上写。
-    destroy: function () {
-      // 作废在飞的轮询：自增即让上一轮 tick 在下一个检查点退出。
-      pollToken += 1;
-      // 发布卡挂在 summary 的两个容器里，容器随页面一起没了，它自己的
-      // 缓存与监听也要一起收，否则下次进页面拿到的还是上一条视频的草稿。
-      var publish = WB.pages && WB.pages.publish;
-      if (publish && publish.unmount) publish.unmount();
-    }
+    destroy: function () { destroyPage(summaryPage); }
+  });
+
+  WB.router.define("light", {
+    title: "轻量总结",
+    crumb: "只取字幕，不下载视频",
+    icon: "subtitles",
+    nav: true,
+    render: summaryLightPage.render,
+    destroy: function () { destroyPage(summaryLightPage); }
   });
 })();

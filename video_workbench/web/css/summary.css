@@ -284,6 +284,34 @@
 
 .sum-tab:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 
+/* 轻量总结是独立页面（#/light）：标题、字段、元信息各占一行。
+ * 关键约束：字段和输入框都必须能被压缩，长标题不能把输入框挤出白框；
+ * AV/BV 输入框不再用固定 min-width。 */
+.sum-light-title { flex: 1 0 100%; min-width: 0; }
+
+.sum-light-title .page__title { margin: 0; }
+
+.sum-light-title .page__hint { margin: 4px 0 0; }
+
+.sum-light .sum-fields { flex: 1 1 100%; min-width: 0; }
+
+.sum-light .sum-fld { flex: 1 1 300px; min-width: 240px; }
+
+.sum-light .sum-fld .input { min-width: 0; width: 100%; }
+
+.sum-light-meta {
+  flex: 1 0 100%;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  overflow-wrap: anywhere;
+}
+
+.sum-light-err { color: var(--danger); font-size: 12px; }
+
+
+
 .coll-list {
   display: flex;
   flex-direction: column;

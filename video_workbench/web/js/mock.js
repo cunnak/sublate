@@ -1613,6 +1613,74 @@
                     default: act && (act.models || []).length ? (act.id + "/" + act.models[0]) : "",
                     configured: out.length > 0 });
       }
+      case "summary.light.probe": {
+        // 演示态固定回答「登录着、有两条字幕」：这条路的界面判据要看的是
+        // 「列得出来、选得中、能开始」，不是演示 B站 到底登没登录。
+        var lightUrl = String((p && p.url) || "");
+        return ok({
+          raw: lightUrl,
+          kind: "single",
+          title: "演示：轻量总结样本",
+          up_name: "演示UP",
+          up_mid: 170001,
+          collection_title: "",
+          page_count: 1,
+          bvid: "BV1xx411c7mD",
+          aid: 170001,
+          cid: 1,
+          page: 1,
+          duration_ms: 742000,
+          items: [],
+          logged_in: true,
+          subtitles: [
+            { lan: "ai-zh", lan_doc: "中文（AI生成）", is_ai: true },
+            { lan: "zh-CN", lan_doc: "中文（中国）", is_ai: false }
+          ],
+          note: ""
+        });
+      }
+      case "summary.light.prepare": {
+        var lightRow = null;
+        for (var li = 0; li < PROJECTS.length; li += 1) {
+          if (PROJECTS[li].id === "pj_light_demo") lightRow = PROJECTS[li];
+        }
+        if (!lightRow) {
+          // 形状与真 _decorate 的输出对齐：source_kind / has_transcript / bvid 三个
+          // 字段有消费者（库页分组、总结页拦截、发布卡），少一个就会在演示态现原形。
+          lightRow = {
+            id: "pj_light_demo",
+            title: "演示：轻量总结样本",
+            source_kind: "bili_light",
+            up_name: "演示UP",
+            bvid: "BV1xx411c7mD",
+            source_url: "https://www.bilibili.com/video/BV1xx411c7mD",
+            stage: "transcribed",
+            root_dir: "C:\\Users\\demo\\AppData\\Roaming\\VideoWorkbench\\media\\pj_light_demo",
+            duration_sec: 742.0,
+            bytes: 0,
+            asset_count: 0,
+            kinds: [],
+            has_thumb: false,
+            has_transcript: true,
+            thumb: "",
+            missing: [],
+            collection_title: "",
+            created_at: "2026-11-07 09:12:00",
+            updated_at: "2026-11-07 09:12:00"
+          };
+          PROJECTS.unshift(lightRow);
+        }
+        return ok({
+          project_id: "pj_light_demo",
+          title: "演示：轻量总结样本",
+          origin: p.path ? "user_srt" : "bili_ai",
+          segments: 96,
+          duration_sec: 742.0,
+          reused: false,
+          encoding: "",
+          warnings: []
+        });
+      }
       case "summary.start":
       case "summary.refine": {
         var pid = p.project_id || "p_demo_1";
@@ -1667,13 +1735,9 @@
         var old = null;
         bin.versions.forEach(function (row) { if (row.id === p.summary_id) old = row; });
         if (!old) return fail("NOT_FOUND", "找不到这一版总结");
-        var copy = JSON.parse(JSON.stringify(old));
-        copy.id = "sum_mock_" + (bin.versions.length + 1);
-        copy.version = bin.versions.length + 1;
-        copy.revise_note = "恢复自第 " + old.version + " 版";
-        bin.summary = copy;
-        bin.versions = [copy].concat(bin.versions);
-        return ok({ summary: copy, restored_from: old.version });
+        // 恢复只切换当前版本，不新增版本；历史列表保持原样。
+        bin.summary = old;
+        return ok({ summary: old, restored_from: old.version });
       }
       case "publish.preview": {
         var draft = mockPreview(p.project_id);
@@ -2481,6 +2545,65 @@
                     duration_ms: 213000, cached: true });
       case "style.list":
         return ok(STYLES.map(function (row) { return styleRow(row.config, row.builtin); }));
+      case "style.effective.get": {
+        // 作用域优先级：显式 > 项目覆盖 > 全局 > 内置。mock 也要照这个顺序，
+        // 否则前端在 mock 里试出来的交互和真机不一致。
+        var effPid = String(p.project_id || "");
+        var override = effPid ? STYLE_OVERRIDES[effPid] : null;
+        var base = styleFind("default");
+        var conf = JSON.parse(JSON.stringify(override || base.config));
+        var scope = override ? "project" : "global";
+        return ok({
+          config: conf,
+          scope: scope,
+          inherited: scope !== "project",
+          base_preset_id: conf.base_preset_id || "",
+          revision: "mock_" + scope + "_" + (conf.primary || {}).size,
+          global_revision: "mock_global_" + (base.config.primary || {}).size,
+          warnings: [],
+          actual_fonts: { fonts: { primary: conf.primary.font, secondary: conf.secondary.font },
+                          missing: [], fallback: "Microsoft YaHei", note: "" },
+          canvas: conf.preview.orientation === "portrait"
+            ? { width: 720, height: 1280 } : { width: 1280, height: 720 },
+          reference: conf.preview.orientation === "portrait"
+            ? { width: 1080, height: 1920 } : { width: 1920, height: 1080 }
+        });
+      }
+      case "style.effective.put": {
+        var putPid = String(p.project_id || "");
+        if (!p.config) return fail("VALIDATION", "缺少样式内容");
+        var putConf = JSON.parse(JSON.stringify(p.config));
+        var putSize = Number((putConf.primary || {}).size || 0);
+        if (putSize < 12 || putSize > 120) {
+          return fail("VALIDATION", "主字幕字号要在 12–120，现在是 " + putSize);
+        }
+        if (putPid) {
+          STYLE_OVERRIDES[putPid] = putConf;
+        } else {
+          var globalRow = styleFind("default");
+          globalRow.config = putConf;
+        }
+        return ok({
+          config: putConf,
+          scope: putPid ? "project" : "global",
+          previous_scope: putPid ? "global" : "global",
+          revision: "mock_" + (putPid ? "project" : "global") + "_" + putSize,
+          warnings: [],
+          saved: true
+        });
+      }
+      case "style.effective.reset": {
+        var resetPid = String(p.project_id || "");
+        if (resetPid) delete STYLE_OVERRIDES[resetPid];
+        var resetBase = styleFind("default");
+        return ok({
+          config: JSON.parse(JSON.stringify(resetBase.config)),
+          scope: "global",
+          revision: "mock_global_" + (resetBase.config.primary || {}).size,
+          warnings: [],
+          reset: true
+        });
+      }
       case "style.get": {
         var hit = styleFind(p.id || "default");
         if (!hit) return fail("NOT_FOUND", "样式不存在", p.id);
@@ -2785,17 +2908,26 @@
     }
   }
 
+  // 字段清单照抄 core/styles.py 的 _face()：mock 少一个字段，界面上那个控件
+  // 在 mock 里就永远是空的，试交互的人会以为"这个字段没做"。
   function face(size) {
     return {
       font: "Microsoft YaHei", size: size, spacing: 0,
-      color: capToken("--cap-fg"), outline_color: capToken("--cap-stroke"),
-      outline_width: 2, bold: false
+      color: capToken("--cap-fg"), opacity: 1,
+      outline_color: capToken("--cap-stroke"), outline_opacity: 1, outline_width: 2,
+      bold: false, italic: false, underline: false, strikeout: false,
+      scale_x: 100, scale_y: 100, angle: 0, blur: 0,
+      alignment: 2, margin_l: 0, margin_r: 0, margin_v: 42,
+      border_style: 1,
+      background_color: capToken("--cap-bg"), background_opacity: 0,
+      shadow_color: capToken("--cap-stroke"), shadow_opacity: 1, shadow_distance: 1
     };
   }
 
   function preset(id, name, mode, size) {
     return {
       id: id, name: name, mode: mode, layout: "original_top",
+      schema_version: 2, vertical_gap: 12, base_preset_id: "",
       primary: face(size),
       secondary: face(Math.max(12, size - 12)),
       rounded: {
@@ -2808,6 +2940,10 @@
       preview: { text_length: "medium", orientation: "landscape", background: "dark" }
     };
   }
+
+  // 项目覆盖：键是 project_id，值是整份样式。NULL/缺键 = 继承全局。
+  // 单独一张表而不是塞进项目行里，是为了让"恢复继承"只需 delete 一次。
+  var STYLE_OVERRIDES = {};
 
   var STYLES = [
     { id: "default", name: "默认", mode: "ass", builtin: true, size: 48,
