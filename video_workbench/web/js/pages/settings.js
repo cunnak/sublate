@@ -407,9 +407,12 @@
     });
   }
 
+  var dirtyTracker = null;
+
   function load(body, activeKey) {
+    dirtyTracker = null;
     body.textContent = "";
-    body.appendChild(ui.h("div", { class: "empty" }, [ui.h("div", { class: "empty__hint", text: "正在读取设置…" })]));
+    body.appendChild(ui.loading("正在读取设置…"));
 
     Promise.all([WB.rpc("app.settings.get"), refreshRoleIssue()])
       .then(function (done) {
@@ -421,7 +424,7 @@
       .catch(function (err) {
         body.textContent = "";
         body.appendChild(
-          ui.empty("读不到设置", (err && err.message) || "配置文件不可读", ui.h("button", { class: "btn", text: "重试", onclick: function () { load(body, activeKey); } }))
+          ui.errorFrom(err, function () { load(body, activeKey); }, "读不到设置")
         );
       });
   }
@@ -430,6 +433,14 @@
     var base = settings;
     var current = {};
     var dirty = {};
+    dirtyTracker = {
+      count: function () {
+        return Object.keys(dirty).filter(function (k) { return dirty[k]; }).length;
+      },
+      clear: function () {
+        dirty = {};
+      }
+    };
 
     // 用一份副本承载编辑中的值，保存成功后再把它变成新的 base
     SECTIONS.forEach(function (section) {
@@ -1672,14 +1683,29 @@
     ]);
   }
 
+  function destroy() {
+    if (!dirtyTracker) return;
+    var count = dirtyTracker.count();
+    dirtyTracker.clear();
+    dirtyTracker = null;
+    if (count > 0) {
+      ui.toast(
+        "设置页有 " + count + " 项未保存改动尚未生效，如需保存请返回设置页点击「保存」",
+        "warning",
+        4000
+      );
+    }
+  }
+
   WB.pages = WB.pages || {};
-  WB.pages.settings = { render: render, sections: SECTIONS };
+  WB.pages.settings = { render: render, destroy: destroy, sections: SECTIONS };
 
   WB.router.define("settings", {
     title: "设置",
     crumb: "模型 / 存储 / 采集 / 切片 / 发布",
     icon: "gear",
     nav: true,
-    render: render
+    render: render,
+    destroy: destroy
   });
 })();

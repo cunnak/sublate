@@ -109,7 +109,31 @@
     // P1-08：最近的下载批次。放这里而不是素材库，是因为"下载失败"这件事
     // 发生在新任务页——用户刚点完开始，回头就能看见哪一集挂了、怎么换后端重试。
     page.appendChild(recentCard());
+    bindJobRefresh();
     return page;
+  }
+
+  var offJobFinished = null;
+
+  function bindJobRefresh() {
+    if (offJobFinished) {
+      offJobFinished();
+      offJobFinished = null;
+    }
+    if (!WB.events || typeof WB.events.on !== "function") return;
+    offJobFinished = WB.events.on("job.finished", function (ev) {
+      var kind = String((ev && ((ev.job && ev.job.type) || ev.type)) || "");
+      if (kind.indexOf("download") === 0) {
+        loadRecent();
+      }
+    });
+  }
+
+  function destroy() {
+    if (offJobFinished) {
+      offJobFinished();
+      offJobFinished = null;
+    }
   }
 
   // -------------------------------------------------------------- 最近下载（P1-08）
@@ -457,6 +481,7 @@
   WB.pages = WB.pages || {};
   WB.pages.newtask = {
     render: render,
+    destroy: destroy,
     state: state,
     // 测试用：清掉"后端探测"的缓存，好证明每次进页面都会重新探。
     _resetRecent: function () {
@@ -471,6 +496,7 @@
     crumb: "粘贴链接开始",
     icon: "plus",
     nav: true,
-    render: render
+    render: render,
+    destroy: destroy
   });
 })();

@@ -328,12 +328,26 @@
       paintAll();
       return Promise.resolve();
     }
-    return WB.rpc("style.delete", { id: id }).then(function () {
-      state.note = "已删除预设";
-      return loadList();
-    }).catch(function (error) {
-      state.error = (error && error.message) || "删除失败";
+    var row = state.list.filter(function (r) { return r.id === id; })[0] || {};
+    if (row.builtin) {
+      state.error = "内置预设不能删除，点「复制」或「另存为新预设」可以建自己的副本";
       paintAll();
+      return Promise.resolve();
+    }
+    return WB.ui.confirm(
+      "删除这个预设？",
+      "预设「" + (row.name || (state.draft && state.draft.name) || id) + "」删除后不可恢复。",
+      { confirmText: "删除", danger: true }
+    ).then(function (yes) {
+      if (!yes) return null;
+      return WB.rpc("style.delete", { id: id }).then(function () {
+        if (state.draft && state.draft.id === id) state.draft.id = "";
+        state.note = "已删除预设";
+        return loadList();
+      }).catch(function (error) {
+        state.error = (error && error.message) || "删除失败";
+        paintAll();
+      });
     });
   }
 
@@ -545,6 +559,9 @@
       node.addEventListener("click", function () { pickPreset(row.id); });
       return node;
     });
+    var curId = (state.draft && state.draft.id) || "";
+    var curPreset = curId ? state.list.filter(function (row) { return row.id === curId; })[0] : null;
+    var isBuiltin = !!(curPreset && curPreset.builtin);
     return n("div", { class: "styles__pane styles__pane--list" }, [
       n("div", { class: "styles__pane-head" }, [
         n("strong", { text: "预设" }),
@@ -556,7 +573,11 @@
         btn("另存为新预设", "把当前配置存成一个新预设", saveAsPreset, { id: "styles-save-as" }),
         btn("重命名", "改当前预设的名字", renamePreset, { id: "styles-rename" }),
         btn("复制", "复制当前预设", duplicatePreset, { id: "styles-duplicate" }),
-        btn("删除", "删除当前预设", removePreset, { id: "styles-delete", danger: true }),
+        btn("删除", isBuiltin ? "内置预设不能删除" : "删除当前预设", removePreset, {
+          id: "styles-delete",
+          danger: true,
+          disabled: !curId || isBuiltin
+        }),
         btn("导入 JSON", "从 JSON 文件导入一份样式", importJson),
         btn("导出 JSON", "把当前预设导出成 JSON 文件", exportJson),
         btn("打开目录", "打开样式 JSON 所在目录", revealStyles)

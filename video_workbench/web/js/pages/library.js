@@ -1027,6 +1027,9 @@
         missing.length
           ? ui.h("p", { class: "warn-line", text: "以下文件已不在磁盘上：" + missing.join("、") })
           : null,
+        row.error
+          ? ui.h("p", { class: "warn-line", text: String(row.error) })
+          : null,
         keyValue([
           ["视频号", row.bvid || "—", "mono"],
           ["UP", row.up_name || "—", ""],

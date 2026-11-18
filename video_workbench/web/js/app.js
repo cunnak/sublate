@@ -223,6 +223,25 @@
     return String((job && (job.type || job.kind)) || "");
   }
 
+  var JOB_TYPE_LABELS = {
+    "download.item": "单条下载",
+    "download.batch": "批量下载",
+    "transcribe": "语音转录",
+    "transcribe.run": "语音转录",
+    "subtitle.optimize": "字幕优化",
+    "subtitle.translate": "字幕翻译",
+    "subtitle.export": "字幕导出",
+    "summary.run": "内容总结",
+    "clip.candidates": "生成切片候选",
+    "clip.export": "导出切片",
+    "merge.run": "合并片段",
+    "dev.demo": "演示任务"
+  };
+
+  function jobTypeLabel(kind) {
+    return JOB_TYPE_LABELS[kind] || kind;
+  }
+
   var EXPORT_PREFIXES = ["clip.export", "merge", "publish", "nle", "video.export"];
 
   function jobBucket(job) {
@@ -320,10 +339,17 @@
   /** 把一行任务的易变部分写进 DOM（不重建节点）。 */
   function fillJobRow(refs, job) {
     var percent = Math.round((Number(job.progress) || 0) * 100);
-    refs.title.textContent = jobKind(job) || job.id;
+    var kind = jobKind(job);
+    var label = jobTypeLabel(kind);
+    refs.title.textContent = kind ? (label !== kind ? label + " · " + kind : kind) : (job.id || "");
     refs.percent.textContent = percent + "%";
     refs.bar.style.width = percent + "%";
-    refs.stage.textContent = job.stage || job.message || "";
+    var failedState = job.status === "failed" || job.status === "canceled";
+    var errText = failedState && job.error_message ? String(job.error_message) : "";
+    var stageText = errText || job.stage || job.message || "";
+    refs.stage.className = errText ? "warn-line truncate" : "muted truncate";
+    refs.stage.textContent = stageText;
+    refs.stage.title = stageText;
     refs.pill.className = ("pill " + ui.statusClass(job.status)).trim();
     refs.pill.textContent = ui.statusText(job.status);
     var running = job.status === "running" || job.status === "queued";
@@ -335,7 +361,7 @@
 
   function jobRow(job, repaint) {
     var refs = {};
-    var title = ui.h("span", { class: "mono", text: jobKind(job) || job.id });
+    var title = ui.h("span", { class: "mono" });
     var pill = ui.statusPill(job.status);
     var percent = ui.h("span", { class: "mono muted" });
     var bar = ui.h("div", { class: "progress__bar" });
@@ -381,11 +407,23 @@
    * `force` 为真时整块重建（任务集合变了、或用户点了刷新）。
    */
   function paintJobs(body, rows, done) {
+    var settled = false;
+    var loadTimer = null;
+    if (!body.children.length) {
+      loadTimer = setTimeout(function () {
+        if (settled || body.children.length || !body.isConnected) return;
+        body.appendChild(ui.loading("正在读取任务…"));
+      }, 120);
+    }
     WB.rpc("job.list", {}, { silent: true, fallback: [] })
       .then(function (data) {
+        settled = true;
+        if (loadTimer) clearTimeout(loadTimer);
         applyJobs(body, rows, toJobArray(data), done);
       })
       .catch(function (err) {
+        settled = true;
+        if (loadTimer) clearTimeout(loadTimer);
         body.textContent = "";
         // 失败必须带出口：任务中心是「任务卡住了」时唯一能看的地方，
         // 它自己读不到时再让人去别处点刷新，等于把人赶出这扇门。
@@ -423,7 +461,7 @@
         // 判成"没变"就直接返回，于是**首次打开任务中心（一个任务都没有）是一整块空白** ——
         // 用户以为面板坏了，而空态文案与按钮都在下面那段永远不会执行到的分支里。
         // 空集合只有在屏幕上已经画着空态时才算"没变"。
-        var showingEmpty = !jobs.length && !!body.querySelector(".empty");
+        var showingEmpty = !jobs.length && !!body.querySelector(".empty:not(.empty--loading)");
         var sameSet =
           showingEmpty ||
           (jobs.length > 0 &&
@@ -759,6 +797,19 @@
       });
   }
 
+  function notifyRecovery(info) {
+    var rec = info && info.recovery;
+    if (!rec) return;
+    var interrupted = (Number(rec.jobs) || 0) + (Number(rec.merges) || 0);
+    var rolledCount = Number(rec.projects) || 0;
+    if (!interrupted && !rolledCount) return;
+    var parts = [];
+    if (interrupted > 0) parts.push("上次退出有 " + interrupted + " 个未完成任务已标为中断");
+    if (rolledCount > 0) parts.push(rolledCount + " 个项目因产物缺失已回退阶段");
+    ui.toast(parts.join("，") + "，可在任务中心或素材库查看", "warning", 6000);
+  }
+  WB._notifyRecovery = notifyRecovery;
+
   function finishBoot(data) {
     WB.router.start("library");
     // 告诉 Python：可以开始推事件了（desktop.py 会重放缓冲里的事件）
@@ -785,6 +836,9 @@
         depsNode.textContent = "依赖未知";
         depsNode.setAttribute("title", "后端没连上，查不到 ffmpeg / yt-dlp / faster-whisper 装没装");
       }
+    }
+    if (data && data.info && !WB.isMock()) {
+      notifyRecovery(data.info);
     }
     // 首次启动的"五件事体检"：只在没看过时浮出来，跳过一次就不再弹。
     // 放在 finishBoot 之后：先让用户看见界面，再叠一层说明，而不是先白屏再出东西。

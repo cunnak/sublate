@@ -3522,6 +3522,145 @@ async function main() {
       "在字幕页按 Ctrl+F，焦点被全局搜索抢走了（替换框根本没开）");
   });
 
+  await check("提醒设计：启动恢复有中断任务或回退项目时弹出明确提醒", async () => {
+    const host = window.document.getElementById("toasts");
+    host.textContent = "";
+    assert.strictEqual(typeof WB._notifyRecovery, "function", "没有暴露 WB._notifyRecovery");
+    WB._notifyRecovery({ recovery: { jobs: 2, merges: 0, projects: 1 } });
+    await tick(40);
+    const toast = host.querySelector(".toast--warning");
+    assert.ok(toast, "启动恢复没有弹出 warning 提醒");
+    const txt = toast.textContent;
+    assert.ok(txt.indexOf("2 个未完成任务") >= 0, "提醒里没写中断任务数：" + txt);
+    assert.ok(txt.indexOf("1 个项目") >= 0, "提醒里没写回退项目数：" + txt);
+    host.textContent = "";
+  });
+
+  await check("提醒设计：任务中心显示中文任务名与失败原因（error_message）", async () => {
+    const realRpc = WB.rpc;
+    WB.rpc = function (method, params, opts) {
+      if (method === "job.list") {
+        return Promise.resolve([{
+          id: "job_fail_reason",
+          type: "clip.export",
+          status: "failed",
+          progress: 0.4,
+          stage: "",
+          error_message: "编码器初始化失败"
+        }]);
+      }
+      return realRpc.call(WB, method, params, opts);
+    };
+    try {
+      Array.prototype.slice.call(window.document.querySelectorAll(".modal__x")).forEach((b) => b.click());
+      await tick(60);
+      window.document.getElementById("status-jobs").click();
+      await until(() => {
+        const body = window.document.querySelector(".modal .modal__body");
+        return body && body.querySelector('[data-job-id="job_fail_reason"]');
+      }, "任务中心渲染失败行");
+      const row = window.document.querySelector('[data-job-id="job_fail_reason"]');
+      assert.ok(row.textContent.indexOf("导出切片") >= 0, "任务标题没有中文名：" + row.textContent);
+      assert.ok(row.textContent.indexOf("编码器初始化失败") >= 0, "任务中心没显示 error_message：" + row.textContent);
+    } finally {
+      WB.rpc = realRpc;
+      Array.prototype.slice.call(window.document.querySelectorAll(".modal__x")).forEach((b) => b.click());
+      await tick(60);
+    }
+  });
+
+  await check("提醒设计：Toast 支持 ok 等级归一与手动点 × 关闭", async () => {
+    const host = window.document.getElementById("toasts");
+    host.textContent = "";
+    const node = WB.ui.toast("测一下关闭", "ok", 10000);
+    assert.ok(node, "ui.toast 没返回节点");
+    assert.ok(node.classList.contains("toast--success"), "ok 等级没有归一为 toast--success：" + node.className);
+    const closeBtn = node.querySelector(".toast__close");
+    assert.ok(closeBtn, "toast 没有手动关闭按钮 .toast__close");
+    closeBtn.click();
+    assert.strictEqual(node.parentNode, null, "点关闭按钮后 toast 没移除");
+  });
+
+  await check("防呆设计：样式页内置预设禁用删除，自定义预设删除前必弹确认框", async () => {
+    WB.router.go("styles", {});
+    await tick(500);
+    const defaultItem = window.document.querySelector('#styles-list [data-preset-id="default"]');
+    assert.ok(defaultItem, "样式列表找不到 default 内置预设");
+    defaultItem.click();
+    await tick(200);
+    const delBuiltin = window.document.getElementById("styles-delete");
+    assert.ok(delBuiltin && delBuiltin.disabled, "选中内置预设时删除按钮应该禁用");
+
+    // 另存一个自定义预设，再选中它测删除确认框
+    window.document.getElementById("styles-save-as").click();
+    await tick(100);
+    const saveOk = [...window.document.querySelectorAll(".modal__foot button")].find(
+      (b) => b.textContent.trim() === "保存"
+    );
+    assert.ok(saveOk, "另存弹窗找不到保存按钮");
+    saveOk.click();
+    await tick(250);
+
+    const customItems = [...window.document.querySelectorAll("#styles-list [data-preset-id]")].filter(
+      (el) => el.textContent.indexOf("内置") < 0
+    );
+    assert.ok(customItems.length >= 1, "另存后没出现自定义预设");
+    customItems[customItems.length - 1].click();
+    await tick(250);
+
+    const delCustom = window.document.getElementById("styles-delete");
+    assert.ok(delCustom && !delCustom.disabled, "选中自定义预设后删除按钮应当可用");
+
+    let deleteCalls = 0;
+    const realRpc = WB.rpc;
+    WB.rpc = function (method, params, opts) {
+      if (method === "style.delete") deleteCalls += 1;
+      return realRpc.call(WB, method, params, opts);
+    };
+    try {
+      delCustom.click();
+      await tick(100);
+      const confirmModal = [...window.document.querySelectorAll(".modal")].find(
+        (m) => m.textContent.indexOf("删除这个预设") >= 0
+      );
+      assert.ok(confirmModal, "删除自定义预设前没有弹出确认框");
+      const cancelBtn = [...confirmModal.querySelectorAll(".modal__foot button")].find(
+        (b) => b.textContent.trim() === "取消"
+      );
+      assert.ok(cancelBtn, "确认框找不到取消按钮");
+      cancelBtn.click();
+      await tick(100);
+      assert.strictEqual(deleteCalls, 0, "点取消却发起了 style.delete");
+
+      window.document.getElementById("styles-delete").click();
+      await tick(100);
+      const confirmModal2 = [...window.document.querySelectorAll(".modal")].find(
+        (m) => m.textContent.indexOf("删除这个预设") >= 0
+      );
+      const confirmDel = [...confirmModal2.querySelectorAll(".modal__foot button")].find(
+        (b) => b.textContent.trim() === "删除"
+      );
+      assert.ok(confirmDel, "确认框找不到删除按钮");
+      confirmDel.click();
+      await tick(200);
+      assert.strictEqual(deleteCalls, 1, "点确认删除后没有发 style.delete");
+    } finally {
+      WB.rpc = realRpc;
+      Array.prototype.slice.call(window.document.querySelectorAll(".modal__x")).forEach((b) => b.click());
+      await tick(40);
+    }
+  });
+
+  await check("视觉与Token：切片台时间轴读取真实存在的波形颜色变量", () => {
+    const tlSrc = fs.readFileSync(path.join(WEB, "js", "components", "timeline.js"), "utf8");
+    assert.ok(tlSrc.indexOf('pick("--wave")') >= 0, "timeline.js 没有读取 tokens.css 的 --wave");
+    assert.strictEqual(tlSrc.indexOf("--wave-line"), -1, "timeline.js 还在引用不存在的 --wave-line");
+    assert.strictEqual(tlSrc.indexOf("--wave-bg"), -1, "timeline.js 还在引用不存在的 --wave-bg");
+    const appCss = fs.readFileSync(path.join(WEB, "css", "app.css"), "utf8");
+    assert.ok(appCss.indexOf('.statusbar__dot[data-active="true"]') >= 0, "app.css 缺少状态点亮起样式");
+    assert.strictEqual(/--(?:sp|fs)-/.test(appCss), false, "app.css 还残留未定义的 --sp- / --fs- 变量");
+  });
+
   dom.window.close();
   console.log("\n前端骨架验收");
   console.log(results.join("\n"));

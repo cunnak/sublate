@@ -329,8 +329,10 @@ select,
   background: var(--dim);
 }
 
-.statusbar__dot--live {
+.statusbar__dot--live,
+.statusbar__dot[data-active="true"] {
   background: var(--acid-tx);
+  box-shadow: 0 0 0 3px var(--active-wash);
 }
 
 .statusbar__dot--warn {
@@ -774,7 +776,8 @@ select,
 
 .toast {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
+  justify-content: space-between;
   gap: var(--gap-2);
   max-width: 380px;
   padding: 9px var(--gap-3);
@@ -784,7 +787,30 @@ select,
   box-shadow: var(--shadow-pop);
   color: var(--text);
   font-size: 12.5px;
+  pointer-events: auto;
+  user-select: text;
   animation: toast-in .16s ease-out;
+}
+
+.toast__text {
+  flex: 1;
+  min-width: 0;
+  word-break: break-word;
+}
+
+.toast__close {
+  flex-shrink: 0;
+  background: transparent;
+  border: 0;
+  color: var(--muted);
+  cursor: pointer;
+  padding: 0 2px;
+  font-size: 14px;
+  line-height: 1.2;
+}
+
+.toast__close:hover {
+  color: var(--text);
 }
 
 .toast--success {
@@ -2272,32 +2298,32 @@ select,
 /* 用量卡：跟 bili-scribe 的面板同一套字段（这一版 / 累计），
    数字一列右对齐、等宽，扫一眼就能比大小。 */
 .sum-cost__head {
-  font-size: var(--fs-xs);
+  font-size: 11px;
   color: var(--dim);
   letter-spacing: 0.06em;
-  margin: var(--sp-3) 0 var(--sp-2);
+  margin: var(--gap-3) 0 var(--gap-2);
 }
 .sum-cost__head:first-of-type { margin-top: 0; }
 .sum-cost__row {
   display: flex;
   align-items: baseline;
   justify-content: space-between;
-  gap: var(--sp-3);
+  gap: var(--gap-3);
   padding: 4px 0;
   border-bottom: 1px solid var(--line);
 }
 .sum-cost__row:last-child { border-bottom: 0; }
-.sum-cost__label { color: var(--muted); font-size: var(--fs-sm); }
+.sum-cost__label { color: var(--muted); font-size: 12px; }
 .sum-cost__value {
   font-family: var(--mono);
-  font-size: var(--fs-sm);
+  font-size: 12px;
   color: var(--text);
   font-variant-numeric: tabular-nums;
 }
 .sum-cost__row.is-total .sum-cost__value { color: var(--acid-tx); font-weight: 600; }
 .sum-cost__foot {
-  margin-top: var(--sp-2);
-  font-size: var(--fs-xs);
+  margin-top: var(--gap-2);
+  font-size: 11px;
   color: var(--dim);
 }
 .sum-side .card { background: var(--panel); border: 1px solid var(--line); padding: 14px 15px; }
@@ -2343,7 +2369,7 @@ select,
    常用组和折叠组共用同一套 .langpick__list，所以抽出来不复用第二份样式。 */
 .langpick__hint {
   margin: 0 0 var(--gap-3);
-  font-size: var(--fs-xs);
+  font-size: 12px;
   line-height: 1.7;
   color: var(--muted);
 }

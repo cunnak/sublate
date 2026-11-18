@@ -100,16 +100,54 @@
   ui.toast = function (message, level, timeoutMs) {
     var host = document.getElementById("toasts");
     if (!host) return null;
-    // 等级名归一：调用点里 "warn" 与 "warning" 并存，而 CSS 只有 .toast--warning。
+    // 等级名归一：调用点里 "warn"/"warning"、"ok"/"success" 并存，CSS 只认 warning/success。
     // 治本放在这里，不改 30 个调用点。
-    var levelName = (level || "info") === "warn" ? "warning" : (level || "info");
-    var node = h("div", { class: "toast toast--" + levelName, role: "status", text: String(message) });
-    host.appendChild(node);
+    var levelName = level || "info";
+    if (levelName === "warn") levelName = "warning";
+    else if (levelName === "ok") levelName = "success";
+
+    var timer = null;
+    var closed = false;
+    var node = null;
     // 错误留在屏幕上久一点：读者往往正在看别处，一闪而过等于没提示。
     var ttl = timeoutMs || (levelName === "error" ? 6000 : 3000);
-    setTimeout(function () {
-      if (node.parentNode) node.parentNode.removeChild(node);
-    }, ttl);
+
+    function dismiss() {
+      if (closed) return;
+      closed = true;
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      if (node && node.parentNode) node.parentNode.removeChild(node);
+    }
+
+    function schedule() {
+      if (closed) return;
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(dismiss, ttl);
+    }
+
+    node = h("div", { class: "toast toast--" + levelName, role: "status" }, [
+      h("span", { class: "toast__text", text: String(message) }),
+      h("button", {
+        class: "toast__close",
+        type: "button",
+        "aria-label": "关闭提示",
+        title: "关闭",
+        text: "×",
+        onclick: dismiss
+      })
+    ]);
+    node.addEventListener("mouseenter", function () {
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+    });
+    node.addEventListener("mouseleave", schedule);
+    host.appendChild(node);
+    schedule();
     return node;
   };
 

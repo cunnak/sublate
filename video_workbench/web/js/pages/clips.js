@@ -72,7 +72,9 @@
     batchBusy: false,
     batchNote: "",
     note: "",
-    error: ""
+    loading: false,
+    error: "",
+    errorObj: null
   };
 
   var player = null;
@@ -179,14 +181,21 @@
 
   function load() {
     state.error = "";
+    state.errorObj = null;
+    state.loading = true;
+    var rows = (state.data && state.data.candidates) || [];
+    if (!rows.length) paintRows();
     return loadProjects()
       .then(loadProject)
       .then(function () {
+        state.loading = false;
         repaint();
         syncSelection(true);
         loadExports();
       })
       .catch(function (err) {
+        state.loading = false;
+        state.errorObj = err || null;
         state.error = (err && err.message) || "加载失败";
         repaint();
       });
@@ -491,6 +500,10 @@
     if (!els.list) return;
     var rows = (state.data && state.data.candidates) || [];
     els.list.textContent = "";
+    if (state.loading && !rows.length) {
+      els.list.appendChild(ui.loading("正在读取候选…"));
+      return;
+    }
     if (!rows.length) {
       els.list.appendChild(
         ui.empty(
@@ -2298,7 +2311,11 @@
     );
 
     if (state.error) {
-      els.root.appendChild(ui.h("div", { class: "callout callout--warn", text: state.error }));
+      els.root.appendChild(
+        state.errorObj
+          ? ui.errorFrom(state.errorObj, function () { load(); }, "读取失败")
+          : ui.h("div", { class: "callout callout--warn", text: state.error })
+      );
     }
 
     renderPick();

@@ -136,8 +136,8 @@
       };
       return {
         accent: pick("--acid-tx"),
-        wave: pick("--wave-line"),
-        waveBg: pick("--wave-bg") || "transparent",
+        wave: pick("--wave") || pick("--acid-tx"),
+        waveBg: pick("--panel-2") || pick("--panel") || "transparent",
         line: pick("--line"),
         ink: pick("--text")
       };
