@@ -14,6 +14,7 @@
 
 from __future__ import annotations
 
+import os
 import time
 from pathlib import Path
 from typing import Any, Iterable
@@ -280,9 +281,35 @@ def escape_concat_path(path: str | Path) -> str:
     return f"file '{text}'"
 
 
-def concat_list_text(paths: Iterable[str | Path]) -> str:
-    """`concat.txt`：一行一个文件，末尾换行（ffmpeg 末行没换行也能读，但留着好排查）。"""
-    lines = [escape_concat_path(p) for p in paths]
+def concat_list_text(
+    paths: Iterable[str | Path],
+    durations_ms: Iterable[int] = (),
+) -> str:
+    """`concat.txt`：一行一个文件，末尾换行（ffmpeg 末行没换行也能读，但留着好排查）。
+
+    给了 `durations_ms` 时，在每个 `file` 行后面补一行 `duration <秒>`。这不是装饰：
+    concat demuxer 没有 duration 时，输出容器的 `r_frame_rate` 会算成"总帧数 / 首段时间"
+    那种怪值（实测 12 段 20fps 素材拼出来是 `240/1`），补上真实时长才回到 `20/1`。
+    **必须传真实时长**——声明值会被写进时间轴，短了/长了会把 `avg_frame_rate` 与容器
+    `duration` 一起带偏（实测 ±0.1s 就开始漂），所以宁可没有也别猜。
+
+    不传 `durations_ms` 时输出与老版逐字节一致（快速拼接那条路不重编码，原样拷贝即可，
+    不需要这段元数据修补）。
+    """
+    items = list(paths)
+    durations = list(durations_ms)
+    if not durations:
+        lines = [escape_concat_path(p) for p in items]
+        return "\n".join(lines) + "\n"
+    if len(durations) != len(items):
+        raise WBError(
+            "VALIDATION",
+            f"concat 清单的时长条数对不上：{len(items)} 个文件、{len(durations)} 个时长",
+        )
+    lines = []
+    for item, duration_ms in zip(items, durations):
+        lines.append(escape_concat_path(item))
+        lines.append(f"duration {max(0, int(duration_ms)) / 1000.0:.6f}")
     return "\n".join(lines) + "\n"
 
 
@@ -352,15 +379,141 @@ def block_reason(result: dict[str, Any], mode: str = "quick") -> str:
 
 # ---------------------------------------------------------------- 精确重编码
 #
-# 快速拼接（`-c copy`）只能用于规格一致的文件。规格不一致时必须重编码：每路先
-# `scale` + `pad` 到同一画布、`fps` 统一帧率、`format` 统一像素格式，音频
-# `aresample` 统一采样率与声道，最后用 `concat` 滤镜拼起来。这一步慢且有损，
-# 但**一定能播**——这是"不同规格也能合并"的唯一诚实做法。
-
+# 快速拼接（`-c copy`）只能用于规格一致的文件。规格不一致时必须重编码，但**不能**
+# 把所有输入塞进同一条 `-filter_complex` 命令：88 段就是 88 路并行解码，线程、句柄、
+# 内存随段数线性上涨，命令行还会撞上 Windows 的 32767 字符上限（实测 88 段 27228
+# 字符，约 105 段就 `WinError 206`）。这台机器为此外键重启过三次。
+#
+# 现在的架构是「逐段规范化 + 无损拼接」：
+#   1. 每段单独跑一条命令，只开 **1 个输入**，输出 `seg_0001.ts`（MPEG-TS，
+#      Annex-B 内联 SPS/PPS，规避 MP4 extradata 不一致导致的花屏）；
+#   2. 全部规范化完，再用 `-f concat -c copy` 把 `.ts` 顺序拼成成片。
+# 内存/线程/句柄/命令行长度从此都是 O(1)：2 段和 500 段一样。
+#
+# 编码器先探测再决定（`infra/ffmpeg.py` 起真进程探），优先硬编，兜底限线程 CPU。
 
 PRECISE_CRF = 18
-PRECISE_PRESET = "medium"
+# 兜底 CPU 编码用 `fast`：相比 `medium` 省约 15% CPU 时间，画质差在噪声级。
+PRECISE_PRESET = "fast"
 PRECISE_AUDIO_KBPS = 192
+
+# 探测顺序：先硬编（几乎不吃 CPU），再限线程 CPU 兜底。
+ENCODER_ORDER = ("h264_nvenc", "h264_amf", "h264_qsv", "libx264")
+HARDWARE_ENCODERS = frozenset(ENCODER_ORDER[:-1])
+SOFTWARE_ENCODER = "libx264"
+# 硬编时解码仍然吃 CPU，限制它是这次防崩溃的关键之一。
+DECODE_THREADS_HARDWARE = 2
+NVENC_CQ = 20
+AMF_QP = 20
+QSV_QUALITY = 20
+
+
+def cpu_threads(cpu_count: int | None = None) -> int:
+    """CPU 兜底编码用几个线程：`min(4, max(2, cpu // 3))`（16 线程机为 4）。
+
+    以前不传 `-threads`，x264 按 `2 × 核数` 开线程（实测 96 条）并吃满全部核心，
+    与 ffmpeg 的多路并行解码叠加，直接把机器顶到硬重启。
+    """
+    count = int(cpu_count if cpu_count is not None else (os.cpu_count() or 4))
+    return min(4, max(2, count // 3))
+
+
+def encoder_threads(encoder: str, *, cpu_count: int | None = None) -> tuple[int, int]:
+    """返回 `(解码线程, 编码线程)`；编码线程为 0 表示不用显式限制（硬编）。
+
+    硬编本身不占 CPU，只限制解码那一路；CPU 兜底时解码与编码都要显式限住。
+    """
+    if str(encoder or SOFTWARE_ENCODER) in HARDWARE_ENCODERS:
+        return DECODE_THREADS_HARDWARE, 0
+    value = cpu_threads(cpu_count)
+    return value, value
+
+
+def encoder_video_args(
+    encoder: str, *, crf: int = PRECISE_CRF, threads: int = 0
+) -> list[str]:
+    """各编码器的 `-c:v ...` 参数（方案书 §3.1 逐字照抄，改之前先测）。
+
+    `threads` 只对 `libx264` 生效；硬编那三种不吃这个参数。
+    """
+    name = str(encoder or SOFTWARE_ENCODER)
+    if name == "h264_nvenc":
+        return [
+            "-c:v",
+            "h264_nvenc",
+            "-preset",
+            "p4",
+            "-rc",
+            "vbr",
+            "-cq",
+            str(int(NVENC_CQ)),
+            "-b:v",
+            "0",
+            "-profile:v",
+            "high",
+            "-pix_fmt",
+            "yuv420p",
+        ]
+    if name == "h264_amf":
+        return [
+            "-c:v",
+            "h264_amf",
+            "-quality",
+            "balanced",
+            "-rc",
+            "cqp",
+            "-qp_i",
+            str(int(AMF_QP)),
+            "-qp_p",
+            str(int(AMF_QP)),
+            "-profile:v",
+            "high",
+            "-pix_fmt",
+            "yuv420p",
+        ]
+    if name == "h264_qsv":
+        return [
+            "-c:v",
+            "h264_qsv",
+            "-preset",
+            "medium",
+            "-global_quality",
+            str(int(QSV_QUALITY)),
+            "-profile:v",
+            "high",
+            "-pix_fmt",
+            "yuv420p",
+        ]
+    args = [
+        "-c:v",
+        "libx264",
+        "-crf",
+        str(int(crf)),
+        "-preset",
+        str(PRECISE_PRESET),
+        "-profile:v",
+        "high",
+        "-pix_fmt",
+        "yuv420p",
+    ]
+    if int(threads or 0) > 0:
+        args += ["-threads", str(int(threads))]
+    return args
+
+
+def segment_timeout(seconds: float, explicit: float | None = None) -> float:
+    """单段超时：用户显式给了就用它，否则 `max(300, 段时长 × 8)`。
+
+    以前整条合并共用一条写死的 600s，长视频必然被误杀。
+    """
+    if explicit:
+        return float(explicit)
+    return max(300.0, float(seconds or 0.0) * 8.0)
+
+
+def segment_ts_name(index: int) -> str:
+    """中间文件命名 `seg_0001.ts`：四位补零，`ls` 顺序就是拼接顺序。"""
+    return f"seg_{int(index):04d}.ts"
 
 
 def _even(value: int, floor: int = 2) -> int:
@@ -377,7 +530,7 @@ def precise_plan(
     sample_rate: int = 48000,
     channels: int = 2,
 ) -> dict[str, Any]:
-    """精确合并的滤镜图与参数。返回的 dict 直接喂给 `precise_command()`。
+    """精确合并的目标规格。返回的 dict 由逐段规范化与无损拼接两侧共同消费。
 
     没有音轨的片段不能直接 `[i:a]`（那是"流不存在"，不是静音），得用 `anullsrc`
     造一段等长静音补进去——所以这里会把需要补的时长单独列出来，由命令拼装侧
@@ -432,55 +585,150 @@ def precise_plan(
     }
 
 
-def precise_command(
+def segment_video_filter(plan: dict[str, Any]) -> str:
+    """单段的视频规范化滤镜：统一画幅、帧率、像素格式，并把时间戳归零。
+
+    `setpts=PTS-STARTPTS` 是必需的：源片段各自的起始 PTS 不一定是 0（B 站 flv
+    实测 start_time 0.207s / 0.228s），不归零的话拼接后会出现空洞或音画错位。
+    """
+    w = int(plan.get("width") or 1920)
+    h = int(plan.get("height") or 1080)
+    rate = max(1.0, float(plan.get("fps") or 30.0))
+    return (
+        f"scale={w}:{h}:force_original_aspect_ratio=decrease,"
+        f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,"
+        f"fps={rate:g},format=yuv420p,setpts=PTS-STARTPTS"
+    )
+
+
+def segment_audio_filter(plan: dict[str, Any]) -> str:
+    """单段的音频规范化滤镜：重采样到目标规格，并把时间戳归零。
+
+    `async=1:first_pts=0` 吃掉源音频的非零起点（同上，flv 那批），
+    否则拼接后整条音轨会往前顶一段。
+    """
+    sr = max(8000, int(plan.get("sample_rate") or 48000))
+    layout = str(plan.get("layout") or "stereo")
+    return (
+        f"aresample={sr}:async=1:first_pts=0,"
+        f"aformat=sample_fmts=fltp:sample_rates={sr}:channel_layouts={layout},"
+        "asetpts=PTS-STARTPTS"
+    )
+
+
+def segment_normalize_command(
     ffmpeg_bin: str,
     *,
-    inputs: Iterable[str | Path],
+    source: str | Path,
     dest: str | Path,
     plan: dict[str, Any],
+    encoder: str = SOFTWARE_ENCODER,
+    has_audio: bool = True,
+    duration_ms: int = 0,
     crf: int = PRECISE_CRF,
-    preset: str = PRECISE_PRESET,
     audio_kbps: int = PRECISE_AUDIO_KBPS,
 ) -> list[str]:
-    """精确合并命令。
+    """把一个片段规范化成统一的 MPEG-TS 中间件（一个输入、一个输出）。
 
-    `-progress pipe:1` 让 ffmpeg 把进度写到 stdout（一行一个 `key=value`），
-    我们据此算「已完成几个文件 + 当前文件百分比」。不加的时候只有 stderr 的一堆
-    时间戳，解析起来更容易出错。
+    合并之所以必须逐段做：单条 `-filter_complex` 会同时拉起 N 路解码，88 段实测
+    1722 线程 / 13552 句柄 / 2343MB / 命令行 27228 字符，越过 Windows
+    `CreateProcess` 的 32767 上限就直接 `WinError 206`。逐段做之后这几个量全是
+    常数，跟段数无关。
+
+    中间件选 MPEG-TS 而不是 MP4：TS 把 SPS/PPS 内联在码流里，拼接时不吃 MP4
+    extradata 的字节级一致性要求，`-c copy` 才不会因为 SPS 差异崩掉。
+
+    没有音轨的片段不能直接 `0:a:0`（那是"流不存在"，不是静音），所以补一路
+    `anullsrc` 等长静音当第二输入，视频仍取 `0:v:0`，音频改取 `1:a:0` 并 `-shortest`。
     """
+    sr = max(8000, int(plan.get("sample_rate") or 48000))
+    layout = str(plan.get("layout") or "stereo")
+    rate = max(1.0, float(plan.get("fps") or 30.0))
+    decode_threads, encode_threads = encoder_threads(encoder)
+
     args: list[str] = [str(ffmpeg_bin), "-hide_banner", "-nostdin", "-y"]
-    for path in inputs:
-        args += ["-i", str(path)]
-    for seconds in plan.get("silence") or []:
+    args += ["-fflags", "+genpts"]
+    if decode_threads > 0:
+        args += ["-threads", str(int(decode_threads))]
+    args += ["-i", str(source)]
+    if not has_audio:
+        seconds = max(0.05, round(int(duration_ms or 0) / 1000.0, 3))
         args += [
             "-f",
             "lavfi",
             "-t",
-            f"{float(seconds):g}",
+            f"{seconds:g}",
             "-i",
-            f"anullsrc=r={plan.get('sample_rate')}:cl={plan.get('layout')}",
+            f"anullsrc=r={sr}:cl={layout}",
         ]
     args += [
-        "-filter_complex",
-        str(plan.get("filter") or ""),
         "-map",
-        "[outv]",
+        "0:v:0",
+        "-vf",
+        segment_video_filter(plan),
         "-map",
-        "[outa]",
-        "-c:v",
-        "libx264",
-        "-crf",
-        str(int(crf)),
-        "-preset",
-        str(preset),
-        "-pix_fmt",
-        "yuv420p",
+        "1:a:0" if not has_audio else "0:a:0",
+        "-af",
+        segment_audio_filter(plan),
+        "-g",
+        str(int(round(rate * 2))),
+    ]
+    args += encoder_video_args(encoder, crf=crf, threads=encode_threads)
+    args += [
         "-c:a",
         "aac",
         "-b:a",
         f"{int(audio_kbps)}k",
         "-ar",
-        str(int(plan.get("sample_rate") or 48000)),
+        str(sr),
+        "-ac",
+        str(2 if layout == "stereo" else 1),
+        # 有片段的音视频起点不为 0（B 站 flv 的 start_time 常见 0.2s 级偏移），
+        # 归零后每段 PTS 都从 0 开始，拼接处才不会累计出漂移或负时间戳。
+        "-avoid_negative_ts",
+        "make_zero",
+        "-f",
+        "mpegts",
+        "-muxdelay",
+        "0",
+        "-muxpreload",
+        "0",
+    ]
+    if not has_audio:
+        args += ["-shortest"]
+    args += ["-progress", "pipe:1", "-nostats", str(dest)]
+    return args
+
+
+def concat_ts_command(
+    ffmpeg_bin: str,
+    *,
+    listing: str | Path,
+    dest: str | Path,
+) -> list[str]:
+    """把规范化后的 TS 中间件无损拼成成片（只有一条 concat demuxer）。
+
+    全程 `-c copy`，不解码不重编码。`-bsf:a aac_adtstoasc` 是因为 TS 里的 AAC 是
+    ADTS 封装，进 MP4 必须转成 ASC，否则音轨直接不认。
+
+    所有中间件必须来自同一个编码器、同一套规格参数：混用会在 avcC 的 SPS/PPS
+    上产生不一致，拼接出来是花屏或直接失败。这条由调用侧的编码器回退逻辑保证。
+    """
+    return [
+        str(ffmpeg_bin),
+        "-hide_banner",
+        "-nostdin",
+        "-y",
+        "-f",
+        "concat",
+        "-safe",
+        "0",
+        "-i",
+        str(listing),
+        "-c",
+        "copy",
+        "-bsf:a",
+        "aac_adtstoasc",
         "-movflags",
         "+faststart",
         "-progress",
@@ -488,7 +736,6 @@ def precise_command(
         "-nostats",
         str(dest),
     ]
-    return args
 
 
 def parse_progress_line(line: str) -> dict[str, str]:

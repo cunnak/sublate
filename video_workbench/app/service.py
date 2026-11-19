@@ -6970,13 +6970,29 @@ class WorkbenchService:
         # `OSError` 必须转成 `IO`：盘符不存在时 `shutil.disk_usage` 抛的是
         # `FileNotFoundError`，不接住就会经 RPC 变成 INTERNAL，用户看到"内部错误"
         # 却不知道该去改哪个路径。
+        # 精确合并会先在 cache_root 下铺 N 个中间 .ts 再拼成 .mp4：同一块盘上
+        # 中间文件和成片会短暂共存，所以按一块盘 2.5 倍算；跨盘时两块各自独立
+        # 存放，每块 1.5 倍就够。anchor 就是盘符，路径不存在也能取到。
+        estimated = int(estimate.get("size_bytes") or 0)
+        same_volume = (
+            Path(str(directory)).resolve().anchor.casefold()
+            == Path(str(self.cfg.cache_root)).resolve().anchor.casefold()
+        )
         try:
             ensure_free_space(
                 str(directory),
-                int(estimate.get("size_bytes") or 0) * 2 + 2 * 1024**3,
+                int(estimated * (2.5 if same_volume else 1.5)) + 2 * 1024**3,
             )
         except OSError as exc:
             raise WBError("IO", "输出目录不可写", str(exc)) from exc
+        if not same_volume:
+            try:
+                ensure_free_space(
+                    str(self.cfg.cache_root),
+                    int(estimated * 1.5) + 2 * 1024**3,
+                )
+            except OSError as exc:
+                raise WBError("IO", "缓存目录空间不足", str(exc)) from exc
 
         record = self.repo.merge_insert(
             items=[i.get("path") for i in usable],
@@ -7118,12 +7134,25 @@ class WorkbenchService:
                 expected_ms=expected,
                 on_progress=report,
                 should_cancel=ctx.should_cancel,
+                # 中间 .ts 落到任务自己的 tmp 里（收尾由 _sweep_tmp 清）；
+                # 把 Popen 交给 ctx，取消时才能杀掉正在跑的 ffmpeg。
+                tmp_dir=tmp / "segs",
+                on_proc=ctx.register_process,
             )
 
         try:
             if requested == "quick":
                 listing = tmp / "concat.txt"
-                listing.write_text(merger.concat_list_text(paths), encoding="utf-8")
+                # 时长齐全时才写 `duration` 行：缺一条就整份不写，宁可退回老形状，
+                # 也不拿 0 去冒充（声明值会被写进时间轴，猜错比没有更糟）。
+                quick_durations = (
+                    segments
+                    if len(segments) == len(paths) and all(ms > 0 for ms in segments)
+                    else ()
+                )
+                listing.write_text(
+                    merger.concat_list_text(paths, quick_durations), encoding="utf-8"
+                )
                 ctx.log(f"{len(paths)} 个片段，清单 {listing.name}")
                 ctx.check_cancel()
                 try:

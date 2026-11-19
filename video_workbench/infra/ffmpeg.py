@@ -102,6 +102,86 @@ def parse_probe(payload: dict[str, Any], size: int = 0) -> MediaInfo:
     )
 
 
+_LOW_PRIORITY_FLAGS = 0
+if _WIN:
+    _LOW_PRIORITY_FLAGS = int(getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0)) | int(
+        getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    )
+
+SOFTWARE_ENCODER_FALLBACK = "libx264"
+_PROBE_CANDIDATES: tuple[str, ...] = ("h264_nvenc", "h264_amf", "h264_qsv")
+_ENCODER_CACHE: dict[tuple[str, ...], str] = {}
+_ENCODER_LOCK = threading.Lock()
+
+
+def encoder_probe_command(ffmpeg_bin: str | Path, encoder: str) -> list[str]:
+    """探测某个编码器是不是真的能用：编 0.2s 黑场丢进 null。
+
+    为什么不扫 ffmpeg -encoders 的文本：那份列表说明的是"这个 ffmpeg 编译时带了
+    什么"，不是"这台机器上跑得起来"。带了 h264_nvenc 而没有 NVIDIA 驱动、或者驱动
+    版本不对时，列表里照样有它，一跑就报 Cannot load nvcuda.dll。只有真编一小段才
+    算证据，代价是 0.2s 一帧。
+    """
+    return [
+        str(ffmpeg_bin),
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-nostdin",
+        "-f",
+        "lavfi",
+        "-i",
+        "color=c=black:s=256x256:r=20:d=0.2",
+        "-pix_fmt",
+        "yuv420p",
+        "-c:v",
+        str(encoder),
+        "-f",
+        "null",
+        "-",
+    ]
+
+
+def detect_encoder(ffmpeg_bin: str | Path) -> str:
+    """按 nvenc → amf → qsv → libx264 的顺序探测，结果按 ffmpeg 路径缓存。
+
+    缓存键是 (ffmpeg_bin,)：换一个 ffmpeg 二进制（打包版 vs 开发态）就是另一套能力，
+    不能共用一份结论。探测只跑一次，后面的每段重编码都吃这个结论。
+    """
+    key = (str(ffmpeg_bin),)
+    with _ENCODER_LOCK:
+        cached = _ENCODER_CACHE.get(key)
+    if cached is not None:
+        return cached
+    picked = SOFTWARE_ENCODER_FALLBACK
+    for name in _PROBE_CANDIDATES:
+        try:
+            done = subprocess.run(  # noqa: S603 —— 参数为列表，不经 shell
+                encoder_probe_command(ffmpeg_bin, name),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=10,
+                creationflags=_LOW_PRIORITY_FLAGS,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError):
+            continue
+        if done.returncode == 0:
+            picked = name
+            break
+    with _ENCODER_LOCK:
+        _ENCODER_CACHE[key] = picked
+    return picked
+
+
+def clear_encoder_cache() -> None:
+    """清空探测缓存（测试用，也给"换了显卡想重测"留一个入口）。"""
+    with _ENCODER_LOCK:
+        _ENCODER_CACHE.clear()
+
+
 class FFmpeg:
     """命令行封装。每个方法都只做一件事，方便单独替换/跳过。"""
 
@@ -462,16 +542,24 @@ class FFmpeg:
         on_progress: Any = None,
         should_cancel: Any = None,
         timeout: float | None = None,
+        on_proc: Any = None,
+        on_log: Any = None,
+        tmp_dir: str | Path | None = None,
+        encoder: str | None = None,
     ) -> Path:
-        """精确合并（`filter_complex concat`），带进度与取消。
+        """精确合并：逐段规范化成统一 `.ts`，再 `-c copy` 无损拼接。
 
-        **为什么不用 `self.run()`。** 那是一次性 `subprocess.run`：要么等十分钟没
-        进度，要么超时被杀拿不到中间状态。精确合并必须能报进度、能被取消，所以这里
-        自己 `Popen`，stdout 读 `-progress pipe:1` 的流，stderr 交给一个线程收尾
-        （只保留最后若干行，成功时用不上、失败时全在尾巴上）。
+        旧实现是**一条命令 N 个 `-i`**：88 段就开 88 路并行解码，实测 1722 线程 /
+        13552 句柄 / 2343 MB 内存 / 27228 字符命令行，把机器顶到硬重启；段数再多
+        一点还会撞 Windows 32767 字符上限（`WinError 206`）。逐段做之后内存、线程、
+        句柄、命令行长度全部与段数无关。
 
-        取消时要**杀进程树**：ffmpeg 在 Windows 上会派生编码子进程，只 kill 父进程
-        会留一个还在写文件的孤儿，输出目录里就会出现"半成品 + 文件被占用"。
+        中间统一走 MPEG-TS：SPS/PPS 内联在 Annex-B 流里，拼接时不会像 MP4 那样因为
+        `avcC` 扩展数据不一致而花屏。代价是每段必须用同一个编码器 + 同一套规格参数，
+        所以硬编中途失败就整体退回限线程 CPU 重来一次，绝不混着拼。
+
+        `preset` 只为兼容旧调用保留；`libx264` 的预设由 `merger.PRECISE_PRESET`
+        统一决定，不再由调用方传。
         """
         from video_workbench.core import merger as merger_core
         from video_workbench.core.downloader import kill_tree
@@ -479,84 +567,238 @@ class FFmpeg:
         ffmpeg, _ = self.require()
         target = Path(dest)
         target.parent.mkdir(parents=True, exist_ok=True)
-        args = merger_core.precise_command(
-            ffmpeg, inputs=inputs, dest=target, plan=plan, crf=crf, preset=preset
-        )
+        sources = [Path(p) for p in inputs]
+        if not sources:
+            raise WBError("VALIDATION", "没有可合并的片段")
 
-        proc = subprocess.Popen(  # noqa: S603 —— 参数为列表，不经 shell
-            args,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            bufsize=1,
-        )
-        tail: list[str] = []
+        work = Path(tmp_dir) if tmp_dir else target.parent / f"{target.stem}_segs"
+        work.mkdir(parents=True, exist_ok=True)
 
-        def drain() -> None:
-            assert proc.stderr is not None
-            for line in proc.stderr:
-                tail.append(line.rstrip("\n"))
-                del tail[:-40]
+        def note(text: str) -> None:
+            if not on_log:
+                return
+            try:
+                on_log(text)
+            except Exception:
+                pass
 
-        reader = threading.Thread(target=drain, name="wb-merge-stderr", daemon=True)
-        reader.start()
+        infos = [self.probe(src) for src in sources]
+        spans = [max(0, int(info.duration_ms or 0)) for info in infos]
+        # service 侧把 fraction 映射到 0.10→0.95：规范化占这段的 0.10→0.90，
+        # 封装占 0.90→0.95，所以规范化收在 0.94，留给封装与校验。
+        normalize_share = 0.94
 
-        canceled = False
-        try:
-            assert proc.stdout is not None
-            for line in proc.stdout:
-                fields = merger_core.parse_progress_line(line)
-                stamp = fields.get("out_time_us") or fields.get("out_time_ms")
-                if stamp is not None and on_progress:
-                    try:
-                        micros = int(stamp)
-                    except ValueError:
-                        micros = 0
-                    on_progress(
-                        merger_core.merge_progress(micros, segments_ms, expected_ms=expected_ms)
-                    )
-                if should_cancel and should_cancel():
-                    canceled = True
-                    # kill_tree 收的是 **pid**，不是 Popen 对象。传对象时 taskkill 会拿到
-                    # "<subprocess.Popen object at 0x...>" 然后静默失败（check=False），
-                    # 后面的 wait 就会一直等下去——取消点了没反应，正是这么来的。
-                    kill_tree(proc.pid)
-                    break
-            if canceled:
+        def emit(done_ms: int, current_us: int) -> None:
+            if not on_progress:
+                return
+            try:
+                step = merger_core.merge_progress(
+                    int(done_ms) * 1000 + max(0, int(current_us)),
+                    spans,
+                    expected_ms=expected_ms,
+                )
+            except Exception:
+                return
+            payload = dict(step)
+            payload["fraction"] = round(
+                normalize_share * float(step.get("fraction") or 0.0), 4
+            )
+            try:
+                on_progress(payload)
+            except Exception:
+                pass
+
+        def run_one(
+            args: list[str], ts_path: Path, done_ms: int, limit: float
+        ) -> None:
+            proc = subprocess.Popen(  # noqa: S603 —— 参数为列表，不经 shell
+                args,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                bufsize=1,
+                creationflags=_LOW_PRIORITY_FLAGS,
+            )
+            if on_proc:
+                try:
+                    on_proc(proc)
+                except Exception:
+                    pass
+            tail: list[str] = []
+
+            def drain() -> None:
+                assert proc.stderr is not None
+                for line in proc.stderr:
+                    tail.append(line.rstrip("\n"))
+                    del tail[:-40]
+
+            reader = threading.Thread(
+                target=drain, name="wb-merge-seg-stderr", daemon=True
+            )
+            reader.start()
+
+            deadline = time.monotonic() + max(1.0, float(limit))
+            canceled = False
+            timed_out = False
+            try:
+                assert proc.stdout is not None
+                for line in proc.stdout:
+                    fields = merger_core.parse_progress_line(line)
+                    stamp = fields.get("out_time_us") or fields.get("out_time_ms")
+                    if stamp is not None:
+                        try:
+                            micros = int(stamp)
+                        except ValueError:
+                            micros = 0
+                        emit(done_ms, micros)
+                    if should_cancel and should_cancel():
+                        canceled = True
+                        # kill_tree 收 pid、不收 Popen：传对象时 taskkill 拿到的是
+                        # "<subprocess.Popen object at 0x...>"，静默失败后 wait 会一直等。
+                        kill_tree(proc.pid)
+                        break
+                    if time.monotonic() > deadline:
+                        timed_out = True
+                        kill_tree(proc.pid)
+                        break
+                if canceled or timed_out:
+                    self._reap(proc)
+                else:
+                    proc.wait(timeout=max(1.0, deadline - time.monotonic()))
+            except subprocess.TimeoutExpired:
+                timed_out = True
+                kill_tree(proc.pid)
                 self._reap(proc)
-            else:
-                proc.wait(timeout=timeout or self.timeout)
-        except subprocess.TimeoutExpired:
-            kill_tree(proc.pid)
-            self._reap(proc)
-            raise WBError(
-                "PROCESS_FAILED",
-                "合并超时，已中止",
-                f"{Path(ffmpeg).name} 超过 {timeout or self.timeout}s",
-                retryable=True,
-            ) from None
+            finally:
+                reader.join(timeout=2)
+
+            if canceled:
+                raise WBError("CANCELED", "已取消合并")
+            if timed_out:
+                raise WBError(
+                    "PROCESS_FAILED",
+                    "分段重编码超时，已中止",
+                    f"{Path(ffmpeg).name} 超过 {int(limit)}s",
+                    retryable=True,
+                )
+            if proc.returncode != 0 or not ts_path.is_file():
+                detail = "\n".join(tail[-15:]) or f"exit {proc.returncode}"
+                raise WBError("PROCESS_FAILED", "分段重编码失败", detail, retryable=True)
+            if ts_path.stat().st_size <= 0:
+                raise WBError(
+                    "PROCESS_FAILED", "分段重编码产出空文件", str(ts_path), retryable=True
+                )
+
+        def run_all(use_encoder: str) -> list[Path]:
+            ts_paths: list[Path] = []
+            done_ms = 0
+            for index, src in enumerate(sources, start=1):
+                if should_cancel and should_cancel():
+                    raise WBError("CANCELED", "已取消合并")
+                info = infos[index - 1]
+                ts_path = work / merger_core.segment_ts_name(index)
+                args = merger_core.segment_normalize_command(
+                    ffmpeg,
+                    source=src,
+                    dest=ts_path,
+                    plan=plan,
+                    encoder=use_encoder,
+                    has_audio=bool(info.has_audio),
+                    duration_ms=int(info.duration_ms or 0),
+                    crf=crf,
+                )
+                limit = merger_core.segment_timeout(
+                    float(info.duration_ms or 0) / 1000.0, timeout
+                )
+                run_one(args, ts_path, done_ms, limit)
+                ts_paths.append(ts_path)
+                done_ms += max(0, int(info.duration_ms or 0))
+            return ts_paths
+
+        active = str(encoder) if encoder else detect_encoder(ffmpeg)
+        decode_threads = merger_core.encoder_threads(active)[0]
+        plan_w = plan.get("width")
+        plan_h = plan.get("height")
+        plan_fps = float(plan.get("fps") or 0)
+        plan_sr = int(plan.get("sample_rate") or 0)
+        note(
+            f"精确重编码：{len(sources)} 段 → {plan_w}×{plan_h}"
+            f" · {plan_fps:g}fps · {plan_sr}Hz"
+            f"（编码器：{active}，解码 {decode_threads} 线程）"
+        )
+
+        try:
+            try:
+                ts_paths = run_all(active)
+            except WBError as exc:
+                if exc.code == "CANCELED" or active == SOFTWARE_ENCODER_FALLBACK:
+                    raise
+                note(
+                    "硬件编码失败，自动切限线程 CPU 重编码"
+                    f"（{active} → {SOFTWARE_ENCODER_FALLBACK}）：{exc.message}"
+                )
+                for stale in work.glob("*.ts"):
+                    try:
+                        stale.unlink()
+                    except OSError:
+                        pass
+                ts_paths = run_all(SOFTWARE_ENCODER_FALLBACK)
+
+            listing = work / "segments.txt"
+            # 每段真实时长要写进清单的 `duration` 行：concat demuxer 没有它时，输出容器的
+            # r_frame_rate 会算成怪值（实测 20fps 素材拼出来是 240/1）。声明值必须是真的，
+            # 短了/长了会把 avg_frame_rate 与容器 duration 一起带偏，所以宁可没有也别猜。
+            listing.write_text(
+                merger_core.concat_list_text(
+                    ts_paths,
+                    [max(0, int(info.duration_ms or 0)) for info in infos],
+                ),
+                encoding="utf-8",
+            )
+            emit(sum(spans), 0)
+            self.run(
+                merger_core.concat_ts_command(ffmpeg, listing=listing, dest=target),
+                timeout=timeout or self.timeout,
+                should_cancel=should_cancel,
+                on_proc=on_proc,
+            )
+            if not target.is_file() or target.stat().st_size <= 0:
+                raise WBError(
+                    "PROCESS_FAILED", "拼接成片失败", str(target), retryable=True
+                )
+            if on_progress:
+                try:
+                    on_progress(
+                        {
+                            "done": len(ts_paths),
+                            "index": len(ts_paths),
+                            "total": len(ts_paths),
+                            "file_fraction": 1.0,
+                            "fraction": 1.0,
+                        }
+                    )
+                except Exception:
+                    pass
+        except WBError:
+            try:
+                target.unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise
         finally:
-            reader.join(timeout=2)
-
-        if canceled:
-            # 取消时不留半成品：用户点"取消"就是不想再看到这个文件
+            for item in work.glob("*"):
+                try:
+                    item.unlink()
+                except OSError:
+                    pass
             try:
-                target.unlink(missing_ok=True)
+                work.rmdir()
             except OSError:
                 pass
-            raise WBError("CANCELED", "已取消合并")
 
-        if proc.returncode != 0 or not target.is_file() or target.stat().st_size <= 0:
-            detail = "\n".join(tail[-15:]) or f"exit {proc.returncode}"
-            try:
-                target.unlink(missing_ok=True)
-            except OSError:
-                pass
-            raise WBError("PROCESS_FAILED", "精确合并失败", detail, retryable=True)
         return target
-
     def mux_subtitle(
         self,
         src: str | Path,

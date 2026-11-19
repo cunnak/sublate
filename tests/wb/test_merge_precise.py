@@ -186,29 +186,6 @@ def test_plan_needs_two_items():
     assert box.value.code == "VALIDATION"
 
 
-def test_command_order_and_progress_flag():
-    plan = merger.precise_plan(
-        [
-            {"has_audio": True, "duration_ms": 4000},
-            {"has_audio": False, "duration_ms": 5000},
-        ],
-        width=1280,
-        height=720,
-        fps=30,
-    )
-    args = merger.precise_command(
-        "ffmpeg", inputs=["a.mp4", "b.mp4"], dest="out.mp4", plan=plan, crf=20, preset="fast"
-    )
-    assert args[0] == "ffmpeg"
-    assert args.count("-i") == 3  # 两个真实输入 + 一个 anullsrc
-    assert args[args.index("-filter_complex") + 1] == plan["filter"]
-    assert args[args.index("-map") + 1] == "[outv]"
-    assert args[args.index("-crf") + 1] == "20"
-    assert args[args.index("-preset") + 1] == "fast"
-    assert args[args.index("-progress") + 1] == "pipe:1"
-    assert args[-1] == "out.mp4"
-
-
 # ------------------------------------------------------------------ 进度
 
 
