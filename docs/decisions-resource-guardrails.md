@@ -142,3 +142,39 @@ e4995817dc0a0763b0f96db3c98e4c79e801d86886583717e3be5c09b7ca7661  6111  ~/.video
 - 本次任务自建的 `%TEMP%` 产物已清：`wb-e2e-media`、`wb-e2e-out`、`wb-e2e2`、`wb-e2e2b`、`wb-e2e3`、`wb-fmtbase`、`wb-cuda-wheels` 七个目录 + 7 个脚本/日志，释放 1061.4 MB。
 - 保留 6 份证据 JSON：`wb-e2e1-hw.json`(1673 B)、`wb-e2e1-cpu.json`(1672 B)、`wb-e2e2-transcribe.json`(2652 B)、`wb-e2e2b-dllpath.json`(1795 B)、`wb-e2e3-pool.json`(2056 B)、`wb-e2e05-install.json`(1895 B)。
 - `%TEMP%` 下另有约 280 项 `wb*` 是此前会话留下的，不属于本任务，未动。
+
+### 八、发版后发现并修掉的一处 `I001`（补记，2026-11-20）
+
+发版提交 `4fca66f` 里 `video_workbench/core/merger.py` 的 13 条 `X as X` 重导出块是**未排序**的，
+父提交 `1fabc49` 上同一文件是干净的（`ruff check --select I001` 该文件 `RC=0`），所以这是本次引入的回归。
+
+**修法**：不用手改、不加 `# noqa`、不动 `exclude`（AGENTS.md 第三点五节明令禁止用改 `exclude`/加 `noqa` 让规则过），
+直接跑 ruff 自己的规范自动修复：
+
+```
+ruff check --select I001 --fix video_workbench/core/merger.py
+# Found 1 error (1 fixed, 0 remaining).  FIX_RC=0
+```
+
+它把 13 条别名拆成 13 个单名 `from ..infra.resources import (NAME as NAME,)` 语句。**此前我认为 `I001` 与 `F401`
+是跷跷板**（排序块必报 8 条 `F401`：`AMF_QP`/`DECODE_THREADS_HARDWARE`/`ENCODER_ORDER`/`HARDWARE_ENCODERS`/
+`NVENC_CQ`/`PRECISE_PRESET`/`QSV_QUALITY`/`cpu_threads`），**这个判断是错的**：`combine_as_imports=false` +
+`force_single_line=false` 让每个别名各自成句，既满足排序又保住重导出语义，两面同时干净。
+
+**现读读数**：
+
+| 命令 | 读数 |
+|---|---|
+| `ruff check --select I001,F401 video_workbench/core/merger.py` | `All checks passed!` `RC=0` |
+| `py_compile.compile('video_workbench/core/merger.py', doraise=True)` | `COMPILE_OK` |
+| 真 import 后取 13 个重导出名 | `MISSING []`；`merger.os.cpu_count()` 可用；`sanitize_name('a/b:c')=='abc'`；`PRECISE_CRF==18` |
+| 受影响面聚焦回归（9 个文件） | `114 passed in 8.23s` `RC=0` |
+| `node tests/wb/frontend_test.js` | `全部通过（118 项）` `FE_EXIT=0` |
+| 全量 `pytest tests/wb -q`（含既有 deselect） | `24 failed, 2035 passed, 1 skipped, 32 deselected, 36 errors in 127.41s`，与发版前基线逐字相同 |
+
+**为什么全仓 `I001` 绝对数不能当门禁**（这条要留住，否则下一个人会拿它去定罪）：
+`ruff check --select I001 .` 在本次修复前是 `6 errors`，修复后是 **40 errors**——多出来的 34 条全部落在
+`third_party\bili-scribe\` 下（36 条里有 34 条在这个前缀里，逐文件归组现读）。成因是主仓库根的 `bili_scribe`
+是 **junction**（`LinkType=Junction` → `third_party\bili-scribe\bili_scribe`），ruff 的 first-party 判定因此与
+`decisions-merge-stability.md` §6.4 记的临时工作树不同。⇒ **`I001` 继续按 §6.4 排除在对比之外；本次门禁是
+「改动触及的那一个文件干净」，不是全仓绝对数。**

@@ -24,17 +24,41 @@ from ..app.errors import WBError
 from ..infra.files import sanitize_name
 from ..infra.resources import (
     AMF_QP as AMF_QP,
+)
+from ..infra.resources import (
     DECODE_THREADS_HARDWARE as DECODE_THREADS_HARDWARE,
+)
+from ..infra.resources import (
     ENCODER_ORDER as ENCODER_ORDER,
+)
+from ..infra.resources import (
     HARDWARE_ENCODERS as HARDWARE_ENCODERS,
+)
+from ..infra.resources import (
     NVENC_CQ as NVENC_CQ,
+)
+from ..infra.resources import (
     PRECISE_AUDIO_KBPS as PRECISE_AUDIO_KBPS,
+)
+from ..infra.resources import (
     PRECISE_CRF as PRECISE_CRF,
+)
+from ..infra.resources import (
     PRECISE_PRESET as PRECISE_PRESET,
+)
+from ..infra.resources import (
     QSV_QUALITY as QSV_QUALITY,
+)
+from ..infra.resources import (
     SOFTWARE_ENCODER as SOFTWARE_ENCODER,
+)
+from ..infra.resources import (
     cpu_threads as cpu_threads,
+)
+from ..infra.resources import (
     encoder_threads as encoder_threads,
+)
+from ..infra.resources import (
     encoder_video_args as encoder_video_args,
 )
 
