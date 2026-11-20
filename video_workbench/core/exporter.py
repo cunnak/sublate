@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 from ..infra.files import sanitize_name
+from ..infra.resources import SOFTWARE_ENCODER, encoder_video_args
 
 #: 导出模式：精确重编码（默认）/ 关键帧快速切
 EXPORT_MODES = ("precise", "fast")
@@ -160,6 +161,9 @@ def build_args(
     bgm_duck: bool = True,
     fade_ms: int = 0,
     source_audio: bool = True,
+    encoder: str = SOFTWARE_ENCODER,
+    decode_threads: int = 0,
+    encode_threads: int = 0,
 ) -> list[str]:
     """拼导出命令。
 
@@ -223,6 +227,11 @@ def build_args(
         "-loglevel",
         "error",
         "-y",
+    ]
+    if int(decode_threads or 0) > 0:
+        # 解码线程必须挂在第一个 -i 之前，放后面只对下一个输入生效
+        args += ["-threads", str(int(decode_threads))]
+    args += [
         "-ss",
         f"{start / 1000:.3f}",
         "-i",
@@ -290,14 +299,7 @@ def build_args(
 
     if mode == "precise":
         args += [
-            "-c:v",
-            "libx264",
-            "-crf",
-            str(int(crf)),
-            "-preset",
-            preset,
-            "-pix_fmt",
-            "yuv420p",
+            *encoder_video_args(encoder, crf=crf, preset=preset, threads=encode_threads),
             "-c:a",
             "aac",
             "-b:a",
@@ -312,14 +314,7 @@ def build_args(
         # 视频/音频是 copy；带滤镜时 copy 会失败，所以竖屏/硬字幕强制走重编码。
         if graph or vf or audio_chains or vfade:
             args += [
-                "-c:v",
-                "libx264",
-                "-crf",
-                str(int(crf)),
-                "-preset",
-                preset,
-                "-pix_fmt",
-                "yuv420p",
+                *encoder_video_args(encoder, crf=crf, preset=preset, threads=encode_threads),
                 "-c:a",
                 "aac",
                 "-b:a",

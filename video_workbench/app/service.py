@@ -71,6 +71,10 @@ from video_workbench.core import resolver as resolver_mod
 from video_workbench.core import styles as styles_core
 from video_workbench.core import summary_source as summary_source_mod
 from video_workbench.core.bili import default_gateway
+from video_workbench.core.cuda_installer import (
+    cuda_install_supported,
+    install_cuda_runtime,
+)
 from video_workbench.core.downloader import BACKENDS
 from video_workbench.core.importer import import_videos
 from video_workbench.core.probe import make_thumbnail, probe_file
@@ -94,6 +98,11 @@ from video_workbench.infra.files import (
 from video_workbench.infra.llm import ChatClient, ChatError
 from video_workbench.infra.notecache import NoteCache
 from video_workbench.infra.repo import Repo, RepoClosed, new_id
+from video_workbench.infra.resources import (
+    detect_nvidia_cuda,
+    heavy_concurrency,
+    resolve_transcribe_device,
+)
 from video_workbench.workers.batch_worker import (
     BATCH_TYPE,
     CHILD_TYPE,
@@ -932,6 +941,9 @@ class WorkbenchService:
             self.repo,
             self.events,
             limits=limits,
+            # 重型任务全局互斥：合并 / 转录 / 成片导出同时跑会把显存和 CPU 一起打满。
+            # 轻任务不在此列，仍按各自的 limits 走。
+            pool_limits={"heavy": heavy_concurrency()},
             # 每个任务的临时目录由 JobManager 在收尾时删：handler 里漏一个 finally
             # 就会在用户盘上留一堆中间文件，清理不该靠每个 handler 自己记得。
             tmp_root=Path(self.cfg.cache_root) / "tmp",
@@ -988,22 +1000,25 @@ class WorkbenchService:
                 ff=self._ffmpeg,
             ),
             limit=1,
+            pool="heavy",
         )
         self.jobs.register("model.download", self._model_download_job, limit=1)
+        # CUDA 运行库要下 500–700 MB 并写 models_root/cuda，放重型池串行。
+        self.jobs.register("cuda.install", self._cuda_install_job, limit=1, pool="heavy")
         # 字幕优化要走外部 LLM，一次几分钟是常态，所以也进任务队列而不是堵 RPC。
         self.jobs.register("subtitle.optimize", self._optimize_job, limit=1)
         # 翻译和优化同池串行：两个都要打同一家模型服务，并行只会一起被限流。
         self.jobs.register("subtitle.translate", self._translate_job, limit=1)
         # 软/硬字幕都要过一遍 ffmpeg（硬字幕是全片重编码），按 RPC 同步跑会把界面卡死。
-        self.jobs.register("video.export", self._export_job, limit=1)
+        self.jobs.register("video.export", self._export_job, limit=1, pool="heavy")
         self.jobs.register("summary.run", self._summary_job, limit=3)
         self.jobs.register("summary.collection", self._collection_job, limit=1)
         self.jobs.register("clip.analyze", self._analyze_job, limit=3)
         # 切片导出：精确模式是重编码，两个并行已经能把 CPU 吃满；快速模式几乎瞬间。
-        self.jobs.register("clip.export", self._clip_export_job, limit=2)
+        self.jobs.register("clip.export", self._clip_export_job, limit=1, pool="heavy")
         # 人脸检测要解码抽帧，同时开两条只会互相拖慢
-        self.jobs.register("clip.focus", self._clip_focus_job, limit=1)
-        self.jobs.register("merge.run", self._merge_job, limit=1)
+        self.jobs.register("clip.focus", self._clip_focus_job, limit=1, pool="heavy")
+        self.jobs.register("merge.run", self._merge_job, limit=1, pool="heavy")
         # 文案：一条切片一次请求，纯等待，可以并行
         self.jobs.register("clip.copy", self._copy_job, limit=3)
         # 交付：写草稿/OTIO 是磁盘活，降级包可能拷几百 MB，串行更稳
@@ -1057,6 +1072,8 @@ class WorkbenchService:
         r.add("transcribe.languages", self.transcribe_languages)
         r.add("transcribe.model.download", self.transcribe_model_download, ModelParams)
         r.add("transcribe.model.remove", self.transcribe_model_remove, ModelParams)
+        r.add("transcribe.hardware", self.transcribe_hardware)
+        r.add("transcribe.cuda.install", self.transcribe_cuda_install)
         r.add("audio.peaks", self.audio_peaks, PeaksParams)
         r.add("subtitle.get", self.subtitle_get, SubtitleGetParams)
         r.add("subtitle.save", self.subtitle_save, SubtitleSaveParams)
@@ -2337,10 +2354,16 @@ class WorkbenchService:
         ids = [str(p) for p in (project_ids or []) if str(p).strip()]
         if not ids:
             raise WBError("VALIDATION", "请先选择要转录的项目")
+        # 设备只认设置里的单键开关：请求里带的 auto/cuda 都按当前机器重新解析，
+        # 避免换机器后老请求仍硬闯 CUDA（没装运行库时子进程会直接崩）。
+        effective_device = resolve_transcribe_device(
+            str(self.cfg.transcribe.device or device or "auto"),
+            has_nvidia=bool(detect_nvidia_cuda(self.cfg.models_root).get("has_nvidia")),
+        )
         payload_base: dict[str, Any] = {
             "model": model or "",
             "language": language or "",
-            "device": device or "",
+            "device": effective_device,
             "compute_type": compute_type or "",
         }
         if vad is not None:
@@ -2408,6 +2431,41 @@ class WorkbenchService:
         if not name:
             raise WBError("VALIDATION", "请指定要删除的模型")
         return models_mod.remove(self.cfg.models_root, name)
+
+    # ----------------------------------------------- 转录硬件
+
+    def transcribe_hardware(self) -> dict[str, Any]:
+        """当前机器的转录硬件体检。
+
+        只读探测：nvidia-smi + models_root/cuda 里的 DLL。这里不装任何东西、也不改配置，
+        设置页可以随时反复调用。
+        """
+        probe = detect_nvidia_cuda(self.cfg.models_root)
+        configured = str(self.cfg.transcribe.device or "auto")
+        return {
+            "has_nvidia": bool(probe.get("has_nvidia")),
+            "cuda_ready": bool(probe.get("cuda_ready")),
+            "configured": configured,
+            "effective": resolve_transcribe_device(
+                configured, has_nvidia=bool(probe.get("has_nvidia"))
+            ),
+            "gpu_name": str(probe.get("gpu_name") or ""),
+            "cpu_threads": int(probe.get("cpu_threads") or 0),
+            "reason": str(probe.get("reason") or ""),
+        }
+
+    def transcribe_cuda_install(self) -> dict[str, Any]:
+        """一键安装 CUDA 运行库（cublas/cudnn），装到 models_root/cuda。
+
+        不在 RPC 里同步装：要下 500–700 MB，阻塞会让界面以为卡死。任务收尾时
+        由 _cuda_install_job 清转录侧负缓存并把开关拨到 cuda。
+        """
+        if not cuda_install_supported():
+            raise WBError(
+                "UNSUPPORTED", "当前系统不支持一键安装 CUDA 运行库，请手动安装后重试。"
+            )
+        job = self.jobs.submit("cuda.install", None, {})
+        return {"job": job}
 
     # ------------------------------------------------------- 波形
 
@@ -3423,7 +3481,9 @@ class WorkbenchService:
                     **ctx.guard_kwargs(),
                 )
             else:
-                self._ffmpeg.burn_subtitle(source, subtitle, output, **ctx.guard_kwargs())
+                self._ffmpeg.burn_subtitle(
+                    source, subtitle, output, on_log=ctx.log, **ctx.guard_kwargs()
+                )
         except WBError:
             try:
                 output.unlink(missing_ok=True)
@@ -5926,6 +5986,7 @@ class WorkbenchService:
                 bgm_volume=float(payload.get("bgm_volume") or audio_mix.BGM_VOLUME),
                 bgm_duck=bool(payload.get("bgm_duck", True)),
                 fade_ms=int(payload.get("fade_ms") or 0),
+                on_log=ctx.log,
                 **ctx.guard_kwargs(),
             )
         except WBError:
@@ -6823,6 +6884,45 @@ class WorkbenchService:
                 bytes=path.stat().st_size if path.exists() else None,
             )
         return paths
+
+    def _cuda_install_job(self, ctx: JobContext, payload: dict[str, Any]) -> dict[str, Any]:
+        """下载并安装 CUDA 运行库；成功后把转录开关拨到 cuda。"""
+
+        def progress(downloaded: int, total: int) -> None:
+            ratio = (downloaded / total) if total else 0.0
+            ctx.progress(max(0.01, min(0.99, ratio)), stage="下载 CUDA 运行库")
+
+        result = install_cuda_runtime(
+            models_root=self.cfg.models_root,
+            on_progress=progress,
+            should_cancel=ctx.should_cancel,
+        )
+        if result.get("canceled"):
+            raise WBError("CANCELED", str(result.get("reason") or "CUDA 运行库安装已取消"))
+        if not result.get("ok"):
+            raise WBError(
+                "DEPENDENCY_MISSING",
+                str(result.get("reason") or "CUDA 运行库安装失败"),
+            )
+        # 转录子进程按 .asr_device.json 做负缓存：装了新运行库必须让它重新探测，
+        # 否则用户点完一键安装还会继续拿到 CPU 的旧结论。
+        try:
+            (Path(str(self.cfg.models_root)) / ".asr_device.json").unlink()
+        except FileNotFoundError:
+            pass
+        # 装好了就该用上，不用再让用户去设置页点一次。
+        self.cfg.apply({"transcribe": {"device": "cuda"}})
+        self.cfg.save()
+        self.events.emit_now(
+            "app.settings",
+            {"settings": self.cfg.public_view(), "saved": True, "restart": False},
+        )
+        ctx.progress(1.0, stage="CUDA 运行库就绪")
+        return {
+            "dir": str(result.get("dir") or ""),
+            "installed": list(result.get("installed") or []),
+            "bytes": int(result.get("bytes") or 0),
+        }
 
     def _model_download_job(self, ctx: JobContext, payload: dict[str, Any]) -> dict[str, Any]:
         name = str(payload.get("name") or self.cfg.transcribe.model or models_mod.DEFAULT_MODEL)

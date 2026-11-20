@@ -3067,7 +3067,7 @@ async function main() {
     }
   });
 
-  await check("首次检查页：五件事三态齐全，跳过之后不再弹", async () => {
+  await check("首次检查页：六件事三态齐全，跳过之后不再弹", async () => {
     const calls = [];
     const realRpc = window.WB.rpc;
     // 记下这一步真正发了什么：跳过必须真的告诉后端，只在界面上关掉等于没记
@@ -3083,9 +3083,12 @@ async function main() {
       assert.ok(panel, "向导面板没渲染");
 
       const rows = [...panel.querySelectorAll(".onb-row")];
-      assert.strictEqual(rows.length, 5, `应该是五件事，实际 ${rows.length}`);
+      assert.strictEqual(rows.length, 6, `应该是六件事，实际 ${rows.length}`);
       assert.strictEqual(rows.map((row) => row.dataset.step).join(","),
-        "webview2,ffmpeg,model,bili,llm", "五件事的顺序/身份不对");
+        "webview2,ffmpeg,model,bili,llm,cuda", "六件事的顺序/身份不对");
+      // 第六项是 CUDA 转录：默认演示机没有 N 卡，应显示 CPU 兜底而不是空白
+      assert.ok(rows[5].textContent.indexOf("CUDA 转录") >= 0, "第六项不是 CUDA 转录：" + rows[5].textContent);
+      assert.ok(rows[5].textContent.indexOf("未检测到 NVIDIA 显卡") >= 0, "CUDA 项没说明 CPU 兜底：" + rows[5].textContent);
 
       // 三态都要出现：少一种说明 status→文案映射断了（截图里会看不出差别）
       const pills = rows.map((row) => row.querySelector(".onb-pill").textContent);

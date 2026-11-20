@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -621,3 +622,87 @@ def test_finish_does_not_roll_back_downstream_stage(tmp_path: Path):
     assert repo.project_get(project["id"])["stage"] == "clipped", (
         "已经切过片/发布过的项目，重转一次不该被打回 transcribed——下游产物还在"
     )
+
+
+# ------------------------------------------------------- CUDA DLL 搜索路径
+
+
+def test_runner_puts_the_cuda_dir_into_the_child_path(monkeypatch, tmp_path):
+    r"""子进程的 PATH 里必须有 <models_root>/cuda，否则 GPU 会静默退回 CPU。
+
+    实测三变体（%TEMP%\wb-e2e2b-dllpath.json，同一段 60s 音频）：
+      只 os.add_dll_directory ⇒ device=cpu，日志里一句
+        "GPU 运行失败（RuntimeError: Library cublas64_12.dll is not found
+         or cannot be loaded），改用 CPU"
+      只把该目录前置进 PATH ⇒ device=cuda / float16
+      两者都做 ⇒ 与"只 PATH"逐字相同
+    ⇒ 这条断言守的是"PATH 参与了"这件事本身，不是某个具体目录名。
+    """
+    from video_workbench.core import transcriber as tr
+
+    captured: dict[str, object] = {}
+
+    class FakeStdout:
+        def __iter__(self):
+            return iter(())
+
+    class FakeProc:
+        pid = 515151
+        stdout = FakeStdout()
+        stderr = None
+
+        def wait(self, timeout=None):
+            return 0
+
+    def fake_popen(cmd, **kwargs):
+        captured["cmd"] = cmd
+        captured["env"] = kwargs.get("env")
+        return FakeProc()
+
+    fake_path = r"Z:\cuda" + os.pathsep + r"C:\Windows"
+    monkeypatch.setattr(tr, "cuda_dll_search_path", lambda root: fake_path)
+    monkeypatch.setattr(tr.subprocess, "Popen", fake_popen)
+
+    spec = {
+        "_spec_path": str(tmp_path / "spec.json"),
+        "_cwd": str(tmp_path),
+        "models_root": str(tmp_path / "models"),
+    }
+    code = tr._default_runner("python")(spec, lambda _e: None, lambda: False)
+
+    assert code == 0
+    env = captured["env"]
+    assert isinstance(env, dict)
+    assert env["PATH"] == fake_path, (
+        "CUDA 目录没进子进程 PATH ⇒ CTranslate2 找不到 cublas64_12.dll，"
+        "GPU 一定静默退回 CPU（用户只感觉「开了还是慢」）"
+    )
+    assert env["PYTHONIOENCODING"] == "utf-8", "别把既有那条编码口径挤掉"
+
+
+def test_runner_leaves_path_alone_when_there_is_no_cuda_dir(monkeypatch, tmp_path):
+    """没装 CUDA 运行库时不许把 PATH 改成空串——那会把子进程的整条 PATH 抹掉。"""
+    from video_workbench.core import transcriber as tr
+
+    captured: dict[str, object] = {}
+
+    class FakeProc:
+        pid = 525252
+        stdout = iter(())
+        stderr = None
+
+        def wait(self, timeout=None):
+            return 0
+
+    def fake_popen(cmd, **kwargs):
+        captured["env"] = kwargs.get("env")
+        return FakeProc()
+
+    monkeypatch.setattr(tr, "cuda_dll_search_path", lambda root: "")
+    monkeypatch.setattr(tr.subprocess, "Popen", fake_popen)
+
+    spec = {"_spec_path": str(tmp_path / "spec.json"), "_cwd": str(tmp_path)}
+    assert tr._default_runner("python")(spec, lambda _e: None, lambda: False) == 0
+    env = captured["env"]
+    assert isinstance(env, dict)
+    assert env["PATH"] == os.environ.get("PATH"), "空结果不该动 PATH"

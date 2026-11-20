@@ -28,6 +28,7 @@ from video_workbench.app.errors import WBError
 from video_workbench.app.events import EventBus
 from video_workbench.infra.db import now_iso
 from video_workbench.infra.repo import Repo, RepoClosed, new_id
+from video_workbench.infra.resources import heavy_concurrency
 
 Handler = Callable[["JobContext", dict[str, Any]], Any]
 
@@ -181,6 +182,7 @@ class JobManager:
         repo: Repo,
         events: EventBus,
         limits: dict[str, int] | None = None,
+        pool_limits: dict[str, int] | None = None,
         default_limit: int = 1,
         tmp_root: str | Path | None = None,
         logger: Callable[[str], None] | None = None,
@@ -191,6 +193,13 @@ class JobManager:
         self._limits: dict[str, int] = dict(limits or {})
         self._default_limit = default_limit
         self._sems: dict[str, threading.BoundedSemaphore] = {}
+        # 全局重型池：默认只放一个 heavy（并发 1，WB_HEAVY_CONCURRENCY 可覆盖）。
+        # 按池名而不是按类型算——转录和导出抢的是同一份显存/CPU，必须共用一把锁。
+        self._pool_limits: dict[str, int] = (
+            {"heavy": heavy_concurrency()} if pool_limits is None else dict(pool_limits)
+        )
+        self._pool_sems: dict[str, threading.BoundedSemaphore] = {}
+        self._pools: dict[str, str] = {}
         self._cancel: dict[str, threading.Event] = {}
         self._threads: dict[str, threading.Thread] = {}
         self._procs: dict[str, set[Any]] = {}
@@ -209,12 +218,26 @@ class JobManager:
 
     # ------------------------------------------------------------- 注册
 
-    def register(self, job_type: str, handler: Handler, limit: int | None = None) -> None:
-        """一个类型一个 handler。重复注册覆盖——同名类型有两个实现是设计错误，不是特性。"""
+    def register(
+        self,
+        job_type: str,
+        handler: Handler,
+        limit: int | None = None,
+        pool: str | None = None,
+    ) -> None:
+        """一个类型一个 handler。重复注册覆盖——同名类型有两个实现是设计错误，不是特性。
+
+        pool 只在 pool_limits 里声明过的池名才生效；拼错/未知池名按无池处理，
+        不能让一个字符串打崩整个任务注册表。
+        """
         self._handlers[job_type] = handler
         if limit is not None:
             self._limits[job_type] = max(1, int(limit))
             self._sems.pop(job_type, None)
+        if pool is not None and pool in self._pool_limits:
+            self._pools[job_type] = pool
+        else:
+            self._pools.pop(job_type, None)
 
     def _sem(self, job_type: str) -> threading.BoundedSemaphore:
         # 延迟创建：注册顺序不影响并发上限
@@ -223,6 +246,15 @@ class JobManager:
             if sem is None:
                 sem = threading.BoundedSemaphore(self._limits.get(job_type, self._default_limit))
                 self._sems[job_type] = sem
+            return sem
+
+    def _pool_sem(self, pool: str) -> threading.BoundedSemaphore:
+        # 池信号量按池名共享：不同类型同属 heavy 时共用一把，默认 1 路
+        with self._lock:
+            sem = self._pool_sems.get(pool)
+            if sem is None:
+                sem = threading.BoundedSemaphore(self._pool_limits.get(pool, 1))
+                self._pool_sems[pool] = sem
             return sem
 
     # ------------------------------------------------------------- 提交
@@ -300,17 +332,40 @@ class JobManager:
     def _run(
         self, job_id: str, job_type: str, project_id: str | None, payload: dict[str, Any]
     ) -> None:
-        sem = self._sem(job_type)
-        # 等信号量期间也允许取消：排队中被取消，不该等到轮到它才响应
-        while not sem.acquire(timeout=0.2):
-            if self._is_canceled(job_id) or self._closed:
-                self._finish(job_id, "canceled", {"code": "CANCELED", "message": "排队期间被取消"})
-                return
+        type_sem = self._sem(job_type)
+        pool_name = self._pools.get(job_type)
+        pool_sem = self._pool_sem(pool_name) if pool_name else None
 
-        ctx = JobContext(self, job_id, job_type, project_id, payload)
-        with self._lock:
-            self._logs.setdefault(job_id, deque(maxlen=200))
+        # 两层锁的获取顺序固定为 type_sem -> pool_sem，所有任务一致，避免死锁。
+        # 两个 acquired 标志保证 finally 只释放真的拿到的那一层：取消发生在等锁
+        # 途中时盲目释放会让 BoundedSemaphore 计数虚增，之后所有并发闸都失效。
+        acquired_type = False
+        acquired_pool = False
         try:
+            # 等信号量期间也允许取消：排队中被取消，不该等到轮到它才响应
+            while not type_sem.acquire(timeout=0.2):
+                if self._is_canceled(job_id) or self._closed:
+                    self._finish(
+                        job_id, "canceled", {"code": "CANCELED", "message": "排队期间被取消"}
+                    )
+                    return
+            acquired_type = True
+
+            if pool_sem is not None:
+                # 重型池排队同样每 0.2s 看一眼取消：不能阻塞在 acquire() 上一直等
+                while not pool_sem.acquire(timeout=0.2):
+                    if self._is_canceled(job_id) or self._closed:
+                        self._finish(
+                            job_id,
+                            "canceled",
+                            {"code": "CANCELED", "message": "排队期间被取消"},
+                        )
+                        return
+                acquired_pool = True
+
+            ctx = JobContext(self, job_id, job_type, project_id, payload)
+            with self._lock:
+                self._logs.setdefault(job_id, deque(maxlen=200))
             if self._is_canceled(job_id):
                 self._finish(job_id, "canceled", {"code": "CANCELED", "message": "任务已取消"})
                 return
@@ -354,7 +409,10 @@ class JobManager:
                 },
             )
         finally:
-            sem.release()
+            if acquired_pool:
+                pool_sem.release()
+            if acquired_type:
+                type_sem.release()
             with self._lock:
                 self._threads.pop(job_id, None)
                 self._cancel.pop(job_id, None)

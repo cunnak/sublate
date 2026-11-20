@@ -14,13 +14,29 @@
 
 from __future__ import annotations
 
-import os
+# 测试与旧调用方依赖 `merger.os.cpu_count` 这一层间接；显式再导出保持零破坏。
+import os as os
 import time
 from pathlib import Path
 from typing import Any, Iterable
 
 from ..app.errors import WBError
 from ..infra.files import sanitize_name
+from ..infra.resources import (
+    AMF_QP as AMF_QP,
+    DECODE_THREADS_HARDWARE as DECODE_THREADS_HARDWARE,
+    ENCODER_ORDER as ENCODER_ORDER,
+    HARDWARE_ENCODERS as HARDWARE_ENCODERS,
+    NVENC_CQ as NVENC_CQ,
+    PRECISE_AUDIO_KBPS as PRECISE_AUDIO_KBPS,
+    PRECISE_CRF as PRECISE_CRF,
+    PRECISE_PRESET as PRECISE_PRESET,
+    QSV_QUALITY as QSV_QUALITY,
+    SOFTWARE_ENCODER as SOFTWARE_ENCODER,
+    cpu_threads as cpu_threads,
+    encoder_threads as encoder_threads,
+    encoder_video_args as encoder_video_args,
+)
 
 #: 判断「能不能直接 copy」要比的字段。少比一个就可能花屏，所以集中列在这里。
 COPY_FIELDS: tuple[tuple[str, str], ...] = (
@@ -392,113 +408,8 @@ def block_reason(result: dict[str, Any], mode: str = "quick") -> str:
 #
 # 编码器先探测再决定（`infra/ffmpeg.py` 起真进程探），优先硬编，兜底限线程 CPU。
 
-PRECISE_CRF = 18
-# 兜底 CPU 编码用 `fast`：相比 `medium` 省约 15% CPU 时间，画质差在噪声级。
-PRECISE_PRESET = "fast"
-PRECISE_AUDIO_KBPS = 192
-
-# 探测顺序：先硬编（几乎不吃 CPU），再限线程 CPU 兜底。
-ENCODER_ORDER = ("h264_nvenc", "h264_amf", "h264_qsv", "libx264")
-HARDWARE_ENCODERS = frozenset(ENCODER_ORDER[:-1])
-SOFTWARE_ENCODER = "libx264"
-# 硬编时解码仍然吃 CPU，限制它是这次防崩溃的关键之一。
-DECODE_THREADS_HARDWARE = 2
-NVENC_CQ = 20
-AMF_QP = 20
-QSV_QUALITY = 20
-
-
-def cpu_threads(cpu_count: int | None = None) -> int:
-    """CPU 兜底编码用几个线程：`min(4, max(2, cpu // 3))`（16 线程机为 4）。
-
-    以前不传 `-threads`，x264 按 `2 × 核数` 开线程（实测 96 条）并吃满全部核心，
-    与 ffmpeg 的多路并行解码叠加，直接把机器顶到硬重启。
-    """
-    count = int(cpu_count if cpu_count is not None else (os.cpu_count() or 4))
-    return min(4, max(2, count // 3))
-
-
-def encoder_threads(encoder: str, *, cpu_count: int | None = None) -> tuple[int, int]:
-    """返回 `(解码线程, 编码线程)`；编码线程为 0 表示不用显式限制（硬编）。
-
-    硬编本身不占 CPU，只限制解码那一路；CPU 兜底时解码与编码都要显式限住。
-    """
-    if str(encoder or SOFTWARE_ENCODER) in HARDWARE_ENCODERS:
-        return DECODE_THREADS_HARDWARE, 0
-    value = cpu_threads(cpu_count)
-    return value, value
-
-
-def encoder_video_args(
-    encoder: str, *, crf: int = PRECISE_CRF, threads: int = 0
-) -> list[str]:
-    """各编码器的 `-c:v ...` 参数（方案书 §3.1 逐字照抄，改之前先测）。
-
-    `threads` 只对 `libx264` 生效；硬编那三种不吃这个参数。
-    """
-    name = str(encoder or SOFTWARE_ENCODER)
-    if name == "h264_nvenc":
-        return [
-            "-c:v",
-            "h264_nvenc",
-            "-preset",
-            "p4",
-            "-rc",
-            "vbr",
-            "-cq",
-            str(int(NVENC_CQ)),
-            "-b:v",
-            "0",
-            "-profile:v",
-            "high",
-            "-pix_fmt",
-            "yuv420p",
-        ]
-    if name == "h264_amf":
-        return [
-            "-c:v",
-            "h264_amf",
-            "-quality",
-            "balanced",
-            "-rc",
-            "cqp",
-            "-qp_i",
-            str(int(AMF_QP)),
-            "-qp_p",
-            str(int(AMF_QP)),
-            "-profile:v",
-            "high",
-            "-pix_fmt",
-            "yuv420p",
-        ]
-    if name == "h264_qsv":
-        return [
-            "-c:v",
-            "h264_qsv",
-            "-preset",
-            "medium",
-            "-global_quality",
-            str(int(QSV_QUALITY)),
-            "-profile:v",
-            "high",
-            "-pix_fmt",
-            "yuv420p",
-        ]
-    args = [
-        "-c:v",
-        "libx264",
-        "-crf",
-        str(int(crf)),
-        "-preset",
-        str(PRECISE_PRESET),
-        "-profile:v",
-        "high",
-        "-pix_fmt",
-        "yuv420p",
-    ]
-    if int(threads or 0) > 0:
-        args += ["-threads", str(int(threads))]
-    return args
+# 编码器常量/线程/参数已收敛到 `infra/resources.py`（单一权威层），
+# 本模块通过文件顶部显式再导出保持 `merger.<符号>` 的全部旧引用零破坏。
 
 
 def segment_timeout(seconds: float, explicit: float | None = None) -> float:

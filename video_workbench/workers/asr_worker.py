@@ -39,6 +39,44 @@ def emit(payload: dict[str, Any]) -> None:
     sys.stdout.flush()
 
 
+def _register_cuda_dirs(models_root: str) -> None:
+    """把 ``models_root/cuda`` 挂到**本进程**的 DLL 搜索路径上（仅 Windows 有效）。
+
+    服务进程体检时调过 ``register_cuda_dll_dirs``，但 ``os.add_dll_directory`` 返回的句柄
+    是**进程内**的，子进程一律不继承。少了这一步，CTranslate2 在 encode 阶段找不到
+    ``cublas64_12.dll``，表现为一句 "Library cublas64_12.dll is not found or cannot be
+    loaded"，然后被下面那段 GPU→CPU 回退悄悄吃掉——用户看到的是"开了 CUDA 还是慢"。
+    注册失败不拦转录：真跑不动还有 CPU 回退。
+    """
+    if not models_root:
+        return
+    try:
+        from video_workbench.infra.resources import (
+            cuda_dll_search_path,
+            register_cuda_dll_dirs,
+        )
+    except Exception:  # noqa: BLE001 —— 拿不到模块就当没配 CUDA
+        return
+    added: list[str] = []
+    try:
+        added = register_cuda_dll_dirs(models_root)
+    except Exception:  # noqa: BLE001 —— 注册失败也不该让整条转录挂掉
+        added = []
+    # 光 add_dll_directory 不够：CTranslate2 在 ctranslate2.dll 内部按名字
+    # LoadLibrary("cublas64_12.dll")，而 AddDllDirectory 注册的目录**不在这条
+    # 搜索链上**，只有 PATH 在。三种变体实测（读数 %TEMP%\wb-e2e2b-dllpath.json）：
+    # 只 add_dll_directory ⇒ device=cpu；只 PATH 前置 ⇒ device=cuda/float16；
+    # 两者都做 ⇒ 同「只 PATH」。所以这里必须再补 PATH，否则 GPU 静默回退。
+    try:
+        search_path = cuda_dll_search_path(models_root)
+    except Exception:  # noqa: BLE001
+        search_path = ""
+    if search_path:
+        os.environ["PATH"] = search_path
+    if added:
+        emit({"event": "log", "message": f"CUDA 运行库已挂载：{added[0]}"})
+
+
 def _pick_device(requested: str, compute: str) -> tuple[str, str]:
     """把 ``auto`` 落成具体值。CPU 用 int8，GPU 用 float16。"""
     device = (requested or "auto").lower()
@@ -66,15 +104,51 @@ def _probe_path(models_root: str) -> Path | None:
     return Path(root) / ".asr_device.json" if root else None
 
 
+def _cpu_limit() -> int:
+    """本机 CPU 线程上限（资源闸门，默认 min(4, max(2, cpu//3))）。"""
+    try:
+        from ..infra.resources import cpu_threads
+    except ImportError:  # pragma: no cover - 直接被当脚本执行时
+        from video_workbench.infra.resources import cpu_threads
+
+    return int(cpu_threads())
+
+
+def _apply_native_thread_env() -> None:
+    """把原生库线程上限写进 os.environ——只补缺失键，绝不覆盖用户已设的值。"""
+    try:
+        from ..infra.resources import native_thread_env
+    except ImportError:  # pragma: no cover - 直接被当脚本执行时
+        from video_workbench.infra.resources import native_thread_env
+
+    for key, value in native_thread_env(_cpu_limit()).items():
+        if not os.environ.get(key):
+            os.environ[key] = str(value)
+
+
+def _env_signature(path: Path | None) -> str:
+    """负缓存绑定 CUDA 环境签名：DLL 变了旧结论就作废，绝不允许永久缓存“没有 CUDA”。"""
+    try:
+        from ..infra.resources import cuda_env_signature
+    except ImportError:  # pragma: no cover - 直接被当脚本执行时
+        from video_workbench.infra.resources import cuda_env_signature
+
+    return str(cuda_env_signature(str(path.parent) if path is not None else ""))
+
+
 def _read_probe(path: Path | None) -> str:
-    """读过就返回失败原因；没读过或读坏了都返回空串（缓存坏了不该影响转录）。"""
+    """读过就返回失败原因；没读过、读坏了或签名对不上都返回空串（缓存坏了不该影响转录）。"""
     if path is None or not path.is_file():
         return ""
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return ""
-    return str(data.get("cuda_error") or "") if isinstance(data, dict) else ""
+    if not isinstance(data, dict):
+        return ""
+    if str(data.get("sig") or "") != _env_signature(path):
+        return ""
+    return str(data.get("cuda_error") or "")
 
 
 def _write_probe(path: Path | None, reason: str) -> None:
@@ -83,7 +157,10 @@ def _write_probe(path: Path | None, reason: str) -> None:
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(
-            json.dumps({"cuda_error": reason[:400], "at": int(time.time())}, ensure_ascii=False),
+            json.dumps(
+                {"cuda_error": reason[:400], "at": int(time.time()), "sig": _env_signature(path)},
+                ensure_ascii=False,
+            ),
             encoding="utf-8",
         )
     except OSError:
@@ -119,8 +196,29 @@ def load_audio(path: str) -> Any:
         return path
 
 
+def _new_model(model_cls: Any, model_path: str, device: str, compute_type: str) -> Any:
+    """构造 WhisperModel，并把线程上限交给 CTranslate2。
+
+    老版本 faster-whisper（以及测试里的假模型）不接受 cpu_threads 关键字时，
+    退回三参数形式；进程级的 native_thread_env 仍会兜住 OpenMP/MKL 的线程数。
+    """
+    try:
+        return model_cls(
+            model_path, device=device, compute_type=compute_type, cpu_threads=_cpu_limit()
+        )
+    except TypeError as exc:
+        if "cpu_threads" not in str(exc):
+            raise
+        return model_cls(model_path, device=device, compute_type=compute_type)
+
+
 def transcribe(spec: dict[str, Any]) -> dict[str, Any]:
     """真正干活的地方。返回写入的摘要，异常交给 main 转成 error 事件。"""
+    # 模型（CTranslate2/OpenMP/MKL）与它派生的 ffmpeg 子进程都从这里继承线程上限。
+    _apply_native_thread_env()
+    models_root = str(spec.get("models_root") or "")
+    # 必须在建模型之前：DLL 搜索路径只影响之后加载的库。
+    _register_cuda_dirs(models_root)
     from faster_whisper import WhisperModel
 
     audio = str(spec["audio"])
@@ -135,9 +233,8 @@ def transcribe(spec: dict[str, Any]) -> dict[str, Any]:
     duration_ms = int(spec.get("duration_ms") or 0)
 
     def load(dev: str, cpt: str) -> Any:
-        return WhisperModel(model_path, device=dev, compute_type=cpt)
+        return _new_model(WhisperModel, model_path, dev, cpt)
 
-    models_root = str(spec.get("models_root") or "")
     probe_path = _probe_path(models_root)
     reason = _read_probe(probe_path)
     auto_device = str(spec.get("device") or "auto").lower() in ("", "auto")
@@ -150,7 +247,7 @@ def transcribe(spec: dict[str, Any]) -> dict[str, Any]:
     def ensure(dev: str, cpt: str) -> Any:
         """按设备懒加载。换设备才重载——CPU 与 GPU 的权重不能混用。"""
         if state["model"] is None or (state["device"], state["compute"]) != (dev, cpt):
-            state["model"] = WhisperModel(model_path, device=dev, compute_type=cpt)
+            state["model"] = _new_model(WhisperModel, model_path, dev, cpt)
             state["device"], state["compute"] = dev, cpt
         return state["model"]
 

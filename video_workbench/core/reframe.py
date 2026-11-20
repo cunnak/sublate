@@ -145,6 +145,8 @@ def detect_crop(
     """
     import subprocess
 
+    from video_workbench.infra.resources import low_priority_flags
+
     start = max(0, int(start_ms))
     span = max(200, int(duration_ms))
     args = [
@@ -155,6 +157,8 @@ def detect_crop(
         "info",
         "-ss",
         f"{start / 1000:.3f}",
+        "-threads",
+        "2",
         "-i",
         str(source),
         "-t",
@@ -173,6 +177,7 @@ def detect_crop(
             encoding="utf-8",
             errors="replace",
             timeout=timeout,
+            creationflags=low_priority_flags(),
         )
     except (OSError, subprocess.SubprocessError):
         return None
@@ -547,6 +552,12 @@ def _load_cv2():
     try:
         import cv2  # noqa: PLC0415
 
+        try:
+            from video_workbench.infra.resources import cpu_threads
+
+            cv2.setNumThreads(cpu_threads())
+        except Exception:  # pragma: no cover - 老版本 cv2 没有 setNumThreads
+            pass
         return cv2
     except Exception:  # pragma: no cover - 环境缺件
         return None

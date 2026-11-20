@@ -175,7 +175,7 @@
         { path: "download.bbdown_path", label: "BBDown 路径", type: "path", kind: "file", help: "留空则自动找 PATH、tools/ 与当前目录。" },
         { path: "download.bbdown_args", label: "BBDown 附加参数", type: "text", placeholder: "--dfn 1080P", help: "原样追加到命令行；不填也能用。" },
         { path: "transcribe.model", label: "转录模型", type: "select", options: [["large-v3-turbo", "large-v3-turbo"], ["large-v3", "large-v3"], ["medium", "medium"], ["small", "small"], ["base", "base"]] },
-        { path: "transcribe.device", label: "推理设备", type: "select", options: [["auto", "自动"], ["cuda", "CUDA"], ["cpu", "CPU"]] },
+        { path: "transcribe.device", label: "推理设备", type: "transcribe-device" },
         { path: "transcribe.compute_type", label: "计算精度", type: "select", options: [["auto", "自动"], ["float16", "float16"], ["int8_float16", "int8_float16"], ["int8", "int8"]] },
         { path: "transcribe.vad", label: "静音过滤（VAD）", type: "switch" },
         // 这里给的是「默认源语言」，只影响 CLI 与无前端确认的路径——素材库点
@@ -507,6 +507,7 @@
       activeSection = section;
       sectionTitle.textContent = section.title;
       sectionHint.textContent = section.hint || "";
+      stopDevicePoll();
       fieldsHost.textContent = "";
       // group:"advanced" 的字段不进主表单，收进折叠区（模型分区的「上下文与长素材」）。
       var advanced = [];
@@ -642,8 +643,8 @@
     var exportBtn = ui.h("button", { class: "btn btn--ghost", type: "button", text: "导出诊断包" });
     var revealBtn = ui.h("button", { class: "btn btn--ghost", type: "button", text: "打开日志目录" });
     var copyBtn = ui.h("button", { class: "btn btn--ghost", type: "button", text: "复制最近日志" });
-    // 体检报告是排障第一站：换机器、换 FFmpeg 路径之后用户得能重看一遍
-    var onboardBtn = ui.h("button", { class: "btn btn--ghost", type: "button", text: "运行环境体检" });
+    // 检测报告是排障第一站：换机器、换 FFmpeg 路径之后用户得能重看一遍
+    var onboardBtn = ui.h("button", { class: "btn btn--ghost", type: "button", text: "运行环境检测" });
     onboardBtn.addEventListener("click", function () {
       if (WB.router) WB.router.go("onboard", {});
     });
@@ -784,6 +785,144 @@
 
     WB.rpc("download.backends", {}, { silent: true }).then(paint).catch(function () {});
     return ui.h("div", { class: "col", style: "gap:8px" }, [box, btn]);
+  }
+
+  // ------------------------------------------------------------ 推理设备（CUDA / CPU 单开关）
+  //
+  // 设计上只留一个开关：开＝CUDA，关＝CPU。auto 这种"看情况"选项对用户没有
+  // 可解释的含义；真正该看的是本机有没有 N 卡、CUDA 运行库装没装——那由后端
+  // transcribe.hardware 实测给出，界面只负责把结论翻译成人话。
+  var deviceInstallTimer = null;
+
+  function stopDevicePoll() {
+    if (deviceInstallTimer) {
+      clearTimeout(deviceInstallTimer);
+      deviceInstallTimer = null;
+    }
+  }
+
+  function formatInstallError(job) {
+    if (job && job.error_message) return "安装失败：" + job.error_message;
+    return "安装失败";
+  }
+
+  function renderTranscribeDevice() {
+    var host = ui.h("div", { class: "col", style: "gap:8px" });
+    var status = ui.h("span", { class: "muted", text: "正在检测本机显卡…" });
+
+    function paint(hw) {
+      stopDevicePoll();
+      host.innerHTML = "";
+      hw = hw || {};
+      var ready = !!(hw.has_nvidia && hw.cuda_ready);
+      var on = !!(hw.has_nvidia && hw.effective === "cuda");
+      var caption = ui.h("span", { class: "muted", text: on ? "开启（CUDA）" : "关闭（CPU）" });
+      var box = ui.h("button", {
+        class: "switch",
+        type: "button",
+        role: "switch",
+        "aria-checked": on ? "true" : "false",
+        onclick: function () {
+          if (!hw.has_nvidia) return;
+          var next = box.getAttribute("aria-checked") !== "true";
+          var prev = !next;
+          box.setAttribute("aria-checked", next ? "true" : "false");
+          caption.textContent = next ? "开启（CUDA）" : "关闭（CPU）";
+          WB.rpc("app.settings.put", { values: { transcribe: { device: next ? "cuda" : "cpu" } } })
+            .then(function () {
+              return WB.rpc("transcribe.hardware", {}, { silent: true });
+            })
+            .then(paint)
+            .catch(function (err) {
+              box.setAttribute("aria-checked", prev ? "true" : "false");
+              caption.textContent = prev ? "开启（CUDA）" : "关闭（CPU）";
+              ui.toast((err && err.message) || "设置没能保存", "error", 6000);
+            });
+        }
+      }, [ui.h("span", { class: "switch__knob" })]);
+      if (!hw.has_nvidia) box.setAttribute("disabled", "disabled");
+      host.appendChild(ui.h("div", { class: "row", style: "gap:10px;align-items:center" }, [box, caption]));
+      if (!hw.has_nvidia) {
+        status.textContent = "未检测到 NVIDIA 显卡，已默认使用 CPU 转录（限 {cpu_threads} 线程）".replace(
+          "{cpu_threads}",
+          String(hw.cpu_threads || 0)
+        );
+        host.appendChild(status);
+        return;
+      }
+      if (ready) {
+        status.textContent = "已检测到 NVIDIA 显卡，默认开启 CUDA；关闭则改用限线程 CPU。";
+        host.appendChild(status);
+        return;
+      }
+      status.textContent =
+        "已检测到 NVIDIA 显卡，尚未安装 CUDA 运行库（可一键安装，或关闭开关使用限线程 CPU）。";
+      var installBtn = ui.h("button", {
+        class: "btn btn--ghost",
+        type: "button",
+        text: "一键安装 CUDA",
+        onclick: function () {
+          startInstall(installBtn);
+        }
+      });
+      host.appendChild(ui.h("div", { class: "row", style: "gap:10px;align-items:center;flex-wrap:wrap" }, [status, installBtn]));
+    }
+
+    function startInstall(btn) {
+      stopDevicePoll();
+      btn.disabled = true;
+      btn.textContent = "安装中… 0%";
+      WB.rpc("transcribe.cuda.install", {})
+        .then(function (data) {
+          var job = (data && data.job) || data;
+          if (!job || !job.id) throw new Error("没有拿到安装任务");
+          pollInstall(job.id, btn);
+        })
+        .catch(function (err) {
+          btn.disabled = false;
+          btn.textContent = "一键安装 CUDA";
+          ui.toast((err && err.message) || "安装失败", "error", 8000);
+        });
+    }
+
+    function pollInstall(jobId, btn) {
+      WB.rpc("job.get", { id: jobId }, { silent: true })
+        .then(function (data) {
+          var job = (data && data.job) || data || {};
+          if (job.status === "succeeded") {
+            stopDevicePoll();
+            ui.toast("CUDA 运行库装好了，已自动切到 CUDA 转录", "success", 6000);
+            return WB.rpc("transcribe.hardware", {}, { silent: true }).then(paint);
+          }
+          if (job.status === "failed" || job.status === "canceled") {
+            stopDevicePoll();
+            btn.disabled = false;
+            btn.textContent = "一键安装 CUDA";
+            ui.toast(formatInstallError(job), "error", 8000);
+            return null;
+          }
+          var pct = Math.round((Number(job.progress) || 0) * 100);
+          btn.textContent = "安装中… " + pct + "%";
+          deviceInstallTimer = setTimeout(function () {
+            pollInstall(jobId, btn);
+          }, 1200);
+          return null;
+        })
+        .catch(function (err) {
+          stopDevicePoll();
+          btn.disabled = false;
+          btn.textContent = "一键安装 CUDA";
+          ui.toast((err && err.message) || "读取安装进度失败", "error", 8000);
+        });
+    }
+
+    WB.rpc("transcribe.hardware", {}, { silent: true })
+      .then(paint)
+      .catch(function (err) {
+        status.textContent = (err && err.message) || "检测不到本机显卡信息";
+        host.appendChild(status);
+      });
+    return host;
   }
 
   // ------------------------------------------------------------ 服务商卡片
@@ -1442,6 +1581,10 @@
       return row(field, control);
     }
 
+    if (field.type === "transcribe-device") {
+      return row(field, renderTranscribeDevice());
+    }
+
     if (field.type === "segmented") {
       var wrap = ui.h("div", { class: "seg" });
       var buttons = [];
@@ -1684,6 +1827,7 @@
   }
 
   function destroy() {
+    stopDevicePoll();
     if (!dirtyTracker) return;
     var count = dirtyTracker.count();
     dirtyTracker.clear();

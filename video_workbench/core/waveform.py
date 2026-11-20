@@ -76,10 +76,14 @@ def _spawn(args: list[str], timeout: float) -> tuple[int, bytes, bytes]:
 
     单独抽出来是为了测试能换掉它——真解码要几十兆音频，单测里不该跑真 ffmpeg。
     """
-    creation = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
+    from video_workbench.infra.resources import low_priority_flags
+
     try:
         proc = subprocess.Popen(
-            args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=creation
+            args,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            creationflags=low_priority_flags() if sys.platform == "win32" else 0,
         )
     except OSError as exc:
         raise RuntimeError(f"找不到 ffmpeg，无法生成波形：{exc}") from exc
@@ -107,6 +111,8 @@ def read_peaks(
         binary,
         "-v",
         "error",
+        "-threads",
+        "2",
         "-i",
         str(media),
         "-vn",

@@ -1,12 +1,13 @@
-"""首次启动向导：五件事的环境体检。
+"""首次启动向导：六件事的环境检测。
 
-打出来的 exe 要在**一台没装过开发环境**的 Windows 上跑起来，这五件事任何
+打出来的 exe 要在**一台没装过开发环境**的 Windows 上跑起来，这六件事任何
 一件缺了，用户看到的就是"点了没反应"：
 
 ============  ====================================================
 WebView2      pywebview 的窗口层。缺了是白窗或 COM 异常，**不是**报错框
 FFmpeg        抽帧/转码/烧字幕/合并全靠它；缺了只有"导出失败"
 ASR 模型      缺了转录按钮转两下就失败（模型 1.6GB，不能随包发）
+CUDA 转录     有 N 卡时能否走 GPU；缺运行库可一键装，不加也不阻塞（CPU 兜底）
 B 站登录      没登录只能手动导入本地文件，解析链接会被 403
 LLM           key 没配就只有规则兜底文案，没有总结/翻译/切片提示
 ============  ====================================================
@@ -35,7 +36,7 @@ from typing import Any
 WEBVIEW2_GUID = "{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
 WEBVIEW2_URL = "https://developer.microsoft.com/microsoft-edge/webview2/"
 FFMPEG_URL = "https://www.gyan.dev/ffmpeg/builds/"
-STEP_IDS = ("webview2", "ffmpeg", "model", "bili", "llm")
+STEP_IDS = ("webview2", "ffmpeg", "model", "cuda", "bili", "llm")
 
 
 # ============================================================ 单项体检
@@ -58,8 +59,14 @@ def webview2_version() -> str:
             winreg.HKEY_LOCAL_MACHINE,
             rf"SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{WEBVIEW2_GUID}",
         ),
-        (winreg.HKEY_LOCAL_MACHINE, rf"SOFTWARE\Microsoft\EdgeUpdate\Clients\{WEBVIEW2_GUID}"),
-        (winreg.HKEY_CURRENT_USER, rf"Software\Microsoft\EdgeUpdate\Clients\{WEBVIEW2_GUID}"),
+        (
+            winreg.HKEY_LOCAL_MACHINE,
+            rf"SOFTWARE\Microsoft\EdgeUpdate\Clients\{WEBVIEW2_GUID}",
+        ),
+        (
+            winreg.HKEY_CURRENT_USER,
+            rf"Software\Microsoft\EdgeUpdate\Clients\{WEBVIEW2_GUID}",
+        ),
     ]
     for root, key in candidates:
         try:
@@ -75,7 +82,9 @@ def webview2_version() -> str:
     ):
         folder = Path(base)
         if folder.is_dir():
-            versions = sorted((p.name for p in folder.iterdir() if p.is_dir()), reverse=True)
+            versions = sorted(
+                (p.name for p in folder.iterdir() if p.is_dir()), reverse=True
+            )
             if versions:
                 return versions[0]
     return ""
@@ -160,6 +169,7 @@ def _step(
     *,
     hint: str = "",
     action: dict[str, Any] | None = None,
+    secondary_action: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     return {
         "id": step_id,
@@ -168,11 +178,19 @@ def _step(
         "detail": detail,
         "hint": hint,
         "action": action,
+        "secondary_action": secondary_action,
     }
 
 
+def cuda_state(cfg: Any) -> dict[str, Any]:
+    """CUDA 运行库状态；单独一层，测试才能钉三态而不真去探显卡。"""
+    from video_workbench.infra import resources as resources_mod
+
+    return resources_mod.detect_nvidia_cuda(str(cfg.storage.models_root))
+
+
 def report(*, cfg: Any, gateway: Any, command_line: str = "") -> dict[str, Any]:
-    """五项体检 + 汇总。
+    """六项检测 + 汇总。
 
     ``command_line`` 由调用方给（exe 还是 `python -m`），只用于界面显示——
     用户报障时一眼能看出他跑的是哪个。
@@ -186,8 +204,12 @@ def report(*, cfg: Any, gateway: Any, command_line: str = "") -> dict[str, Any]:
             "窗口运行库（WebView2）",
             "ok" if version else "missing",
             f"已装 WebView2 {version}" if version else "没找到 WebView2 运行库",
-            hint="" if version else "不装它窗口是白的。装完重启本程序即可，设置不用动。",
-            action=None if version else {"kind": "url", "url": WEBVIEW2_URL, "label": "去下载"},
+            hint=""
+            if version
+            else "不装它窗口是白的。装完重启本程序即可，设置不用动。",
+            action=None
+            if version
+            else {"kind": "url", "url": WEBVIEW2_URL, "label": "去下载"},
         )
     )
 
@@ -202,12 +224,16 @@ def report(*, cfg: Any, gateway: Any, command_line: str = "") -> dict[str, Any]:
             if ffmpeg
             else "下载解压后，在「设置 · 素材与缓存」里把目录指到 bin 文件夹。"
             "我们不随包分发 FFmpeg（许可与体积），只调用你本机这一份。",
-            action=None if ffmpeg else {"kind": "url", "url": FFMPEG_URL, "label": "去下载"},
+            action=None
+            if ffmpeg
+            else {"kind": "url", "url": FFMPEG_URL, "label": "去下载"},
         )
     )
 
     model = model_state(cfg)
-    size_text = f"{model['bytes'] / (1024**3):.1f} GB" if model["bytes"] else "约 1.6 GB"
+    size_text = (
+        f"{model['bytes'] / (1024**3):.1f} GB" if model["bytes"] else "约 1.6 GB"
+    )
     steps.append(
         _step(
             "model",
@@ -216,7 +242,9 @@ def report(*, cfg: Any, gateway: Any, command_line: str = "") -> dict[str, Any]:
             f"{model['name']} 已就绪"
             if model["downloaded"]
             else f"{model['name']} 还没下（{size_text}）",
-            hint="" if model["downloaded"] else "下载在后台跑，可以先去别的页面。下完不用重启。",
+            hint=""
+            if model["downloaded"]
+            else "下载在后台跑，可以先去别的页面。下完不用重启。",
             action=None
             if model["downloaded"]
             else {
@@ -225,6 +253,56 @@ def report(*, cfg: Any, gateway: Any, command_line: str = "") -> dict[str, Any]:
                 "params": {"name": model["name"]},
                 "label": "开始下载",
             },
+        )
+    )
+
+    hw = cuda_state(cfg)
+    gpu_name = str(hw.get("gpu_name") or "").strip()
+    transcribe_cfg = getattr(cfg, "transcribe", None)
+    configured_device = str(getattr(transcribe_cfg, "device", "") or "").strip().lower()
+    if not hw["has_nvidia"]:
+        cuda_status = "ok"
+        cuda_detail = "未检测到 NVIDIA 显卡，已默认使用限线程 CPU 转录"
+        cuda_hint = ""
+        cuda_action = None
+        cuda_secondary = None
+    elif hw["cuda_ready"]:
+        cuda_status = "ok"
+        cuda_detail = f"已检测到 {gpu_name}，CUDA 转录已就绪"
+        if configured_device == "cpu":
+            cuda_detail += "（当前配置为 CPU 模式，可随时在设置中开启）"
+        cuda_hint = ""
+        cuda_action = None
+        cuda_secondary = None
+    else:
+        cuda_status = "todo"
+        if configured_device == "cpu":
+            cuda_detail = "当前使用 CPU 模式，如需加速可随时安装 CUDA"
+        else:
+            cuda_detail = f"已检测到 {gpu_name}，尚未安装 CUDA 运行库（约 500–700 MB）"
+        cuda_hint = (
+            "点一键安装后自动开启 CUDA 转录；也可跳过，直接使用限线程 CPU 转录。"
+        )
+        cuda_action = {
+            "kind": "rpc",
+            "method": "transcribe.cuda.install",
+            "label": "一键安装 CUDA",
+        }
+        cuda_secondary = {
+            "kind": "rpc",
+            "method": "app.settings.put",
+            "params": {"values": {"transcribe": {"device": "cpu"}}},
+            "label": "跳过，使用 CPU",
+        }
+    steps.append(
+        _step(
+            "cuda",
+            "CUDA 转录",
+            cuda_status,
+            cuda_detail,
+            hint=cuda_hint,
+            action=cuda_action,
+            secondary_action=cuda_secondary,
         )
     )
 
@@ -270,7 +348,9 @@ def report(*, cfg: Any, gateway: Any, command_line: str = "") -> dict[str, Any]:
     missing = [item["id"] for item in steps if item["status"] == "missing"]
     # "阻塞"只算"不解决就干不了活"的那几件：窗口起不来、抽不了帧、转不出字。
     # 没登录（还能本地导入）和没配 LLM（还有规则兜底）不阻塞，只提示。
-    blocking = [step_id for step_id in ("webview2", "ffmpeg", "model") if step_id in missing]
+    blocking = [
+        step_id for step_id in ("webview2", "ffmpeg", "model") if step_id in missing
+    ]
     if not model["downloaded"] and "model" not in blocking:
         blocking.append("model")
     return {

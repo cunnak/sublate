@@ -21,6 +21,14 @@ from pathlib import Path
 from typing import Any, Sequence
 
 from ..app.errors import WBError
+from .resources import (
+    ENCODER_ORDER,
+    SOFTWARE_ENCODER,
+    encoder_threads,
+    encoder_video_args,
+    hwenc_disabled,
+    low_priority_flags,
+)
 
 _WIN = os.name == "nt"
 
@@ -148,6 +156,8 @@ def detect_encoder(ffmpeg_bin: str | Path) -> str:
     缓存键是 (ffmpeg_bin,)：换一个 ffmpeg 二进制（打包版 vs 开发态）就是另一套能力，
     不能共用一份结论。探测只跑一次，后面的每段重编码都吃这个结论。
     """
+    if hwenc_disabled():
+        return SOFTWARE_ENCODER
     key = (str(ffmpeg_bin),)
     with _ENCODER_LOCK:
         cached = _ENCODER_CACHE.get(key)
@@ -231,6 +241,9 @@ class FFmpeg:
         from video_workbench.core.downloader import kill_tree
 
         limit = float(timeout if timeout is not None else self.timeout)
+        popen_kwargs: dict[str, Any] = {}
+        if _WIN:
+            popen_kwargs["creationflags"] = low_priority_flags()
         proc = subprocess.Popen(  # noqa: S603 —— 参数为列表，不经 shell
             list(args),
             stdout=subprocess.PIPE,
@@ -238,6 +251,7 @@ class FFmpeg:
             text=True,
             encoding="utf-8",
             errors="replace",
+            **popen_kwargs,
         )
         if on_proc is not None:
             try:
@@ -331,6 +345,8 @@ class FFmpeg:
                 "-y",
                 "-ss",
                 f"{max(0.0, float(at)):.3f}",
+                "-threads",
+                "2",
                 "-i",
                 str(src),
                 "-frames:v",
@@ -366,6 +382,8 @@ class FFmpeg:
                 "-loglevel",
                 "error",
                 "-y",
+                "-threads",
+                "2",
                 "-i",
                 str(src),
                 "-vn",
@@ -405,6 +423,8 @@ class FFmpeg:
         bgm_volume: float = 0.25,
         bgm_duck: bool = True,
         fade_ms: int = 0,
+        encoder: str | None = None,
+        on_log: Any = None,
         should_cancel: Any = None,
         on_proc: Any = None,
     ) -> Path:
@@ -429,31 +449,52 @@ class FFmpeg:
             except WBError:
                 source_audio = False
         output.parent.mkdir(parents=True, exist_ok=True)
-        args = build_args(
-            ffmpeg,
-            src=str(src),
-            dest=str(output),
-            start_ms=start_ms,
-            end_ms=end_ms,
-            mode=mode,
-            subtitle=str(subtitle),
-            subtitle_mode=subtitle_mode,
-            crf=crf,
-            preset=preset,
-            aspect=aspect,
-            vertical_mode=vertical_mode,
-            crop_x=crop_x,
-            focus=focus,
-            duration_ms=duration_ms,
-            src_crop=src_crop,
-            focus_cuts=focus_cuts,
-            bgm=str(bgm or ""),
-            bgm_volume=bgm_volume,
-            bgm_duck=bgm_duck,
-            fade_ms=fade_ms,
-            source_audio=source_audio,
-        )
-        self.run(args, should_cancel=should_cancel, on_proc=on_proc)
+        active = str(encoder) if encoder else detect_encoder(ffmpeg)
+        while True:
+            decode_threads, encode_threads = encoder_threads(active)
+            args = build_args(
+                ffmpeg,
+                src=str(src),
+                dest=str(output),
+                start_ms=start_ms,
+                end_ms=end_ms,
+                mode=mode,
+                subtitle=str(subtitle),
+                subtitle_mode=subtitle_mode,
+                crf=crf,
+                preset=preset,
+                aspect=aspect,
+                vertical_mode=vertical_mode,
+                crop_x=crop_x,
+                focus=focus,
+                duration_ms=duration_ms,
+                src_crop=src_crop,
+                focus_cuts=focus_cuts,
+                bgm=str(bgm or ""),
+                bgm_volume=bgm_volume,
+                bgm_duck=bgm_duck,
+                fade_ms=fade_ms,
+                source_audio=source_audio,
+                encoder=active,
+                decode_threads=decode_threads,
+                encode_threads=encode_threads,
+            )
+            try:
+                self.run(args, should_cancel=should_cancel, on_proc=on_proc)
+                break
+            except WBError as exc:
+                if exc.code == "CANCELED" or active == SOFTWARE_ENCODER:
+                    raise
+                if on_log is not None:
+                    try:
+                        on_log(f"硬件编码失败，自动切限线程 CPU 重编码：{exc}")
+                    except Exception:  # noqa: BLE001 - 日志失败不影响导出
+                        pass
+                active = SOFTWARE_ENCODER
+                try:
+                    output.unlink()
+                except OSError:
+                    pass
         if not output.is_file() or output.stat().st_size == 0:
             raise WBError("PROCESS_FAILED", "导出没有产生文件", str(output))
         return output
@@ -855,6 +896,8 @@ class FFmpeg:
         *,
         crf: int = 20,
         preset: str = "veryfast",
+        encoder: str | None = None,
+        on_log: Any = None,
         should_cancel: Any = None,
         on_proc: Any = None,
     ) -> Path:
@@ -862,34 +905,46 @@ class FFmpeg:
         ffmpeg, _ = self.require()
         output = Path(dest)
         output.parent.mkdir(parents=True, exist_ok=True)
-        self.run(
-            [
+        active = str(encoder) if encoder else detect_encoder(ffmpeg)
+        while True:
+            decode_threads, encode_threads = encoder_threads(active)
+            args: list[Any] = [
                 ffmpeg,
                 "-hide_banner",
                 "-loglevel",
                 "error",
                 "-y",
+                "-threads",
+                str(int(decode_threads)),
                 "-i",
                 str(src),
                 "-vf",
                 subtitle_filter(subtitle),
-                "-c:v",
-                "libx264",
-                "-crf",
-                str(int(crf)),
-                "-preset",
-                preset,
-                "-pix_fmt",
-                "yuv420p",
+                *encoder_video_args(active, crf=crf, preset=preset, threads=encode_threads),
                 "-c:a",
                 "copy",
                 "-movflags",
                 "+faststart",
                 str(output),
-            ],
-            should_cancel=should_cancel,
-            on_proc=on_proc,
-        )
+            ]
+            try:
+                self.run(args, should_cancel=should_cancel, on_proc=on_proc)
+                break
+            except WBError as exc:
+                if exc.code == "CANCELED" or active == SOFTWARE_ENCODER:
+                    raise
+                if on_log is not None:
+                    try:
+                        on_log(f"硬件编码失败，自动切限线程 CPU 重编码：{exc}")
+                    except Exception:  # noqa: BLE001 - 日志失败不影响导出
+                        pass
+                active = SOFTWARE_ENCODER
+                try:
+                    output.unlink()
+                except OSError:
+                    pass
+        if not output.is_file() or output.stat().st_size == 0:
+            raise WBError("PROCESS_FAILED", "烧字幕没有产生文件", str(output))
         return output
 
 

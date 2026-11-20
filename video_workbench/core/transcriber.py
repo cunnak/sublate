@@ -39,6 +39,11 @@ from ..infra import languages
 from ..infra import models as models_mod
 from ..infra.db import now_iso
 from ..infra.ffmpeg import FFmpeg
+from ..infra.resources import (
+    cuda_dll_search_path,
+    low_priority_flags,
+    native_thread_env,
+)
 from .layout import find_source
 
 TRANSCRIPT_JSON = "transcript.json"
@@ -200,6 +205,17 @@ def _default_runner(python: str | None = None) -> Runner:
         env = dict(os.environ)
         env["PYTHONIOENCODING"] = "utf-8"
         env.setdefault("PYTHONUNBUFFERED", "1")
+        # CUDA 运行时 DLL 目录必须进 PATH，不能只靠 os.add_dll_directory：
+        # CTranslate2 在 ctranslate2.dll 内部按名字加载 cublas64_12.dll，
+        # Windows 的 AddDllDirectory 注册目录不参与那条搜索链，只有 PATH 参与。
+        # 少了这一行，GPU 一定回退 CPU，而回退是被静默吃掉的（用户只觉得"开了还是慢"）。
+        _cuda_path = cuda_dll_search_path(spec.get("models_root"))
+        if _cuda_path:
+            env["PATH"] = _cuda_path
+        # 线程数上限也要传给子进程：OMP/MKL/OpenBLAS 等各自建线程池，
+        # 不限制的话一个转录能把整机 CPU 吃满（与 asr_worker 里的同一份口径）。
+        for _key, _value in native_thread_env().items():
+            env.setdefault(_key, _value)
         proc = subprocess.Popen(  # noqa: S603 —— 参数是列表，不经 shell
             cmd,
             cwd=str(Path(spec["_cwd"])),
@@ -212,7 +228,11 @@ def _default_runner(python: str | None = None) -> Runner:
             env=env,
             # CREATE_NEW_PROCESS_GROUP（可 Ctrl-Break 取消）+ CREATE_NO_WINDOW
             # （打包态 windowed 程序没有控制台，不加会每转录一次闪一个黑框）
-            creationflags=(0x00000200 | 0x08000000) if os.name == "nt" else 0,
+            # 再叠 low_priority_flags()：转录是长任务，压到 BELOW_NORMAL，
+            # 让用户前台操作不被抢 CPU（Windows 上还含 CREATE_NO_WINDOW，重复无害）。
+            creationflags=((0x00000200 | 0x08000000) | int(low_priority_flags()))
+            if os.name == "nt"
+            else 0,
         )
         canceled = False
         assert proc.stdout is not None

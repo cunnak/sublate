@@ -154,6 +154,54 @@
   // 向导体检的演示数据：三态各来一条，两套皮肤都能看清样式差异。
   // 路径里的反斜杠用 chr(92) 拼进来的原因：这里直接写 "C:fmpeg" 会被
   // 多层转义吃掉（P3-06 踩过），写成单反斜杠又会被 JS 当转义符吞。
+
+  // 转录硬件探测（transcribe.hardware）的演示状态：默认最低配（没有 N 卡）。
+  // 演示另外两态：控制台执行 WB.mock.setHardware("cuda") / WB.mock.setHardware("install")。
+  var MOCK_HW = {
+    has_nvidia: false,
+    cuda_ready: false,
+    gpu_name: "",
+    cpu_threads: 8,
+    reason: "未检测到 NVIDIA 显卡"
+  };
+  var MOCK_HW_PRESETS = {
+    cpu: { has_nvidia: false, cuda_ready: false, gpu_name: "", reason: "未检测到 NVIDIA 显卡" },
+    cuda: { has_nvidia: true, cuda_ready: true,
+            gpu_name: "NVIDIA GeForce RTX 4060 Laptop GPU", reason: "" },
+    install: { has_nvidia: true, cuda_ready: false,
+               gpu_name: "NVIDIA GeForce RTX 4060 Laptop GPU", reason: "CUDA 运行库未安装" }
+  };
+
+  /** 向导第 6 项（CUDA 转录）：三种状态照 onboard.js 的 cudaStep() 分支同形。 */
+  function mockCudaStep() {
+    if (!MOCK_HW.has_nvidia) {
+      return {
+        id: "cuda", title: "CUDA 转录", status: "ok",
+        detail: "未检测到 NVIDIA 显卡，已默认使用限线程 CPU 转录",
+        hint: "", action: null, secondary_action: null
+      };
+    }
+    if (MOCK_HW.cuda_ready) {
+      return {
+        id: "cuda", title: "CUDA 转录", status: "ok",
+        detail: "已检测到 " + MOCK_HW.gpu_name + "，CUDA 转录已就绪",
+        hint: "", action: null, secondary_action: null
+      };
+    }
+    return {
+      id: "cuda", title: "CUDA 转录", status: "todo",
+      detail: "已检测到 " + MOCK_HW.gpu_name + "，尚未安装 CUDA 运行库（约 500–700 MB）",
+      hint: "点一键安装后自动开启 CUDA 转录；也可跳过，直接使用限线程 CPU 转录。",
+      action: { kind: "rpc", method: "transcribe.cuda.install", label: "一键安装 CUDA" },
+      secondary_action: {
+        kind: "rpc",
+        method: "app.settings.put",
+        params: { values: { transcribe: { device: "cpu" } } },
+        label: "跳过，使用 CPU"
+      }
+    };
+  }
+
   function MOCK_ONBOARD() {
     var bs = String.fromCharCode(92);
     var steps = [
@@ -170,7 +218,8 @@
         hint: "复用 bili-scribe 的登录态；没登录也能把本地视频拖进素材库。",
         action: { kind: "note", label: "知道了" } },
       { id: "llm", title: "大模型", status: "ok",
-        detail: "deepseek-chat · key 已配置", hint: "", action: null }
+        detail: "deepseek-chat · key 已配置", hint: "", action: null },
+      mockCudaStep()
     ];
     var okCount = steps.filter(function (s) { return s.status === "ok"; }).length;
     return {
@@ -366,6 +415,10 @@
   // 导出任务：mock 里永远"已完成"，产物是一份编出来的视频路径
   var EXPO_JOB = { id: "j_mock_export", type: "video.export", status: "succeeded", progress: 1,
                    stage: "已完成", result: { output: "", bytes: 0, mode: "none" } };
+
+  // CUDA 运行库安装任务：mock 里永远“已完成”，安装后硬件状态翻成 cuda_ready。
+  var CUDA_JOB = { id: "j_mock_cuda_install", type: "transcribe.cuda.install", status: "succeeded",
+                   progress: 1, stage: "已完成", result: { ok: true } };
 
   // 翻译任务与草稿：形状照真后端 wb_subtitle(kind="translation") 的行。
   var TRANS_JOB = { id: "j_mock_trans", type: "subtitle.translate", status: "succeeded", progress: 1,
@@ -2693,6 +2746,7 @@
         if (p.id === TRANS_JOB.id) return ok(TRANS_JOB);
         if (p.id === EXPO_JOB.id) return ok(EXPO_JOB);
         if (p.id === SUM_JOB.id) return ok(SUM_JOB);
+        if (p.id === CUDA_JOB.id) return ok(CUDA_JOB);
         if (p.id === OV_JOB.id) return ok(OV_JOB);
         if (p.id === CLIP_JOB.id) return ok(CLIP_JOB);
         if (p.id === COPY_JOB.id) {
@@ -2745,6 +2799,30 @@
           }
         }
         return fail("NOT_FOUND", "任务不存在");
+      // 转录硬件探测：字段与 app/service.py 的 transcribe_hardware() 同形。
+      // 默认最低配（没有 N 卡）；要看另两态在控制台调 WB.mock.setHardware("cuda"/"install")。
+      case "transcribe.hardware": {
+        var hwConfigured = String((SETTINGS.transcribe && SETTINGS.transcribe.device) || "auto");
+        var hwEffective = (MOCK_HW.has_nvidia && MOCK_HW.cuda_ready &&
+                           (hwConfigured === "cuda" || hwConfigured === "auto")) ? "cuda" : "cpu";
+        return ok({
+          has_nvidia: MOCK_HW.has_nvidia,
+          cuda_ready: MOCK_HW.cuda_ready,
+          configured: hwConfigured,
+          effective: hwEffective,
+          gpu_name: MOCK_HW.gpu_name,
+          cpu_threads: MOCK_HW.cpu_threads,
+          reason: MOCK_HW.reason
+        });
+      }
+      case "transcribe.cuda.install": {
+        // 安装成功后把演示态翻成「已就绪」；前端重拉 transcribe.hardware 就能看到 cuda。
+        if (MOCK_HW.has_nvidia) {
+          MOCK_HW.cuda_ready = true;
+          MOCK_HW.reason = "";
+        }
+        return ok({ job: CUDA_JOB });
+      }
       // 码表只抄常用 8 项 + 3 个长尾：前端从不依赖全集（真源是 infra/languages.py），
       // 这里只负责让 mock 模式能真的把选择弹窗打开、选出值。
       case "transcribe.languages": {
@@ -2989,6 +3067,16 @@
     /** mock 下没有真事件，切皮肤这类"服务端广播"由这里补一条，界面路径才一致。 */
     emit: function (name, payload) {
       if (window.__wbEvent) window.__wbEvent(name, JSON.stringify(payload || {}));
+    },
+    /** 演示转录硬件三态：WB.mock.setHardware("cpu" | "cuda" | "install")。 */
+    setHardware: function (preset) {
+      var next = MOCK_HW_PRESETS[preset || "cpu"];
+      if (!next) return false;
+      MOCK_HW.has_nvidia = next.has_nvidia;
+      MOCK_HW.cuda_ready = next.cuda_ready;
+      MOCK_HW.gpu_name = next.gpu_name;
+      MOCK_HW.reason = next.reason;
+      return true;
     }
   };
 })();
