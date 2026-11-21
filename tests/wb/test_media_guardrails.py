@@ -14,6 +14,8 @@
 
 from __future__ import annotations
 
+import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -23,7 +25,7 @@ from video_workbench.core import waveform
 from video_workbench.core.exporter import build_args
 from video_workbench.infra import ffmpeg as ffmpeg_mod
 from video_workbench.infra import resources as resources_mod
-from video_workbench.infra.ffmpeg import FFmpeg, detect_encoder
+from video_workbench.infra.ffmpeg import FFmpeg, detect_encoder, media_timeout
 from video_workbench.infra.resources import SOFTWARE_ENCODER
 
 
@@ -131,6 +133,7 @@ class _FakeFFmpeg(FFmpeg):
         *,
         should_cancel: object = None,
         on_proc: object = None,
+        on_progress: object = None,
     ) -> str:
         call = [str(item) for item in args]  # type: ignore[union-attr]
         self.calls.append(call)
@@ -269,3 +272,77 @@ def test_read_peaks_puts_threads_before_input(monkeypatch: pytest.MonkeyPatch) -
     positions = _threads_positions(args)
     assert len(positions) == 1 and args[positions[0] + 1] == "2"
     assert positions[0] < _index_of(args, "-i")
+
+
+# ---------------------------------------------------------------- 5. 长片超时与进度流
+
+
+def test_media_timeout_scales_with_duration_and_respects_explicit() -> None:
+    assert media_timeout(30.0) == 600.0
+    assert media_timeout(12254.0) == pytest.approx(12254.0 * 8.0)
+    assert media_timeout(12254.0, explicit=42.0) == 42.0
+
+
+def test_timeout_does_not_fallback_to_libx264_in_burn_or_clip_export(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(ffmpeg_mod, "detect_encoder", lambda _binary: "h264_nvenc")
+
+    class _TimeoutFFmpeg(_FakeFFmpeg):
+        def run(
+            self,
+            args: object,
+            timeout: float | None = None,
+            *,
+            should_cancel: object = None,
+            on_proc: object = None,
+            on_progress: object = None,
+        ) -> str:
+            self.calls.append([str(item) for item in args])  # type: ignore[union-attr]
+            raise WBError("PROCESS_FAILED", "ffmpeg.exe 超时（600 秒）", timed_out=True)
+
+    subtitle = tmp_path / "sub.ass"
+    subtitle.write_text("[Script Info]\n", encoding="utf-8")
+
+    burn_fake = _TimeoutFFmpeg()
+    with pytest.raises(WBError) as burn_err:
+        burn_fake.burn_subtitle(tmp_path / "in.mp4", subtitle, tmp_path / "burn.mp4")
+    assert burn_err.value.timed_out is True
+    assert len(burn_fake.calls) == 1
+
+    clip_fake = _TimeoutFFmpeg()
+    with pytest.raises(WBError) as clip_err:
+        clip_fake.export_clip(tmp_path / "in.mp4", tmp_path / "clip.mp4", start_ms=0, end_ms=1000)
+    assert clip_err.value.timed_out is True
+    assert len(clip_fake.calls) == 1
+
+
+def test_run_streaming_emits_progress_and_handles_timeout_and_cancel(tmp_path: Path) -> None:
+    ff = FFmpeg(timeout=10)
+    seen: list[int] = []
+    ff.run(
+        [
+            sys.executable,
+            "-c",
+            "print('out_time_us=500000\\nprogress=continue\\nout_time_us=1000000\\nprogress=end', flush=True)",
+        ],
+        on_progress=seen.append,
+    )
+    assert seen == [500000, 1000000]
+
+    sleeper = [sys.executable, "-c", "import time; time.sleep(10)"]
+    with pytest.raises(WBError) as timed:
+        ff.run(sleeper, timeout=0.4, on_progress=lambda _us: None)
+    assert timed.value.code == "PROCESS_FAILED"
+    assert timed.value.timed_out is True
+
+    t0 = time.monotonic()
+    with pytest.raises(WBError) as canceled:
+        ff.run(
+            sleeper,
+            timeout=10.0,
+            should_cancel=lambda: time.monotonic() - t0 > 0.3,
+            on_progress=lambda _us: None,
+        )
+    assert canceled.value.code == "CANCELED"
+    assert time.monotonic() - t0 < 5.0

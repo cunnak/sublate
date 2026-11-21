@@ -521,3 +521,68 @@ def test_export_job_missing_input_is_not_found(service, tmp_path, monkeypatch):
             },
         )
     assert exc.value.code == "NOT_FOUND"
+
+
+def test_export_job_hard_streams_progress_and_scales_timeout_for_long_video(
+    service, tmp_path, monkeypatch
+):
+    from video_workbench.infra import ffmpeg as ffmpeg_mod
+
+    project = make_project(service, tmp_path)
+    root = Path(project["root_dir"])
+    source = root / "source.mp4"
+    subtitle = root / "export" / "subtitle.orig.ass"
+    subtitle.parent.mkdir(parents=True, exist_ok=True)
+    subtitle.write_text("[Script Info]\n", encoding="utf-8")
+    output = root / "export" / "source.1080p.hard.mp4"
+
+    seen: dict[str, object] = {}
+
+    class _StreamingFFmpeg(ffmpeg_mod.FFmpeg):
+        def require(self):
+            return ("ffmpeg-fake", "ffprobe-fake")
+
+        def probe(self, path):
+            info = FakeFFmpeg(height=1080).probe(path)
+            info.duration_ms = 1_000_000  # 1000s -> 超时应放大到 8000s
+            return info
+
+        def run(
+            self,
+            args,
+            timeout=None,
+            *,
+            should_cancel=None,
+            on_proc=None,
+            on_progress=None,
+        ):
+            seen["args"] = [str(x) for x in args]
+            seen["timeout"] = timeout
+            assert on_progress is not None
+            on_progress(250_000_000)
+            on_progress(600_000_000)
+            Path(seen["args"][-1]).write_bytes(b"fake-hard-mp4")
+            return ""
+
+    monkeypatch.setattr(ffmpeg_mod, "detect_encoder", lambda _bin: "h264_nvenc")
+    monkeypatch.setattr(service, "_ffmpeg", _StreamingFFmpeg())
+
+    ctx = FakeCtx(project["id"])
+    result = service._export_job(
+        ctx,
+        {
+            "source": str(source),
+            "subtitle": str(subtitle),
+            "output": str(output),
+            "mode": "hard",
+            "height": 1080,
+            "duration_ms": 1_000_000,
+        },
+    )
+
+    assert result["mode"] == "hard"
+    assert seen["timeout"] == pytest.approx(8000.0)
+    assert "-progress" in seen["args"] and "pipe:1" in seen["args"]
+    ratios = [step[0] for step in ctx.steps if step[0] is not None]
+    assert any(0.05 < r < 0.90 for r in ratios), ctx.steps
+    assert ratios[-1] == 1.0

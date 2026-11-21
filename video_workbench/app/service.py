@@ -112,6 +112,36 @@ from video_workbench.workers.batch_worker import (
 from video_workbench.workers.download_worker import make_download_handler
 
 
+def _make_ffmpeg_progress(
+    ctx: JobContext,
+    *,
+    total_ms: int,
+    start: float,
+    end: float,
+    stage: str | None = None,
+) -> Callable[[int], None] | None:
+    """把 ffmpeg ``out_time_us`` 映射成 ``[start, end]`` 任务进度，带 1% / 1s 节流。"""
+    if total_ms <= 0 or end <= start:
+        return None
+    lock = threading.Lock()
+    state = {"ratio": float(start), "at": 0.0}
+
+    def report(out_time_us: int) -> None:
+        done_ms = max(0, int(out_time_us)) / 1000.0
+        frac = min(1.0, max(0.0, done_ms / float(total_ms)))
+        ratio = round(start + (end - start) * frac, 4)
+        now = time.monotonic()
+        with lock:
+            reset = out_time_us <= 0 and state["ratio"] > start
+            if not reset and abs(ratio - state["ratio"]) < 0.01 and (now - state["at"]) < 1.0:
+                return
+            state["ratio"] = ratio
+            state["at"] = now
+        ctx.progress(ratio, stage)
+
+    return report
+
+
 def natural_key(text: str) -> tuple[tuple[int, str], ...]:
     """自然序排序 key：连续数字段按数值比，而不是按字符比。
 
@@ -3433,6 +3463,7 @@ class WorkbenchService:
                 "mode": mode,
                 "height": want,
                 "language": suffix,
+                "duration_ms": int((source or {}).get("duration_ms") or 0),
                 # 快照：任务启动那一刻的样式与字体，后续再改样式不影响这一版成片
                 "style_snapshot": style,
                 "style_hash": style_digest,
@@ -3481,8 +3512,28 @@ class WorkbenchService:
                     **ctx.guard_kwargs(),
                 )
             else:
+                duration_ms = int(payload.get("duration_ms") or 0)
+                if duration_ms <= 0:
+                    try:
+                        duration_ms = int(self._ffmpeg.probe(source).duration_ms or 0)
+                    except WBError:
+                        duration_ms = 0
+                on_progress = _make_ffmpeg_progress(
+                    ctx,
+                    total_ms=duration_ms,
+                    start=0.05,
+                    end=0.90,
+                    stage="烧录字幕",
+                )
+                ctx.progress(0.05, "烧录字幕")
                 self._ffmpeg.burn_subtitle(
-                    source, subtitle, output, on_log=ctx.log, **ctx.guard_kwargs()
+                    source,
+                    subtitle,
+                    output,
+                    duration_ms=duration_ms,
+                    on_progress=on_progress,
+                    on_log=ctx.log,
+                    **ctx.guard_kwargs(),
                 )
         except WBError:
             try:
@@ -5966,6 +6017,7 @@ class WorkbenchService:
                     ctx.log("没有跟随轨迹，这段按居中处理")
                     vertical_mode = "center"
 
+        on_progress = _make_ffmpeg_progress(ctx, total_ms=expected, start=0.10, end=0.85)
         try:
             self._ffmpeg.export_clip(
                 source,
@@ -5986,6 +6038,7 @@ class WorkbenchService:
                 bgm_volume=float(payload.get("bgm_volume") or audio_mix.BGM_VOLUME),
                 bgm_duck=bool(payload.get("bgm_duck", True)),
                 fade_ms=int(payload.get("fade_ms") or 0),
+                on_progress=on_progress,
                 on_log=ctx.log,
                 **ctx.guard_kwargs(),
             )

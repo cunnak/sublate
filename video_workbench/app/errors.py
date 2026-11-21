@@ -106,6 +106,8 @@ class WBError(Exception):
         message: str,
         detail: str = "",
         retryable: bool | None = None,
+        *,
+        timed_out: bool = False,
     ) -> None:
         if code not in ERROR_CODES:
             # 拼错错误码会让前端掉进兜底分支，而这种错误最难查——当场炸出来。
@@ -115,6 +117,7 @@ class WBError(Exception):
         self.message = message
         self.detail = detail
         self.retryable = RETRYABLE_CODES.__contains__(code) if retryable is None else retryable
+        self.timed_out = bool(timed_out)
 
     def to_payload(self) -> dict[str, Any]:
         return {

@@ -22,7 +22,6 @@ from typing import Any, Sequence
 
 from ..app.errors import WBError
 from .resources import (
-    ENCODER_ORDER,
     SOFTWARE_ENCODER,
     encoder_threads,
     encoder_video_args,
@@ -192,6 +191,27 @@ def clear_encoder_cache() -> None:
         _ENCODER_CACHE.clear()
 
 
+def media_timeout(
+    seconds: float, explicit: float | None = None, *, minimum: float = 600.0
+) -> float:
+    """长视频导出/烧录超时：显式指定则按指定值，否则 ``max(minimum, 时长 × 8)``。"""
+    if explicit is not None and float(explicit) > 0:
+        return float(explicit)
+    return max(float(minimum), float(seconds or 0.0) * 8.0)
+
+
+def _with_progress_args(args: list[Any]) -> list[Any]:
+    """在输出路径前插入 ``-progress pipe:1 -nostats``，不改已有命令拼装契约。"""
+    if not args:
+        return args
+    return [*args[:-1], "-progress", "pipe:1", "-nostats", args[-1]]
+
+
+def _is_timeout_error(exc: WBError) -> bool:
+    """区分超时与编码器本身故障：硬编超时再切更慢的 CPU 只会雪上加霜。"""
+    return bool(getattr(exc, "timed_out", False))
+
+
 class FFmpeg:
     """命令行封装。每个方法都只做一件事，方便单独替换/跳过。"""
 
@@ -227,16 +247,21 @@ class FFmpeg:
         *,
         should_cancel: Any = None,
         on_proc: Any = None,
+        on_progress: Any = None,
     ) -> str:
         """跑一条命令，返回 stdout。非 0 一律抛 PROCESS_FAILED 并带上末尾输出。
 
         **为什么要自己 Popen**：导出、mux、烧字幕、快速拼接都是几十秒到几分钟的命令。
         用 `subprocess.run` 的话，"取消"只能等它跑完才生效——用户点了取消，进度条
         还在动，只能去任务管理器杀。这里每 0.2 秒看一次：取消就杀掉整棵进程树并抛
-        CANCELED，超时就杀掉并抛 PROCESS_FAILED。
+        CANCELED，超时就杀掉并抛 PROCESS_FAILED（``timed_out=True``）。
 
         `on_proc` 拿到刚起的 Popen：`JobManager` 用它登记，取消时兜底杀——
         有些 handler 会卡在 `readline` 上，光靠检查点是退不出来的。
+
+        传入 ``on_progress`` 时改为后台双线程流式读 ``stdout``/``stderr``，解析
+        ``-progress pipe:1`` 的 ``out_time_us`` 并回调，同时主循环每 0.2 秒继续检查
+        取消与总超时，避免长时间命令界面进度冻结或被误杀。
         """
         from video_workbench.core.downloader import kill_tree
 
@@ -244,6 +269,8 @@ class FFmpeg:
         popen_kwargs: dict[str, Any] = {}
         if _WIN:
             popen_kwargs["creationflags"] = low_priority_flags()
+        if on_progress is not None:
+            popen_kwargs["bufsize"] = 1
         proc = subprocess.Popen(  # noqa: S603 —— 参数为列表，不经 shell
             list(args),
             stdout=subprocess.PIPE,
@@ -259,6 +286,18 @@ class FFmpeg:
             except Exception:  # noqa: BLE001 - 登记失败不该让命令跑不起来
                 pass
         deadline = time.monotonic() + limit if limit > 0 else None
+
+        if on_progress is not None:
+            return self._run_streaming(
+                proc,
+                args,
+                limit=limit,
+                deadline=deadline,
+                should_cancel=should_cancel,
+                on_progress=on_progress,
+                kill_tree=kill_tree,
+            )
+
         stdout = ""
         stderr = ""
         while True:
@@ -283,6 +322,7 @@ class FFmpeg:
                         "PROCESS_FAILED",
                         f"{Path(args[0]).name} 超时（{int(limit)} 秒）",
                         retryable=True,
+                        timed_out=True,
                     )
         if proc.returncode != 0:
             tail = (stderr or stdout or "").strip().splitlines()[-15:]
@@ -293,6 +333,91 @@ class FFmpeg:
                 retryable=True,
             )
         return stdout
+
+    def _run_streaming(
+        self,
+        proc: subprocess.Popen[str],
+        args: Sequence[str],
+        *,
+        limit: float,
+        deadline: float | None,
+        should_cancel: Any,
+        on_progress: Any,
+        kill_tree: Any,
+    ) -> str:
+        from video_workbench.core.merger import parse_progress_line
+
+        tail: list[str] = []
+
+        def drain_stderr() -> None:
+            if proc.stderr is None:
+                return
+            for line in proc.stderr:
+                tail.append(line.rstrip("\n"))
+                del tail[:-40]
+
+        def drain_stdout() -> None:
+            if proc.stdout is None:
+                return
+            for line in proc.stdout:
+                fields = parse_progress_line(line)
+                stamp = fields.get("out_time_us") or fields.get("out_time_ms")
+                if stamp is None:
+                    continue
+                try:
+                    micros = max(0, int(stamp))
+                except ValueError:
+                    continue
+                try:
+                    on_progress(micros)
+                except Exception:  # noqa: BLE001 - 进度回调失败不该把编码搞挂
+                    pass
+
+        err_reader = threading.Thread(target=drain_stderr, name="wb-ffmpeg-stderr", daemon=True)
+        out_reader = threading.Thread(target=drain_stdout, name="wb-ffmpeg-stdout", daemon=True)
+        err_reader.start()
+        out_reader.start()
+
+        canceled = False
+        timed_out = False
+        try:
+            while proc.poll() is None:
+                if should_cancel is not None:
+                    try:
+                        canceled = bool(should_cancel())
+                    except Exception:  # noqa: BLE001
+                        canceled = False
+                if canceled:
+                    kill_tree(proc.pid)
+                    self._reap(proc)
+                    break
+                if deadline is not None and time.monotonic() > deadline:
+                    timed_out = True
+                    kill_tree(proc.pid)
+                    self._reap(proc)
+                    break
+                time.sleep(0.2)
+        finally:
+            out_reader.join(timeout=2)
+            err_reader.join(timeout=2)
+
+        if canceled:
+            raise WBError("CANCELED", "任务已取消")
+        if timed_out:
+            raise WBError(
+                "PROCESS_FAILED",
+                f"{Path(args[0]).name} 超时（{int(limit)} 秒）",
+                retryable=True,
+                timed_out=True,
+            )
+        if proc.returncode != 0:
+            raise WBError(
+                "PROCESS_FAILED",
+                f"{Path(args[0]).name} 执行失败（exit {proc.returncode}）",
+                "\n".join(tail[-15:]),
+                retryable=True,
+            )
+        return ""
 
     def probe(self, path: str | Path) -> MediaInfo:
         _, ffprobe = self.require()
@@ -400,6 +525,59 @@ class FFmpeg:
 
     # ------------------------------------------------------------ 切片导出
 
+    def _run_with_fallback(
+        self,
+        build_cmd: Any,
+        *,
+        output: Path,
+        encoder: str | None,
+        timeout: float,
+        on_log: Any = None,
+        on_progress: Any = None,
+        should_cancel: Any = None,
+        on_proc: Any = None,
+        empty_message: str = "导出没有产生文件",
+    ) -> Path:
+        """硬编优先 + 非超时/非取消错误回退到限线程 libx264 的共享执行器。"""
+        ffmpeg, _ = self.require()
+        active = str(encoder) if encoder else detect_encoder(ffmpeg)
+        while True:
+            decode_threads, encode_threads = encoder_threads(active)
+            args = list(build_cmd(ffmpeg, active, decode_threads, encode_threads))
+            if on_progress is not None:
+                args = _with_progress_args(args)
+            run_kwargs: dict[str, Any] = {
+                "timeout": timeout,
+                "should_cancel": should_cancel,
+                "on_proc": on_proc,
+            }
+            if on_progress is not None:
+                run_kwargs["on_progress"] = on_progress
+            try:
+                self.run(args, **run_kwargs)
+                break
+            except WBError as exc:
+                if exc.code == "CANCELED" or _is_timeout_error(exc) or active == SOFTWARE_ENCODER:
+                    raise
+                if on_log is not None:
+                    try:
+                        on_log(f"硬件编码失败，自动切限线程 CPU 重编码：{exc}")
+                    except Exception:  # noqa: BLE001 - 日志失败不影响导出
+                        pass
+                active = SOFTWARE_ENCODER
+                if on_progress is not None:
+                    try:
+                        on_progress(0)
+                    except Exception:  # noqa: BLE001
+                        pass
+                try:
+                    output.unlink()
+                except OSError:
+                    pass
+        if not output.is_file() or output.stat().st_size == 0:
+            raise WBError("PROCESS_FAILED", empty_message, str(output))
+        return output
+
     def export_clip(
         self,
         src: str | Path,
@@ -424,6 +602,8 @@ class FFmpeg:
         bgm_duck: bool = True,
         fade_ms: int = 0,
         encoder: str | None = None,
+        timeout: float | None = None,
+        on_progress: Any = None,
         on_log: Any = None,
         should_cancel: Any = None,
         on_proc: Any = None,
@@ -440,7 +620,7 @@ class FFmpeg:
         """
         from ..core.exporter import build_args
 
-        ffmpeg, _ = self.require()
+        self.require()
         output = Path(dest)
         source_audio = True
         if bgm or fade_ms:
@@ -449,10 +629,10 @@ class FFmpeg:
             except WBError:
                 source_audio = False
         output.parent.mkdir(parents=True, exist_ok=True)
-        active = str(encoder) if encoder else detect_encoder(ffmpeg)
-        while True:
-            decode_threads, encode_threads = encoder_threads(active)
-            args = build_args(
+        span_s = max(0.0, (int(end_ms) - int(start_ms)) / 1000.0)
+        limit = media_timeout(span_s, timeout, minimum=self.timeout)
+        return self._run_with_fallback(
+            lambda ffmpeg, active, decode_threads, encode_threads: build_args(
                 ffmpeg,
                 src=str(src),
                 dest=str(output),
@@ -478,26 +658,16 @@ class FFmpeg:
                 encoder=active,
                 decode_threads=decode_threads,
                 encode_threads=encode_threads,
-            )
-            try:
-                self.run(args, should_cancel=should_cancel, on_proc=on_proc)
-                break
-            except WBError as exc:
-                if exc.code == "CANCELED" or active == SOFTWARE_ENCODER:
-                    raise
-                if on_log is not None:
-                    try:
-                        on_log(f"硬件编码失败，自动切限线程 CPU 重编码：{exc}")
-                    except Exception:  # noqa: BLE001 - 日志失败不影响导出
-                        pass
-                active = SOFTWARE_ENCODER
-                try:
-                    output.unlink()
-                except OSError:
-                    pass
-        if not output.is_file() or output.stat().st_size == 0:
-            raise WBError("PROCESS_FAILED", "导出没有产生文件", str(output))
-        return output
+            ),
+            output=output,
+            encoder=encoder,
+            timeout=limit,
+            on_log=on_log,
+            on_progress=on_progress,
+            should_cancel=should_cancel,
+            on_proc=on_proc,
+            empty_message="导出没有产生文件",
+        )
 
     # ---------------------------------------------------- 字幕 mux / 烧录
 
@@ -897,18 +1067,26 @@ class FFmpeg:
         crf: int = 20,
         preset: str = "veryfast",
         encoder: str | None = None,
+        duration_ms: int = 0,
+        timeout: float | None = None,
+        on_progress: Any = None,
         on_log: Any = None,
         should_cancel: Any = None,
         on_proc: Any = None,
     ) -> Path:
         """硬字幕：``ass`` 滤镜把样式画进画面，必须重编码视频；音频照抄。"""
-        ffmpeg, _ = self.require()
+        self.require()
         output = Path(dest)
         output.parent.mkdir(parents=True, exist_ok=True)
-        active = str(encoder) if encoder else detect_encoder(ffmpeg)
-        while True:
-            decode_threads, encode_threads = encoder_threads(active)
-            args: list[Any] = [
+        total_ms = int(duration_ms or 0)
+        if total_ms <= 0 and timeout is None:
+            try:
+                total_ms = int(self.probe(src).duration_ms or 0)
+            except WBError:
+                total_ms = 0
+        limit = media_timeout(total_ms / 1000.0, timeout, minimum=self.timeout)
+        return self._run_with_fallback(
+            lambda ffmpeg, active, decode_threads, encode_threads: [
                 ffmpeg,
                 "-hide_banner",
                 "-loglevel",
@@ -926,26 +1104,16 @@ class FFmpeg:
                 "-movflags",
                 "+faststart",
                 str(output),
-            ]
-            try:
-                self.run(args, should_cancel=should_cancel, on_proc=on_proc)
-                break
-            except WBError as exc:
-                if exc.code == "CANCELED" or active == SOFTWARE_ENCODER:
-                    raise
-                if on_log is not None:
-                    try:
-                        on_log(f"硬件编码失败，自动切限线程 CPU 重编码：{exc}")
-                    except Exception:  # noqa: BLE001 - 日志失败不影响导出
-                        pass
-                active = SOFTWARE_ENCODER
-                try:
-                    output.unlink()
-                except OSError:
-                    pass
-        if not output.is_file() or output.stat().st_size == 0:
-            raise WBError("PROCESS_FAILED", "烧字幕没有产生文件", str(output))
-        return output
+            ],
+            output=output,
+            encoder=encoder,
+            timeout=limit,
+            on_log=on_log,
+            on_progress=on_progress,
+            should_cancel=should_cancel,
+            on_proc=on_proc,
+            empty_message="烧字幕没有产生文件",
+        )
 
 
 FILTER_UNSAFE_CHARS = "'`,;[]{}"
