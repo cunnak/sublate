@@ -642,6 +642,8 @@
         fonts: state.fonts,
         onChange: scheduleSave,
         nameLocked: false,
+        // 切换渲染模式要立刻换一份表单：rounded 只有一组参数，ass 有两组；不重画就会继续显示旧模式的控件。
+        onModeChange: function () { scheduleSave(); paintForm(); },
         // 这句话只讲**实测过**的行为：点重命名会先问「复制一份再改」（renamePreset 里的分支）。
         // 原来那句「内置预设只读」不成立——draft 是副本，配置项本来就能改。
         headHint: builtin ? "内置预设：点「重命名」会先复制一份再改" : ""
