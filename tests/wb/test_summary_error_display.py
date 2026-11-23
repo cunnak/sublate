@@ -221,10 +221,13 @@ def test_the_page_does_not_rebuild_the_sentence_the_backend_already_joined(tmp_p
     """detail 的措辞只有一个 owner：前端不许自己再拼一次「原因 —— 原文」。
 
     两处各拼一次 = 同一个事实两句话，将来后端改分隔符，界面就出现「甲 —— 乙 —— 乙」。
+    只扫错误路径（pollJob 失败分支 + 提示条渲染段），不扫整份文件：别处（如 versionDiffText
+    的版本改动字段 field.detail）有合法的同名属性，全文件禁令会误伤无关功能。
     """
-    source = _strip_js_comments((_js_dir() / "pages" / "summary.js").read_text(encoding="utf-8"))
-    assert "detail" not in source.lower(), (
-        "summary.js 开始自己处理 detail 了——拼接规则的唯一出处是 "
+    raw = (_js_dir() / "pages" / "summary.js").read_text(encoding="utf-8")
+    scope = _poll_failure_branch(raw) + "\n" + _strip_body()
+    assert "detail" not in scope.lower(), (
+        "summary.js 的错误路径开始自己处理 detail 了——拼接规则的唯一出处是 "
         "app/jobs.py 的 error_message_for_row，第二处 owner 会让两边措辞漂开"
     )
 

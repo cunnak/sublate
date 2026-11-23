@@ -336,20 +336,6 @@
     return keys.indexOf(fallback) >= 0 ? fallback : want;
   }
 
-  // 折叠区里有两个「用户需要看得见」的东西：脏角色的红字，和附加提示词这个开关本身。
-  // 「附加提示词」默认关，而它就躺在这组里：不展开等于这个开关不存在（task-17 的 V3
-  // 要求用户在 20 秒内能点到它）。所以**本会话第一次进设置页**、且它还是关着的时候，
-  // 把这一组展开一次；开着的人显然已经找到用过它，不展开。用户随后自己收起，我们不再
-  // 插手——`extraGroupForced` 在整个页面生命周期里只放行一次，重复进出页面不会反复强开。
-  var extraGroupForced = false;
-
-  function expandExtraGroup(current) {
-    if (extraGroupForced || !roleAdvNode) return;
-    if (!current || current["llm.extra_prompt"]) return;   // 开着 = 已经找到它，别抢展开
-    extraGroupForced = true;
-    roleAdvNode.open = true;
-  }
-
   function expandRoleGroup() {
     if (!roleIssueText || !roleAdvNode) return;
     roleAdvNode.open = true;
@@ -1414,7 +1400,6 @@
     ]);
     roleAdvNode = details;   // 脏结论到达时要把这一组展开（expandRoleGroup）
     expandRoleGroup();
-    expandExtraGroup(current);   // 附加提示词默认关时，本会话第一次进页面替用户展开一次
     return details;
   }
 

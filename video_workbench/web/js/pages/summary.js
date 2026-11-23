@@ -1481,6 +1481,7 @@
       ui.h("div", { class: "sum-main" }, [overviewCard()]),
       ui.h("div", { class: "sum-side" }, [childrenCard(), overviewVersionsCard()])
     ]));
+    paintNote();
     setErrorBar(document.getElementById("summary-error"));
   }
 
@@ -1531,6 +1532,7 @@
       ui.h("div", { class: "sum-side" }, side.filter(Boolean))
     ]));
     if (state.projectId) mountPublish();
+    paintNote();
     setErrorBar(document.getElementById("summary-error"));
   }
 

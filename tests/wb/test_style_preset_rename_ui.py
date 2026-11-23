@@ -67,6 +67,7 @@ BRIDGE_JS = """
 }
 """
 
+
 def _temp_config(tmp_path: Path) -> Path:
     src = ROOT / "config.yaml"
     lines = []
@@ -156,7 +157,6 @@ def styles_page(browser, web_base_url, real_service):
         yield page, errors, real_service
     finally:
         page.close()
-
 
 
 # ------------------------------------------------------------ 判据
