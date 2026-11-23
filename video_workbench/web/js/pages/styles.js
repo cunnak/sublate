@@ -136,7 +136,10 @@
       state.errors = [];
       state.error = "";
       state.note = "已保存";
-      paintAll();
+      // 保存成功只刷新状态与提示，绝不重建表单：重建会把高级区收起、把用户正在输入的焦点抢走。
+      paintBar();
+      paintScope();
+      paintErrors();
       if (state.queued) {
         state.queued = false;
         return flush();
@@ -151,7 +154,9 @@
       state.errors = fields.length ? fields : [];
       state.error = (error && error.message) || "保存失败";
       state.note = "";
-      paintAll();
+      paintBar();
+      paintScope();
+      paintErrors();
     });
   }
 
@@ -246,6 +251,12 @@
         return WB.rpc("style.save", { name: name, config: state.draft });
       }).then(function (data) {
         if (!data) return null;
+        // 内存里选中刚建好的这份：下拉框、更多菜单（重命名/删除/导出）立刻指向它。
+        // 只改 draft，不触发 style.effective.put —— 另存是「存一份预设」，
+        // 不该顺手把当前作用域从「继承全局」改成「项目覆盖」。
+        state.draft.id = data.style.id;
+        state.draft.base_preset_id = data.style.id;
+        state.draft.name = data.style.name;
         state.note = "已另存为预设：" + data.style.name;
         state.error = "";
         return loadList().then(function () { paintAll(); });
@@ -341,7 +352,10 @@
     ).then(function (yes) {
       if (!yes) return null;
       return WB.rpc("style.delete", { id: id }).then(function () {
+        // 清干净两处引用：id 还留着，下次「保存」会拿一个已删的 id 去写；
+        // base_preset_id 悬空则下拉框会指着一个不存在的预设。
         if (state.draft && state.draft.id === id) state.draft.id = "";
+        if (state.draft && state.draft.base_preset_id === id) state.draft.base_preset_id = "";
         state.note = "已删除预设";
         return loadList();
       }).catch(function (error) {
@@ -481,21 +495,48 @@
     comp.drawFast(document.getElementById("styles-canvas-host"), state.draft);
   }
 
+  // 菜单的全局监听只挂一次，destroy 时摘掉；不摘会留下指向已卸载 DOM 的野监听。
+  var menuDocHandler = null;
+  var menuKeyHandler = null;
+
   function paintBar() {
     var host = document.getElementById("styles-state");
     if (!host) return;
-    var bits = [scopeLabel()];
+    var bits = [];
     if (state.saving) bits.push("保存中…");
     else if (state.dirty) bits.push("有改动未保存");
     else if (state.note) bits.push(state.note);
     else bits.push("改动会自动保存");
     host.textContent = bits.join(" · ");
-    host.setAttribute("data-scope", state.projectId ? (state.inherited ? "inherited" : "project") : "global");
+  }
+
+  // 作用域药丸单独刷：它跟着 projectId/inherited 变，不跟着保存状态变。
+  function paintScope() {
+    var pill = document.getElementById("styles-scope-pill");
+    if (!pill) return;
+    pill.textContent = scopeLabel();
+    pill.setAttribute("data-scope", state.projectId ? (state.inherited ? "inherited" : "project") : "global");
+    var hint = document.getElementById("styles-scope-hint");
+    if (hint) hint.textContent = scopeHint();
+    // 已经是继承态就没有可恢复的东西；每次重绘都同步，不能只在建点时算一次。
+    var reset = document.getElementById("styles-reset-scope");
+    if (reset) reset.disabled = !!state.inherited;
+  }
+
+  function paintErrors() {
     var errHost = document.getElementById("styles-error");
     if (errHost) {
       errHost.textContent = state.error || "";
       errHost.hidden = !state.error;
     }
+    var listHost = document.getElementById("styles-errors");
+    if (!listHost) return;
+    while (listHost.firstChild) listHost.removeChild(listHost.firstChild);
+    var list = state.errors || [];
+    list.forEach(function (text) {
+      listHost.appendChild(n("p", { class: "callout callout--warn", text: text }));
+    });
+    listHost.hidden = !list.length;
   }
 
   function paintRender() {
@@ -525,16 +566,71 @@
     return node;
   }
 
+  function presetSelect() {
+    var current = (state.draft && state.draft.base_preset_id) || "";
+    var matched = state.list.filter(function (row) { return row.id === current; })[0];
+    var options = [];
+    if (!matched) {
+      options.push(n("option", { text: "未选择预设（自定义）", attrs: { value: "" } }));
+    }
+    state.list.forEach(function (row) {
+      var opt = n("option", { text: row.name, attrs: { value: row.id, "data-preset-id": row.id } });
+      if (row.id === current) opt.selected = true;
+      options.push(opt);
+    });
+    var sel = n("select", { class: "select", attrs: { id: "styles-preset-select" } }, options);
+    sel.addEventListener("change", function () {
+      if (sel.value) pickPreset(sel.value);
+    });
+    return sel;
+  }
+
+  // 菜单开合只在这里接线：点「更多」开，点外面或按 Esc 关。
+  // 监听挂 document，所以重绘前由 bindMenu 顶部先摘旧的，避免野监听叠加。
+  function bindMenu(menu, trigger, wrap) {
+    function close() {
+      menu.hidden = true;
+      if (menuDocHandler) document.removeEventListener("click", menuDocHandler);
+      if (menuKeyHandler) document.removeEventListener("keydown", menuKeyHandler);
+      menuDocHandler = null;
+      menuKeyHandler = null;
+    }
+    function onDoc(ev) {
+      if (menu.hidden) return;
+      if (wrap.contains(ev.target)) return;
+      close();
+    }
+    function onKey(ev) {
+      if (ev.key === "Escape") close();
+    }
+    if (menuDocHandler) document.removeEventListener("click", menuDocHandler);
+    if (menuKeyHandler) document.removeEventListener("keydown", menuKeyHandler);
+    menuDocHandler = null;
+    menuKeyHandler = null;
+    trigger.addEventListener("click", function (ev) {
+      ev.stopPropagation();
+      if (!menu.hidden) { close(); return; }
+      menu.hidden = false;
+      if (!menuDocHandler) {
+        menuDocHandler = onDoc;
+        document.addEventListener("click", onDoc);
+      }
+      if (!menuKeyHandler) {
+        menuKeyHandler = onKey;
+        document.addEventListener("keydown", onKey);
+      }
+    });
+    Array.prototype.forEach.call(menu.querySelectorAll("button"), function (item) {
+      item.addEventListener("click", function () { close(); });
+    });
+  }
+
   function listPane() {
     if (state.listLoading) {
-      return n("div", { class: "styles__pane styles__pane--list" }, [
-        n("div", { class: "styles__pane-head" }, [n("strong", { text: "预设" })]),
-        ui.loading("正在读取样式列表…")
-      ]);
+      return n("div", { class: "styles__presets" }, [ui.loading("正在读取样式列表…")]);
     }
     if (state.listError) {
-      return n("div", { class: "styles__pane styles__pane--list" }, [
-        n("div", { class: "styles__pane-head" }, [n("strong", { text: "预设" })]),
+      return n("div", { class: "styles__presets" }, [
         ui.errorBlock({
           title: "读不到样式列表",
           message: state.listError,
@@ -542,82 +638,101 @@
         })
       ]);
     }
-    var rows = state.list.map(function (row) {
-      var active = state.draft && state.draft.base_preset_id === row.id;
-      var node = n("button", {
-        class: "styles__item" + (active ? " is-active" : ""),
-        attrs: { type: "button", "data-preset-id": row.id }
-      }, [
-        n("span", { class: "styles__item-name", text: row.name, attrs: { "data-preset-name": row.id } }),
-        n("span", { class: "styles__item-meta" }, [
-          n("span", { class: "pill" + (row.mode === "rounded" ? " pill--warn" : ""),
-                     text: row.mode === "rounded" ? "圆角条" : "描边" }),
-          n("span", { class: "styles__hint", text: row.size + " 号" }),
-          row.builtin ? n("span", { class: "styles__hint", text: "内置" }) : null
-        ])
-      ]);
-      node.addEventListener("click", function () { pickPreset(row.id); });
-      return node;
-    });
     var curId = (state.draft && state.draft.id) || "";
     var curPreset = curId ? state.list.filter(function (row) { return row.id === curId; })[0] : null;
     var isBuiltin = !!(curPreset && curPreset.builtin);
-    return n("div", { class: "styles__pane styles__pane--list" }, [
-      n("div", { class: "styles__pane-head" }, [
-        n("strong", { text: "预设" }),
-        n("span", { class: "styles__hint", text: state.list.length + " 个 · 选中即套用为模板" })
+    var menu = n("div", { class: "styles__menu", attrs: { id: "styles-more-menu", hidden: "hidden" } }, [
+      menuItem("重命名", renamePreset, { id: "styles-rename" }),
+      menuItem("复制", duplicatePreset, { id: "styles-duplicate" }),
+      menuItem("删除", removePreset, { id: "styles-delete", danger: true, disabled: !curId || isBuiltin }),
+      n("div", { class: "styles__menu-sep" }),
+      menuItem("导入 JSON", importJson, { id: "styles-import" }),
+      menuItem("导出 JSON", exportJson, { id: "styles-export" })
+    ]);
+    var trigger = n("button", {
+      class: "btn btn--ghost", text: "更多",
+      attrs: { type: "button", id: "styles-more-btn" }
+    });
+    var menuWrap = n("div", { class: "styles__menu-wrap" }, [trigger, menu]);
+    bindMenu(menu, trigger, menuWrap);
+    return n("div", { class: "styles__presets" }, [
+      n("div", { class: "styles__preset" }, [
+        n("div", { class: "styles__card-text" }, [
+          n("span", { class: "styles__card-title", text: "选择样式" }),
+          n("span", { class: "styles__card-hint", text: "选中后复制到当前配置，不反写预设" })
+        ]),
+        n("div", { class: "styles__card-control" }, [presetSelect(), menuWrap])
       ]),
-      n("div", { class: "styles__items" },
-        rows.length ? rows : [n("p", { class: "styles__hint", text: "还没有预设" })]),
-      n("div", { class: "styles__actions" }, [
-        btn("另存为新预设", "把当前配置存成一个新预设", saveAsPreset, { id: "styles-save-as" }),
-        btn("重命名", "改当前预设的名字", renamePreset, { id: "styles-rename" }),
-        btn("复制", "复制当前预设", duplicatePreset, { id: "styles-duplicate" }),
-        btn("删除", isBuiltin ? "内置预设不能删除" : "删除当前预设", removePreset, {
-          id: "styles-delete",
-          danger: true,
-          disabled: !curId || isBuiltin
-        }),
-        btn("导入 JSON", "从 JSON 文件导入一份样式", importJson),
-        btn("导出 JSON", "把当前预设导出成 JSON 文件", exportJson),
-        btn("打开目录", "打开样式 JSON 所在目录", revealStyles)
+      n("div", { class: "styles__preset" }, [
+        n("div", { class: "styles__card-text" }, [
+          n("span", { class: "styles__card-title", text: "新建样式" }),
+          n("span", { class: "styles__card-hint", text: "基于当前配置另存为新预设" })
+        ]),
+        n("div", { class: "styles__card-control" }, [
+          btn("另存为新预设", "把当前配置存成一个新预设", saveAsPreset, { id: "styles-save-as" })
+        ])
+      ]),
+      n("div", { class: "styles__preset" }, [
+        n("div", { class: "styles__card-text" }, [
+          n("span", { class: "styles__card-title", text: "打开样式文件夹" }),
+          n("span", { class: "styles__card-hint", text: "在文件管理器中打开样式目录" })
+        ]),
+        n("div", { class: "styles__card-control" }, [
+          btn("打开目录", "打开样式 JSON 所在目录", revealStyles, { id: "styles-reveal" })
+        ])
       ])
     ]);
   }
 
-  function errorsPane() {
-    var list = state.errors || [];
-    if (!list.length && !state.error) return null;
-    var nodes = [];
-    if (state.error) {
-      nodes.push(n("p", { class: "callout callout--warn", text: state.error }));
-    }
-    list.forEach(function (text) {
-      nodes.push(n("p", { class: "callout callout--warn", text: text }));
-    });
-    return n("div", { class: "styles__warnings", attrs: { id: "styles-errors" } }, nodes);
-  }
-
-  function scopeBar() {
-    var hint = state.projectId
+  function scopeHint() {
+    return state.projectId
       ? (state.inherited
          ? "这个视频还没有自己的样式，正在跟随全局默认。改任何一项就会建立独立覆盖。"
          : "这个视频用的是自己的一份样式，全局改了不影响它。")
       : "这里改的是全局默认，所有没有独立覆盖的视频都会跟着变。";
+  }
+
+  function scopeCard() {
     var actions = [];
     if (state.projectId) {
+      // 不按 state.inherited 决定挂不挂监听：render() 复用模块级 state，首帧读到的
+      // inherited 可能是上一页的残值；按残值禁用会导致 click 监听永远挂不上，
+      // 之后 paintScope() 点亮按钮也点不动（实测：项目页从全局切回来按了没反应）。
+      // 禁用状态统一由 paintScope() 同步。
       actions.push(btn("恢复继承全局", "删掉这个视频的样式覆盖，回到全局默认", resetScope, {
-        disabled: state.inherited
+        id: "styles-reset-scope"
       }));
     } else {
-      actions.push(btn("恢复内置默认", "把全局样式清回内置 default", resetGlobal));
+      actions.push(btn("恢复内置默认", "把全局样式清回内置 default", resetGlobal, {
+        id: "styles-reset-global"
+      }));
     }
-    return n("div", { class: "styles__scopebar" }, [
-      n("span", { class: "pill styles__scope-pill", text: scopeLabel(),
-                 attrs: { id: "styles-scope-pill" } }),
-      n("span", { class: "styles__hint", text: hint }),
+    return n("div", { class: "styles__block styles__scope-card" }, [
+      n("div", { class: "styles__scope-left" }, [
+        n("div", { class: "styles__scope-row" }, [
+          n("span", { class: "pill styles__scope-pill", text: scopeLabel(),
+                     attrs: { id: "styles-scope-pill" } }),
+          n("span", { class: "styles__hint", attrs: { id: "styles-state" }, text: "" })
+        ]),
+        n("p", { class: "styles__hint", attrs: { id: "styles-scope-hint" }, text: scopeHint() }),
+        n("p", { class: "styles__error", attrs: { id: "styles-error", hidden: "hidden" } }),
+        n("div", { class: "styles__warnings", attrs: { id: "styles-errors", hidden: "hidden" } })
+      ]),
       n("div", { class: "styles__row" }, actions)
     ]);
+  }
+
+  function menuItem(text, handler, opts) {
+    var options = opts || {};
+    var node = n("button", {
+      class: "styles__menu-item" + (options.danger ? " styles__menu-item--danger" : ""),
+      text: text,
+      attrs: { type: "button" }
+    });
+    if (options.id) node.id = options.id;
+    if (options.disabled) node.disabled = true;
+    else node.addEventListener("click", handler);
+    return node;
   }
 
   function formPane() {
@@ -635,8 +750,6 @@
     // 内置预设的改名在后端本来就会被拒（「内置样式不可修改，请先复制一份」），
     // 那种情况由 renamePreset 当场问「要不要复制一份再改」，而不是让输入框装死。
     return n("div", { class: "styles__pane styles__pane--edit" }, [
-      scopeBar(),
-      errorsPane(),
       comp.render({
         draft: state.draft,
         fonts: state.fonts,
@@ -647,26 +760,19 @@
         // 这句话只讲**实测过**的行为：点重命名会先问「复制一份再改」（renamePreset 里的分支）。
         // 原来那句「内置预设只读」不成立——draft 是副本，配置项本来就能改。
         headHint: builtin ? "内置预设：点「重命名」会先复制一份再改" : ""
-      }),
-      n("div", { class: "styles__savebar" }, [
-        btn("保存", "立即保存（平时会自动保存）", function () { flush(); }, { primary: true }),
-        n("span", { class: "styles__hint",
-                   text: state.saving ? "保存中…" : (state.note || "改动会自动保存") })
-      ])
+      })
     ]);
   }
 
   function previewPane() {
     var comp = previewComp();
     if (!comp || !state.draft) return null;
-    return n("div", { class: "styles__pane styles__pane--preview" }, [
-      comp.render({
-        draft: state.draft,
-        busy: state.renderBusy,
-        onChange: scheduleSave,
-        onExact: exactPreview
-      })
-    ]);
+    return comp.render({
+      draft: state.draft,
+      busy: state.renderBusy,
+      onChange: scheduleSave,
+      onExact: exactPreview
+    });
   }
 
   function paintForm() {
@@ -687,6 +793,8 @@
 
   function paintAll() {
     paintBar();
+    paintScope();
+    paintErrors();
     paintList();
     // **先挂预览容器再画表单**：表单末尾会调 drawFast 去 canvas 上画，
     // 而 canvas 由预览组件创建。顺序反了画布根本不存在，表现为
@@ -708,16 +816,15 @@
     state.errors = [];
     state.error = "";
     state.note = "";
+    // 壳体三段式（右栏自上而下）：作用域与保存状态卡 → 预览 → 预设三卡。
+    // 左栏只有表单，自身滚动；右栏也滚动，两边互不拉扯。
     var root = n("div", { class: "styles" }, [
-      n("div", { class: "styles__bar" }, [
-        n("span", { class: "styles__hint", id: "styles-state", text: scopeLabel() }),
-        n("span", { class: "styles__error", id: "styles-error", hidden: true })
-      ]),
       n("div", { class: "styles__grid2" }, [
-        n("div", { id: "styles-list" }),
+        n("div", { id: "styles-edit" }),
         n("div", { class: "styles__col" }, [
-          n("div", { id: "styles-edit" }),
-          n("div", { id: "styles-preview" })
+          scopeCard(),
+          n("div", { id: "styles-preview" }),
+          n("div", { id: "styles-list" })
         ])
       ])
     ]);
@@ -735,6 +842,10 @@
    * 写成 teardown 会静默不执行（名字对不上不报错），表现成"切走就丢改动"。 */
   function destroy() {
     flush();
+    if (menuDocHandler) document.removeEventListener("click", menuDocHandler);
+    if (menuKeyHandler) document.removeEventListener("keydown", menuKeyHandler);
+    menuDocHandler = null;
+    menuKeyHandler = null;
   }
 
   WB.pages = WB.pages || {};

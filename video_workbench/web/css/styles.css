@@ -1,250 +1,266 @@
 /* ============================================================================
- * css/styles.css —— 字幕样式页（P3-07）
+ * styles.css —— 字幕样式页
  *
- * 两栏：左 300px 预设，右自适应编辑区。所有颜色走 token，不写字面量
- * （scripts/check_colors.py 会拦）。
+ * 布局（方案书 2.1）：左 380px 表单 / 右 1fr（作用域卡 + 预览 + 预设三卡）。
+ * 窄窗口收左栏到 340px，禁止上下堆叠。
+ * 卡片（方案书 2.2 / DESIGN.md 2）：单行左右排布，底色 panel-2，无图标。
+ * 颜色一律走 tokens.css 语义变量，本文件禁止出现硬编码颜色。
  * ========================================================================= */
 
 .styles {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: var(--gap-4);
   height: 100%;
   min-height: 0;
 }
 
-.styles__bar {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  min-height: 20px;
-  padding: 2px 2px 6px;
-  color: var(--muted);
-  font-size: 12px;
-  border-bottom: 1px solid var(--line);
-}
-
-.styles__error {
-  color: var(--danger);
-  font-size: 12px;
-}
-
+/* 双栏：左固定 380，右自适应；两栏各自滚动 */
 .styles__grid2 {
   display: grid;
-  grid-template-columns: 300px minmax(0, 1fr);
-  gap: 16px;
-  min-height: 0;
+  grid-template-columns: 380px minmax(0, 1fr);
+  gap: var(--gap-4);
   flex: 1;
+  min-height: 0;
 }
 
+#styles-edit {
+  overflow-y: auto;
+  min-height: 0;
+}
+
+.styles__col {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-4);
+  min-height: 0;
+  overflow-y: auto;
+}
+
+/* 表单/空态容器：只负责纵向排布，卡片外观归 .styles__block（旧版这里是块带边框的 pane） */
 .styles__pane {
-  background: var(--panel);
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  padding: 14px;
-  min-height: 0;
-  overflow: auto;
-}
-
-.styles__pane--list {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: var(--gap-4);
+  min-height: 0;
 }
 
-.styles__pane-head {
+/* ---- 左栏表单 ---------------------------------------------------------- */
+
+.styles__form {
   display: flex;
-  align-items: baseline;
+  flex-direction: column;
+  gap: var(--gap-5);
+}
+
+.styles__group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-2);
+}
+
+.styles__group-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.styles__group-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-2);
+}
+
+/* 设置卡片：一行，左标题+说明，右控件 */
+.styles__card {
+  display: flex;
+  align-items: center;
   justify-content: space-between;
-  gap: 8px;
-}
-
-.styles__items {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  min-height: 0;
-}
-
-.styles__item {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  text-align: left;
-  padding: 8px 10px;
+  gap: var(--gap-3);
+  padding: 10px 12px;
   background: var(--panel-2);
   border: 1px solid var(--line);
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
+}
+
+.styles__card-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.styles__card-title {
+  font-size: 13px;
+  line-height: 1.4;
   color: var(--text);
+}
+
+.styles__card-hint {
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--muted);
+}
+
+.styles__card-control {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-1);
+  flex-shrink: 0;
+}
+
+.styles__card-control .select {
+  width: 148px;
+}
+
+.styles__num {
+  width: 96px;
+}
+
+.styles__color {
+  width: 56px;
+  height: 28px;
+  padding: 0;
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
   cursor: pointer;
 }
 
-.styles__item:hover {
-  border-color: var(--accent);
-}
-
-.styles__item.is-active {
-  background: var(--active-wash);
-  border-color: var(--accent);
-  box-shadow: inset 3px 0 0 var(--accent);
-}
-
-.styles__item-name {
-  font-size: 13px;
-}
-
-.styles__item-meta {
+.styles__range-wrap {
   display: flex;
   align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
+  gap: var(--gap-2);
+  width: 148px;
 }
 
-.styles__actions {
-  display: flex;
-  gap: 6px;
-  flex-wrap: wrap;
-  margin-top: auto;
+.styles__range {
+  flex: 1;
+  min-width: 0;
 }
 
-.styles__pane--edit {
+.styles__range-wrap .styles__hint {
+  width: 36px;
+  text-align: right;
+  flex-shrink: 0;
+}
+
+.styles__hint {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+
+/* 折叠区：高级设置 */
+.styles__advanced {
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--panel-2);
+  padding: 0 12px;
+}
+
+.styles__advanced-summary {
+  padding: 10px 0;
+  font-size: 12px;
+  color: var(--muted);
+  cursor: pointer;
+  user-select: none;
+}
+
+.styles__advanced-body {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: var(--gap-3);
+  padding-bottom: var(--gap-3);
 }
 
-/* 右栏：预设列表只有几行，不要被拉到跟右栏一样高（截图里像一块没内容的空盘） */
-.styles__pane--list {
-  align-self: start;
-  position: sticky;
-  top: 0;
+.styles__advanced-inner {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-3);
 }
 
-/* 预览粘在右栏顶部：改字号/描边时画布一直在眼前，不用滚到底看效果 */
-.styles__preview {
-  position: sticky;
-  top: 0;
-  z-index: 2;
-  background: var(--panel);
-  box-shadow: 0 6px 18px var(--shadow-card);
+.styles__subgroup {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-2);
 }
+
+.styles__subgroup-title {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.styles__subgroup-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-2);
+}
+
+/* ---- 右栏区块 ---------------------------------------------------------- */
 
 .styles__block {
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  padding: 12px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  background: var(--panel-2);
+  gap: var(--gap-2);
+  padding: var(--gap-3);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
 }
 
 .styles__block-head {
   display: flex;
   align-items: baseline;
-  gap: 10px;
-  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: var(--gap-2);
 }
 
-.styles__hint {
-  color: var(--muted);
-  font-size: 12px;
+.styles__block-head strong {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
 }
 
-.styles__grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
-  gap: 10px;
+/* 作用域 + 保存状态卡 */
+.styles__scope-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--gap-3);
 }
 
-.styles__field {
+.styles__scope-left {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-}
-
-.styles__field--wide {
-  grid-column: 1 / -1;
-}
-
-.styles__num {
+  gap: var(--gap-1);
   min-width: 0;
 }
 
+/* 作用域卡右侧动作区（按钮可能不止一个） */
 .styles__row {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: var(--gap-2);
 }
 
-.styles__range {
-  flex: 1;
-  accent-color: var(--accent);
-}
-
-.styles__canvas-host {
+.styles__scope-row {
   display: flex;
-  justify-content: center;
-  background: var(--panel);
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  padding: 10px;
-  min-height: 160px;
+  align-items: center;
+  gap: var(--gap-2);
+  flex-wrap: wrap;
 }
 
-.styles__canvas {
-  max-width: 100%;
-  max-height: 360px;
-  border-radius: 4px;
-  border: 1px solid var(--line);
-}
-
-.styles__canvas-host[data-degraded]::after {
-  content: "这个环境画不出 canvas 预览，请用「真实渲染」看效果";
-  color: var(--muted);
+.styles__scope-pill {
   font-size: 12px;
 }
 
-.styles__render {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.styles__render-img {
-  max-width: 100%;
-  max-height: 360px;
-  align-self: flex-start;
-  border: 1px solid var(--line);
-  border-radius: 4px;
-}
-
-.styles__warnings {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.styles__savebar {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding-top: 4px;
-  border-top: 1px solid var(--line);
-}
-/* ---------------------------------------------------------------- 作用域条
- * 三个状态必须一眼分开：全局默认 / 正在继承 / 项目覆盖。
- * 只靠文字不够——用户在项目页看到「全局默认」四个字会以为在改全局。
- */
-.styles__scopebar {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  flex-wrap: wrap;
-  padding: 8px 10px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: var(--panel-2);
+.styles__scope-pill[data-scope="inherited"],
+#styles-state[data-scope="inherited"] {
+  color: var(--ember);
 }
 
 .styles__scope-pill[data-scope="project"],
@@ -252,41 +268,164 @@
   color: var(--accent);
 }
 
-/* 「正在继承」用 ember（暖色）：它不是错误，但需要被看见——
-   在项目页把它显示成和「项目覆盖」一样，用户会以为改的是全局。 */
-.styles__scope-pill[data-scope="inherited"],
-#styles-state[data-scope="inherited"] {
-  color: var(--ember);
+.styles__error {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--danger);
 }
 
-/* 右栏：编辑在上、预览在下，两段各自滚动，互不挤占 */
-.styles__col {
+.styles__warnings {
   display: flex;
   flex-direction: column;
-  gap: 16px;
-  min-height: 0;
-  overflow: auto;
+  gap: var(--gap-1);
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--danger);
 }
 
-.styles__pane--preview {
+/* 预览卡 */
+.styles__preview {
+  gap: var(--gap-3);
+}
+
+.styles__canvas-host {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 180px;
+  max-height: 360px;
+  padding: var(--gap-2);
+  background: var(--void);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+}
+
+.styles__canvas {
+  display: block;
+  max-width: 100%;
+  max-height: 340px;
+}
+
+[data-degraded]::after {
+  content: "字体降级预览";
+  display: block;
+  margin-top: var(--gap-1);
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.styles__preview-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--gap-3);
+}
+
+.styles__preview-actions .styles__hint {
+  min-width: 0;
+}
+
+.styles__render {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: var(--gap-2);
 }
 
-.styles__form {
+.styles__render-img {
+  display: block;
+  max-width: 100%;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+}
+
+/* 预设三卡 */
+.styles__presets {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: var(--gap-2);
 }
 
-/* 1100×720 是产品窗口下限：两栏 + 每格 120px 会横向溢出，收窄到 104px */
+.styles__preset {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--gap-3);
+  padding: 10px 12px;
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+}
+
+.styles__preset-control {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-2);
+  flex-shrink: 0;
+}
+
+.styles__preset-control .select {
+  width: 148px;
+}
+
+.styles__menu-wrap {
+  position: relative;
+  display: flex;
+}
+
+.styles__menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  right: 0;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 168px;
+  padding: var(--gap-1);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  box-shadow: var(--shadow-card);
+}
+
+.styles__menu[hidden] {
+  display: none;
+}
+
+.styles__menu-item {
+  padding: 8px 10px;
+  font-size: 12px;
+  text-align: left;
+  color: var(--text);
+  background: transparent;
+  border: 0;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+
+.styles__menu-item:hover {
+  background: var(--hover-wash);
+}
+
+.styles__menu-item--danger {
+  color: var(--danger);
+}
+
+.styles__menu-item:disabled {
+  color: var(--muted);
+  cursor: default;
+}
+
+.styles__menu-sep {
+  height: 1px;
+  margin: var(--gap-1) 0;
+  background: var(--line);
+}
+
+/* 窄窗口：左栏收至 340，右栏自适应，禁止堆叠（方案书 2.1 / DESIGN.md 3） */
 @media (max-width: 1180px) {
   .styles__grid2 {
-    grid-template-columns: 240px minmax(0, 1fr);
-  }
-
-  .styles__grid {
-    grid-template-columns: repeat(auto-fit, minmax(104px, 1fr));
+    grid-template-columns: 340px minmax(0, 1fr);
   }
 }

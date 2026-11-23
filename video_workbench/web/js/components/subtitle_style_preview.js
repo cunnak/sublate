@@ -31,9 +31,6 @@
     return ui.h(tag, flat, children);
   }
 
-  var LENGTHS = [["short", "短句"], ["medium", "中句"], ["long", "长句"]];
-  var ORIENTS = [["landscape", "16:9 横屏"], ["portrait", "9:16 竖屏"]];
-  var BACKDROPS = [["dark", "深色"], ["light", "浅色"], ["image", "图片"]];
   var SAMPLES = {
     short: "这里是短句",
     medium: "先把反例摆出来，说明直觉为什么不可靠",
@@ -203,30 +200,16 @@
     return true;
   }
 
-  function selector(label, pairs, current, onChange) {
-    var select = n("select", { class: "select", attrs: { "aria-label": label } });
-    pairs.forEach(function (pair) {
-      var opt = n("option", { text: pair[1], attrs: { value: pair[0] } });
-      if (pair[0] === current) opt.selected = true;
-      select.appendChild(opt);
-    });
-    select.addEventListener("change", function () { onChange(select.value); });
-    return n("label", { class: "field styles__field" }, [
-      n("span", { class: "field__label", text: label }),
-      select
-    ]);
-  }
-
   /**
-   * 预览区外壳：三个预览参数 + 画布 + 精确预览结果位。
-   * @param {{draft: object, onChange: Function, onExact: Function, busy?: boolean}} options
+   * 预览区外壳：画布 + 一条操作行（提示在左、精确预览在右）+ 精确预览结果位。
+   * 三个预览参数（文本长度 / 画幅 / 背景）在左栏「预览设置」组里，不在这里重复一份。
+   * @param {{draft: object, onExact: Function, busy?: boolean}} options
    */
   function render(options) {
     var opts = options || {};
-    var conf = opts.draft || {};
-    var preview = conf.preview || {};
     var exactBtn = n("button", {
       class: "btn btn--ghost",
+      id: "styles-exact-preview",
       text: "精确预览",
       attrs: { type: "button", title: "用 FFmpeg 渲一张 PNG 检查实际效果" }
     });
@@ -234,27 +217,15 @@
     exactBtn.addEventListener("click", function () { if (opts.onExact) opts.onExact(); });
     return n("div", { class: "styles__block styles__preview" }, [
       n("div", { class: "styles__block-head" }, [
-        n("strong", { text: "预览" }),
-        n("span", { class: "styles__hint",
-                   text: "画布是近似排版；字体度量与半透明叠加以精确预览为准" })
-      ]),
-      n("div", { class: "styles__grid" }, [
-        selector("文本长度", LENGTHS, preview.text_length || "medium", function (value) {
-          conf.preview.text_length = value;
-          if (opts.onChange) opts.onChange();
-        }),
-        selector("画幅", ORIENTS, preview.orientation || "landscape", function (value) {
-          conf.preview.orientation = value;
-          if (opts.onChange) opts.onChange();
-        }),
-        selector("背景", BACKDROPS, preview.background || "dark", function (value) {
-          conf.preview.background = value;
-          if (opts.onChange) opts.onChange();
-        })
+        n("strong", { text: "预览" })
       ]),
       n("div", { class: "styles__canvas-host", id: "styles-canvas-host" }),
-      n("div", { class: "styles__render", id: "styles-render" }),
-      n("div", { class: "styles__row" }, [exactBtn])
+      n("div", { class: "styles__preview-actions" }, [
+        n("span", { class: "styles__hint",
+                   text: "画布为近似排版，字体度量与半透明叠加请以精确预览为准" }),
+        exactBtn
+      ]),
+      n("div", { class: "styles__render", id: "styles-render" })
     ]);
   }
 
