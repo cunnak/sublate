@@ -2234,9 +2234,32 @@ async function main() {
     const view = $("#view");
     assert.ok(view.querySelector(".styles__grid2"), "样式页没有两栏布局");
 
-    const items = [...view.querySelectorAll(".styles__item")];
-    assert.ok(items.length >= 2, "预设列表少于两个：" + items.length);
-    assert.ok(items.some((n) => n.textContent.indexOf("圆角") >= 0), "没有圆角预设");
+    // 预设从卡片列表改成下拉选择：存在性查 option，仍要求至少两个且含圆角预设
+    const presets = [...view.querySelectorAll("#styles-preset-select option[data-preset-id]")];
+    assert.ok(presets.length >= 2, "预设选项少于两个：" + presets.length);
+    assert.ok(presets.some((o) => o.textContent.indexOf("圆角") >= 0), "没有圆角预设");
+
+    // 渲染模式排他：rounded 只留「圆角背景」组，ass 才显示主/副字幕组
+    const groupTitles = () => [...$("#view").querySelectorAll(".styles__group-title")]
+      .map((g) => g.textContent.trim());
+    const modeSelect = view.querySelector('[data-field="mode"]');
+    assert.ok(modeSelect, "没有渲染模式选择");
+    assert.equal(groupTitles().indexOf("圆角背景"), -1, "ass 模式下不该出现圆角背景组");
+    modeSelect.value = "rounded";
+    modeSelect.dispatchEvent(new dom.window.Event("change", { bubbles: true }));
+    await tick(260);
+    let titles = groupTitles();
+    assert.ok(titles.indexOf("圆角背景") >= 0, "rounded 模式没有显示圆角背景组：" + titles.join("/"));
+    assert.equal(titles.indexOf("主字幕"), -1, "rounded 模式还在显示主字幕组：" + titles.join("/"));
+    assert.equal(titles.indexOf("副字幕"), -1, "rounded 模式还在显示副字幕组：" + titles.join("/"));
+    const backToAss = $("#view").querySelector('[data-field="mode"]');
+    backToAss.value = "ass";
+    backToAss.dispatchEvent(new dom.window.Event("change", { bubbles: true }));
+    await tick(260);
+    titles = groupTitles();
+    assert.ok(titles.indexOf("主字幕") >= 0, "切回 ass 后主字幕组没回来：" + titles.join("/"));
+    assert.ok(titles.indexOf("副字幕") >= 0, "切回 ass 后副字幕组没回来：" + titles.join("/"));
+    assert.equal(titles.indexOf("圆角背景"), -1, "切回 ass 后圆角背景组还在：" + titles.join("/"));
 
     // 作用域条：全局页必须说清「改的是全局」
     const pill = view.querySelector("#styles-scope-pill");
@@ -3587,10 +3610,14 @@ async function main() {
   await check("防呆设计：样式页内置预设禁用删除，自定义预设删除前必弹确认框", async () => {
     WB.router.go("styles", {});
     await tick(500);
-    const defaultItem = window.document.querySelector('#styles-list [data-preset-id="default"]');
-    assert.ok(defaultItem, "样式列表找不到 default 内置预设");
-    defaultItem.click();
+    // 预设改成下拉选择：内置项是 option，delete 位于「更多」菜单里
+    const selectBuiltin = window.document.getElementById("styles-preset-select");
+    const defaultOpt = selectBuiltin.querySelector('option[data-preset-id="default"]');
+    assert.ok(defaultOpt, "样式下拉找不到 default 内置预设");
+    selectBuiltin.value = "default";
+    selectBuiltin.dispatchEvent(new window.Event("change", { bubbles: true }));
     await tick(200);
+    window.document.getElementById("styles-more-btn").click();
     const delBuiltin = window.document.getElementById("styles-delete");
     assert.ok(delBuiltin && delBuiltin.disabled, "选中内置预设时删除按钮应该禁用");
 
@@ -3604,13 +3631,16 @@ async function main() {
     saveOk.click();
     await tick(250);
 
-    const customItems = [...window.document.querySelectorAll("#styles-list [data-preset-id]")].filter(
-      (el) => el.textContent.indexOf("内置") < 0
+    const selectCustom = window.document.getElementById("styles-preset-select");
+    const customOptions = [...selectCustom.querySelectorAll("option[data-preset-id]")].filter(
+      (opt) => opt.textContent.indexOf("内置") < 0
     );
-    assert.ok(customItems.length >= 1, "另存后没出现自定义预设");
-    customItems[customItems.length - 1].click();
+    assert.ok(customOptions.length >= 1, "另存后没出现自定义预设");
+    selectCustom.value = customOptions[customOptions.length - 1].value;
+    selectCustom.dispatchEvent(new window.Event("change", { bubbles: true }));
     await tick(250);
 
+    window.document.getElementById("styles-more-btn").click();
     const delCustom = window.document.getElementById("styles-delete");
     assert.ok(delCustom && !delCustom.disabled, "选中自定义预设后删除按钮应当可用");
 
@@ -3635,6 +3665,7 @@ async function main() {
       await tick(100);
       assert.strictEqual(deleteCalls, 0, "点取消却发起了 style.delete");
 
+      window.document.getElementById("styles-more-btn").click();
       window.document.getElementById("styles-delete").click();
       await tick(100);
       const confirmModal2 = [...window.document.querySelectorAll(".modal")].find(

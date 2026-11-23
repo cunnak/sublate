@@ -44,6 +44,8 @@
 
   /* 视频画布：播放器底色不跟皮肤走明度，否则黑边和白字幕会一起糊掉。 */
   --video-bg: #000000;
+  /* 字幕样式预览的"浅色背景"档：同样不跟皮肤走，否则浅色皮肤下白字幕会糊掉。 */
+  --preview-bg-light: #E9E7DF;
   --flag-warn-bg: rgba(255, 122, 0, .18);
   --flag-error-bg: rgba(255, 64, 64, .18);
 
@@ -103,6 +105,7 @@
   --cap-stroke: #000000;
 
   --video-bg: #14181A;
+  --preview-bg-light: #E9E7DF;
   --flag-warn-bg: rgba(255, 122, 0, .22);
   --flag-error-bg: rgba(180, 35, 24, .14);
 

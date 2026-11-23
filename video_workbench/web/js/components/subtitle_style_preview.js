@@ -118,10 +118,11 @@
       return false;
     }
     host.removeAttribute("data-degraded");
-    // 背景：深色用页面底色、浅色用面板色；"图片" 只是示意——真背景来自视频帧，
-    // 这里画一道斜纹同时点明"预览不等于成片"
+    // 背景：深浅两档都用视频画布色，不跟界面皮肤换——否则浅色皮肤下深色底会变成
+    // 浅灰、白字幕糊成一片；"图片" 只是示意，真背景来自视频帧，画一道斜纹同时
+    // 点明"预览不等于成片"
     var backdrop = (conf.preview || {}).background || "dark";
-    context.fillStyle = backdrop === "light" ? token("--panel") : token("--void");
+    context.fillStyle = backdrop === "light" ? token("--preview-bg-light") : token("--video-bg");
     context.fillRect(0, 0, width, height);
     if (backdrop === "dark") {
       // 纯页面底色是近黑，圆角背景条（黑底 60% 透明）叠上去就看不见了，

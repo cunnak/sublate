@@ -40,6 +40,13 @@ CHROME_CANDIDATES = [
 # (文件名, hash 路由, 截图前要执行的界面动作)
 # 路由必须写成 `#/xxx`：app.js 在 boot 时会把 hash 规范成带斜杠的形式，
 # 写成 `#xxx` 会被当场纠正回默认页（踩过，五张图全一样）。
+# 少数截图要固定皮肤（plan 要求浅色一张），在这里按文件名覆盖 --skin。
+SHOT_SKINS: dict[str, str] = {
+    "styles-global-1440-exhibition": "exhibition",
+}
+# 这些文件名本身就是交付名，不再加 "<skin>-" 前缀（plan 的验收清单按裸名登记）。
+BARE_NAME_PREFIXES = ("styles-",)
+
 SHOTS: list[tuple[str, str, str]] = [
     ("library", "#/library", ""),
     ("library-detail", "#/library?id=p_demo_1", ""),
@@ -285,32 +292,89 @@ SHOTS: list[tuple[str, str, str]] = [
         """,
     ),
     (
-        # 样式页：选中圆角预设 + 长句预览 + 真实渲染（mock 给一张 PNG）
+        # 样式页：选中圆角预设，再点"精确预览"（mock 的 style.render 不回 PNG，
+        # 图出不来也不影响截图——这里只看控件与布局，不等图）
         "styles",
         "#/styles",
         """
         (async () => {
           await new Promise(r => setTimeout(r, 900));
-          const items = [...document.querySelectorAll('.styles__item')];
-          const rounded = items.find(n => n.textContent.indexOf('圆角') >= 0);
-          if (rounded) rounded.dispatchEvent(new MouseEvent('click', {bubbles: true}));
-          await new Promise(r => setTimeout(r, 500));
-          const length = [...document.querySelectorAll('select')]
-            .find(s => [...s.options].some(o => o.value === 'long'));
-          if (length) {
-            length.value = 'long';
-            length.dispatchEvent(new Event('change', {bubbles: true}));
+          const sel = document.querySelector('#styles-preset-select');
+          if (sel) {
+            sel.value = 'rounded-default';
+            sel.dispatchEvent(new Event('change', {bubbles: true}));
           }
-          await new Promise(r => setTimeout(r, 300));
-          const render = [...document.querySelectorAll('button')]
-            .find(b => b.textContent.trim() === '真实渲染');
-          if (render) render.click();
-          // 真实渲染要等假端点回图；等图出现再截，否则截到"处理中…"
-          for (let i = 0; i < 30; i++) {
-            if (document.querySelector('.styles__render-img')) break;
-            await new Promise(r => setTimeout(r, 150));
-          }
+          await new Promise(r => setTimeout(r, 600));
+          const btn = document.querySelector('#styles-exact-preview');
+          if (btn) btn.click();
+          await new Promise(r => setTimeout(r, 400));
         })()
+        """,
+    ),
+    # ---- Phase 3 验收场景（docs/plan-subtitle-style-ui.md L285-L290）----
+    # 1440x900 与 1100x720 是两套窗口尺寸，脚本一次只开一个窗口，
+    # 所以这两组要用 --width/--height 分两次跑（见 plan L291-L300 的命令）。
+    (
+        # 场景 1：全局作用域 · 1440 · ark
+        "styles-global-1440",
+        "#/styles",
+        """
+        (async () => { await new Promise(r => setTimeout(r, 900)); })()
+        """,
+    ),
+    (
+        # 场景 2：全局作用域 · 1100 · ark（两栏，不许出横向滚动条）
+        "styles-global-1100",
+        "#/styles",
+        """
+        (async () => { await new Promise(r => setTimeout(r, 900)); })()
+        """,
+    ),
+    (
+        # 场景 3：项目作用域 · 1440 · ark（必须出现"继承全局"卡片）
+        "styles-project-1440",
+        "#/styles?project_id=p_demo_1",
+        """
+        (async () => { await new Promise(r => setTimeout(r, 900)); })()
+        """,
+    ),
+    (
+        # 场景 4：项目作用域 · 1100 · ark
+        "styles-project-1100",
+        "#/styles?project_id=p_demo_1",
+        """
+        (async () => { await new Promise(r => setTimeout(r, 900)); })()
+        """,
+    ),
+    (
+        # 场景 5：圆角模式 · 1440 · ark，展开"高级设置"里的圆角分组：
+        # 只读分组标题与展开态，主/副标题分组必须是收起的
+        "styles-rounded-1440",
+        "#/styles",
+        """
+        (async () => {
+          await new Promise(r => setTimeout(r, 900));
+          const mode = document.querySelector('select[data-field="mode"]');
+          if (mode) {
+            mode.value = 'rounded';
+            mode.dispatchEvent(new Event('change', {bubbles: true}));
+          }
+          await new Promise(r => setTimeout(r, 600));
+          const box = document.querySelector('details.styles__advanced[data-advanced="rounded"]');
+          if (box) {
+            box.open = true;
+            box.dispatchEvent(new Event('toggle', {bubbles: true}));
+          }
+          await new Promise(r => setTimeout(r, 500));
+        })()
+        """,
+    ),
+    (
+        # 场景 6：全局作用域 · 1440 · 浅色皮肤（皮肤由 SHOT_SKINS 覆盖）
+        "styles-global-1440-exhibition",
+        "#/styles",
+        """
+        (async () => { await new Promise(r => setTimeout(r, 900)); })()
         """,
     ),
     (
@@ -690,11 +754,28 @@ def close_tab(port: int, target_id: str) -> None:
         pass
 
 
-async def shoot_one(sock_url: str, skin: str, route: str, action: str, target: Path) -> None:
+async def shoot_one(
+    sock_url: str,
+    skin: str,
+    route: str,
+    action: str,
+    target: Path,
+    width: int,
+    height: int,
+) -> None:
     async with websockets.connect(sock_url, max_size=48 * 1024 * 1024) as sock:
         cdp = Cdp(sock)
         await cdp.cmd("Runtime.enable")
         await cdp.cmd("Page.enable")
+        # --window-size 在 headless 下含窗口边框（实测 1440x900 只出 1424x805 的图），
+        # 验收清单要的是视口像素，所以用 CDP 把视口钉成精确值。
+        await cdp.cmd(
+            "Emulation.setDeviceMetricsOverride",
+            width=width,
+            height=height,
+            deviceScaleFactor=1,
+            mobile=False,
+        )
         # 界面是异步 boot 的：先等 router 与首个 .page 都出现，再动像素。
         await cdp.js(
             """
@@ -780,8 +861,20 @@ async def run(
             tab = new_tab(port, INDEX.as_uri() + "?mock=1" + route)
             try:
                 await asyncio.sleep(0.5)
-                target = out_dir / f"{skin}-{name}.png"
-                await shoot_one(tab["webSocketDebuggerUrl"], skin, route, action, target)
+                shot_skin = SHOT_SKINS.get(name, skin)
+                if name.startswith(BARE_NAME_PREFIXES):
+                    target = out_dir / f"{name}.png"
+                else:
+                    target = out_dir / f"{shot_skin}-{name}.png"
+                await shoot_one(
+                    tab["webSocketDebuggerUrl"],
+                    shot_skin,
+                    route,
+                    action,
+                    target,
+                    width,
+                    height,
+                )
                 written.append(target)
                 print(f"[shot] {target.relative_to(PROJ)}")
             finally:

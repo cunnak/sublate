@@ -162,7 +162,8 @@ def styles_page(browser, web_base_url, real_service):
 # ------------------------------------------------------------ 判据
 def _preset_names(page) -> list[str]:
     return page.eval_on_selector_all(
-        "#styles-list .styles__item-name", "els => els.map(e => e.textContent.trim())"
+        "#styles-preset-select option[data-preset-id]",
+        "els => els.map(e => e.textContent.trim())",
     )
 
 
@@ -170,18 +171,21 @@ def _make_and_select(page, backend, name: str) -> str:
     """在后端建一个自建预设，再让页面选中它。返回预设 id。"""
     made = backend.call("style.save", {"name": name, "config": {"primary": {"size": 70}}})
     preset_id = made["style"]["id"]
-    page.wait_for_selector("#styles-list", timeout=15000)
+    page.wait_for_selector("#styles-preset-select", timeout=15000)
     # 路由已经在 styles 上，再 go("styles") 不会重建页面（router 只在换页时 render），
     # 得直接调页面自己的 loadList 把新预设读进来。
     page.evaluate("() => window.WB.pages.styles._internals.loadList()")
-    item = page.locator("#styles-list [data-preset-id]").filter(has_text=name).first
-    item.wait_for(state="visible", timeout=15000)
-    item.click()
-    # 套用预设会先 flush 再落 draft，等名字框真的变成这个预设的名字
+    # 预设改成下拉选择：按 value 选中，change 会走 pickPreset（先 flush 再落 draft）
     page.wait_for_function(
-        "(want) => { var el = document.querySelector('#styles-edit [data-field=name]');"
-        " return el && el.value === want; }",
-        arg=name,
+        "(pid) => !!document.querySelector('#styles-preset-select option[data-preset-id=\"' + pid + '\"]')",
+        arg=preset_id,
+        timeout=15000,
+    )
+    page.select_option("#styles-preset-select", preset_id)
+    page.wait_for_function(
+        "(pid) => { var st = window.WB.pages.styles._internals.state;"
+        " return !!(st.draft && st.draft.id === pid); }",
+        arg=preset_id,
         timeout=15000,
     )
     return preset_id
@@ -192,6 +196,8 @@ def test_renaming_a_preset_asks_for_the_new_name_and_applies_it(styles_page):
     page, errors, backend = styles_page
     preset_id = _make_and_select(page, backend, "待改的名字")
 
+    # 重命名收进了「更多」菜单：先展开菜单再点
+    page.click("#styles-more-btn")
     page.click("#styles-rename")
     try:
         page.wait_for_selector("#modal-root input[data-field=prompt]", timeout=5000)
@@ -227,6 +233,7 @@ def test_renaming_to_the_same_name_is_refused_in_the_dialog(styles_page):
     """名字没变时不许提交 —— 否则又是一次「保存成功但列表一字未变」。"""
     page, errors, backend = styles_page
     _make_and_select(page, backend, "原名")
+    page.click("#styles-more-btn")
     page.click("#styles-rename")
     page.wait_for_selector("#modal-root input[data-field=prompt]", timeout=5000)
     # 不动名字直接点确定：弹窗必须还在，并给出一句为什么
@@ -238,32 +245,46 @@ def test_renaming_to_the_same_name_is_refused_in_the_dialog(styles_page):
     assert errors == [], errors
 
 
-def test_the_name_field_of_a_builtin_preset_is_editable_not_a_dead_box(styles_page):
-    """内置预设的名字框不许 disabled。
+def test_new_style_button_creates_and_selects_the_preset(styles_page):
+    """点「另存为新预设」建完后，下拉框必须自动指向新预设。
 
-    原来 builtin 时把名字输入框 disabled 了，用户看得见却打不进字；
-    而「重命名」按钮又直接提交 draft.name —— 两处合起来就是「预设无法重命名」。
+    旧版靠改「名字框」来重命名，内置预设还会把名字框禁用；现在改名收进
+    「更多」菜单，新建走独立的「另存为新预设」按钮——建完不自动选中，
+    用户会以为没建成。
     """
     page, errors, backend = styles_page
-    item = page.locator("#styles-list [data-preset-id]").filter(has_text="默认").first
-    item.wait_for(state="visible", timeout=15000)
-    item.click()
-    page.wait_for_selector("#styles-edit [data-field=name]", timeout=15000)
-    page.wait_for_timeout(500)
-    box = page.locator("#styles-edit [data-field=name]")
-    assert box.is_enabled(), "内置预设的名字框被 disabled 了 —— 用户没法输入新名字"
-    assert not box.get_attribute("disabled"), box.get_attribute("disabled")
+    before = {row["id"] for row in backend.call("style.list")}
+    page.click("#styles-save-as")
+    page.wait_for_selector("#modal-root input[data-field=prompt]", timeout=5000)
+    page.fill("#modal-root input[data-field=prompt]", "另存出来的")
+    page.click("#modal-root .btn--primary")
+    page.wait_for_function(
+        "() => { var sel = document.getElementById('styles-preset-select');"
+        " if (!sel) return false;"
+        " var hit = [...sel.options].filter(o => o.textContent.trim() === '另存出来的');"
+        " if (hit.length !== 1) return false;"
+        " var st = window.WB.pages.styles._internals.state;"
+        " return !!(st.draft && st.draft.id === hit[0].value); }",
+        timeout=15000,
+    )
+    rows = backend.call("style.list")
+    made = [r for r in rows if r["id"] not in before and r["name"] == "另存出来的"]
+    assert len(made) == 1, rows
+    assert page.eval_on_selector("#styles-preset-select", "e => e.value") == made[0]["id"]
     assert errors == [], errors
 
 
 def test_renaming_a_builtin_preset_offers_to_copy_it_first(styles_page):
     """点内置预设的重命名，必须当场问「复制一份再改」，而不是甩一行红字。"""
     page, errors, backend = styles_page
-    item = page.locator("#styles-list [data-preset-id]").filter(has_text="默认").first
-    item.wait_for(state="visible", timeout=15000)
-    item.click()
-    page.wait_for_selector("#styles-edit [data-field=name]", timeout=15000)
+    page.select_option("#styles-preset-select", "default")
+    page.wait_for_function(
+        "() => { var st = window.WB.pages.styles._internals.state;"
+        " return !!(st.draft && st.draft.id === 'default'); }",
+        timeout=15000,
+    )
     page.wait_for_timeout(500)
+    page.click("#styles-more-btn")
     page.click("#styles-rename")
     # 先出现的是「内置预设不能改名」的确认框，而不是输入框
     page.wait_for_selector("#modal-root .modal__panel", timeout=5000)
