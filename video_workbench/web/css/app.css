@@ -2584,6 +2584,32 @@ select,
   opacity: .72;
 }
 
+/* ---- 任务中心 ---- */
+
+/* Chips 常驻在列表上方，别让列表的滚动把按钮条一起带走 */
+.jobs-chips {
+  flex: none;
+}
+
+.jobs-row__head {
+  gap: 8px;
+  align-items: center;
+  min-width: 0;
+}
+
+/* 类型标签不许被长标题挤扁；标题自己吃掉剩余宽度，超长就省略 */
+.jobs-row__type {
+  flex: none;
+  color: var(--muted);
+}
+
+.jobs-row__title {
+  flex: 1;
+  min-width: 0;
+  font-size: 12.5px;
+  color: var(--text);
+}
+
 /* ---- 排序工具条 ---- */
 
 .lib-toolbar {

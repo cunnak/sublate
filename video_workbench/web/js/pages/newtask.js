@@ -211,6 +211,9 @@
       var failed = failedOf(job);
       var status = String(job.status || "");
       var busy = recent.busy === String(job.id || "");
+      // 批次标题来自后端 _decorate_jobs 的 target_title；拿不到就退回批次 id，
+      // 至少比只显示一串 UUID 好认。
+      var batchTitle = String(job.target_title || "").trim() || String(job.id || "");
       var actions = [];
       if (failed.length) {
         actions.push(
@@ -239,7 +242,11 @@
         ui.h("div", { class: "nt-recent__row" }, [
           ui.h("div", { class: "col", style: "gap:4px" }, [
             ui.h("div", { class: "row", style: "gap:8px;align-items:center" }, [
-              ui.h("span", { class: "nt-recent__id mono", text: String(job.id || "") }),
+              ui.h("span", {
+                class: "nt-recent__id truncate",
+                text: batchTitle,
+                title: job.id ? (batchTitle + " (" + job.id + ")") : batchTitle
+              }),
               ui.h("span", {
                 class: "pill" + (status === "failed" ? " pill--danger" : ""),
                 text: { queued: "排队中", running: "进行中", succeeded: "已完成", failed: "有失败项", canceled: "已取消" }[status] || status

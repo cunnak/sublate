@@ -204,13 +204,26 @@
     return null;
   }
 
+  // job.updated 推来的是扁平进度对象 {id,status,stage,progress}，里面没有
+  // target_title / batch_total / type / payload。直接 Object.assign 会让旧值被
+  // 覆盖成 undefined —— 任务行标题当场从「某视频」退化成裸 id，单集批次的
+  // 判断也随之失效（batchTotalOf 读不到 batch_total 就当 0）。缺的键一律留旧值。
+  var MERGE_KEEP = ["target_title", "batch_total", "type", "payload", "result", "project_id"];
+
   function mergeJob(incoming) {
     if (!incoming || !incoming.id) return;
     var found = false;
     state.jobs = (state.jobs || []).map(function (job) {
       if (job.id === incoming.id) {
         found = true;
-        return Object.assign({}, job, incoming);
+        var merged = Object.assign({}, job, incoming);
+        for (var i = 0; i < MERGE_KEEP.length; i++) {
+          var key = MERGE_KEEP[i];
+          var next = incoming[key];
+          var lost = next === undefined || next === null || next === "";
+          if (lost && job[key] !== undefined && job[key] !== null && job[key] !== "") merged[key] = job[key];
+        }
+        return merged;
       }
       return job;
     });
@@ -223,6 +236,9 @@
     return String((job && (job.type || job.kind)) || "");
   }
 
+  // 权威映射表：16 种任务类型 + 历史别名（老 mock / 老测试里用过的键）。
+  // 别名不是冗余 —— mock.js 与 frontend_test.js 里既有 clip.candidates 也有
+  // clip.analyze，少一个键那些行的类型标签就退化成裸 type 字符串。
   var JOB_TYPE_LABELS = {
     "download.item": "单条下载",
     "download.batch": "批量下载",
@@ -232,9 +248,18 @@
     "subtitle.translate": "字幕翻译",
     "subtitle.export": "字幕导出",
     "summary.run": "内容总结",
+    "summary.collection": "合集总结",
+    "clip.analyze": "生成切片候选",
     "clip.candidates": "生成切片候选",
+    "clip.focus": "主体检测",
+    "clip.copy": "切片文案",
     "clip.export": "导出切片",
+    "clip.deliver": "交付剪辑",
+    "video.export": "视频导出",
     "merge.run": "合并片段",
+    "model.download": "模型下载",
+    "cuda.install": "安装 CUDA",
+    "transcribe.cuda.install": "安装 CUDA",
     "dev.demo": "演示任务"
   };
 
@@ -242,30 +267,97 @@
     return JOB_TYPE_LABELS[kind] || kind;
   }
 
+  // 9 个分类 Chips 的固定顺序：任务中心的按钮条与底栏文案都从这一份取，不写第二份。
+  var JOB_CATEGORIES = [
+    { key: "all", label: "全部" },
+    { key: "download", label: "下载" },
+    { key: "transcribe", label: "转录" },
+    { key: "subtitle", label: "字幕" },
+    { key: "summary", label: "总结" },
+    { key: "clip", label: "切片" },
+    { key: "export", label: "导出" },
+    { key: "merge", label: "合并" },
+    { key: "system", label: "系统" }
+  ];
+
+  // 底栏文案只拼这 8 个（没有「全部」），次序与 Chips 一致。
+  var JOB_CATEGORY_TEXT = [
+    ["download", "下载"],
+    ["transcribe", "转录"],
+    ["subtitle", "字幕"],
+    ["summary", "总结"],
+    ["clip", "切片"],
+    ["export", "导出"],
+    ["merge", "合并"],
+    ["system", "系统"]
+  ];
+
+  function categoryLabel(key) {
+    for (var i = 0; i < JOB_CATEGORIES.length; i++) {
+      if (JOB_CATEGORIES[i].key === key) return JOB_CATEGORIES[i].label;
+    }
+    return key;
+  }
+
   var EXPORT_PREFIXES = ["clip.export", "merge", "publish", "nle", "video.export"];
 
+  // 分类归并。次序有讲究：subtitle.export 必须先于 subtitle 前缀落到「导出」，
+  // transcribe.cuda.install 必须先于 transcribe 前缀落到「系统」。
   function jobBucket(job) {
     var kind = jobKind(job);
+    if (!kind) return null;
+    if (kind === "subtitle.export") return "export";
+    if (kind === "model.download") return "system";
+    if (kind === "cuda.install") return "system";
+    if (kind === "transcribe.cuda.install") return "system";
+    if (kind === "dev.demo") return "system";
     if (kind.indexOf("download") === 0) return "download";
     if (kind.indexOf("transcribe") === 0) return "transcribe";
-    if (kind.indexOf("subtitle") === 0) return "transcribe";
+    if (kind.indexOf("subtitle") === 0) return "subtitle";
+    if (kind.indexOf("summary") === 0) return "summary";
+    if (kind.indexOf("clip") === 0) return "clip";
+    if (kind.indexOf("merge") === 0) return "merge";
     for (var i = 0; i < EXPORT_PREFIXES.length; i++) {
       if (kind.indexOf(EXPORT_PREFIXES[i]) === 0) return "export";
     }
-    return null; // 认不出来的（demo、诊断包之类）不占这三格
+    return null; // 认不出来的类型不进任何一格，但在 Chips 的「全部」里照样看得到
+  }
+
+  // 批次总集数。后端会写 batch_total，但 mock 与事件推送里未必带，所以按
+  // payload / result 再兜一遍；取不到就是 0（未知），不能当成 1 —— 当成 1
+  // 会把「总集数不明的批次」误判成单集而藏起来。
+  function batchTotalOf(job) {
+    if (!job) return 0;
+    if (typeof job.batch_total === "number" && job.batch_total > 0) return job.batch_total;
+    var p = job.payload;
+    if (p && Array.isArray(p.items) && p.items.length > 0) return p.items.length;
+    if (p && typeof p.page_count === "number" && p.page_count > 0) return p.page_count;
+    var r = job.result;
+    if (r && typeof r.total === "number" && r.total > 0) return r.total;
+    if (r && Array.isArray(r.items) && r.items.length > 0) return r.items.length;
+    return 0;
+  }
+
+  // 只下一集的父批次在任务中心里是纯噪音：子任务已经逐集列着，父任务再来一行
+  // 就是同一集出现两次；底栏更糟，会显示「下载 2」而用户只点了 1 集。
+  // 多集批次相反 —— 父任务是唯一能看整批总进度的那个行。
+  function isHiddenSingleBatch(job) {
+    return jobKind(job) === "download.batch" && batchTotalOf(job) === 1;
   }
 
   // 给测试留的纯函数 seams：状态条的两个坑（type/kind、先合并再统计）都在这里，
   // 直接对着数据断言比在 jsdom 里跟 mock 的模拟任务抢时序可靠得多。
   WB._jobBucket = jobBucket;
+  WB._batchTotalOf = batchTotalOf;
+  WB._isHiddenSingleBatch = isHiddenSingleBatch;
+  WB._categoryLabel = categoryLabel;
   WB._countJobs = function (rows) {
-    var counts = { download: 0, transcribe: 0, export: 0 };
+    var counts = { download: 0, transcribe: 0, subtitle: 0, summary: 0, clip: 0, export: 0, merge: 0, system: 0 };
     (rows || []).forEach(function (job) {
       if (!job || (job.status !== "running" && job.status !== "queued")) return;
+      if (isHiddenSingleBatch(job)) return;
       var bucket = jobBucket(job);
-      if (bucket === "download") counts.download++;
-      else if (bucket === "transcribe") counts.transcribe++;
-      else if (bucket === "export") counts.export++;
+      if (bucket && counts.hasOwnProperty(bucket)) counts[bucket]++;
     });
     return counts;
   };
@@ -273,11 +365,22 @@
     // 先合并再统计：反过来的话，新任务的那一刻永远是 0，要等下一个事件才补上
     mergeJob(jobRowOf(payload));
     var counts = WB._countJobs(state.jobs);
-    var text = "下载 " + counts.download + " · 转录 " + counts.transcribe + " · 导出 " + counts.export;
+    // 只报非零的分类。全 0 时不写「下载 0 · 转录 0 · …」—— 一排零既占地方
+    // 又让人以为有活儿在排队，实际是什么都没跑。
+    var parts = [];
+    var total = 0;
+    JOB_CATEGORY_TEXT.forEach(function (pair) {
+      var n = counts[pair[0]] || 0;
+      if (n > 0) {
+        parts.push(pair[1] + " " + n);
+        total += n;
+      }
+    });
+    var text = parts.length ? parts.join(" · ") : "无进行中任务";
     var node = document.getElementById("status-jobs-text");
     if (node) node.textContent = text;
     var dot = document.getElementById("status-dot");
-    if (dot) dot.setAttribute("data-active", counts.download + counts.transcribe + counts.export > 0 ? "true" : "false");
+    if (dot) dot.setAttribute("data-active", total > 0 ? "true" : "false");
   }
 
   /** 演示任务：footer 的按钮与空态里的按钮走同一个函数，不写两份回调。 */
@@ -291,8 +394,53 @@
       });
   }
 
+  // 任务中心的视图状态：Chips 与列表容器由 openJobsModal 建立一次，
+  // applyJobs / syncJobEvent 靠这三个引用就地刷新，不重新查 DOM。
+  var listHost = null;
+  var chipRefs = {};
+  var activeCategory = "all";
+
+  /** 分类计数就地写进 Chips：只改文本和选中态，不重建按钮，点击态才不闪。 */
+  function updateCategoryChips(allJobs) {
+    var counts = { all: allJobs.length };
+    JOB_CATEGORIES.forEach(function (cat) {
+      if (cat.key !== "all") counts[cat.key] = 0;
+    });
+    allJobs.forEach(function (job) {
+      var key = jobBucket(job);
+      if (key && counts[key] !== undefined) counts[key] += 1;
+    });
+    JOB_CATEGORIES.forEach(function (cat) {
+      var ref = chipRefs[cat.key];
+      if (!ref) return;
+      ref.countEl.textContent = String(counts[cat.key] || 0);
+      ref.btn.classList.toggle("is-active", activeCategory === cat.key);
+    });
+  }
+
   function openJobsModal() {
-    var body = ui.h("div", { class: "col", style: "gap:12px" });
+    var rows = {};
+    var body = ui.h("div", { class: "col jobs-modal", style: "gap:12px" });
+    var chipsBar = ui.h("div", { class: "lib-chips jobs-chips" });
+    listHost = ui.h("div", { class: "col jobs-list", style: "gap:10px" });
+    chipRefs = {};
+    activeCategory = "all";
+    JOB_CATEGORIES.forEach(function (cat) {
+      var countEl = ui.h("span", { class: "lib-chip__count", text: "0" });
+      var btn = ui.h("button", {
+        class: "lib-chip",
+        type: "button",
+        dataset: { jobCategory: cat.key },
+        onclick: function () {
+          activeCategory = cat.key;
+          applyJobs(body, rows, state.jobs);
+        }
+      }, [ui.h("span", { text: cat.label }), countEl]);
+      chipRefs[cat.key] = { btn: btn, countEl: countEl };
+      chipsBar.appendChild(btn);
+    });
+    body.appendChild(chipsBar);
+    body.appendChild(listHost);
     var dialog = ui.modal({
       title: "任务中心",
       body: body,
@@ -315,7 +463,6 @@
         ui.h("button", { class: "btn btn--primary", text: "关闭", onclick: function () { dialog.close(); } })
       ]
     });
-    var rows = {};
     paintJobs(body, rows);
 
     // 弹窗关掉就把订阅摘掉，否则每次开窗都留一个往已卸载节点里写的回调
@@ -341,7 +488,13 @@
     var percent = Math.round((Number(job.progress) || 0) * 100);
     var kind = jobKind(job);
     var label = jobTypeLabel(kind);
-    refs.title.textContent = kind ? (label !== kind ? label + " · " + kind : kind) : (job.id || "");
+    if (refs.type) {
+      refs.type.textContent = label;
+      refs.type.hidden = !kind;
+    }
+    var displayTitle = String(job.target_title || "").trim() || label || String(job.id || "");
+    refs.title.textContent = displayTitle;
+    refs.title.title = displayTitle;
     refs.percent.textContent = percent + "%";
     refs.bar.style.width = percent + "%";
     var failedState = job.status === "failed" || job.status === "canceled";
@@ -361,7 +514,8 @@
 
   function jobRow(job, repaint) {
     var refs = {};
-    var title = ui.h("span", { class: "mono" });
+    var typeBadge = ui.h("span", { class: "pill jobs-row__type" });
+    var title = ui.h("span", { class: "jobs-row__title truncate" });
     var pill = ui.statusPill(job.status);
     var percent = ui.h("span", { class: "mono muted" });
     var bar = ui.h("div", { class: "progress__bar" });
@@ -384,7 +538,7 @@
     }, [
       ui.h("div", { class: "card__body col", style: "gap:8px" }, [
         ui.h("div", { class: "row", style: "justify-content:space-between" }, [
-          ui.h("div", { class: "row", style: "gap:8px" }, [title, pill]),
+          ui.h("div", { class: "row jobs-row__head" }, [typeBadge, title, pill]),
           percent
         ]),
         ui.h("div", { class: "progress" }, [bar]),
@@ -392,6 +546,7 @@
       ])
     ]);
     refs.row = row;
+    refs.type = typeBadge;
     refs.title = title;
     refs.pill = pill;
     refs.percent = percent;
@@ -409,10 +564,12 @@
   function paintJobs(body, rows, done) {
     var settled = false;
     var loadTimer = null;
-    if (!body.children.length) {
+    // 列表容器单独一层：Chips 常驻在它上面，清空只清列表，别把按钮条一起抹了。
+    var host = listHost || body;
+    if (!host.children.length) {
       loadTimer = setTimeout(function () {
-        if (settled || body.children.length || !body.isConnected) return;
-        body.appendChild(ui.loading("正在读取任务…"));
+        if (settled || host.children.length || !host.isConnected) return;
+        host.appendChild(ui.loading("正在读取任务…"));
       }, 120);
     }
     WB.rpc("job.list", {}, { silent: true, fallback: [] })
@@ -424,10 +581,10 @@
       .catch(function (err) {
         settled = true;
         if (loadTimer) clearTimeout(loadTimer);
-        body.textContent = "";
+        host.textContent = "";
         // 失败必须带出口：任务中心是「任务卡住了」时唯一能看的地方，
         // 它自己读不到时再让人去别处点刷新，等于把人赶出这扇门。
-        body.appendChild(
+        host.appendChild(
           ui.errorFrom(err, function () { paintJobs(body, rows); }, "读不到任务")
         );
       });
@@ -454,58 +611,70 @@
   }
   /** 已有一份任务列表时走这里：集合没变就只刷数值，变了才重建。 */
   function applyJobs(body, rows, list, done) {
-        var jobs = preferFresher(list).slice(0, 30);
-        state.jobs = jobs;
-        refreshJobText(null);
-        // 「集合没变」不能只看计数相等：任务数为 0 且 rows 为空时两边都是 0，
-        // 判成"没变"就直接返回，于是**首次打开任务中心（一个任务都没有）是一整块空白** ——
-        // 用户以为面板坏了，而空态文案与按钮都在下面那段永远不会执行到的分支里。
-        // 空集合只有在屏幕上已经画着空态时才算"没变"。
-        var showingEmpty = !jobs.length && !!body.querySelector(".empty:not(.empty--loading)");
-        var sameSet =
-          showingEmpty ||
-          (jobs.length > 0 &&
-            jobs.length === Object.keys(rows).length &&
-            jobs.every(function (job) { return !!rows[job.id]; }));
+    var host = listHost || body;
+    var allJobs = preferFresher(list)
+      .filter(function (job) { return !isHiddenSingleBatch(job); })
+      .slice(0, 100);
+    state.jobs = allJobs;
+    refreshJobText(null);
+    updateCategoryChips(allJobs);
+    var jobs = activeCategory === "all"
+      ? allJobs
+      : allJobs.filter(function (job) { return jobBucket(job) === activeCategory; });
+    // 「集合没变」不能只看计数相等：任务数为 0 且 rows 为空时两边都是 0，
+    // 判成"没变"就直接返回，于是**首次打开任务中心（一个任务都没有）是一整块空白** ——
+    // 用户以为面板坏了，而空态文案与按钮都在下面那段永远不会执行到的分支里。
+    // 空集合只有在屏幕上已经画着同一分类的空态时才算"没变"。
+    var showingEmpty = !jobs.length && !!host.querySelector(".empty:not(.empty--loading)");
+    var sameSet =
+      (showingEmpty && host.getAttribute("data-empty-cat") === activeCategory) ||
+      (jobs.length > 0 &&
+        jobs.length === Object.keys(rows).length &&
+        jobs.every(function (job) { return !!rows[job.id]; }));
 
-        if (sameSet) {
-          // 同一批任务：只刷数值，不碰节点结构，也就不会闪
-          jobs.forEach(function (job) { fillJobRow(rows[job.id], job); });
-          if (done) done();
-          return;
-        }
+    if (sameSet) {
+      // 同一批任务：只刷数值，不碰节点结构，也就不会闪
+      jobs.forEach(function (job) { fillJobRow(rows[job.id], job); });
+      if (done) done();
+      return;
+    }
 
-        var frag = document.createDocumentFragment();
-        var next = {};
-        if (!jobs.length) {
-          // 旧文案让人「点右下角跑一个演示任务」，而右下角是 toast 区、按钮其实在
-          // 这个弹窗的 footer 里 —— 按提示去找必然扑空。空态直接给按钮，别再指路。
-          frag.appendChild(
-            ui.empty(
-              "还没有任务",
-              "下载 / 转录 / 导出跑起来之后会出现在这里，可以取消、重试、看进度。",
-              ui.h("button", {
-                class: "btn",
-                type: "button",
-                text: "跑一个演示任务",
-                title: "验证进度 / 取消 / 重试三条链路（Phase 0 自检）",
-                onclick: function () { submitDemo(); }
-              })
-            )
-          );
-        } else {
-          jobs.forEach(function (job) {
-            var repaint = function () { paintJobs(body, next); };
-            var refs = jobRow(job, repaint);
-            next[job.id] = refs;
-            frag.appendChild(refs.row);
-          });
-        }
-        Object.keys(rows).forEach(function (id) { delete rows[id]; });
-        Object.keys(next).forEach(function (id) { rows[id] = next[id]; });
-        body.textContent = "";
-        body.appendChild(frag);
-        if (done) done();
+    var frag = document.createDocumentFragment();
+    var next = {};
+    if (!jobs.length) {
+      // 空态直接给按钮：以前那句把位置指到屏幕角落，那里其实是 toast 区、
+      // 按钮在这个弹窗的 footer 里 —— 按提示去找必然扑空。
+      var emptyTitle = activeCategory === "all"
+        ? "还没有任务"
+        : "还没有任务（" + categoryLabel(activeCategory) + "）";
+      frag.appendChild(
+        ui.empty(
+          emptyTitle,
+          "下载 / 转录 / 导出跑起来之后会出现在这里，可以取消、重试、看进度。",
+          ui.h("button", {
+            class: "btn",
+            type: "button",
+            text: "跑一个演示任务",
+            title: "验证进度 / 取消 / 重试三条链路（Phase 0 自检）",
+            onclick: function () { submitDemo(); }
+          })
+        )
+      );
+      host.setAttribute("data-empty-cat", activeCategory);
+    } else {
+      host.removeAttribute("data-empty-cat");
+      jobs.forEach(function (job) {
+        var repaint = function () { paintJobs(body, next); };
+        var refs = jobRow(job, repaint);
+        next[job.id] = refs;
+        frag.appendChild(refs.row);
+      });
+    }
+    Object.keys(rows).forEach(function (id) { delete rows[id]; });
+    Object.keys(next).forEach(function (id) { rows[id] = next[id]; });
+    host.textContent = "";
+    host.appendChild(frag);
+    if (done) done();
   }
 
   /** 事件来了只动一行：新建 / 进度 / 结束都走这里。 */
