@@ -1,0 +1,644 @@
+"""自定义处理模式：模块目录、步骤校验、持久化与流水线编排。
+
+这里压两件事：模块依赖不能靠前端记住（后端必须自己校验并补前置），
+以及「保存了模式」必须真能在下一次任务里原样读回来。错误只看信封，不抓异常。
+"""
+
+from __future__ import annotations
+
+import json
+import threading
+import time
+from pathlib import Path
+
+import pytest
+
+from video_workbench.app.errors import WBError
+from video_workbench.config import ext_path, read_ext
+from video_workbench.core import clipper, task_modes
+
+
+def call(service, method, params=None):
+    out = service.dispatch(method, params or {})
+    assert out.get("ok"), out
+    return out["data"]
+
+
+def err(service, method, params=None):
+    out = service.dispatch(method, params or {})
+    assert not out.get("ok"), out
+    return out["error"]
+
+
+def _project(service, with_transcript=True):
+    row = service.repo.project_create(
+        title="模式用例",
+        source_kind="local",
+        root_dir=str(Path(service.cfg.media_root) / "modecase"),
+    )
+    if with_transcript:
+        service.repo.transcript_upsert(
+            row["id"],
+            language="zh",
+            model="stub",
+            segments=[{"id": "s1", "start_ms": 0, "end_ms": 20_000, "text": "第一句"}],
+        )
+    return row
+
+
+def wait_job(service, job_id, timeout=8.0):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        job = service.jobs.get(job_id)
+        if job and job["status"] in ("succeeded", "failed", "canceled"):
+            return job
+        time.sleep(0.02)
+    raise AssertionError(f"任务没在 {timeout}s 内结束：{service.jobs.get(job_id)}")
+
+
+class StubClient:
+    def __init__(self, reply):
+        self.reply = reply
+        self.model = "stub"
+        self.calls = 0
+
+    def chat(self, _messages, **_kwargs):
+        self.calls += 1
+        return self.reply
+
+
+def _good_reply():
+    return json.dumps(
+        {
+            "candidates": [
+                {
+                    "kind": "highlight",
+                    "start_hint_ms": 0,
+                    "end_hint_ms": 18_000,
+                    "title": "第一段",
+                    "reason": "开门见山",
+                    "quote": "第一句",
+                    "score": 80,
+                }
+            ]
+        },
+        ensure_ascii=False,
+    )
+
+
+def _steps(*modules):
+    return [{"module": name} for name in modules]
+
+
+def _save(service, name, modules):
+    return call(service, "task_mode.save", {"name": name, "steps": _steps(*modules)})
+
+
+# ---------------------------------------------------------------------------
+# 1. 模块目录与步骤校验（纯函数，不装配服务）
+# ---------------------------------------------------------------------------
+
+
+def test_builtin_modes_are_the_five_documented_ones():
+    ids = [mode["id"] for mode in task_modes.BUILTIN_TASK_MODES]
+    names = [mode["name"] for mode in task_modes.BUILTIN_TASK_MODES]
+    assert ids == [
+        "download_only",
+        "transcribe_summary",
+        "refine_sub_summary",
+        "summary_clips",
+        "merge_full",
+    ]
+    assert names == [
+        "仅下载 / 导入",
+        "转录与总结",
+        "精修字幕与总结",
+        "总结与切片候选",
+        "合并片段并全套处理",
+    ]
+    assert all(mode["builtin"] is True for mode in task_modes.BUILTIN_TASK_MODES)
+    assert task_modes.DEFAULT_TASK_MODE_ID == "transcribe_summary"
+
+
+def test_module_catalog_is_ordered_and_marks_manual_modules():
+    view = task_modes.modules_view()
+    assert [item["module"] for item in view] == list(task_modes.MODULE_ORDER)
+    merge = task_modes.MODULE_SPECS["merge.run"]
+    assert merge["manual"] is True
+    assert merge["requires"] == []
+    assert task_modes.MODULE_SPECS["clip.analyze"]["requires"] == ["transcribe", "summary.run"]
+
+
+def test_module_label_and_default_params():
+    assert task_modes.module_label("transcribe") == "语音转录"
+    assert task_modes.default_params("transcribe") == {}
+    assert task_modes.default_params("merge.run") == {"mode": "quick"}
+    assert task_modes.default_params("subtitle.translate") == {"target": ""}
+    with pytest.raises(WBError) as info:
+        task_modes.default_params("nope")
+    assert info.value.code == "VALIDATION"
+    assert "未知模块" in info.value.message
+
+
+def test_normalize_steps_fills_module_and_default_params():
+    steps = task_modes.normalize_steps(
+        [{"module": "merge.run"}, {"module": "clip.analyze", "params": {"count": 3}}]
+    )
+    assert steps == [
+        {"module": "merge.run", "params": {"mode": "quick"}},
+        {"module": "clip.analyze", "params": {"kinds": "all", "count": 3}},
+    ]
+
+
+@pytest.mark.parametrize(
+    ("raw", "message"),
+    [
+        ("merge.run", "处理步骤必须是数组"),
+        ([{"module": ""}], "处理步骤里有空模块"),
+        ([{"module": "nope"}], "未知模块「nope」"),
+        ([42], "处理步骤的每一项必须是模块名或对象"),
+    ],
+)
+def test_normalize_steps_rejects_bad_input(raw, message):
+    with pytest.raises(WBError) as info:
+        task_modes.normalize_steps(raw)
+    assert info.value.code == "VALIDATION"
+    assert message in info.value.message
+
+
+def test_validate_steps_requires_prerequisites_in_order():
+    task_modes.validate_steps(_steps("transcribe", "summary.run", "clip.analyze"))
+    with pytest.raises(WBError) as info:
+        task_modes.validate_steps(_steps("summary.run", "transcribe"))
+    assert info.value.message == "「内容总结」需要先执行「语音转录」（且排在它前面）"
+    with pytest.raises(WBError) as info2:
+        task_modes.validate_steps(_steps("clip.analyze", "transcribe", "summary.run"))
+    assert "「切片候选生成」需要先执行「语音转录」" in info2.value.message
+
+
+def test_validate_steps_rejects_duplicate_module():
+    with pytest.raises(WBError) as info:
+        task_modes.validate_steps(_steps("transcribe", "transcribe"))
+    assert info.value.message == "模块「语音转录」不能重复"
+
+
+def test_merge_step_resets_the_done_set():
+    # 合并之后是新视频，合并前的转录对后面的总结不算数。
+    task_modes.validate_steps(_steps("merge.run", "transcribe", "summary.run"))
+    with pytest.raises(WBError):
+        task_modes.validate_steps(_steps("transcribe", "merge.run", "summary.run"))
+
+
+def test_ensure_prerequisites_adds_missing_modules_in_order():
+    out = task_modes.ensure_prerequisites(_steps("merge.run"), "clip.analyze")
+    assert [item["module"] for item in out["steps"]] == [
+        "merge.run",
+        "transcribe",
+        "summary.run",
+        "clip.analyze",
+    ]
+    assert out["auto_added"] == ["transcribe", "summary.run"]
+
+
+def test_ensure_prerequisites_appends_new_module_last():
+    out = task_modes.ensure_prerequisites(_steps("merge.run", "transcribe"), "summary.run")
+    assert [item["module"] for item in out["steps"]] == [
+        "merge.run",
+        "transcribe",
+        "summary.run",
+    ]
+    assert out["auto_added"] == []
+
+
+def test_ensure_prerequisites_is_noop_when_present():
+    steps = _steps("transcribe", "summary.run")
+    out = task_modes.ensure_prerequisites(steps, "summary.run")
+    assert [step["module"] for step in out["steps"]] == [step["module"] for step in steps]
+    assert out["auto_added"] == []
+
+
+def test_ensure_prerequisites_rejects_unknown_module():
+    with pytest.raises(WBError) as info:
+        task_modes.ensure_prerequisites([], "nope")
+    assert info.value.code == "VALIDATION"
+    assert info.value.message == "未知模块「nope」"
+
+
+@pytest.mark.parametrize(
+    ("modes", "message"),
+    [
+        ("x", "task_modes 必须是数组"),
+        (["x"], "task_modes 的每一项必须是对象"),
+        ([{"id": "bad", "name": "x", "steps": []}], "自定义模式 id 不合法：bad"),
+        ([{"id": "tm_1", "name": "", "steps": []}], "自定义模式必须有名称"),
+        (
+            [
+                {"id": "tm_1", "name": "x", "steps": []},
+                {"id": "tm_1", "name": "y", "steps": []},
+            ],
+            "自定义模式 id 重复：tm_1",
+        ),
+        (
+            [
+                {"id": "tm_1", "name": "x", "steps": []},
+                {"id": "tm_2", "name": "x", "steps": []},
+            ],
+            "自定义模式名称重复：x",
+        ),
+        (
+            [{"id": "tm_1", "name": "x", "steps": [{"module": "summary.run"}]}],
+            "自定义模式「x」：「内容总结」需要先执行「语音转录」（且排在它前面）",
+        ),
+    ],
+)
+def test_validate_config_modes_error_paths(modes, message):
+    with pytest.raises(WBError) as info:
+        task_modes.validate_config_modes(modes)
+    assert info.value.code == "VALIDATION"
+    assert info.value.message == message
+
+
+def test_validate_config_modes_accepts_none_and_valid_list():
+    task_modes.validate_config_modes(None)
+    task_modes.validate_config_modes(
+        [{"id": "tm_1", "name": "x", "steps": [{"module": "transcribe"}]}]
+    )
+
+
+# ---------------------------------------------------------------------------
+# 2. 服务端：模式列表 / 保存 / 选择 / 删除，以及 workbench.json 落盘
+# ---------------------------------------------------------------------------
+
+
+def test_task_mode_list_returns_builtins_and_module_catalog(service):
+    data = call(service, "task_mode.list")
+    assert [mode["id"] for mode in data["modes"]] == [
+        "download_only",
+        "transcribe_summary",
+        "refine_sub_summary",
+        "summary_clips",
+        "merge_full",
+    ]
+    assert data["active_id"] == "transcribe_summary"
+    assert [item["module"] for item in data["modules"]] == list(task_modes.MODULE_ORDER)
+    assert data["roles"]
+
+
+def test_task_mode_save_creates_custom_mode_and_persists(service, cfg_path):
+    data = _save(service, "我的流程", ["transcribe", "summary.run"])
+    custom = data["mode"]
+    assert custom["id"].startswith("tm_")
+    assert custom["name"] == "我的流程"
+    assert data["active_id"] == custom["id"]
+    saved = next(mode for mode in data["modes"] if mode["id"] == custom["id"])
+    assert saved["builtin"] is False
+    assert [step["module"] for step in saved["steps"]] == ["transcribe", "summary.run"]
+
+    ext = read_ext(cfg_path)
+    assert ext["app"]["active_task_mode"] == custom["id"]
+    assert [item["name"] for item in ext["app"]["task_modes"]] == ["我的流程"]
+    assert ext_path(cfg_path).is_file()
+    # config.yaml 是 bili-scribe 的共享面，扩展键只许进 sidecar。
+    assert "task_modes" not in Path(cfg_path).read_text(encoding="utf-8")
+
+
+def test_task_mode_save_gives_duplicate_names_a_serial(service):
+    first = _save(service, "我的流程", ["transcribe"])["mode"]
+    second = _save(service, "我的流程", ["transcribe"])["mode"]
+    assert first["name"] == "我的流程"
+    assert second["name"] == "我的流程 2"
+    assert second["id"] != first["id"]
+
+
+def test_task_mode_save_uses_module_labels_for_an_empty_name(service):
+    mode = _save(service, "   ", ["transcribe", "summary.run"])["mode"]
+    assert mode["name"] == "语音转录 + 内容总结"
+
+
+def test_task_mode_save_refuses_to_overwrite_a_builtin(service):
+    error = err(
+        service,
+        "task_mode.save",
+        {"id": "transcribe_summary", "name": "x", "steps": _steps("transcribe")},
+    )
+    assert error["code"] == "CONFLICT"
+    assert "内置处理模式不可直接覆盖" in error["message"]
+
+
+def test_task_mode_save_requires_at_least_one_module(service):
+    error = err(service, "task_mode.save", {"name": "空流程", "steps": []})
+    assert error["code"] == "VALIDATION"
+    assert error["message"] == "处理模式至少要有一个模块"
+
+
+def test_task_mode_save_overwrites_an_existing_custom_mode_in_place(service):
+    first = _save(service, "我的流程", ["transcribe"])["mode"]
+    second = call(
+        service,
+        "task_mode.save",
+        {"id": first["id"], "name": "我的流程", "steps": _steps("transcribe", "summary.run")},
+    )["mode"]
+    assert second["id"] == first["id"]
+    assert second["name"] == "我的流程"
+    assert [step["module"] for step in second["steps"]] == ["transcribe", "summary.run"]
+
+
+def test_task_mode_select_switches_and_persists(service, cfg_path):
+    data = call(service, "task_mode.select", {"mode_id": "summary_clips"})
+    assert data["active_id"] == "summary_clips"
+    assert read_ext(cfg_path)["app"]["active_task_mode"] == "summary_clips"
+    error = err(service, "task_mode.select", {"mode_id": "nope"})
+    assert error["code"] == "NOT_FOUND"
+
+
+def test_task_mode_delete_keeps_builtins_and_resets_active(service, cfg_path):
+    mode = _save(service, "临时流程", ["transcribe"])["mode"]
+    data = call(service, "task_mode.delete", {"id": mode["id"]})
+    assert data["deleted"] == mode["id"]
+    assert mode["id"] not in [item["id"] for item in data["modes"]]
+    assert data["active_id"] == task_modes.DEFAULT_TASK_MODE_ID
+    assert read_ext(cfg_path)["app"]["task_modes"] == []
+    builtin_error = err(service, "task_mode.delete", {"id": "merge_full"})
+    assert builtin_error["code"] == "CONFLICT"
+    missing_error = err(service, "task_mode.delete", {"id": "tm_missing"})
+    assert missing_error["code"] == "NOT_FOUND"
+
+
+# ---------------------------------------------------------------------------
+# 3. 流水线协调器与手动合并门禁
+# ---------------------------------------------------------------------------
+
+
+def test_pipeline_coordinator_handles_empty_selections_and_unknown_pending(service):
+    coord = service.pipelines
+    assert coord.start_for_projects([]) == {"started": False, "projects": [], "mode_id": ""}
+    pending = coord.pending_merges()
+    assert pending["items"] == [] and pending["pending"] == [] and pending["count"] == 0
+    error = err(service, "task_mode.cancel_merge", {"pending_id": "pm_missing"})
+    assert error["code"] == "NOT_FOUND"
+    assert "待合并任务不存在" in error["message"]
+
+
+def test_pipeline_coordinator_resolves_the_active_mode_and_falls_back(service):
+    coord = service.pipelines
+    call(service, "task_mode.select", {"mode_id": "summary_clips"})
+    steps = coord._resolve_steps(None, "")
+    expected = task_modes.builtin_mode("summary_clips")["steps"]
+    assert [step["module"] for step in steps] == [step["module"] for step in expected]
+    fallback = coord._resolve_steps(None, "no_such_mode")
+    default_steps = task_modes.builtin_mode(task_modes.DEFAULT_TASK_MODE_ID)["steps"]
+    assert [step["module"] for step in fallback] == [step["module"] for step in default_steps]
+    explicit = coord._resolve_steps([{"module": "transcribe"}], "summary_clips")
+    assert [step["module"] for step in explicit] == ["transcribe"]
+
+
+def test_confirm_merge_rejects_unknown_pending_and_short_lists(service):
+    error = err(service, "task_mode.confirm_merge", {"pending_id": "pm_missing"})
+    assert error["code"] == "NOT_FOUND"
+    assert "待合并任务不存在" in error["message"]
+    short = err(service, "task_mode.confirm_merge", {"paths": ["C:/only-one.mp4"]})
+    assert short["code"] == "VALIDATION"
+    assert short["message"] == "合并至少需要两段素材"
+
+
+def test_confirm_merge_starts_the_merge_job(service, monkeypatch):
+    seen = {}
+
+    def fake_merge_start(paths=None, mode="", out_name=""):
+        seen.update({"paths": list(paths or []), "mode": mode, "out_name": out_name})
+        return {"job": {"id": "job_stub", "kind": "merge.run", "status": "queued"}}
+
+    monkeypatch.setattr(service, "merge_start", fake_merge_start)
+    monkeypatch.setattr(service.pipelines, "_finish_merge", lambda *args, **kwargs: None)
+    data = call(
+        service,
+        "task_mode.confirm_merge",
+        {"paths": ["C:/a.mp4", "C:/b.mp4"], "mode": "precise", "title": "合并片段"},
+    )
+    assert data["started"] is True
+    assert data["job"]["id"] == "job_stub"
+    assert seen == {"paths": ["C:/a.mp4", "C:/b.mp4"], "mode": "precise", "out_name": "合并片段"}
+
+
+# ---------------------------------------------------------------------------
+# 4. 切片候选注入内容总结大纲（D9）
+# ---------------------------------------------------------------------------
+
+
+def _spy_generate(monkeypatch):
+    seen = {}
+    real = clipper.generate
+
+    def spy(segments, **kwargs):
+        seen.update(kwargs)
+        return real(segments, **kwargs)
+
+    monkeypatch.setattr(clipper, "generate", spy)
+    return seen
+
+
+def _run_analyze(service, project_id, **kwargs):
+    service._clip_client = lambda: (StubClient(_good_reply()), "stub")
+    job = service.clip_analyze(project_id, **kwargs)["job"]
+    return wait_job(service, job["id"])
+
+
+def test_clip_analyze_keeps_summary_context_empty_without_a_summary(service, monkeypatch):
+    project = _project(service)
+    seen = _spy_generate(monkeypatch)
+    row = _run_analyze(service, project["id"])
+    assert row["status"] == "succeeded", row
+    assert seen["summary_context"] == ""
+
+
+def test_clip_analyze_injects_the_latest_summary_outline(service, monkeypatch):
+    project = _project(service)
+    service.repo.summary_insert(
+        project["id"],
+        content={
+            "one_line": "讲怎么搭一个本地视频工作台",
+            "key_points": ["模块自由组合", "手动合并门禁"],
+            "timeline": [{"timestamp": "00:10", "title": "开场", "summary": "先讲目标"}],
+        },
+        content_md="# 总结",
+    )
+    seen = _spy_generate(monkeypatch)
+    row = _run_analyze(service, project["id"])
+    assert row["status"] == "succeeded", row
+    context = seen["summary_context"]
+    assert "【全片内容总结大纲" in context
+    assert "讲怎么搭一个本地视频工作台" in context
+    assert "手动合并门禁" in context
+
+
+def test_clip_analyze_require_summary_fails_without_one(service, monkeypatch):
+    project = _project(service)
+    seen = _spy_generate(monkeypatch)
+    row = _run_analyze(service, project["id"], require_summary=True)
+    assert row["status"] == "failed"
+    assert "这个项目还没有内容总结" in (row.get("error_message") or "")
+    assert seen == {}
+
+
+def test_clip_analyze_require_summary_passes_with_one(service, monkeypatch):
+    project = _project(service)
+    service.repo.summary_insert(
+        project["id"],
+        content={"one_line": "有总结", "key_points": [], "timeline": []},
+        content_md="",
+    )
+    seen = _spy_generate(monkeypatch)
+    row = _run_analyze(service, project["id"], require_summary=True)
+    assert row["status"] == "succeeded", row
+    assert "有总结" in seen["summary_context"]
+
+
+# ---------------------------------------------------------------------------
+# 5. 合集总览：整批跑完统一补一次，失败不落键
+# ---------------------------------------------------------------------------
+
+
+def _wait_until(predicate, timeout=5.0):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if predicate():
+            return True
+        time.sleep(0.02)
+    return predicate()
+
+
+def _collection_steps():
+    return task_modes.validate_steps(
+        [
+            {"module": "transcribe"},
+            {"module": "summary.run"},
+            {"module": "summary.collection"},
+        ]
+    )
+
+
+def _spy_overview(service, monkeypatch):
+    calls = []
+
+    def spy(collection="", role="", extra="", model=""):
+        calls.append({"collection": collection})
+        return {"collection": collection}
+
+    monkeypatch.setattr(service, "summary_collection_overview", spy)
+    return calls
+
+
+def test_collection_overview_runs_once_after_a_batch_where_every_project_has_a_summary(
+    service, monkeypatch
+):
+    first = _project(service)
+    second = _project(service)
+    calls = _spy_overview(service, monkeypatch)
+    started = threading.Event()
+    counter = {"n": 0}
+
+    def fake_run_project(project_id, steps, mode_id, collection_title, return_state=False):
+        counter["n"] += 1
+        if counter["n"] == 2:
+            started.set()
+        return {"project_id": project_id, "has_summary": True}
+
+    monkeypatch.setattr(service.pipelines, "_run_project", fake_run_project)
+    service.pipelines.start_for_projects(
+        [first["id"], second["id"]],
+        steps=_collection_steps(),
+        mode_id="tm_batch",
+        collection_title="合集A",
+    )
+    assert started.wait(5.0), "两条项目线程没有都跑起来"
+    assert _wait_until(lambda: len(calls) == 1), calls
+    assert calls == [{"collection": "合集A"}]
+    time.sleep(0.1)
+    assert len(calls) == 1, "同一批只该补一次合集总览"
+
+
+def test_collection_overview_waits_for_every_project_in_the_batch(service, monkeypatch):
+    first = _project(service)
+    second = _project(service)
+    calls = _spy_overview(service, monkeypatch)
+
+    def fake_run_project(project_id, steps, mode_id, collection_title, return_state=False):
+        return {"project_id": project_id, "has_summary": project_id == first["id"]}
+
+    monkeypatch.setattr(service.pipelines, "_run_project", fake_run_project)
+    service.pipelines._run_batch(
+        [first["id"], second["id"]], _collection_steps(), "tm_batch", "合集B"
+    )
+    assert calls == [], "还有项目没出总结就不该生成合集总览"
+
+
+def test_a_single_project_never_triggers_a_collection_overview(service, monkeypatch):
+    only = _project(service)
+    calls = _spy_overview(service, monkeypatch)
+    batches = []
+    monkeypatch.setattr(
+        service.pipelines, "_run_batch", lambda *args, **kwargs: batches.append(args)
+    )
+    ran = threading.Event()
+
+    def fake_run_project(project_id, steps, mode_id, collection_title, return_state=False):
+        ran.set()
+        return None
+
+    monkeypatch.setattr(service.pipelines, "_run_project", fake_run_project)
+    service.pipelines.start_for_projects(
+        [only["id"]], steps=_collection_steps(), mode_id="tm_batch", collection_title="单条"
+    )
+    assert ran.wait(5.0), "单条项目线程没有跑起来"
+    assert batches == []
+    assert calls == []
+
+
+def test_a_failed_collection_overview_is_retried_by_the_next_batch(service, monkeypatch):
+    first = _project(service)
+    second = _project(service)
+    attempts = []
+
+    def fake_overview(collection="", role="", extra="", model=""):
+        attempts.append(collection)
+        if len(attempts) == 1:
+            raise WBError("CONFLICT", "合集内容不足")
+        return {"collection": collection}
+
+    monkeypatch.setattr(service, "summary_collection_overview", fake_overview)
+    steps = _collection_steps()
+    states = [
+        {"project_id": first["id"], "has_summary": True},
+        {"project_id": second["id"], "has_summary": True},
+    ]
+    coord = service.pipelines
+    coord._finalize_collection_overview(
+        [first["id"], second["id"]], steps, "tm_retry", "合集C", states
+    )
+    assert attempts == ["合集C"], "第一次尝试就该真的调用总览"
+    coord._finalize_collection_overview(
+        [first["id"], second["id"]], steps, "tm_retry", "合集C", states
+    )
+    assert attempts == ["合集C", "合集C"], "上次失败过，下一批必须能重试成功"
+    coord._finalize_collection_overview(
+        [first["id"], second["id"]], steps, "tm_retry", "合集C", states
+    )
+    assert attempts == ["合集C", "合集C"], "成功过的那一批不该再补一次"
+
+
+def test_local_import_batch_resolves_and_persists_the_collection_title(service, monkeypatch):
+    first = _project(service)
+    second = _project(service)
+    captured = {}
+    monkeypatch.setattr(
+        service.pipelines,
+        "_run_batch",
+        lambda ids, steps, mode_id, title: captured.update({"ids": ids, "title": title}),
+    )
+    out = service.pipelines.start_for_projects(
+        [first["id"], second["id"]], steps=_collection_steps(), mode_id="tm_batch"
+    )
+    assert out["started"] is True
+    assert captured["title"] == first["title"], "没有合集名时该借用第一条项目的标题"
+    assert service.repo.project_get(first["id"])["collection_title"] == first["title"]
+    assert service.repo.project_get(second["id"])["collection_title"] == first["title"]

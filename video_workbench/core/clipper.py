@@ -425,6 +425,39 @@ def _refine_packed(
 # ---------------------------------------------------------------------- 入口
 
 
+def format_summary_context(summary_content: dict[str, Any] | None) -> str:
+    """把最新内容总结压成一段可注入候选提示词的大纲块（D9 选项 A）。
+
+    返回空串表示没有可用大纲；要不要附加由调用方决定，这里不做判断。
+    """
+    if not isinstance(summary_content, dict):
+        return ""
+    one_line = str(summary_content.get("one_line") or "").strip()
+    key_points = [
+        str(point).strip()
+        for point in (summary_content.get("key_points") or [])
+        if str(point).strip()
+    ][:8]
+    timeline = [item for item in (summary_content.get("timeline") or []) if isinstance(item, dict)][
+        :12
+    ]
+    if not (one_line or key_points or timeline):
+        return ""
+    lines = ["【全片内容总结大纲（请紧扣以下核心主旨与章节挑选切片）】"]
+    lines.append(f"- 一句话主旨：{one_line}")
+    if key_points:
+        lines.append("- 核心要点：")
+        lines.extend(f"  {index}. {point}" for index, point in enumerate(key_points, 1))
+    if timeline:
+        lines.append("- 章节时间线：")
+        for item in timeline:
+            timestamp = str(item.get("timestamp") or "").strip()
+            title = str(item.get("title") or "").strip()
+            brief = str(item.get("summary") or "").strip()
+            lines.append(f"  - [{timestamp}] {title}: {brief}")
+    return "\n".join(lines)
+
+
 def generate(
     segments: Sequence[dict[str, Any]],
     *,
@@ -436,6 +469,7 @@ def generate(
     model: str = "",
     temperature: float = 0.4,
     prompt_template: str | None = None,
+    summary_context: str = "",
     on_progress: Callable[[str], None] | None = None,
     retries: int = 1,
     snap: bool = True,
@@ -464,6 +498,10 @@ def generate(
         .replace("$lines", lines_text(rows))
         .replace("$danmaku", danmaku_note(danmaku or [], buckets))
     )
+    summary_block = str(summary_context or "").strip()
+    if summary_block:
+        prompt = f"{prompt}\n\n{summary_block}"
+        notes.append("已结合内容总结大纲挑选候选")
     system = "你是严谨的视频剪辑编导。只输出 JSON，不解释。"
 
     usage: dict[str, Any] = {}

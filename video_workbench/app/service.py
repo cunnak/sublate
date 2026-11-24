@@ -70,6 +70,7 @@ from video_workbench.core import recovery as recovery_core
 from video_workbench.core import resolver as resolver_mod
 from video_workbench.core import styles as styles_core
 from video_workbench.core import summary_source as summary_source_mod
+from video_workbench.core import task_modes as task_modes_mod
 from video_workbench.core.bili import default_gateway
 from video_workbench.core.cuda_installer import (
     cuda_install_supported,
@@ -270,6 +271,9 @@ class DownloadParams(BaseModel):
     collection_title: str = ""
     # 空 = 用配置里的默认后端；"bbdown" 只在用户点「用 BBDown 重试」时出现。
     backend: str = ""
+    # 新建任务页选了自定义模式时带这两项；都为空就是原来的「只下载」行为。
+    mode_id: str = ""
+    steps: list[dict[str, Any]] | None = None
 
 
 class DownloadRetryParams(BaseModel):
@@ -284,6 +288,9 @@ class NoParams(BaseModel):
 class ImportParams(BaseModel):
     paths: list[str] = Field(default_factory=list)
     recursive: bool = True
+    # 同 DownloadParams：选了处理模式就在导入成功后接着跑流水线。
+    mode_id: str = ""
+    steps: list[dict[str, Any]] | None = None
 
 
 class TranscribeStartParams(BaseModel):
@@ -598,6 +605,8 @@ class ClipAnalyzeParams(BaseModel):
     count: int = 12
     #: P6-01：要不要走画面精析。``None`` = 看配置（配了 vision 模型就开）。
     refine: bool | None = None
+    #: 处理模式流水线调用时为 True：库里没有内容总结就硬性阻断，不许裸挑。
+    require_summary: bool = False
 
 
 class ClipUpdateParams(BaseModel):
@@ -758,6 +767,40 @@ class MergeRevealOutputParams(BaseModel):
     """
 
     merge_id: str = ""
+
+
+class TaskModeSelectParams(BaseModel):
+    mode_id: str = ""
+
+
+class TaskModeSaveParams(BaseModel):
+    """保存自定义模式。`id` 为空 = 新建；非空 = 覆盖那条自定义模式。"""
+
+    id: str = ""
+    name: str = ""
+    steps: list[dict[str, Any]] | None = None
+
+
+class TaskModeDeleteParams(BaseModel):
+    id: str = ""
+
+
+class TaskModeCancelMergeParams(BaseModel):
+    pending_id: str = ""
+
+
+class TaskModeConfirmMergeParams(BaseModel):
+    """用户点「确认合并」。
+
+    「合并片段」排在模式第一步时前端手里还没有待确认记录，这时直接传
+    `paths` + `post_steps` 起一条；队列里的记录只传 `pending_id` 即可。
+    """
+
+    pending_id: str = ""
+    paths: list[str] = Field(default_factory=list)
+    mode: str = ""
+    title: str = ""
+    post_steps: list[dict[str, Any]] | None = None
 
 
 class PeaksParams(BaseModel):
@@ -1054,6 +1097,10 @@ class WorkbenchService:
         # 交付：写草稿/OTIO 是磁盘活，降级包可能拷几百 MB，串行更稳
         self.jobs.register("clip.deliver", self._clip_deliver_job, limit=1)
 
+        # 自定义处理模式的流水线编排。它只借 jobs/repo/events，不持有自己的队列：
+        # 任务终态仍由 JobManager 唯一说了算，这里只负责「按顺序把它们串起来」。
+        self.pipelines = task_modes_mod.PipelineCoordinator(self)
+
         self.router = Router()
         self._register_rpc()
 
@@ -1170,6 +1217,15 @@ class WorkbenchService:
         r.add("merge.start", self.merge_start, MergeStartParams)
         r.add("merge.list", self.merge_list)
         r.add("merge.reveal_output", self.merge_reveal_output, MergeRevealOutputParams)
+        # 新建任务页 · 自定义处理模式。list/select/save/delete 是配置面，
+        # pending_merges/confirm_merge/cancel_merge 是「手动合并门禁」那三个动作。
+        r.add("task_mode.list", self.task_mode_list)
+        r.add("task_mode.select", self.task_mode_select, TaskModeSelectParams)
+        r.add("task_mode.save", self.task_mode_save, TaskModeSaveParams)
+        r.add("task_mode.delete", self.task_mode_delete, TaskModeDeleteParams)
+        r.add("task_mode.pending_merges", self.task_mode_pending_merges)
+        r.add("task_mode.confirm_merge", self.task_mode_confirm_merge, TaskModeConfirmMergeParams)
+        r.add("task_mode.cancel_merge", self.task_mode_cancel_merge, TaskModeCancelMergeParams)
         r.add("publish.preview", self.publish_preview, PublishPreviewParams)
         r.add("publish.note", self.publish_note, PublishNoteParams)
         r.add("publish.list", self.publish_list, PublishListParams)
@@ -2266,6 +2322,8 @@ class WorkbenchService:
         up_name: str = "",
         collection_title: str = "",
         backend: str = "",
+        mode_id: str = "",
+        steps: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         """建一个批量下载任务。单集也走批量——只有一条代码路径才不会被漏测。"""
         quality = str(quality or "1080P").upper()
@@ -2297,7 +2355,17 @@ class WorkbenchService:
                 "backend": backend,
             },
         )
-        return {"job": job, "count": len(rows), "title": title or str(rows[0].get("title") or "")}
+        out: dict[str, Any] = {
+            "job": job,
+            "count": len(rows),
+            "title": title or str(rows[0].get("title") or ""),
+        }
+        if steps or str(mode_id or "").strip():
+            # 下载产物要等任务成功才存在，所以这里只是派一条线程盯它。
+            out["pipeline"] = self.pipelines.start_for_download(
+                job["id"], steps=steps, mode_id=mode_id
+            )
+        return out
 
     def download_backends(self) -> dict[str, Any]:
         """两个下载后端的状态（P1-08：设置页要显示 BBDown 有没有）。
@@ -2353,13 +2421,17 @@ class WorkbenchService:
         return {"job": new_job, "count": len(todo)}
 
     def import_local(
-        self, paths: list[str] | None = None, recursive: bool = True
+        self,
+        paths: list[str] | None = None,
+        recursive: bool = True,
+        mode_id: str = "",
+        steps: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         """本地导入。跑在 RPC 线程里：只建库记录，慢的是抽帧，失败也不影响入库。"""
         picked = [str(p) for p in (paths or []) if str(p).strip()]
         if not picked:
             raise WBError("VALIDATION", "没有选择文件或文件夹")
-        return import_videos(
+        out = import_videos(
             picked,
             media_root=self.cfg.media_root,
             repo=self.repo,
@@ -2368,6 +2440,14 @@ class WorkbenchService:
             make_thumbs=True,
             recursive=recursive,
         )
+        if steps or str(mode_id or "").strip():
+            ids = [
+                str(item.get("project_id") or "")
+                for item in (out.get("imported") or [])
+                if str(item.get("project_id") or "")
+            ]
+            out["pipeline"] = self.pipelines.start_for_projects(ids, steps=steps, mode_id=mode_id)
+        return out
 
     # ------------------------------------------------------- 转录
 
@@ -2496,9 +2576,7 @@ class WorkbenchService:
         由 _cuda_install_job 清转录侧负缓存并把开关拨到 cuda。
         """
         if not cuda_install_supported():
-            raise WBError(
-                "UNSUPPORTED", "当前系统不支持一键安装 CUDA 运行库，请手动安装后重试。"
-            )
+            raise WBError("UNSUPPORTED", "当前系统不支持一键安装 CUDA 运行库，请手动安装后重试。")
         job = self.jobs.submit("cuda.install", None, {})
         return {"job": job}
 
@@ -4980,6 +5058,7 @@ class WorkbenchService:
         kinds: list[str] | None = None,
         count: int = 12,
         refine: bool | None = None,
+        require_summary: bool = False,
     ) -> dict[str, Any]:
         project = self.repo.project_get(project_id)
         if not project:
@@ -4996,6 +5075,7 @@ class WorkbenchService:
                 "count": max(1, min(24, int(count or 12))),
                 # False 表示"这次不要精析"；None 表示"按配置来"
                 "refine": refine,
+                "require_summary": bool(require_summary),
             },
         )
         return {"job": job}
@@ -5009,6 +5089,12 @@ class WorkbenchService:
         segments = list((transcript or {}).get("segments") or [])
         if not segments:
             raise WBError("CONFLICT", "这个项目还没有字幕，先转录再挑切片")
+        latest_summary = self.repo.summary_latest(project_id)
+        if payload.get("require_summary") and not latest_summary:
+            raise WBError("CONFLICT", "这个项目还没有内容总结，先完成内容总结再生成切片候选")
+        summary_context = clipper.format_summary_context((latest_summary or {}).get("content"))
+        if summary_context:
+            ctx.log("已加载最新内容总结大纲作为切片挑选依据")
         duration_ms = self._clip_duration(project_id)
         client, model = self._clip_client()
         ctx.log("开始挑候选")
@@ -5019,6 +5105,7 @@ class WorkbenchService:
             kinds=list(payload.get("kinds") or list(clipper.RANGES)),
             count=int(payload.get("count") or 12),
             model=model,
+            summary_context=summary_context,
             on_progress=ctx.log,
         )
         if ctx.should_cancel():
@@ -5290,6 +5377,11 @@ class WorkbenchService:
         if not sources:
             raise WBError("CONFLICT", "这个项目还没有源视频，封面抽不了帧")
         return str(sources[0]["path"])
+
+    def _source_file_or_empty(self, project_id: str) -> str:
+        """同一份读法，但没源视频时返回空串（流水线里用来判断"能不能往下走"）。"""
+        sources = [a for a in self.repo.asset_list(project_id) if a.get("kind") == "source"]
+        return str(sources[0]["path"]) if sources else ""
 
     def clip_copy(self, candidate_id: str = "", regenerate: bool = False) -> dict[str, Any]:
         candidate = self._candidate_or_404(candidate_id)
@@ -7241,6 +7333,116 @@ class WorkbenchService:
         except OSError as exc:
             raise WBError("PROCESS_FAILED", "无法打开资源管理器", str(exc)) from exc
         return {"path": str(folder)}
+
+    # ------------------------------------------------------------------
+    # 自定义处理模式（新建任务页）
+    # ------------------------------------------------------------------
+
+    def task_mode_list(self) -> dict[str, Any]:
+        """处理模式清单：内置 + 自定义 + 可选模块目录 + 总结角色。"""
+        return {
+            "modes": task_modes_mod.all_modes(self.cfg.app.task_modes),
+            "active_id": self.cfg.app.active_task_mode,
+            "modules": task_modes_mod.modules_view(),
+            "roles": summarizer.roles_view(),
+        }
+
+    def task_mode_select(self, mode_id: str = "") -> dict[str, Any]:
+        wanted = str(mode_id or "").strip()
+        known = {
+            str(mode.get("id") or "") for mode in task_modes_mod.all_modes(self.cfg.app.task_modes)
+        }
+        if wanted not in known:
+            raise WBError("NOT_FOUND", "找不到这个处理模式", wanted)
+        self.cfg.app.active_task_mode = wanted
+        self.cfg.save()
+        return self.task_mode_list()
+
+    def task_mode_save(
+        self,
+        id: str = "",
+        name: str = "",
+        steps: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        """保存自定义模式。
+
+        内置模式不许原地覆盖（用户是拿它当模板用的，改了会影响所有默认路径），
+        想改就先「另存为新模式」。同名再存一次时自动加序号，而不是静默覆盖别人的。
+        """
+        clean = task_modes_mod.validate_steps(steps if steps is not None else [])
+        if not clean:
+            raise WBError("VALIDATION", "处理模式至少要有一个模块")
+        wanted = str(id or "").strip()
+        modes = [dict(item) for item in self.cfg.app.task_modes]
+        target: dict[str, Any] | None = None
+        if wanted:
+            if task_modes_mod.builtin_mode(wanted):
+                raise WBError("CONFLICT", "内置处理模式不可直接覆盖，请点「另存为新模式」")
+            target = next((item for item in modes if str(item.get("id")) == wanted), None)
+            if target is None:
+                raise WBError("NOT_FOUND", "找不到要覆盖的处理模式", wanted)
+        label = str(name or "").strip()
+        if not label:
+            label = " + ".join(task_modes_mod.module_label(step["module"]) for step in clean)
+        base = label
+        used = {str(item.get("name") or "") for item in modes if item is not target}
+        serial = 2
+        while label in used:
+            label = f"{base} {serial}"
+            serial += 1
+        record = {
+            "id": wanted or new_id("tm"),
+            "name": label,
+            "steps": clean,
+        }
+        if target is None:
+            modes.append(record)
+        else:
+            target.update(record)
+        self.cfg.app.task_modes = modes
+        self.cfg.app.active_task_mode = str(record["id"])
+        self.cfg.save()
+        payload = self.task_mode_list()
+        payload["mode"] = record
+        return payload
+
+    def task_mode_delete(self, id: str = "") -> dict[str, Any]:
+        wanted = str(id or "").strip()
+        if task_modes_mod.builtin_mode(wanted):
+            raise WBError("CONFLICT", "内置处理模式不能删除")
+        modes = [dict(item) for item in self.cfg.app.task_modes]
+        kept = [item for item in modes if str(item.get("id")) != wanted]
+        if len(kept) == len(modes):
+            raise WBError("NOT_FOUND", "找不到要删除的处理模式", wanted)
+        self.cfg.app.task_modes = kept
+        if self.cfg.app.active_task_mode == wanted:
+            self.cfg.app.active_task_mode = task_modes_mod.DEFAULT_TASK_MODE_ID
+        self.cfg.save()
+        payload = self.task_mode_list()
+        payload["deleted"] = wanted
+        return payload
+
+    def task_mode_pending_merges(self) -> dict[str, Any]:
+        return self.pipelines.pending_merges()
+
+    def task_mode_confirm_merge(
+        self,
+        pending_id: str = "",
+        paths: list[str] | None = None,
+        mode: str = "",
+        title: str = "",
+        post_steps: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        return self.pipelines.confirm_merge(
+            pending_id=pending_id,
+            paths=paths,
+            mode=mode,
+            title=title,
+            post_steps=post_steps,
+        )
+
+    def task_mode_cancel_merge(self, pending_id: str = "") -> dict[str, Any]:
+        return self.pipelines.cancel_merge(pending_id)
 
     def _merge_job(self, ctx: Any, payload: dict[str, Any]) -> dict[str, Any]:
         """合并本体：快速拼接优先，失败自动切精确重编码（只切一次），全程可取消。

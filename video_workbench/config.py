@@ -65,6 +65,7 @@ from bili_scribe.config import (
     UiConfig as _UiConfig,
 )
 from video_workbench.app.errors import WBError
+from video_workbench.core import task_modes as task_modes_mod
 
 DEFAULT_HOME = Path.home() / ".video-workbench"
 DEFAULT_CONFIG_PATH = DEFAULT_HOME / "config.yaml"
@@ -473,6 +474,10 @@ class AppSectionConfig:
     # auto | file | http：媒体给 WebView 的方式。
     # auto 让后端按体积和格式挑（小文件走 file://，大文件或浏览器不支持的编码走本地 http）。
     media_server: str = "auto"
+    # 新建任务页选中的处理模式 id（内置或自定义）。只影响默认勾选，不改变已入队任务的步骤。
+    active_task_mode: str = "transcribe_summary"
+    # 自定义处理模式：模块自由组合与排序。只存 workbench.json，config.yaml 里不出现。
+    task_modes: list[dict[str, Any]] = field(default_factory=list)
 
 
 @dataclass
@@ -1267,6 +1272,9 @@ def validate(cfg: WorkbenchConfig) -> None:
 
     _range(cfg.publish.max_comment_chars, 1, 1000, "publish.max_comment_chars")
     _range(cfg.publish.max_summary_chars, 1, 2000, "publish.max_summary_chars")
+
+    # 自定义处理模式：id/名称唯一、模块必须认识、前置模块必须排在前面。
+    task_modes_mod.validate_config_modes(cfg.app.task_modes)
 
 
 # =========================================================== 渲染
