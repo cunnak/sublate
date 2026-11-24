@@ -3167,6 +3167,37 @@ async function main() {
 
       const rows = [...view.querySelectorAll(".nt-recent__row")];
       assert.ok(rows.length >= 1, "没有最近下载记录");
+
+      // 每行左侧那一格要写人认得的批次名（target_title），不是一串 job id。
+      // 对照物取 job.list 的原文：渲染值必须等于载荷里的 target_title，且不许退回裸 id。
+      const batchJobs = (await window.WB.rpc("job.list", {}, { silent: true })).filter(
+        (job) => String(job.type || "") === "download.batch"
+      );
+      assert.ok(batchJobs.length >= 1, "job.list 里没有 download.batch，用例前提不成立");
+      const wantTitle = String(batchJobs[0].target_title || "").trim();
+      assert.ok(wantTitle, "夹具里的批次没有 target_title，用例前提不成立");
+
+      const idNodes = [...view.querySelectorAll(".nt-recent__id")];
+      assert.strictEqual(
+        idNodes.length,
+        rows.length,
+        "每行都该有一个 .nt-recent__id，实际 " + idNodes.length + " 个 / " + rows.length + " 行"
+      );
+      assert.strictEqual(
+        idNodes[0].textContent,
+        wantTitle,
+        "最近下载那行显示的不是批次名：" + idNodes[0].textContent
+      );
+      assert.ok(
+        idNodes[0].textContent.indexOf(String(batchJobs[0].id)) < 0,
+        "批次名那一格退回了裸 id：" + idNodes[0].textContent
+      );
+      assert.strictEqual(
+        idNodes[0].getAttribute("title"),
+        wantTitle + " (" + batchJobs[0].id + ")",
+        "悬停提示该是「批次名 (id)」，实际 " + idNodes[0].getAttribute("title")
+      );
+
       const failedRow = rows.filter((row) => row.textContent.indexOf("失败") >= 0)[0];
       assert.ok(failedRow, "失败批次没显示出来：" + rows.map((r) => r.textContent).join(" | "));
 
@@ -3242,30 +3273,133 @@ async function main() {
 
   // 状态条曾经恒为 0，两处都错：任务行的类型列叫 type（前端按 kind 读，永远是空串），
   // 而且统计发生在合并事件之前（新任务那一刻永远是 0）。这两条钉住映射与统计本身。
-  await check("状态条：把任务行按 type 分到三格里", () => {
+  // 分类从三格扩到八格（app.js 的 JOB_CATEGORIES / jobBucket）：八格每一格都得有真实
+  // 类型落进去，否则底栏与 Chips 里那一格永远是 0，等于摆了一个死格子。
+  // 次序也钉住两条：subtitle.export 必须先于 subtitle 前缀落「导出」，
+  // transcribe.cuda.install 必须先于 transcribe 前缀落「系统」——反了就静默错格。
+  await check("状态条：把任务行按 type 分到八格里", () => {
     assert.strictEqual(WB._jobBucket({ type: "download.item" }), "download");
     assert.strictEqual(WB._jobBucket({ type: "download.batch" }), "download");
     assert.strictEqual(WB._jobBucket({ type: "transcribe.run" }), "transcribe");
-    assert.strictEqual(WB._jobBucket({ type: "subtitle.optimize" }), "transcribe");
-    assert.strictEqual(WB._jobBucket({ type: "clip.export" }), "export");
-    assert.strictEqual(WB._jobBucket({ type: "dev.demo" }), null);
+    assert.strictEqual(WB._jobBucket({ type: "subtitle.optimize" }), "subtitle");
+    assert.strictEqual(WB._jobBucket({ type: "summary.run" }), "summary");
+    assert.strictEqual(WB._jobBucket({ type: "clip.analyze" }), "clip");
+    // clip.export 落「切片」不落「导出」：jobBucket 里 clip 前缀那一条排在 EXPORT_PREFIXES
+    // 之前，所以前缀表里的 "clip.export" 这一项永远轮不到它。现状如此，钉住它 —— 免得哪天
+    // 有人以为改前缀表就能把「导出切片」挪到导出格。
+    assert.strictEqual(
+      WB._jobBucket({ type: "clip.export" }),
+      "clip",
+      "clip.export 该落「切片」（clip 前缀先于 EXPORT_PREFIXES），实际 " + WB._jobBucket({ type: "clip.export" })
+    );
+    assert.strictEqual(WB._jobBucket({ type: "merge.run" }), "merge");
+    assert.strictEqual(WB._jobBucket({ type: "dev.demo" }), "system");
+    assert.strictEqual(WB._jobBucket({ type: "model.download" }), "system");
+    assert.strictEqual(WB._jobBucket({ type: "cuda.install" }), "system");
+    assert.strictEqual(WB._jobBucket({ type: "transcribe.cuda.install" }), "system");
+
+    // 两条优先级：先命中特例，不能被前缀抢走
+    assert.strictEqual(
+      WB._jobBucket({ type: "subtitle.export" }),
+      "export",
+      "subtitle.export 被 subtitle 前缀抢走了"
+    );
+    assert.strictEqual(
+      WB._jobBucket({ type: "transcribe.cuda.install" }),
+      "system",
+      "transcribe.cuda.install 被 transcribe 前缀抢走了"
+    );
+    // EXPORT_PREFIXES 里的视频导出：前缀表里没有 video，只能靠这张表落「导出」
+    assert.strictEqual(
+      WB._jobBucket({ type: "video.export" }),
+      "export",
+      "video.export 没落进导出（EXPORT_PREFIXES 漏了？）"
+    );
+
     assert.strictEqual(WB._jobBucket({ kind: "download.item" }), "download", "老字段 kind 也该认");
     assert.strictEqual(WB._jobBucket(null), null, "空行不该炸");
+    assert.strictEqual(WB._jobBucket({ type: "" }), null, "空 type 不该算进任何一格");
+    // 认不出来的类型不进任何一格，但 Chips 的「全部」照样看得到它
+    assert.strictEqual(WB._jobBucket({ type: "unknown.thing" }), null);
   });
 
-  await check("状态条：只数 running/queued，且不把无关任务算进三格", () => {
+  await check("状态条：只数 running/queued，八格各算各的，单集批次整行不占格", async () => {
     const counts = WB._countJobs([
       { id: "a", type: "download.item", status: "running" },
-      { id: "b", type: "download.batch", status: "queued" },
-      { id: "c", type: "download.item", status: "succeeded" },
-      { id: "d", type: "transcribe.run", status: "running" },
-      { id: "e", type: "merge.run", status: "running" },
-      { id: "f", type: "clip.export", status: "failed" },
-      { id: "g", type: "dev.demo", status: "running" },
+      // 多集批次：父任务是这一批唯一能看总进度的行，算进「下载」
+      { id: "b", type: "download.batch", status: "queued", batch_total: 3 },
+      // 单集批次：子任务已经逐集列着，父任务再来一行就是同一集数两次，整行不算
+      { id: "c", type: "download.batch", status: "running", batch_total: 1 },
+      { id: "d", type: "download.item", status: "succeeded" },
+      { id: "e", type: "transcribe.run", status: "running" },
+      { id: "f", type: "merge.run", status: "running" },
+      { id: "g", type: "clip.export", status: "failed" },
+      { id: "h", type: "dev.demo", status: "queued" },
+      { id: "i", type: "summary.run", status: "canceled" },
     ]);
-    assert.strictEqual(counts.download, 2, "下载应是 2，实际 " + counts.download);
+
+    // 八格必须一key不差。多出个 all 就会让底栏把「全部」也拼进文案里
+    assert.deepStrictEqual(
+      Object.keys(counts).sort(),
+      ["clip", "download", "export", "merge", "subtitle", "summary", "system", "transcribe"],
+      "统计键集不是那八格：" + Object.keys(counts).join(",")
+    );
+    assert.ok(!Object.prototype.hasOwnProperty.call(counts, "all"), "统计里不该有 all 这一格");
+
+    assert.strictEqual(counts.download, 2, "下载应是 2（单集批次整行不算），实际 " + counts.download);
     assert.strictEqual(counts.transcribe, 1, "转录应是 1，实际 " + counts.transcribe);
-    assert.strictEqual(counts.export, 1, "合并算导出，应是 1，实际 " + counts.export);
+    assert.strictEqual(
+      counts.merge,
+      1,
+      "merge.run 该落「合并」这格，实际 " + counts.merge
+    );
+    assert.strictEqual(
+      counts.export,
+      0,
+      "合并不再算导出：counts.export 应为 0，实际 " + counts.export
+    );
+    assert.strictEqual(counts.system, 1, "演示任务该落「系统」，实际 " + counts.system);
+    // succeeded / failed / canceled 一条都不许算
+    assert.strictEqual(counts.summary, 0, "已取消的任务不该计数，实际 " + counts.summary);
+    assert.strictEqual(counts.clip, 0, "失败的任务不该计数，实际 " + counts.clip);
+    assert.strictEqual(counts.subtitle, 0, "没有字幕任务，实际 " + counts.subtitle);
+    assert.strictEqual(
+      counts.download + counts.transcribe + counts.subtitle + counts.summary + counts.clip + counts.export + counts.merge + counts.system,
+      5,
+      "在跑的总数应是 5（a/b/e/f/h），实际 " + JSON.stringify(counts)
+    );
+
+    // 底栏文案：全 0 时不写一排零，有数时只拼非零那几格、用「 · 」连
+    const textNode = window.document.getElementById("status-jobs-text");
+    const dotNode = window.document.getElementById("status-dot");
+    const savedJobs = WB.state.jobs;
+    try {
+      WB.state.jobs = [];
+      // 空载荷走 job.* 这条路：jobRowOf 返回 null，mergeJob 是 no-op，
+      // 于是这一步只重算文案、不往 state.jobs 里塞行
+      window.__wbEvent("job.finished", "{}");
+      await tick(20);
+      assert.strictEqual(textNode.textContent, "无进行中任务", "全 0 时底栏文案不对：" + textNode.textContent);
+      assert.strictEqual(dotNode.getAttribute("data-active"), "false", "全 0 时状态点却亮着");
+
+      WB.state.jobs = [
+        { id: "t1", type: "download.item", status: "running" },
+        { id: "t2", type: "merge.run", status: "queued" },
+        { id: "t3", type: "download.item", status: "succeeded" },
+      ];
+      window.__wbEvent("job.finished", "{}");
+      await tick(20);
+      assert.strictEqual(
+        textNode.textContent,
+        "下载 1 · 合并 1",
+        "底栏只该拼非零那几格（次序按 下载/转录/字幕/总结/切片/导出/合并/系统），实际：" + textNode.textContent
+      );
+      assert.strictEqual(dotNode.getAttribute("data-active"), "true", "有任务在跑，状态点却是暗的");
+    } finally {
+      WB.state.jobs = savedJobs;
+      window.__wbEvent("job.finished", "{}");
+      await tick(20);
+    }
   });
 
   await check("状态条：job.created 之后状态点亮起来", async () => {
@@ -3347,6 +3481,109 @@ async function main() {
       assert.notStrictEqual(WB._hasActiveJobs(), true, "任务已经结束，hasActiveJobs 还是 true");
     } finally {
       WB.rpc = realRpc;
+    }
+  });
+
+
+  // 任务中心走「格式 B」：一行先给中文任务名（.jobs-row__type），再给视频名（.jobs-row__title），
+  // 不再把英文 type 拼在标题后面。顶上那 9 个分类 Chips 是筛子，计数按「所有任务」算
+  // （注意：这跟底栏那 8 格只数 running/queued 是两个口径，别混在一条断言里）；
+  // 而且计数为 0 的分类照样能点——点进去看到的是空态，不是被禁用的按钮。
+  // mock 的 job.list 只有 3 条，覆盖不到 9 个分类，所以这一项自己喂一份夹具。
+  await check("任务中心：格式 B 显示前置类型标签与视频名称，9 个分类 Chips 可切换且零计数可点", async () => {
+    const realRpc = WB.rpc;
+    const savedJobs = WB.state.jobs;
+    const VIDEO_TITLE = "注意力机制入门 · 第 3 讲";
+    // 7 条任务铺满 8 个分类里的 7 个，故意留「总结」为 0——零计数可点那条腿靠它。
+    const fixture = [
+      { id: "jc_dl", type: "download.item", status: "running", progress: 0.4, stage: "解析直链", target_title: VIDEO_TITLE },
+      { id: "jc_tr", type: "transcribe", status: "queued", progress: 0, stage: "排队中", target_title: VIDEO_TITLE },
+      { id: "jc_sub", type: "subtitle.translate", status: "succeeded", progress: 1, stage: "完成", target_title: VIDEO_TITLE },
+      { id: "jc_clip", type: "clip.candidates", status: "succeeded", progress: 1, stage: "完成", target_title: VIDEO_TITLE },
+      { id: "jc_exp", type: "video.export", status: "failed", progress: 0.2, stage: "编码失败", target_title: VIDEO_TITLE },
+      { id: "jc_mrg", type: "merge.run", status: "succeeded", progress: 1, stage: "完成", target_title: VIDEO_TITLE },
+      // cuda.install 在生产里没有 target_title 这个键（infra/repo.py 的 _job_target_title
+      // 对它显式返回空串，调用方据此不挂键），夹具必须同形，不许比生产"更富"。
+      { id: "jc_sys", type: "cuda.install", status: "succeeded", progress: 1, stage: "完成" }
+    ];
+    WB.rpc = function (method, params, opts) {
+      if (method === "job.list") return Promise.resolve(JSON.parse(JSON.stringify(fixture)));
+      return realRpc.call(WB, method, params, opts);
+    };
+    try {
+      // 前面几项检查会留下弹窗；连关两次再开，免得读到旧 body。
+      Array.prototype.slice.call(window.document.querySelectorAll(".modal__x")).forEach((b) => b.click());
+      await tick(60);
+      Array.prototype.slice.call(window.document.querySelectorAll(".modal__x")).forEach((b) => b.click());
+      await tick(80);
+      window.document.getElementById("status-jobs").click();
+      const dialogs = [...window.document.querySelectorAll(".modal")];
+      const target = dialogs.find((d) => {
+        const head = d.querySelector(".modal__head");
+        return head && head.textContent.indexOf("任务中心") >= 0;
+      });
+      assert.ok(target, "任务中心没打开（现存弹窗 " + dialogs.length + " 个）");
+      const body = target.querySelector(".modal__body");
+      await until(() => body.querySelectorAll(".card").length >= fixture.length, "任务中心把 " + fixture.length + " 条任务都画出来");
+
+      // ① 前置那一格是中文任务名，不是裸 type。
+      const rows = [...body.querySelectorAll(".card")];
+      assert.strictEqual(rows.length, fixture.length, "任务行数不对：" + rows.length + " / " + fixture.length);
+      const dlRow = rows.find((r) => r.getAttribute("data-job-id") === "jc_dl");
+      assert.ok(dlRow, "没找到 jc_dl 那一行");
+      const typeCell = dlRow.querySelector(".jobs-row__type");
+      assert.ok(typeCell, "任务行没有 .jobs-row__type 这一格");
+      assert.ok(!typeCell.hidden, "前置标签被藏了");
+      assert.ok(typeCell.textContent.indexOf("单条下载") >= 0, "前置标签该是中文任务名「单条下载」，实际：" + typeCell.textContent);
+      assert.notStrictEqual(typeCell.textContent.trim(), "download.item", "前置标签退回了裸 type：" + typeCell.textContent);
+
+      // ② 视频名那一格写 target_title，行里不再拼「· download.item」。
+      const titleCell = dlRow.querySelector(".jobs-row__title");
+      assert.ok(titleCell, "任务行没有 .jobs-row__title 这一格");
+      assert.strictEqual(titleCell.textContent, VIDEO_TITLE, "视频名那一格不对：" + titleCell.textContent);
+      assert.ok(dlRow.textContent.indexOf("download.item") < 0, "行里还在拼裸 type：" + dlRow.textContent);
+
+      // ②b 没有 target_title 的任务（cuda.install 就是这种，后端根本不挂这个键）
+      // 必须回落到中文任务名，而不是空着或掉到 id 上。这条腿守的是
+      // fillJobRow 里 displayTitle 的 `|| label` 那一跳，别的夹具都带 target_title，覆盖不到。
+      const sysRow = rows.find((r) => r.getAttribute("data-job-id") === "jc_sys");
+      assert.ok(sysRow, "没找到 jc_sys 那一行");
+      assert.strictEqual(sysRow.querySelector(".jobs-row__title").textContent, "安装 CUDA", "没有 target_title 的任务该回落到类型名，实际：" + sysRow.querySelector(".jobs-row__title").textContent);
+
+      // ③ 9 个分类 Chips；「全部」的计数等于行数。
+      const chips = [...body.querySelectorAll("[data-job-category]")];
+      const keys = chips.map((c) => c.getAttribute("data-job-category"));
+      assert.strictEqual(chips.length, 9, "分类 Chips 该有 9 个，实际 " + chips.length + " 个：" + keys.join(","));
+      assert.deepStrictEqual(keys, ["all", "download", "transcribe", "subtitle", "summary", "clip", "export", "merge", "system"], "分类 Chips 的键或次序不对：" + keys.join(","));
+      const chipOf = (key) => chips.find((c) => c.getAttribute("data-job-category") === key);
+      const countOf = (chip) => String(((chip && chip.querySelector(".lib-chip__count")) || {}).textContent || "").trim();
+      assert.strictEqual(countOf(chipOf("all")), String(fixture.length), "「全部」的计数该是 " + fixture.length + "，实际 " + countOf(chipOf("all")));
+      // 分类计数按「所有任务」算：导出那条是 failed，照样算进「导出」。
+      assert.strictEqual(countOf(chipOf("export")), "1", "「导出」的计数不对（failed 也该算进去）：" + countOf(chipOf("export")));
+      assert.strictEqual(countOf(chipOf("system")), "1", "「系统」的计数不对：" + countOf(chipOf("system")));
+      assert.strictEqual(countOf(chipOf("summary")), "0", "夹具里没有总结任务，「总结」该是 0，实际 " + countOf(chipOf("summary")));
+
+      // ④ 点「转录」只剩转录那一行。
+      chipOf("transcribe").click();
+      await tick(120);
+      const onlyTranscribe = [...body.querySelectorAll(".card")];
+      assert.strictEqual(onlyTranscribe.length, 1, "点「转录」后该只剩 1 行，实际 " + onlyTranscribe.length + " 行");
+      assert.strictEqual(onlyTranscribe[0].getAttribute("data-job-id"), "jc_tr", "点「转录」后剩下的不是那条转录任务");
+
+      // ⑤ 零计数分类也能点，点进去是空态而不是禁用。
+      const summaryChip = chipOf("summary");
+      assert.ok(summaryChip, "没有「总结」这一格");
+      assert.notStrictEqual(summaryChip.disabled, true, "零计数的分类被禁用了，点不动");
+      summaryChip.click();
+      await tick(120);
+      assert.strictEqual(body.querySelectorAll(".card").length, 0, "点零计数的「总结」后不该还有任务行");
+      assert.ok(/还没有任务（总结）/.test(body.textContent), "零计数分类的空态文案不对：" + body.textContent.trim());
+    } finally {
+      WB.rpc = realRpc;
+      WB.state.jobs = savedJobs;
+      window.__wbEvent("job.finished", "{}");
+      Array.prototype.slice.call(window.document.querySelectorAll(".modal__x")).forEach((b) => b.click());
+      await tick(60);
     }
   });
 

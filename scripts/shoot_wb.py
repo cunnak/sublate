@@ -46,6 +46,10 @@ SHOT_SKINS: dict[str, str] = {
 }
 # 这些文件名本身就是交付名，不再加 "<skin>-" 前缀（plan 的验收清单按裸名登记）。
 BARE_NAME_PREFIXES = ("styles-",)
+# 这几张要按「皮肤 × 视口」分目录存：任务中心的图要在 2 个皮肤 × 2 个视口下各拍一遍，
+# 平铺在同一个目录里文件名会互相盖掉（同名只差 skin 前缀，视口维度直接丢失），
+# 分目录之后一眼看得出哪张是哪个组合。目录名在 run() 里由本次 --skin/--width/--height 现算。
+SHOT_SUBDIRS = ("task-center", "task-center-transcribe", "task-center-empty")
 
 SHOTS: list[tuple[str, str, str]] = [
     ("library", "#/library", ""),
@@ -690,6 +694,90 @@ SHOTS: list[tuple[str, str, str]] = [
         """,
     ),
     ("settings", "#/settings", ""),
+    # —— 任务中心：八格分类 + 前置类型标签 + 零计数可点 ——
+    # 打开入口是状态条那颗按钮（#status-jobs），不是路由；列表靠 job.list 异步填，
+    # 所以每段 action 都必须轮询等 .jobs-chips / .jobs-row 出现，不能只 sleep 一次。
+    (
+        "task-center",
+        "#/library",
+        """
+        (async () => {
+          const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+          const waitFor = async (fn, ms) => {
+            const end = Date.now() + (ms || 5000);
+            while (Date.now() < end) {
+              const v = fn();
+              if (v) return v;
+              await sleep(80);
+            }
+            return null;
+          };
+          await sleep(400);
+          const open = document.getElementById('status-jobs');
+          if (open) open.click();
+          await waitFor(() => document.querySelector('.jobs-chips'));
+          await waitFor(() => document.querySelector('.jobs-row'));
+          await sleep(250);
+        })()
+        """,
+    ),
+    (
+        "task-center-transcribe",
+        "#/library",
+        """
+        (async () => {
+          const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+          const waitFor = async (fn, ms) => {
+            const end = Date.now() + (ms || 5000);
+            while (Date.now() < end) {
+              const v = fn();
+              if (v) return v;
+              await sleep(80);
+            }
+            return null;
+          };
+          await sleep(400);
+          const open = document.getElementById('status-jobs');
+          if (open) open.click();
+          await waitFor(() => document.querySelector('.jobs-chips'));
+          await waitFor(() => document.querySelector('.jobs-row'));
+          // 切到「转录」那一格：列表要重建成只剩 1 行，等它真变窄再拍
+          const chip = document.querySelector('[data-job-category="transcribe"]');
+          if (chip) chip.click();
+          await waitFor(() => document.querySelectorAll('.jobs-list .jobs-row').length === 1);
+          await sleep(250);
+        })()
+        """,
+    ),
+    (
+        "task-center-empty",
+        "#/library",
+        """
+        (async () => {
+          const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+          const waitFor = async (fn, ms) => {
+            const end = Date.now() + (ms || 5000);
+            while (Date.now() < end) {
+              const v = fn();
+              if (v) return v;
+              await sleep(80);
+            }
+            return null;
+          };
+          await sleep(400);
+          const open = document.getElementById('status-jobs');
+          if (open) open.click();
+          await waitFor(() => document.querySelector('.jobs-chips'));
+          await waitFor(() => document.querySelector('.jobs-row'));
+          // 「总结」这一格计数为 0，但按钮照样可点（openJobsModal 从不设 disabled），
+          // 点下去要看到空态文案——这张图就是给「零计数可点」留证据的
+          const chip = document.querySelector('[data-job-category="summary"]');
+          if (chip) chip.click();
+          await waitFor(() => document.querySelector('.jobs-list .empty'));
+          await sleep(250);
+        })()
+        """,
+    ),
 ]
 
 
@@ -862,10 +950,16 @@ async def run(
             try:
                 await asyncio.sleep(0.5)
                 shot_skin = SHOT_SKINS.get(name, skin)
-                if name.startswith(BARE_NAME_PREFIXES):
-                    target = out_dir / f"{name}.png"
+                # 要按皮肤 × 视口分目录的那几张（SHOT_SUBDIRS）落到 <out>/task-list/<skin>-<WxH>/，
+                # 其余保持原来的平铺位置不动——老图路径不许变，验收清单按老路径登记过。
+                if name in SHOT_SUBDIRS:
+                    name_dir = out_dir / "task-list" / f"{shot_skin}-{width}x{height}"
                 else:
-                    target = out_dir / f"{shot_skin}-{name}.png"
+                    name_dir = out_dir
+                if name.startswith(BARE_NAME_PREFIXES):
+                    target = name_dir / f"{name}.png"
+                else:
+                    target = name_dir / f"{shot_skin}-{name}.png"
                 await shoot_one(
                     tab["webSocketDebuggerUrl"],
                     shot_skin,
