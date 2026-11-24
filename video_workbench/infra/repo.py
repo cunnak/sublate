@@ -11,6 +11,7 @@ JSON 字段一律 ``json.dumps(ensure_ascii=False)``：中文内容存成 ``\\uX
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 import uuid
 from typing import Any, Iterable, Sequence
@@ -59,6 +60,133 @@ def _merge_row(row: Any) -> dict[str, Any]:
     data["preflight"] = _loads(data.pop("preflight_json", None)) or {}
     data["fallback_used"] = bool(data.get("fallback_used"))
     return data
+
+
+def _payload_of(row: dict[str, Any]) -> dict[str, Any]:
+    """任务行上的 payload。坏 JSON 时 _loads 会原样返回字符串，这里统一成 dict。"""
+    payload = row.get("payload")
+    return payload if isinstance(payload, dict) else {}
+
+
+def _as_int(value: Any) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return 0
+
+
+#: target_title 直接读 wb_project.title 的那些类型。
+#:
+#: **这是这件事唯一的名单**：job_get 与 job_list 都走 _decorate_jobs，想改
+#: "哪些任务显示项目名"只能改这一处。漏掉一个类型不会报错，只会让那条任务在
+#: 任务列表里剩一个裸 job_xxxxxxxx——用户认不出它对应哪条片子。
+_PROJECT_TITLE_JOB_TYPES: frozenset[str] = frozenset(
+    {
+        "transcribe",
+        "subtitle.optimize",
+        "subtitle.translate",
+        "summary.run",
+        "clip.analyze",
+        "clip.focus",
+        "clip.copy",
+        "clip.export",
+        "clip.deliver",
+        "video.export",
+    }
+)
+
+#: 合并任务后缀的分隔符（成片.mp4 · 3 段）。
+_JOB_COUNT_SEP = " · "
+
+
+def _job_target_title(row: dict[str, Any], project_titles: dict[str, str]) -> str:
+    """算「这条任务动的是谁」。算不出来返回空串，调用方据此**不挂这个键**。
+
+    为什么用空串而不是 None：契约是"取不到就不出现这个键"。挂一个空值会让
+    "target_title" in row 恒真，于是"把装饰删掉"这件事在测试里永远验不红。
+    """
+    job_type = str(row.get("type") or "")
+    payload = _payload_of(row)
+
+    if job_type in _PROJECT_TITLE_JOB_TYPES:
+        # 项目名**从行上的 project_id 列读**，不从 payload 读：payload 里那个
+        # project_id 是提交方自己塞的，跟库里这条外键不一定同源。
+        pid = str(row.get("project_id") or "")
+        return project_titles.get(pid, "") if pid else ""
+
+    if job_type == "download.batch":
+        # 批量下载没有项目行，整批的"目标"就是合集名；没有合集名才退到单集标题。
+        return str(payload.get("collection_title") or payload.get("title") or "")
+
+    if job_type == "download.item":
+        # 子任务的标题在 payload["item"] 里（batch_worker 拼的是 {**shared, "item": item}）；
+        # 非批量的调用方可能直接放在顶层，两条都认。
+        item = payload.get("item")
+        item = item if isinstance(item, dict) else {}
+        title = str(item.get("title") or payload.get("title") or "").strip()
+        part = str(item.get("part_title") or payload.get("part_title") or "").strip()
+        if title and part and part != title:
+            # 与 core.resolver.Item.display_title / core.layout.source_stem 同一条
+            # 规则：多 P 就是「主标题 - 分P名」。界面上看到什么，任务列表里也该是
+            # 什么，不要再发明第二种拼接方式。
+            return f"{title} - {part}"
+        return title or part
+
+    if job_type == "summary.collection":
+        # 合集总结的 project_id 显式是 None（col_xxx 不是项目行，塞进去会撞外键），
+        # 所以这里只能读 payload——读 project_id 会恒空。
+        return str(payload.get("collection") or "")
+
+    if job_type == "merge.run":
+        dest = str(payload.get("dest") or "")
+        name = os.path.basename(dest) if dest else ""
+        items = payload.get("items")
+        count = len(items) if isinstance(items, list) else 0
+        if name and count:
+            return name + _JOB_COUNT_SEP + f"{count} 段"
+        return name
+
+    if job_type == "model.download":
+        return str(payload.get("name") or "")
+
+    # cuda.install / dev.demo 之类没有"目标"这个概念：宁可不挂键，也不编一个。
+    return ""
+
+
+def _job_batch_total(row: dict[str, Any]) -> int:
+    """download.batch 的总集数。只对这个类型有意义，其他类型返回 0。"""
+    if str(row.get("type") or "") != "download.batch":
+        return 0
+    payload = _payload_of(row)
+    total = _as_int(payload.get("page_count"))
+    if total:
+        return total
+    items = payload.get("items")
+    return len(items) if isinstance(items, list) else 0
+
+
+def _decorate_job(row: dict[str, Any], project_titles: dict[str, str]) -> dict[str, Any]:
+    """给一条任务行补上给人看的字段。**不写库、不改 schema**。
+
+    装饰只活在内存里的返回值上：库里 wb_job 一列都不加，取不到就整个键不出现。
+    这样"任务列表能不能显示片名"永远由这一处决定，不依赖历史数据有没有回填。
+    """
+    title = _job_target_title(row, project_titles)
+    if title:
+        row["target_title"] = title
+    total = _job_batch_total(row)
+    if total:
+        row["batch_total"] = total
+    return row
+
+
+def _decorate_jobs(
+    rows: list[dict[str, Any]], project_titles: dict[str, str]
+) -> list[dict[str, Any]]:
+    """批量装饰。project_titles 由调用方一次查好，这里不做 N+1。"""
+    for row in rows:
+        _decorate_job(row, project_titles)
+    return rows
 
 
 # 排序白名单。**必须是模块级常量**：SQL 的 ORDER BY 只能拼白名单里的字面量，
@@ -211,12 +339,28 @@ class Repo:
         )
         return self.job_get(job_id) or {}
 
+    def _project_titles(self, rows: Sequence[dict[str, Any]]) -> dict[str, str]:
+        """一次查回这些任务行引用的项目标题。
+
+        job_list 一次最多 100 行，逐行查会变成 100 条 SQL；这里合成一条 IN 查询。
+        空 project_id 先剔掉——IN (NULL) 永远匹配不到东西，混进去只是噪音。
+        """
+        wanted = list(
+            dict.fromkeys(str(row["project_id"]) for row in rows if row.get("project_id"))
+        )
+        if not wanted:
+            return {}
+        marks = ",".join("?" for _ in wanted)
+        found = self._all(f"SELECT id, title FROM wb_project WHERE id IN ({marks})", wanted)
+        return {str(row["id"]): str(row.get("title") or "") for row in found}
+
     def job_get(self, job_id: str) -> dict[str, Any] | None:
         row = self._one("SELECT * FROM wb_job WHERE id=?", (job_id,))
         if row:
             row["payload"] = _loads(row.pop("payload_json", None))
             row["result"] = _loads(row.pop("result_json", None))
             row["cancel_requested"] = bool(row.get("cancel_requested"))
+            _decorate_jobs([row], self._project_titles([row]))
         return row
 
     def job_update(self, job_id: str, **fields: Any) -> None:
@@ -287,6 +431,7 @@ class Repo:
             row["payload"] = _loads(row.pop("payload_json", None))
             row["result"] = _loads(row.pop("result_json", None))
             row["cancel_requested"] = bool(row.get("cancel_requested"))
+        _decorate_jobs(rows, self._project_titles(rows))
         return rows
 
     def job_mark_interrupted(self) -> int:

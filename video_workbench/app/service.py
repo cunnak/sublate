@@ -1249,7 +1249,7 @@ class WorkbenchService:
             "info": self.app_info(),
             "settings": self.cfg.public_view(),
             "library": self.library_list("", 50, 0),
-            "jobs": self.jobs.list(limit=20),
+            "jobs": self.jobs.list(limit=100),
             "styles": self.style_list(),
         }
 
@@ -2170,7 +2170,12 @@ class WorkbenchService:
     # ------------------------------------------------------- 任务
 
     def job_list(self) -> list[dict[str, Any]]:
-        return self.jobs.list(limit=50)
+        # 任务中心一屏要看的是"最近干了什么"。批量下载一次能生出几十条子任务，
+        # 50 条不到一天就被翻过去，用户会以为更早的任务丢了。100 条是上限：
+        # wb_job 每行只有几百字节，一次 100 行仍然是一次索引扫描。
+        # app_bootstrap 的首屏摘要同样走 100：状态条只数内存里那份 jobs，
+        # 首屏若只给 20 条，排在第 21 位之后的长任务会让底栏误报「无进行中任务」。
+        return self.jobs.list(limit=100)
 
     def job_get(self, id: str) -> dict[str, Any]:
         return self.jobs.get(id)
