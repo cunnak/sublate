@@ -30,8 +30,30 @@
     resolution: null,
     picked: {},
     busy: false,
-    error: ""
+    error: "",
+
+    // —— 处理模式（P2-01）——
+    // modes / modules / roles 全部来自 task_mode.list 的载荷，不在前端抄第二份
+    // MODULE_SPECS：抄一份就一定会两边漂（后端加个模块，前端静默看不见）。
+    modeId: "",
+    modes: [],
+    modules: [],
+    roles: [],
+    steps: [],
+    editorOpen: false,
+    modeDirty: false,
+    modesLoading: false,
+    // 待合并片段清单：只存 path + 展示名，真正的合并由后端做。
+    mergeSegments: [],
+    mergeTitle: "",
+    mergeMode: "quick",
+    mergePendingId: "",
+    pendingMerges: []
   };
+
+  // render() 里建出来的宿主节点。页面没挂到 document 之前 getElementById 找不到，
+  // 所以刷新区一律先认这里的引用，再退回 id。
+  var refs = { modeField: null, modeEditor: null, mergeCard: null, resultBox: null };
 
   function render() {
     var page = ui.h("section", { class: "page" });
@@ -68,6 +90,11 @@
       state.quality = quality.value;
     });
 
+    // 处理模式是这块页面里唯一会长出子结构的地方：主行三件套 + 可折叠的编排面板。
+    // 两个宿主都先建出来交给下面 refreshModeUI 填，避免 render 里写一大坨条件分支。
+    var modeField = ui.h("div", { class: "field", id: "newtask-mode-field" });
+    var modeEditor = ui.h("div", { class: "nt-mode-editor", id: "newtask-mode-editor" });
+
     page.appendChild(
       ui.h("div", { class: "card" }, [
         ui.h("div", { class: "card__head" }, [ui.h("h3", { class: "card__title", text: "链接" })]),
@@ -90,21 +117,29 @@
               quality,
               ui.h("span", { class: "field__help", text: "1080P 默认锁 H.264：剪辑软件对 HEVC 支持参差。" })
             ]),
-            ui.h("div", { class: "field" }, [
-              ui.h("label", { class: "field__label", text: "处理模式" }),
-              ui.h("select", { class: "select", disabled: true }, [
-                ui.h("option", { text: "完整处理（下载 → 转录 → 总结）——P2 开放" })
-              ]),
-              ui.h("span", { class: "field__help", text: "只跑下载也能用；后续阶段会接着同一个项目走。" })
-            ])
-          ])
+            modeField
+          ]),
+          modeEditor
         ])
       ])
     );
 
+    // 待合并片段清单：只有第 1 步是「合并片段」或后端真有 pending 时才长出来，
+    // 所以先建宿主、由 paintMergeCard 决定里面有没有东西。
+    var mergeCardHost = ui.h("div", { id: "newtask-merge-card" });
+    page.appendChild(mergeCardHost);
+
     var resultBox = ui.h("div", { id: "newtask-result" });
     page.appendChild(resultBox);
+
+    refs.modeField = modeField;
+    refs.modeEditor = modeEditor;
+    refs.mergeCard = mergeCardHost;
+    refs.resultBox = resultBox;
+
     paintResult(resultBox);
+    refreshModeUI();
+    loadModes();
 
     // P1-08：最近的下载批次。放这里而不是素材库，是因为"下载失败"这件事
     // 发生在新任务页——用户刚点完开始，回头就能看见哪一集挂了、怎么换后端重试。
@@ -134,6 +169,666 @@
       offJobFinished();
       offJobFinished = null;
     }
+    refs.modeField = refs.modeEditor = refs.mergeCard = refs.resultBox = null;
+  }
+
+  // -------------------------------------------------------------- 处理模式（P2-01）
+
+  // 模块目录 / 模式清单全部来自 task_mode.list 的载荷，前端不抄第二份 MODULE_SPECS。
+  // 抄一份就一定会两边漂：后端加个模块，前端静默看不见。
+  var modeError = "";
+
+  var STEP_HINTS = {
+    "merge.run": "先导入/确认待合成片段，合并成片作为下一步依据",
+    "subtitle.optimize": "跑完自动应用落库并保留回滚快照",
+    "clip.analyze": "依赖内容总结，自动结合总结大纲挑切片"
+  };
+
+  function moduleMeta(name) {
+    var list = state.modules || [];
+    for (var i = 0; i < list.length; i++) {
+      if (list[i] && list[i].module === name) return list[i];
+    }
+    return null;
+  }
+
+  function moduleLabel(name) {
+    var meta = moduleMeta(name);
+    return (meta && meta.label) || String(name || "");
+  }
+
+  function currentMode() {
+    var list = state.modes || [];
+    for (var i = 0; i < list.length; i++) {
+      if (String(list[i].id || "") === String(state.modeId || "")) return list[i];
+    }
+    return null;
+  }
+
+  function cloneSteps(steps) {
+    return (steps || []).map(function (step) {
+      var params = {};
+      var src = (step && step.params) || {};
+      Object.keys(src).forEach(function (key) { params[key] = src[key]; });
+      return { module: String((step && step.module) || ""), params: params };
+    });
+  }
+
+  function defaultParams(name) {
+    var meta = moduleMeta(name) || {};
+    var params = meta.params || {};
+    var out = {};
+    Object.keys(params).forEach(function (key) {
+      var spec = params[key] || {};
+      out[key] = spec.default == null ? "" : spec.default;
+    });
+    return out;
+  }
+
+  function stepParam(step, key, spec) {
+    var value = step && step.params ? step.params[key] : null;
+    if (value == null) value = spec && spec.default != null ? spec.default : "";
+    return String(value);
+  }
+
+  function applyModePayload(data, fallbackId) {
+    data = data || {};
+    if (Array.isArray(data.modes)) state.modes = data.modes;
+    if (Array.isArray(data.modules)) state.modules = data.modules;
+    if (Array.isArray(data.roles)) state.roles = data.roles;
+    var wanted = String(data.active_id || fallbackId || state.modeId || "");
+    var mode = null;
+    (state.modes || []).forEach(function (item) {
+      if (!mode && String(item.id || "") === wanted) mode = item;
+    });
+    if (!mode) mode = state.modes[0] || null;
+    state.modeId = mode ? String(mode.id || "") : "";
+    state.steps = mode ? cloneSteps(mode.steps) : [];
+    state.modeDirty = false;
+    modeError = "";
+  }
+
+  function applyPending(data) {
+    var items = (data && (data.items || data.pending)) || [];
+    state.pendingMerges = items;
+    if (!items.length) return;
+    var first = items[0] || {};
+    var pid = String(first.id || "");
+    if (!pid || pid === state.mergePendingId) return;
+    state.mergePendingId = pid;
+    state.mergeSegments = (first.segments || []).map(function (seg) {
+      return { path: String(seg.path || ""), title: String(seg.title || seg.path || "") };
+    }).filter(function (seg) { return seg.path; });
+    if (first.mode) state.mergeMode = String(first.mode);
+  }
+
+  function loadModes() {
+    state.modesLoading = true;
+    refreshModeUI();
+    var listP = WB.rpc("task_mode.list", {}, { silent: true });
+    var pendingP = WB.rpc("task_mode.pending_merges", {}, { silent: true }).catch(function () { return null; });
+    return Promise.all([listP, pendingP]).then(function (out) {
+      state.modesLoading = false;
+      applyModePayload(out[0] || {});
+      applyPending(out[1]);
+      refreshModeUI();
+      paintMergeCard();
+    }).catch(function (err) {
+      state.modesLoading = false;
+      state.modes = [];
+      state.modules = [];
+      state.roles = [];
+      state.steps = [];
+      modeError = (err && err.message) || "处理模式读取失败";
+      refreshModeUI();
+    });
+  }
+
+  function refreshModeUI() {
+    paintModeField();
+    paintModeEditor();
+    paintMergeCard();
+    paintResult();
+  }
+
+  function modeSummary() {
+    if (!state.steps.length) return "仅获取源视频入库，不自动执行后续模块。";
+    var parts = state.steps.map(function (step, index) {
+      var label = moduleLabel(step.module);
+      if (step.module === "merge.run") label += "（手动确认）";
+      return (index + 1) + ". " + label;
+    });
+    return "执行顺序：" + parts.join(" → ");
+  }
+
+  function paintModeField() {
+    var host = refs.modeField || document.getElementById("newtask-mode-field");
+    if (!host) return;
+    host.textContent = "";
+    host.appendChild(ui.h("label", { class: "field__label", for: "newtask-mode-select", text: "处理模式" }));
+
+    var row = ui.h("div", { class: "field__row" });
+    var select = ui.h("select", { class: "select", id: "newtask-mode-select" });
+    if (state.modesLoading) {
+      select.appendChild(ui.h("option", { value: "", text: "正在读取处理模式…" }));
+      select.disabled = true;
+    } else if (!state.modes.length) {
+      select.appendChild(ui.h("option", { value: "", text: modeError ? "处理模式读取失败" : "没有可用的处理模式" }));
+      select.disabled = true;
+    } else {
+      state.modes.forEach(function (mode) {
+        select.appendChild(ui.h("option", {
+          value: String(mode.id || ""),
+          text: String(mode.name || mode.id || "") + (mode.builtin ? "（内置）" : ""),
+          selected: String(mode.id || "") === String(state.modeId || "") ? "selected" : null
+        }));
+      });
+      select.addEventListener("change", function () { selectMode(select.value); });
+    }
+    row.appendChild(select);
+
+    row.appendChild(ui.h("button", {
+      class: "btn",
+      type: "button",
+      id: "newtask-mode-toggle",
+      text: state.editorOpen ? "收起配置" : "配置模式",
+      disabled: state.modes.length ? null : "disabled",
+      onclick: function () {
+        state.editorOpen = !state.editorOpen;
+        refreshModeUI();
+      }
+    }));
+    row.appendChild(ui.h("button", {
+      class: "btn btn--ghost",
+      type: "button",
+      id: "newtask-mode-saveas",
+      text: "另存为",
+      disabled: state.steps.length ? null : "disabled",
+      onclick: saveAsMode
+    }));
+    var mode = currentMode();
+    row.appendChild(ui.h("button", {
+      class: "btn btn--ghost",
+      type: "button",
+      id: "newtask-mode-delete",
+      text: "删除",
+      disabled: mode && !mode.builtin ? null : "disabled",
+      onclick: deleteMode
+    }));
+    host.appendChild(row);
+    host.appendChild(ui.h("span", { class: "field__help", id: "newtask-mode-summary", text: modeSummary() }));
+    if (modeError) {
+      host.appendChild(ui.h("span", {
+        class: "field__help",
+        text: modeError + "（点此重试）",
+        style: "cursor:pointer",
+        onclick: loadModes
+      }));
+    }
+  }
+
+  function paintModeEditor() {
+    var host = refs.modeEditor || document.getElementById("newtask-mode-editor");
+    if (!host) return;
+    host.textContent = "";
+    if (!state.editorOpen) return;
+
+    var upper = ui.h("div", { class: "nt-mode__steps" });
+    upper.appendChild(ui.h("strong", { text: "已启用模块（按自上而下顺序执行）" }));
+    upper.appendChild(ui.h("span", { class: "field__help", text: "切片候选依赖内容总结；字幕/总结模块依赖语音转录" }));
+    if (!state.steps.length) {
+      upper.appendChild(ui.h("p", { class: "field__help", text: "当前未启用后续模块（仅下载或导入源视频）。可从下方点击添加模块。" }));
+    }
+    state.steps.forEach(function (step, index) {
+      var meta = moduleMeta(step.module) || {};
+      var control = ui.h("span", { class: "styles__card-control row" });
+      var params = meta.params || {};
+      Object.keys(params).forEach(function (key) {
+        var spec = params[key] || {};
+        var sel = ui.h("select", { class: "select" });
+        // 角色型参数的真源是 task_mode.list 的 roles（后端 rolesPayload），
+        // 模块目录里只给 kind:"role" 不给 options —— 照 spec.options 渲染会得到一个空下拉。
+        var options = spec.options || [];
+        if (spec.kind === "role") {
+          options = [{ value: "", label: "角色：跟随设置默认" }].concat((state.roles || []).map(function (role) {
+            return { value: String(role.key || ""), label: String(role.name || role.key || "") };
+          }));
+        }
+        options.forEach(function (opt) {
+          var value = String(opt.value == null ? "" : opt.value);
+          sel.appendChild(ui.h("option", {
+            value: value,
+            text: String(opt.label || opt.value || ""),
+            selected: value === stepParam(step, key, spec) ? "selected" : null
+          }));
+        });
+        sel.addEventListener("change", function () {
+          step.params = step.params || {};
+          step.params[key] = sel.value;
+          state.modeDirty = true;
+          if (step.module === "merge.run" && key === "mode") {
+            state.mergeMode = sel.value;
+            paintMergeCard();
+          }
+        });
+        control.appendChild(sel);
+      });
+      control.appendChild(ui.h("button", {
+        class: "btn btn--ghost nt-step__up",
+        type: "button",
+        text: "上移",
+        disabled: canMoveStep(state.steps, index, -1) ? null : "disabled",
+        onclick: function () { moveStep(index, -1); }
+      }));
+      control.appendChild(ui.h("button", {
+        class: "btn btn--ghost nt-step__down",
+        type: "button",
+        text: "下移",
+        disabled: canMoveStep(state.steps, index, 1) ? null : "disabled",
+        onclick: function () { moveStep(index, 1); }
+      }));
+      control.appendChild(ui.h("button", {
+        class: "btn btn--ghost nt-step__remove",
+        type: "button",
+        text: "移除",
+        onclick: function () { removeStep(index); }
+      }));
+
+      var card = ui.h("div", { class: "styles__card nt-mode__step" }, [
+        ui.h("span", { class: "styles__card-text" }, [
+          ui.h("span", {
+            class: "styles__card-title",
+            text: (index + 1) + ". " + moduleLabel(step.module) + (step.module === "merge.run" ? "（手动确认节点）" : "")
+          }),
+          ui.h("span", { class: "styles__card-hint", text: STEP_HINTS[step.module] || "" })
+        ]),
+        control
+      ]);
+      card.setAttribute("data-step-module", step.module);
+      upper.appendChild(card);
+    });
+    host.appendChild(upper);
+
+    var pool = ui.h("div", { class: "nt-mode__pool" });
+    pool.appendChild(ui.h("strong", { text: "点击添加模块" }));
+    (state.modules || []).forEach(function (item) {
+      var name = String(item.module || "");
+      var used = state.steps.some(function (step) { return step.module === name; });
+      if (used) return;
+      pool.appendChild(ui.h("button", {
+        class: "btn btn--ghost nt-pool__add",
+        type: "button",
+        "data-add-module": name,
+        text: "+ " + moduleLabel(name),
+        onclick: function () { addModule(name); }
+      }));
+    });
+    host.appendChild(pool);
+
+    var foot = ui.h("div", { class: "nt-mode__foot row" });
+    var mode = currentMode();
+    if (mode && !mode.builtin) {
+      foot.appendChild(ui.h("button", {
+        class: "btn btn--primary",
+        type: "button",
+        id: "newtask-mode-save",
+        text: "保存当前模式",
+        onclick: function () { saveMode(state.modeId, mode.name || ""); }
+      }));
+      foot.appendChild(ui.h("button", {
+        class: "btn",
+        type: "button",
+        id: "newtask-mode-rename",
+        text: "重命名",
+        onclick: renameMode
+      }));
+    }
+    foot.appendChild(ui.h("button", {
+      class: "btn",
+      type: "button",
+      id: "newtask-mode-saveas-inline",
+      text: "另存为新模式",
+      disabled: state.steps.length ? null : "disabled",
+      onclick: saveAsMode
+    }));
+    foot.appendChild(ui.h("button", {
+      class: "btn btn--ghost",
+      type: "button",
+      id: "newtask-mode-reset",
+      text: "恢复当前模式默认",
+      disabled: mode ? null : "disabled",
+      onclick: resetMode
+    }));
+    if (state.modeDirty) foot.appendChild(ui.h("span", { class: "field__help", text: "有未保存的改动" }));
+    host.appendChild(foot);
+  }
+
+  // 与后端 validate_steps 的硬依赖同一份口径（只挡一步相邻交换，必要时靠上/下移多次）。
+  function canMoveStep(steps, idx, dir) {
+    if (!steps || idx < 0 || idx >= steps.length) return false;
+    var target = idx + dir;
+    if (target < 0 || target >= steps.length) return false;
+    var moving = steps[idx] || {};
+    var other = steps[target] || {};
+    var movingMeta = moduleMeta(moving.module) || {};
+    var otherMeta = moduleMeta(other.module) || {};
+    if (dir < 0) {
+      // 上移：正在移动的模块不能依赖被越过的模块
+      return (movingMeta.requires || []).indexOf(other.module) < 0;
+    }
+    // 下移：被越过的模块不能依赖正在移动的模块
+    return (otherMeta.requires || []).indexOf(moving.module) < 0;
+  }
+
+  function moveStep(index, dir) {
+    var target = index + dir;
+    if (!canMoveStep(state.steps, index, dir)) return;
+    var steps = state.steps.slice();
+    var tmp = steps[index];
+    steps[index] = steps[target];
+    steps[target] = tmp;
+    state.steps = steps;
+    state.modeDirty = true;
+    refreshModeUI();
+  }
+
+  function anchorIndex(steps) {
+    var at = 0;
+    (steps || []).forEach(function (step, index) {
+      if (step.module === "merge.run") at = index + 1;
+    });
+    return at;
+  }
+
+  function missingRequires(steps, name) {
+    var out = [];
+    function walk(mod) {
+      var meta = moduleMeta(mod) || {};
+      (meta.requires || []).forEach(function (dep) {
+        walk(dep);
+        var present = (steps || []).some(function (step) { return step.module === dep; });
+        if (!present && out.indexOf(dep) < 0) out.push(dep);
+      });
+    }
+    walk(name);
+    return out;
+  }
+
+  function addModule(name) {
+    if (!name) return;
+    if (state.steps.some(function (step) { return step.module === name; })) return;
+    var steps = cloneSteps(state.steps);
+    var added = [];
+    if (name === "merge.run") {
+      steps.unshift({ module: "merge.run", params: { mode: state.mergeMode || "quick" } });
+    } else {
+      var insertAt = anchorIndex(steps);
+      missingRequires(steps, name).forEach(function (dep) {
+        steps.splice(insertAt, 0, { module: dep, params: defaultParams(dep) });
+        insertAt += 1;
+        added.push(dep);
+      });
+      steps.push({ module: name, params: defaultParams(name) });
+    }
+    state.steps = steps;
+    state.modeDirty = true;
+    refreshModeUI();
+    if (added.length) {
+      ui.toast("已自动补齐前置模块：" + added.map(function (dep) { return moduleLabel(dep); }).join(" → "), "info");
+    }
+  }
+
+  function removeStep(index) {
+    var removed = state.steps[index];
+    if (!removed) return;
+    var gone = [removed.module];
+    var keep = state.steps.filter(function (_, i) { return i !== index; });
+    var changed = true;
+    while (changed) {
+      changed = false;
+      keep = keep.filter(function (step) {
+        var meta = moduleMeta(step.module) || {};
+        var missing = (meta.requires || []).filter(function (dep) { return gone.indexOf(dep) >= 0; });
+        if (!missing.length) return true;
+        gone.push(step.module);
+        changed = true;
+        return false;
+      });
+    }
+    state.steps = keep;
+    state.modeDirty = true;
+    refreshModeUI();
+    if (gone.length > 1) {
+      ui.toast("已同步移除依赖它的下游模块：" + gone.slice(1).map(function (name) { return moduleLabel(name); }).join("、"), "info");
+    }
+  }
+
+  function selectMode(id) {
+    var wanted = String(id || "");
+    state.modeId = wanted;
+    return WB.rpc("task_mode.select", { mode_id: wanted }, { silent: true })
+      .then(function (data) { applyModePayload(data || {}, wanted); refreshModeUI(); })
+      .catch(function (err) {
+        ui.toast((err && err.message) || "切换处理模式失败", "error");
+        refreshModeUI();
+      });
+  }
+
+  function saveMode(id, name) {
+    return WB.rpc("task_mode.save", {
+      id: String(id || ""),
+      name: String(name || ""),
+      steps: cloneSteps(state.steps)
+    }, { silent: true }).then(function (data) {
+      applyModePayload(data || {});
+      refreshModeUI();
+      var saved = (data && data.mode) || null;
+      ui.toast("已保存处理模式：" + ((saved && saved.name) || name || ""), "success");
+      return data;
+    }).catch(function (err) {
+      ui.toast((err && err.message) || "保存处理模式失败", "error");
+      return null;
+    });
+  }
+
+  function saveAsMode() {
+    if (!state.steps.length) return;
+    var mode = currentMode();
+    ui.prompt({
+      title: "另存为处理模式",
+      label: "模式名称",
+      value: (mode && mode.name) || "",
+      placeholder: "例如：我的口播精修流程",
+      confirmText: "保存"
+    }).then(function (name) {
+      if (name === null) return null;
+      return saveMode("", name);
+    });
+  }
+
+  function renameMode() {
+    var mode = currentMode();
+    if (!mode) return;
+    ui.prompt({
+      title: "重命名处理模式",
+      label: "新名称",
+      value: mode.name || "",
+      confirmText: "保存"
+    }).then(function (name) {
+      if (name === null) return null;
+      return saveMode(mode.id, name);
+    });
+  }
+
+  function deleteMode() {
+    var mode = currentMode();
+    if (!mode || mode.builtin) return;
+    ui.confirm("删除处理模式", "删除「" + (mode.name || mode.id) + "」？已提交的任务不受影响，但之后不能再选它。", {
+      confirmText: "删除",
+      danger: true
+    }).then(function (yes) {
+      if (!yes) return null;
+      return WB.rpc("task_mode.delete", { id: mode.id }, { silent: true }).then(function (data) {
+        applyModePayload(data || {});
+        refreshModeUI();
+        ui.toast("已删除处理模式：" + (mode.name || mode.id), "success");
+      }).catch(function (err) {
+        ui.toast((err && err.message) || "删除处理模式失败", "error");
+      });
+    });
+  }
+
+  function resetMode() {
+    var mode = currentMode();
+    if (!mode) return;
+    state.steps = cloneSteps(mode.steps);
+    state.modeDirty = false;
+    refreshModeUI();
+    ui.toast("已恢复「" + (mode.name || "") + "」的默认步骤", "info");
+  }
+
+  // ---------------------------------------------------------- 待合并片段清单
+
+  function basename(path) {
+    var text = String(path || "");
+    var parts = text.split(/[\\/]/);
+    return parts[parts.length - 1] || text;
+  }
+
+  function addMergePaths(paths) {
+    var added = 0;
+    (paths || []).forEach(function (path) {
+      var clean = String(path || "").trim();
+      if (!clean) return;
+      var exists = state.mergeSegments.some(function (seg) { return seg.path === clean; });
+      if (exists) return;
+      state.mergeSegments.push({ path: clean, title: basename(clean) });
+      added += 1;
+    });
+    return added;
+  }
+
+  function moveSegment(index, dir) {
+    var target = index + dir;
+    if (target < 0 || target >= state.mergeSegments.length) return;
+    var segs = state.mergeSegments.slice();
+    var tmp = segs[index];
+    segs[index] = segs[target];
+    segs[target] = tmp;
+    state.mergeSegments = segs;
+    paintMergeCard();
+  }
+
+  function paintMergeCard() {
+    var host = refs.mergeCard || document.getElementById("newtask-merge-card");
+    if (!host) return;
+    host.textContent = "";
+    var step1 = state.steps[0];
+    var isMerge = !!(step1 && step1.module === "merge.run");
+    if (!isMerge && !state.pendingMerges.length) return;
+    if (isMerge && step1.params && step1.params.mode) state.mergeMode = String(step1.params.mode);
+
+    var head = ui.h("div", { class: "card__head" }, [
+      ui.h("h3", { class: "card__title", text: "待合并片段清单（手动确认后合并，成片作为下一步执行依据）" }),
+      ui.h("span", { class: "pill", text: "已选 " + state.mergeSegments.length + " 段" })
+    ]);
+
+    var titleInput = ui.h("input", {
+      class: "input",
+      id: "newtask-merge-title",
+      placeholder: "合并后的新项目标题（可选，留空自动生成）",
+      value: state.mergeTitle || ""
+    });
+    titleInput.addEventListener("input", function () { state.mergeTitle = titleInput.value; });
+
+    var modeSel = ui.h("select", { class: "select", id: "newtask-merge-mode" }, [
+      ui.h("option", { value: "quick", text: "快速拼接", selected: state.mergeMode === "precise" ? null : "selected" }),
+      ui.h("option", { value: "precise", text: "精确重编码", selected: state.mergeMode === "precise" ? "selected" : null })
+    ]);
+    modeSel.addEventListener("change", function () {
+      state.mergeMode = modeSel.value;
+      if (isMerge) {
+        step1.params = step1.params || {};
+        step1.params.mode = modeSel.value;
+        state.modeDirty = true;
+        paintModeEditor();
+      }
+    });
+
+    var tools = ui.h("div", { class: "row", style: "gap:8px;align-items:center" }, [
+      ui.h("button", {
+        class: "btn",
+        type: "button",
+        id: "newtask-merge-add-local",
+        text: "添加本地片段",
+        onclick: function () {
+          WB.rpc("fs.pick", { kind: "files" }, { silent: true }).then(function (data) {
+            var picked = (data && data.path) || "";
+            if (!picked) return;
+            var count = addMergePaths(String(picked).split("|"));
+            paintMergeCard();
+            if (count) ui.toast("已加入待合并片段：" + count + " 段", "info");
+          }).catch(function (err) {
+            ui.toast((err && err.message) || "选择文件失败", "error");
+          });
+        }
+      }),
+      titleInput,
+      modeSel
+    ]);
+
+    var list = ui.h("div", { class: "nt-merge__list" });
+    state.mergeSegments.forEach(function (seg, index) {
+      list.appendChild(ui.h("div", { class: "nt-merge__row" }, [
+        ui.h("span", { class: "nt-merge__no", text: String(index + 1) }),
+        ui.h("span", { class: "truncate", text: seg.title || seg.path, title: seg.path }),
+        ui.h("button", { class: "btn btn--ghost", type: "button", text: "上移", disabled: index ? null : "disabled", onclick: function () { moveSegment(index, -1); } }),
+        ui.h("button", { class: "btn btn--ghost", type: "button", text: "下移", disabled: index < state.mergeSegments.length - 1 ? null : "disabled", onclick: function () { moveSegment(index, 1); } }),
+        ui.h("button", { class: "btn btn--ghost", type: "button", text: "移除", onclick: function () {
+          state.mergeSegments.splice(index, 1);
+          paintMergeCard();
+        } })
+      ]));
+    });
+    if (!state.mergeSegments.length) {
+      list.appendChild(ui.h("p", { class: "field__help", text: "还没有片段。点「添加本地片段」挑几段视频，或在上面导入/下载后回到这里确认。" }));
+    }
+
+    var confirmBtn = ui.h("button", {
+      class: "btn btn--primary",
+      type: "button",
+      id: "newtask-merge-confirm",
+      text: "开始合并并执行后续任务（" + state.mergeSegments.length + " 段）",
+      disabled: state.mergeSegments.length >= 2 ? null : "disabled",
+      onclick: confirmMerge
+    });
+
+    host.appendChild(ui.h("div", { class: "card" }, [
+      head,
+      ui.h("div", { class: "card__body col", style: "gap:12px" }, [tools, list, ui.h("div", { class: "row" }, [confirmBtn])])
+    ]));
+  }
+
+  function confirmMerge() {
+    if (state.mergeSegments.length < 2) return;
+    var post = state.steps.filter(function (step) { return step.module !== "merge.run"; });
+    WB.rpc("task_mode.confirm_merge", {
+      pending_id: state.mergePendingId || "",
+      paths: state.mergeSegments.map(function (seg) { return seg.path; }),
+      mode: state.mergeMode || "quick",
+      title: state.mergeTitle || "",
+      post_steps: cloneSteps(post)
+    }, { silent: true }).then(function (data) {
+      var jobId = (data && data.job && data.job.id) || "";
+      state.mergeSegments = [];
+      state.mergeTitle = "";
+      state.mergePendingId = "";
+      state.pendingMerges = [];
+      paintMergeCard();
+      ui.toast("已开始合并" + (jobId ? "：" + jobId : "") + "，完成后会自动执行后续模块", "success");
+    }).catch(function (err) {
+      ui.toast((err && err.message) || "合并启动失败", "error");
+    });
   }
 
   // -------------------------------------------------------------- 最近下载（P1-08）
@@ -406,7 +1101,9 @@
     var bar = ui.h("div", { class: "nt-bar" }, [
       ui.h("button", {
         class: "btn btn--primary",
-        text: "开始下载" + (chosen.length ? "（" + chosen.length + " 集）" : ""),
+        text: state.steps.length
+          ? "开始下载并按模式处理" + (chosen.length ? "（" + chosen.length + " 集）" : "")
+          : "开始下载" + (chosen.length ? "（" + chosen.length + " 集）" : ""),
         disabled: chosen.length ? null : "disabled",
         onclick: function () { start(items, keys); }
       }),
@@ -446,13 +1143,20 @@
     if (!chosen.length) return;
     state.busy = true;
     paintResult();
-    WB.rpc("download.start", {
+    var payload = {
       url: String(state.url || "").trim(),
       quality: state.quality,
       items: chosen,
       up_name: (state.resolution && state.resolution.up_name) || "",
       collection_title: (state.resolution && state.resolution.collection_title) || ""
-    }, { silent: true })
+    };
+    // 只有用户真的在模式里排了后续模块，才把 mode_id/steps 传下去。
+    // 空 steps 还传 mode_id 会让后端回落到"当前模式默认步骤"，等于偷偷替用户勾了一整条流水线。
+    if (state.steps.length) {
+      payload.mode_id = state.modeId;
+      payload.steps = cloneSteps(state.steps);
+    }
+    WB.rpc("download.start", payload, { silent: true })
       .then(function (data) {
         state.busy = false;
         ui.toast("已提交下载：" + (data.count || chosen.length) + " 集", "success");
@@ -473,7 +1177,25 @@
       .then(function (data) {
         var picked = (data && data.path) || "";
         if (!picked) return null;
-        return WB.rpc("import.local", { paths: String(picked).split("|"), recursive: true }, { silent: true });
+        var paths = String(picked).split("|").filter(function (path) {
+          return String(path || "").trim();
+        });
+        if (!paths.length) return null;
+        // 第一步是"合并片段"时，本地文件只是待合并的素材，不能直接入库自动跑后续模块：
+        // 先落进卡片，等用户确认顺序和标题，再一起交给 merge_start。
+        var step1 = state.steps[0];
+        if (step1 && step1.module === "merge.run") {
+          var count = addMergePaths(paths);
+          paintMergeCard();
+          if (count) ui.toast("已加入待合并片段：" + count + " 段，确认后开始合并", "info");
+          return null;
+        }
+        var payload = { paths: paths, recursive: true };
+        if (state.steps.length) {
+          payload.mode_id = state.modeId;
+          payload.steps = cloneSteps(state.steps);
+        }
+        return WB.rpc("import.local", payload, { silent: true });
       })
       .then(function (result) {
         if (!result) return;

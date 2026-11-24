@@ -1380,6 +1380,90 @@ select,
   flex-wrap: wrap;
 }
 
+/* 处理模式：步骤链一列平铺在卡片里，不再套第二层卡片。 */
+.nt-mode-editor {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-3);
+  padding-top: var(--gap-3);
+  border-top: 1px solid var(--line-s);
+}
+
+.nt-mode__steps {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-2);
+}
+
+.nt-mode__step {
+  gap: var(--gap-3);
+  padding: 8px 10px;
+}
+
+.nt-mode__step .styles__card-text {
+  min-width: 0;
+}
+
+.nt-mode__step .styles__card-control {
+  flex: none;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--gap-2);
+}
+
+.nt-mode__step .styles__card-control .select {
+  width: auto;
+  min-width: 108px;
+  max-width: 200px;
+}
+
+.nt-mode__pool {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--gap-2);
+}
+
+.nt-pool__add,
+.nt-step__up,
+.nt-step__down,
+.nt-step__remove {
+  flex: none;
+}
+
+.nt-mode__foot {
+  flex-wrap: wrap;
+}
+
+.nt-merge__list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.nt-merge__row {
+  display: grid;
+  grid-template-columns: 24px minmax(0, 1fr) auto auto auto;
+  align-items: center;
+  gap: var(--gap-2);
+  padding: 4px var(--gap-2);
+  border-radius: var(--radius-sm);
+}
+
+.nt-merge__row:hover {
+  background: var(--hover-wash);
+}
+
+.nt-merge__no {
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 12px;
+}
+
+.nt-merge__row .truncate {
+  min-width: 0;
+}
+
 /* 资产表里那一列是绝对路径：不给它上限，长路径会把整行撑出容器。 */
 .table--tight {
   table-layout: fixed;

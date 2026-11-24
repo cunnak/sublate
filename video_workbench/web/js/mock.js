@@ -415,6 +415,312 @@
   };
 
   // 优化任务：mock 里永远"已完成"，省掉前端轮询的等待
+  // ---- 处理模式（task_mode.*） ----------------------------------------------
+  // 形状照 app/service.py 的 task_mode_list()：modes / active_id / modules / roles。
+  // 前端不在本地抄模块表，label、desc、requires 和参数选项全从这份载荷读；
+  // 这里少一项，编排面板就少一个入口而且不报错 —— 演示态最常被截图，形状先对。
+  var TASK_MODULE_LIST = [
+    {
+      module: "merge.run",
+      label: "合并片段",
+      desc: "把多段素材按顺序拼成一条视频，作为后续所有模块的源。",
+      requires: [],
+      manual: true,
+      params: {
+        mode: {
+          label: "合并方式",
+          kind: "select",
+          default: "quick",
+          options: [
+            { value: "quick", label: "快速（直接拼接）" },
+            { value: "precise", label: "精确（重新编码）" }
+          ]
+        }
+      },
+      default_params: { mode: "quick" }
+    },
+    {
+      module: "transcribe",
+      label: "语音转录",
+      desc: "识别语音生成字幕，是字幕、总结、切片等模块的共同前置。",
+      requires: [],
+      manual: false,
+      params: {},
+      default_params: {}
+    },
+    {
+      module: "subtitle.optimize",
+      label: "字幕优化",
+      desc: "调用模型校对断句与错别字，产出可应用的修改建议。",
+      requires: ["transcribe"],
+      manual: false,
+      params: {},
+      default_params: {}
+    },
+    {
+      module: "subtitle.translate",
+      label: "字幕翻译",
+      desc: "把字幕翻译成目标语言，导出时可直接使用译文字幕。",
+      requires: ["transcribe"],
+      manual: false,
+      params: {
+        target: {
+          label: "目标语言",
+          kind: "select",
+          default: "",
+          options: [
+            { value: "", label: "跟随设置" },
+            { value: "zh", label: "中文" },
+            { value: "en", label: "英文" },
+            { value: "ja", label: "日文" }
+          ]
+        }
+      },
+      default_params: { target: "" }
+    },
+    {
+      module: "video.export",
+      label: "字幕 / 视频导出",
+      desc: "导出字幕文件，或把字幕烧进视频 / 生成软字幕视频。",
+      requires: ["transcribe"],
+      manual: false,
+      params: {
+        export_mode: {
+          label: "导出形式",
+          kind: "select",
+          default: "hard",
+          options: [
+            { value: "hard", label: "硬字幕视频" },
+            { value: "soft", label: "软字幕视频" },
+            { value: "subtitles_only", label: "仅字幕文件" }
+          ]
+        }
+      },
+      default_params: { export_mode: "hard" }
+    },
+    {
+      module: "summary.run",
+      label: "内容总结",
+      desc: "按角色提示词生成内容总结，切片候选会拿它当挑选依据。",
+      requires: ["transcribe"],
+      manual: false,
+      params: {
+        role: { label: "总结角色", kind: "role", default: "" }
+      },
+      default_params: { role: "" }
+    },
+    {
+      module: "publish.note",
+      label: "生成发布草稿",
+      desc: "用总结内容生成标题、简介与标签草稿，可直接进发布页。",
+      requires: ["summary.run"],
+      manual: false,
+      params: {},
+      default_params: {}
+    },
+    {
+      module: "summary.collection",
+      label: "合集总览",
+      desc: "多条视频共用合集时，额外生成一篇跨视频的合集总览。",
+      requires: ["summary.run"],
+      manual: false,
+      params: {},
+      default_params: {}
+    },
+    {
+      module: "clip.analyze",
+      label: "切片候选生成",
+      desc: "结合内容总结大纲挑选高光/片段候选，产出可剪辑的切片建议。",
+      requires: ["summary.run"],
+      manual: false,
+      params: {
+        kinds: {
+          label: "候选类型",
+          kind: "select",
+          default: "all",
+          options: [
+            { value: "all", label: "高光 + 片段" },
+            { value: "highlight", label: "只要高光" },
+            { value: "segment", label: "只要片段" }
+          ]
+        }
+      },
+      default_params: { kinds: "all" }
+    },
+    {
+      module: "clip.focus",
+      label: "主体检测",
+      desc: "检测画面主体位置，供竖屏裁切与封面取景使用。",
+      requires: [],
+      manual: false,
+      params: {},
+      default_params: {}
+    }
+  ];
+
+  // 步骤里的 params 只写覆盖值；补默认值是后端 normalize_steps 的活，
+  // 这里刻意不写全，免得演示态看起来比真载荷"更完整"。
+  var TASK_MODES = [
+    {
+      id: "download_only",
+      name: "仅下载 / 导入",
+      desc: "只把素材下到本地，不做转录和后续处理。",
+      builtin: true,
+      steps: []
+    },
+    {
+      id: "transcribe_summary",
+      name: "转录与总结",
+      desc: "转录后生成内容总结，适合先看内容再决定怎么剪。",
+      builtin: true,
+      steps: [
+        { module: "transcribe", params: {} },
+        { module: "summary.run", params: { role: "" } }
+      ]
+    },
+    {
+      id: "refine_sub_summary",
+      name: "精修字幕与总结",
+      desc: "转录后校对字幕，再出总结和发布草稿。",
+      builtin: true,
+      steps: [
+        { module: "transcribe", params: {} },
+        { module: "subtitle.optimize", params: {} },
+        { module: "summary.run", params: { role: "" } },
+        { module: "publish.note", params: {} }
+      ]
+    },
+    {
+      id: "summary_clips",
+      name: "总结与切片候选",
+      desc: "转录出总结，再按总结大纲挑高光与片段候选。",
+      builtin: true,
+      steps: [
+        { module: "transcribe", params: {} },
+        { module: "summary.run", params: { role: "" } },
+        { module: "clip.analyze", params: { kinds: "all" } }
+      ]
+    },
+    {
+      id: "merge_full",
+      name: "合并片段并全套处理",
+      desc: "先把多段素材合成一条，再转录、总结并挑切片。",
+      builtin: true,
+      steps: [
+        { module: "merge.run", params: { mode: "quick" } },
+        { module: "transcribe", params: {} },
+        { module: "summary.run", params: { role: "" } },
+        { module: "clip.analyze", params: { kinds: "all" } }
+      ]
+    },
+    {
+      id: "tm_mock_saved",
+      name: "我的口播精修流程",
+      desc: "演示用的自定义模式：转录、精修字幕、导出硬字幕。",
+      builtin: false,
+      steps: [
+        { module: "transcribe", params: {} },
+        { module: "subtitle.optimize", params: {} },
+        { module: "video.export", params: { export_mode: "hard" } }
+      ]
+    }
+  ];
+
+  // 角色对象与 summary.roles 那份同形（key/name/tagline/passes/prompt_*），
+  // 但这两个接口的 roles 各自独立：这里给的是"能选哪些总结角色"的目录。
+  var TASK_ROLES = [
+    { key: "renhua", name: "人话", tagline: "锚点撑全文·推理外显·变形替代定义·体感优先", passes: 3, prompt_source: null, prompt_bytes: 0, prompt_sha8: "" },
+    { key: "shensi", name: "深思", tagline: "追问前提与反例", passes: 3, prompt_source: null, prompt_bytes: 0, prompt_sha8: "" },
+    { key: "wengao", name: "文稿", tagline: "可直接朗读的稿子", passes: 3, prompt_source: null, prompt_bytes: 0, prompt_sha8: "" },
+    { key: "xiezuo", name: "写作", tagline: "重结构与节奏", passes: 3, prompt_source: null, prompt_bytes: 0, prompt_sha8: "" },
+    { key: "fenxi", name: "分析", tagline: "拆机制与因果", passes: 3, prompt_source: null, prompt_bytes: 0, prompt_sha8: "" },
+    { key: "jinglian", name: "精炼", tagline: "压到最短", passes: 3, prompt_source: null, prompt_bytes: 0, prompt_sha8: "" }
+  ];
+
+  var TASK_MODE_ACTIVE = "transcribe_summary";
+  var TASK_MODE_SEQ = 0;
+
+  // 一条待合并记录：演示"上次没确认完的合并"这种真实入口，前端会把它
+  // 和当前步骤里的 merge.run 区分开（pending 有自己的 post_steps）。
+  var TASK_PENDING = [
+    {
+      id: "pm_mock_1",
+      segments: [
+        { path: "C:\\mock\\videos\\ep01.mp4", title: "第 1 集" },
+        { path: "C:\\mock\\videos\\ep02.mp4", title: "第 2 集" }
+      ],
+      post_steps: [
+        { module: "transcribe", params: {} },
+        { module: "summary.run", params: { role: "" } }
+      ],
+      mode_id: "transcribe_summary",
+      collection_title: "",
+      created_at: "2026-11-20 10:00:00"
+    }
+  ];
+
+  function taskModuleLabel(name) {
+    for (var tmi = 0; tmi < TASK_MODULE_LIST.length; tmi++) {
+      if (TASK_MODULE_LIST[tmi].module === name) return TASK_MODULE_LIST[tmi].label;
+    }
+    return String(name || "");
+  }
+
+  // 处理模式起跑后，mock 也要把每个模块的演示任务放进队列。
+  // 前端「任务」列表读的是 JOBS，只回一个 pipeline 标记的话，界面会出现
+  // 「任务已按模式起跑、队列里却空着」的假象。
+  var TASK_STEP_JOB_KIND = {
+    "merge.run": "export",
+    "transcribe": "transcribe",
+    "subtitle.optimize": "subtitle",
+    "subtitle.translate": "subtitle",
+    "video.export": "export",
+    "summary.run": "summary",
+    "publish.note": "export",
+    "summary.collection": "summary",
+    "clip.analyze": "clip",
+    "clip.focus": "clip"
+  };
+  var TASK_STEP_JOB_SEQ = 0;
+
+  function pushTaskStepJobs(steps, projectId, targetTitle) {
+    var queued = [];
+    var nowText = "2026-11-02 21:00:00";
+    (steps || []).forEach(function (step) {
+      var mod = String((step && step.module) || "");
+      if (!mod) return;
+      TASK_STEP_JOB_SEQ += 1;
+      var jobId = "j_mock_step_" + TASK_STEP_JOB_SEQ;
+      var job = {
+        id: jobId,
+        kind: TASK_STEP_JOB_KIND[mod] || "system",
+        type: mod,
+        status: "queued",
+        progress: 0,
+        stage: "排队中",
+        target_title: targetTitle ? (targetTitle + " · " + taskModuleLabel(mod)) : taskModuleLabel(mod),
+        batch_total: 1,
+        project_id: projectId,
+        created_at: nowText,
+        updated_at: nowText,
+        attempts: 0,
+        error: null
+      };
+      JOBS.unshift(job);
+      queued.push({ module: mod, job: { id: jobId, type: mod, status: "queued" } });
+    });
+    return queued;
+  }
+
+  function taskModePayload() {
+    return {
+      modes: clone(TASK_MODES),
+      active_id: TASK_MODE_ACTIVE,
+      modules: clone(TASK_MODULE_LIST),
+      roles: clone(TASK_ROLES)
+    };
+  }
+
   var OPT_JOB = { id: "j_mock_opt", type: "subtitle.optimize", status: "succeeded", progress: 1,
                   stage: "已完成", result: { changes: [], failed: [], model: "deepseek-chat" } };
 
@@ -1346,16 +1652,35 @@
       case "download.resolve":
         if (!String(p.url || "").trim()) return fail("VALIDATION", "链接不能为空");
         return ok(RESOLVE);
-      case "download.start":
-        return ok({ count: (p.items || []).length, project_ids: ["p_demo_1"], job: { id: "j_mock_batch", type: "download.batch" } });
+      case "download.start": {
+        // steps/mode_id 与真后端同形：传了就回 pipeline，前端据此判断"任务已按模式起跑"。
+        var startPipe = null;
+        if (Array.isArray(p.steps) && p.steps.length) {
+          pushTaskStepJobs(p.steps, "p_demo_1", "示例下载任务");
+          startPipe = { started: true, job_id: "j_mock_batch", mode_id: String(p.mode_id || ""), steps: p.steps };
+        }
+        window.__wbLastTaskStart = { method: "download.start", mode_id: p.mode_id || "", steps: p.steps || [] };
+        var startOut = { count: (p.items || []).length, project_ids: ["p_demo_1"], job: { id: "j_mock_batch", type: "download.batch" } };
+        if (startPipe) startOut.pipeline = startPipe;
+        return ok(startOut);
+      }
       case "download.retry_failed":
         // 记住上一次用哪个后端重试，前端测试据此断言"换后端有没有传下去"。
         window.__wbRetried = { id: p.id, backend: p.backend || "" };
         return ok({ job: { id: "j_mock_retry", type: "download.batch", status: "queued" }, count: 1 });
       case "download.backends":
         return ok(MOCK_BACKENDS);
-      case "import.local":
-        return ok({ total: (p.paths || []).length, project_ids: ["p_demo_3"] });
+      case "import.local": {
+        var importPipe = null;
+        if (Array.isArray(p.steps) && p.steps.length) {
+          pushTaskStepJobs(p.steps, "p_demo_3", "示例导入任务");
+          importPipe = { started: true, projects: (p.paths || []).length, mode_id: String(p.mode_id || ""), steps: p.steps };
+        }
+        window.__wbLastTaskStart = { method: "import.local", mode_id: p.mode_id || "", steps: p.steps || [] };
+        var importOut = { total: (p.paths || []).length, project_ids: ["p_demo_3"] };
+        if (importPipe) importOut.pipeline = importPipe;
+        return ok(importOut);
+      }
       case "subtitle.get":
         return ok(subtitleGet(p.project_id));
       case "subtitle.save":
@@ -1620,6 +1945,87 @@
           }) : [],
           children: rows
         });
+      }
+      case "task_mode.list":
+        return ok(taskModePayload());
+      case "task_mode.select": {
+        var wantedMode = String(p.mode_id || "");
+        var modeFound = TASK_MODES.some(function (m) { return m.id === wantedMode; });
+        if (!modeFound) return fail("NOT_FOUND", "找不到这个处理模式");
+        TASK_MODE_ACTIVE = wantedMode;
+        return ok(taskModePayload());
+      }
+      case "task_mode.save": {
+        var saveName = String(p.name || "").trim();
+        var saveSteps = Array.isArray(p.steps) ? p.steps : [];
+        if (!saveSteps.length) return fail("VALIDATION", "处理模式至少要有一个模块");
+        var saveId = String(p.id || "");
+        var modeTarget = null;
+        for (var tms = 0; tms < TASK_MODES.length; tms++) {
+          if (TASK_MODES[tms].id === saveId) { modeTarget = TASK_MODES[tms]; break; }
+        }
+        if (saveId && !modeTarget) return fail("NOT_FOUND", "找不到要覆盖的处理模式");
+        if (modeTarget && modeTarget.builtin) return fail("CONFLICT", "内置处理模式不可直接覆盖，请点「另存为新模式」");
+        if (!saveName) {
+          saveName = saveSteps.map(function (st) { return taskModuleLabel(st.module); }).join(" + ");
+        }
+        if (!modeTarget) {
+          TASK_MODE_SEQ += 1;
+          modeTarget = {
+            id: saveId || ("tm_mock_" + TASK_MODE_SEQ),
+            name: saveName,
+            desc: "",
+            builtin: false,
+            steps: clone(saveSteps)
+          };
+          TASK_MODES.push(modeTarget);
+        } else {
+          modeTarget.name = saveName;
+          modeTarget.steps = clone(saveSteps);
+        }
+        TASK_MODE_ACTIVE = modeTarget.id;
+        var savedPayload = taskModePayload();
+        savedPayload.mode = clone(modeTarget);
+        return ok(savedPayload);
+      }
+      case "task_mode.delete": {
+        var delId = String(p.id || "");
+        var delTarget = null;
+        for (var tmd = 0; tmd < TASK_MODES.length; tmd++) {
+          if (TASK_MODES[tmd].id === delId) { delTarget = TASK_MODES[tmd]; break; }
+        }
+        if (!delTarget) return fail("NOT_FOUND", "找不到要删除的处理模式");
+        if (delTarget.builtin) return fail("CONFLICT", "内置处理模式不能删除");
+        TASK_MODES = TASK_MODES.filter(function (m) { return m.id !== delId; });
+        if (TASK_MODE_ACTIVE === delId) TASK_MODE_ACTIVE = "transcribe_summary";
+        var delPayload = taskModePayload();
+        delPayload.deleted = delId;
+        return ok(delPayload);
+      }
+      case "task_mode.pending_merges":
+        return ok({ items: clone(TASK_PENDING), pending: clone(TASK_PENDING), count: TASK_PENDING.length });
+      case "task_mode.confirm_merge": {
+        var pendId = String(p.pending_id || "");
+        var pend = null;
+        for (var tmp = 0; tmp < TASK_PENDING.length; tmp++) {
+          if (TASK_PENDING[tmp].id === pendId) { pend = TASK_PENDING[tmp]; break; }
+        }
+        var mergePaths = Array.isArray(p.paths) ? p.paths : (pend ? (pend.segments || []).map(function (seg) { return seg.path; }) : []);
+        if (!pend && !mergePaths.length) return fail("NOT_FOUND", "找不到待合并任务");
+        if (mergePaths.length < 2) return fail("VALIDATION", "合并至少需要两段素材");
+        TASK_PENDING = TASK_PENDING.filter(function (row) { return row.id !== pendId; });
+        return ok({
+          pending_id: pendId,
+          job: { id: "j_mock_merge", type: "merge.run", status: "running", progress: 0, stage: "合并中" },
+          started: true
+        });
+      }
+      case "task_mode.cancel_merge": {
+        var cancelId = String(p.pending_id || "");
+        var beforeCount = TASK_PENDING.length;
+        TASK_PENDING = TASK_PENDING.filter(function (row) { return row.id !== cancelId; });
+        if (TASK_PENDING.length === beforeCount) return fail("NOT_FOUND", "找不到待合并任务");
+        return ok({ canceled: cancelId, items: clone(TASK_PENDING), pending: clone(TASK_PENDING), count: TASK_PENDING.length });
       }
       case "summary.roles":
         // 判据：mock 只承载**形状**，不承载会变的判定结果。角色真源三个字段
