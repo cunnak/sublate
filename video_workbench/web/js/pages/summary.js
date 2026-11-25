@@ -63,6 +63,7 @@
     overviewVersions: [],
     children: [],
     collBusy: false,
+    collJobId: "",
     // 轻量总结是独立页面（summary.js 的同一工厂创建，路由 #/light）；
     // 本页只保留自己的 AV/BV 输入与字幕状态。
     lightUrl: "",
@@ -321,17 +322,20 @@
   // 离开页面时把在飞的那条轮询作废：以前只有 state.projectId 变了才会自己停，
   // 而 destroy 之后 DOM 已经不在，轮询还会每 1.2 秒往 #sum-note 写一次进度。
   // 每条页面实例各有一个 state.pollToken；本地页与轻量页互不作废。
+  var activePollJobId = "";
+  var activePollToken = 0;
+
   function pollJob(jobId) {
     var attempts = 0;
     var myToken = state.pollToken;
     return new Promise(function (resolve, reject) {
       function tick() {
-        if (myToken !== state.pollToken) { resolve(null); return; }
+        if (myToken !== state.pollToken) { resolve({ aborted: true }); return; }
         attempts += 1;
         call("job.get", { id: jobId }).then(function (job) {
-          if (myToken !== state.pollToken) { resolve(null); return; }
+          if (myToken !== state.pollToken) { resolve({ aborted: true }); return; }
           if (!job) { reject(new Error("任务不见了")); return; }
-          if (job.status === "succeeded") { resolve(job); return; }
+          if (job.status === "succeeded") { resolve({ status: "succeeded", job: job }); return; }
           if (job.status === "failed" || job.status === "canceled") {
             // 行上只有 error_code / error_message 两列（没有 `job.error` 这个键，
             // `pragma table_info(wb_job)` 现读），失败原因与 detail 原文由后端拼在
@@ -351,12 +355,12 @@
             state.detached = true;
             state.note = "任务还在后台跑（去任务中心看进度），这里不再等";
             paintNote();
-            resolve(null);
+            resolve({ status: "detached" });
             return;
           }
           state.note = (job.stage || "生成中") + " " + Math.round((job.progress || 0) * 100) + "%"
             + (attempts > POLL_LIMIT ? " · 已跑 " + Math.round(attempts * SLOW_MS / 60000) + " 分钟" : "");
-          state.jobProgress = job.progress || 0;
+          state.jobProgress = Number(job.progress) || 0;
           state.jobStage = job.stage || "";
           paintNote();
           paintProgress();
@@ -365,6 +369,107 @@
       }
       tick();
     });
+  }
+
+  function followVideoJob(jobId, targetProjectId, kind) {
+    if (!jobId) return Promise.resolve();
+    var myToken = state.pollToken;
+    if (activePollJobId === jobId && activePollToken === myToken) return Promise.resolve();
+    activePollJobId = jobId;
+    activePollToken = myToken;
+    return pollJob(jobId)
+      .then(function (res) {
+        if ((res && res.aborted) || myToken !== state.pollToken) return null;
+        if (activePollJobId === jobId && activePollToken === myToken) {
+          activePollJobId = "";
+          activePollToken = 0;
+        }
+        if (state.detached || (res && res.status === "detached")) {
+          state.busy = false;
+          state.jobId = "";
+          state.detached = false;
+          paint();
+          return null;
+        }
+        if (targetProjectId && state.projectId !== targetProjectId) return null;
+        return loadSummary().then(function () {
+          if (myToken !== state.pollToken) return;
+          state.busy = false;
+          state.jobId = "";
+          state.jobProgress = 0;
+          state.jobStage = "";
+          state.note = "";
+          if (kind === "refine") {
+            state.requirement = "";
+            WB.toast("改好了");
+          } else {
+            WB.toast("总结好了（第 " + ((state.summary && state.summary.version) || 1) + " 版）");
+          }
+          paint();
+        });
+      })
+      .catch(function (error) {
+        if (myToken !== state.pollToken) return;
+        if (activePollJobId === jobId && activePollToken === myToken) {
+          activePollJobId = "";
+          activePollToken = 0;
+        }
+        state.busy = false;
+        state.jobId = "";
+        state.jobProgress = 0;
+        state.jobStage = "";
+        state.note = "";
+        state.error = error && error.message ? error.message : (kind === "refine" ? "改不动" : "生成失败");
+        paint();
+      });
+  }
+
+  function followCollectionJob(jobId, targetCollection) {
+    if (!jobId) return Promise.resolve();
+    var myToken = state.pollToken;
+    if (activePollJobId === jobId && activePollToken === myToken) return Promise.resolve();
+    activePollJobId = jobId;
+    activePollToken = myToken;
+    return pollJob(jobId)
+      .then(function (res) {
+        if ((res && res.aborted) || myToken !== state.pollToken) return null;
+        if (activePollJobId === jobId && activePollToken === myToken) {
+          activePollJobId = "";
+          activePollToken = 0;
+        }
+        if (state.detached || (res && res.status === "detached")) {
+          state.collBusy = false;
+          state.collJobId = "";
+          state.detached = false;
+          paint();
+          return null;
+        }
+        if (targetCollection && state.collection !== targetCollection) return null;
+        return Promise.all([loadCollections(), loadCollection()]).then(function () {
+          if (myToken !== state.pollToken) return;
+          state.collBusy = false;
+          state.collJobId = "";
+          state.jobProgress = 0;
+          state.jobStage = "";
+          state.note = "";
+          paint();
+          WB.ui.toast("总览已生成");
+        });
+      })
+      .catch(function (error) {
+        if (myToken !== state.pollToken) return;
+        if (activePollJobId === jobId && activePollToken === myToken) {
+          activePollJobId = "";
+          activePollToken = 0;
+        }
+        state.collBusy = false;
+        state.collJobId = "";
+        state.jobProgress = 0;
+        state.jobStage = "";
+        state.note = "";
+        state.error = error && error.message ? error.message : "生成失败";
+        paint();
+      });
   }
 
   // 给前端测试用的两个纯函数（轮询节奏 / 何时放手）
@@ -390,28 +495,30 @@
       paint();
       return;
     }
+    var myToken = state.pollToken;
+    var targetProjectId = state.projectId;
     state.busy = true;
+    state.jobId = "";
+    state.jobProgress = 0;
+    state.jobStage = "正在排队…";
+    state.detached = false;
     state.error = "";
     state.note = "正在排队…";
     paint();
-    call("summary.start", { project_id: state.projectId, role: state.role, model: state.model })
+    return call("summary.start", { project_id: targetProjectId, role: state.role, model: state.model })
       .then(function (data) {
+        if (myToken !== state.pollToken || state.projectId !== targetProjectId) return null;
         state.jobId = (data.job && data.job.id) || "";
-        return pollJob(state.jobId);
-      })
-      .then(function () { return state.detached ? null : loadSummary(); })
-      .then(function () {
-        state.busy = false;
-        state.jobId = "";
-        if (state.detached) { state.detached = false; paint(); return; }
-        state.note = "";
-        WB.toast("总结好了（第 " + ((state.summary && state.summary.version) || 1) + " 版）");
         paint();
+        return followVideoJob(state.jobId, targetProjectId, "start");
       })
       .catch(function (error) {
+        if (myToken !== state.pollToken) return;
         state.busy = false;
-        state.note = "";
         state.jobId = "";
+        state.jobProgress = 0;
+        state.jobStage = "";
+        state.note = "";
         state.error = error && error.message ? error.message : "生成失败";
         paint();
       });
@@ -425,29 +532,30 @@
       paint();
       return;
     }
+    var myToken = state.pollToken;
+    var targetProjectId = state.projectId;
     state.busy = true;
+    state.jobId = "";
+    state.jobProgress = 0;
+    state.jobStage = "正在按你的要求改…";
+    state.detached = false;
     state.error = "";
     state.note = "正在按你的要求改…";
     paint();
-    call("summary.refine", { project_id: state.projectId, requirement: demand, model: state.model })
+    return call("summary.refine", { project_id: targetProjectId, requirement: demand, model: state.model })
       .then(function (data) {
+        if (myToken !== state.pollToken || state.projectId !== targetProjectId) return null;
         state.jobId = (data.job && data.job.id) || "";
-        return pollJob(state.jobId);
-      })
-      .then(function () { return state.detached ? null : loadSummary(); })
-      .then(function () {
-        state.busy = false;
-        state.jobId = "";
-        if (state.detached) { state.detached = false; paint(); return; }
-        state.note = "";
-        state.requirement = "";
-        WB.toast("改好了");
         paint();
+        return followVideoJob(state.jobId, targetProjectId, "refine");
       })
       .catch(function (error) {
+        if (myToken !== state.pollToken) return;
         state.busy = false;
-        state.note = "";
         state.jobId = "";
+        state.jobProgress = 0;
+        state.jobStage = "";
+        state.note = "";
         state.error = error && error.message ? error.message : "改不动";
         paint();
       });
@@ -487,10 +595,25 @@
   }
 
   function pickCollection(title) {
+    state.pollToken += 1;
+    var myToken = state.pollToken;
+    activePollJobId = "";
+    activePollToken = 0;
     state.collection = title;
+    state.collBusy = false;
+    state.collJobId = "";
+    state.jobProgress = 0;
+    state.jobStage = "";
+    state.detached = false;
     state.error = "";
     state.note = "";
-    loadCollection().then(paint).catch(function (error) {
+    loadCollection().then(function () {
+      if (myToken !== state.pollToken) return;
+      if (typeof WB.activeJobs === "function") applyActiveJob(WB.activeJobs(matchActiveJob), myToken, false);
+      paint();
+      reconcileActiveJob(myToken);
+    }).catch(function (error) {
+      if (myToken !== state.pollToken) return;
       state.error = error && error.message ? error.message : "读不到合集总览";
       paint();
     });
@@ -505,27 +628,29 @@
       paint();
       return;
     }
+    var myToken = state.pollToken;
+    var targetCollection = state.collection;
     state.collBusy = true;
+    state.collJobId = "";
+    state.jobProgress = 0;
+    state.jobStage = "正在读子项总结…";
+    state.detached = false;
     state.error = "";
     state.note = "正在读子项总结…";
     paint();
-    call("summary.collection.overview", { collection: state.collection, role: state.role, model: state.model })
+    return call("summary.collection.overview", { collection: targetCollection, role: state.role, model: state.model })
       .then(function (data) {
-        return pollJob(data.job.id).then(function (job) {
-          return { job: job, items: data.items };
-        });
-      })
-      .then(function () { return state.detached ? null : loadCollections(); })
-      .then(function () { return state.detached ? null : loadCollection(); })
-      .then(function () {
-        state.collBusy = false;
-        if (state.detached) { state.detached = false; paint(); return; }
-        state.note = "";
+        if (myToken !== state.pollToken || state.collection !== targetCollection) return null;
+        state.collJobId = (data && data.job && data.job.id) || "";
         paint();
-        WB.ui.toast("总览已生成");
+        return followCollectionJob(state.collJobId, targetCollection);
       })
       .catch(function (error) {
+        if (myToken !== state.pollToken) return;
         state.collBusy = false;
+        state.collJobId = "";
+        state.jobProgress = 0;
+        state.jobStage = "";
         state.note = "";
         state.error = error && error.message ? error.message : "生成失败";
         paint();
@@ -538,10 +663,25 @@
   }
 
   function pickProject(id) {
+    state.pollToken += 1;
+    var myToken = state.pollToken;
+    activePollJobId = "";
+    activePollToken = 0;
     state.projectId = id;
+    state.busy = false;
+    state.jobId = "";
+    state.jobProgress = 0;
+    state.jobStage = "";
+    state.detached = false;
     state.error = "";
     state.note = "";
-    loadSummary().then(paint).catch(function (error) {
+    loadSummary().then(function () {
+      if (myToken !== state.pollToken) return;
+      if (typeof WB.activeJobs === "function") applyActiveJob(WB.activeJobs(matchActiveJob), myToken, false);
+      paint();
+      reconcileActiveJob(myToken);
+    }).catch(function (error) {
+      if (myToken !== state.pollToken) return;
       state.error = error && error.message ? error.message : "读不到总结";
       paint();
     });
@@ -711,7 +851,9 @@
   }
 
   function progressBlock() {
-    var active = state.busy || !!state.jobId;
+    var active = (state.kind !== "light" && state.mode === "collection")
+      ? (state.collBusy || !!state.collJobId)
+      : (state.busy || !!state.jobId);
     if (!active) return ui.h("span", { id: "sum-prog", style: "display:none" });
     var pct = Math.max(0, Math.min(100, Math.round((state.jobProgress || 0) * 100)));
     var filled = Math.round(pct / 100 * 8);
@@ -1478,7 +1620,7 @@
     host.textContent = "";
     // 和单条版同序：正文在左、版本栏在右（grid 的第一列是 1fr）
     host.appendChild(ui.h("div", { class: "sum-grid" }, [
-      ui.h("div", { class: "sum-main" }, [overviewCard()]),
+      ui.h("div", { class: "sum-main" }, [progressBlock(), overviewCard()]),
       ui.h("div", { class: "sum-side" }, [childrenCard(), overviewVersionsCard()])
     ]));
     paintNote();
@@ -1560,7 +1702,85 @@
     });
   }
 
+  function isCollectionMode() {
+    return state.kind !== "light" && state.mode === "collection";
+  }
+
+  function matchActiveJob(job) {
+    if (!job) return false;
+    var kind = String(job.type || job.kind || "");
+    if (isCollectionMode()) {
+      if (!state.collection) return false;
+      return kind === "summary.collection" && job.payload && job.payload.collection === state.collection;
+    }
+    if (!state.projectId) return false;
+    return kind === "summary.run" && (
+      job.project_id === state.projectId ||
+      (job.payload && job.payload.project_id === state.projectId)
+    );
+  }
+
+  function applyActiveJob(jobs, expectedToken, fromSync) {
+    if (expectedToken !== state.pollToken) return;
+    var isColl = isCollectionMode();
+    var hit = (jobs && jobs[0]) || null;
+    if (hit) {
+      var pct = Math.max(0, Math.min(100, Math.round((Number(hit.progress) || 0) * 100)));
+      var stageText = hit.stage || (hit.status === "queued" ? "排队中" : "生成中");
+      state.jobProgress = Number(hit.progress) || 0;
+      state.jobStage = stageText;
+      state.note = stageText + " " + pct + "%";
+      state.detached = false;
+      if (isColl) {
+        state.collBusy = true;
+        state.collJobId = hit.id;
+        if (fromSync) paint();
+        followCollectionJob(hit.id, state.collection);
+      } else {
+        state.busy = true;
+        state.jobId = hit.id;
+        if (fromSync) paint();
+        var jobKind = (hit.payload && hit.payload.kind === "refine") ? "refine" : "start";
+        followVideoJob(hit.id, state.projectId, jobKind);
+      }
+      return;
+    }
+    if (!fromSync) return;
+    var hadBusy = isColl ? (state.collBusy || !!state.collJobId) : (state.busy || !!state.jobId);
+    if (!hadBusy) return;
+    if (isColl) {
+      state.collBusy = false;
+      state.collJobId = "";
+    } else {
+      state.busy = false;
+      state.jobId = "";
+    }
+    state.jobProgress = 0;
+    state.jobStage = "";
+    state.note = "";
+    state.detached = false;
+    var reloadP = isColl
+      ? Promise.all([loadCollections(), loadCollection()])
+      : (state.projectId ? loadSummary() : Promise.resolve());
+    reloadP.then(function () {
+      if (expectedToken === state.pollToken) paint();
+    }).catch(function () {
+      if (expectedToken === state.pollToken) paint();
+    });
+  }
+
+  function reconcileActiveJob(expectedToken) {
+    if (typeof WB.syncActiveJobs !== "function") return;
+    WB.syncActiveJobs(matchActiveJob).then(function (active) {
+      applyActiveJob(active, expectedToken, true);
+    });
+  }
+
   function render() {
+    state.pollToken += 1;
+    var renderToken = state.pollToken;
+    activePollJobId = "";
+    activePollToken = 0;
     state.error = "";
     state.note = "";
     var page = ui.h("section", { class: "page" });
@@ -1575,16 +1795,26 @@
     var boot;
     if (state.kind === "light") {
       // 轻量页只加载角色/模型；不读 library.list，也不读任何本地项目总结。
-      // 这样直接打开 #/light 时，正文不可能出现上一页的项目。
-      boot = loadRoles().then(function () { return null; });
+      // 这样直接打开 #/light 时，正文不可能出现上一页的项目（但已生成过 projectId 切回时可恢复）。
+      boot = loadRoles().then(function () {
+        return state.projectId ? loadSummary() : null;
+      });
     } else if (state.mode === "collection") {
       boot = Promise.all([loadCollections(), loadRoles()]).then(function () { return loadCollection(); });
     } else {
       boot = Promise.all([loadProjects(), loadRoles()]).then(function () { return loadSummary(); });
     }
     boot
-      .then(function () { paint(); })
+      .then(function () {
+        if (renderToken !== state.pollToken) return;
+        if (typeof WB.activeJobs === "function") {
+          applyActiveJob(WB.activeJobs(matchActiveJob), renderToken, false);
+        }
+        paint();
+        reconcileActiveJob(renderToken);
+      })
       .catch(function (error) {
+        if (renderToken !== state.pollToken) return;
         state.error = error && error.message ? error.message : "加载失败";
         paint();
       });

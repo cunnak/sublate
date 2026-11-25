@@ -741,6 +741,31 @@
   WB._reconcileJobs = reconcileJobs;
   WB._hasActiveJobs = hasActiveJobs;
 
+  function isActiveJob(job) {
+    return !!(job && (job.status === "running" || job.status === "queued"));
+  }
+
+  WB.activeJobs = function (predicate) {
+    var list = (state.jobs || []).filter(isActiveJob);
+    if (typeof predicate === "function") return list.filter(predicate);
+    return list;
+  };
+
+  WB.syncActiveJobs = function (predicate) {
+    return WB.rpc("job.list", {}, { silent: true })
+      .then(function (data) {
+        var valid = Array.isArray(data) || (data && Array.isArray(data.items));
+        if (valid) {
+          state.jobs = preferFresher(toJobArray(data));
+          refreshJobText(null);
+        }
+        return WB.activeJobs(predicate);
+      })
+      .catch(function () {
+        return WB.activeJobs(predicate);
+      });
+  };
+
   // ------------------------------------------------------------ 状态条
 
   function paintInfo(info) {

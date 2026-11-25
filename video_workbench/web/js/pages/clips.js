@@ -179,6 +179,29 @@
     });
   }
 
+  function reconcileClipJob(pid) {
+    if (!pid || typeof WB.syncActiveJobs !== "function") return;
+    WB.syncActiveJobs(function (job) {
+      if (!job) return false;
+      var kind = String(job.type || job.kind || "");
+      if (kind !== "clip.analyze" && kind !== "clip.candidates") return false;
+      var jobPid = job.project_id || (job.payload && job.payload.project_id) || "";
+      return !jobPid || jobPid === pid;
+    }).then(function (active) {
+      if (!els.root || !els.root.isConnected || state.projectId !== pid) return;
+      var hit = active && active[0];
+      if (!hit) return;
+      if (state.jobId === hit.id && state.busy && pollTimer) return;
+      state.busy = true;
+      state.jobId = hit.id;
+      state.note = hit.stage ? "生成中：" + hit.stage : "生成中…";
+      if (hit.progress) state.note += " " + Math.round(hit.progress * 100) + "%";
+      renderNote();
+      renderActions();
+      pollJob(hit.id);
+    });
+  }
+
   function load() {
     state.error = "";
     state.errorObj = null;
@@ -192,6 +215,7 @@
         repaint();
         syncSelection(true);
         loadExports();
+        reconcileClipJob(state.projectId);
       })
       .catch(function (err) {
         state.loading = false;
@@ -215,9 +239,10 @@
   function pollJob(jobId) {
     var tries = 0;
     stopPolling();
-    var timer = setInterval(function () {
+    pollTimer = setInterval(function () {
       tries += 1;
       WB.rpc("job.get", { id: jobId }, { silent: true }).then(function (job) {
+        if (!pollTimer || state.jobId !== jobId) return;
         if (!job) return;
         state.note = job.stage ? "生成中：" + job.stage : "生成中…";
         if (job.progress) state.note += " " + Math.round(job.progress * 100) + "%";

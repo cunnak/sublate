@@ -82,17 +82,26 @@ def webview2_version() -> str:
     ):
         folder = Path(base)
         if folder.is_dir():
-            versions = sorted(
-                (p.name for p in folder.iterdir() if p.is_dir()), reverse=True
-            )
+            versions = sorted((p.name for p in folder.iterdir() if p.is_dir()), reverse=True)
             if versions:
                 return versions[0]
     return ""
 
 
+def _resolve_cfg_path(cfg: Any, prop_name: str, storage_attr: str) -> str:
+    """读取配置路径：优先用 WorkbenchConfig 已展开属性，回退 storage 原始串并展开环境变量与家目录。"""
+    raw = getattr(cfg, prop_name, None)
+    if not raw:
+        raw = getattr(getattr(cfg, "storage", None), storage_attr, "")
+    text = str(raw or "").strip()
+    if not text:
+        return ""
+    return os.path.expanduser(os.path.expandvars(text))
+
+
 def ffmpeg_path(cfg: Any) -> str:
     """FFmpeg 位置：配置里指了就用它，否则看 PATH。"""
-    configured = str(getattr(getattr(cfg, "storage", None), "ffmpeg_dir", "") or "")
+    configured = _resolve_cfg_path(cfg, "ffmpeg_dir", "ffmpeg_dir")
     if configured:
         for name in ("ffmpeg.exe", "ffmpeg"):
             candidate = Path(configured) / name
@@ -108,19 +117,25 @@ def model_state(cfg: Any) -> dict[str, Any]:
     """当前选中的 ASR 模型下了没有。"""
     from video_workbench.infra import models as models_mod
 
-    root = str(cfg.storage.models_root)
-    want = str(cfg.transcribe.model)
+    root = _resolve_cfg_path(cfg, "models_root", "models_root")
+    want_raw = str(
+        getattr(getattr(cfg, "transcribe", None), "model", "") or models_mod.DEFAULT_MODEL
+    ).strip()
+    try:
+        want = models_mod.spec(want_raw).name
+    except Exception:  # noqa: BLE001 - 未知模型名按原样查表，不把体检拖崩
+        want = want_raw
     rows = models_mod.list_status(root)
     row = next((item for item in rows if item.get("name") == want), None)
     return {
         "name": want,
         "downloaded": bool(row and row.get("downloaded")),
-        "bytes": int((row or {}).get("bytes") or 0),
+        "bytes": int((row or {}).get("bytes_on_disk") or (row or {}).get("bytes") or 0),
         "models": [
             {
                 "name": item.get("name"),
                 "downloaded": bool(item.get("downloaded")),
-                "bytes": int(item.get("bytes") or 0),
+                "bytes": int(item.get("bytes_on_disk") or item.get("bytes") or 0),
             }
             for item in rows
         ],
@@ -186,7 +201,7 @@ def cuda_state(cfg: Any) -> dict[str, Any]:
     """CUDA 运行库状态；单独一层，测试才能钉三态而不真去探显卡。"""
     from video_workbench.infra import resources as resources_mod
 
-    return resources_mod.detect_nvidia_cuda(str(cfg.storage.models_root))
+    return resources_mod.detect_nvidia_cuda(_resolve_cfg_path(cfg, "models_root", "models_root"))
 
 
 def report(*, cfg: Any, gateway: Any, command_line: str = "") -> dict[str, Any]:
@@ -204,12 +219,8 @@ def report(*, cfg: Any, gateway: Any, command_line: str = "") -> dict[str, Any]:
             "窗口运行库（WebView2）",
             "ok" if version else "missing",
             f"已装 WebView2 {version}" if version else "没找到 WebView2 运行库",
-            hint=""
-            if version
-            else "不装它窗口是白的。装完重启本程序即可，设置不用动。",
-            action=None
-            if version
-            else {"kind": "url", "url": WEBVIEW2_URL, "label": "去下载"},
+            hint="" if version else "不装它窗口是白的。装完重启本程序即可，设置不用动。",
+            action=None if version else {"kind": "url", "url": WEBVIEW2_URL, "label": "去下载"},
         )
     )
 
@@ -224,16 +235,12 @@ def report(*, cfg: Any, gateway: Any, command_line: str = "") -> dict[str, Any]:
             if ffmpeg
             else "下载解压后，在「设置 · 素材与缓存」里把目录指到 bin 文件夹。"
             "我们不随包分发 FFmpeg（许可与体积），只调用你本机这一份。",
-            action=None
-            if ffmpeg
-            else {"kind": "url", "url": FFMPEG_URL, "label": "去下载"},
+            action=None if ffmpeg else {"kind": "url", "url": FFMPEG_URL, "label": "去下载"},
         )
     )
 
     model = model_state(cfg)
-    size_text = (
-        f"{model['bytes'] / (1024**3):.1f} GB" if model["bytes"] else "约 1.6 GB"
-    )
+    size_text = f"{model['bytes'] / (1024**3):.1f} GB" if model["bytes"] else "约 1.6 GB"
     steps.append(
         _step(
             "model",
@@ -242,9 +249,7 @@ def report(*, cfg: Any, gateway: Any, command_line: str = "") -> dict[str, Any]:
             f"{model['name']} 已就绪"
             if model["downloaded"]
             else f"{model['name']} 还没下（{size_text}）",
-            hint=""
-            if model["downloaded"]
-            else "下载在后台跑，可以先去别的页面。下完不用重启。",
+            hint="" if model["downloaded"] else "下载在后台跑，可以先去别的页面。下完不用重启。",
             action=None
             if model["downloaded"]
             else {
@@ -280,9 +285,7 @@ def report(*, cfg: Any, gateway: Any, command_line: str = "") -> dict[str, Any]:
             cuda_detail = "当前使用 CPU 模式，如需加速可随时安装 CUDA"
         else:
             cuda_detail = f"已检测到 {gpu_name}，尚未安装 CUDA 运行库（约 500–700 MB）"
-        cuda_hint = (
-            "点一键安装后自动开启 CUDA 转录；也可跳过，直接使用限线程 CPU 转录。"
-        )
+        cuda_hint = "点一键安装后自动开启 CUDA 转录；也可跳过，直接使用限线程 CPU 转录。"
         cuda_action = {
             "kind": "rpc",
             "method": "transcribe.cuda.install",
@@ -348,9 +351,7 @@ def report(*, cfg: Any, gateway: Any, command_line: str = "") -> dict[str, Any]:
     missing = [item["id"] for item in steps if item["status"] == "missing"]
     # "阻塞"只算"不解决就干不了活"的那几件：窗口起不来、抽不了帧、转不出字。
     # 没登录（还能本地导入）和没配 LLM（还有规则兜底）不阻塞，只提示。
-    blocking = [
-        step_id for step_id in ("webview2", "ffmpeg", "model") if step_id in missing
-    ]
+    blocking = [step_id for step_id in ("webview2", "ffmpeg", "model") if step_id in missing]
     if not model["downloaded"] and "model" not in blocking:
         blocking.append("model")
     return {

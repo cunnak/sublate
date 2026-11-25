@@ -4552,6 +4552,185 @@ async function main() {
     }
   });
 
+  await check("页面切换进度恢复：总结页切到字幕页再切回，进度条与轮询保持恢复且完成收尾", async () => {
+    const pid = "p_demo_1";
+    const activeJob = {
+      id: "j_route_sum_keep",
+      type: "summary.run",
+      status: "running",
+      progress: 0.42,
+      stage: "生成初稿",
+      project_id: pid,
+      payload: { project_id: pid, kind: "fresh" }
+    };
+    const realRpc = WB.rpc;
+    const realToast = WB.toast;
+    const toasts = [];
+    let currentJobs = [];
+
+    WB.toast = function (message, level, timeoutMs) {
+      toasts.push(String(message || ""));
+      return realToast.call(WB, message, level, timeoutMs);
+    };
+    WB.rpc = function (method, params, opts) {
+      if (method === "summary.start") {
+        currentJobs = [activeJob];
+        return Promise.resolve({ job: Object.assign({}, activeJob), role: "wengao", model: "deepseek-chat" });
+      }
+      if (method === "job.get" && params && params.id === activeJob.id) {
+        return Promise.resolve(Object.assign({}, activeJob));
+      }
+      if (method === "job.list") {
+        return Promise.resolve(currentJobs.map((j) => Object.assign({}, j)));
+      }
+      return realRpc.call(WB, method, params, opts);
+    };
+
+    try {
+      WB.state.jobs = (WB.state.jobs || []).filter((j) => j && j.type !== "summary.run");
+      WB.pages.summary.state.mode = "video";
+      WB.pages.summary.state.projectId = pid;
+      WB.pages.summary.state.busy = false;
+      WB.pages.summary.state.jobId = "";
+      WB.router.go("summary", {});
+      await until(() => {
+        const btn = $("#view").querySelector("#sum-start");
+        return !WB.pages.summary.state.loading && btn && !btn.disabled;
+      }, "总结页就绪");
+
+      const startBtn = $("#view").querySelector("#sum-start");
+      assert.ok(startBtn, "缺少开始总结按钮");
+      startBtn.click();
+
+      await until(() => {
+        const prog = $("#view").querySelector("#sum-prog");
+        const pct = $("#view").querySelector("#sum-pct");
+        return prog && prog.style.display !== "none" && pct && pct.textContent === "42%";
+      }, "总结启动后应显示 42% 进度条");
+
+      // 切到字幕页并等待，验证不会误判结束或误弹完成提示
+      WB.router.go("subtitles", {});
+      await tick(350);
+      assert.ok(
+        !toasts.some((t) => t.indexOf("总结好了") >= 0),
+        "离开总结页时不应误弹总结完成 toast：" + JSON.stringify(toasts)
+      );
+
+      // 切回总结页：进度条必须立即/同步恢复，且开始按钮保持禁用「生成中…」
+      WB.router.go("summary", {});
+      await until(() => {
+        const prog = $("#view").querySelector("#sum-prog");
+        const pct = $("#view").querySelector("#sum-pct");
+        const stage = $("#view").querySelector("#sum-stage");
+        const btn = $("#view").querySelector("#sum-start");
+        return prog && prog.style.display !== "none" &&
+          pct && pct.textContent === "42%" &&
+          stage && stage.textContent === "生成初稿" &&
+          btn && btn.disabled && btn.textContent.trim() === "生成中…";
+      }, "切回总结页后应恢复进度条与生成中状态");
+
+      // 切换到其他项目再切回原项目：非当前项目不显示别人进度，切回原项目恢复
+      const sel = $("#view").querySelector("#sum-project");
+      if (sel && sel.options.length >= 2) {
+        const otherId = [...sel.options].map((o) => o.value).find((v) => v && v !== pid);
+        if (otherId) {
+          sel.value = otherId;
+          sel.dispatchEvent(new dom.window.Event("change", { bubbles: true }));
+          await until(() => {
+            const prog = $("#view").querySelector("#sum-prog");
+            return !prog || prog.style.display === "none";
+          }, "切到无任务的视频时应隐藏进度条");
+
+          sel.value = pid;
+          sel.dispatchEvent(new dom.window.Event("change", { bubbles: true }));
+          await until(() => {
+            const prog = $("#view").querySelector("#sum-prog");
+            const pct = $("#view").querySelector("#sum-pct");
+            return prog && prog.style.display !== "none" && pct && pct.textContent === "42%";
+          }, "切回原视频时应再次恢复进度条");
+        }
+      }
+
+      // 任务在后端推进到 succeeded 后，切回的总结页应能正常完成收尾
+      activeJob.status = "succeeded";
+      activeJob.progress = 1;
+      activeJob.stage = "完成";
+      currentJobs = [];
+
+      await until(() => {
+        const prog = $("#view").querySelector("#sum-prog");
+        const btn = $("#view").querySelector("#sum-start");
+        return (!prog || prog.style.display === "none") && btn && !btn.disabled;
+      }, "任务完成后应隐藏进度条并恢复按钮");
+      assert.ok(
+        toasts.some((t) => t.indexOf("总结好了") >= 0),
+        "任务完成后应提示总结好了：" + JSON.stringify(toasts)
+      );
+    } finally {
+      WB.rpc = realRpc;
+      WB.toast = realToast;
+      WB.state.jobs = (WB.state.jobs || []).filter((j) => j && j.id !== activeJob.id);
+    }
+  });
+
+  await check("页面切换进度恢复：合并页与字幕页切走再切回均能恢复在跑任务进度", async () => {
+    const mergeJob = {
+      id: "j_route_merge_keep",
+      type: "merge.run",
+      status: "running",
+      progress: 0.55,
+      stage: "正在拼接"
+    };
+    const optJob = {
+      id: "j_route_opt_keep",
+      type: "subtitle.optimize",
+      status: "running",
+      progress: 0.64,
+      stage: "第 2/3 批",
+      project_id: "p_demo_1"
+    };
+    const realRpc = WB.rpc;
+    WB.rpc = function (method, params, opts) {
+      if (method === "job.list") {
+        return Promise.resolve([Object.assign({}, mergeJob), Object.assign({}, optJob)]);
+      }
+      if (method === "job.get" && params && params.id === mergeJob.id) {
+        return Promise.resolve(Object.assign({}, mergeJob));
+      }
+      if (method === "job.get" && params && params.id === optJob.id) {
+        return Promise.resolve(Object.assign({}, optJob));
+      }
+      return realRpc.call(WB, method, params, opts);
+    };
+    try {
+      WB.router.go("merge", {});
+      await until(() => {
+        const st = WB.pages.merge._internals.state;
+        return st.running === true && st.jobId === mergeJob.id && Math.round((st.progress || 0) * 100) === 55;
+      }, "合并页进入时应恢复在跑合并任务进度");
+      WB.router.go("library", {});
+      await tick(120);
+      WB.router.go("merge", {});
+      await until(() => {
+        const st = WB.pages.merge._internals.state;
+        return st.running === true && st.jobId === mergeJob.id && Math.round((st.progress || 0) * 100) === 55;
+      }, "合并页切走再切回后应恢复合并任务进度");
+
+      WB.router.go("subtitles", { project: "p_demo_1" });
+      await until(() => {
+        const host = $("#view").querySelector("#sub-opt");
+        return host && !host.hidden && host.textContent.indexOf("64%") >= 0;
+      }, "字幕页切回后应恢复 AI 优化进度面板");
+    } finally {
+      WB.rpc = realRpc;
+      WB.router.go("library", {});
+      await tick(100);
+      WB.state.jobs = (WB.state.jobs || []).filter(
+        (j) => j && j.id !== mergeJob.id && j.id !== optJob.id
+      );
+    }
+  });
+
   dom.window.close();
   console.log("\n前端骨架验收");
   console.log(results.join("\n"));

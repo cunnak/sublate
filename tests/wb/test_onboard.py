@@ -28,12 +28,18 @@ class FakeCfg:
         *,
         api_key="",
         model="deepseek-chat",
+        transcribe_model="large-v3-turbo",
         ffmpeg_dir="",
         models_root=None,
         onboarded=False,
     ):
         self.llm = type("Llm", (), {"api_key": api_key, "model": model})()
-        self.storage = type("Storage", (), {"models_root": str(models_root or "")})()
+        self.storage = type(
+            "Storage",
+            (),
+            {"models_root": str(models_root or ""), "ffmpeg_dir": ffmpeg_dir},
+        )()
+        self.transcribe = type("Transcribe", (), {"model": transcribe_model})()
         self.download = type("Dl", (), {"ffmpeg_dir": ffmpeg_dir})()
         self.ui = type("Ui", (), {"onboarded": onboarded})()
 
@@ -109,9 +115,7 @@ def test_all_ready_when_everything_present(clean_env):
     assert all(step["detail"] for step in report["steps"])
 
 
-def test_nvidia_without_cuda_runtime_offers_install_and_cpu_skip(
-    clean_env, monkeypatch
-):
+def test_nvidia_without_cuda_runtime_offers_install_and_cpu_skip(clean_env, monkeypatch):
     """有 N 卡但缺运行库 = todo（可一键装），并给一条「先用 CPU」的退路。"""
     monkeypatch.setattr(
         onboard,
@@ -126,9 +130,7 @@ def test_nvidia_without_cuda_runtime_offers_install_and_cpu_skip(
             "cuda_dlls": [],
         },
     )
-    report = onboard.report(
-        cfg=FakeCfg(api_key="sk-x"), gateway=FakeGateway(logged_in=True)
-    )
+    report = onboard.report(cfg=FakeCfg(api_key="sk-x"), gateway=FakeGateway(logged_in=True))
     step = {s["id"]: s for s in report["steps"]}["cuda"]
     assert step["status"] == "todo"
     assert "RTX 4060 Laptop GPU" in step["detail"]
@@ -154,9 +156,7 @@ def test_cuda_ready_reports_ok(clean_env, monkeypatch):
             "cuda_dlls": ["cublas64_12.dll", "cudnn64_9.dll"],
         },
     )
-    report = onboard.report(
-        cfg=FakeCfg(api_key="sk-x"), gateway=FakeGateway(logged_in=True)
-    )
+    report = onboard.report(cfg=FakeCfg(api_key="sk-x"), gateway=FakeGateway(logged_in=True))
     step = {s["id"]: s for s in report["steps"]}["cuda"]
     assert step["status"] == "ok"
     assert "RTX 4060 Laptop GPU" in step["detail"]
@@ -171,9 +171,7 @@ def test_model_missing_is_todo_with_download_action(clean_env, monkeypatch):
         "model_state",
         lambda cfg: {"name": "large-v3-turbo", "downloaded": False, "bytes": 0},
     )
-    report = onboard.report(
-        cfg=FakeCfg(api_key="sk-x"), gateway=FakeGateway(logged_in=True)
-    )
+    report = onboard.report(cfg=FakeCfg(api_key="sk-x"), gateway=FakeGateway(logged_in=True))
     step = {s["id"]: s for s in report["steps"]}["model"]
     assert step["status"] == "todo"
     assert step["action"]["kind"] == "rpc"
@@ -186,9 +184,7 @@ def test_model_missing_is_todo_with_download_action(clean_env, monkeypatch):
 
 def test_ffmpeg_missing_is_blocking_missing_with_url(clean_env, monkeypatch):
     monkeypatch.setattr(onboard, "ffmpeg_path", lambda cfg: "")
-    report = onboard.report(
-        cfg=FakeCfg(api_key="sk-x"), gateway=FakeGateway(logged_in=True)
-    )
+    report = onboard.report(cfg=FakeCfg(api_key="sk-x"), gateway=FakeGateway(logged_in=True))
     step = {s["id"]: s for s in report["steps"]}["ffmpeg"]
     assert step["status"] == "missing"
     assert step["action"]["kind"] == "url"
@@ -199,9 +195,7 @@ def test_ffmpeg_missing_is_blocking_missing_with_url(clean_env, monkeypatch):
 
 def test_no_login_does_not_block(clean_env):
     """没登录不该挡人：本地文件照样能导入。"""
-    report = onboard.report(
-        cfg=FakeCfg(api_key="sk-x"), gateway=FakeGateway(logged_in=False)
-    )
+    report = onboard.report(cfg=FakeCfg(api_key="sk-x"), gateway=FakeGateway(logged_in=False))
     step = {s["id"]: s for s in report["steps"]}["bili"]
     assert step["status"] == "missing"
     assert "bili" not in report["blocking"]
@@ -209,9 +203,7 @@ def test_no_login_does_not_block(clean_env):
 
 
 def test_no_llm_key_does_not_block_and_points_to_settings(clean_env):
-    report = onboard.report(
-        cfg=FakeCfg(api_key=""), gateway=FakeGateway(logged_in=True)
-    )
+    report = onboard.report(cfg=FakeCfg(api_key=""), gateway=FakeGateway(logged_in=True))
     step = {s["id"]: s for s in report["steps"]}["llm"]
     assert step["status"] == "todo"
     assert step["action"]["kind"] == "route"
@@ -222,9 +214,7 @@ def test_no_llm_key_does_not_block_and_points_to_settings(clean_env):
 
 def test_missing_webview2_blocks_and_offers_url(clean_env, monkeypatch):
     monkeypatch.setattr(onboard, "webview2_version", lambda: "")
-    report = onboard.report(
-        cfg=FakeCfg(api_key="sk-x"), gateway=FakeGateway(logged_in=True)
-    )
+    report = onboard.report(cfg=FakeCfg(api_key="sk-x"), gateway=FakeGateway(logged_in=True))
     step = {s["id"]: s for s in report["steps"]}["webview2"]
     assert step["status"] == "missing"
     assert step["action"]["kind"] == "url"
@@ -232,9 +222,7 @@ def test_missing_webview2_blocks_and_offers_url(clean_env, monkeypatch):
 
 
 def test_platform_line_mentions_source_or_frozen(clean_env):
-    report = onboard.report(
-        cfg=FakeCfg(), gateway=FakeGateway(), command_line="VideoWorkbench.exe"
-    )
+    report = onboard.report(cfg=FakeCfg(), gateway=FakeGateway(), command_line="VideoWorkbench.exe")
     assert report["command_line"] == "VideoWorkbench.exe"
     assert "python" in report["platform"]
 
@@ -242,14 +230,10 @@ def test_platform_line_mentions_source_or_frozen(clean_env):
 def test_summary_counts_match_statuses(clean_env, monkeypatch):
     """ok_count / missing 必须是算出来的，不是写死的。"""
     monkeypatch.setattr(onboard, "ffmpeg_path", lambda cfg: "")
-    report = onboard.report(
-        cfg=FakeCfg(api_key=""), gateway=FakeGateway(logged_in=False)
-    )
+    report = onboard.report(cfg=FakeCfg(api_key=""), gateway=FakeGateway(logged_in=False))
     statuses = [s["status"] for s in report["steps"]]
     assert report["ok_count"] == statuses.count("ok")
-    assert report["missing"] == [
-        s["id"] for s in report["steps"] if s["status"] == "missing"
-    ]
+    assert report["missing"] == [s["id"] for s in report["steps"] if s["status"] == "missing"]
 
 
 # ------------------------------------------------------------------ 服务层
@@ -327,3 +311,107 @@ def test_service_onboard_is_read_only(tmp_path):
         service.close()
     assert cfg_path.read_text(encoding="utf-8") == before, "体检改动了配置文件"
     assert cfg_path.read_text(encoding="utf-8").count("onboarded") == 0
+
+
+def _write_valid_model_dir(models_root, model_name="large-v3-turbo"):
+    from video_workbench.infra import models as models_mod
+
+    target = models_root / "faster-whisper" / model_name
+    target.mkdir(parents=True, exist_ok=True)
+    (target / "config.json").write_text("{}", encoding="utf-8")
+    (target / "tokenizer.json").write_text("{}", encoding="utf-8")
+    bin_path = target / "model.bin"
+    with open(bin_path, "wb") as fh:
+        fh.truncate(20 * models_mod.MB)
+    return target
+
+
+def test_model_state_and_report_expand_env_models_root(tmp_path, monkeypatch):
+    """storage.models_root 含 %ENV% 时，model_state 与 report 必须展开后再判就绪，且读取真实 bytes_on_disk。"""
+    monkeypatch.setenv("WB_TEST_MODELS_ROOT", str(tmp_path))
+    models_root = tmp_path / "models"
+    _write_valid_model_dir(models_root, "large-v3-turbo")
+
+    monkeypatch.setattr(onboard, "webview2_version", lambda: "120.0.2210.144")
+    monkeypatch.setattr(onboard, "ffmpeg_path", lambda cfg: r"C:\ffmpeg\bin\ffmpeg.exe")
+    monkeypatch.setattr(
+        onboard,
+        "cuda_state",
+        lambda cfg: {
+            "has_nvidia": False,
+            "cuda_ready": False,
+            "gpu_name": "",
+            "reason": "",
+            "cpu_threads": 4,
+            "dll_dirs": [],
+            "cuda_dlls": [],
+        },
+    )
+
+    cfg = FakeCfg(
+        api_key="sk-x",
+        transcribe_model="large-v3-turbo",
+        models_root="%WB_TEST_MODELS_ROOT%/models",
+    )
+    state = onboard.model_state(cfg)
+    assert state["downloaded"] is True
+    assert state["bytes"] >= 20 * 1024 * 1024
+    assert state["name"] == "large-v3-turbo"
+
+    report = onboard.report(cfg=cfg, gateway=FakeGateway(logged_in=True))
+    step = {s["id"]: s for s in report["steps"]}["model"]
+    assert step["status"] == "ok"
+    assert "large-v3-turbo 已就绪" in step["detail"]
+    assert step["action"] is None
+    assert "model" not in report["blocking"]
+    assert report["ready"] is True
+
+
+def test_model_state_resolves_model_alias(tmp_path):
+    """transcribe.model 写别名（如 turbo）时，仍应命中已下载的标准目录 large-v3-turbo。"""
+    models_root = tmp_path / "models"
+    _write_valid_model_dir(models_root, "large-v3-turbo")
+    cfg = FakeCfg(transcribe_model="turbo", models_root=models_root)
+    state = onboard.model_state(cfg)
+    assert state["name"] == "large-v3-turbo"
+    assert state["downloaded"] is True
+    assert state["bytes"] > 0
+
+
+def test_cuda_state_expands_env_models_root(tmp_path, monkeypatch):
+    """cuda_state 传给 detect_nvidia_cuda 的目录必须是已展开路径。"""
+    from video_workbench.infra import resources as resources_mod
+
+    monkeypatch.setenv("WB_TEST_CUDA_ROOT", str(tmp_path))
+    seen = []
+
+    def fake_detect(root):
+        seen.append(root)
+        return {
+            "has_nvidia": True,
+            "cuda_ready": True,
+            "gpu_name": "RTX 4060",
+            "reason": "",
+            "cpu_threads": 4,
+            "dll_dirs": [root],
+            "cuda_dlls": ["cublas64_12.dll"],
+        }
+
+    monkeypatch.setattr(resources_mod, "detect_nvidia_cuda", fake_detect)
+    cfg = FakeCfg(models_root="%WB_TEST_CUDA_ROOT%/models")
+    res = onboard.cuda_state(cfg)
+    assert res["cuda_ready"] is True
+    assert len(seen) == 1
+    assert "%" not in seen[0]
+    assert seen[0].replace("\\", "/").endswith("/models")
+
+
+def test_ffmpeg_path_expands_env_dir(tmp_path, monkeypatch):
+    """storage.ffmpeg_dir 含环境变量时，ffmpeg_path 应先展开再查 ffmpeg.exe。"""
+    monkeypatch.setenv("WB_TEST_FFMPEG_ROOT", str(tmp_path))
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    exe = bin_dir / "ffmpeg.exe"
+    exe.write_bytes(b"")
+    cfg = FakeCfg(ffmpeg_dir="%WB_TEST_FFMPEG_ROOT%/bin")
+    assert onboard.ffmpeg_path(cfg) == str(exe)

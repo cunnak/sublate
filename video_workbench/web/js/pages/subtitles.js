@@ -142,6 +142,51 @@
     updateToolbar();
   }
 
+  function reconcileSubJobs(pid, token) {
+    if (!pid || typeof WB.syncActiveJobs !== "function") return;
+    WB.syncActiveJobs(function (job) {
+      if (!job) return false;
+      var kind = String(job.type || job.kind || "");
+      if (
+        kind !== "subtitle.optimize" &&
+        kind !== "subtitle.translate" &&
+        kind !== "subtitle.export" &&
+        kind !== "video.export"
+      ) return false;
+      var jobPid = job.project_id || (job.payload && job.payload.project_id) || "";
+      return !jobPid || jobPid === pid;
+    }).then(function (active) {
+      if (!samePage(token) || pid !== state.projectId) return;
+      (active || []).forEach(function (job) {
+        var kind = String(job.type || job.kind || "");
+        var pct = Math.round((Number(job.progress) || 0) * 100);
+        var stage = job.stage ? " · " + job.stage : "";
+        if (kind === "subtitle.optimize") {
+          if (state.optJob === job.id && state.optBusy) return;
+          state.optJob = job.id;
+          state.optBusy = true;
+          setStatus("AI 优化中…");
+          paintOpt({ phase: "running", message: "已处理 " + pct + "%" + stage });
+          pollOpt(0, pid, token);
+        } else if (kind === "subtitle.translate") {
+          if (state.transJob === job.id && state.transBusy) return;
+          state.transJob = job.id;
+          state.transBusy = true;
+          setStatus("翻译中…");
+          paintTrans({ phase: "running", message: "已处理 " + pct + "%" + stage });
+          pollTrans(0, pid, token);
+        } else if (kind === "subtitle.export" || kind === "video.export") {
+          if (state.expJob === job.id && state.expBusy) return;
+          state.expJob = job.id;
+          state.expBusy = true;
+          setStatus("导出中…");
+          paintExport({ phase: "running", message: "导出中 " + pct + "%" + stage });
+          pollExport(0, pid, token);
+        }
+      });
+    });
+  }
+
   function load(token) {
     if (!state.projectId) return;
     var pid = state.projectId;
@@ -175,6 +220,7 @@
         paint();
         mountMedia();
         loadPeaks(pid, token);
+        reconcileSubJobs(pid, token);
         if (state.segments.length && !state.activeId) {
           setActive(state.segments[0].id, false);
           renderRows(true);

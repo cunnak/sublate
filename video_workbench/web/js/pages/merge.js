@@ -532,6 +532,7 @@
 
   var settledJobId = "";
   var jobOff = null;
+  var pollToken = 0;
 
   function settleJob(jobId, status, result, errorMessage) {
     if (settledJobId === jobId) return;
@@ -582,10 +583,12 @@
 
   function pollMerge(jobId) {
     var tries = 0;
+    var myToken = pollToken;
     function tick() {
+      if (myToken !== pollToken || state.jobId !== jobId) return;
       tries += 1;
       WB.rpc("job.get", { id: jobId }, { silent: true }).then(function (data) {
-        if (state.jobId !== jobId) return;
+        if (myToken !== pollToken || state.jobId !== jobId) return;
         var job = (data && data.job) || data || {};
         state.progress = Number(job.progress) || 0;
         if (job.status === "succeeded") {
@@ -609,7 +612,7 @@
         }
         setTimeout(tick, pollDelay(tries));
       }).catch(function (err) {
-        if (state.jobId !== jobId) return;
+        if (myToken !== pollToken || state.jobId !== jobId) return;
         // 单次查询失败不判死：本地 RPC 偶尔会撞上主线程正忙，连续三次才报。
         if (tries < 3) { setTimeout(tick, POLL_MS); return; }
         state.running = false;
@@ -848,10 +851,34 @@
     return els.root;
   }
 
+  function reconcileMergeJob(expectedToken) {
+    if (typeof WB.syncActiveJobs !== "function") return;
+    WB.syncActiveJobs(function (job) {
+      return job && String(job.type || job.kind || "") === "merge.run";
+    }).then(function (active) {
+      if (expectedToken !== pollToken) return;
+      var hit = active && active[0];
+      if (!hit) return;
+      if (state.jobId === hit.id && state.running) return;
+      settledJobId = "";
+      state.running = true;
+      state.detached = false;
+      state.jobId = hit.id;
+      state.progress = Number(hit.progress) || 0;
+      paintAll();
+      paintRunning();
+      watchJob(hit.id);
+      pollMerge(hit.id);
+    });
+  }
+
   function render() {
+    pollToken += 1;
+    var myToken = pollToken;
     build();
     paintAll();
     loadSources();
+    reconcileMergeJob(myToken);
     return els.root;
   }
 
@@ -895,6 +922,7 @@
     // 这个任务的事件、继续改已经不在屏上的 DOM。轮询那条腿靠 state.jobId
     // 比对自保，但事件腿没有这层保护。
     destroy: function () {
+      pollToken += 1;
       unwatchJob();
       state.running = false;
       state.detached = false;
