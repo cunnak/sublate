@@ -1180,6 +1180,61 @@
       bound: !!(project.publish_bvid || project.publish_aid)
     };
   }
+
+  function mockParsePublishVideo(raw) {
+    var text = String(raw || "").trim();
+    if (!text) return { error: "请先输入 BV 号、av 号或 B站视频链接" };
+    if (/\/bangumi\//i.test(text) || /(?:^|[^0-9A-Za-z])(?:ep|ss|md)\d+/i.test(text)) {
+      return { error: "番剧或影视链接不支持绑定发布笔记，请输入普通视频的 BV 号、av 号或视频链接" };
+    }
+    if (/https?:\/\/b23\.tv\/([0-9A-Za-z]+)/i.test(text) && !/\/video\//i.test(text)) {
+      return {
+        bvid: "BV1b23411c7m",
+        aid: 667788,
+        title: "短链解析演示视频",
+        up_name: "演示UP主"
+      };
+    }
+    var bvMatch = /[Bb][Vv]([0-9A-Za-z]{10})/.exec(text);
+    if (bvMatch) {
+      var bvid = "BV" + bvMatch[1];
+      var matched = null;
+      PROJECTS.forEach(function (proj) {
+        if (matched) return;
+        var pb = String(proj.bvid || proj.publish_bvid || "");
+        if (pb && pb.toLowerCase() === bvid.toLowerCase()) matched = proj;
+      });
+      var matchedAid = matched ? (Number(matched.publish_aid || matched.aid || 0) || 0) : 0;
+      return {
+        bvid: bvid,
+        aid: matchedAid || 778899,
+        title: (matched && matched.title) || ("B站视频 " + bvid),
+        up_name: (matched && matched.up_name) || "演示UP主"
+      };
+    }
+    var avUrlMatch = /\/video\/[Aa][Vv](\d+)/.exec(text);
+    var avMatch = /(?:^|[^0-9A-Za-z])[Aa][Vv](\d+)/.exec(text);
+    var numMatch = /^\d+$/.exec(text);
+    var digits = avUrlMatch ? avUrlMatch[1] : (avMatch ? avMatch[1] : (numMatch ? numMatch[0] : ""));
+    if (digits) {
+      var aidNum = Number(digits);
+      if (!(aidNum > 0)) return { error: "AV 号必须大于 0" };
+      var matchedAv = null;
+      PROJECTS.forEach(function (proj) {
+        if (matchedAv) return;
+        var pa = Number(proj.publish_aid || proj.aid || 0) || 0;
+        if (pa && pa === aidNum) matchedAv = proj;
+      });
+      var matchedBv = matchedAv ? String(matchedAv.publish_bvid || matchedAv.bvid || "") : "";
+      return {
+        bvid: matchedBv || ("BVmock" + String(1000000 + aidNum).slice(-6)),
+        aid: aidNum,
+        title: (matchedAv && matchedAv.title) || ("B站视频 av" + aidNum),
+        up_name: (matchedAv && matchedAv.up_name) || "演示UP主"
+      };
+    }
+    return { error: "请输入普通视频的 BV 号、av 号或 B站视频链接" };
+  }
   // 演示环境里当成「扫码登录过」：真后端读的是本地登录态（service.py 里 _gateway.is_logged_in），
   // mock 没有登录流程，写死成已登录才走得到「三关全绿」那一步。
   var MOCK_LOGGED_IN = true;
@@ -2216,14 +2271,31 @@
         });
         return ok(draft);
       }
+      case "publish.resolve_video": {
+        var resolved = mockParsePublishVideo(p.video);
+        if (resolved.error) return fail("VALIDATION", resolved.error);
+        return ok({
+          raw: String(p.video || "").trim(),
+          bvid: resolved.bvid,
+          aid: resolved.aid,
+          title: resolved.title,
+          up_name: resolved.up_name
+        });
+      }
       case "publish.note": {
         var project = projectById(p.project_id);
         if (!project) return fail("NOT_FOUND", "项目不存在");
         var built = mockPreview(p.project_id);
         if (!built) return fail("CONFLICT", "这个项目还没有总结，先去「总结」页出一版");
+        var videoInput = String(p.video || "").trim();
         var bvInput = String(p.bvid || "").trim();
         var aidInput = String(p.aid || "").trim();
-        if (bvInput || aidInput) {
+        if (videoInput) {
+          var parsedVideo = mockParsePublishVideo(videoInput);
+          if (parsedVideo.error) return fail("VALIDATION", parsedVideo.error);
+          project.publish_bvid = parsedVideo.bvid;
+          project.publish_aid = parsedVideo.aid;
+        } else if (bvInput || aidInput) {
           var bvValue = bvInput.toUpperCase();
           if (bvValue && !/^BV[0-9A-Za-z]{10}$/.test(bvValue)) {
             return fail("VALIDATION", "BV 号格式不对：应形如 BV1xx411c7mD");

@@ -21,6 +21,47 @@
   var ui = WB.ui;
   var h = ui.h;
 
+  var pressingButton = false;
+  var pendingBlurPaint = false;
+  var pressCleanupTimer = null;
+  var activePressHandler = null;
+
+  function detachPressListeners() {
+    if (activePressHandler) {
+      window.removeEventListener("mouseup", activePressHandler);
+      window.removeEventListener("blur", activePressHandler);
+      window.removeEventListener("dragend", activePressHandler);
+      activePressHandler = null;
+    }
+    if (pressCleanupTimer) {
+      clearTimeout(pressCleanupTimer);
+      pressCleanupTimer = null;
+    }
+  }
+
+  function clearButtonPress(repaint) {
+    detachPressListeners();
+    pressingButton = false;
+    var shouldPaint = repaint && pendingBlurPaint;
+    pendingBlurPaint = false;
+    if (shouldPaint) paint();
+  }
+
+  function armButtonPress() {
+    detachPressListeners();
+    pressingButton = true;
+    activePressHandler = function () {
+      detachPressListeners();
+      pressCleanupTimer = setTimeout(function () {
+        pressCleanupTimer = null;
+        clearButtonPress(true);
+      }, 0);
+    };
+    window.addEventListener("mouseup", activePressHandler);
+    window.addEventListener("blur", activePressHandler);
+    window.addEventListener("dragend", activePressHandler);
+  }
+
   var state = {
     projects: [],
     projectId: "",
@@ -34,8 +75,12 @@
     records: [], // 发布记录（发过 / 撤过 / 发失败）
     recordCounts: { published: 0, withdrawn: 0, failed: 0 },     // 三道门禁的当前状态（publish.get / preview 里带回来）
     editTitle: "",       // 标题输入框的当前值：重绘不丢（S2）
-    editBvid: "",       // 视频号 BV 输入框的当前值
-    editAid: "",        // 视频号 AV 输入框的当前值（显示为 av123）
+    editVideo: "",       // 集成栏输入框当前值（BV / av / 视频链接）
+    probingVideo: false, // 是否正在请求 publish.resolve_video
+    videoInfo: null,     // 最近一次解析核验结果 {bvid, aid, title, up_name}
+    videoError: "",      // 集成栏行内解析报错文案
+    editBvid: "",       // 保留旧字段兼容外部引用
+    editAid: "",        // 保留旧字段兼容外部引用
     video: null,         // 发布用视频号 {bvid, aid, source_kind, bound}
     confirmedFor: "",    // 勾过「我已阅读并确认」的那份草稿 id；换草稿自动失效（S3）
     limits: { title: 80 },  // 字数上限由后端 limits 下发，前端不另立一套
@@ -86,11 +131,21 @@
     state.editTitle = String(title || "");
   }
 
-  /** 把发布用视频号灌进编辑缓冲；aid 显示成 av 号给用户看。 */
+  /** 把发布用视频号灌进编辑缓冲；已绑定时输入框统一回显标准 BV 号（仅有 aid 则回显 av 号）。 */
   function syncVideo(video) {
     state.video = video || null;
-    state.editBvid = String((video && video.bvid) || "");
-    state.editAid = video && video.aid ? "av" + video.aid : "";
+    var bvid = String((video && video.bvid) || "");
+    var aid = video && video.aid ? "av" + video.aid : "";
+    state.editBvid = bvid;
+    state.editAid = aid;
+    state.editVideo = bvid || aid || "";
+    state.videoError = "";
+    if (state.videoInfo && bvid && normBv(state.videoInfo.bvid) !== normBv(bvid)) {
+      state.videoInfo = null;
+    }
+    if (!bvid && !aid) {
+      state.videoInfo = null;
+    }
   }
 
   /** 本地导入项目没有视频号，需要输入栏；已下载项目有 bvid 时不打扰。 */
@@ -110,13 +165,38 @@
     return text.replace(/^0+(?=\d)/, "");
   }
 
+  /** 从集成输入框里提取本地可判定的 BV / av 标识；b23.tv 短链交由后端解析。 */
+  function parseVideoToken(raw) {
+    var text = String(raw || "").trim();
+    if (!text) return { kind: "", value: "" };
+    if (/https?:\/\/b23\.tv\/[0-9A-Za-z]+/i.test(text) && !/\/video\//i.test(text)) {
+      return { kind: "unknown", value: text };
+    }
+    var bvHit = /[Bb][Vv]([0-9A-Za-z]{10})/.exec(text);
+    if (bvHit) return { kind: "bv", value: "BV" + bvHit[1].toUpperCase() };
+    var avUrlHit = /\/video\/[Aa][Vv](\d+)/.exec(text);
+    if (avUrlHit) return { kind: "av", value: avUrlHit[1].replace(/^0+(?=\d)/, "") };
+    var avHit = /^(?:[Aa][Vv])?(\d+)$/.exec(text);
+    if (avHit) return { kind: "av", value: avHit[1].replace(/^0+(?=\d)/, "") };
+    return { kind: "unknown", value: text };
+  }
+
   /** 视频号改过但没保存：发布用的是库里那一版，必须先存。 */
   function videoDirty() {
     if (!state.current) return false;
     if (!videoVisible(state.video)) return false;
     var view = state.video || {};
-    return normBv(state.editBvid) !== normBv(view.bvid) ||
-      normAid(state.editAid) !== normAid(view.aid);
+    var savedBv = normBv(view.bvid);
+    var savedAid = normAid(view.aid);
+    var raw = String(state.editVideo || "").trim();
+    if (!savedBv && !savedAid) {
+      return raw.length > 0;
+    }
+    if (!raw) return false;
+    var tok = parseVideoToken(raw);
+    if (tok.kind === "bv") return tok.value !== savedBv;
+    if (tok.kind === "av") return !savedAid || tok.value !== savedAid;
+    return true;
   }
 
   // ------------------------------------------------------------------ 数据
@@ -286,6 +366,43 @@
       });
   }
 
+  /** 只读解析视频号 / 视频链接，回显线上标题与 UP 主核对，不写库也不改草稿标题。 */
+  function probeVideo() {
+    if (state.probingVideo) return Promise.resolve();
+    var raw = String(state.editVideo || "").trim();
+    if (!raw) {
+      state.videoError = "先输入 BV 号、av 号或 B站视频链接";
+      paint();
+      return Promise.resolve();
+    }
+    state.probingVideo = true;
+    state.videoError = "";
+    paint();
+    return call("publish.resolve_video", { video: raw })
+      .then(function (data) {
+        state.probingVideo = false;
+        state.videoInfo = data || null;
+        if (data && data.bvid) {
+          state.editVideo = String(data.bvid);
+          state.editBvid = String(data.bvid);
+        }
+        if (data && data.aid) {
+          state.editAid = "av" + data.aid;
+        }
+        state.videoError = "";
+        // 绝不覆盖 state.editTitle（保护用户已写的笔记草稿标题）
+        paint();
+        return data;
+      })
+      .catch(function (err) {
+        state.probingVideo = false;
+        state.videoInfo = null;
+        state.videoError = (err && err.message) || "解析失败";
+        paint();
+        return null;
+      });
+  }
+
   function save() {
     // 读 state 而不是 document：输入时已经写回 state，重绘不会把用户改的字冲掉（S2）
     var title = state.editTitle;
@@ -309,8 +426,7 @@
       content: body
     };
     if (videoVisible(state.video)) {
-      payload.bvid = state.editBvid;
-      payload.aid = state.editAid;
+      payload.video = String(state.editVideo || "").trim();
     }
     return call("publish.note", payload)
       .then(function (data) {
@@ -759,44 +875,89 @@
       .then(done, done);
   }
 
-  /** 本地项目专用：BV / AV 视频号输入栏。 */
+  /** 本地项目专用：BV / av / 视频链接集成输入栏。 */
   function videoField() {
     if (!videoVisible(state.video)) return null;
-    var bvInput = h("input", {
+    var input = h("input", {
       class: "pb-input",
-      id: "pb-bvid",
+      id: "pb-video-input",
       type: "text",
-      value: state.editBvid,
-      placeholder: "BV 号，例如 BV1xx411c7mD"
+      value: state.editVideo,
+      placeholder: "BV / av 号或 B站视频链接，回车解析"
     });
-    var aidInput = h("input", {
-      class: "pb-input",
-      id: "pb-aid",
-      type: "text",
-      value: state.editAid,
-      placeholder: "AV 号，例如 av123456"
+    input.addEventListener("input", function () {
+      state.editVideo = input.value;
+      state.videoError = "";
+      state.videoInfo = null;
     });
-    bvInput.addEventListener("input", function () {
-      state.editBvid = bvInput.value;   // 立即回写：重绘不丢用户输入
+    input.addEventListener("change", function () {
+      state.editVideo = input.value;
+      if (pressingButton) {
+        pendingBlurPaint = true;
+      } else {
+        paint();
+      }
     });
-    aidInput.addEventListener("input", function () {
-      state.editAid = aidInput.value;
+    input.addEventListener("keydown", function (event) {
+      if (event.key === "Enter") {
+        event.preventDefault();
+        state.editVideo = input.value;
+        probeVideo();
+      }
     });
+    var probeBtn = btn(
+      state.probingVideo ? "解析中…" : "解析",
+      "只读解析这条视频的 BV / av 号、标题与 UP 主，不直接改库",
+      probeVideo,
+      { disabled: state.probingVideo }
+    );
+    probeBtn.id = "pb-video-probe";
+
+    var metaNode = null;
+    if (state.videoError) {
+      metaNode = h("div", {
+        class: "pb-video-meta pb-video-meta--err",
+        id: "pb-video-meta",
+        text: state.videoError
+      });
+    } else if (state.videoInfo && state.videoInfo.bvid) {
+      var parts = ["已识别：" + state.videoInfo.bvid];
+      if (state.videoInfo.aid) parts.push("av" + state.videoInfo.aid);
+      if (state.videoInfo.title) parts.push("《" + state.videoInfo.title + "》");
+      if (state.videoInfo.up_name) parts.push("UP " + state.videoInfo.up_name);
+      var needsSave = videoDirty() || !state.current ||
+        normBv((state.video && state.video.bvid) || "") !== normBv(state.videoInfo.bvid);
+      var dirtyTail = needsSave ? "（点「保存草稿」后绑定生效）" : "（已绑定）";
+      metaNode = h("div", {
+        class: "pb-video-meta pb-video-meta--ok",
+        id: "pb-video-meta",
+        text: parts.join(" · ") + dirtyTail
+      });
+    } else if (state.video && (state.video.bvid || state.video.aid)) {
+      var boundParts = [];
+      if (state.video.bvid) boundParts.push(state.video.bvid);
+      if (state.video.aid) boundParts.push("av" + state.video.aid);
+      metaNode = h("div", {
+        class: "pb-video-meta pb-hint",
+        id: "pb-video-meta",
+        text: "已绑定视频号：" + boundParts.join(" · ") + "。输入新的 BV / av 号或视频链接并保存草稿可更换。"
+      });
+    } else {
+      metaNode = h("div", {
+        class: "pb-video-meta pb-hint",
+        id: "pb-video-meta",
+        text: "本地导入的视频没有视频号。输入 BV 号、av 号或 B站视频链接（可回车解析核对），保存草稿后即可发布笔记。"
+      });
+    }
+
     return h("div", { class: "pb-video-wrap" }, [
-      h("div", { class: "pb-video" }, [
-        h("label", { class: "pb-field" }, [
-          h("span", { class: "pb-field__label" }, [h("span", { text: "BV 号" })]),
-          bvInput
+      h("label", { class: "pb-field", for: "pb-video-input" }, [
+        h("span", { class: "pb-field__label" }, [
+          h("span", { text: "关联 B站视频（BV / av / 视频链接）" })
         ]),
-        h("label", { class: "pb-field" }, [
-          h("span", { class: "pb-field__label" }, [h("span", { text: "AV 号" })]),
-          aidInput
-        ])
+        h("div", { class: "pb-video-bar" }, [input, probeBtn])
       ]),
-      h("div", {
-        class: "pb-hint",
-        text: "本地导入的视频没有视频号。BV 号或 av 号任填一个，保存草稿后即可发布笔记。"
-      })
+      metaNode
     ]);
   }
 
@@ -919,7 +1080,7 @@
       ]);
     }
 
-    return h("div", { class: "pb-card pb-card--edit" }, [
+    var card = h("div", { class: "pb-card pb-card--edit" }, [
       h("div", { class: "pb-card__head" }, [
         h("span", { class: "pb-card__title", text: draft ? "新草稿（未保存）" : "草稿详情" }),
         note ? statusPill(note.status) : null,
@@ -938,6 +1099,13 @@
       actions,
       publishRow
     ]);
+    card.addEventListener("mousedown", function (event) {
+      if (event.button !== 0) return;
+      if (event.target && event.target.closest && event.target.closest("button")) {
+        armButtonPress();
+      }
+    });
+    return card;
   }
 
   /** 重绘前记下焦点，重绘后放回去：正在改标题时被抢走光标比丢字好一点，但没必要。 */
@@ -971,6 +1139,7 @@
 
   /** 画发布区。只碰自己的两个挂载点，绝不碰总结页的正文与版本卡（C1）。 */
   function paint() {
+    pendingBlurPaint = false;
     var panel = state.panel;
     if (!panel || !panel.main) return;
 
@@ -1029,6 +1198,7 @@
    * 直接 paint 到已脱离文档的节点上，屏幕上什么都不变，像卡住了。
    */
   function unmount() {
+    clearButtonPress(false);
     state.panel = null;
     state.loaded = false;
     state.filterProjectId = "";
@@ -1080,7 +1250,9 @@
       videoDirty: videoDirty,
       syncEdit: syncEdit,
       syncVideo: syncVideo,
-      videoField: videoField
+      videoField: videoField,
+      probeVideo: probeVideo,
+      parseVideoToken: parseVideoToken
     }
   };
 
