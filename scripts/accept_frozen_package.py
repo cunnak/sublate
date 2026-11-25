@@ -245,14 +245,25 @@ def main() -> int:
     )
     publish_js = _packed("js/pages/publish.js")
     publish_missing = [
-        name for name in ("pb-bvid", "pb-aid", "本地导入的视频没有视频号") if name not in publish_js
+        name
+        for name in (
+            "pb-video-input",
+            "pb-video-probe",
+            "pb-video-meta",
+            "本地导入的视频没有视频号",
+        )
+        if name not in publish_js
     ]
+    publish_legacy = [name for name in ("pb-bvid", "pb-aid") if name in publish_js]
+    publish_notes = []
+    if publish_missing:
+        publish_notes.append("缺 " + "、".join(publish_missing))
+    if publish_legacy:
+        publish_notes.append("旧双框仍在 " + "、".join(publish_legacy))
     check(
-        "包内 publish.js 有本地项目视频号输入栏",
-        bool(publish_js) and not publish_missing,
-        ("缺 " + "、".join(publish_missing) if publish_missing else "")
-        if publish_js
-        else "包内没有 publish.js",
+        "包内 publish.js 已升级为集成视频号输入栏且无旧双框",
+        bool(publish_js) and not publish_missing and not publish_legacy,
+        "；".join(publish_notes) if publish_js else "包内没有 publish.js",
     )
     disk = (report.get("info") or {}).get("disk")
     disk_ok = (
