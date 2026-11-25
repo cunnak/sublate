@@ -60,7 +60,7 @@ def test_content_gate_blocks_when_title_over_limit():
     assert "80" in gate["reason"]
 
 
-def test_content_gate_blocks_when_form_body_exceeds_limit():
+def test_content_gate_allows_long_chinese_body_within_20000_chars():
     huge = "中" * 12_000
     report = publisher_core.gate_report(
         _draft(title="标题", content=json.dumps([{"insert": huge}]), content_text=huge),
@@ -69,8 +69,23 @@ def test_content_gate_blocks_when_form_body_exceeds_limit():
         logged_in=True,
     )
     gate = _by_id(report)["content"]
+    assert gate["status"] == "ok"
+    body_item = gate["items"][1]
+    assert body_item["ok"] is True
+    assert "20000" in body_item["text"] and "字节" not in body_item["text"]
+
+
+def test_content_gate_blocks_when_body_exceeds_20000_chars():
+    huge = "中" * 20_000 + "\n"
+    report = publisher_core.gate_report(
+        _draft(title="标题", content=json.dumps([{"insert": huge}]), content_text=huge),
+        project={"bvid": "BV1xx"},
+        confirmed=True,
+        logged_in=True,
+    )
+    gate = _by_id(report)["content"]
     assert gate["status"] == "blocked"
-    assert "20000" in gate["reason"] and "字节" in gate["reason"]
+    assert "20000" in gate["reason"] and "字节" not in gate["reason"]
 
 
 def test_account_gate_blocks_without_bvid():

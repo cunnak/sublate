@@ -14,7 +14,6 @@ from __future__ import annotations
 import json
 
 import pytest
-import requests
 
 from bili_scribe.infra.bili_client import BiliError
 from bili_scribe.infra.endpoints import NOTE_ADD, NOTE_DEL
@@ -181,21 +180,13 @@ def test_a_legacy_summary_in_the_row_is_not_sent():
 
 
 def test_the_summary_slot_is_filled_from_the_body_and_capped():
-    """必填位不许空着，但也不许超过预览口径。"""
+    """必填位不许空着，且不能超过服务端 85 字的 summary 上限。"""
     body = "".join(f"第{i}段。" for i in range(60))
-    payload = pub.note_payload({"aid": 1, "content": json.dumps([{"insert": body + "\\n"}])})
+    payload = pub.note_payload({"aid": 1, "content": json.dumps([{"insert": body + "\n"}])})
     assert payload["summary"], "必填位被发成了空串"
     assert len(payload["summary"]) == pub.NOTE_PREVIEW_CHARS == 80
+    assert pub.NOTE_PREVIEW_CHARS <= pub.NOTE_SUMMARY_MAX == 85
     assert body.startswith(payload["summary"])
-
-
-def _multiline_delta(lines: int = 100, line_chars: int = 20) -> str:
-    """合成一份约 2,000 字、逐行一个 op 的 Delta（不依赖真实草稿内容）。"""
-    ops = []
-    for index in range(lines):
-        text = (f"第{index}段" + "内容" * 20)[:line_chars]
-        ops.append({"insert": text + "\n"})
-    return json.dumps(ops, ensure_ascii=False)
 
 
 def test_compact_delta_merges_adjacent_same_attribute_ops():
@@ -215,18 +206,6 @@ def test_compact_delta_merges_adjacent_same_attribute_ops():
     ]
 
 
-def test_form_body_bytes_matches_requests_encoding():
-    payload = {
-        "oid": 42,
-        "title": "标题",
-        "summary": "预览",
-        "content": '[{"insert":"正文"}]',
-        "csrf": "a" * 32,
-    }
-    expected = len(requests.Request("POST", NOTE_ADD, data=payload).prepare().body)
-    assert pub.form_body_bytes(payload) == expected
-
-
 def test_note_payload_compacts_delta_and_sends_cont_len():
     raw = json.dumps([{"insert": "第一行\n"}, {"insert": "第二行\n"}], ensure_ascii=False)
     payload = pub.note_payload({"aid": 1, "title": "标题", "content": raw})
@@ -234,32 +213,36 @@ def test_note_payload_compacts_delta_and_sends_cont_len():
     assert payload["cont_len"] == len(pub.plain_text(payload["content"]))
 
 
-def test_a_two_thousand_char_multiline_note_fits_after_compaction():
-    """2,000 字逐行 op 的 Delta：未压缩会过 20,000 B，压缩后必须回到安全线内。"""
-    raw = _multiline_delta()
-    raw_payload = {
-        "oid": 1,
-        "oid_type": 0,
-        "title": "标题",
-        "summary": "预览",
-        "content": raw,
-        "cls": 1,
-        "from": "save",
-        "platform": "web",
-        "publish": 1,
-        "auto_comment": 1,
-    }
-    assert pub.form_body_bytes(raw_payload, csrf="a" * 32) > 20_000
-    payload = pub.note_payload({"aid": 1, "title": "标题", "content": raw})
-    assert pub.form_body_bytes(payload, csrf="a" * 32) <= pub.NOTE_BODY_MAX_BYTES
+def test_long_chinese_note_within_20000_chars_is_not_blocked_by_form_bytes():
+    """12,000 中文字（表单编码超 10 万字节）≤ 20,000 字：不应再被旧的 19,800 B 误判拦下。"""
+    client = FakeClient()
+    out = pub.post_note(
+        client,
+        {"aid": 1, "title": "标题", "content": json.dumps([{"insert": "中" * 12_000}])},
+    )
+    assert out["note_id"] == "9001"
+    assert len(client.calls) == 1
+    assert client.calls[0][1]["cont_len"] == 12_000
+
+
+def test_post_note_allows_exactly_20000_plain_chars_including_newlines():
+    """服务端 79501 按含换行的纯文本码点数校验：19,999 字 + 换行 = 20,000 字放行。"""
+    client = FakeClient()
+    out = pub.post_note(
+        client,
+        {"aid": 1, "title": "标题", "content": json.dumps([{"insert": "中" * 19_999 + "\n"}])},
+    )
+    assert out["note_id"] == "9001"
+    assert client.calls[0][1]["cont_len"] == 20_000
 
 
 def test_post_note_rejects_oversize_body_before_any_request():
+    """20,000 字 + 换行 = 20,001 字：超过服务端 20,000 字上限，发请求前拦下。"""
     client = FakeClient()
     with pytest.raises(WBError) as info:
         pub.post_note(
             client,
-            {"aid": 1, "title": "标题", "content": json.dumps([{"insert": "中" * 12_000}])},
+            {"aid": 1, "title": "标题", "content": json.dumps([{"insert": "中" * 20_000 + "\n"}])},
         )
     assert info.value.code == "VALIDATION"
     assert "20000" in info.value.message
