@@ -81,6 +81,7 @@
       cache_root: "%APPDATA%/VideoWorkbench/cache",
       models_root: "%APPDATA%/VideoWorkbench/models",
       ffmpeg_dir: "%APPDATA%/VideoWorkbench/bin",
+      export_dir: "",
       retention: { source_days: 30, audio_days: 3, frames_days: 7, subtitle_days: 0, export_days: 0 }
     },
     collect: {
@@ -105,7 +106,7 @@
       vad: true,
       word_timestamps: true
     },
-    subtitle: { default_style: "default", optimize: true, translate: { target: "auto", bilingual: true, glossary: [] } },
+    subtitle: { default_style: "default", optimize: true, translate: { target: "auto", layout: "original_top", bilingual: true, glossary: [] } },
     clip: {
       highlight_min_seconds: 15,
       highlight_max_seconds: 90,
@@ -1504,6 +1505,13 @@
     for (var i = 0; i < PROJECTS.length; i++) {
       if (PROJECTS[i].id === projectId) project = PROJECTS[i];
     }
+    var translations = [];
+    if (TRANS[projectId] && TRANS[projectId].target) {
+      translations.push({
+        language: TRANS[projectId].target,
+        status: TRANS[projectId].status || "draft"
+      });
+    }
     return {
       project_id: projectId || "",
       title: project ? project.title : "",
@@ -1511,6 +1519,7 @@
       language: "en",
       model: "large-v3-turbo",
       segments: clone(segments),
+      translations: translations,
       qc: subtitleQc(segments),
       stats: subtitleStats(segments)
     };
@@ -1896,34 +1905,54 @@
         cur.status = "confirmed";
         cur.segments = merged;
         var code = cur.target;
+        var writeBilingual = !(SETTINGS.subtitle && SETTINGS.subtitle.translate && SETTINGS.subtitle.translate.bilingual === false);
+        var rootDir = (projectById(p.project_id) || {}).root_dir || ("C:\\Users\\demo\\AppData\\Roaming\\VideoWorkbench\\media\\" + p.project_id);
+        var srtName = "subtitle." + code + ".srt";
+        var assName = writeBilingual ? "subtitle.bilingual.ass" : "";
+        var writtenFiles = [rootDir + "\\" + srtName];
+        if (writeBilingual) writtenFiles.push(rootDir + "\\" + assName);
         return ok({ project_id: p.project_id, target: code,
+                    layout: p.layout || (SETTINGS.subtitle && SETTINGS.subtitle.translate && SETTINGS.subtitle.translate.layout) || "original_top",
+                    files: writtenFiles,
+                    bilingual: writeBilingual,
                     applied: keepAll ? merged.length : Object.keys(picked).length,
-                    srt: "subtitle." + code + ".srt", ass: "subtitle.bilingual.ass",
+                    srt: srtName, ass: assName,
                     segments: clone(merged) });
       }
       case "subtitle.export": {
         var formats = (p.formats && p.formats.length) ? p.formats : ["srt", "ass", "vtt"];
         var root = "C:\\Users\\demo\\AppData\\Roaming\\VideoWorkbench\\media\\索尼音乐中国\\【官方 MV】Never Gonna Give You Up - Rick Astley";
+        var manualDir = String(p.out_dir || "").trim();
+        var cfgDir = String((SETTINGS.storage && SETTINGS.storage.export_dir) || "").trim();
+        var customDir = !!(manualDir || cfgDir);
+        var outDir = manualDir || cfgDir || (root + "\\export");
+        var lang = String(p.language || "").trim();
+        var suffix = lang || "orig";
         var files = formats.map(function (f) {
           // 目录与文件名跟后端一致（root\export\subtitle.orig.srt）：
           // 假数据和真实现长得不一样，截图就会替后端撒谎。
-          return { format: f, path: root + "\\export\\subtitle.orig." + f,
+          var name = customDir ? ("导出字幕." + suffix + "." + f) : ("subtitle." + suffix + "." + f);
+          return { format: f, path: outDir + "\\" + name,
                    bytes: f === "ass" ? 39704 : (f === "vtt" ? 12880 : 13560) };
         });
         var mode = p.mode || "none";
         if (mode === "none") {
-          return ok({ project_id: p.project_id, mode: "none", height: 720, files: files, output: "" });
+          return ok({ project_id: p.project_id, mode: "none", height: 720, files: files,
+                      out_dir: outDir, custom_dir: customDir, output: "" });
         }
         EXPO_JOB.status = "succeeded";
         EXPO_JOB.progress = 1;
         EXPO_JOB.result = {
-          output: root + "\\export\\source.1080p." + mode + ".mp4",
+          output: outDir + "\\source.1080p." + mode + ".mp4",
           bytes: mode === "soft" ? 49807360 : 61236838, mode: mode
         };
         return ok({ project_id: p.project_id, mode: mode,
                     height: Number(p.height) || 1080, files: files,
+                    out_dir: outDir, custom_dir: customDir,
                     job_id: EXPO_JOB.id, output: "" });
       }
+      case "subtitle.reveal_export":
+        return ok({ path: (p && p.path) || "" });
       case "glossary.get":
         return ok({ entries: GLOSSARY.slice() });
       case "glossary.put":

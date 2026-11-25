@@ -144,6 +144,7 @@
         { path: "storage.cache_root", label: "缓存目录", type: "path", kind: "dir" },
         { path: "storage.models_root", label: "模型目录", type: "path", kind: "dir", help: "faster-whisper 模型权重放这里，换机器时整目录拷走即可。" },
         { path: "storage.ffmpeg_dir", label: "ffmpeg 目录", type: "path", kind: "dir", help: "不填则用 PATH 里的 ffmpeg。" },
+        { path: "storage.export_dir", label: "默认字幕/烧录导出目录", type: "path", kind: "dir", help: "留空则写入各项目下的 export/ 目录；目录失效时导出会报错提醒。" },
         { path: "storage.retention.source_days", label: "源视频保留天数", type: "number", help: "0 = 不自动清理。" },
         { path: "storage.retention.audio_days", label: "音频保留天数", type: "number" },
         { path: "storage.retention.frames_days", label: "截帧保留天数", type: "number" }
@@ -543,6 +544,7 @@
       WB.rpc("app.settings.put", { values: patch }, { silent: true })
         .then(function (data) {
           base = (data && data.settings) || base;
+          if (WB.state && data && data.settings) WB.state.settings = data.settings;
           SECTIONS.forEach(function (section) {
             section.fields.forEach(function (field) {
               // 这里也必须深拷：回填成同一个对象引用，下一次就地改就再也标不出脏了
@@ -1707,9 +1709,10 @@
           WB.rpc("fs.pick", { kind: field.kind || "dir" }, { silent: true })
             .then(function (data) {
               pick.disabled = false;
-              if (data && data.path) {
-                pathInput.value = data.path;
-                onChange(data.path);
+              var picked = data && data.path ? String(data.path).trim() : "";
+              if (picked) {
+                pathInput.value = picked;
+                onChange(picked);
               }
             })
             .catch(function () {

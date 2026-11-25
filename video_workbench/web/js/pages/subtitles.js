@@ -71,6 +71,9 @@
     transJob: "",       // 正在跑的翻译任务
     trans: null,        // {target, layout, segments, accepted:{id:true}, overrides:{}, failed:[]}
     transBusy: false,
+    translations: [],   // [{language, status}] 已有译文列表
+    expOutDir: "",      // 手动选择的导出目录（会话内跨项目保留）
+    expOutDirManual: false,
     // 项目条（左栏入口化之后字幕页自带项目选择；列表数据跨项目共用）
     projects: [],
     projectTotal: 0,
@@ -156,6 +159,7 @@
         if (!samePage(token) || seq !== state.loadSeq || pid !== state.projectId) return;
         var data = results[0] || {};
         applyPayload(data);
+        state.translations = Array.isArray(data.translations) ? data.translations.slice() : [];
         state.project = (results[1] && results[1].project) || state.project;
         state.loading = false;
         state.error = "";
@@ -421,6 +425,7 @@
     state.transJob = "";
     state.trans = null;
     state.transBusy = false;
+    state.translations = [];
     state.expJob = "";
     state.expBusy = false;
     state.expResult = null;
@@ -851,8 +856,39 @@
     if (nodes.status) nodes.status.textContent = text;
   }
 
+  function isOptimizeEnabled() {
+    var sub = WB.state && WB.state.settings && WB.state.settings.subtitle;
+    return !(sub && sub.optimize === false);
+  }
+
+  function defaultExportDir() {
+    var storage = WB.state && WB.state.settings && WB.state.settings.storage;
+    return String((storage && storage.export_dir) || "").trim();
+  }
+
+  function rememberTranslation(lang, status) {
+    var code = String(lang || "").trim();
+    if (!code) return;
+    var nextStatus = status || "draft";
+    for (var i = 0; i < state.translations.length; i += 1) {
+      if (state.translations[i] && state.translations[i].language === code) {
+        if (nextStatus === "confirmed") state.translations[i].status = "confirmed";
+        return;
+      }
+    }
+    state.translations.push({ language: code, status: nextStatus });
+  }
+
+  function formatFailedItems(failed) {
+    return (failed || []).map(function (f) {
+      var head = [f && f.code ? f.code : "", f && f.message ? f.message : ""].filter(Boolean).join(" ");
+      var det = f && f.detail ? String(f.detail).trim().slice(0, 120) : "";
+      return det ? (head ? head + "（" + det + "）" : det) : head;
+    }).filter(Boolean).join("；");
+  }
+
   function doOptimize() {
-    if (!state.projectId || state.optBusy) return;
+    if (!isOptimizeEnabled() || !state.projectId || state.optBusy) return;
     state.optBusy = true;
     state.opt = null;
     paintOpt({ phase: "running", message: "正在让模型读字幕…" });
@@ -950,7 +986,7 @@
       host.appendChild(h("p", { class: "callout callout--warn", text: view.message || "" }));
       if (view.result && view.result.failed && view.result.failed.length) {
         host.appendChild(
-          h("p", { class: "muted", text: "失败原因（这些段保持原文）：" + view.result.failed.map(function (f) { return f.code + " " + f.message; }).join("；") })
+          h("p", { class: "muted", text: "失败原因（这些段保持原文）：" + formatFailedItems(view.result.failed) })
         );
       }
       host.appendChild(h("button", { class: "btn btn--ghost", text: "收起", onclick: closeOpt }));
@@ -982,8 +1018,11 @@
 
     var note = head.querySelector("#sub-opt-note");
     if (note) {
+      var optFailDetail = state.opt.failed.length ? formatFailedItems(state.opt.failed) : "";
       note.textContent = state.opt.changes.length + " 段有改动 · 模型 " + (state.opt.model || "未知") +
-        (state.opt.failed.length ? " · " + state.opt.failed.length + " 批失败（这些段保持原文）" : "");
+        (state.opt.failed.length
+          ? " · " + state.opt.failed.length + " 批失败（这些段保持原文" + (optFailDetail ? "：" + optFailDetail : "") + "）"
+          : "");
     }
 
     var count = h("span", { class: "muted", text: "" });
@@ -1025,7 +1064,9 @@
         state.opt = null;
         state.undo.push(snapshot());
         state.segments = (data && data.segments) || state.segments;
-        state.qc = (data && data.qc) || state.qc;
+        var qc = indexQc((data && data.qc) || []);
+        state.qc = qc.map;
+        state.issues = qc.issues;
         state.stats = (data && data.stats) || state.stats;
         state.redo = [];
         state.dirty = false;
@@ -1045,14 +1086,16 @@
   }
 
   function doRollback() {
-    if (!state.projectId || state.optBusy) return;
+    if (!isOptimizeEnabled() || !state.projectId || state.optBusy) return;
     state.optBusy = true;
     WB.rpc("subtitle.rollback", { id: state.projectId })
       .then(function (data) {
         state.optBusy = false;
         state.undo.push(snapshot());
         state.segments = (data && data.segments) || state.segments;
-        state.qc = (data && data.qc) || state.qc;
+        var qc = indexQc((data && data.qc) || []);
+        state.qc = qc.map;
+        state.issues = qc.issues;
         state.stats = (data && data.stats) || state.stats;
         closeOpt();
         renderRows(true);
@@ -1172,6 +1215,7 @@
             state.trans = draftView((data && data.target) || result.target,
                                     (data && data.segments) || [], result.failed || []);
             if (state.transLayout) state.trans.layout = state.transLayout;
+            rememberTranslation(state.trans.target, (data && data.status) || "draft");
             paintTrans({ phase: "preview", result: result });
           });
         }
@@ -1240,15 +1284,16 @@
       return;
     }
     if (view.phase === "form") {
-      var target = ((WB.state && WB.state.settings) || {}).subtitle;
-      target = (target && target.translate && target.translate.target) || "auto";
+      var subCfg = ((WB.state && WB.state.settings) || {}).subtitle;
+      var target = (subCfg && subCfg.translate && subCfg.translate.target) || "auto";
+      var defaultLayout = (subCfg && subCfg.translate && subCfg.translate.layout) || "original_top";
       host.appendChild(h("p", {
         class: "muted",
         text: "译文先落成草稿，不动原字幕。逐条看过、勾过，再写 subtitle.语言.srt 与双语 ASS。"
       }));
       host.appendChild(h("div", { class: "tr-form" }, [
         field("目标语言", select("tr-target", TARGETS, target)),
-        field("双语版式", select("tr-layout", LAYOUTS, ""))
+        field("双语版式", select("tr-layout", LAYOUTS, defaultLayout))
       ]));
       host.appendChild(h("div", { class: "sub-opt__bar" }, [
         h("span", { class: "muted", text: "术语表在 设置 → 字幕 里维护" }),
@@ -1297,6 +1342,15 @@
       ]));
     });
     host.appendChild(list);
+    if (state.trans.failed.length) {
+      var transFailDetail = formatFailedItems(state.trans.failed);
+      if (transFailDetail) {
+        host.appendChild(h("p", {
+          class: "muted",
+          text: "失败详情（可点「重试失败段」）：" + transFailDetail
+        }));
+      }
+    }
 
     var count = h("span", { class: "muted", text: "" });
     function refreshTransCount() {
@@ -1327,6 +1381,12 @@
             }
           })
         : null,
+      h("button", {
+        class: "btn btn--ghost",
+        id: "tr-retranslate",
+        text: "重新翻译 / 切换语言",
+        onclick: function () { paintTrans({ phase: "form" }); }
+      }),
       h("button", { class: "btn btn--ghost", text: "收起", onclick: closeTrans }),
       h("span", { class: "tr-bar__select", title: "双语版式：决定 subtitle.bilingual.ass 的行序" },
         [select("tr-layout-2", LAYOUTS, state.trans.layout || "")]),
@@ -1355,9 +1415,14 @@
     })
       .then(function (data) {
         state.transBusy = false;
+        var appliedLang = (data && data.target) || (state.trans && state.trans.target) || "";
+        rememberTranslation(appliedLang, "confirmed");
         closeTrans();
         setStatus("就绪");
-        WB.toast("已写入 " + ((data && data.srt) || "译文 SRT") + " 与 " + ((data && data.ass) || "双语 ASS"), "success");
+        var msg = (data && data.bilingual === false)
+          ? "已写入 " + ((data && data.srt) || "译文 SRT")
+          : "已写入 " + ((data && data.srt) || "译文 SRT") + " 与 " + ((data && data.ass) || "双语 ASS");
+        WB.toast(msg, "success");
       })
       .catch(function (err) {
         state.transBusy = false;
@@ -1406,6 +1471,28 @@
     ["hard", "硬字幕（烧进画面，样式保留）"]
   ];
   var EXPORT_HEIGHTS = [["0", "跟随源视频"], ["720", "720P"], ["1080", "1080P"]];
+  var LANG_DISPLAY = {
+    en: "英文 (en)",
+    zh: "中文 (zh)",
+    ja: "日文 (ja)"
+  };
+
+  function captureExportForm() {
+    var modeSel = document.getElementById("exp-mode");
+    var heightSel = document.getElementById("exp-height");
+    var langSel = document.getElementById("exp-lang");
+    var boxes = document.querySelectorAll(".exp-fmt");
+    var fmts = [];
+    for (var i = 0; i < boxes.length; i += 1) {
+      if (boxes[i].checked) fmts.push(boxes[i].value);
+    }
+    return {
+      mode: (modeSel && modeSel.value) || "none",
+      height: (heightSel && heightSel.value) || "0",
+      language: (langSel && langSel.value) || "",
+      formats: boxes.length ? fmts : null
+    };
+  }
 
   function exportHost() {
     return document.getElementById("sub-export");
@@ -1467,19 +1554,71 @@
     }));
     var boxes = h("div", { class: "tr-form" }, EXPORT_FORMATS.map(function (pair) {
       var box = h("input", { type: "checkbox", class: "exp-fmt", value: pair[0] });
-      box.checked = true;
+      box.checked = Array.isArray(view.formats) ? view.formats.indexOf(pair[0]) >= 0 : true;
       return h("label", { class: "tr-form__item" }, [box, h("span", { text: pair[1] })]);
     }));
     host.appendChild(boxes);
+    var langOptions = [["", "原文字幕"]];
+    (state.translations || []).forEach(function (item) {
+      if (!item || !item.language) return;
+      var code = String(item.language);
+      langOptions.push([code, "双语 / " + (LANG_DISPLAY[code] || code)]);
+    });
     host.appendChild(h("div", { class: "tr-form" }, [
       h("label", { class: "tr-form__item" }, [
         h("span", { class: "muted", text: "出片方式" }),
-        select("exp-mode", EXPORT_MODES, "none")
+        select("exp-mode", EXPORT_MODES, view.mode || "none")
       ]),
       h("label", { class: "tr-form__item" }, [
         h("span", { class: "muted", text: "输出高度" }),
-        select("exp-height", EXPORT_HEIGHTS, "0")
+        select("exp-height", EXPORT_HEIGHTS, view.height || "0")
+      ]),
+      h("label", { class: "tr-form__item" }, [
+        h("span", { class: "muted", text: "字幕来源" }),
+        select("exp-lang", langOptions, view.language || "")
       ])
+    ]));
+    var globalDir = defaultExportDir();
+    var outDirLabel = (state.expOutDirManual && state.expOutDir)
+      ? state.expOutDir
+      : (globalDir || "默认：项目内 export/");
+    host.appendChild(h("div", { class: "tr-form exp-outdir__row" }, [
+      h("span", { class: "muted", text: "输出目录" }),
+      h("button", {
+        class: "btn btn--ghost exp-outdir__btn",
+        id: "exp-outdir-pick",
+        type: "button",
+        title: outDirLabel,
+        text: outDirLabel,
+        onclick: function () {
+          var savedForm = captureExportForm();
+          WB.rpc("fs.pick", { kind: "dir" }, { silent: true })
+            .then(function (data) {
+              var picked = data && data.path ? String(data.path).trim() : "";
+              if (picked) {
+                state.expOutDir = picked;
+                state.expOutDirManual = true;
+                paintExport(Object.assign({ phase: "form" }, savedForm));
+              }
+            })
+            .catch(function () {
+              WB.toast("当前运行方式不支持系统对话框，可在 设置 → 存储 中配置默认导出目录", "warning");
+            });
+        }
+      }),
+      h("button", {
+        class: "btn btn--ghost",
+        id: "exp-outdir-reset",
+        type: "button",
+        text: "恢复默认",
+        disabled: state.expOutDirManual ? null : "disabled",
+        onclick: function () {
+          var savedForm = captureExportForm();
+          state.expOutDir = "";
+          state.expOutDirManual = false;
+          paintExport(Object.assign({ phase: "form" }, savedForm));
+        }
+      })
     ]));
     host.appendChild(h("div", { class: "sub-opt__bar" }, [
       h("span", { class: "muted", text: "译文单独导出在「AI 翻译」里确认时完成" }),
@@ -1525,13 +1664,23 @@
       ]));
     }
     host.appendChild(list);
-    var reveal = (result.output || (files[0] && files[0].path) || "");
+    if (result.out_dir) {
+      host.appendChild(h("p", {
+        class: "muted exp-outdir__done",
+        text: "输出目录：" + result.out_dir
+      }));
+    }
+    var reveal = (result.output || (files[0] && files[0].path) || result.out_dir || "");
     host.appendChild(h("div", { class: "sub-opt__bar" }, [
       h("span", { class: "muted", text: view.warn || "" }),
       h("span", { class: "sub-status__spacer" }),
       reveal ? h("button", {
-        class: "btn btn--ghost", text: "打开文件夹",
-        onclick: function () { WB.rpc("fs.reveal", { path: reveal }, { silent: true }); }
+        class: "btn btn--ghost",
+        id: "exp-reveal",
+        text: "打开文件夹",
+        onclick: function () {
+          WB.rpc("subtitle.reveal_export", { path: reveal }).catch(function () {});
+        }
       }) : null,
       h("button", { class: "btn btn--primary", text: "完成", onclick: closeExport })
     ]));
@@ -1546,8 +1695,11 @@
     }
     var modeSel = document.getElementById("exp-mode");
     var heightSel = document.getElementById("exp-height");
+    var langSel = document.getElementById("exp-lang");
     var mode = (modeSel && modeSel.value) || "none";
     var height = parseInt((heightSel && heightSel.value) || "0", 10) || 0;
+    var language = (langSel && langSel.value) || "";
+    var outDir = state.expOutDirManual ? state.expOutDir : "";
     if (!formats.length && mode === "none") {
       paintExport({ phase: "error", message: "至少勾一种字幕格式" });
       return;
@@ -1556,7 +1708,8 @@
     setStatus("导出中…");
     paintExport({ phase: "running", message: "正在写文件…" });
     call("subtitle.export", {
-      project_id: state.projectId, formats: formats, mode: mode, height: height
+      project_id: state.projectId, formats: formats, mode: mode, height: height,
+      language: language, out_dir: outDir
     })
       .then(function (data) {
         if (!data || !data.job_id) {
@@ -2072,8 +2225,13 @@
     if (!host) return;
     var undoBtn = host.children[5];
     var redoBtn = host.children[6];
+    var optBtn = host.children[7];
+    var rollbackBtn = host.children[8];
     if (undoBtn) undoBtn.disabled = !state.undo.length;
     if (redoBtn) redoBtn.disabled = !state.redo.length;
+    var optEnabled = isOptimizeEnabled();
+    if (optBtn) optBtn.hidden = !optEnabled;
+    if (rollbackBtn) rollbackBtn.hidden = !optEnabled;
   }
 
   function updateStatus() {

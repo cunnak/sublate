@@ -383,6 +383,8 @@ select,
   white-space: nowrap;
 }
 
+.btn[hidden] { display: none; }
+
 .btn:hover:not(:disabled) {
   border-color: var(--acid-tx);
   color: var(--acid-tx);
@@ -1799,6 +1801,10 @@ select,
   gap: var(--gap-2);
 }
 
+.tr-form__item > span {
+  white-space: nowrap;
+}
+
 .tr-row {
   display: grid;
   grid-template-columns: 18px 48px minmax(0, 1fr) minmax(0, 1.3fr);
@@ -1858,6 +1864,27 @@ select,
   font-size: 11.5px;
   font-variant-numeric: tabular-nums;
   justify-self: end;
+}
+
+.exp-outdir__row {
+  align-items: center;
+  gap: var(--gap-2);
+}
+
+.exp-outdir__btn {
+  max-width: 420px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  justify-content: flex-start;
+  color: var(--text);
+}
+
+.exp-outdir__done {
+  margin: var(--gap-2) 0 0;
+  font-size: 12px;
+  overflow-wrap: anywhere;
 }
 
 /* 之前三处错误提示就写了 callout--warn，但样式里一直没有这条规则，
