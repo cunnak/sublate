@@ -992,16 +992,26 @@ class PipelineCoordinator:
     def _export(self, project_id: str, params: dict[str, Any], language: str) -> str:
         service = self.service
         mode = str(params.get("export_mode") or "hard")
+        out_dir = str(params.get("out_dir") or "")
         if mode == "subtitles_only":
             service.subtitle_export(
-                project_id, formats=["srt", "ass"], mode="none", language=language
+                project_id,
+                formats=["srt", "ass"],
+                mode="none",
+                language=language,
+                out_dir=out_dir,
             )
             return ""
         height = 0
         if mode == "hard":
             height = int(params.get("height") or 0)
         result = service.subtitle_export(
-            project_id, formats=["srt", "ass"], mode=mode, height=height, language=language
+            project_id,
+            formats=["srt", "ass"],
+            mode=mode,
+            height=height,
+            language=language,
+            out_dir=out_dir,
         )
         job = result.get("job") if isinstance(result, dict) else result
         done = self._wait_job(_job_id(job))

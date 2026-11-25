@@ -606,6 +606,8 @@ class StorageConfig(_StorageConfig):
     cache_root: str = "%APPDATA%/VideoWorkbench/cache"
     models_root: str = "%APPDATA%/VideoWorkbench/models"
     ffmpeg_dir: str = "%APPDATA%/VideoWorkbench/bin"
+    # 空串表示沿用项目内 export/；非空表示全局默认字幕与烧录视频导出目录（只存 workbench.json）。
+    export_dir: str = ""
     retention: RetentionConfig = field(default_factory=RetentionConfig)
 
 
@@ -799,6 +801,11 @@ class WorkbenchConfig:
     @property
     def ffmpeg_dir(self) -> str:
         return self._abs(self.storage.ffmpeg_dir)
+
+    @property
+    def export_dir(self) -> str:
+        raw = str(getattr(self.storage, "export_dir", "") or "").strip()
+        return self._abs(raw) if raw else ""
 
     @property
     def notes_dir(self) -> str:
@@ -1269,6 +1276,16 @@ def validate(cfg: WorkbenchConfig) -> None:
 
     for name in ("source_days", "audio_days", "frames_days", "subtitle_days", "export_days"):
         _range(getattr(cfg.storage.retention, name), 0, None, f"storage.retention.{name}")
+
+    raw_export_dir = str(getattr(cfg.storage, "export_dir", "") or "").strip()
+    if raw_export_dir:
+        expanded_export_dir = os.path.expanduser(os.path.expandvars(raw_export_dir))
+        if (
+            expanded_export_dir.startswith("\\\\?\\")
+            or expanded_export_dir.startswith("\\\\.\\")
+            or os.path.abspath(expanded_export_dir).startswith(("\\\\?\\", "\\\\.\\"))
+        ):
+            raise WBError("VALIDATION", "storage.export_dir 不能是设备路径", raw_export_dir)
 
     _range(cfg.publish.max_comment_chars, 1, 1000, "publish.max_comment_chars")
     _range(cfg.publish.max_summary_chars, 1, 2000, "publish.max_summary_chars")
