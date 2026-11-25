@@ -4353,6 +4353,205 @@ async function main() {
     }
   });
 
+  await check("总结页发布卡集成栏：本地项目支持输入视频链接/BV/av 点「解析」回显标题且不冲掉草稿标题，也支持不点解析直接保存草稿绑定", async () => {
+    WB.pages.summary.state.mode = "video";
+    WB.router.go("summary", {});
+    await until(
+      () => $("#view").querySelector("#sum-project option[value='p_demo_3']"),
+      "总结页项目下拉包含本地项目 p_demo_3"
+    );
+    const sumProject = $("#view").querySelector("#sum-project");
+    sumProject.value = "p_demo_3";
+    sumProject.dispatchEvent(new dom.window.Event("change", { bubbles: true }));
+    await until(
+      () => WB.pages.publish.state.filterProjectId === "p_demo_3" &&
+        $("#view").querySelector("#pb-project") &&
+        $("#view").querySelector("#pb-project").value === "p_demo_3",
+      "发布卡切换到本地项目 p_demo_3"
+    );
+
+    const genBtn = [...$("#view").querySelectorAll("button")].find(
+      (b) => b.textContent.trim() === "从总结生成"
+    );
+    assert.ok(genBtn, "找不到「从总结生成」按钮");
+    genBtn.click();
+    await until(() => $("#view").querySelector("#pb-video-input"), "发布卡渲染集成视频输入栏");
+    assert.ok($("#view").querySelector("#pb-video-probe"), "缺少「解析」按钮 #pb-video-probe");
+    assert.strictEqual($("#view").querySelector("#pb-bvid"), null, "旧 #pb-bvid 不应再出现");
+    assert.strictEqual($("#view").querySelector("#pb-aid"), null, "旧 #pb-aid 不应再出现");
+
+    const titleBox = $("#view").querySelector("#pb-title");
+    titleBox.value = "用户手写笔记标题（不被解析覆盖）";
+    titleBox.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+
+    const videoInput = $("#view").querySelector("#pb-video-input");
+    videoInput.value = "https://www.bilibili.com/video/BV1xx411c7mD/?spm_id_from=333.788";
+    videoInput.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+    $("#view").querySelector("#pb-video-probe").click();
+    await until(
+      () => $("#view").querySelector("#pb-video-meta.pb-video-meta--ok"),
+      "点解析后回显视频信息"
+    );
+
+    const metaText = $("#view").querySelector("#pb-video-meta").textContent;
+    assert.ok(metaText.indexOf("已识别：BV1xx411c7mD") >= 0, "回显缺 BV：" + metaText);
+    assert.ok(metaText.indexOf("av778899") >= 0, "回显缺 av：" + metaText);
+    assert.ok(/《[^》]+》/.test(metaText), "回显缺线上视频标题：" + metaText);
+    assert.ok(metaText.indexOf("UP ") >= 0, "回显缺 UP 名：" + metaText);
+    assert.strictEqual(
+      $("#view").querySelector("#pb-video-input").value,
+      "BV1xx411c7mD",
+      "解析后输入框应归一为标准 BV 号"
+    );
+    assert.strictEqual(
+      $("#view").querySelector("#pb-title").value,
+      "用户手写笔记标题（不被解析覆盖）",
+      "点解析回显视频标题时不能覆盖笔记草稿标题"
+    );
+
+    // 不点解析，直接填 av 号并保存草稿绑定
+    const inputAv = $("#view").querySelector("#pb-video-input");
+    inputAv.value = "av889900";
+    inputAv.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+    const saveBtn1 = [...$("#view").querySelectorAll("button")].find(
+      (b) => b.textContent.trim() === "保存草稿"
+    );
+    saveBtn1.click();
+    await until(
+      () => WB.pages.publish.state.current &&
+        WB.pages.publish.state.video &&
+        WB.pages.publish.state.video.aid === 889900 &&
+        !WB.pages.publish.state.busy,
+      "不点解析直接填 av 号保存草稿绑定"
+    );
+    assert.strictEqual(WB.pages.publish.state.video.aid, 889900);
+    assert.ok(WB.pages.publish.state.video.bvid, "av 号直存绑定后应补齐 bvid");
+    assert.strictEqual(
+      $("#view").querySelector("#pb-title").value,
+      "用户手写笔记标题（不被解析覆盖）",
+      "保存草稿后用户修改的笔记标题仍应保留"
+    );
+    assert.ok(
+      $("#view").querySelector(".pb-gate").textContent.indexOf("这个项目没有 BV 号") < 0,
+      "绑定后门禁不应再提示缺少 BV 号"
+    );
+
+    // 不点解析，直接填完整视频链接保存草稿换绑
+    const inputUrl = $("#view").querySelector("#pb-video-input");
+    inputUrl.value = "https://www.bilibili.com/video/BV1yy411c7mE/?p=2";
+    inputUrl.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+    const saveBtn2 = [...$("#view").querySelectorAll("button")].find(
+      (b) => b.textContent.trim() === "保存草稿"
+    );
+    saveBtn2.click();
+    await until(
+      () => WB.pages.publish.state.video &&
+        WB.pages.publish.state.video.bvid === "BV1yy411c7mE" &&
+        !WB.pages.publish.state.busy,
+      "不点解析直接填视频链接保存草稿绑定"
+    );
+    assert.strictEqual(
+      $("#view").querySelector("#pb-video-input").value,
+      "BV1yy411c7mE",
+      "保存后输入框应回显标准 BV 号"
+    );
+  });
+
+  await check("总结页发布卡集成栏：视频号修改后未保存时 videoDirty 拦住发布，非法输入与番剧链接报错拦截", async () => {
+    const confirmBox = $("#view").querySelector("#pb-confirm");
+    assert.ok(confirmBox, "保存草稿后应出现确认勾选框 #pb-confirm");
+    confirmBox.checked = true;
+    confirmBox.dispatchEvent(new dom.window.Event("change", { bubbles: true }));
+    await until(
+      () => WB.pages.publish._internals.publishReady() === true,
+      "勾选确认后应可发布"
+    );
+    const pubBtn0 = [...$("#view").querySelectorAll("button")].find(
+      (b) => b.textContent.trim().startsWith("发布笔记")
+    );
+    assert.ok(pubBtn0 && !pubBtn0.disabled, "未改视频号时发布按钮应可用");
+
+    // 修改视频号但未保存草稿：videoDirty 必须拦住发布
+    const vIn = $("#view").querySelector("#pb-video-input");
+    vIn.value = "https://www.bilibili.com/video/BV1zz411c7mF";
+    vIn.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+    vIn.dispatchEvent(new dom.window.Event("change", { bubbles: true }));
+    assert.strictEqual(
+      WB.pages.publish._internals.videoDirty(),
+      true,
+      "修改视频号未保存时 videoDirty 应为 true"
+    );
+    assert.strictEqual(
+      WB.pages.publish._internals.publishReady(),
+      false,
+      "videoDirty 为 true 时 publishReady 必须返回 false"
+    );
+    assert.ok(
+      WB.pages.publish._internals.gateBlockedText().indexOf("视频号改过还没保存") >= 0,
+      "gateBlockedText 应提示视频号改过还没保存"
+    );
+    const pubBtnBlocked = [...$("#view").querySelectorAll("button")].find(
+      (b) => b.textContent.trim().startsWith("发布笔记")
+    );
+    assert.ok(pubBtnBlocked && pubBtnBlocked.disabled, "videoDirty 时发布按钮必须禁用");
+    assert.ok(
+      $("#view").querySelector(".pb-publish__blocked").textContent.indexOf("视频号改过还没保存") >= 0,
+      "界面门禁提示未显示「视频号改过还没保存」"
+    );
+
+    // 点解析换成一个新短链视频但仍不保存：依然被 videoDirty 拦住
+    const shortIn = $("#view").querySelector("#pb-video-input");
+    shortIn.value = "https://b23.tv/AbCdEfG";
+    shortIn.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+    $("#view").querySelector("#pb-video-probe").click();
+    await until(
+      () => $("#view").querySelector("#pb-video-meta.pb-video-meta--ok") &&
+        $("#view").querySelector("#pb-video-meta").textContent.indexOf("BV1b23411c7m") >= 0,
+      "短链解析回显"
+    );
+    assert.strictEqual(WB.pages.publish._internals.videoDirty(), true, "解析换了新视频未保存仍应拦住");
+    assert.strictEqual(WB.pages.publish._internals.publishReady(), false);
+
+    // 改回已保存的 BV 号后应解除拦截
+    const restoreIn = $("#view").querySelector("#pb-video-input");
+    restoreIn.value = "BV1yy411c7mE";
+    restoreIn.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+    restoreIn.dispatchEvent(new dom.window.Event("change", { bubbles: true }));
+    assert.strictEqual(WB.pages.publish._internals.videoDirty(), false);
+    assert.strictEqual(WB.pages.publish._internals.publishReady(), true);
+
+    // 非法输入与番剧链接：点解析与点保存草稿均报错拦截，不覆盖已绑定视频号
+    for (const [badVal, expectHint] of [
+      ["not-a-video", "请输入普通视频的 BV 号、av 号或 B站视频链接"],
+      ["https://www.bilibili.com/bangumi/play/ep12345", "番剧或影视链接不支持绑定发布笔记"],
+      ["ep12345", "番剧或影视链接不支持绑定发布笔记"]
+    ]) {
+      const badIn = $("#view").querySelector("#pb-video-input");
+      badIn.value = badVal;
+      badIn.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+      $("#view").querySelector("#pb-video-probe").click();
+      await until(
+        () => $("#view").querySelector("#pb-video-meta.pb-video-meta--err"),
+        `非法或番剧输入 ${badVal} 解析报错`
+      );
+      const errText = $("#view").querySelector("#pb-video-meta").textContent;
+      assert.ok(errText.indexOf(expectHint) >= 0, `解析报错文案不对 (${badVal}): ${errText}`);
+
+      const saveBad = [...$("#view").querySelectorAll("button")].find(
+        (b) => b.textContent.trim() === "保存草稿"
+      );
+      saveBad.click();
+      await until(() => $("#view").querySelector("#publish-error"), `保存拦截报错 ${badVal}`);
+      const saveErr = $("#view").querySelector("#publish-error").textContent;
+      assert.ok(saveErr.indexOf(expectHint) >= 0, `保存报错文案不对 (${badVal}): ${saveErr}`);
+      assert.strictEqual(
+        WB.pages.publish.state.video.bvid,
+        "BV1yy411c7mE",
+        "非法输入不应覆盖已绑定视频号"
+      );
+    }
+  });
+
   dom.window.close();
   console.log("\n前端骨架验收");
   console.log(results.join("\n"));

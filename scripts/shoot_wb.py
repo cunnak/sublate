@@ -57,6 +57,7 @@ SHOT_DIRS: dict[str, str] = {
     "task-center-empty": "task-list",
     "newtask-modes-steps": "newtask-modes",
     "newtask-modes-merge": "newtask-modes",
+    "publish-local-video": "publish-video",
 }
 
 SHOTS: list[tuple[str, str, str]] = [
@@ -593,6 +594,60 @@ SHOTS: list[tuple[str, str, str]] = [
           const host = document.getElementById('publish-main');
           if (host) host.scrollIntoView({ block: 'start' });
           await new Promise(r => setTimeout(r, 500));
+        })()
+        """,
+    ),
+    (
+        "publish-local-video",
+        "#/summary?project=p_demo_3",
+        """
+        (async () => {
+          const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+          const waitFor = async (fn, ms) => {
+            const end = Date.now() + (ms || 6000);
+            while (Date.now() < end) {
+              const v = fn();
+              if (v) return v;
+              await sleep(80);
+            }
+            return null;
+          };
+          const sumSel = await waitFor(
+            () => document.querySelector('#sum-project option[value="p_demo_3"]')
+              ? document.getElementById('sum-project')
+              : null
+          );
+          if (!sumSel) throw new Error('总结页项目下拉没有 p_demo_3');
+          sumSel.value = 'p_demo_3';
+          sumSel.dispatchEvent(new Event('change', { bubbles: true }));
+          const pbSel = await waitFor(
+            () => {
+              const el = document.getElementById('pb-project');
+              return el && el.value === 'p_demo_3' ? el : null;
+            }
+          );
+          if (!pbSel) throw new Error('发布卡没有切到 p_demo_3');
+          const gen = [...document.querySelectorAll('button')]
+            .find(b => b.textContent.trim() === '从总结生成');
+          if (!gen) throw new Error('找不到「从总结生成」按钮');
+          gen.click();
+          const input = await waitFor(() => document.getElementById('pb-video-input'));
+          if (!input) throw new Error('未渲染集成视频输入栏 #pb-video-input');
+          input.value = 'https://www.bilibili.com/video/BV1xx411c7mD';
+          input.dispatchEvent(new Event('input', { bubbles: true }));
+          const probe = await waitFor(() => document.getElementById('pb-video-probe'));
+          if (!probe) throw new Error('未渲染解析按钮 #pb-video-probe');
+          probe.click();
+          const metaOk = await waitFor(
+            () => {
+              const m = document.querySelector('#pb-video-meta.pb-video-meta--ok');
+              return m && m.textContent.indexOf('已识别：BV1xx411c7mD') >= 0 ? m : null;
+            }
+          );
+          if (!metaOk) throw new Error('#pb-video-meta 未出现解析成功回显');
+          const focus = document.querySelector('.pb-card--edit') || document.querySelector('.pb-video-wrap') || document.getElementById('publish-main');
+          if (focus) focus.scrollIntoView({ block: 'start' });
+          await sleep(350);
         })()
         """,
     ),

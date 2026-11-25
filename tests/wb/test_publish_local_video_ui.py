@@ -1,10 +1,11 @@
-"""真后端 + 真 Chromium：本地项目在发布卡填 BV 号后「账号与视频」放行。
+"""真后端 + 真 Chromium：本地项目在发布卡集成栏解析并绑定 BV 号后「账号与视频」放行。
 
 这是「本地导入项目无法发布笔记」的验收面：不是测 mock 文案，而是让真
 WorkbenchService.dispatch 通过 pywebview 同形状的 bridge 接到页面，点「从总结生成」
-→ 填 #pb-bvid → 保存草稿 → 后端 wb_project.publish_bvid 真的落库，门禁卡不再说
-「这个项目没有 BV 号」。CSP 的 connect-src 'none' 决定了不能用 fetch，理由同
-tests/wb/test_summary_real_backend_ui.py 文件头。
+→ 在 #pb-video-input 填视频链接 → 点 #pb-video-probe 只读解析回显线上标题（不改
+草稿标题） → 保存草稿 → 后端 wb_project.publish_bvid / publish_aid 真的落库，
+门禁卡不再说「这个项目没有 BV 号」。CSP 的 connect-src 'none' 决定了不能用 fetch，
+理由同 tests/wb/test_summary_real_backend_ui.py 文件头。
 """
 
 from __future__ import annotations
@@ -54,6 +55,7 @@ REAL_METHODS = frozenset(
     {
         "library.list",
         "publish.preview",
+        "publish.resolve_video",
         "publish.note",
         "publish.list",
         "publish.get",
@@ -63,20 +65,33 @@ REAL_METHODS = frozenset(
 
 
 class _Item:
-    def __init__(self, bvid: str, aid: int):
+    def __init__(self, bvid: str, aid: int, title: str = "线上正式讲座录像"):
         self.bvid = bvid
         self.aid = aid
+        self.title = title
 
 
 class _Resolution:
-    def __init__(self, bvid: str, aid: int):
-        self.items = [_Item(bvid, aid)]
+    def __init__(
+        self,
+        bvid: str,
+        aid: int,
+        title: str = "线上正式讲座录像",
+        up_name: str = "主讲人UP",
+    ):
+        self.title = title
+        self.up_name = up_name
+        self.items = [_Item(bvid, aid, title=title)]
 
 
 class _Resolver:
     def resolve(self, raw: str):
         text = str(raw or "").strip()
-        if text in ("BV1xx411c7mD", "av778899"):
+        if text in (
+            "BV1xx411c7mD",
+            "av778899",
+            "https://www.bilibili.com/video/BV1xx411c7mD",
+        ):
             return _Resolution("BV1xx411c7mD", 778899)
         raise AssertionError(f"unexpected resolver input: {text!r}")
 
@@ -165,18 +180,40 @@ def test_local_project_publish_card_takes_bv_and_unblocks_account(
     page, errors = _open_publish_card(browser, web_base_url, service)
     try:
         page.get_by_role("button", name="从总结生成").click()
-        page.wait_for_selector("#pb-bvid", timeout=15000)
-        assert page.locator("#pb-aid").is_visible(), "AV 输入栏没有渲染"
+        page.wait_for_selector("#pb-video-input", timeout=15000)
+        assert page.locator("#pb-video-probe").is_visible(), "解析按钮没有渲染"
+        assert page.locator("#pb-bvid").count() == 0 and page.locator("#pb-aid").count() == 0, (
+            "旧双框 #pb-bvid / #pb-aid 不应再渲染"
+        )
+        assert page.locator("#pb-title").input_value() == "本地素材：讲座录像.mp4"
 
-        page.fill("#pb-bvid", "BV1xx411c7mD")
+        page.fill("#pb-video-input", "https://www.bilibili.com/video/BV1xx411c7mD")
+        page.locator("#pb-video-probe").click()
+        page.wait_for_selector("#pb-video-meta.pb-video-meta--ok", timeout=15000)
+
+        meta_text = page.locator("#pb-video-meta").inner_text()
+        assert "BV1xx411c7mD" in meta_text, meta_text
+        assert "av778899" in meta_text, meta_text
+        assert "线上正式讲座录像" in meta_text, meta_text
+        assert "主讲人UP" in meta_text, meta_text
+        assert page.locator("#pb-video-input").input_value() == "BV1xx411c7mD"
+        assert page.locator("#pb-title").input_value() == "本地素材：讲座录像.mp4", (
+            "解析回显不应覆盖原笔记草稿标题"
+        )
+
         page.get_by_role("button", name="保存草稿").click()
         page.wait_for_selector("#pb-note", timeout=15000)
 
         row = service.repo.project_get(project["id"])
         assert row["publish_bvid"] == "BV1xx411c7mD", row
+        assert row["publish_aid"] == 778899, row
         assert row["bvid"] is None and row["aid"] is None, "不能把发布视频号写进下载身份列"
-        assert page.locator(".pb-gate").inner_text().find("这个项目没有 BV 号") == -1
-        assert "视频 BV 号 BV1xx411c7mD" in page.locator(".pb-gate").inner_text()
+        gate_text = page.locator(".pb-gate").inner_text()
+        assert "这个项目没有 BV 号" not in gate_text
+        assert "视频 BV 号 BV1xx411c7mD" in gate_text
+        assert "视频 aid（av 号）778899" in gate_text
+        real_calls = page.evaluate("() => window.__realCalls")
+        assert "publish.resolve_video" in real_calls, real_calls
         assert not errors, "页面报错了：\n" + "\n".join(errors[:10])
         ACCEPT_DIR.mkdir(parents=True, exist_ok=True)
         page.screenshot(path=str(ACCEPT_DIR / "wb_publish_local_video.png"), full_page=True)
