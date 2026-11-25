@@ -85,8 +85,8 @@ from video_workbench.infra import cookies as cookies_mod
 from video_workbench.infra import languages
 from video_workbench.infra import log as log_mod
 from video_workbench.infra import models as models_mod
+from video_workbench.infra.db import DB_LOCK, open_and_migrate, schema_version
 from video_workbench.infra.db import now_iso as db_now_iso
-from video_workbench.infra.db import open_and_migrate, schema_version
 from video_workbench.infra.ffmpeg import FFmpeg, subtitle_filter
 from video_workbench.infra.files import (
     atomic_write_text,
@@ -418,6 +418,13 @@ class SubtitleExportParams(BaseModel):
     height: int = 0
     style_id: str = ""
     language: str = ""
+    out_dir: str = ""
+
+
+class SubtitleRevealExportParams(BaseModel):
+    """打开字幕/烧录视频导出所在目录。"""
+
+    path: str = ""
 
 
 class StyleKeyParams(BaseModel):
@@ -1173,6 +1180,7 @@ class WorkbenchService:
         r.add("glossary.import_csv", self.glossary_import_csv, GlossaryCsvParams)
         r.add("glossary.export_csv", self.glossary_export_csv, GlossaryExportParams)
         r.add("subtitle.export", self.subtitle_export, SubtitleExportParams)
+        r.add("subtitle.reveal_export", self.subtitle_reveal_export, SubtitleRevealExportParams)
         r.add("summary.models", self.summary_models)
         r.add("summary.start", self.summary_start, SummaryStartParams)
         r.add("summary.get", self.summary_get, IdParams)
@@ -2635,6 +2643,21 @@ class WorkbenchService:
             raise WBError("NOT_FOUND", "项目不存在")
         row = self.repo.transcript_get(project_id) or {}
         segments = subtitles.normalize(row.get("segments") or [])
+        translations: list[dict[str, str]] = []
+        seen_langs: set[str] = set()
+        for r in self.repo.subtitle_list(project_id):
+            if r.get("kind") != "translation":
+                continue
+            lang = str(r.get("language") or "").strip()
+            if not lang or lang in seen_langs:
+                continue
+            seen_langs.add(lang)
+            translations.append(
+                {
+                    "language": lang,
+                    "status": str(r.get("status") or "draft"),
+                }
+            )
         return {
             "cleared": False,
             "project_id": project_id,
@@ -2643,6 +2666,7 @@ class WorkbenchService:
             "language": row.get("language") or "",
             "model": row.get("model") or "",
             "segments": segments,
+            "translations": translations,
             "qc": subtitles.qc(segments),
             "stats": subtitles.stats(segments),
         }
@@ -2913,7 +2937,7 @@ class WorkbenchService:
         row = self.repo.transcript_get(project_id)
         if not row:
             raise WBError("NOT_FOUND", "这条视频还没有字幕，先转录")
-        client = self._llm_client("subtitle")
+        client = self._llm_client("refine")
         if not client.configured:
             raise WBError(
                 "LLM_NOT_CONFIGURED",
@@ -2951,7 +2975,7 @@ class WorkbenchService:
             wanted = set(picked)
             items = [seg for seg in items if str(seg.get("id")) in wanted]
 
-        client = self._llm_client("subtitle")
+        client = self._llm_client("refine")
         ctx.log(f"用 {client.model} 优化 {len(items)} 段字幕")
 
         def on_progress(done: int, total: int) -> None:
@@ -2961,6 +2985,7 @@ class WorkbenchService:
             items,
             client,
             batch_size=int(payload.get("batch_size") or 30),
+            max_tokens=int(getattr(self.cfg.llm, "max_tokens", 0) or 0) or None,
             cancel=ctx.should_cancel,
             on_progress=on_progress,
         )
@@ -3161,6 +3186,7 @@ class WorkbenchService:
             target=target,
             glossary=glossary,
             batch_size=int(payload.get("batch_size") or translator.DEFAULT_BATCH),
+            max_tokens=int(getattr(self.cfg.llm, "max_tokens", 0) or 0) or None,
             cancel=ctx.should_cancel,
             on_progress=on_progress,
             retry_ids=[str(i) for i in (payload.get("segment_ids") or []) if str(i)],
@@ -3259,8 +3285,9 @@ class WorkbenchService:
             for seg in items:
                 if str(seg.get("id")) not in accepted:
                     seg["translated_text"] = ""
+        write_bilingual = bool(getattr(self.cfg.subtitle.translate, "bilingual", True))
         mode = layout or self.cfg.subtitle.translate.layout
-        merged = translator.merge_bilingual(items, mode)
+        merged = translator.merge_bilingual(items, mode) if write_bilingual else []
         project = self.repo.project_get(project_id) or {}
         root = Path(str(project.get("root_dir") or ""))
         lang = str(row.get("language") or want or "en")
@@ -3276,33 +3303,35 @@ class WorkbenchService:
             }
             for s in items
         ]
-        written: list[str] = []
+        written: list[str] = [str(srt_path)]
         try:
             root.mkdir(parents=True, exist_ok=True)
             srt_path.write_text(format_srt(srt_items), encoding="utf-8")
-            ass_path.write_text(subtitles.format_ass(merged), encoding="utf-8")
-            written = [str(srt_path), str(ass_path)]
+            if write_bilingual:
+                ass_path.write_text(subtitles.format_ass(merged), encoding="utf-8")
+                written.append(str(ass_path))
         except OSError as exc:
             raise WBError("IO", "字幕文件写入失败", str(exc)) from exc
         self.repo.asset_upsert(
             project_id, "subtitle", str(srt_path), language=lang, bytes=srt_path.stat().st_size
         )
-        self.repo.asset_upsert(
-            project_id,
-            "subtitle",
-            str(ass_path),
-            language="bilingual",
-            bytes=ass_path.stat().st_size,
-        )
-        self.repo.subtitle_upsert(
-            project_id,
-            kind="bilingual",
-            language=lang,
-            format="ass",
-            segments=merged,
-            path=str(ass_path),
-            status="ready",
-        )
+        if write_bilingual:
+            self.repo.asset_upsert(
+                project_id,
+                "subtitle",
+                str(ass_path),
+                language="bilingual",
+                bytes=ass_path.stat().st_size,
+            )
+            self.repo.subtitle_upsert(
+                project_id,
+                kind="bilingual",
+                language=lang,
+                format="ass",
+                segments=merged,
+                path=str(ass_path),
+                status="ready",
+            )
         self.repo.subtitle_upsert(
             project_id,
             kind="translation",
@@ -3320,8 +3349,11 @@ class WorkbenchService:
             "target": lang,
             "layout": mode,
             "files": written,
-            "segments": len(merged),
+            "segments": len(merged) if write_bilingual else len(items),
             "translated": sum(1 for s in items if str(s.get("translated_text") or "")),
+            "srt": srt_path.name,
+            "ass": ass_path.name if write_bilingual else "",
+            "bilingual": write_bilingual,
         }
 
     # ------------------------------------------------------------ P2-05 术语表
@@ -3432,6 +3464,7 @@ class WorkbenchService:
         height: int = 0,
         style_id: str = "",
         language: str = "",
+        out_dir: str = "",
     ) -> dict[str, Any]:
         if not project_id:
             raise WBError("VALIDATION", "缺少 project_id")
@@ -3454,7 +3487,10 @@ class WorkbenchService:
         if not items:
             raise WBError("CONFLICT", "还没有字幕，先转录或导入字幕")
         root = Path(str(project.get("root_dir") or ""))
-        out_dir = root / "export"
+        default_export_dir = root / "export"
+        out_dir_path, is_custom = self._resolve_export_out_dir(out_dir)
+        if not is_custom:
+            out_dir_path = default_export_dir
         assets = self.repo.asset_list(project_id)
         source = next((a for a in assets if a.get("kind") == "source"), None)
         source_path = Path(str((source or {}).get("path") or ""))
@@ -3497,11 +3533,19 @@ class WorkbenchService:
         fonts = self._actual_fonts(style)
 
         suffix = lang or "orig"
+        prefix = (
+            exporter.clean_title(project.get("title") or source_path.stem or project_id, "字幕")
+            if is_custom
+            else ""
+        )
         files: list[dict[str, Any]] = []
         try:
-            out_dir.mkdir(parents=True, exist_ok=True)
+            out_dir_path.mkdir(parents=True, exist_ok=True)
             for fmt in formats:
-                path = out_dir / f"subtitle.{suffix}.{fmt}"
+                if is_custom:
+                    path = Path(unique_path(str(out_dir_path / f"{prefix}.{suffix}.{fmt}")))
+                else:
+                    path = out_dir_path / f"subtitle.{suffix}.{fmt}"
                 if fmt == "srt":
                     body = format_srt(plain_items)
                 elif fmt == "vtt":
@@ -3526,6 +3570,8 @@ class WorkbenchService:
             "style_warnings": style_warnings,
             "actual_fonts": fonts,
             "files": files,
+            "out_dir": str(out_dir_path),
+            "custom_dir": is_custom,
             "job_id": "",
         }
         if mode == "none":
@@ -3541,9 +3587,13 @@ class WorkbenchService:
             raise WBError("NOT_FOUND", "找不到源视频，无法导出视频")
         if not self._ffmpeg.available:
             self._ffmpeg.require()  # 抛 DEPENDENCY_MISSING，文案统一
-        output = out_dir / f"{source_path.stem}.{want}p.{mode}.mp4"
-        # 任务吃的是自己那份快照，不是会被下次导出覆盖的 subtitle.orig.ass
-        job_ass = self._style_snapshot_ass(ass_path, style_digest)
+        if is_custom:
+            output = Path(unique_path(str(out_dir_path / f"{prefix}.{want}p.{mode}.mp4")))
+        else:
+            output = out_dir_path / f"{source_path.stem}.{want}p.{mode}.mp4"
+        # 任务吃的是自己那份快照，不是会被下次导出覆盖的 subtitle.orig.ass；
+        # 内部快照始终留在项目默认 export/ 目录，绝不污染用户自定义导出目录。
+        job_ass = self._style_snapshot_ass(ass_path, style_digest, snapshot_dir=default_export_dir)
         job = self.jobs.submit(
             "video.export",
             project_id,
@@ -3566,7 +3616,9 @@ class WorkbenchService:
         result["output"] = str(output)
         return result
 
-    def _style_snapshot_ass(self, ass_path: Path, style_digest: str) -> Path:
+    def _style_snapshot_ass(
+        self, ass_path: Path, style_digest: str, snapshot_dir: Path | None = None
+    ) -> Path:
         """给一个任务单独留一份 ASS，文件名带样式指纹。
 
         导出产物 `subtitle.orig.ass` 是**用户可见的那一份**，下次导出会被覆盖。
@@ -3575,7 +3627,12 @@ class WorkbenchService:
         同名同内容，不同样式各占一份，谁都不覆盖谁。
         """
         digest = (style_digest or "").strip()[:16] or "nohash"
-        target = ass_path.with_name(f"{ass_path.stem}@{digest}{ass_path.suffix}")
+        name = f"{ass_path.stem}@{digest}{ass_path.suffix}"
+        if snapshot_dir is not None:
+            snapshot_dir.mkdir(parents=True, exist_ok=True)
+            target = snapshot_dir / name
+        else:
+            target = ass_path.with_name(name)
         # 落盘即冻结：存在就不再写。任务可能已经读完它开始烧了，
         # 「内容不一样就覆盖一遍」等于把正在跑的任务的输入换掉。
         if not target.is_file():
@@ -7787,6 +7844,8 @@ class WorkbenchService:
         ]
         if self.cfg.source_path:
             roots.append(os.path.dirname(self.cfg.source_path))
+        if self.cfg.export_dir:
+            roots.append(os.path.abspath(self.cfg.export_dir))
         return [os.path.abspath(r) for r in roots if r]
 
     def _remember_picked_dir(self, path: str | None) -> None:
@@ -7835,6 +7894,113 @@ class WorkbenchService:
                 target,
             )
         return Path(target)
+
+    def _resolve_export_out_dir(self, out_dir: str = "") -> tuple[Path, bool]:
+        """解析字幕/视频导出目录，返回 ``(目标目录 Path, 是否为自定义目录 bool)``。"""
+        if str(out_dir or "").strip():
+            return self._resolve_manual_out_dir(out_dir), True
+
+        raw_cfg_dir = str(getattr(self.cfg.storage, "export_dir", "") or "").strip()
+        cfg_dir = str(self.cfg.export_dir or "").strip()
+        if raw_cfg_dir or cfg_dir:
+            raw_val = cfg_dir or raw_cfg_dir
+            expanded = os.path.expandvars(os.path.expanduser(raw_val))
+            if (
+                not expanded
+                or not os.path.isabs(expanded)
+                or expanded.startswith("\\\\?\\")
+                or expanded.startswith("\\\\.\\")
+            ):
+                raise WBError("VALIDATION", "默认导出目录路径不合法", raw_val)
+            target = os.path.abspath(expanded)
+            if target.startswith("\\\\?\\") or target.startswith("\\\\.\\"):
+                raise WBError("VALIDATION", "默认导出目录不能是设备路径", raw_val)
+            if os.path.isfile(target):
+                raise WBError("VALIDATION", "默认导出目录指向的是一个文件，不是文件夹", target)
+            if not os.path.isdir(target):
+                raise WBError("VALIDATION", "默认导出目录不存在，请先创建或在设置中修改", target)
+            return Path(target), True
+
+        return Path("export"), False
+
+    def subtitle_reveal_export(self, path: str = "") -> dict[str, Any]:
+        """打开字幕或烧录视频的导出目录（仅限已授权导出路径，不放宽 fs.reveal 白名单）。"""
+        raw = str(path or "").strip()
+        if not raw:
+            raise WBError("VALIDATION", "缺少导出路径")
+        expanded = os.path.expandvars(os.path.expanduser(raw))
+        if expanded.startswith("\\\\?\\") or expanded.startswith("\\\\.\\"):
+            raise WBError("VALIDATION", "路径不能是设备路径", raw)
+        target = os.path.abspath(expanded)
+        if target.startswith("\\\\?\\") or target.startswith("\\\\.\\"):
+            raise WBError("VALIDATION", "路径不能是设备路径", raw)
+
+        target_path = Path(target)
+        norm_target = os.path.normcase(target)
+        if target_path.is_file() or (not target_path.is_dir() and bool(target_path.suffix)):
+            norm_dir = os.path.normcase(str(target_path.parent))
+        else:
+            norm_dir = norm_target
+
+        in_roots = any(is_within(root, target) for root in self._allowed_roots())
+        in_picked = (
+            norm_target in self._picked_dirs
+            or norm_dir in self._picked_dirs
+            or any(is_within(p, target) for p in self._picked_dirs)
+        )
+        in_assets = False
+        if not (in_roots or in_picked):
+            with DB_LOCK:
+                row = self.conn.execute(
+                    "SELECT 1 FROM wb_asset WHERE kind IN ('subtitle', 'export') AND path = ? LIMIT 1",
+                    (target,),
+                ).fetchone()
+                if row is not None:
+                    in_assets = True
+                else:
+                    rows = self.conn.execute(
+                        "SELECT path FROM wb_asset WHERE kind IN ('subtitle', 'export')"
+                    ).fetchall()
+                    for asset_row in rows:
+                        asset_raw = (
+                            asset_row["path"] if isinstance(asset_row, dict) else asset_row[0]
+                        )
+                        if not asset_raw:
+                            continue
+                        asset_abs = os.path.abspath(str(asset_raw))
+                        asset_norm = os.path.normcase(asset_abs)
+                        asset_parent = os.path.normcase(os.path.dirname(asset_abs))
+                        if (
+                            norm_target == asset_norm
+                            or norm_target == asset_parent
+                            or norm_dir == asset_parent
+                        ):
+                            in_assets = True
+                            break
+
+        if not (in_roots or in_picked or in_assets):
+            raise WBError("VALIDATION", "只允许打开已授权的导出目录")
+
+        if target_path.is_file():
+            folder = target_path.parent
+        elif target_path.is_dir():
+            folder = target_path
+        elif target_path.parent.is_dir():
+            folder = target_path.parent
+        else:
+            raise WBError("NOT_FOUND", "导出文件和所在目录都不在了", str(target_path))
+
+        try:
+            if os.name == "nt":
+                os.startfile(str(folder))  # noqa: S606 - 本机 GUI 应用，路径已过授权校验
+            else:  # pragma: no cover - 非目标平台
+                opener = shutil.which("open") or shutil.which("xdg-open")
+                if not opener:
+                    raise WBError("UNSUPPORTED", "这个系统没有可用的打开方式")
+                subprocess.Popen([opener, str(folder)])  # noqa: S603
+        except OSError as exc:
+            raise WBError("PROCESS_FAILED", "无法打开资源管理器", str(exc)) from exc
+        return {"path": str(folder)}
 
     def fs_reveal(self, path: str) -> dict[str, Any]:
         """在资源管理器里定位一个文件。

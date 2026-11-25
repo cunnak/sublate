@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable
 
 from ..config import BILINGUAL_MODES, TRANSLATE_TARGETS
+from ..infra.jsonfix import parse_json_array
 from ..infra.llm import ChatClient, ChatError
 
 PROMPT_PATH = Path(__file__).resolve().parents[1] / "resources" / "prompts" / "translate.md"
@@ -35,7 +36,8 @@ PROMPT_PATH = Path(__file__).resolve().parents[1] / "resources" / "prompts" / "t
 DEFAULT_BATCH = 10
 CONTEXT_WINDOW = 2  # ±2 条：方案书指定值。再多上下文会稀释小模型，更少会丢指代
 MAX_MISSING = 0.2  # 缺行超过两成就整批判失败：宁可重跑，不要一份半翻译
-MIN_TARGET = 2  # 少于 2 个字符基本是"翻译失败回了个标点"
+MIN_TARGET = 1  # 允许单字译文，仅拦空串或纯标点/空白
+_PUNCT_ONLY = re.compile(r"^[\s\W_]+$", re.UNICODE)
 
 # 语言码 → 中文提示名（进 prompt）与显示名（进界面）。
 LANG_NAMES: dict[str, str] = {
@@ -197,26 +199,35 @@ def split_batches(
 # ------------------------------------------------------------------ 解析与校验
 
 
-def parse_reply(raw: str) -> dict[str, str]:
-    """从模型回复里抠出 ``{id: text}``。允许代码围栏与前后废话。"""
+_RETRYABLE_ERRORS = ("LLM_BAD_RESPONSE", "LLM_EMPTY")
+
+
+def _extract_json_array(raw: str) -> list[Any]:
     text = (raw or "").strip()
     if not text:
         raise ChatError("LLM_BAD_RESPONSE", "模型返回了空内容")
     block = _FENCE.search(text)
-    if block:
-        text = block.group(1).strip()
-    if not text.startswith("["):
-        start, end = text.find("["), text.rfind("]")
-        if start == -1 or end <= start:
-            raise ChatError("LLM_BAD_RESPONSE", "模型没有返回 JSON 数组", text[:300])
-        text = text[start : end + 1]
-    try:
-        data = json.loads(text)
-    except ValueError as exc:
-        raise ChatError("LLM_BAD_RESPONSE", "模型返回的 JSON 解析失败", text[:300]) from exc
+    candidate = block.group(1).strip() if block else text
+    if not candidate.startswith("["):
+        start, end = candidate.find("["), candidate.rfind("]")
+        candidate = candidate[start : end + 1] if start != -1 and end > start else ""
+    data: Any = None
+    if candidate:
+        try:
+            data = json.loads(candidate)
+        except ValueError:
+            data = None
     if not isinstance(data, list):
-        raise ChatError("LLM_BAD_RESPONSE", "模型返回的不是数组", text[:300])
+        data = parse_json_array(raw)
+    if data is None:
+        msg = "模型没有返回 JSON 数组" if not candidate else "模型返回的 JSON 解析失败"
+        raise ChatError("LLM_BAD_RESPONSE", msg, text[:300])
+    return data
 
+
+def parse_reply(raw: str) -> dict[str, str]:
+    """从模型回复里抠出 ``{id: text}``。允许代码围栏与前后废话。"""
+    data = _extract_json_array(raw)
     out: dict[str, str] = {}
     for item in data:
         if not isinstance(item, dict):
@@ -237,7 +248,7 @@ def check_batch(batch: list[dict[str, Any]], after: dict[str, str]) -> list[str]
     """一批的健全性检查。返回问题清单，空表示可用。
 
     翻译比优化宽松：译文长短与原文不成正比是常态（中→英长度能翻倍再翻倍），
-    所以**这里不校验长度**。只拦三类真事故：漏行、整行原样照抄、空行太多。
+    所以**这里不校验长度**。只拦三类真事故：漏行、整行原样照抄、空行/纯标点。
     """
     problems: list[str] = []
     expected = [str(seg.get("id")) for seg in batch]
@@ -253,12 +264,34 @@ def check_batch(batch: list[dict[str, Any]], after: dict[str, str]) -> list[str]
             continue
         if "\n" in got or "\r" in got:
             problems.append(f"{sid} 含换行（字幕一行只能一行）")
-        elif len(got) < MIN_TARGET:
-            problems.append(f"{sid} 译文过短：{got!r}")
+        elif not got or len(got) < MIN_TARGET or _PUNCT_ONLY.match(got):
+            problems.append(f"{sid} 译文过短或无效：{got!r}")
+        else:
+            old = str(seg.get("text") or "").strip()
+            lang_chars = len(_CJK.findall(old)) + len(_KANA.findall(old)) + len(_LATIN.findall(old))
+            if len(old) >= 12 and lang_chars >= 4 and got.strip() == old:
+                problems.append(f"{sid} 疑似未翻译（与原文完全相同）")
     return problems
 
 
 # ------------------------------------------------------------------ 主流程
+
+
+def _failed_record(group: list[dict[str, Any]], exc: ChatError) -> dict[str, Any]:
+    return {
+        "ids": [str(g.get("id")) for g in group],
+        "code": exc.code,
+        "message": getattr(exc, "message", str(exc)),
+        "detail": getattr(exc, "detail", "")[:300],
+    }
+
+
+def _canceled_record(group: list[dict[str, Any]]) -> dict[str, Any]:
+    return {
+        "ids": [str(g.get("id")) for g in group],
+        "code": "CANCELED",
+        "message": "已取消",
+    }
 
 
 def translate(
@@ -269,6 +302,7 @@ def translate(
     glossary: Iterable[Any] | None = None,
     batch_size: int = DEFAULT_BATCH,
     temperature: float = 0.3,
+    max_tokens: int | None = None,
     cancel: Callable[[], bool] | None = None,
     on_progress: Callable[[int, int], None] | None = None,
     prompt_template: str | None = None,
@@ -306,44 +340,81 @@ def translate(
     fresh: set[str] = set()  # 本次真写进去的 id；旧的译文不算
     done = 0
 
-    for group in groups:
+    chat_kwargs: dict[str, Any] = {"temperature": temperature}
+    if max_tokens is not None and int(max_tokens) > 0:
+        chat_kwargs["max_tokens"] = int(max_tokens)
+
+    by_id = {str(seg.get("id")): seg for seg in items}
+
+    def _run_once(batch: list[dict[str, Any]]) -> int:
+        prompt = build_prompt(
+            batch, target=target, context=items, glossary=pairs, template=template
+        )
+        raw = client.chat(
+            [
+                {"role": "system", "content": "你只输出 JSON 数组，不输出任何解释。"},
+                {"role": "user", "content": prompt},
+            ],
+            **chat_kwargs,
+        )
+        after = parse_reply(raw)
+        problems = check_batch(batch, after)
+        if problems:
+            raise ChatError("LLM_BAD_RESPONSE", "模型译文不合格", "；".join(problems[:4]))
+        wrote = 0
+        # 只收本批的 id：模型把"上文"也顺手译了的情况，多余行直接丢
+        for sid, value in after.items():
+            if sid not in by_id:
+                continue
+            translated_val = apply_glossary(value, pairs)
+            by_id[sid]["translated_text"] = translated_val
+            fresh.add(sid)
+            if translated_val.strip():
+                wrote += 1
+        return wrote
+
+    def _run_group(
+        group: list[dict[str, Any]], depth: int = 0
+    ) -> tuple[int, list[dict[str, Any]], bool]:
         if cancel is not None and cancel():
-            failed.append(
-                {"ids": [str(g.get("id")) for g in group], "code": "CANCELED", "message": "已取消"}
-            )
-            break
+            return 0, [_canceled_record(group)], True
         try:
-            prompt = build_prompt(
-                group, target=target, context=items, glossary=pairs, template=template
-            )
-            raw = client.chat(
-                [
-                    {"role": "system", "content": "你只输出 JSON 数组，不输出任何解释。"},
-                    {"role": "user", "content": prompt},
-                ],
-                temperature=temperature,
-            )
-            after = parse_reply(raw)
-            problems = check_batch(group, after)
-            if problems:
-                raise ChatError("LLM_BAD_RESPONSE", "模型译文不合格", "；".join(problems[:4]))
-            # 只收本批的 id：模型把"上文"也顺手译了的情况，多余行直接丢
-            by_id = {str(seg.get("id")): seg for seg in items}
-            for sid, value in after.items():
-                if sid not in by_id:
-                    continue
-                by_id[sid]["translated_text"] = apply_glossary(value, pairs)
-                fresh.add(sid)
+            return _run_once(group), [], False
         except ChatError as exc:
-            # 一段/一批失败不碰别的段：已有译文保持，界面给重试入口
-            failed.append(
-                {
-                    "ids": [str(g.get("id")) for g in group],
-                    "code": exc.code,
-                    "message": getattr(exc, "message", str(exc)),
-                    "detail": getattr(exc, "detail", "")[:300],
-                }
-            )
+            if exc.code not in _RETRYABLE_ERRORS or depth > 0:
+                return 0, [_failed_record(group, exc)], False
+
+        if cancel is not None and cancel():
+            return 0, [_canceled_record(group)], True
+        try:
+            return _run_once(group), [], False
+        except ChatError as exc:
+            if exc.code not in _RETRYABLE_ERRORS or len(group) <= 1:
+                return 0, [_failed_record(group, exc)], False
+
+        mid = len(group) // 2
+        left_wrote, left_failed, left_canceled = _run_group(group[:mid], depth=1)
+        if left_canceled:
+            return left_wrote, left_failed, True
+        right_wrote, right_failed, right_canceled = _run_group(group[mid:], depth=1)
+
+        total_wrote = left_wrote + right_wrote
+        if total_wrote == 0 and left_failed and right_failed and not right_canceled:
+            first_err = left_failed[0]
+            merged_err = {
+                "ids": [str(g.get("id")) for g in group],
+                "code": first_err["code"],
+                "message": first_err["message"],
+                "detail": first_err.get("detail", ""),
+            }
+            return 0, [merged_err], False
+        return total_wrote, left_failed + right_failed, right_canceled
+
+    for group in groups:
+        _, group_failed, was_canceled = _run_group(group, depth=0)
+        failed.extend(group_failed)
+        if was_canceled:
+            break
         done += 1
         if on_progress is not None:
             on_progress(done, len(groups))

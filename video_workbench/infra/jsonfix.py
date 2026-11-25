@@ -120,3 +120,39 @@ def parse_json(text: str) -> Any:
         except (json.JSONDecodeError, ValueError):  # pragma: no cover
             return None
     return None
+
+
+def _extract_array(text: str) -> str:
+    body = (text or "").strip()
+    body = _FENCE.sub("", body).strip()
+    start = body.find("[")
+    end = body.rfind("]")
+    if start != -1 and end > start:
+        return body[start : end + 1]
+    return body
+
+
+def repair_json_array(text: str) -> str:
+    """能修就返回规范化的 JSON 数组文本，修不了或结果不是 list 返回空串。"""
+    body = _extract_array(text)
+    if not body:
+        return ""
+    payload = _try(body)
+    if not isinstance(payload, list):
+        return ""
+    try:
+        return json.dumps(payload, ensure_ascii=False)
+    except (TypeError, ValueError):  # pragma: no cover
+        return ""
+
+
+def parse_json_array(text: str) -> list[Any] | None:
+    """修好再解析 JSON 数组；修不了或不是 list 返回 ``None``。"""
+    fixed = repair_json_array(text)
+    if fixed:
+        try:
+            payload = json.loads(fixed)
+            return payload if isinstance(payload, list) else None
+        except (json.JSONDecodeError, ValueError):  # pragma: no cover
+            return None
+    return None

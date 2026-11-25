@@ -22,6 +22,7 @@ import re
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
+from ..infra.jsonfix import parse_json_array
 from ..infra.llm import ChatClient, ChatError
 
 PROMPT_PATH = Path(__file__).resolve().parents[1] / "resources" / "prompts" / "subtitle_optimize.md"
@@ -63,28 +64,35 @@ def split_batches(
 
 
 _FENCE = re.compile(r"```(?:json)?\s*(.*?)```", re.S)
+_RETRYABLE_ERRORS = ("LLM_BAD_RESPONSE", "LLM_EMPTY")
 
 
-def parse_reply(raw: str) -> dict[str, str]:
-    """从模型回复里抠出 ``{id: text}``。宽容到什么程度：允许代码围栏、允许前后废话。"""
+def _extract_json_array(raw: str) -> list[Any]:
     text = (raw or "").strip()
     if not text:
         raise ChatError("LLM_BAD_RESPONSE", "模型返回了空内容")
     block = _FENCE.search(text)
-    if block:
-        text = block.group(1).strip()
-    if not text.startswith("["):
-        start, end = text.find("["), text.rfind("]")
-        if start == -1 or end <= start:
-            raise ChatError("LLM_BAD_RESPONSE", "模型没有返回 JSON 数组", text[:300])
-        text = text[start : end + 1]
-    try:
-        data = json.loads(text)
-    except ValueError as exc:
-        raise ChatError("LLM_BAD_RESPONSE", "模型返回的 JSON 解析失败", text[:300]) from exc
+    candidate = block.group(1).strip() if block else text
+    if not candidate.startswith("["):
+        start, end = candidate.find("["), candidate.rfind("]")
+        candidate = candidate[start : end + 1] if start != -1 and end > start else ""
+    data: Any = None
+    if candidate:
+        try:
+            data = json.loads(candidate)
+        except ValueError:
+            data = None
     if not isinstance(data, list):
-        raise ChatError("LLM_BAD_RESPONSE", "模型返回的不是数组", text[:300])
+        data = parse_json_array(raw)
+    if data is None:
+        msg = "模型没有返回 JSON 数组" if not candidate else "模型返回的 JSON 解析失败"
+        raise ChatError("LLM_BAD_RESPONSE", msg, text[:300])
+    return data
 
+
+def parse_reply(raw: str) -> dict[str, str]:
+    """从模型回复里抠出 ``{id: text}``。宽容到什么程度：允许代码围栏、允许前后废话。"""
+    data = _extract_json_array(raw)
     out: dict[str, str] = {}
     for item in data:
         if not isinstance(item, dict):
@@ -113,25 +121,42 @@ def check_batch(before: list[dict[str, Any]], after: dict[str, str]) -> list[str
             f"多出 {len(extra)} 行（{extra[:3]}…）" if len(extra) > 3 else f"多出未知行：{extra}"
         )
 
-    for seg in before:
+    seen_non_empty = False
+    for idx, seg in enumerate(before):
         sid = str(seg.get("id"))
         if sid not in after:
             continue
         old = str(seg.get("text") or "").strip()
         new = after[sid]
+        if not new:
+            continue  # 空 = 该行被合并走，允许
+        is_first_non_empty = not seen_non_empty
+        seen_non_empty = True
         if "\n" in new or "\r" in new:
             problems.append(f"{sid} 含换行")
             continue
-        if not new:
-            continue  # 空 = 该行被合并走，允许
         if len(new) > MAX_CHARS:
             problems.append(f"{sid} 太长（{len(new)} 字）")
             continue
-        if old:
-            if len(new) > len(old) * MAX_GROWTH + 8:
-                problems.append(f"{sid} 疑似扩写（{len(old)} → {len(new)} 字）")
-            elif len(new) < len(old) * MIN_RATIO:
-                problems.append(f"{sid} 疑似丢内容（{len(old)} → {len(new)} 字）")
+
+        base_len = len(old)
+        j = idx + 1
+        while j < len(before):
+            next_sid = str(before[j].get("id"))
+            if next_sid not in after or after[next_sid]:
+                break
+            base_len += len(str(before[j].get("text") or "").strip())
+            j += 1
+        if is_first_non_empty:
+            for prev in before[:idx]:
+                prev_sid = str(prev.get("id"))
+                if prev_sid in after and not after[prev_sid]:
+                    base_len += len(str(prev.get("text") or "").strip())
+
+        if base_len and len(new) > base_len * MAX_GROWTH + 8:
+            problems.append(f"{sid} 疑似扩写（{base_len} → {len(new)} 字）")
+        elif old and len(new) < len(old) * MIN_RATIO:
+            problems.append(f"{sid} 疑似丢内容（{len(old)} → {len(new)} 字）")
     return problems
 
 
@@ -162,12 +187,30 @@ def build_changes(before: list[dict[str, Any]], after: dict[str, str]) -> list[C
     return changes
 
 
+def _failed_record(group: list[dict[str, Any]], exc: ChatError) -> dict[str, Any]:
+    return {
+        "ids": [str(g.get("id")) for g in group],
+        "code": exc.code,
+        "message": getattr(exc, "message", str(exc)),
+        "detail": getattr(exc, "detail", "")[:300],
+    }
+
+
+def _canceled_record(group: list[dict[str, Any]]) -> dict[str, Any]:
+    return {
+        "ids": [str(g.get("id")) for g in group],
+        "code": "CANCELED",
+        "message": "已取消",
+    }
+
+
 def optimize(
     segments: Iterable[dict[str, Any]],
     client: ChatClient,
     *,
     batch_size: int = DEFAULT_BATCH,
     temperature: float = 0.2,
+    max_tokens: int | None = None,
     cancel: Callable[[], bool] | None = None,
     on_progress: Callable[[int, int], None] | None = None,
     prompt_template: str | None = None,
@@ -184,35 +227,67 @@ def optimize(
     failed: list[dict[str, Any]] = []
     done = 0
 
-    for group in groups:
+    chat_kwargs: dict[str, Any] = {"temperature": temperature}
+    if max_tokens is not None and int(max_tokens) > 0:
+        chat_kwargs["max_tokens"] = int(max_tokens)
+
+    def _run_once(batch: list[dict[str, Any]]) -> list[Change]:
+        raw = client.chat(
+            [
+                {"role": "system", "content": "你只输出 JSON 数组，不输出任何解释。"},
+                {"role": "user", "content": build_prompt(batch, template)},
+            ],
+            **chat_kwargs,
+        )
+        after = parse_reply(raw)
+        problems = check_batch(batch, after)
+        if problems:
+            raise ChatError("LLM_BAD_RESPONSE", "模型输出不合规", "；".join(problems[:4]))
+        return build_changes(batch, after)
+
+    def _run_group(
+        group: list[dict[str, Any]], depth: int = 0
+    ) -> tuple[list[Change], list[dict[str, Any]], bool]:
         if cancel is not None and cancel():
-            failed.append(
-                {"ids": [str(g.get("id")) for g in group], "code": "CANCELED", "message": "已取消"}
-            )
-            break
+            return [], [_canceled_record(group)], True
         try:
-            raw = client.chat(
-                [
-                    {"role": "system", "content": "你只输出 JSON 数组，不输出任何解释。"},
-                    {"role": "user", "content": build_prompt(group, template)},
-                ],
-                temperature=temperature,
-            )
-            after = parse_reply(raw)
-            problems = check_batch(group, after)
-            if problems:
-                raise ChatError("LLM_BAD_RESPONSE", "模型输出不合规", "；".join(problems[:4]))
-            changes.extend(build_changes(group, after))
+            return _run_once(group), [], False
         except ChatError as exc:
-            # 一批失败不影响别的批：这正是"失败不破坏原文"的落点
-            failed.append(
-                {
-                    "ids": [str(g.get("id")) for g in group],
-                    "code": exc.code,
-                    "message": getattr(exc, "message", str(exc)),
-                    "detail": getattr(exc, "detail", "")[:300],
-                }
-            )
+            if exc.code not in _RETRYABLE_ERRORS or depth > 0:
+                return [], [_failed_record(group, exc)], False
+
+        if cancel is not None and cancel():
+            return [], [_canceled_record(group)], True
+        try:
+            return _run_once(group), [], False
+        except ChatError as exc:
+            if exc.code not in _RETRYABLE_ERRORS or len(group) <= 1:
+                return [], [_failed_record(group, exc)], False
+
+        mid = len(group) // 2
+        left_changes, left_failed, left_canceled = _run_group(group[:mid], depth=1)
+        if left_canceled:
+            return left_changes, left_failed, True
+        right_changes, right_failed, right_canceled = _run_group(group[mid:], depth=1)
+
+        out_changes = left_changes + right_changes
+        if not out_changes and left_failed and right_failed and not right_canceled:
+            first_err = left_failed[0]
+            merged_err = {
+                "ids": [str(g.get("id")) for g in group],
+                "code": first_err["code"],
+                "message": first_err["message"],
+                "detail": first_err.get("detail", ""),
+            }
+            return [], [merged_err], False
+        return out_changes, left_failed + right_failed, right_canceled
+
+    for group in groups:
+        group_changes, group_failed, was_canceled = _run_group(group, depth=0)
+        changes.extend(group_changes)
+        failed.extend(group_failed)
+        if was_canceled:
+            break
         done += 1
         if on_progress is not None:
             on_progress(done, len(groups))
@@ -245,19 +320,31 @@ def apply_changes(
         return current
 
     merged: list[dict[str, Any]] = []
+    pending_start_ms: int | None = None
+    leading_empty: list[dict[str, Any]] = []
     for seg in current:
         sid = str(seg.get("id"))
         if sid in use and use[sid] == "":
-            # 被合并走的行：把它并进上一条（没有上一条就留给下一条，极端情况）
+            # 被合并走的行：优先并进上一条；若在首段则挂起 start_ms 等下一条有效段吸收
             if merged:
                 merged[-1] = {
                     **merged[-1],
                     "end_ms": int(seg.get("end_ms") or merged[-1]["end_ms"]),
                 }
                 continue
-            merged.append(seg)
+            seg_start = int(seg.get("start_ms") or 0)
+            pending_start_ms = (
+                seg_start if pending_start_ms is None else min(pending_start_ms, seg_start)
+            )
+            leading_empty.append(seg)
             continue
         if sid in use and use[sid] != str(seg.get("text") or ""):
             seg = {**seg, "text": use[sid]}
+        if pending_start_ms is not None:
+            seg = {**seg, "start_ms": min(pending_start_ms, int(seg.get("start_ms") or 0))}
+            pending_start_ms = None
+            leading_empty.clear()
         merged.append(seg)
+    if not merged and leading_empty:
+        return sub.normalize(leading_empty)
     return sub.normalize(merged)
