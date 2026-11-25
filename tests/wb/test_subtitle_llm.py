@@ -33,6 +33,7 @@ class StubClient:
         self.model = "stub-model"
         self.base_url = "http://stub"
         self.calls = []
+        self.kwargs_list = []
 
     @property
     def configured(self):
@@ -43,6 +44,7 @@ class StubClient:
 
     def chat(self, messages, **kwargs):
         self.calls.append(messages)
+        self.kwargs_list.append(kwargs)
         if not self.replies:
             return "[]"
         item = self.replies.pop(0)
@@ -249,3 +251,93 @@ def test_optimize_requires_client_configuration():
 def test_optimize_rejects_empty_input():
     with pytest.raises(ChatError):
         ollm.optimize([], StubClient([]))
+
+
+# ---------------------------------------------------------------- 容错与边界增强
+
+
+def test_check_batch_allows_merging_short_and_long_segments_without_false_expansion():
+    short = "今天讲一讲"  # 5 字
+    long_seg = "关于大模型在实际应用当中的核心落地方法吧"  # 20 字
+    merged = "今天讲一讲关于大模型在实际应用当中的核心落地方法。"  # 25 字
+    assert len(short) == 5 and len(long_seg) == 20 and len(merged) == 25
+
+    before = segs(short, long_seg)
+    assert ollm.check_batch(before, {"s1": merged, "s2": ""}) == []
+    assert ollm.check_batch(before, {"s1": "", "s2": merged}) == []
+
+    # 没有合并且超出原文 2x+8 的真扩写仍必须被拦截
+    bloated = "今天讲一讲" + "补充废话" * 6
+    problems = ollm.check_batch(before, {"s1": bloated, "s2": long_seg})
+    assert any("扩写" in p for p in problems)
+
+
+def test_apply_changes_carries_leading_empty_start_ms_to_next_segment():
+    before = [
+        {"id": "s1", "start_ms": 120, "end_ms": 900, "text": "嗯那个"},
+        {"id": "s2", "start_ms": 1000, "end_ms": 2500, "text": "我们开始吧"},
+        {"id": "s3", "start_ms": 2600, "end_ms": 3400, "text": "第一点"},
+    ]
+    changes = [
+        {"id": "s1", "before": "嗯那个", "after": "", "kind": "merge"},
+        {"id": "s2", "before": "我们开始吧", "after": "我们开始吧。", "kind": "text"},
+    ]
+    out = ollm.apply_changes(before, changes)
+    assert [s["text"] for s in out] == ["我们开始吧。", "第一点"]
+    assert out[0]["start_ms"] == 120
+    assert out[0]["end_ms"] == 2500
+    assert out[1]["start_ms"] == 2600
+
+
+def test_parse_reply_repairs_unescaped_quotes_trailing_comma_and_raw_newline():
+    raw_quotes_comma = '[{"id":"s1","text":"他说"别慌"继续做",},]'
+    assert ollm.parse_reply(raw_quotes_comma) == {"s1": '他说"别慌"继续做'}
+
+    raw_newline = '[{"id":"s1","text":"第一行\n第二行",}]'
+    assert ollm.parse_reply(raw_newline) == {"s1": "第一行\n第二行"}
+
+
+def test_optimize_forwards_max_tokens_to_client_chat():
+    client = StubClient([json.dumps([{"id": "s1", "text": "第一句。"}])])
+    ollm.optimize(segs("第一句"), client, max_tokens=8192)
+    assert client.kwargs_list[0]["max_tokens"] == 8192
+
+
+def test_optimize_retries_once_on_bad_response_and_recovers():
+    client = StubClient(
+        [
+            "模型偶尔抽风没返回 JSON",
+            json.dumps([{"id": "s1", "text": "第一句。"}, {"id": "s2", "text": "第二句。"}]),
+        ]
+    )
+    out = ollm.optimize(segs("第一句", "第二句"), client, batch_size=10)
+    assert len(client.calls) == 2
+    assert out["failed"] == []
+    assert [c["id"] for c in out["changes"]] == ["s1", "s2"]
+
+
+def test_optimize_splits_failed_batch_and_rescues_good_half():
+    items = segs("第一句", "第二句", "第三句", "第四句")
+    client = StubClient(
+        [
+            "坏 JSON",
+            json.dumps([{"id": "s1", "text": "缺行"}]),
+            json.dumps([{"id": "s1", "text": "第一句。"}, {"id": "s2", "text": "第二句。"}]),
+            "右半边依然坏掉",
+        ]
+    )
+    out = ollm.optimize(items, client, batch_size=10)
+    assert [c["id"] for c in out["changes"]] == ["s1", "s2"]
+    assert len(out["failed"]) == 1
+    assert out["failed"][0]["ids"] == ["s3", "s4"]
+    assert out["failed"][0]["code"] == "LLM_BAD_RESPONSE"
+
+
+def test_optimize_aggregates_failed_record_when_both_halves_fail():
+    items = segs("第一句", "第二句", "第三句", "第四句")
+    client = StubClient(["坏1", "坏2", "左半失败", "右半失败"])
+    out = ollm.optimize(items, client, batch_size=10)
+    assert out["changes"] == []
+    assert len(out["failed"]) == 1
+    assert out["failed"][0]["ids"] == ["s1", "s2", "s3", "s4"]
+    assert out["failed"][0]["code"] == "LLM_BAD_RESPONSE"

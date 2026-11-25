@@ -27,6 +27,7 @@ class StubClient:
         self.model = model
         self.base_url = "http://stub.local/v1"
         self.calls: list[list[dict]] = []
+        self.kwargs_list: list[dict] = []
 
     @property
     def configured(self):
@@ -37,6 +38,7 @@ class StubClient:
 
     def chat(self, messages, **kwargs):
         self.calls.append(messages)
+        self.kwargs_list.append(kwargs)
         item = self.replies.pop(0) if self.replies else "[]"
         if isinstance(item, Exception):
             raise item
@@ -305,3 +307,72 @@ def test_format_ass_two_lines_and_escaping():
     assert "Dialogue: 0,0:01:05.00,0:01:11.20" in text
     assert "你好（世界）" in text  # 花括号必须换掉，否则 ASS 把它当覆盖标签
     assert r"你好（世界）\Nhello" in text
+
+
+# ---------------------------------------------------------------- 校验与容错增强
+
+
+def test_check_batch_allows_single_char_target_and_blocks_empty_or_punct():
+    batch = segs("Yes", "No", "Is")
+    assert translator.check_batch(batch, {"s1": "是", "s2": "不", "s3": "好"}) == []
+
+    for bad in ("", "   ", "...", "！？", "---"):
+        problems = translator.check_batch(segs("Yes"), {"s1": bad})
+        assert any("无效" in p or "过短" in p for p in problems), bad
+
+
+def test_check_batch_flags_verbatim_long_sentence_but_allows_short_or_digits():
+    long_src = "Today we are going to talk about three important topics"
+    problems = translator.check_batch(segs(long_src), {"s1": long_src})
+    assert any("疑似未翻译" in p for p in problems)
+
+    short_and_digits = segs("Python", "2026-11-25 12:30:00")
+    assert (
+        translator.check_batch(short_and_digits, {"s1": "Python", "s2": "2026-11-25 12:30:00"})
+        == []
+    )
+
+
+def test_parse_reply_repairs_unescaped_quotes_and_trailing_comma():
+    raw = '[{"id":"s1","translation":"He said "hello" to me",},]'
+    assert translator.parse_reply(raw) == {"s1": 'He said "hello" to me'}
+
+
+def test_translate_forwards_max_tokens_and_retries_bad_response():
+    items = segs("第一句", "第二句")
+    client = StubClient(
+        [
+            "not json",
+            json.dumps([{"id": "s1", "text": "one"}, {"id": "s2", "text": "two"}]),
+        ]
+    )
+    out = translator.translate(items, client, target="en", batch_size=10, max_tokens=4096)
+    assert client.kwargs_list[0]["max_tokens"] == 4096
+    assert client.kwargs_list[1]["max_tokens"] == 4096
+    assert out["translated"] == 2 and out["failed"] == []
+    assert [s["translated_text"] for s in out["segments"]] == ["one", "two"]
+
+
+def test_translate_splits_failed_batch_and_rescues_half_or_aggregates_total_failure():
+    items = segs("一", "二", "三", "四")
+    partial_client = StubClient(
+        [
+            "bad-1",
+            "bad-2",
+            json.dumps([{"id": "s1", "text": "one"}, {"id": "s2", "text": "two"}]),
+            "bad-right",
+        ]
+    )
+    partial = translator.translate(items, partial_client, target="en", batch_size=10)
+    assert partial["translated"] == 2
+    assert [s["translated_text"] for s in partial["segments"]] == ["one", "two", "", ""]
+    assert len(partial["failed"]) == 1
+    assert partial["failed"][0]["ids"] == ["s3", "s4"]
+    assert partial["failed"][0]["code"] == "LLM_BAD_RESPONSE"
+
+    all_bad_client = StubClient(["bad-1", "bad-2", "bad-left", "bad-right"])
+    all_bad = translator.translate(items, all_bad_client, target="en", batch_size=10)
+    assert all_bad["translated"] == 0
+    assert len(all_bad["failed"]) == 1
+    assert all_bad["failed"][0]["ids"] == ["s1", "s2", "s3", "s4"]
+    assert all_bad["failed"][0]["code"] == "LLM_BAD_RESPONSE"

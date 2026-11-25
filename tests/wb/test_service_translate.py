@@ -473,3 +473,147 @@ def test_glossary_export_roundtrip(service, tmp_path):
     rpc(service, "glossary.put", {"entries": []})
     back = rpc(service, "glossary.import_csv", {"path": str(out), "merge": False})
     assert sorted(back["entries"]) == ["AI=人工智能", "token=词元"]
+
+
+# ---------------------------------------------------------------- 优化任务模型 / 单语应用 / 译文索引
+
+
+def test_optimize_and_job_use_refine_task_llm_client(service, tmp_path, monkeypatch):
+    project = make_project(service, tmp_path, texts=["嗯那个今天讲一件事"])
+    service.cfg.apply(
+        {
+            "llm": {
+                "providers": [
+                    {
+                        "id": "main_p",
+                        "name": "主服务商",
+                        "base_url": "https://main.example/v1",
+                        "api_key": "sk-main",
+                        "models": ["main-chat"],
+                    },
+                    {
+                        "id": "refine_p",
+                        "name": "精修服务商",
+                        "base_url": "https://refine.example/v1",
+                        "api_key": "sk-refine",
+                        "models": ["refine-model"],
+                    },
+                ],
+                "active_provider": "main_p",
+                "model": "main-chat",
+                "tasks": {"refine": "refine_p/refine-model"},
+            }
+        }
+    )
+
+    seen_tasks: list[str] = []
+    seen_clients: list[tuple[str, str]] = []
+    orig_client_factory = service._llm_client
+
+    def spy_client_factory(task: str = "subtitle"):
+        seen_tasks.append(task)
+        client = orig_client_factory(task)
+        seen_clients.append((client.base_url, client.model))
+        monkeypatch.setattr(
+            client,
+            "chat",
+            lambda _msgs, **_kw: json.dumps([{"id": "s1", "text": "今天讲一件事。"}]),
+        )
+        return client
+
+    monkeypatch.setattr(service, "_llm_client", spy_client_factory)
+    monkeypatch.setattr(
+        service.jobs,
+        "submit",
+        lambda job_type, pid, payload: {"id": "job_opt", "type": job_type, "payload": payload},
+    )
+
+    submit_res = rpc(service, "subtitle.optimize", {"project_id": project["id"]})
+    assert submit_res["model"] == "refine-model"
+    job_res = service._optimize_job(FakeCtx(), {"project_id": project["id"]})
+    assert job_res["model"] == "refine-model"
+    assert job_res["changed"] == 1
+    assert seen_tasks == ["refine", "refine"]
+    assert seen_clients == [
+        ("https://refine.example/v1", "refine-model"),
+        ("https://refine.example/v1", "refine-model"),
+    ]
+
+
+def test_apply_without_bilingual_writes_only_monolingual_srt(service, tmp_path, monkeypatch):
+    project = make_project(service, tmp_path)
+    configure(
+        service,
+        monkeypatch,
+        StubClient(
+            [
+                json.dumps(
+                    [
+                        {"id": "s1", "text": "one"},
+                        {"id": "s2", "text": "two"},
+                        {"id": "s3", "text": "three"},
+                    ]
+                ),
+            ]
+        ),
+    )
+    service._translate_job(FakeCtx(), {"project_id": project["id"], "target": "en"})
+    service.cfg.apply({"subtitle": {"translate": {"bilingual": False}}})
+
+    data = rpc(
+        service,
+        "subtitle.translation.apply",
+        {"project_id": project["id"], "target": "en", "layout": "original_top"},
+    )
+    root = Path(project["root_dir"])
+    srt = root / "subtitle.en.srt"
+    ass = root / "subtitle.bilingual.ass"
+    assert data["bilingual"] is False
+    assert data["ass"] == ""
+    assert data["srt"] == "subtitle.en.srt"
+    assert data["files"] == [str(srt)]
+    assert srt.is_file() and not ass.exists()
+
+    paths = {a["path"] for a in service.repo.asset_list(project["id"])}
+    assert str(srt) in paths and str(ass) not in paths
+    assert service.repo.subtitle_get(project["id"], kind="bilingual", language="en") is None
+
+
+def test_subtitle_get_translations_reflects_languages_and_statuses(service, tmp_path, monkeypatch):
+    project = make_project(service, tmp_path)
+    before = rpc(service, "subtitle.get", {"project_id": project["id"]})
+    assert before["translations"] == []
+
+    client = configure(
+        service,
+        monkeypatch,
+        StubClient(
+            [
+                json.dumps(
+                    [
+                        {"id": "s1", "text": "one"},
+                        {"id": "s2", "text": "two"},
+                        {"id": "s3", "text": "three"},
+                    ]
+                ),
+            ]
+        ),
+    )
+    service._translate_job(FakeCtx(), {"project_id": project["id"], "target": "en"})
+    draft_view = rpc(service, "subtitle.get", {"project_id": project["id"]})
+    assert draft_view["translations"] == [{"language": "en", "status": "draft"}]
+
+    rpc(service, "subtitle.translation.apply", {"project_id": project["id"], "target": "en"})
+    client.replies = [
+        json.dumps(
+            [
+                {"id": "s1", "text": "一つ"},
+                {"id": "s2", "text": "二つ"},
+                {"id": "s3", "text": "三つ"},
+            ]
+        )
+    ]
+    service._translate_job(FakeCtx(), {"project_id": project["id"], "target": "ja"})
+    multi_view = rpc(service, "subtitle.get", {"project_id": project["id"]})
+    by_lang = {item["language"]: item["status"] for item in multi_view["translations"]}
+    assert by_lang == {"en": "confirmed", "ja": "draft"}
