@@ -46,10 +46,18 @@ SHOT_SKINS: dict[str, str] = {
 }
 # 这些文件名本身就是交付名，不再加 "<skin>-" 前缀（plan 的验收清单按裸名登记）。
 BARE_NAME_PREFIXES = ("styles-",)
-# 这几张要按「皮肤 × 视口」分目录存：任务中心的图要在 2 个皮肤 × 2 个视口下各拍一遍，
+# 这几张要按「皮肤 × 视口」分目录存：任务中心与新建任务模式面板的图都要在 2 个皮肤 × 2 个视口下各拍一遍，
 # 平铺在同一个目录里文件名会互相盖掉（同名只差 skin 前缀，视口维度直接丢失），
 # 分目录之后一眼看得出哪张是哪个组合。目录名在 run() 里由本次 --skin/--width/--height 现算。
-SHOT_SUBDIRS = ("task-center", "task-center-transcribe", "task-center-empty")
+# 值是该图在 <out>/ 下的父目录名；不在这张表里的图继续平铺在 <out>/ 根——
+# 老图路径不许变，验收清单是按老路径登记的。
+SHOT_DIRS: dict[str, str] = {
+    "task-center": "task-list",
+    "task-center-transcribe": "task-list",
+    "task-center-empty": "task-list",
+    "newtask-modes-steps": "newtask-modes",
+    "newtask-modes-merge": "newtask-modes",
+}
 
 SHOTS: list[tuple[str, str, str]] = [
     ("library", "#/library", ""),
@@ -778,6 +786,98 @@ SHOTS: list[tuple[str, str, str]] = [
         })()
         """,
     ),
+    # 新建任务页的「自定义处理模式」两张：编排面板展开态 + 待合并片段清单态。
+    # 都在 2 个皮肤 × 2 个视口（1440x900 / 1100x720）下各拍一遍，落到 build/shots/newtask-modes/<skin>-<WxH>/。
+    (
+        "newtask-modes-steps",
+        "#/newtask",
+        """
+        (async () => {
+          const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+          const waitFor = async (fn, ms) => {
+            const end = Date.now() + (ms || 5000);
+            while (Date.now() < end) {
+              const v = fn();
+              if (v) return v;
+              await sleep(80);
+            }
+            return null;
+          };
+          // 等页面真正就绪：下拉框有选项、配置按钮已解禁，否则点下去是空动作。
+          const sel = await waitFor(
+            () => {
+              const el = document.getElementById('newtask-mode-select');
+              return el && el.options.length > 1 ? el : null;
+            }
+          );
+          if (!sel) throw new Error('处理模式下拉框一直没读到选项');
+          const toggle = await waitFor(
+            () => {
+              const el = document.getElementById('newtask-mode-toggle');
+              return el && !el.disabled ? el : null;
+            }
+          );
+          if (!toggle) throw new Error('「配置模式」按钮一直没解禁');
+          toggle.click();
+          // 点过之后文案变成「收起配置」，以此确认面板真的展开了。
+          await waitFor(() => toggle.textContent.trim() === '收起配置');
+          const steps = await waitFor(
+            () => {
+              const rows = document.querySelectorAll('.nt-mode__step');
+              return rows.length ? rows : null;
+            }
+          );
+          if (!steps) throw new Error('编排面板没有渲染出任何模块行');
+          if (!document.querySelector('.nt-pool__add')) {
+            throw new Error('编排面板没有渲染出可添加模块的按钮');
+          }
+          await sleep(250);
+        })()
+        """,
+    ),
+    (
+        "newtask-modes-merge",
+        "#/newtask",
+        """
+        (async () => {
+          const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+          const waitFor = async (fn, ms) => {
+            const end = Date.now() + (ms || 5000);
+            while (Date.now() < end) {
+              const v = fn();
+              if (v) return v;
+              await sleep(80);
+            }
+            return null;
+          };
+          // 等处理模式选项加载完毕再切换为「合并片段并全套处理」（mock 已有待合并片段；切模式可让首步与摘要同步为合并模式）
+          const sel = await waitFor(
+            () => {
+              const el = document.getElementById('newtask-mode-select');
+              return el && el.options.length > 1 ? el : null;
+            }
+          );
+          if (!sel) throw new Error('处理模式下拉框一直没读到选项');
+          sel.value = 'merge_full';
+          sel.dispatchEvent(new Event('change', { bubbles: true }));
+          const summaryOk = await waitFor(
+            () => {
+              const s = document.getElementById('newtask-mode-summary');
+              return s && s.textContent.trim().startsWith('执行顺序：1. 合并片段') ? s : null;
+            }
+          );
+          if (!summaryOk) throw new Error('切到 merge_full 后步骤摘要未更新为「执行顺序：1. 合并片段…」');
+          const rows = await waitFor(
+            () => {
+              const list = document.querySelectorAll('.nt-merge__row');
+              return list.length >= 2 ? list : null;
+            }
+          );
+          if (!rows) throw new Error('待合并片段清单渲染行数不足 2 条');
+          await sleep(250);
+        })()
+        """,
+    ),
 ]
 
 
@@ -817,6 +917,14 @@ class Cdp:
             awaitPromise=True,
             returnByValue=True,
         )
+        # 页面里抛出来的异常不进 message["error"]，而是躺在 exceptionDetails 里；
+        # 只取 value 的话会静默返回 None，截图脚本里的断言就退化成摆设。
+        details = result.get("exceptionDetails")
+        if details:
+            exc = details.get("exception") or {}
+            raise RuntimeError(
+                "页面脚本抛错：" + (exc.get("description") or details.get("text") or "")
+            )
         return result.get("result", {}).get("value")
 
 
@@ -950,10 +1058,10 @@ async def run(
             try:
                 await asyncio.sleep(0.5)
                 shot_skin = SHOT_SKINS.get(name, skin)
-                # 要按皮肤 × 视口分目录的那几张（SHOT_SUBDIRS）落到 <out>/task-list/<skin>-<WxH>/，
+                # 要按皮肤 × 视口分目录的那几张（SHOT_DIRS）落到 <out>/<父目录>/<skin>-<WxH>/，
                 # 其余保持原来的平铺位置不动——老图路径不许变，验收清单按老路径登记过。
-                if name in SHOT_SUBDIRS:
-                    name_dir = out_dir / "task-list" / f"{shot_skin}-{width}x{height}"
+                if name in SHOT_DIRS:
+                    name_dir = out_dir / SHOT_DIRS[name] / f"{shot_skin}-{width}x{height}"
                 else:
                     name_dir = out_dir
                 if name.startswith(BARE_NAME_PREFIXES):

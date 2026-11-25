@@ -3932,6 +3932,427 @@ async function main() {
     assert.strictEqual(/--(?:sp|fs)-/.test(appCss), false, "app.css 还残留未定义的 --sp- / --fs- 变量");
   });
 
+  // ------------------------------------------------------------------
+  // 自定义处理模式（新建任务页编排面板 / 手动合并清单 / 模式透传）
+  // ------------------------------------------------------------------
+
+  async function ntGo(modeId) {
+    WB.router.go("newtask", {});
+    await tick(500);
+    const sel = $("#newtask-mode-select");
+    assert.ok(sel, "新建任务页没有渲染处理模式下拉 #newtask-mode-select");
+    sel.value = modeId;
+    sel.dispatchEvent(new window.Event("change", { bubbles: true }));
+    await tick(400);
+    return sel;
+  }
+
+  async function ntEditor(open) {
+    const btn = $("#newtask-mode-toggle");
+    assert.ok(btn, "找不到「配置模式」按钮 #newtask-mode-toggle");
+    const isOpen = $("#newtask-mode-editor").textContent !== "";
+    if (open !== isOpen) {
+      btn.click();
+      await tick(80);
+    }
+    return $("#newtask-mode-editor");
+  }
+
+  function ntModules() {
+    return Array.prototype.slice
+      .call(window.document.querySelectorAll(".nt-mode__step"))
+      .map((node) => node.getAttribute("data-step-module"));
+  }
+
+  await check("自定义处理模式：默认选中内置模式并渲染顺序摘要", async () => {
+    const sel = await ntGo("transcribe_summary");
+    assert.strictEqual(sel.value, "transcribe_summary", "下拉没有选中 task_mode.list 的 active_id");
+    const texts = Array.prototype.slice.call(sel.options).map((o) => o.textContent.trim());
+    assert.strictEqual(texts.length, 6, "处理模式选项应该有 6 个，实际 " + texts.length);
+    assert.strictEqual(texts[0], "仅下载 / 导入（内置）", "第一个选项不是内置的「仅下载 / 导入」");
+    assert.ok(texts.indexOf("我的口播精修流程") >= 0, "自定义处理模式没有出现在下拉里");
+    assert.strictEqual(
+      $("#newtask-mode-summary").textContent.trim(),
+      "执行顺序：1. 语音转录 → 2. 内容总结",
+      "顺序摘要文案不对"
+    );
+    assert.strictEqual($("#newtask-mode-delete").disabled, true, "内置处理模式居然可以删除");
+    assert.strictEqual($("#newtask-mode-saveas").disabled, false, "有步骤时「另存为」不该禁用");
+
+    await ntGo("download_only");
+    assert.strictEqual(
+      $("#newtask-mode-summary").textContent.trim(),
+      "仅获取源视频入库，不自动执行后续模块。",
+      "空步骤的摘要文案不对"
+    );
+    assert.strictEqual($("#newtask-mode-saveas").disabled, true, "没有步骤时「另存为」应该禁用");
+
+    await ntGo("tm_mock_saved");
+    assert.strictEqual($("#newtask-mode-delete").disabled, false, "自定义处理模式应该可以删除");
+    assert.strictEqual(
+      $("#newtask-mode-summary").textContent.trim(),
+      "执行顺序：1. 语音转录 → 2. 字幕优化 → 3. 字幕 / 视频导出",
+      "自定义处理模式的顺序摘要不对"
+    );
+  });
+
+  await check("自定义处理模式：编排面板渲染、依赖守卫与上下移动", async () => {
+    await ntGo("transcribe_summary");
+    const editor = await ntEditor(true);
+    assert.ok(editor.textContent.indexOf("已启用模块（按自上而下顺序执行）") >= 0, "编排面板缺少步骤区标题");
+    assert.ok(
+      editor.textContent.indexOf("切片候选依赖内容总结；字幕/总结模块依赖语音转录") >= 0,
+      "编排面板缺少依赖说明"
+    );
+    assert.deepStrictEqual(ntModules(), ["transcribe", "summary.run"], "初始步骤顺序不对");
+    const titles = Array.prototype.slice
+      .call(editor.querySelectorAll(".nt-mode__step .styles__card-title"))
+      .map((n) => n.textContent.trim());
+    assert.deepStrictEqual(titles, ["1. 语音转录", "2. 内容总结"], "步骤标题没有按顺序编号");
+
+    const guard = Array.prototype.slice.call(editor.querySelectorAll(".nt-step__up, .nt-step__down"));
+    assert.strictEqual(guard.length, 4, "两步应该各有两个移动按钮，实际 " + guard.length);
+    guard.forEach((btn) => {
+      assert.strictEqual(
+        btn.disabled,
+        true,
+        "违反硬依赖的「" + btn.textContent.trim() + "」按钮没有被禁用"
+      );
+    });
+
+    assert.ok(editor.querySelector('[data-add-module="clip.focus"]'), "未使用的模块没有出现在候选池");
+    assert.strictEqual(
+      editor.querySelector('[data-add-module="transcribe"]'),
+      null,
+      "已启用的模块不该再出现在候选池"
+    );
+
+    editor.querySelector('[data-add-module="clip.focus"]').click();
+    await tick(120);
+    assert.deepStrictEqual(
+      ntModules(),
+      ["transcribe", "summary.run", "clip.focus"],
+      "添加模块后顺序不对"
+    );
+    assert.ok(
+      window.document.getElementById("toasts").textContent.indexOf("已自动补齐前置模块") < 0,
+      "clip.focus 没有前置依赖，不该弹补齐提示"
+    );
+    assert.ok(editor.textContent.indexOf("有未保存的改动") >= 0, "改过步骤却没有未保存提示");
+
+    const upButtons = Array.prototype.slice.call(editor.querySelectorAll(".nt-step__up"));
+    assert.strictEqual(upButtons[2].disabled, false, "clip.focus 没有前置约束，应该能上移");
+    upButtons[2].click();
+    await tick(120);
+    assert.deepStrictEqual(
+      ntModules(),
+      ["transcribe", "clip.focus", "summary.run"],
+      "上移没有生效"
+    );
+  });
+
+  await check("自定义处理模式：前置补齐、依赖级联移除、另存为与删除确认", async () => {
+    await ntGo("download_only");
+    const editor = await ntEditor(true);
+    const toasts = window.document.getElementById("toasts");
+    assert.ok(
+      editor.textContent.indexOf("当前未启用后续模块（仅下载或导入源视频）。可从下方点击添加模块。") >= 0,
+      "空步骤时没有空态提示"
+    );
+
+    editor.querySelector('[data-add-module="summary.run"]').click();
+    await tick(150);
+    assert.deepStrictEqual(ntModules(), ["transcribe", "summary.run"], "加内容总结没有自动补上语音转录");
+    assert.ok(toasts.textContent.indexOf("已自动补齐前置模块：语音转录") >= 0, "自动补齐没有点名补了哪个模块");
+
+    editor.querySelector('[data-add-module="subtitle.optimize"]').click();
+    await tick(150);
+    assert.deepStrictEqual(
+      ntModules(),
+      ["transcribe", "summary.run", "subtitle.optimize"],
+      "追加模块的顺序不对"
+    );
+
+    editor.querySelectorAll(".nt-step__remove")[0].click();
+    await tick(150);
+    assert.deepStrictEqual(ntModules(), [], "移除语音转录没有级联移除下游模块");
+    assert.ok(
+      toasts.textContent.indexOf("已同步移除依赖它的下游模块：内容总结、字幕优化") >= 0,
+      "级联移除的提示不对"
+    );
+
+    editor.querySelector('[data-add-module="summary.run"]').click();
+    await tick(150);
+    assert.deepStrictEqual(ntModules(), ["transcribe", "summary.run"], "第二次补前置失败");
+
+    const calls = [];
+    const realRpc = window.WB.rpc;
+    window.WB.rpc = function (method, params, opts) {
+      calls.push({ method: method, params: params });
+      return realRpc.call(window.WB, method, params, opts);
+    };
+    try {
+      $("#newtask-mode-saveas-inline").click();
+      await tick(150);
+      const nameInput = window.document.querySelector('.modal input.input[data-field="prompt"]');
+      assert.ok(nameInput, "「另存为新模式」没有弹出命名输入框");
+      assert.strictEqual(nameInput.value, "仅下载 / 导入", "命名框没有预填当前处理模式名");
+      nameInput.value = "我的测试流程";
+      const saveBtn = [...window.document.querySelectorAll(".modal__foot button")].find(
+        (b) => b.textContent.trim() === "保存"
+      );
+      assert.ok(saveBtn, "命名框找不到「保存」按钮");
+      saveBtn.click();
+      await tick(250);
+      const saveCall = calls.filter((c) => c.method === "task_mode.save").pop();
+      assert.ok(saveCall, "点保存没有发 task_mode.save");
+      assert.strictEqual(saveCall.params.name, "我的测试流程", "保存的名字不对");
+      // 页面侧数组带的是 jsdom 那个 realm 的 Array.prototype，deepStrictEqual 连原型一起比，
+      // 内容一样也判不等。Array.from 在测试这个 realm 里重建一份，比的才是内容。
+      assert.deepStrictEqual(
+        Array.from(saveCall.params.steps, (s) => String(s.module)),
+        ["transcribe", "summary.run"],
+        "保存的步骤不对"
+      );
+      assert.ok(toasts.textContent.indexOf("已保存处理模式：我的测试流程") >= 0, "保存后没有成功提示");
+      assert.strictEqual($("#newtask-mode-delete").disabled, false, "新存的处理模式应该可以删除");
+
+      $("#newtask-mode-delete").click();
+      await tick(150);
+      const cancelModal = [...window.document.querySelectorAll(".modal")].find(
+        (m) => m.textContent.indexOf("删除「我的测试流程」") >= 0
+      );
+      assert.ok(cancelModal, "删除处理模式前没有弹出确认框");
+      const cancelBtn = [...cancelModal.querySelectorAll(".modal__foot button")].find(
+        (b) => b.textContent.trim() === "取消"
+      );
+      assert.ok(cancelBtn, "确认框找不到「取消」按钮");
+      cancelBtn.click();
+      await tick(150);
+      assert.strictEqual(
+        calls.filter((c) => c.method === "task_mode.delete").length,
+        0,
+        "点取消却发起了 task_mode.delete"
+      );
+
+      $("#newtask-mode-delete").click();
+      await tick(150);
+      const okModal = [...window.document.querySelectorAll(".modal")].find(
+        (m) => m.textContent.indexOf("删除「我的测试流程」") >= 0
+      );
+      assert.ok(okModal, "第二次点删除没有弹出确认框");
+      const okBtn = [...okModal.querySelectorAll(".modal__foot button")].find(
+        (b) => b.textContent.trim() === "删除"
+      );
+      assert.ok(okBtn, "确认框找不到「删除」按钮");
+      okBtn.click();
+      await tick(300);
+      assert.strictEqual(
+        calls.filter((c) => c.method === "task_mode.delete").length,
+        1,
+        "点确认删除后没有发 task_mode.delete"
+      );
+      assert.ok(toasts.textContent.indexOf("已删除处理模式：我的测试流程") >= 0, "删除后没有成功提示");
+      const left = Array.prototype.slice
+        .call($("#newtask-mode-select").options)
+        .map((o) => o.textContent.trim());
+      assert.strictEqual(left.length, 6, "删除自定义模式后选项数没有回到 6，实际 " + left.length);
+    } finally {
+      window.WB.rpc = realRpc;
+      Array.prototype.slice.call(window.document.querySelectorAll(".modal__x")).forEach((b) => b.click());
+      await tick(40);
+    }
+  });
+
+  await check("自定义处理模式：手动合并清单的多段排序与确认合并参数", async () => {
+    await ntGo("merge_full");
+    const editor = await ntEditor(true);
+    assert.deepStrictEqual(
+      ntModules(),
+      ["merge.run", "transcribe", "summary.run", "clip.analyze"],
+      "merge_full 的步骤不对"
+    );
+    assert.strictEqual(
+      editor.querySelector(".nt-mode__step .styles__card-title").textContent.trim(),
+      "1. 合并片段（手动确认节点）",
+      "手动确认节点没有在标题里标注"
+    );
+
+    const card = $("#newtask-merge-card");
+    assert.ok(
+      card.textContent.indexOf("待合并片段清单（手动确认后合并，成片作为下一步执行依据）") >= 0,
+      "缺少待合并片段清单"
+    );
+
+    // 每点一次「移除」都会整卡重绘，旧节点随即脱离文档；必须每轮现取第一行，不能拿开局那份快照。
+    for (let guard = 0; guard < 20; guard += 1) {
+      const rows = card.querySelectorAll(".nt-merge__row");
+      if (!rows.length) break;
+      const btns = rows[0].querySelectorAll(".btn");
+      btns[btns.length - 1].click();
+      await tick(80);
+    }
+    assert.strictEqual(card.querySelectorAll(".nt-merge__row").length, 0, "清空待合并片段失败");
+    assert.ok(
+      card.textContent.indexOf("还没有片段。点「添加本地片段」挑几段视频，或在上面导入/下载后回到这里确认。") >= 0,
+      "空清单没有提示文案"
+    );
+    assert.strictEqual($("#newtask-merge-confirm").disabled, true, "0 段时不该能开始合并");
+
+    const realRpc = window.WB.rpc;
+    const calls = [];
+    window.WB.rpc = function (method, params, opts) {
+      calls.push({ method: method, params: params });
+      if (method === "fs.pick") {
+        return Promise.resolve({ path: "C:/local/a.mp4|C:/local/b.mp4|C:/local/c.mp4" });
+      }
+      return realRpc.call(window.WB, method, params, opts);
+    };
+    try {
+      $("#newtask-merge-add-local").click();
+      await tick(250);
+      const titles = Array.prototype.slice
+        .call(card.querySelectorAll(".nt-merge__row .truncate"))
+        .map((n) => n.textContent.trim());
+      assert.deepStrictEqual(titles, ["a.mp4", "b.mp4", "c.mp4"], "多选加入的片段顺序或命名不对");
+      assert.ok(card.textContent.indexOf("已选 3 段") >= 0, "已选段数没有更新");
+      assert.strictEqual($("#newtask-merge-confirm").disabled, false, "3 段时应该能开始合并");
+      assert.strictEqual(
+        $("#newtask-merge-confirm").textContent.trim(),
+        "开始合并并执行后续任务（3 段）",
+        "合并按钮文案没有带段数"
+      );
+      assert.ok(
+        window.document.getElementById("toasts").textContent.indexOf("已加入待合并片段：3 段") >= 0,
+        "加入片段没有提示"
+      );
+
+      const thirdRow = card.querySelectorAll(".nt-merge__row")[2];
+      thirdRow.querySelectorAll(".btn")[0].click();
+      await tick(100);
+      const after = Array.prototype.slice
+        .call(card.querySelectorAll(".nt-merge__row .truncate"))
+        .map((n) => n.textContent.trim());
+      assert.deepStrictEqual(after, ["a.mp4", "c.mp4", "b.mp4"], "片段上移没有生效");
+
+      const titleInput = $("#newtask-merge-title");
+      titleInput.value = "合并测试";
+      titleInput.dispatchEvent(new window.Event("input", { bubbles: true }));
+      const modeSel = $("#newtask-merge-mode");
+      modeSel.value = "precise";
+      modeSel.dispatchEvent(new window.Event("change", { bubbles: true }));
+      await tick(100);
+
+      $("#newtask-merge-confirm").click();
+      await tick(350);
+      const confirmCall = calls.filter((c) => c.method === "task_mode.confirm_merge").pop();
+      assert.ok(confirmCall, "点「开始合并」没有发 task_mode.confirm_merge");
+      assert.strictEqual(confirmCall.params.pending_id, "pm_mock_1", "待合并任务 id 没有带上");
+      assert.deepStrictEqual(
+        Array.from(confirmCall.params.paths, String),
+        ["C:/local/a.mp4", "C:/local/c.mp4", "C:/local/b.mp4"],
+        "提交的片段顺序不对"
+      );
+      assert.strictEqual(confirmCall.params.mode, "precise", "合并模式没有传下去");
+      assert.strictEqual(confirmCall.params.title, "合并测试", "合并标题没有传下去");
+      assert.deepStrictEqual(
+        Array.from(confirmCall.params.post_steps, (s) => String(s.module)),
+        ["transcribe", "summary.run", "clip.analyze"],
+        "后续步骤没有按 merge.run 之后的顺序提交"
+      );
+      assert.ok(
+        window.document.getElementById("toasts").textContent.indexOf(
+          "已开始合并：j_mock_merge，完成后会自动执行后续模块"
+        ) >= 0,
+        "开始合并没有成功提示"
+      );
+      assert.ok(card.textContent.indexOf("已选 0 段") >= 0, "合并后清单没有清空");
+    } finally {
+      window.WB.rpc = realRpc;
+    }
+  });
+
+  await check("自定义处理模式：下载与导入都把模式与步骤传给后端", async () => {
+    await ntGo("transcribe_summary");
+    await ntEditor(false);
+
+    const realRpc = window.WB.rpc;
+    const calls = [];
+    window.WB.rpc = function (method, params, opts) {
+      calls.push({ method: method, params: params });
+      if (method === "fs.pick") {
+        return Promise.resolve({ path: "C:/local/one.mp4|C:/local/two.mp4" });
+      }
+      return realRpc.call(window.WB, method, params, opts);
+    };
+    try {
+      const url = $("#newtask-url");
+      url.value = "https://www.bilibili.com/video/BV1aa411c7m1";
+      url.dispatchEvent(new window.Event("input", { bubbles: true }));
+      const parseBtn = [...window.document.querySelectorAll("#view button")].find(
+        (b) => b.textContent.trim() === "解析"
+      );
+      assert.ok(parseBtn, "找不到「解析」按钮");
+      parseBtn.click();
+      await tick(450);
+
+      const primary = $("#view .nt-bar .btn--primary");
+      assert.ok(primary, "解析后没有出现开始下载按钮");
+      assert.strictEqual(
+        primary.textContent.trim(),
+        "开始下载并按模式处理（3 集）",
+        "开始按钮没有体现处理模式"
+      );
+      primary.click();
+      await tick(450);
+
+      const startCall = calls.filter((c) => c.method === "download.start").pop();
+      assert.ok(startCall, "点开始下载没有发 download.start");
+      assert.strictEqual(startCall.params.mode_id, "transcribe_summary", "download.start 没带 mode_id");
+      assert.deepStrictEqual(
+        Array.from(startCall.params.steps, (s) => String(s.module)),
+        ["transcribe", "summary.run"],
+        "download.start 没带步骤"
+      );
+      assert.strictEqual(startCall.params.items.length, 3, "下载的集数不对");
+
+      const jobs = await WB.rpc("job.list", {});
+      const stepJobs = (jobs || []).filter((j) => String(j.id || "").indexOf("j_mock_step_") === 0);
+      assert.strictEqual(stepJobs.length, 2, "按模式执行没有排进任务队列，实际 " + stepJobs.length + " 个");
+      assert.deepStrictEqual(
+        Array.from(stepJobs, (j) => String(j.type)).sort(),
+        ["summary.run", "transcribe"],
+        "排队任务的模块不对"
+      );
+      assert.strictEqual(stepJobs[0].status, "queued", "新排的步骤任务不是排队态");
+      assert.strictEqual(stepJobs[0].project_id, "p_demo_1", "步骤任务没有挂到下载出来的项目上");
+
+      await ntGo("transcribe_summary");
+      const pickBtn = [...window.document.querySelectorAll("#view button")].find(
+        (b) => b.textContent.trim() === "选本地文件"
+      );
+      assert.ok(pickBtn, "找不到「选本地文件」按钮");
+      pickBtn.click();
+      await tick(450);
+
+      const importCall = calls.filter((c) => c.method === "import.local").pop();
+      assert.ok(importCall, "选本地文件没有发 import.local");
+      assert.deepStrictEqual(
+        Array.from(importCall.params.paths, String),
+        ["C:/local/one.mp4", "C:/local/two.mp4"],
+        "导入的路径不对"
+      );
+      assert.strictEqual(importCall.params.mode_id, "transcribe_summary", "import.local 没带 mode_id");
+      assert.deepStrictEqual(
+        Array.from(importCall.params.steps, (s) => String(s.module)),
+        ["transcribe", "summary.run"],
+        "import.local 没带步骤"
+      );
+    } finally {
+      window.WB.rpc = realRpc;
+    }
+  });
+
   dom.window.close();
   console.log("\n前端骨架验收");
   console.log(results.join("\n"));
