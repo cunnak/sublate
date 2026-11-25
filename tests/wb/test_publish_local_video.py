@@ -137,6 +137,7 @@ def test_saving_bv_binds_project_and_note(service, tmp_path):
     assert data["note"]["aid"] == 778899
     row = service.repo.project_get(project["id"])
     assert row["publish_bvid"] == "BV1xx411c7mD"
+    assert row["publish_aid"] == 778899
     assert row["bvid"] is None, "发布绑定不能写进下载身份列"
     assert account_gate(data["gates"])["status"] != "blocked"
 
@@ -217,3 +218,268 @@ def test_downloaded_project_keeps_using_source_bvid(service, tmp_path):
     assert data["note"]["aid"] == 1234
     row = service.repo.project_get(project["id"])
     assert row["publish_bvid"] is None and row["publish_aid"] is None
+
+
+class _MemoryCache:
+    def __init__(self):
+        self._store: dict[str, object] = {}
+
+    def get(self, key: str):
+        return self._store.get(key)
+
+    def put(self, key: str, value: object) -> None:
+        self._store[key] = value
+
+
+class _ShortLinkClient:
+    def __init__(self, expanded_url: str):
+        self.expanded_url = expanded_url
+        self.expanded_inputs: list[str] = []
+
+    def expand_short_link(self, url: str) -> str:
+        self.expanded_inputs.append(url)
+        return self.expanded_url
+
+
+class _ShortLinkGateway:
+    def __init__(self, expanded_url: str, *, bvid: str = "BV1xx411c7mD", aid: int = 778899):
+        self.cache = _MemoryCache()
+        self._client = _ShortLinkClient(expanded_url)
+        self.bvid = bvid
+        self.aid = aid
+
+    def is_logged_in(self) -> bool:
+        return True
+
+    def client(self) -> _ShortLinkClient:
+        return self._client
+
+    def get_data(self, url: str, params: dict, action: str = "") -> dict:
+        if "pgc/view" in url:
+            return {
+                "title": "测试番剧",
+                "season_id": 12345,
+                "episodes": [
+                    {
+                        "id": 12345,
+                        "bvid": "BV1ep411c7mD",
+                        "aid": 556677,
+                        "cid": 11,
+                        "title": "第1话",
+                    }
+                ],
+            }
+        return {
+            "bvid": self.bvid,
+            "aid": self.aid,
+            "cid": 1001,
+            "title": "线上正式视频标题",
+            "owner": {"name": "测试UP主", "mid": 42},
+        }
+
+
+def test_resolve_video_rpc_parses_bv_av_digits_url_and_share_text(service, tmp_path):
+    from video_workbench.core import resolver as resolver_mod
+
+    gw = _ShortLinkGateway("https://www.bilibili.com/video/BV1xx411c7mD")
+    service._gateway = gw
+    service._resolver = resolver_mod.Resolver(gw)
+    project = make_project(service, tmp_path)
+    with_summary(service, project)
+
+    cases = [
+        "bv1xx411c7mD",
+        "av778899",
+        "778899",
+        "https://www.bilibili.com/video/BV1xx411c7mD/?p=2&spm_id_from=333.788",
+        "https://m.bilibili.com/video/BV1xx411c7mD",
+        "【带标题分享口令】 https://www.bilibili.com/video/BV1xx411c7mD?share_source=copy",
+        "【手机分享口令】 https://b23.tv/AbCdEfG",
+    ]
+    for raw in cases:
+        data = ok(service, "publish.resolve_video", {"video": raw})
+        assert data == {
+            "raw": raw,
+            "bvid": "BV1xx411c7mD",
+            "aid": 778899,
+            "title": "线上正式视频标题",
+            "up_name": "测试UP主",
+        }
+
+    assert gw._client.expanded_inputs == ["https://b23.tv/AbCdEfG"]
+    row = service.repo.project_get(project["id"])
+    assert row["publish_bvid"] is None and row["publish_aid"] is None
+    assert service.repo.publish_for_project(project["id"]) is None
+
+
+def test_saving_video_input_accepts_url_share_text_and_digits(service, tmp_path):
+    from video_workbench.core import resolver as resolver_mod
+
+    gw = _ShortLinkGateway(
+        "https://www.bilibili.com/video/BV1av411c7mD",
+        bvid="BV1av411c7mD",
+        aid=778899,
+    )
+    service._gateway = gw
+    service._resolver = resolver_mod.Resolver(gw)
+    project = make_project(service, tmp_path)
+    with_summary(service, project)
+
+    for raw in (
+        "https://www.bilibili.com/video/BV1av411c7mD/?p=1&spm_id_from=333.788",
+        "【手机分享口令】 https://b23.tv/XyZ1234",
+        "778899",
+    ):
+        data = ok(service, "publish.note", {"project_id": project["id"], "video": raw})
+        assert data["note"]["bvid"] == "BV1av411c7mD"
+        assert data["note"]["aid"] == 778899
+        row = service.repo.project_get(project["id"])
+        assert row["publish_bvid"] == "BV1av411c7mD"
+        assert row["publish_aid"] == 778899
+        assert row["bvid"] is None and row["aid"] is None
+
+    # 兼容单测 FakeResolver（FakeItem 无 to_payload/title）
+    service._gateway = FakeGateway()
+    service._resolver = FakeResolver()
+    data = ok(
+        service,
+        "publish.note",
+        {"project_id": project["id"], "video": "https://www.bilibili.com/video/BV1xx411c7mD"},
+    )
+    assert data["note"]["bvid"] == "BV1xx411c7mD"
+    assert data["note"]["aid"] == 778899
+    row = service.repo.project_get(project["id"])
+    assert row["publish_bvid"] == "BV1xx411c7mD"
+    assert row["publish_aid"] == 778899
+
+
+def test_bangumi_and_invalid_video_inputs_are_rejected_with_validation(service, tmp_path):
+    from video_workbench.core import resolver as resolver_mod
+
+    service._gateway = FakeGateway()
+    project = make_project(service, tmp_path)
+    with_summary(service, project)
+
+    invalid_inputs = (
+        "ep12345",
+        "ss12345",
+        "md12345",
+        "https://www.bilibili.com/bangumi/play/ep12345",
+        "0",
+        "not-a-video",
+    )
+    for bad in invalid_inputs:
+        err_probe = fail(service, "publish.resolve_video", {"video": bad})
+        assert err_probe["code"] == "VALIDATION", f"{bad!r} -> {err_probe}"
+        err_save = fail(service, "publish.note", {"project_id": project["id"], "video": bad})
+        assert err_save["code"] == "VALIDATION", f"{bad!r} -> {err_save}"
+        row = service.repo.project_get(project["id"])
+        assert row["publish_bvid"] is None and row["publish_aid"] is None
+        assert service.repo.publish_for_project(project["id"]) is None
+
+    # 空输入调用 publish.resolve_video 也应报 VALIDATION
+    assert fail(service, "publish.resolve_video", {"video": "   "})["code"] == "VALIDATION"
+
+    # b23.tv 短链展开后若指向番剧，同样拦截为 VALIDATION 且不写库
+    gw = _ShortLinkGateway("https://www.bilibili.com/bangumi/play/ep12345")
+    service._gateway = gw
+    service._resolver = resolver_mod.Resolver(gw)
+    err_short_bangumi = fail(
+        service,
+        "publish.note",
+        {"project_id": project["id"], "video": "【番剧短链】 https://b23.tv/Bangumi1"},
+    )
+    assert err_short_bangumi["code"] == "VALIDATION"
+    row = service.repo.project_get(project["id"])
+    assert row["publish_bvid"] is None and row["publish_aid"] is None
+
+
+def test_share_text_with_av_or_bv_in_title_still_expands_b23_short_link(service, tmp_path):
+    from video_workbench.core import resolver as resolver_mod
+
+    gw = _ShortLinkGateway(
+        "https://www.bilibili.com/video/BV1xx411c7mD",
+        bvid="BV1xx411c7mD",
+        aid=778899,
+    )
+    service._gateway = gw
+    service._resolver = resolver_mod.Resolver(gw)
+    project = make_project(service, tmp_path)
+    with_summary(service, project)
+
+    share_text = "【AV1编码画质评测】 https://b23.tv/AbCdEfG"
+    probe = ok(service, "publish.resolve_video", {"video": share_text})
+    assert probe["bvid"] == "BV1xx411c7mD"
+    assert probe["aid"] == 778899
+    assert gw._client.expanded_inputs == ["https://b23.tv/AbCdEfG"]
+
+    saved = ok(service, "publish.note", {"project_id": project["id"], "video": share_text})
+    assert saved["note"]["bvid"] == "BV1xx411c7mD"
+    assert saved["note"]["aid"] == 778899
+    row = service.repo.project_get(project["id"])
+    assert row["publish_bvid"] == "BV1xx411c7mD"
+    assert row["publish_aid"] == 778899
+
+
+def test_saving_bv_falls_back_to_bvid_only_when_resolver_raises_offline(service, tmp_path):
+    from video_workbench.app.errors import WBError
+
+    class _OfflineResolver:
+        def resolve(self, raw: str):
+            raise WBError("NETWORK", "offline")
+
+    service._gateway = FakeGateway()
+    service._resolver = _OfflineResolver()
+    project = make_project(service, tmp_path)
+    with_summary(service, project)
+
+    data = ok(service, "publish.note", {"project_id": project["id"], "video": "BV1xx411c7mD"})
+    assert data["note"]["bvid"] == "BV1xx411c7mD"
+    assert data["note"]["aid"] is None
+    row = service.repo.project_get(project["id"])
+    assert row["publish_bvid"] == "BV1xx411c7mD"
+    assert row["publish_aid"] is None
+
+
+def test_collection_items_select_matching_bvid_and_aid_not_first_item(service, tmp_path):
+    from video_workbench.core import resolver as resolver_mod
+
+    collection_res = resolver_mod.Resolution(
+        kind=resolver_mod.KIND_COLLECTION,
+        title="合集主标题",
+        up_name="合集UP主",
+        items=[
+            resolver_mod.Item(bvid="BV1first1111", aid=111111, title="第1集"),
+            resolver_mod.Item(bvid="BV1second222", aid=222222, title="第2集目标"),
+        ],
+    )
+
+    class _CollectionResolver:
+        def resolve(self, raw: str):
+            return collection_res
+
+    service._gateway = FakeGateway()
+    service._resolver = _CollectionResolver()
+    project = make_project(service, tmp_path)
+    with_summary(service, project)
+
+    probe_bv = ok(service, "publish.resolve_video", {"video": "BV1second222"})
+    assert probe_bv["bvid"] == "BV1second222"
+    assert probe_bv["aid"] == 222222
+    assert probe_bv["title"] == "第2集目标"
+
+    probe_av = ok(service, "publish.resolve_video", {"video": "222222"})
+    assert probe_av["bvid"] == "BV1second222"
+    assert probe_av["aid"] == 222222
+    assert probe_av["title"] == "第2集目标"
+
+    saved = ok(
+        service,
+        "publish.note",
+        {"project_id": project["id"], "video": "https://www.bilibili.com/video/BV1second222"},
+    )
+    assert saved["note"]["bvid"] == "BV1second222"
+    assert saved["note"]["aid"] == 222222
+    row = service.repo.project_get(project["id"])
+    assert row["publish_bvid"] == "BV1second222"
+    assert row["publish_aid"] == 222222

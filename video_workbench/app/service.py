@@ -563,6 +563,12 @@ class PublishRecordsParams(BaseModel):
     limit: int = 50
 
 
+class PublishResolveVideoParams(BaseModel):
+    """发布卡集成栏只读解析：接受 BV 号、av 号、纯数字 aid、视频链接、b23.tv 短链或分享口令。"""
+
+    video: str = ""
+
+
 class PublishNoteParams(BaseModel):
     """保存草稿。
 
@@ -577,8 +583,9 @@ class PublishNoteParams(BaseModel):
     title: str = ""
     summary: str = ""
     content: str = ""
-    # 本地导入项目没有 bvid/aid：用户在发布卡手填的“视频号”。
-    # 空串表示不改动；只写 publish_bvid/publish_aid，不碰项目身份列。
+    # 集成输入栏统一传 video（支持 BV / av / 纯数字 / 视频链接 / 短链 / 分享口令）；
+    # bvid 与 aid 保留以兼容既有调用方与历史测试；空串表示不改动。
+    video: str = ""
     bvid: str = ""
     aid: str = ""
 
@@ -1226,6 +1233,7 @@ class WorkbenchService:
         r.add("task_mode.pending_merges", self.task_mode_pending_merges)
         r.add("task_mode.confirm_merge", self.task_mode_confirm_merge, TaskModeConfirmMergeParams)
         r.add("task_mode.cancel_merge", self.task_mode_cancel_merge, TaskModeCancelMergeParams)
+        r.add("publish.resolve_video", self.publish_resolve_video, PublishResolveVideoParams)
         r.add("publish.preview", self.publish_preview, PublishPreviewParams)
         r.add("publish.note", self.publish_note, PublishNoteParams)
         r.add("publish.list", self.publish_list, PublishListParams)
@@ -4544,63 +4552,211 @@ class WorkbenchService:
             "bound": bool(project.get("publish_bvid") or project.get("publish_aid")),
         }
 
+    @staticmethod
+    def _identify_publish_video_token(raw: str) -> tuple[str, str]:
+        """前置识别发布绑定输入并拦截番剧与非法格式（零网络请求）。"""
+        text = str(raw or "").strip()
+        if not text:
+            raise WBError("VALIDATION", "请先输入 BV 号、av 号或 B站视频链接")
+        if text.isdigit():
+            av_num = int(text)
+            if av_num <= 0:
+                raise WBError("VALIDATION", "AV 号必须大于 0")
+            return "av", str(av_num)
+        if resolver_mod._SHORT_IN_TEXT.search(text) and not resolver_mod._URL_ID.search(text):
+            return "short", text
+        try:
+            kind, value, _ = resolver_mod.identify(text)
+        except WBError as exc:
+            raise WBError(
+                "VALIDATION",
+                "请输入普通视频的 BV 号、av 号或 B站视频链接",
+                detail=text[:200],
+            ) from exc
+        if kind in ("ep", "ss", "md"):
+            raise WBError(
+                "VALIDATION",
+                "番剧或影视链接不支持绑定发布笔记，请输入普通视频的 BV 号、av 号或视频链接",
+                detail=text[:200],
+            )
+        if kind == "av":
+            av_num = int(value)
+            if av_num <= 0:
+                raise WBError("VALIDATION", "AV 号必须大于 0")
+            return "av", str(av_num)
+        if kind == "bv":
+            return "bv", value
+        raise WBError(
+            "VALIDATION",
+            "请输入普通视频的 BV 号、av 号或 B站视频链接",
+            detail=text[:200],
+        )
+
+    @staticmethod
+    def _select_resolved_video_item(resolution: Any, wanted_kind: str, wanted_value: str) -> Any:
+        """从 Resolution.items 中匹配目标稿件（兼容合集与单测 FakeItem）。"""
+        items = list(getattr(resolution, "items", []) or [])
+        if not items:
+            return None
+        if wanted_kind == "bv" and wanted_value:
+            hit = next(
+                (
+                    item
+                    for item in items
+                    if str(getattr(item, "bvid", "") or "").lower() == wanted_value.lower()
+                ),
+                None,
+            )
+            if hit is not None:
+                return hit
+        elif wanted_kind == "av" and wanted_value:
+            hit = next(
+                (
+                    item
+                    for item in items
+                    if str(getattr(item, "aid", "") or "") == str(wanted_value)
+                ),
+                None,
+            )
+            if hit is not None:
+                return hit
+        return items[0]
+
+    def publish_resolve_video(self, video: str = "") -> dict[str, Any]:
+        """只读核验发布绑定的视频号：支持 BV/av/纯数字/视频链接/短链/分享口令，不写库。"""
+        kind, value = self._identify_publish_video_token(video)
+        raw_text = str(video or "").strip()
+        if kind == "bv":
+            query = value
+        elif kind == "av":
+            query = f"av{value}"
+        else:
+            query = raw_text
+        try:
+            resolution = self._resolver.resolve(query)
+        except WBError as exc:
+            raise WBError(
+                "BILI_ERROR", f"核对视频号失败：{exc.message}", detail=exc.detail
+            ) from exc
+        if getattr(resolution, "kind", "") == resolver_mod.KIND_BANGUMI:
+            raise WBError(
+                "VALIDATION",
+                "番剧或影视链接不支持绑定发布笔记，请输入普通视频的 BV 号、av 号或视频链接",
+                detail=raw_text[:200],
+            )
+        item = self._select_resolved_video_item(resolution, kind, value)
+        resolved_bvid = str(getattr(item, "bvid", "") or (value if kind == "bv" else ""))
+        raw_aid = getattr(item, "aid", None) or (int(value) if kind == "av" else 0)
+        try:
+            resolved_aid = int(raw_aid) if raw_aid else 0
+        except (TypeError, ValueError):
+            resolved_aid = 0
+        title = str(getattr(item, "title", "") or getattr(resolution, "title", "") or "")
+        up_name = str(getattr(resolution, "up_name", "") or "")
+        if not resolved_bvid:
+            raise WBError("BILI_ERROR", "没查到这条视频的 BV 号，检查输入是否正确")
+        return {
+            "raw": raw_text,
+            "bvid": resolved_bvid,
+            "aid": resolved_aid,
+            "title": title,
+            "up_name": up_name,
+        }
+
     def _bind_publish_video(
-        self, project: dict[str, Any], *, bvid: str, aid: str
+        self,
+        project: dict[str, Any],
+        *,
+        video: str = "",
+        bvid: str = "",
+        aid: str = "",
     ) -> dict[str, Any]:
-        """保存用户手填的 BV/AV 号。只写 publish_bvid/publish_aid。"""
+        """保存用户手填的 BV/AV 号或视频链接。只写 publish_bvid/publish_aid。"""
+        raw_video = str(video or "").strip()
         raw_bv = str(bvid or "").strip()
         raw_av = str(aid or "").strip()
-        if not raw_bv and not raw_av:
+        if not raw_video and not raw_bv and not raw_av:
             return project
 
         bv = ""
         av: int | None = None
-        if raw_bv:
-            kind, value, _ = resolver_mod.identify(raw_bv)
-            if kind != "bv":
-                raise WBError("VALIDATION", "BV 号格式不对：应形如 BV1xx411c7mD")
-            bv = value
-        if raw_av:
-            text = raw_av
-            if text.isdigit():
-                av = int(text)
+        if raw_video:
+            kind, value = self._identify_publish_video_token(raw_video)
+            if kind in ("av", "short"):
+                info = self.publish_resolve_video(raw_video)
+                bv = str(info.get("bvid") or "")
+                resolved_aid = info.get("aid")
+                av = int(resolved_aid) if resolved_aid else None
             else:
-                kind, value, _ = resolver_mod.identify(text)
+                bv = value
+                try:
+                    info = self.publish_resolve_video(bv)
+                except WBError:
+                    av = None
+                else:
+                    resolved_aid = info.get("aid")
+                    av = int(resolved_aid) if resolved_aid else None
+                    if info.get("bvid"):
+                        bv = str(info["bvid"])
+        else:
+            if raw_bv:
+                try:
+                    kind, value = self._identify_publish_video_token(raw_bv)
+                except WBError as exc:
+                    raise WBError("VALIDATION", "BV 号格式不对：应形如 BV1xx411c7mD") from exc
+                if kind != "bv":
+                    raise WBError("VALIDATION", "BV 号格式不对：应形如 BV1xx411c7mD")
+                bv = value
+            if raw_av:
+                try:
+                    kind, value = self._identify_publish_video_token(raw_av)
+                except WBError as exc:
+                    raise WBError("VALIDATION", "AV 号格式不对：应形如 av123456") from exc
                 if kind != "av":
                     raise WBError("VALIDATION", "AV 号格式不对：应形如 av123456")
                 av = int(value)
-            if not av:
-                raise WBError("VALIDATION", "AV 号必须大于 0")
 
-        if bv and av:
-            try:
-                resolution = self._resolver.resolve(bv)
-            except WBError as exc:
-                raise WBError(
-                    "BILI_ERROR", f"核对视频号失败：{exc.message}", detail=exc.detail
-                ) from exc
-            items = list(getattr(resolution, "items", []) or [])
-            found = [int(item.aid) for item in items if getattr(item, "aid", None)]
-            if not found:
-                raise WBError("BILI_ERROR", "没查到这条视频的 av 号，检查 BV 号是否正确")
-            if av not in found:
-                raise WBError("VALIDATION", "BV 号与 AV 号不是同一个视频")
-        elif av is not None:
-            try:
-                resolution = self._resolver.resolve(f"av{av}")
-            except WBError as exc:
-                raise WBError(
-                    "BILI_ERROR", f"核对视频号失败：{exc.message}", detail=exc.detail
-                ) from exc
-            items = list(getattr(resolution, "items", []) or [])
-            bv = str(getattr(items[0], "bvid", "") or "") if items else ""
-            if not bv:
-                raise WBError("BILI_ERROR", "没查到这条视频的 BV 号，检查 av 号是否正确")
+            if bv and av:
+                try:
+                    resolution = self._resolver.resolve(bv)
+                except WBError as exc:
+                    raise WBError(
+                        "BILI_ERROR", f"核对视频号失败：{exc.message}", detail=exc.detail
+                    ) from exc
+                items = list(getattr(resolution, "items", []) or [])
+                found = [int(item.aid) for item in items if getattr(item, "aid", None)]
+                if not found:
+                    raise WBError("BILI_ERROR", "没查到这条视频的 av 号，检查 BV 号是否正确")
+                if av not in found:
+                    raise WBError("VALIDATION", "BV 号与 AV 号不是同一个视频")
+            elif av is not None:
+                try:
+                    resolution = self._resolver.resolve(f"av{av}")
+                except WBError as exc:
+                    raise WBError(
+                        "BILI_ERROR", f"核对视频号失败：{exc.message}", detail=exc.detail
+                    ) from exc
+                item = self._select_resolved_video_item(resolution, "av", str(av))
+                bv = str(getattr(item, "bvid", "") or "") if item else ""
+                if not bv:
+                    raise WBError("BILI_ERROR", "没查到这条视频的 BV 号，检查 av 号是否正确")
+            elif bv:
+                try:
+                    resolution = self._resolver.resolve(bv)
+                except WBError:
+                    av = None
+                else:
+                    item = self._select_resolved_video_item(resolution, "bv", bv)
+                    raw_item_aid = getattr(item, "aid", None) if item else None
+                    try:
+                        av = int(raw_item_aid) if raw_item_aid else None
+                    except (TypeError, ValueError):
+                        av = None
 
         old_bv = str(project.get("publish_bvid") or "")
         old_aid = project.get("publish_aid")
         keep_aid = av
-        if bv and av is None and old_bv == bv and old_aid:
+        if bv and keep_aid is None and old_bv == bv and old_aid:
             try:
                 keep_aid = int(old_aid)
             except (TypeError, ValueError):
@@ -4638,6 +4794,7 @@ class WorkbenchService:
         title: str = "",
         summary: str = "",
         content: str = "",
+        video: str = "",
         bvid: str = "",
         aid: str = "",
     ) -> dict[str, Any]:
@@ -4649,8 +4806,8 @@ class WorkbenchService:
             if target and str(target.get("project_id") or "") != str(project_id):
                 raise WBError("CONFLICT", "这份草稿属于另一个视频，不能在这里覆盖")
         record = self._publish_content(project_id, summary_id)
-        if str(bvid).strip() or str(aid).strip():
-            project = self._bind_publish_video(project, bvid=bvid, aid=aid)
+        if str(video).strip() or str(bvid).strip() or str(aid).strip():
+            project = self._bind_publish_video(project, video=video, bvid=bvid, aid=aid)
         draft = publisher_core.build_draft(
             project,
             record.get("content") or {},

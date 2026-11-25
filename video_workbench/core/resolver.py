@@ -36,7 +36,7 @@ _AV = re.compile(r"(?<![0-9A-Za-z])[Aa][Vv](\d+)")
 _EP = re.compile(r"(?<![0-9A-Za-z])[Ee][Pp](\d+)")
 _SS = re.compile(r"(?<![0-9A-Za-z])[Ss][Ss](\d+)")
 _MD = re.compile(r"(?<![0-9A-Za-z])[Mm][Dd](\d+)")
-_SHORT = re.compile(r"^https?://b23\.tv/[0-9A-Za-z]+", re.IGNORECASE)
+_SHORT_IN_TEXT = re.compile(r"https?://b23\.tv/[0-9A-Za-z]+", re.IGNORECASE)
 _PAGE = re.compile(r"[?&]p=(\d+)", re.IGNORECASE)
 _URL_ID = re.compile(r"/(?:video|bangumi/play|bangumi/media)/([0-9A-Za-z]+)", re.IGNORECASE)
 
@@ -359,9 +359,11 @@ class Resolver:
 
     def resolve(self, raw: str) -> Resolution:
         text = _norm(raw)
-        if _SHORT.match(text):
+        short_hit = _SHORT_IN_TEXT.search(text)
+        if short_hit:
+            short_url = short_hit.group(0)
             try:
-                text = self.gw.client().expand_short_link(text)
+                text = self.gw.client().expand_short_link(short_url)
             except Exception as exc:  # noqa: BLE001
                 raise WBError(
                     "BILI_ERROR", f"b23.tv 短链展开失败：{exc}", str(exc), retryable=True
