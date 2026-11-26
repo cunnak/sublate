@@ -172,7 +172,30 @@
       }
     });
 
+    function watchDpr() {
+      if (typeof window.matchMedia !== "function") return;
+      var mql = window.matchMedia("(resolution: " + ratio() + "dppx)");
+      if (!mql) return;
+      var onChange = function () {
+        if (mql.removeEventListener) {
+          mql.removeEventListener("change", onChange);
+        } else if (mql.removeListener) {
+          mql.removeListener(onChange);
+        }
+        if (canvas.isConnected) {
+          resize();
+          watchDpr();
+        }
+      };
+      if (mql.addEventListener) {
+        mql.addEventListener("change", onChange);
+      } else if (mql.addListener) {
+        mql.addListener(onChange);
+      }
+    }
+
     resize();
+    watchDpr();
 
     return {
       resize: resize,

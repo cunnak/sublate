@@ -276,7 +276,42 @@
     window.addEventListener("touchmove", handleMove, { passive: true });
     window.addEventListener("touchend", handleUp);
 
+    var dprMql = null;
+    var dprHandler = null;
+
+    function clearDprWatch() {
+      if (!dprMql || !dprHandler) return;
+      if (dprMql.removeEventListener) {
+        dprMql.removeEventListener("change", dprHandler);
+      } else if (dprMql.removeListener) {
+        dprMql.removeListener(dprHandler);
+      }
+      dprMql = null;
+      dprHandler = null;
+    }
+
+    function watchDpr() {
+      clearDprWatch();
+      if (typeof window.matchMedia !== "function") return;
+      var mql = window.matchMedia("(resolution: " + (window.devicePixelRatio || 1) + "dppx)");
+      if (!mql) return;
+      dprMql = mql;
+      dprHandler = function () {
+        clearDprWatch();
+        if (canvas.isConnected) {
+          resize();
+          watchDpr();
+        }
+      };
+      if (mql.addEventListener) {
+        mql.addEventListener("change", dprHandler);
+      } else if (mql.addListener) {
+        mql.addListener(dprHandler);
+      }
+    }
+
     paintOverlay();
+    watchDpr();
 
     return {
       el: host,
@@ -310,6 +345,7 @@
         return state;
       },
       destroy: function () {
+        clearDprWatch();
         window.removeEventListener("mousemove", handleMove);
         window.removeEventListener("mouseup", handleUp);
         window.removeEventListener("touchmove", handleMove);

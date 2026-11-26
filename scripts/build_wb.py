@@ -141,6 +141,7 @@ def preflight() -> list[str]:
     _need(PKG / "desktop.py", "入口", problems)
     _need(PKG / "web" / "index.html", "窗口首页", problems)
     _need(PKG / "resources" / "icon.ico", "图标（先跑 scripts/make_wb_icon.py）", problems)
+    _need(PKG / "resources" / "VideoWorkbench.manifest", "Windows DPI 清单", problems)
     _need(PKG / "resources" / "prompts", "提示词目录", problems)
     # 六份 txt 逐字点名——少任何一份都算前置条件不齐，别白等几分钟构建再报缺。
     # 构建出来的包若少了它们，用户双击 exe 只会跑内置压缩版，界面还显示"无 txt 真源"，

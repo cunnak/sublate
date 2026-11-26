@@ -34,6 +34,8 @@ bili-scribe.log
 dist/
 build/
 *.spec
+# video_workbench.spec 是手写维护的打包契约，不是 pyi-makespec 生成的临时文件
+!video_workbench.spec
 .idea/
 .vscode/
 node_modules/

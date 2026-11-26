@@ -51,6 +51,188 @@ WINDOW_TITLE = APP_NAME
 WINDOW_SIZE = (1360, 860)
 MIN_SIZE = (1100, 720)
 
+_DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = -4
+_PROCESS_PER_MONITOR_DPI_AWARE = 2
+_WM_DPICHANGED = 0x02E0
+_WM_NCDESTROY = 0x0082
+_DPI_SUBCLASS_ID = 0x5742
+_DPI_SUBCLASSES: dict[int, Any] = {}
+
+
+def _enable_high_dpi() -> str:
+    """在建窗与 WinForms 加载前声明 Per-Monitor V2 DPI 感知。
+
+    不先声明的话，pywebview 的 winforms 后端只调 ``SetProcessDPIAware()``（System
+    DPI Aware），副屏缩放与主屏不同时整窗会被 Windows DWM 位图拉伸发糊。
+    """
+    if os.name != "nt":
+        return "skipped"
+    import ctypes
+    from ctypes import wintypes
+
+    try:
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        set_ctx = getattr(user32, "SetProcessDpiAwarenessContext", None)
+        if set_ctx is not None:
+            set_ctx.argtypes = [ctypes.c_void_p]
+            set_ctx.restype = wintypes.BOOL
+            if set_ctx(ctypes.c_void_p(_DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)):
+                return "per-monitor-v2"
+    except (AttributeError, OSError):
+        pass
+
+    try:
+        shcore = ctypes.WinDLL("shcore", use_last_error=True)
+        set_aware = getattr(shcore, "SetProcessDpiAwareness", None)
+        if set_aware is not None:
+            set_aware.argtypes = [ctypes.c_int]
+            set_aware.restype = ctypes.c_long
+            if set_aware(_PROCESS_PER_MONITOR_DPI_AWARE) == 0:
+                return "per-monitor"
+    except (AttributeError, OSError):
+        pass
+
+    return "unchanged"
+
+
+def _apply_dpi_change(
+    native: Any,
+    hwnd: int,
+    new_dpi: int,
+    rect_bounds: tuple[int, int, int, int],
+    set_window_pos: Callable[..., Any],
+    size_factory: Callable[[int, int], Any] | None = None,
+) -> None:
+    """按新屏幕 DPI 先更新 WinForms ``MinimumSize``，再按系统建议矩形缩放窗口。
+
+    必须先改 ``MinimumSize`` 再调 ``SetWindowPos``：从 150% 拖回 100% 屏时，旧的
+    1.5x 下限会拦住窗口缩小。
+    """
+    if new_dpi > 0:
+        scale = new_dpi / 96.0
+        if size_factory is None:
+            from System.Drawing import Size as size_factory
+        native.MinimumSize = size_factory(
+            int(MIN_SIZE[0] * scale),
+            int(MIN_SIZE[1] * scale),
+        )
+    left, top, right, bottom = rect_bounds
+    width = int(right) - int(left)
+    height = int(bottom) - int(top)
+    if width > 0 and height > 0:
+        set_window_pos(hwnd, 0, int(left), int(top), width, height, 0x0004 | 0x0010)
+
+
+def _hook_dpi_changed(window: webview.Window) -> None:
+    """通过 ``WM_DPICHANGED`` 子类化在跨屏移动时同步缩放窗口与 ``MinimumSize``。"""
+    if os.name != "nt":
+        return
+    try:
+        native = getattr(window, "native", None)
+        if native is None:
+            return
+
+        def _install() -> None:
+            import ctypes
+            from ctypes import wintypes
+
+            handle = getattr(native, "Handle", None)
+            if handle is None:
+                return
+            try:
+                hwnd = int(handle.ToInt64())
+            except Exception:
+                hwnd = int(handle.ToInt32())
+            if not hwnd or hwnd in _DPI_SUBCLASSES:
+                return
+
+            class RECT(ctypes.Structure):
+                _fields_ = [
+                    ("left", wintypes.LONG),
+                    ("top", wintypes.LONG),
+                    ("right", wintypes.LONG),
+                    ("bottom", wintypes.LONG),
+                ]
+
+            user32 = ctypes.WinDLL("user32", use_last_error=True)
+            user32.SetWindowPos.argtypes = [
+                wintypes.HWND,
+                wintypes.HWND,
+                ctypes.c_int,
+                ctypes.c_int,
+                ctypes.c_int,
+                ctypes.c_int,
+                wintypes.UINT,
+            ]
+            user32.SetWindowPos.restype = wintypes.BOOL
+
+            comctl32 = ctypes.WinDLL("comctl32", use_last_error=True)
+            subclass_proc = ctypes.WINFUNCTYPE(
+                ctypes.c_ssize_t,
+                wintypes.HWND,
+                wintypes.UINT,
+                wintypes.WPARAM,
+                wintypes.LPARAM,
+                ctypes.c_size_t,
+                ctypes.c_size_t,
+            )
+            comctl32.SetWindowSubclass.argtypes = [
+                wintypes.HWND,
+                subclass_proc,
+                ctypes.c_size_t,
+                ctypes.c_size_t,
+            ]
+            comctl32.SetWindowSubclass.restype = wintypes.BOOL
+            comctl32.DefSubclassProc.argtypes = [
+                wintypes.HWND,
+                wintypes.UINT,
+                wintypes.WPARAM,
+                wintypes.LPARAM,
+            ]
+            comctl32.DefSubclassProc.restype = ctypes.c_ssize_t
+            comctl32.RemoveWindowSubclass.argtypes = [
+                wintypes.HWND,
+                subclass_proc,
+                ctypes.c_size_t,
+            ]
+            comctl32.RemoveWindowSubclass.restype = wintypes.BOOL
+
+            def _wnd_proc(h, msg, wparam, lparam, uid, _ref):  # noqa: ANN001
+                if msg == _WM_DPICHANGED and lparam:
+                    try:
+                        new_dpi = int(wparam) & 0xFFFF
+                        rect = ctypes.cast(lparam, ctypes.POINTER(RECT)).contents
+                        _apply_dpi_change(
+                            native,
+                            int(h),
+                            new_dpi,
+                            (rect.left, rect.top, rect.right, rect.bottom),
+                            user32.SetWindowPos,
+                        )
+                        return 0
+                    except Exception:  # noqa: BLE001
+                        pass
+                elif msg == _WM_NCDESTROY:
+                    try:
+                        comctl32.RemoveWindowSubclass(h, cb, uid)
+                    finally:
+                        _DPI_SUBCLASSES.pop(int(h), None)
+                return comctl32.DefSubclassProc(h, msg, wparam, lparam)
+
+            cb = subclass_proc(_wnd_proc)
+            _DPI_SUBCLASSES[hwnd] = cb
+            if not comctl32.SetWindowSubclass(hwnd, cb, _DPI_SUBCLASS_ID, 0):
+                _DPI_SUBCLASSES.pop(hwnd, None)
+
+        if getattr(native, "InvokeRequired", False):
+            from System import Action
+
+            native.Invoke(Action(_install))
+        else:
+            _install()
+    except Exception:  # noqa: BLE001
+        pass
+
 
 # ============================================================ 路径
 
@@ -91,6 +273,7 @@ class DesktopApi:
         # 标题栏与右键菜单都要等 HWND / CoreWebView2 就绪，`shown` 是那个时刻。
         window.events.shown += _dark_title_bar
         window.events.shown += _enable_context_menu
+        window.events.shown += _hook_dpi_changed
         # 必须在 `webview.start()` 之前打补丁：窗口一建，`on_webview_ready` 就在跑了。
         _patch_webview_settings_hook()
         # 事件出口。EventBus 的 sink 签名是 (name, payload_json)。
@@ -370,6 +553,7 @@ def create_window(service: WorkbenchService, api: DesktopApi) -> webview.Window:
     index = _ui_index()
     if not index.exists():
         raise FileNotFoundError(f"找不到界面文件：{index}")
+    _enable_high_dpi()
     # 皮肤走 **片段** 而不是查询串：`file://...index.html?skin=ark` 里的 `?skin=ark`
     # 会被 WebView2 当成文件名的一部分，窗口里直接 ERR_FILE_NOT_FOUND。
     # （bili-scribe 上踩过这个坑，probe 只数颜色数，把报错页当成渲染成功放过去了。）
@@ -510,6 +694,7 @@ def main(argv: list[str] | None = None) -> int:
         _fatal(f"配置装载失败：\n{exc}")
         return 2
 
+    _enable_high_dpi()
     api = DesktopApi(service)
     try:
         # 不接返回值：create_window 内部已经 `api.attach(window)` 把窗口交给桥，
