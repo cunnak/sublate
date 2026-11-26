@@ -242,10 +242,6 @@
   }
 
   function stopPolling() {
-    stopPoller("analyze");
-  }
-
-  function stopAllPollers() {
     Object.keys(pollers).forEach(function (k) { stopPoller(k); });
     if (batchPollTimer) {
       window.clearTimeout(batchPollTimer);
@@ -2549,7 +2545,7 @@
     // 不在这里收，离开切片台之后它们还在跑——计时器继续问后端，resize 继续算一个
     // 已经不存在的画布，视频继续在后台出声。
     destroy: function () {
-      stopAllPollers();
+      stopPolling();
       if (resizeHandler) {
         window.removeEventListener("resize", resizeHandler);
         resizeHandler = null;

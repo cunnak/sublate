@@ -4731,6 +4731,143 @@ async function main() {
     }
   });
 
+  await check("共享轮询：subtitles 与 clips 共用 WB.poll 且 job.any 事件可收尾", async () => {
+    assert.ok(WB.poll && typeof WB.poll.watchJob === "function", "缺少 WB.poll.watchJob");
+    assert.strictEqual(WB._subtitlesPoll, WB.poll, "subtitles 未使用 WB.poll");
+    assert.strictEqual(WB._clipsPoll, WB.poll, "clips 未使用 WB.poll");
+    assert.strictEqual(WB.poll.delay(1, 700), 700, "正常阶段间隔不对");
+    assert.strictEqual(WB.poll.delay(WB.poll.limit + 1, 700), WB.poll.slow, "超 12 分钟未降频");
+    assert.strictEqual(WB.poll.gaveUp(WB.poll.limit + 1), false, "过早放弃");
+    assert.strictEqual(WB.poll.gaveUp(WB.poll.hard + 1), true, "超硬上限未脱手");
+    assert.ok(WB.poll.elapsedMinutes(WB.poll.limit + 200, 700) >= 15, "已跑分钟数估算不对");
+
+    const realRpc = WB.rpc;
+    let settledJob = null;
+    WB.rpc = function (method, params, opts) {
+      if (method === "job.get" && params && params.id === "j_poll_ev_test") {
+        return Promise.resolve({ id: "j_poll_ev_test", status: "running", progress: 0.3 });
+      }
+      return realRpc.call(WB, method, params, opts);
+    };
+    let handle = null;
+    try {
+      handle = WB.poll.watchJob("j_poll_ev_test", {
+        fastMs: 5000,
+        onSettled: function (status, job) { settledJob = { status, job }; }
+      });
+      await tick(40);
+      assert.strictEqual(settledJob, null, "running 时不应提前收尾");
+      dom.window.__wbEvent("job.any", JSON.stringify({
+        id: "j_poll_ev_test",
+        status: "succeeded",
+        result: { changed: 2 }
+      }));
+      await tick(20);
+      assert.ok(settledJob && settledJob.status === "succeeded", "job.any 未能收尾");
+      assert.strictEqual(settledJob.job.result.changed, 2);
+    } finally {
+      if (handle) handle.stop();
+      WB.rpc = realRpc;
+    }
+  });
+
+  await check("字幕页优化恢复：250 段走摘要条 + 100 行分页明细 + 忽略接口", async () => {
+    const bigChanges = Array.from({ length: 250 }, (_, idx) => ({
+      id: "s" + (idx + 1),
+      start_ms: idx * 1000,
+      end_ms: idx * 1000 + 800,
+      before: "原文 " + (idx + 1),
+      after: "优化 " + (idx + 1),
+      kind: "text"
+    }));
+    const dismissed = [];
+    const realRpc = WB.rpc;
+    WB.rpc = function (method, params, opts) {
+      if (method === "subtitle.get" && params && params.project_id === "p_demo_1") {
+        return realRpc.call(WB, method, params, opts).then((data) => {
+          data.pending_optimize = {
+            job_id: "j_big_opt",
+            model: "stub-model",
+            changed: 250,
+            applicable: 250,
+            stale: 0,
+            failed: [],
+            failed_count: 0
+          };
+          return data;
+        });
+      }
+      if (method === "job.get" && params && params.id === "j_big_opt") {
+        return Promise.resolve({
+          id: "j_big_opt",
+          type: "subtitle.optimize",
+          status: "succeeded",
+          result: { changes: bigChanges, failed: [], model: "stub-model", changed: 250 }
+        });
+      }
+      if (method === "subtitle.optimize.dismiss") {
+        dismissed.push(params);
+        return Promise.resolve({ project_id: params.project_id, job_id: params.job_id, dismissed_at: "2026-11-26" });
+      }
+      return realRpc.call(WB, method, params, opts);
+    };
+    try {
+      WB.router.go("subtitles", { project: "p_demo_1" });
+      await until(() => Boolean($("#view").querySelector("#sub-opt-apply-all")), "应展示待应用优化摘要条");
+      assert.ok($("#view").querySelector("#sub-opt-details"), "缺少查看明细按钮");
+      assert.ok($("#view").querySelector("#sub-opt-dismiss"), "缺少忽略按钮");
+      assert.strictEqual($("#view").querySelectorAll("#sub-opt .sub-opt__row").length, 0, "摘要态不应渲染全量行");
+
+      $("#view").querySelector("#sub-opt-details").click();
+      await until(() => Boolean($("#view").querySelector("#sub-opt-page-info")), "未打开分页明细");
+      assert.strictEqual($("#view").querySelectorAll("#sub-opt .sub-opt__row").length, 100, "每页应只渲染 100 行");
+      assert.ok($("#view").querySelector("#sub-opt-page-info").textContent.indexOf("1 / 3") >= 0);
+
+      $("#view").querySelector("#sub-opt-next").click();
+      await tick(30);
+      assert.ok($("#view").querySelector("#sub-opt-page-info").textContent.indexOf("2 / 3") >= 0);
+      assert.ok($("#view").querySelector("#sub-opt .sub-opt__after").textContent.indexOf("101") >= 0);
+
+      $("#view").querySelector("#sub-opt .sub-opt__bar").querySelectorAll("button").forEach((b) => {
+        if (b.textContent.trim() === "忽略") b.click();
+      });
+      await until(() => $("#view").querySelector("#sub-opt").hidden === true, "忽略后应收起面板");
+      assert.strictEqual(dismissed.length, 1);
+      assert.strictEqual(dismissed[0].job_id, "j_big_opt");
+    } finally {
+      WB.rpc = realRpc;
+      WB.router.go("library", {});
+      await tick(100);
+    }
+  });
+
+  await check("字幕页自动应用：开启 optimize_auto_apply 后跑完直接更新字幕不留预览", async () => {
+    const prevAuto = !!(WB.state.settings && WB.state.settings.subtitle && WB.state.settings.subtitle.optimize_auto_apply);
+    await WB.rpc("app.settings.put", { values: { subtitle: { optimize_auto_apply: true } } });
+    WB.state.settings.subtitle.optimize_auto_apply = true;
+    try {
+      await WB.rpc("subtitle.save", {
+        project_id: "p_demo_1",
+        segments: [{ id: "s1", start_ms: 0, end_ms: 1000, text: "嗯那个这是未优化的新句子" }]
+      });
+      WB.router.go("subtitles", { project: "p_demo_1" });
+      await until(() => WB.pages.subtitles.state.segments.length === 1, "未载入刚保存的字幕");
+      const before = WB.pages.subtitles.state.segments.map((s) => s.text).join("|");
+      const btn = [...$("#view").querySelectorAll(".sub-toolbar button")]
+        .find((b) => b.textContent.trim() === "AI 优化");
+      btn.click();
+      await until(
+        () => WB.pages.subtitles.state.segments.map((s) => s.text).join("|") !== before,
+        "开启自动应用后字幕应直接更新"
+      );
+      await tick(50);
+      assert.strictEqual($("#view").querySelector("#sub-opt").hidden, true, "无失败批时面板应收起");
+    } finally {
+      await WB.rpc("app.settings.put", { values: { subtitle: { optimize_auto_apply: prevAuto } } });
+      WB.state.settings.subtitle.optimize_auto_apply = prevAuto;
+    }
+  });
+
   dom.window.close();
   console.log("\n前端骨架验收");
   console.log(results.join("\n"));
