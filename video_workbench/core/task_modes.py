@@ -22,6 +22,7 @@ import logging
 import threading
 import time
 import uuid
+from pathlib import Path
 from typing import Any
 
 from video_workbench.app.errors import WBError
@@ -64,7 +65,12 @@ MODULE_SPECS: dict[str, dict[str, Any]] = {
         "params": {
             "mode": {
                 **_select(
-                    [("quick", "快速（直接拼接）"), ("precise", "精确（重新编码）")], "quick"
+                    [
+                        ("auto", "自动识别（推荐）"),
+                        ("quick", "快速（直接拼接）"),
+                        ("precise", "精确（重新编码）"),
+                    ],
+                    "auto",
                 ),
                 "label": "合并方式",
             }
@@ -364,7 +370,7 @@ BUILTIN_TASK_MODES: list[dict[str, Any]] = [
         "name": "合并片段并全套处理",
         "desc": "先合并多段素材，再转录、总结并生成切片候选。",
         "steps": [
-            {"module": "merge.run", "params": {"mode": "quick"}},
+            {"module": "merge.run", "params": {"mode": "auto"}},
             {"module": "transcribe", "params": {}},
             {"module": "summary.run", "params": {"role": ""}},
             {"module": "clip.analyze", "params": {"kinds": "all"}},
@@ -451,6 +457,7 @@ class PipelineCoordinator:
         mode_id: str = "",
         *,
         collection_title: str = "",
+        out_dir: str = "",
     ) -> dict[str, Any]:
         """素材已经在项目库里之后调用：按模式把每条项目跑一遍。"""
         items = self._resolve_steps(steps, mode_id)
@@ -459,11 +466,16 @@ class PipelineCoordinator:
             return {"started": False, "projects": [], "mode_id": mode_id}
         if not items:
             return {"started": False, "projects": ids, "mode_id": mode_id}
-        self._launch(ids, items, mode_id, collection_title)
+        self._launch(ids, items, mode_id, collection_title, str(out_dir or "").strip())
         return {"started": True, "projects": ids, "mode_id": mode_id, "steps": items}
 
     def start_for_download(
-        self, job_id: str, steps: Any = None, mode_id: str = ""
+        self,
+        job_id: str,
+        steps: Any = None,
+        mode_id: str = "",
+        *,
+        out_dir: str = "",
     ) -> dict[str, Any]:
         """下载任务的产物项目在任务成功后才存在，所以先派一条线程盯它。"""
         items = self._resolve_steps(steps, mode_id)
@@ -471,7 +483,7 @@ class PipelineCoordinator:
             return {"started": False, "job_id": job_id, "mode_id": mode_id}
         thread = threading.Thread(
             target=self._watch_download,
-            args=(str(job_id), items, mode_id),
+            args=(str(job_id), items, mode_id, str(out_dir or "").strip()),
             name=f"wb-pipeline-download-{job_id}",
             daemon=True,
         )
@@ -492,6 +504,7 @@ class PipelineCoordinator:
         mode: str = "",
         title: str = "",
         post_steps: Any = None,
+        out_dir: str = "",
     ) -> dict[str, Any]:
         """用户确认待合并片段之后：起合并任务，成功就导入成新项目再跑后续步骤。
 
@@ -504,29 +517,44 @@ class PipelineCoordinator:
         if key and pending is None:
             raise WBError("NOT_FOUND", "待合并任务不存在，可能已经启动或取消")
         override = validate_steps(post_steps) if post_steps else []
+        effective_out_dir = str(out_dir or (pending or {}).get("out_dir") or "").strip()
         if pending is None:
             pending = {
                 "id": key or f"pm_{uuid.uuid4().hex[:10]}",
                 "title": str(title or "合并视频"),
-                "mode": str(mode or "quick"),
+                "mode": str(mode or "auto"),
+                "out_dir": effective_out_dir,
                 "segments": [],
                 "post_steps": override,
                 "mode_id": str(getattr(self.service.cfg.app, "active_task_mode", "") or ""),
                 "collection_title": "",
                 "created_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
             }
-        elif override:
+        else:
             pending = dict(pending)
-            pending["post_steps"] = override
+            pending["out_dir"] = effective_out_dir
+            if override:
+                pending["post_steps"] = override
         chosen = [str(path) for path in (paths or []) if str(path).strip()]
         if not chosen:
             chosen = [str(seg.get("path") or "") for seg in pending.get("segments") or []]
             chosen = [path for path in chosen if path]
         if len(chosen) < 2:
             raise WBError("VALIDATION", "合并至少需要两段素材")
-        merge_mode = str(mode or pending.get("mode") or "quick")
-        out_name = str(title or pending.get("title") or "合并视频")
-        result = self.service.merge_start(paths=chosen, mode=merge_mode, out_name=out_name)
+        merge_mode = str(mode or pending.get("mode") or "auto")
+        explicit_title = str(title or "").strip()
+        pending_title = str(pending.get("title") or "").strip()
+        out_name = explicit_title or (
+            pending_title if pending_title not in ("", "合并视频") else ""
+        )
+        merge_kwargs: dict[str, Any] = {
+            "paths": chosen,
+            "mode": merge_mode,
+            "out_name": out_name,
+        }
+        if effective_out_dir:
+            merge_kwargs["out_dir"] = effective_out_dir
+        result = self.service.merge_start(**merge_kwargs)
         job = result.get("job") if isinstance(result, dict) else None
         if not isinstance(job, dict):
             job = result if isinstance(result, dict) else {}
@@ -536,7 +564,7 @@ class PipelineCoordinator:
         thread = threading.Thread(
             target=self._finish_merge,
             args=(pending, job, out_name),
-            name=f"wb-pipeline-merge-{pending_id}",
+            name=f"wb-pipeline-merge-{pending['id']}",
             daemon=True,
         )
         self._track(thread)
@@ -576,13 +604,15 @@ class PipelineCoordinator:
             self._threads = [item for item in self._threads if item.is_alive()]
             self._threads.append(thread)
 
-    def _spawn(self, target: Any, *args: Any) -> threading.Thread:
-        thread = threading.Thread(target=target, args=args, daemon=True)
+    def _spawn(self, target: Any, *args: Any, **kwargs: Any) -> threading.Thread:
+        thread = threading.Thread(target=target, args=args, kwargs=kwargs, daemon=True)
         self._track(thread)
         thread.start()
         return thread
 
-    def _watch_download(self, job_id: str, steps: list[dict[str, Any]], mode_id: str) -> None:
+    def _watch_download(
+        self, job_id: str, steps: list[dict[str, Any]], mode_id: str, out_dir: str = ""
+    ) -> None:
         try:
             job = self._wait_job(job_id)
         except Exception as exc:  # noqa: BLE001 - 后台线程不能把异常抛给空气
@@ -603,7 +633,9 @@ class PipelineCoordinator:
                 collection_title = str(project.get("collection_title") or "").strip()
                 if collection_title:
                     break
-            self.start_for_projects(ids, steps, mode_id, collection_title=collection_title)
+            self.start_for_projects(
+                ids, steps, mode_id, collection_title=collection_title, out_dir=out_dir
+            )
         except Exception as exc:  # noqa: BLE001
             self._toast(f"处理模式启动失败：{_err_text(exc)}", "error")
 
@@ -613,15 +645,37 @@ class PipelineCoordinator:
         steps: list[dict[str, Any]],
         mode_id: str,
         collection_title: str,
+        out_dir: str = "",
     ) -> None:
         collection_title = self._resolve_collection_title(project_ids, steps, collection_title)
+        clean_out_dir = str(out_dir or "").strip()
         merge_index = next((i for i, step in enumerate(steps) if step["module"] == "merge.run"), -1)
         if merge_index < 0:
             if self._wants_collection_overview(project_ids, steps):
-                self._spawn(self._run_batch, project_ids, steps, mode_id, collection_title)
+                if clean_out_dir:
+                    self._spawn(
+                        self._run_batch,
+                        project_ids,
+                        steps,
+                        mode_id,
+                        collection_title,
+                        clean_out_dir,
+                    )
+                else:
+                    self._spawn(self._run_batch, project_ids, steps, mode_id, collection_title)
                 return
             for project_id in project_ids:
-                self._spawn(self._run_project, project_id, steps, mode_id, collection_title)
+                if clean_out_dir:
+                    self._spawn(
+                        self._run_project,
+                        project_id,
+                        steps,
+                        mode_id,
+                        collection_title,
+                        out_dir=clean_out_dir,
+                    )
+                else:
+                    self._spawn(self._run_project, project_id, steps, mode_id, collection_title)
             return
 
         pre_steps = steps[:merge_index]
@@ -636,6 +690,7 @@ class PipelineCoordinator:
                 merge_params,
                 mode_id,
                 collection_title,
+                clean_out_dir,
             )
             return
         # 合并是第一步：素材就是各项目现有的源文件，直接进待确认队列。
@@ -652,7 +707,9 @@ class PipelineCoordinator:
                     "project_id": project_id,
                 }
             )
-        self._register_pending(segments, post_steps, merge_params, mode_id, collection_title)
+        self._register_pending(
+            segments, post_steps, merge_params, mode_id, collection_title, clean_out_dir
+        )
 
     @staticmethod
     def _wants_collection_overview(project_ids: list[str], steps: list[dict[str, Any]]) -> bool:
@@ -685,15 +742,18 @@ class PipelineCoordinator:
         steps: list[dict[str, Any]],
         mode_id: str,
         collection_title: str,
+        out_dir: str = "",
     ) -> None:
         """整批并行跑完再统一补合集总览：总览要求同合集每条都有总结。"""
         states: list[dict[str, Any]] = []
         guard = threading.Lock()
+        clean_out_dir = str(out_dir or "").strip()
 
         def _work(project_id: str) -> None:
-            state = self._run_project(
-                project_id, steps, mode_id, collection_title, return_state=True
-            )
+            kwargs: dict[str, Any] = {"return_state": True}
+            if clean_out_dir:
+                kwargs["out_dir"] = clean_out_dir
+            state = self._run_project(project_id, steps, mode_id, collection_title, **kwargs)
             if state is not None:
                 with guard:
                     states.append(state)
@@ -752,12 +812,15 @@ class PipelineCoordinator:
         merge_params: dict[str, Any],
         mode_id: str,
         collection_title: str,
+        out_dir: str = "",
     ) -> None:
         segments: list[dict[str, Any]] = []
+        clean_out_dir = str(out_dir or "").strip()
         for project_id in project_ids:
-            state = self._run_project(
-                project_id, pre_steps, mode_id, collection_title, return_state=True
-            )
+            kwargs: dict[str, Any] = {"return_state": True}
+            if clean_out_dir:
+                kwargs["out_dir"] = clean_out_dir
+            state = self._run_project(project_id, pre_steps, mode_id, collection_title, **kwargs)
             if not state:
                 continue
             path = str(state.get("last_video_path") or "") or self._source_path(project_id)
@@ -771,7 +834,9 @@ class PipelineCoordinator:
                     "project_id": project_id,
                 }
             )
-        self._register_pending(segments, post_steps, merge_params, mode_id, collection_title)
+        self._register_pending(
+            segments, post_steps, merge_params, mode_id, collection_title, clean_out_dir
+        )
 
     def _register_pending(
         self,
@@ -780,6 +845,7 @@ class PipelineCoordinator:
         merge_params: dict[str, Any],
         mode_id: str,
         collection_title: str,
+        out_dir: str = "",
     ) -> None:
         if len(segments) < 2:
             self._toast("待合并的片段不足两段，合并步骤已跳过", "warning")
@@ -787,7 +853,8 @@ class PipelineCoordinator:
         pending = {
             "id": f"pm_{uuid.uuid4().hex[:10]}",
             "title": str(merge_params.get("out_name") or collection_title or "合并视频"),
-            "mode": str(merge_params.get("mode") or "quick"),
+            "mode": str(merge_params.get("mode") or "auto"),
+            "out_dir": str(out_dir or "").strip(),
             "segments": segments,
             "post_steps": post_steps,
             "mode_id": mode_id,
@@ -828,18 +895,24 @@ class PipelineCoordinator:
             self._toast("合并产物没导入成项目，后续步骤已跳过", "error")
             return
         merged_id = ids[0]
+        project_title = str(title or "").strip() or Path(merged_path).stem
         try:
-            self.service.repo.project_update(merged_id, title=title)
+            self.service.repo.project_update(merged_id, title=project_title)
         except Exception:  # noqa: BLE001 - 改名失败不影响主流程
             pass
         self.service.events.emit("library.changed", {"reason": "merge"})
         post_steps = list(pending.get("post_steps") or [])
         if post_steps:
+            eff_out_dir = str(pending.get("out_dir") or "").strip()
+            kwargs: dict[str, Any] = {}
+            if eff_out_dir:
+                kwargs["out_dir"] = eff_out_dir
             self._run_project(
                 merged_id,
                 post_steps,
                 str(pending.get("mode_id") or ""),
                 str(pending.get("collection_title") or ""),
+                **kwargs,
             )
         else:
             self._toast("合并完成", "info")
@@ -853,6 +926,7 @@ class PipelineCoordinator:
         mode_id: str,
         collection_title: str,
         *,
+        out_dir: str = "",
         return_state: bool = False,
     ) -> dict[str, Any] | None:
         state: dict[str, Any] = {
@@ -862,6 +936,7 @@ class PipelineCoordinator:
             "has_summary": False,
             "translated_lang": "",
             "last_video_path": "",
+            "out_dir": str(out_dir or "").strip(),
             "skipped": [],
             "failed": [],
         }
@@ -925,7 +1000,9 @@ class PipelineCoordinator:
         elif module == "subtitle.translate":
             state["translated_lang"] = self._translate(project_id, params)
         elif module == "video.export":
-            output = self._export(project_id, params, state["translated_lang"])
+            output = self._export(
+                project_id, params, state["translated_lang"], state.get("out_dir", "")
+            )
             if output:
                 state["last_video_path"] = output
         elif module == "summary.run":
@@ -989,17 +1066,19 @@ class PipelineCoordinator:
         service.subtitle_translation_apply(project_id, target=resolved)
         return resolved
 
-    def _export(self, project_id: str, params: dict[str, Any], language: str) -> str:
+    def _export(
+        self, project_id: str, params: dict[str, Any], language: str, out_dir: str = ""
+    ) -> str:
         service = self.service
         mode = str(params.get("export_mode") or "hard")
-        out_dir = str(params.get("out_dir") or "")
+        effective_out_dir = str(params.get("out_dir") or out_dir or "").strip()
         if mode == "subtitles_only":
             service.subtitle_export(
                 project_id,
                 formats=["srt", "ass"],
                 mode="none",
                 language=language,
-                out_dir=out_dir,
+                out_dir=effective_out_dir,
             )
             return ""
         height = 0
@@ -1011,7 +1090,7 @@ class PipelineCoordinator:
             mode=mode,
             height=height,
             language=language,
-            out_dir=out_dir,
+            out_dir=effective_out_dir,
         )
         job = result.get("job") if isinstance(result, dict) else result
         done = self._wait_job(_job_id(job))
@@ -1134,7 +1213,7 @@ def _extract_project_ids(payload: Any) -> list[str]:
     """从下载/导入的返回里挖出项目 id，兼容几种历史形状。"""
     if not isinstance(payload, dict):
         return []
-    for key in ("projects", "project_ids", "ids", "created", "items"):
+    for key in ("imported", "projects", "project_ids", "ids", "created", "items"):
         value = payload.get(key)
         if not isinstance(value, list):
             continue
@@ -1144,6 +1223,16 @@ def _extract_project_ids(payload: Any) -> list[str]:
                 out.append(item)
             elif isinstance(item, dict):
                 pid = item.get("id") or item.get("project_id")
+                if pid:
+                    out.append(str(pid))
+        if out:
+            return out
+    skipped = payload.get("skipped")
+    if isinstance(skipped, list):
+        out = []
+        for item in skipped:
+            if isinstance(item, dict):
+                pid = item.get("project_id") or item.get("id")
                 if pid:
                     out.append(str(pid))
         if out:

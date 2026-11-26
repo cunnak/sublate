@@ -24,12 +24,14 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
 from ..config import BILINGUAL_MODES, TRANSLATE_TARGETS
 from ..infra.jsonfix import parse_json_array
 from ..infra.llm import ChatClient, ChatError
+from .subtitle_concurrency import RateLimitSignal, run_batches_concurrently
 
 PROMPT_PATH = Path(__file__).resolve().parents[1] / "resources" / "prompts" / "translate.md"
 
@@ -307,6 +309,9 @@ def translate(
     on_progress: Callable[[int, int], None] | None = None,
     prompt_template: str | None = None,
     retry_ids: Iterable[str] | None = None,
+    concurrency: int = 1,
+    on_log: Callable[[str], None] | None = None,
+    sleep: Callable[[float], None] = time.sleep,
 ) -> dict[str, Any]:
     """翻译一批字幕，返回 ``{segments, failed, model, target}``。
 
@@ -338,7 +343,6 @@ def translate(
     groups = split_batches(todo, batch_size)
     failed: list[dict[str, Any]] = []
     fresh: set[str] = set()  # 本次真写进去的 id；旧的译文不算
-    done = 0
 
     chat_kwargs: dict[str, Any] = {"temperature": temperature}
     if max_tokens is not None and int(max_tokens) > 0:
@@ -346,7 +350,7 @@ def translate(
 
     by_id = {str(seg.get("id")): seg for seg in items}
 
-    def _run_once(batch: list[dict[str, Any]]) -> int:
+    def _run_once(batch: list[dict[str, Any]]) -> dict[str, str]:
         prompt = build_prompt(
             batch, target=target, context=items, glossary=pairs, template=template
         )
@@ -361,45 +365,46 @@ def translate(
         problems = check_batch(batch, after)
         if problems:
             raise ChatError("LLM_BAD_RESPONSE", "模型译文不合格", "；".join(problems[:4]))
-        wrote = 0
+        updates: dict[str, str] = {}
         # 只收本批的 id：模型把"上文"也顺手译了的情况，多余行直接丢
         for sid, value in after.items():
             if sid not in by_id:
                 continue
-            translated_val = apply_glossary(value, pairs)
-            by_id[sid]["translated_text"] = translated_val
-            fresh.add(sid)
-            if translated_val.strip():
-                wrote += 1
-        return wrote
+            updates[sid] = apply_glossary(value, pairs)
+        return updates
 
     def _run_group(
         group: list[dict[str, Any]], depth: int = 0
-    ) -> tuple[int, list[dict[str, Any]], bool]:
+    ) -> tuple[dict[str, str], list[dict[str, Any]], bool]:
         if cancel is not None and cancel():
-            return 0, [_canceled_record(group)], True
+            return {}, [_canceled_record(group)], True
         try:
             return _run_once(group), [], False
         except ChatError as exc:
+            if exc.code == "LLM_RATE_LIMIT":
+                raise RateLimitSignal(exc) from exc
             if exc.code not in _RETRYABLE_ERRORS or depth > 0:
-                return 0, [_failed_record(group, exc)], False
+                return {}, [_failed_record(group, exc)], False
 
         if cancel is not None and cancel():
-            return 0, [_canceled_record(group)], True
+            return {}, [_canceled_record(group)], True
         try:
             return _run_once(group), [], False
         except ChatError as exc:
+            if exc.code == "LLM_RATE_LIMIT":
+                raise RateLimitSignal(exc) from exc
             if exc.code not in _RETRYABLE_ERRORS or len(group) <= 1:
-                return 0, [_failed_record(group, exc)], False
+                return {}, [_failed_record(group, exc)], False
 
         mid = len(group) // 2
-        left_wrote, left_failed, left_canceled = _run_group(group[:mid], depth=1)
+        left_updates, left_failed, left_canceled = _run_group(group[:mid], depth=1)
         if left_canceled:
-            return left_wrote, left_failed, True
-        right_wrote, right_failed, right_canceled = _run_group(group[mid:], depth=1)
+            return left_updates, left_failed, True
+        right_updates, right_failed, right_canceled = _run_group(group[mid:], depth=1)
 
-        total_wrote = left_wrote + right_wrote
-        if total_wrote == 0 and left_failed and right_failed and not right_canceled:
+        merged_updates = {**left_updates, **right_updates}
+        wrote_count = sum(1 for val in merged_updates.values() if val.strip())
+        if wrote_count == 0 and left_failed and right_failed and not right_canceled:
             first_err = left_failed[0]
             merged_err = {
                 "ids": [str(g.get("id")) for g in group],
@@ -407,17 +412,32 @@ def translate(
                 "message": first_err["message"],
                 "detail": first_err.get("detail", ""),
             }
-            return 0, [merged_err], False
-        return total_wrote, left_failed + right_failed, right_canceled
+            return {}, [merged_err], False
+        return merged_updates, left_failed + right_failed, right_canceled
 
-    for group in groups:
-        _, group_failed, was_canceled = _run_group(group, depth=0)
+    results, _ = run_batches_concurrently(
+        groups,
+        lambda g: _run_group(g, depth=0),
+        concurrency=concurrency,
+        cancel=cancel,
+        on_progress=on_progress,
+        on_log=on_log,
+        on_rate_limit_exhausted=lambda g, err: ({}, [_failed_record(g, err)], False),
+        on_canceled=lambda g: ({}, [_canceled_record(g)], True),
+        sleep=sleep,
+    )
+    for idx, item in enumerate(results):
+        if item is None:
+            failed.append(_canceled_record(groups[idx]))
+            break
+        updates, group_failed, was_canceled = item
+        for sid, translated_val in updates.items():
+            if sid in by_id:
+                by_id[sid]["translated_text"] = translated_val
+                fresh.add(sid)
         failed.extend(group_failed)
         if was_canceled:
             break
-        done += 1
-        if on_progress is not None:
-            on_progress(done, len(groups))
 
     # 两个计数不能合并成一个：
     # - ``translated``＝**本次**真译出来的条数。重试两段时它只该是 2，

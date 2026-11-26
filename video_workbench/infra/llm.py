@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 import json
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -226,6 +227,7 @@ class ChatClient:
             str(k): str(v) for k, v in dict(extra_headers or {}).items() if str(k).strip()
         }
         self._session_id = ""
+        self._lock = threading.Lock()
         self._getter = getter or _urllib_get(self.proxy)
         self._sleep = sleep
         # 用量计数：网关不一定回 usage，缺失时保持 0 而不是猜。
@@ -256,9 +258,11 @@ class ChatClient:
         headers.update(self.extra_headers)
         lowered = {k.lower() for k in headers}
         if "opencode.ai" in self.base_url.lower() and "x-opencode-session" not in lowered:
-            if not self._session_id:
-                self._session_id = "wb-" + uuid.uuid4().hex[:16]
-            headers["x-opencode-session"] = self._session_id
+            with self._lock:
+                if not self._session_id:
+                    self._session_id = "wb-" + uuid.uuid4().hex[:16]
+                session_id = self._session_id
+            headers["x-opencode-session"] = session_id
         return headers
 
     def list_models(self) -> list[dict[str, str]]:
@@ -450,20 +454,23 @@ class ChatClient:
 
         解析失败要静默——统计出错不该把已经成功的调用判成失败。
         """
-        self.calls += 1
+        prompt = 0
+        completion = 0
+        total = 0
         try:
             data = json.loads(text)
         except ValueError:
-            return
+            data = None
         usage = data.get("usage") if isinstance(data, dict) else None
-        if not isinstance(usage, dict):
-            return
-        prompt = _as_int(usage.get("prompt_tokens"))
-        completion = _as_int(usage.get("completion_tokens"))
-        total = _as_int(usage.get("total_tokens")) or (prompt + completion)
-        self.prompt_tokens += prompt
-        self.completion_tokens += completion
-        self.total_tokens += total
+        if isinstance(usage, dict):
+            prompt = _as_int(usage.get("prompt_tokens"))
+            completion = _as_int(usage.get("completion_tokens"))
+            total = _as_int(usage.get("total_tokens")) or (prompt + completion)
+        with self._lock:
+            self.calls += 1
+            self.prompt_tokens += prompt
+            self.completion_tokens += completion
+            self.total_tokens += total
 
     def _error_for(self, status: int, text: str) -> ChatError:
         snippet = (text or "").strip()[:400]

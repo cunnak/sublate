@@ -19,11 +19,13 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
 from ..infra.jsonfix import parse_json_array
 from ..infra.llm import ChatClient, ChatError
+from .subtitle_concurrency import RateLimitSignal, run_batches_concurrently
 
 PROMPT_PATH = Path(__file__).resolve().parents[1] / "resources" / "prompts" / "subtitle_optimize.md"
 DEFAULT_BATCH = 30
@@ -214,6 +216,9 @@ def optimize(
     cancel: Callable[[], bool] | None = None,
     on_progress: Callable[[int, int], None] | None = None,
     prompt_template: str | None = None,
+    concurrency: int = 1,
+    on_log: Callable[[str], None] | None = None,
+    sleep: Callable[[float], None] = time.sleep,
 ) -> dict[str, Any]:
     """跑完所有批次，返回 ``{changes, failed, batches, model}``。不写库、不改文件。"""
     client.require()
@@ -225,7 +230,6 @@ def optimize(
     groups = split_batches(items, batch_size)
     changes: list[Change] = []
     failed: list[dict[str, Any]] = []
-    done = 0
 
     chat_kwargs: dict[str, Any] = {"temperature": temperature}
     if max_tokens is not None and int(max_tokens) > 0:
@@ -253,6 +257,8 @@ def optimize(
         try:
             return _run_once(group), [], False
         except ChatError as exc:
+            if exc.code == "LLM_RATE_LIMIT":
+                raise RateLimitSignal(exc) from exc
             if exc.code not in _RETRYABLE_ERRORS or depth > 0:
                 return [], [_failed_record(group, exc)], False
 
@@ -261,6 +267,8 @@ def optimize(
         try:
             return _run_once(group), [], False
         except ChatError as exc:
+            if exc.code == "LLM_RATE_LIMIT":
+                raise RateLimitSignal(exc) from exc
             if exc.code not in _RETRYABLE_ERRORS or len(group) <= 1:
                 return [], [_failed_record(group, exc)], False
 
@@ -282,15 +290,26 @@ def optimize(
             return [], [merged_err], False
         return out_changes, left_failed + right_failed, right_canceled
 
-    for group in groups:
-        group_changes, group_failed, was_canceled = _run_group(group, depth=0)
+    results, _ = run_batches_concurrently(
+        groups,
+        lambda g: _run_group(g, depth=0),
+        concurrency=concurrency,
+        cancel=cancel,
+        on_progress=on_progress,
+        on_log=on_log,
+        on_rate_limit_exhausted=lambda g, err: ([], [_failed_record(g, err)], False),
+        on_canceled=lambda g: ([], [_canceled_record(g)], True),
+        sleep=sleep,
+    )
+    for idx, item in enumerate(results):
+        if item is None:
+            failed.append(_canceled_record(groups[idx]))
+            break
+        group_changes, group_failed, was_canceled = item
         changes.extend(group_changes)
         failed.extend(group_failed)
         if was_canceled:
             break
-        done += 1
-        if on_progress is not None:
-            on_progress(done, len(groups))
 
     return {
         "changes": changes,

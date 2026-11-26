@@ -478,6 +478,8 @@ class AppSectionConfig:
     active_task_mode: str = "transcribe_summary"
     # 自定义处理模式：模块自由组合与排序。只存 workbench.json，config.yaml 里不出现。
     task_modes: list[dict[str, Any]] = field(default_factory=list)
+    # 一次性把老配置中自定义模式的 merge.run 迁移到 auto；只存 workbench.json，config.yaml 里不出现。
+    task_modes_merge_auto_migrated: bool = False
 
 
 @dataclass
@@ -531,6 +533,7 @@ class SubtitleConfig:
     # 被 _fill 当普通 dict[str,str] 处理会把整个样式拍平成字符串。
     default_style_config: dict[str, Any] = field(default_factory=dict)
     optimize: bool = True
+    concurrency: int = 3
     translate: TranslateConfig = field(default_factory=TranslateConfig)
 
 
@@ -913,6 +916,23 @@ class WorkbenchConfig:
         # 服务商先归一，再谈环境变量：反过来的话 ``sync_providers`` 会把文件里那把密钥
         # 抄回扁平字段，环境变量覆盖就被吃掉了（表现为"设了 env 还是 401"）。
         cfg.sync_providers()
+        # 一次性内存迁移：把既有的自定义处理模式里的 merge.run 迁成 auto。
+        # 严格只改内存，绝不静默写盘（遵守 load() 零静默写盘铁律），由下次显式保存落盘。
+        if not cfg.app.task_modes_merge_auto_migrated:
+            for mode in cfg.app.task_modes or []:
+                if not isinstance(mode, dict):
+                    continue
+                steps = mode.get("steps")
+                if not isinstance(steps, list):
+                    continue
+                for step in steps:
+                    if isinstance(step, dict) and step.get("module") == "merge.run":
+                        params = step.get("params")
+                        if not isinstance(params, dict):
+                            params = {}
+                            step["params"] = params
+                        params["mode"] = "auto"
+            cfg.app.task_modes_merge_auto_migrated = True
         # 迁移证据：本次真的搬了才挂，值就是那份旧文件的绝对路径；没搬就是 ``None``。
         # 刻意**不持久化** —— 新家一旦有文件就不再满足搬运条件，第二次 load 必须报
         # ``None``，否则日志与界面每次启动都会骗用户一次「刚从旧家搬过来」。
@@ -1229,6 +1249,11 @@ def validate(cfg: WorkbenchConfig) -> None:
 
     # 翻译的两个枚举必须在这里挡：拼错 target 的后果是"界面显示已翻译、
     # 导出却是空文件"，拼错 layout 的后果是双语行序反了——都不报错，只出怪结果。
+    if not isinstance(cfg.subtitle.concurrency, int) or isinstance(cfg.subtitle.concurrency, bool):
+        raise WBError(
+            "VALIDATION", f"subtitle.concurrency 必须是整数，收到：{cfg.subtitle.concurrency!r}"
+        )
+    _range(cfg.subtitle.concurrency, 1, 8, "subtitle.concurrency")
     _enum(cfg.subtitle.translate.target, TRANSLATE_TARGETS, "subtitle.translate.target")
     _enum(cfg.subtitle.translate.layout, BILINGUAL_MODES, "subtitle.translate.layout")
 

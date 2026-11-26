@@ -274,6 +274,7 @@ class DownloadParams(BaseModel):
     # 新建任务页选了自定义模式时带这两项；都为空就是原来的「只下载」行为。
     mode_id: str = ""
     steps: list[dict[str, Any]] | None = None
+    out_dir: str = ""
 
 
 class DownloadRetryParams(BaseModel):
@@ -291,6 +292,7 @@ class ImportParams(BaseModel):
     # 同 DownloadParams：选了处理模式就在导入成功后接着跑流水线。
     mode_id: str = ""
     steps: list[dict[str, Any]] | None = None
+    out_dir: str = ""
 
 
 class TranscribeStartParams(BaseModel):
@@ -761,7 +763,8 @@ class MergePreflightParams(BaseModel):
 class MergeStartParams(BaseModel):
     """合并入参。``out_dir``/``out_name`` 留空就按预检给的默认值。
 
-    ``mode=quick`` 走 `-c copy`（不重编码，秒级完成）；``precise`` 留给 P4-03。
+    ``mode=auto`` 按预检规格是否一致自动选择 ``quick`` 或 ``precise``；
+    ``quick`` 走 `-c copy`（不重编码，秒级完成）；``precise`` 走精确重编码。
     """
 
     paths: list[str] = []
@@ -815,6 +818,7 @@ class TaskModeConfirmMergeParams(BaseModel):
     mode: str = ""
     title: str = ""
     post_steps: list[dict[str, Any]] | None = None
+    out_dir: str = ""
 
 
 class PeaksParams(BaseModel):
@@ -2340,12 +2344,16 @@ class WorkbenchService:
         backend: str = "",
         mode_id: str = "",
         steps: list[dict[str, Any]] | None = None,
+        out_dir: str = "",
     ) -> dict[str, Any]:
         """建一个批量下载任务。单集也走批量——只有一条代码路径才不会被漏测。"""
         quality = str(quality or "1080P").upper()
         backend = str(backend or "").strip().lower()
         if backend and backend not in BACKENDS:
             raise WBError("VALIDATION", "下载后端只能是 ytdlp 或 bbdown", backend)
+        resolved_out_dir = (
+            str(self._resolve_manual_out_dir(out_dir)) if str(out_dir or "").strip() else ""
+        )
         rows = [dict(i) for i in (items or []) if isinstance(i, dict)]
         title = ""
         page_count = len(rows)
@@ -2379,7 +2387,7 @@ class WorkbenchService:
         if steps or str(mode_id or "").strip():
             # 下载产物要等任务成功才存在，所以这里只是派一条线程盯它。
             out["pipeline"] = self.pipelines.start_for_download(
-                job["id"], steps=steps, mode_id=mode_id
+                job["id"], steps=steps, mode_id=mode_id, out_dir=resolved_out_dir
             )
         return out
 
@@ -2442,11 +2450,15 @@ class WorkbenchService:
         recursive: bool = True,
         mode_id: str = "",
         steps: list[dict[str, Any]] | None = None,
+        out_dir: str = "",
     ) -> dict[str, Any]:
         """本地导入。跑在 RPC 线程里：只建库记录，慢的是抽帧，失败也不影响入库。"""
         picked = [str(p) for p in (paths or []) if str(p).strip()]
         if not picked:
             raise WBError("VALIDATION", "没有选择文件或文件夹")
+        resolved_out_dir = (
+            str(self._resolve_manual_out_dir(out_dir)) if str(out_dir or "").strip() else ""
+        )
         out = import_videos(
             picked,
             media_root=self.cfg.media_root,
@@ -2462,7 +2474,9 @@ class WorkbenchService:
                 for item in (out.get("imported") or [])
                 if str(item.get("project_id") or "")
             ]
-            out["pipeline"] = self.pipelines.start_for_projects(ids, steps=steps, mode_id=mode_id)
+            out["pipeline"] = self.pipelines.start_for_projects(
+                ids, steps=steps, mode_id=mode_id, out_dir=resolved_out_dir
+            )
         return out
 
     # ------------------------------------------------------- 转录
@@ -2981,13 +2995,16 @@ class WorkbenchService:
         def on_progress(done: int, total: int) -> None:
             ctx.progress(min(1.0, done / total) if total else 0.0, stage=f"优化中 {done}/{total}")
 
+        concurrency = max(1, min(8, int(getattr(self.cfg.subtitle, "concurrency", 3) or 3)))
         result = subtitle_llm.optimize(
             items,
             client,
             batch_size=int(payload.get("batch_size") or 30),
             max_tokens=int(getattr(self.cfg.llm, "max_tokens", 0) or 0) or None,
+            concurrency=concurrency,
             cancel=ctx.should_cancel,
             on_progress=on_progress,
+            on_log=ctx.log,
         )
         ctx.check_cancel()
         failed = result.get("failed") or []
@@ -3180,6 +3197,7 @@ class WorkbenchService:
                 stage=f"翻译中 {done}/{total}",
             )
 
+        concurrency = max(1, min(8, int(getattr(self.cfg.subtitle, "concurrency", 3) or 3)))
         result = translator.translate(
             base,
             client,
@@ -3187,8 +3205,10 @@ class WorkbenchService:
             glossary=glossary,
             batch_size=int(payload.get("batch_size") or translator.DEFAULT_BATCH),
             max_tokens=int(getattr(self.cfg.llm, "max_tokens", 0) or 0) or None,
+            concurrency=concurrency,
             cancel=ctx.should_cancel,
             on_progress=on_progress,
+            on_log=ctx.log,
             retry_ids=[str(i) for i in (payload.get("segment_ids") or []) if str(i)],
         )
         ctx.check_cancel()
@@ -7393,21 +7413,32 @@ class WorkbenchService:
         wanted = [str(p) for p in (paths or []) if str(p or "").strip()]
         if not wanted:
             raise WBError("VALIDATION", "先往列表里加片段")
-        if mode not in ("quick", "precise"):
-            raise WBError("VALIDATION", "拼接模式只能是 quick / precise")
+        if mode not in ("auto", "quick", "precise"):
+            raise WBError("VALIDATION", "拼接模式只能是 auto / quick / precise")
 
         result = merger.preflight(self._ffmpeg, wanted, width=width, height=height, fps=fps)
         usable = [i for i in result["items"] if i.get("ok")]
         # 预检里的"能不能快速拼接"只对 quick 是把关；precise 存在的意义就是兜住不一致，
-        # 所以这里不拦"规格不一致"。但缺失/坏文件两种模式都拦——precise 也不能
-        # 静默把列表里的坏段丢掉，只合并剩下的可用子集。
-        reason = merger.block_reason(result, "quick" if mode == "quick" else "precise")
-        if len(usable) < 2 or reason:
-            raise WBError(
-                "CONFLICT",
-                reason or "至少要两个可用片段才能拼接",
-                json.dumps(result.get("differences") or [], ensure_ascii=False),
-            )
+        # auto 则先用 precise 规则拦住缺失/坏文件，再按 can_quick 自动选 quick 或 precise。
+        # 缺失/坏文件在所有模式下都拦——绝不能静默丢段只合并可用子集。
+        if mode == "auto":
+            reason = merger.block_reason(result, "precise")
+            if len(usable) < 2 or reason:
+                raise WBError(
+                    "CONFLICT",
+                    reason or "至少要两个可用片段才能拼接",
+                    json.dumps(result.get("differences") or [], ensure_ascii=False),
+                )
+            resolved_mode = "quick" if result.get("can_quick") else "precise"
+        else:
+            reason = merger.block_reason(result, "quick" if mode == "quick" else "precise")
+            if len(usable) < 2 or reason:
+                raise WBError(
+                    "CONFLICT",
+                    reason or "至少要两个可用片段才能拼接",
+                    json.dumps(result.get("differences") or [], ensure_ascii=False),
+                )
+            resolved_mode = mode
 
         # 留空 = 走默认目录（第一个可用源文件父目录下的 `merge/`），自动建；
         # 非空 = 用户手选的目录，必须过 `_resolve_manual_out_dir` 的四条判据。
@@ -7423,13 +7454,13 @@ class WorkbenchService:
                 directory.mkdir(parents=True, exist_ok=True)
             except OSError as exc:
                 raise WBError("IO", "输出目录建不出来", str(exc)) from exc
-        suffix = "_quick" if mode == "quick" else "_precise"
+        suffix = "_quick" if resolved_mode == "quick" else "_precise"
         name = out_name.strip() or merger.output_name(usable, suffix=suffix)
         if not name.lower().endswith(".mp4"):
             name = f"{name}.mp4"
         target = unique_path(directory / sanitize_name(name, max_len=120))
 
-        estimate = merger.estimate(result, mode)
+        estimate = merger.estimate(result, resolved_mode)
         # 守卫在提交前：不足就直接拒，不留半成品。估不准是常态，宁可略高。
         # `OSError` 必须转成 `IO`：盘符不存在时 `shutil.disk_usage` 抛的是
         # `FileNotFoundError`，不接住就会经 RPC 变成 INTERNAL，用户看到"内部错误"
@@ -7460,7 +7491,7 @@ class WorkbenchService:
 
         record = self.repo.merge_insert(
             items=[i.get("path") for i in usable],
-            mode=mode,
+            mode=resolved_mode,
             preflight={
                 "differences": result.get("differences") or [],
                 "target": result.get("target") or {},
@@ -7485,7 +7516,8 @@ class WorkbenchService:
             "dest": str(target),
             "expected_ms": int(result.get("total_ms") or 0),
             "target": result.get("target") or {},
-            "mode": mode,
+            "mode": resolved_mode,
+            "requested_mode": mode,
         }
         job = self.jobs.submit("merge.run", None, payload)
         return {
@@ -7496,6 +7528,8 @@ class WorkbenchService:
             "count": len(usable),
             "expected_ms": payload["expected_ms"],
             "estimate": estimate,
+            "mode": resolved_mode,
+            "requested_mode": mode,
         }
 
     def merge_list(self) -> dict[str, Any]:
@@ -7615,6 +7649,7 @@ class WorkbenchService:
             target.update(record)
         self.cfg.app.task_modes = modes
         self.cfg.app.active_task_mode = str(record["id"])
+        self.cfg.app.task_modes_merge_auto_migrated = True
         self.cfg.save()
         payload = self.task_mode_list()
         payload["mode"] = record
@@ -7646,6 +7681,7 @@ class WorkbenchService:
         mode: str = "",
         title: str = "",
         post_steps: list[dict[str, Any]] | None = None,
+        out_dir: str = "",
     ) -> dict[str, Any]:
         return self.pipelines.confirm_merge(
             pending_id=pending_id,
@@ -7653,6 +7689,7 @@ class WorkbenchService:
             mode=mode,
             title=title,
             post_steps=post_steps,
+            out_dir=out_dir,
         )
 
     def task_mode_cancel_merge(self, pending_id: str = "") -> dict[str, Any]:

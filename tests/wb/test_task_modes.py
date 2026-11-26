@@ -132,7 +132,7 @@ def test_module_catalog_is_ordered_and_marks_manual_modules():
 def test_module_label_and_default_params():
     assert task_modes.module_label("transcribe") == "语音转录"
     assert task_modes.default_params("transcribe") == {}
-    assert task_modes.default_params("merge.run") == {"mode": "quick"}
+    assert task_modes.default_params("merge.run") == {"mode": "auto"}
     assert task_modes.default_params("subtitle.translate") == {"target": ""}
     with pytest.raises(WBError) as info:
         task_modes.default_params("nope")
@@ -145,7 +145,7 @@ def test_normalize_steps_fills_module_and_default_params():
         [{"module": "merge.run"}, {"module": "clip.analyze", "params": {"count": 3}}]
     )
     assert steps == [
-        {"module": "merge.run", "params": {"mode": "quick"}},
+        {"module": "merge.run", "params": {"mode": "auto"}},
         {"module": "clip.analyze", "params": {"kinds": "all", "count": 3}},
     ]
 
