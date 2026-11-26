@@ -329,3 +329,191 @@ def test_rollback_rejects_empty_snapshot(service, tmp_path):
         json.dumps({"segments": []}), encoding="utf-8"
     )
     assert err(service, "subtitle.rollback", {"id": project["id"]})["code"] == "CONFLICT"
+
+
+# ---------------------------------------------------------------- 恢复摘要 / 忽略 / 自动应用
+
+
+def _seed_succeeded_optimize_job(
+    service,
+    project_id: str,
+    *,
+    job_id: str = "job_opt_seed",
+    changes: list[dict] | None = None,
+    failed: list[dict] | None = None,
+    model: str = "stub-model",
+):
+    service.repo.job_create(job_id, "subtitle.optimize", project_id, {"project_id": project_id})
+    if changes is None:
+        changes = [
+            {"id": "s1", "before": "嗯那个今天讲三件事", "after": "今天讲三件事。", "kind": "text"},
+            {"id": "s2", "before": "然后然后第一件事", "after": "", "kind": "merge"},
+        ]
+    service.repo.job_update(
+        job_id,
+        status="succeeded",
+        progress=1.0,
+        finished_at="2026-11-26T10:00:00+00:00",
+        result={
+            "changes": changes,
+            "failed": failed or [],
+            "batches": 1,
+            "segments": 3,
+            "model": model,
+            "changed": len(changes),
+        },
+    )
+    return job_id
+
+
+def test_subtitle_get_exposes_pending_optimize_summary(service, tmp_path):
+    project = make_project(service, tmp_path)
+    job_id = _seed_succeeded_optimize_job(
+        service,
+        project["id"],
+        failed=[{"ids": ["s3"], "code": "LLM_ERROR", "message": "超时"}],
+    )
+    data = rpc(service, "subtitle.get", {"project_id": project["id"]})
+    pending = data["pending_optimize"]
+    assert pending is not None
+    assert pending["job_id"] == job_id
+    assert pending["model"] == "stub-model"
+    assert pending["changed"] == 2
+    assert pending["applicable"] == 2
+    assert pending["stale"] == 0
+    assert pending["failed_count"] == 1
+    assert "changes" not in pending
+
+
+def test_apply_by_job_id_counts_merges_and_clears_pending(service, tmp_path):
+    project = make_project(service, tmp_path)
+    job_id = _seed_succeeded_optimize_job(service, project["id"])
+    data = rpc(
+        service,
+        "subtitle.optimize.apply",
+        {"project_id": project["id"], "job_id": job_id},
+    )
+    assert data["applied"] == 2
+    assert data["skipped_stale"] == 0
+    assert data["job_id"] == job_id
+    assert [s["text"] for s in data["segments"]] == ["今天讲三件事。", "第二件事"]
+    assert stored_texts(service, project["id"]) == ["今天讲三件事。", "第二件事"]
+    root = Path(project["root_dir"])
+    assert (root / "transcript.prev.json").is_file()
+    assert "今天讲三件事。" in (root / "transcript.srt").read_text(encoding="utf-8")
+
+    after_get = rpc(service, "subtitle.get", {"project_id": project["id"]})
+    assert after_get["pending_optimize"] is None
+
+
+def test_apply_skip_stale_filters_manually_edited_segments(service, tmp_path):
+    project = make_project(service, tmp_path)
+    job_id = _seed_succeeded_optimize_job(service, project["id"])
+    # 用户在优化任务跑完后手动改了 s1
+    rpc(
+        service,
+        "subtitle.op",
+        {"project_id": project["id"], "op": "update", "segment_id": "s1", "text": "人工改过"},
+    )
+    mid_get = rpc(service, "subtitle.get", {"project_id": project["id"]})
+    assert mid_get["pending_optimize"]["applicable"] == 1
+    assert mid_get["pending_optimize"]["stale"] == 1
+
+    data = rpc(
+        service,
+        "subtitle.optimize.apply",
+        {"project_id": project["id"], "job_id": job_id, "skip_stale": True},
+    )
+    assert data["skipped_stale"] == 1
+    assert data["applied"] == 1
+    assert [s["text"] for s in data["segments"]] == ["人工改过", "第二件事"]
+    assert rpc(service, "subtitle.get", {"project_id": project["id"]})["pending_optimize"] is None
+
+
+def test_dismiss_clears_pending_optimize_and_validates_owner(service, tmp_path):
+    project = make_project(service, tmp_path)
+    other = make_project(service, tmp_path, texts=["另一段"])
+    job_id = _seed_succeeded_optimize_job(service, project["id"])
+
+    assert (
+        err(service, "subtitle.optimize.dismiss", {"project_id": project["id"], "job_id": "nope"})[
+            "code"
+        ]
+        == "NOT_FOUND"
+    )
+    assert (
+        err(
+            service,
+            "subtitle.optimize.dismiss",
+            {"project_id": other["id"], "job_id": job_id},
+        )["code"]
+        == "VALIDATION"
+    )
+
+    res = rpc(
+        service,
+        "subtitle.optimize.dismiss",
+        {"project_id": project["id"], "job_id": job_id},
+    )
+    assert res["job_id"] == job_id and res["dismissed_at"]
+    assert rpc(service, "subtitle.get", {"project_id": project["id"]})["pending_optimize"] is None
+
+
+def test_auto_apply_switch_applies_in_job_and_supports_rollback(service, tmp_path, monkeypatch):
+    project = make_project(service, tmp_path)
+    original = stored_texts(service, project["id"])
+    service.cfg.apply({"subtitle": {"optimize_auto_apply": True}})
+    configure(
+        service,
+        monkeypatch,
+        StubClient(
+            [
+                json.dumps(
+                    [
+                        {"id": "s1", "text": "今天讲三件事。"},
+                        {"id": "s2", "text": "第一件事。"},
+                        {"id": "s3", "text": "第二件事。"},
+                    ]
+                )
+            ]
+        ),
+    )
+    submitted: list[tuple[str, str | None, dict]] = []
+
+    def fake_submit(job_type, project_id=None, payload=None):
+        submitted.append((job_type, project_id, payload or {}))
+        return {"id": "job_auto_1", "type": job_type, "status": "queued"}
+
+    monkeypatch.setattr(service.jobs, "submit", fake_submit)
+    rpc(service, "subtitle.optimize", {"project_id": project["id"]})
+    assert submitted[0][2]["auto_apply"] is True
+
+    result = service._optimize_job(FakeCtx(), submitted[0][2])
+    assert result["auto_applied"] is True
+    assert result["applied"] == 3
+    assert result["applied_at"]
+    assert (Path(project["root_dir"]) / "transcript.prev.json").is_file()
+    assert stored_texts(service, project["id"]) == ["今天讲三件事。", "第一件事。", "第二件事。"]
+
+    # 即使将 job 结果落库后，subtitle.get 也不应再当成 pending_optimize 弹出
+    service.repo.job_create("job_auto_1", "subtitle.optimize", project["id"], submitted[0][2])
+    service.repo.job_update("job_auto_1", status="succeeded", progress=1.0, result=result)
+    assert rpc(service, "subtitle.get", {"project_id": project["id"]})["pending_optimize"] is None
+
+    # 仍可随时通过回滚恢复原文
+    rolled = rpc(service, "subtitle.rollback", {"id": project["id"]})
+    assert [s["text"] for s in rolled["segments"]] == original
+
+
+def test_subtitle_get_hides_pending_optimize_when_already_applied_externally(service, tmp_path):
+    project = make_project(service, tmp_path, texts=["今天讲三件事。", "第一件事。", "第二件事"])
+    _seed_succeeded_optimize_job(
+        service,
+        project["id"],
+        changes=[
+            {"id": "s1", "before": "嗯那个今天讲三件事", "after": "今天讲三件事。", "kind": "text"},
+            {"id": "s2", "before": "然后然后第一件事", "after": "第一件事。", "kind": "text"},
+        ],
+    )
+    data = rpc(service, "subtitle.get", {"project_id": project["id"]})
+    assert data["pending_optimize"] is None

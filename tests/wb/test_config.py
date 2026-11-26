@@ -163,6 +163,23 @@ def test_subtitle_concurrency_default_and_sidecar_only_persistence(cfg_path: Pat
     assert reloaded.subtitle.concurrency == 5
 
 
+def test_subtitle_optimize_auto_apply_default_and_sidecar_only_persistence(cfg_path: Path):
+    cfg = WorkbenchConfig.load(cfg_path)
+    assert cfg.subtitle.optimize_auto_apply is False
+
+    cfg.apply({"subtitle": {"optimize_auto_apply": True}})
+    cfg.save()
+
+    ext = read_ext(cfg_path)
+    assert ext["subtitle"]["optimize_auto_apply"] is True
+
+    raw_yaml = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
+    assert "subtitle" not in raw_yaml
+
+    reloaded = WorkbenchConfig.load(cfg_path)
+    assert reloaded.subtitle.optimize_auto_apply is True
+
+
 @pytest.mark.parametrize("bad_value", [0, 9, True, 2.5])
 def test_subtitle_concurrency_rejects_invalid_values(cfg_path: Path, bad_value: object):
     cfg = WorkbenchConfig.load(cfg_path)

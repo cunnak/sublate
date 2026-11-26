@@ -352,6 +352,7 @@ class OptimizeParams(BaseModel):
     project_id: str = ""
     batch_size: int = 30
     segment_ids: list[str] = Field(default_factory=list)
+    auto_apply: bool | None = None
 
 
 class ApplyOptimizeParams(BaseModel):
@@ -360,6 +361,15 @@ class ApplyOptimizeParams(BaseModel):
     project_id: str = ""
     changes: list[dict[str, Any]] = Field(default_factory=list)
     accepted_ids: list[str] = Field(default_factory=list)
+    job_id: str = ""
+    skip_stale: bool = False
+
+
+class OptimizeDismissParams(BaseModel):
+    """忽略待应用的字幕优化结果。"""
+
+    project_id: str = ""
+    job_id: str = ""
 
 
 class TranslateParams(BaseModel):
@@ -1175,6 +1185,7 @@ class WorkbenchService:
         r.add("subtitle.op", self.subtitle_op, SubtitleOpParams)
         r.add("subtitle.optimize", self.subtitle_optimize, OptimizeParams)
         r.add("subtitle.optimize.apply", self.subtitle_optimize_apply, ApplyOptimizeParams)
+        r.add("subtitle.optimize.dismiss", self.subtitle_optimize_dismiss, OptimizeDismissParams)
         r.add("subtitle.rollback", self.subtitle_rollback, IdParams)
         r.add("subtitle.translate", self.subtitle_translate, TranslateParams)
         r.add("subtitle.translation", self.subtitle_translation, TranslationParams)
@@ -2681,6 +2692,7 @@ class WorkbenchService:
             "model": row.get("model") or "",
             "segments": segments,
             "translations": translations,
+            "pending_optimize": self._pending_optimize_summary(project_id, segments),
             "qc": subtitles.qc(segments),
             "stats": subtitles.stats(segments),
         }
@@ -2942,8 +2954,55 @@ class WorkbenchService:
             "count": len(models),
         }
 
+    def _pending_optimize_summary(
+        self, project_id: str, segments: list[dict[str, Any]]
+    ) -> dict[str, Any] | None:
+        """找最近一次尚未应用/忽略的成功优化任务，返回轻量摘要（不塞全量 diff）。"""
+        if not segments:
+            return None
+        jobs = self.repo.job_list(statuses=("succeeded",), limit=20, project_id=project_id)
+        hit = next((j for j in jobs if j.get("type") == "subtitle.optimize"), None)
+        if not hit:
+            return None
+        res = hit.get("result")
+        if not isinstance(res, dict):
+            return None
+        if res.get("applied_at") or res.get("dismissed_at") or res.get("auto_applied"):
+            return None
+        changes = res.get("changes")
+        if not isinstance(changes, list) or not changes:
+            return None
+        seg_map = {str(seg.get("id")): str(seg.get("text") or "").strip() for seg in segments}
+        applicable = 0
+        for item in changes:
+            if not isinstance(item, dict):
+                continue
+            sid = str(item.get("id") or "")
+            if sid not in seg_map:
+                continue
+            before = str(item.get("before") or "").strip()
+            if not before or seg_map[sid] == before:
+                applicable += 1
+        if applicable == 0:
+            return None
+        failed = res.get("failed") if isinstance(res.get("failed"), list) else []
+        return {
+            "job_id": str(hit.get("id") or ""),
+            "model": str(res.get("model") or ""),
+            "changed": len(changes),
+            "applicable": applicable,
+            "stale": len(changes) - applicable,
+            "failed": failed,
+            "failed_count": len(failed),
+            "finished_at": str(hit.get("finished_at") or ""),
+        }
+
     def subtitle_optimize(
-        self, project_id: str = "", batch_size: int = 30, segment_ids: list[str] | None = None
+        self,
+        project_id: str = "",
+        batch_size: int = 30,
+        segment_ids: list[str] | None = None,
+        auto_apply: bool | None = None,
     ) -> dict[str, Any]:
         """提交一次优化任务。``require()`` 放在提交前——没配好就别建一个注定失败的任务。"""
         if not project_id:
@@ -2965,6 +3024,11 @@ class WorkbenchService:
             items = [seg for seg in items if str(seg.get("id")) in wanted]
         if not items:
             raise WBError("VALIDATION", "没有可优化的字幕")
+        effective_auto = (
+            bool(getattr(self.cfg.subtitle, "optimize_auto_apply", False))
+            if auto_apply is None
+            else bool(auto_apply)
+        )
         job = self.jobs.submit(
             "subtitle.optimize",
             project_id,
@@ -2973,12 +3037,13 @@ class WorkbenchService:
                 "batch_size": max(1, min(80, int(batch_size or 30))),
                 "segment_ids": picked,
                 "model": client.model,
+                "auto_apply": effective_auto,
             },
         )
         return {"job": job, "segments": len(items), "model": client.model}
 
     def _optimize_job(self, ctx: JobContext, payload: dict[str, Any]) -> dict[str, Any]:
-        """跑 LLM 优化，把结果放进 job.result。**这里不改库**——改库要用户点「应用」。"""
+        """跑 LLM 优化，把结果放进 job.result。默认不改库；开启 auto_apply 时自动落库并留快照。"""
         project_id = str(payload.get("project_id") or "")
         row = self.repo.transcript_get(project_id)
         if not row:
@@ -3019,6 +3084,13 @@ class WorkbenchService:
         if failed:
             ctx.log(f"{len(failed)} 批失败，这些段保持原文")
         ctx.log(f"共 {result.get('changed', 0)} 段有改动")
+        if bool(payload.get("auto_apply")) and result.get("changes"):
+            applied_res = self.subtitle_optimize_apply(project_id, changes=result["changes"])
+            result["auto_applied"] = True
+            result["applied"] = int(applied_res.get("applied") or 0)
+            result["applied_at"] = db_now_iso()
+            result["snapshot"] = str(applied_res.get("snapshot") or "")
+            ctx.log(f"已自动应用 {result['applied']} 段改动")
         return result
 
     def subtitle_optimize_apply(
@@ -3026,6 +3098,8 @@ class WorkbenchService:
         project_id: str = "",
         changes: list[dict[str, Any]] | None = None,
         accepted_ids: list[str] | None = None,
+        job_id: str = "",
+        skip_stale: bool = False,
     ) -> dict[str, Any]:
         """把（用户接受的）改动落库。落库前先存快照，随时能回滚。"""
         if not project_id:
@@ -3033,32 +3107,104 @@ class WorkbenchService:
         row = self.repo.transcript_get(project_id)
         if not row:
             raise WBError("NOT_FOUND", "这条视频还没有字幕")
+        job: dict[str, Any] | None = None
+        raw_changes = list(changes or [])
+        if job_id:
+            job = self.repo.job_get(job_id)
+            if not job:
+                raise WBError("NOT_FOUND", "找不到对应的优化任务")
+            if (
+                job.get("type") != "subtitle.optimize"
+                or str(job.get("project_id") or "") != project_id
+            ):
+                raise WBError("VALIDATION", "优化任务与当前项目不匹配")
+            if not raw_changes:
+                raw_changes = list(((job.get("result") or {}).get("changes")) or [])
         current = subtitles.normalize(row.get("segments") or [])
+        skipped_stale = 0
+        effective_changes = raw_changes
+        if skip_stale and raw_changes:
+            seg_map = {str(s.get("id")): str(s.get("text") or "").strip() for s in current}
+            kept_changes: list[dict[str, Any]] = []
+            for item in raw_changes:
+                if not isinstance(item, dict):
+                    continue
+                sid = str(item.get("id") or "")
+                before = str(item.get("before") or "").strip()
+                if sid in seg_map and (not before or seg_map[sid] == before):
+                    kept_changes.append(item)
+            skipped_stale = len(raw_changes) - len(kept_changes)
+            effective_changes = kept_changes
+
         accepted = {str(i) for i in (accepted_ids or []) if str(i).strip()} or None
-        items = subtitle_llm.apply_changes(current, changes or [], accepted)
-        applied = sum(1 for a, b in zip(items, current) if a != b)
+        items = subtitle_llm.apply_changes(current, effective_changes, accepted)
         if items == current:
+            if job is not None and skipped_stale > 0:
+                res = dict(job.get("result") or {})
+                res["applied_at"] = db_now_iso()
+                res["applied_count"] = 0
+                self.repo.job_update(job_id, result=res)
             return {
                 "project_id": project_id,
                 "applied": 0,
+                "skipped_stale": skipped_stale,
+                "job_id": job_id,
                 "segments": current,
                 "qc": subtitles.qc(current),
                 "stats": subtitles.stats(current),
                 "snapshot": "",
             }
+        use = {
+            str(c["id"]): str(c.get("after") or "")
+            for c in effective_changes
+            if isinstance(c, dict) and (accepted is None or str(c.get("id")) in accepted)
+        }
+        applied = sum(
+            1
+            for seg in current
+            if str(seg.get("id")) in use
+            and (
+                use[str(seg.get("id"))] == ""
+                or use[str(seg.get("id"))] != str(seg.get("text") or "")
+            )
+        )
         snapshot = self._write_snapshot(project_id, current)
         self._store_subtitles(project_id, items)
         self.events.emit(
             "library.changed", {"project_id": project_id, "reason": "subtitle.optimize"}
         )
+        if job is not None:
+            res = dict(job.get("result") or {})
+            res["applied_at"] = db_now_iso()
+            res["applied_count"] = applied
+            self.repo.job_update(job_id, result=res)
         return {
             "project_id": project_id,
             "applied": applied,
+            "skipped_stale": skipped_stale,
+            "job_id": job_id,
             "segments": items,
             "qc": subtitles.qc(items),
             "stats": subtitles.stats(items),
             "snapshot": str(snapshot),
         }
+
+    def subtitle_optimize_dismiss(self, project_id: str = "", job_id: str = "") -> dict[str, Any]:
+        """把某个已完成优化任务标为已忽略，不再提示恢复应用。"""
+        if not project_id:
+            raise WBError("VALIDATION", "缺少 project_id")
+        if not job_id:
+            raise WBError("VALIDATION", "缺少 job_id")
+        job = self.repo.job_get(job_id)
+        if not job:
+            raise WBError("NOT_FOUND", "找不到对应的优化任务")
+        if job.get("type") != "subtitle.optimize" or str(job.get("project_id") or "") != project_id:
+            raise WBError("VALIDATION", "优化任务与当前项目不匹配")
+        res = dict(job.get("result") or {})
+        ts = db_now_iso()
+        res["dismissed_at"] = ts
+        self.repo.job_update(job_id, result=res)
+        return {"project_id": project_id, "job_id": job_id, "dismissed_at": ts}
 
     def _snapshot_path(self, project_id: str) -> Path:
         project = self.repo.project_get(project_id) or {}

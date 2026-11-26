@@ -1044,13 +1044,15 @@ class PipelineCoordinator:
     def _optimize(self, project_id: str, params: dict[str, Any]) -> None:
         service = self.service
         batch = int(params.get("batch_size") or 30)
-        result = service.subtitle_optimize(project_id, batch_size=batch)
-        done = self._wait_job(_job_id(result.get("job") if isinstance(result, dict) else result))
+        result = service.subtitle_optimize(project_id, batch_size=batch, auto_apply=False)
+        jid = _job_id(result.get("job") if isinstance(result, dict) else result)
+        done = self._wait_job(jid)
         if str(done.get("status")) != "succeeded":
             raise WBError("CONFLICT", "字幕优化失败")
-        changes = (done.get("result") or {}).get("changes") or []
-        if changes:
-            service.subtitle_optimize_apply(project_id, changes=changes)
+        res = done.get("result") or {}
+        changes = res.get("changes") or []
+        if changes and not res.get("auto_applied"):
+            service.subtitle_optimize_apply(project_id, changes=changes, job_id=jid)
 
     def _translate(self, project_id: str, params: dict[str, Any]) -> str:
         service = self.service

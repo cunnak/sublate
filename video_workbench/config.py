@@ -533,6 +533,7 @@ class SubtitleConfig:
     # 被 _fill 当普通 dict[str,str] 处理会把整个样式拍平成字符串。
     default_style_config: dict[str, Any] = field(default_factory=dict)
     optimize: bool = True
+    optimize_auto_apply: bool = False
     concurrency: int = 3
     translate: TranslateConfig = field(default_factory=TranslateConfig)
 
