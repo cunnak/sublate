@@ -14,7 +14,7 @@ import pytest
 import yaml
 
 from video_workbench.app.errors import WBError
-from video_workbench.config import SKIN_KEYS, WorkbenchConfig
+from video_workbench.config import SKIN_KEYS, WorkbenchConfig, ext_path, read_ext, write_ext
 
 
 def _write(path: Path, text: str) -> Path:
@@ -141,3 +141,91 @@ def test_views_hide_api_key_but_settings_show_it(cfg_path: Path):
     assert "api_key" not in cfg.public_view()["llm"]
     assert cfg.public_view()["llm"]["configured"] is True
     assert cfg.settings_view()["llm"]["api_key"] == "sk-secret"
+
+
+# --------------------------------------------------------------- 并发与一次性迁移
+
+
+def test_subtitle_concurrency_default_and_sidecar_only_persistence(cfg_path: Path):
+    cfg = WorkbenchConfig.load(cfg_path)
+    assert cfg.subtitle.concurrency == 3
+
+    cfg.apply({"subtitle": {"concurrency": 5}})
+    cfg.save()
+
+    ext = read_ext(cfg_path)
+    assert ext["subtitle"]["concurrency"] == 5
+
+    raw_yaml = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
+    assert "subtitle" not in raw_yaml
+
+    reloaded = WorkbenchConfig.load(cfg_path)
+    assert reloaded.subtitle.concurrency == 5
+
+
+@pytest.mark.parametrize("bad_value", [0, 9, True, 2.5])
+def test_subtitle_concurrency_rejects_invalid_values(cfg_path: Path, bad_value: object):
+    cfg = WorkbenchConfig.load(cfg_path)
+    with pytest.raises(WBError) as info:
+        cfg.apply({"subtitle": {"concurrency": bad_value}})
+    assert info.value.code == "VALIDATION"
+    assert cfg.subtitle.concurrency == 3
+
+
+def test_legacy_task_modes_merge_migrates_once_without_silent_write(cfg_path: Path):
+    legacy_ext = {
+        "app": {
+            "task_modes": [
+                {
+                    "id": "tm_quick",
+                    "name": "老快速模式",
+                    "steps": [
+                        {"module": "merge.run", "params": {"mode": "quick"}},
+                        {"module": "transcribe", "params": {}},
+                    ],
+                },
+                {
+                    "id": "tm_precise",
+                    "name": "老精确模式",
+                    "steps": [
+                        {"module": "merge.run", "params": {"mode": "precise"}},
+                        {"module": "transcribe", "params": {}},
+                    ],
+                },
+            ]
+        }
+    }
+    write_ext(cfg_path, legacy_ext)
+    before_ext_bytes = ext_path(cfg_path).read_bytes()
+    before_yaml_bytes = cfg_path.read_bytes()
+
+    cfg = WorkbenchConfig.load(cfg_path)
+    assert cfg.app.task_modes_merge_auto_migrated is True
+    modes_by_id = {m["id"]: m for m in cfg.app.task_modes}
+    assert modes_by_id["tm_quick"]["steps"][0]["params"]["mode"] == "auto"
+    assert modes_by_id["tm_precise"]["steps"][0]["params"]["mode"] == "auto"
+
+    # load() 零静默写盘：磁盘字节必须原封不动
+    assert ext_path(cfg_path).read_bytes() == before_ext_bytes
+    assert cfg_path.read_bytes() == before_yaml_bytes
+
+    cfg.save()
+    saved_ext = read_ext(cfg_path)
+    assert saved_ext["app"]["task_modes_merge_auto_migrated"] is True
+
+    # 显式改回 quick 并保存后，再次 load 不得被二次覆盖
+    updated_modes = [dict(m) for m in cfg.app.task_modes]
+    for m in updated_modes:
+        if m["id"] == "tm_quick":
+            m["steps"] = [
+                {"module": "merge.run", "params": {"mode": "quick"}},
+                {"module": "transcribe", "params": {}},
+            ]
+    cfg.apply({"app": {"task_modes": updated_modes}})
+    cfg.save()
+
+    reloaded = WorkbenchConfig.load(cfg_path)
+    reloaded_by_id = {m["id"]: m for m in reloaded.app.task_modes}
+    assert reloaded.app.task_modes_merge_auto_migrated is True
+    assert reloaded_by_id["tm_quick"]["steps"][0]["params"]["mode"] == "quick"
+    assert reloaded_by_id["tm_precise"]["steps"][0]["params"]["mode"] == "auto"

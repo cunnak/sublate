@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import json
+import threading
 
 import pytest
 
@@ -376,3 +377,185 @@ def test_translate_splits_failed_batch_and_rescues_half_or_aggregates_total_fail
     assert len(all_bad["failed"]) == 1
     assert all_bad["failed"][0]["ids"] == ["s1", "s2", "s3", "s4"]
     assert all_bad["failed"][0]["code"] == "LLM_BAD_RESPONSE"
+
+
+# ---------------------------------------------------------------- 并发、429 退避与取消
+
+
+def _translate_first_id(messages: list[dict]) -> str:
+    content = str(messages[-1].get("content") or "")
+    for line in content.splitlines():
+        if "\t" in line and line.split("\t", 1)[0].startswith("s"):
+            return line.split("\t", 1)[0]
+    raise AssertionError(f"无法从翻译 prompt 识别 segment id：{content!r}")
+
+
+class _ConcurrentTranslateClient:
+    model = "stub-concurrent"
+    base_url = "http://stub.local/v1"
+    configured = True
+
+    def __init__(self, handler) -> None:
+        self._handler = handler
+        self._lock = threading.Lock()
+        self.active = 0
+        self.max_active = 0
+        self.called_ids: list[str] = []
+
+    def require(self) -> None:
+        return None
+
+    def chat(self, messages, **_kwargs):
+        sid = _translate_first_id(messages)
+        with self._lock:
+            self.called_ids.append(sid)
+            self.active += 1
+            if self.active > self.max_active:
+                self.max_active = self.active
+        try:
+            return self._handler(sid)
+        finally:
+            with self._lock:
+                self.active -= 1
+
+
+def test_translate_runs_concurrently_and_preserves_order_and_counts():
+    items = segs("第一句", "第二句", "第三句", "第四句")
+    barrier = threading.Barrier(4, timeout=3.0)
+    s4_done = threading.Event()
+
+    def handle(sid: str) -> str:
+        barrier.wait()
+        if sid == "s1":
+            assert s4_done.wait(timeout=3.0)
+        reply = json.dumps([{"id": sid, "text": f"en-{sid}"}])
+        if sid == "s4":
+            s4_done.set()
+        return reply
+
+    client = _ConcurrentTranslateClient(handle)
+    out = translator.translate(
+        items,
+        client,
+        target="en",
+        batch_size=1,
+        concurrency=4,
+        prompt_template="LINES:\n$lines",
+    )
+    assert client.max_active >= 2
+    assert out["failed"] == []
+    assert out["translated"] == 4
+    assert out["filled"] == 4
+    assert out["total"] == 4
+    assert [s["translated_text"] for s in out["segments"]] == ["en-s1", "en-s2", "en-s3", "en-s4"]
+
+
+def test_translate_429_backoff_and_exhaustion_isolation():
+    items = segs("一", "二", "三", "四")
+    lock = threading.Lock()
+    s1_hits = 0
+    logs: list[str] = []
+    sleeps: list[float] = []
+
+    def recover_handle(sid: str) -> str:
+        nonlocal s1_hits
+        if sid == "s1":
+            with lock:
+                s1_hits += 1
+                first = s1_hits == 1
+            if first:
+                raise ChatError("LLM_RATE_LIMIT", "429", "", 429)
+        return json.dumps([{"id": sid, "text": f"en-{sid}"}])
+
+    out_ok = translator.translate(
+        items,
+        _ConcurrentTranslateClient(recover_handle),
+        target="en",
+        batch_size=1,
+        concurrency=4,
+        prompt_template="LINES:\n$lines",
+        on_log=logs.append,
+        sleep=sleeps.append,
+    )
+    assert any("降为 2 并发" in msg for msg in logs), logs
+    assert any(2.5 <= dt <= 3.1 for dt in sleeps), sleeps
+    assert out_ok["failed"] == []
+    assert out_ok["translated"] == 4
+    assert out_ok["filled"] == 4
+
+    def always_429_handle(sid: str) -> str:
+        if sid == "s1":
+            raise ChatError("LLM_RATE_LIMIT", "429", "", 429)
+        return json.dumps([{"id": sid, "text": f"en-{sid}"}])
+
+    out_partial = translator.translate(
+        items,
+        _ConcurrentTranslateClient(always_429_handle),
+        target="en",
+        batch_size=1,
+        concurrency=4,
+        prompt_template="LINES:\n$lines",
+        sleep=lambda _dt: None,
+    )
+    assert len(out_partial["failed"]) == 1
+    assert out_partial["failed"][0]["ids"] == ["s1"]
+    assert out_partial["failed"][0]["code"] == "LLM_RATE_LIMIT"
+    assert out_partial["translated"] == 3
+    assert out_partial["filled"] == 3
+    assert [s["translated_text"] for s in out_partial["segments"]] == [
+        "",
+        "en-s2",
+        "en-s3",
+        "en-s4",
+    ]
+
+
+def test_translate_concurrent_cancel_does_not_write_back_inflight_results():
+    import time
+
+    items = segs(*[f"第{i}句" for i in range(1, 9)])
+    entered_lock = threading.Lock()
+    entered_count = 0
+    two_entered = threading.Event()
+    release_inflight = threading.Event()
+    canceled = threading.Event()
+
+    def handle(sid: str) -> str:
+        nonlocal entered_count
+        with entered_lock:
+            entered_count += 1
+            if entered_count >= 2:
+                two_entered.set()
+        assert release_inflight.wait(timeout=3.0)
+        return json.dumps([{"id": sid, "text": f"en-{sid}"}])
+
+    client = _ConcurrentTranslateClient(handle)
+    box: dict[str, object] = {}
+
+    def _run() -> None:
+        box["out"] = translator.translate(
+            items,
+            client,
+            target="en",
+            batch_size=1,
+            concurrency=2,
+            prompt_template="LINES:\n$lines",
+            cancel=canceled.is_set,
+        )
+
+    worker = threading.Thread(target=_run, daemon=True)
+    worker.start()
+    assert two_entered.wait(timeout=3.0)
+    canceled.set()
+    time.sleep(0.12)
+    release_inflight.set()
+    worker.join(timeout=5.0)
+    assert not worker.is_alive()
+
+    out = box["out"]
+    assert isinstance(out, dict)
+    assert len(client.called_ids) < 8
+    assert out["translated"] == 0
+    assert out["filled"] == 0
+    assert all(s["translated_text"] == "" for s in out["segments"])
+    assert any(item["code"] == "CANCELED" for item in out["failed"])

@@ -396,3 +396,68 @@ def test_stale_tmp_dirs_are_swept_on_start(tmp_path):
         assert keep.is_file(), "不该顺手删 cache_root 里的别的东西"
     finally:
         service.close()
+
+
+# ------------------------------------------------------------------ auto 自动模式
+
+
+class _BrokenVideoFFmpeg(FakeFFmpeg):
+    """把文件名含 `novideo` 的文件探测为无视频流。"""
+
+    def probe(self, path):
+        info = super().probe(path)
+        if "novideo" in Path(str(path)).name:
+            info.has_video = False
+        return info
+
+
+def test_auto_mode_uses_quick_when_specs_match(service, tmp_path, monkeypatch):
+    paths = make_files(tmp_path, ["a.mp4", "b.mp4"])
+    fake = FakeFFmpeg()
+    use_ffmpeg(service, monkeypatch, fake)
+
+    out = rpc(service, "merge.start", {"paths": paths, "mode": "auto", "out_dir": str(tmp_path)})
+    assert out["ok"] is True, out
+    assert out["data"]["mode"] == "quick"
+    assert out["data"]["requested_mode"] == "auto"
+
+    job = wait_job(service, out["data"]["job"]["id"])
+    assert job["status"] == "succeeded", job
+    assert job["result"]["mode"] == "quick"
+    assert fake.copy_calls and not fake.precise_calls
+
+
+def test_auto_mode_switches_to_precise_without_conflict_when_specs_differ(
+    service, tmp_path, monkeypatch
+):
+    paths = make_files(tmp_path, ["hd.mp4", "narrow.mp4"])
+    fake = FakeFFmpeg()
+    use_ffmpeg(service, monkeypatch, fake)
+
+    out = rpc(service, "merge.start", {"paths": paths, "mode": "auto", "out_dir": str(tmp_path)})
+    assert out["ok"] is True, out
+    assert out["data"]["mode"] == "precise"
+    assert out["data"]["requested_mode"] == "auto"
+
+    job = wait_job(service, out["data"]["job"]["id"])
+    assert job["status"] == "succeeded", job
+    assert job["result"]["mode"] == "precise"
+    assert fake.precise_calls and not fake.copy_calls
+
+
+def test_auto_mode_still_blocks_missing_or_broken_segments(service, tmp_path, monkeypatch):
+    existing = make_files(tmp_path, ["a.mp4"])[0]
+    missing = str(tmp_path / "missing.mp4")
+    novideo = make_files(tmp_path, ["novideo.mp4"])[0]
+    fake = _BrokenVideoFFmpeg()
+    use_ffmpeg(service, monkeypatch, fake)
+
+    with pytest.raises(WBError) as missing_err:
+        service.merge_start(paths=[existing, missing], mode="auto", out_dir=str(tmp_path))
+    assert missing_err.value.code == "CONFLICT"
+
+    with pytest.raises(WBError) as broken_err:
+        service.merge_start(paths=[existing, novideo], mode="auto", out_dir=str(tmp_path))
+    assert broken_err.value.code == "CONFLICT"
+
+    assert not fake.copy_calls and not fake.precise_calls

@@ -8,12 +8,15 @@
 from __future__ import annotations
 
 import json
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
 from video_workbench.core import subtitle_llm as ollm
 from video_workbench.core import subtitles as subs
-from video_workbench.infra.llm import ChatError
+from video_workbench.infra.llm import ChatClient, ChatError
 
 
 def segs(*texts):
@@ -341,3 +344,211 @@ def test_optimize_aggregates_failed_record_when_both_halves_fail():
     assert len(out["failed"]) == 1
     assert out["failed"][0]["ids"] == ["s1", "s2", "s3", "s4"]
     assert out["failed"][0]["code"] == "LLM_BAD_RESPONSE"
+
+
+# ---------------------------------------------------------------- 并发、429 退避、取消与客户端线程安全
+
+
+def _batch_first_id(messages: list[dict]) -> str:
+    content = str(messages[-1].get("content") or "")
+    for line in content.splitlines():
+        if "\t" in line and line.split("\t", 1)[0].startswith("s"):
+            return line.split("\t", 1)[0]
+    raise AssertionError(f"无法从 prompt 识别 segment id：{content!r}")
+
+
+class _ConcurrentOptimizeClient:
+    model = "stub-concurrent"
+    base_url = "http://stub"
+    configured = True
+
+    def __init__(self, handler) -> None:
+        self._handler = handler
+        self._lock = threading.Lock()
+        self.active = 0
+        self.max_active = 0
+        self.called_ids: list[str] = []
+
+    def require(self) -> None:
+        return None
+
+    def chat(self, messages, **_kwargs):
+        sid = _batch_first_id(messages)
+        with self._lock:
+            self.called_ids.append(sid)
+            self.active += 1
+            if self.active > self.max_active:
+                self.max_active = self.active
+        try:
+            return self._handler(sid)
+        finally:
+            with self._lock:
+                self.active -= 1
+
+
+def test_optimize_runs_concurrently_and_preserves_batch_order():
+    items = segs("第一句", "第二句", "第三句", "第四句")
+    barrier = threading.Barrier(4, timeout=3.0)
+    s4_done = threading.Event()
+
+    def handle(sid: str) -> str:
+        barrier.wait()
+        if sid == "s1":
+            # 故意让第一批晚于第四批返回，验证结果仍按原始批次顺序落出
+            assert s4_done.wait(timeout=3.0)
+        reply = json.dumps([{"id": sid, "text": f"{sid}。"}], ensure_ascii=False)
+        if sid == "s4":
+            s4_done.set()
+        return reply
+
+    client = _ConcurrentOptimizeClient(handle)
+    out = ollm.optimize(items, client, batch_size=1, concurrency=4)
+    assert client.max_active >= 2
+    assert out["failed"] == []
+    assert [c["id"] for c in out["changes"]] == ["s1", "s2", "s3", "s4"]
+
+
+def test_optimize_429_backs_off_to_2_and_recovers():
+    items = segs("第一句", "第二句", "第三句", "第四句")
+    lock = threading.Lock()
+    s1_hits = 0
+    logs: list[str] = []
+    sleeps: list[float] = []
+
+    def handle(sid: str) -> str:
+        nonlocal s1_hits
+        if sid == "s1":
+            with lock:
+                s1_hits += 1
+                first = s1_hits == 1
+            if first:
+                raise ChatError("LLM_RATE_LIMIT", "429", "", 429)
+        return json.dumps([{"id": sid, "text": f"{sid}。"}], ensure_ascii=False)
+
+    client = _ConcurrentOptimizeClient(handle)
+    out = ollm.optimize(
+        items,
+        client,
+        batch_size=1,
+        concurrency=4,
+        on_log=logs.append,
+        sleep=sleeps.append,
+    )
+    assert any("降为 2 并发" in msg for msg in logs), logs
+    assert any(2.5 <= dt <= 3.1 for dt in sleeps), sleeps
+    assert out["failed"] == []
+    assert [c["id"] for c in out["changes"]] == ["s1", "s2", "s3", "s4"]
+
+
+def test_optimize_429_exhausted_isolates_failed_batch():
+    items = segs("第一句", "第二句", "第三句", "第四句")
+    sleeps: list[float] = []
+    logs: list[str] = []
+
+    def handle(sid: str) -> str:
+        if sid == "s1":
+            raise ChatError("LLM_RATE_LIMIT", "429", "", 429)
+        return json.dumps([{"id": sid, "text": f"{sid}。"}], ensure_ascii=False)
+
+    client = _ConcurrentOptimizeClient(handle)
+    out = ollm.optimize(
+        items,
+        client,
+        batch_size=1,
+        concurrency=4,
+        on_log=logs.append,
+        sleep=sleeps.append,
+    )
+    assert len(out["failed"]) == 1
+    assert out["failed"][0]["ids"] == ["s1"]
+    assert out["failed"][0]["code"] == "LLM_RATE_LIMIT"
+    assert [c["id"] for c in out["changes"]] == ["s2", "s3", "s4"]
+
+
+def test_optimize_concurrent_cancel_stops_unstarted_and_discards_inflight():
+    items = segs(*[f"第{i}句" for i in range(1, 9)])
+    entered_lock = threading.Lock()
+    entered_count = 0
+    two_entered = threading.Event()
+    release_inflight = threading.Event()
+    canceled = threading.Event()
+
+    def handle(sid: str) -> str:
+        nonlocal entered_count
+        with entered_lock:
+            entered_count += 1
+            if entered_count >= 2:
+                two_entered.set()
+        assert release_inflight.wait(timeout=3.0)
+        return json.dumps([{"id": sid, "text": f"{sid}。"}], ensure_ascii=False)
+
+    client = _ConcurrentOptimizeClient(handle)
+    box: dict[str, object] = {}
+
+    def _run() -> None:
+        box["out"] = ollm.optimize(
+            items,
+            client,
+            batch_size=1,
+            concurrency=2,
+            cancel=canceled.is_set,
+        )
+
+    worker = threading.Thread(target=_run, daemon=True)
+    worker.start()
+    assert two_entered.wait(timeout=3.0)
+    canceled.set()
+    # 让调度器轮询捕获 cancel() == True 并立起取消标记后，再放行在飞请求晚返回
+    time.sleep(0.12)
+    release_inflight.set()
+    worker.join(timeout=5.0)
+    assert not worker.is_alive()
+
+    out = box["out"]
+    assert isinstance(out, dict)
+    assert len(client.called_ids) < 8
+    assert out["changes"] == []
+    assert any(item["code"] == "CANCELED" for item in out["failed"])
+
+
+def test_chat_client_thread_safe_accounting_and_session_id():
+    seen_lock = threading.Lock()
+    seen_sessions: list[str] = []
+
+    def fake_transport(_url, _body, headers, _timeout):
+        with seen_lock:
+            seen_sessions.append(headers.get("x-opencode-session", ""))
+        payload = {
+            "choices": [{"message": {"content": "ok"}}],
+            "usage": {"prompt_tokens": 11, "completion_tokens": 7, "total_tokens": 18},
+        }
+        return 200, json.dumps(payload)
+
+    client = ChatClient(
+        base_url="https://opencode.ai/v1",
+        api_key="sk-test",
+        model="gpt-test",
+        transport=fake_transport,
+    )
+    threads = 12
+    calls_per_thread = 4
+    barrier = threading.Barrier(threads, timeout=3.0)
+
+    def _worker() -> None:
+        barrier.wait()
+        for _ in range(calls_per_thread):
+            assert client.chat([{"role": "user", "content": "hi"}]) == "ok"
+
+    with ThreadPoolExecutor(max_workers=threads) as pool:
+        futs = [pool.submit(_worker) for _ in range(threads)]
+        for fut in futs:
+            fut.result()
+
+    total_calls = threads * calls_per_thread
+    assert client.calls == total_calls
+    assert client.prompt_tokens == total_calls * 11
+    assert client.completion_tokens == total_calls * 7
+    assert client.total_tokens == total_calls * 18
+    assert client._session_id.startswith("wb-")
+    assert len(seen_sessions) == total_calls
+    assert set(seen_sessions) == {client._session_id}

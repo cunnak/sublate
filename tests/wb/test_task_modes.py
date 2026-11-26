@@ -642,3 +642,222 @@ def test_local_import_batch_resolves_and_persists_the_collection_title(service, 
     assert captured["title"] == first["title"], "没有合集名时该借用第一条项目的标题"
     assert service.repo.project_get(first["id"])["collection_title"] == first["title"]
     assert service.repo.project_get(second["id"])["collection_title"] == first["title"]
+
+
+# ---------------------------------------------------------------------------
+# 6. 真实 _finish_merge 闭环、项目 id 提取与 out_dir 校验透传
+# ---------------------------------------------------------------------------
+
+
+def _join_pipeline_threads(coord, timeout: float = 15.0) -> None:
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        with coord._lock:
+            alive = [t for t in coord._threads if t.is_alive()]
+        if not alive:
+            return
+        for thread in alive:
+            remaining = max(0.05, deadline - time.time())
+            thread.join(timeout=remaining)
+    raise AssertionError("流水线后台线程未在超时内结束")
+
+
+def test_confirm_merge_real_finish_merge_end_to_end(service, tmp_path, monkeypatch):
+    from video_workbench.infra.ffmpeg import MediaInfo
+
+    seg_a = tmp_path / "seg_a.mp4"
+    seg_b = tmp_path / "seg_b.mp4"
+    seg_a.write_bytes(b"seg-a-bytes" * 32)
+    seg_b.write_bytes(b"seg-b-bytes" * 32)
+    out_dir = tmp_path / "custom_out"
+    out_dir.mkdir()
+    service._remember_picked_dir(str(out_dir))
+
+    class StubFFmpeg:
+        def __init__(self) -> None:
+            self.copy_calls: list[Path] = []
+            self.precise_calls: list[Path] = []
+
+        def probe(self, path):
+            name = Path(str(path)).name
+            return MediaInfo(
+                duration_ms=5000 if name.startswith("合并_") else 2500,
+                width=1280,
+                height=720,
+                fps=25.0,
+                vcodec="h264",
+                acodec="aac",
+                has_video=True,
+                has_audio=True,
+                bytes=2048,
+                pix_fmt="yuv420p",
+                sample_rate=44100,
+                channels=2,
+            )
+
+        def merge_copy(self, _list_path, dest, **_kwargs):
+            target = Path(dest)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(b"merged-mp4-payload" * 64)
+            self.copy_calls.append(target)
+            return target
+
+        def merge_precise(self, **kwargs):
+            target = Path(kwargs["dest"])
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(b"merged-precise-mp4" * 64)
+            self.precise_calls.append(target)
+            return target
+
+    fake_ffmpeg = StubFFmpeg()
+    monkeypatch.setattr(service, "_ffmpeg", fake_ffmpeg)
+    monkeypatch.setattr(task_modes, "_model_ready", lambda *_a, **_kw: True)
+    monkeypatch.setattr(service, "_probe", lambda p: fake_ffmpeg.probe(p))
+    monkeypatch.setattr(service, "_thumb", lambda *_a, **_kw: None)
+
+    transcribe_calls: list[list[str]] = []
+    export_calls: list[dict] = []
+
+    def fake_transcribe_start(project_ids=None, **_kwargs):
+        pids = list(project_ids or [])
+        transcribe_calls.append(pids)
+        for pid in pids:
+            service.repo.transcript_upsert(
+                pid,
+                language="zh",
+                model="stub",
+                segments=[{"id": "s1", "start_ms": 0, "end_ms": 2000, "text": "端到端测试字幕"}],
+            )
+        return {"jobs": [], "count": len(pids), "skipped": []}
+
+    def fake_subtitle_export(project_id="", **kwargs):
+        export_calls.append({"project_id": project_id, **kwargs})
+        return {"files": []}
+
+    monkeypatch.setattr(service, "transcribe_start", fake_transcribe_start)
+    monkeypatch.setattr(service, "subtitle_export", fake_subtitle_export)
+
+    data = call(
+        service,
+        "task_mode.confirm_merge",
+        {
+            "paths": [str(seg_a), str(seg_b)],
+            "mode": "auto",
+            "title": "",
+            "out_dir": str(out_dir),
+            "post_steps": [
+                {"module": "transcribe"},
+                {"module": "video.export", "params": {"export_mode": "subtitles_only"}},
+            ],
+        },
+    )
+    assert data["started"] is True
+    merge_job = wait_job(service, data["job"]["id"])
+    assert merge_job["status"] == "succeeded", merge_job
+
+    _join_pipeline_threads(service.pipelines)
+
+    merged_files = list(out_dir.glob("合并_*.mp4"))
+    assert len(merged_files) == 1, list(out_dir.iterdir())
+    merged_file = merged_files[0]
+    assert merged_file.stat().st_size > 0
+    assert merged_file.name.startswith("合并_")
+    assert not merged_file.stem.startswith("合并视频")
+
+    projects = service.repo.project_list(limit=20)
+    imported = [p for p in projects if p.get("title") == merged_file.stem]
+    assert len(imported) == 1, projects
+    merged_project_id = imported[0]["id"]
+
+    assert transcribe_calls == [[merged_project_id]]
+    assert len(export_calls) == 1
+    assert export_calls[0]["project_id"] == merged_project_id
+    assert export_calls[0]["mode"] == "none"
+    assert export_calls[0]["out_dir"] == str(out_dir)
+
+
+def test_extract_project_ids_covers_imported_and_skipped():
+    assert task_modes._extract_project_ids({"imported": [{"project_id": "p1"}, {"id": "p2"}]}) == [
+        "p1",
+        "p2",
+    ]
+    assert task_modes._extract_project_ids(
+        {"imported": [], "skipped": [{"project_id": "p3", "reason": "已导入"}]}
+    ) == ["p3"]
+    assert task_modes._extract_project_ids({"skipped": [{"id": "p4"}]}) == ["p4"]
+
+
+def test_download_and_import_validate_and_forward_out_dir(service, tmp_path, monkeypatch):
+    outside = tmp_path.parent / "unpicked_outside_dir"
+    outside.mkdir(exist_ok=True)
+    video = tmp_path / "clip.mp4"
+    video.write_bytes(b"video-bytes")
+
+    dl_err = err(
+        service,
+        "download.start",
+        {
+            "url": "BV1xx411c7mD",
+            "items": [{"bvid": "BV1xx411c7mD", "cid": 1, "title": "t1"}],
+            "out_dir": str(outside),
+        },
+    )
+    assert dl_err["code"] == "VALIDATION"
+
+    imp_err = err(
+        service,
+        "import.local",
+        {"paths": [str(video)], "out_dir": str(outside)},
+    )
+    assert imp_err["code"] == "VALIDATION"
+
+    picked = tmp_path / "picked_dir"
+    picked.mkdir()
+    service._remember_picked_dir(str(picked))
+    monkeypatch.setattr(service, "_probe", lambda _p: None)
+    monkeypatch.setattr(service, "_thumb", lambda *_a, **_kw: None)
+
+    dl_forwarded: list[dict] = []
+    imp_forwarded: list[dict] = []
+
+    def spy_start_for_download(job_id, steps=None, mode_id="", *, out_dir=""):
+        dl_forwarded.append({"job_id": job_id, "mode_id": mode_id, "out_dir": out_dir})
+        return {"started": True, "job_id": job_id, "mode_id": mode_id}
+
+    def spy_start_for_projects(
+        project_ids, steps=None, mode_id="", *, collection_title="", out_dir=""
+    ):
+        imp_forwarded.append(
+            {"project_ids": list(project_ids), "mode_id": mode_id, "out_dir": out_dir}
+        )
+        return {"started": True, "projects": list(project_ids), "mode_id": mode_id}
+
+    monkeypatch.setattr(service.pipelines, "start_for_download", spy_start_for_download)
+    monkeypatch.setattr(service.pipelines, "start_for_projects", spy_start_for_projects)
+
+    dl_ok = call(
+        service,
+        "download.start",
+        {
+            "url": "BV1xx411c7mD",
+            "items": [{"bvid": "BV1xx411c7mD", "cid": 1, "title": "t1"}],
+            "mode_id": "transcribe_summary",
+            "out_dir": str(picked),
+        },
+    )
+    assert dl_ok["job"]["id"]
+    assert len(dl_forwarded) == 1
+    assert dl_forwarded[0]["out_dir"] == str(picked.resolve())
+
+    imp_ok = call(
+        service,
+        "import.local",
+        {
+            "paths": [str(video)],
+            "mode_id": "transcribe_summary",
+            "out_dir": str(picked),
+        },
+    )
+    assert imp_ok["total"] == 1
+    assert len(imp_forwarded) == 1
+    assert imp_forwarded[0]["out_dir"] == str(picked.resolve())
