@@ -18,7 +18,13 @@
   // 这一份直接抄 `WorkbenchConfig.settings_view()` 的真实输出（字段名、层级、
   // 默认值都照抄），只在 api_key 上填一个假值，方便看清"已填写"的样式。
   var SETTINGS = {
-    app: { language: "zh-CN", media_server: "auto" },
+    app: {
+      language: "zh-CN",
+      media_server: "auto",
+      active_task_mode: "transcribe_summary",
+      task_modes: [],
+      task_modes_merge_auto_migrated: true
+    },
     ui: { skin: "ark", rail_collapsed: false },
     server: { host: "127.0.0.1", port: 8818 },
     llm: {
@@ -106,7 +112,7 @@
       vad: true,
       word_timestamps: true
     },
-    subtitle: { default_style: "default", optimize: true, translate: { target: "auto", layout: "original_top", bilingual: true, glossary: [] } },
+    subtitle: { default_style: "default", optimize: true, concurrency: 3, translate: { target: "auto", layout: "original_top", bilingual: true, glossary: [] } },
     clip: {
       highlight_min_seconds: 15,
       highlight_max_seconds: 90,
@@ -431,14 +437,15 @@
         mode: {
           label: "合并方式",
           kind: "select",
-          default: "quick",
+          default: "auto",
           options: [
+            { value: "auto", label: "自动识别（推荐）" },
             { value: "quick", label: "快速（直接拼接）" },
             { value: "precise", label: "精确（重新编码）" }
           ]
         }
       },
-      default_params: { mode: "quick" }
+      default_params: { mode: "auto" }
     },
     {
       module: "transcribe",
@@ -608,7 +615,7 @@
       desc: "先把多段素材合成一条，再转录、总结并挑切片。",
       builtin: true,
       steps: [
-        { module: "merge.run", params: { mode: "quick" } },
+        { module: "merge.run", params: { mode: "auto" } },
         { module: "transcribe", params: {} },
         { module: "summary.run", params: { role: "" } },
         { module: "clip.analyze", params: { kinds: "all" } }
@@ -1723,8 +1730,9 @@
           pushTaskStepJobs(p.steps, "p_demo_1", "示例下载任务");
           startPipe = { started: true, job_id: "j_mock_batch", mode_id: String(p.mode_id || ""), steps: p.steps };
         }
-        window.__wbLastTaskStart = { method: "download.start", mode_id: p.mode_id || "", steps: p.steps || [] };
+        window.__wbLastTaskStart = { method: "download.start", mode_id: p.mode_id || "", steps: p.steps || [], out_dir: p.out_dir || "" };
         var startOut = { count: (p.items || []).length, project_ids: ["p_demo_1"], job: { id: "j_mock_batch", type: "download.batch" } };
+        if (p.out_dir) startOut.out_dir = String(p.out_dir);
         if (startPipe) startOut.pipeline = startPipe;
         return ok(startOut);
       }
@@ -1740,8 +1748,9 @@
           pushTaskStepJobs(p.steps, "p_demo_3", "示例导入任务");
           importPipe = { started: true, projects: (p.paths || []).length, mode_id: String(p.mode_id || ""), steps: p.steps };
         }
-        window.__wbLastTaskStart = { method: "import.local", mode_id: p.mode_id || "", steps: p.steps || [] };
+        window.__wbLastTaskStart = { method: "import.local", mode_id: p.mode_id || "", steps: p.steps || [], out_dir: p.out_dir || "" };
         var importOut = { total: (p.paths || []).length, project_ids: ["p_demo_3"] };
+        if (p.out_dir) importOut.out_dir = String(p.out_dir);
         if (importPipe) importOut.pipeline = importPipe;
         return ok(importOut);
       }
@@ -2097,9 +2106,13 @@
         var mergePaths = Array.isArray(p.paths) ? p.paths : (pend ? (pend.segments || []).map(function (seg) { return seg.path; }) : []);
         if (!pend && !mergePaths.length) return fail("NOT_FOUND", "找不到待合并任务");
         if (mergePaths.length < 2) return fail("VALIDATION", "合并至少需要两段素材");
+        var confirmMode = String(p.mode || "auto");
+        var confirmOutDir = String(p.out_dir || "");
         TASK_PENDING = TASK_PENDING.filter(function (row) { return row.id !== pendId; });
         return ok({
           pending_id: pendId,
+          mode: confirmMode,
+          out_dir: confirmOutDir,
           job: { id: "j_mock_merge", type: "merge.run", status: "running", progress: 0, stage: "合并中" },
           started: true
         });
@@ -3019,11 +3032,14 @@
         // 与后端同语义：precise 已支持（P4-03），只有"片段不够"和"quick 但规格不一致"才是 CONFLICT。
         var pre = mergePreflight({ paths: p.paths, width: p.width, height: p.height, fps: p.fps });
         if (!pre.ok) return pre;
-        if (pre.data.count < 2 || (p.mode === "quick" && !pre.data.can_quick)) {
-          return fail("CONFLICT", p.mode === "quick" && !pre.data.can_quick
+        var reqMode = String(p.mode || "auto");
+        var hasBad = (pre.data.missing && pre.data.missing.length) || (pre.data.broken && pre.data.broken.length);
+        if (hasBad || pre.data.count < 2 || (reqMode === "quick" && !pre.data.can_quick)) {
+          return fail("CONFLICT", reqMode === "quick" && !pre.data.can_quick
             ? "规格不一致：帧率 / 高度"
             : "至少要两个可用片段才能拼接", JSON.stringify(pre.data.differences || []));
         }
+        var resolvedMode = reqMode === "auto" ? (pre.data.can_quick ? "quick" : "precise") : reqMode;
         var mergeId = "mg_mock_" + (MERGE_SEQ += 1);
         var outName = (p.out_name || "").trim() || pre.data.output.name;
         if (outName.slice(-4).toLowerCase() !== ".mp4") outName += ".mp4";
@@ -3032,7 +3048,7 @@
           type: "merge.run",
           status: "running",
           progress: 0,
-          payload: { merge_id: mergeId, paths: p.paths.slice(), mode: p.mode || "quick" },
+          payload: { merge_id: mergeId, paths: p.paths.slice(), mode: resolvedMode, requested_mode: reqMode },
           result: null,
           error_code: "",
           error_message: "",
@@ -3042,7 +3058,7 @@
         };
         MERGES.unshift({
           id: mergeId,
-          mode: p.mode || "quick",
+          mode: resolvedMode,
           status: "running",
           output_path: (p.out_dir || pre.data.output.dir) + "\\" + outName,
           created_at: mergeStamp()
@@ -3061,15 +3077,23 @@
             duration_ms: pre.data.total_ms,
             expected_ms: pre.data.total_ms,
             delta_ms: 0,
-            mode: row.mode,
-            mode_used: row.mode,
-            requested_mode: row.mode,
+            mode: resolvedMode,
+            mode_used: resolvedMode,
+            requested_mode: reqMode,
             fallback_used: false,
             note: "",
             count: pre.data.count
           };
         }, 400);
-        return ok({ job: MERGE_JOB, merge_id: mergeId, output: MERGES[0].output_path, name: outName, count: pre.data.count });
+        return ok({
+          job: MERGE_JOB,
+          merge_id: mergeId,
+          output: MERGES[0].output_path,
+          name: outName,
+          count: pre.data.count,
+          mode: resolvedMode,
+          requested_mode: reqMode
+        });
       }
       case "merge.reveal_output": {
         var mergeRow = null;

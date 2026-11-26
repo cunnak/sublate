@@ -46,14 +46,20 @@
     // 待合并片段清单：只存 path + 展示名，真正的合并由后端做。
     mergeSegments: [],
     mergeTitle: "",
-    mergeMode: "quick",
+    mergeMode: "auto",
     mergePendingId: "",
-    pendingMerges: []
+    pendingMerges: [],
+    mergePreflight: null,
+    mergePreflightBusy: false,
+    mergePreflightError: "",
+    mergePreflightReqId: 0,
+    outDir: ""
   };
 
   // render() 里建出来的宿主节点。页面没挂到 document 之前 getElementById 找不到，
   // 所以刷新区一律先认这里的引用，再退回 id。
-  var refs = { modeField: null, modeEditor: null, mergeCard: null, resultBox: null };
+  var refs = { modeField: null, modeEditor: null, mergeCard: null, resultBox: null, outDirInput: null, outDirReset: null };
+  var preflightTimer = null;
 
   function render() {
     var page = ui.h("section", { class: "page" });
@@ -95,6 +101,42 @@
     var modeField = ui.h("div", { class: "field", id: "newtask-mode-field" });
     var modeEditor = ui.h("div", { class: "nt-mode-editor", id: "newtask-mode-editor" });
 
+    var outDirInput = ui.h("input", {
+      class: "input",
+      id: "newtask-outdir",
+      readonly: "readonly",
+      value: state.outDir || "",
+      title: state.outDir || "",
+      placeholder: "留空沿用默认（导出跟随设置，合并落源目录 merge/）"
+    });
+    var outDirPickBtn = ui.h("button", {
+      class: "btn",
+      type: "button",
+      id: "newtask-outdir-pick",
+      text: "选择文件夹",
+      onclick: function () {
+        WB.rpc("fs.pick", { kind: "dir" }, { silent: true }).then(function (data) {
+          var picked = String((data && data.path) || "").trim();
+          if (!picked) return;
+          state.outDir = picked;
+          paintOutDir();
+        }).catch(function (err) {
+          ui.toast((err && err.message) || "选择文件夹失败", "error");
+        });
+      }
+    });
+    var outDirResetBtn = ui.h("button", {
+      class: "btn btn--ghost",
+      type: "button",
+      id: "newtask-outdir-reset",
+      text: "恢复默认",
+      disabled: state.outDir ? null : "disabled",
+      onclick: function () {
+        state.outDir = "";
+        paintOutDir();
+      }
+    });
+
     page.appendChild(
       ui.h("div", { class: "card" }, [
         ui.h("div", { class: "card__head" }, [ui.h("h3", { class: "card__title", text: "链接" })]),
@@ -119,6 +161,14 @@
             ]),
             modeField
           ]),
+          ui.h("div", { class: "field", id: "newtask-outdir-field" }, [
+            ui.h("label", { class: "field__label", for: "newtask-outdir", text: "输出文件夹" }),
+            ui.h("div", { class: "field__row" }, [outDirInput, outDirPickBtn, outDirResetBtn]),
+            ui.h("span", {
+              class: "field__help",
+              text: "仅作用于本次任务的合并成片与字幕/视频导出，不改变全局设置。"
+            })
+          ]),
           modeEditor
         ])
       ])
@@ -136,6 +186,8 @@
     refs.modeEditor = modeEditor;
     refs.mergeCard = mergeCardHost;
     refs.resultBox = resultBox;
+    refs.outDirInput = outDirInput;
+    refs.outDirReset = outDirResetBtn;
 
     paintResult(resultBox);
     refreshModeUI();
@@ -148,28 +200,59 @@
     return page;
   }
 
-  var offJobFinished = null;
+  function paintOutDir() {
+    var inputEl = refs.outDirInput || document.getElementById("newtask-outdir");
+    var resetEl = refs.outDirReset || document.getElementById("newtask-outdir-reset");
+    if (inputEl) {
+      inputEl.value = state.outDir || "";
+      inputEl.title = state.outDir || "";
+    }
+    if (resetEl) {
+      resetEl.disabled = !state.outDir;
+    }
+  }
+
+  var eventUnsubs = [];
+
+  function clearEventUnsubs() {
+    eventUnsubs.forEach(function (off) {
+      if (typeof off === "function") off();
+    });
+    eventUnsubs = [];
+  }
 
   function bindJobRefresh() {
-    if (offJobFinished) {
-      offJobFinished();
-      offJobFinished = null;
-    }
+    clearEventUnsubs();
     if (!WB.events || typeof WB.events.on !== "function") return;
-    offJobFinished = WB.events.on("job.finished", function (ev) {
+    eventUnsubs.push(WB.events.on("job.finished", function (ev) {
       var kind = String((ev && ((ev.job && ev.job.type) || ev.type)) || "");
       if (kind.indexOf("download") === 0) {
         loadRecent();
       }
-    });
+    }));
+    eventUnsubs.push(WB.events.on("task_mode.pending_merges", function (ev) {
+      applyPending(ev);
+      paintMergeCard();
+    }));
+    eventUnsubs.push(WB.events.on("task_mode.waiting_merge", function (ev) {
+      if (ev && ev.pending) {
+        applyPending({ items: [ev.pending] });
+        paintMergeCard();
+      }
+    }));
   }
 
   function destroy() {
-    if (offJobFinished) {
-      offJobFinished();
-      offJobFinished = null;
+    if (preflightTimer) {
+      clearTimeout(preflightTimer);
+      preflightTimer = null;
     }
-    refs.modeField = refs.modeEditor = refs.mergeCard = refs.resultBox = null;
+    clearEventUnsubs();
+    state.outDir = "";
+    state.mergePreflight = null;
+    state.mergePreflightBusy = false;
+    state.mergePreflightError = "";
+    refs.modeField = refs.modeEditor = refs.mergeCard = refs.resultBox = refs.outDirInput = refs.outDirReset = null;
   }
 
   // -------------------------------------------------------------- 处理模式（P2-01）
@@ -259,7 +342,18 @@
     state.mergeSegments = (first.segments || []).map(function (seg) {
       return { path: String(seg.path || ""), title: String(seg.title || seg.path || "") };
     }).filter(function (seg) { return seg.path; });
-    if (first.mode) state.mergeMode = String(first.mode);
+    state.mergeMode = first.mode ? String(first.mode) : "auto";
+    if (first.out_dir && !state.outDir) {
+      state.outDir = String(first.out_dir);
+      paintOutDir();
+    }
+    if (state.mergeSegments.length >= 2) {
+      refreshMergePreflight(true);
+    } else {
+      state.mergePreflight = null;
+      state.mergePreflightBusy = false;
+      state.mergePreflightError = "";
+    }
   }
 
   function loadModes() {
@@ -560,7 +654,7 @@
     var steps = cloneSteps(state.steps);
     var added = [];
     if (name === "merge.run") {
-      steps.unshift({ module: "merge.run", params: { mode: state.mergeMode || "quick" } });
+      steps.unshift({ module: "merge.run", params: { mode: state.mergeMode || "auto" } });
     } else {
       var insertAt = anchorIndex(steps);
       missingRequires(steps, name).forEach(function (dep) {
@@ -716,7 +810,131 @@
     segs[index] = segs[target];
     segs[target] = tmp;
     state.mergeSegments = segs;
+    refreshMergePreflight();
+  }
+
+  function refreshMergePreflight(immediate) {
+    if (preflightTimer) {
+      clearTimeout(preflightTimer);
+      preflightTimer = null;
+    }
+    var reqId = ++state.mergePreflightReqId;
+    if (state.mergeSegments.length < 2) {
+      state.mergePreflight = null;
+      state.mergePreflightBusy = false;
+      state.mergePreflightError = "";
+      paintMergeCard();
+      return;
+    }
+    state.mergePreflightBusy = true;
+    state.mergePreflightError = "";
     paintMergeCard();
+    var paths = state.mergeSegments.map(function (seg) { return seg.path; });
+    var run = function () {
+      preflightTimer = null;
+      WB.rpc("merge.preflight", { paths: paths }, { silent: true }).then(function (data) {
+        if (reqId !== state.mergePreflightReqId) return;
+        state.mergePreflightBusy = false;
+        state.mergePreflightError = "";
+        state.mergePreflight = data || null;
+        paintMergeCard();
+      }).catch(function (err) {
+        if (reqId !== state.mergePreflightReqId) return;
+        state.mergePreflightBusy = false;
+        state.mergePreflight = null;
+        state.mergePreflightError = (err && err.message) || "预检失败";
+        paintMergeCard();
+      });
+    };
+    if (immediate) {
+      run();
+    } else {
+      preflightTimer = setTimeout(run, 200);
+    }
+  }
+
+  function evaluateMergePreflight() {
+    if (state.mergeSegments.length < 2) {
+      return { node: null, blocked: true };
+    }
+    if (state.mergePreflightBusy) {
+      return {
+        node: ui.h("div", { class: "nt-merge__preflight", id: "newtask-merge-preflight", text: "正在检测片段规格…" }),
+        blocked: false
+      };
+    }
+    if (state.mergePreflightError) {
+      return {
+        node: ui.h("div", {
+          class: "nt-merge__preflight nt-merge__preflight--warn",
+          id: "newtask-merge-preflight",
+          text: state.mergePreflightError
+        }),
+        blocked: false
+      };
+    }
+    var pf = state.mergePreflight;
+    if (!pf) {
+      return { node: null, blocked: false };
+    }
+    var missingLen = (pf.missing && pf.missing.length) || 0;
+    var brokenLen = (pf.broken && pf.broken.length) || 0;
+    var badCount = missingLen + brokenLen;
+    if (badCount > 0) {
+      return {
+        node: ui.h("div", {
+          class: "nt-merge__preflight nt-merge__preflight--warn",
+          id: "newtask-merge-preflight",
+          text: "有 " + badCount + " 个文件缺失或读不出视频流，请先移出列表"
+        }),
+        blocked: true
+      };
+    }
+    var mode = state.mergeMode || "auto";
+    var diffText = (pf.differences || []).map(function (d) { return d.label; }).join("、");
+    var modeForEst = mode === "auto" ? (pf.can_quick ? "quick" : "precise") : mode;
+    var est = pf.estimate && (modeForEst === "quick" ? pf.estimate.quick : pf.estimate.precise);
+    var estText = est ? ("，预计 " + est.size_text + " · " + est.seconds_text) : "";
+    if (mode === "auto") {
+      return {
+        node: ui.h("div", {
+          class: "nt-merge__preflight",
+          id: "newtask-merge-preflight",
+          text: pf.can_quick
+            ? ("参数一致，将自动快速拼接" + estText)
+            : ("规格不一致（" + (diffText || "参数不同") + "），将自动精确重编码" + estText)
+        }),
+        blocked: false
+      };
+    }
+    if (mode === "quick") {
+      if (pf.can_quick) {
+        return {
+          node: ui.h("div", {
+            class: "nt-merge__preflight",
+            id: "newtask-merge-preflight",
+            text: "参数一致，将快速拼接" + estText
+          }),
+          blocked: false
+        };
+      }
+      return {
+        node: ui.h("div", {
+          class: "nt-merge__preflight nt-merge__preflight--warn",
+          id: "newtask-merge-preflight",
+          text: "规格不一致（" + (diffText || "参数不同") + "），无法快速拼接，请改选「自动识别」或「精确重编码」"
+        }),
+        blocked: true
+      };
+    }
+    return {
+      node: ui.h("div", {
+        class: "nt-merge__preflight",
+        id: "newtask-merge-preflight",
+        text: "将强制精确重编码" + estText
+      }),
+      blocked: false
+    };
   }
 
   function paintMergeCard() {
@@ -741,19 +959,14 @@
     });
     titleInput.addEventListener("input", function () { state.mergeTitle = titleInput.value; });
 
+    var curMode = state.mergeMode || "auto";
     var modeSel = ui.h("select", { class: "select", id: "newtask-merge-mode" }, [
-      ui.h("option", { value: "quick", text: "快速拼接", selected: state.mergeMode === "precise" ? null : "selected" }),
-      ui.h("option", { value: "precise", text: "精确重编码", selected: state.mergeMode === "precise" ? "selected" : null })
-    ]);
-    modeSel.addEventListener("change", function () {
-      state.mergeMode = modeSel.value;
-      if (isMerge) {
-        step1.params = step1.params || {};
-        step1.params.mode = modeSel.value;
-        state.modeDirty = true;
-        paintModeEditor();
-      }
-    });
+      { value: "auto", text: "自动识别" },
+      { value: "quick", text: "快速拼接" },
+      { value: "precise", text: "精确重编码" }
+    ].map(function (opt) {
+      return ui.h("option", { value: opt.value, text: opt.text, selected: curMode === opt.value ? "selected" : null });
+    }));
 
     var tools = ui.h("div", { class: "row", style: "gap:8px;align-items:center" }, [
       ui.h("button", {
@@ -766,8 +979,12 @@
             var picked = (data && data.path) || "";
             if (!picked) return;
             var count = addMergePaths(String(picked).split("|"));
-            paintMergeCard();
-            if (count) ui.toast("已加入待合并片段：" + count + " 段", "info");
+            if (count) {
+              refreshMergePreflight();
+              ui.toast("已加入待合并片段：" + count + " 段", "info");
+            } else {
+              paintMergeCard();
+            }
           }).catch(function (err) {
             ui.toast((err && err.message) || "选择文件失败", "error");
           });
@@ -777,16 +994,22 @@
       modeSel
     ]);
 
+    var pfItems = (state.mergePreflight && state.mergePreflight.items) || [];
     var list = ui.h("div", { class: "nt-merge__list" });
     state.mergeSegments.forEach(function (seg, index) {
+      var pfItem = pfItems[index];
+      var nameChildren = [ui.h("span", { class: "truncate", text: seg.title || seg.path, title: seg.path })];
+      if (pfItem && pfItem.ok === false) {
+        nameChildren.push(ui.h("span", { class: "pill pill--warn", text: pfItem.error || "不可用" }));
+      }
       list.appendChild(ui.h("div", { class: "nt-merge__row" }, [
         ui.h("span", { class: "nt-merge__no", text: String(index + 1) }),
-        ui.h("span", { class: "truncate", text: seg.title || seg.path, title: seg.path }),
+        ui.h("div", { class: "nt-merge__name" }, nameChildren),
         ui.h("button", { class: "btn btn--ghost", type: "button", text: "上移", disabled: index ? null : "disabled", onclick: function () { moveSegment(index, -1); } }),
         ui.h("button", { class: "btn btn--ghost", type: "button", text: "下移", disabled: index < state.mergeSegments.length - 1 ? null : "disabled", onclick: function () { moveSegment(index, 1); } }),
         ui.h("button", { class: "btn btn--ghost", type: "button", text: "移除", onclick: function () {
           state.mergeSegments.splice(index, 1);
-          paintMergeCard();
+          refreshMergePreflight();
         } })
       ]));
     });
@@ -794,36 +1017,89 @@
       list.appendChild(ui.h("p", { class: "field__help", text: "还没有片段。点「添加本地片段」挑几段视频，或在上面导入/下载后回到这里确认。" }));
     }
 
+    var pfState = evaluateMergePreflight();
+    var pfNode = pfState.node;
     var confirmBtn = ui.h("button", {
       class: "btn btn--primary",
       type: "button",
       id: "newtask-merge-confirm",
       text: "开始合并并执行后续任务（" + state.mergeSegments.length + " 段）",
-      disabled: state.mergeSegments.length >= 2 ? null : "disabled",
+      disabled: (state.mergeSegments.length >= 2 && !pfState.blocked) ? null : "disabled",
       onclick: confirmMerge
     });
+    var confirmRow = ui.h("div", { class: "row" }, [confirmBtn]);
+
+    modeSel.addEventListener("change", function () {
+      state.mergeMode = modeSel.value;
+      if (isMerge) {
+        step1.params = step1.params || {};
+        step1.params.mode = modeSel.value;
+        state.modeDirty = true;
+        paintModeEditor();
+      }
+      var nextState = evaluateMergePreflight();
+      var oldPf = pfNode || document.getElementById("newtask-merge-preflight");
+      if (oldPf && oldPf.parentNode) {
+        if (nextState.node) {
+          oldPf.parentNode.replaceChild(nextState.node, oldPf);
+          pfNode = nextState.node;
+        } else {
+          oldPf.parentNode.removeChild(oldPf);
+          pfNode = null;
+        }
+      } else if (nextState.node && confirmRow && confirmRow.parentNode) {
+        confirmRow.parentNode.insertBefore(nextState.node, confirmRow);
+        pfNode = nextState.node;
+      }
+      confirmBtn.disabled = state.mergeSegments.length < 2 || nextState.blocked;
+    });
+
+    var bodyChildren = [tools, list];
+    if (pfNode) bodyChildren.push(pfNode);
+    bodyChildren.push(confirmRow);
 
     host.appendChild(ui.h("div", { class: "card" }, [
       head,
-      ui.h("div", { class: "card__body col", style: "gap:12px" }, [tools, list, ui.h("div", { class: "row" }, [confirmBtn])])
+      ui.h("div", { class: "card__body col", style: "gap:12px" }, bodyChildren)
     ]));
   }
 
   function confirmMerge() {
     if (state.mergeSegments.length < 2) return;
-    var post = state.steps.filter(function (step) { return step.module !== "merge.run"; });
-    WB.rpc("task_mode.confirm_merge", {
+    var mergeIdx = -1;
+    for (var si = 0; si < state.steps.length; si++) {
+      if (state.steps[si] && state.steps[si].module === "merge.run") {
+        mergeIdx = si;
+        break;
+      }
+    }
+    var post = mergeIdx >= 0 ? state.steps.slice(mergeIdx + 1) : [];
+    var payload = {
       pending_id: state.mergePendingId || "",
       paths: state.mergeSegments.map(function (seg) { return seg.path; }),
-      mode: state.mergeMode || "quick",
-      title: state.mergeTitle || "",
-      post_steps: cloneSteps(post)
-    }, { silent: true }).then(function (data) {
+      mode: state.mergeMode || "auto",
+      title: state.mergeTitle || ""
+    };
+    if (!state.mergePendingId || post.length) {
+      payload.post_steps = cloneSteps(post);
+    }
+    if (state.outDir) {
+      payload.out_dir = state.outDir;
+    }
+    WB.rpc("task_mode.confirm_merge", payload, { silent: true }).then(function (data) {
       var jobId = (data && data.job && data.job.id) || "";
+      if (preflightTimer) {
+        clearTimeout(preflightTimer);
+        preflightTimer = null;
+      }
+      state.mergePreflightReqId += 1;
       state.mergeSegments = [];
       state.mergeTitle = "";
       state.mergePendingId = "";
       state.pendingMerges = [];
+      state.mergePreflight = null;
+      state.mergePreflightBusy = false;
+      state.mergePreflightError = "";
       paintMergeCard();
       ui.toast("已开始合并" + (jobId ? "：" + jobId : "") + "，完成后会自动执行后续模块", "success");
     }).catch(function (err) {
@@ -1156,6 +1432,9 @@
       payload.mode_id = state.modeId;
       payload.steps = cloneSteps(state.steps);
     }
+    if (state.outDir) {
+      payload.out_dir = state.outDir;
+    }
     WB.rpc("download.start", payload, { silent: true })
       .then(function (data) {
         state.busy = false;
@@ -1186,14 +1465,21 @@
         var step1 = state.steps[0];
         if (step1 && step1.module === "merge.run") {
           var count = addMergePaths(paths);
-          paintMergeCard();
-          if (count) ui.toast("已加入待合并片段：" + count + " 段，确认后开始合并", "info");
+          if (count) {
+            refreshMergePreflight();
+            ui.toast("已加入待合并片段：" + count + " 段，确认后开始合并", "info");
+          } else {
+            paintMergeCard();
+          }
           return null;
         }
         var payload = { paths: paths, recursive: true };
         if (state.steps.length) {
           payload.mode_id = state.modeId;
           payload.steps = cloneSteps(state.steps);
+        }
+        if (state.outDir) {
+          payload.out_dir = state.outDir;
         }
         return WB.rpc("import.local", payload, { silent: true });
       })

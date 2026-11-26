@@ -193,7 +193,13 @@
         { path: "subtitle.optimize", label: "允许 AI 优化字幕", type: "switch", help: "关掉后字幕编辑器不显示「AI 优化」。" },
         { path: "subtitle.translate.target", label: "默认目标语言", type: "select", options: [["auto", "自动（中文→英文，其余→中文）"], ["zh", "中文"], ["en", "英文"], ["ja", "日文"]] },
         { path: "subtitle.translate.layout", label: "双语版式", type: "select", options: [["original_top", "原文在上"], ["translated_top", "译文在上"], ["original_only", "仅原文"], ["translated_only", "仅译文"]] },
-        { path: "subtitle.translate.bilingual", label: "生成双语 ASS", type: "switch", help: "关掉就只出单语 SRT。" }
+        { path: "subtitle.translate.bilingual", label: "生成双语 ASS", type: "switch", help: "关掉就只出单语 SRT。" },
+        {
+          path: "subtitle.concurrency",
+          label: "AI 批处理并发数",
+          type: "number",
+          help: "1–8，字幕优化与翻译共用。触发接口限流（429）时会自动降速退避。"
+        }
       ]
     },
     {

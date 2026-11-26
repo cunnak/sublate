@@ -520,6 +520,11 @@ select,
   border-color: var(--ember);
 }
 
+.pill--warn {
+  color: var(--danger);
+  border-color: var(--danger);
+}
+
 .mono {
   font-family: var(--mono);
 }
@@ -1464,6 +1469,32 @@ select,
 
 .nt-merge__row .truncate {
   min-width: 0;
+}
+
+.nt-merge__name {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-2);
+  min-width: 0;
+}
+
+.nt-merge__name .pill {
+  flex-shrink: 0;
+}
+
+.nt-merge__preflight {
+  padding: 6px var(--gap-3);
+  border-radius: var(--radius-sm);
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  color: var(--text-2);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.nt-merge__preflight--warn {
+  border-color: var(--danger);
+  color: var(--danger);
 }
 
 /* 资产表里那一列是绝对路径：不给它上限，长路径会把整行撑出容器。 */
