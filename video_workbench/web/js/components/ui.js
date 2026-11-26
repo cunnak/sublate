@@ -658,4 +658,171 @@
   ui.statusClass = function (status) {
     return (STATUS[status] || {}).cls || "";
   };
+
+  // ---------------------------------------------------------------- 长任务轮询
+  //
+  // 统一所有页面（subtitles / clips 等）的任务跟踪策略：
+  // 前 12 分钟密集跟随，超时后转 3 秒慢速跟随，直到 ~2h40m 才温和脱手为
+  // "后台仍在运行"（不当成失败），同时挂 job.any 事件兜底，避免长任务假死报错。
+  var POLL_MS = 800;
+  var SLOW_MS = 3000;
+  var POLL_LIMIT = 900;
+  var HARD_LIMIT = 3600;
+
+  function pollDelay(attempts, fastMs) {
+    return attempts > POLL_LIMIT ? SLOW_MS : (Number(fastMs) || POLL_MS);
+  }
+
+  function pollGaveUp(attempts) {
+    return attempts > HARD_LIMIT;
+  }
+
+  function pollElapsedMinutes(attempts, fastMs) {
+    var f = Number(fastMs) || POLL_MS;
+    var fastCount = Math.min(attempts, POLL_LIMIT);
+    var slowCount = Math.max(0, attempts - POLL_LIMIT);
+    return Math.max(1, Math.round((fastCount * f + slowCount * SLOW_MS) / 60000));
+  }
+
+  function watchJob(jobId, opts) {
+    var o = opts || {};
+    var fastMs = Number(o.fastMs) || POLL_MS;
+    var maxRpcErrors = Number(o.maxRpcErrors) || 3;
+    var attempts = 0;
+    var rpcErrors = 0;
+    var stopped = false;
+    var settled = false;
+    var timer = null;
+    var offEvent = null;
+
+    function alive() {
+      return typeof o.isAlive !== "function" || !!o.isAlive();
+    }
+
+    function cleanup() {
+      stopped = true;
+      if (timer) {
+        window.clearTimeout(timer);
+        timer = null;
+      }
+      if (offEvent) {
+        try { offEvent(); } catch (_err) { /* ignore */ }
+        offEvent = null;
+      }
+    }
+
+    function finish(status, job) {
+      if (settled || stopped) return;
+      settled = true;
+      cleanup();
+      if (alive() && typeof o.onSettled === "function") {
+        o.onSettled(status, job || {});
+      }
+    }
+
+    if (typeof WB.on === "function") {
+      offEvent = WB.on("job.any", function (payload) {
+        if (stopped || settled) return;
+        if (!alive()) {
+          cleanup();
+          return;
+        }
+        if (!payload || String(payload.id || "") !== String(jobId)) return;
+        var st = String(payload.status || "");
+        if (st !== "succeeded" && st !== "failed" && st !== "canceled") return;
+        var candidate = payload.job || payload;
+        if (st === "succeeded" && !candidate.result) {
+          WB.rpc("job.get", { id: jobId }, { silent: true })
+            .then(function (data) {
+              var full = (data && data.job) || data || candidate;
+              finish(st, full);
+            })
+            .catch(function () {
+              finish(st, candidate);
+            });
+          return;
+        }
+        finish(st, candidate);
+      });
+    }
+
+    function tick() {
+      if (stopped || settled) return;
+      if (!alive()) {
+        cleanup();
+        return;
+      }
+      attempts += 1;
+      WB.rpc("job.get", { id: jobId }, { silent: true })
+        .then(function (data) {
+          if (stopped || settled) return;
+          if (!alive()) {
+            cleanup();
+            return;
+          }
+          rpcErrors = 0;
+          var job = (data && data.job) || data || {};
+          var st = String(job.status || "");
+          if (st === "succeeded" || st === "failed" || st === "canceled") {
+            finish(st, job);
+            return;
+          }
+          if (pollGaveUp(attempts)) {
+            if (timer) {
+              window.clearTimeout(timer);
+              timer = null;
+            }
+            if (typeof o.onDetached === "function") {
+              o.onDetached(job, {
+                attempts: attempts,
+                elapsedMin: pollElapsedMinutes(attempts, fastMs)
+              });
+            }
+            return;
+          }
+          if (typeof o.onProgress === "function") {
+            o.onProgress(job, {
+              attempts: attempts,
+              slow: attempts > POLL_LIMIT,
+              elapsedMin: pollElapsedMinutes(attempts, fastMs)
+            });
+          }
+          timer = window.setTimeout(tick, pollDelay(attempts, fastMs));
+        })
+        .catch(function (err) {
+          if (stopped || settled) return;
+          if (!alive()) {
+            cleanup();
+            return;
+          }
+          rpcErrors += 1;
+          if (rpcErrors < maxRpcErrors) {
+            timer = window.setTimeout(tick, Math.max(1200, pollDelay(attempts, fastMs)));
+            return;
+          }
+          cleanup();
+          if (typeof o.onError === "function") {
+            o.onError(err);
+          }
+        });
+    }
+
+    if (Number(o.initialDelayMs) > 0) {
+      timer = window.setTimeout(tick, Number(o.initialDelayMs));
+    } else {
+      tick();
+    }
+    return { stop: cleanup };
+  }
+
+  WB.poll = {
+    fast: POLL_MS,
+    slow: SLOW_MS,
+    limit: POLL_LIMIT,
+    hard: HARD_LIMIT,
+    delay: pollDelay,
+    gaveUp: pollGaveUp,
+    elapsedMinutes: pollElapsedMinutes,
+    watchJob: watchJob
+  };
 })();

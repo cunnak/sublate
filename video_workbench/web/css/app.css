@@ -1537,6 +1537,7 @@ select,
   gap: var(--gap-2);
   padding: var(--gap-3);
   min-height: 0;
+  overflow: hidden;
 }
 
 .sub-stage__video {
@@ -1544,6 +1545,8 @@ select,
   border-radius: var(--radius-sm);
   overflow: hidden;
   aspect-ratio: 16 / 9;
+  flex: 1 1 auto;
+  min-height: 0;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1561,6 +1564,7 @@ select,
   justify-content: space-between;
   align-items: center;
   font-size: 12px;
+  flex-shrink: 0;
 }
 
 .wave {
@@ -1569,6 +1573,7 @@ select,
   border-radius: var(--radius-sm);
   background: var(--panel-2);
   padding: 4px 0 0;
+  flex-shrink: 0;
 }
 
 .wave__canvas {
@@ -1768,12 +1773,15 @@ select,
    又必须和列表同时可见——否则用户没法对着原文判断改动该不该接受。 */
 
 .sub-opt {
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
   border: 1px solid var(--line);
   background: var(--panel-2);
   border-radius: var(--radius-sm);
   padding: var(--gap-3) var(--gap-4);
-  max-height: 38vh;
-  overflow: auto;
+  max-height: 36vh;
+  overflow: hidden;
 }
 
 .sub-opt[hidden] { display: none; }
@@ -1783,6 +1791,7 @@ select,
   align-items: baseline;
   gap: var(--gap-3);
   margin-bottom: var(--gap-3);
+  flex-shrink: 0;
 }
 
 .sub-opt__list {
@@ -1792,6 +1801,9 @@ select,
   border-top: 1px solid var(--line-s);
   border-bottom: 1px solid var(--line-s);
   padding: var(--gap-2) 0;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
 }
 
 .sub-opt__row {
@@ -1805,16 +1817,25 @@ select,
 
 .sub-opt__row:hover { background: var(--hover-wash); }
 
-.sub-opt__time { color: var(--muted); font-size: 11px; }
+.sub-opt__time { color: var(--muted); font-size: 12px; }
 .sub-opt__before { color: var(--muted); text-decoration: line-through; overflow-wrap: anywhere; }
 .sub-opt__arrow { color: var(--dim); text-align: center; }
 .sub-opt__after { color: var(--text); overflow-wrap: anywhere; }
 
 .sub-opt__bar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--gap-2);
   margin-top: var(--gap-3);
+  flex-shrink: 0;
+}
+
+.sub-opt__pager {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--gap-2);
+  color: var(--muted);
 }
 
 /* P2-05 翻译面板：一行一段，原文只读、译文可改。

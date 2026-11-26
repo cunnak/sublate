@@ -112,7 +112,7 @@
       vad: true,
       word_timestamps: true
     },
-    subtitle: { default_style: "default", optimize: true, concurrency: 3, translate: { target: "auto", layout: "original_top", bilingual: true, glossary: [] } },
+    subtitle: { default_style: "default", optimize: true, optimize_auto_apply: false, concurrency: 3, translate: { target: "auto", layout: "original_top", bilingual: true, glossary: [] } },
     clip: {
       highlight_min_seconds: 15,
       highlight_max_seconds: 90,
@@ -731,6 +731,7 @@
 
   var OPT_JOB = { id: "j_mock_opt", type: "subtitle.optimize", status: "succeeded", progress: 1,
                   stage: "已完成", result: { changes: [], failed: [], model: "deepseek-chat" } };
+  var OPT_PENDING = {}; // project_id -> { job_id, model, changes, failed, applied_at, dismissed_at }
 
   // 导出任务：mock 里永远"已完成"，产物是一份编出来的视频路径
   var EXPO_JOB = { id: "j_mock_export", type: "video.export", status: "succeeded", progress: 1,
@@ -1519,6 +1520,31 @@
         status: TRANS[projectId].status || "draft"
       });
     }
+    var pend = OPT_PENDING[projectId];
+    var pendingOptimize = null;
+    if (pend && !pend.applied_at && !pend.dismissed_at && Array.isArray(pend.changes) && pend.changes.length) {
+      var segMap = {};
+      segments.forEach(function (s) { segMap[String(s.id)] = String(s.text || "").trim(); });
+      var applicable = 0;
+      pend.changes.forEach(function (c) {
+        var sid = String(c.id || "");
+        if (!(sid in segMap)) return;
+        var before = String(c.before || "").trim();
+        if (!before || segMap[sid] === before) applicable += 1;
+      });
+      if (applicable > 0) {
+        pendingOptimize = {
+          job_id: pend.job_id,
+          model: pend.model || "deepseek-chat",
+          changed: pend.changes.length,
+          applicable: applicable,
+          stale: pend.changes.length - applicable,
+          failed: pend.failed || [],
+          failed_count: (pend.failed || []).length,
+          finished_at: "2026-10-29T21:55:00"
+        };
+      }
+    }
     return {
       project_id: projectId || "",
       title: project ? project.title : "",
@@ -1527,6 +1553,7 @@
       model: "large-v3-turbo",
       segments: clone(segments),
       translations: translations,
+      pending_optimize: pendingOptimize,
       qc: subtitleQc(segments),
       stats: subtitleStats(segments)
     };
@@ -1814,44 +1841,96 @@
       }
       case "subtitle.optimize": {
         var segs0 = clone(SUBTITLES[p.project_id] || []);
+        var changes0 = segs0.map(function (seg) {
+          var text = String(seg.text || "");
+          var next = text.replace(/^(嗯|啊|那个|然后)/, "").trim();
+          if (!next) return null;
+          if (!/[。！？，]$/.test(next)) next += "。";
+          if (next === text) return null;
+          return { id: seg.id, start_ms: seg.start_ms, end_ms: seg.end_ms, before: text, after: next, kind: "text" };
+        }).filter(Boolean);
+        var autoApply = (typeof p.auto_apply === "boolean")
+          ? p.auto_apply
+          : !!(SETTINGS.subtitle && SETTINGS.subtitle.optimize_auto_apply);
         OPT_JOB.status = "succeeded";
         OPT_JOB.result = {
           model: "deepseek-chat",
           segments: segs0.length,
           batches: 1,
           failed: [],
-          changes: segs0.map(function (seg) {
-            var text = String(seg.text || "");
-            var next = text.replace(/^(嗯|啊|那个|然后)/, "").trim();
-            if (!next) return null;
-            if (!/[。！？，]$/.test(next)) next += "。";
-            if (next === text) return null;
-            return { id: seg.id, start_ms: seg.start_ms, end_ms: seg.end_ms, before: text, after: next, kind: "text" };
-          }).filter(Boolean)
+          changes: changes0,
+          changed: changes0.length
         };
-        OPT_JOB.result.changed = OPT_JOB.result.changes.length;
+        if (autoApply && changes0.length) {
+          var byId0 = {};
+          changes0.forEach(function (c) { byId0[c.id] = c; });
+          SUBTITLES[p.project_id] = segs0.map(function (seg) {
+            return byId0[seg.id] ? Object.assign({}, seg, { text: byId0[seg.id].after }) : seg;
+          });
+          OPT_JOB.result.auto_applied = true;
+          OPT_JOB.result.applied = changes0.length;
+          OPT_JOB.result.applied_at = "2026-10-29T22:00:00";
+          OPT_JOB.result.snapshot = "transcript.prev.json";
+          delete OPT_PENDING[p.project_id];
+        } else {
+          OPT_PENDING[p.project_id] = {
+            job_id: OPT_JOB.id,
+            model: "deepseek-chat",
+            changes: clone(changes0),
+            failed: []
+          };
+        }
         return ok({ job: OPT_JOB, segments: segs0.length, model: "deepseek-chat" });
       }
       case "subtitle.optimize.apply": {
         var list = clone(SUBTITLES[p.project_id] || []);
+        var rawChanges = (p.changes && p.changes.length)
+          ? p.changes
+          : ((OPT_PENDING[p.project_id] && OPT_PENDING[p.project_id].changes) || OPT_JOB.result && OPT_JOB.result.changes || []);
+        var skippedStale = 0;
+        var effectiveChanges = rawChanges;
+        if (p.skip_stale) {
+          var curMap = {};
+          list.forEach(function (s) { curMap[String(s.id)] = String(s.text || "").trim(); });
+          effectiveChanges = rawChanges.filter(function (c) {
+            var sid = String(c.id || "");
+            var before = String(c.before || "").trim();
+            return (sid in curMap) && (!before || curMap[sid] === before);
+          });
+          skippedStale = rawChanges.length - effectiveChanges.length;
+        }
+        var pickedIds = Array.isArray(p.accepted_ids) && p.accepted_ids.length ? p.accepted_ids : null;
         var picked = {};
-        (p.accepted_ids || []).forEach(function (id) { picked[id] = true; });
+        if (pickedIds) pickedIds.forEach(function (id) { picked[id] = true; });
         var byId = {};
-        (p.changes || []).forEach(function (c) { byId[c.id] = c; });
+        effectiveChanges.forEach(function (c) { byId[c.id] = c; });
         var kept = [];
+        var appliedCount = 0;
         list.forEach(function (seg) {
-          var change = picked[seg.id] ? byId[seg.id] : null;
+          var allowed = !pickedIds || picked[seg.id];
+          var change = allowed ? byId[seg.id] : null;
           if (!change) { kept.push(seg); return; }
           if (change.after === "") {
+            appliedCount += 1;
             if (kept.length) kept[kept.length - 1].end_ms = seg.end_ms;
             return;
           }
+          if (change.after !== seg.text) appliedCount += 1;
           kept.push(Object.assign({}, seg, { text: change.after }));
         });
         SUBTITLES[p.project_id] = kept;
-        return ok({ project_id: p.project_id, applied: (p.accepted_ids || []).length,
-                    segments: kept, qc: subtitleQc(kept), stats: subtitleStats(kept),
-                    snapshot: "transcript.prev.json" });
+        if (OPT_PENDING[p.project_id] && (!p.job_id || OPT_PENDING[p.project_id].job_id === p.job_id)) {
+          OPT_PENDING[p.project_id].applied_at = "2026-10-29T22:00:00";
+        }
+        return ok({ project_id: p.project_id, applied: appliedCount, skipped_stale: skippedStale,
+                    job_id: p.job_id || "", segments: kept, qc: subtitleQc(kept),
+                    stats: subtitleStats(kept), snapshot: appliedCount ? "transcript.prev.json" : "" });
+      }
+      case "subtitle.optimize.dismiss": {
+        if (OPT_PENDING[p.project_id] && (!p.job_id || OPT_PENDING[p.project_id].job_id === p.job_id)) {
+          OPT_PENDING[p.project_id].dismissed_at = "2026-10-29T22:01:00";
+        }
+        return ok({ project_id: p.project_id || "", job_id: p.job_id || "", dismissed_at: "2026-10-29T22:01:00" });
       }
       case "subtitle.rollback": {
         var back = clone(SUBTITLES[p.id] || []);

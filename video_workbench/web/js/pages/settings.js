@@ -191,6 +191,12 @@
       hint: "AI 优化补标点、机器翻译出双语。译文永远是草稿——要在字幕编辑器里逐条确认才会写进文件。",
       fields: [
         { path: "subtitle.optimize", label: "允许 AI 优化字幕", type: "switch", help: "关掉后字幕编辑器不显示「AI 优化」。" },
+        {
+          path: "subtitle.optimize_auto_apply",
+          label: "优化完成后自动应用",
+          type: "switch",
+          help: "开启后字幕页跑完自动生效并留快照（可随时「回滚优化」）；关着则先看摘要再应用。"
+        },
         { path: "subtitle.translate.target", label: "默认目标语言", type: "select", options: [["auto", "自动（中文→英文，其余→中文）"], ["zh", "中文"], ["en", "英文"], ["ja", "日文"]] },
         { path: "subtitle.translate.layout", label: "双语版式", type: "select", options: [["original_top", "原文在上"], ["translated_top", "译文在上"], ["original_only", "仅原文"], ["translated_only", "仅译文"]] },
         { path: "subtitle.translate.bilingual", label: "生成双语 ASS", type: "switch", help: "关掉就只出单语 SRT。" },

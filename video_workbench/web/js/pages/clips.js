@@ -191,7 +191,7 @@
       if (!els.root || !els.root.isConnected || state.projectId !== pid) return;
       var hit = active && active[0];
       if (!hit) return;
-      if (state.jobId === hit.id && state.busy && pollTimer) return;
+      if (state.jobId === hit.id && state.busy && pollers.analyze) return;
       state.busy = true;
       state.jobId = hit.id;
       state.note = hit.stage ? "生成中：" + hit.stage : "生成中…";
@@ -225,59 +225,84 @@
       });
   }
 
-  // 计时器提到模块作用域：留在函数里时，页面被销毁后没有任何人能清掉它，
-  // 它会一直每 800ms 打一次 job.get，并在 600 次之后往已卸载的 DOM 上写错误。
-  var pollTimer = null;
+  // 计时器与长轮询句柄统一挂在模块作用域：离开或切页时全部回收，
+  // 防止轮询继续问后端并往已卸载的 DOM 写状态。
+  var pollers = {};
+  var batchPollTimer = null;
+
+  function isClipsAlive(pid) {
+    return !!(els.root && els.root.isConnected && (!pid || state.projectId === pid));
+  }
+
+  function stopPoller(key) {
+    if (pollers[key]) {
+      pollers[key].stop();
+      delete pollers[key];
+    }
+  }
 
   function stopPolling() {
-    if (pollTimer) {
-      clearInterval(pollTimer);
-      pollTimer = null;
+    stopPoller("analyze");
+  }
+
+  function stopAllPollers() {
+    Object.keys(pollers).forEach(function (k) { stopPoller(k); });
+    if (batchPollTimer) {
+      window.clearTimeout(batchPollTimer);
+      batchPollTimer = null;
     }
   }
 
   function pollJob(jobId) {
-    var tries = 0;
-    stopPolling();
-    pollTimer = setInterval(function () {
-      tries += 1;
-      WB.rpc("job.get", { id: jobId }, { silent: true }).then(function (job) {
-        if (!pollTimer || state.jobId !== jobId) return;
-        if (!job) return;
+    var pid = state.projectId;
+    stopPoller("analyze");
+    pollers.analyze = WB.poll.watchJob(jobId, {
+      fastMs: 800,
+      initialDelayMs: 800,
+      isAlive: function () { return isClipsAlive(pid) && state.jobId === jobId; },
+      onProgress: function (job, meta) {
         state.note = job.stage ? "生成中：" + job.stage : "生成中…";
         if (job.progress) state.note += " " + Math.round(job.progress * 100) + "%";
+        if (meta && meta.slow) state.note += " · 已跑 " + meta.elapsedMin + " 分钟";
         renderNote();
-        if (job.status === "succeeded" || job.status === "failed" || job.status === "canceled") {
-          stopPolling();
-          state.jobId = "";
-          state.busy = false;
-          if (job.status === "succeeded") {
-            // P6-01：精析有没有跑、改了几条，得在这里说清楚。
-            // 不然"候选已更新"和"精析跑了但一条没改"在界面上长得一模一样。
-            var res = job.result || {};
-            var note = res.notes && res.notes.length ? String(res.notes[0]) : "";
-            if (res.refined) {
-              state.note = "候选已更新（画面精析改了 " + res.refined + " 条）";
-            } else {
-              state.note = note || "候选已更新";
-            }
-            load();
-          } else {
-            state.note = "";
-            state.error = job.error_message || "生成失败";
-            render();
-          }
-        }
-      });
-      if (tries > 600) {
-        stopPolling();
+      },
+      onDetached: function (_job, meta) {
+        state.busy = false;
+        state.jobId = "";
+        state.note = "任务仍在后台跑（已跑约 " + ((meta && meta.elapsedMin) || 1) +
+          " 分钟，去任务中心看进度），这里不再等";
+        renderNote();
+        renderActions();
+      },
+      onError: function (err) {
         state.busy = false;
         state.jobId = "";
         state.note = "";
-        state.error = "等太久了，看看状态栏里的任务是不是卡住了";
+        state.error = (err && err.message) || "查不到任务状态";
         render();
+      },
+      onSettled: function (status, job) {
+        delete pollers.analyze;
+        state.jobId = "";
+        state.busy = false;
+        if (status === "succeeded") {
+          // P6-01：精析有没有跑、改了几条，得在这里说清楚。
+          // 不然"候选已更新"和"精析跑了但一条没改"在界面上长得一模一样。
+          var res = (job && job.result) || {};
+          var note = res.notes && res.notes.length ? String(res.notes[0]) : "";
+          if (res.refined) {
+            state.note = "候选已更新（画面精析改了 " + res.refined + " 条）";
+          } else {
+            state.note = note || "候选已更新";
+          }
+          load();
+        } else {
+          state.note = "";
+          state.error = (job && job.error_message) || (status === "canceled" ? "已取消" : "生成失败");
+          render();
+        }
       }
-    }, 800);
+    });
   }
 
   function analyze() {
@@ -731,20 +756,45 @@
       })
       .filter(Boolean);
     if (!ids.length) return Promise.resolve(state.exports);
+    var pid = state.projectId;
     var tries = 0;
+    if (batchPollTimer) {
+      window.clearTimeout(batchPollTimer);
+      batchPollTimer = null;
+    }
     return new Promise(function (resolve) {
       function tick() {
+        if (!isClipsAlive(pid)) {
+          batchPollTimer = null;
+          resolve(state.exports);
+          return;
+        }
         tries += 1;
-        loadExports().then(function (rows) {
-          var pending = (rows || []).filter(function (row) {
-            return ids.indexOf(row.job_id) >= 0 && /queued|running/.test(String(row.status));
+        loadExports()
+          .then(function (rows) {
+            if (!isClipsAlive(pid)) {
+              batchPollTimer = null;
+              resolve(rows);
+              return;
+            }
+            var pending = (rows || []).filter(function (row) {
+              return ids.indexOf(row.job_id) >= 0 && /queued|running/.test(String(row.status));
+            });
+            if (!pending.length || WB.poll.gaveUp(tries)) {
+              batchPollTimer = null;
+              resolve(rows);
+              return;
+            }
+            batchPollTimer = window.setTimeout(tick, WB.poll.delay(tries, 900));
+          })
+          .catch(function () {
+            if (!isClipsAlive(pid) || WB.poll.gaveUp(tries)) {
+              batchPollTimer = null;
+              resolve(state.exports);
+              return;
+            }
+            batchPollTimer = window.setTimeout(tick, Math.max(1500, WB.poll.delay(tries, 900)));
           });
-          if (!pending.length || tries > 900) {
-            resolve(rows);
-            return;
-          }
-          window.setTimeout(tick, 900);
-        });
       }
       tick();
     });
@@ -1230,47 +1280,43 @@
   }
 
   function pollDeliver(jobId) {
-    var tries = 0;
+    var pid = state.projectId;
+    stopPoller("deliver");
     return new Promise(function (resolve) {
-      function tick() {
-        tries += 1;
-        WB.rpc("job.get", { id: jobId }, { silent: true })
-          .then(function (data) {
-            var job = (data && data.job) || data || {};
-            if (job.status === "failed" || job.status === "canceled") {
-              state.deliverBusy = "";
-              state.deliverNote = job.error_message || "交付失败";
-              resolve(null);
-              buildExportForm();
-              return null;
-            }
-            if (job.status === "succeeded") {
-              state.deliverBusy = "";
-              state.deliverResult = job.result || null;
-              state.deliverNote =
-                job.result && job.result.placed_in_app
-                  ? "已放进剪映草稿箱，打开剪映就能看到。"
-                  : "生成好了，路径在下面。";
-              resolve(state.deliverResult);
-              buildExportForm();
-              return null;
-            }
-            if (tries > 900) {
-              state.deliverBusy = "";
-              state.deliverNote = "等太久了，去任务列表看看进度。";
-              resolve(null);
-              buildExportForm();
-              return null;
-            }
-            window.setTimeout(tick, 700);
-            return null;
-          })
-          .catch(function () {
-            window.setTimeout(tick, 1200);
-            return null;
-          });
-      }
-      tick();
+      pollers.deliver = WB.poll.watchJob(jobId, {
+        fastMs: 700,
+        isAlive: function () { return isClipsAlive(pid); },
+        onDetached: function (_job, meta) {
+          state.deliverBusy = "";
+          state.deliverNote = "任务仍在后台跑（已跑约 " + ((meta && meta.elapsedMin) || 1) +
+            " 分钟，去任务中心看进度），这里不再等。";
+          resolve(null);
+          buildExportForm();
+        },
+        onError: function (err) {
+          state.deliverBusy = "";
+          state.deliverNote = (err && err.message) || "查不到交付状态";
+          resolve(null);
+          buildExportForm();
+        },
+        onSettled: function (status, job) {
+          delete pollers.deliver;
+          state.deliverBusy = "";
+          if (status === "failed" || status === "canceled") {
+            state.deliverNote = (job && job.error_message) || (status === "canceled" ? "已取消" : "交付失败");
+            resolve(null);
+            buildExportForm();
+            return;
+          }
+          state.deliverResult = (job && job.result) || null;
+          state.deliverNote =
+            job && job.result && job.result.placed_in_app
+              ? "已放进剪映草稿箱，打开剪映就能看到。"
+              : "生成好了，路径在下面。";
+          resolve(state.deliverResult);
+          buildExportForm();
+        }
+      });
     });
   }
 
@@ -1481,13 +1527,18 @@
         var jobId = data && data.job && data.job.id;
         return pollFocus(jobId);
       })
-      .then(function () {
+      .then(function (res) {
+        if (res && res.detached) {
+          state.focusBusy = false;
+          state.focusNote = "检测仍在后台跑（去任务中心看进度），这里不再等";
+          buildExportForm();
+          return null;
+        }
         state.focusBusy = false;
-        return loadFocus();
-      })
-      .then(function () {
-        state.focusBusy = false;
-        buildExportForm();
+        return loadFocus().then(function () {
+          state.focusBusy = false;
+          buildExportForm();
+        });
       })
       .catch(function (err) {
         state.focusBusy = false;
@@ -1499,24 +1550,27 @@
 
   function pollFocus(jobId) {
     if (!jobId) return Promise.resolve(null);
+    var pid = state.projectId;
+    stopPoller("focus");
     return new Promise(function (resolve, reject) {
-      var tries = 0;
-      var tick = function () {
-        tries += 1;
-        WB.rpc("job.get", { id: jobId }, { silent: true })
-          .then(function (data) {
-            var row = (data && data.job) || data || {};
-            if (row.status === "succeeded") return resolve(row);
-            if (row.status === "failed" || row.status === "canceled") {
-              return reject(new Error(row.error_message || "检测没有完成"));
-            }
-            if (tries > 600) return reject(new Error("检测超时"));
-            setTimeout(tick, 800);
-            return null;
-          })
-          .catch(reject);
-      };
-      tick();
+      pollers.focus = WB.poll.watchJob(jobId, {
+        fastMs: 800,
+        isAlive: function () { return isClipsAlive(pid); },
+        onDetached: function () {
+          resolve({ detached: true });
+        },
+        onError: function (err) {
+          reject(err || new Error("检测没有完成"));
+        },
+        onSettled: function (status, row) {
+          delete pollers.focus;
+          if (status === "succeeded") {
+            resolve(row);
+            return;
+          }
+          reject(new Error((row && row.error_message) || "检测没有完成"));
+        }
+      });
     });
   }
 
@@ -1959,48 +2013,39 @@
   }
 
   function pollCopy(jobId) {
-    var tries = 0;
+    var pid = state.projectId;
+    stopPoller("copy");
     return new Promise(function (resolve) {
-      function tick() {
-        tries += 1;
-        WB.rpc("job.get", { id: jobId }, { silent: true })
-          .then(function (data) {
-            var job = (data && data.job) || data || {};
-            if (job.status === "succeeded" || job.status === "failed" || job.status === "canceled") {
-              state.copyBusy = false;
-              if (job.status === "failed") {
-                state.copyNote = job.error_message || "写文案失败";
-                paintCopy();
-                resolve(null);
-                return null;
-              }
-              return reloadCandidates().then(function () {
-                paintCopy();
-                resolve(null);
-                return null;
-              });
-            }
-            if (tries > 600) {
-              state.copyBusy = false;
-              paintCopy();
-              resolve(null);
-              return null;
-            }
-            window.setTimeout(tick, 800);
-            return null;
-          })
-          .catch(function () {
-            if (tries > 600) {
-              state.copyBusy = false;
-              paintCopy();
-              resolve(null);
-              return null;
-            }
-            window.setTimeout(tick, 1200);
-            return null;
+      pollers.copy = WB.poll.watchJob(jobId, {
+        fastMs: 800,
+        isAlive: function () { return isClipsAlive(pid); },
+        onDetached: function () {
+          state.copyBusy = false;
+          state.copyNote = "文案仍在后台生成（去任务中心看进度）";
+          paintCopy();
+          resolve(null);
+        },
+        onError: function (err) {
+          state.copyBusy = false;
+          state.copyNote = (err && err.message) || "写文案失败";
+          paintCopy();
+          resolve(null);
+        },
+        onSettled: function (status, job) {
+          delete pollers.copy;
+          state.copyBusy = false;
+          if (status === "failed" || status === "canceled") {
+            state.copyNote = (job && job.error_message) || (status === "canceled" ? "已取消" : "写文案失败");
+            paintCopy();
+            resolve(null);
+            return;
+          }
+          reloadCandidates().then(function () {
+            paintCopy();
+            resolve(null);
           });
-      }
-      tick();
+        }
+      });
     });
   }
 
@@ -2182,40 +2227,26 @@
 
   /** 等导出任务结束再刷队列：模式、切点偏移、时长都在任务结果里，不在资产表。 */
   function pollExport(jobId) {
-    var tries = 0;
+    var pid = state.projectId;
+    stopPoller("export");
     return new Promise(function (resolve) {
-      function tick() {
-        tries += 1;
-        WB.rpc("job.get", { id: jobId }, { silent: true })
-          .then(function (data) {
-            // job.get 有的实现回 {job:{...}}，有的直接回任务对象——两种都收
-            var job = (data && data.job) || data || {};
-            if (
-              job.status === "succeeded" ||
-              job.status === "failed" ||
-              job.status === "canceled"
-            ) {
-              state.exportNote = "";
-              resolve(loadExports());
-              return null;
-            }
-            if (tries > 1200) {
-              resolve(null);
-              return null;
-            }
-            window.setTimeout(tick, 800);
-            return null;
-          })
-          .catch(function () {
-            if (tries > 1200) {
-              resolve(null);
-              return null;
-            }
-            window.setTimeout(tick, 1500);
-            return null;
-          });
-      }
-      tick();
+      pollers.export = WB.poll.watchJob(jobId, {
+        fastMs: 800,
+        isAlive: function () { return isClipsAlive(pid); },
+        onDetached: function () {
+          state.exportNote = "导出仍在后台跑（去任务中心看进度）";
+          paintExports();
+          resolve(null);
+        },
+        onError: function () {
+          resolve(null);
+        },
+        onSettled: function () {
+          delete pollers.export;
+          state.exportNote = "";
+          resolve(loadExports());
+        }
+      });
     });
   }
 
@@ -2473,6 +2504,8 @@
     return els.root;
   }
 
+  WB._clipsPoll = WB.poll;
+
   WB.pages = WB.pages || {};
   WB.pages.clips = {
     render: render$,
@@ -2516,7 +2549,7 @@
     // 不在这里收，离开切片台之后它们还在跑——计时器继续问后端，resize 继续算一个
     // 已经不存在的画布，视频继续在后台出声。
     destroy: function () {
-      stopPolling();
+      stopAllPollers();
       if (resizeHandler) {
         window.removeEventListener("resize", resizeHandler);
         resizeHandler = null;

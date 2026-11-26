@@ -66,7 +66,10 @@
     error: "",
     pending: 0,
     optJob: "",         // 正在跑的优化任务
-    opt: null,          // {changes, failed, model, segments, accepted:{id:true}}
+    opt: null,          // {jobId, changes, failed, model, accepted:{id:true}}
+    optPending: null,   // {job_id, model, changed, applicable, stale, failed, failed_count}
+    optExpanded: false,
+    optPage: 0,
     optBusy: false,
     transJob: "",       // 正在跑的翻译任务
     trans: null,        // {target, layout, segments, accepted:{id:true}, overrides:{}, failed:[]}
@@ -98,6 +101,16 @@
   var videoProjectId = "";
   var saveChain = Promise.resolve();
   var notice = null;    // {kind, text}：空态/错误卡片（带行动按钮的那类提示）
+  var OPT_PAGE_SIZE = 100;
+  var optPoller = null;
+  var transPoller = null;
+  var expPoller = null;
+
+  function stopPollers() {
+    if (optPoller) { optPoller.stop(); optPoller = null; }
+    if (transPoller) { transPoller.stop(); transPoller = null; }
+    if (expPoller) { expPoller.stop(); expPoller = null; }
+  }
 
   // ------------------------------------------------------------ 数据
 
@@ -167,21 +180,21 @@
           state.optBusy = true;
           setStatus("AI 优化中…");
           paintOpt({ phase: "running", message: "已处理 " + pct + "%" + stage });
-          pollOpt(0, pid, token);
+          pollOpt(job.id, pid, token);
         } else if (kind === "subtitle.translate") {
           if (state.transJob === job.id && state.transBusy) return;
           state.transJob = job.id;
           state.transBusy = true;
           setStatus("翻译中…");
           paintTrans({ phase: "running", message: "已处理 " + pct + "%" + stage });
-          pollTrans(0, pid, token);
+          pollTrans(job.id, pid, token);
         } else if (kind === "subtitle.export" || kind === "video.export") {
           if (state.expJob === job.id && state.expBusy) return;
           state.expJob = job.id;
           state.expBusy = true;
           setStatus("导出中…");
           paintExport({ phase: "running", message: "导出中 " + pct + "%" + stage });
-          pollExport(0, pid, token);
+          pollExport(job.id, pid, token);
         }
       });
     });
@@ -205,6 +218,7 @@
         var data = results[0] || {};
         applyPayload(data);
         state.translations = Array.isArray(data.translations) ? data.translations.slice() : [];
+        state.optPending = data.pending_optimize || null;
         state.project = (results[1] && results[1].project) || state.project;
         state.loading = false;
         state.error = "";
@@ -221,6 +235,9 @@
         mountMedia();
         loadPeaks(pid, token);
         reconcileSubJobs(pid, token);
+        if (state.optPending && !state.optBusy && !state.opt) {
+          paintOpt({ phase: "summary" });
+        }
         if (state.segments.length && !state.activeId) {
           setActive(state.segments[0].id, false);
           renderRows(true);
@@ -447,6 +464,7 @@
 
   /** 项目级状态整体重置；projects/projectTotal/projectQuery 是列表数据，跨项目共用。 */
   function resetForProject() {
+    stopPollers();
     state.project = null;
     state.segments = [];
     state.qc = {};
@@ -467,6 +485,9 @@
     state.pending = 0;
     state.optJob = "";
     state.opt = null;
+    state.optPending = null;
+    state.optExpanded = false;
+    state.optPage = 0;
     state.optBusy = false;
     state.transJob = "";
     state.trans = null;
@@ -729,6 +750,7 @@
   /** 离开页面：停定时器、补存草稿、拆播放器与 resize 监听（规划 §4.8）。 */
   function destroy() {
     pageToken += 1;
+    stopPollers();
     window.clearTimeout(saveTimer);
     if (state.dirty && state.projectId) {
       var payload = { project_id: state.projectId, segments: snapshot().segments };
@@ -935,15 +957,29 @@
 
   function doOptimize() {
     if (!isOptimizeEnabled() || !state.projectId || state.optBusy) return;
+    if (state.optPending) {
+      var host = optHost();
+      if (host && host.hidden) {
+        paintOpt({ phase: "summary" });
+        return;
+      }
+    }
+    startFreshOptimize();
+  }
+
+  function startFreshOptimize() {
+    if (!isOptimizeEnabled() || !state.projectId || state.optBusy) return;
     state.optBusy = true;
     state.opt = null;
+    state.optExpanded = false;
+    state.optPage = 0;
     paintOpt({ phase: "running", message: "正在让模型读字幕…" });
     setStatus("AI 优化中…");
     WB.rpc("subtitle.optimize", { project_id: state.projectId, batch_size: 30 })
       .then(function (data) {
         state.optJob = (data && data.job && data.job.id) || "";
         if (!state.optJob) throw new Error("没有拿到任务编号");
-        pollOpt(0);
+        pollOpt(state.optJob, state.projectId, pageToken);
       })
       .catch(function (err) {
         state.optBusy = false;
@@ -958,56 +994,164 @@
     return (err && err.message) || "优化失败";
   }
 
-  function pollOpt(tries, pid, token) {
-    if (!state.optJob) return;
+  function buildOptState(jobId, result) {
+    var changes = (result && result.changes) || [];
+    var accepted = {};
+    changes.forEach(function (c) { accepted[c.id] = true; });
+    return {
+      jobId: jobId || "",
+      changes: changes,
+      failed: (result && result.failed) || [],
+      model: (result && result.model) || "",
+      accepted: accepted
+    };
+  }
+
+  function pollOpt(jobId, pid, token) {
+    var targetJob = jobId || state.optJob;
+    if (!targetJob) return;
     pid = pid || state.projectId;
     token = (token === undefined) ? pageToken : token;
-    WB.rpc("job.get", { id: state.optJob }, { silent: true })
-      .then(function (job) {
-        var status = (job && job.status) || "";
-        if (!samePage(token) || pid !== state.projectId) {
-          // 已换项目/已销毁：只清自己的任务状态，不写界面（服务端任务不中断）
+    if (optPoller) { optPoller.stop(); optPoller = null; }
+    optPoller = WB.poll.watchJob(targetJob, {
+      fastMs: 700,
+      isAlive: function () {
+        var alive = samePage(token) && pid === state.projectId;
+        if (!alive && state.optJob === targetJob) {
           state.optBusy = false;
           state.optJob = "";
-          return undefined;
         }
-        if (status === "succeeded") {
-          state.optBusy = false;
-          setStatus("就绪");
-          var result = (job && job.result) || {};
-          var changes = result.changes || [];
-          if (!changes.length) {
-            paintOpt({
-              phase: "empty",
-              message: "模型没提出改动" + (result.failed && result.failed.length ? "（有 " + result.failed.length + " 批失败）" : ""),
-              result: result
-            });
-            return;
-          }
-          var accepted = {};
-          changes.forEach(function (c) { accepted[c.id] = true; });
-          state.opt = { changes: changes, failed: result.failed || [], model: result.model || "", accepted: accepted };
-          paintOpt({ phase: "preview" });
-          return;
-        }
+        return alive;
+      },
+      onProgress: function (job, meta) {
+        var pct = Math.round(((job && job.progress) || 0) * 100);
+        var stage = job && job.stage ? " · " + job.stage : "";
+        var tail = meta && meta.slow ? " · 已跑 " + meta.elapsedMin + " 分钟" : "";
+        paintOpt({ phase: "running", message: "已处理 " + pct + "%" + stage + tail });
+      },
+      onDetached: function (_job, meta) {
+        state.optBusy = false;
+        setStatus("就绪");
+        paintOpt({
+          phase: "detached",
+          message: "任务仍在后台运行（已跑约 " + ((meta && meta.elapsedMin) || 1) +
+            " 分钟，可在任务中心查看进度）。完成后回到本页即可应用结果。"
+        });
+      },
+      onError: function (err) {
+        state.optBusy = false;
+        setStatus("就绪");
+        paintOpt({ phase: "error", message: (err && err.message) || "查不到任务状态" });
+      },
+      onSettled: function (status, job) {
+        optPoller = null;
+        state.optBusy = false;
+        setStatus("就绪");
         if (status === "failed" || status === "canceled") {
-          state.optBusy = false;
-          setStatus("就绪");
-          paintOpt({ phase: "error", message: job.error_message || (status === "canceled" ? "已取消" : "优化失败") });
+          paintOpt({
+            phase: "error",
+            message: (job && job.error_message) || (status === "canceled" ? "已取消" : "优化失败")
+          });
           return;
         }
-        paintOpt({ phase: "running", message: "已处理 " + Math.round(((job && job.progress) || 0) * 100) + "%" + (job && job.stage ? " · " + job.stage : "") });
-        if (tries > 900) {
-          state.optBusy = false;
-          paintOpt({ phase: "error", message: "等太久了，任务还没结束。可以去任务面板看看。" });
+        var result = (job && job.result) || {};
+        if (result.auto_applied) {
+          state.opt = null;
+          state.optPending = null;
+          call("subtitle.get", { project_id: pid }).then(function (data) {
+            if (!samePage(token) || pid !== state.projectId) return;
+            if (data) applyPayload(data);
+            renderRows(true);
+            wave && wave.setSegments(state.segments, 0);
+            updateStatus();
+            updateToolbar();
+            if (result.failed && result.failed.length) {
+              paintOpt({
+                phase: "empty",
+                message: "已自动应用 " + (result.applied || 0) + " 段改动（有 " +
+                  result.failed.length + " 批失败，对应段保持原文）",
+                result: result
+              });
+            } else {
+              closeOpt();
+            }
+            WB.toast("AI 优化已自动应用（" + (result.applied || 0) + " 段），可随时「回滚优化」", "success");
+          }).catch(function () {
+            closeOpt();
+            WB.toast("AI 优化已自动应用，刷新页面即可看到最新字幕", "success");
+          });
           return;
         }
-        window.setTimeout(function () { pollOpt(tries + 1, pid, token); }, 700);
+        var changes = result.changes || [];
+        if (!changes.length) {
+          paintOpt({
+            phase: "empty",
+            message: "模型没提出改动" + (result.failed && result.failed.length ? "（有 " + result.failed.length + " 批失败）" : ""),
+            result: result
+          });
+          return;
+        }
+        var jid = (job && job.id) || targetJob;
+        state.opt = buildOptState(jid, result);
+        state.optPending = {
+          job_id: jid,
+          model: result.model || "",
+          changed: changes.length,
+          applicable: changes.length,
+          stale: 0,
+          failed: result.failed || [],
+          failed_count: (result.failed || []).length
+        };
+        state.optPage = 0;
+        if (changes.length > OPT_PAGE_SIZE) {
+          state.optExpanded = false;
+          paintOpt({ phase: "summary" });
+        } else {
+          state.optExpanded = true;
+          paintOpt({ phase: "preview" });
+        }
+      }
+    });
+  }
+
+  function openOptDetails(btn) {
+    if (!state.optPending || state.optBusy) return;
+    var jid = state.optPending.job_id || "";
+    if (state.opt && state.opt.jobId === jid && state.opt.changes && state.opt.changes.length) {
+      state.optExpanded = true;
+      state.optPage = 0;
+      paintOpt({ phase: "preview" });
+      return;
+    }
+    if (!jid) return;
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = "读取中…";
+    }
+    WB.rpc("job.get", { id: jid }, { silent: true })
+      .then(function (data) {
+        var job = (data && data.job) || data || {};
+        var result = job.result || {};
+        var changes = result.changes || [];
+        if (!changes.length) {
+          if (btn) {
+            btn.disabled = false;
+            btn.textContent = "查看明细";
+          }
+          WB.toast("这条优化任务没有可查看的改动明细", "warning");
+          return;
+        }
+        state.opt = buildOptState(jid, result);
+        state.optExpanded = true;
+        state.optPage = 0;
+        paintOpt({ phase: "preview" });
       })
       .catch(function (err) {
-        state.optBusy = false;
-        if (!samePage(token) || pid !== state.projectId) return;
-        paintOpt({ phase: "error", message: (err && err.message) || "查不到任务状态" });
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = "查看明细";
+        }
+        WB.toast((err && err.message) || "读取优化明细失败", "error");
       });
   }
 
@@ -1023,7 +1167,7 @@
     ]);
     host.appendChild(head);
 
-    if (view.phase === "running") {
+    if (view.phase === "running" || view.phase === "detached") {
       host.appendChild(h("p", { class: "muted", text: view.message || "处理中…" }));
       host.appendChild(h("button", { class: "btn btn--ghost", text: "收起", onclick: closeOpt }));
       return;
@@ -1039,8 +1183,67 @@
       return;
     }
 
+    var note = head.querySelector("#sub-opt-note");
+
+    if (view.phase === "summary") {
+      var pend = state.optPending || {};
+      var applicable = Number(pend.applicable != null ? pend.applicable : pend.changed) || 0;
+      var stale = Number(pend.stale) || 0;
+      var failedCount = Number(pend.failed_count != null ? pend.failed_count : (pend.failed || []).length) || 0;
+      if (note) {
+        note.textContent = "待应用 " + applicable + " 段改动 · 模型 " + (pend.model || "未知") +
+          (stale ? " · " + stale + " 段已人工修改（自动跳过）" : "") +
+          (failedCount ? " · " + failedCount + " 批失败（原文保留）" : "");
+      }
+      if (failedCount && pend.failed && pend.failed.length) {
+        host.appendChild(
+          h("p", { class: "muted", text: "失败原因（这些段保持原文）：" + formatFailedItems(pend.failed) })
+        );
+      }
+      var detailBtn = h("button", {
+        class: "btn btn--ghost",
+        id: "sub-opt-details",
+        text: "查看明细",
+        onclick: function () { openOptDetails(detailBtn); }
+      });
+      var dismissBtn = h("button", {
+        class: "btn btn--ghost",
+        id: "sub-opt-dismiss",
+        text: "忽略",
+        onclick: function () { dismissOpt(dismissBtn); }
+      });
+      var applyAllBtn = h("button", {
+        class: "btn btn--primary",
+        id: "sub-opt-apply-all",
+        text: "全部应用",
+        onclick: function () { applyOpt(applyAllBtn, true); }
+      });
+      host.appendChild(
+        h("div", { class: "sub-opt__bar" }, [
+          h("button", {
+            class: "btn btn--ghost",
+            id: "sub-opt-rerun",
+            text: "重新优化",
+            onclick: startFreshOptimize
+          }),
+          h("span", { class: "sub-status__spacer" }),
+          dismissBtn,
+          detailBtn,
+          applyAllBtn
+        ])
+      );
+      return;
+    }
+
+    var allChanges = (state.opt && state.opt.changes) || [];
+    var totalPages = Math.max(1, Math.ceil(allChanges.length / OPT_PAGE_SIZE));
+    var curPage = Math.max(0, Math.min(state.optPage || 0, totalPages - 1));
+    state.optPage = curPage;
+    var startIdx = curPage * OPT_PAGE_SIZE;
+    var pageChanges = allChanges.slice(startIdx, startIdx + OPT_PAGE_SIZE);
+
     var list = h("div", { class: "sub-opt__list" });
-    state.opt.changes.forEach(function (change, index) {
+    pageChanges.forEach(function (change) {
       var box = h("input", {
         type: "checkbox",
         checked: "checked",
@@ -1062,52 +1265,121 @@
     });
     host.appendChild(list);
 
-    var note = head.querySelector("#sub-opt-note");
     if (note) {
       var optFailDetail = state.opt.failed.length ? formatFailedItems(state.opt.failed) : "";
-      note.textContent = state.opt.changes.length + " 段有改动 · 模型 " + (state.opt.model || "未知") +
+      note.textContent = allChanges.length + " 段有改动 · 模型 " + (state.opt.model || "未知") +
         (state.opt.failed.length
           ? " · " + state.opt.failed.length + " 批失败（这些段保持原文" + (optFailDetail ? "：" + optFailDetail : "") + "）"
           : "");
     }
 
     var count = h("span", { class: "muted", text: "" });
+    var pageToggleBtn = totalPages > 1 ? h("button", {
+      class: "btn btn--ghost",
+      id: "sub-opt-page-toggle",
+      text: "取消本页",
+      onclick: function () {
+        var allChecked = pageChanges.every(function (c) { return !!state.opt.accepted[c.id]; });
+        pageChanges.forEach(function (c) { state.opt.accepted[c.id] = !allChecked; });
+        paintOpt({ phase: "preview" });
+      }
+    }) : null;
     function refreshOptCount() {
       var n = Object.keys(state.opt.accepted).filter(function (k) { return state.opt.accepted[k]; }).length;
-      count.textContent = "已选 " + n + " / " + state.opt.changes.length;
+      count.textContent = "已选 " + n + " / " + allChanges.length;
       applyBtn.disabled = n === 0;
+      if (pageToggleBtn) {
+        var allChecked = pageChanges.every(function (c) { return !!state.opt.accepted[c.id]; });
+        pageToggleBtn.textContent = allChecked ? "取消本页" : "全选本页";
+      }
     }
     var applyBtn = h("button", {
       class: "btn btn--primary",
       text: "应用所选",
-      onclick: function () { applyOpt(applyBtn); }
+      onclick: function () { applyOpt(applyBtn, false); }
     });
-    host.appendChild(
-      h("div", { class: "sub-opt__bar" }, [
-        count,
-        h("span", { class: "sub-status__spacer" }),
-        h("button", { class: "btn btn--ghost", text: "全部取消", onclick: closeOpt }),
-        applyBtn
-      ])
-    );
+    var barItems = [count];
+    if (totalPages > 1) {
+      barItems.push(
+        h("span", { class: "sub-opt__pager" }, [
+          h("button", {
+            class: "btn btn--ghost",
+            id: "sub-opt-prev",
+            text: "上一页",
+            disabled: curPage <= 0 ? "disabled" : null,
+            onclick: function () { state.optPage = curPage - 1; paintOpt({ phase: "preview" }); }
+          }),
+          h("span", {
+            class: "mono",
+            id: "sub-opt-page-info",
+            text: "第 " + (curPage + 1) + " / " + totalPages + " 页"
+          }),
+          h("button", {
+            class: "btn btn--ghost",
+            id: "sub-opt-next",
+            text: "下一页",
+            disabled: curPage >= totalPages - 1 ? "disabled" : null,
+            onclick: function () { state.optPage = curPage + 1; paintOpt({ phase: "preview" }); }
+          }),
+          pageToggleBtn
+        ])
+      );
+    }
+    barItems.push(h("span", { class: "sub-status__spacer" }));
+    if (state.optPending) {
+      barItems.push(
+        h("button", {
+          class: "btn btn--ghost",
+          id: "sub-opt-collapse",
+          text: "收起明细",
+          onclick: function () { state.optExpanded = false; paintOpt({ phase: "summary" }); }
+        })
+      );
+      barItems.push(
+        h("button", {
+          class: "btn btn--ghost",
+          text: "忽略",
+          onclick: function (ev) { dismissOpt(ev.target); }
+        })
+      );
+    } else {
+      barItems.push(h("button", { class: "btn btn--ghost", text: "全部取消", onclick: closeOpt }));
+    }
+    barItems.push(applyBtn);
+    host.appendChild(h("div", { class: "sub-opt__bar" }, barItems));
     refreshOptCount();
   }
 
-  function applyOpt(btn) {
-    if (!state.opt || state.optBusy) return;
-    var ids = Object.keys(state.opt.accepted).filter(function (k) { return state.opt.accepted[k]; });
-    if (!ids.length) return;
-    state.optBusy = true;
-    btn.disabled = true;
-    btn.textContent = "应用中…";
-    WB.rpc("subtitle.optimize.apply", {
+  function applyOpt(btn, applyAll) {
+    if (state.optBusy) return;
+    var jid = (state.opt && state.opt.jobId) || (state.optPending && state.optPending.job_id) || "";
+    var payload = {
       project_id: state.projectId,
-      changes: state.opt.changes,
-      accepted_ids: ids
-    })
+      skip_stale: !!(state.optPending && state.optPending.stale > 0)
+    };
+    if (jid) payload.job_id = jid;
+    if (!applyAll) {
+      if (!state.opt) return;
+      var ids = Object.keys(state.opt.accepted).filter(function (k) { return state.opt.accepted[k]; });
+      if (!ids.length) return;
+      payload.changes = state.opt.changes;
+      payload.accepted_ids = ids;
+    } else if (!jid && state.opt && state.opt.changes) {
+      payload.changes = state.opt.changes;
+    }
+    var origLabel = btn ? btn.textContent : "";
+    state.optBusy = true;
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = "应用中…";
+    }
+    WB.rpc("subtitle.optimize.apply", payload)
       .then(function (data) {
         state.optBusy = false;
         state.opt = null;
+        state.optPending = null;
+        state.optExpanded = false;
+        state.optPage = 0;
         state.undo.push(snapshot());
         state.segments = (data && data.segments) || state.segments;
         var qc = indexQc((data && data.qc) || []);
@@ -1121,13 +1393,40 @@
         wave && wave.setSegments(state.segments, 0);
         updateStatus();
         updateToolbar();
-        WB.toast("已应用 " + ((data && data.applied) || 0) + " 段改动，可随时「回滚优化」", "success");
+        var skipped = (data && data.skipped_stale) || 0;
+        var extra = skipped ? "（跳过 " + skipped + " 段已手工修改）" : "";
+        WB.toast("已应用 " + ((data && data.applied) || 0) + " 段改动" + extra + "，可随时「回滚优化」", "success");
       })
       .catch(function (err) {
         state.optBusy = false;
-        btn.disabled = false;
-        btn.textContent = "应用所选";
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = origLabel || "应用所选";
+        }
         WB.toast((err && err.message) || "应用失败", "error");
+      });
+  }
+
+  function dismissOpt(btn) {
+    if (!state.projectId || !state.optPending || state.optBusy) return;
+    var jid = state.optPending.job_id || "";
+    if (!jid) {
+      state.optPending = null;
+      closeOpt();
+      return;
+    }
+    if (btn) btn.disabled = true;
+    WB.rpc("subtitle.optimize.dismiss", { project_id: state.projectId, job_id: jid })
+      .then(function () {
+        state.optPending = null;
+        state.optExpanded = false;
+        state.optPage = 0;
+        closeOpt();
+        WB.toast("已忽略本次优化结果", "info");
+      })
+      .catch(function (err) {
+        if (btn) btn.disabled = false;
+        WB.toast((err && err.message) || "忽略失败", "error");
       });
   }
 
@@ -1229,7 +1528,7 @@
       .then(function (data) {
         state.transJob = (data && data.job && data.job.id) || "";
         if (!state.transJob) throw new Error("没有拿到任务编号");
-        pollTrans(0);
+        pollTrans(state.transJob, state.projectId, pageToken);
       })
       .catch(function (err) {
         state.transBusy = false;
@@ -1238,58 +1537,73 @@
       });
   }
 
-  function pollTrans(tries, pid, token) {
-    if (!state.transJob) return;
+  function pollTrans(jobId, pid, token) {
+    var targetJob = jobId || state.transJob;
+    if (!targetJob) return;
     pid = pid || state.projectId;
     token = (token === undefined) ? pageToken : token;
-    WB.rpc("job.get", { id: state.transJob }, { silent: true })
-      .then(function (job) {
-        var status = (job && job.status) || "";
-        if (!samePage(token) || pid !== state.projectId) {
-          // 已换项目/已销毁：只清自己的任务状态，不写界面（服务端任务不中断）
+    if (transPoller) { transPoller.stop(); transPoller = null; }
+    transPoller = WB.poll.watchJob(targetJob, {
+      fastMs: 700,
+      isAlive: function () {
+        var alive = samePage(token) && pid === state.projectId;
+        if (!alive && state.transJob === targetJob) {
           state.transBusy = false;
           state.transJob = "";
-          return undefined;
         }
-        if (status === "succeeded") {
-          var result = (job && job.result) || {};
-          return call("subtitle.translation", {
-            project_id: pid, target: result.target || ""
-          }).then(function (data) {
-            state.transBusy = false;
-            setStatus("就绪");
-            state.trans = draftView((data && data.target) || result.target,
-                                    (data && data.segments) || [], result.failed || []);
-            if (state.transLayout) state.trans.layout = state.transLayout;
-            rememberTranslation(state.trans.target, (data && data.status) || "draft");
-            paintTrans({ phase: "preview", result: result });
-          });
-        }
+        return alive;
+      },
+      onProgress: function (job, meta) {
+        var pct = Math.round(((job && job.progress) || 0) * 100);
+        var stage = job && job.stage ? " · " + job.stage : "";
+        var tail = meta && meta.slow ? " · 已跑 " + meta.elapsedMin + " 分钟" : "";
+        paintTrans({ phase: "running", message: "已处理 " + pct + "%" + stage + tail });
+      },
+      onDetached: function (_job, meta) {
+        state.transBusy = false;
+        setStatus("就绪");
+        paintTrans({
+          phase: "detached",
+          message: "任务仍在后台运行（已跑约 " + ((meta && meta.elapsedMin) || 1) +
+            " 分钟，可在任务中心查看进度）。完成后点「AI 翻译」即可载入译文草稿。"
+        });
+      },
+      onError: function (err) {
+        state.transBusy = false;
+        setStatus("就绪");
+        paintTrans({ phase: "error", message: (err && err.message) || "查不到任务状态" });
+      },
+      onSettled: function (status, job) {
+        transPoller = null;
         if (status === "failed" || status === "canceled") {
           state.transBusy = false;
           setStatus("就绪");
-          paintTrans({ phase: "error",
-                       message: (job && job.error_message) || (status === "canceled" ? "已取消" : "翻译失败") });
-          return undefined;
+          paintTrans({
+            phase: "error",
+            message: (job && job.error_message) || (status === "canceled" ? "已取消" : "翻译失败")
+          });
+          return;
         }
-        paintTrans({
-          phase: "running",
-          message: "已处理 " + Math.round(((job && job.progress) || 0) * 100) + "%" +
-            (job && job.stage ? " · " + job.stage : "")
-        });
-        if (tries > 1800) {
+        var result = (job && job.result) || {};
+        call("subtitle.translation", {
+          project_id: pid, target: result.target || ""
+        }).then(function (data) {
+          if (!samePage(token) || pid !== state.projectId) return;
           state.transBusy = false;
-          paintTrans({ phase: "error", message: "等太久了，任务还没结束。可以去任务面板看看。" });
-          return undefined;
-        }
-        window.setTimeout(function () { pollTrans(tries + 1, pid, token); }, 700);
-        return undefined;
-      })
-      .catch(function (err) {
-        state.transBusy = false;
-        if (!samePage(token) || pid !== state.projectId) return;
-        paintTrans({ phase: "error", message: (err && err.message) || "查不到任务状态" });
-      });
+          setStatus("就绪");
+          state.trans = draftView((data && data.target) || result.target,
+                                  (data && data.segments) || [], result.failed || []);
+          if (state.transLayout) state.trans.layout = state.transLayout;
+          rememberTranslation(state.trans.target, (data && data.status) || "draft");
+          paintTrans({ phase: "preview", result: result });
+        }).catch(function (err) {
+          if (!samePage(token) || pid !== state.projectId) return;
+          state.transBusy = false;
+          setStatus("就绪");
+          paintTrans({ phase: "error", message: (err && err.message) || "读取译文草稿失败" });
+        });
+      }
+    });
   }
 
   var TARGETS = [["auto", "自动（中文→英文，其余→中文）"], ["zh", "中文"], ["en", "英文"], ["ja", "日文"]];
@@ -1316,7 +1630,7 @@
       h("span", { class: "muted", text: view.note || "" })
     ]));
 
-    if (view.phase === "loading" || view.phase === "running") {
+    if (view.phase === "loading" || view.phase === "running" || view.phase === "detached") {
       host.appendChild(h("p", { class: "muted", text: view.message || "处理中…" }));
       host.appendChild(h("button", { class: "btn btn--ghost", text: "收起", onclick: closeTrans }));
       return;
@@ -1576,7 +1890,7 @@
       h("span", { class: "muted", text: view.note || "" })
     ]));
 
-    if (view.phase === "running") {
+    if (view.phase === "running" || view.phase === "detached") {
       host.appendChild(h("p", { class: "muted", id: "exp-status", text: view.message || "导出中…" }));
       host.appendChild(h("button", { class: "btn btn--ghost", text: "收起", onclick: closeExport }));
       return;
@@ -1766,7 +2080,7 @@
         }
         state.expJob = data.job_id;
         state.expResult = data;
-        pollExport(0);
+        pollExport(state.expJob, state.projectId, pageToken);
       })
       .catch(function (err) {
         state.expBusy = false;
@@ -1775,56 +2089,64 @@
       });
   }
 
-  function pollExport(tries, pid, token) {
-    if (!state.expJob) return;
+  function pollExport(jobId, pid, token) {
+    var targetJob = jobId || state.expJob;
+    if (!targetJob) return;
     pid = pid || state.projectId;
     token = (token === undefined) ? pageToken : token;
-    WB.rpc("job.get", { id: state.expJob }, { silent: true })
-      .then(function (job) {
-        var status = (job && job.status) || "";
-        if (!samePage(token) || pid !== state.projectId) {
-          // 已换项目/已销毁：只清自己的任务状态，不写界面（服务端任务不中断）
+    if (expPoller) { expPoller.stop(); expPoller = null; }
+    expPoller = WB.poll.watchJob(targetJob, {
+      fastMs: 900,
+      isAlive: function () {
+        var alive = samePage(token) && pid === state.projectId;
+        if (!alive && state.expJob === targetJob) {
           state.expBusy = false;
           state.expJob = "";
-          return undefined;
         }
+        return alive;
+      },
+      onProgress: function (job, meta) {
+        var pct = Math.round(((job && job.progress) || 0) * 100);
+        var line = document.getElementById("exp-status");
+        if (line) {
+          line.textContent = "导出中 " + pct + "%" + (job && job.stage ? " · " + job.stage : "") +
+            (meta && meta.slow ? " · 已跑 " + meta.elapsedMin + " 分钟" : "");
+        }
+      },
+      onDetached: function (_job, meta) {
+        state.expBusy = false;
+        setStatus("就绪");
+        paintExport({
+          phase: "detached",
+          message: "导出仍在后台运行（已跑约 " + ((meta && meta.elapsedMin) || 1) +
+            " 分钟，可在任务中心查看进度）。"
+        });
+      },
+      onError: function (err) {
+        state.expBusy = false;
+        setStatus("就绪");
+        paintExport({ phase: "error", message: (err && err.message) || "查不到任务状态" });
+      },
+      onSettled: function (status, job) {
+        expPoller = null;
+        state.expBusy = false;
+        setStatus("就绪");
         if (status === "succeeded") {
-          state.expBusy = false;
-          setStatus("就绪");
           var result = state.expResult || {};
           result.output = result.output || ((job && job.result) || {}).output;
           paintExport({
             phase: "done", result: result,
-            jobNote: fmtBytes((job.result || {}).bytes || 0),
+            jobNote: fmtBytes(((job && job.result) || {}).bytes || 0),
             warn: result.mode === "soft" ? "软字幕在播放器里可开关；样式不会保留。" : ""
           });
-          return undefined;
+          return;
         }
-        if (status === "failed" || status === "canceled") {
-          state.expBusy = false;
-          setStatus("就绪");
-          paintExport({
-            phase: "error",
-            message: (job && job.error_message) || (status === "canceled" ? "已取消" : "导出失败")
-          });
-          return undefined;
-        }
-        var pct = Math.round(((job && job.progress) || 0) * 100);
-        var line = document.getElementById("exp-status");
-        if (line) line.textContent = "导出中 " + pct + "%" + (job && job.stage ? " · " + job.stage : "");
-        if (tries > 3600) {
-          state.expBusy = false;
-          paintExport({ phase: "error", message: "等太久了，任务还没结束。可以去任务面板看看。" });
-          return undefined;
-        }
-        window.setTimeout(function () { pollExport(tries + 1, pid, token); }, 900);
-        return undefined;
-      })
-      .catch(function (err) {
-        state.expBusy = false;
-        if (!samePage(token) || pid !== state.projectId) return;
-        paintExport({ phase: "error", message: (err && err.message) || "查不到任务状态" });
-      });
+        paintExport({
+          phase: "error",
+          message: (job && job.error_message) || (status === "canceled" ? "已取消" : "导出失败")
+        });
+      }
+    });
   }
 
   function renderRows(force) {
@@ -2299,6 +2621,8 @@
         (state.issues ? " · 质检 " + state.issues : "");
     }
   }
+
+  WB._subtitlesPoll = WB.poll;
 
   // 导出给测试用的内部把手：不改变生产行为
   WB.pages = WB.pages || {};
