@@ -14,7 +14,18 @@ import pytest
 import yaml
 
 from video_workbench.app.errors import WBError
-from video_workbench.config import SKIN_KEYS, WorkbenchConfig, ext_path, read_ext, write_ext
+from video_workbench.config import (
+    SKIN_KEYS,
+    LlmProviderConfig,
+    SubtitleConfig,
+    WorkbenchConfig,
+    ext_path,
+    read_ext,
+    resolve_provider_execution,
+    resolve_task_model,
+    validate,
+    write_ext,
+)
 
 
 def _write(path: Path, text: str) -> Path:
@@ -180,7 +191,7 @@ def test_subtitle_optimize_auto_apply_default_and_sidecar_only_persistence(cfg_p
     assert reloaded.subtitle.optimize_auto_apply is True
 
 
-@pytest.mark.parametrize("bad_value", [0, 9, True, 2.5])
+@pytest.mark.parametrize("bad_value", [0, 33, True, 2.5])
 def test_subtitle_concurrency_rejects_invalid_values(cfg_path: Path, bad_value: object):
     cfg = WorkbenchConfig.load(cfg_path)
     with pytest.raises(WBError) as info:
@@ -246,3 +257,258 @@ def test_legacy_task_modes_merge_migrates_once_without_silent_write(cfg_path: Pa
     assert reloaded.app.task_modes_merge_auto_migrated is True
     assert reloaded_by_id["tm_quick"]["steps"][0]["params"]["mode"] == "quick"
     assert reloaded_by_id["tm_precise"]["steps"][0]["params"]["mode"] == "auto"
+
+
+# ------------------------------------------------- 执行档 / 思考协议（0.4.0）
+
+
+def test_provider_execution_fields_default_to_zero_means_profile_default():
+    provider = LlmProviderConfig()
+    assert provider.profile == "cloud_standard"
+    assert provider.thinking_protocol == "auto"
+    assert provider.concurrency == 0
+    assert provider.optimize_batch_size == 0
+    assert provider.translate_batch_size == 0
+    assert provider.json_mode is False
+    assert provider.local_gpu is None
+
+
+def test_resolve_provider_execution_cloud_standard_follows_subtitle_concurrency():
+    execution = resolve_provider_execution(
+        LlmProviderConfig(profile="cloud_standard"), SubtitleConfig(concurrency=7)
+    )
+    assert execution == {
+        "profile": "cloud_standard",
+        "thinking_protocol": "auto",
+        "concurrency": 7,
+        "optimize_batch_size": 25,
+        "translate_batch_size": 10,
+        "json_mode": False,
+        "allow_empty_key": False,
+        "local_gpu": False,
+    }
+
+
+def test_resolve_provider_execution_local_is_single_worker_and_keyless():
+    execution = resolve_provider_execution(
+        LlmProviderConfig(profile="local", json_mode=True), SubtitleConfig(concurrency=8)
+    )
+    assert execution["concurrency"] == 1
+    assert execution["optimize_batch_size"] == 15
+    assert execution["translate_batch_size"] == 8
+    assert execution["allow_empty_key"] is True
+    assert execution["local_gpu"] is True
+    assert execution["json_mode"] is True
+
+
+def test_resolve_provider_execution_cloud_high_defaults_to_twelve():
+    execution = resolve_provider_execution(LlmProviderConfig(profile="cloud_high"))
+    assert execution["concurrency"] == 12
+    assert execution["optimize_batch_size"] == 25
+    assert execution["translate_batch_size"] == 10
+    assert execution["allow_empty_key"] is False
+
+
+def test_resolve_provider_execution_explicit_values_win_and_are_clamped():
+    execution = resolve_provider_execution(
+        LlmProviderConfig(
+            profile="local",
+            concurrency=999,
+            optimize_batch_size=999,
+            translate_batch_size=999,
+            local_gpu=False,
+        )
+    )
+    assert execution["concurrency"] == 32
+    assert execution["optimize_batch_size"] == 80
+    assert execution["translate_batch_size"] == 50
+    assert execution["local_gpu"] is False
+
+
+def test_resolve_provider_execution_unknown_profile_and_protocol_fall_back():
+    execution = resolve_provider_execution(
+        LlmProviderConfig(profile="cloud_ultra", thinking_protocol="always")
+    )
+    assert execution["profile"] == "cloud_standard"
+    assert execution["thinking_protocol"] == "auto"
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("profile", "cloud_ultra"),
+        ("thinking_protocol", "always"),
+        ("concurrency", 33),
+        ("concurrency", -1),
+        ("optimize_batch_size", 81),
+        ("translate_batch_size", 51),
+    ],
+)
+def test_provider_execution_rejects_bad_values(cfg_path: Path, field: str, value: object):
+    cfg = WorkbenchConfig.load(cfg_path)
+    cfg.llm.providers = [
+        LlmProviderConfig(id="p1", name="P1", base_url="https://api.example.com/v1")
+    ]
+    setattr(cfg.llm.providers[0], field, value)
+    with pytest.raises(WBError) as info:
+        validate(cfg)
+    assert info.value.code == "VALIDATION"
+
+
+def test_provider_execution_accepts_boundary_values(cfg_path: Path):
+    cfg = WorkbenchConfig.load(cfg_path)
+    cfg.llm.providers = [
+        LlmProviderConfig(
+            id="p1",
+            name="P1",
+            base_url="https://api.example.com/v1",
+            concurrency=32,
+            optimize_batch_size=80,
+            translate_batch_size=50,
+        )
+    ]
+    cfg.llm.active_provider = "p1"
+    validate(cfg)
+
+
+# ------------------------------------------------- 字幕流水线新开关（0.4.0）
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("cache_ttl_days", 0),
+        ("cache_ttl_days", 91),
+        ("split_max_cjk", 7),
+        ("split_max_cjk", 41),
+        ("split_max_en", 4),
+        ("split_max_en", 33),
+    ],
+)
+def test_subtitle_pipeline_limits_reject_out_of_range(cfg_path: Path, field: str, value: object):
+    cfg = WorkbenchConfig.load(cfg_path)
+    with pytest.raises(WBError) as info:
+        cfg.apply({"subtitle": {field: value}})
+    assert info.value.code == "VALIDATION"
+
+
+def test_new_subtitle_options_default_to_safe_values(cfg_path: Path):
+    cfg = WorkbenchConfig.load(cfg_path)
+    assert cfg.subtitle.auto_glossary is True
+    assert cfg.subtitle.cache_enabled is True
+    assert cfg.subtitle.cache_ttl_days == 7
+    assert cfg.subtitle.split_max_cjk == 22
+    assert cfg.subtitle.split_max_en == 16
+    assert cfg.subtitle.split_allow_no_words is False
+
+
+def test_split_task_falls_back_to_refine_model_before_the_default(cfg_path: Path):
+    cfg = WorkbenchConfig.load(cfg_path)
+    cfg.llm.providers = [
+        LlmProviderConfig(
+            id="p1", name="P1", base_url="http://127.0.0.1:1/v1", models=["base-model"]
+        ),
+        LlmProviderConfig(
+            id="p2", name="P2", base_url="http://127.0.0.1:2/v1", models=["refine-model"]
+        ),
+    ]
+    cfg.llm.active_provider = "p1"
+    cfg.sync_providers()
+    cfg.llm.tasks.refine = "p2/refine-model"
+    provider, model = resolve_task_model(cfg.llm, "split")
+    assert (provider.id, model) == ("p2", "refine-model")
+
+    cfg.llm.tasks.split = "p1/split-model"
+    provider, model = resolve_task_model(cfg.llm, "split")
+    assert (provider.id, model) == ("p1", "split-model")
+
+    cfg.llm.tasks.split = ""
+    cfg.llm.tasks.refine = ""
+    provider, model = resolve_task_model(cfg.llm, "split")
+    assert (provider.id, model) == ("p1", "base-model")
+
+
+def test_resolve_provider_execution_ignores_non_positive_and_normalizes_profile():
+    execution = resolve_provider_execution(
+        LlmProviderConfig(profile=" LOCAL ", thinking_protocol=" ENABLE_THINKING ", concurrency=-2),
+        SubtitleConfig(concurrency=0),
+    )
+    assert execution["profile"] == "local"
+    assert execution["thinking_protocol"] == "enable_thinking"
+    assert execution["concurrency"] == 1
+
+    cloud = resolve_provider_execution(
+        LlmProviderConfig(profile="cloud_standard", concurrency=-3),
+        SubtitleConfig(concurrency=0),
+    )
+    assert cloud["concurrency"] == 3
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("concurrency", 2.5),
+        ("optimize_batch_size", 15.5),
+        ("translate_batch_size", 8.5),
+        ("json_mode", "yes"),
+        ("local_gpu", "yes"),
+    ],
+)
+def test_provider_execution_rejects_float_and_non_bool_values(
+    cfg_path: Path, field: str, value: object
+):
+    cfg = WorkbenchConfig.load(cfg_path)
+    cfg.llm.providers = [
+        LlmProviderConfig(id="p1", name="P1", base_url="https://api.example.com/v1")
+    ]
+    setattr(cfg.llm.providers[0], field, value)
+    with pytest.raises(WBError) as info:
+        validate(cfg)
+    assert info.value.code == "VALIDATION"
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("cache_ttl_days", 7.5),
+        ("split_max_cjk", 20.5),
+        ("split_max_en", 16.5),
+        ("auto_glossary", "yes"),
+        ("cache_enabled", "yes"),
+        ("split_allow_no_words", "yes"),
+    ],
+)
+def test_subtitle_pipeline_limits_reject_float_and_non_bool_values(
+    cfg_path: Path, field: str, value: object
+):
+    cfg = WorkbenchConfig.load(cfg_path)
+    with pytest.raises(WBError) as info:
+        cfg.apply({"subtitle": {field: value}})
+    assert info.value.code == "VALIDATION"
+
+
+def test_public_view_local_profile_configured_without_api_key(cfg_path: Path):
+    cfg = WorkbenchConfig.load(cfg_path)
+    cfg.llm.providers = [
+        LlmProviderConfig(
+            id="local",
+            name="Local",
+            profile="local",
+            base_url="http://127.0.0.1:11434/v1",
+            api_key="",
+            models=["qwen3:8b"],
+        )
+    ]
+    cfg.llm.active_provider = "local"
+    cfg.sync_providers()
+    assert cfg.public_view()["llm"]["configured"] is True
+
+    cfg.llm.providers[0].base_url = "   "
+    cfg.sync_providers()
+    assert cfg.public_view()["llm"]["configured"] is False
+
+    cfg.llm.providers[0].base_url = "http://127.0.0.1:11434/v1"
+    cfg.llm.providers[0].models = []
+    cfg.llm.model = ""
+    cfg.sync_providers()
+    assert cfg.public_view()["llm"]["configured"] is False

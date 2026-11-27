@@ -212,6 +212,10 @@ class ChatClient:
         provider_name: str = "",
         user_agent: str = "",
         extra_headers: Mapping[str, str] | None = None,
+        thinking_protocol: str = "auto",
+        allow_empty_key: bool = False,
+        default_json_mode: bool = False,
+        provider_profile: str = "cloud_standard",
     ) -> None:
         self.base_url = (base_url or "").rstrip("/")
         self.api_key = api_key or ""
@@ -237,6 +241,14 @@ class ChatClient:
         self.prompt_tokens = 0
         self.completion_tokens = 0
         self.total_tokens = 0
+        self.reasoning_tokens = 0
+        # 关思考协议：auto 不注入任何扩展字段；其余四种见 config.THINKING_PROTOCOLS。
+        # 协议是「打算怎么关」，thinking_fallback 记「发了但端点不认、已剥离重试」。
+        self.thinking_protocol = str(thinking_protocol or "auto").strip().lower() or "auto"
+        self.allow_empty_key = bool(allow_empty_key)
+        self.default_json_mode = bool(default_json_mode)
+        self.provider_profile = str(provider_profile or "cloud_standard")
+        self.thinking_fallback = False
 
     # ------------------------------------------------------------- 列模型
 
@@ -249,10 +261,13 @@ class ChatClient:
         这里给它补一个进程内稳定的值，用户不必自己去读文档。
         """
         headers = {
-            "Authorization": "Bearer " + self.api_key,
             "Accept": "application/json",
             "User-Agent": self.user_agent,
         }
+        # 本地推理服务（llama.cpp / vLLM 等）通常不校验密钥；只有填了 key 才带
+        # Authorization，空 key 时带一个 "Bearer " 反而会被某些网关判成坏凭证。
+        if self.api_key:
+            headers["Authorization"] = "Bearer " + self.api_key
         if json_body:
             headers["Content-Type"] = "application/json"
         headers.update(self.extra_headers)
@@ -275,11 +290,10 @@ class ChatClient:
         失败一律翻成 ``ChatError``，码和 ``chat`` 同一套：界面上 401 是
         「密钥不对」、连不上是 NETWORK，不需要另写一套文案。
         """
-        missing = [
-            name
-            for name, value in (("base_url", self.base_url), ("api_key", self.api_key))
-            if not value
-        ]
+        required = [("base_url", self.base_url)]
+        if not self.allow_empty_key:
+            required.append(("api_key", self.api_key))
+        missing = [name for name, value in required if not value]
         if missing:
             who = f"：{self.provider_name}" if self.provider_name else ""
             raise ChatError(
@@ -329,7 +343,7 @@ class ChatClient:
         视觉走 GLM）。取参数只有 ``config.resolve_task_model`` 一个入口，
         界面、任务、报错文案都从它拿——避免出现「设置页显示 A 家、实际打 B 家」。
         """
-        from video_workbench.config import resolve_task_model
+        from video_workbench.config import resolve_provider_execution, resolve_task_model
 
         llm = getattr(cfg, "llm", cfg)
         picked = None
@@ -342,7 +356,9 @@ class ChatClient:
             # 引到填表上去了。这里安静退到「任务/默认」那条路（与 resolve_task_model
             # 的「服务商写错就退下一条」一致），provider_name 仍带上用户写的名字，
             # 报错文案里能看出是哪一次点名没对上。
+        subtitle_cfg = getattr(cfg, "subtitle", None)
         if picked is not None:
+            execution = resolve_provider_execution(picked, subtitle_cfg)
             model = str(getattr(llm, "model", "") or "")
             if picked.models:
                 model = model if model in picked.models else picked.models[0]
@@ -356,13 +372,24 @@ class ChatClient:
                 provider_name=picked.name,
                 user_agent=str(getattr(llm, "user_agent", "") or ""),
                 extra_headers=dict(getattr(llm, "extra_headers", {}) or {}),
+                thinking_protocol=execution["thinking_protocol"],
+                allow_empty_key=execution["allow_empty_key"],
+                default_json_mode=execution["json_mode"],
+                provider_profile=execution["profile"],
             )
         provider_obj, model = resolve_task_model(llm, task)
+        execution = resolve_provider_execution(provider_obj, subtitle_cfg)
+        provider_key = str(getattr(provider_obj, "api_key", "") or "")
+        api_key = (
+            provider_key
+            if execution["allow_empty_key"]
+            else (provider_key or str(getattr(llm, "api_key", "") or ""))
+        )
         return cls(
             base_url=str(
                 getattr(provider_obj, "base_url", "") or getattr(llm, "base_url", "") or ""
             ),
-            api_key=str(getattr(provider_obj, "api_key", "") or getattr(llm, "api_key", "") or ""),
+            api_key=api_key,
             model=str(model or ""),
             timeout=float(getattr(llm, "timeout_seconds", 120) or 120),
             proxy=str(getattr(llm, "proxy", "") or ""),
@@ -370,23 +397,23 @@ class ChatClient:
             provider_name=str(getattr(provider_obj, "name", "") or "") or (provider or ""),
             user_agent=str(getattr(llm, "user_agent", "") or ""),
             extra_headers=dict(getattr(llm, "extra_headers", {}) or {}),
+            thinking_protocol=execution["thinking_protocol"],
+            allow_empty_key=execution["allow_empty_key"],
+            default_json_mode=execution["json_mode"],
+            provider_profile=execution["profile"],
         )
 
     @property
     def configured(self) -> bool:
-        return bool(self.base_url and self.api_key and self.model)
+        key_ok = bool(self.api_key) or self.allow_empty_key
+        return bool(self.base_url and key_ok and self.model)
 
     def require(self) -> None:
         """没配置就别往下走，省得在第一批请求里炸出 401。"""
-        missing = [
-            name
-            for name, value in (
-                ("base_url", self.base_url),
-                ("api_key", self.api_key),
-                ("model", self.model),
-            )
-            if not value
-        ]
+        required = [("base_url", self.base_url), ("model", self.model)]
+        if not self.allow_empty_key:
+            required.insert(1, ("api_key", self.api_key))
+        missing = [name for name, value in required if not value]
         if missing:
             # 报错要说清是**哪一家**没配齐。多服务商之后，「还没有配置大模型」
             # 用户不知道该点哪张卡；带上卡名一句就定位了。
@@ -418,10 +445,13 @@ class ChatClient:
             payload["temperature"] = float(temperature)
         if max_tokens:
             payload["max_tokens"] = int(max_tokens)
-        if json_mode:
-            # 让服务端保证"只吐 JSON"。兼容端点不一定认这个字段（有的直接 400），
-            # 所以由调用方在 LLM_BAD_REQUEST 时退回来重试一次；这里只负责该发就发。
+        # 思考抑制字段与 response_format 都属于「扩展参数」：兼容端点未必认，
+        # 认不认只有发过去才知道。这里按协议注入，下面 400/422 时整组剥离重试一次。
+        extension_keys = self._apply_thinking_controls(payload)
+        if bool(json_mode or self.default_json_mode):
+            # 让服务端保证"只吐 JSON"。
             payload["response_format"] = {"type": "json_object"}
+            extension_keys.append("response_format")
 
         url = f"{self.base_url}/chat/completions"
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
@@ -429,7 +459,9 @@ class ChatClient:
         headers = self._headers(json_body=True)
 
         last: ChatError | None = None
-        for attempt in range(MAX_ATTEMPTS):
+        stripped = False
+        attempt = 0
+        while attempt < MAX_ATTEMPTS:
             try:
                 status, text = self._transport(url, body, headers, self.timeout)
             except TimeoutError as exc:
@@ -438,16 +470,51 @@ class ChatClient:
                 last = ChatError("NETWORK", "连不上大模型服务", str(exc))
             else:
                 if 200 <= status < 300:
+                    if stripped:
+                        with self._lock:
+                            self.thinking_fallback = True
                     self._account(text)
                     return self._extract(text)
                 last = self._error_for(status, text)
+                if status in (400, 422) and extension_keys and not stripped:
+                    # 只剥「我们自己加的」扩展字段，model/messages 等原样保留。
+                    # 模型名不存在也会回 400/404，那种情况剥完再试仍会失败，
+                    # 只多花一次请求，不会把真实错误盖掉。
+                    for key in extension_keys:
+                        payload.pop(key, None)
+                    extension_keys = []
+                    stripped = True
+                    body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+                    continue
                 if status not in RETRY_STATUS:
                     raise last
             if attempt < MAX_ATTEMPTS - 1:
                 self._sleep(BACKOFF_SECONDS[min(attempt, len(BACKOFF_SECONDS) - 1)])
+            attempt += 1
         raise last or ChatError("INTERNAL", "大模型调用失败")
 
     # ------------------------------------------------------------- 内部
+
+    def _apply_thinking_controls(self, payload: dict[str, Any]) -> list[str]:
+        """按 thinking_protocol 注入关思考字段，返回注入的键名列表。
+
+        auto 不注入任何字段（留给网关默认行为）；其余四种各对应一类常见
+        推理开关。返回键名是为了 400/422 时能精确剥离重试。
+        """
+        protocol = self.thinking_protocol
+        if protocol == "enable_thinking":
+            payload["enable_thinking"] = False
+            return ["enable_thinking"]
+        if protocol == "chat_template":
+            payload["chat_template_kwargs"] = {"enable_thinking": False}
+            return ["chat_template_kwargs"]
+        if protocol == "reasoning_effort":
+            payload["reasoning_effort"] = "none"
+            return ["reasoning_effort"]
+        if protocol == "reasoning_budget":
+            payload["reasoning_budget_tokens"] = 0
+            return ["reasoning_budget_tokens"]
+        return []
 
     def _account(self, text: str) -> None:
         """把这次响应的 ``usage`` 累加进计数器。
@@ -457,6 +524,7 @@ class ChatClient:
         prompt = 0
         completion = 0
         total = 0
+        reasoning = 0
         try:
             data = json.loads(text)
         except ValueError:
@@ -466,11 +534,41 @@ class ChatClient:
             prompt = _as_int(usage.get("prompt_tokens"))
             completion = _as_int(usage.get("completion_tokens"))
             total = _as_int(usage.get("total_tokens")) or (prompt + completion)
+            details = usage.get("completion_tokens_details")
+            if isinstance(details, dict):
+                reasoning = _as_int(details.get("reasoning_tokens"))
+            if not reasoning:
+                # 少数网关把 reasoning_tokens 直接平铺在 usage 上。
+                reasoning = _as_int(usage.get("reasoning_tokens"))
         with self._lock:
             self.calls += 1
             self.prompt_tokens += prompt
             self.completion_tokens += completion
             self.total_tokens += total
+            self.reasoning_tokens += reasoning
+
+    def usage_summary(self) -> dict[str, Any]:
+        """返回本客户端累计用量，含思考 token 与思考抑制状态。
+
+        这是给上层做诊断快照用的，不参与请求构造，也不改任何计数器。
+        """
+        with self._lock:
+            calls = self.calls
+            prompt = self.prompt_tokens
+            completion = self.completion_tokens
+            reasoning = self.reasoning_tokens
+            total = self.total_tokens
+            thinking_fallback = self.thinking_fallback
+        return {
+            "calls": calls,
+            "prompt_tokens": prompt,
+            "completion_tokens": completion,
+            "reasoning_tokens": reasoning,
+            "total_tokens": total,
+            "reasoning_ratio": round(reasoning / max(1, completion), 4),
+            "thinking_protocol": self.thinking_protocol,
+            "thinking_fallback": thinking_fallback,
+        }
 
     def _error_for(self, status: int, text: str) -> ChatError:
         snippet = (text or "").strip()[:400]
@@ -545,3 +643,23 @@ class ChatClient:
             "模型没有返回正文",
             json.dumps(data, ensure_ascii=False)[:400],
         )
+
+
+def thinking_warning(client: Any) -> dict[str, Any] | None:
+    """只对「本该关掉思考、实际却在思考」的客户端返回告警，其余返回 None。
+
+    thinking_protocol 为 auto 表示我们本来就没打算干预，思考产生多少都不算
+    异常；只有显式要求抑制、却仍统计到 reasoning_tokens 时才告警。
+    """
+    protocol = getattr(client, "thinking_protocol", "auto")
+    reasoning = getattr(client, "reasoning_tokens", 0)
+    if protocol == "auto" or not reasoning:
+        return None
+    return {
+        "code": "THINKING_NOT_SUPPRESSED",
+        "reasoning_tokens": reasoning,
+        "message": (
+            "已按 thinking_protocol=%s 要求关闭思考，但服务端仍统计到 %s 个思考 token；"
+            "该端点可能不识别这个参数。" % (protocol, reasoning)
+        ),
+    }

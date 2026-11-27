@@ -284,6 +284,27 @@ ENV_API_KEY = "BILI_SCRIBE_API_KEY"
 # 再加进来，``validate`` 会自动开始挡别的写法。
 PROVIDER_PROTOCOLS = ("openai",)
 
+# 服务商执行档（0.4.0）。三档不是"性能档位"，而是**同一批参数在三种部署形态下的
+# 合理默认**：cloud_standard 是通用云 API，cloud_high 是高并发云 API（批量做得大），
+# local 是本机网关（Ollama / LM Studio / vLLM），没有密钥、并发低、批量小。
+# 显式值永远优先于档位默认：用户填了 8 并发就是 8，不会被档位悄悄改回去。
+PROVIDER_PROFILES = ("cloud_standard", "cloud_high", "local")
+
+# 关思考的协议。不同 OpenAI 兼容网关的"别想了"参数名不一样：
+# - enable_thinking: Qwen / vLLM 系
+# - chat_template: 部分 SGLang / OpenRouter 系（发 chat_template_kwargs）
+# - reasoning_effort: OpenAI o 系 / DeepSeek
+# - reasoning_budget: Gemini / 部分网关（发 reasoning_budget_tokens）
+# auto = 不发任何额外字段，只按服务端默认。发错参数会被 400 拒掉，所以 chat()
+# 在首个 400/422 上会去掉这些字段重试一次，并把 thinking_fallback 标出来。
+THINKING_PROTOCOLS = (
+    "auto",
+    "enable_thinking",
+    "chat_template",
+    "reasoning_effort",
+    "reasoning_budget",
+)
+
 
 # =========================================================== 新增段落
 
@@ -304,6 +325,9 @@ class LlmTasksConfig:
     copy: str = ""
     refine: str = ""
     vision: str = ""  # Phase 6，留空回退 model
+    # 字幕切分（0.4.0）。留空时 resolve_task_model 退到 refine，再退到 model：
+    # 切分是"给一句话断句"，与润色同一类语感活，复用润色模型比逼用户多填一格更合理。
+    split: str = ""
 
 
 @dataclass
@@ -325,6 +349,18 @@ class LlmProviderConfig:
     base_url: str = ""
     api_key: str = ""
     models: list[str] = field(default_factory=list)
+    # ---- 执行档（0.4.0）。全部有默认值：老配置文件不用补键也能 load。
+    # profile 决定没写显式值时的并发/批量默认；thinking_protocol 决定"关思考"
+    # 发哪个字段名；三项 0 都表示"按档位默认"，不是"不限"。
+    profile: str = "cloud_standard"
+    thinking_protocol: str = "auto"
+    concurrency: int = 0
+    optimize_batch_size: int = 0
+    translate_batch_size: int = 0
+    # 让服务端保证只吐 JSON；不支持该字段的网关会 400，由 chat() 去字段重试。
+    json_mode: bool = False
+    # 本机网关是否用 GPU。None = 跟档位走（local 即 True），显式布尔可覆盖。
+    local_gpu: bool | None = None
 
 
 # ------------------------------------------------------------- 服务商解析
@@ -436,7 +472,13 @@ def resolve_task_model(llm: Any, task: str = "") -> tuple[Any, str]:
             models=[default_model] if default_model else [],
         )
     tasks = getattr(llm, "tasks", None)
-    spec = str(getattr(tasks, task, "") or "").strip() if (task and tasks is not None) else ""
+    spec = ""
+    if task and tasks is not None:
+        # split 没单独配时先退到 refine（同一类语感活），再退到默认模型。
+        for name in (task, "refine") if task == "split" else (task,):
+            spec = str(getattr(tasks, name, "") or "").strip()
+            if spec:
+                break
     pref, model = parse_model_spec(spec)
     if pref:
         hit = find_provider(llm, pref)
@@ -455,6 +497,63 @@ def resolve_task_model(llm: Any, task: str = "") -> tuple[Any, str]:
         home = next((p for p in providers if model in (p.models or [])), None)
         return (home or active), model
     return active, (default_model or (active.models[0] if active.models else ""))
+
+
+def _positive_int(value: Any) -> int:
+    """把正整数解析出来；0、负数、bool 或非法值一律返回 0（表示按档位默认）。"""
+    if isinstance(value, bool):
+        return 0
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        return 0
+    return number if number > 0 else 0
+
+
+def resolve_provider_execution(provider: Any, subtitle_cfg: Any = None) -> dict[str, Any]:
+    """把一个服务商的执行档解析成具体参数。
+
+    这是并发/批量默认值的唯一 owner：装配 ChatClient、建字幕并发池都读这里，
+    别在别处再算一遍 —— 两份默认值必然漂，症状是"设置页写 8、实际跑 3"，没有报错。
+
+    concurrency == 0 的含义是「按档位默认」，不是「不限并发」：0 并发会让并发池
+    当场死锁，所以它必须被解析成一个正数。
+    """
+    profile = str(getattr(provider, "profile", "") or "cloud_standard").strip().lower()
+    if profile not in PROVIDER_PROFILES:
+        profile = "cloud_standard"
+    protocol = str(getattr(provider, "thinking_protocol", "") or "auto").strip().lower()
+    if protocol not in THINKING_PROTOCOLS:
+        protocol = "auto"
+    local = profile == "local"
+
+    raw_concurrency = _positive_int(getattr(provider, "concurrency", 0))
+    if raw_concurrency > 0:
+        concurrency = min(32, raw_concurrency)
+    elif local:
+        concurrency = 1
+    elif profile == "cloud_high":
+        concurrency = 12
+    else:
+        base = _positive_int(getattr(subtitle_cfg, "concurrency", 3)) or 3
+        concurrency = min(32, base)
+
+    raw_optimize = _positive_int(getattr(provider, "optimize_batch_size", 0))
+    optimize = min(80, raw_optimize) if raw_optimize > 0 else (15 if local else 25)
+    raw_translate = _positive_int(getattr(provider, "translate_batch_size", 0))
+    translate = min(50, raw_translate) if raw_translate > 0 else (8 if local else 10)
+
+    raw_gpu = getattr(provider, "local_gpu", None)
+    return {
+        "profile": profile,
+        "thinking_protocol": protocol,
+        "concurrency": concurrency,
+        "optimize_batch_size": optimize,
+        "translate_batch_size": translate,
+        "json_mode": bool(getattr(provider, "json_mode", False)),
+        "allow_empty_key": local,
+        "local_gpu": local if raw_gpu is None else bool(raw_gpu),
+    }
 
 
 @dataclass
@@ -535,6 +634,17 @@ class SubtitleConfig:
     optimize: bool = True
     optimize_auto_apply: bool = False
     concurrency: int = 3
+    # ---- v2 字幕流水线开关（0.4.0）
+    # 术语表自动生成：开＝从已转写素材里抽专名。关掉仍可手填术语表。
+    auto_glossary: bool = True
+    # 缓存复用：同一素材同一参数直接吃上次结果，省一次完整调用。
+    cache_enabled: bool = True
+    cache_ttl_days: int = 7
+    # 切分长度上限（CJK 按字符，英文按词）。超了才切，不是硬截断。
+    split_max_cjk: int = 22
+    split_max_en: int = 16
+    # 没开词级时间戳时是否仍允许切分：默认 False，宁可整段不切也不切错位。
+    split_allow_no_words: bool = False
     translate: TranslateConfig = field(default_factory=TranslateConfig)
 
 
@@ -830,7 +940,18 @@ class WorkbenchConfig:
             {**p, "api_key": "", "key_tail": (p.get("api_key") or "")[-4:]}
             for p in data["llm"].get("providers", [])
         ]
-        data["llm"]["configured"] = bool(self.llm.api_key)
+        active, _model = resolve_task_model(self.llm)
+        allow_empty = bool(resolve_provider_execution(active, self.subtitle)["allow_empty_key"])
+        # 本机网关（profile=local）通常不设 key，此时"配没配"看的是 base_url+模型，
+        # 而不是 api_key——否则界面永远显示"未配置"，用户会被逼去填一个假 key。
+        has_model = bool((self.llm.model or "").strip()) or any(
+            bool(str(m or "").strip()) for m in (active.models or [])
+        )
+        data["llm"]["configured"] = (
+            bool((active.base_url or "").strip() and has_model)
+            if allow_empty
+            else bool(self.llm.api_key)
+        )
         return data
 
     def settings_view(self) -> dict[str, Any]:
@@ -1191,6 +1312,12 @@ def _range(actual: int | float, low: float, high: float | None, label: str) -> N
         raise WBError("VALIDATION", f"{label} 必须 {bound}，收到：{actual}")
 
 
+def _int_range(actual: Any, low: int, high: int | None, label: str) -> None:
+    if not isinstance(actual, int) or isinstance(actual, bool):
+        raise WBError("VALIDATION", f"{label} 必须是整数，收到：{actual!r}")
+    _range(actual, low, high, label)
+
+
 def validate(cfg: WorkbenchConfig) -> None:
     """集中校验。
 
@@ -1213,6 +1340,17 @@ def validate(cfg: WorkbenchConfig) -> None:
     for i, p in enumerate(cfg.llm.providers or []):
         label = f"llm.providers[{i}]"
         _enum(p.protocol, PROVIDER_PROTOCOLS, f"{label}.protocol")
+        # 0.4.0 执行档。拼错的档位不会报错、只会悄悄退成 cloud_standard，
+        # 于是并发默认值与用户以为的差一截 —— 这类"静默退默认"必须在保存时挡。
+        _enum(p.profile, PROVIDER_PROFILES, f"{label}.profile")
+        _enum(p.thinking_protocol, THINKING_PROTOCOLS, f"{label}.thinking_protocol")
+        _int_range(p.concurrency, 0, 32, f"{label}.concurrency")
+        _int_range(p.optimize_batch_size, 0, 80, f"{label}.optimize_batch_size")
+        _int_range(p.translate_batch_size, 0, 50, f"{label}.translate_batch_size")
+        if not isinstance(p.json_mode, bool):
+            raise WBError("VALIDATION", f"{label}.json_mode 只能是 true/false")
+        if p.local_gpu is not None and not isinstance(p.local_gpu, bool):
+            raise WBError("VALIDATION", f"{label}.local_gpu 只能是 true/false/null")
         if p.base_url and not _looks_like_endpoint(p.base_url):
             raise WBError(
                 "VALIDATION",
@@ -1250,11 +1388,13 @@ def validate(cfg: WorkbenchConfig) -> None:
 
     # 翻译的两个枚举必须在这里挡：拼错 target 的后果是"界面显示已翻译、
     # 导出却是空文件"，拼错 layout 的后果是双语行序反了——都不报错，只出怪结果。
-    if not isinstance(cfg.subtitle.concurrency, int) or isinstance(cfg.subtitle.concurrency, bool):
-        raise WBError(
-            "VALIDATION", f"subtitle.concurrency 必须是整数，收到：{cfg.subtitle.concurrency!r}"
-        )
-    _range(cfg.subtitle.concurrency, 1, 8, "subtitle.concurrency")
+    _int_range(cfg.subtitle.concurrency, 1, 32, "subtitle.concurrency")
+    _int_range(cfg.subtitle.cache_ttl_days, 1, 90, "subtitle.cache_ttl_days")
+    _int_range(cfg.subtitle.split_max_cjk, 8, 40, "subtitle.split_max_cjk")
+    _int_range(cfg.subtitle.split_max_en, 5, 32, "subtitle.split_max_en")
+    for flag in ("auto_glossary", "cache_enabled", "split_allow_no_words"):
+        if not isinstance(getattr(cfg.subtitle, flag), bool):
+            raise WBError("VALIDATION", f"subtitle.{flag} 只能是 true/false")
     _enum(cfg.subtitle.translate.target, TRANSLATE_TARGETS, "subtitle.translate.target")
     _enum(cfg.subtitle.translate.layout, BILINGUAL_MODES, "subtitle.translate.layout")
 

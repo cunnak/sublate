@@ -264,12 +264,28 @@ class JobManager:
         job_type: str,
         project_id: str | None = None,
         payload: dict[str, Any] | None = None,
+        *,
+        pool: str | None = None,
     ) -> dict[str, Any]:
+        """提交一条任务；pool 可按单条任务临时改走哪个并发池。
+
+        - 默认（None）沿用 register(pool=...) 登记的池；
+        - 传空串显式不走池（临时跳过注册时绑定的并发池）；
+        - 其它名字必须是已配置的池，写错按无池处理——单条任务的笔误不该把活卡死。
+        """
         if job_type not in self._handlers:
             raise WBError("UNSUPPORTED", f"未知任务类型：{job_type}")
         with self._lock:
             if self._closed:
                 raise exit_conflict_error()
+
+        # 池在提交时定死：之后改登记表也不影响已提交任务排的是哪条队。
+        if pool is None:
+            effective_pool: str = self._pools.get(job_type) or ""
+        elif pool == "":
+            effective_pool = ""
+        else:
+            effective_pool = pool if pool in self._pool_limits else ""
 
         job_id = new_id("job")
         body = payload or {}
@@ -281,7 +297,7 @@ class JobManager:
             raise exit_conflict_error() from None
         thread = threading.Thread(
             target=self._run,
-            args=(job_id, job_type, project_id, body),
+            args=(job_id, job_type, project_id, body, effective_pool),
             name=f"wb-job-{job_type}-{job_id[-4:]}",
             daemon=True,
         )
@@ -330,10 +346,18 @@ class JobManager:
     # ------------------------------------------------------------- 执行
 
     def _run(
-        self, job_id: str, job_type: str, project_id: str | None, payload: dict[str, Any]
+        self,
+        job_id: str,
+        job_type: str,
+        project_id: str | None,
+        payload: dict[str, Any],
+        pool_name: str | None = None,
     ) -> None:
         type_sem = self._sem(job_type)
-        pool_name = self._pools.get(job_type)
+        # None 是「调用方没指定」的老路径，沿用登记表；空串是显式不走池，
+        # 不能再被登记表兜回去，否则 submit(pool="") 等于没写。
+        if pool_name is None:
+            pool_name = self._pools.get(job_type)
         pool_sem = self._pool_sem(pool_name) if pool_name else None
 
         # 两层锁的获取顺序固定为 type_sem -> pool_sem，所有任务一致，避免死锁。

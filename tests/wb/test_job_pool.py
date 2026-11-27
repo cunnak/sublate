@@ -168,9 +168,7 @@ def test_cancel_waiting_for_pool_exits_without_running(manager_factory):
 def test_unknown_pool_name_is_treated_as_no_pool(manager_factory):
     """写错池名不能把任务卡死，按无池处理继续跑。"""
     manager = manager_factory(default_limit=1, pool_limits={"heavy": 1})
-    manager.register(
-        "unknown.pool", lambda ctx, payload: {"ok": True}, limit=1, pool="typo"
-    )
+    manager.register("unknown.pool", lambda ctx, payload: {"ok": True}, limit=1, pool="typo")
 
     job = manager.submit("unknown.pool")
     _wait_status(manager, job["id"], {"succeeded"}, timeout=3.0)
@@ -197,3 +195,120 @@ def test_pool_is_released_after_handler_exception(manager_factory):
     follow = manager.submit("merge.run")
     _wait_status(manager, follow["id"], {"succeeded"}, timeout=3.0)
     assert after_ran.is_set(), "异常任务没有把池还回来"
+
+
+def _occupy_heavy(manager: JobManager):
+    """起一个占住 heavy 池的任务，返回（放行闸、已启动信号、任务句柄）。"""
+    gate = threading.Event()
+    started = threading.Event()
+
+    def blocker(ctx, payload):
+        started.set()
+        gate.wait(timeout=10)
+        return {"ok": True}
+
+    manager.register("merge.run", blocker, limit=1, pool="heavy")
+    job = manager.submit("merge.run")
+    assert started.wait(timeout=5), "占池任务没有起来"
+    return gate, started, job
+
+
+def test_submit_pool_override_joins_the_named_pool(manager_factory):
+    """本地 GPU 任务注册时不在池里，submit(pool="heavy") 要能临时加入重型池排队。"""
+    manager = manager_factory(default_limit=1, pool_limits={"heavy": 1})
+    gate, _started, blocker_job = _occupy_heavy(manager)
+    ran = threading.Event()
+
+    def local(ctx, payload):
+        ran.set()
+        return {"ok": True}
+
+    manager.register("local.gpu", local, limit=4)
+    job = manager.submit("local.gpu", pool="heavy")
+    assert not ran.wait(timeout=0.6), "显式指定 heavy 的本地任务没有排队"
+
+    gate.set()
+    assert ran.wait(timeout=5), "池释放后本地任务没有起来"
+    _wait_status(manager, blocker_job["id"], TERMINAL)
+    _wait_status(manager, job["id"], TERMINAL)
+
+
+def test_submit_without_override_keeps_a_pool_less_type_out_of_the_pool(manager_factory):
+    """不传 pool 的提交不能被池误拦：无池类型照旧直接跑。"""
+    manager = manager_factory(default_limit=1, pool_limits={"heavy": 1})
+    gate, _started, blocker_job = _occupy_heavy(manager)
+    ran = threading.Event()
+
+    def local(ctx, payload):
+        ran.set()
+        return {"ok": True}
+
+    manager.register("local.gpu", local, limit=4)
+    job = manager.submit("local.gpu")
+    assert ran.wait(timeout=3), "没指定池的任务被 heavy 池误拦"
+    _wait_status(manager, job["id"], {"succeeded"}, timeout=3.0)
+
+    gate.set()
+    _wait_status(manager, blocker_job["id"], TERMINAL)
+
+
+def test_empty_pool_override_runs_outside_the_registered_pool(manager_factory):
+    """pool="" 是"这次明确不排队"，要能压过注册时的 heavy。"""
+    manager = manager_factory(default_limit=1, pool_limits={"heavy": 1})
+    gate, _started, blocker_job = _occupy_heavy(manager)
+    ran = threading.Event()
+
+    def direct(ctx, payload):
+        ran.set()
+        return {"ok": True}
+
+    manager.register("merge.run.fast", direct, limit=1, pool="heavy")
+    job = manager.submit("merge.run.fast", pool="")
+    assert ran.wait(timeout=3), "pool 传空串没有摆脱注册时的 heavy 池"
+    _wait_status(manager, job["id"], {"succeeded"}, timeout=3.0)
+
+    gate.set()
+    _wait_status(manager, blocker_job["id"], TERMINAL)
+
+
+def test_unknown_pool_override_is_treated_as_no_pool(manager_factory):
+    """覆盖写错池名不能把任务卡死：未知池名退化成无池。"""
+    manager = manager_factory(default_limit=1, pool_limits={"heavy": 1})
+    gate, _started, blocker_job = _occupy_heavy(manager)
+    ran = threading.Event()
+
+    def direct(ctx, payload):
+        ran.set()
+        return {"ok": True}
+
+    manager.register("merge.run.fast", direct, limit=1, pool="heavy")
+    job = manager.submit("merge.run.fast", pool="typo")
+    assert ran.wait(timeout=3), "未知池名没有退化成无池"
+    _wait_status(manager, job["id"], {"succeeded"}, timeout=3.0)
+
+    gate.set()
+    _wait_status(manager, blocker_job["id"], TERMINAL)
+
+
+def test_pool_override_applies_to_one_submit_only(manager_factory):
+    """覆盖只对本次提交生效，不能污染同类任务的后续提交。"""
+    manager = manager_factory(default_limit=1, pool_limits={"heavy": 1})
+    gate, _started, blocker_job = _occupy_heavy(manager)
+    ran = threading.Event()
+
+    def local(ctx, payload):
+        ran.set()
+        return {"ok": True}
+
+    manager.register("local.gpu", local, limit=4)
+    overridden = manager.submit("local.gpu", pool="heavy")
+    time.sleep(0.3)
+    assert not ran.is_set(), "带覆盖的本地任务没有进 heavy 队列"
+
+    plain = manager.submit("local.gpu")
+    assert ran.wait(timeout=3), "后续不带覆盖的提交被上一次的池覆盖带走了"
+    _wait_status(manager, plain["id"], {"succeeded"}, timeout=3.0)
+
+    gate.set()
+    _wait_status(manager, blocker_job["id"], TERMINAL)
+    _wait_status(manager, overridden["id"], TERMINAL)

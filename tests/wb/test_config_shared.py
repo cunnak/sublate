@@ -286,3 +286,89 @@ def test_sidecar_survives_missing(tmp_path):
 
     cfg = WorkbenchConfig.load(target)
     assert cfg.llm.providers, "没有 sidecar 时应该由扁平字段合成一张卡"
+
+
+def test_provider_execution_profile_round_trips_through_sidecar(tmp_path):
+    """0.4.0 的执行档位只活在 sidecar：yaml 仍是 bili-scribe 的形状，读回来一个不丢。
+
+    这些键（profile / thinking_protocol / concurrency / 批量尺寸 / json_mode /
+    local_gpu）是 WB 自己的执行语义，bili-scribe 的 LlmConfig 一个都不认识，
+    落进 config.yaml 就是给它喂「未知配置项」。所以口径有两条，缺一不可：
+    yaml 侧形状一个字节都不放宽；sidecar 侧必须原样往返（否则「保存了重启就没了」）。
+    """
+    from video_workbench.config import LlmProviderConfig
+
+    target = tmp_path / "config.yaml"
+    cfg = _cfg(tmp_path)
+    cfg.llm.providers = [
+        LlmProviderConfig(
+            id="p1",
+            base_url="https://api.deepseek.com/v1",
+            api_key="sk-test",
+            models=["deepseek-chat"],
+            profile="local",
+            thinking_protocol="chat_template",
+            concurrency=12,
+            optimize_batch_size=40,
+            translate_batch_size=6,
+            json_mode=True,
+            local_gpu=True,
+        )
+    ]
+    cfg.llm.active_provider = "p1"
+    cfg.llm.tasks.split = "p1/split-fast"
+    cfg.subtitle.auto_glossary = False
+    cfg.subtitle.cache_enabled = False
+    cfg.subtitle.cache_ttl_days = 30
+    cfg.subtitle.split_max_cjk = 18
+    cfg.subtitle.split_max_en = 12
+    cfg.subtitle.split_allow_no_words = True
+    cfg.save(target)
+
+    raw = yaml.safe_load(target.read_text(encoding="utf-8"))
+    assert set(raw["llm"]) == BILI_LLM_KEYS, "执行档位混进了 bili-scribe 会读的那份 yaml"
+    assert "subtitle" not in raw, "subtitle 段整段不该出现在 yaml 里"
+
+    ext = read_ext(target)
+    saved = ext["llm"]["providers"][0]
+    assert saved["profile"] == "local"
+    assert saved["thinking_protocol"] == "chat_template"
+    assert saved["concurrency"] == 12
+    assert saved["optimize_batch_size"] == 40
+    assert saved["translate_batch_size"] == 6
+    assert saved["json_mode"] is True
+    assert saved["local_gpu"] is True
+    assert ext["subtitle"]["cache_ttl_days"] == 30
+    assert ext["subtitle"]["split_allow_no_words"] is True
+    assert ext["llm"]["tasks"]["split"] == "p1/split-fast"
+
+    after = WorkbenchConfig.load(target)
+    p = after.llm.providers[0]
+    assert after.llm.tasks.split == "p1/split-fast"
+    assert (p.profile, p.thinking_protocol) == ("local", "chat_template")
+    assert (p.concurrency, p.optimize_batch_size, p.translate_batch_size) == (12, 40, 6)
+    assert p.json_mode is True
+    assert p.local_gpu is True
+    assert after.subtitle.auto_glossary is False
+    assert after.subtitle.cache_enabled is False
+    assert after.subtitle.cache_ttl_days == 30
+    assert (after.subtitle.split_max_cjk, after.subtitle.split_max_en) == (18, 12)
+    assert after.subtitle.split_allow_no_words is True
+
+
+def test_shared_yaml_contract_excludes_execution_profile_keys():
+    """契约锁：新执行档位永远不许登记进 yaml 的 llm 键表，thinking 也不许被顺手删。"""
+    execution_keys = {
+        "profile",
+        "thinking_protocol",
+        "concurrency",
+        "optimize_batch_size",
+        "translate_batch_size",
+        "json_mode",
+        "local_gpu",
+    }
+    assert execution_keys.isdisjoint(BILI_LLM_KEYS), (
+        f"这些键是 WB 执行语义，bili-scribe 不认识：{sorted(execution_keys & BILI_LLM_KEYS)}"
+    )
+    assert "thinking" in BILI_LLM_KEYS, "llm.thinking 是 bili-scribe 自己的键，别当成新键删掉"
+    assert BILI_SECTIONS == {"server", "llm", "collect", "publish", "storage", "ui"}
