@@ -4,7 +4,7 @@
 > **执行者**：DeepSeek（由主控代理 `lead` 统筹；**必须开启智能体团队协作 / 多子代理并发分派模式执行**，无前序对话上下文亦可直接按本文逐 Wave 派工执行，**严禁 `lead` 单线程包办代码编写**）
 > **目标版本**：`0.3.15` → **`0.4.0`**（当前基线 commit：`85008ef`）
 > **权威决策依据**：`docs/decisions-subtitle-ai-v2.md`（D0–D10，已完成 5 档 `grill` 拷打）
-> **工程纪律依据**：`AGENTS.md`（Python 一律 `.venv/Scripts/python.exe`、字节锁、大文件局部 `edit`、`%TEMP%` 牙齿隔离、真实调用 ≤3 次预算闸）与 `DESIGN.md`（纯 token、双皮肤、`de-slop` 减法清单）
+> **工程纪律依据**：`AGENTS.md`（字节锁、大文件局部 `edit`、`%TEMP%` 牙齿隔离、真实调用 ≤3 次预算闸）与 `DESIGN.md`（纯 token、双皮肤、`de-slop` 减法清单）。**本机解释器固定为 `C:/Users/b1596/Desktop/视频内容总结/.venv/Scripts/python.exe`（Python 3.14.0）；不得使用 `py -3.14`。**
 
 ---
 
@@ -532,6 +532,8 @@
 3. `tests/wb/test_service_translate.py`
 4. `tests/wb/test_subtitle_export_rpc.py`
 5. `tests/wb/test_task_modes.py`
+6. `video_workbench/app/errors.py`（补登记 `CACHE_ERROR`：本阶段缓存统计/清理 RPC 使用该码，而 `ERROR_CODES` 从未登记，`tests/wb/test_errors.py::test_source_codes_are_all_registered` 现读红）
+7. `tests/wb/test_service_optimize.py`（只修夹具：既有桩未计入共享专名抽取那次 `chat` 调用、`fake_submit` 未接受 `pool=`；不改任何既有断言）
 
 ### 严禁事项
 - 严禁修改 Wave 2A 已落地的 `core/subtitle_*.py`、`translator.py`、`config.py`、`jobs.py` 或任何前端文件；严禁破坏 `subtitle.optimize` 只依赖 `transcribe` 的向后兼容；对 `service.py` / `task_modes.py` 只准局部 `edit`；严禁 `git commit`。
@@ -550,7 +552,7 @@
 
 ### 必跑自检命令
 - `$env:PYTHONIOENCODING="utf-8"; $env:PATH="C:\Program Files\Git\cmd;$env:PATH"`
-- `.venv/Scripts/python.exe -m pytest tests/wb/test_service_translate.py tests/wb/test_subtitle_export_rpc.py tests/wb/test_task_modes.py tests/wb/test_summary_drift.py tests/wb/test_subtitle_rpc.py -q`
+- `.venv/Scripts/python.exe -m pytest tests/wb/test_service_translate.py tests/wb/test_subtitle_export_rpc.py tests/wb/test_task_modes.py tests/wb/test_summary_drift.py tests/wb/test_subtitle_rpc.py tests/wb/test_service_optimize.py tests/wb/test_errors.py -q`
 - `.venv/Scripts/ruff.exe check video_workbench/core/task_modes.py video_workbench/app/service.py tests/wb/test_service_translate.py tests/wb/test_subtitle_export_rpc.py tests/wb/test_task_modes.py`
 - `.venv/Scripts/ruff.exe format --check --diff video_workbench/core/task_modes.py video_workbench/app/service.py tests/wb/test_service_translate.py tests/wb/test_subtitle_export_rpc.py tests/wb/test_task_modes.py`
 - `git diff --numstat`

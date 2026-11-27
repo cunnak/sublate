@@ -17,6 +17,7 @@ import pytest
 from video_workbench.core import subtitle_llm as ollm
 from video_workbench.core import subtitles as subs
 from video_workbench.infra.llm import ChatClient, ChatError
+from video_workbench.infra.subtitle_cache import SubtitleCache
 
 
 def segs(*texts):
@@ -62,9 +63,9 @@ class StubClient:
 def test_prompt_contains_every_id_and_no_placeholder_left():
     items = segs("嗯那个", "我们今天讲三件事")
     text = ollm.build_prompt(items)
-    assert "$count" not in text and "$lines" not in text
+    assert "$count" not in text and "$lines" not in text and "$reference" not in text
     assert "s1" in text and "s2" in text
-    assert "共 2 行" in text
+    assert "共 2 条" in text
 
 
 def test_split_batches_keeps_order_and_last_short_batch():
@@ -349,12 +350,29 @@ def test_optimize_aggregates_failed_record_when_both_halves_fail():
 # ---------------------------------------------------------------- 并发、429 退避、取消与客户端线程安全
 
 
+def _batch_payload(messages: list[dict]) -> dict[str, str]:
+    """从 prompt 末尾那段 id 到文本的 JSON 映射里认出这一批真实输入。
+
+    v2 的输入是 JSON 对象（模板前半段还带一段示例），所以取最后一条计数行
+    「共 N 条：」之后的第一个花括号到最后一个花括号，就是真正待处理的字幕。
+    """
+    content = str(messages[1].get("content") or "")
+    tail = content[content.rfind("共 ") :]
+    start, end = tail.find("{"), tail.rfind("}")
+    if start < 0 or end <= start:
+        raise AssertionError(f"无法从 prompt 识别字幕载荷：{content!r}")
+    payload = json.loads(tail[start : end + 1])
+    return {str(k): str(v) for k, v in payload.items()}
+
+
 def _batch_first_id(messages: list[dict]) -> str:
-    content = str(messages[-1].get("content") or "")
-    for line in content.splitlines():
-        if "\t" in line and line.split("\t", 1)[0].startswith("s"):
-            return line.split("\t", 1)[0]
-    raise AssertionError(f"无法从 prompt 识别 segment id：{content!r}")
+    return next(iter(_batch_payload(messages)))
+
+
+def _good_batch_reply(payload: dict[str, str]) -> str:
+    """给每条真实输入补一个句号，作为合格的润色结果。"""
+    rows = [{"id": key, "text": f"{text}。"} for key, text in payload.items()]
+    return json.dumps(rows, ensure_ascii=False)
 
 
 class _ConcurrentOptimizeClient:
@@ -373,17 +391,23 @@ class _ConcurrentOptimizeClient:
         return None
 
     def chat(self, messages, **_kwargs):
-        sid = _batch_first_id(messages)
+        payload = _batch_payload(messages)
+        sid = next(iter(payload))
         with self._lock:
             self.called_ids.append(sid)
             self.active += 1
             if self.active > self.max_active:
                 self.max_active = self.active
         try:
-            return self._handler(sid)
+            reply = self._handler(sid)
         finally:
             with self._lock:
                 self.active -= 1
+        # handler 只按 id 编排时序（屏障 / 429 / 取消）；正文统一用真实输入重写成
+        # 合格润色结果，免得内容校验把并发语义的用例拖红。抛异常的分支照常上抛。
+        if isinstance(reply, str):
+            return _good_batch_reply(payload)
+        return reply
 
 
 def test_optimize_runs_concurrently_and_preserves_batch_order():
@@ -552,3 +576,137 @@ def test_chat_client_thread_safe_accounting_and_session_id():
     assert client._session_id.startswith("wb-")
     assert len(seen_sessions) == total_calls
     assert set(seen_sessions) == {client._session_id}
+
+
+# ---------------------------------------------------------------- v2 相似度门、反馈轮、缓存与导出口径
+
+
+def test_check_batch_accepts_a_light_polish_that_keeps_the_original_wording():
+    before = segs("嗯那个我们今天讲三件事")
+    after = {"s1": "我们今天讲三件事。"}
+    assert ollm.check_batch(before, after) == []
+
+
+def test_check_batch_rejects_a_smooth_rewrite_that_lost_the_original_wording():
+    before = segs("我们今天要讲的是字幕优化的三个原则")
+    after = {"s1": "本期内容围绕字幕处理展开"}
+    problems = ollm.check_batch(before, after)
+    assert any("相似度" in item and "重写" in item for item in problems), problems
+
+
+def test_optimize_feeds_bad_reply_problems_back_into_the_next_round():
+    items = segs("第一句话", "第二句话")
+    client = StubClient(
+        [
+            '[{"id": "s1", "text": "第一句话。"}]',
+            '[{"id": "s1", "text": "第一句话。"}, {"id": "s2", "text": "第二句话。"}]',
+        ]
+    )
+    out = ollm.optimize(items, client, concurrency=1)
+    assert out["failed"] == []
+    assert len(client.calls) == 2
+    feedback = str(client.calls[1][-1].get("content") or "")
+    assert "上一轮输出有下面这些问题" in feedback
+    assert "缺少行" in feedback
+
+
+def test_optimize_reuses_cached_result_without_asking_again(tmp_path):
+    items = segs("第一句话", "第二句话")
+    cache = SubtitleCache(tmp_path)
+    good = '[{"id": "s1", "text": "第一句话。"}, {"id": "s2", "text": "第二句话。"}]'
+    first = StubClient([good])
+    out_first = ollm.optimize(items, first, cache=cache, concurrency=1)
+    assert out_first["failed"] == []
+    assert len(first.calls) == 1
+
+    second = StubClient([])
+    out_second = ollm.optimize(items, second, cache=cache, concurrency=1)
+    assert second.calls == []
+    assert out_second["changes"] == out_first["changes"]
+
+
+def test_export_strips_trailing_punctuation_without_touching_stored_segments():
+    items = [
+        {"id": "s1", "start_ms": 0, "end_ms": 900, "text": "第一句话。"},
+        {"id": "s2", "start_ms": 1000, "end_ms": 1900, "text": "第二句话？"},
+        {"id": "s3", "start_ms": 2000, "end_ms": 2900, "text": "第三句……"},
+        {"id": "s4", "start_ms": 3000, "end_ms": 3900, "text": "第四句话,"},
+    ]
+    snapshot = [dict(seg) for seg in items]
+
+    ass_plain = subs.format_ass(items)
+    ass_strip = subs.format_ass(items, strip_punctuation=True)
+    vtt_strip = subs.format_vtt(items, strip_punctuation=True)
+
+    # 只有句号 / 逗号这类收尾标点会被去掉，问号和省略号是语气，必须留着
+    assert "第一句话。" in ass_plain
+    assert "第一句话。" not in ass_strip
+    assert "第一句话" in ass_strip
+    assert "第二句话？" in ass_strip
+    assert "第三句……" in ass_strip
+    assert "第四句话," not in ass_strip
+
+    assert "第一句话。" not in vtt_strip
+    assert "第二句话？" in vtt_strip
+    assert "第三句……" in vtt_strip
+
+    # 导出格式只是渲染层：传进来的段落一个字都不许被改写
+    assert items == snapshot
+
+
+def test_prompt_is_pure_error_correction_without_merge_or_blanking() -> None:
+    text = ollm.load_prompt()
+
+    # 1:1 改错：合并、留空、置空这些动作一个都不许再出现
+    assert "合并" not in text
+    assert "留空" not in text
+    assert "置空" not in text
+    # 「间隔超过 3 秒就不合并」那条规则随合并一起下线
+    assert "3 秒" not in text and "三秒" not in text
+    # 参考信息由 format_reference_block 自己带标签，模板里不许再手写一层
+    assert "<reference>" not in text
+    assert "</reference>" not in text
+    assert "$reference" in text
+
+
+def test_parse_unwraps_an_items_wrapped_object() -> None:
+    raw = json.dumps({"items": [{"id": "s1", "text": "第一句"}, {"id": "s2", "text": "第二句"}]})
+
+    parsed = ollm.parse_reply(raw)
+
+    assert parsed == {"s1": "第一句", "s2": "第二句"}
+
+
+def test_parse_unwraps_an_id_to_text_mapping() -> None:
+    raw = json.dumps({"s1": "第一句", "s2": "第二句"})
+
+    parsed = ollm.parse_reply(raw)
+
+    assert parsed == {"s1": "第一句", "s2": "第二句"}
+
+
+def test_optimize_reports_thinking_warning() -> None:
+    """告警必须读**本轮跑完**的 reasoning_tokens，不能读起跑前的值。
+
+    这里让 reasoning_tokens 从 0 开始、只在 chat() 里涨到 800：谁把
+    thinking_warning() 挪回并发段之前，读到的就是 0，这条立刻红。
+    """
+
+    class ThinkingStubClient(StubClient):
+        def __init__(self, replies):
+            super().__init__(replies)
+            self.thinking_protocol = "off"
+            self.reasoning_tokens = 0
+
+        def chat(self, messages, **kwargs):
+            reply = super().chat(messages, **kwargs)
+            self.reasoning_tokens += 800
+            return reply
+
+    client = ThinkingStubClient([json.dumps([{"id": "s1", "text": "第一句话。"}])])
+
+    out = ollm.optimize(segs("第一句话。"), client, concurrency=1)
+
+    codes = [item["code"] for item in out["warnings"] if isinstance(item, dict)]
+    assert codes == ["THINKING_NOT_SUPPRESSED"]
+    assert out["warnings"][0]["reasoning_tokens"] == 800

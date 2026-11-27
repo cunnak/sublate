@@ -40,6 +40,7 @@ from video_workbench.config import (
     find_provider,
     parse_model_spec,
     render_yaml,
+    resolve_provider_execution,
     resolve_task_model,
 )
 from video_workbench.core import (
@@ -52,7 +53,9 @@ from video_workbench.core import (
     nle,
     prompt_source,
     reframe,
+    subtitle_context,
     subtitle_llm,
+    subtitle_split,
     subtitles,
     summarizer,
     translator,
@@ -96,8 +99,9 @@ from video_workbench.infra.files import (
     sanitize_name,
     unique_path,
 )
-from video_workbench.infra.llm import ChatClient, ChatError
+from video_workbench.infra.llm import ChatClient, ChatError, thinking_warning
 from video_workbench.infra.notecache import NoteCache
+from video_workbench.infra.subtitle_cache import SubtitleCache
 from video_workbench.infra.repo import Repo, RepoClosed, new_id
 from video_workbench.infra.resources import (
     detect_nvidia_cuda,
@@ -350,9 +354,40 @@ class OptimizeParams(BaseModel):
     """P2-04：一次只优化一个项目的字幕。"""
 
     project_id: str = ""
-    batch_size: int = 30
+    # 0 ＝ 跟随当前服务商档位（execution.optimize_batch_size），不在这里替用户钉死。
+    batch_size: int = 0
     segment_ids: list[str] = Field(default_factory=list)
     auto_apply: bool | None = None
+    # 用户这一次额外附加的语境（人名、术语口径），直接拼进参考块，不写回项目。
+    extra_context: str = ""
+    # 重跑上一轮：沿用它已经算好的语境词表，省掉一次抽取调用。
+    retry_job_id: str = ""
+
+
+class SplitParams(BaseModel):
+    """P2-03：智能断句。一次只处理一个项目的字幕。"""
+
+    project_id: str = ""
+    segment_ids: list[str] = Field(default_factory=list)
+    # None ＝ 跟随配置 split_allow_no_words；bool 直接生效；str 走 subtitle_split 的解析
+    # （estimate/true/1/yes → True，skip/false/0/no → False，其它值报 VALIDATION）。
+    allow_no_words: bool | str | None = None
+
+
+class ApplySplitParams(BaseModel):
+    """应用智能断句结果。``accepted_ids`` 为空＝全接受。"""
+
+    project_id: str = ""
+    segments: list[dict[str, Any]] = Field(default_factory=list)
+    accepted_ids: list[str] = Field(default_factory=list)
+    job_id: str = ""
+
+
+class SplitDismissParams(BaseModel):
+    """忽略待应用的智能断句结果。"""
+
+    project_id: str = ""
+    job_id: str = ""
 
 
 class ApplyOptimizeParams(BaseModel):
@@ -373,13 +408,16 @@ class OptimizeDismissParams(BaseModel):
 
 
 class TranslateParams(BaseModel):
-    """P2-05：翻译。``target`` 留空/``auto`` 由源语言决定；``segment_ids``＝只重跑这几段。"""
+    """P2-05：翻译。``target`` 留空/``auto`` 由源语言决定；``segment_ids``＝只重跑这几段；``mode`` 选 standard / reflect。"""
 
     project_id: str = ""
     target: str = "auto"
     layout: str = ""
-    batch_size: int = 10
+    # 0 ＝ 跟随当前服务商档位（execution.translate_batch_size），不在这里替用户钉死。
+    batch_size: int = 0
     segment_ids: list[str] = Field(default_factory=list)
+    extra_context: str = ""
+    mode: str = "standard"
 
 
 class TranslationParams(BaseModel):
@@ -431,6 +469,8 @@ class SubtitleExportParams(BaseModel):
     style_id: str = ""
     language: str = ""
     out_dir: str = ""
+    # 导出层去掉句末标点（只作用于导出文本，不写回字幕库）。
+    strip_punctuation: bool = False
 
 
 class SubtitleRevealExportParams(BaseModel):
@@ -1011,6 +1051,15 @@ class WorkbenchService:
             self.cfg.notes_dir,
             logger=lambda message: self.logger.info("预读缓存 %s", message),
         )
+        # 字幕 AI 三件套（断句/优化/翻译）共用的磁盘缓存：按模型+提示词+载荷寻址，
+        # 同一条字幕反复重跑或换任务重开时不再重复烧调用。放在 cache_root 下，
+        # 隔离夹具能把它关进临时目录；缓存坏了只等于未命中（见 infra/subtitle_cache.py）。
+        self.subtitle_cache = SubtitleCache(
+            Path(str(self.cfg.cache_root)),
+            ttl_days=int(getattr(self.cfg.subtitle, "cache_ttl_days", 7) or 7),
+            enabled=bool(getattr(self.cfg.subtitle, "cache_enabled", True)),
+        )
+        self._sync_subtitle_cache()
         self.events = EventBus()
         # 发布是全应用唯一不可撤销的动作，而且 pywebview 每个 js_api 调用一个线程：
         # 两次并发点「发布」会各自读到 status=draft、各自 POST 一次。这里用非阻塞锁
@@ -1106,6 +1155,8 @@ class WorkbenchService:
         self.jobs.register("model.download", self._model_download_job, limit=1)
         # CUDA 运行库要下 500–700 MB 并写 models_root/cuda，放重型池串行。
         self.jobs.register("cuda.install", self._cuda_install_job, limit=1, pool="heavy")
+        # 断句要打外部 LLM（长字幕分块并发），同样进队列；与优化/翻译共用字幕池串行。
+        self.jobs.register("subtitle.split", self._split_job, limit=1)
         # 字幕优化要走外部 LLM，一次几分钟是常态，所以也进任务队列而不是堵 RPC。
         self.jobs.register("subtitle.optimize", self._optimize_job, limit=1)
         # 翻译和优化同池串行：两个都要打同一家模型服务，并行只会一起被限流。
@@ -1183,6 +1234,11 @@ class WorkbenchService:
         r.add("subtitle.get", self.subtitle_get, SubtitleGetParams)
         r.add("subtitle.save", self.subtitle_save, SubtitleSaveParams)
         r.add("subtitle.op", self.subtitle_op, SubtitleOpParams)
+        r.add("subtitle.split", self.subtitle_split, SplitParams)
+        r.add("subtitle.split.apply", self.subtitle_split_apply, ApplySplitParams)
+        r.add("subtitle.split.dismiss", self.subtitle_split_dismiss, SplitDismissParams)
+        r.add("subtitle.cache.stats", self.subtitle_cache_stats)
+        r.add("subtitle.cache.clear", self.subtitle_cache_clear)
         r.add("subtitle.optimize", self.subtitle_optimize, OptimizeParams)
         r.add("subtitle.optimize.apply", self.subtitle_optimize_apply, ApplyOptimizeParams)
         r.add("subtitle.optimize.dismiss", self.subtitle_optimize_dismiss, OptimizeDismissParams)
@@ -2693,6 +2749,7 @@ class WorkbenchService:
             "segments": segments,
             "translations": translations,
             "pending_optimize": self._pending_optimize_summary(project_id, segments),
+            "pending_split": self._pending_split_summary(project_id, segments),
             "qc": subtitles.qc(segments),
             "stats": subtitles.stats(segments),
         }
@@ -2918,6 +2975,16 @@ class WorkbenchService:
             )
         except ChatError as exc:
             raise WBError(_llm_code(exc), str(exc), getattr(exc, "detail", "")) from exc
+        # 「要求关思考却仍在思考」是端点不认参数，跟正文空不空无关：正文回了 OK
+        # 也照样要告警，否则用户只看到「测试通过」，钱全花在思考上却没人说。
+        warning = ""
+        think = thinking_warning(client)
+        if think:
+            warning = str(think.get("message") or "")
+        elif int(getattr(client, "reasoning_tokens", 0) or 0) > 0 and not (reply or "").strip():
+            warning = "模型把输出预算全花在思考上了，正文为空"
+        elif bool(getattr(client, "thinking_fallback", False)):
+            warning = "端点不支持思维链参数，已自动回退到普通请求"
         return {
             "ok": True,
             "model": client.model,
@@ -2927,6 +2994,14 @@ class WorkbenchService:
             "provider": who,
             "latency_ms": int((time.time() - started) * 1000),
             "reply": (reply or "").strip()[:40],
+            # 推理型模型即使正文回了 OK，也可能把预算全烧在思考上；这三个读数是
+            # 「设置页为什么显示得慢/为什么正文是空的」唯一的现场证据。
+            "reasoning_tokens": int(getattr(client, "reasoning_tokens", 0) or 0),
+            "thinking_protocol": str(getattr(client, "thinking_protocol", "") or ""),
+            "thinking_fallback": bool(getattr(client, "thinking_fallback", False)),
+            # 结构化那条（code/reasoning_tokens/message）原样给出，界面要显示细节时不用再拆字符串。
+            "thinking_warning": think,
+            "warning": warning,
         }
 
     def llm_models(
@@ -2961,7 +3036,17 @@ class WorkbenchService:
         if not segments:
             return None
         jobs = self.repo.job_list(statuses=("succeeded",), limit=20, project_id=project_id)
-        hit = next((j for j in jobs if j.get("type") == "subtitle.optimize"), None)
+        # 重试子任务的 result 带 merged_into（改动已并回原任务），它自己不是
+        # 「待应用的那一份」：摘要要指向原任务，否则重试之后这里会指向一个空壳。
+        hit = next(
+            (
+                j
+                for j in jobs
+                if j.get("type") == "subtitle.optimize"
+                and not (isinstance(j.get("result"), dict) and j["result"].get("merged_into"))
+            ),
+            None,
+        )
         if not hit:
             return None
         res = hit.get("result")
@@ -2997,12 +3082,53 @@ class WorkbenchService:
             "finished_at": str(hit.get("finished_at") or ""),
         }
 
+    def _pending_split_summary(
+        self, project_id: str, segments: list[dict[str, Any]]
+    ) -> dict[str, Any] | None:
+        """找最近一次尚未应用/忽略的断句任务，返回轻量摘要（不塞全量分段）。"""
+        if not segments:
+            return None
+        jobs = self.repo.job_list(statuses=("succeeded",), limit=20, project_id=project_id)
+        hit = next((j for j in jobs if j.get("type") == "subtitle.split"), None)
+        if not hit:
+            return None
+        res = hit.get("result")
+        if not isinstance(res, dict):
+            return None
+        if (
+            res.get("skipped")
+            or res.get("applied_at")
+            or res.get("dismissed_at")
+            or res.get("auto_applied")
+        ):
+            return None
+        produced = res.get("segments")
+        if not isinstance(produced, list) or not produced:
+            return None
+        before_count = int(res.get("before_count") or 0)
+        stale = 1 if before_count and len(segments) != before_count else 0
+        failed = res.get("failed") if isinstance(res.get("failed"), list) else []
+        return {
+            "job_id": str(hit.get("id") or ""),
+            "model": str(res.get("model") or ""),
+            "before_count": before_count,
+            "after_count": int(res.get("after_count") or len(produced)),
+            "long_before": int(res.get("long_before") or 0),
+            "long_after": int(res.get("long_after") or 0),
+            "estimated_timestamps": bool(res.get("estimated_timestamps")),
+            "failed_count": len(failed),
+            "stale": stale,
+            "finished_at": str(hit.get("finished_at") or ""),
+        }
+
     def subtitle_optimize(
         self,
         project_id: str = "",
-        batch_size: int = 30,
+        batch_size: int = 0,
         segment_ids: list[str] | None = None,
         auto_apply: bool | None = None,
+        extra_context: str = "",
+        retry_job_id: str = "",
     ) -> dict[str, Any]:
         """提交一次优化任务。``require()`` 放在提交前——没配好就别建一个注定失败的任务。"""
         if not project_id:
@@ -3022,6 +3148,25 @@ class WorkbenchService:
         if picked:
             wanted = set(picked)
             items = [seg for seg in items if str(seg.get("id")) in wanted]
+        retry_ids: list[str] = []
+        if retry_job_id:
+            prev = self.repo.job_get(str(retry_job_id))
+            if not prev:
+                raise WBError("NOT_FOUND", "找不到要重试的优化任务")
+            if (
+                prev.get("type") != "subtitle.optimize"
+                or str(prev.get("project_id") or "") != project_id
+            ):
+                raise WBError("VALIDATION", "这条优化任务不属于当前视频")
+            prev_res = prev.get("result") if isinstance(prev.get("result"), dict) else {}
+            for item in prev_res.get("failed") or []:
+                if isinstance(item, dict):
+                    retry_ids.extend(str(i) for i in (item.get("ids") or []) if str(i).strip())
+            if not retry_ids:
+                raise WBError("VALIDATION", "上次没有失败的批次，不用重试")
+            wanted_retry = set(retry_ids)
+            items = [seg for seg in items if str(seg.get("id")) in wanted_retry]
+            picked = [i for i in picked if i in wanted_retry] or sorted(wanted_retry)
         if not items:
             raise WBError("VALIDATION", "没有可优化的字幕")
         effective_auto = (
@@ -3029,16 +3174,32 @@ class WorkbenchService:
             if auto_apply is None
             else bool(auto_apply)
         )
+        execution = self._subtitle_execution("refine")
+        effective_batch = max(
+            1,
+            min(
+                80,
+                int(
+                    batch_size or execution.get("optimize_batch_size") or subtitle_llm.DEFAULT_BATCH
+                ),
+            ),
+        )
         job = self.jobs.submit(
             "subtitle.optimize",
             project_id,
             {
                 "project_id": project_id,
-                "batch_size": max(1, min(80, int(batch_size or 30))),
+                "batch_size": effective_batch,
                 "segment_ids": picked,
                 "model": client.model,
                 "auto_apply": effective_auto,
+                "extra_context": str(extra_context or "").strip(),
+                "retry_job_id": str(retry_job_id or ""),
+                "retry_ids": retry_ids,
+                "concurrency": int(execution.get("concurrency") or 3),
+                "json_mode": bool(execution.get("json_mode")),
             },
+            pool="heavy" if execution.get("local_gpu") else None,
         )
         return {"job": job, "segments": len(items), "model": client.model}
 
@@ -3056,20 +3217,32 @@ class WorkbenchService:
 
         client = self._llm_client("refine")
         ctx.log(f"用 {client.model} 优化 {len(items)} 段字幕")
+        reference, cache = self._subtitle_reference(
+            project_id, items, client, extra_context=str(payload.get("extra_context") or "")
+        )
 
         def on_progress(done: int, total: int) -> None:
             ctx.progress(min(1.0, done / total) if total else 0.0, stage=f"优化中 {done}/{total}")
 
-        concurrency = max(1, min(8, int(getattr(self.cfg.subtitle, "concurrency", 3) or 3)))
+        # 上限跟 subtitle_concurrency.MAX_CONCURRENCY 对齐；真正的档位在 execution 里定，
+        # 这里只做兜底，不要用更小的魔数把云档的并发压回去。
+        concurrency = int(payload.get("concurrency") or 0) or max(
+            1, min(32, int(getattr(self.cfg.subtitle, "concurrency", 3) or 3))
+        )
+        retry_ids = [str(i) for i in (payload.get("retry_ids") or []) if str(i).strip()]
         result = subtitle_llm.optimize(
             items,
             client,
-            batch_size=int(payload.get("batch_size") or 30),
+            batch_size=int(payload.get("batch_size") or subtitle_llm.DEFAULT_BATCH),
             max_tokens=int(getattr(self.cfg.llm, "max_tokens", 0) or 0) or None,
-            concurrency=concurrency,
+            concurrency=max(1, min(32, concurrency)),
             cancel=ctx.should_cancel,
             on_progress=on_progress,
             on_log=ctx.log,
+            reference=reference,
+            cache=cache,
+            retry_segments=retry_ids or None,
+            json_mode=bool(payload.get("json_mode")),
         )
         ctx.check_cancel()
         failed = result.get("failed") or []
@@ -3084,6 +3257,24 @@ class WorkbenchService:
         if failed:
             ctx.log(f"{len(failed)} 批失败，这些段保持原文")
         ctx.log(f"共 {result.get('changed', 0)} 段有改动")
+        retry_job_id = str(payload.get("retry_job_id") or "")
+        if retry_job_id:
+            prev = self.repo.job_get(retry_job_id)
+            prev_res = prev.get("result") if prev and isinstance(prev.get("result"), dict) else {}
+            if prev_res:
+                merged = [c for c in (prev_res.get("changes") or []) if isinstance(c, dict)]
+                seen = {str(c.get("id")) for c in merged}
+                for chg in result.get("changes") or []:
+                    if isinstance(chg, dict) and str(chg.get("id")) not in seen:
+                        merged.append(chg)
+                prev_res["changes"] = merged
+                prev_res["failed"] = result.get("failed") or []
+                prev_res["changed"] = len(merged)
+                prev_res["retried_at"] = db_now_iso()
+                prev_res["retry_count"] = int(prev_res.get("retry_count") or 0) + 1
+                self.repo.job_update(retry_job_id, result=prev_res)
+                result["merged_into"] = retry_job_id
+                ctx.log(f"失败批结果已合并回原任务（{len(merged)} 段改动）")
         if bool(payload.get("auto_apply")) and result.get("changes"):
             applied_res = self.subtitle_optimize_apply(project_id, changes=result["changes"])
             result["auto_applied"] = True
@@ -3206,17 +3397,304 @@ class WorkbenchService:
         self.repo.job_update(job_id, result=res)
         return {"project_id": project_id, "job_id": job_id, "dismissed_at": ts}
 
+    def _parse_allow_no_words(self, value: bool | str | None) -> bool:
+        """把 allow_no_words 的三种入参收成一个布尔。
+
+        None/空串＝跟随配置；bool 原样；字符串认 estimate/true/1/yes 与
+        skip/false/0/no，其它值直接报错——RPC 参数里混进别的词时静默当成 False
+        会让用户以为开关没生效。
+        """
+        if value is None:
+            return bool(getattr(self.cfg.subtitle, "split_allow_no_words", False))
+        if isinstance(value, bool):
+            return value
+        text = str(value).strip().lower()
+        if not text:
+            return bool(getattr(self.cfg.subtitle, "split_allow_no_words", False))
+        if text in ("estimate", "true", "1", "yes"):
+            return True
+        if text in ("skip", "false", "0", "no"):
+            return False
+        raise WBError(
+            "VALIDATION",
+            "allow_no_words 只能是 true / false / estimate / skip",
+            f"收到的是 {value!r}",
+        )
+
+    def _sync_subtitle_cache(self) -> None:
+        """把字幕缓存的开关/有效期对齐到配置。每次用之前同步一次，改配置不用重启。"""
+        cache = getattr(self, "subtitle_cache", None)
+        if cache is None:
+            return
+        cache.enabled = bool(getattr(self.cfg.subtitle, "cache_enabled", True))
+        cache.ttl_days = int(getattr(self.cfg.subtitle, "cache_ttl_days", 7) or 7)
+
+    def _subtitle_execution(self, task: str = "refine") -> dict[str, Any]:
+        """按当前服务商档位算并发/批量/是否本机 GPU。配置坏了就退默认档，不让界面起不来。"""
+        try:
+            provider, _model = resolve_task_model(self.cfg.llm, task)
+            return dict(resolve_provider_execution(provider, getattr(self.cfg, "subtitle", None)))
+        except Exception:  # noqa: BLE001 - 档位解析失败只该降级，不该冒泡到装配期
+            return {
+                "profile": "cloud_standard",
+                "thinking_protocol": "auto",
+                "concurrency": 3,
+                "optimize_batch_size": 25,
+                "translate_batch_size": 10,
+                "json_mode": False,
+                "allow_empty_key": False,
+                "local_gpu": False,
+            }
+
+    def _subtitle_reference(
+        self,
+        project_id: str,
+        items: list[dict[str, Any]],
+        client: Any,
+        extra_context: str = "",
+    ) -> tuple[str, Any]:
+        """取「专名 + 补充背景」参考块与字幕缓存。参考块是增益不是前置条件，失败就降级。"""
+        project = self.repo.project_get(project_id) or {}
+        self._sync_subtitle_cache()
+        cache = getattr(self, "subtitle_cache", None)
+        try:
+            info = subtitle_context.extract_context(
+                items,
+                client,
+                title=str(project.get("title") or ""),
+                description=str(project.get("description") or ""),
+                extra_context=extra_context,
+                cache=cache,
+                auto_glossary=bool(getattr(self.cfg.subtitle, "auto_glossary", True)),
+                glossary=list(getattr(self.cfg.subtitle.translate, "glossary", None) or []),
+            )
+            return subtitle_context.format_reference_block(info), cache
+        except Exception as exc:  # noqa: BLE001 - 专名识别是可选增益
+            self.events.toast(f"专名参考没取到，按无参考继续：{exc}", "warning")
+            return extra_context, cache
+
+    def subtitle_split(
+        self,
+        project_id: str = "",
+        segment_ids: list[str] | None = None,
+        allow_no_words: bool | str | None = None,
+    ) -> dict[str, Any]:
+        """提交一次智能断句任务。只产出候选，落库要用户或编排器再调 apply。"""
+        if not project_id:
+            raise WBError("VALIDATION", "缺少 project_id")
+        row = self.repo.transcript_get(project_id)
+        if not row:
+            raise WBError("NOT_FOUND", "这条视频还没有字幕，先转录")
+        client = self._llm_client("split")
+        if not client.configured:
+            raise WBError(
+                "LLM_NOT_CONFIGURED",
+                "还没有配置大模型",
+                "在 设置 → AI 里填好 base_url / api_key / model 再来断句",
+            )
+        items = subtitles.normalize(row.get("segments") or [])
+        picked = [str(i) for i in (segment_ids or []) if str(i).strip()]
+        if picked:
+            wanted = set(picked)
+            items = [seg for seg in items if str(seg.get("id")) in wanted]
+        if not items:
+            raise WBError("VALIDATION", "没有可断句的字幕")
+        effective_allow = self._parse_allow_no_words(allow_no_words)
+        execution = self._subtitle_execution("split")
+        job = self.jobs.submit(
+            "subtitle.split",
+            project_id,
+            {
+                "project_id": project_id,
+                "segment_ids": picked,
+                "allow_no_words": effective_allow,
+                "model": client.model,
+                "concurrency": int(execution.get("concurrency") or 3),
+            },
+            pool="heavy" if execution.get("local_gpu") else None,
+        )
+        return {"job": job, "segments": len(items), "model": client.model}
+
+    def _split_job(self, ctx: JobContext, payload: dict[str, Any]) -> dict[str, Any]:
+        """跑智能断句。结果只放进 job.result，落库交给 apply（编排器或用户点确认）。"""
+        project_id = str(payload.get("project_id") or "")
+        row = self.repo.transcript_get(project_id)
+        if not row:
+            raise WBError("NOT_FOUND", "这条视频还没有字幕")
+        items = subtitles.normalize(row.get("segments") or [])
+        picked = [str(i) for i in (payload.get("segment_ids") or []) if str(i).strip()]
+        if picked:
+            wanted = set(picked)
+            items = [seg for seg in items if str(seg.get("id")) in wanted]
+        if not items:
+            raise WBError("VALIDATION", "没有可断句的字幕")
+        client = self._llm_client("split")
+        ctx.log(f"用 {client.model} 断句 {len(items)} 段字幕")
+        execution = self._subtitle_execution("split")
+        concurrency = max(
+            1, min(32, int(payload.get("concurrency") or execution.get("concurrency") or 3))
+        )
+        # 没有词级时间戳、又不许按字数估算时，split_subtitles 会直接 skip 掉整轮；
+        # 那就别先花一次 LLM 调用去抽专名参考——那份参考在 skip 分支里一个字都用不上。
+        if not payload.get("allow_no_words") and not any(bool(seg.get("words")) for seg in items):
+            reference, cache = "", None
+        else:
+            reference, cache = self._subtitle_reference(
+                project_id, items, client, str(payload.get("extra_context") or "")
+            )
+
+        def on_progress(done: int, total: int) -> None:
+            ctx.progress(min(1.0, done / total) if total else 0.0, stage=f"断句中 {done}/{total}")
+
+        result = subtitle_split.split_subtitles(
+            items,
+            client,
+            max_cjk=int(getattr(self.cfg.subtitle, "split_max_cjk", 22) or 22),
+            max_en=int(getattr(self.cfg.subtitle, "split_max_en", 16) or 16),
+            allow_no_words=bool(payload.get("allow_no_words")),
+            context_hint=reference,
+            concurrency=concurrency,
+            cache=cache,
+            cancel=ctx.should_cancel,
+            on_progress=on_progress,
+            on_log=ctx.log,
+        )
+        ctx.check_cancel()
+        if result.get("skipped"):
+            reason = str(result.get("reason") or "")
+            if reason == "no_word_timestamps":
+                ctx.log("没有词级时间戳，按设置跳过断句")
+            else:
+                ctx.log(f"断句跳过：{reason}")
+            return result
+        failed = result.get("failed") or []
+        if failed:
+            ctx.log(f"{len(failed)} 段断句失败，已按规则降级")
+        ctx.log(
+            f"断句完成：{result.get('before_count', 0)} → {result.get('after_count', 0)} 段，"
+            f"超长 {result.get('long_before', 0)} → {result.get('long_after', 0)}"
+        )
+        return result
+
+    def subtitle_split_apply(
+        self,
+        project_id: str = "",
+        segments: list[dict[str, Any]] | None = None,
+        accepted_ids: list[str] | None = None,
+        job_id: str = "",
+    ) -> dict[str, Any]:
+        """把断句结果落库。``segments`` 缺省时从 ``job_id`` 的结果取；写前留一份快照可回滚。"""
+        if not project_id:
+            raise WBError("VALIDATION", "缺少 project_id")
+        job = None
+        if job_id:
+            job = self.repo.job_get(job_id)
+            if not job:
+                raise WBError("NOT_FOUND", "找不到对应的断句任务")
+            if (
+                job.get("type") != "subtitle.split"
+                or str(job.get("project_id") or "") != project_id
+            ):
+                raise WBError("VALIDATION", "断句任务与当前项目不匹配")
+            res = dict(job.get("result") or {})
+            if res.get("skipped"):
+                return {
+                    "project_id": project_id,
+                    "applied": 0,
+                    "skipped": True,
+                    "reason": str(res.get("reason") or ""),
+                }
+            # RPC 的 segments 默认值是 []（不是 None）；只传 job_id 时要回落到任务结果。
+            if not segments:
+                segments = res.get("segments")
+        if not segments:
+            raise WBError("VALIDATION", "没有可应用的断句结果")
+        new_items = subtitles.normalize(segments)
+        wanted = [str(i) for i in (accepted_ids or []) if str(i).strip()]
+        if wanted:
+            keep = set(wanted)
+            filtered = [seg for seg in new_items if str(seg.get("id")) in keep]
+            if filtered:
+                new_items = filtered
+        if not new_items:
+            raise WBError("VALIDATION", "断句结果为空，未做改动")
+        row = self.repo.transcript_get(project_id)
+        if not row:
+            raise WBError("NOT_FOUND", "这条视频还没有字幕")
+        current = subtitles.normalize(row.get("segments") or [])
+        snapshot = self._write_snapshot(project_id, current, reason="subtitle.split")
+        self._store_subtitles(project_id, new_items)
+        ts = db_now_iso()
+        if job is not None:
+            res = dict(job.get("result") or {})
+            res["applied_at"] = ts
+            res["applied_count"] = len(new_items)
+            self.repo.job_update(job_id, result=res)
+        self.events.emit("library.changed", {"project_id": project_id, "reason": "subtitle.split"})
+        return {
+            "project_id": project_id,
+            "applied": len(new_items),
+            "before": len(current),
+            "job_id": job_id,
+            "segments": new_items,
+            "qc": subtitles.qc(new_items),
+            "stats": subtitles.stats(new_items),
+            "snapshot": str(snapshot),
+            "applied_at": ts,
+        }
+
+    def subtitle_split_dismiss(self, project_id: str = "", job_id: str = "") -> dict[str, Any]:
+        """把某个已完成断句任务标为已忽略，不再提示恢复应用。"""
+        if not project_id:
+            raise WBError("VALIDATION", "缺少 project_id")
+        if not job_id:
+            raise WBError("VALIDATION", "缺少 job_id")
+        job = self.repo.job_get(job_id)
+        if not job:
+            raise WBError("NOT_FOUND", "找不到对应的断句任务")
+        if job.get("type") != "subtitle.split" or str(job.get("project_id") or "") != project_id:
+            raise WBError("VALIDATION", "断句任务与当前项目不匹配")
+        res = dict(job.get("result") or {})
+        ts = db_now_iso()
+        res["dismissed_at"] = ts
+        self.repo.job_update(job_id, result=res)
+        return {"project_id": project_id, "job_id": job_id, "dismissed_at": ts}
+
+    def subtitle_cache_stats(self) -> dict[str, Any]:
+        """字幕 AI 缓存占用。"""
+        cache = self.subtitle_cache
+        try:
+            stats = cache.stats()
+        except Exception as exc:  # noqa: BLE001 - 统计失败要能说人话
+            raise WBError("CACHE_ERROR", f"缓存统计失败：{exc}") from exc
+        return {"root": str(cache.root), **stats}
+
+    def subtitle_cache_clear(self) -> dict[str, Any]:
+        """清空字幕 AI 缓存。"""
+        cache = self.subtitle_cache
+        try:
+            cleared = cache.clear()
+        except Exception as exc:  # noqa: BLE001 - 清理失败要能说人话
+            raise WBError("CACHE_ERROR", f"缓存清理失败：{exc}") from exc
+        return {"root": str(cache.root), **cleared}
+
     def _snapshot_path(self, project_id: str) -> Path:
         project = self.repo.project_get(project_id) or {}
         root = Path(str(project.get("root_dir") or ""))
         return root / "transcript.prev.json"
 
-    def _write_snapshot(self, project_id: str, items: list[dict[str, Any]]) -> Path:
+    def _write_snapshot(
+        self,
+        project_id: str,
+        items: list[dict[str, Any]],
+        *,
+        reason: str = "subtitle.optimize",
+    ) -> Path:
         """在项目目录里留一份改前副本。放在媒体目录而不是临时目录，是为了用户自己也能翻。"""
         path = self._snapshot_path(project_id)
         payload = {
             "at": time.strftime("%Y-%m-%dT%H:%M:%S"),
-            "reason": "subtitle.optimize",
+            "reason": reason,
             "segments": items,
         }
         try:
@@ -3262,10 +3740,12 @@ class WorkbenchService:
         project_id: str = "",
         target: str = "auto",
         layout: str = "",
-        batch_size: int = 10,
+        batch_size: int = 0,
         segment_ids: list[str] | None = None,
+        extra_context: str = "",
+        mode: str = "standard",
     ) -> dict[str, Any]:
-        """提交一次翻译任务。目标语言在这里就定死，任务里不再猜。"""
+        """提交一次翻译任务。目标语言与翻译模式在这里就定死，任务里不再猜。"""
         if not project_id:
             raise WBError("VALIDATION", "缺少 project_id")
         row = self.repo.transcript_get(project_id)
@@ -3287,7 +3767,24 @@ class WorkbenchService:
         resolved = translator.resolve_target(want, items)
         if resolved not in ("zh", "en", "ja"):
             raise WBError("VALIDATION", "目标语言只能是 zh / en / ja", resolved)
+        translation_mode = (mode or "standard").strip().lower()
+        if translation_mode not in translator.TRANSLATE_MODES:
+            raise WBError(
+                "VALIDATION",
+                f"翻译模式只能是 {' / '.join(translator.TRANSLATE_MODES)}",
+                mode,
+            )
         picked = [str(i) for i in (segment_ids or []) if str(i).strip()]
+        execution = self._subtitle_execution("translate")
+        effective_batch = max(
+            1,
+            min(
+                50,
+                int(
+                    batch_size or execution.get("translate_batch_size") or translator.DEFAULT_BATCH
+                ),
+            ),
+        )
         job = self.jobs.submit(
             "subtitle.translate",
             project_id,
@@ -3296,10 +3793,15 @@ class WorkbenchService:
                 "target": resolved,
                 "requested_target": want,
                 "layout": (layout or self.cfg.subtitle.translate.layout),
-                "batch_size": max(1, min(50, int(batch_size or translator.DEFAULT_BATCH))),
+                "batch_size": effective_batch,
                 "segment_ids": picked,
                 "model": client.model,
+                "extra_context": extra_context,
+                "mode": translation_mode,
+                "concurrency": max(1, int(execution.get("concurrency") or 3)),
+                "json_mode": bool(execution.get("json_mode")),
             },
+            pool="heavy" if execution.get("local_gpu") else None,
         )
         return {
             "job": job,
@@ -3332,6 +3834,9 @@ class WorkbenchService:
                 seg["translated_text"] = ""
 
         client = self._llm_client("translate")
+        reference, cache = self._subtitle_reference(
+            project_id, base, client, str(payload.get("extra_context") or "")
+        )
         glossary = list(self.cfg.subtitle.translate.glossary or [])
         ctx.log(
             f"用 {client.model} 翻译成{translator.LANG_NAMES.get(target, target)}，{len(base)} 段"
@@ -3343,7 +3848,14 @@ class WorkbenchService:
                 stage=f"翻译中 {done}/{total}",
             )
 
-        concurrency = max(1, min(8, int(getattr(self.cfg.subtitle, "concurrency", 3) or 3)))
+        execution = self._subtitle_execution("translate")
+        concurrency = max(
+            1,
+            min(
+                32,
+                int(payload.get("concurrency") or execution.get("concurrency") or 3),
+            ),
+        )
         result = translator.translate(
             base,
             client,
@@ -3356,6 +3868,10 @@ class WorkbenchService:
             on_progress=on_progress,
             on_log=ctx.log,
             retry_ids=[str(i) for i in (payload.get("segment_ids") or []) if str(i)],
+            extra_context=reference,
+            cache=cache,
+            json_mode=bool(payload.get("json_mode", execution.get("json_mode"))),
+            mode=str(payload.get("mode") or "standard"),
         )
         ctx.check_cancel()
         if not result.get("translated") and result.get("failed"):
@@ -3631,6 +4147,7 @@ class WorkbenchService:
         style_id: str = "",
         language: str = "",
         out_dir: str = "",
+        strip_punctuation: bool = False,
     ) -> dict[str, Any]:
         if not project_id:
             raise WBError("VALIDATION", "缺少 project_id")
@@ -3713,11 +4230,30 @@ class WorkbenchService:
                 else:
                     path = out_dir_path / f"subtitle.{suffix}.{fmt}"
                 if fmt == "srt":
-                    body = format_srt(plain_items)
+                    # SRT 的格式化器不收 strip_punctuation，导出层自己剥（只作用于本次文件）。
+                    srt_items = (
+                        [
+                            {
+                                **seg,
+                                "text": subtitles.strip_trailing_punctuation(
+                                    str(seg.get("text") or "")
+                                ),
+                            }
+                            for seg in plain_items
+                        ]
+                        if strip_punctuation
+                        else plain_items
+                    )
+                    body = format_srt(srt_items)
                 elif fmt == "vtt":
-                    body = subtitles.format_vtt(plain_items)
+                    body = subtitles.format_vtt(plain_items, strip_punctuation=strip_punctuation)
                 else:
-                    body = subtitles.format_ass(payload_items, style=style, height=want)
+                    body = subtitles.format_ass(
+                        payload_items,
+                        style=style,
+                        height=want,
+                        strip_punctuation=strip_punctuation,
+                    )
                 path.write_text(body, encoding="utf-8")
                 self.repo.asset_upsert(
                     project_id, "subtitle", str(path), language=suffix, bytes=path.stat().st_size

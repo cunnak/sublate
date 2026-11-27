@@ -37,6 +37,7 @@ logger = logging.getLogger(__name__)
 MODULE_ORDER: tuple[str, ...] = (
     "merge.run",
     "transcribe",
+    "subtitle.split",
     "subtitle.optimize",
     "subtitle.translate",
     "video.export",
@@ -82,6 +83,24 @@ MODULE_SPECS: dict[str, dict[str, Any]] = {
         "requires": [],
         "manual": False,
         "params": {},
+    },
+    "subtitle.split": {
+        "label": "智能断句",
+        "desc": "把过长字幕按语义重新断句，词级时间戳优先，没有时按字数估算。",
+        "requires": ["transcribe"],
+        "manual": False,
+        "params": {
+            "allow_no_words": {
+                **_select(
+                    [
+                        ("skip", "仅含词级时间戳时执行"),
+                        ("estimate", "无词级时按字数估算切分"),
+                    ],
+                    "skip",
+                ),
+                "label": "无词级时间戳时",
+            }
+        },
     },
     "subtitle.optimize": {
         "label": "字幕优化",
@@ -348,6 +367,7 @@ BUILTIN_TASK_MODES: list[dict[str, Any]] = [
         "desc": "转录 → 字幕优化 → 总结 → 发布草稿，适合直接要成稿的口播视频。",
         "steps": [
             {"module": "transcribe", "params": {}},
+            {"module": "subtitle.split", "params": {}},
             {"module": "subtitle.optimize", "params": {}},
             {"module": "summary.run", "params": {"role": ""}},
             {"module": "publish.note", "params": {}},
@@ -986,7 +1006,13 @@ class PipelineCoordinator:
             self._transcribe(project_id)
             state["has_transcript"] = True
             return "succeeded"
-        if module in ("subtitle.optimize", "subtitle.translate", "video.export", "summary.run"):
+        if module in (
+            "subtitle.split",
+            "subtitle.optimize",
+            "subtitle.translate",
+            "video.export",
+            "summary.run",
+        ):
             if not state["has_transcript"]:
                 state["skipped"].append({"module": module, "reason": "前置语音转录未完成，已跳过"})
                 return "skipped"
@@ -995,6 +1021,8 @@ class PipelineCoordinator:
                 state["skipped"].append({"module": module, "reason": "前置内容总结未完成，已跳过"})
                 return "skipped"
 
+        if module == "subtitle.split":
+            return self._split(project_id, params, state)
         if module == "subtitle.optimize":
             self._optimize(project_id, params)
         elif module == "subtitle.translate":
@@ -1041,9 +1069,28 @@ class PipelineCoordinator:
             if str(done.get("status")) != "succeeded":
                 raise WBError("CONFLICT", "语音转录失败")
 
+    def _split(self, project_id: str, params: dict[str, Any], state: dict[str, Any]) -> str:
+        service = self.service
+        allow = str(params.get("allow_no_words") or "") == "estimate"
+        result = service.subtitle_split(project_id, allow_no_words=allow)
+        job = result.get("job") if isinstance(result, dict) else result
+        jid = _job_id(job)
+        done = self._wait_job(jid)
+        if str(done.get("status")) != "succeeded":
+            raise WBError("CONFLICT", "智能断句失败")
+        res = done.get("result") or {}
+        if res.get("skipped"):
+            state["skipped"].append(
+                {"module": "subtitle.split", "reason": str(res.get("reason") or "")}
+            )
+            return "skipped"
+        service.subtitle_split_apply(project_id, job_id=jid)
+        return "succeeded"
+
     def _optimize(self, project_id: str, params: dict[str, Any]) -> None:
         service = self.service
-        batch = int(params.get("batch_size") or 30)
+        # 0/缺省 ＝ 跟随执行档位，由 service.subtitle_optimize 解析；不要在这里补一个魔数。
+        batch = int(params.get("batch_size") or 0)
         result = service.subtitle_optimize(project_id, batch_size=batch, auto_apply=False)
         jid = _job_id(result.get("job") if isinstance(result, dict) else result)
         done = self._wait_job(jid)

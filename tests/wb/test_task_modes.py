@@ -861,3 +861,148 @@ def test_download_and_import_validate_and_forward_out_dir(service, tmp_path, mon
     assert imp_ok["total"] == 1
     assert len(imp_forwarded) == 1
     assert imp_forwarded[0]["out_dir"] == str(picked.resolve())
+
+
+# ---------------------------------------------------------------------------
+# 7. subtitle.split：目录登记、按需估算、跳过透传与失败信封
+# ---------------------------------------------------------------------------
+
+
+def _split_state(*, has_transcript: bool = True) -> dict:
+    return {
+        "has_transcript": has_transcript,
+        "has_summary": False,
+        "has_source": True,
+        "last_video_path": "",
+        "skipped": [],
+        "failed": [],
+        "translated_lang": "",
+    }
+
+
+def test_subtitle_split_is_in_the_module_catalog_and_the_refine_mode():
+    assert "subtitle.split" in task_modes.MODULE_ORDER
+    assert task_modes.MODULE_ORDER.index("subtitle.split") == (
+        task_modes.MODULE_ORDER.index("transcribe") + 1
+    )
+    spec = task_modes.MODULE_SPECS["subtitle.split"]
+    assert spec["requires"] == ["transcribe"]
+    assert spec["manual"] is False
+    assert spec["params"]["allow_no_words"]["default"] == "skip"
+
+    refine = next(m for m in task_modes.BUILTIN_TASK_MODES if m["id"] == "refine_sub_summary")
+    assert [step["module"] for step in refine["steps"]] == [
+        "transcribe",
+        "subtitle.split",
+        "subtitle.optimize",
+        "summary.run",
+        "publish.note",
+    ]
+
+
+def test_run_step_split_estimates_when_asked_and_applies_the_finished_job(service, monkeypatch):
+    state = _split_state()
+    submitted: list[dict] = []
+    applied: list[dict] = []
+
+    def fake_split(project_id="", segment_ids=None, allow_no_words=None):
+        submitted.append({"project_id": project_id, "allow_no_words": allow_no_words})
+        return {"job": {"id": "job_split_ok"}, "segments": 3, "model": "stub"}
+
+    def fake_wait(job_id):
+        assert job_id == "job_split_ok"
+        return {"status": "succeeded", "result": {"skipped": False, "segments": [{"id": "a"}]}}
+
+    def fake_apply(project_id="", segments=None, accepted_ids=None, job_id=""):
+        applied.append({"project_id": project_id, "job_id": job_id})
+        return {"applied": 2}
+
+    monkeypatch.setattr(service, "subtitle_split", fake_split)
+    monkeypatch.setattr(service, "subtitle_split_apply", fake_apply)
+    monkeypatch.setattr(service.pipelines, "_wait_job", fake_wait)
+
+    status = service.pipelines._run_step(
+        "p1", "subtitle.split", {"allow_no_words": "estimate"}, state
+    )
+
+    assert status == "succeeded"
+    assert submitted == [{"project_id": "p1", "allow_no_words": True}]
+    assert applied == [{"project_id": "p1", "job_id": "job_split_ok"}]
+    assert state["skipped"] == []
+
+
+def test_run_step_split_passes_the_skipped_reason_through(service, monkeypatch):
+    state = _split_state()
+    applied: list[dict] = []
+
+    monkeypatch.setattr(
+        service,
+        "subtitle_split",
+        lambda *a, **k: {"job": {"id": "job_split_skip"}, "segments": 3, "model": "stub"},
+    )
+    monkeypatch.setattr(
+        service.pipelines,
+        "_wait_job",
+        lambda _jid: {
+            "status": "succeeded",
+            "result": {"skipped": True, "reason": "no_word_timestamps"},
+        },
+    )
+    monkeypatch.setattr(service, "subtitle_split_apply", lambda **k: applied.append(k))
+
+    status = service.pipelines._run_step("p1", "subtitle.split", {}, state)
+
+    assert status == "skipped"
+    assert state["skipped"] == [{"module": "subtitle.split", "reason": "no_word_timestamps"}]
+    assert applied == []
+
+
+def test_run_step_split_reports_a_failed_job_as_a_conflict(service, monkeypatch):
+    state = _split_state()
+    monkeypatch.setattr(service, "subtitle_split", lambda *a, **k: {"job": {"id": "job_split_bad"}})
+    monkeypatch.setattr(
+        service.pipelines, "_wait_job", lambda _jid: {"status": "failed", "result": {}}
+    )
+
+    with pytest.raises(WBError) as info:
+        service.pipelines._run_step("p1", "subtitle.split", {}, state)
+
+    assert info.value.code == "CONFLICT"
+    assert "智能断句失败" in info.value.message
+
+
+def test_run_step_split_needs_a_transcript_before_it_starts(service, monkeypatch):
+    state = _split_state(has_transcript=False)
+    called: list[str] = []
+    monkeypatch.setattr(service, "subtitle_split", lambda *a, **k: called.append("x"))
+
+    status = service.pipelines._run_step("p1", "subtitle.split", {}, state)
+
+    assert status == "skipped"
+    assert state["skipped"] == [
+        {"module": "subtitle.split", "reason": "前置语音转录未完成，已跳过"}
+    ]
+    assert called == []
+
+
+def test_subtitle_split_parses_allow_no_words_into_a_bool(service, monkeypatch):
+    """allow_no_words 的三种入参：skip 判 False，省略则跟配置（缺陷 4）。"""
+    project = _project(service)
+    # subtitle_split 先查 client.configured；本地桩只加这一个属性，不动共享 StubClient。
+    stub = StubClient("[]")
+    stub.configured = True
+    monkeypatch.setattr(service, "_llm_client", lambda task="subtitle": stub)
+    seen: dict = {}
+    monkeypatch.setattr(
+        service.jobs,
+        "submit",
+        lambda t, p=None, payload=None, **k: seen.update(payload or {}) or {"id": "j"},
+    )
+
+    service.subtitle_split(project["id"], allow_no_words="skip")
+    assert seen["allow_no_words"] is False
+
+    service.cfg.subtitle.split_allow_no_words = True
+    seen.clear()
+    service.subtitle_split(project["id"])
+    assert seen["allow_no_words"] is True

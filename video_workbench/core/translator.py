@@ -22,6 +22,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import time
@@ -30,10 +31,18 @@ from typing import Any, Callable, Iterable
 
 from ..config import BILINGUAL_MODES, TRANSLATE_TARGETS
 from ..infra.jsonfix import parse_json_array
-from ..infra.llm import ChatClient, ChatError
+from ..infra.llm import ChatClient, ChatError, thinking_warning
+from ..infra.subtitle_cache import SubtitleCache
 from .subtitle_concurrency import RateLimitSignal, run_batches_concurrently
 
 PROMPT_PATH = Path(__file__).resolve().parents[1] / "resources" / "prompts" / "translate.md"
+REFLECT_PROMPT_PATH = (
+    Path(__file__).resolve().parents[1] / "resources" / "prompts" / "translate_reflect.md"
+)
+
+# 批量缓存的名字空间；同一个 SubtitleCache 根下按它分目录。
+CACHE_NAMESPACE = "translate"
+TRANSLATE_MODES = ("standard", "reflect")
 
 DEFAULT_BATCH = 10
 CONTEXT_WINDOW = 2  # ±2 条：方案书指定值。再多上下文会稀释小模型，更少会丢指代
@@ -150,8 +159,17 @@ def apply_glossary(text: str, pairs: Iterable[tuple[str, str]]) -> str:
 # ------------------------------------------------------------------ prompt
 
 
+def _hash_text(text: str) -> str:
+    """prompt 指纹：模板改一个字，缓存就整批失效。"""
+    return hashlib.sha256((text or "").encode("utf-8")).hexdigest()
+
+
 def load_prompt() -> str:
     return PROMPT_PATH.read_text(encoding="utf-8")
+
+
+def load_reflect_prompt() -> str:
+    return REFLECT_PROMPT_PATH.read_text(encoding="utf-8")
 
 
 def _line(seg: dict[str, Any]) -> str:
@@ -162,6 +180,25 @@ def _line(seg: dict[str, Any]) -> str:
     )
 
 
+def _reference_block(extra_context: str | None) -> str:
+    """素材级背景。没有就返回空串，模板里的 ``$reference`` 留白。
+
+    术语表由模板自己的 ``$glossary`` 区块负责，这里不再重复，否则模型会看到两份。
+    """
+    return (extra_context or "").strip()
+
+
+def _context_slices(
+    batch: list[dict[str, Any]],
+    context: list[dict[str, Any]] | None,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """这批在整条里的前后邻居，各最多 ``CONTEXT_WINDOW`` 条。"""
+    first = context.index(batch[0]) if context and batch[0] in context else -1
+    before = context[:first] if first > 0 else []
+    after = context[first + len(batch) :] if first >= 0 else []
+    return before[-CONTEXT_WINDOW:], after[:CONTEXT_WINDOW]
+
+
 def build_prompt(
     batch: list[dict[str, Any]],
     *,
@@ -169,24 +206,51 @@ def build_prompt(
     context: list[dict[str, Any]] | None = None,
     glossary: list[tuple[str, str]] | None = None,
     template: str | None = None,
+    extra_context: str | None = None,
 ) -> str:
     """组装一批的 prompt。``context`` 是整条字幕（含前后各 ``CONTEXT_WINDOW`` 条）。
 
     上下文取的是"这批在整条里的前后邻居"，不是"这批自己"——所以本批第一条的前一句
     可能是上一批的最后一句，那也要给，否则跨批边界的地方代词会断。
+    ``$reference`` 是素材级背景（领域、人物、补充要求），只用来定用词和口吻。
     """
     text = template if template is not None else load_prompt()
-    first = context.index(batch[0]) if context and batch[0] in context else -1
-    before = context[:first] if first > 0 else []
-    after = context[first + len(batch) :] if first >= 0 else []
-    before = before[-CONTEXT_WINDOW:]
-    after = after[:CONTEXT_WINDOW]
+    before, after = _context_slices(batch, context)
     return (
         text.replace("$target_name", LANG_NAMES.get(target, target))
         .replace("$glossary", format_glossary(glossary or []))
+        .replace("$reference", _reference_block(extra_context))
         .replace("$context_before", "\n".join(_line(seg) for seg in before) or "（无）")
         .replace("$context_after", "\n".join(_line(seg) for seg in after) or "（无）")
         .replace("$lines", "\n".join(_line(seg) for seg in batch))
+    )
+
+
+def build_reflect_prompt(
+    batch: list[dict[str, Any]],
+    *,
+    target: str,
+    draft: dict[str, str],
+    context: list[dict[str, Any]] | None = None,
+    glossary: list[tuple[str, str]] | None = None,
+    template: str | None = None,
+    extra_context: str | None = None,
+) -> str:
+    """第二轮审校 prompt：原文 + 第一轮译文一起给，要求逐条复核并输出全量。"""
+    text = template if template is not None else load_reflect_prompt()
+    before, after = _context_slices(batch, context)
+    draft_text = json.dumps(
+        [{"id": sid, "text": value} for sid, value in draft.items()],
+        ensure_ascii=False,
+    )
+    return (
+        text.replace("$target_name", LANG_NAMES.get(target, target))
+        .replace("$glossary", format_glossary(glossary or []))
+        .replace("$reference", _reference_block(extra_context))
+        .replace("$context_before", "\n".join(_line(seg) for seg in before) or "（无）")
+        .replace("$context_after", "\n".join(_line(seg) for seg in after) or "（无）")
+        .replace("$lines", "\n".join(_line(seg) for seg in batch))
+        .replace("$draft", draft_text)
     )
 
 
@@ -204,6 +268,55 @@ def split_batches(
 _RETRYABLE_ERRORS = ("LLM_BAD_RESPONSE", "LLM_EMPTY")
 
 
+_WRAPPER_KEYS = ("items", "results", "data", "subtitles", "segments")
+_TEXT_KEYS = ("translated_text", "translation", "text")
+
+
+def _object_payload(text: str) -> Any:
+    """从可能带前后废话的文本里抠出顶层 JSON 对象；抠不出就是 None。"""
+    start, end = text.find("{"), text.rfind("}")
+    if start == -1 or end <= start:
+        return None
+    try:
+        data = json.loads(text[start : end + 1])
+    except ValueError:
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _unwrap_object(data: Any) -> Any:
+    """模型偶尔把数组包进一个对象里，开了 json_mode 更容易这样。
+
+    认三种形状：包装键下面挂数组、只有一个键且值是数组、{id: 译文} 映射。
+    另外单独认"整条就是一个元素"的写法。认不出来就原样返回，交给原来的失败路径。
+    """
+    if not isinstance(data, dict):
+        return data
+    if data.get("id") is not None and any(key in data for key in _TEXT_KEYS):
+        return [data]
+    for key in _WRAPPER_KEYS:
+        inner = data.get(key)
+        if isinstance(inner, list):
+            return inner
+    if len(data) == 1:
+        only = next(iter(data.values()))
+        if isinstance(only, list):
+            return only
+    items: list[Any] = []
+    for seg_id, value in data.items():
+        if not isinstance(seg_id, str):
+            return data
+        if isinstance(value, str):
+            items.append({"id": seg_id, _TEXT_KEYS[0]: value})
+        elif isinstance(value, dict):
+            item = dict(value)
+            item.setdefault("id", seg_id)
+            items.append(item)
+        else:
+            return data
+    return items or data
+
+
 def _extract_json_array(raw: str) -> list[Any]:
     text = (raw or "").strip()
     if not text:
@@ -219,6 +332,10 @@ def _extract_json_array(raw: str) -> list[Any]:
             data = json.loads(candidate)
         except ValueError:
             data = None
+    if not isinstance(data, (list, dict)):
+        data = _object_payload(block.group(1).strip() if block else text)
+    if not isinstance(data, list):
+        data = _unwrap_object(data)
     if not isinstance(data, list):
         data = parse_json_array(raw)
     if data is None:
@@ -296,6 +413,27 @@ def _canceled_record(group: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
+def _usage(client: ChatClient) -> dict[str, Any]:
+    """本次调用的 token 账。桩客户端没有 usage_summary 时返回空 dict。"""
+    fn = getattr(client, "usage_summary", None)
+    if not callable(fn):
+        return {}
+    try:
+        data = fn()
+    except Exception:  # pragma: no cover - 客户端统计失败不该拖垮翻译
+        return {}
+    return dict(data) if isinstance(data, dict) else {}
+
+
+def _warnings(client: ChatClient) -> list[dict[str, Any]]:
+    """把"思考关不掉"这类软告警带出去；没有就是空列表。"""
+    try:
+        item = thinking_warning(client)
+    except Exception:  # pragma: no cover - 同上，告警不能反噬主流程
+        return []
+    return [item] if item else []
+
+
 def translate(
     segments: Iterable[dict[str, Any]],
     client: ChatClient,
@@ -312,13 +450,21 @@ def translate(
     concurrency: int = 1,
     on_log: Callable[[str], None] | None = None,
     sleep: Callable[[float], None] = time.sleep,
+    context_hint: str = "",
+    extra_context: str = "",
+    cache: SubtitleCache | None = None,
+    json_mode: bool = False,
+    mode: str = "standard",
 ) -> dict[str, Any]:
-    """翻译一批字幕，返回 ``{segments, failed, model, target}``。
+    """翻译一批字幕，返回 ``{segments, failed, model, target, usage, warnings}``。
 
     - ``segments`` 是**全量**（含本次没重跑的段），每条多一个 ``translated_text``；
       没译出来的段这个字段是空串——界面据此显示"这段失败了，可重试"。
     - ``retry_ids`` 只重跑指定段（单条重试），其余保持库里已有译文。
     - 失败段进 ``failed``，带 id/code/message，界面按 id 挂"重试这一段"按钮。
+    - ``extra_context`` / ``context_hint`` 是素材级背景，只进 ``$reference`` 区块。
+    - ``cache`` 给了就按批读写磁盘缓存；键里含 mode 与 prompt 指纹，改模板即失效。
+    - ``mode="reflect"`` 时跑两轮：先直译，再让模型带原文自审一遍。
     """
     client.require()
     items = [dict(seg) for seg in segments]
@@ -339,7 +485,19 @@ def translate(
     if not todo:
         raise ChatError("VALIDATION", "没有要翻译的字幕段")
 
+    mode = (mode or "standard").strip().lower()
+    if mode not in TRANSLATE_MODES:
+        raise ChatError("VALIDATION", "翻译模式只支持 standard / reflect", mode)
+
     template = prompt_template if prompt_template is not None else load_prompt()
+    reflect_template = load_reflect_prompt() if mode == "reflect" else None
+    # 反思档第二轮用的是另一份模板；它改字也必须让缓存失效，所以一起进指纹。
+    prompt_hash = _hash_text(template + (reflect_template or ""))
+    # 两个背景字段都只进 $reference：context_hint 是调用方给的短提示，
+    # extra_context 是素材级补充要求，拼在一起交给模型判断用词与口吻。
+    reference_extra = "\n".join(
+        part.strip() for part in (context_hint, extra_context) if part and part.strip()
+    )
     groups = split_batches(todo, batch_size)
     failed: list[dict[str, Any]] = []
     fresh: set[str] = set()  # 本次真写进去的 id；旧的译文不算
@@ -347,12 +505,106 @@ def translate(
     chat_kwargs: dict[str, Any] = {"temperature": temperature}
     if max_tokens is not None and int(max_tokens) > 0:
         chat_kwargs["max_tokens"] = int(max_tokens)
+    if json_mode:
+        chat_kwargs["json_mode"] = True
 
     by_id = {str(seg.get("id")): seg for seg in items}
 
+    def _cache_key(batch: list[dict[str, Any]]) -> str:
+        before, after = _context_slices(batch, items)
+        payload = {
+            "target": target,
+            "mode": mode,
+            "temperature": temperature,
+            "glossary": [{"source": s, "target": d} for s, d in pairs],
+            "context_hint": context_hint,
+            "extra_context": extra_context,
+            "segments": [
+                {
+                    "id": str(seg.get("id")),
+                    "text": seg.get("text") or "",
+                    "start_ms": int(seg.get("start_ms") or 0),
+                    "end_ms": int(seg.get("end_ms") or 0),
+                }
+                for seg in batch
+            ],
+            "context_before": [str(seg.get("text") or "") for seg in before],
+            "context_after": [str(seg.get("text") or "") for seg in after],
+        }
+        return SubtitleCache.make_key(
+            CACHE_NAMESPACE,
+            model=client.model,
+            prompt_hash=prompt_hash,
+            payload=payload,
+        )
+
+    def _cache_get(batch: list[dict[str, Any]]) -> dict[str, str] | None:
+        if cache is None:
+            return None
+        try:
+            hit = cache.get(CACHE_NAMESPACE, _cache_key(batch))
+        except Exception:  # pragma: no cover - 缓存坏了不该拖垮翻译
+            return None
+        values = hit.get("translations") if isinstance(hit, dict) else None
+        if not isinstance(values, dict):
+            return None
+        # 只收本批的 id：缓存里混进别的批也不能污染结果
+        picked = {str(sid): str(value) for sid, value in values.items() if str(sid) in by_id}
+        return picked or None
+
+    def _cache_set(batch: list[dict[str, Any]], updates: dict[str, str]) -> None:
+        if cache is None or not updates:
+            return
+        try:
+            cache.set(
+                CACHE_NAMESPACE,
+                _cache_key(batch),
+                {"translations": updates},
+                model=client.model,
+            )
+        except Exception:  # pragma: no cover - 写缓存失败不影响本次译文
+            return
+
+    def _reflect_once(batch: list[dict[str, Any]], draft: dict[str, str]) -> dict[str, str]:
+        prompt = build_reflect_prompt(
+            batch,
+            target=target,
+            draft=draft,
+            context=items,
+            glossary=pairs,
+            template=reflect_template,
+            extra_context=reference_extra or None,
+        )
+        raw = client.chat(
+            [
+                {"role": "system", "content": "你只输出 JSON 数组，不输出任何解释。"},
+                {"role": "user", "content": prompt},
+            ],
+            **chat_kwargs,
+        )
+        after = parse_reply(raw)
+        problems = check_batch(batch, after)
+        if problems:
+            raise ChatError("LLM_BAD_RESPONSE", "模型审校译文不合格", "；".join(problems[:4]))
+        # 第二轮漏掉的条目保留第一轮译文：审校只该改错，不该丢段。
+        merged = dict(draft)
+        for sid, value in after.items():
+            if sid not in by_id:
+                continue
+            merged[sid] = apply_glossary(value, pairs)
+        return merged
+
     def _run_once(batch: list[dict[str, Any]]) -> dict[str, str]:
+        cached = _cache_get(batch)
+        if cached is not None:
+            return cached
         prompt = build_prompt(
-            batch, target=target, context=items, glossary=pairs, template=template
+            batch,
+            target=target,
+            context=items,
+            glossary=pairs,
+            template=template,
+            extra_context=reference_extra or None,
         )
         raw = client.chat(
             [
@@ -371,6 +623,9 @@ def translate(
             if sid not in by_id:
                 continue
             updates[sid] = apply_glossary(value, pairs)
+        if mode == "reflect":
+            updates = _reflect_once(batch, updates)
+        _cache_set(batch, updates)
         return updates
 
     def _run_group(
@@ -459,7 +714,10 @@ def translate(
         "total": len(items),
         "model": client.model,
         "target": target,
+        "mode": mode,
         "glossary": [{"source": s, "target": d} for s, d in pairs],
+        "usage": _usage(client),
+        "warnings": _warnings(client),
     }
 
 

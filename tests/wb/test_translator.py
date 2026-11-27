@@ -18,6 +18,7 @@ import pytest
 from video_workbench.core import translator
 from video_workbench.core.subtitles import format_ass
 from video_workbench.infra.llm import ChatError
+from video_workbench.infra.subtitle_cache import SubtitleCache
 
 
 class StubClient:
@@ -559,3 +560,167 @@ def test_translate_concurrent_cancel_does_not_write_back_inflight_results():
     assert out["filled"] == 0
     assert all(s["translated_text"] == "" for s in out["segments"])
     assert any(item["code"] == "CANCELED" for item in out["failed"])
+
+
+# ---------------------------------------------------------------- 参考背景、磁盘缓存、反思模式与告警
+
+
+def test_reference_block_carries_context_hint_and_extra_context_into_the_prompt():
+    template = "T=$target_name|G=$glossary|R=$reference|B=$context_before|L=$lines|A=$context_after"
+    client = StubClient([json.dumps([{"id": "s1", "text": "Hello"}])])
+    translator.translate(
+        segs("第一句"),
+        client,
+        target="en",
+        prompt_template=template,
+        context_hint="这是一段产品访谈。",
+        extra_context="口吻保持口语。",
+    )
+
+    prompt = client.calls[0][-1]["content"]
+    assert "这是一段产品访谈。" in prompt
+    assert "口吻保持口语。" in prompt
+
+
+def test_reference_block_is_empty_when_no_background_is_given():
+    template = "T=$target_name|G=$glossary|R=$reference|B=$context_before|L=$lines|A=$context_after"
+    text = translator.build_prompt(segs("第一句"), target="en", template=template)
+
+    assert "$reference" not in text
+    assert "R=|" in text
+
+
+def test_translate_batch_cache_hit_and_invalidation_by_mode_or_template(tmp_path):
+    items = segs("第一句", "第二句")
+    cache = SubtitleCache(tmp_path)
+    first_reply = json.dumps([{"id": "s1", "text": "one"}, {"id": "s2", "text": "two"}])
+    first = StubClient([first_reply])
+    out_first = translator.translate(
+        items,
+        first,
+        target="en",
+        batch_size=5,
+        prompt_template="LINES:\n$lines",
+        cache=cache,
+    )
+    assert len(first.calls) == 1
+    assert out_first["filled"] == 2
+
+    # 同一模板同一模式再跑一遍：两个批量都该直接吃磁盘缓存，一次模型都不调。
+    second = StubClient([])
+    out_second = translator.translate(
+        items,
+        second,
+        target="en",
+        batch_size=5,
+        prompt_template="LINES:\n$lines",
+        cache=cache,
+    )
+    assert second.calls == []
+    assert out_second["translated"] == 2
+    assert [s["translated_text"] for s in out_second["segments"]] == ["one", "two"]
+
+    # 模板变了 prompt_hash 就变，缓存必须失效。
+    third = StubClient([first_reply])
+    translator.translate(
+        items,
+        third,
+        target="en",
+        batch_size=5,
+        prompt_template="OTHER:\n$lines",
+        cache=cache,
+    )
+    assert len(third.calls) == 1
+
+    # 模板相同但切到 reflect：mode 进键，不能复用 standard 的缓存，必须两轮各一次。
+    reflect = StubClient(
+        [
+            json.dumps([{"id": "s1", "text": "draft one"}, {"id": "s2", "text": "draft two"}]),
+            json.dumps([{"id": "s1", "text": "final one"}, {"id": "s2", "text": "final two"}]),
+        ]
+    )
+    translator.translate(
+        items,
+        reflect,
+        target="en",
+        batch_size=5,
+        prompt_template="LINES:\n$lines",
+        cache=cache,
+        mode="reflect",
+    )
+    assert len(reflect.calls) == 2
+
+
+def test_translate_reflect_runs_second_round_with_the_draft_and_merges_it():
+    items = segs("第一句", "第二句")
+    client = StubClient(
+        [
+            json.dumps([{"id": "s1", "text": "draft one"}, {"id": "s2", "text": "draft two"}]),
+            json.dumps([{"id": "s1", "text": "final one"}, {"id": "s2", "text": "final two"}]),
+        ]
+    )
+    out = translator.translate(
+        items,
+        client,
+        target="en",
+        batch_size=5,
+        prompt_template="LINES:\n$lines",
+        mode="reflect",
+    )
+
+    assert len(client.calls) == 2
+    assert out["mode"] == "reflect"
+    assert out["translated"] == 2
+    assert [s["translated_text"] for s in out["segments"]] == ["final one", "final two"]
+
+    second_prompt = client.calls[1][-1]["content"]
+    assert '"text": "draft one"' in second_prompt
+    assert "第一句" in second_prompt
+
+
+def test_translate_reports_usage_and_thinking_warning():
+    client = StubClient([json.dumps([{"id": "s1", "text": "Hello"}])])
+    client.usage_summary = lambda: {
+        "calls": 1,
+        "prompt_tokens": 12,
+        "completion_tokens": 8,
+        "total_tokens": 20,
+    }
+    client.thinking_protocol = "off"
+    client.reasoning_tokens = 900
+
+    out = translator.translate(
+        segs("第一句"), client, target="en", prompt_template="LINES:\n$lines"
+    )
+
+    assert out["usage"]["total_tokens"] == 20
+    assert [item["code"] for item in out["warnings"]] == ["THINKING_NOT_SUPPRESSED"]
+
+
+def test_translate_rejects_an_unknown_mode():
+    with pytest.raises(ChatError) as excinfo:
+        translator.translate(
+            segs("第一句"),
+            StubClient([]),
+            target="en",
+            prompt_template="LINES:\n$lines",
+            mode="turbo",
+        )
+
+    assert excinfo.value.code == "VALIDATION"
+
+
+def test_parse_unwraps_an_items_wrapped_object() -> None:
+    raw = json.dumps({"items": [{"id": "s1", "translated_text": "Hello"}]})
+
+    parsed = translator.parse_reply(raw)
+
+    assert parsed == {"s1": "Hello"}
+
+
+def test_parse_unwraps_an_id_to_text_mapping() -> None:
+    raw = json.dumps({"s1": "Hello", "s2": "World"})
+
+    parsed = translator.parse_reply(raw)
+
+    assert parsed == {"s1": "Hello", "s2": "World"}

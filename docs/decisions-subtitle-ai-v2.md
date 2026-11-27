@@ -1,6 +1,6 @@
 # 字幕 AI 管线全面升级（执行档位 + 智能断句 + 纯纠错优化 + 全局术语 + 缓存与导出层去标点）· 决策记录
 
-> 状态：D0–D10 已全部确认；仅「翻译反思精译（Reflect）」暂挂，待阶段 1 后端引擎落地后执行受控对比实测（≤3 次真实调用）由用户拍板。
+> 状态：D0–D10 已全部确认；D9 受控实测已完成并拍板——「反思精译（Reflect）」保留为 `subtitle.translate` / `core/translator.py` 的可选参数（默认 `standard`），不进设置页、不改 `config.py` / `TranslateConfig`。
 > 拷打强度：5 档（拷打：严格挑战前提，直到重要未知基本暴露）。记录方式：结论 + 理由。
 > 协作模式：开启智能体团队协作（多子代理按独占写权分 Wave 并发执行，主控 `lead` 统一审查、用户确认与 Git 存档）。
 > 目标版本：`0.4.0`（当前基线 `0.3.15` / `85008ef`，完成后抬版本号、打包 `VideoWorkbench.exe` 并通过冻结验收、推送 GitHub 并发布 `v0.4.0` Release）。
@@ -20,14 +20,15 @@
 | **D6** | 关思考协议兼容与 `reasoning_tokens` 可见性 | **按服务商选协议 + 400 未知参数自动剥离重试 1 次 + `reasoning_tokens` 统计与软告警（不阻断）** | 既有实测已证明部分中转端点忽略 `enable_thinking: false`，严校验端点又可能因未知字段拒收 400。因此客户端遇 400/422 未知字段自动退回无思考字段重发 1 次；同时在 `llm.test` 与任务日志/结果中显式暴露 `reasoning_tokens` 及占比，若配了关思考仍测出 `reasoning_tokens > 0` 则发黄色告警提醒换非思考模型，但不强行中断兜底运行。 |
 | **D7** | 流水线依赖、内置预设与模型槽位 | **`subtitle.optimize` 不强依赖 `subtitle.split`；内置 `refine_sub_summary` 升级；新增 `llm.tasks.split`** | 保持 `subtitle.optimize` 仅依赖 `transcribe`，确保用户老自定义模式 100% 兼容不报错；内置 `refine_sub_summary` 升级为 `transcribe → subtitle.split → subtitle.optimize → summary.run → publish.note`（遇无 `words` 字幕 `subtitle.split` 自动跳过不阻断）；新增 `llm.tasks.split` 留空时先回退 `refine` 再回退默认模型，支持未来给断句单独挂极速模型。 |
 | **D8** | 去行尾标点与单次补充上下文 | **去行尾标点仅做在导出/烧录层（默认关）；`glossary` 共用给优化与翻译；字幕页加默认折叠「补充术语/背景」框** | 保留库内标点以保护下游「内容总结」断句与语义；导出/烧录面板提供开关按需去除行尾逗号/句号/顿号（保留问号/感叹号等）。全局 `subtitle.translate.glossary` 同步喂给优化阶段；字幕页优化/翻译面板增设默认折叠的单次「补充术语/背景」输入框，兼顾冷门专名纠错与界面简洁。 |
-| **D9** | 反思精译与网关摸底实测门禁 | **阶段 1 后端引擎完成后，执行 1 次受控对比实测（≤3 次真实调用）再定反思精译做不做** | 遵循 `AGENTS.md` 真实模型调用预算闸：用新 `ChatClient` 跑最小真实字幕批（10–20 段），实测现用 `magpie` 候选模型的 `reasoning_tokens`/速度，以及同批「标准翻译 vs 反思精译」的真实 `prompt_tokens` / `completion_tokens` / 耗时 / 译文质量对比，凭实测数据拍板是否进入阶段 2。 |
+| **D9** | 反思精译与网关摸底实测门禁 | **已完成（实测 3 次真实调用）：反思精译保留为可选 RPC 参数，不进设置页、不改 `TranslateConfig`** | 遵循 `AGENTS.md` 真实模型调用预算闸：用新 `ChatClient` 跑最小真实字幕批（15 段 / 101 汉字），实测 `workbuddy/glm-5.3-flash` 的 `reasoning_tokens`/速度，以及同批「标准翻译 vs 反思精译」的真实 token 与译文质量对比。实测读数：`calls=3`；最小优化 total 602 / 5.825s，标准翻译 total 584 / 5.924s，反思精译 total 939 / 8.486s；反思档真两轮总 token ≈ 标准 2.6×、延迟 +43.2%。结论：保留 `mode="reflect"`（默认 `"standard"`），两轮实现，缓存键含 `mode` 与 `prompt_hash`；阶段 3 才在字幕页加默认不勾选的「本次启用反思精译」。 |
 | **D10** | 版本号、历史兼容与发版门禁 | **抬至 `0.4.0`；100% 向后兼容旧 `kind="merge"` 优化结果；完整回归/真机截图/打包/GitHub Release** | 旧版 `wb_job` 中已存在且含 `kind="merge"` 空串合并指令的待应用优化结果，升级后必须仍能正常恢复、勾选并应用落库；不碰 `bili_scribe/` 与字节锁定文件；分阶段经用户确认后 Git 提交，最终打包并通过 `scripts/accept_frozen_package.py`，发布 `v0.4.0` Release。 |
 
 ---
 
-## 二、暂未确定项
+## 二、已拍板项与暂未确定项
 
-1. **翻译「反思精译（Reflect）」是否纳入 `0.4.0`**：待阶段 1 完成后跑完 D9 受控实测（≤3 次真实调用），根据真实 token 增幅与译文质量差异由用户最终拍板。
+1. **翻译「反思精译（Reflect）」已拍板**：D9 实测完成后由用户确认——保留为可选 RPC 参数（默认 `standard`，可选 `reflect`），不进设置页、不改 `config.py` / `TranslateConfig`。
+2. **暂无其他暂未确定项**：后续如有新增，按本文件原有格式补录。
 
 ---
 

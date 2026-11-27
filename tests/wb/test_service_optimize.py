@@ -34,6 +34,9 @@ class StubClient:
 
     def chat(self, messages, **kwargs):
         self.calls.append(messages)
+        # 共享专名抽取会先发一次「术语抽取规则」请求；它不占优化批次要用的回复。
+        if any("术语抽取规则" in str(m.get("content") or "") for m in messages):
+            return "{}"
         item = self.replies.pop(0) if self.replies else "[]"
         if isinstance(item, Exception):
             raise item
@@ -172,7 +175,7 @@ def test_optimize_submits_job_with_clamped_batch_size(service, tmp_path, monkeyp
     configure(service, monkeypatch, StubClient([]))
     seen = []
 
-    def fake_submit(job_type, project_id=None, payload=None):
+    def fake_submit(job_type, project_id=None, payload=None, **kwargs):
         seen.append((job_type, project_id, payload or {}))
         return {"id": "job_x", "type": job_type, "status": "queued"}
 
@@ -480,7 +483,7 @@ def test_auto_apply_switch_applies_in_job_and_supports_rollback(service, tmp_pat
     )
     submitted: list[tuple[str, str | None, dict]] = []
 
-    def fake_submit(job_type, project_id=None, payload=None):
+    def fake_submit(job_type, project_id=None, payload=None, **kwargs):
         submitted.append((job_type, project_id, payload or {}))
         return {"id": "job_auto_1", "type": job_type, "status": "queued"}
 
@@ -517,3 +520,135 @@ def test_subtitle_get_hides_pending_optimize_when_already_applied_externally(ser
     )
     data = rpc(service, "subtitle.get", {"project_id": project["id"]})
     assert data["pending_optimize"] is None
+
+
+def test_retry_job_merges_new_changes_back_into_the_original_job(service, tmp_path, monkeypatch):
+    """失败批重试成功后，新改动要并回原任务，别让用户对着两个任务各点一次应用。"""
+    project = make_project(service, tmp_path)
+    seed_id = _seed_succeeded_optimize_job(
+        service,
+        project["id"],
+        changes=[
+            {
+                "id": "s1",
+                "before": "嗯那个今天讲三件事",
+                "after": "今天讲三件事。",
+                "kind": "text",
+            }
+        ],
+        failed=[{"ids": ["s2"], "code": "LLM_ERROR", "message": "超时"}],
+    )
+    configure(
+        service,
+        monkeypatch,
+        StubClient([json.dumps([{"id": "s2", "text": "然后第一件事。"}])]),
+    )
+
+    result = service._optimize_job(
+        FakeCtx(),
+        {"project_id": project["id"], "retry_job_id": seed_id, "retry_ids": ["s2"]},
+    )
+
+    assert result["merged_into"] == seed_id
+    assert [c["id"] for c in result["changes"]] == ["s2"]
+    prev = service.repo.job_get(seed_id)
+    merged = prev["result"]["changes"]
+    assert [c["id"] for c in merged] == ["s1", "s2"]
+    assert merged[0]["after"] == "今天讲三件事。"
+    assert prev["result"]["changed"] == 2
+    assert prev["result"]["failed"] == []
+    assert prev["result"]["retry_count"] == 1
+    assert prev["result"]["retried_at"]
+    # 落库的仍是原任务；重试那一次不产生第二条待应用记录
+    assert stored_texts(service, project["id"]) == [
+        "嗯那个今天讲三件事",
+        "然后然后第一件事",
+        "第二件事",
+    ]
+
+
+# ------------------------------------------------ 阶段 2B 回归（D1 / D6 / 摘要指向）
+
+
+def test_cloud_high_and_local_tiers_reach_the_optimize_executor(service, tmp_path, monkeypatch):
+    """云档 25/12、本地 15/1 必须一路走到 subtitle_llm.optimize 的实参（D1/D5）。"""
+    from video_workbench.config import find_provider
+
+    project = make_project(service, tmp_path)
+    configure(service, monkeypatch, StubClient([]))
+    seen: dict = {}
+    monkeypatch.setattr(
+        service.jobs,
+        "submit",
+        lambda t, p=None, payload=None, **k: seen.update(payload or {}) or {"id": "j"},
+    )
+    monkeypatch.setattr(
+        service, "_subtitle_reference", lambda *a, **k: ("", service.subtitle_cache)
+    )
+    calls: list = []
+    # subtitle_llm 是模块（service.py 里 from ... import subtitle_llm），不是服务属性：
+    # 打在模块属性上，_optimize_job 里的 subtitle_llm.optimize(...) 才会走到这里。
+    monkeypatch.setattr(
+        "video_workbench.core.subtitle_llm.optimize",
+        lambda items, client, **kw: (
+            calls.append(kw)
+            or {"changes": [], "failed": [], "batches": 1, "segments": len(items), "changed": 0}
+        ),
+    )
+    card = find_provider(service.cfg.llm, service.cfg.llm.active_provider)
+
+    card.profile = "cloud_high"
+    rpc(service, "subtitle.optimize", {"project_id": project["id"]})
+    service._optimize_job(FakeCtx(), dict(seen))
+    assert calls[-1]["batch_size"] == 25
+    assert calls[-1]["concurrency"] == 12
+
+    seen.clear()
+    card.profile = "local"
+    rpc(service, "subtitle.optimize", {"project_id": project["id"]})
+    service._optimize_job(FakeCtx(), dict(seen))
+    assert calls[-1]["batch_size"] == 15
+    assert calls[-1]["concurrency"] == 1
+
+
+def test_llm_test_warns_when_thinking_is_off_but_tokens_are_spent(service, tmp_path, monkeypatch):
+    """要求关思考却仍在思考：正文回了 OK 也必须有告警（D6）。"""
+    client = configure(service, monkeypatch, StubClient(["OK"]))
+    client.thinking_protocol = "off"
+    client.reasoning_tokens = 128
+
+    data = rpc(service, "llm.test")
+
+    assert data["ok"] is True
+    assert data["reply"] == "OK"
+    assert data["warning"].strip()
+
+
+def test_pending_optimize_skips_the_retry_child_and_points_at_the_original(
+    service, tmp_path, monkeypatch
+):
+    """重试子任务的 result 带 merged_into，摘要要指向原任务（缺陷 6）。"""
+    project = make_project(service, tmp_path)
+    seed_id = _seed_succeeded_optimize_job(service, project["id"])
+    child_id = "job_opt_retry_child"
+    service.repo.job_create(
+        child_id, "subtitle.optimize", project["id"], {"project_id": project["id"]}
+    )
+    service.repo.job_update(
+        child_id,
+        status="succeeded",
+        progress=1.0,
+        result={"changes": [], "merged_into": seed_id, "changed": 0},
+    )
+    child = service.repo.job_get(child_id)
+    seed = service.repo.job_get(seed_id)
+    assert child["result"]["merged_into"] == seed_id
+
+    # 排序交给 job_list 决定，这里把「子任务排在最前」钉死，跳过逻辑才有东西可跳
+    monkeypatch.setattr(service.repo, "job_list", lambda *a, **k: [child, seed])
+    row = service.repo.transcript_get(project["id"])
+    segments = normalize(row["segments"])
+    pending = service._pending_optimize_summary(project["id"], segments)
+
+    assert pending["job_id"] == seed_id
+    assert pending["changed"] == 2

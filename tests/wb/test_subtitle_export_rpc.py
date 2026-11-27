@@ -431,3 +431,262 @@ def test_pipeline_coordinator_export_uses_global_export_dir(
     assert out_path.is_file()
     assert (export_dir / "标题.orig.srt").is_file()
     assert (export_dir / "标题.orig.ass").is_file()
+
+
+# ------------------------------------------------------------------ 智能断句与缓存
+#
+# P2-05：断句结果先落成任务产物，再由用户「应用」。这里钉四件事：
+# 应用能落库并留下可回滚的快照、accepted_ids 只留选中的行、skipped 任务不碰字幕、
+# pending_split 横幅在应用/忽略后消失。L549 还要求旧版 kind="merge" 的改动
+# 走同一条应用+回滚链路 —— 那条改动的 after 是空串，语义是「并进前一段」。
+
+
+def _finish_job(service, project_id: str, job_type: str, job_id: str, result: dict) -> str:
+    """造一条已成功的任务行，形状对齐 JobManager 落库后的样子。"""
+    service.repo.job_create(job_id, job_type, project_id=project_id)
+    service.repo.job_update(job_id, status="succeeded", result=result)
+    return job_id
+
+
+def _split_segments() -> list[dict]:
+    return [
+        {"start_ms": 0, "end_ms": 1000, "text": "第一"},
+        {"start_ms": 1000, "end_ms": 2000, "text": "句。"},
+        {"start_ms": 2000, "end_ms": 3000, "text": "第二句"},
+        {"start_ms": 3000, "end_ms": 4000, "text": "第三句"},
+    ]
+
+
+def _split_result(*, before_count: int = 3) -> dict:
+    return {
+        "skipped": False,
+        "segments": _split_segments(),
+        "before_count": before_count,
+        "after_count": 4,
+        "long_before": 3,
+        "long_after": 0,
+        "failed": [],
+        "estimated_timestamps": False,
+        "model": "qwen-test",
+    }
+
+
+def test_split_apply_writes_segments_snapshot_and_job_state(service, tmp_path):
+    project = make_project(service, tmp_path)
+    job_id = _finish_job(
+        service, project["id"], "subtitle.split", "job_split_apply", _split_result()
+    )
+
+    data = rpc(service, "subtitle.split.apply", {"project_id": project["id"], "job_id": job_id})
+
+    assert data["applied"] == 4
+    assert data["before"] == 3
+    assert [seg["text"] for seg in data["segments"]] == ["第一", "句。", "第二句", "第三句"]
+    assert data["stats"]["count"] == 4
+
+    snapshot = Path(data["snapshot"])
+    assert snapshot.is_file()
+    payload = yaml.safe_load(snapshot.read_text(encoding="utf-8"))
+    assert payload["reason"] == "subtitle.split"
+    assert [seg["text"] for seg in payload["segments"]] == ["第一句", "第二句", "第三句"]
+
+    job = service.repo.job_get(job_id)
+    assert job["status"] == "succeeded"
+    assert job["result"]["applied_at"] == data["applied_at"]
+    assert job["result"]["applied_count"] == 4
+
+    got = rpc(service, "subtitle.get", {"project_id": project["id"]})
+    assert [seg["text"] for seg in got["segments"]] == ["第一", "句。", "第二句", "第三句"]
+    assert got["pending_split"] is None
+
+
+def test_split_apply_keeps_only_accepted_ids(service, tmp_path):
+    project = make_project(service, tmp_path)
+    job_id = _finish_job(
+        service, project["id"], "subtitle.split", "job_split_accept", _split_result()
+    )
+
+    data = rpc(
+        service,
+        "subtitle.split.apply",
+        {
+            "project_id": project["id"],
+            "job_id": job_id,
+            "accepted_ids": ["s1", "s4"],
+        },
+    )
+
+    assert data["applied"] == 2
+    assert [seg["text"] for seg in data["segments"]] == ["第一", "第三句"]
+    assert service.repo.job_get(job_id)["result"]["applied_count"] == 2
+
+
+def test_split_apply_on_skipped_job_leaves_subtitles_alone(service, tmp_path):
+    project = make_project(service, tmp_path)
+    job_id = _finish_job(
+        service,
+        project["id"],
+        "subtitle.split",
+        "job_split_skipped",
+        {"skipped": True, "reason": "no_word_timestamps", "segments": []},
+    )
+
+    data = rpc(service, "subtitle.split.apply", {"project_id": project["id"], "job_id": job_id})
+
+    assert data == {
+        "project_id": project["id"],
+        "applied": 0,
+        "skipped": True,
+        "reason": "no_word_timestamps",
+    }
+    got = rpc(service, "subtitle.get", {"project_id": project["id"]})
+    assert [seg["text"] for seg in got["segments"]] == ["第一句", "第二句", "第三句"]
+
+
+def test_split_apply_rejects_missing_project_or_empty_segments(service, tmp_path):
+    project = make_project(service, tmp_path)
+
+    out = service.router.dispatch("subtitle.split.apply", {}, "test")
+    assert out["ok"] is False and out["error"]["code"] == "VALIDATION", out
+
+    out = service.router.dispatch(
+        "subtitle.split.apply", {"project_id": project["id"], "segments": []}, "test"
+    )
+    assert out["ok"] is False and out["error"]["code"] == "VALIDATION", out
+
+
+def test_pending_split_shows_up_then_disappears_after_apply_or_dismiss(service, tmp_path):
+    project = make_project(service, tmp_path)
+    job_id = _finish_job(
+        service, project["id"], "subtitle.split", "job_split_pending", _split_result()
+    )
+
+    before = rpc(service, "subtitle.get", {"project_id": project["id"]})
+    assert before["pending_split"]["job_id"] == job_id
+    assert before["pending_split"]["stale"] == 0
+    assert before["pending_split"]["after_count"] == 4
+
+    dismissed = rpc(
+        service, "subtitle.split.dismiss", {"project_id": project["id"], "job_id": job_id}
+    )
+    assert dismissed["job_id"] == job_id and dismissed["dismissed_at"]
+    assert rpc(service, "subtitle.get", {"project_id": project["id"]})["pending_split"] is None
+
+    other_job = _finish_job(
+        service, project["id"], "subtitle.split", "job_split_pending2", _split_result()
+    )
+    rpc(service, "subtitle.split.apply", {"project_id": project["id"], "job_id": other_job})
+    assert rpc(service, "subtitle.get", {"project_id": project["id"]})["pending_split"] is None
+
+
+def test_pending_split_turns_stale_when_transcript_no_longer_matches(service, tmp_path):
+    project = make_project(service, tmp_path)
+    _finish_job(
+        service, project["id"], "subtitle.split", "job_split_stale", _split_result(before_count=3)
+    )
+    service.repo.transcript_upsert(project["id"], segments=normalize(SEGS[:2]))
+
+    got = rpc(service, "subtitle.get", {"project_id": project["id"]})
+    assert got["pending_split"]["stale"] == 1
+
+
+def test_split_dismiss_rejects_missing_job_id(service, tmp_path):
+    project = make_project(service, tmp_path)
+    out = service.router.dispatch("subtitle.split.dismiss", {"project_id": project["id"]}, "test")
+    assert out["ok"] is False and out["error"]["code"] == "VALIDATION", out
+
+
+def test_cache_stats_and_clear_report_real_disk_numbers(service):
+    namespace = service.subtitle_cache.root / "split"
+    namespace.mkdir(parents=True, exist_ok=True)
+    (namespace / "k1.json").write_text(
+        '{"v": 1, "expires_at": 9999999999, "data": {"k": "v"}}', encoding="utf-8"
+    )
+
+    stats = rpc(service, "subtitle.cache.stats")
+    assert stats["root"] == str(service.subtitle_cache.root)
+    assert stats["files"] >= 1 and stats["bytes"] > 0
+
+    cleared = rpc(service, "subtitle.cache.clear")
+    assert cleared["root"] == stats["root"]
+    assert cleared["removed"] >= 1 and cleared["freed_bytes"] > 0
+    assert rpc(service, "subtitle.cache.stats")["files"] == 0
+
+
+def test_legacy_merge_change_applies_and_rolls_back(service, tmp_path):
+    """L549：旧版 after="" 的 merge 改动必须能应用（并进前一段）再回滚。"""
+    project = make_project(service, tmp_path)
+    job_id = _finish_job(
+        service,
+        project["id"],
+        "subtitle.optimize",
+        "job_opt_merge",
+        {
+            "changes": [
+                {
+                    "id": "s2",
+                    "start_ms": 2500,
+                    "end_ms": 5000,
+                    "before": "第二句",
+                    "after": "",
+                    "kind": "merge",
+                }
+            ],
+            "model": "qwen-test",
+        },
+    )
+
+    data = rpc(service, "subtitle.optimize.apply", {"project_id": project["id"], "job_id": job_id})
+
+    assert data["applied"] == 1
+    assert data["stats"]["count"] == 2
+    first, second = data["segments"]
+    assert first["text"] == "第一句" and first["end_ms"] == 5000
+    assert second["text"] == "第三句"
+
+    restored = rpc(service, "subtitle.rollback", {"id": project["id"]})
+    assert [seg["text"] for seg in restored["segments"]] == ["第一句", "第二句", "第三句"]
+    assert restored["stats"]["count"] == 3
+    assert restored["restored_at"]
+
+
+def test_strip_punctuation_rewrites_export_files_only(service, tmp_path):
+    """导出层「去行尾标点」只该改文件，不该回写字幕库。"""
+    root = tmp_path / "media" / "UP" / "标点"
+    root.mkdir(parents=True, exist_ok=True)
+    project = service.repo.project_create(
+        title="标点", up_name="UP", root_dir=str(root), stage="transcribed"
+    )
+    raw_texts = ["第一句，", "第二句。", "第三句；"]
+    service.repo.transcript_upsert(
+        project["id"],
+        segments=normalize(
+            [
+                {"start_ms": i * 1000, "end_ms": i * 1000 + 900, "text": text}
+                for i, text in enumerate(raw_texts)
+            ]
+        ),
+        language="zh",
+        model="tiny",
+    )
+
+    plain = rpc(service, "subtitle.export", {"project_id": project["id"], "formats": ["srt"]})
+    plain_srt = Path(plain["files"][0]["path"]).read_text(encoding="utf-8")
+    assert "第一句，" in plain_srt and "第二句。" in plain_srt
+
+    stripped = rpc(
+        service,
+        "subtitle.export",
+        {
+            "project_id": project["id"],
+            "formats": ["srt", "vtt", "ass"],
+            "strip_punctuation": True,
+        },
+    )
+    by_fmt = {f["format"]: Path(f["path"]).read_text(encoding="utf-8") for f in stripped["files"]}
+    assert "第一句" in by_fmt["srt"] and "第一句，" not in by_fmt["srt"]
+    assert "第二句" in by_fmt["vtt"] and "第二句。" not in by_fmt["vtt"]
+    assert "第三句" in by_fmt["ass"] and "第三句；" not in by_fmt["ass"]
+    # 库里的原文没被动过：去标点是导出选项，不是编辑
+    row = service.repo.transcript_get(project["id"]) or {}
+    assert [seg["text"] for seg in normalize(row["segments"])] == raw_texts

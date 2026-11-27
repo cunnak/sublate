@@ -826,6 +826,33 @@ def _ass_escape(text: Any) -> str:
     )
 
 
+_TRAILING_PUNCT = "，。、；：,;:."
+
+
+def strip_trailing_punctuation(text: Any) -> str:
+    """去掉句尾的逗号/句号/顿号/分号/冒号（全角与半角）与尾随空白。
+
+    只用于导出格式化，不写回存储的段文本：句尾的逗号在播放器里看着像
+    断句错误，但字幕本身是完整的。问号、感叹号、省略号、引号、括号一律
+    不动——它们带语气，删了意思会变。小数点不在句尾，不受影响。
+    """
+    value = str(text or "")
+    while value:
+        stripped = value.rstrip()
+        if not stripped:
+            return ""
+        last = stripped[-1]
+        if last not in _TRAILING_PUNCT:
+            return stripped
+        # 省略号不是句号：三个半角点与三个全角句号都保留
+        if last == "." and stripped.endswith(".."):
+            return stripped
+        if last == "。" and stripped.endswith("。。"):
+            return stripped
+        value = stripped[:-1]
+    return ""
+
+
 def format_ass(
     segments: Iterable[dict[str, Any]],
     *,
@@ -835,6 +862,7 @@ def format_ass(
     margin_v: int = 0,
     style: dict[str, Any] | None = None,
     height: int = ASS_BASE_HEIGHT,
+    strip_punctuation: bool = False,
 ) -> str:
     """把段写成 ASS。``lines`` 是两行时用 ``\\N`` 连接（双语字幕）。
 
@@ -870,6 +898,8 @@ def format_ass(
         else:
             text = str(seg.get("text") or "")
             parts = [text] if text.strip() else []
+        if strip_punctuation:
+            parts = [p for p in (strip_trailing_punctuation(x) for x in parts) if p.strip()]
         # 只有空白的行也算空：ASS 里它是个"什么都不显示但占了时间"的事件，
         # 导出后数行数会多出来，用户以为丢了一句又找不到。
         if not parts:
@@ -929,7 +959,12 @@ def vtt_time(value: Any) -> str:
     return f"{hours:02d}:{minutes:02d}:{seconds:02d}.{ms:03d}"
 
 
-def format_vtt(segments: Iterable[dict[str, Any]], *, header: str = "") -> str:
+def format_vtt(
+    segments: Iterable[dict[str, Any]],
+    *,
+    header: str = "",
+    strip_punctuation: bool = False,
+) -> str:
     """WEBVTT。双语时 ``lines`` 直接写成两行正文——VTT 没有 ``\\N`` 这种转义。"""
     out = ["WEBVTT", ""]
     if header.strip():
@@ -937,9 +972,13 @@ def format_vtt(segments: Iterable[dict[str, Any]], *, header: str = "") -> str:
     for seg in normalize(segments):
         raw = seg.get("lines")
         if isinstance(raw, list) and raw:
-            body = "\n".join(str(line) for line in raw if str(line).strip())
+            parts = [str(line) for line in raw if str(line).strip()]
         else:
-            body = str(seg.get("text") or "")
+            text = str(seg.get("text") or "")
+            parts = [text] if text.strip() else []
+        if strip_punctuation:
+            parts = [p for p in (strip_trailing_punctuation(x) for x in parts) if p.strip()]
+        body = "\n".join(parts)
         if not body.strip():
             continue
         # VTT 正文里 "-->" 会被当成新的定时行，出现就换成全角箭头

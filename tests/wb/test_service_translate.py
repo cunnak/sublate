@@ -37,6 +37,9 @@ class StubClient:
 
     def chat(self, messages, **kwargs):
         self.calls.append(messages)
+        # 共享参考段（术语抽取）是与翻译无关的前置分析调用：返回空对象，不消耗翻译回复。
+        if any("术语抽取规则" in str(m.get("content") or "") for m in messages):
+            return "{}"
         item = self.replies.pop(0) if self.replies else "[]"
         if isinstance(item, Exception):
             raise item
@@ -73,10 +76,15 @@ def err(service, method, params=None):
     return out["error"]
 
 
-def configure(service, monkeypatch, client):
+def configure(service, monkeypatch, client, *, reference=""):
     service.cfg.override_llm(base_url=client.base_url, api_key="sk-test", model="stub-model")
     service.cfg.llm.model = client.model
     monkeypatch.setattr(service, "_llm_client", lambda task="subtitle": client)
+    # 参考块（术语/背景）由 subtitle_context.extract_context 现提取，会额外发一次 chat；
+    # 本文件只验"提交→草稿→确认落盘"这条链，不重复烧那条调用，默认给固定参考串。
+    monkeypatch.setattr(
+        service, "_subtitle_reference", lambda *a, **k: (reference, service.subtitle_cache)
+    )
     return client
 
 
@@ -136,7 +144,7 @@ def test_translate_resolves_auto_at_submit_time(service, tmp_path, monkeypatch):
     configure(service, monkeypatch, StubClient([]))
     seen: dict = {}
 
-    def fake_submit(job_type, project_id=None, payload=None):
+    def fake_submit(job_type, project_id=None, payload=None, **kwargs):
         seen.update({"type": job_type, "payload": payload or {}})
         return {"id": "job_t", "type": job_type, "status": "queued"}
 
@@ -161,10 +169,38 @@ def test_translate_clamps_batch_size(service, tmp_path, monkeypatch):
     monkeypatch.setattr(
         service.jobs,
         "submit",
-        lambda t, p=None, payload=None: seen.update(payload or {}) or {"id": "j"},
+        lambda t, p=None, payload=None, **k: seen.update(payload or {}) or {"id": "j"},
     )
     rpc(service, "subtitle.translate", {"project_id": project["id"], "batch_size": 9999})
     assert seen["batch_size"] == 50
+
+
+def test_translate_mode_defaults_to_standard_and_rejects_unknown(service, tmp_path, monkeypatch):
+    project = make_project(service, tmp_path)
+    configure(service, monkeypatch, StubClient([]))
+    seen: dict = {}
+    monkeypatch.setattr(
+        service.jobs,
+        "submit",
+        lambda t, p=None, payload=None, **k: seen.update(payload or {}) or {"id": "j"},
+    )
+    rpc(service, "subtitle.translate", {"project_id": project["id"]})
+    assert seen["mode"] == "standard"
+    error = err(service, "subtitle.translate", {"project_id": project["id"], "mode": "turbo"})
+    assert error["code"] == "VALIDATION"
+
+
+def test_translate_carries_reflect_mode_into_the_job_payload(service, tmp_path, monkeypatch):
+    project = make_project(service, tmp_path)
+    configure(service, monkeypatch, StubClient([]))
+    seen: dict = {}
+    monkeypatch.setattr(
+        service.jobs,
+        "submit",
+        lambda t, p=None, payload=None, **k: seen.update(payload or {}) or {"id": "j"},
+    )
+    rpc(service, "subtitle.translate", {"project_id": project["id"], "mode": " reflect "})
+    assert seen["mode"] == "reflect"
 
 
 # ---------------------------------------------------------------- handler
@@ -199,6 +235,46 @@ def test_handler_writes_draft_only_and_leaves_transcript_untouched(service, tmp_
         "First one.",
         "Second one.",
     ]
+
+
+def test_handler_reflect_mode_runs_a_second_round_with_the_draft(service, tmp_path, monkeypatch):
+    project = make_project(service, tmp_path)
+    client = configure(
+        service,
+        monkeypatch,
+        StubClient(
+            [
+                json.dumps(
+                    [
+                        {"id": "s1", "text": "draft one"},
+                        {"id": "s2", "text": "draft two"},
+                        {"id": "s3", "text": "draft three"},
+                    ]
+                ),
+                json.dumps(
+                    [
+                        {"id": "s1", "text": "final one"},
+                        {"id": "s2", "text": "final two"},
+                        {"id": "s3", "text": "final three"},
+                    ]
+                ),
+            ]
+        ),
+    )
+    result = service._translate_job(
+        FakeCtx(), {"project_id": project["id"], "target": "en", "mode": "reflect"}
+    )
+    assert len(client.calls) == 2
+    second_prompt = client.calls[1][-1]["content"]
+    assert '"text": "draft one"' in second_prompt
+    assert "今天讲三件事" in second_prompt
+    row = service.repo.subtitle_get(project["id"], kind="translation", language="en")
+    assert [s["translated_text"] for s in row["segments"]] == [
+        "final one",
+        "final two",
+        "final three",
+    ]
+    assert result["translated"] == 3
 
 
 def test_handler_all_batches_failed_raises_and_keeps_db(service, tmp_path, monkeypatch):
@@ -525,7 +601,11 @@ def test_optimize_and_job_use_refine_task_llm_client(service, tmp_path, monkeypa
     monkeypatch.setattr(
         service.jobs,
         "submit",
-        lambda job_type, pid, payload: {"id": "job_opt", "type": job_type, "payload": payload},
+        lambda job_type, pid, payload, **kwargs: {
+            "id": "job_opt",
+            "type": job_type,
+            "payload": payload,
+        },
     )
 
     submit_res = rpc(service, "subtitle.optimize", {"project_id": project["id"]})
@@ -617,3 +697,110 @@ def test_subtitle_get_translations_reflects_languages_and_statuses(service, tmp_
     multi_view = rpc(service, "subtitle.get", {"project_id": project["id"]})
     by_lang = {item["language"]: item["status"] for item in multi_view["translations"]}
     assert by_lang == {"en": "confirmed", "ja": "draft"}
+
+
+# ------------------------------------------------ 阶段 2B 回归（D4 / D8 / D1 / D5）
+
+
+def test_a_second_identical_translate_rides_the_disk_cache(service, tmp_path, monkeypatch):
+    """同一份字幕再翻一次，必须命中磁盘缓存、一次 chat 都不发（D4）。"""
+    project = make_project(service, tmp_path)
+    client = configure(
+        service,
+        monkeypatch,
+        StubClient(
+            [
+                json.dumps(
+                    [
+                        {"id": "s1", "text": "Three things today."},
+                        {"id": "s2", "text": "First one."},
+                        {"id": "s3", "text": "Second one."},
+                    ]
+                ),
+            ]
+        ),
+    )
+    first = service._translate_job(FakeCtx(), {"project_id": project["id"], "target": "en"})
+    assert first["translated"] == 3
+    assert len(client.calls) == 1
+
+    client.calls = []
+    second = service._translate_job(FakeCtx(), {"project_id": project["id"], "target": "en"})
+    assert second["translated"] == 3
+    # 缓存层命中就不会再问模型：calls 必须是 0，不是「也拿到了译文」
+    assert client.calls == []
+
+
+def test_cache_disabled_leaves_no_file_behind(service, tmp_path, monkeypatch):
+    """cache_enabled=False 时既不读也不写：跑完一整次翻译，缓存目录里 0 个文件（D4/D8）。"""
+    project = make_project(service, tmp_path)
+    configure(
+        service,
+        monkeypatch,
+        StubClient(
+            [
+                json.dumps(
+                    [
+                        {"id": "s1", "text": "Three things today."},
+                        {"id": "s2", "text": "First one."},
+                        {"id": "s3", "text": "Second one."},
+                    ]
+                ),
+            ]
+        ),
+    )
+    service.cfg.subtitle.cache_enabled = False
+    # 跟 _subtitle_reference 里那条同步走同一个函数，验的是真接线不是假开关
+    service._sync_subtitle_cache()
+    assert service.subtitle_cache.enabled is False
+
+    service._translate_job(FakeCtx(), {"project_id": project["id"], "target": "en"})
+    assert service.subtitle_cache.stats()["files"] == 0
+
+
+def test_auto_glossary_off_skips_extraction_but_keeps_the_configured_glossary(
+    service, tmp_path, monkeypatch
+):
+    """auto_glossary=False 只关「自动抽术语」，用户自己配的 glossary 仍要进参考块（D8）。"""
+    project = make_project(service, tmp_path)
+    client = StubClient([])
+    service.cfg.override_llm(base_url=client.base_url, api_key="sk-test", model="stub-model")
+    service.cfg.llm.model = client.model
+    monkeypatch.setattr(service, "_llm_client", lambda task="subtitle": client)
+    service.cfg.subtitle.auto_glossary = False
+    service.cfg.subtitle.translate.glossary = ["转写 => 转写"]
+
+    row = service.repo.transcript_get(project["id"])
+    reference, _cache = service._subtitle_reference(
+        project["id"], normalize(row["segments"]), client
+    )
+
+    asked = [m["content"] for call in client.calls for m in call]
+    assert not any("术语抽取规则" in text for text in asked)
+    assert "转写" in reference
+
+
+def test_cloud_high_and_local_tiers_reach_the_translate_payload(service, tmp_path, monkeypatch):
+    """档位决定批量与并发：cloud_high 是 10/12，local 是 8/1（D1/D5）。"""
+    from video_workbench.config import find_provider
+
+    project = make_project(service, tmp_path)
+    configure(service, monkeypatch, StubClient([]))
+    seen: dict = {}
+    monkeypatch.setattr(
+        service.jobs,
+        "submit",
+        lambda t, p=None, payload=None, **k: seen.update(payload or {}) or {"id": "j"},
+    )
+    card = find_provider(service.cfg.llm, service.cfg.llm.active_provider)
+
+    card.profile = "cloud_high"
+    rpc(service, "subtitle.translate", {"project_id": project["id"]})
+    assert seen["batch_size"] == 10
+    assert seen["concurrency"] == 12
+
+    seen.clear()
+    card.profile = "local"
+    rpc(service, "subtitle.translate", {"project_id": project["id"]})
+    assert seen["batch_size"] == 8
+    assert seen["concurrency"] == 1
