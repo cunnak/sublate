@@ -888,7 +888,7 @@ def test_subtitle_split_is_in_the_module_catalog_and_the_refine_mode():
     spec = task_modes.MODULE_SPECS["subtitle.split"]
     assert spec["requires"] == ["transcribe"]
     assert spec["manual"] is False
-    assert spec["params"]["allow_no_words"]["default"] == "skip"
+    assert spec["params"]["allow_no_words"]["default"] == ""
 
     refine = next(m for m in task_modes.BUILTIN_TASK_MODES if m["id"] == "refine_sub_summary")
     assert [step["module"] for step in refine["steps"]] == [
@@ -929,6 +929,32 @@ def test_run_step_split_estimates_when_asked_and_applies_the_finished_job(servic
     assert submitted == [{"project_id": "p1", "allow_no_words": True}]
     assert applied == [{"project_id": "p1", "job_id": "job_split_ok"}]
     assert state["skipped"] == []
+
+
+def test_run_step_split_follows_the_setting_when_no_param(service, monkeypatch):
+    state = _split_state()
+    submitted: list[dict] = []
+    service.cfg.subtitle.split_allow_no_words = True
+
+    def fake_split(project_id="", segment_ids=None, allow_no_words=None):
+        submitted.append({"project_id": project_id, "allow_no_words": allow_no_words})
+        return {"job": {"id": "job_split_ok"}, "segments": 1, "model": "stub"}
+
+    monkeypatch.setattr(service, "subtitle_split", fake_split)
+    monkeypatch.setattr(
+        service.pipelines,
+        "_wait_job",
+        lambda _jid: {
+            "status": "succeeded",
+            "result": {"skipped": False, "segments": [{"id": "a"}]},
+        },
+    )
+    monkeypatch.setattr(service, "subtitle_split_apply", lambda *a, **k: {"applied": 1})
+
+    status = service.pipelines._run_step("p1", "subtitle.split", {}, state)
+
+    assert status == "succeeded"
+    assert submitted == [{"project_id": "p1", "allow_no_words": True}]
 
 
 def test_run_step_split_passes_the_skipped_reason_through(service, monkeypatch):

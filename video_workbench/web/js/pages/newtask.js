@@ -263,6 +263,7 @@
 
   var STEP_HINTS = {
     "merge.run": "先导入/确认待合成片段，合并成片作为下一步依据",
+    "subtitle.split": "无词级时间戳按所选策略处理；切分后自动应用并保留回滚快照",
     "subtitle.optimize": "跑完自动应用落库并保留回滚快照",
     "clip.analyze": "依赖内容总结，自动结合总结大纲挑切片"
   };
@@ -483,6 +484,23 @@
         // 角色型参数的真源是 task_mode.list 的 roles（后端 rolesPayload），
         // 模块目录里只给 kind:"role" 不给 options —— 照 spec.options 渲染会得到一个空下拉。
         var options = spec.options || [];
+        // 智能断句的「无词级时间戳时」是三态：空值跟随设置、skip 跳过、estimate 估算。
+        // 页面用更短的说法，值仍是后端 allow_no_words 的值，不做第二份模块目录。
+        if (step.module === "subtitle.split" && key === "allow_no_words") {
+          if (!options.length) {
+            options = [
+              { value: "", label: "跟随设置" },
+              { value: "skip", label: "跳过" },
+              { value: "estimate", label: "按字数估算" }
+            ];
+          } else {
+            options = options.map(function (pair) {
+              var val = String(pair.value || "");
+              var label = val === "estimate" ? "按字数估算" : (val === "skip" ? "跳过" : "跟随设置");
+              return { value: val, label: label };
+            });
+          }
+        }
         if (spec.kind === "role") {
           options = [{ value: "", label: "角色：跟随设置默认" }].concat((state.roles || []).map(function (role) {
             return { value: String(role.key || ""), label: String(role.name || role.key || "") };

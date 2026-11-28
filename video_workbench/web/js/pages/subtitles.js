@@ -85,7 +85,19 @@
     // 请求代次：load/peaks/save 各一条，回调只认最新一次（规划 §4.6）
     loadSeq: 0,
     peaksSeq: 0,
-    saveSeq: 0
+    saveSeq: 0,
+    // 智能断句：跑完先预览，确认后才落库（与 AI 优化同一套「跑 → 预览 → 应用」）
+    splitJob: "",       // 正在跑的断句任务
+    splitPending: null, // subtitle.get 的 pending_split 原样（重开页面也能恢复）
+    splitSamples: [],   // 本次 split 返回的 samples；恢复出来的 pending 没有它
+    splitBusy: false,
+    // 面板表单值放 state：每次重绘都会重建 DOM，输入不存这里就会丢
+    optExtra: "",       // 优化面板的补充术语/背景（仅本次）
+    optRetry: null,     // {job_id, count} 上一轮失败批，用于「仅重跑失败批」
+    transExtra: "",     // 翻译面板的补充术语/背景（仅本次）
+    transReflect: false,// 反思精译开关，默认关
+    expStripPunct: false, // 导出时去除行尾标点，默认关
+    warnBanner: ""      // 黄色非阻断提示（THINKING_NOT_SUPPRESSED）
   };
 
   var nodes = {};       // 复用 DOM 引用
@@ -105,11 +117,13 @@
   var optPoller = null;
   var transPoller = null;
   var expPoller = null;
+  var splitPoller = null;
 
   function stopPollers() {
     if (optPoller) { optPoller.stop(); optPoller = null; }
     if (transPoller) { transPoller.stop(); transPoller = null; }
     if (expPoller) { expPoller.stop(); expPoller = null; }
+    if (splitPoller) { splitPoller.stop(); splitPoller = null; }
   }
 
   // ------------------------------------------------------------ 数据
@@ -162,6 +176,7 @@
       var kind = String(job.type || job.kind || "");
       if (
         kind !== "subtitle.optimize" &&
+        kind !== "subtitle.split" &&
         kind !== "subtitle.translate" &&
         kind !== "subtitle.export" &&
         kind !== "video.export"
@@ -181,6 +196,13 @@
           setStatus("AI 优化中…");
           paintOpt({ phase: "running", message: "已处理 " + pct + "%" + stage });
           pollOpt(job.id, pid, token);
+        } else if (kind === "subtitle.split") {
+          if (state.splitJob === job.id && state.splitBusy) return;
+          state.splitJob = job.id;
+          state.splitBusy = true;
+          setStatus("智能断句中…");
+          paintSplit({ phase: "running", message: "已处理 " + pct + "%" + stage });
+          pollSplit(job.id, pid, token);
         } else if (kind === "subtitle.translate") {
           if (state.transJob === job.id && state.transBusy) return;
           state.transJob = job.id;
@@ -219,6 +241,11 @@
         applyPayload(data);
         state.translations = Array.isArray(data.translations) ? data.translations.slice() : [];
         state.optPending = data.pending_optimize || null;
+        // 断句结果同样要能跨刷新恢复：pending_split 是服务端存的待应用快照，
+        // 但 samples 只在本次 split 的响应里，恢复出来的那份只能显示统计（不编样例）。
+        state.splitPending = data.pending_split || null;
+        state.splitSamples = [];
+        state.warnBanner = thinkingWarnText(data.warnings);
         state.project = (results[1] && results[1].project) || state.project;
         state.loading = false;
         state.error = "";
@@ -237,6 +264,9 @@
         reconcileSubJobs(pid, token);
         if (state.optPending && !state.optBusy && !state.opt) {
           paintOpt({ phase: "summary" });
+        }
+        if (state.splitPending && !state.splitBusy) {
+          paintSplit({ phase: "summary" });
         }
         if (state.segments.length && !state.activeId) {
           setActive(state.segments[0].id, false);
@@ -526,11 +556,36 @@
     notice = next || null;
   }
 
+  /**
+   * 把 warnings 里的 THINKING_NOT_SUPPRESSED 翻成一句人话。
+   * 后端可能给字符串，也可能给 { code, reasoning_tokens, message }，两种都认。
+   * 返回空串表示没有这条警告，调用方据此决定要不要画黄条。
+   */
+  function thinkingWarnText(warnings) {
+    if (!Array.isArray(warnings)) return "";
+    for (var i = 0; i < warnings.length; i++) {
+      var item = warnings[i];
+      if (!item || typeof item !== "object" || item.code !== "THINKING_NOT_SUPPRESSED") continue;
+      var tokens = typeof item.reasoning_tokens === "number" ? item.reasoning_tokens : 0;
+      var head = tokens > 0
+        ? "已要求关闭思考，但服务端仍统计到 " + tokens + " 个思考 token"
+        : "已要求关闭思考，但服务端仍有思考 token 计入";
+      return head + "，该端点可能不识别这个参数。";
+    }
+    return "";
+  }
+
   /** 空态/错误卡片：带行动按钮的三种提示；普通错误走 state.error 的纯文本分支。 */
   function paintNotice() {
     var host = document.getElementById("sub-notice");
     if (!host) return;
     host.textContent = "";
+    // 思考未被抑制：这是「能跑但话费在涨」的提醒，用黄条、不挡操作，绝不走红色错误样式。
+    if (state.warnBanner) {
+      host.appendChild(h("div", { class: "callout callout--warn callout--soft" }, [
+        h("span", { text: state.warnBanner })
+      ]));
+    }
     var grid = host.parentElement ? host.parentElement.querySelector(".sub-grid") : null;
     if (!notice) {
       if (grid) grid.style.display = "";
@@ -833,6 +888,7 @@
         h("span", { class: "sub-status__spacer" }),
         h("span", { id: "sub-stats", class: "mono", text: "" })
       ]),
+      h("div", { class: "sub-opt", id: "sub-split", hidden: "hidden" }),
       h("div", { class: "sub-opt", id: "sub-opt", hidden: "hidden" }),
       h("div", { class: "sub-opt", id: "sub-trans", hidden: "hidden" }),
       h("div", { class: "sub-opt", id: "sub-export", hidden: "hidden" })
@@ -904,6 +960,7 @@
       btn("替换", "批量查找替换（Ctrl+F）", doReplace),
       btn("撤销", "Ctrl+Z", doUndo),
       btn("重做", "Ctrl+Shift+Z", doRedo),
+      btn("智能断句", "长句按语义切开（先预览再应用）", doSmartSplit),
       btn("AI 优化", "用大模型补标点、合并碎句、去口头禅（先预览再应用）", doOptimize),
       btn("回滚优化", "退回上一次「应用优化」之前的版本", doRollback),
       btn("AI 翻译", "机器翻译出译文草稿，逐条确认后才写双语字幕", doTranslate),
@@ -975,7 +1032,7 @@
     state.optPage = 0;
     paintOpt({ phase: "running", message: "正在让模型读字幕…" });
     setStatus("AI 优化中…");
-    WB.rpc("subtitle.optimize", { project_id: state.projectId, batch_size: 30 })
+    WB.rpc("subtitle.optimize", optimizeParams())
       .then(function (data) {
         state.optJob = (data && data.job && data.job.id) || "";
         if (!state.optJob) throw new Error("没有拿到任务编号");
@@ -984,6 +1041,42 @@
       .catch(function (err) {
         state.optBusy = false;
         setStatus("就绪");
+        paintOpt({ phase: "error", message: optErrorText(err) });
+      });
+  }
+
+  /**
+   * 优化的请求参数。
+   * batch_size 传 0 = 不写死批大小，交给服务端按当前模型的画像（上下文长度）自己算；
+   * 前端写死 30 会在长上下文模型上白拆成很多批，在短上下文模型上又可能超长。
+   */
+  function optimizeParams() {
+    var params = {
+      project_id: state.projectId,
+      batch_size: 0
+    };
+    if (state.optExtra) params.extra_context = state.optExtra;
+    return params;
+  }
+
+  /** 只补跑上一轮失败的批，成功的那部分不再重算，也不覆盖已有结果。 */
+  function retryFailedBatches(btn, prevJobId) {
+    if (!isOptimizeEnabled() || !state.projectId || state.optBusy || !prevJobId) return;
+    state.optBusy = true;
+    paintOpt({ phase: "running", message: "正在重跑上一轮失败的批…" });
+    setStatus("AI 优化中…");
+    var params = optimizeParams();
+    params.retry_job_id = prevJobId;
+    WB.rpc("subtitle.optimize", params)
+      .then(function (data) {
+        state.optJob = (data && data.job && data.job.id) || "";
+        if (!state.optJob) throw new Error("没有拿到任务编号");
+        pollOpt(state.optJob, state.projectId, pageToken);
+      })
+      .catch(function (err) {
+        state.optBusy = false;
+        setStatus("就绪");
+        if (btn) btn.disabled = false;
         paintOpt({ phase: "error", message: optErrorText(err) });
       });
   }
@@ -1005,6 +1098,37 @@
       model: (result && result.model) || "",
       accepted: accepted
     };
+  }
+
+  /** 把一份已完整的优化结果画成预览；普通跑和「失败批重试后取回原任务」共用。 */
+  function showOptimizeResult(jid, result) {
+    var changes = (result && result.changes) || [];
+    if (!changes.length) {
+      paintOpt({
+        phase: "empty",
+        message: "模型没提出改动" + (result && result.failed && result.failed.length ? "（有 " + result.failed.length + " 批失败）" : ""),
+        result: result
+      });
+      return;
+    }
+    state.opt = buildOptState(jid, result);
+    state.optPending = {
+      job_id: jid,
+      model: result.model || "",
+      changed: changes.length,
+      applicable: changes.length,
+      stale: 0,
+      failed: result.failed || [],
+      failed_count: (result.failed || []).length
+    };
+    state.optPage = 0;
+    if (changes.length > OPT_PAGE_SIZE) {
+      state.optExpanded = false;
+      paintOpt({ phase: "summary" });
+    } else {
+      state.optExpanded = true;
+      paintOpt({ phase: "preview" });
+    }
   }
 
   function pollOpt(jobId, pid, token) {
@@ -1055,6 +1179,9 @@
           return;
         }
         var result = (job && job.result) || {};
+        // 服务端说关了思考却仍在计思考 token：黄条提醒，不挡操作
+        state.warnBanner = thinkingWarnText(result.warnings);
+        paintNotice();
         if (result.auto_applied) {
           state.opt = null;
           state.optPending = null;
@@ -1082,34 +1209,31 @@
           });
           return;
         }
-        var changes = result.changes || [];
-        if (!changes.length) {
-          paintOpt({
-            phase: "empty",
-            message: "模型没提出改动" + (result.failed && result.failed.length ? "（有 " + result.failed.length + " 批失败）" : ""),
-            result: result
+        var jid = (job && job.id) || targetJob;
+        var mergedInto = String(result.merged_into || "");
+        if (mergedInto) {
+          // 失败批重试只把新改动写回原任务，重试 job 自己只带这一批。
+          // 预览和「全部应用」必须回到被合并的原任务读完整草稿，否则成功批会丢。
+          WB.rpc("job.get", { id: mergedInto }, { silent: true }).then(function (prev) {
+            if (!samePage(token) || pid !== state.projectId) return;
+            var prevResult = (prev && prev.result) || {};
+            var merged = Object.assign({}, prevResult);
+            merged.changes = prevResult.changes || [];
+            merged.failed = prevResult.failed || [];
+            merged.model = prevResult.model || result.model || "";
+            merged.warnings = result.warnings || prevResult.warnings || [];
+            // 应用/忽略/再次重试都针对被合并的原任务；重试子任务只用来轮询。
+            showOptimizeResult(mergedInto, merged);
+          }).catch(function () {
+            // 原任务读不回来时，重试子任务只含这一批改动；不能把它当成完整草稿，
+            // 否则 apply / dismiss 会落到子任务并丢掉原任务里已成功的改动。
+            if (!samePage(token) || pid !== state.projectId) return;
+            closeOpt();
+            WB.toast("原任务读取失败，这批重试结果没有应用；请刷新后重试", "error");
           });
           return;
         }
-        var jid = (job && job.id) || targetJob;
-        state.opt = buildOptState(jid, result);
-        state.optPending = {
-          job_id: jid,
-          model: result.model || "",
-          changed: changes.length,
-          applicable: changes.length,
-          stale: 0,
-          failed: result.failed || [],
-          failed_count: (result.failed || []).length
-        };
-        state.optPage = 0;
-        if (changes.length > OPT_PAGE_SIZE) {
-          state.optExpanded = false;
-          paintOpt({ phase: "summary" });
-        } else {
-          state.optExpanded = true;
-          paintOpt({ phase: "preview" });
-        }
+        showOptimizeResult(jid, result);
       }
     });
   }
@@ -1153,6 +1277,28 @@
         }
         WB.toast((err && err.message) || "读取优化明细失败", "error");
       });
+  }
+
+  /**
+   * 「补充术语/背景」折叠块，优化与翻译两处共用。
+   * 值存在 state 里（optExtra / transExtra），因为每次重画都会重建 DOM；
+   * 默认折叠、默认空串 —— 不填就跟以前完全一样。
+   */
+  function extraContextDetails(domId, value, onInput) {
+    var area = h("textarea", {
+      class: "textarea",
+      id: domId,
+      rows: "3",
+      placeholder: "例：专有名词写法、人物称谓、本次视频的领域背景"
+    });
+    area.value = value || "";
+    area.addEventListener("input", function () {
+      onInput(area.value);
+    });
+    return h("details", { class: "sub-opt__details" }, [
+      h("summary", { text: "补充术语/背景（仅本次生效）" }),
+      area
+    ]);
   }
 
   function paintOpt(view) {
@@ -1200,6 +1346,9 @@
           h("p", { class: "muted", text: "失败原因（这些段保持原文）：" + formatFailedItems(pend.failed) })
         );
       }
+      host.appendChild(extraContextDetails("sub-opt-extra", state.optExtra, function (val) {
+        state.optExtra = val;
+      }));
       var detailBtn = h("button", {
         class: "btn btn--ghost",
         id: "sub-opt-details",
@@ -1218,20 +1367,31 @@
         text: "全部应用",
         onclick: function () { applyOpt(applyAllBtn, true); }
       });
-      host.appendChild(
-        h("div", { class: "sub-opt__bar" }, [
-          h("button", {
-            class: "btn btn--ghost",
-            id: "sub-opt-rerun",
-            text: "重新优化",
-            onclick: startFreshOptimize
-          }),
-          h("span", { class: "sub-status__spacer" }),
-          dismissBtn,
-          detailBtn,
-          applyAllBtn
-        ])
+      var barItems = [];
+      // 上一轮有失败批时给一条「只补跑这些批」的路，省得整份重来。
+      // 拿不到上一轮 job_id 就不画这个按钮 —— 编不出 job_id 的重试是假的。
+      if (failedCount && pend.job_id) {
+        var retryBtn = h("button", {
+          class: "btn btn--ghost",
+          id: "sub-opt-retry-failed",
+          text: "仅重跑失败批（" + failedCount + " 批）",
+          onclick: function () { retryFailedBatches(retryBtn, pend.job_id); }
+        });
+        barItems.push(retryBtn);
+      }
+      barItems.push(
+        h("button", {
+          class: "btn btn--ghost",
+          id: "sub-opt-rerun",
+          text: "重新优化",
+          onclick: startFreshOptimize
+        }),
+        h("span", { class: "sub-status__spacer" }),
+        dismissBtn,
+        detailBtn,
+        applyAllBtn
       );
+      host.appendChild(h("div", { class: "sub-opt__bar" }, barItems));
       return;
     }
 
@@ -1364,7 +1524,8 @@
       if (!ids.length) return;
       payload.changes = state.opt.changes;
       payload.accepted_ids = ids;
-    } else if (!jid && state.opt && state.opt.changes) {
+    } else if (state.opt && state.opt.changes) {
+      // 重试子任务的 result 只带重试批；完整草稿在 state.opt 里，必须显式交给后端。
       payload.changes = state.opt.changes;
     }
     var origLabel = btn ? btn.textContent : "";
@@ -1443,6 +1604,10 @@
         state.issues = qc.issues;
         state.stats = (data && data.stats) || state.stats;
         closeOpt();
+        // 回滚是整份字幕换掉，断句的待应用快照已经对不上当前内容，一并清掉
+        state.splitPending = null;
+        state.splitSamples = [];
+        closeSplit();
         renderRows(true);
         wave && wave.setSegments(state.segments, 0);
         updateStatus();
@@ -1463,6 +1628,302 @@
       host.hidden = true;
       host.textContent = "";
     }
+  }
+
+  // ------------------------------------------------ 智能断句（切句与优化解耦）
+  //
+  // 和「AI 优化」同一套纪律：跑 → 预览 → 应用，但断句**不自动落库**——
+  // 切句会改行数与时间轴，误切比错标点贵得多，所以必须让人先看再点头。
+  // 服务端把待应用快照存在 pending_split 里，刷新后还能接着应用。
+  function splitHost() {
+    return nodes.page && nodes.page.querySelector("#sub-split");
+  }
+
+  function closeSplit() {
+    var host = splitHost();
+    if (host) {
+      host.hidden = true;
+      host.textContent = "";
+    }
+  }
+
+  function splitErrorText(err) {
+    var code = (err && err.code) || "";
+    if (code === "LLM_NOT_CONFIGURED") {
+      return "还没配置大模型。去 设置 → AI 填好接口地址与 Key，再回来点「智能断句」。";
+    }
+    if (code === "NOT_FOUND") {
+      return "这条视频还没有字幕，先转录再断句。";
+    }
+    return (err && err.message) || "断句失败";
+  }
+
+  function doSmartSplit() {
+    if (!state.projectId || state.splitBusy) return;
+    // 已有待应用结果时，按钮先把那份亮出来，别默默再跑一遍盖掉
+    if (state.splitPending) {
+      var host = splitHost();
+      if (host && host.hidden) {
+        paintSplit({ phase: "summary" });
+        return;
+      }
+    }
+    startSmartSplit();
+  }
+
+  function startSmartSplit(allowNoWords) {
+    if (!state.projectId || state.splitBusy) return;
+    state.splitBusy = true;
+    state.splitSamples = [];
+    paintSplit({ phase: "running", message: "正在让模型按语义切句…" });
+    setStatus("智能断句中…");
+    // 不传 = 跟随设置里的「无词级时间戳时」开关；只有用户从跳过面板点
+    // 「本次按字数估算切分并重跑」才传 "estimate"，不替用户决定跳过还是估算。
+    var params = { project_id: state.projectId };
+    if (allowNoWords !== undefined) params.allow_no_words = allowNoWords;
+    WB.rpc("subtitle.split", params).then(function (data) {
+      state.splitJob = (data && data.job && data.job.id) || "";
+      if (!state.splitJob) throw new Error("没有拿到任务编号");
+      pollSplit(state.splitJob, state.projectId, pageToken);
+    }).catch(function (err) {
+      state.splitBusy = false;
+      setStatus("就绪");
+      paintSplit({ phase: "error", message: splitErrorText(err) });
+    });
+  }
+
+  function pollSplit(jobId, pid, token) {
+    var targetJob = jobId || state.splitJob;
+    if (!targetJob) return;
+    pid = pid || state.projectId;
+    token = (token === undefined) ? pageToken : token;
+    if (splitPoller) { splitPoller.stop(); splitPoller = null; }
+    splitPoller = WB.poll.watchJob(targetJob, {
+      fastMs: 700,
+      isAlive: function () {
+        var alive = samePage(token) && pid === state.projectId;
+        if (!alive && state.splitJob === targetJob) {
+          state.splitBusy = false;
+          state.splitJob = "";
+        }
+        return alive;
+      },
+      onProgress: function (job, meta) {
+        var pct = Math.round(((job && job.progress) || 0) * 100);
+        var stage = job && job.stage ? " · " + job.stage : "";
+        var tail = meta && meta.slow ? " · 已跑 " + meta.elapsedMin + " 分钟" : "";
+        paintSplit({ phase: "running", message: "已处理 " + pct + "%" + stage + tail });
+      },
+      onDetached: function (meta) {
+        state.splitBusy = false;
+        setStatus("就绪");
+        paintSplit({ phase: "detached", message: "任务仍在后台运行（已跑约 " + ((meta && meta.elapsedMin) || 1) + " 分钟，可在任务中心查看进度）。完成后回到本页即可应用结果。" });
+      },
+      onError: function (err) {
+        state.splitBusy = false;
+        setStatus("就绪");
+        paintSplit({ phase: "error", message: (err && err.message) || "查不到任务状态" });
+      },
+      onSettled: function (status, job) {
+        splitPoller = null;
+        state.splitBusy = false;
+        setStatus("就绪");
+        if (status === "failed" || status === "canceled") {
+          paintSplit({ phase: "error", message: (job && job.error_message) || (status === "canceled" ? "已取消" : "断句失败") });
+          return;
+        }
+        var result = (job && job.result) || {};
+        // 服务端说关了思考却仍在计思考 token：黄条提醒，不挡操作
+        state.warnBanner = thinkingWarnText(result.warnings);
+        paintNotice();
+        if (result.skipped) {
+          // 跳过不是失败：服务端一个字都没改，只解释原因并给一条主动估算的路
+          state.splitPending = null;
+          state.splitSamples = [];
+          paintSplit({ phase: "skipped", message: String(result.reason || "no_word_timestamps") });
+          updateToolbar();
+          return;
+        }
+        state.splitSamples = Array.isArray(result.samples) ? result.samples.slice() : [];
+        state.splitPending = {
+          job_id: targetJob,
+          model: result.model || "",
+          before_count: result.before_count || 0,
+          after_count: result.after_count || 0,
+          long_before: result.long_before || 0,
+          long_after: result.long_after || 0,
+          estimated_timestamps: !!result.estimated_timestamps,
+          failed_count: (result.failed || []).length,
+          stale: 0
+        };
+        paintSplit({ phase: "summary" });
+        updateToolbar();
+      }
+    });
+  }
+
+  function paintSplit(view) {
+    var host = splitHost();
+    if (!host) return;
+    host.hidden = false;
+    host.textContent = "";
+    var head = h("div", { class: "sub-opt__head" }, [
+      h("strong", { text: "智能断句" }),
+      h("span", { class: "muted", id: "sub-split-note", text: "" })
+    ]);
+    host.appendChild(head);
+    var note = head.querySelector("#sub-split-note");
+
+    if (view.phase === "running" || view.phase === "detached") {
+      host.appendChild(h("p", { class: "muted", text: view.message || "" }));
+      host.appendChild(h("div", { class: "sub-opt__bar" }, [
+        h("span", { class: "sub-status__spacer" }),
+        h("button", { class: "btn btn--ghost", text: "收起", onclick: closeSplit })
+      ]));
+      return;
+    }
+
+    if (view.phase === "error") {
+      host.appendChild(h("p", { class: "callout callout--warn", text: view.message || "断句失败" }));
+      host.appendChild(h("div", { class: "sub-opt__bar" }, [
+        h("span", { class: "sub-status__spacer" }),
+        h("button", { class: "btn btn--ghost", text: "收起", onclick: closeSplit })
+      ]));
+      return;
+    }
+
+    if (view.phase === "skipped") {
+      host.appendChild(h("p", { class: "callout callout--warn", text: "这批字幕没有词级时间戳。按语义切句要靠它把新句子落在准确的时间点上，所以本次没有改动任何字幕。" }));
+      host.appendChild(h("p", { class: "muted", text: "服务端原因：" + (view.message || "no_word_timestamps") }));
+      var estBtn = h("button", {
+        class: "btn btn--primary",
+        text: "本次按字数估算切分并重跑",
+        title: "没有词级时间戳时按字数比例摊时间，切出来的时间轴是估算值",
+        onclick: function () { startSmartSplit("estimate"); }
+      });
+      host.appendChild(h("div", { class: "sub-opt__bar" }, [
+        estBtn,
+        h("span", { class: "sub-status__spacer" }),
+        h("button", { class: "btn btn--ghost", text: "收起", onclick: closeSplit })
+      ]));
+      return;
+    }
+
+    var pend = state.splitPending || {};
+    var beforeCount = Number(pend.before_count) || 0;
+    var afterCount = Number(pend.after_count) || 0;
+    var longBefore = Number(pend.long_before) || 0;
+    var longAfter = Number(pend.long_after) || 0;
+    var failedCount = Number(pend.failed_count) || 0;
+    var stale = Number(pend.stale) || 0;
+
+    if (note) {
+      note.textContent = beforeCount + " 段 → " + afterCount + " 段 · 模型 " + (pend.model || "未知");
+    }
+    host.appendChild(h("p", { class: "muted", text:
+      "长句 " + longBefore + " → " + longAfter + " 段" +
+      (pend.estimated_timestamps ? " · 含按字数估算的时间戳" : "") +
+      (failedCount ? " · " + failedCount + " 段失败（这些段保持原文）" : "")
+    }));
+
+    if (stale) {
+      host.appendChild(h("p", { class: "callout callout--warn", text: "这份结果对应的字幕已被改动，应用会覆盖当前内容。" }));
+    }
+
+    var samples = state.splitSamples || [];
+    if (samples.length) {
+      var list = h("div", { class: "sub-opt__list" });
+      samples.slice(0, 10).forEach(function (sample) {
+        var after = sample && sample.after;
+        // after 是切出来的句子数组，不是单串——直接当文本赋进去会变成 "a,b,c"
+        var afterText = Array.isArray(after) ? after.join(" / ") : String(after || "");
+        list.appendChild(h("div", { class: "sub-opt__row" }, [
+          h("span", { class: "sub-opt__before", text: (sample && sample.before) || "（空）" }),
+          h("span", { class: "sub-opt__arrow", text: "→" }),
+          h("span", { class: "sub-opt__after", text: afterText || "（未改动）" })
+        ]));
+      });
+      host.appendChild(list);
+      host.appendChild(h("p", { class: "muted", text: "上面是前 " + Math.min(samples.length, 10) + " 组样例，最多只给 10 组。" }));
+    } else {
+      // 恢复出来的 pending 只有统计，没有 samples —— 不编样例
+      host.appendChild(h("p", { class: "muted", text: "刷新后恢复的待应用结果只带统计，不重放样例；点「应用」就按整份结果落库。" }));
+    }
+
+    var applyBtn = h("button", { class: "btn btn--primary", text: "应用", title: "把这份断句结果写进字幕，并留一份可回滚的快照", onclick: function () { applySplit(applyBtn); } });
+    var splitRollbackBtn = h("button", { class: "btn btn--ghost", text: "回滚", title: "退回上一次「应用」之前的版本（与「回滚优化」同一条路）", onclick: doRollback });
+    var splitDismissBtn = h("button", { class: "btn btn--ghost", text: "放弃", title: "丢掉这份待应用结果，字幕保持原样", onclick: function () { dismissSplit(splitDismissBtn); } });
+    host.appendChild(h("div", { class: "sub-opt__bar" }, [
+      applyBtn,
+      splitRollbackBtn,
+      h("span", { class: "sub-status__spacer" }),
+      splitDismissBtn
+    ]));
+  }
+
+  function applySplit(btn) {
+    if (state.splitBusy) return;
+    var pend = state.splitPending || {};
+    var jid = pend.job_id || state.splitJob || "";
+    if (!jid) {
+      WB.toast("没有可应用的断句结果", "warning");
+      return;
+    }
+    var origLabel = btn ? btn.textContent : "";
+    state.splitBusy = true;
+    if (btn) { btn.disabled = true; btn.textContent = "应用中…"; }
+    WB.rpc("subtitle.split.apply", { project_id: state.projectId, job_id: jid }).then(function (data) {
+      state.splitBusy = false;
+      // 服务端说这份结果被跳过了：一个字都没写，别报成功
+      if (data && data.skipped) {
+        if (btn) { btn.disabled = false; btn.textContent = origLabel || "应用"; }
+        WB.toast("这份结果没有可应用的改动（" + String((data && data.reason) || "已跳过") + "）", "warning");
+        return;
+      }
+      state.splitPending = null;
+      state.splitSamples = [];
+      state.undo.push(snapshot());
+      state.segments = (data && data.segments) || state.segments;
+      var qc = indexQc((data && data.qc) || []);
+      state.qc = qc.map;
+      state.issues = qc.issues;
+      state.stats = (data && data.stats) || state.stats;
+      state.redo = [];
+      state.dirty = false;
+      closeSplit();
+      renderRows(true);
+      wave && wave.setSegments(state.segments, 0);
+      updateStatus();
+      updateToolbar();
+      WB.toast("已应用断句（" + ((data && data.applied) || 0) + " 段字幕），可随时「回滚」", "success");
+    }).catch(function (err) {
+      state.splitBusy = false;
+      if (btn) { btn.disabled = false; btn.textContent = origLabel || "应用"; }
+      WB.toast((err && err.message) || "应用失败", "error");
+    });
+  }
+
+  function dismissSplit(btn) {
+    if (!state.projectId || !state.splitPending || state.splitBusy) return;
+    var jid = state.splitPending.job_id || "";
+    if (!jid) {
+      state.splitPending = null;
+      state.splitSamples = [];
+      closeSplit();
+      updateToolbar();
+      return;
+    }
+    if (btn) btn.disabled = true;
+    WB.rpc("subtitle.split.dismiss", { project_id: state.projectId, job_id: jid }).then(function () {
+      state.splitPending = null;
+      state.splitSamples = [];
+      closeSplit();
+      updateToolbar();
+      WB.toast("已放弃本次断句结果", "info");
+    }).catch(function (err) {
+      if (btn) btn.disabled = false;
+      WB.toast((err && err.message) || "放弃失败", "error");
+    });
   }
 
   // ------------------------------------------------ P2-05 机器翻译与双语字幕
@@ -1521,10 +1982,14 @@
     state.transLayout = layout;
     setStatus("翻译中…");
     paintTrans({ phase: "running", message: "正在让模型逐批翻译…" });
-    WB.rpc("subtitle.translate", {
+    var transParams = {
       project_id: state.projectId, target: target, layout: layout,
-      batch_size: 10, segment_ids: retryIds || []
-    })
+      batch_size: 10, segment_ids: retryIds || [],
+      // 反思精译是逐段自检再改，token 约 2.6 倍；默认走标准档
+      mode: state.transReflect ? "reflect" : "standard"
+    };
+    if (state.transExtra) transParams.extra_context = state.transExtra;
+    WB.rpc("subtitle.translate", transParams)
       .then(function (data) {
         state.transJob = (data && data.job && data.job.id) || "";
         if (!state.transJob) throw new Error("没有拿到任务编号");
@@ -1595,6 +2060,9 @@
                                   (data && data.segments) || [], result.failed || []);
           if (state.transLayout) state.trans.layout = state.transLayout;
           rememberTranslation(state.trans.target, (data && data.status) || "draft");
+          // 服务端说关了思考却仍在计思考 token：黄条提醒，不挡操作
+          state.warnBanner = thinkingWarnText(result.warnings);
+          paintNotice();
           paintTrans({ phase: "preview", result: result });
         }).catch(function (err) {
           if (!samePage(token) || pid !== state.projectId) return;
@@ -1654,6 +2122,20 @@
       host.appendChild(h("div", { class: "tr-form" }, [
         field("目标语言", select("tr-target", TARGETS, target)),
         field("双语版式", select("tr-layout", LAYOUTS, defaultLayout))
+      ]));
+      host.appendChild(extraContextDetails("sub-trans-extra", state.transExtra, function (val) {
+        state.transExtra = val;
+      }));
+      // 反思精译默认关：多一轮自检约 2.6 倍 token，只有难句/术语密集时才值得开。
+      var reflectBox = h("input", {
+        type: "checkbox",
+        id: "sub-trans-reflect",
+        onchange: function (ev) { state.transReflect = !!ev.target.checked; }
+      });
+      reflectBox.checked = !!state.transReflect;
+      host.appendChild(h("label", { class: "check" }, [
+        reflectBox,
+        h("span", { text: "本次启用反思精译（约 2.6× token）" })
       ]));
       host.appendChild(h("div", { class: "sub-opt__bar" }, [
         h("span", { class: "muted", text: "术语表在 设置 → 字幕 里维护" }),
@@ -1846,11 +2328,14 @@
     for (var i = 0; i < boxes.length; i += 1) {
       if (boxes[i].checked) fmts.push(boxes[i].value);
     }
+    var stripBox = document.getElementById("exp-strip-punct");
     return {
       mode: (modeSel && modeSel.value) || "none",
       height: (heightSel && heightSel.value) || "0",
       language: (langSel && langSel.value) || "",
-      formats: boxes.length ? fmts : null
+      formats: boxes.length ? fmts : null,
+      // 换输出目录会整份重画表单，这个勾选必须一起带回来，否则用户的选择被静默丢掉
+      stripPunctuation: !!(stripBox && stripBox.checked)
     };
   }
 
@@ -1918,6 +2403,19 @@
       return h("label", { class: "tr-form__item" }, [box, h("span", { text: pair[1] })]);
     }));
     host.appendChild(boxes);
+    // 默认不勾：去标点会改字面，逐句核过字幕的人可能不想要
+    var stripBox = h("input", {
+      type: "checkbox",
+      id: "exp-strip-punct",
+      onchange: function (ev) { state.expStripPunct = !!ev.target.checked; }
+    });
+    stripBox.checked = (view.stripPunctuation === undefined)
+      ? !!state.expStripPunct
+      : !!view.stripPunctuation;
+    host.appendChild(h("label", { class: "check" }, [
+      stripBox,
+      h("span", { text: "导出时去除行尾逗号/句号" })
+    ]));
     var langOptions = [["", "原文字幕"]];
     (state.translations || []).forEach(function (item) {
       if (!item || !item.language) return;
@@ -2069,7 +2567,8 @@
     paintExport({ phase: "running", message: "正在写文件…" });
     call("subtitle.export", {
       project_id: state.projectId, formats: formats, mode: mode, height: height,
-      language: language, out_dir: outDir
+      language: language, out_dir: outDir,
+      strip_punctuation: !!state.expStripPunct
     })
       .then(function (data) {
         if (!data || !data.job_id) {
@@ -2591,12 +3090,15 @@
   function updateToolbar() {
     var host = nodes.page && nodes.page.querySelector(".sub-toolbar");
     if (!host) return;
+    // 按位置取按钮：工具栏里「智能断句」排在「AI 优化」左边，所以优化与回滚的下标各右移一位
     var undoBtn = host.children[5];
     var redoBtn = host.children[6];
-    var optBtn = host.children[7];
-    var rollbackBtn = host.children[8];
+    var splitBtn = host.children[7];
+    var optBtn = host.children[8];
+    var rollbackBtn = host.children[9];
     if (undoBtn) undoBtn.disabled = !state.undo.length;
     if (redoBtn) redoBtn.disabled = !state.redo.length;
+    if (splitBtn) splitBtn.disabled = state.splitBusy || !state.projectId;
     var optEnabled = isOptimizeEnabled();
     if (optBtn) optBtn.hidden = !optEnabled;
     if (rollbackBtn) rollbackBtn.hidden = !optEnabled;

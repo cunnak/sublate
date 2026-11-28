@@ -48,9 +48,12 @@
       rescue_json: false,
       user_agent: "",
       extra_headers: {},
-      // 服务商列表：跟后端 config.LlmProviderConfig 同形状。mock 里给两家，
+      // 服务商列表：跟后端 config.LlmProviderConfig 同形状。mock 里给三家，
       // 是为了让"多服务商"的界面路径（切换当前、任务映射下拉分组）真的有东西可渲染，
       // 而不是只画一张卡糊弄过去。
+      // profile 决定这一档服务商的并发与批量形状（cloud_standard / cloud_high / local），
+      // thinking_protocol 是"怎么让模型别思考"的那条路，空串表示该端点不支持。
+      // 三档必须都在，否则设置页的档位下拉会少一项，演示态看不出"本地模型"这条路径。
       providers: [
         {
           id: "deepseek",
@@ -58,7 +61,14 @@
           protocol: "openai",
           base_url: "https://api.deepseek.com/v1",
           api_key: "sk-mock-0000000000000000",
-          models: ["deepseek-chat", "deepseek-reasoner"]
+          models: ["deepseek-chat", "deepseek-reasoner"],
+          profile: "cloud_standard",
+          thinking_protocol: "enable_thinking",
+          concurrency: 3,
+          optimize_batch_size: 10,
+          translate_batch_size: 10,
+          json_mode: true,
+          local_gpu: false
         },
         {
           id: "moonshot",
@@ -66,7 +76,29 @@
           protocol: "openai",
           base_url: "https://api.moonshot.cn/v1",
           api_key: "",
-          models: ["moonshot-v1-8k"]
+          models: ["moonshot-v1-8k"],
+          profile: "cloud_high",
+          thinking_protocol: "chat_template",
+          concurrency: 6,
+          optimize_batch_size: 20,
+          translate_batch_size: 20,
+          json_mode: true,
+          local_gpu: false
+        },
+        {
+          id: "local",
+          name: "本地 vLLM",
+          protocol: "openai",
+          base_url: "http://127.0.0.1:8000/v1",
+          api_key: "",
+          models: ["qwen3-14b-instruct"],
+          profile: "local",
+          thinking_protocol: "reasoning_budget",
+          concurrency: 1,
+          optimize_batch_size: 4,
+          translate_batch_size: 4,
+          json_mode: false,
+          local_gpu: true
         }
       ],
       active_provider: "deepseek",
@@ -77,7 +109,8 @@
         clip_analyze: "",
         copy: "",
         refine: "",
-        vision: ""
+        vision: "",
+        split: ""
       }
     },
     storage: {
@@ -112,7 +145,23 @@
       vad: true,
       word_timestamps: true
     },
-    subtitle: { default_style: "default", optimize: true, optimize_auto_apply: false, concurrency: 3, translate: { target: "auto", layout: "original_top", bilingual: true, glossary: [] } },
+    subtitle: {
+      default_style: "default",
+      optimize: true,
+      optimize_auto_apply: false,
+      concurrency: 3,
+      // 智能断句：把一句过长的字幕按语义切成多条。默认不自动落盘，
+      // 也不允许在缺词时间戳时硬切（split_allow_no_words=false 时后端会 skipped）。
+      split_max_cjk: 22,
+      split_max_en: 16,
+      split_allow_no_words: false,
+      // 术语表自动抽取：优化 / 翻译前先让模型扫一遍专有名词。
+      auto_glossary: true,
+      // 断句 / 优化结果的磁盘缓存，按 ttl 天过期。
+      cache_enabled: true,
+      cache_ttl_days: 7,
+      translate: { target: "auto", layout: "original_top", bilingual: true, glossary: [] }
+    },
     clip: {
       highlight_min_seconds: 15,
       highlight_max_seconds: 90,
@@ -487,6 +536,26 @@
       default_params: { target: "" }
     },
     {
+      module: "subtitle.split",
+      label: "智能断句",
+      desc: "把过长的字幕按语义切成多条，产出待确认的断句建议。",
+      requires: ["transcribe"],
+      manual: false,
+      params: {
+        allow_no_words: {
+          label: "缺词时间戳时",
+          kind: "select",
+          default: "",
+          options: [
+            { value: "", label: "跟随设置（默认）" },
+            { value: "skip", label: "仅含词级时间戳时执行" },
+            { value: "estimate", label: "无词级时按字数估算切分" }
+          ]
+        }
+      },
+      default_params: { allow_no_words: "" }
+    },
+    {
       module: "video.export",
       label: "字幕 / 视频导出",
       desc: "导出字幕文件，或把字幕烧进视频 / 生成软字幕视频。",
@@ -593,6 +662,7 @@
       builtin: true,
       steps: [
         { module: "transcribe", params: {} },
+        { module: "subtitle.split", params: { allow_no_words: "" } },
         { module: "subtitle.optimize", params: {} },
         { module: "summary.run", params: { role: "" } },
         { module: "publish.note", params: {} }
@@ -681,6 +751,7 @@
     "merge.run": "export",
     "transcribe": "transcribe",
     "subtitle.optimize": "subtitle",
+    "subtitle.split": "subtitle",
     "subtitle.translate": "subtitle",
     "video.export": "export",
     "summary.run": "summary",
@@ -731,7 +802,18 @@
 
   var OPT_JOB = { id: "j_mock_opt", type: "subtitle.optimize", status: "succeeded", progress: 1,
                   stage: "已完成", result: { changes: [], failed: [], model: "deepseek-chat" } };
+  var OPT_RETRY_JOB = null; // 「仅重跑失败批」产生的子任务；result.merged_into 指回 OPT_JOB.id
   var OPT_PENDING = {}; // project_id -> { job_id, model, changes, failed, applied_at, dismissed_at }
+
+  // 智能断句的待确认建议：key 是 project_id，apply/dismiss 之后写 applied_at/dismissed_at 让它从载荷里消失。
+  var SPLIT_JOB = { id: "j_mock_split", type: "subtitle.split", status: "succeeded", progress: 1,
+                    stage: "已完成", result: { segments: 0, samples: [] } };
+  // 断句缓存的假读数：cache.clear 之后归零，stats 再读就是空的（页面上看得见前后差）。
+  var CACHE_FILES0 = 42;
+  var CACHE_EXPIRED0 = 3;
+  var CACHE_BYTES0 = 786432;
+  var SPLIT_PENDING = {}; // project_id -> { job_id, model, before_count, after_count, long_before,
+                          //                 long_after, estimated_timestamps, failed, applied_at, dismissed_at }
 
   // 导出任务：mock 里永远"已完成"，产物是一份编出来的视频路径
   var EXPO_JOB = { id: "j_mock_export", type: "video.export", status: "succeeded", progress: 1,
@@ -1423,7 +1505,7 @@
       { id: "s4", start_ms: 12640, end_ms: 15900, text: "你不会从任何其他人那里得到这份爱", words: [] },
       // 后两段刻意留两条质检问题：一段太长（ASR 常见的"一大坨"）、一段太短。
       // 质检列不能只有"全绿"这一种样子，否则那条规则等于没验过。
-      { id: "s5", start_ms: 15900, end_ms: 18400, text: "This is a deliberately overlong subtitle line that blows past the two-line character budget", words: [] },
+      { id: "s5", start_ms: 15900, end_ms: 18400, text: "This is a deliberately overlong subtitle line that blows past the two-line character budget and keeps going well beyond it", words: [] },
       { id: "s6", start_ms: 18400, end_ms: 18600, text: "Yeah", words: [] }
     ]
   };
@@ -1545,6 +1627,22 @@
         };
       }
     }
+    var sp = SPLIT_PENDING[projectId];
+    var pendingSplit = null;
+    if (sp && !sp.applied_at && !sp.dismissed_at) {
+      pendingSplit = {
+        job_id: sp.job_id,
+        model: sp.model || "deepseek-chat",
+        before_count: sp.before_count || 0,
+        after_count: sp.after_count || 0,
+        long_before: sp.long_before || 0,
+        long_after: sp.long_after || 0,
+        estimated_timestamps: !!sp.estimated_timestamps,
+        failed_count: (sp.failed || []).length,
+        stale: (sp.before_count && segments.length !== sp.before_count) ? 1 : 0,
+        finished_at: "2026-10-29T21:58:00"
+      };
+    }
     return {
       project_id: projectId || "",
       title: project ? project.title : "",
@@ -1554,6 +1652,7 @@
       segments: clone(segments),
       translations: translations,
       pending_optimize: pendingOptimize,
+      pending_split: pendingSplit,
       qc: subtitleQc(segments),
       stats: subtitleStats(segments)
     };
@@ -1836,12 +1935,30 @@
         if (!effBase || !effKey) {
           return fail("LLM_NOT_CONFIGURED", (hit.name || hit.id || "这家服务商") + "：缺少接口地址或 API Key");
         }
+        // 思考协议：本地 vLLM 那类只有 reasoning_budget 一档，测试会真的思考并吃掉输出预算。
+        var proto = String(hit.thinking_protocol || "enable_thinking");
+        var thinkFallback = proto === "reasoning_budget";
         return ok({ ok: true, model: chosen, base_url: effBase, provider: hit.id,
-                    latency_ms: 218, reply: "OK" });
+                    latency_ms: 218, reply: "OK",
+                    reasoning_tokens: thinkFallback ? 412 : 0,
+                    thinking_protocol: proto,
+                    thinking_fallback: thinkFallback,
+                    thinking_warning: thinkFallback
+                      ? { code: "THINKING_NOT_SUPPRESSED", reasoning_tokens: 412, message: "这家服务商没有关思考的开关，只能限制思考预算，本次思考占用 412 tokens" }
+                      : null,
+                    warning: thinkFallback
+                      ? "思考会占用输出预算，长任务建议调大 max_tokens 或换一家服务商"
+                      : "" });
       }
       case "subtitle.optimize": {
         var segs0 = clone(SUBTITLES[p.project_id] || []);
-        var changes0 = segs0.map(function (seg) {
+        var retryId0 = String((p && p.retry_job_id) || "");
+        var isRetry0 = !!retryId0;
+        var extra0 = String((p && p.extra_context) || "").trim();
+        // 重试只重跑上次失败的批次：范围收成前三分之一，before/after 两个计数跟着变小。
+        var scope0 = isRetry0 ? segs0.slice(0, Math.max(1, Math.round(segs0.length / 3))) : segs0;
+        var prevChanges0 = isRetry0 ? clone((OPT_JOB.result && OPT_JOB.result.changes) || []) : [];
+        var freshChanges0 = scope0.map(function (seg) {
           var text = String(seg.text || "");
           var next = text.replace(/^(嗯|啊|那个|然后)/, "").trim();
           if (!next) return null;
@@ -1849,18 +1966,60 @@
           if (next === text) return null;
           return { id: seg.id, start_ms: seg.start_ms, end_ms: seg.end_ms, before: text, after: next, kind: "text" };
         }).filter(Boolean);
+        var changes0 = freshChanges0;
+        if (isRetry0 && prevChanges0.length) {
+          // 真后端的失败批重试会把新改动并回原任务；mock 也返回完整草稿，
+          // 否则前端重跑一次就只剩重试批，原成功批在预览里消失。
+          var seen0 = {};
+          prevChanges0.forEach(function (c) { seen0[String(c.id)] = true; });
+          changes0 = prevChanges0.concat(freshChanges0.filter(function (c) {
+            return !seen0[String(c.id)];
+          }));
+        }
         var autoApply = (typeof p.auto_apply === "boolean")
           ? p.auto_apply
           : !!(SETTINGS.subtitle && SETTINGS.subtitle.optimize_auto_apply);
-        OPT_JOB.status = "succeeded";
-        OPT_JOB.result = {
+        // 两家服务商的形状都要在浏览器里可验：一条纯字符串、一条带 code 的对象。
+        var warn0 = [];
+        warn0.push("第 2 批重试 1 次后成功");
+        warn0.push({
+          code: "THINKING_NOT_SUPPRESSED",
+          reasoning_tokens: 1180,
+          message: "这家服务商没有关思考的开关，本次思考占用 1180 tokens，已按 reasoning_budget 截断"
+        });
+        if (extra0) warn0.push("已带上额外上下文（" + extra0.length + " 字），会挤占输入预算");
+        var activeJob0 = OPT_JOB;
+        if (isRetry0) {
+          activeJob0 = {
+            id: "j_mock_opt_retry", type: "subtitle.optimize", status: "succeeded", progress: 1,
+            stage: "已完成", result: {}
+          };
+          OPT_RETRY_JOB = activeJob0;
+        }
+        var resultBase0 = {
           model: "deepseek-chat",
           segments: segs0.length,
-          batches: 1,
+          before_count: segs0.length,
+          after_count: changes0.length,
+          batches: isRetry0 ? 1 : Math.max(1, Math.ceil(segs0.length / 10)),
           failed: [],
           changes: changes0,
-          changed: changes0.length
+          changed: changes0.length,
+          retry_job_id: retryId0,
+          extra_context: extra0,
+          usage: { prompt_tokens: isRetry0 ? 640 : 2140, completion_tokens: isRetry0 ? 180 : 860,
+                   total_tokens: isRetry0 ? 820 : 3000, reasoning_tokens: 1180 },
+          warnings: warn0
         };
+        OPT_JOB.status = "succeeded";
+        OPT_JOB.result = resultBase0;
+        if (isRetry0) {
+          // 重试子任务只带新批；完整草稿留在原任务上，前端靠 merged_into 回读。
+          activeJob0.result = Object.assign({}, resultBase0, {
+            changes: clone(freshChanges0), changed: freshChanges0.length,
+            after_count: freshChanges0.length, merged_into: retryId0
+          });
+        }
         if (autoApply && changes0.length) {
           var byId0 = {};
           changes0.forEach(function (c) { byId0[c.id] = c; });
@@ -1871,6 +2030,10 @@
           OPT_JOB.result.applied = changes0.length;
           OPT_JOB.result.applied_at = "2026-10-29T22:00:00";
           OPT_JOB.result.snapshot = "transcript.prev.json";
+          if (isRetry0) {
+            activeJob0.result.auto_applied = true;
+            activeJob0.result.applied = changes0.length;
+          }
           delete OPT_PENDING[p.project_id];
         } else {
           OPT_PENDING[p.project_id] = {
@@ -1880,7 +2043,7 @@
             failed: []
           };
         }
-        return ok({ job: OPT_JOB, segments: segs0.length, model: "deepseek-chat" });
+        return ok({ job: activeJob0, segments: segs0.length, model: "deepseek-chat" });
       }
       case "subtitle.optimize.apply": {
         var list = clone(SUBTITLES[p.project_id] || []);
@@ -1932,6 +2095,231 @@
         }
         return ok({ project_id: p.project_id || "", job_id: p.job_id || "", dismissed_at: "2026-10-29T22:01:00" });
       }
+      case "subtitle.split": {
+        // 断句上限：中日韩按字算，其它语言按词算，两个阈值都从设置里读。
+        var subCfg = SETTINGS.subtitle || {};
+        var limCjk = Number(subCfg.split_max_cjk) || 22;
+        var limEn = Number(subCfg.split_max_en) || 16;
+        var all0 = clone(SUBTITLES[p.project_id] || []);
+        var ids0 = Array.isArray(p.segment_ids) ? p.segment_ids.map(String) : [];
+        var pool0 = ids0.length
+          ? all0.filter(function (s) { return ids0.indexOf(String(s.id)) >= 0; })
+          : all0;
+        // 与 core/subtitle_split.py 的 _cjk_count / _latin_word_count 同语义：
+        // 中文按汉字个数、其它语言按单词个数，不再拿 JS 的 UTF-16 length 冒充。
+        var cjkCount0 = function (t) {
+          var hit = String(t || "").match(/[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]/g);
+          return hit ? hit.length : 0;
+        };
+        var latinWordCount0 = function (t) {
+          var hit = String(t || "").match(/[A-Za-z0-9]+(?:['\u2019-][A-Za-z0-9]+)*/g);
+          return hit ? hit.length : 0;
+        };
+        var isLong0 = function (t) {
+          return cjkCount0(t) > limCjk || latinWordCount0(t) > limEn;
+        };
+        var longOf0 = function (list) {
+          return list.filter(function (s) { return isLong0(String(s.text || "")); }).length;
+        };
+        var longBefore0 = longOf0(pool0);
+        // 逐条看有没有词级时间戳；一条都没有就是"无词"状态，默认不猜时间。
+        var anyWords0 = pool0.some(function (s) { return Array.isArray(s.words) && s.words.length > 0; });
+        // 空值 = 跟随设置；skip 明确跳过；estimate 明确估算。别把 "skip" 当 truthy。
+        var rawAllow0 = String((p && p.allow_no_words) || "").trim().toLowerCase();
+        var allowNoWords0 = rawAllow0 === "estimate"
+          ? true
+          : (rawAllow0 === "" ? !!(SETTINGS.subtitle && SETTINGS.subtitle.split_allow_no_words) : false);
+        var splitProposal = [];
+        var samples0 = [];
+        if (!anyWords0 && !allowNoWords0) {
+          // 跳过不是可恢复建议：真后端不落 pending，这里也不能留，否则 apply 能翻出一份空建议。
+          delete SPLIT_PENDING[p.project_id];
+          // watchJob 只把 succeeded/failed/canceled 当终态；跳过用 result.skipped 表达，status 仍是 succeeded。
+          SPLIT_JOB.status = "succeeded";
+          SPLIT_JOB.progress = 1;
+          SPLIT_JOB.stage = "已完成";
+          SPLIT_JOB.result = {
+            skipped: true,
+            reason: "no_word_timestamps",
+            segments: clone(all0),
+            before_count: all0.length,
+            after_count: all0.length,
+            long_before: longBefore0,
+            long_after: longBefore0,
+            estimated_timestamps: false,
+            samples: [],
+            failed: [],
+            warnings: [],
+            model: "deepseek-chat",
+            usage: {}
+          };
+          return ok({ job: SPLIT_JOB, segments: all0.length, model: "deepseek-chat" });
+        }
+        var estimate0 = !anyWords0;
+        // 切分：按词边界累加到上限；无词时按字均分，并把时间按字长比例摊开。
+        var chunk0 = function (seg) {
+          var text = String(seg.text || "");
+          var pieces = [];
+          if (!estimate0 && Array.isArray(seg.words) && seg.words.length) {
+            var limit = cjkCount0(text) ? limCjk : limEn;
+            var buf = [];
+            var bufLen = 0;
+            seg.words.forEach(function (w) {
+              var piece = String((w && (w.word || w.text)) || "");
+              if (!piece) return;
+              var unitLen = cjkCount0(piece) ? cjkCount0(piece) : (latinWordCount0(piece) || 1);
+              if (bufLen > 0 && bufLen + unitLen > limit) {
+                pieces.push({ text: buf.join(" ").trim(), words: buf.slice(), start_ms: buf[0].start_ms, end_ms: buf[buf.length - 1].end_ms });
+                buf = [];
+                bufLen = 0;
+              }
+              buf.push({ word: piece, start_ms: w.start_ms, end_ms: w.end_ms });
+              bufLen += unitLen;
+            });
+            if (buf.length) {
+              pieces.push({ text: buf.map(function (w) { return w.word; }).join(" ").trim(),
+                            words: buf.slice(), start_ms: buf[0].start_ms, end_ms: buf[buf.length - 1].end_ms });
+            }
+          } else {
+            var parts0 = [];
+            if (cjkCount0(text)) {
+              var rest0 = text;
+              while (cjkCount0(rest0) > limCjk) {
+                var cut = 0;
+                var seen = 0;
+                while (cut < rest0.length && seen < limCjk) {
+                  if (cjkCount0(rest0.charAt(cut))) seen += 1;
+                  cut += 1;
+                }
+                if (!cut) break;
+                parts0.push(rest0.slice(0, cut).trim());
+                rest0 = rest0.slice(cut).trim();
+              }
+              if (rest0) parts0.push(rest0);
+            } else {
+              var words0 = text.split(/\s+/).filter(Boolean);
+              var group0 = [];
+              words0.forEach(function (word) {
+                group0.push(word);
+                if (group0.length >= limEn) {
+                  parts0.push(group0.join(" "));
+                  group0 = [];
+                }
+              });
+              if (group0.length) parts0.push(group0.join(" "));
+            }
+            var total0 = Math.max(1, text.length);
+            var dur0 = Math.max(1, Number(seg.end_ms) - Number(seg.start_ms));
+            var cursor0 = Number(seg.start_ms) || 0;
+            parts0.forEach(function (piece, k) {
+              var share = Math.round(dur0 * (piece.length / total0));
+              var end = k === parts0.length - 1 ? Number(seg.end_ms) : cursor0 + Math.max(1, share);
+              pieces.push({ text: piece, words: [], start_ms: cursor0, end_ms: end });
+              cursor0 = end;
+            });
+          }
+          return pieces;
+        };
+        pool0.forEach(function (seg) {
+          if (!isLong0(String(seg.text || ""))) return;
+          var pieces = chunk0(seg);
+          if (pieces.length < 2) return;
+          var made = pieces.map(function (piece, k) {
+            return { id: String(seg.id) + "_" + (k + 1), start_ms: piece.start_ms, end_ms: piece.end_ms,
+                     text: piece.text, words: piece.words || [] };
+          });
+          splitProposal.push({ from_id: String(seg.id), before: String(seg.text || ""), items: made });
+          if (samples0.length < 3) {
+            // 真后端样本只有 before/after 两个键；id/parts/estimated 是界面旧形状，别混进来。
+            samples0.push({ before: String(seg.text || ""),
+                            after: made.map(function (m) { return m.text; }) });
+          }
+        });
+        var beforeMap0 = {};
+        all0.forEach(function (s) { beforeMap0[String(s.id)] = String(s.text || ""); });
+        var after0 = [];
+        all0.forEach(function (seg) {
+          var hit0 = null;
+          for (var si = 0; si < splitProposal.length; si++) {
+            if (splitProposal[si].from_id === String(seg.id)) { hit0 = splitProposal[si]; break; }
+          }
+          if (hit0) { after0 = after0.concat(hit0.items); } else { after0.push(clone(seg)); }
+        });
+        SPLIT_PENDING[p.project_id] = {
+          job_id: SPLIT_JOB.id, model: "deepseek-chat",
+          before_count: all0.length, after_count: after0.length,
+          long_before: longBefore0, long_after: longOf0(after0),
+          estimated_timestamps: estimate0, failed: [], parts: clone(splitProposal),
+          before_map: beforeMap0
+        };
+        var warnS0 = [];
+        if (estimate0) {
+          warnS0.push("没有词级时间戳，断开后的时间按字数均分估算，导入剪映后可能需要微调");
+        }
+        warnS0.push({ code: "THINKING_NOT_SUPPRESSED", reasoning_tokens: 640,
+                      message: "这家服务商没有关思考的开关，本次思考占用 640 tokens" });
+        SPLIT_JOB.status = "succeeded";
+        SPLIT_JOB.progress = 1;
+        SPLIT_JOB.stage = "已完成";
+        SPLIT_JOB.result = {
+          skipped: false,
+          reason: "",
+          segments: clone(after0),
+          before_count: all0.length,
+          after_count: after0.length,
+          long_before: longBefore0,
+          long_after: longOf0(after0),
+          estimated_timestamps: estimate0,
+          samples: clone(samples0),
+          failed: [],
+          warnings: warnS0,
+          model: "deepseek-chat",
+          usage: { prompt_tokens: 1980, completion_tokens: 720, total_tokens: 2700,
+                   reasoning_tokens: 640 }
+        };
+        return ok({ job: SPLIT_JOB, segments: after0.length, model: "deepseek-chat" });
+      }
+      case "subtitle.split.apply": {
+        var curS = SPLIT_PENDING[p.project_id];
+        var partsS = (curS && curS.parts) ? curS.parts : [];
+        if (!partsS.length && Array.isArray(p.segments) && p.segments.length) {
+          partsS = clone(p.segments);
+        }
+        var acceptIds = Array.isArray(p.accepted_ids) ? p.accepted_ids.map(String) : [];
+        var useParts = acceptIds.length
+          ? partsS.filter(function (x) { return acceptIds.indexOf(String(x.from_id)) >= 0; })
+          : partsS;
+        var live0 = clone(SUBTITLES[p.project_id] || []);
+        var before0 = live0.length;
+        var byFrom0 = {};
+        useParts.forEach(function (x) { byFrom0[String(x.from_id)] = x; });
+        var merged0 = [];
+        live0.forEach(function (seg) {
+          var hit1 = byFrom0[String(seg.id)];
+          if (hit1 && Array.isArray(hit1.items) && hit1.items.length) {
+            hit1.items.forEach(function (it) { merged0.push(clone(it)); });
+          } else {
+            merged0.push(clone(seg));
+          }
+        });
+        SUBTITLES[p.project_id] = merged0;
+        if (curS && (!p.job_id || curS.job_id === p.job_id)) {
+          curS.applied_at = "2026-10-29T22:02:00";
+        }
+        return ok({ project_id: p.project_id || "", applied: merged0.length,
+                    before: before0, job_id: (curS && curS.job_id) || p.job_id || "",
+                    segments: clone(merged0), qc: subtitleQc(merged0),
+                    stats: subtitleStats(merged0),
+                    snapshot: useParts.length ? "transcript.prev.json" : "",
+                    applied_at: "2026-10-29T22:02:00" });
+      }
+      case "subtitle.split.dismiss": {
+        if (SPLIT_PENDING[p.project_id] && (!p.job_id || SPLIT_PENDING[p.project_id].job_id === p.job_id)) {
+          SPLIT_PENDING[p.project_id].dismissed_at = "2026-10-29T22:03:00";
+        }
+        return ok({ project_id: p.project_id || "", job_id: p.job_id || "",
+                    dismissed_at: "2026-10-29T22:03:00" });
+      }
       case "subtitle.rollback": {
         var back = clone(SUBTITLES[p.id] || []);
         return ok({ project_id: p.id, segments: back, qc: subtitleQc(back),
@@ -1940,6 +2328,9 @@
       case "subtitle.translate": {
         var rows = clone(SUBTITLES[p.project_id] || []);
         var target = p.target === "auto" || !p.target ? "zh" : p.target;
+        var transMode = String((p && p.mode) || "standard");
+        var isReflect0 = transMode === "reflect";
+        var extraT0 = String((p && p.extra_context) || "").trim();
         var failed = [];
         var draft = rows.map(function (seg, index) {
           var line = clone(seg);
@@ -1959,11 +2350,28 @@
         });
         TRANS[p.project_id] = { target: target, status: "draft",
                                 updated_at: "2026-10-30T10:00:00", segments: draft };
+        // 反思模式要多跑一遍自检，token 大致是标准模式的 2.6 倍（假后端的比例，不是实测读数）。
+        var ratioT0 = isReflect0 ? 2.6 : 1;
+        var promptT0 = Math.round(1860 * ratioT0);
+        var completionT0 = Math.round(940 * ratioT0);
+        var usageT0 = { prompt_tokens: promptT0, completion_tokens: completionT0,
+                        total_tokens: promptT0 + completionT0,
+                        reasoning_tokens: isReflect0 ? 1180 : 0 };
+        // 两种形状都要能在浏览器里看到：一条纯字符串、一条带 code 的对象。
+        var warnT0 = [];
+        if (failed.length) warnT0.push(failed.length + " 条没译出来，可在译文页单条重试");
+        warnT0.push({ code: "THINKING_NOT_SUPPRESSED", reasoning_tokens: isReflect0 ? 1180 : 640,
+                      message: "这家服务商没有关思考的开关，本次思考占用 " +
+                               (isReflect0 ? 1180 : 640) + " tokens，已按 reasoning_budget 截断" });
+        if (extraT0) warnT0.push("已带上额外上下文（" + extraT0.length + " 字），会挤占输入预算");
         TRANS_JOB.status = "succeeded";
-        TRANS_JOB.result = { model: "deepseek-chat", target: target, total: rows.length,
+        TRANS_JOB.result = { model: "deepseek-chat", target: target, mode: transMode,
+                             total: rows.length,
                              translated: rows.length - failed.length, batches: Math.ceil(rows.length / 10),
-                             glossary: GLOSSARY.slice(), failed: failed };
-        return ok({ job: TRANS_JOB, segments: rows.length, target: target });
+                             glossary: GLOSSARY.slice(), failed: failed,
+                             extra_context: extraT0, usage: usageT0, warnings: warnT0 };
+        return ok({ job: TRANS_JOB, segments: rows.length, target: target, mode: transMode,
+                    usage: usageT0, warnings: warnT0 });
       }
       case "subtitle.translation": {
         var saved = TRANS[p.project_id];
@@ -2015,18 +2423,21 @@
         var customDir = !!(manualDir || cfgDir);
         var outDir = manualDir || cfgDir || (root + "\\export");
         var lang = String(p.language || "").trim();
+        var stripP0 = !!p.strip_punctuation;
         var suffix = lang || "orig";
         var files = formats.map(function (f) {
           // 目录与文件名跟后端一致（root\export\subtitle.orig.srt）：
           // 假数据和真实现长得不一样，截图就会替后端撒谎。
           var name = customDir ? ("导出字幕." + suffix + "." + f) : ("subtitle." + suffix + "." + f);
           return { format: f, path: outDir + "\\" + name,
-                   bytes: f === "ass" ? 39704 : (f === "vtt" ? 12880 : 13560) };
+                   bytes: (stripP0 ? Math.round((f === "ass" ? 39704 : (f === "vtt" ? 12880 : 13560)) * 0.92)
+                                   : (f === "ass" ? 39704 : (f === "vtt" ? 12880 : 13560))) };
         });
         var mode = p.mode || "none";
         if (mode === "none") {
           return ok({ project_id: p.project_id, mode: "none", height: 720, files: files,
-                      out_dir: outDir, custom_dir: customDir, output: "" });
+                      out_dir: outDir, custom_dir: customDir,
+                      strip_punctuation: stripP0, output: "" });
         }
         EXPO_JOB.status = "succeeded";
         EXPO_JOB.progress = 1;
@@ -2037,10 +2448,34 @@
         return ok({ project_id: p.project_id, mode: mode,
                     height: Number(p.height) || 1080, files: files,
                     out_dir: outDir, custom_dir: customDir,
+                    strip_punctuation: stripP0,
                     job_id: EXPO_JOB.id, output: "" });
       }
       case "subtitle.reveal_export":
         return ok({ path: (p && p.path) || "" });
+      // 断句缓存：root 跟着 storage.cache_root 走，和真实现的落点一致。
+      case "subtitle.cache.stats": {
+        var cacheRoot0 = String((SETTINGS.storage && SETTINGS.storage.cache_root) || "").trim() ||
+                         "C:\\Users\\demo\\AppData\\Roaming\\VideoWorkbench\\cache";
+        var subRoot0 = cacheRoot0 + "\\subtitle-ai";
+        var ttl0 = Number(SETTINGS.subtitle && SETTINGS.subtitle.cache_ttl_days) || 7;
+        var enabled0 = !!(SETTINGS.subtitle && SETTINGS.subtitle.cache_enabled);
+        var expired0 = enabled0 ? CACHE_EXPIRED0 : 0;
+        return ok({ root: subRoot0, files: enabled0 ? (CACHE_FILES0 + expired0) : 0,
+                    bytes: enabled0 ? (CACHE_BYTES0 + expired0 * 1834) : 0,
+                    expired: expired0 });
+      }
+      case "subtitle.cache.clear": {
+        var cacheRoot1 = String((SETTINGS.storage && SETTINGS.storage.cache_root) || "").trim() ||
+                         "C:\\Users\\demo\\AppData\\Roaming\\VideoWorkbench\\cache";
+        var subRoot1 = cacheRoot1 + "\\subtitle-ai";
+        var removed0 = CACHE_FILES0 + CACHE_EXPIRED0;
+        var freed0 = CACHE_BYTES0 + CACHE_EXPIRED0 * 1834;
+        CACHE_FILES0 = 0;
+        CACHE_EXPIRED0 = 0;
+        CACHE_BYTES0 = 0;
+        return ok({ root: subRoot1, removed: removed0, freed_bytes: freed0 });
+      }
       case "glossary.get":
         return ok({ entries: GLOSSARY.slice() });
       case "glossary.put":
@@ -3358,6 +3793,8 @@
           );
           return ok(NLE_DELIVER_JOB);
         }
+        if (p.id === SPLIT_JOB.id) return ok(SPLIT_JOB);
+        if (OPT_RETRY_JOB && p.id === OPT_RETRY_JOB.id) return ok(OPT_RETRY_JOB);
         if (p.id === OPT_JOB.id) return ok(OPT_JOB);
         if (p.id === TRANS_JOB.id) return ok(TRANS_JOB);
         if (p.id === EXPO_JOB.id) return ok(EXPO_JOB);

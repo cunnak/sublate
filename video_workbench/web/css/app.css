@@ -2033,7 +2033,9 @@ select,
 
 .provider-card .select {
   flex: 0 0 auto;
-  width: 128px;
+  /* 高级区选项最长是“reasoning_budget 上限”；128px 时右箭头会切掉末尾字符。 */
+  width: 12rem;
+  max-width: 100%;
 }
 
 /* 模型 chips：列表 + 末尾一个"再加一个"的小输入框，加模型不用开弹窗。 */
@@ -2965,4 +2967,124 @@ select,
     grid-template-columns: minmax(140px, 160px) minmax(280px, 340px) minmax(300px, 1fr);
     gap: var(--gap-3);
   }
+}
+/* ── 字幕 AI v2：新组件 ───────────────────────────────────────────────────
+   勾选行 / 折叠补充术语区 / 弹窗表单 / 断句面板容器 / 思考软告警条。
+   全部只用 tokens.css 的语义变量，两套皮肤共用同一组类名；
+   字号限定在已用的 12 / 12.5 / 13 三档内，不引入第四档。 */
+
+/* 勾选行：label 包一个裸 checkbox + 一行说明。
+   沿用 .langpick__item 的既有做法（accent-color 取 --acid-tx、margin 归零）。
+   flex-shrink 归零：它住在 max-height:36vh 的 .sub-opt 里，不能被挤掉。 */
+.check {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-2);
+  flex-shrink: 0;
+  padding: 2px 0;
+  color: var(--muted);
+  font-size: 12.5px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.check:hover { color: var(--text); }
+
+.check input[type="checkbox"] {
+  margin: 0;
+  flex: none;
+  accent-color: var(--acid-tx);
+}
+
+/* 折叠的「补充术语/背景」区：<details> 塞在 .sub-opt 里，收起时只留一行摘要。
+   打开后 textarea 自带边框，外层不再套框，避免两层边框。 */
+.sub-opt__details {
+  margin-top: var(--gap-3);
+  flex-shrink: 0;
+}
+
+.sub-opt__details > summary {
+  list-style: none;
+  padding: 3px 0;
+  color: var(--muted);
+  font-size: 12.5px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.sub-opt__details > summary::-webkit-details-marker { display: none; }
+
+.sub-opt__details > summary:hover,
+.sub-opt__details[open] > summary { color: var(--text); }
+
+.sub-opt__details[open] > .textarea { margin-top: var(--gap-2); }
+
+/* 弹窗里的简单表单：一行一个字段，标签在上、输入在下。
+   与 .tr-form（横排复选框）分工不同，不要混用。 */
+.form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-3);
+}
+
+.form__row {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.form__row > span { font-size: 12px; color: var(--muted); }
+
+.form__row > .input { width: 100%; }
+
+.form__row--inline {
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--gap-2);
+  cursor: pointer;
+  user-select: none;
+}
+
+.form__row--inline > span { font-size: 12.5px; color: var(--text); }
+
+.form__row--inline input[type="checkbox"] {
+  margin: 0;
+  flex: none;
+  accent-color: var(--acid-tx);
+}
+
+.form > .muted { margin: 0; font-size: 12px; }
+
+/* 导出格式勾选框：已经住在 label.tr-form__item 里，这里只去掉浏览器默认外边距。 */
+.exp-fmt {
+  margin: 0;
+  flex: none;
+  accent-color: var(--acid-tx);
+}
+
+/* 表头右侧对齐（质检那类数字列）。 */
+.ta-r { text-align: right; }
+
+/* 断句面板：容器复用 .sub-opt（含 [hidden] 的 display:none），
+   统计与样例沿用 .sub-opt__* 那套行结构，不新造类名。
+   窄中栏下把对比行收成两列，长句换行而不是撑宽。 */
+#sub-split { margin-top: var(--gap-3); }
+
+#sub-split .sub-opt__row {
+  grid-template-columns: minmax(0, 1fr) 18px minmax(0, 1fr);
+  align-items: start;
+}
+
+#sub-split .sub-opt__list { max-height: 30vh; }
+
+/* 思考未被抑制的软告警：黄条、非阻断，不挡操作。
+   .callout--warn 全局是红色错误语义（另有十余处在用），不能改它本身；
+   这里只认 paintNotice 显式加上的 .callout--soft，不靠「有没有按钮」去猜 ——
+   同一宿主里带按钮的是错误/空态卡片，必须保持红。
+   tokens.css 没有琥珀前景变量，所以底色取 --flag-warn-bg、左边框取 --ember。 */
+#sub-notice .callout--soft {
+  background: var(--flag-warn-bg);
+  border-left-color: var(--ember);
 }

@@ -93,10 +93,11 @@ MODULE_SPECS: dict[str, dict[str, Any]] = {
             "allow_no_words": {
                 **_select(
                     [
+                        ("", "跟随设置（默认）"),
                         ("skip", "仅含词级时间戳时执行"),
                         ("estimate", "无词级时按字数估算切分"),
                     ],
-                    "skip",
+                    "",
                 ),
                 "label": "无词级时间戳时",
             }
@@ -1071,7 +1072,17 @@ class PipelineCoordinator:
 
     def _split(self, project_id: str, params: dict[str, Any], state: dict[str, Any]) -> str:
         service = self.service
-        allow = str(params.get("allow_no_words") or "") == "estimate"
+        raw_allow = str(params.get("allow_no_words") or "").strip().lower()
+        if raw_allow == "estimate":
+            allow = True
+        elif raw_allow == "skip":
+            allow = False
+        elif raw_allow == "":
+            # 空值 = 跟随设置 subtitle.split_allow_no_words。
+            allow = bool(getattr(service.cfg.subtitle, "split_allow_no_words", False))
+        else:
+            # 非法值不猜：按「跳过」处理，避免字符串被当 truthy 悄悄改写时间轴。
+            allow = False
         result = service.subtitle_split(project_id, allow_no_words=allow)
         job = result.get("job") if isinstance(result, dict) else result
         jid = _job_id(job)

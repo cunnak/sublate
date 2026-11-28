@@ -204,7 +204,43 @@
           path: "subtitle.concurrency",
           label: "AI 批处理并发数",
           type: "number",
-          help: "1–8，字幕优化与翻译共用。触发接口限流（429）时会自动降速退避。"
+          help: "1–32，字幕优化与翻译共用的默认兜底（优先使用服务商档位设置）。触发接口限流（429）时会自动降速退避。"
+        },
+        {
+          path: "subtitle.auto_glossary",
+          label: "自动生成专名表",
+          type: "switch",
+          help: "翻译与优化前先从原文抽出人名、术语，统一译名。"
+        },
+        {
+          path: "subtitle.cache_enabled",
+          label: "启用翻译/优化缓存",
+          type: "switch",
+          help: "同一段原文命中过就复用结果，重跑不再调模型。"
+        },
+        {
+          path: "subtitle.cache_ttl_days",
+          label: "缓存保留天数",
+          type: "number",
+          help: "超过这个天数的缓存条目在下次清理时删除，单位天。"
+        },
+        {
+          path: "subtitle.split_max_cjk",
+          label: "断句单行上限（中日韩）",
+          type: "number",
+          help: "单行最多几个字，按字数算。"
+        },
+        {
+          path: "subtitle.split_max_en",
+          label: "断句单行上限（其它语言）",
+          type: "number",
+          help: "单行最多几个词，按词数算。"
+        },
+        {
+          path: "subtitle.split_allow_no_words",
+          label: "无词级时间戳时",
+          type: "switch",
+          help: "无词级时间戳时是否按字数估算切分；关掉则智能断句直接跳过。"
         }
       ]
     },
@@ -528,6 +564,7 @@
       if (section.key === "subtitle") {
         fieldsHost.appendChild(renderGlossary());
         fieldsHost.appendChild(renderStylesLink());
+        fieldsHost.appendChild(renderCacheRow());
       }
       // 关于分区没有配置项，全是动作按钮。
       if (section.key === "about") fieldsHost.appendChild(renderAbout());
@@ -632,6 +669,80 @@
       ])
     ]);
     return node;
+  }
+
+  // ------------------------------------------------------------ 翻译/优化缓存
+  //
+  // 缓存占用和过期条数只有后端数得清，所以这行不做成 SECTIONS 里的配置项：
+  // 它是一块"读数 + 一个动作"。清空是不可撤销的，按钮走 confirm 拦一下。
+  function renderCacheRow() {
+    var statText = ui.h("span", { class: "muted", text: "读取中…" });
+    var pathText = ui.h("span", { class: "muted", text: "" });
+    var note = ui.h("span", { class: "muted", text: "" });
+    var clearBtn = ui.h("button", { class: "btn btn--ghost", type: "button", text: "清空缓存" });
+
+    function human(bytes) {
+      var n = Number(bytes) || 0;
+      if (n >= 1024 * 1024) return (Math.round(n / 1024 / 1024 * 10) / 10) + " MB";
+      return Math.round(n / 1024) + " KB";
+    }
+
+    function paint(data) {
+      data = data || {};
+      var files = Number(data.files) || 0;
+      var expired = Number(data.expired) || 0;
+      statText.textContent = files + " 个文件 · " + human(data.bytes) + " · 其中过期 " + expired + " 个";
+      pathText.textContent = data.root ? "缓存目录：" + data.root : "";
+    }
+
+    function refresh() {
+      WB.rpc("subtitle.cache.stats", {}, { silent: true })
+        .then(paint)
+        .catch(function () {
+          statText.textContent = "读不到缓存统计";
+          pathText.textContent = "";
+        });
+    }
+
+    clearBtn.addEventListener("click", function () {
+      // 清掉之后没法还原，先问一句。
+      ui.confirm(
+        "清空翻译 / 优化缓存？",
+        "已缓存的结果会全部删掉，之后的翻译和优化要重新调模型。",
+        { confirmText: "清空", danger: true }
+      ).then(function (ok) {
+        if (!ok) return;
+        clearBtn.disabled = true;
+        clearBtn.textContent = "清理中…";
+        note.textContent = "";
+        WB.rpc("subtitle.cache.clear", {}, { silent: true })
+          .then(function (data) {
+            data = data || {};
+            note.textContent = "清掉 " + (Number(data.removed) || 0) + " 个文件，腾出 " + human(data.freed_bytes);
+            refresh();
+          })
+          .catch(function (err) {
+            note.textContent = (err && err.message) || "清空失败";
+          })
+          .then(function () {
+            clearBtn.disabled = false;
+            clearBtn.textContent = "清空缓存";
+          });
+      });
+    });
+
+    refresh();
+
+    // 目录路径可能很长，单独占一行，别把按钮挤出可视区。
+    var readings = ui.h("div", { style: "display:flex;flex-direction:column;align-items:flex-end;gap:2px" }, [
+      statText,
+      pathText
+    ]);
+
+    return ui.h("div", { class: "settings__row" }, [
+      ui.h("span", { class: "field__label", text: "翻译 / 优化缓存" }),
+      ui.h("div", { class: "settings__row-actions" }, [readings, note, clearBtn])
+    ]);
   }
 
   /** 「关于」：版本、日志目录、打开日志、导出诊断包、复制最近日志。 */
@@ -1152,6 +1263,20 @@
       }
     });
 
+    var apiKeyHelp = ui.h("span", {
+      class: "field__help",
+      text:
+        p.profile === "local"
+          ? "本地档允许留空密钥；留空时只按地址与模型判断可用"
+          : (p.api_key ? "密钥只写进本机 config.yaml，界面上不回显全文。" : "留空则这家不可用，相关任务会明确报「未配置模型」。")
+    });
+
+    var localProfileHelp = ui.h("span", {
+      class: "field__help",
+      text: "本地档默认并发 1 / 优化 15 / 翻译 8，默认占用本机 GPU（local_gpu=true）；高级区里填 0 的项按这些默认值走",
+      style: p.profile === "local" ? "" : "display:none"
+    });
+
     var models = ui.h("div", { class: "chips" });
     (p.models || []).forEach(function (m, mi) {
       models.appendChild(
@@ -1334,6 +1459,30 @@
         });
     }
 
+    // 探针只回答"通不通"，不回答"思考能不能关掉"。后者的证据在 thinking_warning 里，
+    // 用量在 reasoning_tokens 里；这两条都照后端原话显示，不自己改写成结论。
+    var probeNotes = ui.h("span", { class: "field__help", text: "", style: "display:none" });
+
+    function probeNotesText(data) {
+      var lines = [];
+      if (data && data.thinking_warning) {
+        var tw = data.thinking_warning;
+        if (typeof tw === "object") {
+          if (tw.message) lines.push(String(tw.message));
+        } else {
+          lines.push(String(tw));
+        }
+      }
+      if (data && data.warning) {
+        var warningText = String(data.warning);
+        if (warningText && lines.indexOf(warningText) < 0) lines.push(warningText);
+      }
+      if (data && typeof data.reasoning_tokens === "number" && data.reasoning_tokens > 0) {
+        lines.push("思考 token：" + data.reasoning_tokens);
+      }
+      return lines.join(" · ");
+    }
+
     var probeResult = ui.h("span", { class: "muted", text: "" });
     var probeBtn = ui.h("button", {
       class: "btn btn--ghost",
@@ -1344,6 +1493,8 @@
         probeBtn.textContent = "测试中…";
         probeResult.className = "muted";
         probeResult.textContent = "";
+        probeNotes.textContent = "";
+        probeNotes.style.display = "none";
         WB.rpc(
           "llm.test",
           {
@@ -1357,12 +1508,17 @@
           .then(function (data) {
             probeResult.className = "muted accent";
             probeResult.textContent = "连上了：" + (data.model || "") + " · " + (data.latency_ms || 0) + "ms";
+            var note = probeNotesText(data);
+            probeNotes.textContent = note;
+            probeNotes.style.display = note ? "" : "none";
           })
           .catch(function (err) {
             var code = (err && err.code) || "";
             probeResult.className = "muted";
             probeResult.textContent =
               code === "LLM_NOT_CONFIGURED" ? "这家还没填完地址 / 密钥 / 模型" : (err && err.message) || "连接失败";
+            probeNotes.textContent = "";
+            probeNotes.style.display = "none";
           })
           .then(function () {
             probeBtn.disabled = false;
@@ -1371,19 +1527,128 @@
       }
     });
 
+    // 高级区默认收着：这几个键平时不动，留在卡面上会把地址/密钥/模型压下去。
+    // 全部走 touch() 就地改，不 repaint —— repaint 会把光标从正在输入的框里踢出去。
+    function advancedBlock() {
+      var body = ui.h("div", { class: "adv__body" });
+
+      function bind(field) {
+        body.appendChild(
+          renderField(field, p[field.path], function (value) {
+            touch(field.path, value);
+          })
+        );
+      }
+
+      bind({
+        path: "thinking_protocol",
+        label: "关思考协议",
+        type: "select",
+        help: "用哪种办法让模型别把 token 花在思考上；auto 由端点自己决定。",
+        options: [
+          ["auto", "自动（auto）"],
+          ["enable_thinking", "enable_thinking 参数"],
+          ["chat_template", "chat template 开关"],
+          ["reasoning_effort", "reasoning_effort 档位"],
+          ["reasoning_budget", "reasoning_budget 上限"]
+        ]
+      });
+      bind({
+        path: "concurrency",
+        label: "并发数",
+        type: "number",
+        help: "0 跟随档位，1–32。"
+      });
+      bind({
+        path: "optimize_batch_size",
+        label: "优化批量条数",
+        type: "number",
+        help: "0 跟随档位，1–80。"
+      });
+      bind({
+        path: "translate_batch_size",
+        label: "翻译批量条数",
+        type: "number",
+        help: "0 跟随档位，1–50。"
+      });
+      bind({
+        path: "json_mode",
+        label: "要求 JSON 输出",
+        type: "switch",
+        help: "让端点按 JSON 返回；端点不认这个参数时会报错，那就关掉。"
+      });
+
+      // 三态：null 是跟随档位，不能退化成 false。
+      var gpuCur = p.local_gpu === null || p.local_gpu === undefined ? "" : String(p.local_gpu);
+      var gpuWrap = ui.h("div", { class: "seg" });
+      var gpuBtns = [];
+      [["", "跟随"], ["true", "是"], ["false", "否"]].forEach(function (opt) {
+        var b = ui.h("button", {
+          class: "seg__item" + (gpuCur === opt[0] ? " is-on" : ""),
+          type: "button",
+          text: opt[1],
+          onclick: function () {
+            gpuBtns.forEach(function (x) { x.className = "seg__item"; });
+            b.className = "seg__item is-on";
+            touch("local_gpu", opt[0] === "" ? null : opt[0] === "true");
+          }
+        });
+        gpuBtns.push(b);
+        gpuWrap.appendChild(b);
+      });
+      body.appendChild(
+        row({ path: "local_gpu", label: "本地跑用 GPU", help: "只在本地档有意义；跟随则由档位决定。" }, gpuWrap)
+      );
+
+      return ui.h("details", { class: "adv" }, [
+        ui.h("summary", { class: "adv__summary" }, [ui.h("span", { class: "adv__title", text: "高级" })]),
+        body
+      ]);
+    }
+
     return ui.h("div", { class: "provider-card" + (isActive ? " is-active" : "") }, [
       head,
       ui.h("div", { class: "field" }, [ui.h("label", { class: "field__label", text: "API 地址" }), url]),
       ui.h("div", { class: "field" }, [
         ui.h("label", { class: "field__label", text: "API Key" }),
         ui.h("div", { class: "field__row" }, [key, eye]),
-        ui.h("span", {
-          class: "field__help",
-          text: p.api_key ? "密钥只写进本机 config.yaml，界面上不回显全文。" : "留空则这家不可用，相关任务会明确报「未配置模型」。"
-        })
+        apiKeyHelp
       ]),
       ui.h("div", { class: "field" }, [ui.h("label", { class: "field__label", text: "模型" }), models]),
-      ui.h("div", { class: "row", style: "gap:10px;align-items:center" }, [fetchBtn, probeBtn, probeResult])
+      "profile" in p
+        ? ui.h("div", { class: "field" }, [
+            ui.h("label", { class: "field__label", text: "运行时档位" }),
+            ui.h("select", {
+              class: "select",
+              onchange: function () {
+                touch("profile", this.value);
+                var isLocal = this.value === "local";
+                apiKeyHelp.textContent = isLocal
+                  ? "本地档允许留空密钥；留空时只按地址与模型判断可用"
+                  : (p.api_key ? "密钥只写进本机 config.yaml，界面上不回显全文。" : "留空则这家不可用，相关任务会明确报「未配置模型」。");
+                localProfileHelp.style.display = isLocal ? "" : "none";
+              }
+            }, [
+              ["cloud_standard", "云端标准"],
+              ["cloud_high", "云端高配"],
+              ["local", "本地"]
+            ].map(function (opt) {
+              return ui.h("option", {
+                value: opt[0],
+                text: opt[1],
+                selected: String(p.profile || "") === opt[0]
+              });
+            })),
+            ui.h("span", {
+              class: "field__help",
+              text: "这一档决定下面几个填 0 的项实际取多少；显式填了数就按填的走。"
+            }),
+            localProfileHelp
+          ])
+        : null,
+      "profile" in p ? advancedBlock() : null,
+      ui.h("div", { class: "row", style: "gap:10px;align-items:center" }, [fetchBtn, probeBtn, probeResult]),
+      probeNotes
     ]);
   }
 
@@ -1426,6 +1691,7 @@
     ["clip_analyze", "切片分析"],
     ["copy", "文案"],
     ["refine", "字幕优化"],
+    ["split", "智能断句（留空跟随字幕优化）"],
     ["vision", "画面精析"]
   ];
 

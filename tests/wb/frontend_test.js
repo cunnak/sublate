@@ -677,7 +677,7 @@ async function main() {
     const body = window.document.querySelector("#settings-body");
     const cards = () => [...body.querySelectorAll(".provider-card")];
     assert.ok(body.querySelector(".providers"), "没有服务商容器");
-    assert.strictEqual(cards().length, 2, "mock 里应该有两张卡");
+    assert.strictEqual(cards().length, 3, "mock 里应该有三张卡");
     const secondId = WB.mock.settings().llm.providers[1].id;
 
     // 「当前使用」只能有一个，另一张必须是「设为当前」按钮
@@ -690,13 +690,13 @@ async function main() {
     assert.ok(add, "没有「添加服务商」按钮");
     add.click();
     await tick(40);
-    assert.strictEqual(cards().length, 3, "添加后没多一张卡");
-    const del = cards()[2].querySelector(".icon-btn");
-    assert.ok(del, "第三张卡没有删除按钮");
+    assert.strictEqual(cards().length, 4, "添加后没多一张卡");
+    const del = cards()[3].querySelector(".icon-btn");
+    assert.ok(del, "新加的卡没有删除按钮");
     assert.ok(del.querySelector("svg path"), "删除按钮没有图形（点了个隐形按钮）");
     del.click();
     await tick(40);
-    assert.strictEqual(cards().length, 2, "删除后卡片没少");
+    assert.strictEqual(cards().length, 3, "删除后卡片没少");
 
     // 就地改名称：不动数组引用，只标脏
     const nameInput = cards()[0].querySelector(".provider-card__name");
@@ -713,8 +713,12 @@ async function main() {
     assert.ok(cards()[1].querySelector(".chip--on"), "切换后没有当前使用标记");
     assert.strictEqual(cards().filter((c) => c.querySelector(".chip--on")).length, 1, "切完出现两个当前");
 
-    // 折叠区「上下文与长素材」：默认收起，展开后有分段控件与七行任务映射
-    const adv = body.querySelector("details.adv");
+    // 折叠区「上下文与长素材」：默认收起，展开后有分段控件与八行任务映射（含智能断句）。
+    // settings.js 现在有两个 details.adv（每张服务商卡里的「高级」+ 这个），而服务商卡
+    // 先于「上下文与长素材」进 DOM ⇒ 必须按标题筛，裸 querySelector 拿到的是第一张卡的
+    // 「高级」（它默认收起、里面有 local_gpu 的三段控件），断言会全错在别的元素上。
+    const adv = [...body.querySelectorAll("details.adv")]
+      .find((el) => el.querySelector(".adv__title").textContent.trim() === "上下文与长素材");
     assert.ok(adv, "没有折叠区");
     assert.strictEqual(adv.open, false, "折叠区默认就该收起");
     assert.strictEqual(adv.querySelector(".adv__title").textContent.trim(), "上下文与长素材");
@@ -726,7 +730,7 @@ async function main() {
     // 整个套件在 HEAD 上常年红一条，谁也不敢把它当闸用。
     assert.strictEqual(adv.querySelectorAll(".seg__item").length, 0,
                        "「深度思考」分段控件不该回来（WB 不发这个参数）");
-    assert.strictEqual(adv.querySelectorAll(".taskmap__row").length, 7, "任务模型该有七行");
+    assert.strictEqual(adv.querySelectorAll(".taskmap__row").length, 8, "任务模型该有八行（含智能断句）");
 
     // 保存：providers 整个数组 + active_provider 一起发出去（mock 的 merge 对数组是整体替换）
     const save = [...body.querySelectorAll("button")].find((b) => b.textContent.trim() === "保存");
@@ -735,7 +739,7 @@ async function main() {
     await tick(160);
     const saved = WB.mock.settings().llm;
     assert.strictEqual(saved.active_provider, secondId, "保存后当前服务商没切过去");
-    assert.strictEqual(saved.providers.length, 2, "保存后服务商条数不对");
+    assert.strictEqual(saved.providers.length, 3, "保存后服务商条数不对");
     assert.strictEqual(saved.providers[0].name, "DeepSeek 官方（改）", "就地改的名称没提交");
   });
 
@@ -1067,7 +1071,7 @@ async function main() {
     await tick(400);
     const rows = view.querySelectorAll(".sub-opt__row");
     assert.ok(rows.length >= 1, "预览列表是空的");
-    assert.ok(view.querySelector(".sub-opt").hidden === false, "优化面板没展开");
+    assert.ok(view.querySelector("#sub-opt").hidden === false, "优化面板没展开");
     const apply = [...view.querySelectorAll(".sub-opt__bar button")]
       .find((b) => b.textContent.trim() === "应用所选");
     assert.ok(apply, "没有应用按钮");
@@ -1075,7 +1079,7 @@ async function main() {
     await tick(400);
     const after = page.state.segments.map((s) => s.text).join("|");
     assert.notStrictEqual(after, before, "应用后文本没变化");
-    assert.ok(view.querySelector(".sub-opt").hidden === true, "应用后面板没收起");
+    assert.ok(view.querySelector("#sub-opt").hidden === true, "应用后面板没收起");
   });
 
   await check("字幕编辑器：AI 翻译出双语草稿，手改译文能落回草稿", async () => {
@@ -4051,6 +4055,28 @@ async function main() {
     );
   });
 
+  await check("自定义处理模式：智能断句的缺词策略三态不丢跟随设置", async () => {
+    await ntGo("transcribe_summary");
+    const editor = await ntEditor(true);
+    const add = editor.querySelector('[data-add-module="subtitle.split"]');
+    assert.ok(add, "候选池没有智能断句模块");
+    add.click();
+    await tick(150);
+    const step = Array.prototype.slice
+      .call(editor.querySelectorAll(".nt-mode__step"))
+      .find((node) => node.textContent.indexOf("智能断句") >= 0);
+    assert.ok(step, "加入智能断句后没有渲染步骤卡");
+    const sel = step.querySelector("select");
+    assert.ok(sel, "智能断句步骤没有「缺词时间戳时」下拉");
+    assert.strictEqual(sel.value, "", "智能断句默认应该跟随设置，实际 " + sel.value);
+    const options = Array.prototype.slice.call(sel.options).map((o) => [o.value, o.textContent.trim()]);
+    assert.deepStrictEqual(
+      options,
+      [["", "跟随设置"], ["skip", "跳过"], ["estimate", "按字数估算"]],
+      "智能断句缺词策略不是三态：" + JSON.stringify(options)
+    );
+  });
+
   await check("自定义处理模式：前置补齐、依赖级联移除、另存为与删除确认", async () => {
     await ntGo("download_only");
     const editor = await ntEditor(true);
@@ -4865,6 +4891,714 @@ async function main() {
     } finally {
       await WB.rpc("app.settings.put", { values: { subtitle: { optimize_auto_apply: prevAuto } } });
       WB.state.settings.subtitle.optimize_auto_apply = prevAuto;
+    }
+  });
+
+  await check("字幕设置：AI 分区新增 6 个字段（专名表 / 缓存 / 断句上限 / 无词级时间戳）都渲染出来", async () => {
+    await WB.rpc("app.settings.put", { values: { subtitle: { split_allow_no_words: false } } });
+    WB.router.go("settings", { section: "subtitle" });
+    await tick(200);
+    const body = window.document.querySelector("#settings-body");
+    assert.ok(body, "设置页没有 #settings-body");
+    const labels = [...body.querySelectorAll(".field__label")].map((n) => n.textContent.trim());
+    const want = ["自动生成专名表", "启用翻译/优化缓存", "缓存保留天数", "断句单行上限（中日韩）", "断句单行上限（其它语言）", "无词级时间戳时"];
+    for (const name of want) {
+      assert.ok(labels.indexOf(name) >= 0, "设置里没有「" + name + "」这一项，现有：" + labels.join(" / "));
+    }
+    const noWordsField = [...body.querySelectorAll(".field")].find((f) => {
+      const l = f.querySelector(".field__label");
+      return l && l.textContent.trim() === "无词级时间戳时";
+    });
+    assert.ok(noWordsField, "没有「无词级时间戳时」这一项");
+    const switchBtn = noWordsField.querySelector("button.switch");
+    assert.ok(switchBtn, "「无词级时间戳时」不是开关（button.switch）");
+    assert.strictEqual(switchBtn.getAttribute("role"), "switch", "「无词级时间戳时」缺少 role=switch");
+    const switchCaption = switchBtn.nextElementSibling;
+    assert.ok(switchCaption, "「无词级时间戳时」开关旁边没有状态文字");
+    assert.strictEqual(switchBtn.getAttribute("aria-checked"), "false", "「无词级时间戳时」初始应该是关的");
+    assert.strictEqual(switchCaption.textContent.trim(), "关闭", "「无词级时间戳时」初始状态文案不对：" + switchCaption.textContent);
+    switchBtn.click();
+    await tick(30);
+    assert.strictEqual(switchBtn.getAttribute("aria-checked"), "true", "点一下后 aria-checked 应该是 true");
+    assert.strictEqual(switchCaption.textContent.trim(), "开启", "点一下后状态文案不对：" + switchCaption.textContent);
+    const saveBtn = [...body.querySelectorAll(".settings__bar button")].find((b) => b.textContent.trim() === "保存");
+    assert.ok(saveBtn, "设置页没有保存按钮");
+    saveBtn.click();
+    await until(() => saveBtn.textContent.trim() === "保存" && saveBtn.disabled === true, "保存没有完成");
+    assert.strictEqual(WB.mock.settings().subtitle.split_allow_no_words, true, "保存后 subtitle.split_allow_no_words 没变成 true");
+    switchBtn.click();
+    await tick(30);
+    saveBtn.click();
+    await until(() => saveBtn.textContent.trim() === "保存" && saveBtn.disabled === true, "第二次保存没有完成");
+    assert.strictEqual(WB.mock.settings().subtitle.split_allow_no_words, false, "再点一次后 subtitle.split_allow_no_words 没恢复 false");
+  });
+
+  await check("服务商卡片：高级折叠区里有 6 个控件（关思考协议 / 三个数字 / JSON 开关 / GPU 三态）", async () => {
+    WB.router.go("settings", { section: "llm" });
+    await tick(200);
+    const body = window.document.querySelector("#settings-body");
+    const card = body.querySelector(".provider-card");
+    assert.ok(card, "没有服务商卡片");
+    const adv = card.querySelector("details.adv");
+    assert.ok(adv, "服务商卡片里没有高级折叠区");
+    const title = adv.querySelector(".adv__title");
+    assert.ok(title, "高级折叠区没有标题");
+    assert.strictEqual(title.textContent.trim(), "高级", "服务商卡片里的折叠区标题不对：" + title.textContent);
+    assert.strictEqual(adv.open, false, "高级折叠区默认应该是收着的");
+    adv.open = true;
+    await tick(30);
+    const advBody = adv.querySelector(".adv__body");
+    assert.ok(advBody, "高级折叠区没有内容体");
+    const advLabels = [...advBody.querySelectorAll(".field__label")].map((n) => n.textContent.trim());
+    const advWant = ["关思考协议", "并发数", "优化批量条数", "翻译批量条数", "要求 JSON 输出", "本地跑用 GPU"];
+    for (const name of advWant) {
+      assert.ok(advLabels.indexOf(name) >= 0, "高级区里没有「" + name + "」，现有：" + advLabels.join(" / "));
+    }
+    const protoField = [...advBody.querySelectorAll(".field")].find((f) => {
+      const l = f.querySelector(".field__label");
+      return l && l.textContent.trim() === "关思考协议";
+    });
+    assert.ok(protoField, "没有「关思考协议」");
+    const protoSel = protoField.querySelector("select");
+    assert.ok(protoSel, "「关思考协议」不是下拉框");
+    const protoOpts = [...protoSel.querySelectorAll("option")].map((o) => o.textContent.trim());
+    assert.strictEqual(protoOpts.length, 5, "关思考协议应该有 5 个选项，实际：" + protoOpts.join(" / "));
+    assert.ok(protoOpts[0].indexOf("自动") === 0, "关思考协议第一个选项不是自动：" + protoOpts[0]);
+    const gpuField = [...advBody.querySelectorAll(".field")].find((f) => {
+      const l = f.querySelector(".field__label");
+      return l && l.textContent.trim() === "本地跑用 GPU";
+    });
+    assert.ok(gpuField, "没有「本地跑用 GPU」");
+    const segs = [...gpuField.querySelectorAll(".seg__item")];
+    assert.strictEqual(segs.length, 3, "本地跑用 GPU 应该是三态，实际 " + segs.length + " 个");
+    assert.deepStrictEqual(segs.map((b) => b.textContent.trim()), ["跟随", "是", "否"], "GPU 三态文案不对：" + segs.map((b) => b.textContent.trim()).join(" / "));
+  });
+
+  await check("设置页缓存行：统计文件数 / 大小 / 过期数，清空按钮真的发 subtitle.cache.clear", async () => {
+    WB.router.go("settings", { section: "subtitle" });
+    await tick(200);
+    const body = window.document.querySelector("#settings-body");
+    const rowEl = [...body.querySelectorAll(".settings__row")].find((r) => {
+      const l = r.querySelector(".field__label");
+      return l && l.textContent.trim() === "翻译 / 优化缓存";
+    });
+    assert.ok(rowEl, "设置页没有「翻译 / 优化缓存」这一行");
+    const stat = rowEl.querySelector("span.muted");
+    assert.ok(stat, "缓存行没有统计文字");
+    const statText = stat.textContent || "";
+    assert.ok(statText.indexOf(" 个文件 · ") >= 0, "缓存统计缺文件数：" + statText);
+    assert.ok(statText.indexOf(" KB") >= 0, "缓存统计缺体积：" + statText);
+    assert.ok(statText.indexOf("其中过期") >= 0, "缓存统计缺过期数：" + statText);
+    const clearBtn = [...rowEl.querySelectorAll("button")].find((b) => b.textContent.trim() === "清空缓存");
+    assert.ok(clearBtn, "缓存行没有「清空缓存」按钮");
+    const realRpcC = WB.rpc;
+    const callsC = [];
+    WB.rpc = function (method, params, opts) {
+      if (String(method).indexOf("subtitle.cache.") === 0) callsC.push({ method: String(method), params: params || {} });
+      return realRpcC.call(WB, method, params, opts);
+    };
+    try {
+      clearBtn.click();
+      await tick(80);
+      const modal = window.document.getElementById("modal-root");
+      const modalBtns = [...modal.querySelectorAll("button")];
+      const okBtn = modalBtns.find((b) => b.textContent.trim() === "清空");
+      assert.ok(okBtn, "确认弹窗里没有「清空」按钮，现有：" + modalBtns.map((b) => b.textContent.trim()).join(" / "));
+      assert.ok(okBtn.className.indexOf("btn--danger") >= 0, "清空是破坏性操作，确认按钮应该是 btn--danger：" + okBtn.className);
+      okBtn.click();
+      await until(() => callsC.some((c) => c.method === "subtitle.cache.clear"), "点清空后没有发出 subtitle.cache.clear");
+      await tick(150);
+      const afterText = [...rowEl.querySelectorAll("span")].map((n) => n.textContent).join(" | ");
+      assert.ok(afterText.indexOf("清掉 ") >= 0, "清空后没有回执文案：" + afterText);
+      assert.ok(afterText.indexOf("腾出 ") >= 0, "清空回执里没有腾出的体积：" + afterText);
+    } finally {
+      WB.rpc = realRpcC;
+    }
+  });
+
+  await check("字幕页：pending_split 恢复时 #sub-split 只给统计，不重放样例", async () => {
+    const realRpcS = WB.rpc;
+    let pendS = {
+      job_id: "j_parity_split", model: "stub-split-model", before_count: 6, after_count: 11,
+      long_before: 3, long_after: 0, estimated_timestamps: false, failed_count: 0, stale: false,
+      finished_at: "2026-10-29T21:58:00"
+    };
+    WB.rpc = function (method, params, opts) {
+      if (method === "subtitle.get") {
+        return Promise.resolve(realRpcS.call(WB, method, params, opts)).then(function (data) {
+          if (data && typeof data === "object") data.pending_split = JSON.parse(JSON.stringify(pendS));
+          return data;
+        });
+      }
+      return realRpcS.call(WB, method, params, opts);
+    };
+    try {
+      WB.router.go("subtitles", { project: "p_demo_1" });
+      await until(() => {
+        const h = $("#view") && $("#view").querySelector("#sub-split");
+        return Boolean(h) && h.hidden === false;
+      }, "pending_split 没有渲染出 #sub-split");
+      const host = $("#view").querySelector("#sub-split");
+      const note = host.querySelector("#sub-split-note");
+      assert.ok(note, "断句面板没有统计文字位");
+      assert.ok(note.textContent.indexOf("6 段 → 11 段") >= 0, "断句统计不对：" + note.textContent);
+      assert.ok(note.textContent.indexOf("stub-split-model") >= 0, "断句统计里没有模型名：" + note.textContent);
+      assert.strictEqual(host.querySelectorAll(".sub-opt__row").length, 0, "刷新恢复的结果不该重放样例");
+      assert.ok(host.textContent.indexOf("不重放样例") >= 0, "缺少「不重放样例」的说明：" + host.textContent.slice(0, 200));
+      const btns = [...host.querySelectorAll("button")].map((b) => b.textContent.trim());
+      assert.ok(btns.indexOf("应用") >= 0, "断句面板没有「应用」：" + btns.join(" / "));
+      assert.ok(btns.indexOf("放弃") >= 0, "断句面板没有「放弃」：" + btns.join(" / "));
+    } finally {
+      WB.rpc = realRpcS;
+    }
+  });
+
+  await check("字幕页：断句结果过期时给黄色提醒（应用会覆盖当前内容）", async () => {
+    const realRpcSt = WB.rpc;
+    const pendSt = {
+      job_id: "j_parity_split", model: "stub-split-model", before_count: 6, after_count: 11,
+      long_before: 3, long_after: 0, estimated_timestamps: false, failed_count: 0, stale: true,
+      finished_at: "2026-10-29T21:58:00"
+    };
+    WB.rpc = function (method, params, opts) {
+      if (method === "subtitle.get") {
+        return Promise.resolve(realRpcSt.call(WB, method, params, opts)).then(function (data) {
+          if (data && typeof data === "object") data.pending_split = JSON.parse(JSON.stringify(pendSt));
+          return data;
+        });
+      }
+      return realRpcSt.call(WB, method, params, opts);
+    };
+    try {
+      WB.router.go("library", {});
+      await tick(120);
+      WB.router.go("subtitles", { project: "p_demo_1" });
+      await until(() => {
+        const h = $("#view") && $("#view").querySelector("#sub-split");
+        return Boolean(h) && h.hidden === false;
+      }, "过期结果没有渲染出断句面板");
+      const host = $("#view").querySelector("#sub-split");
+      const warnTexts = [...host.querySelectorAll("p.callout")].map((p) => p.textContent).join(" | ");
+      assert.ok(warnTexts.indexOf("这份结果对应的字幕已被改动，应用会覆盖当前内容。") >= 0, "没有过期提醒：" + warnTexts);
+    } finally {
+      WB.rpc = realRpcSt;
+    }
+  });
+
+  await check("字幕页：应用断句发 subtitle.split.apply（带 project_id + job_id），放弃发 subtitle.split.dismiss", async () => {
+    const realRpcAp = WB.rpc;
+    const splitCalls = [];
+    const pendBase = {
+      job_id: "j_parity_split", model: "stub-split-model", before_count: 6, after_count: 11,
+      long_before: 3, long_after: 0, estimated_timestamps: false, failed_count: 0, stale: false,
+      finished_at: "2026-10-29T21:58:00"
+    };
+    let pendingForGet = pendBase;
+    WB.rpc = function (method, params, opts) {
+      if (method === "subtitle.split.apply" || method === "subtitle.split.dismiss") {
+        splitCalls.push({ method: String(method), params: params || {} });
+      }
+      if (method === "subtitle.get") {
+        return Promise.resolve(realRpcAp.call(WB, method, params, opts)).then(function (data) {
+          if (data && typeof data === "object") data.pending_split = pendingForGet ? JSON.parse(JSON.stringify(pendingForGet)) : null;
+          return data;
+        });
+      }
+      return realRpcAp.call(WB, method, params, opts);
+    };
+    const reopen = async (label) => {
+      WB.router.go("library", {});
+      await tick(120);
+      WB.router.go("subtitles", { project: "p_demo_1" });
+      await until(() => {
+        const h = $("#view") && $("#view").querySelector("#sub-split");
+        return Boolean(h) && h.hidden === false;
+      }, label);
+      return $("#view").querySelector("#sub-split");
+    };
+    try {
+      let host = await reopen("放弃那一步没有恢复出断句面板");
+      const dismissBtn = [...host.querySelectorAll("button")].find((b) => b.textContent.trim() === "放弃");
+      assert.ok(dismissBtn, "断句面板没有「放弃」，现有：" + [...host.querySelectorAll("button")].map((b) => b.textContent.trim()).join(" / "));
+      dismissBtn.click();
+      await until(() => splitCalls.some((c) => c.method === "subtitle.split.dismiss"), "点放弃后没有发出 subtitle.split.dismiss");
+      const dc = splitCalls.filter((c) => c.method === "subtitle.split.dismiss")[0];
+      assert.strictEqual(dc.params.project_id, "p_demo_1", "dismiss 少了 project_id：" + JSON.stringify(dc.params));
+      assert.strictEqual(dc.params.job_id, "j_parity_split", "dismiss 的 job_id 不对：" + String(dc.params.job_id));
+      await until(() => $("#view").querySelector("#sub-split").hidden === true, "放弃后面板应该收起");
+
+      splitCalls.length = 0;
+      pendingForGet = pendBase;
+      host = await reopen("应用那一步没有恢复出断句面板");
+      const applyBtn = [...host.querySelectorAll("button")].find((b) => b.textContent.trim() === "应用");
+      assert.ok(applyBtn, "断句面板没有「应用」，现有：" + [...host.querySelectorAll("button")].map((b) => b.textContent.trim()).join(" / "));
+      applyBtn.click();
+      await until(() => splitCalls.some((c) => c.method === "subtitle.split.apply"), "点应用后没有发出 subtitle.split.apply");
+      const ac = splitCalls.filter((c) => c.method === "subtitle.split.apply")[0];
+      assert.strictEqual(ac.params.project_id, "p_demo_1", "apply 少了 project_id：" + JSON.stringify(ac.params));
+      assert.strictEqual(ac.params.job_id, "j_parity_split", "apply 的 job_id 不对：" + String(ac.params.job_id));
+      await until(() => $("#view").querySelector("#sub-split").hidden === true, "应用后面板应该收起");
+    } finally {
+      WB.rpc = realRpcAp;
+    }
+  });
+
+  await check("字幕页：没有词级时间戳时先跳过，「本次按字数估算切分并重跑」带 allow_no_words=estimate", async () => {
+    const realRpcSp = WB.rpc;
+    const splitParams = [];
+    WB.rpc = function (method, params, opts) {
+      if (method === "subtitle.split") {
+        splitParams.push(params || {});
+        return Promise.resolve({ job: { id: "j_parity_split_run" } });
+      }
+      if (method === "job.get" && params && params.id === "j_parity_split_run") {
+        return Promise.resolve({ job: {
+          id: "j_parity_split_run", type: "subtitle.split", status: "succeeded", progress: 1,
+          result: { skipped: true, reason: "no_word_timestamps", segments: 0, before_count: 6, after_count: 6,
+            long_before: 3, long_after: 3, estimated_timestamps: false, samples: [], failed: [],
+            model: "stub-split-model", usage: null, warnings: [] }
+        } });
+      }
+      return realRpcSp.call(WB, method, params, opts);
+    };
+    try {
+      WB.router.go("library", {});
+      await tick(120);
+      WB.router.go("subtitles", { project: "p_demo_1" });
+      await tick(150);
+      const host0 = $("#view").querySelector("#sub-split");
+      assert.ok(host0, "字幕页没有 #sub-split 容器");
+      assert.strictEqual(host0.hidden, true, "还没点智能断句，断句面板不该展开");
+      const toolbarBtns = [...$("#view").querySelectorAll(".sub-toolbar button")];
+      const splitBtn = toolbarBtns.find((b) => b.textContent.trim() === "智能断句");
+      assert.ok(splitBtn, "工具栏没有「智能断句」，现有：" + toolbarBtns.map((b) => b.textContent.trim()).join(" / "));
+      splitBtn.click();
+      await until(() => splitParams.length >= 1, "点智能断句后没有发出 subtitle.split");
+      assert.strictEqual(splitParams[0].project_id, "p_demo_1", "split 少了 project_id：" + JSON.stringify(splitParams[0]));
+      assert.strictEqual(Object.prototype.hasOwnProperty.call(splitParams[0], "allow_no_words"), false, "首次断句应跟随设置，不该显式传 allow_no_words，实际：" + JSON.stringify(splitParams[0]));
+      await until(() => {
+        const h = $("#view") && $("#view").querySelector("#sub-split");
+        return Boolean(h) && h.hidden === false;
+      }, "断句没有给出任何面板");
+      const host1 = $("#view").querySelector("#sub-split");
+      const bodyText = host1.textContent || "";
+      assert.ok(bodyText.indexOf("这批字幕没有词级时间戳") >= 0, "跳过分支的正文不对：" + bodyText.slice(0, 240));
+      assert.ok(bodyText.indexOf("服务端原因：") >= 0, "跳过分支没有给出服务端原因：" + bodyText.slice(0, 240));
+      const estBtn = [...host1.querySelectorAll("button")].find((b) => b.textContent.trim() === "本次按字数估算切分并重跑");
+      assert.ok(estBtn, "跳过分支没有「本次按字数估算切分并重跑」，现有：" + [...host1.querySelectorAll("button")].map((b) => b.textContent.trim()).join(" / "));
+      estBtn.click();
+      await until(() => splitParams.length >= 2, "点估算重跑后没有再次发出 subtitle.split");
+      assert.strictEqual(splitParams[1].allow_no_words, "estimate", "估算重跑应该带 allow_no_words=estimate，实际：" + String(splitParams[1].allow_no_words));
+    } finally {
+      WB.rpc = realRpcSp;
+    }
+  });
+
+  await check("字幕页 mock：英文断句按词数判断，不按字符数切", async () => {
+    const started = await WB.rpc("subtitle.split", {
+      project_id: "p_demo_1", segment_ids: ["s1"], allow_no_words: "estimate"
+    });
+    const job = await WB.rpc("job.get", { id: started.job.id });
+    assert.strictEqual(job.result.long_before, 0, "5 个英文词不该超过 split_max_en=16：" + JSON.stringify(job.result));
+    assert.strictEqual(job.result.after_count, job.result.before_count, "短英文句不该被切分：" + JSON.stringify(job.result));
+  });
+
+  await check("字幕页 mock：断句默认跟随设置里的无词级时间戳开关", async () => {
+    const before = WB.mock.settings().subtitle.split_allow_no_words;
+    try {
+      await WB.rpc("app.settings.put", { values: { subtitle: { split_allow_no_words: true } } });
+      const started = await WB.rpc("subtitle.split", { project_id: "p_demo_1" });
+      const job = await WB.rpc("job.get", { id: started.job.id });
+      assert.strictEqual(job.result.skipped, false, "设置开着时不该跳过：" + JSON.stringify(job.result));
+      assert.strictEqual(job.result.estimated_timestamps, true, "设置开着时应该走按字数估算：" + JSON.stringify(job.result));
+    } finally {
+      await WB.rpc("app.settings.put", { values: { subtitle: { split_allow_no_words: before } } });
+    }
+  });
+
+  await check("字幕页：思考未被抑制的对象告警走黄色软条（callout--soft），不渲染成错误卡片", async () => {
+    // 本套件前面已经跑过 subtitle.translate，mock 的 TRANS 是模块级状态，
+    // subtitle.translation 会回 found:true，让面板走「上次译文草稿」分支（那里没有「开始翻译」）。
+    // 这里把草稿查询强制回空，才落在表单分支。
+    const realRpcSoft = WB.rpc;
+    WB.rpc = function (method, params, opts) {
+      if (method === "subtitle.translation") {
+        return Promise.resolve({ found: false, target: "", status: "", segments: [] });
+      }
+      return realRpcSoft.call(WB, method, params, opts);
+    };
+    try {
+      WB.router.go("library", {});
+      await tick(120);
+      WB.router.go("subtitles", { project: "p_demo_1" });
+      await tick(150);
+      const view = $("#view");
+      const transBtn = [...view.querySelectorAll(".sub-toolbar button")].find((b) => b.textContent.trim() === "AI 翻译");
+      assert.ok(transBtn, "工具栏没有「AI 翻译」");
+      transBtn.click();
+      const panel = view.querySelector("#sub-trans");
+      await until(
+        () => panel && panel.hidden === false && [...panel.querySelectorAll("button")].some((b) => b.textContent.trim() === "开始翻译"),
+        "翻译面板没渲染出表单（没有「开始翻译」）"
+      );
+      const start = [...panel.querySelectorAll("button")].find((b) => b.textContent.trim() === "开始翻译");
+      assert.ok(start, "翻译面板没有「开始翻译」");
+      start.click();
+      await until(() => {
+        const n = $("#view") && $("#view").querySelector("#sub-notice");
+        return Boolean(n) && Boolean(n.querySelector(".callout--soft"));
+      }, "翻译结束后没有出现黄色软条");
+      const notice = $("#view").querySelector("#sub-notice");
+      const soft = notice.querySelector(".callout--soft");
+      assert.ok(soft.className.indexOf("callout--warn") >= 0, "软条应该是警告色，实际 class：" + soft.className);
+      assert.ok(soft.className.indexOf("callout--error") < 0, "软条不该用错误样式：" + soft.className);
+      const softText = soft.textContent || "";
+      assert.ok(softText.indexOf("已要求关闭思考，但服务端仍统计到 ") >= 0, "软条没有解码出思考 token：" + softText);
+      assert.ok(softText.indexOf(" 个思考 token") >= 0, "软条缺思考 token 数：" + softText);
+      assert.ok(softText.indexOf("该端点可能不识别这个参数") >= 0, "软条缺后半句：" + softText);
+      assert.ok(softText.indexOf("没译出来") < 0, "普通字符串告警不该被塞进思考软条：" + softText);
+    } finally {
+      WB.rpc = realRpcSoft;
+    }
+  });
+
+  await check("字幕页：勾选反思精译后 subtitle.translate 带 mode=reflect，不勾是 standard", async () => {
+    // 同前一条：TRANS 是本套件前面留下的模块级状态，必须把草稿查询压成空才走表单分支。
+    const realRpcTr = WB.rpc;
+    const trCalls = [];
+    WB.rpc = function (method, params, opts) {
+      if (method === "subtitle.translation") {
+        return Promise.resolve({ found: false, target: "", status: "", segments: [] });
+      }
+      if (method === "subtitle.translate") trCalls.push(params || {});
+      return realRpcTr.call(WB, method, params, opts);
+    };
+    const openPanel = async () => {
+      WB.router.go("library", {});
+      await tick(120);
+      WB.router.go("subtitles", { project: "p_demo_1" });
+      await tick(150);
+      const v = $("#view");
+      const b = [...v.querySelectorAll(".sub-toolbar button")].find((x) => x.textContent.trim() === "AI 翻译");
+      assert.ok(b, "工具栏没有「AI 翻译」");
+      b.click();
+      const p = v.querySelector("#sub-trans");
+      await until(
+        () => p && p.hidden === false && Boolean(p.querySelector("#sub-trans-reflect")),
+        "翻译面板没渲染出表单（没有反思精译勾选框）"
+      );
+      return p;
+    };
+    try {
+      let panel = await openPanel();
+      const box = panel.querySelector("#sub-trans-reflect");
+      assert.ok(box, "翻译面板没有反思精译的勾选框");
+      assert.strictEqual(box.checked, false, "反思精译默认不该勾上");
+      let start = [...panel.querySelectorAll("button")].find((b) => b.textContent.trim() === "开始翻译");
+      assert.ok(start, "翻译面板没有「开始翻译」");
+      start.click();
+      await until(() => trCalls.length >= 1, "没发出 subtitle.translate");
+      assert.strictEqual(trCalls[0].mode, "standard", "不勾反思精译时 mode 应该是 standard，实际：" + String(trCalls[0].mode));
+      await tick(600);
+
+      panel = await openPanel();
+      const box2 = panel.querySelector("#sub-trans-reflect");
+      assert.ok(box2, "第二次打开翻译面板没有勾选框");
+      box2.checked = true;
+      box2.dispatchEvent(new dom.window.Event("change", { bubbles: true }));
+      await tick(60);
+      start = [...panel.querySelectorAll("button")].find((b) => b.textContent.trim() === "开始翻译");
+      start.click();
+      await until(() => trCalls.length >= 2, "勾选反思精译后没有再次发出 subtitle.translate");
+      assert.strictEqual(trCalls[1].mode, "reflect", "勾选反思精译后 mode 应该是 reflect，实际：" + String(trCalls[1].mode));
+    } finally {
+      WB.rpc = realRpcTr;
+      if (WB.pages.subtitles && WB.pages.subtitles.state) WB.pages.subtitles.state.transReflect = false;
+    }
+  });
+
+  await check("字幕导出：去除行尾标点默认不勾，勾上后 subtitle.export 带 strip_punctuation=true", async () => {
+    const realRpcEx = WB.rpc;
+    const exCalls = [];
+    WB.rpc = function (method, params, opts) {
+      if (method === "subtitle.export") exCalls.push(params || {});
+      return realRpcEx.call(WB, method, params, opts);
+    };
+    const openExport = async () => {
+      WB.router.go("library", {});
+      await tick(120);
+      WB.router.go("subtitles", { project: "p_demo_1" });
+      await tick(150);
+      const v = $("#view");
+      const b = [...v.querySelectorAll(".sub-toolbar button")].find((x) => x.textContent.trim() === "导出");
+      assert.ok(b, "工具栏没有「导出」");
+      b.click();
+      await tick(250);
+      const p = v.querySelector("#sub-export");
+      assert.ok(p && p.hidden === false, "导出面板没展开");
+      return p;
+    };
+    try {
+      let panel = await openExport();
+      const stripBox = panel.querySelector("#exp-strip-punct");
+      assert.ok(stripBox, "导出面板没有「导出时去除行尾逗号/句号」勾选框");
+      assert.strictEqual(stripBox.checked, false, "去除行尾标点默认不该勾上");
+      const labelText = [...panel.querySelectorAll("label")].map((l) => l.textContent.trim()).join(" | ");
+      assert.ok(labelText.indexOf("导出时去除行尾逗号/句号") >= 0, "勾选框旁边没有说明文字：" + labelText);
+      let start = panel.querySelector("#exp-start");
+      assert.ok(start, "导出面板没有「开始导出」");
+      start.click();
+      await until(() => exCalls.length >= 1, "点开始导出后没有发出 subtitle.export");
+      assert.strictEqual(exCalls[0].strip_punctuation, false, "默认应该带 strip_punctuation=false，实际：" + String(exCalls[0].strip_punctuation));
+      await tick(600);
+
+      panel = await openExport();
+      const stripBox2 = panel.querySelector("#exp-strip-punct");
+      assert.ok(stripBox2, "第二次打开导出面板没有勾选框");
+      stripBox2.checked = true;
+      stripBox2.dispatchEvent(new dom.window.Event("change", { bubbles: true }));
+      await tick(60);
+      start = panel.querySelector("#exp-start");
+      start.click();
+      await until(() => exCalls.length >= 2, "勾上标点后没有再次发出 subtitle.export");
+      assert.strictEqual(exCalls[1].strip_punctuation, true, "勾上后应该带 strip_punctuation=true，实际：" + String(exCalls[1].strip_punctuation));
+    } finally {
+      WB.rpc = realRpcEx;
+      if (WB.pages.subtitles && WB.pages.subtitles.state) WB.pages.subtitles.state.expStripPunct = false;
+    }
+  });
+
+  await check("测试连接：三种回报分支（思考兜底 / 正常 / 没配置）在卡片上都读得出来", async () => {
+    WB.router.go("settings", { section: "llm" });
+    await tick(200);
+    const body = window.document.querySelector("#settings-body");
+    const card = body.querySelector(".provider-card");
+    assert.ok(card, "没有服务商卡片");
+    const rowNode = [...card.querySelectorAll(".row")].find((r) => [...r.querySelectorAll("button")].some((b) => b.textContent.trim() === "测试连接"));
+    assert.ok(rowNode, "卡片里没有「测试连接」那一行");
+    const notes = rowNode.nextElementSibling;
+    assert.ok(notes && String(notes.className).indexOf("field__help") >= 0, "测试连接下面没有回报说明位：" + (notes ? notes.className : "null"));
+    const probeBtn = [...rowNode.querySelectorAll("button")].find((b) => b.textContent.trim() === "测试连接");
+    assert.ok(probeBtn, "没有「测试连接」按钮");
+    const thinkingMessage = "这家服务商没有关思考的开关，只能限制思考预算，本次思考占用 412 tokens";
+    const seq = [
+      { kind: "ok", data: {
+        ok: true, model: "local-model", base_url: "http://127.0.0.1:8000/v1", provider: "local",
+        latency_ms: 218, reply: "OK", reasoning_tokens: 412, thinking_protocol: "reasoning_budget",
+        thinking_fallback: true,
+        thinking_warning: { code: "THINKING_NOT_SUPPRESSED", reasoning_tokens: 412, message: thinkingMessage },
+        warning: "思考会占用输出预算，长任务建议调大 max_tokens 或换一家服务商"
+      } },
+      { kind: "ok", data: {
+        ok: true, model: "deepseek-chat", base_url: "https://api.deepseek.com/v1", provider: "deepseek",
+        latency_ms: 190, reply: "OK", reasoning_tokens: 0, thinking_protocol: "enable_thinking",
+        thinking_fallback: false, thinking_warning: null, warning: ""
+      } },
+      { kind: "err", thinking_warning: null }
+    ];
+    const realRpcL = WB.rpc;
+    WB.rpc = function (method, params, opts) {
+      if (method === "llm.test") {
+        const step = seq.shift();
+        if (!step || step.kind === "ok") return Promise.resolve(step ? step.data : {});
+        const err = new Error("这家还没填完地址 / 密钥 / 模型");
+        err.code = "LLM_NOT_CONFIGURED";
+        return Promise.reject(err);
+      }
+      return realRpcL.call(WB, method, params, opts);
+    };
+    const rowText = () => [...rowNode.querySelectorAll("span")].map((s) => s.textContent).join(" | ");
+    try {
+      probeBtn.click();
+      await until(() => notes.textContent.indexOf("只能限制思考预算") >= 0, "思考兜底那一路没有把 thinking_warning.message 写出来");
+      const t1 = notes.textContent || "";
+      assert.ok(t1.indexOf(thinkingMessage) >= 0, "缺 thinking_warning.message 原文：" + t1);
+      assert.ok(t1.indexOf("思考 token：412") >= 0, "缺「思考 token：412」这一句：" + t1);
+      assert.ok(t1.indexOf("[object Object]") < 0, "thinking_warning 对象被拼成了 [object Object]：" + t1);
+      assert.ok(t1.indexOf("max_tokens") >= 0, "缺普通 warning 那一句：" + t1);
+      assert.notStrictEqual(notes.style.display, "none", "有告警时说明位应该显示出来");
+      assert.ok(rowText().indexOf("连上了") >= 0, "成功那一路没有回「连上了」：" + rowText());
+      await tick(150);
+
+      probeBtn.click();
+      await until(() => notes.style.display === "none", "正常那一路说明位应该收起来");
+      assert.strictEqual((notes.textContent || "").trim(), "", "正常那一路不该有告警文字：" + notes.textContent);
+      assert.ok(rowText().indexOf("连上了") >= 0, "正常那一路没有回「连上了」：" + rowText());
+      await tick(150);
+
+      probeBtn.click();
+      await until(() => rowText().indexOf("这家还没填完地址") >= 0, "没配置那一路没有给出可操作的提示");
+      assert.ok((notes.textContent || "").indexOf("reasoning_budget") < 0, "没配置时不该还留着上一次的告警：" + notes.textContent);
+    } finally {
+      WB.rpc = realRpcL;
+    }
+  });
+
+  await check("设置页：llm.tasks.split 下拉可保存为指定模型", async () => {
+    WB.router.go("settings", { section: "llm" });
+    await tick(200);
+    const body = window.document.querySelector("#settings-body");
+    assert.ok(body, "设置页没有 #settings-body");
+    const taskmap = body.querySelector(".taskmap");
+    assert.ok(taskmap, "设置页没有任务模型表");
+    const row = [...taskmap.querySelectorAll(".taskmap__row")].find((r) => {
+      const label = r.querySelector(".taskmap__label");
+      return label && label.textContent.trim() === "智能断句（留空跟随字幕优化）";
+    });
+    assert.ok(row, "任务模型表里没有「智能断句（留空跟随字幕优化）」这一行，现有：" +
+      [...taskmap.querySelectorAll(".taskmap__label")].map((n) => n.textContent.trim()).join(" / "));
+    const sel = row.querySelector("select");
+    assert.ok(sel, "智能断句这一行没有下拉框");
+    const values = [...sel.querySelectorAll("option")].map((o) => o.value).filter(Boolean);
+    assert.ok(values.length > 0, "智能断句下拉里没有可选的服务商/模型");
+    const wanted = values.indexOf("deepseek/deepseek-chat") >= 0 ? "deepseek/deepseek-chat" : values[0];
+    const original = WB.mock.settings().llm.tasks.split || "";
+    const saveBtn = [...body.querySelectorAll(".settings__bar button")].find((b) => b.textContent.trim() === "保存");
+    assert.ok(saveBtn, "设置页没有保存按钮");
+    sel.value = wanted;
+    sel.dispatchEvent(new dom.window.Event("change", { bubbles: true }));
+    await tick(40);
+    assert.strictEqual(saveBtn.disabled, false, "改了任务模型后保存按钮应该可用");
+    saveBtn.click();
+    await until(() => saveBtn.textContent.trim() === "保存" && saveBtn.disabled === true, "保存没有完成");
+    assert.strictEqual(WB.mock.settings().llm.tasks.split, wanted, "保存后 llm.tasks.split 没写进设置");
+    // 还原，避免把模块级 mock 设置带给后面的用例
+    sel.value = original;
+    sel.dispatchEvent(new dom.window.Event("change", { bubbles: true }));
+    await tick(40);
+    saveBtn.click();
+    await until(() => saveBtn.textContent.trim() === "保存" && saveBtn.disabled === true, "第二次保存没有完成");
+    assert.strictEqual(WB.mock.settings().llm.tasks.split, original, "还原 llm.tasks.split 失败");
+  });
+
+  await check("字幕页：优化与翻译的「补充术语/背景」都通过 extra_context 透传", async () => {
+    const realRpc = WB.rpc;
+    const optCalls = [];
+    const transCalls = [];
+    WB.rpc = function (method, params, opts) {
+      if (method === "subtitle.optimize") optCalls.push(params || {});
+      if (method === "subtitle.translate") transCalls.push(params || {});
+      if (method === "subtitle.translation") {
+        return Promise.resolve({ found: false, target: "", status: "", segments: [] });
+      }
+      return realRpc.call(WB, method, params, opts);
+    };
+    const openSubtitles = async () => {
+      WB.router.go("library", {});
+      await tick(120);
+      WB.router.go("subtitles", { project: "p_demo_1" });
+      await tick(150);
+    };
+    const clickToolbar = (text) => {
+      const btn = [...$("#view").querySelectorAll(".sub-toolbar button")]
+        .find((b) => b.textContent.trim() === text);
+      assert.ok(btn, "工具栏没有「" + text + "」");
+      btn.click();
+      return btn;
+    };
+    try {
+      // 优化路径：mock 跑完一轮优化后落在预览态，点「收起明细」回到摘要态才看得到「补充术语/背景」。
+      await openSubtitles();
+      WB.pages.subtitles.state.optExtra = "";
+      clickToolbar("AI 优化");
+      const optHost = $("#view").querySelector("#sub-opt");
+      await until(() => {
+        if (!optHost || optHost.hidden !== false) return false;
+        return Boolean(optHost.querySelector("#sub-opt-extra") || optHost.querySelector("#sub-opt-collapse"));
+      }, "AI 优化没有渲染出面板");
+      const collapse = optHost.querySelector("#sub-opt-collapse");
+      if (collapse) {
+        collapse.click();
+        await until(() => Boolean(optHost.querySelector("#sub-opt-extra")), "收起明细后没有回到摘要态");
+      }
+      const optDetails = optHost.querySelector("details.sub-opt__details");
+      assert.ok(optDetails, "优化摘要面板没有「补充术语/背景」折叠块");
+      assert.strictEqual(optDetails.querySelector("summary").textContent.trim(), "补充术语/背景（仅本次生效）",
+        "优化面板的折叠块标题不对：" + optDetails.querySelector("summary").textContent);
+      optDetails.open = true;
+      const optArea = optHost.querySelector("#sub-opt-extra");
+      assert.ok(optArea, "优化面板没有 #sub-opt-extra 输入框");
+      optArea.value = "术语X=译名X";
+      optArea.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+      await tick(30);
+      const rerun = optHost.querySelector("#sub-opt-rerun");
+      assert.ok(rerun, "优化摘要面板没有「重新优化」");
+      rerun.click();
+      await until(() => optCalls.length >= 2, "点「重新优化」后没有再次发出 subtitle.optimize");
+      assert.strictEqual(optCalls[optCalls.length - 1].extra_context, "术语X=译名X",
+        "优化没有把 extra_context 透传：" + String(optCalls[optCalls.length - 1].extra_context));
+      await tick(200);
+
+      // 翻译路径：subtitle.translation 强制回空，面板才落在表单分支（带「开始翻译」）。
+      await openSubtitles();
+      WB.pages.subtitles.state.transExtra = "";
+      clickToolbar("AI 翻译");
+      const transHost = $("#view").querySelector("#sub-trans");
+      await until(() => transHost && transHost.hidden === false && Boolean(transHost.querySelector("#sub-trans-extra")),
+        "翻译面板没有渲染出「补充术语/背景」");
+      const transDetails = transHost.querySelector("details.sub-opt__details");
+      assert.ok(transDetails, "翻译面板没有「补充术语/背景」折叠块");
+      assert.strictEqual(transDetails.querySelector("summary").textContent.trim(), "补充术语/背景（仅本次生效）",
+        "翻译面板的折叠块标题不对：" + transDetails.querySelector("summary").textContent);
+      transDetails.open = true;
+      const transArea = transHost.querySelector("#sub-trans-extra");
+      transArea.value = "背景Y";
+      transArea.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+      await tick(30);
+      const startTrans = [...transHost.querySelectorAll("button")].find((b) => b.textContent.trim() === "开始翻译");
+      assert.ok(startTrans, "翻译面板没有「开始翻译」");
+      startTrans.click();
+      await until(() => transCalls.length >= 1, "点「开始翻译」后没有发出 subtitle.translate");
+      assert.strictEqual(transCalls[0].extra_context, "背景Y",
+        "翻译没有把 extra_context 透传：" + String(transCalls[0].extra_context));
+    } finally {
+      WB.rpc = realRpc;
+      if (WB.pages.subtitles && WB.pages.subtitles.state) {
+        WB.pages.subtitles.state.optExtra = "";
+        WB.pages.subtitles.state.transExtra = "";
+      }
+    }
+  });
+
+  await check("字幕页：优化失败批给「仅重跑失败批（2 批）」并带 retry_job_id", async () => {
+    const realRpc = WB.rpc;
+    const optCalls = [];
+    WB.rpc = function (method, params, opts) {
+      if (method === "subtitle.optimize") optCalls.push(params || {});
+      if (method === "subtitle.get") {
+        return Promise.resolve(realRpc.call(WB, method, params, opts)).then(function (data) {
+          if (data && typeof data === "object") {
+            data.pending_optimize = {
+              job_id: "j_parity_opt_failed",
+              model: "deepseek-chat",
+              changed: 6,
+              applicable: 4,
+              stale: 0,
+              failed: [
+                { code: "LLM_TIMEOUT", message: "第 2 批超时", detail: "请求超过 120s" },
+                { code: "BAD_JSON", message: "第 5 批返回坏 JSON", detail: "unexpected token" }
+              ],
+              failed_count: 2,
+              finished_at: "2026-11-20T10:00:00"
+            };
+          }
+          return data;
+        });
+      }
+      return realRpc.call(WB, method, params, opts);
+    };
+    try {
+      WB.router.go("subtitles", { project: "p_demo_1" });
+      const host = $("#view").querySelector("#sub-opt");
+      await until(() => Boolean(host.querySelector("#sub-opt-retry-failed")), "优化摘要里没有「仅重跑失败批」按钮");
+      const retry = host.querySelector("#sub-opt-retry-failed");
+      assert.ok(retry.textContent.indexOf("仅重跑失败批（2 批）") >= 0, "按钮文案不对：" + retry.textContent);
+      retry.click();
+      await until(() => optCalls.length >= 1, "点「仅重跑失败批」后没有发出 subtitle.optimize");
+      assert.strictEqual(optCalls[0].retry_job_id, "j_parity_opt_failed",
+        "没有带上 retry_job_id：" + String(optCalls[0].retry_job_id));
+    } finally {
+      WB.rpc = realRpc;
     }
   });
 

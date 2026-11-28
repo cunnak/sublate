@@ -58,6 +58,16 @@ SHOT_DIRS: dict[str, str] = {
     "newtask-modes-steps": "newtask-modes",
     "newtask-modes-merge": "newtask-modes",
     "publish-local-video": "publish-video",
+    # 字幕 AI（v0.4.0 阶段 3 / Wave 3B）：2 个皮肤 × 2 个视口各拍一遍，
+    # 平铺会因同名只差 skin 前缀而互相盖掉，所以按 <out>/subtitle-ai-v2/<skin>-<WxH>/ 分目录。
+    "settings-provider-local": "subtitle-ai-v2",
+    "settings-taskmap-split": "subtitle-ai-v2",
+    "settings-subtitle-ai": "subtitle-ai-v2",
+    "subtitle-split-skip": "subtitle-ai-v2",
+    "subtitle-split-result": "subtitle-ai-v2",
+    "subtitle-extra-reflect": "subtitle-ai-v2",
+    "subtitle-export-strip": "subtitle-ai-v2",
+    "subtitle-thinking-warning": "subtitle-ai-v2",
 }
 
 SHOTS: list[tuple[str, str, str]] = [
@@ -930,6 +940,252 @@ SHOTS: list[tuple[str, str, str]] = [
           );
           if (!rows) throw new Error('待合并片段清单渲染行数不足 2 条');
           await sleep(250);
+        })()
+        """,
+    ),
+    # ================= 字幕 AI 截图组（v0.4.0 阶段 3 · Wave 3B）=================
+    # 8 张都落在 build/shots/subtitle-ai-v2/<skin>-<WxH>/（见 SHOT_DIRS）。
+    # 每个动作都自带断言：选择器/面板没出来就抛错，不许静默截一张空白图交差。
+    (
+        # 服务商卡片：运行时档位切到「本地」，并展开该卡的高级折叠区（本地档提示要露出来）
+        "settings-provider-local",
+        "#/settings?section=llm",
+        """
+        (async () => {
+          await new Promise(r => setTimeout(r, 500));
+          const card = document.querySelector('.provider-card');
+          if (!card) throw new Error('没有找到第一张服务商卡片');
+          const sel = [...card.querySelectorAll('select')]
+            .find(s => [...s.options].some(o => o.value === 'local'));
+          if (!sel) throw new Error('第一张服务商卡没有「运行时档位」下拉框');
+          sel.value = 'local';
+          sel.dispatchEvent(new Event('change', { bubbles: true }));
+          const adv = card.querySelector('details.adv');
+          if (adv) {
+            adv.open = true;
+            adv.dispatchEvent(new Event('toggle', { bubbles: true }));
+          }
+          await new Promise(r => setTimeout(r, 300));
+          card.scrollIntoView({ block: 'start' });
+          await new Promise(r => setTimeout(r, 250));
+        })()
+        """,
+    ),
+    (
+        # 任务模型映射：展开「上下文与长素材」，把「智能断句（留空跟随字幕优化）」那一行滚进视野
+        "settings-taskmap-split",
+        "#/settings?section=llm",
+        """
+        (async () => {
+          await new Promise(r => setTimeout(r, 500));
+          const advs = [...document.querySelectorAll('#settings-body details.adv')];
+          const adv = advs.find(d => {
+            const s = d.querySelector('summary');
+            return s && s.textContent.indexOf('上下文与长素材') >= 0;
+          });
+          if (!adv) throw new Error('没有找到「上下文与长素材」折叠区');
+          adv.open = true;
+          adv.dispatchEvent(new Event('toggle', { bubbles: true }));
+          await new Promise(r => setTimeout(r, 300));
+          const row = [...adv.querySelectorAll('.taskmap__row')]
+            .find(x => x.textContent.indexOf('智能断句（留空跟随字幕优化）') >= 0);
+          if (!row) throw new Error('没有找到「智能断句（留空跟随字幕优化）」任务行');
+          row.scrollIntoView({ block: 'center' });
+          await new Promise(r => setTimeout(r, 250));
+        })()
+        """,
+    ),
+    (
+        # 字幕设置：滚到底，字幕 AI 配置（断句上限 / 无词级时间戳）与「翻译 / 优化缓存」行都要在画面里
+        "settings-subtitle-ai",
+        "#/settings?section=subtitle",
+        """
+        (async () => {
+          await new Promise(r => setTimeout(r, 500));
+          window.scrollTo(0, document.body.scrollHeight);
+          await new Promise(r => setTimeout(r, 150));
+          const rows = [...document.querySelectorAll('#settings-body .settings__row')];
+          const last = rows[rows.length - 1];
+          if (last) last.scrollIntoView({ block: 'center' });
+          await new Promise(r => setTimeout(r, 250));
+        })()
+        """,
+    ),
+    (
+        # 智能断句：无词级时间戳时先给跳过说明（断言 #sub-split 真的展开，不是空白）
+        "subtitle-split-skip",
+        "#/subtitles?project=p_demo_1",
+        """
+        (async () => {
+          await new Promise(r => setTimeout(r, 700));
+          const btn = [...document.querySelectorAll('.sub-toolbar button')]
+            .find(b => b.textContent.trim() === '智能断句');
+          if (!btn) throw new Error('工具栏没有「智能断句」按钮');
+          btn.click();
+          await new Promise(r => setTimeout(r, 800));
+          const host = document.querySelector('#sub-split');
+          if (!host || host.hidden) throw new Error('点击智能断句后 #sub-split 没有出现');
+          if (host.querySelector('.callout--warn')) {
+            // 跳过说明必须带「这次没改字幕」与「按字数估算重跑」的出口
+            const text = host.textContent || '';
+            if (text.indexOf('没有词级时间戳') < 0) {
+              throw new Error('#sub-split 展开了但不是我预期的跳过说明：' + text.slice(0, 160));
+            }
+          }
+        })()
+        """,
+    ),
+    (
+        # 智能断句：点「本次按字数估算切分并重跑」，等 mock 任务轮询完成，显示统计与样例
+        "subtitle-split-result",
+        "#/subtitles?project=p_demo_1",
+        """
+        (async () => {
+          const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+          const waitFor = async (fn, ms) => {
+            const end = Date.now() + (ms || 3000);
+            while (Date.now() < end) {
+              const v = fn();
+              if (v) return v;
+              await sleep(80);
+            }
+            return null;
+          };
+          await sleep(700);
+          const btn = [...document.querySelectorAll('.sub-toolbar button')]
+            .find(b => b.textContent.trim() === '智能断句');
+          if (!btn) throw new Error('工具栏没有「智能断句」按钮');
+          btn.click();
+          await sleep(800);
+          const estimate = await waitFor(() => {
+            const b = [...document.querySelectorAll('#sub-split button')]
+              .find(x => x.textContent.indexOf('本次按字数估算切分并重跑') >= 0);
+            return b || null;
+          }, 2500);
+          if (!estimate) throw new Error('没有出现「本次按字数估算切分并重跑」按钮');
+          estimate.click();
+          await sleep(1200);
+          const host = await waitFor(() => {
+            const h = document.querySelector('#sub-split');
+            if (!h || h.hidden) return null;
+            const note = h.querySelector('#sub-split-note');
+            return note && note.textContent.indexOf('→') >= 0 ? h : null;
+          }, 3000);
+          if (!host) throw new Error('估算重跑后 #sub-split 没有显示统计');
+          if (!host.querySelector('.sub-opt__row')) {
+            throw new Error('估算重跑后 #sub-split 没有显示样例行');
+          }
+        })()
+        """,
+    ),
+    (
+        # 翻译面板：展开「补充术语/背景」、填术语、勾反思精译，再滚到面板
+        "subtitle-extra-reflect",
+        "#/subtitles?project=p_demo_1",
+        """
+        (async () => {
+          const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+          const waitFor = async (fn, ms) => {
+            const end = Date.now() + (ms || 3000);
+            while (Date.now() < end) {
+              const v = fn();
+              if (v) return v;
+              await sleep(80);
+            }
+            return null;
+          };
+          await sleep(700);
+          const btn = [...document.querySelectorAll('.sub-toolbar button')]
+            .find(b => b.textContent.trim() === 'AI 翻译');
+          if (!btn) throw new Error('工具栏没有「AI 翻译」按钮');
+          btn.click();
+          const host = await waitFor(() => {
+            const h = document.getElementById('sub-trans');
+            return h && !h.hidden && h.querySelector('#sub-trans-extra') ? h : null;
+          }, 3000);
+          if (!host) throw new Error('翻译面板没有渲染出 #sub-trans-extra');
+          const details = host.querySelector('details.sub-opt__details');
+          if (!details) throw new Error('翻译面板没有「补充术语/背景」折叠块');
+          details.open = true;
+          await sleep(150);
+          const area = document.getElementById('sub-trans-extra');
+          if (!area) throw new Error('没有找到 #sub-trans-extra');
+          area.value = '术语：Transformer=变换器';
+          area.dispatchEvent(new Event('input', { bubbles: true }));
+          const reflect = document.getElementById('sub-trans-reflect');
+          if (!reflect) throw new Error('没有找到 #sub-trans-reflect');
+          if (!reflect.checked) {
+            reflect.checked = true;
+            reflect.dispatchEvent(new Event('change', { bubbles: true }));
+          }
+          await sleep(250);
+          // 面板比 720 高的视口还高：滚到反思精译这一行，保证勾选状态和术语输入框同屏可见。
+          const focusRow = reflect.closest('label') || reflect;
+          focusRow.scrollIntoView({ block: 'center' });
+          await sleep(300);
+        })()
+        """,
+    ),
+    (
+        # 导出面板：勾「导出时去除行尾标点」，出片方式保持「只出字幕文件」（none）
+        "subtitle-export-strip",
+        "#/subtitles?project=p_demo_1",
+        """
+        (async () => {
+          const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+          const waitFor = async (fn, ms) => {
+            const end = Date.now() + (ms || 3000);
+            while (Date.now() < end) {
+              const v = fn();
+              if (v) return v;
+              await sleep(80);
+            }
+            return null;
+          };
+          await sleep(700);
+          const btn = [...document.querySelectorAll('.sub-toolbar button')]
+            .find(b => b.textContent.trim() === '导出');
+          if (!btn) throw new Error('工具栏没有「导出」按钮');
+          btn.click();
+          const host = await waitFor(() => {
+            const h = document.getElementById('sub-export');
+            return h && !h.hidden && h.querySelector('#exp-strip-punct') ? h : null;
+          }, 3000);
+          if (!host) throw new Error('导出面板没有渲染出 #exp-strip-punct');
+          const strip = document.getElementById('exp-strip-punct');
+          strip.checked = true;
+          strip.dispatchEvent(new Event('change', { bubbles: true }));
+          const mode = document.getElementById('exp-mode');
+          if (mode) {
+            mode.value = 'none';
+            mode.dispatchEvent(new Event('change', { bubbles: true }));
+          }
+          await sleep(250);
+          host.scrollIntoView({ block: 'center' });
+          await sleep(300);
+        })()
+        """,
+    ),
+    (
+        # AI 优化：等 mock 优化任务完成，回填 warnings，断言黄色软告警条真的出现
+        "subtitle-thinking-warning",
+        "#/subtitles?project=p_demo_1",
+        """
+        (async () => {
+          await new Promise(r => setTimeout(r, 700));
+          const btn = [...document.querySelectorAll('.sub-toolbar button')]
+            .find(b => b.textContent.trim() === 'AI 优化');
+          if (!btn) throw new Error('工具栏没有「AI 优化」按钮');
+          btn.click();
+          await new Promise(r => setTimeout(r, 1500));
+          const notice = document.querySelector('#sub-notice .callout--warn');
+          if (!notice) throw new Error('AI 优化完成后 #sub-notice 没有出现 .callout--warn 软告警条');
+          const text = notice.textContent || '';
+          if (text.indexOf('思考') < 0) {
+            throw new Error('黄色提示不是思考 token 告警：' + text.slice(0, 160));
+          }
+          notice.scrollIntoView({ block: 'center' });
+          await new Promise(r => setTimeout(r, 250));
         })()
         """,
     ),

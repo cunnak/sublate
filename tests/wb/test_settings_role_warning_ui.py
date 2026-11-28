@@ -125,11 +125,19 @@ N3（来源行不溢出）。静态那几条（角色清单、settings.js 复制
   `require_collapsed`；reject 那条的析取空断言（`count()==0 or not is_visible()`，
   本仓库第三次犯）拆成单一语义。
 
-已知事实（lead 与 vendor 复核）：全仓**只有一个** `<details class="adv">`
-（`settings.js:1194`），所以「取错 `.adv__body`」这个坑在本页不存在（探针在别的页面踩过）；
-开关控件是 `<button class="switch" role="switch" aria-checked>`（`settings.js:1356-1367`），
-**没有 input**，要读状态只能读 `aria-checked`。带 `pw_` 的三张截图是**每次跑都被覆盖**的过程图，
-别当证据图；要留存的证据用 `wb_settings_role_t20_*.png`。
+已知事实（本轮现读 `settings.js` 更正）：设置页上现在有**两个以上** `<details class="adv">`，
+顺序是**先服务商卡片、后分组**——`renderProviders` 给每张卡片各嵌一个「高级」折叠块
+（`advancedBlock()`），之后 `showSection` 才 append `renderAdvanced(...)` 那个「上下文与长素材」
+折叠块。所以「取错 `.adv` / `.adv__body`」**在本页是真陷阱**，不是别的页面的历史坑：
+裸 `querySelector("details.adv")`、`querySelector(".adv__body")`、`.first` 命中的是
+**第一张服务商卡片里那个收起的「高级」**，内容盒高恒为 0，N2 会以
+「展开态内容盒高度为 0」红掉，而现场看着像产品把字段裁了。两种正确取法：
+① 按标题过滤（本文件的 `adv_group()`，`details.adv` 里 `.adv__title` 文本等于
+「上下文与长素材」的那一个）；② 在页内 `evaluate` 里从行往上走
+`el.closest('details.adv')` 再取它自己的 `.adv__body`。
+开关控件是 `<button class="switch" role="switch" aria-checked>`（两处：通用 `switchRow` 与
+服务商卡片各自的开关），**没有 input**，要读状态只能读 `aria-checked`。带 `pw_` 的三张截图是
+**每次跑都被覆盖**的过程图，别当证据图；要留存的证据用 `wb_settings_role_t20_*.png`。
 
 ## 牙齿配方（task-20 三个变体，都跑在 Temp 副本上，产品文件一个字节不动）
 
@@ -1065,7 +1073,10 @@ def test_collapsed_group_is_really_hidden_not_just_painted(browser, web_base_url
     try:
         apply_skin(page, skin)
         require_collapsed(page, "N1 测的就是收起态")
-        body = _box(page.locator("details.adv .adv__body").first)
+        # 内容盒必须取「上下文与长素材」这一组自己的：settings.js 现在有两个
+        # details.adv（每张服务商卡里的「高级」+ 这个），裸 .first 拿到的是第一张卡的
+        # 「高级」，它同样是收起的 ⇒ 这条会绿着却什么都没守。
+        body = _box(adv_group(page).locator(".adv__body").first)
         assert body["display"] == "none", (
             f"收起态内容盒的 computed display 必须是 none，实得 {body['display']!r}——"
             "只要它不是 none，内容就会被绘制出来却不计入滚动高度"
@@ -1130,7 +1141,20 @@ def test_expanded_group_reaches_the_switch_and_the_line_by_scrolling(browser, we
             g = target.evaluate(
                 """el => {
                      const r = el.getBoundingClientRect();
-                     const body = document.querySelector('.adv__body');
+                     // 内容盒必须取**这一行自己所在的那个**折叠组：settings.js 现在有两个
+                     // details.adv（每张服务商卡里的「高级」+ 这里的「上下文与长素材」），
+                     // 裸 querySelector('.adv__body') 会拿到 DOM 里第一个、也就是收起的
+                     // 「高级」，bodyHeight 恒为 0 —— 那是探针取错元素，不是组被裁掉。
+                     const group = el.closest('details.adv');
+                     const body = group && group.querySelector('.adv__body');
+                     if (!body) {
+                       // 找不到自己那一组就按「全 0」返回，让下面几条断言用原本的文案报错，
+                       // 不要抛 KeyError 把判据变成一次崩溃。
+                       return {top: 0, bottom: 0, height: 0, bodyTop: 0, bodyBottom: 0,
+                               bodyHeight: 0, bodyDisplay: 'none', bodyMaxHeight: 'none',
+                               bodyOverflow: 'visible', pageTop: 0, pageBottom: 0,
+                               scrollHeight: 0, clientHeight: 0};
+                     }
                      const br = body.getBoundingClientRect();
                      const p = document.querySelector('.page');
                      const pr = p.getBoundingClientRect();

@@ -245,6 +245,7 @@
     "transcribe": "语音转录",
     "transcribe.run": "语音转录",
     "subtitle.optimize": "字幕优化",
+    "subtitle.split": "智能断句",
     "subtitle.translate": "字幕翻译",
     "subtitle.export": "字幕导出",
     "summary.run": "内容总结",
