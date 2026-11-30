@@ -68,7 +68,51 @@ SHOT_DIRS: dict[str, str] = {
     "subtitle-extra-reflect": "subtitle-ai-v2",
     "subtitle-export-strip": "subtitle-ai-v2",
     "subtitle-thinking-warning": "subtitle-ai-v2",
+    "task-list-collapsed": "task-list",
+    "task-list-single-expanded": "task-list",
+    "task-list-multi-expanded": "task-list",
+    "task-list-waiting-merge": "task-list",
 }
+
+
+def _task_center_prelude() -> str:
+    """任务中心折叠栏截图共用的前置动作：开弹窗、等卡片、验窄窗无横向滚动。"""
+    return """
+          const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+          const waitFor = async (fn, ms) => {
+            const end = Date.now() + (ms || 6000);
+            while (Date.now() < end) {
+              const v = fn();
+              if (v) return v;
+              await sleep(80);
+            }
+            return null;
+          };
+          const fail = (msg) => { throw new Error(msg); };
+          const assertNoHScroll = (label) => {
+            const root = document.documentElement;
+            if (root.scrollWidth > root.clientWidth + 1) {
+              fail(label + '：整页出现横向滚动 ' + root.scrollWidth + ' > ' + root.clientWidth);
+            }
+            const body = document.querySelector('.modal .modal__body');
+            if (body && body.scrollWidth > body.clientWidth + 1) {
+              fail(label + '：任务中心弹窗出现横向滚动 ' + body.scrollWidth + ' > ' + body.clientWidth);
+            }
+          };
+          await sleep(400);
+          const open = document.getElementById('status-jobs');
+          if (!open) fail('状态条上没有任务中心入口');
+          open.click();
+          if (!(await waitFor(() => document.querySelector('.jobs-chips')))) fail('任务中心没有渲染分类 Chips');
+          if (!(await waitFor(() => document.querySelector('.jobs-list .card')))) fail('任务中心没有渲染任务卡片');
+          assertNoHScroll('打开任务中心后');
+    """
+
+
+def task_center_action(body: str) -> str:
+    """把任务中心前置与场景动作拼成一个浏览器里执行的 async IIFE。"""
+    return "(async () => {" + _task_center_prelude() + body + "\n        })()"
+
 
 SHOTS: list[tuple[str, str, str]] = [
     ("library", "#/library", ""),
@@ -850,6 +894,101 @@ SHOTS: list[tuple[str, str, str]] = [
           await sleep(250);
         })()
         """,
+    ),
+    # —— 任务中心自动化折叠栏三态 + 待合并态（Stage 3 / 任务中心折叠栏验收）——
+    # 四张图都在 2 个皮肤 × 2 个视口下各拍一遍，落到 build/shots/task-list/<skin>-<WxH>/。
+    # 每张图自己断言目标状态真的成立（抽屉收起/展开、分组数、待合并按钮），
+    # 顺带量 1100 窄窗下整页与弹窗都无横向滚动；任何一条不成立直接抛错，不留假图。
+    (
+        "task-list-collapsed",
+        "#/library",
+        task_center_action(
+            """
+          const single = document.querySelector('[data-job-id="j_pipe_single"]');
+          if (!single) fail('没有单集自动化父卡 j_pipe_single');
+          const drawer = single.querySelector('.jobs-pipe__drawer');
+          if (!drawer || !drawer.hidden) fail('默认收起态不成立：抽屉没有隐藏');
+          const meta = single.querySelector('.jobs-pipe__meta');
+          if (!meta || meta.textContent.indexOf('第 2/3 步') < 0) {
+            fail('摘要副行文案不对：' + (meta && meta.textContent));
+          }
+          single.scrollIntoView({ block: 'start' });
+          await sleep(250);
+          assertNoHScroll('默认收起态');
+            """
+        ),
+    ),
+    (
+        "task-list-single-expanded",
+        "#/library",
+        task_center_action(
+            """
+          const single = document.querySelector('[data-job-id="j_pipe_single"]');
+          if (!single) fail('没有单集自动化父卡 j_pipe_single');
+          const toggle = single.querySelector('.jobs-pipe__toggle');
+          if (!toggle) fail('单集父卡没有展开按钮');
+          toggle.click();
+          const drawer = await waitFor(() => {
+            const d = document.querySelector('[data-job-id="j_pipe_single"] .jobs-pipe__drawer');
+            return d && !d.hidden && d.querySelectorAll('.jobs-pipe__step').length >= 3 ? d : null;
+          });
+          if (!drawer) fail('单集展开后没有渲染 3 个步骤');
+          if (drawer.querySelectorAll('.card').length) fail('折叠抽屉里出现了 .card');
+          single.scrollIntoView({ block: 'start' });
+          await sleep(250);
+          assertNoHScroll('单集展开态');
+            """
+        ),
+    ),
+    (
+        "task-list-multi-expanded",
+        "#/library",
+        task_center_action(
+            """
+          const card = document.querySelector('[data-job-id="j_pipe_multi"]');
+          if (!card) fail('没有多集自动化父卡 j_pipe_multi');
+          const pill = card.querySelector('.jobs-row__head .pill:not(.jobs-row__type)');
+          if (!pill || pill.textContent.trim() !== '部分完成') {
+            fail('多集父卡没有「部分完成」徽章：' + (pill && pill.textContent));
+          }
+          card.querySelector('.jobs-pipe__toggle').click();
+          const drawer = await waitFor(() => {
+            const d = document.querySelector('[data-job-id="j_pipe_multi"] .jobs-pipe__drawer');
+            return d && !d.hidden && d.querySelectorAll('.jobs-pipe__group').length >= 3 ? d : null;
+          });
+          if (!drawer) fail('多集展开后没有渲染至少 3 个分组');
+          if (drawer.querySelectorAll('.card').length) fail('多集抽屉里出现了 .card');
+          card.scrollIntoView({ block: 'start' });
+          await sleep(250);
+          assertNoHScroll('多集分组态');
+            """
+        ),
+    ),
+    (
+        "task-list-waiting-merge",
+        "#/library",
+        task_center_action(
+            """
+          const card = document.querySelector('[data-job-id="j_pipe_merge"]');
+          if (!card) fail('没有待合并自动化父卡 j_pipe_merge');
+          const pill = card.querySelector('.jobs-row__head .pill:not(.jobs-row__type)');
+          if (!pill || pill.textContent.trim() !== '待确认合并') {
+            fail('待合并父卡徽章不对：' + (pill && pill.textContent));
+          }
+          card.querySelector('.jobs-pipe__toggle').click();
+          const drawer = await waitFor(() => {
+            const d = document.querySelector('[data-job-id="j_pipe_merge"] .jobs-pipe__drawer');
+            if (!d || d.hidden) return null;
+            const go = [...d.querySelectorAll('.jobs-pipe__step-action')]
+              .some((b) => b.textContent.trim() === '去确认合并');
+            return go ? d : null;
+          });
+          if (!drawer) fail('待合并抽屉里没有「去确认合并」按钮');
+          card.scrollIntoView({ block: 'start' });
+          await sleep(250);
+          assertNoHScroll('待确认合并态');
+            """
+        ),
     ),
     # 新建任务页的「自定义处理模式」两张：编排面板展开态 + 待合并片段清单态。
     # 都在 2 个皮肤 × 2 个视口（1440x900 / 1100x720）下各拍一遍，落到 build/shots/newtask-modes/<skin>-<WxH>/。

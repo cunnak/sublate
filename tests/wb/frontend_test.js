@@ -3591,6 +3591,662 @@ async function main() {
     }
   });
 
+  // ---------------------------------------------------------------- 自动化折叠栏契约
+  //
+  // Stage 3 新增：任务中心「全部」视图的自动化父任务折叠栏。这里守四类东西：
+  // ① 底栏/Chips 不把父任务算两次；② 双通道去重与 C1 角标；
+  // ③ 默认收起、摘要副行、展开后的步骤/同步步/跳过原因；
+  // ④ job.updated 与 3 秒对账的就地更新（节点不换、抽屉不折）。
+  // 夹具一律自己喂 job.list，不依赖 mock 的全局 JOBS —— 后者是截图演示数据，
+  // 测试改坏它会影响后面几十条用例。
+
+  function cloneJobFixture(value) {
+    return JSON.parse(JSON.stringify(value));
+  }
+
+  function installJobFixtureRpc(realRpc, jobsRef, calls) {
+    WB.rpc = function (method, params, opts) {
+      if (method === "job.list") return Promise.resolve(cloneJobFixture(jobsRef.list));
+      if (method === "job.cancel" || method === "job.retry") {
+        if (calls) calls.push({ method: method, params: JSON.parse(JSON.stringify(params || {})) });
+        return Promise.resolve({ ok: true });
+      }
+      return realRpc.call(WB, method, params, opts);
+    };
+  }
+
+  async function closeAnyTaskModal() {
+    Array.prototype.slice.call(window.document.querySelectorAll(".modal__x")).forEach((b) => b.click());
+    await tick(80);
+  }
+
+  async function openTaskCenter() {
+    await closeAnyTaskModal();
+    window.document.getElementById("status-jobs").click();
+    const dialogs = [...window.document.querySelectorAll(".modal")];
+    const target = dialogs.find((d) => {
+      const head = d.querySelector(".modal__head");
+      return head && head.textContent.indexOf("任务中心") >= 0;
+    });
+    assert.ok(target, "任务中心没打开（现存弹窗 " + dialogs.length + " 个）");
+    const body = target.querySelector(".modal__body");
+    await until(() => body.querySelector(".jobs-chips"), "任务中心渲染出分类 Chips");
+    await until(
+      () => body.querySelector(".jobs-list") && (body.querySelector(".jobs-list .card") || body.querySelector(".jobs-list .empty")),
+      "任务中心完成首轮填充"
+    );
+    return { target: target, body: body };
+  }
+
+  function taskChipCount(body, key) {
+    const chip = body.querySelector('[data-job-category="' + key + '"]');
+    if (!chip) return "";
+    const count = chip.querySelector(".lib-chip__count");
+    return String((count && count.textContent) || "").trim();
+  }
+
+  function pipelineCard(body, id) {
+    return body.querySelector('[data-job-id="' + id + '"]');
+  }
+
+  async function expandPipeline(body, id) {
+    const card = pipelineCard(body, id);
+    assert.ok(card, "找不到自动化父卡 " + id);
+    const toggle = card.querySelector(".jobs-pipe__toggle");
+    assert.ok(toggle, "父卡没有展开按钮：" + id);
+    toggle.click();
+    await until(() => {
+      const now = pipelineCard(body, id);
+      const drawer = now && now.querySelector(".jobs-pipe__drawer");
+      return !!drawer && drawer.hidden === false;
+    }, "展开 " + id + " 的步骤抽屉");
+    return card;
+  }
+
+  await check("自动化折叠：底栏防双算，pipeline.run 不进八格", () => {
+    assert.strictEqual(WB._jobBucket({ type: "pipeline.run" }), null, "pipeline.run 被分进了业务格");
+    const counts = WB._countJobs([
+      { id: "p1", type: "pipeline.run", status: "running", progress: 0.5 },
+      { id: "c1", type: "transcribe.run", status: "running" }
+    ]);
+    assert.deepStrictEqual(
+      Object.assign({}, counts),
+      { download: 0, transcribe: 1, subtitle: 0, summary: 0, clip: 0, export: 0, merge: 0, system: 0 },
+      "底栏统计把 pipeline.run 算进去了：" + JSON.stringify(counts)
+    );
+    const total = counts.download + counts.transcribe + counts.subtitle + counts.summary +
+      counts.clip + counts.export + counts.merge + counts.system;
+    assert.strictEqual(total, 1, "底栏在跑任务总数应只数子任务 1 条，实际 " + total);
+  });
+
+  await check("自动化折叠：「全部」双通道去重，C1 角标等于顶层卡片数", async () => {
+    const parent = {
+      id: "pipe_1",
+      type: "pipeline.run",
+      status: "running",
+      progress: 0.5,
+      target_title: "双通道去重 · 父任务",
+      result: {
+        summary: { total: 2, succeeded: 1, running: 1 },
+        child_job_ids: ["child_a"],
+        groups: [{
+          group_key: "single",
+          title: "单集",
+          steps: [
+            { step_key: "s1", module: "transcribe", label: "语音转录", status: "running", progress: 0.5, job_id: "child_a" },
+            { step_key: "s2", module: "summary.run", label: "内容总结", status: "pending", progress: 0, job_id: "" }
+          ]
+        }]
+      }
+    };
+    const childA = { id: "child_a", type: "transcribe", status: "running", progress: 0.5, target_title: "双通道去重 · 父任务" };
+    const childB = {
+      id: "child_b", type: "transcribe", status: "running", progress: 0.2,
+      target_title: "双通道去重 · 父任务", payload: { pipeline_id: "pipe_1" }
+    };
+    const solo = { id: "child_solo", type: "summary.run", status: "succeeded", progress: 1, target_title: "独立任务" };
+    const fixture = [parent, childA, childB, solo];
+
+    const folded = WB._collectFoldedChildIds(fixture);
+    assert.strictEqual(folded["child_a"], true, "child_job_ids 通道没折掉 child_a");
+    assert.strictEqual(folded["child_b"], true, "payload.pipeline_id 通道没折掉 child_b");
+    assert.strictEqual(folded["child_solo"], undefined, "独立任务被误折进了父卡");
+
+    const savedJobs = WB.state.jobs.slice();
+    const realRpc = WB.rpc;
+    const jobsRef = { list: cloneJobFixture(fixture) };
+    installJobFixtureRpc(realRpc, jobsRef, []);
+    try {
+      const ctx = await openTaskCenter();
+      const cards = [...ctx.body.querySelectorAll(".jobs-list .card")];
+      assert.strictEqual(
+        cards.length, 2,
+        "「全部」顶层应只有父卡+独立任务 2 张，实际 " + cards.length + "：" +
+          cards.map((c) => c.getAttribute("data-job-id")).join(",")
+      );
+      assert.ok(!pipelineCard(ctx.body, "child_a"), "child_job_ids 关联的子任务漏到了顶层");
+      assert.ok(!pipelineCard(ctx.body, "child_b"), "payload.pipeline_id 关联的子任务漏到了顶层");
+      assert.strictEqual(taskChipCount(ctx.body, "all"), "2", "C1 角标不等于顶层卡片数：" + taskChipCount(ctx.body, "all"));
+      assert.strictEqual(taskChipCount(ctx.body, "transcribe"), "2", "「转录」计数不对：" + taskChipCount(ctx.body, "transcribe"));
+      assert.strictEqual(taskChipCount(ctx.body, "summary"), "1", "「总结」计数不对：" + taskChipCount(ctx.body, "summary"));
+
+      // 切单项 Chip：不过滤 foldedIds，子任务照常平铺，计数准确。
+      ctx.body.querySelector('[data-job-category="transcribe"]').click();
+      await until(() => ctx.body.querySelectorAll(".jobs-list .card").length === 2, "转录 Chip 平铺两条子任务");
+      const ids = [...ctx.body.querySelectorAll(".jobs-list .card")]
+        .map((c) => c.getAttribute("data-job-id")).sort();
+      assert.deepStrictEqual(ids, ["child_a", "child_b"], "单项 Chip 没有平铺子任务：" + ids.join(","));
+      assert.strictEqual(taskChipCount(ctx.body, "transcribe"), "2", "单项 Chip 计数在切换后变了：" + taskChipCount(ctx.body, "transcribe"));
+    } finally {
+      WB.rpc = realRpc;
+      await closeAnyTaskModal();
+      WB.state.jobs = savedJobs;
+      window.__wbEvent("job.finished", "{}");
+    }
+  });
+
+  await check("自动化折叠：摘要副行文案契约", () => {
+    const stepsOf = (n, status) => {
+      const list = [];
+      for (let i = 0; i < n; i += 1) {
+        list.push({ step_key: "s" + i, module: "transcribe", label: "步骤" + (i + 1), status: status, progress: 1 });
+      }
+      return list;
+    };
+    const runningJob = {
+      status: "running",
+      result: {
+        summary: { total: 3 },
+        groups: [{
+          group_key: "single",
+          steps: [
+            { step_key: "a", module: "download.item", label: "下载", status: "succeeded", progress: 1, step_index: 1, step_total: 3 },
+            { step_key: "b", module: "transcribe", label: "语音转录", status: "running", progress: 0.64, step_index: 2, step_total: 3 },
+            { step_key: "c", module: "summary.run", label: "内容总结", status: "pending", progress: 0, step_index: 3, step_total: 3 }
+          ]
+        }]
+      }
+    };
+    assert.strictEqual(
+      WB._pipelineSummaryText(runningJob), "第 2/3 步 · 语音转录 64%",
+      "进行中摘要不对：" + WB._pipelineSummaryText(runningJob)
+    );
+    assert.strictEqual(
+      WB._pipelineSummaryText({ status: "running", result: { waiting_merge: true, summary: { total: 3 }, groups: [] } }),
+      "待确认合并 · 点击展开处理", "待合并摘要不对"
+    );
+    assert.strictEqual(
+      WB._pipelineSummaryText({ status: "succeeded", result: { summary: { total: 3 }, groups: [{ group_key: "single", steps: stepsOf(3, "succeeded") }] } }),
+      "已完成 3/3 步", "完成摘要不对"
+    );
+    const partialSteps = stepsOf(5, "succeeded");
+    partialSteps[4].status = "failed";
+    assert.strictEqual(
+      WB._pipelineSummaryText({ status: "failed", result: { partial_ok: true, summary: { total: 5, succeeded: 4, failed: 1 }, groups: [{ group_key: "single", steps: partialSteps }] } }),
+      "已完成 4/5 步，1 步失败", "部分完成摘要不对"
+    );
+    assert.strictEqual(
+      WB._pipelineSummaryText({ status: "canceled", result: { summary: { total: 5, succeeded: 2 }, groups: [{ group_key: "single", steps: stepsOf(5, "pending") }] } }),
+      "已取消（已完成 2/5 步）", "取消摘要不对"
+    );
+    assert.strictEqual(
+      WB._pipelineSummaryText({ status: "queued", result: { summary: { total: 3 }, groups: [] } }),
+      "排队中 · 共 3 步", "排队摘要不对"
+    );
+  });
+
+  await check("自动化折叠：默认收起 + 完成徽章 + 展开见步骤进度/同步步/跳过原因", async () => {
+    const fixture = [{
+      id: "pipe_done",
+      type: "pipeline.run",
+      status: "succeeded",
+      progress: 1,
+      target_title: "单集完成 · 测试",
+      result: {
+        summary: { total: 2, succeeded: 2 },
+        child_job_ids: [],
+        groups: [{
+          group_key: "single",
+          title: "单集",
+          steps: [
+            { step_key: "done:publish", module: "publish.note", label: "生成发布草稿", status: "succeeded", progress: 1, stage: "草稿已保存" },
+            { step_key: "done:summary", module: "summary.run", label: "内容总结", status: "skipped", progress: 1, stage: "前置步骤失败，已跳过" }
+          ]
+        }]
+      }
+    }];
+    const savedJobs = WB.state.jobs.slice();
+    const realRpc = WB.rpc;
+    const jobsRef = { list: cloneJobFixture(fixture) };
+    installJobFixtureRpc(realRpc, jobsRef, []);
+    try {
+      const ctx = await openTaskCenter();
+      const card = pipelineCard(ctx.body, "pipe_done");
+      assert.ok(card, "没有渲染成功的自动化父卡");
+      const drawer = card.querySelector(".jobs-pipe__drawer");
+      assert.ok(drawer, "父卡没有折叠抽屉");
+      assert.strictEqual(drawer.hidden, true, "折叠栏默认不是收起的");
+      const toggle = card.querySelector(".jobs-pipe__toggle");
+      assert.strictEqual(toggle.getAttribute("aria-expanded"), "false", "默认收起时 aria-expanded 不是 false");
+      assert.strictEqual(toggle.textContent.trim(), "展开步骤 (2/2)", "收起态按钮文案不对：" + toggle.textContent);
+      const meta = card.querySelector(".jobs-pipe__meta");
+      assert.ok(meta, "父卡没有摘要副行");
+      assert.strictEqual(meta.textContent, "已完成 2/2 步", "摘要副行文案不对：" + meta.textContent);
+      const pill = card.querySelector(".jobs-row__head .pill:not(.jobs-row__type)");
+      assert.strictEqual(pill.textContent, "完成", "succeeded 父卡没有显示中文「完成」：" + pill.textContent);
+      assert.ok(pill.className.indexOf("pill--acid") >= 0, "完成徽章没有用 acid 语义色：" + pill.className);
+
+      toggle.click();
+      await until(() => {
+        const now = pipelineCard(ctx.body, "pipe_done");
+        const d = now && now.querySelector(".jobs-pipe__drawer");
+        return !!d && d.hidden === false && d.querySelectorAll(".jobs-pipe__step").length === 2;
+      }, "展开后渲染出两个步骤行");
+      const after = pipelineCard(ctx.body, "pipe_done");
+      assert.strictEqual(after.querySelector(".jobs-pipe__toggle").textContent.trim(), "收起步骤 (2/2)", "展开态按钮文案不对");
+      assert.strictEqual(after.querySelector(".jobs-pipe__toggle").getAttribute("aria-expanded"), "true", "展开态 aria-expanded 不是 true");
+      assert.strictEqual(after.querySelectorAll(".jobs-pipe__drawer .card").length, 0, "折叠抽屉里出现了 .card（违反顶层卡片契约）");
+      const publishStep = after.querySelector('[data-step-key="done:publish"]');
+      assert.ok(publishStep, "同步步 publish.note 没出现在折叠栏");
+      assert.strictEqual(publishStep.getAttribute("data-status"), "succeeded", "publish.note 步状态不对");
+      assert.strictEqual(publishStep.querySelector(".jobs-pipe__step-pct").textContent, "100%", "publish.note 步进度不对");
+      assert.strictEqual(publishStep.querySelector(".jobs-pipe__step-bar-fill").style.width, "100%", "publish.note 步进度条宽度不对");
+      const skipped = after.querySelector('[data-step-key="done:summary"]');
+      assert.ok(skipped, "skipped 步骤没出现在折叠栏");
+      assert.strictEqual(skipped.getAttribute("data-status"), "skipped", "skipped 步状态不对");
+      assert.ok(
+        skipped.querySelector(".jobs-pipe__step-note").textContent.indexOf("前置步骤失败，已跳过") >= 0,
+        "skipped 原因没显示：" + skipped.querySelector(".jobs-pipe__step-note").textContent
+      );
+      assert.strictEqual(skipped.querySelector(".pill").textContent, "已跳过", "skipped 徽章文案不对");
+    } finally {
+      WB.rpc = realRpc;
+      await closeAnyTaskModal();
+      WB.state.jobs = savedJobs;
+      window.__wbEvent("job.finished", "{}");
+    }
+  });
+
+  await check("自动化折叠：父/子 job.updated 与对账都就地更新，抽屉不折起", async () => {
+    const liveParent = {
+      id: "pipe_live",
+      type: "pipeline.run",
+      status: "running",
+      progress: 0.6,
+      target_title: "单集直播 · 就地更新",
+      batch_total: 1,
+      result: {
+        summary: { total: 2, succeeded: 1, running: 1 },
+        child_job_ids: ["live_child"],
+        groups: [{
+          group_key: "single",
+          title: "单集",
+          steps: [
+            { step_key: "live:download", module: "download.item", label: "下载", status: "succeeded", progress: 1, job_id: "live_dl", stage: "下载完成" },
+            { step_key: "live:transcribe", module: "transcribe", label: "语音转录", status: "running", progress: 0.2, job_id: "live_child", stage: "识别中 20%" }
+          ]
+        }]
+      }
+    };
+    const liveChild = {
+      id: "live_child", type: "transcribe", status: "running", progress: 0.2,
+      stage: "识别中 20%", target_title: "单集直播 · 就地更新", payload: { pipeline_id: "pipe_live" }
+    };
+    const savedJobs = WB.state.jobs.slice();
+    const realRpc = WB.rpc;
+    const jobsRef = { list: cloneJobFixture([liveParent, liveChild]) };
+    installJobFixtureRpc(realRpc, jobsRef, []);
+    try {
+      const ctx = await openTaskCenter();
+      const row = await expandPipeline(ctx.body, "pipe_live");
+      const drawer = row.querySelector(".jobs-pipe__drawer");
+      const step = row.querySelector('[data-step-key="live:transcribe"]');
+      assert.ok(step, "展开后找不到转录步骤行");
+      assert.strictEqual(step.querySelector(".jobs-pipe__step-pct").textContent, "20%", "初始步骤进度不对");
+
+      // 父任务 job.updated：进度从 60% → 75%，步骤从 20% → 50%
+      const updated = cloneJobFixture(liveParent);
+      updated.progress = 0.75;
+      updated.result.groups[0].steps[1].progress = 0.5;
+      updated.result.groups[0].steps[1].stage = "识别中 50%";
+      window.__wbEvent("job.updated", JSON.stringify(updated));
+      await until(() => step.querySelector(".jobs-pipe__step-pct").textContent === "50%", "父任务事件把步骤进度刷到 50%");
+      assert.strictEqual(pipelineCard(ctx.body, "pipe_live"), row, "父任务 job.updated 把顶层 .card 节点重建了");
+      assert.strictEqual(row.querySelector(".jobs-pipe__drawer"), drawer, "父任务 job.updated 把抽屉节点换了");
+      assert.strictEqual(drawer.hidden, false, "父任务 job.updated 把已展开抽屉折起了");
+      assert.strictEqual(row.querySelector('[data-step-key="live:transcribe"]'), step, "父任务事件把步骤行重建了");
+      assert.ok(row.textContent.indexOf("75%") >= 0, "父卡总进度没刷到 75%：" + row.textContent);
+
+      // 子任务扁平心跳：只带 id/progress/stage，不带 payload；靠父快照反查归属。
+      window.__wbEvent("job.updated", JSON.stringify({ id: "live_child", status: "running", progress: 0.8, stage: "识别中 80%" }));
+      await until(() => step.querySelector(".jobs-pipe__step-pct").textContent === "80%", "子任务事件把步骤进度刷到 80%");
+      assert.strictEqual(pipelineCard(ctx.body, "pipe_live"), row, "子任务 job.updated 把父卡节点重建了");
+      assert.strictEqual(drawer.hidden, false, "子任务 job.updated 把已展开抽屉折起了");
+
+      // 3 秒对账：槽位从 1 个扩容到 3 个，总进度从 0.95 回落到 0.33 —— 新快照必须被采用。
+      const expanded = {
+        id: "pipe_live",
+        type: "pipeline.run",
+        status: "running",
+        progress: 0.33,
+        target_title: "单集直播 · 就地更新",
+        batch_total: 1,
+        result: {
+          summary: { total: 3, succeeded: 1, running: 2 },
+          child_job_ids: ["live_child"],
+          groups: [
+            { group_key: "shared_download", title: "素材获取", steps: [
+              { step_key: "live:download", module: "download.item", label: "下载", status: "succeeded", progress: 1, job_id: "live_dl", stage: "下载完成" }
+            ] },
+            { group_key: "pj_1", title: "第 1 集", steps: [
+              { step_key: "pj_1:transcribe", module: "transcribe", label: "语音转录", status: "running", progress: 0.1, job_id: "live_child", stage: "识别中 10%" }
+            ] },
+            { group_key: "pj_2", title: "第 2 集", steps: [
+              { step_key: "pj_2:transcribe", module: "transcribe", label: "语音转录", status: "pending", progress: 0, job_id: "" }
+            ] }
+          ]
+        }
+      };
+      jobsRef.list = [expanded];
+      await WB._reconcileJobs();
+      await until(() => {
+        const now = pipelineCard(ctx.body, "pipe_live");
+        return !!now && now.textContent.indexOf("33%") >= 0;
+      }, "对账后采用 33% 的新快照");
+      const after = pipelineCard(ctx.body, "pipe_live");
+      assert.strictEqual(after, row, "3 秒对账把顶层 .card 节点重建了");
+      assert.strictEqual(after.querySelector(".jobs-pipe__drawer"), drawer, "3 秒对账把抽屉节点换了");
+      assert.strictEqual(drawer.hidden, false, "3 秒对账把已展开抽屉折起了");
+      assert.strictEqual(after.querySelectorAll(".jobs-pipe__group").length, 3, "扩容后没有渲染出 3 个分组");
+      assert.strictEqual(after.querySelectorAll(".jobs-pipe__drawer .card").length, 0, "对账后抽屉里出现了 .card");
+    } finally {
+      WB.rpc = realRpc;
+      await closeAnyTaskModal();
+      WB.state.jobs = savedJobs;
+      window.__wbEvent("job.finished", "{}");
+    }
+  });
+
+  await check("自动化折叠：preferFresher 采用扩容后的新快照，不被旧进度挡住", async () => {
+    const oldSnap = {
+      id: "pipe_grow", type: "pipeline.run", status: "running", progress: 0.95,
+      result: { summary: { total: 1 }, groups: [{ group_key: "single", steps: [
+        { step_key: "g:dl", module: "download.item", status: "succeeded", progress: 1 }
+      ] }] }
+    };
+    const newSnap = {
+      id: "pipe_grow", type: "pipeline.run", status: "running", progress: 0.33,
+      result: { summary: { total: 3 }, groups: [
+        { group_key: "shared_download", steps: [{ step_key: "g:dl", module: "download.item", status: "succeeded", progress: 1 }] },
+        { group_key: "pj_1", steps: [{ step_key: "g:t1", module: "transcribe", status: "running", progress: 0 }] },
+        { group_key: "pj_2", steps: [{ step_key: "g:t2", module: "transcribe", status: "pending", progress: 0 }] }
+      ] }
+    };
+    const savedJobs = WB.state.jobs.slice();
+    const realRpc = WB.rpc;
+    const jobsRef = { list: [cloneJobFixture(newSnap)] };
+    installJobFixtureRpc(realRpc, jobsRef, []);
+    try {
+      WB.state.jobs = [cloneJobFixture(oldSnap)];
+      await WB.syncActiveJobs();
+      let current = WB.state.jobs.find((job) => job.id === "pipe_grow");
+      assert.ok(current, "syncActiveJobs 后找不到父任务");
+      assert.strictEqual(current.progress, 0.33, "扩容后总进度回落的真快照被旧 0.95 顶掉了");
+      assert.strictEqual(current.result.summary.total, 3, "槽位总数没采用新快照：" + current.result.summary.total);
+      assert.strictEqual(current.result.groups.length, 3, "分组数没采用新快照：" + current.result.groups.length);
+
+      // 反向对照：槽位不变时，对账拿回的落后进度不许把进度条往回拽。
+      const stale = cloneJobFixture(newSnap);
+      stale.progress = 0.2;
+      jobsRef.list = [stale];
+      await WB.syncActiveJobs();
+      current = WB.state.jobs.find((job) => job.id === "pipe_grow");
+      assert.strictEqual(current.progress, 0.33, "槽位不变时对账把进度回拖到了 " + current.progress);
+    } finally {
+      WB.rpc = realRpc;
+      WB.state.jobs = savedJobs;
+      window.__wbEvent("job.finished", "{}");
+    }
+  });
+
+  await check("自动化折叠：多集轻分组 + 部分完成徽章，抽屉内零 .card", async () => {
+    const fixture = [{
+      id: "pipe_multi_ui",
+      type: "pipeline.run",
+      status: "failed",
+      progress: 0.8,
+      target_title: "多集部分完成 · 测试",
+      batch_total: 2,
+      error_message: "部分步骤失败",
+      result: {
+        partial_ok: true,
+        summary: { total: 5, succeeded: 4, failed: 1 },
+        child_job_ids: [],
+        groups: [
+          { group_key: "shared_download", title: "素材获取", steps: [
+            { step_key: "m:dl", module: "download.batch", label: "批量下载", status: "succeeded", progress: 1, job_id: "m_child_dl" }
+          ] },
+          { group_key: "pj_1", title: "01 · 第一集", steps: [
+            { step_key: "m:t1", module: "transcribe", label: "语音转录", status: "succeeded", progress: 1, job_id: "m_child_t1" },
+            { step_key: "m:o1", module: "subtitle.optimize", label: "字幕优化", status: "failed", progress: 0.6, error_message: "模型返回空批", job_id: "m_child_fail" }
+          ] },
+          { group_key: "pj_2", title: "02 · 第二集", steps: [
+            { step_key: "m:t2", module: "transcribe", label: "语音转录", status: "succeeded", progress: 1, job_id: "m_child_t2" },
+            { step_key: "m:s2", module: "summary.run", label: "内容总结", status: "skipped", progress: 1, stage: "前置步骤失败，已跳过" }
+          ] }
+        ]
+      }
+    }];
+    const savedJobs = WB.state.jobs.slice();
+    const realRpc = WB.rpc;
+    const jobsRef = { list: cloneJobFixture(fixture) };
+    installJobFixtureRpc(realRpc, jobsRef, []);
+    try {
+      const ctx = await openTaskCenter();
+      const card = pipelineCard(ctx.body, "pipe_multi_ui");
+      assert.ok(card, "没有渲染多集自动化父卡");
+      const pill = card.querySelector(".jobs-row__head .pill:not(.jobs-row__type)");
+      assert.strictEqual(pill.textContent, "部分完成", "partial_ok 父卡徽章不对：" + pill.textContent);
+      assert.ok(pill.className.indexOf("pill--warn") >= 0, "部分完成徽章没有用 warn 语义色：" + pill.className);
+      assert.strictEqual(card.querySelector(".jobs-pipe__meta").textContent, "已完成 4/5 步，1 步失败", "部分完成摘要不对");
+      const act = [...card.querySelectorAll(".jobs-pipe__controls button")].find((b) => b.textContent.trim() === "从失败处续跑");
+      assert.ok(act, "失败父卡没有「从失败处续跑」按钮");
+
+      await expandPipeline(ctx.body, "pipe_multi_ui");
+      const after = pipelineCard(ctx.body, "pipe_multi_ui");
+      assert.strictEqual(after.querySelectorAll(".jobs-pipe__group").length, 3, "多集分组数量不对：" + after.querySelectorAll(".jobs-pipe__group").length);
+      assert.strictEqual(after.querySelectorAll(".jobs-pipe__drawer .card").length, 0, "多集抽屉里出现了 .card");
+      assert.strictEqual(after.querySelectorAll(".jobs-pipe__step").length, 5, "多集步骤数量不对：" + after.querySelectorAll(".jobs-pipe__step").length);
+      const groupHeads = [...after.querySelectorAll(".jobs-pipe__group-head")].map((n) => n.textContent.trim());
+      assert.ok(groupHeads.some((t) => t.indexOf("素材获取") >= 0 && t.indexOf("1/1") >= 0), "共享下载组头不对：" + groupHeads.join(" | "));
+      assert.ok(groupHeads.some((t) => t.indexOf("01 · 第一集") >= 0 && t.indexOf("1/2") >= 0), "第一集组头不对：" + groupHeads.join(" | "));
+      const failedStep = after.querySelector('[data-step-key="m:o1"]');
+      assert.strictEqual(failedStep.getAttribute("data-status"), "failed", "失败步骤状态不对");
+      const retry = [...failedStep.querySelectorAll("button")].find((b) => b.textContent.trim() === "重试单步");
+      assert.ok(retry, "失败步骤没有「重试单步」按钮");
+      const skipped = after.querySelector('[data-step-key="m:s2"]');
+      assert.strictEqual(skipped.getAttribute("data-status"), "skipped", "跳过步骤状态不对");
+      assert.ok(skipped.querySelector(".jobs-pipe__step-note").textContent.indexOf("前置步骤失败，已跳过") >= 0, "跳过原因没显示");
+    } finally {
+      WB.rpc = realRpc;
+      await closeAnyTaskModal();
+      WB.state.jobs = savedJobs;
+      window.__wbEvent("job.finished", "{}");
+    }
+  });
+
+  await check("自动化折叠：待确认合并徽章与「去确认合并」跳转 newtask 定位 focusPending", async () => {
+    const fixture = [{
+      id: "pipe_wait",
+      type: "pipeline.run",
+      status: "running",
+      progress: 0.4,
+      target_title: "多集待合并 · 测试",
+      batch_total: 3,
+      result: {
+        waiting_merge: true,
+        pending_merge_id: "pm_mock_1",
+        summary: { total: 3, succeeded: 1, waiting_merge: 1, pending: 1 },
+        child_job_ids: [],
+        groups: [
+          { group_key: "shared_download", title: "素材获取", steps: [
+            { step_key: "w:dl", module: "download.batch", label: "批量下载", status: "succeeded", progress: 1, job_id: "w_child_dl" }
+          ] },
+          { group_key: "shared_merge", title: "合并成片", steps: [
+            { step_key: "w:merge", module: "merge.run", label: "确认合并", status: "waiting_merge", progress: 0, job_id: "" }
+          ] },
+          { group_key: "shared_post", title: "合并后续", steps: [
+            { step_key: "w:sum", module: "summary.run", label: "内容总结", status: "pending", progress: 0, job_id: "" }
+          ] }
+        ]
+      }
+    }];
+    const savedJobs = WB.state.jobs.slice();
+    const realRpc = WB.rpc;
+    const jobsRef = { list: cloneJobFixture(fixture) };
+    installJobFixtureRpc(realRpc, jobsRef, []);
+    try {
+      const ctx = await openTaskCenter();
+      const card = pipelineCard(ctx.body, "pipe_wait");
+      assert.ok(card, "没有渲染待合并父卡");
+      assert.strictEqual(card.querySelector(".jobs-row__head .pill:not(.jobs-row__type)").textContent, "待确认合并", "waiting_merge 徽章不对");
+      assert.strictEqual(card.querySelector(".jobs-pipe__meta").textContent, "待确认合并 · 点击展开处理", "待合并摘要不对");
+
+      await expandPipeline(ctx.body, "pipe_wait");
+      const step = ctx.body.querySelector('[data-job-id="pipe_wait"] [data-step-key="w:merge"]');
+      assert.ok(step, "展开后找不到待合并步骤");
+      const action = [...step.querySelectorAll("button")].find((b) => b.textContent.trim() === "去确认合并");
+      assert.ok(action, "待合并步骤没有「去确认合并」按钮");
+      action.click();
+      await until(() => !ctx.target.isConnected, "点「去确认合并」后任务中心没有关窗");
+      await until(
+        () => WB.router.current() && WB.router.current().route === "newtask",
+        "点「去确认合并」后没有跳转 newtask"
+      );
+      await until(
+        () => window.document.querySelector('[data-focus-pending="pm_mock_1"]'),
+        "newtask 没有定位到 focusPending=pm_mock_1 的待合并卡片"
+      );
+      const focused = window.document.querySelector('[data-focus-pending="pm_mock_1"]');
+      assert.ok(focused.classList.contains("card"), "定位命中的不是待合并卡片：" + focused.className);
+    } finally {
+      WB.rpc = realRpc;
+      await closeAnyTaskModal();
+      WB.state.jobs = savedJobs;
+      window.__wbEvent("job.finished", "{}");
+      WB.router.go("library");
+      await tick(120);
+    }
+  });
+
+  await check("自动化折叠：父卡取消/续跑与子步重试单步的 RPC 载荷，单步重试不复活终态父卡", async () => {
+    const cancelParent = {
+      id: "pipe_cancel",
+      type: "pipeline.run",
+      status: "running",
+      progress: 0.4,
+      target_title: "父卡取消 · 测试",
+      result: {
+        summary: { total: 2, succeeded: 0, running: 1, pending: 1 },
+        child_job_ids: ["child_run"],
+        groups: [{ group_key: "single", title: "单集", steps: [
+          { step_key: "c:run", module: "transcribe", label: "语音转录", status: "running", progress: 0.4, job_id: "child_run" },
+          { step_key: "c:sum", module: "summary.run", label: "内容总结", status: "pending", progress: 0, job_id: "" }
+        ] }]
+      }
+    };
+    const resumeParent = {
+      id: "pipe_resume",
+      type: "pipeline.run",
+      status: "failed",
+      progress: 0.6,
+      stage: "1 步失败",
+      target_title: "失败续跑 · 测试",
+      error_message: "部分步骤失败",
+      result: {
+        partial_ok: true,
+        summary: { total: 2, succeeded: 1, failed: 1 },
+        child_job_ids: ["child_opt"],
+        groups: [{ group_key: "single", title: "单集", steps: [
+          { step_key: "r:opt", module: "subtitle.optimize", label: "字幕优化", status: "failed", progress: 0.6, stage: "优化失败", error_message: "模型返回空批", job_id: "child_opt" },
+          { step_key: "r:sum", module: "summary.run", label: "内容总结", status: "skipped", progress: 1, stage: "前置步骤失败，已跳过" }
+        ] }]
+      }
+    };
+    const childOpt = {
+      id: "child_opt", type: "subtitle.optimize", status: "failed", progress: 0.6,
+      stage: "优化失败", error_message: "模型返回空批", target_title: "失败续跑 · 测试",
+      payload: { pipeline_id: "pipe_resume" }
+    };
+    const savedJobs = WB.state.jobs.slice();
+    const realRpc = WB.rpc;
+    const calls = [];
+    const jobsRef = { list: cloneJobFixture([cancelParent, resumeParent, childOpt]) };
+    installJobFixtureRpc(realRpc, jobsRef, calls);
+    try {
+      const ctx = await openTaskCenter();
+
+      const cancelRow = pipelineCard(ctx.body, "pipe_cancel");
+      const cancelAct = [...cancelRow.querySelectorAll(".jobs-pipe__controls button")].find((b) => b.textContent.trim() === "取消");
+      assert.ok(cancelAct, "运行中的父卡没有「取消」按钮");
+      cancelAct.click();
+      await until(() => calls.length >= 1, "父卡取消没有发出 RPC");
+      assert.deepStrictEqual(calls[0], { method: "job.cancel", params: { id: "pipe_cancel" } }, "父卡取消的 RPC 载荷不对");
+
+      const resumeRow = pipelineCard(ctx.body, "pipe_resume");
+      const resumeAct = [...resumeRow.querySelectorAll(".jobs-pipe__controls button")].find((b) => b.textContent.trim() === "从失败处续跑");
+      assert.ok(resumeAct, "失败父卡没有「从失败处续跑」按钮");
+      resumeAct.click();
+      await until(() => calls.length >= 2, "父卡续跑没有发出 RPC");
+      assert.deepStrictEqual(calls[1], { method: "job.retry", params: { id: "pipe_resume" } }, "父卡续跑的 RPC 载荷不对");
+
+      await expandPipeline(ctx.body, "pipe_resume");
+      const failedStep = ctx.body.querySelector('[data-job-id="pipe_resume"] [data-step-key="r:opt"]');
+      const retryBtn = [...failedStep.querySelectorAll("button")].find((b) => b.textContent.trim() === "重试单步");
+      assert.ok(retryBtn, "失败步骤没有「重试单步」按钮");
+      assert.strictEqual(retryBtn.title, "仅重跑该单步，不自动续跑后续步骤", "重试单步的 title 不对");
+      retryBtn.click();
+      await until(() => calls.length >= 3, "单步重试没有发出 RPC");
+      assert.deepStrictEqual(calls[2], { method: "job.retry", params: { id: "child_opt" } }, "单步重试的 RPC 载荷不对");
+
+      // 模拟真实后端 attach_retried_child：终态父卡保持原 status/stage/partial_ok，
+      // 只把命中的步骤槽接到新任务上并标 running。
+      await tick(100);
+      const retried = cloneJobFixture(resumeParent);
+      retried.result.groups[0].steps[0].job_id = "child_opt_retry";
+      retried.result.groups[0].steps[0].status = "running";
+      retried.result.groups[0].steps[0].progress = 0;
+      retried.result.groups[0].steps[0].stage = "排队中（单步重试）";
+      retried.result.groups[0].steps[0].error_message = "";
+      window.__wbEvent("job.updated", JSON.stringify(retried));
+      await tick(80);
+      const after = pipelineCard(ctx.body, "pipe_resume");
+      assert.strictEqual(after.querySelector(".jobs-row__head .pill:not(.jobs-row__type)").textContent, "部分完成", "单步重试把父卡徽章复活成了别的状态");
+      assert.strictEqual(
+        after.querySelector(".jobs-pipe__meta").textContent,
+        "第 2/2 步 · 字幕优化 0%",
+        "单步重试后的摘要应显示重试步进度，而不是停在旧的失败摘要：" + after.querySelector(".jobs-pipe__meta").textContent
+      );
+      const afterAct = [...after.querySelectorAll(".jobs-pipe__controls button")].find((b) => b.textContent.trim() === "从失败处续跑");
+      assert.ok(afterAct, "单步重试后父卡不再提供「从失败处续跑」");
+      const retriedStep = after.querySelector('[data-step-key="r:opt"]');
+      assert.strictEqual(retriedStep.getAttribute("data-status"), "running", "单步重试后步骤状态没变成 running");
+      const stepAct = [...retriedStep.querySelectorAll("button")].find((b) => !b.hidden && b.textContent.trim() === "取消");
+      assert.ok(stepAct, "单步重试后步骤行没有「取消」按钮");
+      const stateRow = WB.state.jobs.find((job) => job.id === "pipe_resume");
+      assert.ok(stateRow, "state.jobs 里找不到父任务");
+      assert.strictEqual(stateRow.status, "failed", "单步重试把父任务 status 改活了：" + stateRow.status);
+      assert.strictEqual(stateRow.stage, "1 步失败", "单步重试把父任务 stage 改活了：" + stateRow.stage);
+      assert.strictEqual(stateRow.result.partial_ok, true, "单步重试把 partial_ok 改掉了");
+    } finally {
+      WB.rpc = realRpc;
+      await closeAnyTaskModal();
+      WB.state.jobs = savedJobs;
+      window.__wbEvent("job.finished", "{}");
+    }
+  });
+
+
 
   // ---------------------------------------------------------------- 三态与交互规格
   //
