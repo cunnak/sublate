@@ -153,14 +153,19 @@
 
 .pb-pick {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
   align-items: center;
   min-width: 0;
 }
 
+.pb-pick .pb-btn {
+  flex: 0 0 auto;
+}
+
 .pb-select {
-  flex: 1 1 auto;
-  min-width: 0;
+  flex: 1 1 150px;
+  min-width: 150px;
   height: 30px;
   padding: 0 8px;
   font-size: 13px;

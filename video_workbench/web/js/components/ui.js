@@ -683,6 +683,25 @@
     return ASSET_KINDS[kind] || kind || "未知";
   };
 
+  // 项目来源类型 → 中文（覆盖实库 bilibili / local / bili_light 等）。
+  var SOURCE_KINDS = {
+    bilibili: "B站",
+    local: "本地导入",
+    bili_light: "轻量总结",
+    subtitle_ai: "AI 字幕",
+    merge: "合并成片"
+  };
+  ui.SOURCE_KINDS = SOURCE_KINDS;
+
+  ui.sourceKindText = function (kind) {
+    return SOURCE_KINDS[kind] || kind || "";
+  };
+
+  ui.formatTime = function (iso) {
+    if (!iso) return "—";
+    return String(iso).replace("T", " ").slice(0, 16);
+  };
+
   // ---------------------------------------------------------------- 长任务轮询
   //
   // 统一所有页面（subtitles / clips 等）的任务跟踪策略：

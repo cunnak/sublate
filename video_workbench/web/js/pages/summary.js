@@ -1023,10 +1023,10 @@
       ]));
     }
     rows.push(ui.h("label", { class: "sum-fld", title: "角色决定用哪套方法论写这份总结" }, [
-      ui.h("span", { class: "k", text: "ROLE" }), rolePick
+      ui.h("span", { class: "k", text: "角色" }), rolePick
     ]));
     rows.push(ui.h("label", { class: "sum-fld", title: "这一版用哪个模型写；换个模型重出一版就能对比" }, [
-      ui.h("span", { class: "k", text: "MODEL" }), modelSelect("sum-light-model")
+      ui.h("span", { class: "k", text: "模型" }), modelSelect("sum-light-model")
     ]));
     rows.push(ui.h("button", {
       class: "sum-ghost",
@@ -1113,9 +1113,9 @@
 
     return ui.h("div", { class: "page__head sum-head" }, [
       ui.h("div", { class: "sum-fields" }, [
-        field("sum-project", "PROJECT", "选一条素材，总结只用它自己的字幕",
+        field("sum-project", "项目", "选一条素材，总结只用它自己的字幕",
           projectOptions, pickProject),
-        field("sum-role", "ROLE", "角色决定用哪套方法论写这份总结",
+        field("sum-role", "角色", "角色决定用哪套方法论写这份总结",
           roleOptions, function (value) { state.role = value; state.roleNotice = ""; }),
         modelSelect(),
         ui.h("button", {
@@ -1172,7 +1172,7 @@
     var card = ui.h("div", { class: "card" });
     var current = state.summary ? state.summary.id : "";
     card.appendChild(ui.h("div", { class: "card__head" }, [
-      ui.h("span", { class: "card__title", text: "版本 · VERSION" }),
+      ui.h("span", { class: "card__title", text: "历史版本" }),
       ui.h("span", { text: state.versions.length ? "共 " + state.versions.length + " 版" : "" })
     ]));
     if (!state.versions.length) {
@@ -1372,7 +1372,7 @@
 
     var ver = (state.summary && state.summary.version) || 1;
     return ui.h("div", { class: "sum-card", id: "sum-body" }, [
-      ui.h("div", { class: "idx", text: "V" + ("0" + ver).slice(-2) + " / CURRENT" }),
+      ui.h("div", { class: "idx", text: "第 " + ver + " 版 · 当前" }),
       ui.h("div", {}, sections),
       ui.h("p", { class: "sum-ai", text: "（AI 依据字幕生成，发布前请自己过一遍）" })
     ]);
@@ -1776,13 +1776,19 @@
     });
   }
 
-  function render() {
+  function render(ctx) {
     state.pollToken += 1;
     var renderToken = state.pollToken;
     activePollJobId = "";
     activePollToken = 0;
     state.error = "";
     state.note = "";
+    var params = (ctx && ctx.params) || {};
+    var targetProject = params.project || params.id;
+    if (state.kind !== "light" && targetProject) {
+      state.mode = "single";
+      state.projectId = String(targetProject);
+    }
     var page = ui.h("section", { class: "page" });
     if (state.kind !== "light") page.appendChild(tabsBar());
     page.appendChild(ui.h("div", { id: "sum-head" }, [head()]));

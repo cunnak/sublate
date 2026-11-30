@@ -40,7 +40,7 @@
           ],
           help: "HTTP 只监听 127.0.0.1，用于浏览器内核不支持直接播放的编码。"
         },
-        { path: "ui.skin", label: "皮肤", type: "select", options: [["ark", "ark（深色）"], ["exhibition", "exhibition（亮色）"]], help: "等同于顶栏的皮肤开关。" },
+        { path: "ui.skin", label: "皮肤", type: "select", options: [["ark", "深色"], ["exhibition", "浅色"]], help: "等同于顶栏的皮肤开关。" },
         { path: "ui.rail_collapsed", label: "左栏默认折叠", type: "switch" },
         { path: "server.port", label: "媒体服务端口", type: "number", help: "被占用时会自动顺延，这里只是偏好。" }
       ]

@@ -2479,7 +2479,10 @@
    * 路由入口：返回根节点（路由负责插进 #view）。
    * 播放器与时间轴要在节点进 DOM 后才能量宽度，所以挂载排在微任务里。
    */
-  function render$() {
+  function render$(ctx) {
+    var params = (ctx && ctx.params) || {};
+    var targetProject = params.project || params.id;
+    if (targetProject) state.projectId = String(targetProject);
     if (!els.root) build();
     paint();
     Promise.resolve().then(function () {

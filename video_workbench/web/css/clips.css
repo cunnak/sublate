@@ -311,7 +311,7 @@
 
 .exp-form__row {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   gap: 10px;
 }
 
@@ -640,6 +640,24 @@
   gap: 8px;
   padding: 10px 0 2px;
   border-top: 1px solid var(--line);
+}
+
+.exp-form__audio .exp-form__row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+}
+
+.exp-form__audio .field__label,
+.exp-form__audio .exp-form__check {
+  white-space: nowrap;
+  flex: 0 0 auto;
+}
+
+.exp-form__audio .exp-form__range-wrap {
+  min-width: 0;
+  flex: 1 1 160px;
 }
 
 .exp-form__bgm {

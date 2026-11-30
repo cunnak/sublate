@@ -3244,3 +3244,55 @@ select,
   text-decoration: underline;
   text-underline-offset: 2px;
 }
+
+/* ---------------------------------------------------------------------------
+ * 切片 3（P2）：顶栏任务按钮徽标 + 素材库详情动作主次分级
+ * ------------------------------------------------------------------------ */
+
+.topbar__jobs {
+  gap: 6px;
+  padding: 0 10px;
+}
+
+.topbar__jobs.is-active {
+  border-color: var(--acid-tx);
+  color: var(--acid-tx);
+}
+
+.topbar__jobs-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: var(--radius-pill);
+  background: var(--acid);
+  color: var(--on-acid);
+  font-family: var(--mono);
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.topbar__jobs-badge[hidden] {
+  display: none;
+}
+
+.lib-detail__actions {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-2);
+}
+
+.lib-detail__primary,
+.lib-detail__secondary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--gap-2);
+}
+
+.lib-detail__danger {
+  margin-left: auto;
+}

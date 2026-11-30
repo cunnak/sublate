@@ -843,7 +843,7 @@
       ]),
       h("div", { class: "sub-projects" }, [
         h("label", { class: "sum-fld sub-projects__pick" }, [
-          h("span", { class: "k", text: "PROJECT" }),
+          h("span", { class: "k", text: "项目" }),
           h("select", { id: "sub-project-select" })
         ]),
         h("label", { class: "sum-fld sub-projects__search" }, [
