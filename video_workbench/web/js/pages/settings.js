@@ -2114,7 +2114,8 @@
     title: "设置",
     crumb: "模型 / 存储 / 采集 / 切片 / 发布",
     icon: "gear",
-    nav: true,
+    // 入口固定在 index.html 的 .rail__foot，不在 #rail-nav 重复渲染
+    nav: false,
     render: render,
     destroy: destroy
   });

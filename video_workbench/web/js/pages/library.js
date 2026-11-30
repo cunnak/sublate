@@ -166,7 +166,7 @@
     if (params.project) state.selected = String(params.project);
     else if (params.id) state.selected = String(params.id);
 
-    var page = ui.h("section", { class: "page" });
+    var page = ui.h("section", { class: "page page--library" });
     page.appendChild(
       ui.h("div", { class: "page__head" }, [
         ui.h("h2", { class: "page__title", text: "素材库" }),
@@ -1049,6 +1049,13 @@
     return col;
   }
 
+  function revealAsset(path) {
+    if (!path) return;
+    WB.rpc("fs.reveal", { path: path }, { silent: true }).catch(function (err) {
+      ui.toast((err && err.message) || "无法定位文件", "warning");
+    });
+  }
+
   function assetsCard(row) {
     var assets = row.assets || [];
     var body;
@@ -1057,8 +1064,14 @@
     } else {
       body = ui.h(
         "table",
-        { class: "table table--tight" },
+        { class: "table table--tight lib-assets-table" },
         [
+          ui.h("colgroup", null, [
+            ui.h("col", { class: "lib-assets-table__kind" }),
+            ui.h("col", { class: "lib-assets-table__file" }),
+            ui.h("col", { class: "lib-assets-table__size" }),
+            ui.h("col", { class: "lib-assets-table__status" })
+          ]),
           ui.h("thead", null, [
             ui.h("tr", null, [
               ui.h("th", { text: "类型" }),
@@ -1072,9 +1085,18 @@
             null,
             assets.map(function (asset) {
               var gone = asset.exists === false;
+              var fileCell = !gone && asset.path
+                ? ui.h("button", {
+                    type: "button",
+                    class: "lib-asset__link truncate mono cell-path",
+                    title: "在文件夹中定位：" + asset.path,
+                    text: baseName(asset.path),
+                    onclick: function () { revealAsset(asset.path); }
+                  })
+                : ui.h("div", { class: "truncate mono cell-path", title: asset.path || "", text: baseName(asset.path) });
               return ui.h("tr", { class: gone ? "row--missing" : "" }, [
                 ui.h("td", null, [ui.h("span", { class: "pill", "data-kind": asset.kind || "", text: ui.assetKindText(asset.kind) })]),
-                ui.h("td", null, [ui.h("div", { class: "truncate mono cell-path", title: asset.path || "", text: baseName(asset.path) })]),
+                ui.h("td", null, [fileCell]),
                 ui.h("td", { class: "mono", text: asset.bytes ? ui.formatBytes(asset.bytes) : "—" }),
                 ui.h("td", null, [
                   gone ? ui.h("span", { class: "pill pill--ember", text: "缺失" }) : ui.h("span", { class: "muted", text: "在位" })
@@ -1418,8 +1440,12 @@
           : state.archivedTotal;
         state.total = state.includeArchived ? state.archivedTotal : state.serverTotal;
         state.hasMore = computeHasMore() && incoming.length > 0;
+        var mainEl = document.querySelector(".page--library .pane3__main");
+        var mainScrollTop = mainEl ? mainEl.scrollTop : 0;
         var y = window.scrollY || 0;
         paint();
+        var nextMainEl = document.querySelector(".page--library .pane3__main");
+        if (nextMainEl) nextMainEl.scrollTop = mainScrollTop;
         try { window.scrollTo(0, y); } catch (err) { /* 宿主不支持也不影响数据 */ }
       })
       .catch(function (err) {

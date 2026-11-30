@@ -3088,3 +3088,137 @@ select,
   background: var(--flag-warn-bg);
   border-left-color: var(--ember);
 }
+
+/* ---------------------------------------------------------------------------
+ * 切片 1（P0）：素材库三栏独立滚动 + 资产表列宽与文件定位入口
+ * ------------------------------------------------------------------------ */
+
+.page--library {
+  overflow: hidden;
+}
+
+.page--library .pane3 {
+  flex: 1;
+  min-height: 0;
+  align-items: stretch;
+  overflow: hidden;
+}
+
+.page--library .pane3__col {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.page--library .pane3__col:first-child {
+  overflow: hidden;
+}
+
+.page--library .pane3__side {
+  position: static;
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.page--library .pane3__side .lib-tree {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.page--library .pane3__side > .btn--block {
+  flex-shrink: 0;
+}
+
+.page--library .pane3__main {
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.page--library .lib-bulkbar {
+  flex-wrap: wrap;
+  row-gap: 6px;
+}
+
+.page--library .lib-bulkbar__actions {
+  flex-wrap: wrap;
+}
+
+.page--library .pane3__main > *,
+.page--library .pane3__detail > * {
+  flex-shrink: 0;
+}
+
+.page--library .pane3__detail {
+  overflow-x: hidden;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.lib-assets-table th,
+.lib-assets-table td {
+  padding: 6px var(--gap-2);
+}
+
+.lib-assets-table__kind {
+  width: 70px;
+}
+
+.lib-assets-table__file {
+  width: auto;
+}
+
+.lib-assets-table__size {
+  width: 70px;
+}
+
+.lib-assets-table__status {
+  width: 58px;
+}
+
+@media (max-width: 1280px) {
+  .page--library .pane3 {
+    grid-template-columns: minmax(144px, 156px) minmax(300px, 340px) minmax(356px, 1fr);
+  }
+}
+
+.lib-assets-table th:nth-child(3),
+.lib-assets-table td:nth-child(3) {
+  text-align: right;
+  white-space: nowrap;
+}
+
+.lib-assets-table td:nth-child(1),
+.lib-assets-table td:nth-child(4) {
+  white-space: nowrap;
+}
+
+.lib-assets-table .cell-path:hover {
+  white-space: nowrap;
+  word-break: normal;
+}
+
+.lib-asset__link {
+  display: block;
+  width: 100%;
+  padding: 2px 0;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font-size: inherit;
+  text-align: left;
+  cursor: pointer;
+  border-radius: 3px;
+}
+
+.lib-asset__link:hover {
+  color: var(--acid-tx);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
