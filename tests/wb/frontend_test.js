@@ -122,18 +122,21 @@ async function main() {
     assert.ok(WB.isMock(), "没进 mock 模式：mock=1 的检测逻辑失效了");
   });
 
-  await check("左栏渲染出 8 个入口且顺序稳定", () => {
+  await check("左栏渲染出 7 个主入口与底部固定设置且顺序稳定", () => {
     const items = [...window.document.querySelectorAll("#rail-nav .rail__item, #rail-nav button, #rail-nav a")];
-    assert.strictEqual(items.length, 8, `左栏条目 ${items.length} 个，应为 8`);
+    assert.strictEqual(items.length, 7, `左栏主区条目 ${items.length} 个，应为 7`);
     // 顺序也是契约：用户靠肌肉记忆点左栏，插一个入口不该把别的挤走。
     // 「发布」2026-11-02 并进总结页：路由还在（nav:false，兼容老链接），入口不再有。
     // 「字幕」2026-11-07 升成一级入口（plan-subtitles-entry §2 决策 1）：不必再从素材库点进。
+    // 「设置」2026-11-30 去重：只保留左下角 `.rail__foot` 固定入口（settings.js nav:false）。
     const labels = items.map((item) => item.textContent.trim().replace(/\s+/g, ""));
-    const order = ["新建任务", "素材库", "字幕", "总结", "轻量总结", "切片台", "合并", "设置"];
+    const order = ["新建任务", "素材库", "字幕", "总结", "轻量总结", "切片台", "合并"];
     order.forEach((name, index) => {
       assert.ok(labels[index] && labels[index].indexOf(name) >= 0,
         `第 ${index + 1} 个入口应该是「${name}」，实际是「${labels[index]}」`);
     });
+    const footSettings = window.document.querySelector('.rail__foot [data-route="settings"]');
+    assert.ok(footSettings && footSettings.textContent.indexOf("设置") >= 0, "左栏底部缺少固定「设置」入口");
   });
 
   await check("默认落在素材库，标题与面包屑一致", () => {
@@ -2925,13 +2928,13 @@ async function main() {
     const labels = [...about.querySelectorAll(".field__label")].map((n) => n.textContent);
     assert.deepStrictEqual(
       labels,
-      ["版本", "日志目录", "排障", "", ""],
+      ["版本", "日志目录", "排障"],
       "关于分区字段不对：" + labels.join("/")
     );
     await tick(60);
     const version = about.querySelector(".settings__row-actions .muted").textContent;
     assert.ok(/VideoWorkbench 0\.1\.0/.test(version), "版本没显示出来：" + version);
-    const dirText = [...about.querySelectorAll(".settings__row-actions .muted")].map((n) => n.textContent).join(" | ");
+    const dirText = [...about.querySelectorAll(".muted")].map((n) => n.textContent).join(" | ");
     assert.ok(dirText.indexOf("logs") >= 0, "日志目录没显示：" + dirText);
 
     const buttons = [...about.querySelectorAll("button")];
