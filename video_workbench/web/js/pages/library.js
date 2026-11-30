@@ -1073,7 +1073,7 @@
             assets.map(function (asset) {
               var gone = asset.exists === false;
               return ui.h("tr", { class: gone ? "row--missing" : "" }, [
-                ui.h("td", null, [ui.h("span", { class: "pill", text: asset.kind || "?" })]),
+                ui.h("td", null, [ui.h("span", { class: "pill", "data-kind": asset.kind || "", text: ui.assetKindText(asset.kind) })]),
                 ui.h("td", null, [ui.h("div", { class: "truncate mono cell-path", title: asset.path || "", text: baseName(asset.path) })]),
                 ui.h("td", { class: "mono", text: asset.bytes ? ui.formatBytes(asset.bytes) : "—" }),
                 ui.h("td", null, [

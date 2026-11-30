@@ -659,6 +659,22 @@
     return (STATUS[status] || {}).cls || "";
   };
 
+  // 资产类型 → 中文。与后端 wb_asset.kind 一一对应（download_worker / importer / transcriber / service 写入）。
+  var ASSET_KINDS = {
+    source: "源文件",
+    thumb: "封面",
+    audio: "音频",
+    subtitle: "字幕",
+    transcript: "转录稿",
+    summary: "总结",
+    export: "导出"
+  };
+  ui.ASSET_KINDS = ASSET_KINDS;
+
+  ui.assetKindText = function (kind) {
+    return ASSET_KINDS[kind] || kind || "未知";
+  };
+
   // ---------------------------------------------------------------- 长任务轮询
   //
   // 统一所有页面（subtitles / clips 等）的任务跟踪策略：
