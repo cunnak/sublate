@@ -490,7 +490,7 @@
     var form = ui.h("div", { class: "settings__form" });
     var sectionTitle = ui.h("h3", { class: "card__title", text: "" });
     var sectionHint = ui.h("p", { class: "page__hint", text: "" });
-    var fieldsHost = ui.h("div", { class: "col", style: "gap:18px" });
+    var fieldsHost = ui.h("div", { class: "settings__list" });
 
     var saveBtn = ui.h("button", {
       class: "btn btn--primary",
@@ -649,26 +649,25 @@
   // 样式（字号/描边/圆角条）不是"一个配置值"，是一整套预设 + 预览，塞进设置页会让
   // 9 个分区的声明式表单破功。这里只放入口，编辑在独立页面（方案书 5.11）。
   function renderStylesLink() {
-    var node = ui.h("div", { class: "settings__row" }, [
-      ui.h("span", { class: "field__label", text: "全局字幕样式" }),
-      ui.h("div", { class: "settings__row-actions" }, [
-        ui.h("span", { class: "muted",
-                       text: "这里改的是全局默认；单个视频可以在字幕页单独覆盖" }),
-        (function () {
-          var btn = ui.h("button", {
-            class: "btn btn--ghost",
-            text: "打开全局样式页",
-            attrs: { type: "button" }
-          });
-          btn.addEventListener("click", function () {
-            // 不带 project_id = 全局作用域。带了就变成改某个视频，入口不能含糊。
-            WB.router.go("styles", {});
-          });
-          return btn;
-        })()
-      ])
+    var btn = ui.h("button", {
+      class: "btn btn--ghost",
+      text: "打开全局样式页",
+      attrs: { type: "button" }
+    });
+    btn.addEventListener("click", function () {
+      // 不带 project_id = 全局作用域。带了就变成改某个视频，入口不能含糊。
+      WB.router.go("styles", {});
+    });
+    return ui.h("div", { class: "styles__card settings__card settings__row" }, [
+      ui.h("div", { class: "styles__card-text" }, [
+        ui.h("span", { class: "styles__card-title field__label", text: "全局字幕样式" }),
+        ui.h("span", {
+          class: "styles__card-hint",
+          text: "这里改的是全局默认；单个视频可以在字幕页单独覆盖"
+        })
+      ]),
+      ui.h("div", { class: "styles__card-control settings__row-actions" }, [btn])
     ]);
-    return node;
   }
 
   // ------------------------------------------------------------ 翻译/优化缓存
@@ -676,9 +675,9 @@
   // 缓存占用和过期条数只有后端数得清，所以这行不做成 SECTIONS 里的配置项：
   // 它是一块"读数 + 一个动作"。清空是不可撤销的，按钮走 confirm 拦一下。
   function renderCacheRow() {
-    var statText = ui.h("span", { class: "muted", text: "读取中…" });
-    var pathText = ui.h("span", { class: "muted", text: "" });
-    var note = ui.h("span", { class: "muted", text: "" });
+    var statText = ui.h("span", { class: "styles__card-hint muted", text: "读取中…" });
+    var pathText = ui.h("span", { class: "styles__card-hint muted settings__break", text: "" });
+    var note = ui.h("span", { class: "styles__card-hint muted", text: "" });
     var clearBtn = ui.h("button", { class: "btn btn--ghost", type: "button", text: "清空缓存" });
 
     function human(bytes) {
@@ -733,24 +732,22 @@
 
     refresh();
 
-    // 目录路径可能很长，单独占一行，别把按钮挤出可视区。
-    var readings = ui.h("div", { style: "display:flex;flex-direction:column;align-items:flex-end;gap:2px" }, [
-      statText,
-      pathText
-    ]);
-
-    return ui.h("div", { class: "settings__row" }, [
-      ui.h("span", { class: "field__label", text: "翻译 / 优化缓存" }),
-      ui.h("div", { class: "settings__row-actions" }, [readings, note, clearBtn])
+    return ui.h("div", { class: "styles__card settings__card settings__row" }, [
+      ui.h("div", { class: "styles__card-text" }, [
+        ui.h("span", { class: "styles__card-title field__label", text: "翻译 / 优化缓存" }),
+        statText,
+        pathText
+      ]),
+      ui.h("div", { class: "styles__card-control settings__row-actions" }, [note, clearBtn])
     ]);
   }
 
   /** 「关于」：版本、日志目录、打开日志、导出诊断包、复制最近日志。 */
   function renderAbout() {
     var info = { log_dir: "", log_file: "" };
-    var versionText = ui.h("span", { class: "muted", text: "读取中…" });
-    var dirText = ui.h("span", { class: "muted", text: "—" });
-    var note = ui.h("span", { class: "muted", text: "" });
+    var versionText = ui.h("span", { class: "styles__card-hint muted", text: "读取中…" });
+    var dirText = ui.h("span", { class: "styles__card-hint muted settings__break", text: "—" });
+    var note = ui.h("span", { class: "styles__card-hint muted", text: "" });
     var exportBtn = ui.h("button", { class: "btn btn--ghost", type: "button", text: "导出诊断包" });
     var revealBtn = ui.h("button", { class: "btn btn--ghost", type: "button", text: "打开日志目录" });
     var copyBtn = ui.h("button", { class: "btn btn--ghost", type: "button", text: "复制最近日志" });
@@ -820,27 +817,25 @@
     });
 
     return ui.h("div", { class: "settings__about" }, [
-      ui.h("div", { class: "settings__row" }, [
-        ui.h("span", { class: "field__label", text: "版本" }),
-        ui.h("div", { class: "settings__row-actions" }, [versionText])
+      ui.h("div", { class: "styles__card settings__card settings__row" }, [
+        ui.h("div", { class: "styles__card-text" }, [
+          ui.h("span", { class: "styles__card-title field__label", text: "版本" })
+        ]),
+        ui.h("div", { class: "styles__card-control settings__row-actions" }, [versionText])
       ]),
-      ui.h("div", { class: "settings__row" }, [
-        ui.h("span", { class: "field__label", text: "日志目录" }),
-        ui.h("div", { class: "settings__row-actions" }, [dirText])
-      ]),
-      ui.h("div", { class: "settings__row" }, [
-        ui.h("span", { class: "field__label", text: "排障" }),
-        ui.h("div", { class: "settings__row-actions" }, [
-          ui.h("span", { class: "muted", text: "诊断包 = 环境 + 脱敏配置 + 最近日志；不发到任何服务器，落在本地" })
+      ui.h("div", { class: "styles__card settings__card settings__row" }, [
+        ui.h("div", { class: "styles__card-text" }, [
+          ui.h("span", { class: "styles__card-title field__label", text: "日志目录" }),
+          dirText
         ])
       ]),
-      ui.h("div", { class: "settings__row" }, [
-        ui.h("span", { class: "field__label", text: "" }),
-        ui.h("div", { class: "settings__row-actions" }, [onboardBtn, revealBtn, exportBtn, copyBtn])
-      ]),
-      ui.h("div", { class: "settings__row" }, [
-        ui.h("span", { class: "field__label", text: "" }),
-        ui.h("div", { class: "settings__row-actions" }, [note])
+      ui.h("div", { class: "styles__card settings__card settings__card--stack settings__row" }, [
+        ui.h("div", { class: "styles__card-text" }, [
+          ui.h("span", { class: "styles__card-title field__label", text: "排障" }),
+          ui.h("span", { class: "styles__card-hint", text: "诊断包 = 环境 + 脱敏配置 + 最近日志；不发到任何服务器，落在本地" })
+        ]),
+        ui.h("div", { class: "styles__card-control settings__row-actions" }, [onboardBtn, revealBtn, exportBtn, copyBtn]),
+        note
       ])
     ]);
   }
@@ -856,9 +851,9 @@
    */
   function renderBackends() {
     var box = ui.h("div", { class: "settings__backends col", style: "gap:8px" });
-    var note = ui.h("span", { class: "muted", text: "" });
+    var note = ui.h("span", { class: "styles__card-hint muted", text: "" });
 
-    function row(label, data) {
+    function makeRow(label, data) {
       var ok = !!(data && data.found);
       var text = ok ? (data.name || data.path || "已就绪") : ((data && data.hint) || "没检测到");
       return ui.h("div", { class: "settings__backend row", style: "gap:10px;align-items:center" }, [
@@ -869,9 +864,9 @@
     }
 
     function paint(data) {
-      box.innerHTML = "";
-      box.appendChild(row("yt-dlp", data && data.ytdlp));
-      box.appendChild(row("BBDown", data && data.bbdown));
+      box.textContent = "";
+      box.appendChild(makeRow("yt-dlp", data && data.ytdlp));
+      box.appendChild(makeRow("BBDown", data && data.bbdown));
       note.textContent = "默认后端：" + ((data && data.default) || "ytdlp") + "。BBDown 只在失败项上手动重试时使用。";
       box.appendChild(note);
     }
@@ -885,7 +880,7 @@
         WB.rpc("download.backends", {}, { silent: true })
           .then(paint)
           .catch(function (err) {
-            note.className = "muted";
+            note.className = "styles__card-hint muted";
             note.textContent = (err && err.message) || "检测失败";
           })
           .then(function () {
@@ -895,7 +890,13 @@
     });
 
     WB.rpc("download.backends", {}, { silent: true }).then(paint).catch(function () {});
-    return ui.h("div", { class: "col", style: "gap:8px" }, [box, btn]);
+    return ui.h("div", { class: "styles__card settings__card settings__card--stack" }, [
+      ui.h("div", { class: "settings__card-head" }, [
+        ui.h("span", { class: "styles__card-title", text: "下载后端状态" }),
+        btn
+      ]),
+      box
+    ]);
   }
 
   // ------------------------------------------------------------ 推理设备（CUDA / CPU 单开关）
@@ -923,7 +924,7 @@
 
     function paint(hw) {
       stopDevicePoll();
-      host.innerHTML = "";
+      host.textContent = "";
       hw = hw || {};
       var ready = !!(hw.has_nvidia && hw.cuda_ready);
       var on = !!(hw.has_nvidia && hw.effective === "cuda");
@@ -1728,13 +1729,15 @@
       );
     });
 
-    return ui.h("div", { class: "field" }, [
-      ui.h("label", { class: "field__label", text: "任务模型" }),
-      body,
-      ui.h("span", {
-        class: "field__help",
-        text: "没指定的任务用当前服务商与默认模型。取值是「服务商 id/模型名」，保存后由后端解析。"
-      })
+    return ui.h("div", { class: "styles__card field settings__card settings__card--stack" }, [
+      ui.h("div", { class: "styles__card-text" }, [
+        ui.h("label", { class: "styles__card-title field__label", text: "任务模型" }),
+        ui.h("span", {
+          class: "styles__card-hint field__help",
+          text: "没指定的任务用当前服务商与默认模型。取值是「服务商 id/模型名」，保存后由后端解析。"
+        })
+      ]),
+      ui.h("div", { class: "styles__card-control" }, [body])
     ]);
   }
   /**
@@ -1814,14 +1817,18 @@
       }
     });
 
-    return ui.h("div", { class: "field" }, [
-      ui.h("span", { class: "field__label", text: "术语表（强制替换，一行一条）" }),
-      box,
-      ui.h("div", { class: "row", style: "gap:10px;align-items:center" }, [saveBtn, importBtn, exportBtn, note]),
-      ui.h("span", {
-        class: "field__help",
-        text: "模型没译、把源词原样带出来时按这里替换；模型自己换了写法就管不了，那靠提示词。"
-      })
+    return ui.h("div", { class: "styles__card field settings__card settings__card--stack" }, [
+      ui.h("div", { class: "styles__card-text" }, [
+        ui.h("span", { class: "styles__card-title field__label", text: "术语表（强制替换，一行一条）" }),
+        ui.h("span", {
+          class: "styles__card-hint field__help",
+          text: "模型没译、把源词原样带出来时按这里替换；模型自己换了写法就管不了，那靠提示词。"
+        })
+      ]),
+      ui.h("div", { class: "styles__card-control col", style: "gap:8px;align-items:stretch" }, [
+        box,
+        ui.h("div", { class: "row", style: "gap:10px;align-items:center" }, [saveBtn, importBtn, exportBtn, note])
+      ])
     ]);
   }
 
@@ -2077,18 +2084,23 @@
       // 每个角色当前吃的是哪份提示词。文件名/字节数/sha 全部来自后端 summary.roles，
       // 前端不写映射表——映射的唯一出处是 core/prompt_source.py 的 MAP。
       src = ui.h("span", {
-        class: "field__help",
+        class: "styles__card-hint field__help",
         text: roleSourceText,
         style: "white-space:pre-line;display:" + (roleSourceText ? "" : "none")
       });
       roleSrcNode = src;
     }
-    return ui.h("div", { class: "field" }, [
-      ui.h("label", { class: "field__label", text: field.label }),
-      control,
-      field.help ? ui.h("span", { class: "field__help", text: field.help }) : null,
-      src,
-      warn
+    var stacked = field.type === "headers" || field.type === "textarea";
+    var wide = field.type === "path" || field.type === "text" || field.type === "password" || field.type === "list" || field.type === "transcribe-device";
+    var cls = "styles__card field settings__card" + (stacked ? " settings__card--stack" : (wide ? " settings__card--wide" : ""));
+    return ui.h("div", { class: cls }, [
+      ui.h("div", { class: "styles__card-text" }, [
+        ui.h("label", { class: "styles__card-title field__label", text: field.label }),
+        field.help ? ui.h("span", { class: "styles__card-hint field__help", text: field.help }) : null,
+        src,
+        warn
+      ]),
+      ui.h("div", { class: "styles__card-control" }, [control])
     ]);
   }
 

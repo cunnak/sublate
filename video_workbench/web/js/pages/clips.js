@@ -964,7 +964,7 @@
     var cand = selected();
     var disabled = !cand || state.exportBusy;
     els.exportForm.appendChild(
-      ui.h("div", { class: "exp-form__row" }, [
+      ui.h("div", { class: "exp-form__row exp-form__row--submode" }, [
         selectField("字幕", SUBTITLE_MODES, state.subtitleMode, function (value) {
           state.subtitleMode = value;
           buildExportForm();
@@ -976,7 +976,7 @@
       ])
     );
     els.exportForm.appendChild(
-      ui.h("div", { class: "exp-form__row" }, [
+      ui.h("div", { class: "exp-form__row" + (state.aspect === "9x16" ? "" : " exp-form__row--single") }, [
         selectField("画幅", ASPECTS, state.aspect, function (value) {
           state.aspect = value;
           if (player && player.setSafeArea) player.setSafeArea(value === "9x16" && state.safeArea);
@@ -1063,7 +1063,7 @@
     });
 
     var fade = ui.h("input", {
-      class: "field__input exp-form__fade",
+      class: "input field__input exp-form__fade",
       type: "number",
       min: "0",
       max: "3000",

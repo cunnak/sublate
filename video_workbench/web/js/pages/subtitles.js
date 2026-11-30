@@ -592,7 +592,8 @@
       return;
     }
     if (grid && notice.kind === "no-projects") grid.style.display = "none";
-    var card = h("div", { class: "callout callout--warn" }, [h("span", { text: notice.text })]);
+    var alertAttr = (notice.kind === "projects-failed" || notice.kind === "load-failed" || notice.kind === "switch-failed") ? "alert" : null;
+    var card = h("div", { class: "callout callout--warn", role: alertAttr }, [h("span", { text: notice.text })]);
     if (notice.kind === "no-projects") {
       card.appendChild(h("button", {
         class: "btn btn--ghost", type: "button", text: "去素材库",
@@ -2651,6 +2652,14 @@
   function renderRows(force) {
     if (!nodes.listBody) return;
     var count = state.segments.length;
+    if (state.loading && count === 0) {
+      nodes.listBody.style.height = "auto";
+      nodes.listBody.textContent = "";
+      nodes.listBody.appendChild(ui.loading("正在读取这条视频的字幕…"));
+      nodes.lastKey = "loading";
+      updateStatus();
+      return;
+    }
     var view = nodes.listScroll;
     var height = view ? view.clientHeight : 480;
     var top = view ? view.scrollTop : 0;

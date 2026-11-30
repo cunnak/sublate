@@ -708,26 +708,21 @@ select,
 }
 
 .settings__row {
-  display: grid;
-  grid-template-columns: 190px minmax(0, 1fr);
-  gap: var(--gap-3);
+  display: flex;
   align-items: center;
-  padding: var(--gap-2) 0;
-  border-bottom: 1px solid var(--line-s);
-}
-
-.settings__row:last-child {
-  border-bottom: 0;
+  justify-content: space-between;
+  gap: var(--gap-3);
 }
 
 .settings__row .field__label {
   margin: 0;
 }
 
-/* 「关于」这类不带输入框的行：右侧是一排按钮 + 一句说明 */
+/* 「关于」这类不带输入框的行：卡片纵向排列 */
 .settings__about {
   display: flex;
   flex-direction: column;
+  gap: var(--gap-2);
 }
 
 .settings__row-actions {
@@ -1109,8 +1104,7 @@ select,
   padding: var(--gap-3) var(--gap-4);
   border: 1px solid var(--line);
   border-radius: var(--radius-sm);
-  background: var(--panel-2);
-  box-shadow: var(--shadow-card);
+  background: var(--panel);
 }
 
 .settings__nav-item {
@@ -2166,7 +2160,7 @@ select,
   padding: 12px 14px 14px;
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: var(--gap-2);
 }
 
 /* 分段选择（auto / 关 / 开）：比下拉少一次点击，也比三个单选清楚。 */
@@ -3295,4 +3289,115 @@ select,
 
 .lib-detail__danger {
   margin-left: auto;
+}
+
+/* ---------------------------------------------------------------------------
+ * 切片 4（P3）：设置页迁移至 DESIGN.md styles__card 卡片语言
+ * ------------------------------------------------------------------------ */
+
+.settings__list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-2);
+  min-width: 0;
+}
+
+.settings__card {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--gap-3);
+  padding: 12px 14px;
+  min-width: 0;
+}
+
+.settings__card .styles__card-text {
+  flex: 1 1 220px;
+  min-width: 0;
+  gap: 3px;
+}
+
+.settings__card .styles__card-hint {
+  white-space: normal;
+  word-break: break-word;
+}
+
+.settings__card .field__label {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text);
+}
+
+.settings__card .styles__card-control {
+  flex: 0 0 auto;
+  max-width: 56%;
+  justify-content: flex-end;
+  gap: var(--gap-2);
+}
+
+.settings__card .styles__card-control .select {
+  width: auto;
+  min-width: 168px;
+  max-width: 320px;
+}
+
+.settings__card .styles__card-control input[type="number"] {
+  width: 108px;
+}
+
+.settings__card--wide .styles__card-control {
+  width: min(360px, 52%);
+}
+
+.settings__card--wide .styles__card-control > .input,
+.settings__card--wide .styles__card-control > .field__row,
+.settings__card--wide .styles__card-control > .col {
+  width: 100%;
+  min-width: 0;
+}
+
+.settings__card--wide .field__row .input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.settings__card--stack {
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--gap-2);
+}
+
+.settings__card--stack .styles__card-text {
+  flex: 0 0 auto;
+  width: 100%;
+}
+
+.settings__card--stack .styles__card-control {
+  width: 100%;
+  max-width: none;
+  justify-content: flex-start;
+  flex-wrap: wrap;
+}
+
+.settings__card--stack .styles__card-control > .input,
+.settings__card--stack .styles__card-control > .textarea {
+  width: 100%;
+}
+
+.settings__card--stack .settings__row-actions {
+  justify-content: flex-start;
+  text-align: left;
+}
+
+.settings__card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--gap-3);
+  width: 100%;
+}
+
+.settings__break {
+  word-break: break-all;
 }

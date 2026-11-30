@@ -315,6 +315,24 @@
   gap: 10px;
 }
 
+.exp-form__row--submode {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.32fr);
+}
+
+.exp-form__row--single {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.exp-form__row > .field {
+  min-width: 0;
+}
+
+.exp-form__row .select {
+  width: 100%;
+  min-width: 0;
+  padding: 0 var(--gap-2);
+}
+
 .exp-form__hint,
 .exp-form__note {
   margin: 0;

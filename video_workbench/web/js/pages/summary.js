@@ -53,6 +53,7 @@
     jobId: "",
     requirement: "",
     error: "",
+    errorObj: null,
     note: "",
     // P2-08 合集模式：单条视频 / 整个合集共用这一页，靠 mode 切换。
     // 合集没有"打磨"（改一句要求就重排所有子项不现实），所以左栏换成子项清单。
@@ -298,6 +299,8 @@
       return Promise.resolve(null);
     }
     state.loading = true;
+    state.error = "";
+    state.errorObj = null;
     return call("summary.get", { id: state.projectId }).then(function (data) {
       state.loading = false;
       state.found = !!(data && data.found);
@@ -590,6 +593,7 @@
     if (state.mode === mode) return;
     state.mode = mode;
     state.error = "";
+    state.errorObj = null;
     state.note = "";
     if (WB.router && WB.router.go) WB.router.go("summary");
   }
@@ -606,6 +610,7 @@
     state.jobStage = "";
     state.detached = false;
     state.error = "";
+    state.errorObj = null;
     state.note = "";
     loadCollection().then(function () {
       if (myToken !== state.pollToken) return;
@@ -674,6 +679,7 @@
     state.jobStage = "";
     state.detached = false;
     state.error = "";
+    state.errorObj = null;
     state.note = "";
     loadSummary().then(function () {
       if (myToken !== state.pollToken) return;
@@ -1256,7 +1262,7 @@
     if (!hasOwn && !Number(totals.calls || 0)) return null;
     var card = ui.h("div", { class: "card", id: "sum-cost" });
     card.appendChild(ui.h("div", { class: "card__head" }, [
-      ui.h("span", { class: "card__title", text: "用量 · TOKENS" }),
+      ui.h("span", { class: "card__title", text: "用量统计" }),
       ui.h("span", { text: state.summary && state.summary.model ? String(state.summary.model) : "" })
     ]));
     card.appendChild(ui.h("div", { class: "sum-cost__head", text: "这一版开销" }));
@@ -1313,13 +1319,31 @@
     if (state.loading) {
       return ui.h("div", { class: "sum-card" }, [ui.loading("正在读取这一条的总结…")]);
     }
+    if (!state.found && state.error) {
+      return ui.h("div", { class: "sum-card" }, [
+        ui.errorFrom(
+          state.errorObj || { message: state.error },
+          function () {
+            state.error = "";
+            state.errorObj = null;
+            paint();
+            loadSummary().then(paint).catch(function (err) {
+              state.errorObj = err || null;
+              state.error = (err && err.message) || "加载失败";
+              paint();
+            });
+          },
+          "读不到这一条的总结"
+        )
+      ]);
+    }
     if (!state.found) {
       var emptyTitle = state.kind === "light" ? "还没有轻量总结" : "还没有总结";
       var emptyHint = state.kind === "light"
         ? "先在上面输入 AV/BV 号或选一个字幕文件，点「提取字幕并总结」。只取字幕，不会下载视频。"
         : "选一条素材、挑个角色，点「开始总结」。长视频会先分段预读再成文，几分钟起步。";
       return ui.h("div", { class: "sum-card" }, [
-        ui.h("div", { class: "idx", text: "NO DOC" }),
+        ui.h("div", { class: "idx", text: "暂无文档" }),
         ui.h("h2", { class: "s" }, [ui.h("span", { class: "n", text: "01" }),
           document.createTextNode(emptyTitle)]),
         ui.h("p", { class: "sum-tx", text: emptyHint }),
@@ -1782,6 +1806,7 @@
     activePollJobId = "";
     activePollToken = 0;
     state.error = "";
+    state.errorObj = null;
     state.note = "";
     var params = (ctx && ctx.params) || {};
     var targetProject = params.project || params.id;
@@ -1821,6 +1846,7 @@
       })
       .catch(function (error) {
         if (renderToken !== state.pollToken) return;
+        state.errorObj = error || null;
         state.error = error && error.message ? error.message : "加载失败";
         paint();
       });
