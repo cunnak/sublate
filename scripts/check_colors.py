@@ -1,9 +1,10 @@
 #!/usr/bin/env python
-"""检查 web/ 下有没有硬编码颜色（方案书 3.3 / 任务清单 P0-04 验收）。
+"""检查 web/ 与 desktop/src 下有没有硬编码颜色（方案书 3.3 / 任务清单 P0-04 / 桌面重设计 M0）。
 
 规则只有一条，但必须自动化：
 
-    除 ``web/css/tokens.css`` 外，``web/`` 里不允许出现 ``#RRGGBB`` / ``#RGB``
+    除唯一的 Token 真源（web 的 ``css/tokens.css``、desktop 的 ``styles/tokens.css``）外，
+    ``web/`` 与 ``desktop/src/`` 里不允许出现 ``#RRGGBB`` / ``#RGB``
     或 ``rgb(...)`` / ``rgba(...)`` 字面量。
 
 为什么较真：皮肤是"换一个 CSS 变量值"实现的。只要有一处写死颜色，
@@ -27,7 +28,8 @@ import re
 import sys
 
 # 允许出现颜色字面量的文件（相对 root）
-ALLOW_FILES = {"css/tokens.css"}
+# web 的 token 真源在 css/tokens.css；desktop/src 的 token 真源在 styles/tokens.css。
+ALLOW_FILES = {"css/tokens.css", "styles/tokens.css"}
 
 # 只匹配 CSS 值里真正会被浏览器解析的颜色写法。
 # - `#abc` / `#aabbcc` / `#aabbccdd`
@@ -38,8 +40,9 @@ ALLOW_FILES = {"css/tokens.css"}
 HEX_RE = re.compile(r"(?<![0-9A-Za-z_-])#(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{3,4})\b")
 FUNC_RE = re.compile(r"\b(?:rgba?|hsla?)\s*\(", re.IGNORECASE)
 
-# 这些扩展名才看；别去扫 png/woff
-SCAN_EXT = {".css", ".html", ".js", ".svg", ".json"}
+# 这些扩展名才看；别去扫 png/woff。
+# .ts/.tsx 是 desktop/src 的硬性要求（M0）：图标/Canvas 必须走语义变量。
+SCAN_EXT = {".css", ".html", ".js", ".svg", ".json", ".ts", ".tsx"}
 
 
 def iter_files(root: str):

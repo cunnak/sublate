@@ -1,0 +1,161 @@
+{
+  "ok": true,
+  "mode": "smoke",
+  "startedAt": "2026-11-30T16:23:34.771Z",
+  "appRoot": "C:\\Users\\b1596\\Desktop\\videoworkbench（dsh）\\repo\\desktop",
+  "pipeName": "wb-rpc-47048-3c10ce01",
+  "sidecarMode": "python",
+  "electronPid": 47048,
+  "sidecarPid": 29948,
+  "jobObject": {
+    "ready": true,
+    "helperPid": 47928,
+    "assignedPid": 29948
+  },
+  "checks": {
+    "appInfoOk": true,
+    "firstRangeStatus206": true,
+    "rangeProbe206": true,
+    "rangeHeadersOk": true,
+    "readyStateAtLeast2": true,
+    "seekedToHalf": true,
+    "unauthorized403": true,
+    "appShellRendered": true,
+    "noTcpListeners": true
+  },
+  "errors": [],
+  "videoPath": "C:\\Users\\b1596\\Desktop\\videoworkbench（dsh）\\repo\\desktop\\.smoke\\smoke-fixture.mp4",
+  "rangeProbe": {
+    "status": 206,
+    "source": "session.fetch",
+    "headers": {
+      "accept-ranges": "bytes",
+      "content-range": "bytes 0-1023/411951",
+      "content-length": "1024",
+      "content-type": "video/mp4"
+    }
+  },
+  "appInfo": {
+    "name": "VideoWorkbench",
+    "version": "0.5.0",
+    "config_path": "C:\\Users\\b1596\\Desktop\\videoworkbench（dsh）\\repo\\config.yaml",
+    "db_path": "C:\\Users\\b1596\\.bili-scribe\\bili-scribe.db",
+    "log_dir": "C:\\Users\\b1596\\AppData\\Roaming\\VideoWorkbench\\logs",
+    "log_file": "C:\\Users\\b1596\\AppData\\Roaming\\VideoWorkbench\\logs\\wb-20261201.log",
+    "media_root": "C:\\Users\\b1596\\AppData\\Roaming\\VideoWorkbench\\media",
+    "skin": "exhibition",
+    "rail_collapsed": false,
+    "onboarded": false,
+    "uptime": 0.3,
+    "recovery": {
+      "jobs": 0,
+      "merges": 0,
+      "projects": 0,
+      "rolled": []
+    },
+    "foreign_keys": [],
+    "disk": {
+      "free_bytes": 118713823232,
+      "total_bytes": 1023075676160
+    },
+    "deps": {
+      "ffmpeg": true,
+      "yt_dlp": true,
+      "faster_whisper": true
+    }
+  },
+  "playback": {
+    "statusText": "{\n  \"info\": {\n    \"name\": \"VideoWorkbench\",\n    \"version\": \"0.5.0\",\n    \"config_path\": \"C:\\\\Users\\\\b1596\\\\Desktop\\\\videoworkbench（dsh）\\\\repo\\\\config.yaml\",\n    \"db_path\": \"C:\\\\Users\\\\b1596\\\\.bili-scribe\\\\bili-scribe.db\",\n    \"log_dir\": \"C:\\\\Users\\\\b1596\\\\AppData\\\\Roaming\\\\VideoWorkbench\\\\logs\",\n    \"log_file\": \"C:\\\\Users\\\\b1596\\\\AppData\\\\Roaming\\\\VideoWorkbench\\\\logs\\\\wb-20261201.log\",\n    \"media_root\": \"C:\\\\Users\\\\b1596\\\\AppData\\\\Roaming\\\\VideoWorkbench\\\\media\",\n    \"skin\": \"exhibition\",\n    \"rail_collapsed\": false,\n    \"onboarded\": false,\n    \"uptime\": 0.3,\n    \"recovery\": {\n      \"jobs\": 0,\n      \"merges\": 0,\n      \"projects\": 0,\n      \"rolled\": []\n    },\n    \"foreign_keys\": [],\n    \"disk\": {\n      \"free_bytes\": 118713823232,\n      \"total_bytes\": 1023075676160\n    },\n    \"deps\": {\n      \"ffmpeg\": true,\n      \"yt_dlp\": true,\n      \"faster_whisper\": true\n    }\n  },\n  \"duration\": 4,\n  \"target\": 2,\n  \"currentTime\": 2,\n  \"readyState\": 4,\n  \"videoWidth\": 640,\n  \"videoHeight\": 360,\n  \"mediaUrl\": \"wb-media://local?path=C%3A%5CUsers%5Cb1596%5CDesktop%5Cvideoworkbench%EF%BC%88dsh%EF%BC%89%5Crepo%5Cdesktop%5C.smoke%5Csmoke-fixture.mp4\",\n  \"statusText\": \"\"\n}",
+    "duration": 4,
+    "target": 2,
+    "currentTime": 2,
+    "readyState": 4,
+    "videoWidth": 640,
+    "videoHeight": 360,
+    "mediaUrl": "wb-media://local?path=C%3A%5CUsers%5Cb1596%5CDesktop%5Cvideoworkbench%EF%BC%88dsh%EF%BC%89%5Crepo%5Cdesktop%5C.smoke%5Csmoke-fixture.mp4"
+  },
+  "unauthorizedProbe": {
+    "status": 403,
+    "source": "session.fetch"
+  },
+  "screenshot": "C:\\Users\\b1596\\Desktop\\videoworkbench（dsh）\\repo\\desktop\\.smoke\\smoke.png",
+  "appShellScreenshot": "C:\\Users\\b1596\\Desktop\\videoworkbench（dsh）\\repo\\desktop\\.smoke\\app-shell.png",
+  "appShell": {
+    "appTitle": "VideoWorkbench",
+    "backendText": "产品名称\nVideoWorkbench\n版本\n0.5.0\n配置文件\nC:\\Users\\b1596\\Desktop\\videoworkbench（dsh）\\repo\\config.yaml\n媒体目录\nC:\\Users\\b1596\\AppData\\Roaming\\VideoWorkbench\\media"
+  },
+  "tcpListeners": [],
+  "mediaRequests": [
+    {
+      "url": "wb-media://local/?path=C%3A%5CUsers%5Cb1596%5CDesktop%5Cvideoworkbench%EF%BC%88dsh%EF%BC%89%5Crepo%5Cdesktop%5C.smoke%5Csmoke-fixture.mp4",
+      "method": "GET",
+      "range": "bytes=0-1023",
+      "status": 206,
+      "at": 1796055814839,
+      "path": "C:\\Users\\b1596\\Desktop\\videoworkbench（dsh）\\repo\\desktop\\.smoke\\smoke-fixture.mp4",
+      "bytes": 1024
+    },
+    {
+      "url": "wb-media://local/?path=C%3A%5CUsers%5Cb1596%5CDesktop%5Cvideoworkbench%EF%BC%88dsh%EF%BC%89%5Crepo%5Cdesktop%5C.smoke%5Csmoke-fixture.mp4",
+      "method": "GET",
+      "range": "bytes=0-",
+      "status": 206,
+      "at": 1796055814851,
+      "path": "C:\\Users\\b1596\\Desktop\\videoworkbench（dsh）\\repo\\desktop\\.smoke\\smoke-fixture.mp4",
+      "bytes": 411951
+    },
+    {
+      "url": "wb-media://local/?path=C%3A%5CWindows%5CSystem32%5Cdrivers%5Cetc%5Chosts",
+      "method": "GET",
+      "range": null,
+      "status": 403,
+      "at": 1796055816085,
+      "path": "C:\\Windows\\System32\\drivers\\etc\\hosts"
+    }
+  ],
+  "rangeRequestCount": 2,
+  "firstRangeStatus": 206,
+  "app": {
+    "name": "VideoWorkbench",
+    "version": "0.5.0",
+    "config_path": "C:\\Users\\b1596\\Desktop\\videoworkbench（dsh）\\repo\\config.yaml",
+    "db_path": "C:\\Users\\b1596\\.bili-scribe\\bili-scribe.db",
+    "log_dir": "C:\\Users\\b1596\\AppData\\Roaming\\VideoWorkbench\\logs",
+    "log_file": "C:\\Users\\b1596\\AppData\\Roaming\\VideoWorkbench\\logs\\wb-20261201.log",
+    "media_root": "C:\\Users\\b1596\\AppData\\Roaming\\VideoWorkbench\\media",
+    "skin": "exhibition",
+    "rail_collapsed": false,
+    "onboarded": false,
+    "uptime": 0.3,
+    "recovery": {
+      "jobs": 0,
+      "merges": 0,
+      "projects": 0,
+      "rolled": []
+    },
+    "foreign_keys": [],
+    "disk": {
+      "free_bytes": 118713823232,
+      "total_bytes": 1023075676160
+    },
+    "deps": {
+      "ffmpeg": true,
+      "yt_dlp": true,
+      "faster_whisper": true
+    }
+  },
+  "media": {
+    "firstRangeStatus": 206,
+    "readyState": 4,
+    "unauthorizedStatus": 403,
+    "seekRatio": 0.5,
+    "rangeHeaders": {
+      "accept-ranges": "bytes",
+      "content-range": "bytes 0-1023/411951",
+      "content-length": "1024",
+      "content-type": "video/mp4"
+    },
+    "videoPath": "C:\\Users\\b1596\\Desktop\\videoworkbench（dsh）\\repo\\desktop\\.smoke\\smoke-fixture.mp4"
+  },
+  "durationMs": 2770
+}

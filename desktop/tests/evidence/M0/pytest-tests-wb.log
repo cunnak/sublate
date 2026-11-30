@@ -1,0 +1,5 @@
+== pytest tests/wb -q ==
+command: & "C:\Users\b1596\Desktop\视频内容总结\.venv\Scripts\python.exe" -m pytest tests/wb -q
+workdir: C:\Users\b1596\Desktop\videoworkbench（dsh）\repo
+result line: 2439 passed, 1 skipped in 893.41s (0:14:53)
+exit code: 0

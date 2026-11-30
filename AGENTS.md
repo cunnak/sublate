@@ -204,6 +204,16 @@ WB 没有 HTTP 服务模式：`run.py` 是 **bili-scribe** 的 uvicorn + webbrow
 
 ## 七、规则表
 
+### 7.1 新桌面壳（`desktop/`）五条不变量（M0 起生效）
+
+> 本节由《Desktop Pro Redesign》M0 合入，与下面规则表同等效力；违反任一条直接打回。
+
+1. **零端口与严格 CSP**：桌面壳严禁监听任何 TCP/HTTP/WS 端口，唯一通信渠道是 Windows Named Pipe（`--sidecar-pipe`）与白名单只读 `wb-media://` 协议；渲染进程 `connect-src 'none'` 不可放宽。
+2. **颜色零硬编码**：`scripts/check_colors.py` 同样守卫 `desktop/src/`（`.css/.ts/.tsx`），除唯一 Token 真源 `desktop/src/styles/tokens.css` 外零硬编码颜色；图标与 Canvas 绘图必须通过 `getComputedStyle` 读取语义变量。
+3. **配置投影隔离**：`studio` / `system` 皮肤名、快捷键方案、Dockview 多屏布局、提示音设置一律写 `workbench.json`；回写共享 `config.yaml` 时必须把 `studio` 投影为 `ark`（`bili_scribe` 仅认 `ark | exhibition`），绝不写未知键。
+4. **协议与字体合规**：全仓保持 MIT 协议，严禁引入 GPLv3/AGPL 依赖与禁分发字体；`MiSans` 不可改字形或单独拆包分发，且须保留 `THIRD_PARTY_NOTICES.md` 与「关于」页小米字体声明。
+5. **双轨回退基线**：`M0–M5` 期间不得破坏 `video_workbench/desktop.py` 默认 `pywebview` 入口、`video_workbench/web/` 与 `scripts/accept_frozen_package.py`；每个阶段必须独立可构建、可测试、可回退。
+
 | 规则 | 由什么拦住 |
 |---|---|
 | 副本与 bs 逐字节一致（除 import 段与 `__init__.py` 权威层） | `pytest tests/wb/test_summary_drift.py`（14 条） |

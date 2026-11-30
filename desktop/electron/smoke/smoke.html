@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; media-src 'self' wb-media:; connect-src 'none'; font-src 'self' data:"
+    />
+    <title>VideoWorkbench Smoke</title>
+    <style>
+      :root { color-scheme: dark; }
+      html, body { margin: 0; padding: 0; background: Canvas; color: CanvasText; font-family: "Segoe UI", "Microsoft YaHei UI", sans-serif; }
+      #stage { position: relative; width: 960px; height: 540px; margin: 24px auto 0; background: Canvas; border: 1px solid ButtonBorder; }
+      video { display: block; width: 960px; height: 540px; background: Canvas; }
+      #smoke-badge { position: absolute; left: 16px; top: 16px; padding: 6px 10px; background: ButtonFace; color: ButtonText; border: 1px solid ButtonBorder; font-size: 14px; }
+      #status { position: absolute; left: 16px; bottom: 16px; right: 16px; max-height: 210px; overflow: hidden; padding: 10px 12px; background: ButtonFace; color: ButtonText; border: 1px solid ButtonBorder; font-family: "Cascadia Mono", Consolas, monospace; font-size: 12px; line-height: 1.5; white-space: pre-wrap; }
+    </style>
+  </head>
+  <body>
+    <div id="stage">
+      <video id="wb-smoke-video" muted playsinline preload="auto"></video>
+      <div id="smoke-badge">VideoWorkbench Smoke</div>
+      <div id="status">booting…</div>
+    </div>
+  </body>
+</html>

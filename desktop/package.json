@@ -1,0 +1,33 @@
+{
+  "name": "videoworkbench-desktop",
+  "version": "0.5.0",
+  "private": true,
+  "description": "VideoWorkbench professional desktop workbench (Electron + React + TypeScript)",
+  "main": "dist-electron/electron/main.js",
+  "author": "VideoWorkbench",
+  "license": "MIT",
+  "scripts": {
+    "build:electron": "tsc -p tsconfig.electron.json",
+    "build:renderer": "vite build",
+    "build": "npm run build:electron && npm run build:renderer",
+    "start": "node electron/run-electron.cjs .",
+    "dev": "vite",
+    "smoke": "npm run build && node electron/run-electron.cjs . --smoke",
+    "smoke:hold": "npm run build:electron && node electron/run-electron.cjs . --smoke-hold",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.0",
+    "electron": "^45.5.0",
+    "electron-builder": "^26.18.0",
+    "typescript": "^5.9.3",
+    "vite": "^8.4.0"
+  }
+}

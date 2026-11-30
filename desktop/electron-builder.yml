@@ -1,0 +1,18 @@
+appId: com.videoworkbench.desktop
+productName: VideoWorkbench
+directories:
+  output: release
+files:
+  - dist/**
+  - dist-electron/**
+  - electron/**/*
+  - package.json
+asar: true
+asarUnpack:
+  - electron/job-object.ps1
+win:
+  target:
+    - nsis
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true

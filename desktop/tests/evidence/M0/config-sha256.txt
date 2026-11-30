@@ -1,0 +1,5 @@
+﻿== Config SHA256 before/after ==
+path|before_sha256|before_bytes|after_sha256|after_bytes|match
+C:\Users\b1596\.video-workbench\config.yaml|83a76d0fa01804d991caae157b0a50091aa7ed7659cb113905d14d2161bb8b0e|4802|83a76d0fa01804d991caae157b0a50091aa7ed7659cb113905d14d2161bb8b0e|4802|true
+C:\Users\b1596\.bili-scribe\config.yaml|619e28cfef528d0091cf1042932bcf201e30e08162cd35de46a22a76b37bc441|4372|619e28cfef528d0091cf1042932bcf201e30e08162cd35de46a22a76b37bc441|4372|true
+C:\Users\b1596\.bili-scribe\workbench.json|0afac4091c905abccbb7b21a161a6d985f2dcc21e176cb8bdebeb8af6428fcb8|4298|0afac4091c905abccbb7b21a161a6d985f2dcc21e176cb8bdebeb8af6428fcb8|4298|true

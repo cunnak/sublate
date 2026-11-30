@@ -1,0 +1,15 @@
+﻿== M0 Zero-Port Evidence ==
+smoke.json startedAt: 2026-11-30T16:23:34.771Z
+electronPid(smoke): 47048  sidecarPid(smoke): 29948  helperPid(smoke): 47928
+smoke.json checks.noTcpListeners: True
+smoke.json tcpListeners: []
+Get-NetTCPConnection -State Listen baseline count: 74
+Get-NetTCPConnection -State Listen after smoke count: 74
+Added listening endpoints (after minus before): 0
+Live check during smoke:hold: electron=29384 sidecar=10624 helper=47980 deepPython=6728
+Get-NetTCPConnection -State Listen -OwningProcess 29384 -> 0
+Get-NetTCPConnection -State Listen -OwningProcess 10624 -> 0
+Get-NetTCPConnection -State Listen -OwningProcess 47980 -> 0
+Get-NetTCPConnection -State Listen -OwningProcess 6728 -> 0
+netstat -ano LISTENING lines matching those PIDs -> 0
+Post-smoke listener query for smoke PIDs 47048/29948/47928 -> 0 (processes already exited)

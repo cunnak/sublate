@@ -680,6 +680,12 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="离线打印角色名单与各自真源（写 exe 旁的 wb-roles.json，不开窗口）",
     )
+    parser.add_argument(
+        "--sidecar-pipe",
+        default=None,
+        metavar="PIPE",
+        help="以 Named Pipe sidecar 模式运行（PIPE 为 wb-rpc-<pid>-<hex8>，不开窗口）",
+    )
     args = parser.parse_args(argv)
 
     if args.check:
@@ -687,6 +693,11 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.roles:
         return _roles(args.config)
+
+    if args.sidecar_pipe:
+        from video_workbench.app.sidecar import serve_pipe
+
+        return serve_pipe(args.sidecar_pipe, args.config)
 
     try:
         service = WorkbenchService(config_path=args.config)

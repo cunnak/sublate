@@ -1,0 +1,307 @@
+import * as net from "node:net";
+import * as crypto from "node:crypto";
+import { EventEmitter } from "node:events";
+
+import {
+  WB_IPC_MAX_FRAME_BYTES,
+  WB_IPC_VERSION,
+  type RpcErrorPayload,
+  type RpcEventFrame,
+  type RpcPingFrame,
+  type RpcPongFrame,
+  type RpcRequestFrame,
+  type RpcResponseFrame,
+  type WbFrame,
+} from "../shared/ipc-contract";
+
+export interface SidecarLog {
+  (level: "info" | "warn" | "error", message: string): void;
+}
+
+export interface SidecarClientOptions {
+  pipeName: string;
+  onEvent?: (name: string, payload: unknown) => void;
+  log?: SidecarLog;
+  heartbeatMs?: number;
+  requestTimeoutMs?: number;
+}
+
+interface PendingRequest {
+  resolve: (value: unknown) => void;
+  reject: (reason: Error) => void;
+  timer: NodeJS.Timeout;
+  method: string;
+}
+
+const RECONNECT_DELAY_MS = 400;
+
+/**
+ * Node-side client for the Python named-pipe sidecar.
+ *
+ * Wire format (frozen in desktop/shared/ipc-contract.ts):
+ *   4-byte big-endian payload length + UTF-8 JSON frame.
+ */
+export class SidecarClient extends EventEmitter {
+  readonly pipePath: string;
+  private readonly options: Required<Pick<SidecarClientOptions, "heartbeatMs" | "requestTimeoutMs">> &
+    SidecarClientOptions;
+  private socket: net.Socket | null = null;
+  private buffer: Buffer = Buffer.alloc(0);
+  private pending = new Map<string, PendingRequest>();
+  private stopped = false;
+  private connected = false;
+  private connecting = false;
+  private heartbeatTimer: NodeJS.Timeout | null = null;
+  private reconnectTimer: NodeJS.Timeout | null = null;
+  private waiters: Array<() => void> = [];
+  private log: SidecarLog;
+
+  constructor(options: SidecarClientOptions) {
+    super();
+    this.options = {
+      heartbeatMs: 5000,
+      requestTimeoutMs: 90_000,
+      ...options,
+    };
+    this.pipePath = options.pipeName.startsWith("\\\\")
+      ? options.pipeName
+      : `\\\\.\\pipe\\${options.pipeName}`;
+    this.log = options.log ?? ((level, message) => console.log(`[sidecar:${level}] ${message}`));
+  }
+
+  get isConnected(): boolean {
+    return this.connected;
+  }
+
+  start(): void {
+    this.stopped = false;
+    this.connect();
+  }
+
+  async waitForConnection(timeoutMs = 30_000): Promise<void> {
+    if (this.connected) return;
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.waiters = this.waiters.filter((w) => w !== onReady);
+        reject(new Error(`named pipe ${this.pipePath} not connected within ${timeoutMs}ms`));
+      }, timeoutMs);
+      const onReady = () => {
+        clearTimeout(timer);
+        resolve();
+      };
+      this.waiters.push(onReady);
+    });
+  }
+
+  request<T = unknown>(method: string, params?: unknown, timeoutMs?: number): Promise<T> {
+    return new Promise<T>((resolve, reject) => {
+      const attempt = async () => {
+        if (!this.connected) {
+          await this.waitForConnection(30_000);
+        }
+        const id = crypto.randomUUID();
+        const frame: RpcRequestFrame = {
+          v: WB_IPC_VERSION,
+          type: "req",
+          id,
+          method,
+        };
+        if (params !== undefined) frame.params = params as RpcRequestFrame["params"];
+        const timer = setTimeout(() => {
+          this.pending.delete(id);
+          reject(new Error(`rpc timeout: ${method} (${timeoutMs ?? this.options.requestTimeoutMs}ms)`));
+        }, timeoutMs ?? this.options.requestTimeoutMs);
+        this.pending.set(id, {
+          resolve: resolve as (value: unknown) => void,
+          reject,
+          timer,
+          method,
+        });
+        try {
+          this.send(frame);
+        } catch (error) {
+          clearTimeout(timer);
+          this.pending.delete(id);
+          reject(error as Error);
+        }
+      };
+      void attempt().catch(reject);
+    });
+  }
+
+  send(frame: WbFrame): void {
+    if (!this.socket || !this.connected) {
+      throw new Error("sidecar pipe is not connected");
+    }
+    const json = Buffer.from(JSON.stringify(frame), "utf8");
+    if (json.length > WB_IPC_MAX_FRAME_BYTES) {
+      throw new Error(`frame exceeds ${WB_IPC_MAX_FRAME_BYTES} bytes`);
+    }
+    const header = Buffer.allocUnsafe(4);
+    header.writeUInt32BE(json.length, 0);
+    this.socket.write(Buffer.concat([header, json]));
+  }
+
+  stop(): void {
+    this.stopped = true;
+    this.clearTimers();
+    for (const [id, pending] of this.pending) {
+      clearTimeout(pending.timer);
+      pending.reject(new Error(`sidecar stopped while ${pending.method} was in flight`));
+      this.pending.delete(id);
+    }
+    if (this.socket) {
+      this.socket.removeAllListeners();
+      this.socket.destroy();
+      this.socket = null;
+    }
+    this.connected = false;
+  }
+
+  private connect(): void {
+    if (this.stopped || this.connecting || this.socket) return;
+    this.connecting = true;
+    const socket = net.createConnection(this.pipePath, () => {
+      this.connecting = false;
+      this.connected = true;
+      this.buffer = Buffer.alloc(0);
+      this.log("info", `connected ${this.pipePath}`);
+      this.startHeartbeat();
+      const waiters = this.waiters.splice(0);
+      for (const waiter of waiters) waiter();
+      this.emit("connected");
+    });
+    this.socket = socket;
+
+    socket.on("data", (chunk: Buffer) => this.onData(chunk));
+    socket.on("error", (error: NodeJS.ErrnoException) => {
+      this.log("warn", `pipe error: ${error.code ?? ""} ${error.message}`);
+    });
+    socket.on("close", () => {
+      const wasConnected = this.connected;
+      this.connected = false;
+      this.connecting = false;
+      this.socket = null;
+      this.buffer = Buffer.alloc(0);
+      this.clearHeartbeat();
+      for (const [id, pending] of this.pending) {
+        clearTimeout(pending.timer);
+        pending.reject(new Error(`sidecar pipe closed while ${pending.method} was in flight`));
+        this.pending.delete(id);
+      }
+      if (wasConnected) {
+        this.log("warn", "sidecar pipe closed");
+        this.emit("disconnected");
+      }
+      this.scheduleReconnect();
+    });
+  }
+
+  private scheduleReconnect(): void {
+    if (this.stopped || this.reconnectTimer) return;
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null;
+      this.connect();
+    }, RECONNECT_DELAY_MS);
+    this.reconnectTimer.unref?.();
+  }
+
+  private onData(chunk: Buffer): void {
+    this.buffer = this.buffer.length === 0 ? chunk : Buffer.concat([this.buffer, chunk]);
+    while (this.buffer.length >= 4) {
+      const length = this.buffer.readUInt32BE(0);
+      if (length > WB_IPC_MAX_FRAME_BYTES) {
+        this.log("error", `frame length ${length} exceeds limit; closing pipe`);
+        this.socket?.destroy();
+        return;
+      }
+      if (this.buffer.length < 4 + length) return;
+      const payload = this.buffer.subarray(4, 4 + length);
+      this.buffer = this.buffer.subarray(4 + length);
+      let frame: WbFrame;
+      try {
+        frame = JSON.parse(payload.toString("utf8")) as WbFrame;
+      } catch (error) {
+        this.log("error", `invalid JSON frame: ${(error as Error).message}`);
+        continue;
+      }
+      this.dispatch(frame);
+    }
+  }
+
+  private dispatch(frame: WbFrame): void {
+    if (frame.type === "res") {
+      this.handleResponse(frame);
+      return;
+    }
+    if (frame.type === "evt") {
+      const event = frame as RpcEventFrame;
+      this.options.onEvent?.(event.name, event.payload);
+      this.emit("event", event.name, event.payload);
+      return;
+    }
+    if (frame.type === "ping") {
+      const pong: RpcPongFrame = { v: WB_IPC_VERSION, type: "pong", ts: (frame as RpcPingFrame).ts ?? Date.now() };
+      try {
+        this.send(pong);
+      } catch {
+        /* socket may be closing */
+      }
+      return;
+    }
+    if (frame.type === "pong") {
+      this.emit("pong", (frame as RpcPongFrame).ts ?? null);
+    }
+  }
+
+  private handleResponse(frame: RpcResponseFrame): void {
+    const pending = this.pending.get(frame.id);
+    if (!pending) return;
+    clearTimeout(pending.timer);
+    this.pending.delete(frame.id);
+    if (frame.ok) {
+      pending.resolve(frame.result);
+    } else {
+      const payload = frame.error as RpcErrorPayload;
+      const error = new Error(payload?.message ?? "sidecar rpc failed") as Error & {
+        code?: string;
+        detail?: unknown;
+        retryable?: boolean;
+      };
+      error.code = payload?.code;
+      error.detail = payload?.detail;
+      error.retryable = payload?.retryable;
+      pending.reject(error);
+    }
+  }
+
+  private startHeartbeat(): void {
+    this.clearHeartbeat();
+    this.heartbeatTimer = setInterval(() => {
+      if (!this.connected) return;
+      try {
+        const ping: RpcPingFrame = { v: WB_IPC_VERSION, type: "ping", ts: Date.now() };
+        this.send(ping);
+        this.emit("heartbeat");
+      } catch {
+        /* connection state is handled by socket events */
+      }
+    }, this.options.heartbeatMs);
+    this.heartbeatTimer.unref?.();
+  }
+
+  private clearHeartbeat(): void {
+    if (this.heartbeatTimer) {
+      clearInterval(this.heartbeatTimer);
+      this.heartbeatTimer = null;
+    }
+  }
+
+  private clearTimers(): void {
+    this.clearHeartbeat();
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+  }
+}

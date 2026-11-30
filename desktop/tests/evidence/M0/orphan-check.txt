@@ -1,0 +1,9 @@
+﻿== M0 Orphan-Process Evidence (smoke:hold) ==
+hold.json: electronPid=29384 sidecarPid=10624 jobObjectHelperPid=47980 pipe=wb-rpc-29384-ae4537f2
+deep python child of sidecar: pid=6728 cmdline=...python.exe -m video_workbench.desktop --sidecar-pipe wb-rpc-29384-ae4537f2 --config ...\repo\config.yaml
+taskkill /F /PID 29384 -> SUCCESS: The process with PID 29384 has been terminated.
+After 5s: Get-Process 10624/47980/6728 -> none alive (POLL_0 aliveCount=0)
+tasklist /FI 'PID eq 10624' -> INFO: No tasks are running which match the specified criteria.
+tasklist /FI 'PID eq 47980' -> INFO: No tasks are running which match the specified criteria.
+tasklist /FI 'PID eq 6728' -> INFO: No tasks are running which match the specified criteria.
+Residual electron.exe / python.exe --sidecar-pipe processes -> none
