@@ -60,34 +60,42 @@
   ui.h = h;
   ui.append = append;
 
-  // ---------------------------------------------------------------- 图标
+  // ---------------------------------------------------------------- 图标（Phosphor 1.5px 等线宽内联矢量集）
 
   var ICONS = {
-    plus: '<path d="M8 3v10M3 8h10" stroke-linecap="round"/>',
-    library: '<path d="M3 3h4v10H3zM9 3h4v10H9z" stroke-linejoin="round"/>',
+    plus: '<path d="M8 2.8v10.4M2.8 8h10.4"/>',
+    library: '<path d="M3 2.8v10.4M6.5 2.8v10.4M9.5 3.2l3.3 9.6"/>',
     scissors:
-      '<circle cx="4.5" cy="4.5" r="1.8"/><circle cx="4.5" cy="11.5" r="1.8"/><path d="M6 6l7 6M6 10l7-6" stroke-linecap="round"/>',
-    merge: '<path d="M3 4h4l6 8h-4M3 12h4l6-8h-4" stroke-linecap="round" stroke-linejoin="round"/>',
-    send: '<path d="M14 2 7 9M14 2l-4 12-3-5-5-3z" stroke-linejoin="round"/>',
+      '<circle cx="4.3" cy="4.8" r="1.8"/><circle cx="4.3" cy="11.2" r="1.8"/><path d="M5.7 5.8 13.5 11.8M5.7 10.2 13.5 4.2"/>',
+    merge:
+      '<path d="M2.5 4.5h3.2l4.6 7h3.2M2.5 11.5h3.2l4.6-7h3.2M11.8 3l1.7 1.5-1.7 1.5M11.8 10l1.7 1.5-1.7 1.5"/>',
+    send: '<path d="M13.8 2.2 7.2 8.8M13.8 2.2 9.5 13.8l-2.3-5-5-2.3z"/>',
     gear:
-      '<circle cx="8" cy="8" r="2.2"/><path d="M8 1.8v1.6M8 12.6v1.6M1.8 8h1.6M12.6 8h1.6M3.6 3.6l1.1 1.1M11.3 11.3l1.1 1.1M12.4 3.6l-1.1 1.1M4.7 11.3l-1.1 1.1"/>',
+      '<circle cx="8" cy="8" r="2.3"/><path d="M8 1.8v1.4M8 12.8v1.4M1.8 8h1.4M12.8 8h1.4M3.6 3.6l1 1M11.4 11.4l1 1M12.4 3.6l-1 1M4.6 11.4l-1 1"/>',
     folder:
-      '<path d="M2 5.2A1.2 1.2 0 0 1 3.2 4h3l1.2 1.6h5.4A1.2 1.2 0 0 1 14 6.8v5.4A1.2 1.2 0 0 1 12.8 13H3.2A1.2 1.2 0 0 1 2 11.8z" stroke-linejoin="round"/>',
-    spinner: '<path d="M8 2.4a5.6 5.6 0 1 1-5.6 5.6" stroke-linecap="round"/>',
-    check: '<path d="M3 8.5l3.2 3.2L13 5" stroke-linecap="round" stroke-linejoin="round"/>',
-    alert: '<path d="M8 3l5.5 10h-11z" stroke-linejoin="round"/><path d="M8 6.6v2.6M8 11.2v.6" stroke-linecap="round"/>',
-    film: '<rect x="2" y="3.5" width="12" height="9" rx="1.2"/><path d="M5 3.5v9M11 3.5v9M2 7h12" stroke-linecap="round"/>',
-    subtitles: '<rect x="2" y="3" width="12" height="10" rx="1.2"/><path d="M4.5 6.5h7M4.5 9.5h4.5" stroke-linecap="round"/>',
-    note: '<path d="M4 2.4h5.2L13 6.2v7.4a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V3.4a1 1 0 0 1 1-1z" stroke-linejoin="round"/><path d="M9 2.6v3.8h3.8M5.4 9h5.2M5.4 11.4h3.4" stroke-linecap="round"/>',
+      '<path d="M2.2 4.8A1.2 1.2 0 0 1 3.4 3.6h2.9l1.3 1.5h5a1.2 1.2 0 0 1 1.2 1.2v5.9a1.2 1.2 0 0 1-1.2 1.2H3.4a1.2 1.2 0 0 1-1.2-1.2z"/>',
+    folderOpen:
+      '<path d="M2.2 11.8V4.6a1.2 1.2 0 0 1 1.2-1.2h2.8l1.2 1.4h4.4a1 1 0 0 1 1 1v1.2M2.2 12l1.6-4.5a1 1 0 0 1 1-.7h9.2a.7.7 0 0 1 .7.9L13.2 12a1 1 0 0 1-1 .7H3a.8.8 0 0 1-.8-.7z"/>',
+    spinner: '<path d="M8 2.2A5.8 5.8 0 1 1 2.2 8"/>',
+    check: '<path d="M3 8.4 6.3 11.6 13 4.8"/>',
+    alert: '<path d="M8 2.6 13.8 13H2.2zM8 6.6v3M8 11.3h.01"/>',
+    film: '<rect x="2" y="3.2" width="12" height="9.6" rx="1.2"/><path d="M5 3.2v9.6M11 3.2v9.6M2 6.4h3M2 9.6h3M11 6.4h3M11 9.6h3"/>',
+    subtitles: '<rect x="2" y="3.2" width="12" height="9.6" rx="1.2"/><path d="M4.5 7.2h2.5M8.5 7.2h3M4.5 9.8h4.5M10.5 9.8h1"/>',
+    note: '<path d="M4 2.4h5.2L12.8 6v7.6a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V3.4a1 1 0 0 1 1-1z"/><path d="M9.2 2.4V6h3.6M5.4 8.8h5.2M5.4 11.3h3.4"/>',
+    light: '<path d="M9.2 2 3.8 9h4l-.8 5 5.4-7h-4z"/>',
+    tasks: '<path d="M2.6 4.6 3.8 5.8 6 3.6M8 4.8h5.4M2.6 8.2l1.2 1.2L6 7.2M8 8.4h5.4M2.6 11.8l1.2 1.2 2.2-2.2M8 12h5.4"/>',
+    external: '<path d="M9.5 2.5h4v4M13.5 2.5 7.5 8.5M12.5 9.2v3.3a1 1 0 0 1-1 1H3.5a1 1 0 0 1-1-1V4.5a1 1 0 0 1 1-1h3.3"/>',
+    sun: '<circle cx="8" cy="8" r="2.8"/><path d="M8 1.8v1.4M8 12.8v1.4M1.8 8h1.4M12.8 8h1.4M3.6 3.6l1 1M11.4 11.4l1 1M12.4 3.6l-1 1M4.6 11.4l-1 1"/>',
+    moon: '<path d="M13 9.7A5.4 5.4 0 0 1 6.3 3a5.5 5.5 0 1 0 6.7 6.7z"/>',
     trash:
-      '<path d="M3.4 4.8h9.2M6.4 4.8V3.4h3.2v1.4M4.8 4.8l.4 7.8a.9.9 0 0 0 .9.8h3.8a.9.9 0 0 0 .9-.8l.4-7.8M6.6 7v4M9.4 7v4" stroke-linecap="round" stroke-linejoin="round"/>'
+      '<path d="M3 4.5h10M6.2 4.5V3a.8.8 0 0 1 .8-.8h2a.8.8 0 0 1 .8.8v1.5M4.5 4.5l.5 8.2a1 1 0 0 0 1 .9h4a1 1 0 0 0 1-.9l.5-8.2M6.8 7.2v3.8M9.2 7.2v3.8"/>'
   };
 
   /** 固定图标。**不接受变量**，所以这里的 HTML 拼接是安全的。 */
   ui.svg = function (name, extraClass) {
     var body = ICONS[name] || "";
     return (
-      '<svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" class="' +
+      '<svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" class="' +
       (extraClass || "") +
       '">' +
       body +

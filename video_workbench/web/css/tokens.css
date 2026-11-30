@@ -13,29 +13,29 @@
 
 :root,
 [data-skin="ark"] {
-  --void: #08090A;
-  --bg: #0D0F10;
-  --panel: #131617;
-  --panel-2: #191D1E;
-  --line: rgba(var(--ink-rgb), .10);
-  --line-s: rgba(var(--ink-rgb), .055);
+  --void: #060708;
+  --bg: #090A0B;
+  --panel: #111315;
+  --panel-2: #181B1E;
+  --line: rgba(var(--ink-rgb), .11);
+  --line-s: rgba(var(--ink-rgb), .06);
 
-  --acid: #D8F24B;
-  --acid-d: #8A9B22;
-  --acid-tx: #D8F24B;
-  --acid-hover: #E4FA6B;
-  --acid-rgb: 216, 242, 75;
-  --ember: #FF6B35;
+  --acid: #CFE83E;
+  --acid-d: #8EA324;
+  --acid-tx: #CFE83E;
+  --acid-hover: #DCF25E;
+  --acid-rgb: 207, 232, 62;
+  --ember: #FF7A45;
   --paper: #E8E2D4;
-  --danger: #FF6B6B;
+  --danger: #FF7070;
 
-  --text: #F2F4F2;
-  --muted: #8B9490;
-  --dim: #6B7672;
+  --text: #F2F4F3;
+  --muted: #929B97;
+  --dim: #818C87;
   --ink-rgb: 255, 255, 255;
-  --text-2: #C2CAC6;
-  --ember-rgb: 255, 107, 53;
-  --on-acid: #0A0B08;
+  --text-2: #C5CDC9;
+  --ember-rgb: 255, 122, 69;
+  --on-acid: #090A08;
   /* 字幕叠在画面上：这套颜色跟皮肤无关（视频画面不会跟着换皮肤），
      放在这里是因为 hex 只允许出现在 tokens.css。 */
   --cap-fg: #FFFFFF;
@@ -45,7 +45,7 @@
   /* 视频画布：播放器底色不跟皮肤走明度，否则黑边和白字幕会一起糊掉。 */
   --video-bg: #000000;
   /* 字幕样式预览的"浅色背景"档：同样不跟皮肤走，否则浅色皮肤下白字幕会糊掉。 */
-  --preview-bg-light: #E9E7DF;
+  --preview-bg-light: #ECECE8;
   --flag-warn-bg: rgba(255, 122, 0, .18);
   --flag-error-bg: rgba(255, 64, 64, .18);
 
@@ -64,49 +64,49 @@
 
   /* 结构性不变量中的"跟皮肤走"的那部分：遮罩、阴影、滚动条、选中态。
      它们在不同明度下必须不同强度，所以留在 tokens 里而不是 app.css 里。 */
-  --scrim: rgba(8, 9, 10, .62);
-  --shadow-pop: 0 24px 64px rgba(0, 0, 0, .55);
+  --scrim: rgba(6, 7, 8, .66);
+  --shadow-pop: 0 24px 64px rgba(0, 0, 0, .58);
   --shadow-card: 0 1px 0 rgba(255, 255, 255, .03);
-  --hover-wash: rgba(216, 242, 75, .06);
-  --active-wash: rgba(216, 242, 75, .12);
-  --scroll-thumb: rgba(255, 255, 255, .16);
-  --focus-ring: rgba(216, 242, 75, .45);
+  --hover-wash: rgba(207, 232, 62, .07);
+  --active-wash: rgba(207, 232, 62, .13);
+  --scroll-thumb: rgba(255, 255, 255, .18);
+  --focus-ring: rgba(207, 232, 62, .65);
   --grain: rgba(255, 255, 255, .02);
 }
 
 [data-skin="exhibition"] {
-  --void: #E9E7DF;
-  --bg: #F7F6F1;
+  --void: #ECECE8;
+  --bg: #F7F7F5;
   --panel: #FFFFFF;
-  --panel-2: #FBFAF6;
+  --panel-2: #F2F2EE;
   --line: rgba(var(--ink-rgb), .12);
   --line-s: rgba(var(--ink-rgb), .07);
 
-  --acid: #C5D622;
-  --acid-d: #4A6B12;
-  --acid-tx: #5F6E00;
-  --acid-hover: #B4C41A;
-  --acid-rgb: 197, 214, 34;
+  --acid: #B8CC1E;
+  --acid-d: #485E00;
+  --acid-tx: #485E00;
+  --acid-hover: #A8BC14;
+  --acid-rgb: 184, 204, 30;
   --ember: #C4186F;
-  --paper: #2A3134;
+  --paper: #232A27;
   --danger: #B42318;
 
-  --text: #14181A;
-  --muted: #5E6866;
-  --dim: #6B7573;
+  --text: #141716;
+  --muted: #56605C;
+  --dim: #626C68;
   --ink-rgb: 0, 0, 0;
-  --text-2: #333B3A;
+  --text-2: #333A37;
   --ember-rgb: 196, 24, 111;
-  --on-acid: #0A0B08;
+  --on-acid: #0A0C06;
   /* 字幕叠在画面上：这套颜色跟皮肤无关（视频画面不会跟着换皮肤），
      放在这里是因为 hex 只允许出现在 tokens.css。 */
   --cap-fg: #FFFFFF;
   --cap-bg: #000000;
   --cap-stroke: #000000;
 
-  --video-bg: #14181A;
-  --preview-bg-light: #E9E7DF;
-  --flag-warn-bg: rgba(255, 122, 0, .22);
+  --video-bg: #141716;
+  --preview-bg-light: #ECECE8;
+  --flag-warn-bg: rgba(255, 122, 0, .20);
   --flag-error-bg: rgba(180, 35, 24, .14);
 
   --wave: rgba(var(--acid-rgb), .70);
@@ -117,13 +117,13 @@
   --wave-playhead: var(--acid-tx);
   --wave-tick: rgba(var(--ink-rgb), .22);
 
-  --scrim: rgba(42, 49, 52, .38);
-  --shadow-pop: 0 24px 56px rgba(42, 49, 52, .18);
+  --scrim: rgba(20, 23, 22, .40);
+  --shadow-pop: 0 24px 56px rgba(20, 23, 22, .16);
   --shadow-card: 0 1px 0 rgba(0, 0, 0, .04);
-  --hover-wash: rgba(95, 110, 0, .05);
-  --active-wash: rgba(95, 110, 0, .10);
+  --hover-wash: rgba(72, 94, 0, .06);
+  --active-wash: rgba(72, 94, 0, .11);
   --scroll-thumb: rgba(0, 0, 0, .18);
-  --focus-ring: rgba(95, 110, 0, .35);
+  --focus-ring: rgba(72, 94, 0, .58);
   --grain: rgba(0, 0, 0, .015);
 }
 
@@ -134,8 +134,14 @@
 
   /* 皮肤选择器上的两个示意圆点。它们要表达"这套皮肤是深还是浅"，
      所以**不能**跟着当前皮肤变——否则切到浅色皮肤时两个点一起变浅。 */
-  --swatch-ark: #0D0F10;
-  --swatch-exhibition: #F7F6F1;
+  --swatch-ark: #090A0B;
+  --swatch-exhibition: #F7F7F5;
+
+  /* 4 档字号契约（最小 12px） */
+  --text-xs: 12px;
+  --text-sm: 13px;
+  --text-md: 15px;
+  --text-lg: 18px;
 }
 
 /* ---------------------------------------------------------------- 尺寸

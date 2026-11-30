@@ -1860,7 +1860,7 @@
   WB.router.define("light", {
     title: "轻量总结",
     crumb: "只取字幕，不下载视频",
-    icon: "subtitles",
+    icon: "light",
     nav: true,
     render: summaryLightPage.render,
     destroy: function () { destroyPage(summaryLightPage); }

@@ -97,7 +97,7 @@ select,
 }
 
 .topbar__title {
-  font-size: 14px;
+  font-size: 15px;
   font-weight: 600;
   letter-spacing: .2px;
   margin: 0;
@@ -297,7 +297,7 @@ select,
   padding: 0 var(--page-pad);
   background: var(--panel);
   border-top: 1px solid var(--line);
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--muted);
   font-family: var(--mono);
 }
@@ -378,7 +378,7 @@ select,
   background: var(--panel-2);
   color: var(--text);
   font-family: var(--sans);
-  font-size: 12.5px;
+  font-size: 13px;
   cursor: pointer;
   white-space: nowrap;
 }
@@ -439,7 +439,7 @@ select,
   background: var(--panel-2);
   color: var(--text);
   font-family: var(--sans);
-  font-size: 12.5px;
+  font-size: 13px;
   outline: none;
 }
 
@@ -469,7 +469,7 @@ select,
 }
 
 .field__help {
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--dim);
 }
 
@@ -501,13 +501,13 @@ select,
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  height: 20px;
+  height: 22px;
   padding: 0 var(--gap-2);
   border-radius: var(--radius-pill);
   background: var(--panel-2);
   border: 1px solid var(--line);
   color: var(--muted);
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .pill--acid {
@@ -581,10 +581,23 @@ select,
 }
 
 /* 关掉动效的机器上不能只剩一个静止的半圆——那是"卡住"的样子。
-   改为整块淡入淡出，仍然表达"还在进行"。 */
+   改为整块淡入淡出，仍然表达"还在进行"；其余装饰动画与过渡一并收敛。 */
 @media (prefers-reduced-motion: reduce) {
   .empty--loading svg {
     animation: wb-pulse 1.6s ease-in-out infinite;
+  }
+
+  .toast,
+  .sum-seg i.cur {
+    animation: none;
+  }
+
+  .prog__fill,
+  .switch,
+  .switch::after,
+  .btn,
+  .rail__item {
+    transition: none;
   }
 
   @keyframes wb-pulse {
@@ -598,14 +611,14 @@ select,
 .table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 12.5px;
+  font-size: 13px;
 }
 
 .table th {
   text-align: left;
   font-weight: 500;
   color: var(--dim);
-  font-size: 11.5px;
+  font-size: 12px;
   padding: 0 var(--gap-3);
   height: 32px;
   border-bottom: 1px solid var(--line);
@@ -655,7 +668,7 @@ select,
   background: transparent;
   color: var(--muted);
   font-family: var(--sans);
-  font-size: 12.5px;
+  font-size: 13px;
   text-align: left;
   cursor: pointer;
 }
@@ -742,7 +755,7 @@ select,
   background: var(--panel-2);
   color: var(--muted);
   font-family: var(--sans);
-  font-size: 12.5px;
+  font-size: 13px;
   cursor: pointer;
 }
 
@@ -793,7 +806,7 @@ select,
   background: var(--panel-2);
   box-shadow: var(--shadow-pop);
   color: var(--text);
-  font-size: 12.5px;
+  font-size: 13px;
   pointer-events: auto;
   user-select: text;
   animation: toast-in .16s ease-out;
@@ -812,7 +825,7 @@ select,
   color: var(--muted);
   cursor: pointer;
   padding: 0 2px;
-  font-size: 14px;
+  font-size: 15px;
   line-height: 1.2;
 }
 
@@ -887,7 +900,7 @@ select,
 
 /* 关闭键：原来用的是对勾图标，语义反了（✓ 看着像「确定」）。改成 ×，字号撑到 20px 才不显小。 */
 .modal__x {
-  font-size: 20px;
+  font-size: 18px;
   line-height: 1;
   color: var(--muted);
   height: 26px;
@@ -944,7 +957,7 @@ select,
 /* 焦点可见：键盘操作时才有，鼠标点击不出现，避免"每个按钮都带圈"。 */
 :focus-visible {
   outline: 2px solid var(--focus-ring);
-  outline-offset: 1px;
+  outline-offset: 2px;
 }
 
 /* ================================================================ 组件补齐
@@ -992,7 +1005,7 @@ select,
 .callout p {
   margin: 0;
   color: var(--muted);
-  font-size: 12.5px;
+  font-size: 13px;
   line-height: 1.7;
 }
 
@@ -1063,7 +1076,7 @@ select,
   background: transparent;
   color: var(--muted);
   font-family: var(--sans);
-  font-size: 12.5px;
+  font-size: 13px;
   cursor: pointer;
 }
 
@@ -1186,13 +1199,13 @@ select,
 
 .tree__count {
   color: var(--muted);
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .tree__warn {
   margin: var(--gap-2) var(--gap-3);
   color: var(--ember);
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.5;
 }
 
@@ -1256,12 +1269,12 @@ select,
   align-items: center;
   gap: var(--gap-2);
   min-width: 0;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .lib-row__flag {
   color: var(--danger);
-  font-size: 11px;
+  font-size: 12px;
   white-space: nowrap;
 }
 
@@ -1377,7 +1390,7 @@ select,
 .nt-item__no {
   color: var(--muted);
   font-family: var(--mono);
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .nt-bar {
@@ -1592,7 +1605,7 @@ select,
 .wave__tick {
   position: absolute;
   transform: translateX(-50%);
-  font-size: 10px;
+  font-size: 12px;
   color: var(--muted);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
@@ -1612,7 +1625,7 @@ select,
   gap: var(--gap-2);
   padding: 8px var(--gap-3);
   border-bottom: 1px solid var(--line);
-  font-size: 11px;
+  font-size: 12px;
   letter-spacing: 0.08em;
   text-transform: uppercase;
   color: var(--muted);
@@ -1624,6 +1637,11 @@ select,
   flex: 1;
   min-height: 0;
   outline: none;
+}
+
+.sub-list__scroll:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
 }
 
 .sub-list__inner {
@@ -1675,7 +1693,7 @@ select,
 }
 
 .sub-row__time {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--muted);
   font-variant-numeric: tabular-nums;
 }
@@ -1704,7 +1722,7 @@ select,
   height: 18px;
   padding: 0 4px;
   border-radius: var(--radius-pill);
-  font-size: 11px;
+  font-size: 12px;
   line-height: 18px;
   text-align: center;
 }
@@ -1913,7 +1931,7 @@ select,
 
 .exp-file__bytes {
   color: var(--dim);
-  font-size: 11.5px;
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
   justify-self: end;
 }
@@ -2013,7 +2031,7 @@ select,
   flex: 1 1 160px;
   min-width: 120px;
   font-weight: 600;
-  font-size: 14px;
+  font-size: 15px;
   /* 名称在这里是"标题"不是"表单框"：常态去底色去边框，指上去/聚焦才显出可编辑。
      输入框一直带边框，视觉上会跟下面真正的输入项抢注意力。 */
   background: transparent;
@@ -2029,6 +2047,7 @@ select,
 .provider-card__name:focus {
   background: var(--panel-2);
   border-color: var(--acid-tx);
+  box-shadow: 0 0 0 2px var(--focus-ring);
 }
 
 .provider-card .select {
@@ -2070,7 +2089,7 @@ select,
   background: none;
   padding: 0 2px;
   color: var(--dim);
-  font-size: 14px;
+  font-size: 15px;
   line-height: 1;
   cursor: pointer;
 }
@@ -2095,7 +2114,7 @@ select,
   border-radius: var(--radius-sm);
   background: var(--panel-2);
   color: var(--muted);
-  font-size: 14px;
+  font-size: 15px;
   line-height: 1;
   cursor: pointer;
 }
@@ -2319,22 +2338,25 @@ select,
   display: flex; align-items: center; gap: 10px; height: 46px;
   background: var(--panel); border: 1px solid var(--line); padding: 0 14px;
 }
-.sum-fld:focus-within { border-color: var(--acid-d); }
+.sum-fld:focus-within { border-color: var(--acid-tx); box-shadow: 0 0 0 2px var(--focus-ring); }
 .sum-fld > span.k {
-  font-family: var(--mono); font-size: 9px; letter-spacing: .2em;
+  font-family: var(--mono); font-size: 12px; letter-spacing: .06em;
   color: var(--acid-d); flex: 0 0 auto;
 }
-.sum-fld select {
+.sum-fld select,
+.sum-fld input {
   flex: 1 1 auto; min-width: 0; background: none; border: none; outline: none;
   font-family: var(--mono); font-size: 13px; letter-spacing: .04em; color: var(--text);
-  appearance: none; text-align: left; text-align-last: left; cursor: pointer;
+  appearance: none; text-align: left; text-align-last: left;
 }
+.sum-fld select { cursor: pointer; }
+.sum-fld input::placeholder { color: var(--dim); }
 .sum-fld select option { background: var(--panel); color: var(--text); }
 .sum-go {
   height: 46px; padding: 0 26px; border: none; cursor: pointer;
   background: var(--acid); color: var(--on-acid);
-  font-family: var(--mono); font-size: 11px; font-weight: 700;
-  letter-spacing: .18em; text-transform: uppercase;
+  font-family: var(--mono); font-size: 12px; font-weight: 700;
+  letter-spacing: .08em; text-transform: uppercase;
   clip-path: polygon(0 0, calc(100% - 12px) 0, 100% 12px, 100% 100%, 12px 100%, 0 calc(100% - 12px));
 }
 .sum-go:hover { background: var(--acid-hover); }
@@ -2342,7 +2364,7 @@ select,
 .sum-ghost {
   height: 46px; padding: 0 18px; flex: 0 0 auto; cursor: pointer;
   background: transparent; border: 1px solid var(--line); color: var(--muted);
-  font-family: var(--mono); font-size: 10px; letter-spacing: .16em; text-transform: uppercase;
+  font-family: var(--mono); font-size: 12px; letter-spacing: .06em; text-transform: uppercase;
   clip-path: polygon(0 0, calc(100% - 10px) 0, 100% 10px, 100% 100%, 10px 100%, 0 calc(100% - 10px));
 }
 .sum-ghost:hover { border-color: var(--acid-d); color: var(--acid-tx); }
@@ -2355,12 +2377,12 @@ select,
   background: linear-gradient(180deg, var(--acid), transparent 78%);
 }
 .sum-hd h1 {
-  font-family: var(--cn); font-size: 21px; font-weight: 700; line-height: 1.42;
+  font-family: var(--cn); font-size: 18px; font-weight: 700; line-height: 1.42;
   color: var(--text); margin: 0;
 }
-.sum-chips { display: flex; flex-wrap: wrap; margin-top: 10px; }
+.sum-chips { display: flex; flex-wrap: wrap; row-gap: 4px; margin-top: 10px; }
 .sum-chips > span {
-  font-family: var(--mono); font-size: 9.5px; letter-spacing: .15em; color: var(--muted);
+  font-family: var(--mono); font-size: 12px; letter-spacing: .04em; color: var(--muted);
   padding: 0 11px; border-right: 1px solid var(--line-s);
 }
 .sum-chips > span:first-child { padding-left: 0; }
@@ -2376,11 +2398,11 @@ select,
 @keyframes sumpl { 50% { opacity: .3; } }
 .sum-prow { display: flex; justify-content: space-between; align-items: baseline; gap: 14px; }
 .sum-prow .l {
-  font-family: var(--cn); font-size: 11.5px; color: var(--muted);
+  font-family: var(--cn); font-size: 12px; color: var(--muted);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .sum-prow .r {
-  font-family: var(--mono); font-size: 11px; letter-spacing: .1em;
+  font-family: var(--mono); font-size: 12px; letter-spacing: .06em;
   color: var(--acid-tx); flex: 0 0 auto; font-variant-numeric: tabular-nums;
 }
 
@@ -2390,11 +2412,11 @@ select,
   padding: 9px 12px; margin-bottom: 14px; position: relative; z-index: 1;
 }
 .sum-warn .wt {
-  font-family: var(--mono); font-size: 9px; letter-spacing: .2em;
+  font-family: var(--mono); font-size: 12px; letter-spacing: .06em;
   color: var(--ember); text-transform: uppercase; margin-bottom: 5px;
 }
 .sum-warn p {
-  font-size: 11.5px; color: var(--text-2); line-height: 1.75;
+  font-size: 12px; color: var(--text-2); line-height: 1.75;
   margin: 0; padding-left: 11px; position: relative;
 }
 .sum-warn p::before { content: "·"; position: absolute; left: 2px; color: var(--ember); }
@@ -2410,24 +2432,24 @@ select,
 .sum-card::after { bottom: 0; left: 0; border-bottom: 2px solid var(--acid-tx); border-left: 2px solid var(--acid-tx); }
 .sum-card .idx {
   position: absolute; top: 10px; right: 26px;
-  font-family: var(--mono); font-size: 9px; letter-spacing: .2em;
+  font-family: var(--mono); font-size: 12px; letter-spacing: .06em;
   color: var(--dim); text-transform: uppercase;
 }
 .sum-card h2.s {
-  font-family: var(--cn); font-size: 12.5px; font-weight: 700; color: var(--text);
-  letter-spacing: .12em; margin: 19px 0 9px;
+  font-family: var(--cn); font-size: 13px; font-weight: 700; color: var(--text);
+  letter-spacing: .06em; margin: 19px 0 9px;
   display: flex; align-items: center; gap: 10px;
 }
 .sum-card h2.s:first-of-type { margin-top: 0; }
 .sum-card h2.s .n {
-  font-family: var(--mono); font-size: 9px; color: var(--acid-tx); letter-spacing: .14em;
+  font-family: var(--mono); font-size: 12px; color: var(--acid-tx); letter-spacing: .06em;
   border: 1px solid var(--acid-d); padding: 1px 5px; flex: 0 0 auto;
 }
 .sum-card h2.s::after { content: ""; flex: 1 1 auto; height: 1px; background: var(--line-s); }
 .sum-tx { color: var(--text-2); font-size: 13px; line-height: 1.95; margin: 0 0 10px; }
 .sum-tx:last-child { margin-bottom: 0; }
 .sum-tx strong { color: var(--paper); font-weight: 700; }
-.sum-tx code { font-family: var(--mono); font-size: 11.5px; color: var(--acid-d); }
+.sum-tx code { font-family: var(--mono); font-size: 12px; color: var(--acid-d); }
 .sum-tx-h {
   font-family: var(--cn); font-size: 12px; font-weight: 700; color: var(--paper);
   letter-spacing: .08em; margin: 16px 0 8px; padding-left: 9px;
@@ -2435,7 +2457,7 @@ select,
 }
 .sum-tx-ul { list-style: none; margin: 0 0 10px; padding: 0; }
 .sum-tx-ul li {
-  font-size: 12.5px; color: var(--text-2); line-height: 1.85;
+  font-size: 13px; color: var(--text-2); line-height: 1.85;
   padding-left: 15px; position: relative;
 }
 .sum-tx-ul li::before {
@@ -2443,9 +2465,9 @@ select,
   width: 5px; height: 1px; background: var(--acid-d);
 }
 .sum-time { margin: 0 0 10px; }
-.sum-time__row { display: flex; gap: 10px; font-size: 12.5px; line-height: 1.85; }
+.sum-time__row { display: flex; gap: 10px; font-size: 13px; line-height: 1.85; }
 .sum-time__at {
-  font-family: var(--mono); font-size: 11px; color: var(--acid-d);
+  font-family: var(--mono); font-size: 12px; color: var(--acid-d);
   flex: 0 0 auto; min-width: 44px;
 }
 .sum-time__text { color: var(--text-2); }
@@ -2453,9 +2475,9 @@ select,
   border: 1px solid var(--line); padding: 10px 12px; margin-bottom: 10px;
   background: var(--panel-2);
 }
-.sum-short__text { font-size: 12.5px; line-height: 1.85; color: var(--text-2); margin: 0 0 8px; }
+.sum-short__text { font-size: 13px; line-height: 1.85; color: var(--text-2); margin: 0 0 8px; }
 .sum-ai {
-  font-family: var(--mono); font-size: 9.5px; letter-spacing: .12em;
+  font-family: var(--mono); font-size: 12px; letter-spacing: .05em;
   color: var(--dim); margin: 16px 0 0; border-top: 1px solid var(--line-s); padding-top: 10px;
 }
 
@@ -2463,9 +2485,9 @@ select,
 /* 用量卡：跟 bili-scribe 的面板同一套字段（这一版 / 累计），
    数字一列右对齐、等宽，扫一眼就能比大小。 */
 .sum-cost__head {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--dim);
-  letter-spacing: 0.06em;
+  letter-spacing: 0.04em;
   margin: var(--gap-3) 0 var(--gap-2);
 }
 .sum-cost__head:first-of-type { margin-top: 0; }
@@ -2488,16 +2510,16 @@ select,
 .sum-cost__row.is-total .sum-cost__value { color: var(--acid-tx); font-weight: 600; }
 .sum-cost__foot {
   margin-top: var(--gap-2);
-  font-size: 11px;
+  font-size: 12px;
   color: var(--dim);
 }
 .sum-side .card { background: var(--panel); border: 1px solid var(--line); padding: 14px 15px; }
 .sum-side .card__head {
   display: flex; align-items: baseline; justify-content: space-between;
-  font-family: var(--mono); font-size: 9.5px; letter-spacing: .18em;
+  font-family: var(--mono); font-size: 12px; letter-spacing: .06em;
   color: var(--muted); text-transform: uppercase; margin-bottom: 10px;
 }
-.sum-side .card__title { color: var(--text); letter-spacing: .18em; }
+.sum-side .card__title { color: var(--text); letter-spacing: .06em; }
 .ver-list { display: flex; flex-direction: column; gap: 8px; }
 .ver-row {
   border: 1px solid var(--line-s); padding: 9px 10px;
@@ -2507,26 +2529,26 @@ select,
 .ver-row.is-active { border-color: var(--acid-d); background: var(--panel-2); }
 .ver-row__body { flex: 1 1 auto; min-width: 0; }
 .ver-row__title {
-  font-family: var(--mono); font-size: 10.5px; letter-spacing: .12em; color: var(--text);
+  font-family: var(--mono); font-size: 12px; letter-spacing: .05em; color: var(--text);
   display: flex; justify-content: space-between; gap: 8px;
 }
 .ver-row__title em {
-  font-style: normal; font-size: 9px; letter-spacing: .16em; color: var(--acid-tx);
+  font-style: normal; font-size: 12px; letter-spacing: .06em; color: var(--acid-tx);
 }
 .ver-row__meta {
-  font-family: var(--mono); font-size: 9.5px; color: var(--dim);
+  font-family: var(--mono); font-size: 12px; color: var(--dim);
   margin-top: 3px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .ver-row__note {
-  font-size: 11px; line-height: 1.7; color: var(--text-2); margin-top: 6px;
+  font-size: 12px; line-height: 1.7; color: var(--text-2); margin-top: 6px;
   border-top: 1px solid var(--line-s); padding-top: 6px;
 }
 .ver-row__note b {
-  font-family: var(--mono); font-size: 9px; letter-spacing: .16em;
+  font-family: var(--mono); font-size: 12px; letter-spacing: .06em;
   color: var(--dim); font-weight: 400; margin-right: 4px;
 }
 .ver-row__note-line + .ver-row__note-line { margin-top: 4px; }
-.ver-empty { font-size: 11.5px; color: var(--dim); line-height: 1.8; margin: 0; }
+.ver-empty { font-size: 12px; color: var(--dim); line-height: 1.8; margin: 0; }
 
 /* ---------------------------------------------------------------- 源语言选择 */
 
@@ -2580,12 +2602,12 @@ select,
 
 .langpick__name {
   flex: 1 1 auto;
-  font-size: 12.5px;
+  font-size: 13px;
 }
 
 .langpick__code {
   font-family: var(--mono);
-  font-size: 9.5px;
+  font-size: 12px;
   letter-spacing: .12em;
   color: var(--dim);
 }
@@ -2597,7 +2619,7 @@ select,
 .langpick__more > summary {
   padding: 4px 0;
   font-family: var(--mono);
-  font-size: 9.5px;
+  font-size: 12px;
   letter-spacing: .14em;
   color: var(--muted);
   cursor: pointer;
@@ -2635,7 +2657,7 @@ select,
   flex: none;
   width: 11px;
   color: var(--dim);
-  font-size: 10px;
+  font-size: 12px;
   line-height: 1;
   text-align: center;
 }
@@ -2670,7 +2692,7 @@ select,
   background: transparent;
   color: var(--muted);
   font-family: var(--sans);
-  font-size: 11.5px;
+  font-size: 12px;
   line-height: 23px;
   text-align: left;
   text-overflow: ellipsis;
@@ -2719,7 +2741,7 @@ select,
   background: var(--panel);
   color: var(--muted);
   font-family: var(--sans);
-  font-size: 11.5px;
+  font-size: 12px;
   line-height: 1;
   white-space: nowrap;
   cursor: pointer;
@@ -2745,7 +2767,7 @@ select,
 
 .lib-chip__count {
   font-family: var(--mono);
-  font-size: 10px;
+  font-size: 12px;
   opacity: .72;
 }
 
@@ -2771,7 +2793,7 @@ select,
 .jobs-row__title {
   flex: 1;
   min-width: 0;
-  font-size: 12.5px;
+  font-size: 13px;
   color: var(--text);
 }
 
@@ -2809,7 +2831,7 @@ select,
 .lib-bulkbar__count {
   flex: none;
   color: var(--muted);
-  font-size: 11.5px;
+  font-size: 12px;
   white-space: nowrap;
 }
 
@@ -2825,7 +2847,7 @@ select,
   align-items: center;
   gap: 6px;
   color: var(--muted);
-  font-size: 11.5px;
+  font-size: 12px;
   white-space: nowrap;
   cursor: pointer;
 }
@@ -2864,7 +2886,7 @@ select,
 .lib-row__action {
   height: 24px;
   padding: 0 7px;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .lib-row.is-archived .lib-row__title {
@@ -2886,7 +2908,7 @@ select,
   background: transparent;
   color: var(--muted);
   font-family: var(--sans);
-  font-size: 11.5px;
+  font-size: 12px;
   cursor: pointer;
 }
 
@@ -2899,7 +2921,7 @@ select,
   padding: var(--gap-3) 0 var(--gap-2);
   color: var(--dim);
   font-family: var(--mono);
-  font-size: 10.5px;
+  font-size: 12px;
   letter-spacing: .08em;
   text-align: center;
 }
@@ -2918,7 +2940,7 @@ select,
 
 .lib-smart__name {
   color: var(--muted);
-  font-size: 11.5px;
+  font-size: 12px;
 }
 
 .lib-smart__item.is-active .lib-smart__name {
@@ -2928,7 +2950,7 @@ select,
 .lib-smart__hint {
   margin: 2px var(--gap-3) 0;
   color: var(--dim);
-  font-size: 10px;
+  font-size: 12px;
   line-height: 1.45;
 }
 
@@ -2939,7 +2961,7 @@ select,
   border-radius: var(--radius-sm);
   background: var(--panel-2);
   color: var(--muted);
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.5;
 }
 
@@ -2983,7 +3005,7 @@ select,
   flex-shrink: 0;
   padding: 2px 0;
   color: var(--muted);
-  font-size: 12.5px;
+  font-size: 13px;
   cursor: pointer;
   user-select: none;
 }
@@ -3007,7 +3029,7 @@ select,
   list-style: none;
   padding: 3px 0;
   color: var(--muted);
-  font-size: 12.5px;
+  font-size: 13px;
   cursor: pointer;
   user-select: none;
 }
@@ -3047,7 +3069,7 @@ select,
   user-select: none;
 }
 
-.form__row--inline > span { font-size: 12.5px; color: var(--text); }
+.form__row--inline > span { font-size: 13px; color: var(--text); }
 
 .form__row--inline input[type="checkbox"] {
   margin: 0;
@@ -3167,7 +3189,7 @@ select,
 }
 
 .lib-assets-table__kind {
-  width: 70px;
+  width: 74px;
 }
 
 .lib-assets-table__file {
@@ -3179,7 +3201,7 @@ select,
 }
 
 .lib-assets-table__status {
-  width: 58px;
+  width: 60px;
 }
 
 @media (max-width: 1280px) {

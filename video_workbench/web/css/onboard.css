@@ -28,7 +28,7 @@
 }
 
 .onb-head__title {
-  font-size: 16px;
+  font-size: 15px;
   font-weight: 600;
   letter-spacing: 0.02em;
 }
@@ -102,7 +102,7 @@
   align-items: center;
   justify-content: center;
   border-radius: 50%;
-  font-size: 11px;
+  font-size: 12px;
   color: var(--dim);
   border: 1px solid var(--line);
 }
@@ -117,7 +117,7 @@
   padding: 1px 6px;
   border-radius: 999px;
   border: 1px solid var(--line);
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.6;
   color: var(--muted);
   white-space: nowrap;
@@ -154,7 +154,7 @@
 }
 
 .onb-meta {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--dim);
   word-break: break-all;
 }
@@ -169,7 +169,7 @@
 }
 
 .onb-foot__hint {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--dim);
 }
 

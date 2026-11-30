@@ -90,7 +90,7 @@
 }
 
 .merge-group__label {
-  font-size: 11px;
+  font-size: 12px;
   letter-spacing: 0.04em;
   color: var(--dim);
   text-transform: uppercase;
@@ -134,7 +134,7 @@
   display: flex;
   gap: 8px;
   align-items: center;
-  font-size: 11px;
+  font-size: 12px;
   color: var(--dim);
   font-variant-numeric: tabular-nums;
 }
@@ -195,7 +195,7 @@
   flex-wrap: wrap;
   gap: 8px;
   align-items: center;
-  font-size: 11px;
+  font-size: 12px;
   color: var(--dim);
   font-variant-numeric: tabular-nums;
 }
@@ -253,7 +253,7 @@
 .merge-diff__head {
   padding: 6px 10px;
   background: var(--panel-2);
-  font-size: 11px;
+  font-size: 12px;
   letter-spacing: 0.04em;
   color: var(--dim);
   text-transform: uppercase;
