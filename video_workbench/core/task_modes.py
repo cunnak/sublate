@@ -26,6 +26,8 @@ from pathlib import Path
 from typing import Any
 
 from video_workbench.app.errors import WBError
+from video_workbench.app.jobs import PIPELINE_JOB_TYPE
+from video_workbench.infra.repo import new_id
 
 logger = logging.getLogger(__name__)
 
@@ -451,6 +453,867 @@ def modules_view() -> list[dict[str, Any]]:
 # ---------------------------------------------------------------------------
 
 
+#: pipeline.run 快照的契约版本。形状变了就加一，前端只认这个数。
+_PIPELINE_SCHEMA_VERSION = 1
+
+#: 父任务写库 / 推事件的节流间隔。**状态跃迁不走节流**：慢半秒的「正在跑」比不报更让人困惑。
+_PIPELINE_PUSH_SECONDS = 0.5
+
+#: 同步型模块：不产生 wb_job，快照里标 kind="sync"。
+#: **summary.collection 不在这一组**：它现在真的会派一条 summary.collection
+#: 子任务，槽必须按 job 走 _wait_job 拿真实进度；标成 sync 等于替它宣布
+#: 「当场就完成了」，而实际那一步可能要跑几分钟。
+_SYNC_MODULES = frozenset({"publish.note"})
+
+#: 共享分组的键名。**这几个字符串同时是 group_key 与前端分组的识别依据**，别就地改名。
+_SHARED_DOWNLOAD_KEY = "shared_download"
+_SHARED_MERGE_KEY = "shared_merge"
+_SHARED_COLLECTION_KEY = "shared_collection"
+_MERGED_GROUP_KEY = "merged"
+
+#: summary 的八个状态格。顺序即前端列宽顺序，别按字母重排。
+_SUMMARY_KEYS = (
+    "succeeded",
+    "running",
+    "queued",
+    "waiting_merge",
+    "failed",
+    "canceled",
+    "skipped",
+    "pending",
+)
+
+
+def _slot_contribution(slot: dict[str, Any]) -> float:
+    """一个步骤槽对总进度的贡献（D6-6A 等权）。
+
+    - 完成 / 跳过算满分：跳过是「这一步不必做」，不是没做；
+    - 进行中按子任务真实进度；
+    - 失败 / 取消**保留已到达的进度**，不退回 0——退回 0 会让父条在失败瞬间往回跳；
+    - 未开始（pending / queued / waiting_merge）是 0。
+    """
+    status = str(slot.get("status") or "pending")
+    if status in ("succeeded", "skipped"):
+        return 1.0
+    if status in ("running", "failed", "canceled"):
+        return max(0.0, min(1.0, float(slot.get("progress") or 0.0)))
+    return 0.0
+
+
+def _summary_of(slots: list[dict[str, Any]]) -> dict[str, int]:
+    counts = {key: 0 for key in _SUMMARY_KEYS}
+    for slot in slots:
+        status = str(slot.get("status") or "pending")
+        if status in counts:
+            counts[status] += 1
+        else:
+            counts["pending"] += 1
+    out: dict[str, int] = {"total": len(slots)}
+    out.update(counts)
+    return out
+
+
+def _overall_progress(slots: list[dict[str, Any]]) -> float:
+    """等权连续进度。有终态失败时上限仍是 0.99，只有全绿才置 1.0。"""
+    if not slots:
+        return 0.0
+    ratio = sum(_slot_contribution(slot) for slot in slots) / len(slots)
+    if ratio >= 1.0 and all(str(slot.get("status")) in ("succeeded", "skipped") for slot in slots):
+        return 1.0
+    return min(0.99, max(0.0, ratio))
+
+
+def _pipeline_stage(slots: list[dict[str, Any]], *, waiting_merge: bool, canceled: bool) -> str:
+    """收起态那行摘要，优先级见计划书 3.3-3。
+
+    它是父卡唯一不展开就能看到的信息，所以「哪一步在跑」必须出现；
+    只说 N/M 会让人不知道还要等多久。进行中那一档要同时给出
+    **序号 + 步名 + 百分比**（「第 2/5 步 · 语音转录 64%」）：
+    只给百分比不知道是第几步，只给序号不知道在等什么，只给步名不知道还剩多久。
+    多槽并行时取第一个 running —— 收起态只放得下一句。
+    """
+    total = len(slots)
+    if waiting_merge:
+        return "待确认合并 · 点击展开处理"
+    done = sum(1 for slot in slots if str(slot.get("status")) in ("succeeded", "skipped"))
+    if canceled:
+        return f"已取消（已完成 {done}/{total} 步）"
+    running = [slot for slot in slots if str(slot.get("status")) == "running"]
+    if running:
+        active = running[0]
+        label = str(active.get("label") or active.get("module") or "")
+        percent = int(round(float(active.get("progress") or 0.0) * 100))
+        index = int(active.get("step_index") or 0)
+        step_total = int(active.get("step_total") or 0)
+        if index > 0 and step_total > 0:
+            return f"第 {index}/{step_total} 步 · {label} {percent}%"
+        if total == 1:
+            return f"{label} {percent}%"
+        return f"进行中 · 已完成 {done}/{total} 步"
+    failed = sum(1 for slot in slots if str(slot.get("status")) == "failed")
+    if failed and done:
+        return f"已完成 {done}/{total} 步，{failed} 步失败"
+    if failed:
+        first = next(slot for slot in slots if str(slot.get("status")) == "failed")
+        return str(first.get("error_message") or "失败")
+    return f"已完成 {done}/{total} 步"
+
+
+def _run_toast(run: PipelineRunTracker) -> str:
+    """收尾那一下的 toast 文案。只在需要人知道的时候说一句。"""
+    snapshot = run.snapshot()
+    summary = snapshot["summary"]
+    if summary["failed"]:
+        return f"自动化任务部分完成：{summary['succeeded']}/{summary['total']} 步成功"
+    return f"自动化任务已完成（{summary['total']} 步）"
+
+
+def _slot_kind(module: str, params: dict[str, Any] | None = None) -> str:
+    """这一步在折叠栏里该画成哪种槽。
+
+    - "manual_merge"：合并要用户点确认，不是普通后台任务；
+    - "sync"：调用当场返回，没有 job_id 可等（写笔记、只落字幕文件），
+      前端不该给它重试/取消入口；
+    - "job"：其余都是真 wb_job，进度从子任务来。
+
+    "video.export" 两种形态差得很远：subtitles_only 只写 srt/ass 文件、
+    当场返回；其余形态真起导出任务。所以它的 kind 必须看 params。
+    """
+    if module == "merge.run":
+        return "manual_merge"
+    if module in _SYNC_MODULES:
+        return "sync"
+    if module == "video.export":
+        mode = str((params or {}).get("export_mode") or "")
+        if mode == "subtitles_only":
+            return "sync"
+    return "job"
+
+
+def _slot(
+    group_key: str,
+    module: str,
+    label: str,
+    *,
+    project_id: str = "",
+    kind: str = "job",
+    status: str = "pending",
+    step_index: int = 0,
+    step_total: int = 0,
+) -> dict[str, Any]:
+    return {
+        "_key": f"{group_key}|{module}",
+        "step_key": f"{group_key}:{module}",
+        "module": module,
+        "label": label,
+        "kind": kind,
+        "status": status,
+        "progress": 0.0,
+        "stage": "",
+        "error_message": "",
+        "job_id": "",
+        "project_id": project_id,
+        "can_retry": False,
+        "can_cancel": False,
+        "retried_standalone": False,
+        # 这一步在所属分组里是第几步（收起态那句「第 2/5 步」靠它）。
+        "step_index": int(step_index),
+        "step_total": int(step_total),
+    }
+
+
+class PipelineRunTracker:
+    """一条 pipeline.run 父任务的实时步骤快照。
+
+    **为什么快照要自包含。** 前端拿到 job.updated 就要能立刻画出折叠栏，
+    不能再回头查子任务（子任务可能已被清理、也可能根本没起来）。所以父任务自己
+    持有全部步骤槽，子任务只是往槽里写进度。
+
+    **为什么由协调器自己写库。** 走 JobManager.submit 的话，waiting_merge
+    能挂几小时，会把 JobManager.shutdown() 一起拖住。这里只借 repo 写行、
+    借 events 推事件，不占任务线程、不占信号量。
+    """
+
+    def __init__(
+        self,
+        coordinator: Any,
+        pipeline_id: str,
+        *,
+        mode_id: str = "",
+        mode_name: str = "",
+        source_kind: str = "",
+        title: str = "",
+        collection_title: str = "",
+        out_dir: str = "",
+        steps: list[dict[str, Any]] | None = None,
+        project_ids: list[str] | None = None,
+        download_job_id: str = "",
+        resumed_from: str = "",
+    ) -> None:
+        self.coordinator = coordinator
+        self.service = coordinator.service
+        self.pipeline_id = str(pipeline_id)
+        self.mode_id = str(mode_id or "")
+        self.mode_name = str(mode_name or "")
+        self.source_kind = str(source_kind or "")
+        self.title = str(title or "")
+        self.collection_title = str(collection_title or "")
+        self.out_dir = str(out_dir or "")
+        self.steps = [dict(step) for step in (steps or [])]
+        self.project_ids = [str(pid) for pid in (project_ids or []) if str(pid).strip()]
+        self.download_job_id = str(download_job_id or "")
+        self.resumed_from = str(resumed_from or "")
+        self.groups: list[dict[str, Any]] = []
+        self._index: dict[str, dict[str, Any]] = {}
+        self.child_job_ids: list[str] = []
+        self.waiting_merge = False
+        self.pending_merge_id = ""
+        self.partial_ok = False
+        self.canceled = threading.Event()
+        self.inherited: dict[str, set[str]] = {}
+        self._lock = threading.RLock()
+        self._local = threading.local()
+        self._last_push = 0.0
+        # 本流水线派出去的后台线程。父任务要等它们全部收尾才判终态，
+        # 而协调器的 _threads 是全局的（还混着别的流水线），不能拿来判。
+        self.threads: list[threading.Thread] = []
+        self._inflight = 0
+        self._started = False
+        self.finished = False
+        self._build_groups()
+
+    # -- 建快照骨架 -------------------------------------------------------
+
+    def _merge_index(self) -> int:
+        return next((i for i, step in enumerate(self.steps) if step["module"] == "merge.run"), -1)
+
+    def _pre_steps(self) -> list[dict[str, Any]]:
+        index = self._merge_index()
+        return self.steps[:index] if index >= 0 else list(self.steps)
+
+    def _post_steps(self) -> list[dict[str, Any]]:
+        index = self._merge_index()
+        return self.steps[index + 1 :] if index >= 0 else []
+
+    def _wants_collection(self) -> bool:
+        return len(self.project_ids) >= 2 and any(
+            step["module"] == "summary.collection" for step in self._pre_steps()
+        )
+
+    def _build_groups(self) -> None:
+        """按项目数 / 步骤形状铺出全部槽，**一开跑就全在快照里**。
+
+        先铺骨架再填状态，是为了让「还没开始的步骤」也出现在折叠栏里——
+        只显示已经发生的步骤，用户看不到这条路还剩几步。
+
+        下载发起时项目还不存在，所以这张图必须能被重建：add_projects()
+        拿到真实项目后再铺一遍，已经跑过的槽按 step_key 原地接回。
+        """
+        reused = {str(slot["_key"]): slot for slot in self.slots()}
+        self.groups = []
+        self._index = {}
+
+        if self.source_kind == "download":
+            slot = self._make_slot(
+                reused,
+                _SHARED_DOWNLOAD_KEY,
+                "download.batch",
+                "批量下载",
+                status="running",
+            )
+            if self.download_job_id:
+                slot["job_id"] = self.download_job_id
+                if self.download_job_id not in self.child_job_ids:
+                    self.child_job_ids.append(self.download_job_id)
+            self._add_group(_SHARED_DOWNLOAD_KEY, "素材获取", "", [slot])
+
+        per_project = [step for step in self._pre_steps() if step["module"] != "summary.collection"]
+        step_total = len(per_project)
+        for order, project_id in enumerate(self.project_ids, start=1):
+            slots = [
+                self._make_slot(
+                    reused,
+                    project_id,
+                    str(step["module"]),
+                    module_label(str(step["module"])),
+                    project_id=project_id,
+                    kind=_slot_kind(str(step["module"]), step.get("params")),
+                    step_index=index,
+                    step_total=step_total,
+                )
+                for index, step in enumerate(per_project, start=1)
+            ]
+            label = self.coordinator._project_title(
+                project_id, order if len(self.project_ids) >= 2 else 0
+            )
+            self._add_group(project_id, label, project_id, slots)
+
+        if self._merge_index() >= 0:
+            merge_slot = self._make_slot(
+                reused,
+                _SHARED_MERGE_KEY,
+                "merge.run",
+                module_label("merge.run"),
+                kind="manual_merge",
+            )
+            self._add_group(_SHARED_MERGE_KEY, "合并片段", "", [merge_slot])
+            post_steps = [
+                step for step in self._post_steps() if step["module"] != "summary.collection"
+            ]
+            post_total = len(post_steps)
+            merged_slots = [
+                self._make_slot(
+                    reused,
+                    _MERGED_GROUP_KEY,
+                    str(step["module"]),
+                    module_label(str(step["module"])),
+                    kind=_slot_kind(str(step["module"]), step.get("params")),
+                    step_index=index,
+                    step_total=post_total,
+                )
+                for index, step in enumerate(post_steps, start=1)
+            ]
+            if merged_slots:
+                self._add_group(_MERGED_GROUP_KEY, "成片处理", "", merged_slots)
+
+        if self._wants_collection():
+            # 合集总览真的会派一条 summary.collection 子任务，所以它是 job 槽：
+            # 标成 sync 就等于替它宣布「当场完成」，前端也不给重试入口。
+            slot = self._make_slot(
+                reused,
+                _SHARED_COLLECTION_KEY,
+                "summary.collection",
+                module_label("summary.collection"),
+                kind=_slot_kind("summary.collection"),
+            )
+            self._add_group(_SHARED_COLLECTION_KEY, "合集总览", "", [slot])
+
+    @staticmethod
+    def _make_slot(
+        reused: dict[str, dict[str, Any]],
+        group_key: str,
+        module: str,
+        label: str,
+        *,
+        project_id: str = "",
+        kind: str = "job",
+        status: str = "pending",
+        step_index: int = 0,
+        step_total: int = 0,
+    ) -> dict[str, Any]:
+        """重建时优先接回旧槽：重铺骨架不该把已经跑出来的进度抹掉。"""
+        key = f"{group_key}|{module}"
+        existing = reused.get(key)
+        if existing is not None:
+            # 序号可能随骨架变化（续跑时分组重铺），旧槽也要跟上。
+            existing["step_index"] = int(step_index)
+            existing["step_total"] = int(step_total)
+            return existing
+        return _slot(
+            group_key,
+            module,
+            label,
+            project_id=project_id,
+            kind=kind,
+            status=status,
+            step_index=step_index,
+            step_total=step_total,
+        )
+
+    def _add_group(
+        self, group_key: str, title: str, project_id: str, slots: list[dict[str, Any]]
+    ) -> None:
+        if not slots:
+            return
+        self.groups.append(
+            {
+                "group_key": group_key,
+                "title": str(title or group_key),
+                "project_id": str(project_id or ""),
+                "steps": slots,
+            }
+        )
+        for slot in slots:
+            self._index[str(slot["_key"])] = slot
+
+    def add_projects(self, project_ids: list[str]) -> None:
+        """项目到位之后补齐分组（下载发起时它们还不存在）。"""
+        fresh = [
+            str(pid)
+            for pid in (project_ids or [])
+            if str(pid).strip() and str(pid) not in self.project_ids
+        ]
+        if not fresh:
+            return
+        with self._lock:
+            self.project_ids.extend(fresh)
+            self._build_groups()
+        self.push(force=True)
+
+    # -- 线程计数 ---------------------------------------------------------
+
+    def add_thread(self, thread: threading.Thread) -> None:
+        with self._lock:
+            self.threads.append(thread)
+            self._inflight += 1
+            self._started = True
+
+    def done_thread(self) -> None:
+        with self._lock:
+            self._inflight = max(0, self._inflight - 1)
+
+    def idle(self) -> bool:
+        """所有本流水线线程都收尾了、也不在等人工确认 ⇒ 可以判终态。
+
+        waiting_merge 必须挡住这一条：等合并的那段时间恰好一个线程都没有，
+        按线程数判终态会把父卡在用户点确认之前就结掉。
+        """
+        with self._lock:
+            return (
+                self._started
+                and self._inflight == 0
+                and not self.waiting_merge
+                and not self.finished
+            )
+
+    def group_key_for(self, project_id: str) -> str:
+        """合并产物那组在快照里的键不是 project_id，而是 merged。"""
+        with self._lock:
+            for group in self.groups:
+                if group["group_key"] == _MERGED_GROUP_KEY and group["project_id"] == str(
+                    project_id
+                ):
+                    return _MERGED_GROUP_KEY
+        return str(project_id)
+
+    def cancel_slots(self) -> None:
+        """整条取消：没跑完的槽一律标 canceled（已成功的保留，别抹掉事实）。"""
+        with self._lock:
+            for group in self.groups:
+                for slot in group["steps"]:
+                    if str(slot.get("status")) in (
+                        "pending",
+                        "queued",
+                        "running",
+                        "waiting_merge",
+                    ):
+                        slot["status"] = "canceled"
+                        slot["can_cancel"] = False
+                        slot["can_retry"] = False
+        self.push(force=True)
+
+    # -- 槽状态 -----------------------------------------------------------
+
+    def find_slot(self, group_key: str, module: str) -> dict[str, Any] | None:
+        return self._index.get(f"{group_key}|{module}")
+
+    def begin_step(self, group_key: str, module: str, status: str = "running") -> str:
+        """把一个槽推进到 running，并把它设成本线程当前的漏斗目标。
+
+        之后 _wait_job 里的每次轮询都会写回这个槽——子任务号与实时进度
+        都从这一个漏斗进来，不必给每个模块方法加返回值。
+        """
+        slot = self.find_slot(group_key, module)
+        if slot is None:
+            return ""
+        with self._lock:
+            slot["status"] = status
+            if status == "running":
+                slot["progress"] = 0.0
+            slot["stage"] = ""
+            slot["error_message"] = ""
+            slot["can_cancel"] = status in ("running", "queued")
+            slot["can_retry"] = False
+        self._local.slot = str(slot["_key"])
+        self.push(force=status != "running")
+        return str(slot["_key"])
+
+    def end_step(self, slot_key: str, status: str, error: str = "") -> None:
+        if not slot_key:
+            return
+        slot = self._index.get(str(slot_key))
+        if slot is None:
+            return
+        with self._lock:
+            slot["status"] = str(status)
+            if status in ("succeeded", "skipped"):
+                slot["progress"] = 1.0
+            elif status == "failed":
+                slot["error_message"] = str(error or "")
+            slot["can_cancel"] = False
+            slot["can_retry"] = status == "failed"
+        if str(getattr(self._local, "slot", "")) == str(slot_key):
+            self._local.slot = ""
+        self.push(force=True)
+
+    def mark(self, group_key: str, module: str, **fields: Any) -> None:
+        slot = self.find_slot(group_key, module)
+        if slot is None:
+            return
+        with self._lock:
+            slot.update(fields)
+        self.push(force=True)
+
+    def rebind_job(self, old_job_id: str, new_job: dict[str, Any]) -> str:
+        """单步重试：把原槽接到新任务号上，并标记"这一步是单独重试的"。
+
+        返回槽 key；找不到原槽返回空串（那说明这次重试不是本流水线的孩子）。
+        """
+        target = None
+        for slot in self.slots():
+            if str(slot.get("job_id") or "") == str(old_job_id):
+                target = slot
+                break
+        if target is None:
+            return ""
+        new_id_value = str(new_job.get("id") or "")
+        with self._lock:
+            target["job_id"] = new_id_value
+            target["status"] = str(new_job.get("status") or "queued")
+            target["progress"] = 0.0
+            target["error_message"] = ""
+            target["retried_standalone"] = True
+            target["can_retry"] = False
+            target["can_cancel"] = True
+            if new_id_value and new_id_value not in self.child_job_ids:
+                self.child_job_ids.append(new_id_value)
+        self.push(force=True)
+        return str(target["_key"])
+
+    def is_canceled(self) -> bool:
+        return self.canceled.is_set()
+
+    def clear_partial(self) -> None:
+        """单步重试全部成功之后把「部分完成」抹掉：父卡不该永远挂着一条旧伤。"""
+        with self._lock:
+            self.partial_ok = False
+        self.push(force=True)
+
+    def freeze(self) -> None:
+        """退出路径：把 run 标成已收尾。
+
+        为什么需要这一手：shutdown() 写完 canceled 之后，还在轮询的线程下一次
+        push() 会把 status="running" 再写回去，那张卡就永远停在「进行中」。
+        """
+        with self._lock:
+            self.finished = True
+            self.waiting_merge = False
+            self.pending_merge_id = ""
+
+    def blur(self) -> str:
+        """临时摘掉本线程的漏斗目标（下载模型之类不该记到当前步骤上的任务）。"""
+        key = self.current_slot()
+        self._local.slot = ""
+        return key
+
+    def refocus(self, slot_key: str) -> None:
+        if slot_key:
+            self._local.slot = str(slot_key)
+
+    def attach_job(self, slot_key: str, job_id: str) -> None:
+        """子任务号进槽，同时并进 child_job_ids（前端靠它去重折叠）。"""
+        slot = self._index.get(str(slot_key))
+        if slot is None or not job_id:
+            return
+        with self._lock:
+            slot["job_id"] = str(job_id)
+            if str(job_id) not in self.child_job_ids:
+                self.child_job_ids.append(str(job_id))
+
+    def note_extra_job(self, job_id: str) -> None:
+        """把一个不属于当前槽的任务号并进 child_job_ids（模型下载这类旁路任务）。
+
+        为什么要并进去：取消整条流水线是按 child_job_ids 逐个 cancel 的，
+        漏掉谁，谁就会在用户点了取消之后继续在后台跑。
+        """
+        job_id = str(job_id or "")
+        if not job_id:
+            return
+        with self._lock:
+            if job_id not in self.child_job_ids:
+                self.child_job_ids.append(job_id)
+        self.push()
+
+    def set_download_job(self, job_id: str) -> None:
+        """下载发起的流水线复用到已有 run 时，把下载批次号补进快照。
+
+        为什么需要这一手：download_start 先建父卡、再派批次，两者之间隔着一次
+        jobs.submit；如果这一轮复用的是同 pipeline_id 的旧 run（重试/重入），
+        run.download_job_id 是空的，快照里「批量下载」那一格就没有子任务号，
+        前端既画不出进度也给不出取消入口。
+        """
+        job_id = str(job_id or "")
+        if not job_id:
+            return
+        with self._lock:
+            self.download_job_id = job_id
+            if job_id not in self.child_job_ids:
+                self.child_job_ids.append(job_id)
+        slot = self.find_slot(_SHARED_DOWNLOAD_KEY, "download.batch")
+        if slot is not None:
+            with self._lock:
+                slot["job_id"] = job_id
+        self.push(force=True)
+
+    def note_child(self, slot_key: str, job: dict[str, Any]) -> None:
+        """把子任务此刻的读数写回槽。轮询期间每圈都调，节流交给 push。"""
+        slot = self._index.get(str(slot_key))
+        if slot is None:
+            return
+        job_id = str(job.get("id") or "")
+        status = str(job.get("status") or "")
+        with self._lock:
+            if job_id and job_id != slot.get("job_id"):
+                slot["job_id"] = job_id
+                if job_id not in self.child_job_ids:
+                    self.child_job_ids.append(job_id)
+            if status and status != slot.get("status"):
+                slot["status"] = status
+            if status == "succeeded":
+                slot["progress"] = 1.0
+            elif status in ("running", "queued"):
+                slot["progress"] = max(0.0, min(1.0, float(job.get("progress") or 0.0)))
+            slot["stage"] = str(job.get("stage") or "")
+            if status == "failed":
+                slot["error_message"] = str(job.get("error_message") or "")
+            slot["can_cancel"] = status in ("running", "queued")
+        self.push()
+
+    def current_slot(self) -> str:
+        return str(getattr(self._local, "slot", "") or "")
+
+    def inherited_for(self, project_id: str) -> set[str]:
+        return self.inherited.get(str(project_id), set())
+
+    def skip_group(self, project_id: str, reason: str) -> None:
+        """整组标跳过（续跑时发现这个项目的源已经不在了）。
+
+        用 skipped 而不是 failed：源被删是「这件事现在做不了」，不是「做了但错了」；
+        而且 skipped 在等权进度里算满分，父条不会永远停在半路。
+        """
+        with self._lock:
+            for group in self.groups:
+                if group["project_id"] != str(project_id):
+                    continue
+                for slot in group["steps"]:
+                    if str(slot.get("status")) in ("pending", "queued", "running"):
+                        slot["status"] = "skipped"
+                        slot["progress"] = 1.0
+                        slot["error_message"] = str(reason)
+                        slot["can_cancel"] = False
+        self.push(force=True)
+
+    def inherit(self, project_id: str, module: str) -> None:
+        """续跑时继承「上次已经成功」的步骤：槽标成功，本次不再执行。
+
+        group_key 不能直接用 project_id：合并产物那一步的槽挂在 merged 组下，
+        按 project_id 找会静默找不到，于是「上次已完成」只剩内部集合生效、
+        折叠栏里那一格还是 pending。
+        """
+        self.inherited.setdefault(str(project_id), set()).add(str(module))
+        slot = self.find_slot(self.group_key_for(str(project_id)), str(module))
+        if slot is not None:
+            with self._lock:
+                slot["status"] = "succeeded"
+                slot["progress"] = 1.0
+                slot["stage"] = "上次已完成"
+
+    # -- 合并态 -----------------------------------------------------------
+
+    def enter_waiting_merge(self, pending_id: str) -> None:
+        """D6-W1：父卡**保持 running**，只是快照里多一个 waiting_merge。
+
+        为什么不是 failed、也不是新状态：合并要用户点一下才继续，
+        它不是失败（还能继续）也不是成功（后面还有步骤）。
+        """
+        with self._lock:
+            self.waiting_merge = True
+            self.pending_merge_id = str(pending_id or "")
+        self.mark(_SHARED_MERGE_KEY, "merge.run", status="waiting_merge", progress=0.0)
+
+    def leave_waiting_merge(self) -> None:
+        with self._lock:
+            self.waiting_merge = False
+            self.pending_merge_id = ""
+        self.push(force=True)
+
+    def merged_project(self, project_id: str, title: str = "") -> None:
+        """合并产物导入成项目之后，把成片分组挂到真实 project_id 上。"""
+        with self._lock:
+            for group in self.groups:
+                if group["group_key"] == _MERGED_GROUP_KEY:
+                    group["project_id"] = str(project_id)
+                    if title:
+                        group["title"] = str(title)
+                    for slot in group["steps"]:
+                        slot["project_id"] = str(project_id)
+        self.mark(_SHARED_MERGE_KEY, "merge.run", status="succeeded", progress=1.0)
+
+    # -- 快照与推送 -------------------------------------------------------
+
+    def slots(self) -> list[dict[str, Any]]:
+        with self._lock:
+            return [slot for group in self.groups for slot in group["steps"]]
+
+    def snapshot(self) -> dict[str, Any]:
+        with self._lock:
+            groups = [
+                {
+                    "group_key": group["group_key"],
+                    "title": group["title"],
+                    "project_id": group["project_id"],
+                    "steps": [
+                        {key: value for key, value in slot.items() if key != "_key"}
+                        for slot in group["steps"]
+                    ],
+                }
+                for group in self.groups
+            ]
+            child_job_ids = list(dict.fromkeys(self.child_job_ids))
+            waiting_merge = bool(self.waiting_merge)
+            pending_merge_id = str(self.pending_merge_id or "")
+            partial_ok = bool(self.partial_ok)
+        slots = [slot for group in groups for slot in group["steps"]]
+        return {
+            "schema_version": _PIPELINE_SCHEMA_VERSION,
+            "mode_id": self.mode_id,
+            "mode_name": self.mode_name,
+            "waiting_merge": waiting_merge,
+            "pending_merge_id": pending_merge_id,
+            "partial_ok": partial_ok,
+            "summary": _summary_of(slots),
+            "child_job_ids": child_job_ids,
+            "groups": groups,
+        }
+
+    def stage_text(self) -> str:
+        return _pipeline_stage(
+            self.slots(), waiting_merge=self.waiting_merge, canceled=self.canceled.is_set()
+        )
+
+    def progress(self) -> float:
+        return _overall_progress(self.slots())
+
+    def push(self, *, force: bool = False) -> None:
+        """写库 + 推 job.updated。节流只压「进行中」的心跳，不压状态跃迁。"""
+        if self.finished:
+            return
+        now = time.time()
+        if not force and now - self._last_push < _PIPELINE_PUSH_SECONDS:
+            return
+        self._last_push = now
+        snapshot = self.snapshot()
+        stage = self.stage_text()
+        progress = self.progress()
+        try:
+            self.service.repo.job_update(
+                self.pipeline_id,
+                status="running",
+                stage=stage,
+                progress=progress,
+                result=snapshot,
+            )
+        except Exception as exc:  # noqa: BLE001 - 写不进去不该打断流水线
+            logger.warning("流水线快照写入失败（%s）：%s", self.pipeline_id, _err_text(exc))
+            return
+        self._emit("job.updated", "running", stage, progress, snapshot)
+
+    def _emit(
+        self, event: str, status: str, stage: str, progress: float, snapshot: dict[str, Any]
+    ) -> None:
+        payload = {
+            "id": self.pipeline_id,
+            "status": status,
+            "stage": stage,
+            "progress": progress,
+            "result": snapshot,
+        }
+        try:
+            self.service.events.emit(event, payload)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("流水线事件推送失败（%s）：%s", self.pipeline_id, _err_text(exc))
+
+    def finish(
+        self, status: str = "auto", *, error_code: str = "", error_message: str = ""
+    ) -> None:
+        """收尾：判终态、写终值、推 job.finished。
+
+        status="auto" 时终态由快照自己判——**判据只有一条：有没有任何一步成功**。
+        有成功步 = 用户拿到了部分产出（PIPELINE_PARTIAL，值得看一眼）；
+        一步没成 = 整条白跑（PIPELINE_FAILED）。调用方不该自己算这个，
+        否则"取消"与"失败"会按调用点不同而漂移。
+        """
+        with self._lock:
+            if self.finished:
+                return
+            self.finished = True
+            self.waiting_merge = False
+            self.pending_merge_id = ""
+        snapshot = self.snapshot()
+        summary = snapshot["summary"]
+        if status == "auto":
+            if self.canceled.is_set():
+                status = "canceled"
+            elif summary["failed"] or summary["canceled"]:
+                status = "failed"
+            else:
+                status = "succeeded"
+        if not error_code:
+            if status == "succeeded":
+                error_code = ""
+            elif status == "canceled":
+                error_code = "CANCELED"
+                error_message = error_message or "已取消"
+            elif summary["failed"]:
+                # 判据只有「有没有任何一步真的成功」。只有跳过（比如前置失败导致
+                # 整条链都跳过）不算部分完成——用户什么都没拿到，说「部分完成」
+                # 只会让他去翻一个空文件夹。
+                if summary["succeeded"]:
+                    error_code = "PIPELINE_PARTIAL"
+                    self.partial_ok = True
+                    snapshot["partial_ok"] = True
+                    error_message = error_message or (
+                        f"部分完成：{summary['succeeded']}/{summary['total']} 步成功，"
+                        f"{summary['failed']} 步失败"
+                    )
+                else:
+                    error_code = "PIPELINE_FAILED"
+                    first = next(
+                        (slot for slot in self.slots() if str(slot.get("status")) == "failed"),
+                        {},
+                    )
+                    error_message = error_message or str(first.get("error_message") or "流水线失败")
+        progress = 1.0 if status == "succeeded" else _overall_progress(self.slots())
+        stage = _pipeline_stage(self.slots(), waiting_merge=False, canceled=status == "canceled")
+        try:
+            self.service.repo.job_update(
+                self.pipeline_id,
+                status=status,
+                stage=stage,
+                progress=progress,
+                result=snapshot,
+                error_code=error_code or None,
+                error_message=error_message or None,
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("流水线终态写入失败（%s）：%s", self.pipeline_id, _err_text(exc))
+        try:
+            self.service.events.emit(
+                "job.finished",
+                {
+                    "id": self.pipeline_id,
+                    "status": status,
+                    "stage": stage,
+                    "progress": progress,
+                    "result": snapshot,
+                    "error_code": error_code,
+                    "error_message": error_message,
+                },
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("流水线收尾事件推送失败（%s）：%s", self.pipeline_id, _err_text(exc))
+
+
 class PipelineCoordinator:
     """把一条自定义模式跑成真实任务序列。
 
@@ -468,8 +1331,17 @@ class PipelineCoordinator:
         self._pending: dict[str, dict[str, Any]] = {}
         self._threads: list[threading.Thread] = []
         self._collections_done: set[str] = set()
+        # 活跃流水线：pipeline_id -> PipelineRunTracker。**只在内存里**：
+        # 进程重启后这些父任务由 repo.job_mark_interrupted() 标中断，
+        # 想接着跑得走 resume_pipeline（它从库里那份快照重建）。
+        self._runs: dict[str, PipelineRunTracker] = {}
+        self._closed = False
 
     # -- 对外入口 ---------------------------------------------------------
+
+    def resolve_steps(self, steps: Any = None, mode_id: str = "") -> list[dict[str, Any]]:
+        """给入口层用的只读解析：判断"这一步到底要不要建父任务"。"""
+        return self._resolve_steps(steps, mode_id)
 
     def start_for_projects(
         self,
@@ -479,6 +1351,9 @@ class PipelineCoordinator:
         *,
         collection_title: str = "",
         out_dir: str = "",
+        pipeline_id: str = "",
+        title: str = "",
+        source_kind: str = "local",
     ) -> dict[str, Any]:
         """素材已经在项目库里之后调用：按模式把每条项目跑一遍。"""
         items = self._resolve_steps(steps, mode_id)
@@ -487,8 +1362,35 @@ class PipelineCoordinator:
             return {"started": False, "projects": [], "mode_id": mode_id}
         if not items:
             return {"started": False, "projects": ids, "mode_id": mode_id}
-        self._launch(ids, items, mode_id, collection_title, str(out_dir or "").strip())
-        return {"started": True, "projects": ids, "mode_id": mode_id, "steps": items}
+        clean_out_dir = str(out_dir or "").strip()
+        run = self._run_or_create(
+            pipeline_id,
+            mode_id=mode_id,
+            source_kind=source_kind,
+            title=title or collection_title or self._project_title(ids[0]),
+            collection_title=collection_title,
+            out_dir=clean_out_dir,
+            steps=items,
+            project_ids=ids,
+        )
+        pid = run.pipeline_id if run is not None else ""
+        with self.service.jobs.bind_pipeline(pid):
+            self._launch(ids, items, mode_id, collection_title, clean_out_dir)
+        out: dict[str, Any] = {
+            "started": True,
+            "projects": ids,
+            "mode_id": mode_id,
+            "steps": items,
+        }
+        if pid:
+            out["pipeline_id"] = pid
+        return out
+
+    def _run_or_create(self, pipeline_id: str, **kwargs: Any) -> PipelineRunTracker | None:
+        existing = self.get_run(pipeline_id) if pipeline_id else None
+        if existing is not None:
+            return existing
+        return self.create_pipeline(**kwargs)
 
     def start_for_download(
         self,
@@ -497,20 +1399,42 @@ class PipelineCoordinator:
         mode_id: str = "",
         *,
         out_dir: str = "",
+        pipeline_id: str = "",
+        title: str = "",
+        collection_title: str = "",
     ) -> dict[str, Any]:
         """下载任务的产物项目在任务成功后才存在，所以先派一条线程盯它。"""
         items = self._resolve_steps(steps, mode_id)
         if not items:
             return {"started": False, "job_id": job_id, "mode_id": mode_id}
-        thread = threading.Thread(
-            target=self._watch_download,
-            args=(str(job_id), items, mode_id, str(out_dir or "").strip()),
-            name=f"wb-pipeline-download-{job_id}",
-            daemon=True,
+        clean_out_dir = str(out_dir or "").strip()
+        run = self._run_or_create(
+            pipeline_id,
+            mode_id=mode_id,
+            source_kind="download",
+            title=title or collection_title or "下载后处理",
+            collection_title=collection_title,
+            out_dir=clean_out_dir,
+            steps=items,
+            download_job_id=str(job_id),
         )
-        self._track(thread)
-        thread.start()
-        return {"started": True, "job_id": job_id, "mode_id": mode_id, "steps": items}
+        if run is not None:
+            # 复用到已有 run 时 ctor 那份 download_job_id 是空的（重试/重入都会
+            # 走到这里）：快照里「批量下载」那一格会缺子任务号，进度和取消都追不到。
+            run.set_download_job(str(job_id))
+        pid = run.pipeline_id if run is not None else ""
+        with self.service.jobs.bind_pipeline(pid):
+            thread = self._spawn(self._watch_download, str(job_id), items, mode_id, clean_out_dir)
+            thread.name = f"wb-pipeline-download-{job_id}"
+        out: dict[str, Any] = {
+            "started": True,
+            "job_id": job_id,
+            "mode_id": mode_id,
+            "steps": items,
+        }
+        if pid:
+            out["pipeline_id"] = pid
+        return out
 
     def pending_merges(self) -> dict[str, Any]:
         with self._lock:
@@ -575,13 +1499,37 @@ class PipelineCoordinator:
         }
         if effective_out_dir:
             merge_kwargs["out_dir"] = effective_out_dir
-        result = self.service.merge_start(**merge_kwargs)
+        # 队列项若已绑定流水线，合并任务也必须带同一个 pipeline_id：
+        # 否则「全部」视图里会多出一张不属于任何父卡的合并卡片。
+        pipeline_id = str(pending.get("pipeline_id") or "")
+        if not pipeline_id:
+            post = list(pending.get("post_steps") or [])
+            run = self.create_pipeline(
+                mode_id=str(pending.get("mode_id") or ""),
+                source_kind="merge",
+                title=str(pending.get("title") or "") or "合并片段",
+                collection_title=str(pending.get("collection_title") or ""),
+                out_dir=effective_out_dir,
+                steps=[{"module": "merge.run", "params": {}}] + post,
+            )
+            if run is not None:
+                pipeline_id = run.pipeline_id
+                pending["pipeline_id"] = pipeline_id
+                pending.setdefault("segments", [])
+                for segment in pending.get("segments") or []:
+                    pid = str(segment.get("project_id") or "")
+                    if pid:
+                        run.project_ids.append(pid)
+                run._build_groups()
+        with self.service.jobs.bind_pipeline(pipeline_id):
+            result = self.service.merge_start(**merge_kwargs)
         job = result.get("job") if isinstance(result, dict) else None
         if not isinstance(job, dict):
             job = result if isinstance(result, dict) else {}
         if key:
             with self._lock:
                 self._pending.pop(key, None)
+        run = self.get_run(pipeline_id) if pipeline_id else None
         thread = threading.Thread(
             target=self._finish_merge,
             args=(pending, job, out_name),
@@ -589,15 +1537,30 @@ class PipelineCoordinator:
             daemon=True,
         )
         self._track(thread)
+        if run is not None:
+            # 在 start() 之前登记：等待合并这段本来 inflight=0，
+            # 中间任何一次 done_thread 都会把父卡提前结掉。
+            run.add_thread(thread)
         thread.start()
         self._emit_pending()
-        return {"pending_id": pending_id, "job": job, "started": True}
+        out: dict[str, Any] = {"pending_id": pending_id, "job": job, "started": True}
+        if pipeline_id:
+            out["pipeline_id"] = pipeline_id
+        return out
 
     def cancel_merge(self, pending_id: str) -> dict[str, Any]:
         with self._lock:
-            existed = self._pending.pop(str(pending_id), None) is not None
-        if not existed:
+            pending = self._pending.pop(str(pending_id), None)
+        if pending is None:
             raise WBError("NOT_FOUND", "待合并任务不存在，可能已经启动或取消")
+        pipeline_id = str(pending.get("pipeline_id") or "")
+        if pipeline_id:
+            # 父卡还在等这次合并。不跟着收尾，它会永远停在「待确认合并」上：
+            # 用户取消了合并，界面上那张卡却还在等一个永远不会到来的确认。
+            try:
+                self.cancel_pipeline(pipeline_id)
+            except Exception as exc:  # noqa: BLE001 - 收尾失败不该让取消动作本身失败
+                logger.warning("取消待合并所属流水线失败（%s）：%s", pipeline_id, _err_text(exc))
         self._emit_pending()
         result = {"canceled": pending_id}
         result.update(self.pending_merges())
@@ -626,27 +1589,686 @@ class PipelineCoordinator:
             self._threads.append(thread)
 
     def _spawn(self, target: Any, *args: Any, **kwargs: Any) -> threading.Thread:
-        thread = threading.Thread(target=target, args=args, kwargs=kwargs, daemon=True)
-        self._track(thread)
+        """派一条后台线程，并让它继承当前流水线的绑定。
+
+        为什么要把绑定传下去：_run_batch 会给每个项目再起一条线程，
+        那些线程里调 service 方法时若没有绑定，它们提交的子任务就全逃出父卡。
+
+        binding 是 threading.local，**不会**跟着线程走，所以必须在 _wrapped 里
+        重新 bind 一次；只在父线程 bind 等于什么都没做（这是返修前真实存在的
+        缺陷：子任务的 payload 里没有 pipeline_id，折叠栏里一条都折不进去）。
+        """
+        run = self._current_run()
+        pipeline_id = run.pipeline_id if run is not None else ""
+
+        def _wrapped() -> None:
+            try:
+                if pipeline_id:
+                    with self.service.jobs.bind_pipeline(pipeline_id):
+                        target(*args, **kwargs)
+                else:
+                    target(*args, **kwargs)
+            finally:
+                if run is not None:
+                    run.done_thread()
+                    self._maybe_finish(run)
+
+        thread = threading.Thread(target=_wrapped, daemon=True)
+        with self._lock:
+            self._threads = [item for item in self._threads if item.is_alive()]
+            self._threads.append(thread)
+        if run is not None:
+            run.add_thread(thread)
         thread.start()
         return thread
+
+    def _current_pipeline(self) -> str:
+        try:
+            return str(self.service.jobs.current_pipeline() or "")
+        except Exception:  # noqa: BLE001 - 绑定是锦上添花，读不到就当没绑
+            return ""
+
+    def _current_run(self) -> PipelineRunTracker | None:
+        pipeline_id = self._current_pipeline()
+        if not pipeline_id:
+            return None
+        with self._lock:
+            return self._runs.get(pipeline_id)
+
+    def _maybe_finish(self, run: PipelineRunTracker) -> None:
+        if not run.idle():
+            return
+        with self._lock:
+            self._runs.pop(run.pipeline_id, None)
+        run.finish()
+        self._toast(_run_toast(run), "info" if run.partial_ok is False else "warning")
+
+    # -- 父任务生命周期 ---------------------------------------------------
+
+    def _pipeline_mode_name(self, mode_id: str, steps: list[dict[str, Any]]) -> str:
+        wanted = str(mode_id or "").strip()
+        for mode in all_modes(getattr(self.service.cfg.app, "task_modes", [])):
+            if wanted and mode["id"] == wanted:
+                return str(mode.get("name") or "")
+        if not wanted:
+            active = str(getattr(self.service.cfg.app, "active_task_mode", "") or "").strip()
+            for mode in all_modes(getattr(self.service.cfg.app, "task_modes", [])):
+                if mode["id"] == active:
+                    return str(mode.get("name") or "")
+        if steps:
+            return f"{len(steps)} 步自定义流程"
+        return ""
+
+    def create_pipeline(
+        self,
+        *,
+        mode_id: str = "",
+        source_kind: str = "",
+        title: str = "",
+        collection_title: str = "",
+        out_dir: str = "",
+        steps: Any = None,
+        project_ids: list[str] | None = None,
+        download_job_id: str = "",
+        resumed_from: str = "",
+        mode_name: str = "",
+    ) -> PipelineRunTracker | None:
+        """先落库父任务，**再**派子任务。顺序反了会先闪一张孤立的子卡（D 组红线 2）。
+
+        步骤为空（download_only）时返回 None：那种模式下没有流水线可谈，
+        凭空建一张「自动化」卡反而让人以为后台还在干活。
+        """
+        items = list(steps or [])
+        if not items:
+            return None
+        pipeline_id = new_id("job")
+        name = str(mode_name or "") or self._pipeline_mode_name(mode_id, items)
+        payload = {
+            "mode_id": str(mode_id or ""),
+            "mode_name": name,
+            "source_kind": str(source_kind or ""),
+            "title": str(title or ""),
+            "collection_title": str(collection_title or ""),
+            "out_dir": str(out_dir or ""),
+            "steps": [
+                {"module": str(s["module"]), "params": dict(s.get("params") or {})} for s in items
+            ],
+            "download_job_id": str(download_job_id or ""),
+            "project_ids": [str(pid) for pid in (project_ids or []) if str(pid).strip()],
+            "resumed_from": str(resumed_from or ""),
+        }
+        run = PipelineRunTracker(
+            self,
+            pipeline_id,
+            mode_id=str(mode_id or ""),
+            mode_name=name,
+            source_kind=str(source_kind or ""),
+            title=str(title or ""),
+            collection_title=str(collection_title or ""),
+            out_dir=str(out_dir or ""),
+            steps=items,
+            project_ids=list(project_ids or []),
+            download_job_id=str(download_job_id or ""),
+            resumed_from=str(resumed_from or ""),
+        )
+        try:
+            job = self.service.repo.job_create(pipeline_id, PIPELINE_JOB_TYPE, None, payload)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("流水线父任务写入失败：%s", _err_text(exc))
+            return None
+        try:
+            self.service.repo.job_update(
+                pipeline_id,
+                status="running",
+                progress=0.0,
+                stage=run.stage_text(),
+                result=run.snapshot(),
+            )
+            job = self.service.repo.job_get(pipeline_id) or job
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("流水线父任务状态写入失败：%s", _err_text(exc))
+        with self._lock:
+            self._runs[pipeline_id] = run
+        try:
+            self.service.events.emit_now("job.created", {"job": job})
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("流水线父任务事件推送失败：%s", _err_text(exc))
+        return run
+
+    def get_run(self, pipeline_id: str) -> PipelineRunTracker | None:
+        with self._lock:
+            return self._runs.get(str(pipeline_id))
+
+    def cancel_pipeline(self, pipeline_id: str) -> dict[str, Any]:
+        """整条取消：先置旗、再撤待合并、再杀子任务、最后结父卡。
+
+        顺序有意义：先置旗，正在轮询的线程下一圈就会自己停手，
+        不会被下面那次 jobs.cancel 重新拉起来。
+        """
+        job = self.service.jobs.get(pipeline_id)
+        if str(job.get("status") or "") in ("succeeded", "failed", "canceled"):
+            return job  # 已终结：幂等返回
+        run = self.get_run(pipeline_id)
+        if run is not None:
+            run.canceled.set()
+            pending_id = str(run.pending_merge_id or "")
+            if pending_id:
+                with self._lock:
+                    self._pending.pop(pending_id, None)
+                self._emit_pending()
+            snapshot = run.snapshot()
+            child_ids = list(snapshot.get("child_job_ids") or [])
+            for child_id in child_ids:
+                try:
+                    child = self.service.jobs.get(child_id)
+                except Exception:  # noqa: BLE001 - 子任务可能已被清理
+                    continue
+                if str(child.get("status") or "") in ("queued", "running"):
+                    try:
+                        self.service.jobs.cancel(child_id)
+                    except Exception as exc:  # noqa: BLE001
+                        logger.warning("取消子任务失败（%s）：%s", child_id, _err_text(exc))
+            run.cancel_slots()
+            with self._lock:
+                self._runs.pop(pipeline_id, None)
+            run.finish("canceled")
+            return self.service.jobs.get(pipeline_id)
+        # 进程重启过、内存里没有这条流水线：至少把库里那行结掉，别让它永远 running。
+        self.service.repo.job_update(
+            pipeline_id,
+            status="canceled",
+            stage="已取消",
+            error_code="CANCELED",
+            error_message="已取消",
+        )
+        return self.service.jobs.get(pipeline_id)
+
+    def _project_alive(self, project_id: str) -> bool:
+        """D12 的「有效」口径：项目记录在，且源视频文件还在盘上。"""
+        project = self._project(project_id)
+        if not project:
+            return False
+        return bool(self._source_path(project_id))
+
+    @staticmethod
+    def _succeeded_steps(groups: list[dict[str, Any]]) -> dict[str, set[str]]:
+        """从旧快照里读出「哪些项目的哪些步已经成功过」。
+
+        只认 status=="succeeded"：skipped 的步没有产物，failed 的更没有。
+        共享组（下载/合并/总览）不算任何项目的步骤。
+        """
+        done: dict[str, set[str]] = {}
+        shared = {_SHARED_DOWNLOAD_KEY, _SHARED_MERGE_KEY, _SHARED_COLLECTION_KEY}
+        for group in groups:
+            if str(group.get("group_key") or "") in shared:
+                continue
+            project_id = str(group.get("project_id") or "")
+            if not project_id:
+                continue
+            for slot in group.get("steps") or []:
+                if str(slot.get("status") or "") != "succeeded":
+                    continue
+                module = str(slot.get("module") or "")
+                if module:
+                    done.setdefault(project_id, set()).add(module)
+        return done
+
+    def _merge_state(self, groups: list[dict[str, Any]]) -> tuple[str, str, bool]:
+        """旧快照里那次合并到底成没成。
+
+        判据是「成片分组已经挂上真实项目号」——那是 merged_project() 在导入成功
+        之后才做的事。只看 merge.run 槽的 status 不够：槽标 succeeded 之后还可能
+        在导入那一步失败。
+        """
+        for group in groups:
+            if str(group.get("group_key") or "") != _MERGED_GROUP_KEY:
+                continue
+            merged_id = str(group.get("project_id") or "")
+            if not merged_id:
+                return "", "", False
+            if not self._project_alive(merged_id):
+                return "", "", False
+            return merged_id, str(group.get("title") or ""), True
+        return "", "", False
+
+    def _step_artifact_ok(self, project_id: str, module: str) -> bool:
+        """这一步「上次成功」的产物此刻还在不在。
+
+        为什么要现查：库里那条 succeeded 只是历史，用户完全可能删了字幕、
+        删了总结、删了导出的成片。继承一个空壳，下游会读空输入然后失败，
+        现场看起来像「续跑把好好的东西跑坏了」。
+        没有便宜探针的模块（publish.note 这类）按记录继承。
+        """
+        try:
+            if module == "transcribe":
+                return bool(self.service.repo.transcript_get(project_id))
+            if module == "summary.run":
+                return bool(self.service.repo.summary_latest(project_id))
+            if module == "video.export":
+                for asset in self.service.repo.asset_list(project_id):
+                    if str(asset.get("kind") or "") != "export":
+                        continue
+                    path = str(asset.get("path") or "")
+                    if path and Path(path).is_file():
+                        return True
+                return False
+        except Exception:  # noqa: BLE001 - 探针坏了就当产物不在，宁可重跑
+            return False
+        return True
+
+    def resume_pipeline(self, pipeline_id: str) -> dict[str, Any]:
+        """断点续跑（D12）：保留原卡不动，另起一条新父任务接着跑。
+
+        为什么不复活原卡：原卡里那条失败记录本身就是信号（同一素材反复失败
+        说明素材有问题），覆盖掉就看不到它了。
+        """
+        old = self.service.jobs.get(pipeline_id)
+        status = str(old.get("status") or "")
+        if status in ("queued", "running"):
+            raise WBError("CONFLICT", "流水线正在进行中，不能续跑")
+        payload = old.get("payload") if isinstance(old.get("payload"), dict) else {}
+        steps = [dict(step) for step in (payload.get("steps") or []) if isinstance(step, dict)]
+        if not steps:
+            raise WBError("CONFLICT", "这条流水线没有可续跑的步骤")
+        result = old.get("result") if isinstance(old.get("result"), dict) else {}
+        groups = [g for g in (result.get("groups") or []) if isinstance(g, dict)]
+        project_ids = [str(pid) for pid in (payload.get("project_ids") or []) if str(pid)]
+        if not project_ids:
+            # 下载发起的流水线 payload.project_ids 天生是空的（下载成功之后项目
+            # 才存在），真实项目号只活在快照的分组里。不从这里补，续跑会一律
+            # 判「全部失效」，用户永远续不上一条下载流水线。
+            project_ids = [
+                str(group.get("project_id") or "")
+                for group in groups
+                if str(group.get("group_key") or "") not in (_MERGED_GROUP_KEY,)
+            ]
+            project_ids = [pid for pid in dict.fromkeys(project_ids) if pid]
+        if not project_ids:
+            if str(payload.get("source_kind") or "") == "download":
+                # 下载那一格没成功过，所以连项目都没有：这不是「素材被删」，
+                # 报 NOT_FOUND 会把人引去素材库找一个根本不存在的项目。
+                raise WBError(
+                    "CONFLICT",
+                    "这次下载还没产出项目，无法续跑；请重新发起下载",
+                )
+            raise WBError("NOT_FOUND", "项目或源视频已删除，无法续跑")
+        alive = [pid for pid in project_ids if self._project_alive(pid)]
+        if not alive:
+            # D12 上半：单项目、或全部失效 —— 什么都不建，连 job.created 都不发。
+            # 发了会先闪一张永远跑不起来的卡，用户还得自己删。
+            raise WBError("NOT_FOUND", "项目或源视频已删除，无法续跑")
+        dead = [pid for pid in project_ids if pid not in alive]
+        done = self._succeeded_steps(groups)
+        merged_id, merged_title, merge_ok = self._merge_state(groups)
+        run = self.create_pipeline(
+            mode_id=str(payload.get("mode_id") or ""),
+            mode_name=str(payload.get("mode_name") or ""),
+            source_kind="resume",
+            title=str(payload.get("title") or ""),
+            collection_title=str(payload.get("collection_title") or ""),
+            out_dir=str(payload.get("out_dir") or ""),
+            steps=steps,
+            # 失效项目也要进 project_ids：骨架得为它们铺出分组，
+            # 否则 skip_group 找不到槽，「已删」这件事在折叠栏里没有落点。
+            project_ids=project_ids,
+            resumed_from=str(pipeline_id),
+        )
+        if run is None:
+            raise WBError("CONFLICT", "续跑没能建立父任务")
+        self.service.repo.job_update(run.pipeline_id, attempts=int(old.get("attempts") or 0) + 1)
+        # D12 下半：失效项目只跳过自己那几组，其余照常跑。
+        for pid in dead:
+            run.skip_group(pid, "项目或源视频已删除")
+        if merge_ok and merged_id:
+            # 成片项目已经存在：先把成片那一组挂到真实项目上，再继承它已完成的步骤。
+            run.merged_project(merged_id, merged_title)
+        inherited: list[dict[str, Any]] = []
+        for pid, modules in done.items():
+            for module in sorted(modules):
+                # 只继承**产物真的还在**的步骤。库里那条成功记录可能是上一轮
+                # 留下的，而字幕/总结/成片文件早被用户删了 —— 继承一个空壳，
+                # 下游会读空字幕然后失败，现场看起来像「续跑坏了」。
+                if not self._step_artifact_ok(pid, module):
+                    continue
+                run.inherit(pid, module)
+                inherited.append({"project_id": pid, "module": module})
+        mode_id_value = str(payload.get("mode_id") or "")
+        collection_value = str(payload.get("collection_title") or "")
+        out_dir_value = str(payload.get("out_dir") or "")
+        with self.service.jobs.bind_pipeline(run.pipeline_id):
+            merge_index = next(
+                (i for i, step in enumerate(steps) if step["module"] == "merge.run"), -1
+            )
+            post_steps = steps[merge_index + 1 :] if merge_index >= 0 else []
+            if merge_ok and merged_id and post_steps:
+                # 合并已经成过了：别再把用户丢回「待确认合并」那一页让他点第二次。
+                # 直接从成片项目的下一个未完成步接着跑。
+                kwargs: dict[str, Any] = {}
+                if out_dir_value:
+                    kwargs["out_dir"] = out_dir_value
+                self._spawn(
+                    self._run_project,
+                    merged_id,
+                    post_steps,
+                    mode_id_value,
+                    collection_value,
+                    **kwargs,
+                )
+            else:
+                self._launch(alive, steps, mode_id_value, collection_value, out_dir_value)
+        return {
+            "pipeline_id": run.pipeline_id,
+            "resumed_from": str(pipeline_id),
+            "projects": alive,
+            "skipped": dead,
+            "inherited": inherited,
+        }
+
+    def attach_retried_child(
+        self, pipeline_id: str, old_job_id: str, new_job: dict[str, Any]
+    ) -> None:
+        """单步重试回挂：新任务号接回原槽，**不自动续跑下游**。
+
+        为什么不自动续跑：用户点的是"重试这一步"，不是"从头再跑一遍"。
+        自动往下跑会让一次误点变成一次意外重跑（还可能是几小时的转录）。
+
+        父卡已经终结（内存里没有 run）时不能直接返回：用户看到的是「重试成功」
+        却在新任务跑完之后，父卡里那一格还挂着旧任务号和旧错误——回挂这件事
+        必须落到库里，哪怕只能改快照。
+        """
+        run = self.get_run(pipeline_id)
+        new_id_value = str(new_job.get("id") or "")
+        if run is None:
+            if self._attach_retried_child_row(pipeline_id, old_job_id, new_job):
+                self._watch_retried_child_row(pipeline_id, old_job_id, new_id_value)
+            return
+        slot_key = run.rebind_job(old_job_id, new_job)
+        if not slot_key:
+            return
+
+        def _watch() -> None:
+            try:
+                while True:
+                    if run.is_canceled():
+                        return
+                    try:
+                        current = self.service.jobs.get(new_id_value)
+                    except Exception:  # noqa: BLE001
+                        return
+                    run.note_child(slot_key, current)
+                    if str(current.get("status") or "") in ("succeeded", "failed", "canceled"):
+                        break
+                    time.sleep(self.POLL_SECONDS)
+            finally:
+                run.done_thread()
+                if run.idle():
+                    if all(
+                        str(slot.get("status")) in ("succeeded", "skipped") for slot in run.slots()
+                    ):
+                        run.clear_partial()
+                    with self._lock:
+                        self._runs.pop(run.pipeline_id, None)
+                    run.finish()
+
+        thread = threading.Thread(
+            target=_watch, name=f"wb-pipeline-retry-{new_id_value}", daemon=True
+        )
+        with self._lock:
+            self._threads = [item for item in self._threads if item.is_alive()]
+            self._threads.append(thread)
+        run.add_thread(thread)
+        thread.start()
+
+    def _attach_retried_child_row(
+        self, pipeline_id: str, old_job_id: str, new_job: dict[str, Any]
+    ) -> bool:
+        """父卡已终结时的回挂：只改库里的快照，不复活 run。
+
+        为什么不复活：父卡已经是终态，把它拉回 running 等于抹掉那条失败记录
+        （同一素材反复失败本身就是信号）。用户要的是「这一格接上新任务」，
+        不是「整条流水线重新开始跑」。
+        """
+        try:
+            row = self.service.repo.job_get(pipeline_id)
+        except Exception:  # noqa: BLE001
+            return False
+        if not row:
+            return False
+        result = row.get("result") if isinstance(row.get("result"), dict) else {}
+        groups = result.get("groups")
+        if not isinstance(groups, list):
+            return False
+        new_id_value = str(new_job.get("id") or "")
+        hit = False
+        for group in groups:
+            if not isinstance(group, dict):
+                continue
+            for slot in group.get("steps") or []:
+                if str(slot.get("job_id") or "") != str(old_job_id):
+                    continue
+                slot["job_id"] = new_id_value
+                slot["status"] = "running"
+                slot["progress"] = 0.0
+                slot["stage"] = ""
+                slot["error_message"] = ""
+                slot["can_retry"] = False
+                slot["can_cancel"] = True
+                slot["retried_standalone"] = True
+                hit = True
+        if not hit:
+            return False
+        children = [str(item) for item in (result.get("child_job_ids") or [])]
+        children = [new_id_value if item == str(old_job_id) else item for item in children]
+        if new_id_value not in children:
+            children.append(new_id_value)
+        result["child_job_ids"] = list(dict.fromkeys(children))
+        self._recount_snapshot(result)
+        try:
+            self.service.repo.job_update(pipeline_id, result=result)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("重试回挂写库失败（%s）：%s", pipeline_id, _err_text(exc))
+            return False
+        try:
+            self.service.events.emit_now(
+                "job.updated",
+                {
+                    "id": pipeline_id,
+                    "status": str(row.get("status") or ""),
+                    "stage": str(row.get("stage") or ""),
+                    "progress": row.get("progress") or 0.0,
+                    "result": result,
+                },
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("重试回挂事件推送失败（%s）：%s", pipeline_id, _err_text(exc))
+        return True
+
+    @staticmethod
+    def _recount_snapshot(result: dict[str, Any]) -> None:
+        """重算快照里的 summary：槽状态被改过之后，计数不能留着旧的。"""
+        slots: list[dict[str, Any]] = []
+        for group in result.get("groups") or []:
+            if isinstance(group, dict):
+                slots.extend(slot for slot in (group.get("steps") or []) if isinstance(slot, dict))
+        result["summary"] = _summary_of(slots)
+
+    def _watch_retried_child_row(self, pipeline_id: str, old_job_id: str, new_job_id: str) -> None:
+        """父卡已终结：后台跟到新任务终态，每圈把读数写回库里那格。
+
+        这一路**不受父卡 finished 阻挡**——父卡终态是历史，重试是现在。
+        也不自动续跑下游：用户点的是「重试这一步」。
+        """
+
+        def _watch() -> None:
+            try:
+                while True:
+                    try:
+                        current = self.service.jobs.get(new_job_id)
+                    except Exception:  # noqa: BLE001
+                        return
+                    status = str(current.get("status") or "")
+                    self._patch_retried_row(pipeline_id, new_job_id, current)
+                    if status in ("succeeded", "failed", "canceled"):
+                        if status == "succeeded":
+                            self._clear_partial_row(pipeline_id)
+                        return
+                    time.sleep(self.POLL_SECONDS)
+            except Exception as exc:  # noqa: BLE001 - 后台线程不能把异常抛给空气
+                logger.warning("重试回挂跟踪失败（%s）：%s", pipeline_id, _err_text(exc))
+
+        thread = threading.Thread(
+            target=_watch, name=f"wb-pipeline-retry-{new_job_id}", daemon=True
+        )
+        with self._lock:
+            self._threads = [item for item in self._threads if item.is_alive()]
+            self._threads.append(thread)
+        thread.start()
+
+    def _patch_retried_row(self, pipeline_id: str, new_job_id: str, child: dict[str, Any]) -> None:
+        try:
+            row = self.service.repo.job_get(pipeline_id)
+        except Exception:  # noqa: BLE001
+            return
+        result = row.get("result") if isinstance(row.get("result"), dict) else {}
+        groups = result.get("groups")
+        if not isinstance(groups, list):
+            return
+        status = str(child.get("status") or "")
+        for group in groups:
+            if not isinstance(group, dict):
+                continue
+            for slot in group.get("steps") or []:
+                if str(slot.get("job_id") or "") != str(new_job_id):
+                    continue
+                if status:
+                    slot["status"] = status
+                if status == "succeeded":
+                    slot["progress"] = 1.0
+                elif status in ("running", "queued"):
+                    slot["progress"] = max(0.0, min(1.0, float(child.get("progress") or 0.0)))
+                slot["stage"] = str(child.get("stage") or "")
+                if status == "failed":
+                    slot["error_message"] = str(child.get("error_message") or "")
+                slot["can_cancel"] = status in ("running", "queued")
+        self._recount_snapshot(result)
+        try:
+            self.service.repo.job_update(pipeline_id, result=result)
+            self.service.events.emit("job.updated", {"id": pipeline_id, "result": result})
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("重试回挂进度写入失败（%s）：%s", pipeline_id, _err_text(exc))
+
+    def _clear_partial_row(self, pipeline_id: str) -> None:
+        """全部步骤都成功/跳过了：把「部分完成」那道旧伤从库里抹掉。
+
+        只对原本是 PIPELINE_PARTIAL 的卡生效——一条真的失败过的流水线
+        不该因为一次单步重试就变成「成功」。
+        """
+        try:
+            row = self.service.repo.job_get(pipeline_id)
+        except Exception:  # noqa: BLE001
+            return
+        if str(row.get("error_code") or "") != "PIPELINE_PARTIAL":
+            return
+        result = row.get("result") if isinstance(row.get("result"), dict) else {}
+        slots = [
+            slot
+            for group in (result.get("groups") or [])
+            if isinstance(group, dict)
+            for slot in (group.get("steps") or [])
+            if isinstance(slot, dict)
+        ]
+        if not slots or any(
+            str(slot.get("status")) not in ("succeeded", "skipped") for slot in slots
+        ):
+            return
+        result["partial_ok"] = False
+        self._recount_snapshot(result)
+        try:
+            self.service.repo.job_update(
+                pipeline_id,
+                status="succeeded",
+                progress=1.0,
+                result=result,
+                error_code="",
+                error_message="",
+            )
+            self.service.events.emit_now(
+                "job.finished",
+                {
+                    "id": pipeline_id,
+                    "status": "succeeded",
+                    "stage": "已完成",
+                    "progress": 1.0,
+                    "result": result,
+                },
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("清除部分完成状态失败（%s）：%s", pipeline_id, _err_text(exc))
+
+    def shutdown(self) -> None:
+        """退出：让所有流水线停手。**不 join** —— 退出路径上不该等几小时的转录。"""
+        with self._lock:
+            self._closed = True
+            runs = list(self._runs.values())
+            self._runs = {}
+            self._pending = {}
+        for run in runs:
+            run.canceled.set()
+            # 先冻住 run：还在轮询的线程下一圈 push() 会把 status="running"
+            # 再写回去，那张卡就永远停在「进行中」。freeze 顺手把
+            # waiting_merge 也清掉——程序都退出了，没有「等人确认合并」这回事。
+            run.freeze()
+            try:
+                self.service.repo.job_update(
+                    run.pipeline_id,
+                    status="canceled",
+                    stage="已取消（程序退出）",
+                    error_code="CANCELED",
+                    error_message="程序退出，流水线已中止",
+                    result=run.snapshot(),
+                )
+            except Exception:  # noqa: BLE001 - 关库竞态里写不进去是正常的
+                pass
 
     def _watch_download(
         self, job_id: str, steps: list[dict[str, Any]], mode_id: str, out_dir: str = ""
     ) -> None:
+        """盯住下载批次，把它当成流水线真正的第一步（download.batch 槽）。
+
+        为什么必须走 begin_step/_wait_job/end_step 这一套：以前这里是自己 sleep
+        轮询 + 手工 mark，于是「下载」这一格永远只有 0% 和 100% 两帧（拿不到批次
+        的真实进度），而且 _wait_job 里那条取消检查也一起绕过了 —— 用户点了取消，
+        它照样把下载跑完再去起后处理。
+        """
+        run = self._current_run()
+        slot_key = run.begin_step(_SHARED_DOWNLOAD_KEY, "download.batch") if run else ""
         try:
             job = self._wait_job(job_id)
         except Exception as exc:  # noqa: BLE001 - 后台线程不能把异常抛给空气
-            self._toast(f"处理模式未启动：{_err_text(exc)}", "error")
+            text = _err_text(exc)
+            canceled = str(getattr(exc, "code", "") or "") == "CANCELED"
+            if run is not None:
+                run.end_step(slot_key, "canceled" if canceled else "failed", text)
+            if not canceled:
+                self._toast(f"处理模式未启动：{text}", "error")
             return
         if str(job.get("status")) != "succeeded":
+            text = str(job.get("error_message") or "下载未成功")
             self._toast("下载未成功，处理模式已跳过", "warning")
+            if run is not None:
+                run.end_step(slot_key, "failed", text)
             return
         result = job.get("result") if isinstance(job.get("result"), dict) else {}
         ids = _extract_project_ids(result)
         if not ids:
-            self._toast("下载完成但没找到项目，处理模式已跳过", "warning")
+            text = "下载完成但没找到项目"
+            self._toast(f"{text}，处理模式已跳过", "warning")
+            if run is not None:
+                run.end_step(slot_key, "skipped", text)
             return
+        if run is not None:
+            run.end_step(slot_key, "succeeded")
+            run.add_projects(ids)
         try:
             collection_title = ""
             for project_id in ids:
@@ -655,7 +2277,13 @@ class PipelineCoordinator:
                 if collection_title:
                     break
             self.start_for_projects(
-                ids, steps, mode_id, collection_title=collection_title, out_dir=out_dir
+                ids,
+                steps,
+                mode_id,
+                collection_title=collection_title,
+                out_dir=out_dir,
+                pipeline_id=run.pipeline_id if run is not None else "",
+                source_kind="download",
             )
         except Exception as exc:  # noqa: BLE001
             self._toast(f"处理模式启动失败：{_err_text(exc)}", "error")
@@ -779,20 +2407,11 @@ class PipelineCoordinator:
                 with guard:
                     states.append(state)
 
-        threads = [
-            threading.Thread(
-                target=_work,
-                args=(project_id,),
-                name=f"wb-pipeline-{project_id}",
-                daemon=True,
-            )
-            for project_id in project_ids
-        ]
-        for thread in threads:
-            self._track(thread)
-            thread.start()
+        threads = [self._spawn(_work, project_id) for project_id in project_ids]
         for thread in threads:
             thread.join()
+        # 总览槽由 _finalize_collection_overview 里的 begin_step 起：这里先标一次
+        # running 只会多推一条事件，进度照样被 begin_step 归零。
         self._finalize_collection_overview(project_ids, steps, mode_id, collection_title, states)
 
     def _finalize_collection_overview(
@@ -803,27 +2422,58 @@ class PipelineCoordinator:
         collection_title: str,
         states: list[dict[str, Any]],
     ) -> None:
+        run = self._current_run()
+        slot_key = run.begin_step(_SHARED_COLLECTION_KEY, "summary.collection") if run else ""
+        reason = ""
         if not self._wants_collection_overview(project_ids, steps) or not collection_title:
-            return
+            reason = "单集不需要合集总览"
         key = f"{mode_id}:{collection_title}"
-        with self._lock:
-            if key in self._collections_done:
-                return
         summarized = {
             str(state.get("project_id") or "") for state in states if state.get("has_summary")
         }
-        if len(summarized) < 2:
-            return
-        try:
-            self.service.summary_collection_overview(collection=collection_title)
-        except Exception as exc:  # noqa: BLE001 - 总览是锦上添花，不该让整批失败
-            text = _err_text(exc)
-            logger.warning("合集总览未生成（%s）：%s", collection_title, text)
-            if str(getattr(exc, "code", "") or "") != "CONFLICT":
-                self._toast(f"合集总览失败：{text}", "warning")
-            return
-        with self._lock:
-            self._collections_done.add(key)
+        if not reason:
+            with self._lock:
+                if key in self._collections_done:
+                    reason = "本批已生成过合集总览"
+            if not reason and len(summarized) < 2:
+                reason = "同一合集里有总结的条目不足两条"
+        if not reason:
+            try:
+                started = self.service.summary_collection_overview(collection=collection_title)
+            except Exception as exc:  # noqa: BLE001 - 总览是锦上添花，不该让整批失败
+                text = _err_text(exc)
+                logger.warning("合集总览未生成（%s）：%s", collection_title, text)
+                if str(getattr(exc, "code", "") or "") != "CONFLICT":
+                    self._toast(f"合集总览失败：{text}", "warning")
+                if run is not None:
+                    run.end_step(slot_key, "failed", text)
+                return
+            # 它真的派了一条 summary.collection 子任务：必须等它跑完，
+            # 而不是拿到任务号就宣布这一步成功（那等于替用户宣布「总览写好了」，
+            # 而实际可能要跑几分钟，失败也无从得知）。
+            job_id = ""
+            if isinstance(started, dict):
+                job_id = _job_id(started.get("job"))
+            if job_id:
+                try:
+                    done = self._wait_job(job_id)
+                except Exception as exc:  # noqa: BLE001
+                    text = _err_text(exc)
+                    if run is not None:
+                        run.end_step(slot_key, "failed", text)
+                    return
+                if str(done.get("status")) != "succeeded":
+                    text = str(done.get("error_message") or "合集总览失败")
+                    if run is not None:
+                        run.end_step(slot_key, "failed", text)
+                    return
+            with self._lock:
+                self._collections_done.add(key)
+        if run is not None:
+            if reason:
+                run.end_step(slot_key, "skipped", reason)
+            else:
+                run.end_step(slot_key, "succeeded")
 
     def _run_pre_then_queue_merge(
         self,
@@ -882,24 +2532,52 @@ class PipelineCoordinator:
             "collection_title": collection_title,
             "created_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
         }
+        run = self._current_run()
+        if run is not None:
+            pending["pipeline_id"] = run.pipeline_id
         with self._lock:
             self._pending[pending["id"]] = pending
+        if run is not None:
+            run.enter_waiting_merge(pending["id"])
         self._emit_pending()
         self.service.events.emit("task_mode.waiting_merge", {"pending": _public_pending(pending)})
         self._toast("前序步骤已完成，请在「新建任务」页确认待合并片段顺序并启动合并", "info")
 
     def _finish_merge(self, pending: dict[str, Any], job: dict[str, Any], title: str) -> None:
+        pipeline_id = str(pending.get("pipeline_id") or "")
+        with self.service.jobs.bind_pipeline(pipeline_id):
+            run = self._current_run()
+            try:
+                self._finish_merge_inner(pending, job, title)
+            finally:
+                if run is not None:
+                    run.done_thread()
+                    self._maybe_finish(run)
+
+    def _finish_merge_inner(self, pending: dict[str, Any], job: dict[str, Any], title: str) -> None:
+        run = self._current_run()
+        if run is not None:
+            run.leave_waiting_merge()
         job_id = str(job.get("id") or "")
         if not job_id:
             self._toast("合并任务没起来，后续步骤已跳过", "error")
+            if run is not None:
+                run.mark(
+                    _SHARED_MERGE_KEY, "merge.run", status="failed", error_message="合并任务没起来"
+                )
             return
+        slot_key = run.begin_step(_SHARED_MERGE_KEY, "merge.run") if run is not None else ""
         try:
             done = self._wait_job(job_id)
         except Exception as exc:  # noqa: BLE001
             self._toast(f"合并失败：{_err_text(exc)}", "error")
+            if run is not None:
+                run.end_step(slot_key, "failed", _err_text(exc))
             return
         if str(done.get("status")) != "succeeded":
             self._toast("合并失败，后续步骤已跳过", "error")
+            if run is not None:
+                run.end_step(slot_key, "failed", str(done.get("error_message") or "合并失败"))
             return
         result = done.get("result") if isinstance(done.get("result"), dict) else {}
         merged_path = str((result or {}).get("path") or "")
@@ -917,6 +2595,8 @@ class PipelineCoordinator:
             return
         merged_id = ids[0]
         project_title = str(title or "").strip() or Path(merged_path).stem
+        if run is not None:
+            run.merged_project(merged_id, project_title)
         try:
             self.service.repo.project_update(merged_id, title=project_title)
         except Exception:  # noqa: BLE001 - 改名失败不影响主流程
@@ -970,21 +2650,46 @@ class PipelineCoordinator:
             pass
 
         total = len(steps)
+        # run 必须在**本线程**里取：_spawn 给每条线程单独 bind，父线程闭包捕获
+        # 的那份是父线程的绑定（甚至可能是 None）。
+        run = self._current_run()
+        inherited = run.inherited_for(project_id) if run is not None else set()
         for index, step in enumerate(steps, start=1):
             module = step["module"]
             params = dict(step.get("params") or {})
+            if run is not None and run.is_canceled():
+                # 用户取消了整条流水线：剩下的步骤一个都别再起。
+                # 没开始的槽由 cancel_slots() 统一标 canceled，这里只负责停手。
+                break
+            if module in inherited:
+                # 续跑：这一步上次已经成功，绝不能再执行一遍（转录可能是几十分钟）。
+                self._progress(project_id, mode_id, module, index, total, "succeeded", "上次已完成")
+                continue
+            group_key = run.group_key_for(project_id) if run is not None else ""
+            slot_key = run.begin_step(group_key, module) if run is not None else ""
             self._progress(project_id, mode_id, module, index, total, "running")
             try:
                 status = self._run_step(project_id, module, params, state)
             except Exception as exc:  # noqa: BLE001 - 单步失败不该把整条线程打死
-                state["failed"].append({"module": module, "reason": _err_text(exc)})
-                self._progress(project_id, mode_id, module, index, total, "failed", _err_text(exc))
+                text = _err_text(exc)
+                state["failed"].append({"module": module, "reason": text})
+                self._progress(project_id, mode_id, module, index, total, "failed", text)
                 if module in ("transcribe", "merge.run"):
                     state["has_transcript"] = False
                 elif module == "summary.run":
                     state["has_summary"] = False
+                if run is not None:
+                    run.end_step(slot_key, "failed", text)
                 continue
-            self._progress(project_id, mode_id, module, index, total, status)
+            reason = ""
+            if status == "skipped":
+                reason = str((state["skipped"][-1] if state["skipped"] else {}).get("reason") or "")
+            if run is not None:
+                run.end_step(slot_key, status)
+                if reason:
+                    # 跳过原因必须留在槽上：「跳过」和「不知道为啥跳过」是两件事。
+                    run.mark(group_key, module, stage=reason)
+            self._progress(project_id, mode_id, module, index, total, status, reason)
         if return_state:
             return state
         return None
@@ -1057,7 +2762,19 @@ class PipelineCoordinator:
         found = _model_spec(target)
         if found is not None and not _model_ready(service, found):
             job = service.jobs.submit("model.download", None, {"name": found})
-            done = self._wait_job(_job_id(job))
+            model_job_id = _job_id(job)
+            run = self._current_run()
+            # 模型下载不是「语音转录」这一步的产物：它一跑，槽上就会挂出
+            # 一个跟转录无关的 job_id，取消时也会被当成转录任务去 cancel。
+            # 所以先 blur 摘掉漏斗，只把任务号并进 child_job_ids（取消要能追到它）。
+            slot_key = run.blur() if run is not None else ""
+            if run is not None:
+                run.note_extra_job(model_job_id)
+            try:
+                done = self._wait_job(model_job_id)
+            finally:
+                if run is not None:
+                    run.refocus(slot_key)
             if str(done.get("status")) != "succeeded":
                 raise WBError("CONFLICT", "语音模型下载失败，转录没有开始")
         result = service.transcribe_start(project_ids=[project_id])
@@ -1197,17 +2914,42 @@ class PipelineCoordinator:
     # -- 小工具 -----------------------------------------------------------
 
     def _wait_job(self, job_id: str) -> dict[str, Any]:
+        """等一条子任务到终态，顺手把它的进度写回当前流水线槽。
+
+        进度漏斗就架在这里，是因为**所有**模块方法最终都经过它——
+        给每个模块各加一条回报路径，迟早会漏掉一个（漏掉的那个步骤在折叠栏里
+        会一直停在 0%，看起来像卡死）。
+        """
         if not job_id:
             raise WBError("CONFLICT", "没有拿到后台任务号")
+        run = self._current_run()
+        slot_key = run.current_slot() if run is not None else ""
+        if run is not None and slot_key:
+            run.attach_job(slot_key, job_id)
         deadline = time.time() + self.WAIT_TIMEOUT
         while True:
             job = self.service.jobs.get(job_id)
             status = str(job.get("status") or "")
+            if run is not None and slot_key:
+                run.note_child(slot_key, job)
             if status in ("succeeded", "failed", "canceled"):
                 return job
+            if run is not None and run.is_canceled():
+                # 用户取消了整条流水线：别再等到超时，直接把当前步报出去。
+                raise WBError("CANCELED", "流水线已取消")
             if time.time() >= deadline:
                 raise WBError("CONFLICT", "等待后台任务超时")
             time.sleep(self.POLL_SECONDS)
+
+    def _project_title(self, project_id: str, order: int = 0) -> str:
+        """分组标题：多集时前面带序号，用户才知道"第几集"。
+
+        序号只对多集有意义——单条项目前面挂个「01 ·」纯属噪音。
+        """
+        title = str(self._project(project_id).get("title") or "").strip() or str(project_id)
+        if order > 0:
+            return f"{order:02d} · {title}"
+        return title
 
     def _project(self, project_id: str) -> dict[str, Any]:
         try:

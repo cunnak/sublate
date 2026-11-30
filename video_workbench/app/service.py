@@ -32,7 +32,12 @@ from pydantic import BaseModel, Field, field_validator
 from video_workbench import APP_NAME, __version__
 from video_workbench.app.errors import ERROR_CODES, WBError
 from video_workbench.app.events import EventBus
-from video_workbench.app.jobs import JobContext, JobManager, exit_conflict_error
+from video_workbench.app.jobs import (
+    PIPELINE_JOB_TYPE,
+    JobContext,
+    JobManager,
+    exit_conflict_error,
+)
 from video_workbench.app.rpc import Router
 from video_workbench.config import (
     TRANSLATE_TARGETS,
@@ -2324,10 +2329,29 @@ class WorkbenchService:
         return self.jobs.get(id)
 
     def job_cancel(self, id: str) -> dict[str, Any]:
+        """取消。pipeline.run 要连带撤掉它派出去的一整串子任务。
+
+        为什么不直接走 jobs.cancel：父任务不在 JobManager 的线程表里
+        （它自己写库、不占信号量），jobs.cancel 只能把库里那行标一下，
+        真正在跑的下载/转录一条都不会停。
+        """
+        job = self.jobs.get(id)
+        if str(job.get("type") or "") == PIPELINE_JOB_TYPE:
+            return self.pipelines.cancel_pipeline(id)
         return self.jobs.cancel(id)
 
     def job_retry(self, id: str) -> dict[str, Any]:
-        return self.jobs.retry(id)
+        """重试。父任务走「续跑」，子任务走「重试 + 回挂」。"""
+        job = self.jobs.get(id)
+        if str(job.get("type") or "") == PIPELINE_JOB_TYPE:
+            return self.pipelines.resume_pipeline(id)
+        new_job = self.jobs.retry(id)
+        payload = new_job.get("payload") if isinstance(new_job.get("payload"), dict) else {}
+        pipeline_id = str((payload or {}).get("pipeline_id") or "")
+        if pipeline_id:
+            # 单步重试出来的新任务必须接回原父卡，否则折叠栏里会多一张孤立卡片。
+            self.pipelines.attach_retried_child(pipeline_id, id, new_job)
+        return new_job
 
     def job_demo_submit(self, seconds: float = 10.0) -> dict[str, Any]:
         return self.jobs.submit("dev.demo", payload={"seconds": float(seconds)})
@@ -2433,28 +2457,55 @@ class WorkbenchService:
             page_count = max(1, len(res.items))
         if not rows:
             raise WBError("BILI_ERROR", "这个链接里没有可下载的视频")
-        job = self.jobs.submit(
-            BATCH_TYPE,
-            None,
-            {
-                "items": rows,
-                "quality": quality,
-                "up_name": up_name,
-                "collection_title": collection_title,
-                "page_count": page_count,
-                "title": title,
-                "backend": backend,
-            },
+        # 父任务必须在子任务之前落库并推 job.created：反过来的话「全部」视图
+        # 会先画出那张孤立的下载体卡片，几百毫秒后才被折叠栏吞掉——用户看到的是闪一下。
+        # 只有调用方**明确**要跑处理模式时才解析步骤：不带 steps/mode_id 的下载
+        # 是纯下载，不该因为"当前有个激活模式"就凭空多出一条流水线。
+        items = (
+            self.pipelines.resolve_steps(steps, mode_id)
+            if steps or str(mode_id or "").strip()
+            else []
         )
+        run = None
+        if items:
+            run = self.pipelines.create_pipeline(
+                mode_id=mode_id,
+                source_kind="download",
+                title=title or collection_title or "下载后处理",
+                collection_title=collection_title,
+                out_dir=resolved_out_dir,
+                steps=items,
+            )
+        pipeline_id = run.pipeline_id if run is not None else ""
+        with self.jobs.bind_pipeline(pipeline_id):
+            job = self.jobs.submit(
+                BATCH_TYPE,
+                None,
+                {
+                    "items": rows,
+                    "quality": quality,
+                    "up_name": up_name,
+                    "collection_title": collection_title,
+                    "page_count": page_count,
+                    "title": title,
+                    "backend": backend,
+                },
+            )
         out: dict[str, Any] = {
             "job": job,
             "count": len(rows),
             "title": title or str(rows[0].get("title") or ""),
         }
-        if steps or str(mode_id or "").strip():
+        if run is not None:
             # 下载产物要等任务成功才存在，所以这里只是派一条线程盯它。
             out["pipeline"] = self.pipelines.start_for_download(
-                job["id"], steps=steps, mode_id=mode_id, out_dir=resolved_out_dir
+                job["id"],
+                steps=items,
+                mode_id=mode_id,
+                out_dir=resolved_out_dir,
+                pipeline_id=pipeline_id,
+                title=title or collection_title or "下载后处理",
+                collection_title=collection_title,
             )
         return out
 
@@ -2535,16 +2586,49 @@ class WorkbenchService:
             make_thumbs=True,
             recursive=recursive,
         )
-        if steps or str(mode_id or "").strip():
-            ids = [
-                str(item.get("project_id") or "")
-                for item in (out.get("imported") or [])
-                if str(item.get("project_id") or "")
-            ]
+        items = (
+            self.pipelines.resolve_steps(steps, mode_id)
+            if steps or str(mode_id or "").strip()
+            else []
+        )
+        ids = [
+            str(item.get("project_id") or "")
+            for item in (out.get("imported") or [])
+            if str(item.get("project_id") or "")
+        ]
+        if items and ids:
+            # 先建父任务再派子任务：顺序反了折叠栏会先闪一张孤立卡片。
+            run = self.pipelines.create_pipeline(
+                mode_id=mode_id,
+                source_kind="local",
+                title=self._pipeline_title_for(ids),
+                out_dir=resolved_out_dir,
+                steps=items,
+                project_ids=ids,
+            )
             out["pipeline"] = self.pipelines.start_for_projects(
-                ids, steps=steps, mode_id=mode_id, out_dir=resolved_out_dir
+                ids,
+                steps=items,
+                mode_id=mode_id,
+                out_dir=resolved_out_dir,
+                pipeline_id=run.pipeline_id if run is not None else "",
+                source_kind="local",
             )
         return out
+
+    def _pipeline_title_for(self, project_ids: list[str]) -> str:
+        """流水线父卡的标题：多集要说清是「哪一批」，而不是只报第一集。
+
+        一次导入 20 集时，父卡写着「第 1 集的名字」，用户会以为这条流水线
+        只管那一集；折叠栏一收，19 集全在下面看不见。
+        """
+        ids = [str(pid) for pid in (project_ids or []) if str(pid).strip()]
+        if not ids:
+            return ""
+        first = self.pipelines._project_title(ids[0], 0)
+        if len(ids) == 1:
+            return first
+        return f"{first} 等 {len(ids)} 集"
 
     # ------------------------------------------------------- 转录
 
@@ -8948,6 +9032,9 @@ class WorkbenchService:
         都写不进去。所以关库放在最后，并且走 `Repo.close()`：它与所有写入共用同一把
         `DB_LOCK`，不会把正在执行的游标关在半途。
         """
+        # 流水线先停：它自己写 wb_job、也不在 JobManager 的线程表里，
+        # 晚停一步就会在 repo 关掉之后往库里写快照（撞 closed database）。
+        self.pipelines.shutdown()
         self.jobs.shutdown()
         self.events.close()
         self.repo.close()

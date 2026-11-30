@@ -15,6 +15,7 @@ faster-whisper），我们做的只是"起进程 + 读 stderr + 汇报进度"—
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import os
 import shutil
@@ -33,6 +34,11 @@ from video_workbench.infra.resources import heavy_concurrency
 Handler = Callable[["JobContext", dict[str, Any]], Any]
 
 _LOGGER = logging.getLogger(__name__)
+
+#: 自动化父任务的类型名。**这里是这个名字唯一的出处**：任务中心要认它、注入逻辑要跳过它、
+#: 显示名要单独算——三处各抄一份字面量迟早会有一处漏改，而漏改只会表现为"某类任务
+#: 突然多出一张孤立卡片"，不会报错。
+PIPELINE_JOB_TYPE = "pipeline.run"
 
 #: 写进 ``wb_job.error_message`` 那一列的文本怎么拼。**只有一个出处**。
 #:
@@ -206,6 +212,10 @@ class JobManager:
         self._logs: dict[str, deque[str]] = {}
         self._lock = threading.Lock()
         self._closed = False
+        # 当前线程绑定的自动化流水线 id（栈式，可嵌套）。为什么用线程局部而不是参数：
+        # service 里那些业务方法（transcribe_start 等）是既有公开签名，不能为了带上
+        # 父任务 id 而改它们——那会把父子关联的成本摊给每一个调用方。
+        self._pipeline_local = threading.local()
         # 每个任务的临时目录（`cache/tmp/<job_id>`）：任务收尾时统一删。
         # 传空字符串表示不管（测试里不需要碰真实缓存目录）。
         self.tmp_root = Path(tmp_root) if tmp_root else None
@@ -257,6 +267,35 @@ class JobManager:
                 self._pool_sems[pool] = sem
             return sem
 
+    # ------------------------------------------------------------- 父子关联
+
+    @contextlib.contextmanager
+    def bind_pipeline(self, pipeline_id: str):
+        """在 with 块内把当前线程绑到某条流水线上，退出时恢复原值。
+
+        **栈式而不是单值**：一条流水线自己也可能在绑定状态下再起子流水线
+        （合并后成片的那套步骤），单值会让内层退出时把外层一起清掉，
+        于是内层之后提交的任务全都逃出父卡。空字符串表示"这一层不绑"，
+        照旧压栈——它挡住的是外层的值，这正是嵌套时想要的效果。
+        """
+        stack = getattr(self._pipeline_local, "stack", None)
+        if stack is None:
+            stack = []
+            self._pipeline_local.stack = stack
+        stack.append(str(pipeline_id or "").strip())
+        try:
+            yield str(pipeline_id or "").strip()
+        finally:
+            if stack:
+                stack.pop()
+
+    def current_pipeline(self) -> str:
+        """当前线程最内层的绑定；没有就返回空串。"""
+        stack = getattr(self._pipeline_local, "stack", None)
+        if not stack:
+            return ""
+        return str(stack[-1] or "")
+
     # ------------------------------------------------------------- 提交
 
     def submit(
@@ -266,8 +305,13 @@ class JobManager:
         payload: dict[str, Any] | None = None,
         *,
         pool: str | None = None,
+        job_id: str = "",
     ) -> dict[str, Any]:
         """提交一条任务；pool 可按单条任务临时改走哪个并发池。
+
+        传入 job_id 只有一种场景：父卡要先落库、子任务号又必须写在父卡里
+        （自动化流水线的 download.batch）。调用方先自己取一个号交给父任务，
+        再用同一个号提交，父子两边的 job_id 从第一刻起就是同一串字符。
 
         - 默认（None）沿用 register(pool=...) 登记的池；
         - 传空串显式不走池（临时跳过注册时绑定的并发池）；
@@ -287,8 +331,15 @@ class JobManager:
         else:
             effective_pool = pool if pool in self._pool_limits else ""
 
-        job_id = new_id("job")
-        body = payload or {}
+        wanted_id = str(job_id or "").strip()
+        job_id = wanted_id or new_id("job")
+        # 复制一份再注入：调用方可能在复用同一个 payload 字典（retry 直接拿库里那份），
+        # 就地改它等于悄悄改写历史记录。
+        body = dict(payload or {})
+        if job_type != PIPELINE_JOB_TYPE and "pipeline_id" not in body:
+            bound = self.current_pipeline()
+            if bound:
+                body["pipeline_id"] = bound
         try:
             job = self.repo.job_create(job_id, job_type, project_id, body)
         except RepoClosed:
@@ -655,7 +706,14 @@ class JobManager:
             raise WBError("NOT_FOUND", "任务不存在")
         if job["status"] in ("queued", "running"):
             raise WBError("CONFLICT", "任务正在进行中，不能重试")
-        new_job = self.submit(job["type"], job.get("project_id"), job.get("payload") or {})
+        payload = dict(job.get("payload") or {})
+        if job["type"] != PIPELINE_JOB_TYPE:
+            # 单步重试必须留在原流水线里：payload 里那个 pipeline_id 跟着走，
+            # 否则重试出来的新任务在「全部」视图里会变成第二张孤立卡片。
+            pipeline_id = str(payload.get("pipeline_id") or "") or self.current_pipeline()
+            if pipeline_id:
+                payload["pipeline_id"] = pipeline_id
+        new_job = self.submit(job["type"], job.get("project_id"), payload)
         self._write_job(new_job["id"], attempts=int(job.get("attempts") or 0) + 1)
         # 回读再返回：submit 的快照是"加 attempt 之前"的，直接把旧字典交出去，
         # 界面会显示"第 0 次重试"，而库里其实是第 1 次。

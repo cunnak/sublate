@@ -179,3 +179,167 @@ def test_job_target_title_decoration(service, tmp_path):
     assert listed[item_job]["target_title"] == f"{item_title} - {part_title}"
     assert listed[single_job]["target_title"] == item_title
     assert "target_title" not in listed[bare_job]
+
+
+# ---------------------------------------------------------------------------
+# 自动化父任务（pipeline.run）：标题装饰、父子绑定、批量透传
+# ---------------------------------------------------------------------------
+
+
+def test_pipeline_target_title_names_the_mode_and_the_material(service):
+    """父卡没有项目行，它的"目标"是「哪个模式 + 哪批素材」，两段都在 payload 里。
+
+    缺一段就只显示那一段——宁短不编；两段都空时整个键都不出现（不是空串），
+    否则界面会给它画一行空白标题。
+    """
+    both = "job_pipe_both"
+    service.repo.job_create(
+        both,
+        "pipeline.run",
+        None,
+        {"mode_name": "转录与总结", "title": "装饰测试片名"},
+    )
+    only_mode = "job_pipe_mode"
+    service.repo.job_create(only_mode, "pipeline.run", None, {"mode_name": "转录与总结"})
+    only_title = "job_pipe_title"
+    service.repo.job_create(only_title, "pipeline.run", None, {"title": "装饰测试片名"})
+    nothing = "job_pipe_none"
+    service.repo.job_create(nothing, "pipeline.run", None, {})
+
+    assert service.dispatch("job.get", {"id": both})["data"]["target_title"] == (
+        "转录与总结 · 装饰测试片名"
+    )
+    assert service.dispatch("job.get", {"id": only_mode})["data"]["target_title"] == "转录与总结"
+    assert service.dispatch("job.get", {"id": only_title})["data"]["target_title"] == "装饰测试片名"
+    assert "target_title" not in service.dispatch("job.get", {"id": nothing})["data"]
+
+    listed = {item["id"]: item for item in service.dispatch("job.list")["data"]}
+    assert listed[both]["target_title"] == "转录与总结 · 装饰测试片名"
+    assert listed[only_mode]["target_title"] == "转录与总结"
+    assert "target_title" not in listed[nothing]
+
+
+def test_bind_pipeline_injects_the_parent_into_child_payloads(service):
+    """父子关联走线程局部绑定，**不动 service 的业务方法签名**。
+
+    四条形状各钉一次：普通绑定注入、嵌套时内层覆盖、内层退出后外层接回、
+    空串绑定挡住外层（嵌套时"这一层不绑"才是正确语义），以及块外不注入。
+    """
+    submitted: list[str] = []
+    with service.jobs.bind_pipeline("job_parent_a"):
+        assert service.jobs.current_pipeline() == "job_parent_a"
+        outer = service.jobs.submit("dev.demo", None, {"seconds": 0.1})
+        submitted.append(outer["id"])
+        assert outer["payload"]["pipeline_id"] == "job_parent_a"
+
+        with service.jobs.bind_pipeline("job_parent_b"):
+            inner = service.jobs.submit("dev.demo", None, {"seconds": 0.1})
+            submitted.append(inner["id"])
+            assert inner["payload"]["pipeline_id"] == "job_parent_b"
+
+        back = service.jobs.submit("dev.demo", None, {"seconds": 0.1})
+        submitted.append(back["id"])
+        assert back["payload"]["pipeline_id"] == "job_parent_a"
+
+        with service.jobs.bind_pipeline(""):
+            blocked = service.jobs.submit("dev.demo", None, {"seconds": 0.1})
+            submitted.append(blocked["id"])
+            assert "pipeline_id" not in blocked["payload"]
+
+    assert service.jobs.current_pipeline() == ""
+    plain = service.jobs.submit("dev.demo", None, {"seconds": 0.1})
+    submitted.append(plain["id"])
+    assert "pipeline_id" not in plain["payload"]
+
+    for job_id in submitted:
+        _wait(service, job_id, {"succeeded", "failed", "canceled"})
+
+
+def test_retry_keeps_the_child_inside_its_parent_pipeline(service):
+    """单步重试必须留在原流水线里：新任务号若丢掉 pipeline_id，
+    「全部」视图会把它画成第二张孤立卡片。两条来源都要认：payload 自带的那份，
+    以及重试发生时当前线程的绑定。"""
+    with service.jobs.bind_pipeline("job_parent_retry"):
+        child = service.jobs.submit("dev.demo", None, {"seconds": 0.1})
+    _wait(service, child["id"], {"succeeded"})
+
+    again = service.jobs.retry(child["id"])
+    assert again["id"] != child["id"]
+    assert again["payload"]["pipeline_id"] == "job_parent_retry"
+    assert again["attempts"] == 1
+    _wait(service, again["id"], {"succeeded"})
+
+    plain = service.jobs.submit("dev.demo", None, {"seconds": 0.1})
+    _wait(service, plain["id"], {"succeeded"})
+    assert "pipeline_id" not in plain["payload"]
+    with service.jobs.bind_pipeline("job_parent_late"):
+        late = service.jobs.retry(plain["id"])
+    assert late["payload"]["pipeline_id"] == "job_parent_late"
+    _wait(service, late["id"], {"succeeded"})
+
+
+class _FakeCtx:
+    def __init__(self) -> None:
+        self.progress_calls: list[tuple[float, str]] = []
+
+    def progress(self, value: float, stage: str = "") -> None:
+        self.progress_calls.append((float(value), stage))
+
+    def check_cancel(self) -> None:
+        return None
+
+    def should_cancel(self) -> bool:
+        return False
+
+    def log(self, _line: str) -> None:
+        return None
+
+
+class _FakeManager:
+    """只实现 batch_worker 真正用到的三个方法。"""
+
+    def __init__(self) -> None:
+        self.submitted: list[dict] = []
+        self.jobs: dict[str, dict] = {}
+
+    def submit(self, job_type, project_id=None, payload=None, **_kwargs):
+        job_id = f"job_child_{len(self.submitted) + 1}"
+        self.submitted.append({"type": job_type, "project_id": project_id, "payload": payload})
+        self.jobs[job_id] = {"id": job_id, "status": "succeeded", "progress": 1.0}
+        return {"id": job_id, "status": "queued"}
+
+    def get(self, job_id):
+        return self.jobs[job_id]
+
+    def cancel(self, job_id):
+        self.jobs[job_id]["status"] = "canceled"
+        return self.jobs[job_id]
+
+
+def test_batch_handler_forwards_the_parent_pipeline_to_its_children():
+    """父批次属于某条流水线时，子项必须带同一个 pipeline_id：
+    否则一次 40 集会散成 40 张卡片，折叠栏一条都收不进去。"""
+    from video_workbench.workers.batch_worker import make_batch_handler
+
+    manager = _FakeManager()
+    handler = make_batch_handler(manager=manager, poll=0.01)
+    result = handler(
+        _FakeCtx(),
+        {
+            "items": [{"bvid": "BV1xx411c7mD", "title": "第一集"}],
+            "pipeline_id": "job_parent_batch",
+        },
+    )
+
+    assert result["ok"] == 1
+    body = manager.submitted[0]["payload"]
+    assert body["pipeline_id"] == "job_parent_batch"
+    assert body["item"] == {"bvid": "BV1xx411c7mD", "title": "第一集"}
+    assert manager.submitted[0]["type"] == "download.item"
+
+    # 不属于任何流水线的普通下载：一个多余的键都不加。
+    manager2 = _FakeManager()
+    make_batch_handler(manager=manager2, poll=0.01)(
+        _FakeCtx(), {"items": [{"bvid": "BV1xx411c7mD"}]}
+    )
+    assert "pipeline_id" not in manager2.submitted[0]["payload"]

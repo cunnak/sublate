@@ -146,6 +146,15 @@ def _job_target_title(row: dict[str, Any], project_titles: dict[str, str]) -> st
             return name + _JOB_COUNT_SEP + f"{count} 段"
         return name
 
+    if job_type == "pipeline.run":
+        # 自动化父任务没有项目行：它的"目标"是「哪个模式 + 哪批素材」，两段都在
+        # payload 里。缺一段就只显示那一段——宁短不编。
+        mode_name = str(payload.get("mode_name") or "").strip()
+        title = str(payload.get("title") or "").strip()
+        if mode_name and title:
+            return mode_name + _JOB_COUNT_SEP + title
+        return mode_name or title
+
     if job_type == "model.download":
         return str(payload.get("name") or "")
 

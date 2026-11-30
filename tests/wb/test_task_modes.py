@@ -820,12 +820,13 @@ def test_download_and_import_validate_and_forward_out_dir(service, tmp_path, mon
     dl_forwarded: list[dict] = []
     imp_forwarded: list[dict] = []
 
-    def spy_start_for_download(job_id, steps=None, mode_id="", *, out_dir=""):
+    # 入口会把父任务号一起递下去（**kwargs 接住即可，本用例只关心 out_dir 有没有被解析）。
+    def spy_start_for_download(job_id, steps=None, mode_id="", *, out_dir="", **_kw):
         dl_forwarded.append({"job_id": job_id, "mode_id": mode_id, "out_dir": out_dir})
         return {"started": True, "job_id": job_id, "mode_id": mode_id}
 
     def spy_start_for_projects(
-        project_ids, steps=None, mode_id="", *, collection_title="", out_dir=""
+        project_ids, steps=None, mode_id="", *, collection_title="", out_dir="", **_kw
     ):
         imp_forwarded.append(
             {"project_ids": list(project_ids), "mode_id": mode_id, "out_dir": out_dir}
@@ -1032,3 +1033,427 @@ def test_subtitle_split_parses_allow_no_words_into_a_bool(service, monkeypatch):
     seen.clear()
     service.subtitle_split(project["id"])
     assert seen["allow_no_words"] is True
+
+
+# ---------------------------------------------------------------------------
+# 8. pipeline.run 父任务建模：快照、等权进度、终态、取消、续跑与重试回挂
+# ---------------------------------------------------------------------------
+
+
+def _pipeline_steps(*modules):
+    return task_modes.validate_steps(_steps(*modules))
+
+
+def _project_with_source(service, tmp_path, name="pipe"):
+    """建一个 D12 口径下"有效"的项目：记录在库 + 源视频真在盘上。"""
+    row = service.repo.project_create(
+        title=f"流水线用例 {name}",
+        source_kind="local",
+        root_dir=str(Path(service.cfg.media_root) / f"pipe_{name}"),
+    )
+    video = tmp_path / f"{name}.mp4"
+    video.write_bytes(b"pipe-bytes" * 16)
+    service.repo.asset_upsert_singleton(row["id"], "source", str(video))
+    return row["id"]
+
+
+def _capture_events(service):
+    """把事件总线接到本地列表上：创建时序只能从事件顺序上看出来。"""
+    seen: list[dict] = []
+
+    def sink(name, body):
+        try:
+            payload = json.loads(body)
+        except Exception:  # noqa: BLE001 - 载荷不是 JSON 时只关心事件名
+            payload = {}
+        seen.append({"name": name, "payload": payload})
+
+    service.events.set_sink(sink)
+    return seen
+
+
+def _created_ids(seen):
+    ids = []
+    for item in seen:
+        if item["name"] != "job.created":
+            continue
+        job = item["payload"].get("job") or {}
+        if job.get("id"):
+            ids.append(str(job["id"]))
+    return ids
+
+
+def _pipeline_rows(service):
+    return [job for job in service.repo.job_list(limit=200) if job["type"] == "pipeline.run"]
+
+
+def test_download_start_persists_the_parent_before_its_first_child(service, monkeypatch):
+    """D 组红线 2：父卡先落库并推 job.created，子任务才允许提交。
+
+    顺序反了「全部」视图会先画一张孤立卡片、几百毫秒后才被折叠栏吞掉。
+    这里只看两件事：job.created 的先后，以及子任务 payload 里带没带上父号。
+    """
+    seen = _capture_events(service)
+    # 真下载会联网，这里只关心时序：把 handler 换成空跑。
+    monkeypatch.setitem(service.jobs._handlers, "download.batch", lambda ctx, payload: {"ok": 0})
+    forwarded = []
+    monkeypatch.setattr(
+        service.pipelines,
+        "start_for_download",
+        lambda job_id, steps=None, mode_id="", **_kw: forwarded.append(job_id) or {"started": True},
+    )
+
+    out = call(
+        service,
+        "download.start",
+        {
+            "url": "BV1xx411c7mD",
+            "items": [{"bvid": "BV1xx411c7mD", "cid": 1, "title": "t1"}],
+            "mode_id": "transcribe_summary",
+        },
+    )
+
+    created = _created_ids(seen)
+    assert len(created) == 2, seen
+    parent = service.jobs.get(created[0])
+    child = service.jobs.get(created[1])
+    assert parent["type"] == "pipeline.run"
+    assert child["type"] == "download.batch"
+    assert child["payload"]["pipeline_id"] == created[0]
+    assert out["job"]["id"] == created[1]
+    assert forwarded == [created[1]]
+
+
+def test_download_only_creates_no_parent_pipeline(service, monkeypatch):
+    """D4-D1：「仅下载 / 导入」步骤为空，不该凭空多一张永远跑不起来的自动化卡。"""
+    seen = _capture_events(service)
+    monkeypatch.setitem(service.jobs._handlers, "download.batch", lambda ctx, payload: {"ok": 0})
+
+    out = call(
+        service,
+        "download.start",
+        {
+            "url": "BV1xx411c7mD",
+            "items": [{"bvid": "BV1xx411c7mD", "cid": 1, "title": "t1"}],
+            "mode_id": "download_only",
+        },
+    )
+
+    assert "pipeline" not in out
+    assert _pipeline_rows(service) == []
+    assert [service.jobs.get(job_id)["type"] for job_id in _created_ids(seen)] == ["download.batch"]
+
+
+def test_import_local_persists_the_parent_before_starting_the_run(service, tmp_path, monkeypatch):
+    video = tmp_path / "imported.mp4"
+    video.write_bytes(b"video-bytes")
+    other = tmp_path / "imported_two.mp4"
+    other.write_bytes(b"video-bytes-2")
+    monkeypatch.setattr(service, "_probe", lambda _p: None)
+    monkeypatch.setattr(service, "_thumb", lambda *_a, **_kw: None)
+
+    observed: list[dict] = []
+
+    def spy_start_for_projects(
+        project_ids,
+        steps=None,
+        mode_id="",
+        *,
+        collection_title="",
+        out_dir="",
+        pipeline_id="",
+        **_kw,
+    ):
+        parents = [job["id"] for job in _pipeline_rows(service)]
+        observed.append(
+            {
+                "project_ids": list(project_ids),
+                "pipeline_id": pipeline_id,
+                "parents": parents,
+            }
+        )
+        return {"started": True}
+
+    monkeypatch.setattr(service.pipelines, "start_for_projects", spy_start_for_projects)
+
+    out = call(service, "import.local", {"paths": [str(video)], "mode_id": "transcribe_summary"})
+    assert out["total"] == 1
+    assert len(observed) == 1
+    # 派线程那一刻父卡已经在库里了——这就是「无闪现」的机械证据。
+    assert observed[0]["pipeline_id"]
+    assert observed[0]["pipeline_id"] in observed[0]["parents"]
+
+    plain = call(service, "import.local", {"paths": [str(other)]})
+    assert "pipeline" not in plain
+    assert len(_pipeline_rows(service)) == 1
+
+
+def test_pipeline_snapshot_uses_equal_weight_continuous_progress(service, tmp_path):
+    """D6-6A：每一步等权、进行中按真实进度、未开始算 0，进行中上限 0.99。"""
+    project_id = _project_with_source(service, tmp_path, "progress")
+    run = service.pipelines.create_pipeline(
+        mode_id="transcribe_summary",
+        source_kind="local",
+        title="进度用例",
+        steps=_pipeline_steps("transcribe", "summary.run"),
+        project_ids=[project_id],
+    )
+    assert run is not None
+
+    snapshot = run.snapshot()
+    assert snapshot["schema_version"] == task_modes._PIPELINE_SCHEMA_VERSION
+    assert snapshot["summary"] == {
+        "total": 2,
+        "succeeded": 0,
+        "running": 0,
+        "queued": 0,
+        "waiting_merge": 0,
+        "failed": 0,
+        "canceled": 0,
+        "skipped": 0,
+        "pending": 2,
+    }
+    assert [group["group_key"] for group in snapshot["groups"]] == [project_id]
+    assert run.progress() == 0.0
+
+    first = run.begin_step(project_id, "transcribe")
+    assert run.find_slot(project_id, "transcribe")["status"] == "running"
+    run.note_child(first, {"id": "job_a", "status": "running", "progress": 0.5})
+    assert run.progress() == pytest.approx(0.25)
+    # 进行中要说清「第几步、哪一步、走到哪」：只报「已完成 0/2 步」时，
+    # 用户看不出这条流水线此刻卡在哪一格。
+    assert run.stage_text() == "第 1/2 步 · 语音转录 50%"
+
+    run.end_step(first, "succeeded")
+    assert run.progress() == pytest.approx(0.5)
+
+    second = run.begin_step(project_id, "summary.run")
+    run.note_child(second, {"id": "job_b", "status": "running", "progress": 0.9})
+    assert run.progress() == pytest.approx(0.95)
+    run.note_child(second, {"id": "job_b", "status": "running", "progress": 1.0})
+    assert run.progress() == pytest.approx(0.99)
+
+    run.end_step(second, "succeeded")
+    assert run.progress() == 1.0
+    stored = service.jobs.get(run.pipeline_id)
+    assert stored["status"] == "running"
+    assert stored["progress"] == pytest.approx(1.0)
+    assert stored["result"]["summary"]["succeeded"] == 2
+
+
+def test_waiting_merge_keeps_the_parent_running(service, tmp_path):
+    """D6-W1：等用户确认合并不是终态，父卡必须留在 running 上等人。"""
+    project_id = _project_with_source(service, tmp_path, "merge")
+    run = service.pipelines.create_pipeline(
+        mode_id="merge_full",
+        source_kind="local",
+        title="待合并用例",
+        steps=_pipeline_steps("merge.run", "transcribe"),
+        project_ids=[project_id],
+    )
+    assert run is not None
+
+    run.enter_waiting_merge("pm_test")
+    stored = service.jobs.get(run.pipeline_id)
+    assert stored["status"] == "running"
+    assert stored["result"]["waiting_merge"] is True
+    assert stored["result"]["pending_merge_id"] == "pm_test"
+    assert stored["stage"] == "待确认合并 · 点击展开处理"
+    assert stored["result"]["summary"]["waiting_merge"] == 1
+    assert run.progress() == 0.0
+
+    run.leave_waiting_merge()
+    assert service.jobs.get(run.pipeline_id)["result"]["waiting_merge"] is False
+
+
+def test_pipeline_partial_and_total_failure_use_different_error_codes(service, tmp_path):
+    """D6-P1：有成功步 = PARTIAL，一步没成 = FAILED；两者都是 failed 但码不同。"""
+    project_id = _project_with_source(service, tmp_path, "partial")
+    steps = _pipeline_steps("transcribe", "summary.run")
+
+    partial = service.pipelines.create_pipeline(
+        mode_id="transcribe_summary",
+        source_kind="local",
+        title="部分完成",
+        steps=steps,
+        project_ids=[project_id],
+    )
+    ok_key = partial.begin_step(project_id, "transcribe")
+    partial.end_step(ok_key, "succeeded")
+    bad_key = partial.begin_step(project_id, "summary.run")
+    partial.end_step(bad_key, "failed", "模型返回了坏 JSON")
+    partial.finish()
+
+    row = service.jobs.get(partial.pipeline_id)
+    assert row["status"] == "failed"
+    assert row["error_code"] == "PIPELINE_PARTIAL"
+    assert row["result"]["partial_ok"] is True
+    assert row["error_message"] == "部分完成：1/2 步成功，1 步失败"
+    assert row["stage"] == "已完成 1/2 步，1 步失败"
+
+    total = service.pipelines.create_pipeline(
+        mode_id="transcribe_summary",
+        source_kind="local",
+        title="全败",
+        steps=steps,
+        project_ids=[project_id],
+    )
+    first_key = total.begin_step(project_id, "transcribe")
+    total.end_step(first_key, "failed", "语音转录失败")
+    total.finish()
+
+    row = service.jobs.get(total.pipeline_id)
+    assert row["status"] == "failed"
+    assert row["error_code"] == "PIPELINE_FAILED"
+    assert row["result"]["partial_ok"] is False
+    assert row["error_message"] == "语音转录失败"
+    assert row["progress"] < 1.0
+
+
+def test_cancel_pipeline_stops_children_and_cancels_unstarted_steps(service, tmp_path):
+    project_id = _project_with_source(service, tmp_path, "cancel")
+    run = service.pipelines.create_pipeline(
+        mode_id="transcribe_summary",
+        source_kind="local",
+        title="取消用例",
+        steps=_pipeline_steps("transcribe", "summary.run"),
+        project_ids=[project_id],
+    )
+    assert run is not None
+    slot_key = run.begin_step(project_id, "transcribe")
+    child = service.jobs.submit("dev.demo", payload={"seconds": 3.0})
+    run.attach_job(slot_key, child["id"])
+
+    job = call(service, "job.cancel", {"id": run.pipeline_id})
+    assert job["status"] == "canceled"
+    assert job["error_code"] == "CANCELED"
+    assert job["result"]["summary"]["canceled"] == 2
+    assert job["stage"] == "已取消（已完成 0/2 步）"
+    assert service.pipelines.get_run(run.pipeline_id) is None
+    assert wait_job(service, child["id"], timeout=6.0)["status"] == "canceled"
+
+    # 已终结再取消是幂等的，不该把状态改回去。
+    again = call(service, "job.cancel", {"id": run.pipeline_id})
+    assert again["status"] == "canceled"
+
+
+def test_shutdown_marks_running_pipelines_without_waiting(service, tmp_path):
+    project_id = _project_with_source(service, tmp_path, "shutdown")
+    run = service.pipelines.create_pipeline(
+        mode_id="transcribe_summary",
+        source_kind="local",
+        title="退出用例",
+        steps=_pipeline_steps("transcribe"),
+        project_ids=[project_id],
+    )
+    assert run is not None
+
+    started = time.time()
+    service.pipelines.shutdown()
+    assert time.time() - started < 1.0
+
+    row = service.jobs.get(run.pipeline_id)
+    assert row["status"] == "canceled"
+    assert row["error_code"] == "CANCELED"
+    assert row["stage"] == "已取消（程序退出）"
+    assert service.pipelines.get_run(run.pipeline_id) is None
+    assert service.pipelines.pending_merges()["count"] == 0
+
+
+def test_resume_pipeline_rejects_when_every_source_is_gone(service):
+    """D12 上半：全部失效 ⇒ 抛 NOT_FOUND，不建新父任务、不发 job.created、原卡不动。"""
+    seen = _capture_events(service)
+    run = service.pipelines.create_pipeline(
+        mode_id="transcribe_summary",
+        source_kind="local",
+        title="全失效",
+        steps=_pipeline_steps("transcribe"),
+        project_ids=["pj_missing"],
+    )
+    assert run is not None
+    service.repo.job_update(run.pipeline_id, status="failed", error_code="PIPELINE_FAILED")
+    before = [job["id"] for job in service.repo.job_list(limit=200)]
+    seen.clear()
+
+    error = err(service, "job.retry", {"id": run.pipeline_id})
+    assert error["code"] == "NOT_FOUND"
+    assert error["message"] == "项目或源视频已删除，无法续跑"
+    assert [job["id"] for job in service.repo.job_list(limit=200)] == before
+    assert _created_ids(seen) == []
+    old = service.jobs.get(run.pipeline_id)
+    assert old["status"] == "failed"
+    assert old["attempts"] == 0
+
+
+def test_resume_pipeline_skips_only_the_dead_projects(service, tmp_path, monkeypatch):
+    """D12 下半：多集里只失效一集 ⇒ 那一组标 skipped，其余照跑。"""
+    alive = _project_with_source(service, tmp_path, "alive")
+    run = service.pipelines.create_pipeline(
+        mode_id="transcribe_summary",
+        source_kind="local",
+        title="部分失效",
+        steps=_pipeline_steps("transcribe"),
+        project_ids=[alive, "pj_missing"],
+    )
+    assert run is not None
+    service.repo.job_update(run.pipeline_id, status="failed", error_code="PIPELINE_FAILED")
+
+    launched: list[dict] = []
+    monkeypatch.setattr(
+        service.pipelines,
+        "_launch",
+        lambda project_ids, steps, mode_id, collection_title, out_dir="": launched.append(
+            {"project_ids": list(project_ids), "out_dir": out_dir}
+        ),
+    )
+
+    out = call(service, "job.retry", {"id": run.pipeline_id})
+    assert out["projects"] == [alive]
+    assert out["skipped"] == ["pj_missing"]
+    assert out["resumed_from"] == run.pipeline_id
+    assert launched == [{"project_ids": [alive], "out_dir": ""}]
+
+    new_id_value = out["pipeline_id"]
+    assert new_id_value != run.pipeline_id
+    assert service.jobs.get(new_id_value)["attempts"] == 1
+    snapshot = service.jobs.get(new_id_value)["result"]
+    dead_group = next(g for g in snapshot["groups"] if g["project_id"] == "pj_missing")
+    assert dead_group["steps"][0]["status"] == "skipped"
+    assert dead_group["steps"][0]["error_message"] == "项目或源视频已删除"
+    assert snapshot["summary"]["skipped"] == 1
+    # 原失败卡不被改写：它自己就是「同一素材反复失败」的信号。
+    assert service.jobs.get(run.pipeline_id)["status"] == "failed"
+
+
+def test_attach_retried_child_rebinds_without_running_downstream(service, tmp_path, monkeypatch):
+    """D5-5A：单步重试只把新任务号接回原槽，不自动续跑后面的步骤。"""
+    project_id = _project_with_source(service, tmp_path, "retry")
+    run = service.pipelines.create_pipeline(
+        mode_id="transcribe_summary",
+        source_kind="local",
+        title="重试回挂",
+        steps=_pipeline_steps("transcribe"),
+        project_ids=[project_id],
+    )
+    assert run is not None
+    slot_key = run.begin_step(project_id, "transcribe")
+    with service.jobs.bind_pipeline(run.pipeline_id):
+        old_job = service.jobs.submit("dev.demo", payload={"seconds": 0.1})
+    wait_job(service, old_job["id"], timeout=6.0)
+    run.attach_job(slot_key, old_job["id"])
+    run.end_step(slot_key, "failed", "语音转录失败")
+    monkeypatch.setattr(service.pipelines, "POLL_SECONDS", 0.02)
+
+    before = {job["id"] for job in service.repo.job_list(limit=200)}
+    new_job = service.job_retry(old_job["id"])
+    _join_pipeline_threads(service.pipelines, timeout=10.0)
+
+    slot = run.find_slot(project_id, "transcribe")
+    assert slot["retried_standalone"] is True
+    assert slot["job_id"] == new_job["id"]
+    assert slot["status"] == "succeeded"
+    assert new_job["id"] in service.jobs.get(run.pipeline_id)["result"]["child_job_ids"]
+    # 除了这条重试任务，父卡没有偷偷再派任何下游任务。
+    assert {job["id"] for job in service.repo.job_list(limit=200)} - before == {new_job["id"]}
+    assert service.pipelines.get_run(run.pipeline_id) is None
+    assert service.jobs.get(run.pipeline_id)["status"] == "succeeded"
