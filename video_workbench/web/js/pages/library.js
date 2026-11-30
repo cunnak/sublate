@@ -166,7 +166,7 @@
     if (params.project) state.selected = String(params.project);
     else if (params.id) state.selected = String(params.id);
 
-    var page = ui.h("section", { class: "page" });
+    var page = ui.h("section", { class: "page page--library" });
     page.appendChild(
       ui.h("div", { class: "page__head" }, [
         ui.h("h2", { class: "page__title", text: "素材库" }),
@@ -821,7 +821,7 @@
           ui.h("span", { class: "lib-row__meta" }, [
             stagePill(row.stage),
             ui.h("span", { class: "muted mono", text: ui.formatDuration(row.duration_sec) }),
-            ui.h("span", { class: "muted truncate", text: row.up_name || row.source_kind || "" })
+            ui.h("span", { class: "muted truncate", text: row.up_name || ui.sourceKindText(row.source_kind) || "" })
           ])
         ]),
         ui.h("span", { class: "lib-row__tail" }, [
@@ -970,55 +970,73 @@
     // 比“没有封面”这件事本身更抢眼，所以干脆不占位。
     var cover = row.has_thumb ? ui.h("div", { class: "detail__cover" }, [thumbBox(row)]) : null;
 
-    var actions = ui.h("div", { class: "row", style: "gap:8px;flex-wrap:wrap" }, [
-      ui.h("button", {
-        class: "btn",
-        text: "打开目录",
-        onclick: function () { WB.rpc("fs.reveal", { path: row.root_dir }, { silent: true }).catch(function () {}); }
-      }),
-      ui.h("button", {
-        class: "btn",
-        text: "复制路径",
-        onclick: function () { copy(row.root_dir); }
-      }),
-      canTranscribeStage(row.stage)
-        ? ui.h("button", {
-            class: "btn btn--primary",
-            text: "开始转录",
-            onclick: function () { transcribe([row.id], row.stage); }
-          })
-        : null,
-      // 已经转过的项目必须留重转入口：选错语言是这套流程里最常出的错。
-      hasTextStage(row.stage)
-        ? ui.h("button", {
-            class: "btn",
-            text: "重新转录",
-            onclick: function () { transcribe([row.id], row.stage); }
-          })
-        : null,
-      hasTextStage(row.stage)
-        ? ui.h("button", {
-            class: "btn",
-            text: "字幕",
-            onclick: function () { WB.router.go("subtitles", { project: row.id }); }
-          })
-        : null,
-      isArchived(row)
-        ? ui.h("button", {
-            class: "btn",
-            text: "恢复",
-            onclick: function () { setArchived([row.id], false); }
-          })
-        : ui.h("button", {
-            class: "btn",
-            text: "归档",
-            onclick: function () { setArchived([row.id], true); }
-          }),
-      ui.h("button", {
-        class: "btn btn--danger",
-        text: "从库中移除",
-        onclick: function () { removeIds([row.id]); }
-      })
+    var actions = ui.h("div", { class: "lib-detail__actions" }, [
+      ui.h("div", { class: "lib-detail__primary" }, [
+        canTranscribeStage(row.stage)
+          ? ui.h("button", {
+              class: "btn btn--primary",
+              text: "开始转录",
+              onclick: function () { transcribe([row.id], row.stage); }
+            })
+          : null,
+        hasTextStage(row.stage)
+          ? ui.h("button", {
+              class: "btn btn--primary",
+              text: "字幕",
+              onclick: function () { WB.router.go("subtitles", { project: row.id }); }
+            })
+          : null,
+        hasTextStage(row.stage)
+          ? ui.h("button", {
+              class: "btn",
+              text: "总结",
+              onclick: function () { WB.router.go("summary", { project: row.id }); }
+            })
+          : null,
+        hasTextStage(row.stage)
+          ? ui.h("button", {
+              class: "btn",
+              text: "切片台",
+              onclick: function () { WB.router.go("clipper", { project: row.id }); }
+            })
+          : null,
+        // 已经转过的项目必须留重转入口：选错语言是这套流程里最常出的错。
+        hasTextStage(row.stage)
+          ? ui.h("button", {
+              class: "btn btn--ghost",
+              text: "重新转录",
+              onclick: function () { transcribe([row.id], row.stage); }
+            })
+          : null
+      ]),
+      ui.h("div", { class: "lib-detail__secondary" }, [
+        ui.h("button", {
+          class: "btn",
+          text: "打开目录",
+          onclick: function () { WB.rpc("fs.reveal", { path: row.root_dir }, { silent: true }).catch(function () {}); }
+        }),
+        ui.h("button", {
+          class: "btn",
+          text: "复制路径",
+          onclick: function () { copy(row.root_dir); }
+        }),
+        isArchived(row)
+          ? ui.h("button", {
+              class: "btn",
+              text: "恢复",
+              onclick: function () { setArchived([row.id], false); }
+            })
+          : ui.h("button", {
+              class: "btn",
+              text: "归档",
+              onclick: function () { setArchived([row.id], true); }
+            }),
+        ui.h("button", {
+          class: "btn btn--danger lib-detail__danger",
+          text: "从库中移除",
+          onclick: function () { removeIds([row.id]); }
+        })
+      ])
     ]);
 
     card.appendChild(
@@ -1038,7 +1056,7 @@
           ["大小", row.bytes ? ui.formatBytes(row.bytes) : "—", "mono"],
           ["合集", row.collection_title || "—", ""],
           ["集号", row.collection_index === null || row.collection_index === undefined ? "—" : String(row.collection_index + 1), "mono"],
-          ["更新时间", String(row.updated_at || "").slice(0, 16), "mono"]
+          ["更新时间", ui.formatTime(row.updated_at), "mono"]
         ]),
         actions
       ])
@@ -1049,6 +1067,13 @@
     return col;
   }
 
+  function revealAsset(path) {
+    if (!path) return;
+    WB.rpc("fs.reveal", { path: path }, { silent: true }).catch(function (err) {
+      ui.toast((err && err.message) || "无法定位文件", "warning");
+    });
+  }
+
   function assetsCard(row) {
     var assets = row.assets || [];
     var body;
@@ -1057,8 +1082,14 @@
     } else {
       body = ui.h(
         "table",
-        { class: "table table--tight" },
+        { class: "table table--tight lib-assets-table" },
         [
+          ui.h("colgroup", null, [
+            ui.h("col", { class: "lib-assets-table__kind" }),
+            ui.h("col", { class: "lib-assets-table__file" }),
+            ui.h("col", { class: "lib-assets-table__size" }),
+            ui.h("col", { class: "lib-assets-table__status" })
+          ]),
           ui.h("thead", null, [
             ui.h("tr", null, [
               ui.h("th", { text: "类型" }),
@@ -1072,9 +1103,18 @@
             null,
             assets.map(function (asset) {
               var gone = asset.exists === false;
+              var fileCell = !gone && asset.path
+                ? ui.h("button", {
+                    type: "button",
+                    class: "lib-asset__link truncate mono cell-path",
+                    title: "在文件夹中定位：" + asset.path,
+                    text: baseName(asset.path),
+                    onclick: function () { revealAsset(asset.path); }
+                  })
+                : ui.h("div", { class: "truncate mono cell-path", title: asset.path || "", text: baseName(asset.path) });
               return ui.h("tr", { class: gone ? "row--missing" : "" }, [
                 ui.h("td", null, [ui.h("span", { class: "pill", "data-kind": asset.kind || "", text: ui.assetKindText(asset.kind) })]),
-                ui.h("td", null, [ui.h("div", { class: "truncate mono cell-path", title: asset.path || "", text: baseName(asset.path) })]),
+                ui.h("td", null, [fileCell]),
                 ui.h("td", { class: "mono", text: asset.bytes ? ui.formatBytes(asset.bytes) : "—" }),
                 ui.h("td", null, [
                   gone ? ui.h("span", { class: "pill pill--ember", text: "缺失" }) : ui.h("span", { class: "muted", text: "在位" })
@@ -1418,8 +1458,12 @@
           : state.archivedTotal;
         state.total = state.includeArchived ? state.archivedTotal : state.serverTotal;
         state.hasMore = computeHasMore() && incoming.length > 0;
+        var mainEl = document.querySelector(".page--library .pane3__main");
+        var mainScrollTop = mainEl ? mainEl.scrollTop : 0;
         var y = window.scrollY || 0;
         paint();
+        var nextMainEl = document.querySelector(".page--library .pane3__main");
+        if (nextMainEl) nextMainEl.scrollTop = mainScrollTop;
         try { window.scrollTo(0, y); } catch (err) { /* 宿主不支持也不影响数据 */ }
       })
       .catch(function (err) {

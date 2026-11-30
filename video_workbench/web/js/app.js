@@ -452,6 +452,13 @@
     if (node) node.textContent = text;
     var dot = document.getElementById("status-dot");
     if (dot) dot.setAttribute("data-active", total > 0 ? "true" : "false");
+    var jobsBtn = document.getElementById("btn-jobs");
+    if (jobsBtn) jobsBtn.classList.toggle("is-active", total > 0);
+    var jobsBadge = document.getElementById("topbar-jobs-badge");
+    if (jobsBadge) {
+      jobsBadge.textContent = String(total);
+      jobsBadge.hidden = total <= 0;
+    }
   }
 
   /** 演示任务：footer 的按钮与空态里的按钮走同一个函数，不写两份回调。 */

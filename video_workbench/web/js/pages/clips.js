@@ -964,7 +964,7 @@
     var cand = selected();
     var disabled = !cand || state.exportBusy;
     els.exportForm.appendChild(
-      ui.h("div", { class: "exp-form__row" }, [
+      ui.h("div", { class: "exp-form__row exp-form__row--submode" }, [
         selectField("字幕", SUBTITLE_MODES, state.subtitleMode, function (value) {
           state.subtitleMode = value;
           buildExportForm();
@@ -976,7 +976,7 @@
       ])
     );
     els.exportForm.appendChild(
-      ui.h("div", { class: "exp-form__row" }, [
+      ui.h("div", { class: "exp-form__row" + (state.aspect === "9x16" ? "" : " exp-form__row--single") }, [
         selectField("画幅", ASPECTS, state.aspect, function (value) {
           state.aspect = value;
           if (player && player.setSafeArea) player.setSafeArea(value === "9x16" && state.safeArea);
@@ -1063,7 +1063,7 @@
     });
 
     var fade = ui.h("input", {
-      class: "field__input exp-form__fade",
+      class: "input field__input exp-form__fade",
       type: "number",
       min: "0",
       max: "3000",
@@ -2479,7 +2479,10 @@
    * 路由入口：返回根节点（路由负责插进 #view）。
    * 播放器与时间轴要在节点进 DOM 后才能量宽度，所以挂载排在微任务里。
    */
-  function render$() {
+  function render$(ctx) {
+    var params = (ctx && ctx.params) || {};
+    var targetProject = params.project || params.id;
+    if (targetProject) state.projectId = String(targetProject);
     if (!els.root) build();
     paint();
     Promise.resolve().then(function () {

@@ -1015,8 +1015,8 @@ def test_a_one_line_message_does_not_offer_a_toggle(strip_driver):
     同一条 8 字短列（真链路 `NETWORK` 且 `detail` 为空 ⇒ `error_message_for_row`
     逐字返回 message）在两档视口里对读，开关有没有必须等于 `_clip_truth()` 独立
     量出来的「摘掉 is-clamped 之后比摘前多高」：
-      440 档 .sum-bar 有 172px，8 字一行放得下 ⇒ 没开关；
-      360/375 档 .sum-bar 只有 92/107px（既有布局事实，见 SHOT 目录与交付），
+      440 档 .sum-bar 有约 236px，8 字一行放得下 ⇒ 没开关；
+      296×740（适配 `--rail-w: 156px` 收窄后的等效窄档）下 .sum-bar 仅约 92px，
       8 字被 line-clamp 裁成两行 ⇒ 开关必须出现。
     只测一档会被「压根没实现出现条件」那种写法糊过去（那种写法两档都绿）；
     只按文本长度当条件，也会在这里红——因为同一句话在窄档确实放不下。
@@ -1031,7 +1031,7 @@ def test_a_one_line_message_does_not_offer_a_toggle(strip_driver):
     t_wide = _toggle(page_wide)
     assert t_wide.get("hidden") or t_wide.get("missing"), (clip_wide, t_wide)
 
-    page_narrow, column_narrow = strip_driver((360, 740), "short8")
+    page_narrow, column_narrow = strip_driver((296, 740), "short8")
     _lengths(page_narrow, column_narrow)
     assert column_narrow == column_wide, "两档用了不同的列，对照不成立"
     closed_narrow = _geometry(page_narrow)
