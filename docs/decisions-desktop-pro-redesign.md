@@ -1,0 +1,238 @@
+# 决策档案：VideoWorkbench 专业桌面工作台重塑（Desktop Pro Redesign）
+
+> 日期：2026-11-30
+> 协作模式：`architect` 技术选型 + `grill`（强度 4 / 深挖）四轮对齐拍板
+> 适用范围：`repo/desktop/`（新 Electron 桌面外壳与 React/TS 前端）及 `repo/video_workbench/`（增量 sidecar / 媒体代理 / 队列 / 恢复后端能力）
+> 配套施工任务书：[docs/plan-desktop-pro-redesign.md](plan-desktop-pro-redesign.md)
+
+---
+
+## D0｜定位、核心痛点与总目标
+
+将 VideoWorkbench 从「pywebview 单路由网页风工具」重塑为**兼顾 Windows 11 原生系统生态与 Premiere Pro / DaVinci Resolve / Photoshop 专业生产效率的桌面视频工作台**。在不计工期与研发规模的前提下追求效果最优，同时严守既有 Python 核心资产、MIT 开源协议与仓库工程红线。
+
+本轮须闭环解决以下 **3 类共 21 项问题**：
+
+1. **用户原始提出的 12 项 UI/UX 痛点**：
+   - ① 次级面板（任务中心等）切 Tab 尺寸坍缩且锁死模态，需升级为尺寸稳定、可自由拖动/缩放/停靠/弹出的活面板；
+   - ② 页面切换与返回动效生硬，弹窗缺进出场质感；
+   - ③ 后台任务完成或失败缺少系统级提示机制（提示音、任务栏进度与状态色、后台闪烁、Windows Toast）；
+   - ④ 轻量总结 `AV / BV` 文案重复、输入框与右侧按钮底边/高度不齐（图 3）；
+   - ⑤ 工具栏按钮平铺同权、缺乏主次与工作流分组（图 4）；
+   - ⑥ 原生 `<select>` 下拉列表与深浅皮肤割裂且无法定制选项悬停光标，全站缺系统化语义光标（图 5）；
+   - ⑦ 顶栏深/浅双按钮占宽且不利扩展，需收口为单一皮肤总按钮 + 折叠弹出菜单（图 6）；
+   - ⑧ 标题栏/系统菜单/设置页/对话框贴合 Win11 规范，而时间线/预览区/参数面板硬禁重度毛玻璃与大留白，优先保证信息密度与渲染性能（同时修复图 1/2 浅色模式下标题栏仍呈纯黑的已知缺陷）；
+   - ⑨ 图标全矢量并做物理像素对齐防发虚，打包态完善 Per-Monitor DPI Aware v2，支持一键将预览画面全屏输出到副屏（Clean Feed）；
+   - ⑩ 遵循 Windows `Ctrl` 键位习惯与强上下文右键菜单、支持资源管理器拖拽文件/文件夹直入媒体箱/时间线/字幕/合并队列、内置 Premiere Pro / DaVinci Resolve / 剪映三套快捷键方案切换与自由停靠多屏布局保存；
+   - ⑪ 底栏常驻轻量进度条与时间线顶部缓存色条，实时透明反馈系统动作与素材就绪度；
+   - ⑫ 可视化历史记录栈（Undo/Redo History）、无感增量自动保存与崩溃后一键恢复现场、独立导出队列与硬件编码失败一键软解降级。
+2. **对标 DaVinci / PR / PS 复盘补齐的 5 项专业能力**：
+   - ① 全站统一「当前激活项目上下文」，跨字幕/总结/切片/发布无缝衔接；
+   - ② 时间轴升级为多级无极缩放（`Alt+滚轮` 指针中心缩放、`Ctrl+滚轮` 平移、`Shift+Z` 全览）+ 缩略导航条 + `J/K/L` 穿梭 + `I/O` 出入点 + 可点击时间码直输；
+   - ③ Scrubby Sliders（滑块标签左右拖拽调参，`Shift` 10× / `Alt` 0.1× / 双击复原）与全局命令面板（`Ctrl+Shift+P`）；
+   - ④ Windows 生产力护栏（重任务防睡眠锁 `powerSaveBlocker`、单实例锁、异构硬件引擎常驻状态徽章 + 渲染倍率/ETA、原生资源管理器定位/复制路径/默认播放器打开与长路径兼容）；
+   - ⑤ 演播室中性灰（Studio Neutral）长时审片防疲劳皮肤。
+3. **代码与截图实证抓出的 4 项现存隐蔽缺陷**：
+   - ① 浅色模式下顶部标题栏仍为纯黑（`bili_scribe/desktop.py` 的 `SKIN_BG` 色值与 `tokens.css` 漂移且切换皮肤未动态重刷 DWM 标题栏）；
+   - ② 任务中心混显英文 `succeeded`；
+   - ③ 进度 100% 完成的字幕任务副标题仍残留 `优化中 108/108`；
+   - ④ 任务中心底部常驻调试用「跑一个演示任务」按钮未做开发态收口。
+
+---
+
+## D1｜桌面技术栈选型（`architect` 拍板：方案 A + A-1）
+
+### 1.1 候选方案对比
+
+| 维度 | 方案 A：Electron + React + TS + Dockview + Python Sidecar（**选定**） | 方案 B：Tauri v2 (Rust) + React + TS + Dockview | 方案 C：PySide6 (Qt 6) + QtAds + libmpv |
+|---|---|---|---|
+| **Win11 原生外壳** | 官方内置 `titleBarOverlay`（原生保留 Snap Layouts）、`backgroundMaterial: 'mica'`、`setProgressBar`、`flashFrame`、`powerSaveBlocker`、`screen.getAllDisplays()`、`webUtils.getPathForFile()` | 需 Rust `windows-rs` 自写大量 Win32/COM（`WM_NCHITTEST`、`ITaskbarList3` 等）；本机未装 Rust 工具链 | 需 C++/ctypes 手写 Win11 DWM Mica 与无边框标题栏；`QFluentWidgets` 为 GPLv3 禁用 |
+| **多屏自由停靠** | `dockview-react` 原生支持 Grid 分割、Tab 组、Popout 独立 OS 窗口且**支持双向拖回合并** | 独立 `WebviewWindow` 与 Dockview Popout 跨窗兼容性差，易退化为单向弹出 | `PySide6-QtAds` 原生停靠极强，但样式定制与现代富文本表现较差 |
+| **视觉/字体/动效** | CSS/Canvas 全控制，120–160ms 精密过渡、Geist+MiSans 渲染与零偏差双层材质 | 同方案 A，但 `asset://` 大视频 Range Seek 历史坑较多 | QSS 精细动效与长文 Markdown/AI 对比视图研发成本高且易走样 |
+| **本地高清解码** | 开源 Chromium 无专有 H.265/HEVC 硬解 → **配合 A-1 自动 H.264 Proxy 代理工作流**，顺带驱动时间线缓存色条 | 依赖系统 WebView2 扩展 | `libmpv` 原生硬解通吃 H.264/H.265/AV1 |
+| **协议与迁移风险** | 全栈 MIT；零 TCP 端口；100% 保留 Python 后端与 `tests/wb`；`ds` 交付成功率最高 | MIT/Apache-2.0；引入 Rust 三语言维护成本高 | LGPLv3 动态链接合规约束多；全部 UI 需 Qt 重写 |
+
+### 1.2 最终架构决策
+
+- **前端与桌面壳**：**Electron（最新稳定 LTS，MIT）+ React 19 + TypeScript + Vite + Dockview（`dockview-react`，MIT）+ Radix UI（MIT）**。
+- **后端核心零破坏保留**：`video_workbench/core/`、`app/`、`infra/`、`workers/`、既有 131 条 RPC、字节锁定的 6 份 `resources/prompts/*.txt`、`bili_scribe/` 与后端 `tests/wb` 全部原地保留。
+- **零端口进程间通信**：Electron 主进程启动 Python sidecar（`python -m video_workbench.desktop --sidecar-pipe <pipe_name>` 或打包态 `VideoWorkbenchSidecar.exe --sidecar-pipe <pipe_name>`），通过 **Windows Named Pipe（`\\.\pipe\wb-rpc-<pid>-<nonce>`，4 字节大端长度前缀 + UTF-8 JSON-RPC 2.0 / 服务端推送事件流）** 通信。**全链路不监听任何 TCP/HTTP 端口**，继续严守 CSP `connect-src 'none'`（仅允许 `wb-media://` 本地只读流式播放与 `https:` B 站封面图）。
+- **防孤儿进程绑定**：Electron 主进程在 Windows 上创建 Win32 Job Object（设置 `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`）并将 Python sidecar 及派生的 `ffmpeg`/`asr_worker`/`yt-dlp` 子进程纳入同一生命周期边界，主进程强杀时 OS 内核自动清理全部子进程。
+- **流式本地媒体协议与 Proxy 策略（A-1）**：
+  - Electron 主进程注册只读自定义协议 `wb-media://local/<token-or-encoded-path>`，完整实现 **`HTTP 206 Partial Content`（解析 `Range: bytes=start-end`、`Content-Range`、`Accept-Ranges: bytes`）** 以保障数 GB 录播文件的零延迟拖动 Seek；协议严格校验路径白名单（仅允许配置内的 `media_root` / `cache_root` / 已入库本地路径），防路径穿越。
+  - 导入或打开项目时通过 `ffprobe` 检测编码与容器（如 `hevc`、`av1`、`prores`、非标准封装等 Chromium 开源版不支持直接解码的格式），或用户开启「高精度代理剪辑」，后台低优先级自动/一键生成 **轻量 H.264 Proxy 代理文件（720p/1080p `libx264`/`h264_nvenc` `fast` GOP=15s 关键帧对齐，音频保留原采样率）**；生成期间播放头与时间线缓存色条实时联动，导出成片始终引用**原始母版文件**，绝不用代理文件压制成片。
+
+---
+
+## D2｜开源协议与字体合规（Q7=A，Q10=A）
+
+1. **MIT 协议守卫**：项目源代码继续保持 **MIT License**。严禁引入 GPLv3/AGPL 依赖（含 UI 组件库、图标库、编码封装库）。
+2. **字体选型（`Geist` + `MiSans`）**：
+   - **拉丁、数字与时间码主字体**：**`Geist`（`Geist Sans` + `Geist Mono`，SIL Open Font License 1.1）**，随应用离线内嵌 woff2。所有时间码（`HH:MM:SS:FF`）、文件大小、进度百分比、渲染倍率、帧率、参数数值一律强制启用 `font-feature-settings: "tnum" 1; font-variant-numeric: tabular-nums;` 确保数字跳动零水平抖动。
+   - **中文字体**：**小米 `MiSans`**（按字重内嵌所需子集/常用 woff2 至 `desktop/assets/fonts/`）。
+   - **字体回退链**：
+     - 界面常规：`--font-sans: 'Geist', 'MiSans', 'Microsoft YaHei UI', sans-serif;`
+     - 等宽/时间码：`--font-mono: 'Geist Mono', 'MiSans', 'Cascadia Mono', 'Consolas', monospace;`
+3. **MiSans 知识产权合规硬要求**：
+   - 严禁修改 MiSans 字形轮廓，严禁将 MiSans 字体文件单独拆出供第三方下载或纳入 MIT 再授权。
+   - 必须在仓库根目录创建 `THIRD_PARTY_NOTICES.md`、在 `LICENSE` 末尾追加第三方字体声明指引，并在软件「设置 → 关于」界面显式展示：**「本软件界面中文字体使用了小米 MiSans 字体，该字体归小米科技有限责任公司所有并遵循《MiSans 字体知识产权许可协议》，不适用本软件的 MIT 开源再授权。」**
+
+---
+
+## D3｜工作区拓扑与自由停靠多屏布局（Q2=A，Q13=A）
+
+1. **DaVinci 式 7 阶段工作区 + 全局激活项目上下文**：
+   - 一级阶段切换栏固定 7 大工作区：**`新建采集` · `素材库` · `字幕台` · `总结台` · `切片台` · `合并导出` · `发布`**。
+   - **「轻量总结」收拢为总结台双模式之一**：`总结台` 顶部提供清晰的模式切换（`项目总结` / `轻量总结`），消除左侧栏并列两个总结入口的冗余；同时顶栏全局命令面板（`Ctrl+Shift+P`）与快捷键支持一键直达「轻量总结」模式。
+   - **全局统一活动项目上下文**：顶栏中间展示当前激活项目胶囊（含项目标题、时长/分辨率徽章、切换器）；在 `素材库` 选中或从 `字幕/总结/切片/发布` 任一工作区切换项目，全局上下文同步联动。
+2. **区内自由停靠 + 三大全局浮动/独立 OS 副窗**：
+   - 每个工作区内部由 `Dockview` 管理多面板树（支持拖拽分割、重排、Tab 合并、折叠与比例记忆）。
+   - **三大全局工具面板**：`任务中心（Jobs）`、`历史记录栈（History）`、`导出渲染队列（Render Queue）`。它们**不再是锁死居中的阻塞式模态弹窗**，而是均支持三种形态无缝切换：
+     1. **区内停靠（Docked）**：嵌入当前工作区侧边或底部面板槽位；
+     2. **主窗内浮动（Floating）**：基于统一容器规范（**固定最小尺寸 `560×440`，切 Tab 绝不坍缩**，可自由拖拽标题栏移动、八向拖拽边缘缩放）；
+     3. **独立 OS 副窗（Popout Window）**：点击面板右上角「弹出」或直接拖出主窗边界，通过 `Dockview Popout` 生成独立原生 Electron `BrowserWindow`（可拖至副屏长期驻留，且支持拖回主窗重新合并停靠）。
+3. **多屏布局预设与持久化**：
+   - 内置 3 套只读出厂预设：`单屏标准（Default）`、`双屏精剪（Dual Monitor Edit）`、`审片专注（Review Focus）`。
+   - 支持保存/覆盖/重命名/删除用户自定义布局（含主副屏显示器 ID、窗口几何坐标、Popout 窗口位置与 Dockview 分割树 JSON），异常屏幕断开时自动安全回笼到主屏可见区域。
+
+---
+
+## D4｜Win11 外壳规范 × 生产区双层材质隔离与 3+1 皮肤（Q3=A2，Q11=默认 `studio`）
+
+### 4.1 融合无边框标题栏与系统特性
+
+- 主窗口及独立 Popout 工具窗采用 `frame: false` / `titleBarStyle: 'hidden'` + `titleBarOverlay`（高 `38px`）。
+- 仅在左上角保留应用标识 + 当前工作区/项目上下文 + 全局搜索触发条 + 右侧控制区（**皮肤总按钮**、任务中心/队列胶囊、系统设置齿轮），**严格避让右上角 Windows 系统 `titleBarOverlay`（最小化/最大化/关闭，约 138px 宽）**。
+- 原生保留 Win11 悬停最大化按钮弹出 **Snap Layouts** 分屏网格的能力；窗口边缘拖拽缩放、双击标题栏最大化、Win+方向键贴靠全部原生生效。
+- 切换任何皮肤或系统深浅变更时，主进程**同步更新 `win.setTitleBarOverlay({ color, symbolColor })`、`win.setBackgroundColor()` 与 `win.setBackgroundMaterial()`**，彻底根治浅色模式下标题栏仍黑的缺陷。
+
+### 4.2 双层材质隔离红线
+
+| 层级 | 覆盖区域 | 材质与空间规范 |
+|---|---|---|
+| **外壳层（Win11 Shell）** | 融合标题栏、导航轨、系统菜单、右键上下文菜单、命令面板、设置页（`styles__card`）、确认对话框、Toast 通知 | 贴合 Win11 Fluent 规范：允许系统级 `mica` 背景（可在设置中关闭）、4px/6px/8px 嵌套圆角、`1px` 半透明内描边、120–160ms 克制进出场动画 |
+| **生产层（Pro Workspace）** | 视频预览画布、可缩放时间轴、音频波形轨、字幕逐行表格、总结双栏/校对正文、参数检视器、导出队列明细 | **硬禁毛玻璃（`backdrop-filter: none`）与大留白**：100% 纯不透明实色表面、`1px` 锐利边框、高信息密度、`0ms` 即时响应操作、严格无色偏（尤其在 `studio` 皮肤下） |
+
+### 4.3 3+1 皮肤系统与 Token 基准色板
+
+顶栏右上角收口为**单一主题总按钮（显示当前皮肤图标与名称）+ 弹出菜单**：`演播室灰（Studio，首次默认）` · `深色工业（Ark）` · `浅色纸感（Exhibition）` · `跟随系统（System，暗色映射 Studio / 浅色映射 Exhibition）`。
+
+三套显式皮肤的核心 Token 色板（所有文本对比度实测须满足 WCAG AA ≥ 4.5:1，除 `tokens.css` / `tokens.ts` 真源外**全仓前端禁止任何硬编码色值**）：
+
+| Token | `studio`（演播室中性灰 · **默认**） | `ark`（暗影酸绿 · 高对比） | `exhibition`（浅色纸感） | 用途 |
+|---|---|---|---|---|
+| `--bg` | `#161617` | `#090A0B` | `#F7F7F5` | 应用主底色 / 标题栏 |
+| `--panel` | `#1E1E20` | `#111315` | `#FFFFFF` | 面板 / 卡片 / 顶栏 |
+| `--panel-2` | `#262629` | `#181B1E` | `#F2F2EE` | 输入框 / 表头 / 悬停表面 |
+| `--panel-3` | `#2F2F33` | `#202428` | `#E8E8E3` | 激活态块 / 滑块轨道 |
+| `--line` | `rgba(255,255,255,.11)` | `rgba(255,255,255,.11)` | `rgba(0,0,0,.12)` | 1px 锐利分割边线 |
+| `--text` | `#EBEBED` | `#F2F4F3` | `#141716` | 主文本 |
+| `--text-2` | `#C2C2C7` | `#C5CDC9` | `#333A37` | 次主文本 |
+| `--muted` | `#8E8E95` | `#929B97` | `#56605C` | 辅助说明 |
+| `--dim` | `#7A7A82` | `#818C87` | `#626C68` | 占位符 / 表头弱字（≥4.5:1） |
+| `--accent` | `#5B9BD5`（低饱和演播蓝，零色偏干扰） | `#CFE83E`（酸绿） | `#485E00`（深橄榄） | 主强调填充 / 播放头 |
+| `--on-accent` | `#0B0D10` | `#090A08` | `#FFFFFF` | 主按钮内文字 |
+| `--ember` | `#F0883E` | `#FF7A45` | `#C4186F` | 警告 / 待处理 / 代理生成中 |
+| `--danger` | `#F46060` | `#FF7070` | `#B42318` | 危险操作 / 硬件报错 |
+| `--ok` | `#46B87A` | `#CFE83E` | `#2E7D32` | 缓存就绪 / 导出完成 |
+
+> **关键向后兼容契约**：`bili_scribe/config.py` 的 `SKIN_KEYS` 仅允许 `ark | exhibition`，**严禁将 `studio` 或 `system` 写入共享 `config.yaml`**。新桌面皮肤偏好（`studio / ark / exhibition / system`）一律持久化至同目录 `workbench.json` 的 `desktop.skin` 字段；回写 `config.yaml` 时将 `studio` 安全投影为 `ark`、`system` 按当前解析值投影，确保 `bili_scribe` 永不报 `ValueError`。
+
+---
+
+## D5｜控件、光标、主次分级、动效与像素对齐规范
+
+1. **全站替换原生 `<select>`（解决图 5）**：封装统一 Radix UI `Select` / `Combobox` 组件，严格跟随当前皮肤 Token、支持键盘上下导航与输入筛选，下拉选项强制 `cursor: pointer`，悬停高亮对比度清晰。
+2. **全站语义光标契约**：
+   - 可点击按钮 / Tab / 下拉选项 / 链接项：`cursor: pointer`；
+   - 禁用控件：`cursor: not-allowed`；
+   - 分割线横向/纵向缩放：`cursor: col-resize` / `cursor: row-resize`；
+   - 时间轴出入点把手 / 浮窗左右边缩放：`cursor: ew-resize`；
+   - 浮窗标题栏 / 面板 Tab 拖拽：`cursor: grab` / 拖拽中 `cursor: grabbing`；
+   - Scrubby Slider 数值标签：`cursor: ew-resize`；
+   - 文本输入 / 可编辑字幕单元格 / 时间码直输：`cursor: text`。
+3. **按钮主次分级（解决图 4）与图 1~3 现存瑕疵清零**：
+   - 任何单条工具栏/操作区 **最多只允许 1 个实底 Primary 主按钮**；高频主动作归组用 Secondary，低频/不可逆动作（如「回滚优化」「删除」）收拢至分隔线后或折叠菜单（More `···`），危险操作明确 `Danger` 轮廓。
+   - **轻量总结输入行（图 3）**：标签简化为 `链接 / BV号`，placeholder 改为 `"粘贴 B站链接 / BV号，回车解析"`（零重复），右侧「解析」「选本地字幕…」与输入框统一 `32px` 高度并底边齐平。
+   - **任务中心文案与按钮清理（图 1/2）**：所有任务状态全中文化（`succeeded` → `已完成`，`running` → `进行中`，`queued` → `排队中`，`failed` → `失败`，`canceled` → `已取消`）；进度 100% 且终态时展示耗时/产物摘要而非「优化中 108/108」；「跑一个演示任务」仅在 `--dev` 或设置开启「开发者调试入口」时出现，默认生产界面移除。
+4. **动效预算**：
+   - 工作区切换、折叠面板、Popover、浮窗出现采用 `120–160ms` `cubic-bezier(0.16, 1, 0.3, 1)` 轻位移（4–6px）+ 透明度渐变；
+   - 播放控制、帧步进、时间线拖动、Scrubby 调参、右键菜单展开保持 `0ms` 即时响应；
+   - 全局监听 `prefers-reduced-motion: reduce`，同时设置页提供「减弱动效」手动开关。
+5. **全矢量像素对齐与 Per-Monitor DPI v2**：
+   - 统一封装 `lucide-react` / Phosphor 风格 SVG 组件（MIT），严格整数 `viewBox`、`1.5px` 线宽、奇数像素线做 `+0.5` 半像素偏移对齐；
+   - Electron 原生内置 Per-Monitor DPI v2，所有自定义 Canvas（时间轴、波形图、安全区辅助线、进度色条）实时监听 `window.devicePixelRatio` 跨屏变化并重算物理像素缓冲。
+
+---
+
+## D6｜副屏全屏净画预览（Clean Feed）
+
+- 主进程通过 `screen.getAllDisplays()` 枚举所有显示器并实时响应 `display-added` / `display-removed` / `display-metrics-changed`。
+- 切片台与字幕台播放器工具栏提供「副屏净画输出」下拉按钮（可指定副屏 2 / 3 或单屏下退化为 F11 全屏），启动一个无边框、置顶可选、纯视频+字幕+可选安全区遮罩的 **Clean Feed 独立 Electron 窗口**（隐藏一切 UI 铬条）。
+- 主窗与 Clean Feed 窗口通过主进程高频状态广播同步播放状态、毫秒级 `currentTime`、字幕样式叠加与安全区开关，延迟控制在 ≤ 1 帧以内。
+
+---
+
+## D7｜Windows 键鼠生态、强右键、拖拽与三大快捷键方案（Q12）
+
+1. **Keymap 引擎与三大方案切换**：
+   - 默认启用 **`Premiere Pro` 方案**，内置一键切换 **`DaVinci Resolve`** 与 **`剪映（CapCut）`** 方案。
+   - 支持单条命令双击重绑组合键、同上下文冲突标红预警、JSON 配置文件导出/导入与一键还原方案默认。
+   - **焦点隔离铁律**：当焦点位于 `<input>`、`<textarea>`、`[contenteditable]` 或字幕文本内联编辑态时，自动屏蔽单字母快捷键（`Space`、`J`、`K`、`L`、`I`、`O`、`C`、`S`），仅放行 `Ctrl`/`Alt`/`Esc`/`F1~F12` 等系统组合键。
+2. **全站强上下文右键菜单（Radix ContextMenu，遵循 Win11 菜单动效与快捷键提示）**：
+   - **素材库**：打开所在工作区（字幕/总结/切片）、在资源管理器中显示、复制绝对路径、用系统默认播放器打开、生成/清理代理预览、归档、删除；
+   - **字幕行**：在此行分割、与下一行合并、上/下插入字幕、设为主播/重点标记、AI 单句优化、删除（支持 `Ctrl+点击` 多选与 `Shift+点击` 连选批量右键）；
+   - **时间轴与片段**：在播放头分割、设入点/出点、吸附当前句边界、删除片段、导出此片段、在资源管理器中定位源文件；
+   - **任务中心 / 导出队列**：重试、软解重试、暂停/继续、取消、打开输出目录、复制错误详情。
+3. **原生资源管理器拖拽直入（`webUtils.getPathForFile`）**：
+   - 支持直接从 Windows 资源管理器拖入单个/多个视频、音频文件或整个文件夹到「素材库」「新建采集」「合并导出队列」「切片台媒体箱」；拖入 `.srt`/`.vtt`/`.ass` 字幕文件至「字幕台」或「总结台（轻量总结）」直接载入解析。
+4. **全局命令面板与 Scrubby Sliders**：
+   - `Ctrl+Shift+P` 呼出命令面板，模糊搜索全部操作、工作区、已入库项目与布局预设；
+   - 所有数字输入/滑块参数支持按住标签左右拖拽调参（`Shift` 10× 粗调、`Alt` 0.1× 精调、双击恢复默认）。
+
+---
+
+## D8｜专业时间轴、底栏进度、缓存色条与系统级通知
+
+1. **可缩放 NLE 级单轨波形时间轴**：
+   - 顶层缩略全景导航条（Minimap）支持直接拖选可视窗口；
+   - `Alt+滚轮` 以鼠标指针所在时间点为锚点无极放大/缩小（从整片全览缩放到毫秒级帧刻度，最高 1 帧 ≈ 6px）；`Ctrl+滚轮` 横向平移；`Shift+Z` 一键适配全片；
+   - 顶部 **4px 缓存状态色条（Cache Bar）**：未缓存（灰）/ 代理或波形计算中（琥珀流动）/ 代理与波形双就绪（绿）/ 损坏或失败（红），让用户一眼看清就绪分段；
+   - 支持 `J/K/L` 倍速倒放/暂停/快进（连续按 `L`/`J` 切 `1x/2x/4x`）、`I/O` 设出入点、左上角时间码支持鼠标点击直接键入 `HH:MM:SS:FF` 或毫秒跳转、独立磁吸开关（`S`/`N`）。
+2. **底栏轻量进度与硬件状态条**：
+   - 常驻 **实时进度条**（进行中显示活跃任务数、当前步骤、百分比、渲染/转录倍率如 `3.2x` 与剩余时间 ETA）；
+   - 常驻 **异构硬件引擎徽章**：显示当前探测到的编码器与加速状态（`NVENC` / `AMF` / `QSV` / `CPU` + `CUDA 就绪/未装`），点击可快速打开硬件诊断/配置弹窗；
+   - 常驻 **磁盘剩余空间**（点击刷新或定位素材根目录）。
+3. **任务完成/失败三层提示机制 + 防睡眠**：
+   - 主进程联动 Windows `setProgressBar(progress, { mode })`（正常绿、暂停黄、失败红、无任务清除）；
+   - 窗口不在前台且关键长任务（转录/总结/批量导出）完成或失败时：触发 `win.flashFrame(true)`、发送 **Windows 原生 Toast 通知**（点击通知直接激活主窗并定位到对应项目/任务）、并播放可配置的**轻量化原生提示音**（提供「全部开启 / 仅后台时提醒 / 静音」三档设置）。
+   - 任意转录/下载/导出队列活跃时自动持有一个 `powerSaveBlocker.start('prevent-app-suspension')` 阻止系统休眠，队列清空立即释放。
+
+---
+
+## D9｜可视化历史栈 + 崩溃一键恢复 + 导出队列与软解降级（Q9）
+
+1. **Command Pattern 可视化历史记录栈**：
+   - 统一抽象 `UndoableCommand`（`id`, `scope`: `subtitle | clip | merge`, `label`, `timestamp`, `undo()`, `redo()`）。
+   - 支持最近 **100 步**持久化至当前项目工作区缓存；打开「历史记录」面板可直接看到每步中文动作名称、时间差与变更摘要，**点击任意历史节点非破坏性跨步回退/前进**（若此时新执行操作，则优雅截断其后的重做分支）。
+2. **无感增量自动保存与崩溃一键恢复**：
+   - 前端编辑防抖 2s + 最长每 10s 将活动项目 ID、未保存字幕/切片/合并草稿、播放头时间码、Dockview 布局与未完成队列指针，通过 Named Pipe 原子写入 `~/.video-workbench/recovery/session-recovery.json`（`.tmp` + `os.replace`）。
+   - 正常关闭窗口时清除 `dirty` 标志；若检测到上次为异常退出（`dirty === true`），结合后端 `core/recovery.py` 修复结果，启动首屏弹出清晰恢复卡，支持 **「一键恢复上次全部现场」** 或 **「丢弃草稿全新进入」**。
+3. **独立导出队列与硬件编码一键软解降级**：
+   - 导出切片与合并任务统一进入后台有序队列（受 `heavy_concurrency` 护栏控制），支持单个暂停、恢复、优先级重排、取消、清除已完成。
+   - **空间前置硬预检**：入队前按源片码率 × 时长估算输出体积，要求目标盘可用空间 ≥ `估算体积 × 1.5`，不足则拦截并标红提示具体缺少空间数与更换输出目录入口。
+   - **FFmpeg 失败精准归因与一键软解降级**：后端解析 FFmpeg stderr，映射为结构化原因：
+     - `HWENC_SESSION_LIMIT`（N 卡 NVENC 并发会话超限）
+     - `HWENC_DRIVER_UNSUPPORTED`（驱动版本过旧或不支持当前色彩/分辨率）
+     - `HWENC_OOM`（显存不足）
+     - `DISK_FULL`（写入过程磁盘已满）
+     - `UNSUPPORTED_FORMAT` / `FFMPEG_UNKNOWN`
+   - 对所有 `HWENC_*` 错误，队列行直接提供两个高可见按钮：**「改用 CPU 软解（libx264）重试此项」** 与 **「后续全部降级软解」**，点击后即刻绕过硬编（等价注入 `force_software=True`）重跑任务，无需用户去设置页改全局配置或重建切片。
+
+---
+
+## D10｜双轨平滑迁移策略（Q8）
+
+1. 全项目按 **`M0 → M1 → M2 → M3 → M4 → M5 → M6`** 七个独立里程碑严格串行推进。
+2. 新桌面壳代码全部置于 `repo/desktop/`（独立的 Electron + Vite + React + TS 工程），**在 `M0~M5` 期间不删除现有 `video_workbench/desktop.py` 与 `video_workbench/web/`**，保证任意时刻旧版可立即启动与打包。
+3. `M6` 完成全部业务页面、双轨打包整合（`electron-builder` + PyInstaller sidecar）及全量真窗/离线验收后，再切换默认交付入口并按退役清单归档旧前端资源。
