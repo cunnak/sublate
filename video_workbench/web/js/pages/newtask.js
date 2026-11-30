@@ -60,8 +60,14 @@
   // 所以刷新区一律先认这里的引用，再退回 id。
   var refs = { modeField: null, modeEditor: null, mergeCard: null, resultBox: null, outDirInput: null, outDirReset: null };
   var preflightTimer = null;
+  // 从任务中心「去确认合并」跳过来时带的待合并项 id；只在本次挂载内生效一次。
+  var pendingFocusId = "";
+  var pendingFocusDone = false;
 
-  function render() {
+  function render(ctx) {
+    var routeParams = (ctx && ctx.params) || {};
+    pendingFocusId = String(routeParams.focusPending || "");
+    pendingFocusDone = false;
     var page = ui.h("section", { class: "page" });
     page.appendChild(
       ui.h("div", { class: "page__head" }, [
@@ -252,6 +258,8 @@
     state.mergePreflight = null;
     state.mergePreflightBusy = false;
     state.mergePreflightError = "";
+    pendingFocusId = "";
+    pendingFocusDone = false;
     refs.modeField = refs.modeEditor = refs.mergeCard = refs.resultBox = refs.outDirInput = refs.outDirReset = null;
   }
 
@@ -336,16 +344,25 @@
     var items = (data && (data.items || data.pending)) || [];
     state.pendingMerges = items;
     if (!items.length) return;
-    var first = items[0] || {};
-    var pid = String(first.id || "");
+    var target = null;
+    if (pendingFocusId) {
+      for (var i = 0; i < items.length; i++) {
+        if (String((items[i] && items[i].id) || "") === pendingFocusId) {
+          target = items[i];
+          break;
+        }
+      }
+    }
+    if (!target) target = items[0] || {};
+    var pid = String(target.id || "");
     if (!pid || pid === state.mergePendingId) return;
     state.mergePendingId = pid;
-    state.mergeSegments = (first.segments || []).map(function (seg) {
+    state.mergeSegments = (target.segments || []).map(function (seg) {
       return { path: String(seg.path || ""), title: String(seg.title || seg.path || "") };
     }).filter(function (seg) { return seg.path; });
-    state.mergeMode = first.mode ? String(first.mode) : "auto";
-    if (first.out_dir && !state.outDir) {
-      state.outDir = String(first.out_dir);
+    state.mergeMode = target.mode ? String(target.mode) : "auto";
+    if (target.out_dir && !state.outDir) {
+      state.outDir = String(target.out_dir);
       paintOutDir();
     }
     if (state.mergeSegments.length >= 2) {
@@ -958,6 +975,9 @@
   function paintMergeCard() {
     var host = refs.mergeCard || document.getElementById("newtask-merge-card");
     if (!host) return;
+    // 预检结果回来会重画整张卡；先把"正亮着"的状态记下来，重画后再补回去，
+    // 否则从任务中心跳过来时那一下描边会被第二次 paint 吃掉。
+    var keepFocus = !!(pendingFocusId && host.querySelector(".card.nt-merge__focus"));
     host.textContent = "";
     var step1 = state.steps[0];
     var isMerge = !!(step1 && step1.module === "merge.run");
@@ -1080,6 +1100,36 @@
       head,
       ui.h("div", { class: "card__body col", style: "gap:12px" }, bodyChildren)
     ]));
+    if (pendingFocusId && (!pendingFocusDone || keepFocus)) {
+      pendingFocusDone = true;
+      focusMergeCard(pendingFocusId);
+    }
+  }
+
+  // 任务中心「去确认合并」的落点：滚到待合并卡片并聚焦，短暂描边提示。
+  // 只认已渲染的卡片；没渲染就不抢动作，等下一次 paintMergeCard 再试。
+  function focusMergeCard(pendingId) {
+    var host = refs.mergeCard || document.getElementById("newtask-merge-card");
+    if (!host) return false;
+    var card = host.querySelector(".card");
+    if (!card) return false;
+    try {
+      card.scrollIntoView({ behavior: "smooth", block: "center" });
+    } catch (_err) {
+      try { card.scrollIntoView(); } catch (_err2) { /* 老 WebView 不支持就只聚焦 */ }
+    }
+    card.setAttribute("tabindex", "-1");
+    try {
+      card.focus({ preventScroll: true });
+    } catch (_err3) {
+      try { card.focus(); } catch (_err4) { /* 容器不可聚焦时保留高亮提示 */ }
+    }
+    card.classList.add("nt-merge__focus");
+    setTimeout(function () {
+      card.classList.remove("nt-merge__focus");
+    }, 1600);
+    if (pendingId) card.setAttribute("data-focus-pending", String(pendingId));
+    return true;
   }
 
   function confirmMerge() {

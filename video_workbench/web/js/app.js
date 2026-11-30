@@ -211,23 +211,37 @@
   var MERGE_KEEP = ["target_title", "batch_total", "type", "payload", "result", "project_id"];
 
   function mergeJob(incoming) {
-    if (!incoming || !incoming.id) return;
+    if (!incoming || !incoming.id) return null;
     var found = false;
+    var result = null;
+    // 快照保护：父任务的 job.updated 才带 result；子任务的扁平心跳不带。
+    // 直接 Object.assign 会把旧 result 抹成 undefined，折叠栏的步骤快照当场消失。
+    var hasResult = !!(incoming.result && typeof incoming.result === "object");
     state.jobs = (state.jobs || []).map(function (job) {
       if (job.id === incoming.id) {
         found = true;
         var merged = Object.assign({}, job, incoming);
+        if (hasResult) {
+          merged.result = incoming.result;
+        } else if (job.result !== undefined && job.result !== null) {
+          merged.result = job.result;
+        }
         for (var i = 0; i < MERGE_KEEP.length; i++) {
           var key = MERGE_KEEP[i];
           var next = incoming[key];
           var lost = next === undefined || next === null || next === "";
           if (lost && job[key] !== undefined && job[key] !== null && job[key] !== "") merged[key] = job[key];
         }
+        result = merged;
         return merged;
       }
       return job;
     });
-    if (!found) state.jobs.unshift(incoming);
+    if (!found) {
+      state.jobs.unshift(incoming);
+      result = incoming;
+    }
+    return result;
   }
 
   // 任务的类型列在数据库里叫 type（wb_job.type）；早期代码按 kind 读，永远拿到空串，
@@ -258,6 +272,7 @@
     "clip.deliver": "交付剪辑",
     "video.export": "视频导出",
     "merge.run": "合并片段",
+    "pipeline.run": "自动化",
     "model.download": "模型下载",
     "cuda.install": "安装 CUDA",
     "transcribe.cuda.install": "安装 CUDA",
@@ -306,6 +321,8 @@
   // transcribe.cuda.install 必须先于 transcribe 前缀落到「系统」。
   function jobBucket(job) {
     var kind = jobKind(job);
+    // D7-7A-2：自动化父任务不是业务子任务，底栏 8 类与单项 Chip 都不许把它算进去。
+    if (kind === "pipeline.run") return null;
     if (!kind) return null;
     if (kind === "subtitle.export") return "export";
     if (kind === "model.download") return "system";
@@ -346,12 +363,65 @@
     return jobKind(job) === "download.batch" && batchTotalOf(job) === 1;
   }
 
+  // 「全部」视图的折叠去重：双通道缺一不可。
+  // ① 父任务快照里的 child_job_ids；② 任意任务 payload.pipeline_id 指回现存父任务。
+  // 只认 ① 时，单步重试产生的新 job_id 在父快照更新前会漏成孤立卡片；
+  // 只认 ② 时，历史父快照没带 payload 的子任务会漏。两条合起来才闭合。
+  function collectFoldedChildIds(allJobs) {
+    var folded = {};
+    var jobs = allJobs || [];
+    var pipelines = {};
+    jobs.forEach(function (job) {
+      if (!job || !job.id || jobKind(job) !== "pipeline.run") return;
+      pipelines[String(job.id)] = true;
+      var ids = job.result && Array.isArray(job.result.child_job_ids) ? job.result.child_job_ids : [];
+      ids.forEach(function (id) {
+        if (id !== undefined && id !== null && String(id)) folded[String(id)] = true;
+      });
+    });
+    jobs.forEach(function (job) {
+      if (!job || !job.id || !job.payload || !job.payload.pipeline_id) return;
+      if (pipelines[String(job.payload.pipeline_id)]) folded[String(job.id)] = true;
+    });
+    return folded;
+  }
+
+  // 子任务事件没有 payload 时（扁平心跳），从父快照的 child_job_ids 反查它属于哪条流水线。
+  function findPipelineParentId(allJobs, childId) {
+    var id = String(childId || "");
+    if (!id) return "";
+    var jobs = allJobs || [];
+    var child = null;
+    for (var i = 0; i < jobs.length; i++) {
+      if (jobs[i] && String(jobs[i].id) === id) {
+        child = jobs[i];
+        break;
+      }
+    }
+    var direct = child && child.payload && child.payload.pipeline_id ? String(child.payload.pipeline_id) : "";
+    if (direct) {
+      for (var j = 0; j < jobs.length; j++) {
+        if (jobs[j] && String(jobs[j].id) === direct && jobKind(jobs[j]) === "pipeline.run") return direct;
+      }
+    }
+    for (var k = 0; k < jobs.length; k++) {
+      var parent = jobs[k];
+      if (!parent || jobKind(parent) !== "pipeline.run") continue;
+      var ids = parent.result && Array.isArray(parent.result.child_job_ids) ? parent.result.child_job_ids : [];
+      if (ids.indexOf(id) >= 0) return String(parent.id);
+    }
+    return "";
+  }
+
   // 给测试留的纯函数 seams：状态条的两个坑（type/kind、先合并再统计）都在这里，
   // 直接对着数据断言比在 jsdom 里跟 mock 的模拟任务抢时序可靠得多。
   WB._jobBucket = jobBucket;
+  WB._collectFoldedChildIds = collectFoldedChildIds;
   WB._batchTotalOf = batchTotalOf;
   WB._isHiddenSingleBatch = isHiddenSingleBatch;
   WB._categoryLabel = categoryLabel;
+  // 摘要文案是纯函数，留个只读 seam 供回归探针直接覆盖全部分支。
+  WB._pipelineSummaryText = pipelineSummaryText;
   WB._countJobs = function (rows) {
     var counts = { download: 0, transcribe: 0, subtitle: 0, summary: 0, clip: 0, export: 0, merge: 0, system: 0 };
     (rows || []).forEach(function (job) {
@@ -400,14 +470,22 @@
   var listHost = null;
   var chipRefs = {};
   var activeCategory = "all";
+  // 折叠状态记忆（D8-8A）：键是父任务 job.id，默认收起；弹窗重开时重置。
+  var expandedPipelines = {};
+  // 步骤里的「去确认合并」要先关掉任务中心；dialog 由 openJobsModal 持有。
+  var jobsDialog = null;
 
   /** 分类计数就地写进 Chips：只改文本和选中态，不重建按钮，点击态才不闪。 */
-  function updateCategoryChips(allJobs) {
-    var counts = { all: allJobs.length };
+  function updateCategoryChips(allJobs, foldedIds) {
+    var folded = foldedIds || collectFoldedChildIds(allJobs);
+    // D7-C1：「全部」角标 = 顶层实际渲染的卡片数（折叠的子任务不重复计数），
+    // 8 个单项分类仍按 jobBucket 平铺子任务数计。
+    var counts = { all: 0 };
     JOB_CATEGORIES.forEach(function (cat) {
       if (cat.key !== "all") counts[cat.key] = 0;
     });
     allJobs.forEach(function (job) {
+      if (!folded[String(job.id)]) counts.all += 1;
       var key = jobBucket(job);
       if (key && counts[key] !== undefined) counts[key] += 1;
     });
@@ -421,6 +499,8 @@
 
   function openJobsModal() {
     var rows = {};
+    expandedPipelines = {};
+    jobsDialog = null;
     var body = ui.h("div", { class: "col jobs-modal", style: "gap:12px" });
     var chipsBar = ui.h("div", { class: "lib-chips jobs-chips" });
     listHost = ui.h("div", { class: "col jobs-list", style: "gap:10px" });
@@ -464,6 +544,7 @@
         ui.h("button", { class: "btn btn--primary", text: "关闭", onclick: function () { dialog.close(); } })
       ]
     });
+    jobsDialog = dialog;
     paintJobs(body, rows);
 
     // 弹窗关掉就把订阅摘掉，否则每次开窗都留一个往已卸载节点里写的回调
@@ -498,6 +579,23 @@
     refs.title.title = displayTitle;
     refs.percent.textContent = percent + "%";
     refs.bar.style.width = percent + "%";
+    refs.job = job;
+    if (kind === "pipeline.run") {
+      paintPipelineBadge(refs, job);
+      paintPipelineAction(refs, job);
+      var summaryText = pipelineSummaryText(job);
+      refs.stage.textContent = summaryText;
+      refs.stage.title = summaryText;
+      if (refs.toggle) {
+        var stats = pipelineStats(job.result);
+        var open = !!expandedPipelines[job.id];
+        refs.toggle.textContent = (open ? "收起步骤" : "展开步骤") + " (" + stats.done + "/" + stats.total + ")";
+        refs.toggle.setAttribute("aria-expanded", open ? "true" : "false");
+        if (refs.drawer) refs.drawer.hidden = !open;
+        if (open) syncPipelineDrawer(refs, job);
+      }
+      return;
+    }
     var failedState = job.status === "failed" || job.status === "canceled";
     var errText = failedState && job.error_message ? String(job.error_message) : "";
     var stageText = errText || job.stage || job.message || "";
@@ -507,20 +605,158 @@
     refs.pill.className = ("pill " + ui.statusClass(job.status)).trim();
     refs.pill.textContent = ui.statusText(job.status);
     var running = job.status === "running" || job.status === "queued";
+    refs.act.hidden = false;
     refs.act.textContent = running ? "取消" : "重试";
     refs.act.setAttribute("data-act", running ? "cancel" : "retry");
-    refs.job = job;
+  }
+
+  function paintPipelineBadge(refs, job) {
+    if (job.status === "running" && job.result && job.result.waiting_merge) {
+      refs.pill.className = "pill pill--warn";
+      refs.pill.textContent = "待确认合并";
+      return;
+    }
+    if (job.status === "failed" && job.result && job.result.partial_ok) {
+      refs.pill.className = "pill pill--warn";
+      refs.pill.textContent = "部分完成";
+      return;
+    }
+    if (job.status === "succeeded") {
+      refs.pill.className = "pill pill--acid";
+      refs.pill.textContent = "完成";
+      return;
+    }
+    refs.pill.className = ("pill " + ui.statusClass(job.status)).trim();
+    refs.pill.textContent = ui.statusText(job.status);
+  }
+
+  function paintPipelineAction(refs, job) {
+    var act = refs.act;
+    if (!act) return;
+    if (job.status === "running" || job.status === "queued") {
+      act.hidden = false;
+      act.textContent = "取消";
+      act.setAttribute("data-act", "cancel");
+      return;
+    }
+    if (job.status === "failed" || job.status === "canceled") {
+      act.hidden = false;
+      act.textContent = "从失败处续跑";
+      act.setAttribute("data-act", "retry");
+      return;
+    }
+    act.hidden = true;
+  }
+
+  function pipelineStepsOf(result) {
+    var steps = [];
+    var groups = result && Array.isArray(result.groups) ? result.groups : [];
+    groups.forEach(function (group) {
+      var list = group && Array.isArray(group.steps) ? group.steps : [];
+      list.forEach(function (step) {
+        if (step) steps.push(step);
+      });
+    });
+    return steps;
+  }
+
+  function pipelineStats(result) {
+    var steps = pipelineStepsOf(result);
+    var done = 0;
+    var failed = 0;
+    var running = null;
+    steps.forEach(function (step) {
+      var status = String(step.status || "pending");
+      if (status === "succeeded" || status === "skipped") done += 1;
+      else if (status === "failed" || status === "canceled") failed += 1;
+      else if (status === "running" && !running) running = step;
+    });
+    return { total: steps.length, done: done, failed: failed, running: running };
+  }
+
+  function pipelineIsMultiVideo(job) {
+    if (!job) return false;
+    if (Number(job.batch_total) > 1) return true;
+    var payload = job.payload || {};
+    if (Array.isArray(payload.project_ids) && payload.project_ids.length > 1) return true;
+    var groups = (job.result && Array.isArray(job.result.groups)) ? job.result.groups : [];
+    var perProject = 0;
+    groups.forEach(function (group) {
+      var key = String((group && group.group_key) || "");
+      if (key.indexOf("pj_") === 0) perProject += 1;
+    });
+    return perProject > 1;
+  }
+
+  function pipelineSucceededCount(result, fallback) {
+    var raw = result && result.summary ? result.summary.succeeded : undefined;
+    if (raw === undefined || raw === null || raw === "") return fallback;
+    var value = Number(raw);
+    return isNaN(value) ? fallback : value;
+  }
+
+  function pipelineFailedCount(result, fallback) {
+    var raw = result && result.summary ? result.summary.failed : undefined;
+    if (raw === undefined || raw === null || raw === "") return fallback;
+    var value = Number(raw);
+    return isNaN(value) ? fallback : value;
+  }
+
+  function firstFailedStep(result) {
+    var steps = pipelineStepsOf(result);
+    for (var i = 0; i < steps.length; i++) {
+      if (String(steps[i].status || "") === "failed") return steps[i];
+    }
+    return null;
+  }
+
+  function pipelineSummaryText(job) {
+    var result = job.result || {};
+    var stats = pipelineStats(result);
+    var total = stats.total || Number(result.summary && result.summary.total) || 0;
+    if (result.waiting_merge) return "待确认合并 · 点击展开处理";
+    if (stats.running) {
+      var pct = Math.round((Number(stats.running.progress) || 0) * 100);
+      if (pipelineIsMultiVideo(job)) {
+        return "进行中 · 已完成 " + stats.done + "/" + total + " 步";
+      }
+      var runningLabel = stats.running.label || jobTypeLabel(stats.running.module) || "执行中";
+      var index = Number(stats.running.step_index) || 0;
+      var stepTotal = Number(stats.running.step_total) || 0;
+      if (index > 0 && stepTotal > 0) {
+        return "第 " + index + "/" + stepTotal + " 步 · " + runningLabel + " " + pct + "%";
+      }
+      if (total === 1) return runningLabel + " " + pct + "%";
+      return "第 " + Math.min(stats.done + 1, total || 1) + "/" + (total || 1) + " 步 · " + runningLabel + " " + pct + "%";
+    }
+    if (job.status === "succeeded") return "已完成 " + total + "/" + total + " 步";
+    if (job.status === "failed" && result.partial_ok) {
+      var succeeded = pipelineSucceededCount(result, stats.done);
+      var failed = pipelineFailedCount(result, stats.failed);
+      return "已完成 " + succeeded + "/" + total + " 步，" + Math.max(failed, 1) + " 步失败";
+    }
+    if (job.status === "failed") {
+      var failedStep = firstFailedStep(result);
+      var reason = (failedStep && failedStep.error_message) || job.error_message || (failedStep && failedStep.stage) || "";
+      if (reason) return String(reason);
+    }
+    if (job.status === "canceled") {
+      return "已取消（已完成 " + pipelineSucceededCount(result, stats.done) + "/" + total + " 步）";
+    }
+    if (job.status === "queued") return "排队中 · 共 " + total + " 步";
+    return job.stage || "自动化任务";
   }
 
 
   function jobRow(job, repaint) {
     var refs = {};
+    var isPipeline = jobKind(job) === "pipeline.run";
     var typeBadge = ui.h("span", { class: "pill jobs-row__type" });
     var title = ui.h("span", { class: "jobs-row__title truncate" });
     var pill = ui.statusPill(job.status);
     var percent = ui.h("span", { class: "mono muted" });
     var bar = ui.h("div", { class: "progress__bar" });
-    var stage = ui.h("span", { class: "muted truncate" });
+    var stage = ui.h("span", { class: isPipeline ? "muted truncate jobs-pipe__meta" : "muted truncate" });
     var act = ui.h("button", { class: "btn btn--ghost", text: "取消" });
     act.addEventListener("click", function () {
       var current = refs.job || job;
@@ -532,19 +768,47 @@
           ui.toast((err && err.message) || (running ? "取消失败" : "重试失败"), "error");
         });
     });
+    var bodyChildren = [
+      ui.h("div", { class: "row", style: "justify-content:space-between" }, [
+        ui.h("div", { class: "row jobs-row__head" }, [typeBadge, title, pill]),
+        percent
+      ]),
+      ui.h("div", { class: "progress" }, [bar])
+    ];
+    var toggle = null;
+    var drawer = null;
+    if (isPipeline) {
+      toggle = ui.h("button", {
+        class: "btn btn--ghost jobs-pipe__toggle",
+        type: "button",
+        text: "展开步骤 (0/0)",
+        "aria-expanded": "false"
+      });
+      drawer = ui.h("div", { class: "jobs-pipe__drawer" });
+      drawer.hidden = !expandedPipelines[job.id];
+      toggle.addEventListener("click", function () {
+        var current = refs.job || job;
+        var open = !expandedPipelines[current.id];
+        expandedPipelines[current.id] = open;
+        if (refs.drawer) refs.drawer.hidden = !open;
+        fillJobRow(refs, current);
+      });
+      bodyChildren.push(
+        ui.h("div", { class: "row jobs-pipe__controls", style: "justify-content:space-between;gap:12px" }, [
+          stage,
+          ui.h("div", { class: "row", style: "gap:8px;align-items:center;flex:none" }, [toggle, act])
+        ])
+      );
+      bodyChildren.push(drawer);
+    } else {
+      bodyChildren.push(ui.h("div", { class: "row", style: "justify-content:space-between" }, [stage, act]));
+    }
     var row = ui.h("div", {
       class: "card",
       style: "background:transparent",
       dataset: { jobId: String(job.id || "") }
     }, [
-      ui.h("div", { class: "card__body col", style: "gap:8px" }, [
-        ui.h("div", { class: "row", style: "justify-content:space-between" }, [
-          ui.h("div", { class: "row jobs-row__head" }, [typeBadge, title, pill]),
-          percent
-        ]),
-        ui.h("div", { class: "progress" }, [bar]),
-        ui.h("div", { class: "row", style: "justify-content:space-between" }, [stage, act])
-      ])
+      ui.h("div", { class: "card__body col", style: "gap:8px" }, bodyChildren)
     ]);
     refs.row = row;
     refs.type = typeBadge;
@@ -554,8 +818,217 @@
     refs.bar = bar;
     refs.stage = stage;
     refs.act = act;
+    refs.toggle = toggle;
+    refs.drawer = drawer;
+    refs.repaint = repaint;
+    refs.stepRefsByKey = {};
+    refs.pipelineSignature = null;
+    refs.pipelineGroups = [];
     fillJobRow(refs, job);
     return refs;
+  }
+
+  // ------------------------------------------------------ 自动化父任务折叠栏
+
+  // 步骤状态 → 文案/语义色（规格表逐字：待执行 / 已跳过 / 待确认合并 / 进行中 / 完成 / 失败 / 已取消）。
+  var PIPELINE_STEP_STATUS = {
+    pending: { text: "待执行", cls: "" },
+    queued: { text: "排队中", cls: "" },
+    skipped: { text: "已跳过", cls: "" },
+    waiting_merge: { text: "待确认合并", cls: "pill--warn" },
+    running: { text: "进行中", cls: "pill--acid" },
+    succeeded: { text: "完成", cls: "pill--acid" },
+    failed: { text: "失败", cls: "pill--ember" },
+    canceled: { text: "已取消", cls: "" }
+  };
+
+  function pipelineStepKey(step) {
+    var key = String((step && step.step_key) || "");
+    if (key) return key;
+    return String((step && (step.module || step.label)) || "step");
+  }
+
+  function makePipelineStepRef(refs, step) {
+    var el = ui.h("div", { class: "jobs-pipe__step", dataset: { stepKey: pipelineStepKey(step) } });
+    var label = ui.h("span", { class: "jobs-pipe__step-name truncate" });
+    var pill = ui.h("span", { class: "pill" });
+    var pct = ui.h("span", { class: "mono muted jobs-pipe__step-pct" });
+    var action = ui.h("button", { class: "btn btn--ghost jobs-pipe__step-action", type: "button" });
+    action.hidden = true;
+    var main = ui.h("div", { class: "row jobs-pipe__step-row" }, [label, pill, pct, action]);
+    var bar = ui.h("div", { class: "jobs-pipe__step-bar" }, [ui.h("div", { class: "jobs-pipe__step-bar-fill" })]);
+    var note = ui.h("span", { class: "muted truncate jobs-pipe__step-note" });
+    var stepRef = {
+      el: el,
+      label: label,
+      pill: pill,
+      pct: pct,
+      bar: bar,
+      barFill: bar.firstChild,
+      note: note,
+      action: action,
+      step: null
+    };
+    action.addEventListener("click", function () {
+      handlePipelineStepAction(stepRef, refs);
+    });
+    el.appendChild(main);
+    el.appendChild(bar);
+    el.appendChild(note);
+    return stepRef;
+  }
+
+  function handlePipelineStepAction(stepRef, parentRefs) {
+    var step = stepRef.step || {};
+    var status = String(step.status || "pending");
+    if (status === "waiting_merge") {
+      var parent = parentRefs.job || {};
+      var pendingId = (parent.result && parent.result.pending_merge_id) || "1";
+      if (jobsDialog) jobsDialog.close();
+      WB.router.go("newtask", { focusPending: pendingId });
+      return;
+    }
+    if (!step.job_id) return;
+    var method = (status === "running" || status === "queued") ? "job.cancel" : "job.retry";
+    WB.rpc(method, { id: step.job_id }, { silent: true })
+      .then(function () {
+        if (parentRefs.repaint) parentRefs.repaint();
+      })
+      .catch(function (err) {
+        ui.toast((err && err.message) || (method === "job.cancel" ? "取消失败" : "重试失败"), "error");
+      });
+  }
+
+  function paintStepAction(stepRef, step) {
+    var btn = stepRef.action;
+    var status = String(step.status || "pending");
+    var hasJob = !!step.job_id;
+    if (status === "waiting_merge") {
+      btn.hidden = false;
+      btn.textContent = "去确认合并";
+      btn.title = "关闭任务中心并定位到待合并清单";
+      btn.setAttribute("data-act", "merge");
+      return;
+    }
+    if ((status === "running" || status === "queued") && hasJob) {
+      btn.hidden = false;
+      btn.textContent = "取消";
+      btn.title = "取消这个步骤对应的子任务";
+      btn.setAttribute("data-act", "cancel");
+      return;
+    }
+    if ((status === "failed" || status === "canceled") && hasJob) {
+      btn.hidden = false;
+      btn.textContent = "重试单步";
+      btn.title = "仅重跑该单步，不自动续跑后续步骤";
+      btn.setAttribute("data-act", "retry-step");
+      return;
+    }
+    btn.hidden = true;
+  }
+
+  function paintPipelineStep(stepRef, step) {
+    stepRef.step = step;
+    var status = String(step.status || "pending");
+    stepRef.el.setAttribute("data-status", status);
+    var labelText = String(step.label || jobTypeLabel(step.module) || step.module || "步骤");
+    stepRef.label.textContent = labelText;
+    stepRef.label.title = labelText;
+    var meta = PIPELINE_STEP_STATUS[status] || { text: status || "待执行", cls: "" };
+    stepRef.pill.className = ("pill " + meta.cls).trim();
+    stepRef.pill.textContent = meta.text;
+    var pct = Math.round((Number(step.progress) || 0) * 100);
+    stepRef.pct.textContent = pct + "%";
+    stepRef.barFill.style.width = pct + "%";
+    var note = String(step.error_message || step.stage || "");
+    stepRef.note.textContent = note;
+    stepRef.note.title = note;
+    stepRef.note.hidden = !note;
+    paintStepAction(stepRef, step);
+  }
+
+  // 就地创建/复用步骤行：按 step_key 复用，只改进度、百分比、徽章与按钮，
+  // 不重建节点、不重置滚动位置 —— 3 秒对账或进度事件都不许把抽屉折回去。
+  function syncPipelineDrawer(refs, job) {
+    if (!refs.drawer) return;
+    var result = job.result || {};
+    var groups = Array.isArray(result.groups) ? result.groups : [];
+    var signature = groups.map(function (group) {
+      return String((group && group.group_key) || "");
+    }).join("|");
+    if (refs.pipelineSignature !== signature) {
+      refs.drawer.textContent = "";
+      refs.stepRefsByKey = {};
+      refs.pipelineGroups = [];
+      refs.pipelineSignature = signature;
+      if (!groups.length) {
+        refs.drawer.appendChild(ui.h("span", { class: "muted jobs-pipe__empty", text: "步骤快照尚未生成" }));
+        return;
+      }
+      var single = groups.length === 1;
+      groups.forEach(function (group) {
+        var groupRef = { key: String((group && group.group_key) || ""), head: null, stepHost: null };
+        if (single) {
+          groupRef.stepHost = refs.drawer;
+        } else {
+          var head = ui.h("div", { class: "jobs-pipe__group-head" }, [
+            ui.h("span", { class: "truncate", text: String((group && group.title) || groupRef.key || "") }),
+            ui.h("span", { class: "mono muted jobs-pipe__group-count" })
+          ]);
+          var stepHost = ui.h("div", { class: "col", style: "gap:2px" });
+          refs.drawer.appendChild(ui.h("div", { class: "jobs-pipe__group" }, [head, stepHost]));
+          groupRef.head = head;
+          groupRef.stepHost = stepHost;
+        }
+        refs.pipelineGroups.push(groupRef);
+      });
+    }
+    groups.forEach(function (group, index) {
+      var groupRef = refs.pipelineGroups[index];
+      if (!groupRef || !groupRef.stepHost) return;
+      var steps = Array.isArray(group.steps) ? group.steps : [];
+      if (groupRef.head) {
+        var done = 0;
+        steps.forEach(function (step) {
+          if (step && (step.status === "succeeded" || step.status === "skipped")) done += 1;
+        });
+        var countEl = groupRef.head.querySelector(".jobs-pipe__group-count");
+        if (countEl) countEl.textContent = done + "/" + steps.length;
+      }
+      steps.forEach(function (step) {
+        var key = pipelineStepKey(step);
+        var stepRef = refs.stepRefsByKey[key];
+        if (!stepRef) {
+          stepRef = makePipelineStepRef(refs, step);
+          refs.stepRefsByKey[key] = stepRef;
+        }
+        if (stepRef.el.parentNode !== groupRef.stepHost) groupRef.stepHost.appendChild(stepRef.el);
+        paintPipelineStep(stepRef, step);
+      });
+    });
+  }
+
+  function applyChildToPipeline(parentRefs, child) {
+    var parent = parentRefs.job;
+    if (!parent || !parent.result) return;
+    var groups = Array.isArray(parent.result.groups) ? parent.result.groups : [];
+    var hit = null;
+    groups.forEach(function (group) {
+      var steps = group && Array.isArray(group.steps) ? group.steps : [];
+      steps.forEach(function (step) {
+        if (!hit && String(step.job_id || "") === String(child.id || "")) hit = step;
+      });
+    });
+    if (!hit) return;
+    hit.status = child.status || hit.status;
+    if (typeof child.progress === "number") hit.progress = child.progress;
+    if (child.stage) hit.stage = child.stage;
+    if (String(child.status) === "failed") hit.error_message = child.error_message || hit.error_message || "";
+    syncPipelineDrawer(parentRefs, parent);
+    if (parentRefs.stage) {
+      parentRefs.stage.textContent = pipelineSummaryText(parent);
+      parentRefs.stage.title = parentRefs.stage.textContent;
+    }
   }
 
   /**
@@ -591,6 +1064,19 @@
       });
   }
 
+  // pipeline.run 在下载完成扩容时总进度会从 0.95 回落到 0.33：这是槽位
+  // 从 1 个变成 3 个后的正常重算，不能按旧的「进度大就是新」规则丢掉新快照。
+  function pipelineSnapshotOf(job) {
+    var result = job && job.result && typeof job.result === "object" ? job.result : {};
+    var summary = result.summary && typeof result.summary === "object" ? result.summary : {};
+    var groups = Array.isArray(result.groups) ? result.groups : [];
+    return {
+      total: Number(summary.total) || 0,
+      groupCount: groups.length,
+      waitingMerge: !!result.waiting_merge
+    };
+  }
+
   /**
    * 对账拿回来的是磁盘上的状态，可能比界面刚收到的进度**旧**半拍。
    * 两边都在跑时取进度大的那个，别让对账把进度条往回拽。
@@ -603,6 +1089,17 @@
     return list.map(function (job) {
       var old = job && job.id ? byId[job.id] : null;
       if (!old) return job;
+      var oldPipeline = jobKind(old) === "pipeline.run";
+      var newPipeline = jobKind(job) === "pipeline.run";
+      if (oldPipeline || newPipeline) {
+        var oldSnap = pipelineSnapshotOf(old);
+        var newSnap = pipelineSnapshotOf(job);
+        if (newSnap.total > oldSnap.total ||
+            newSnap.groupCount > oldSnap.groupCount ||
+            newSnap.waitingMerge !== oldSnap.waitingMerge) {
+          return job;
+        }
+      }
       var sameRunning = old.status === "running" && job.status === "running";
       if (!sameRunning) return job;
       var a = Number(old.progress) || 0;
@@ -618,9 +1115,12 @@
       .slice(0, 100);
     state.jobs = allJobs;
     refreshJobText(null);
-    updateCategoryChips(allJobs);
+    var foldedIds = collectFoldedChildIds(allJobs);
+    updateCategoryChips(allJobs, foldedIds);
+    // D1：「全部」只显示未被折叠的顶层卡片；单项 Chip 不过滤 foldedIds，
+    // 按 jobBucket 平铺真实子任务，保留按业务环节查明细的能力。
     var jobs = activeCategory === "all"
-      ? allJobs
+      ? allJobs.filter(function (job) { return !foldedIds[String(job.id)]; })
       : allJobs.filter(function (job) { return jobBucket(job) === activeCategory; });
     // 「集合没变」不能只看计数相等：任务数为 0 且 rows 为空时两边都是 0，
     // 判成"没变"就直接返回，于是**首次打开任务中心（一个任务都没有）是一整块空白** ——
@@ -682,14 +1182,31 @@
   function syncJobEvent(body, rows, payload) {
     var job = jobRowOf(payload);
     if (!job || !job.id) return;
-    mergeJob(job);
+    var incomingPid = job.payload && job.payload.pipeline_id ? String(job.payload.pipeline_id) : "";
+    var merged = mergeJob(job);
+    if (!merged) return;
     refreshJobText(null);
-    var refs = rows[job.id];
+    var parentId = incomingPid || findPipelineParentId(state.jobs, merged.id);
+    var refs = rows[merged.id];
     if (!refs) {
-      paintJobs(body, rows); // 新任务：这时候才需要重建（一次）
-      return;
+      // 单项 Chip 下新来的子任务不折叠，也不能因为 parentId 非空就跳过重建，
+      // 否则要等 3 秒对账才出现。
+      var bucket = jobBucket(merged);
+      if (!parentId || (activeCategory !== "all" && bucket && bucket === activeCategory)) {
+        paintJobs(body, rows); // 真正的新顶层任务，或当前分类下新出现的子任务
+        return;
+      }
+      // 子任务已进 state，但当前视图不画它（折叠在「全部」里或不属于当前
+      // Chip）：Chip 角标仍要立刻反映新任务数，不能等 3 秒对账。
+      updateCategoryChips(state.jobs);
     }
-    fillJobRow(refs, job);
+    if (refs) fillJobRow(refs, merged);
+    // 子任务事件：单项 Chip 已由上面的 rows[job.id] 就地刷新；「全部」视图里
+    // 如果所属父卡已展开，把进度/阶段/状态直接写进对应步骤行，父卡不重建、抽屉不折起。
+    if (activeCategory === "all" && parentId) {
+      var parentRefs = rows[parentId];
+      if (parentRefs && expandedPipelines[parentId]) applyChildToPipeline(parentRefs, merged);
+    }
   }
   /** job.list 可能返回数组，也可能是 {items:[…]}；两处都收，省得以后再改。 */
   function toJobArray(data) {

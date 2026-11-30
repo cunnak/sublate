@@ -463,6 +463,531 @@
     }
   ];
 
+  // ---- 自动化父任务（pipeline.run）演示数据 --------------------------------
+  // 三种形态各一条：单视频运行中、多集部分完成（partial_ok）、等待人工确认合并。
+  // 子任务也放进 JOBS。去重双通道各留真实样本：
+  //   · j_pipe_single_dl 只在父快照 child_job_ids 之外，靠 payload.pipeline_id 才被认出；
+  //   · 其余子任务在 child_job_ids 里；单步重试后新 job_id 会同时进两处（见 mock retry）。
+  var PIPELINE_RETRY_SEQ = 0;
+  var PIPELINE_JOBS = [
+    {
+      id: "j_pipe_single",
+      type: "pipeline.run",
+      status: "running",
+      progress: 0.55,
+      stage: "第 2/3 步 · 语音转录 64%",
+      target_title: "线性代数导论 · 第 3 讲",
+      batch_total: 1,
+      project_id: null,
+      created_at: "2026-11-29 10:00:00",
+      updated_at: "2026-11-29 10:02:00",
+      attempts: 1,
+      error: null,
+      payload: {
+        mode_id: "transcribe_summary",
+        mode_name: "转录与总结",
+        source_kind: "download",
+        title: "线性代数导论 · 第 3 讲",
+        steps: [
+          { module: "download.item", params: {} },
+          { module: "transcribe", params: {} },
+          { module: "summary.run", params: {} }
+        ],
+        project_ids: ["p_demo_2"]
+      },
+      result: {
+        schema_version: 1,
+        mode_id: "transcribe_summary",
+        mode_name: "转录与总结",
+        waiting_merge: false,
+        pending_merge_id: "",
+        partial_ok: false,
+        summary: { total: 3, succeeded: 1, running: 1, queued: 0, waiting_merge: 0, failed: 0, canceled: 0, skipped: 0, pending: 1 },
+        child_job_ids: ["j_pipe_single_tr"],
+        groups: [
+          {
+            group_key: "single",
+            title: "第 3 讲",
+            project_id: "p_demo_2",
+            steps: [
+              { step_key: "single:download", module: "download.item", label: "下载", kind: "job", status: "succeeded", progress: 1, stage: "下载完成", error_message: "", job_id: "j_pipe_single_dl", project_id: "p_demo_2", can_retry: false, can_cancel: false, retried_standalone: false },
+              { step_key: "single:transcribe", module: "transcribe", label: "语音转录", kind: "job", status: "running", progress: 0.64, stage: "识别中 64%", error_message: "", job_id: "j_pipe_single_tr", project_id: "p_demo_2", can_retry: false, can_cancel: true, retried_standalone: false },
+              { step_key: "single:summary", module: "summary.run", label: "内容总结", kind: "job", status: "pending", progress: 0, stage: "等待前置步骤", error_message: "", job_id: "", project_id: "p_demo_2", can_retry: false, can_cancel: false, retried_standalone: false }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      id: "j_pipe_multi",
+      type: "pipeline.run",
+      status: "failed",
+      progress: 0.86,
+      stage: "部分完成：2 步被跳过",
+      target_title: "深度学习导论 · 共 2 集",
+      batch_total: 2,
+      project_id: null,
+      created_at: "2026-11-29 09:10:00",
+      updated_at: "2026-11-29 09:36:00",
+      attempts: 1,
+      error: "部分步骤失败",
+      error_message: "部分步骤失败",
+      payload: {
+        mode_id: "summary_clips",
+        mode_name: "总结与切片候选",
+        source_kind: "download",
+        title: "深度学习导论 · 共 2 集",
+        steps: [
+          { module: "download.batch", params: {} },
+          { module: "transcribe", params: {} },
+          { module: "subtitle.optimize", params: {} },
+          { module: "summary.run", params: {} }
+        ],
+        project_ids: ["pj_101", "pj_102"]
+      },
+      result: {
+        schema_version: 1,
+        mode_id: "summary_clips",
+        mode_name: "总结与切片候选",
+        waiting_merge: false,
+        pending_merge_id: "",
+        partial_ok: true,
+        summary: { total: 7, succeeded: 4, running: 0, queued: 0, waiting_merge: 0, failed: 1, canceled: 0, skipped: 2, pending: 0 },
+        child_job_ids: ["j_pipe_multi_dl", "j_pipe_multi_tr1", "j_pipe_multi_tr2", "j_pipe_multi_sum2"],
+        groups: [
+          {
+            group_key: "shared_download",
+            title: "素材获取",
+            project_id: "",
+            steps: [
+              { step_key: "shared:download", module: "download.batch", label: "批量下载", kind: "job", status: "succeeded", progress: 1, stage: "完成 2/2", error_message: "", job_id: "j_pipe_multi_dl", project_id: "", can_retry: false, can_cancel: false, retried_standalone: false }
+            ]
+          },
+          {
+            group_key: "pj_101",
+            title: "01 · 行列式定义",
+            project_id: "pj_101",
+            steps: [
+              { step_key: "pj_101:1:transcribe", module: "transcribe", label: "语音转录", kind: "job", status: "succeeded", progress: 1, stage: "完成", error_message: "", job_id: "j_pipe_multi_tr1", project_id: "pj_101", can_retry: false, can_cancel: false, retried_standalone: false },
+              { step_key: "pj_101:2:subtitle.optimize", module: "subtitle.optimize", label: "字幕优化", kind: "job", status: "failed", progress: 0.6, stage: "优化失败", error_message: "模型返回空批", job_id: "j_pipe_multi_opt", project_id: "pj_101", can_retry: true, can_cancel: false, retried_standalone: false },
+              { step_key: "pj_101:3:summary.run", module: "summary.run", label: "内容总结", kind: "job", status: "skipped", progress: 1, stage: "前置步骤失败，已跳过", error_message: "", job_id: "", project_id: "pj_101", can_retry: false, can_cancel: false, retried_standalone: false }
+            ]
+          },
+          {
+            group_key: "pj_102",
+            title: "02 · 矩阵与线性变换",
+            project_id: "pj_102",
+            steps: [
+              { step_key: "pj_102:1:transcribe", module: "transcribe", label: "语音转录", kind: "job", status: "succeeded", progress: 1, stage: "完成", error_message: "", job_id: "j_pipe_multi_tr2", project_id: "pj_102", can_retry: false, can_cancel: false, retried_standalone: false },
+              { step_key: "pj_102:2:summary.run", module: "summary.run", label: "内容总结", kind: "job", status: "succeeded", progress: 1, stage: "完成", error_message: "", job_id: "j_pipe_multi_sum2", project_id: "pj_102", can_retry: false, can_cancel: false, retried_standalone: false }
+            ]
+          },
+          {
+            group_key: "shared_merge",
+            title: "成片",
+            project_id: "",
+            steps: [
+              { step_key: "shared:merge", module: "merge.run", label: "合并片段", kind: "manual_merge", status: "skipped", progress: 1, stage: "部分集失败，跳过合并", error_message: "", job_id: "", project_id: "", can_retry: false, can_cancel: false, retried_standalone: false }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      id: "j_pipe_merge",
+      type: "pipeline.run",
+      status: "running",
+      progress: 0.25,
+      stage: "等待确认合并",
+      target_title: "讲座合集 · 待确认合并",
+      batch_total: 3,
+      project_id: null,
+      created_at: "2026-11-29 08:30:00",
+      updated_at: "2026-11-29 08:41:00",
+      attempts: 1,
+      error: null,
+      payload: {
+        mode_id: "merge_then_summary",
+        mode_name: "合并后转录总结",
+        source_kind: "download",
+        title: "讲座合集 · 待确认合并",
+        steps: [
+          { module: "download.batch", params: {} },
+          { module: "merge.run", params: { mode: "auto" } },
+          { module: "transcribe", params: {} },
+          { module: "summary.run", params: {} }
+        ],
+        project_ids: ["p_demo_1", "p_demo_2", "p_demo_3"]
+      },
+      result: {
+        schema_version: 1,
+        mode_id: "merge_then_summary",
+        mode_name: "合并后转录总结",
+        waiting_merge: true,
+        pending_merge_id: "pm_mock_1",
+        partial_ok: false,
+        summary: { total: 4, succeeded: 1, running: 0, queued: 0, waiting_merge: 1, failed: 0, canceled: 0, skipped: 0, pending: 2 },
+        child_job_ids: ["j_pipe_merge_dl"],
+        groups: [
+          {
+            group_key: "shared_download",
+            title: "素材获取",
+            project_id: "",
+            steps: [
+              { step_key: "shared:download", module: "download.batch", label: "批量下载", kind: "job", status: "succeeded", progress: 1, stage: "完成 3/3", error_message: "", job_id: "j_pipe_merge_dl", project_id: "", can_retry: false, can_cancel: false, retried_standalone: false }
+            ]
+          },
+          {
+            group_key: "shared_merge",
+            title: "合并成片",
+            project_id: "p_demo_1",
+            steps: [
+              { step_key: "shared:merge", module: "merge.run", label: "确认合并", kind: "manual_merge", status: "waiting_merge", progress: 0, stage: "等待人工确认合并", error_message: "", job_id: "", project_id: "p_demo_1", can_retry: false, can_cancel: false, retried_standalone: false }
+            ]
+          },
+          {
+            group_key: "shared_post",
+            title: "合并后续",
+            project_id: "",
+            steps: [
+              { step_key: "post:transcribe", module: "transcribe", label: "语音转录", kind: "job", status: "pending", progress: 0, stage: "等待合并完成", error_message: "", job_id: "", project_id: "", can_retry: false, can_cancel: false, retried_standalone: false },
+              { step_key: "post:summary", module: "summary.run", label: "内容总结", kind: "job", status: "pending", progress: 0, stage: "等待合并完成", error_message: "", job_id: "", project_id: "", can_retry: false, can_cancel: false, retried_standalone: false }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      id: "j_pipe_single_dl",
+      kind: "download",
+      type: "download.item",
+      status: "succeeded",
+      progress: 1,
+      stage: "下载完成",
+      target_title: "线性代数导论 · 第 3 讲",
+      batch_total: 1,
+      project_id: "p_demo_2",
+      created_at: "2026-11-29 10:00:01",
+      updated_at: "2026-11-29 10:00:42",
+      attempts: 1,
+      error: null,
+      payload: { pipeline_id: "j_pipe_single", step_key: "single:download" }
+    },
+    {
+      id: "j_pipe_single_tr",
+      kind: "transcribe",
+      type: "transcribe",
+      status: "running",
+      progress: 0.64,
+      stage: "识别中 64%",
+      target_title: "线性代数导论 · 第 3 讲",
+      batch_total: 1,
+      project_id: "p_demo_2",
+      created_at: "2026-11-29 10:01:00",
+      updated_at: "2026-11-29 10:02:00",
+      attempts: 1,
+      error: null,
+      payload: { pipeline_id: "j_pipe_single", step_key: "single:transcribe" }
+    },
+    {
+      id: "j_pipe_multi_dl",
+      kind: "download",
+      type: "download.batch",
+      status: "succeeded",
+      progress: 1,
+      stage: "完成 2/2",
+      target_title: "深度学习导论 · 共 2 集",
+      batch_total: 2,
+      project_id: null,
+      created_at: "2026-11-29 09:10:01",
+      updated_at: "2026-11-29 09:18:00",
+      attempts: 1,
+      error: null,
+      payload: { pipeline_id: "j_pipe_multi", step_key: "shared:download" }
+    },
+    {
+      id: "j_pipe_multi_tr1",
+      kind: "transcribe",
+      type: "transcribe",
+      status: "succeeded",
+      progress: 1,
+      stage: "完成",
+      target_title: "01 · 行列式定义",
+      batch_total: 1,
+      project_id: "pj_101",
+      created_at: "2026-11-29 09:18:02",
+      updated_at: "2026-11-29 09:24:00",
+      attempts: 1,
+      error: null,
+      payload: { pipeline_id: "j_pipe_multi", step_key: "pj_101:1:transcribe" }
+    },
+    {
+      id: "j_pipe_multi_opt",
+      kind: "subtitle",
+      type: "subtitle.optimize",
+      status: "failed",
+      progress: 0.6,
+      stage: "优化失败",
+      target_title: "01 · 行列式定义",
+      batch_total: 1,
+      project_id: "pj_101",
+      created_at: "2026-11-29 09:24:01",
+      updated_at: "2026-11-29 09:28:00",
+      attempts: 1,
+      error: "模型返回空批",
+      error_message: "模型返回空批",
+      payload: { pipeline_id: "j_pipe_multi", step_key: "pj_101:2:subtitle.optimize" }
+    },
+    {
+      id: "j_pipe_multi_tr2",
+      kind: "transcribe",
+      type: "transcribe",
+      status: "succeeded",
+      progress: 1,
+      stage: "完成",
+      target_title: "02 · 矩阵与线性变换",
+      batch_total: 1,
+      project_id: "pj_102",
+      created_at: "2026-11-29 09:18:03",
+      updated_at: "2026-11-29 09:25:00",
+      attempts: 1,
+      error: null,
+      payload: { pipeline_id: "j_pipe_multi", step_key: "pj_102:1:transcribe" }
+    },
+    {
+      id: "j_pipe_multi_sum2",
+      kind: "summary",
+      type: "summary.run",
+      status: "succeeded",
+      progress: 1,
+      stage: "完成",
+      target_title: "02 · 矩阵与线性变换",
+      batch_total: 1,
+      project_id: "pj_102",
+      created_at: "2026-11-29 09:25:01",
+      updated_at: "2026-11-29 09:35:00",
+      attempts: 1,
+      error: null,
+      payload: { pipeline_id: "j_pipe_multi", step_key: "pj_102:2:summary.run" }
+    },
+    {
+      id: "j_pipe_merge_dl",
+      kind: "download",
+      type: "download.batch",
+      status: "succeeded",
+      progress: 1,
+      stage: "完成 3/3",
+      target_title: "讲座合集 · 待确认合并",
+      batch_total: 3,
+      project_id: null,
+      created_at: "2026-11-29 08:30:01",
+      updated_at: "2026-11-29 08:40:00",
+      attempts: 1,
+      error: null,
+      payload: { pipeline_id: "j_pipe_merge", step_key: "shared:download" }
+    }
+  ];
+  JOBS = JOBS.concat(PIPELINE_JOBS);
+
+  // pipeline.run 的 mock 变更 helper：更新步骤快照并按真实事件形状广播，
+  // 让「取消整条」「单步重试」在演示态也走和真后端相同的界面路径。
+  function mockPipelineById(id) {
+    var key = String(id || "");
+    for (var i = 0; i < JOBS.length; i++) {
+      if (String(JOBS[i].id) === key && String(JOBS[i].type || JOBS[i].kind) === "pipeline.run") return JOBS[i];
+    }
+    return null;
+  }
+
+  function mockPipelineStepOf(parent, jobId) {
+    var key = String(jobId || "");
+    var groups = (parent && parent.result && parent.result.groups) || [];
+    for (var g = 0; g < groups.length; g++) {
+      var steps = groups[g].steps || [];
+      for (var s = 0; s < steps.length; s++) {
+        if (String(steps[s].job_id || "") === key) return steps[s];
+      }
+    }
+    return null;
+  }
+
+  function mockRefreshPipeline(parent) {
+    var result = parent.result || {};
+    var groups = Array.isArray(result.groups) ? result.groups : [];
+    var counts = { total: 0, succeeded: 0, running: 0, queued: 0, waiting_merge: 0, failed: 0, canceled: 0, skipped: 0, pending: 0 };
+    var weighted = 0;
+    groups.forEach(function (group) {
+      (group.steps || []).forEach(function (step) {
+        counts.total += 1;
+        var status = String(step.status || "pending");
+        if (counts[status] !== undefined) counts[status] += 1;
+        var progress = Number(step.progress) || 0;
+        if (status === "succeeded" || status === "skipped") weighted += 1;
+        else if (status === "running" || status === "failed" || status === "canceled") weighted += progress;
+      });
+    });
+    result.summary = counts;
+    parent.result = result;
+    parent.progress = counts.total ? Math.max(0, Math.min(1, weighted / counts.total)) : 0;
+    return counts;
+  }
+
+  function mockEmitJobEvent(name, job) {
+    if (WB.mock && typeof WB.mock.emit === "function") WB.mock.emit(name, job);
+  }
+
+  function mockCancelPipeline(parent) {
+    parent.status = "canceled";
+    parent.stage = "已取消";
+    parent.result = parent.result || {};
+    (parent.result.groups || []).forEach(function (group) {
+      (group.steps || []).forEach(function (step) {
+        if (["pending", "queued", "running", "waiting_merge"].indexOf(String(step.status)) >= 0) {
+          step.status = "canceled";
+          step.stage = "已取消";
+          step.progress = 0;
+          step.error_message = "";
+        }
+      });
+    });
+    parent.result.waiting_merge = false;
+    parent.result.pending_merge_id = "";
+    parent.result.partial_ok = false;
+    JOBS.forEach(function (row) {
+      if (row.id !== parent.id && row.payload && String(row.payload.pipeline_id) === String(parent.id) &&
+          (row.status === "running" || row.status === "queued")) {
+        row.status = "canceled";
+        row.stage = "已取消";
+        row.progress = 0;
+        mockEmitJobEvent("job.updated", row);
+      }
+    });
+    mockRefreshPipeline(parent);
+    mockEmitJobEvent("job.updated", parent);
+    return parent;
+  }
+
+  function mockRetryPipeline(parent) {
+    // 真实 resume_pipeline：旧卡保持失败记录不动，另起一条新 pipeline.run，
+    // attempts 加一，payload.resumed_from 指回旧卡。这里同样保留旧卡。
+    PIPELINE_RETRY_SEQ += 1;
+    var fresh = clone(parent);
+    fresh.id = String(parent.id) + "_resume_" + PIPELINE_RETRY_SEQ;
+    fresh.attempts = (Number(parent.attempts) || 0) + 1;
+    fresh.status = "running";
+    fresh.progress = 0;
+    fresh.stage = "从失败处续跑";
+    fresh.error = null;
+    fresh.error_code = "";
+    fresh.error_message = "";
+    fresh.created_at = "2026-11-29 10:40:00";
+    fresh.updated_at = "2026-11-29 10:40:00";
+    fresh.payload = clone(parent.payload || {});
+    fresh.payload.resumed_from = String(parent.id);
+    fresh.payload.source_kind = "resume";
+    fresh.result = clone(parent.result || {});
+    fresh.result.waiting_merge = false;
+    fresh.result.pending_merge_id = "";
+    fresh.result.partial_ok = false;
+    fresh.result.child_job_ids = [];
+    (fresh.result.groups || []).forEach(function (group) {
+      (group.steps || []).forEach(function (step) {
+        step.job_id = "";
+        step.can_retry = false;
+        step.can_cancel = false;
+        step.retried_standalone = false;
+        if (step.status === "succeeded" || step.status === "skipped") {
+          step.progress = 1;
+          if (!step.stage) step.stage = "已继承";
+          return;
+        }
+        step.status = "pending";
+        step.progress = 0;
+        step.stage = "等待执行";
+        step.error_message = "";
+      });
+    });
+    mockRefreshPipeline(fresh);
+    JOBS.unshift(fresh);
+    mockEmitJobEvent("job.created", { job: fresh });
+    return fresh;
+  }
+
+  function mockCancelPipelineChild(child, pipelineId) {
+    child.status = "canceled";
+    child.stage = "已取消";
+    child.progress = 0;
+    var parent = mockPipelineById(pipelineId);
+    if (parent) {
+      var step = mockPipelineStepOf(parent, child.id);
+      if (step) {
+        step.status = "canceled";
+        step.stage = "已取消";
+        step.progress = 0;
+      }
+      mockRefreshPipeline(parent);
+      mockEmitJobEvent("job.updated", parent);
+    }
+    mockEmitJobEvent("job.updated", child);
+    return child;
+  }
+
+  function mockRetryPipelineChild(child, pipelineId) {
+    PIPELINE_RETRY_SEQ += 1;
+    var newId = String(child.id) + "_r" + PIPELINE_RETRY_SEQ;
+    var oldId = String(child.id);
+    var fresh = {
+      id: newId,
+      kind: child.kind || "",
+      type: child.type,
+      status: "queued",
+      progress: 0,
+      stage: "排队中（单步重试）",
+      target_title: child.target_title,
+      batch_total: child.batch_total || 1,
+      project_id: child.project_id,
+      created_at: "2026-11-29 10:30:00",
+      updated_at: "2026-11-29 10:30:00",
+      attempts: 0,
+      error: null,
+      payload: { pipeline_id: String(pipelineId), step_key: (child.payload && child.payload.step_key) || "" }
+    };
+    JOBS.unshift(fresh);
+    var parent = mockPipelineById(pipelineId);
+    if (parent) {
+      var step = mockPipelineStepOf(parent, oldId);
+      if (step) {
+        // 贴齐 PipelineCoordinator._attach_retried_child_row：父卡终态保持
+        // 原 status/stage/partial_ok 不变，只把命中的那一个槽接到新任务上。
+        var oldProgress = parent.progress;
+        step.job_id = newId;
+        step.status = "running";
+        step.progress = 0;
+        step.stage = "";
+        step.error_message = "";
+        step.can_retry = false;
+        step.can_cancel = true;
+        step.retried_standalone = true;
+        var result = parent.result || {};
+        var children = Array.isArray(result.child_job_ids) ? result.child_job_ids.map(String) : [];
+        children = children.map(function (item) { return item === oldId ? newId : item; });
+        if (children.indexOf(newId) < 0) children.push(newId);
+        var seen = {};
+        result.child_job_ids = children.filter(function (item) {
+          if (seen[item]) return false;
+          seen[item] = true;
+          return true;
+        });
+        parent.result = result;
+        mockRefreshPipeline(parent);
+        parent.progress = oldProgress;
+        mockEmitJobEvent("job.updated", parent);
+      }
+    }
+    mockEmitJobEvent("job.created", { job: fresh });
+    return fresh;
+  }
+
   // 下载后端探测：mock 里装成"yt-dlp 有、BBDown 有"，这样降级路径也有东西可点。
   var MOCK_BACKENDS = {
     default: "ytdlp",
@@ -3821,7 +4346,24 @@
         }
         return fail("NOT_FOUND", "任务不存在");
       case "job.cancel":
-      case "job.retry":
+      case "job.retry": {
+        // 自动化父任务与它派出的子任务：更新自包含步骤快照并广播同形事件。
+        var pipelineTarget = null;
+        for (var jt = 0; jt < JOBS.length; jt++) {
+          if (JOBS[jt].id === p.id) { pipelineTarget = JOBS[jt]; break; }
+        }
+        if (pipelineTarget) {
+          if (String(pipelineTarget.type || pipelineTarget.kind) === "pipeline.run") {
+            return ok(method === "job.cancel" ? mockCancelPipeline(pipelineTarget) : mockRetryPipeline(pipelineTarget));
+          }
+          var targetPipelineId = pipelineTarget.payload && pipelineTarget.payload.pipeline_id
+            ? String(pipelineTarget.payload.pipeline_id) : "";
+          if (targetPipelineId) {
+            return ok(method === "job.cancel"
+              ? mockCancelPipelineChild(pipelineTarget, targetPipelineId)
+              : mockRetryPipelineChild(pipelineTarget, targetPipelineId));
+          }
+        }
         // 导出任务不在 JOBS 里（它们记在 EXPORT_JOBS + EXPORTS），重试要单独收
         if (EXPORT_JOBS[p.id]) {
           var retryJob = EXPORT_JOBS[p.id];
@@ -3852,6 +4394,7 @@
           }
         }
         return fail("NOT_FOUND", "任务不存在");
+      }
       // 转录硬件探测：字段与 app/service.py 的 transcribe_hardware() 同形。
       // 默认最低配（没有 N 卡）；要看另两态在控制台调 WB.mock.setHardware("cuda"/"install")。
       case "transcribe.hardware": {

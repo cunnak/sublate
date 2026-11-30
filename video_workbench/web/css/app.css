@@ -1497,6 +1497,12 @@ select,
   color: var(--danger);
 }
 
+/* 从任务中心「去确认合并」跳转时的短暂描边提示：只用 token，不改变布局。 */
+.nt-merge__focus {
+  outline: 2px solid var(--acid);
+  outline-offset: 2px;
+}
+
 /* 资产表里那一列是绝对路径：不给它上限，长路径会把整行撑出容器。 */
 .table--tight {
   table-layout: fixed;
@@ -2773,6 +2779,131 @@ select,
   min-width: 0;
   font-size: 12.5px;
   color: var(--text);
+}
+
+/* ---- 自动化父任务折叠栏（pipeline.run） ---- */
+
+.jobs-pipe__meta {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.jobs-pipe__controls {
+  align-items: center;
+  min-width: 0;
+}
+
+.jobs-pipe__toggle {
+  flex: none;
+  font-size: 12px;
+}
+
+.jobs-pipe__drawer {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-2);
+  padding-top: var(--gap-2);
+  border-top: 1px solid var(--line-s);
+}
+
+.jobs-pipe__drawer[hidden] {
+  display: none;
+}
+
+.jobs-pipe__empty {
+  font-size: 12px;
+}
+
+.jobs-pipe__group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-1);
+  padding: var(--gap-2);
+  background: var(--panel-2);
+  border: 1px solid var(--line-s);
+  border-radius: var(--radius-sm);
+}
+
+.jobs-pipe__group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--gap-2);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.jobs-pipe__group-count {
+  flex: none;
+  font-weight: 400;
+  color: var(--muted);
+}
+
+.jobs-pipe__step {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: var(--gap-2) 0;
+  border-top: 1px solid var(--line-s);
+}
+
+.jobs-pipe__step:first-child {
+  border-top: 0;
+}
+
+.jobs-pipe__step-row {
+  align-items: center;
+  gap: var(--gap-2);
+  min-width: 0;
+}
+
+.jobs-pipe__step-name {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--text);
+}
+
+.jobs-pipe__step .pill {
+  flex: none;
+  font-size: 12px;
+}
+
+.jobs-pipe__step-pct {
+  flex: none;
+  font-size: 12px;
+}
+
+.jobs-pipe__step-action {
+  flex: none;
+  font-size: 12px;
+}
+
+.jobs-pipe__step-bar {
+  height: 4px;
+  border-radius: 2px;
+  background: var(--line-s);
+  overflow: hidden;
+}
+
+.jobs-pipe__step-bar-fill {
+  height: 100%;
+  width: 0;
+  background: var(--acid);
+  transition: width .2s ease;
+}
+
+.jobs-pipe__step[data-status="failed"] .jobs-pipe__step-bar-fill,
+.jobs-pipe__step[data-status="canceled"] .jobs-pipe__step-bar-fill {
+  background: var(--ember);
+}
+
+.jobs-pipe__step-note {
+  font-size: 12px;
+  color: var(--muted);
 }
 
 /* ---- 排序工具条 ---- */
