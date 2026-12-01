@@ -3,9 +3,10 @@
 覆盖四件事：
 
 1. 4 字节大端长度头的帧编解码（含 64 KiB 大帧与 32 MiB 超限拒绝）；
-2. 既有 131 条 RPC 一条不少，且核心方法仍在白名单里；
+2. 既有 133 条 RPC 一条不少，且核心方法仍在白名单里；
 3. 真子进程 + 真 Named Pipe 的 app.info 往返、ping/pong、app.shutdown 退出码 0；
-4. EventBus 的推送真的变成 evt 帧（app.skin.set 触发 app.skin）。
+4. EventBus 的推送真的变成 evt 帧（app.skin.set 触发 app.skin）；
+5. 客户端空闲不发请求时，后台 EventBus 推送仍能在 200ms 内到达（overlapped 回归）。
 
 测试只碰 tmp_path 下的配置；子进程用显式 --config，不会读写用户的
 ~/.video-workbench 或 ~/.bili-scribe。
@@ -19,6 +20,7 @@ import os
 import secrets
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Any, Callable
@@ -118,13 +120,13 @@ def test_existing_rpc_table_is_not_reduced(service) -> None:
         for line in baseline_path.read_text(encoding="utf-8").splitlines()
         if line.strip() and not line.startswith("#")
     }
-    assert len(baseline) == 131, f"基线名单应为 131 条，实际 {len(baseline)} 条"
+    assert len(baseline) == 133, f"基线名单应为 133 条，实际 {len(baseline)} 条"
     names = set(service.router.names())
     missing = sorted(baseline - names)
     added = sorted(names - baseline)
     assert not missing, f"既有 RPC 被删：{missing}"
     assert not added, f"出现未登记的新 RPC：{added}"
-    assert len(names) == 131, f"RPC 总数应为 131，实际 {len(names)}"
+    assert len(names) == 133, f"RPC 总数应为 133，实际 {len(names)}"
 
 
 def test_main_dispatches_sidecar_before_opening_a_window(monkeypatch, tmp_path) -> None:
@@ -348,3 +350,64 @@ def test_event_bus_push_arrives_as_an_evt_frame(cfg_path) -> None:
         _kill(proc)
         if client is not None:
             client.close()
+
+
+@windows_only
+def test_idle_client_receives_background_event_without_sending_a_request() -> None:
+    """客户端连上后不发任何帧，后台 EventBus 仍必须在 200ms 内推来 evt。
+
+    旧实现把同步 ReadFile 和同步 WriteFile 放在同一个 FileIO 上，客户端一空闲
+    （读线程阻塞）后台推送就可能卡在写锁/句柄内部锁上。这里不经过「先发请求再读」
+    的路径，事件由独立线程直接投进 EventBus。
+    """
+    import logging
+
+    import video_workbench.app.sidecar as sidecar_module
+    from video_workbench.app.events import EventBus
+
+    class _FakeService:
+        def __init__(self) -> None:
+            self.events = EventBus()
+            self.logger = logging.getLogger("wb-sidecar-test")
+
+        def close(self) -> None:
+            self.events.close()
+
+    pipe_name = f"wb-rpc-{os.getpid()}-{secrets.token_hex(4)}"
+    service = _FakeService()
+    stop = threading.Event()
+    server = threading.Thread(
+        target=sidecar_module._serve_forever,
+        args=(normalize_pipe_name(pipe_name), service, stop),
+        daemon=True,
+    )
+    server.start()
+    client: _PipeClient | None = None
+    try:
+        client = _PipeClient(pipe_name)
+        # 给 _serve_connection 一点时间安装 sink；这段时间不计入推送时延。
+        time.sleep(0.1)
+        pushed_at = time.perf_counter()
+
+        def push() -> None:
+            service.events.emit_now("test.background", {"seq": 1})
+
+        threading.Thread(target=push, daemon=True).start()
+        frame = client.next_frame(timeout=2.0)
+        elapsed_ms = (time.perf_counter() - pushed_at) * 1000
+        assert frame["type"] == "evt"
+        assert frame["name"] == "test.background"
+        assert frame["payload"] == {"seq": 1}
+        assert elapsed_ms < 200, f"空闲客户端收到后台事件用了 {elapsed_ms:.1f}ms（预算 200ms）"
+
+        client.send({"v": 1, "type": "req", "id": "shutdown-idle", "method": "app.shutdown"})
+        ack = client.wait_for(
+            lambda item: item.get("type") == "res" and item.get("id") == "shutdown-idle"
+        )
+        assert ack["ok"] is True
+    finally:
+        if client is not None:
+            client.close()
+        stop.set()
+        server.join(timeout=5)
+        service.close()

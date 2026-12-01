@@ -1,0 +1,120 @@
+/* ============================================================================
+ * motion.css —— 120–160ms 克制动效与减弱动效开关
+ * 动效只用于反馈与层级切换；播放、帧步进、时间线拖动不引用本文件动画。
+ * ========================================================================= */
+
+@keyframes wb-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes wb-pop-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes wb-dialog-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, -48%) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1);
+  }
+}
+
+@keyframes wb-toast-in {
+  from {
+    opacity: 0;
+    transform: translateX(12px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes wb-toast-out {
+  from {
+    opacity: 1;
+    transform: translateX(0);
+  }
+  to {
+    opacity: 0;
+    transform: translateX(12px);
+  }
+}
+
+.wb-motion-fade {
+  animation: wb-fade-in var(--motion-base) var(--motion-ease);
+}
+
+.wb-motion-pop {
+  animation: wb-pop-in var(--motion-fast) var(--motion-ease);
+}
+
+.wb-motion-slide {
+  animation: wb-pop-in var(--motion-base) var(--motion-ease);
+}
+
+/* Radix 弹层统一 120–160ms 轻位移 + 透明度 */
+.wb-popover__content[data-state="open"],
+.wb-select__content[data-state="open"],
+.wb-tooltip__content[data-state="delayed-open"],
+.wb-tooltip__content[data-state="instant-open"] {
+  animation: wb-pop-in var(--motion-base) var(--motion-ease);
+}
+
+.wb-popover__content[data-state="closed"],
+.wb-select__content[data-state="closed"] {
+  animation: wb-fade-in var(--motion-fast) var(--motion-ease) reverse;
+}
+
+.wb-dialog__overlay[data-state="open"] {
+  animation: wb-fade-in var(--motion-fast) var(--motion-ease);
+}
+
+.wb-dialog__content[data-state="open"] {
+  animation: wb-dialog-in var(--motion-base) var(--motion-ease);
+}
+
+.wb-toast[data-state="open"] {
+  animation: wb-toast-in var(--motion-base) var(--motion-ease);
+}
+
+.wb-toast[data-state="closed"] {
+  animation: wb-toast-out var(--motion-fast) var(--motion-ease);
+}
+
+/* 系统级减弱动效 */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* 设置页「减弱动效」手动开关：与系统偏好同一效果 */
+:root[data-reduce-motion="true"] *,
+:root[data-reduce-motion="true"] *::before,
+:root[data-reduce-motion="true"] *::after {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
+  scroll-behavior: auto !important;
+}

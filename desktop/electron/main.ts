@@ -1,6 +1,7 @@
 import { app, BrowserWindow, ipcMain } from "electron";
 import * as crypto from "node:crypto";
 import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
 import { spawn, type ChildProcess } from "node:child_process";
 
@@ -30,6 +31,9 @@ let media: MediaProtocol | null = null;
 let pipeName = "";
 let sidecarMode = "python";
 let shuttingDown = false;
+let shutdownPromise: Promise<void> | null = null;
+let smokeConfigDir: string | null = null;
+let smokeConfigPath: string | null = null;
 
 function ensureDir(dir: string): void {
   fs.mkdirSync(dir, { recursive: true });
@@ -58,13 +62,30 @@ function broadcastEvent(name: string, payload: unknown): void {
 }
 
 function resolveSidecarCommand(): { command: string; args: string[]; env: NodeJS.ProcessEnv; mode: string } {
-  const configPath = process.env.WB_CONFIG || path.join(repoRoot, "config.yaml");
-  const pipeArgs = ["--sidecar-pipe", pipeName, "--config", configPath];
+  const pipeArgs = ["--sidecar-pipe", pipeName];
+  if (runMode === "app") {
+    // Normal desktop start must not force the repo config; only an explicit
+    // WB_CONFIG opt-in is forwarded.  Without it the Python sidecar uses its
+    // own default/user configuration logic.
+    if (process.env.WB_CONFIG) {
+      pipeArgs.push("--config", process.env.WB_CONFIG);
+    }
+  } else {
+    // Smoke and smoke-hold always run against an isolated temp config.
+    if (!smokeConfigPath) {
+      throw new Error("isolated smoke config was not prepared");
+    }
+    pipeArgs.push("--config", smokeConfigPath);
+  }
   if (process.env.WB_SMOKE_STUB === "1") {
     return {
       command: process.env.WB_NODE_EXE || "node",
       args: [path.join(appRoot, "electron", "smoke", "stub-sidecar.cjs"), pipeName],
-      env: { ...process.env, WB_STUB_MEDIA_ROOT: smokeDir },
+      env: {
+        ...process.env,
+        WB_STUB_MEDIA_ROOT: smokeDir,
+        WB_STUB_CONFIG_PATH: smokeConfigPath ?? "",
+      },
       mode: "stub",
     };
   }
@@ -80,11 +101,51 @@ function resolveSidecarCommand(): { command: string; args: string[]; env: NodeJS
   };
 }
 
+function prepareSmokeConfig(): void {
+  if (runMode === "app" || smokeConfigPath) return;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wb-smoke-config-"));
+  const storageRoot = path.join(dir, "storage");
+  const asPosix = (value: string): string => value.replace(/\\/g, "/");
+  const config = {
+    app: { language: "zh-CN" },
+    storage: {
+      db_path: asPosix(path.join(storageRoot, "bili-scribe.db")),
+      key_path: asPosix(path.join(storageRoot, "key.bin")),
+      media_root: asPosix(path.join(storageRoot, "media")),
+      cache_root: asPosix(path.join(storageRoot, "cache")),
+      models_root: asPosix(path.join(storageRoot, "models")),
+      ffmpeg_dir: asPosix(path.join(storageRoot, "bin")),
+      export_dir: asPosix(path.join(storageRoot, "export")),
+    },
+  };
+  for (const child of ["media", "cache", "models", "bin", "export"]) {
+    fs.mkdirSync(path.join(storageRoot, child), { recursive: true });
+  }
+  const file = path.join(dir, "config.yaml");
+  fs.writeFileSync(file, JSON.stringify(config, null, 2) + "\n", "utf8");
+  smokeConfigDir = dir;
+  smokeConfigPath = file;
+  log("info", `isolated smoke config prepared: ${file} (real user configs are never used in smoke/hold)`);
+}
+
+function cleanupSmokeConfig(): void {
+  if (!smokeConfigDir) return;
+  const dir = smokeConfigDir;
+  try {
+    fs.rmSync(dir, { recursive: true, force: true });
+    log("info", `isolated smoke config cleaned: ${dir}`);
+  } catch (error) {
+    log("warn", `failed to clean isolated smoke config ${dir}: ${(error as Error).message}`);
+  }
+  smokeConfigDir = null;
+  smokeConfigPath = null;
+}
+
 async function startSidecar(waitForReady: boolean): Promise<void> {
   pipeName = `wb-rpc-${process.pid}-${crypto.randomBytes(4).toString("hex")}`;
   const command = resolveSidecarCommand();
   sidecarMode = command.mode;
-  log("info", `starting sidecar mode=${command.mode} command=${command.command} pipe=${pipeName}`);
+  log("info", `starting sidecar mode=${command.mode} command=${command.command} args=${JSON.stringify(command.args)} pipe=${pipeName}`);
 
   sidecar = new SidecarClient({
     pipeName,
@@ -157,10 +218,6 @@ function registerIpc(): void {
     }
     return result;
   });
-  ipcMain.handle("wb:media:allow", (_event, filePath: string) => {
-    media?.allowFile(filePath);
-    return { allowed: media?.isAllowed(filePath) ?? false };
-  });
 }
 
 function createMainWindow(): BrowserWindow {
@@ -198,32 +255,54 @@ function createMainWindow(): BrowserWindow {
   return win;
 }
 
-async function shutdown(): Promise<void> {
-  if (shuttingDown) return;
+function waitForChildExit(child: ChildProcess, timeoutMs: number): Promise<void> {
+  if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve();
+  return new Promise((resolve) => {
+    const onExit = (): void => {
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(() => {
+      child.removeListener("exit", onExit);
+      resolve();
+    }, timeoutMs);
+    child.once("exit", onExit);
+  });
+}
+
+function shutdown(): Promise<void> {
+  if (shutdownPromise) return shutdownPromise;
   shuttingDown = true;
-  log("info", "shutting down");
-  try {
-    if (sidecar?.isConnected) {
-      await sidecar.request("app.shutdown", undefined, 2000);
-      log("info", "sidecar acknowledged app.shutdown");
-    }
-  } catch (error) {
-    log("warn", `app.shutdown failed: ${(error as Error).message}`);
-  }
-  sidecar?.stop();
-  sidecar = null;
-  if (sidecarProcess && !sidecarProcess.killed) {
+  shutdownPromise = (async () => {
+    log("info", "shutting down");
     try {
-      sidecarProcess.kill();
-    } catch {
-      /* ignore */
+      if (sidecar?.isConnected) {
+        await sidecar.request("app.shutdown", undefined, 2000);
+        log("info", "sidecar acknowledged app.shutdown");
+      }
+    } catch (error) {
+      log("warn", `app.shutdown failed: ${(error as Error).message}`);
     }
-  }
-  sidecarProcess = null;
-  if (jobKeeper) {
-    await jobKeeper.dispose();
-    jobKeeper = null;
-  }
+    sidecar?.stop();
+    sidecar = null;
+    const child = sidecarProcess;
+    sidecarProcess = null;
+    if (child && !child.killed) {
+      try {
+        child.kill();
+      } catch {
+        /* ignore */
+      }
+    }
+    if (child) {
+      await waitForChildExit(child, 2000);
+    }
+    if (jobKeeper) {
+      await jobKeeper.dispose();
+      jobKeeper = null;
+    }
+  })();
+  return shutdownPromise;
 }
 
 async function boot(): Promise<void> {
@@ -236,6 +315,12 @@ async function boot(): Promise<void> {
       ? "smoke"
       : "app";
   ensureDir(smokeDir);
+  if (runMode !== "app") {
+    if (process.env.WB_CONFIG) {
+      log("warn", "WB_CONFIG is set but ignored in smoke/hold; using the isolated temp config");
+    }
+    prepareSmokeConfig();
+  }
 
   media = new MediaProtocol(parseMediaRoots(process.env.WB_MEDIA_ROOTS));
   media.install();
@@ -267,6 +352,7 @@ async function boot(): Promise<void> {
     sidecarMode,
     sidecar,
     sidecarPid: sidecarProcess?.pid ?? null,
+    smokeConfigPath,
     media,
     jobKeeper,
   };
@@ -275,6 +361,11 @@ async function boot(): Promise<void> {
     const smoke = await runSmoke(context);
     log(smoke.exitCode === 0 ? "info" : "error", `smoke finished exit=${smoke.exitCode} result=${smoke.resultPath}`);
     await shutdown();
+    if (smoke.exitCode === 0) {
+      cleanupSmokeConfig();
+    } else if (smokeConfigPath) {
+      log("warn", `smoke failed; keeping isolated config for diagnostics: ${smokeConfigPath}`);
+    }
     app.exit(smoke.exitCode);
     return;
   }

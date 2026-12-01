@@ -2,7 +2,14 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 
 import App from "./App";
+import { bootstrapSkin } from "./theme/skin";
+import "./styles/tokens.css";
 import "./styles/base.css";
+import "./styles/motion.css";
+import "./styles/controls.css";
+import "./styles/showcase.css";
+
+bootstrapSkin();
 
 const container = document.getElementById("root");
 

@@ -1,0 +1,261 @@
+/* ============================================================================
+ * tokens.css —— VideoWorkbench Desktop M1 唯一 Token 真源
+ * ----------------------------------------------------------------------------
+ * 颜色、字体、字号、间距、圆角、阴影、动效与语义光标的唯一出处。
+ * 除本文件外，desktop/src 下严禁出现 #RGB / rgb() / rgba() / hsl() 字面量。
+ *
+ * 皮肤：studio（默认）/ ark / exhibition / system（暗色→studio、亮色→exhibition）
+ * 色值基准：docs/decisions-desktop-pro-redesign.md D4.3。
+ * ========================================================================= */
+
+/* ---------------------------------------------------------------- 离线字体 */
+@font-face {
+  font-family: "Geist";
+  src: url("../../assets/fonts/Geist-Variable.woff2") format("woff2");
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Geist Mono";
+  src: url("../../assets/fonts/GeistMono-Variable.woff2") format("woff2");
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "MiSans";
+  src: url("../../assets/fonts/MiSans-Regular.woff2") format("woff2");
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "MiSans";
+  src: url("../../assets/fonts/MiSans-Medium.woff2") format("woff2");
+  font-style: normal;
+  font-weight: 500;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "MiSans";
+  src: url("../../assets/fonts/MiSans-Semibold.woff2") format("woff2");
+  font-style: normal;
+  font-weight: 600;
+  font-display: swap;
+}
+
+/* ------------------------------------------------------------ 结构型 Token */
+:root {
+  --font-sans: "Geist", "MiSans", "Microsoft YaHei UI", sans-serif;
+  --font-mono: "Geist Mono", "MiSans", "Cascadia Mono", "Consolas", monospace;
+
+  /* 四档字号（最小 12px） */
+  --text-xs: 12px;
+  --text-sm: 13px;
+  --text-md: 15px;
+  --text-lg: 18px;
+
+  --weight-regular: 400;
+  --weight-medium: 500;
+  --weight-semibold: 600;
+
+  --gap-1: 4px;
+  --gap-2: 8px;
+  --gap-3: 12px;
+  --gap-4: 16px;
+  --gap-5: 24px;
+  --gap-6: 32px;
+
+  --radius: 8px;
+  --radius-sm: 6px;
+  --radius-pill: 999px;
+
+  --topbar-h: 48px;
+  --rail-w: 156px;
+  --page-pad: 24px;
+  --control-h: 32px;
+
+  --motion-fast: 120ms;
+  --motion-base: 160ms;
+  --motion-ease: cubic-bezier(0.16, 1, 0.3, 1);
+
+  /* 语义光标契约（组件一律引用这些 Token，不写零散 inline cursor） */
+  --cursor-default: default;
+  --cursor-pointer: pointer;
+  --cursor-text: text;
+  --cursor-grab: grab;
+  --cursor-grabbing: grabbing;
+  --cursor-ew-resize: ew-resize;
+  --cursor-ns-resize: ns-resize;
+  --cursor-col-resize: col-resize;
+  --cursor-row-resize: row-resize;
+  --cursor-not-allowed: not-allowed;
+
+  --z-popover: 50;
+  --z-modal: 60;
+  --z-tooltip: 70;
+  --z-toast: 80;
+}
+
+/* --------------------------------------------------------------- studio 皮肤 */
+:root,
+:root[data-skin="studio"] {
+  color-scheme: dark;
+
+  --bg: #161617;
+  --panel: #1E1E20;
+  --panel-2: #262629;
+  --panel-3: #2F2F33;
+  --line: rgba(255, 255, 255, 0.11);
+  --text: #EBEBED;
+  --text-2: #C2C2C7;
+  --muted: #9A9AA1;
+  --dim: #9898A0;
+  --accent: #5B9BD5;
+  --on-accent: #0B0D10;
+  --ember: #F0883E;
+  --danger: #F46060;
+  --ok: #46B87A;
+
+  --accent-hover: #74ABDF;
+  --shell-bg: rgba(30, 30, 32, 0.72);
+  --scrim: rgba(0, 0, 0, 0.58);
+  --shadow-pop: 0 24px 64px rgba(0, 0, 0, 0.55);
+  --shadow-card: 0 1px 0 rgba(255, 255, 255, 0.04);
+  --hover-wash: rgba(255, 255, 255, 0.055);
+  --active-wash: rgba(91, 155, 213, 0.16);
+  --focus-ring: rgba(91, 155, 213, 0.72);
+  --scroll-thumb: rgba(255, 255, 255, 0.16);
+}
+
+/* ------------------------------------------------------------------ ark 皮肤 */
+:root[data-skin="ark"] {
+  color-scheme: dark;
+
+  --bg: #090A0B;
+  --panel: #111315;
+  --panel-2: #181B1E;
+  --panel-3: #202428;
+  --line: rgba(255, 255, 255, 0.11);
+  --text: #F2F4F3;
+  --text-2: #C5CDC9;
+  --muted: #929B97;
+  --dim: #828D88;
+  --accent: #CFE83E;
+  --on-accent: #090A08;
+  --ember: #FF7A45;
+  --danger: #FF7070;
+  --ok: #CFE83E;
+
+  --accent-hover: #DCF25E;
+  --shell-bg: rgba(17, 19, 21, 0.72);
+  --scrim: rgba(0, 0, 0, 0.62);
+  --shadow-pop: 0 24px 64px rgba(0, 0, 0, 0.6);
+  --shadow-card: 0 1px 0 rgba(255, 255, 255, 0.04);
+  --hover-wash: rgba(255, 255, 255, 0.06);
+  --active-wash: rgba(207, 232, 62, 0.14);
+  --focus-ring: rgba(207, 232, 62, 0.72);
+  --scroll-thumb: rgba(255, 255, 255, 0.16);
+}
+
+/* ----------------------------------------------------------- exhibition 皮肤 */
+:root[data-skin="exhibition"] {
+  color-scheme: light;
+
+  --bg: #F7F7F5;
+  --panel: #FFFFFF;
+  --panel-2: #F2F2EE;
+  --panel-3: #E8E8E3;
+  --line: rgba(0, 0, 0, 0.12);
+  --text: #141716;
+  --text-2: #333A37;
+  --muted: #56605C;
+  --dim: #5F6965;
+  --accent: #485E00;
+  --on-accent: #FFFFFF;
+  --ember: #C4186F;
+  --danger: #B42318;
+  --ok: #2E7D32;
+
+  --accent-hover: #5A7500;
+  --shell-bg: rgba(255, 255, 255, 0.78);
+  --scrim: rgba(20, 23, 22, 0.35);
+  --shadow-pop: 0 24px 56px rgba(20, 23, 22, 0.16);
+  --shadow-card: 0 1px 0 rgba(0, 0, 0, 0.04);
+  --hover-wash: rgba(0, 0, 0, 0.045);
+  --active-wash: rgba(72, 94, 0, 0.12);
+  --focus-ring: rgba(72, 94, 0, 0.55);
+  --scroll-thumb: rgba(0, 0, 0, 0.16);
+}
+
+/* --------------------------------------------------------------- system 皮肤 */
+:root[data-skin="system"] {
+  color-scheme: light dark;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root[data-skin="system"] {
+    color-scheme: dark;
+
+    --bg: #161617;
+    --panel: #1E1E20;
+    --panel-2: #262629;
+    --panel-3: #2F2F33;
+    --line: rgba(255, 255, 255, 0.11);
+    --text: #EBEBED;
+    --text-2: #C2C2C7;
+    --muted: #9A9AA1;
+    --dim: #9898A0;
+    --accent: #5B9BD5;
+    --on-accent: #0B0D10;
+    --ember: #F0883E;
+    --danger: #F46060;
+    --ok: #46B87A;
+
+    --accent-hover: #74ABDF;
+    --shell-bg: rgba(30, 30, 32, 0.72);
+    --scrim: rgba(0, 0, 0, 0.58);
+    --shadow-pop: 0 24px 64px rgba(0, 0, 0, 0.55);
+    --shadow-card: 0 1px 0 rgba(255, 255, 255, 0.04);
+    --hover-wash: rgba(255, 255, 255, 0.055);
+    --active-wash: rgba(91, 155, 213, 0.16);
+    --focus-ring: rgba(91, 155, 213, 0.72);
+    --scroll-thumb: rgba(255, 255, 255, 0.16);
+  }
+}
+
+@media (prefers-color-scheme: light) {
+  :root[data-skin="system"] {
+    color-scheme: light;
+
+    --bg: #F7F7F5;
+    --panel: #FFFFFF;
+    --panel-2: #F2F2EE;
+    --panel-3: #E8E8E3;
+    --line: rgba(0, 0, 0, 0.12);
+    --text: #141716;
+    --text-2: #333A37;
+    --muted: #56605C;
+    --dim: #5F6965;
+    --accent: #485E00;
+    --on-accent: #FFFFFF;
+    --ember: #C4186F;
+    --danger: #B42318;
+    --ok: #2E7D32;
+
+    --accent-hover: #5A7500;
+    --shell-bg: rgba(255, 255, 255, 0.78);
+    --scrim: rgba(20, 23, 22, 0.35);
+    --shadow-pop: 0 24px 56px rgba(20, 23, 22, 0.16);
+    --shadow-card: 0 1px 0 rgba(0, 0, 0, 0.04);
+    --hover-wash: rgba(0, 0, 0, 0.045);
+    --active-wash: rgba(72, 94, 0, 0.12);
+    --focus-ring: rgba(72, 94, 0, 0.55);
+    --scroll-thumb: rgba(0, 0, 0, 0.16);
+  }
+}

@@ -128,13 +128,15 @@
 | `--line` | `rgba(255,255,255,.11)` | `rgba(255,255,255,.11)` | `rgba(0,0,0,.12)` | 1px 锐利分割边线 |
 | `--text` | `#EBEBED` | `#F2F4F3` | `#141716` | 主文本 |
 | `--text-2` | `#C2C2C7` | `#C5CDC9` | `#333A37` | 次主文本 |
-| `--muted` | `#8E8E95` | `#929B97` | `#56605C` | 辅助说明 |
-| `--dim` | `#7A7A82` | `#818C87` | `#626C68` | 占位符 / 表头弱字（≥4.5:1） |
+| `--muted` | `#9A9AA1` | `#929B97` | `#56605C` | 辅助说明 |
+| `--dim` | `#9898A0` | `#828D88` | `#5F6965` | 占位符 / 表头弱字（≥4.5:1） |
 | `--accent` | `#5B9BD5`（低饱和演播蓝，零色偏干扰） | `#CFE83E`（酸绿） | `#485E00`（深橄榄） | 主强调填充 / 播放头 |
 | `--on-accent` | `#0B0D10` | `#090A08` | `#FFFFFF` | 主按钮内文字 |
 | `--ember` | `#F0883E` | `#FF7A45` | `#C4186F` | 警告 / 待处理 / 代理生成中 |
 | `--danger` | `#F46060` | `#FF7070` | `#B42318` | 危险操作 / 硬件报错 |
 | `--ok` | `#46B87A` | `#CFE83E` | `#2E7D32` | 缓存就绪 / 导出完成 |
+
+> **M1 对比度修订**：D4.3 原始 `--muted` / `--dim` 的 studio、ark、exhibition 值在 `panel-3` 等表面低于 4.5:1；M1 QA 全矩阵检查按 WCAG AA 门禁上调为表中现值（studio `--muted #9A9AA1`、`--dim #9898A0`；ark `--dim #828D88`；exhibition `--dim #5F6965`），不改变色相方向。
 
 > **关键向后兼容契约**：`bili_scribe/config.py` 的 `SKIN_KEYS` 仅允许 `ark | exhibition`，**严禁将 `studio` 或 `system` 写入共享 `config.yaml`**。新桌面皮肤偏好（`studio / ark / exhibition / system`）一律持久化至同目录 `workbench.json` 的 `desktop.skin` 字段；回写 `config.yaml` 时将 `studio` 安全投影为 `ark`、`system` 按当前解析值投影，确保 `bili_scribe` 永不报 `ValueError`。
 

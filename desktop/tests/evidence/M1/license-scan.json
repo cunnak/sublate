@@ -1,0 +1,42 @@
+{
+  "lockPath": "C:\\Users\\b1596\\Desktop\\videoworkbench（dsh）\\repo\\desktop\\package-lock.json",
+  "packageCount": 373,
+  "scannedWithLicense": 373,
+  "missingLicense": 0,
+  "deniedCount": 0,
+  "denied": [],
+  "packageLockTextHits": [
+    {
+      "pattern": "GPL-2.0",
+      "count": 0
+    },
+    {
+      "pattern": "GPL-3.0",
+      "count": 0
+    },
+    {
+      "pattern": "AGPL-3.0",
+      "count": 0
+    },
+    {
+      "pattern": "SSPL",
+      "count": 0
+    }
+  ],
+  "distribution": {
+    "MIT": 287,
+    "ISC": 36,
+    "MPL-2.0": 12,
+    "BSD-3-Clause": 10,
+    "BlueOak-1.0.0": 9,
+    "Apache-2.0": 8,
+    "BSD-2-Clause": 5,
+    "Python-2.0": 1,
+    "WTFPL OR ISC": 1,
+    "WTFPL": 1,
+    "0BSD": 1,
+    "(MIT OR CC0-1.0)": 1,
+    "(WTFPL OR MIT)": 1
+  }
+}
+LICENSE_SCAN_EXIT=0

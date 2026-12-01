@@ -1,0 +1,3216 @@
+{
+  "generatedAt": "2026-12-01T00:03:12.394Z",
+  "app": {
+    "electron": "Chrome/156.0.8078.109",
+    "chrome": null,
+    "configDir": "C:\\Users\\b1596\\AppData\\Local\\Temp\\wb-m1-e2e-config-qSikJv"
+  },
+  "screenshots": [
+    {
+      "name": "m1-studio-1280x800.png",
+      "file": "docs/screenshots/desktop-pro-m1/m1-studio-1280x800.png",
+      "width": 1280,
+      "height": 800,
+      "bytes": 82929
+    },
+    {
+      "name": "m1-studio-theme-menu-1280x800.png",
+      "file": "docs/screenshots/desktop-pro-m1/m1-studio-theme-menu-1280x800.png",
+      "width": 1280,
+      "height": 800,
+      "bytes": 95165
+    },
+    {
+      "name": "m1-studio-select-1280x800.png",
+      "file": "docs/screenshots/desktop-pro-m1/m1-studio-select-1280x800.png",
+      "width": 1280,
+      "height": 800,
+      "bytes": 91827
+    },
+    {
+      "name": "m1-studio-1100x720.png",
+      "file": "docs/screenshots/desktop-pro-m1/m1-studio-1100x720.png",
+      "width": 1100,
+      "height": 720,
+      "bytes": 77030
+    },
+    {
+      "name": "m1-ark-1280x800.png",
+      "file": "docs/screenshots/desktop-pro-m1/m1-ark-1280x800.png",
+      "width": 1280,
+      "height": 800,
+      "bytes": 82139
+    },
+    {
+      "name": "m1-ark-theme-menu-1280x800.png",
+      "file": "docs/screenshots/desktop-pro-m1/m1-ark-theme-menu-1280x800.png",
+      "width": 1280,
+      "height": 800,
+      "bytes": 93725
+    },
+    {
+      "name": "m1-ark-select-1280x800.png",
+      "file": "docs/screenshots/desktop-pro-m1/m1-ark-select-1280x800.png",
+      "width": 1280,
+      "height": 800,
+      "bytes": 90776
+    },
+    {
+      "name": "m1-ark-1100x720.png",
+      "file": "docs/screenshots/desktop-pro-m1/m1-ark-1100x720.png",
+      "width": 1100,
+      "height": 720,
+      "bytes": 76233
+    },
+    {
+      "name": "m1-exhibition-1280x800.png",
+      "file": "docs/screenshots/desktop-pro-m1/m1-exhibition-1280x800.png",
+      "width": 1280,
+      "height": 800,
+      "bytes": 82705
+    },
+    {
+      "name": "m1-exhibition-theme-menu-1280x800.png",
+      "file": "docs/screenshots/desktop-pro-m1/m1-exhibition-theme-menu-1280x800.png",
+      "width": 1280,
+      "height": 800,
+      "bytes": 96570
+    },
+    {
+      "name": "m1-exhibition-select-1280x800.png",
+      "file": "docs/screenshots/desktop-pro-m1/m1-exhibition-select-1280x800.png",
+      "width": 1280,
+      "height": 800,
+      "bytes": 90455
+    },
+    {
+      "name": "m1-exhibition-1100x720.png",
+      "file": "docs/screenshots/desktop-pro-m1/m1-exhibition-1100x720.png",
+      "width": 1100,
+      "height": 720,
+      "bytes": 76893
+    },
+    {
+      "name": "m1-system-dark-1280x800.png",
+      "file": "docs/screenshots/desktop-pro-m1/m1-system-dark-1280x800.png",
+      "width": 1280,
+      "height": 800,
+      "bytes": 82510
+    },
+    {
+      "name": "m1-system-light-1280x800.png",
+      "file": "docs/screenshots/desktop-pro-m1/m1-system-light-1280x800.png",
+      "width": 1280,
+      "height": 800,
+      "bytes": 82613
+    }
+  ],
+  "skins": {
+    "studio": {
+      "desktop": {
+        "label": "main-1280x800-studio",
+        "skin": "studio",
+        "colorScheme": "light",
+        "tokens": {
+          "--bg": "#161617",
+          "--panel": "#1e1e20",
+          "--panel-2": "#262629",
+          "--panel-3": "#2f2f33",
+          "--text": "#ebebed",
+          "--text-2": "#c2c2c7",
+          "--muted": "#9a9aa1",
+          "--dim": "#9898a0",
+          "--accent": "#5b9bd5"
+        },
+        "tokenMatrix": [
+          {
+            "fg": "--text",
+            "bg": "--bg",
+            "ratio": 15.19
+          },
+          {
+            "fg": "--text",
+            "bg": "--panel",
+            "ratio": 13.98
+          },
+          {
+            "fg": "--text",
+            "bg": "--panel-2",
+            "ratio": 12.67
+          },
+          {
+            "fg": "--text",
+            "bg": "--panel-3",
+            "ratio": 11.2
+          },
+          {
+            "fg": "--text-2",
+            "bg": "--bg",
+            "ratio": 10.19
+          },
+          {
+            "fg": "--text-2",
+            "bg": "--panel",
+            "ratio": 9.38
+          },
+          {
+            "fg": "--text-2",
+            "bg": "--panel-2",
+            "ratio": 8.5
+          },
+          {
+            "fg": "--text-2",
+            "bg": "--panel-3",
+            "ratio": 7.51
+          },
+          {
+            "fg": "--muted",
+            "bg": "--bg",
+            "ratio": 6.47
+          },
+          {
+            "fg": "--muted",
+            "bg": "--panel",
+            "ratio": 5.95
+          },
+          {
+            "fg": "--muted",
+            "bg": "--panel-2",
+            "ratio": 5.4
+          },
+          {
+            "fg": "--muted",
+            "bg": "--panel-3",
+            "ratio": 4.77
+          },
+          {
+            "fg": "--dim",
+            "bg": "--bg",
+            "ratio": 6.32
+          },
+          {
+            "fg": "--dim",
+            "bg": "--panel",
+            "ratio": 5.81
+          },
+          {
+            "fg": "--dim",
+            "bg": "--panel-2",
+            "ratio": 5.27
+          },
+          {
+            "fg": "--dim",
+            "bg": "--panel-3",
+            "ratio": 4.66
+          }
+        ],
+        "visibleTextCount": 32,
+        "contrast": {
+          "min": 5.4,
+          "below45": [],
+          "samples": [
+            {
+              "text": "VideoWorkbench",
+              "selector": "header.showcase__topbar.wb-shell-surface > div.showcase__brand > span.showcase__product",
+              "color": "rgb(235, 235, 237)",
+              "background": "#1c1c1d",
+              "ratio": 14.33,
+              "fontSize": "18px",
+              "fontWeight": "600"
+            },
+            {
+              "text": "视频工作台 · 设计系统陈列",
+              "selector": "header.showcase__topbar.wb-shell-surface > div.showcase__brand > span.showcase__subtitle",
+              "color": "rgb(154, 154, 161)",
+              "background": "#1c1c1d",
+              "ratio": 6.1,
+              "fontSize": "12px",
+              "fontWeight": "400"
+            },
+            {
+              "text": "Studio 演播室",
+              "selector": "header.showcase__topbar.wb-shell-surface > button.wb-theme-menu__trigger > span",
+              "color": "rgb(235, 235, 237)",
+              "background": "#262629",
+              "ratio": 12.67,
+              "fontSize": "13px",
+              "fontWeight": "400"
+            },
+            {
+              "text": "材质分层",
+              "selector": "main.showcase > section.showcase__section > h2.showcase__section-title",
+              "color": "rgb(235, 235, 237)",
+              "background": "#161617",
+              "ratio": 15.19,
+              "fontSize": "15px",
+              "fontWeight": "600"
+            },
+            {
+              "text": "外壳层",
+              "selector": "div.showcase__grid > div.wb-shell-surface.showcase__surface > span.showcase__surface-title",
+              "color": "rgb(235, 235, 237)",
+              "background": "#1c1c1d",
+              "ratio": 14.33,
+              "fontSize": "13px",
+              "fontWeight": "600"
+            },
+            {
+              "text": "标题栏、菜单与设置页使用；允许系统材质与柔和模糊。",
+              "selector": "div.showcase__grid > div.wb-shell-surface.showcase__surface > span.showcase__surface-text",
+              "color": "rgb(154, 154, 161)",
+              "background": "#1c1c1d",
+              "ratio": 6.1,
+              "fontSize": "12px",
+              "fontWeight": "400"
+            },
+            {
+              "text": "生产层",
+              "selector": "div.showcase__grid > div.wb-pro-surface.showcase__surface > span.showcase__surface-title",
+              "color": "rgb(235, 235, 237)",
+              "background": "#1e1e20",
+              "ratio": 13.98,
+              "fontSize": "13px",
+              "fontWeight": "600"
+            },
+            {
+              "text": "时间线、预览与参数面板使用；不透明、无毛玻璃，优先信息密度。",
+              "selector": "div.showcase__grid > div.wb-pro-surface.showcase__surface > span.showcase__surface-text",
+              "color": "rgb(154, 154, 161)",
+              "background": "#1e1e20",
+              "ratio": 5.95,
+              "fontSize": "12px",
+              "fontWeight": "400"
+            },
+            {
+              "text": "控件",
+              "selector": "main.showcase > section.showcase__section > h2.showcase__section-title",
+              "color": "rgb(235, 235, 237)",
+              "background": "#161617",
+              "ratio": 15.19,
+              "fontSize": "15px",
+              "fontWeight": "600"
+            },
+            {
+              "text": "剪辑预设",
+              "selector": "div.showcase__controls > div.wb-field > label.wb-field__label",
+              "color": "rgb(154, 154, 161)",
+              "background": "#1e1e20",
+              "ratio": 5.95,
+              "fontSize": "12px",
+              "fontWeight": "400"
+            },
+            {
+              "text": "标准剪辑",
+              "selector": "button#showcase-select > span",
+              "color": "rgb(235, 235, 237)",
+              "background": "#262629",
+              "ratio": 12.67,
+              "fontSize": "13px",
+              "fontWeight": "400"
+            },
+            {
+              "text": "对话框",
+              "selector": "div.showcase__controls > div.wb-field > span.wb-field__label",
+              "color": "rgb(154, 154, 161)",
+              "background": "#1e1e20",
+              "ratio": 5.95,
+              "fontSize": "12px",
+              "fontWeight": "400"
+            },
+            {
+              "text": "打开对话框",
+              "selector": "div.wb-field > div.showcase__row > button.wb-button.wb-button--secondary",
+              "color": "rgb(235, 235, 237)",
+              "background": "#262629",
+              "ratio": 12.67,
+              "fontSize": "13px",
+              "fontWeight": "500"
+            },
+            {
+              "text": "通知",
+              "selector": "div.showcase__controls > div.wb-field > span.wb-field__label",
+              "color": "rgb(154, 154, 161)",
+              "background": "#1e1e20",
+              "ratio": 5.95,
+              "fontSize": "12px",
+              "fontWeight": "400"
+            },
+            {
+              "text": "显示通知",
+              "selector": "div.wb-field > div.showcase__row > button.wb-button.wb-button--secondary",
+              "color": "rgb(235, 235, 237)",
+              "background": "#262629",
+              "ratio": 12.67,
+              "fontSize": "13px",
+              "fontWeight": "500"
+            },
+            {
+              "text": "图标",
+              "selector": "div.showcase__controls > div.wb-field > span.wb-field__label",
+              "color": "rgb(154, 154, 161)",
+              "background": "#1e1e20",
+              "ratio": 5.95,
+              "fontSize": "12px",
+              "fontWeight": "400"
+            },
+            {
+              "text": "1.5px 线宽 · 整数像素对齐",
+              "selector": "div.wb-field > div.showcase__row > span.showcase__feedback",
+              "color": "rgb(194, 194, 199)",
+              "background": "#1e1e20",
+              "ratio": 9.38,
+              "fontSize": "12px",
+              "fontWeight": "400"
+            },
+            {
+              "text": "开始导出",
+              "selector": "div.wb-toolbar > button.wb-button.wb-button--primary > span",
+              "color": "rgb(11, 13, 16)",
+              "background": "#5b9bd5",
+              "ratio": 6.57,
+              "fontSize": "13px",
+              "fontWeight": "500"
+            },
+            {
+              "text": "添加片段",
+              "selector": "div.wb-toolbar__group > button.wb-button.wb-button--secondary > span",
+              "color": "rgb(235, 235, 237)",
+              "background": "#262629",
+              "ratio": 12.67,
+              "fontSize": "13px",
+              "fontWeight": "500"
+            },
+            {
+              "text": "保存预设",
+              "selector": "div.wb-toolbar__group > button.wb-button.wb-button--secondary > span",
+              "color": "rgb(235, 235, 237)",
+              "background": "#262629",
+              "ratio": 12.67,
+              "fontSize": "13px",
+              "fontWeight": "500"
+            },
+            {
+              "text": "设置 → 关于",
+              "selector": "main.showcase > section.showcase__section > h2.showcase__section-title",
+              "color": "rgb(235, 235, 237)",
+              "background": "#161617",
+              "ratio": 15.19,
+              "fontSize": "15px",
+              "fontWeight": "600"
+            },
+            {
+              "text": "关于 VideoWorkbench",
+              "selector": "div.styles__card.styles__card--about > span.styles__card-text > span.styles__card-title",
+              "color": "rgb(235, 235, 237)",
+              "background": "#262629",
+              "ratio": 12.67,
+              "fontSize": "13px",
+              "fontWeight": "400"
+            },
+            {
+              "text": "视频工作台桌面端 · MIT 协议",
+              "selector": "div.styles__card.styles__card--about > span.styles__card-text > span.styles__card-hint",
+              "color": "rgb(154, 154, 161)",
+              "background": "#262629",
+              "ratio": 5.4,
+              "fontSize": "12px",
+              "fontWeight": "400"
+            },
+            {
+              "text": "版本",
+              "selector": "div.styles__card.styles__card--about > span.styles__card-control > span.styles__card-version.tnum",
+              "color": "rgb(154, 154, 161)",
+              "background": "#262629",
+              "ratio": 5.4,
+              "fontSize": "12px",
+              "fontWeight": "400"
+            },
+            {
+              "text": "0.5.0",
+              "selector": "div.styles__card.styles__card--about > span.styles__card-control > span.styles__card-version.tnum",
+              "color": "rgb(154, 154, 161)",
+              "background": "#262629",
+              "ratio": 5.4,
+              "fontSize": "12px",
+              "fontWeight": "400"
+            },
+            {
+              "text": "本软件界面中文字体使用了小米 MiSans 字体，该字体归小米科技有限责任公司所有并遵循《MiS",
+              "selector": "main.showcase > section.showcase__section > p.about__notice",
+              "color": "rgb(194, 194, 199)",
+              "background": "#161617",
+              "ratio": 10.19,
+              "fontSize": "12px",
+              "fontWeight": "400"
+            },
+            {
+              "text": "后端信息",
+              "selector": "main.showcase > section.showcase__section > h2.showcase__section-title",
+              "color": "rgb(235, 235, 237)",
+              "background": "#161617",
+              "ratio": 15.19,
+              "fontSize": "15px",
+              "fontWeight": "600"
+            },
+            {
+              "text": "产品名称",
+              "selector": "dl.showcase__facts > div.showcase__fact > dt.showcase__fact-label",
+              "color": "rgb(154, 154, 161)",
+              "background": "#1e1e20",
+              "ratio": 5.95,
+              "fontSize": "12px",
+              "fontWeight": "400"
+            },
+            {
+              "text": "VideoWorkbench",
+              "selector": "dl.showcase__facts > div.showcase__fact > dd.showcase__fact-value",
+              "color": "rgb(235, 235, 237)",
+              "background": "#1e1e20",
+              "ratio": 13.98,
+              "fontSize": "13px",
+              "fontWeight": "400"
+            },
+            {
+              "text": "版本",
+              "selector": "dl.showcase__facts > div.showcase__fact > dt.showcase__fact-label",
+              "color": "rgb(154, 154, 161)",
+              "background": "#1e1e20",
+              "ratio": 5.95,
+              "fontSize": "12px",
+              "fontWeight": "400"
+            },
+            {
+              "text": "0.5.0",
+              "selector": "dl.showcase__facts > div.showcase__fact > dd.showcase__fact-value",
+              "color": "rgb(235, 235, 237)",
+              "background": "#1e1e20",
+              "ratio": 13.98,
+              "fontSize": "13px",
+              "fontWeight": "400"
+            },
+            {
+              "text": "读取后端信息",
+              "selector": "div.showcase__panel > div.showcase__row > button.wb-button.wb-button--primary",
+              "color": "rgb(11, 13, 16)",
+              "background": "#5b9bd5",
+              "ratio": 6.57,
+              "fontSize": "13px",
+              "fontWeight": "500"
+            }
+          ]
+        },
+        "overlap": {
+          "count": 0,
+          "pairs": []
+        },
+        "scroll": {
+          "innerWidth": 1280,
+          "innerHeight": 800,
+          "documentScrollWidth": 1270,
+          "documentClientWidth": 1270,
+          "bodyScrollWidth": 1270,
+          "hasHorizontalScroll": false,
+          "verticalScrollHeight": 890
+        },
+        "fonts": {
+          "checkGeist": true,
+          "checkMiSans": true,
+          "checkGeistMono": true,
+          "bodyFont": "Geist, MiSans, \"Microsoft YaHei UI\", sans-serif",
+          "bodyFontUsesGeist": true,
+          "bodyFontUsesMiSans": true,
+          "fontFaces": [
+            {
+              "family": "Geist",
+              "weight": "100 900",
+              "style": "normal",
+              "status": "loaded"
+            },
+            {
+              "family": "Geist Mono",
+              "weight": "100 900",
+              "style": "normal",
+              "status": "loaded"
+            },
+            {
+              "family": "MiSans",
+              "weight": "400",
+              "style": "normal",
+              "status": "loaded"
+            },
+            {
+              "family": "MiSans",
+              "weight": "500",
+              "style": "normal",
+              "status": "loaded"
+            },
+            {
+              "family": "MiSans",
+              "weight": "600",
+              "style": "normal",
+              "status": "loaded"
+            }
+          ],
+          "fontResources": [],
+          "fontFaceRules": [
+            {
+              "family": "Geist",
+              "src": "url(\"./Geist-Variable-BNK-hTUD.woff2\") format(\"woff2\")",
+              "weight": "100 900"
+            },
+            {
+              "family": "\"Geist Mono\"",
+              "src": "url(\"./GeistMono-Variable-BoRIzn25.woff2\") format(\"woff2\")",
+              "weight": "100 900"
+            },
+            {
+              "family": "MiSans",
+              "src": "url(\"./MiSans-Regular-ES4DrbaF.woff2\") format(\"woff2\")",
+              "weight": "400"
+            },
+            {
+              "family": "MiSans",
+              "src": "url(\"./MiSans-Medium-D4wJKMAj.woff2\") format(\"woff2\")",
+              "weight": "500"
+            },
+            {
+              "family": "MiSans",
+              "src": "url(\"./MiSans-Semibold-B34HIk9C.woff2\") format(\"woff2\")",
+              "weight": "600"
+            }
+          ],
+          "performanceEntryCount": 6,
+          "performanceEntries": [
+            {
+              "name": "file:///C:/Users/b1596/Desktop/videoworkbench%EF%BC%88dsh%EF%BC%89/repo/desktop/dist/index.html",
+              "initiatorType": "navigation",
+              "transferSize": 952,
+              "decodedBodySize": 652
+            },
+            {
+              "name": "visible"
+            },
+            {
+              "name": "long-animation-frame"
+            },
+            {
+              "name": "first-paint"
+            },
+            {
+              "name": "first-contentful-paint"
+            },
+            {
+              "name": "pointerdown"
+            }
+          ],
+          "measure": {
+            "geistWidth": 123.47,
+            "fallbackWidth": 127.25,
+            "differs": true
+          }
+        }
+      },
+      "compact": {
+        "label": "main-1100x720-studio",
+        "skin": "studio",
+        "colorScheme": "light",
+        "tokens": {
+          "--bg": "#161617",
+          "--panel": "#1e1e20",
+          "--panel-2": "#262629",
+          "--panel-3": "#2f2f33",
+          "--text": "#ebebed",
+          "--text-2": "#c2c2c7",
+          "--muted": "#9a9aa1",
+          "--dim": "#9898a0",
+          "--accent": "#5b9bd5"
+        },
+        "tokenMatrix": [
+          {
+            "fg": "--text",
+            "bg": "--bg",
+            "ratio": 15.19
+          },
+          {
+            "fg": "--text",
+            "bg": "--panel",
+            "ratio": 13.98
+          },
+          {
+            "fg": "--text",
+            "bg": "--panel-2",
+            "ratio": 12.67
+          },
+          {
+            "fg": "--text",
+            "bg": "--panel-3",
+            "ratio": 11.2
+          },
+          {
+            "fg": "--text-2",
+            "bg": "--bg",
+            "ratio": 10.19
+          },
+          {
+            "fg": "--text-2",
+            "bg": "--panel",
+            "ratio": 9.38
+          },
+          {
+            "fg": "--text-2",
+            "bg": "--panel-2",
+            "ratio": 8.5
+          },
+          {
+            "fg": "--text-2",
+            "bg": "--panel-3",
+            "ratio": 7.51
+          },
+          {
+            "fg": "--muted",
+            "bg": "--bg",
+            "ratio": 6.47
+          },
+          {
+            "fg": "--muted",
+            "bg": "--panel",
+            "ratio": 5.95
+          },
+          {
+            "fg": "--muted",
+            "bg": "--panel-2",
+            "ratio": 5.4
+          },
+          {
+            "fg": "--muted",
+            "bg": "--panel-3",
+            "ratio": 4.77
+          },
+          {
+            "fg": "--dim",
+            "bg": "--bg",
+            "ratio": 6.32
+          },
+          {
+            "fg": "--dim",
+            "bg": "--panel",
+            "ratio": 5.81
+          },
+          {
+            "fg": "--dim",
+            "bg": "--panel-2",
+            "ratio": 5.27
+          },
+          {
+            "fg": "--dim",
+            "bg": "--panel-3",
+            "ratio": 4.66
+          }
+        ],
+        "visibleTextCount": 32,
+        "contrast": {
+          "min": 5.4,
+          "below45": [],
+          "samples": [
+            {
+              "text": "VideoWorkbench",
+              "selector": "header.showcase__topbar.wb-shell-surface > div.showcase__brand > span.showcase__product",
+              "color": "rgb(235, 235, 237)",
+              "background": "#1c1c1d",
+              "ratio": 14.33,
+              "fontSize": "18px",
+              "fontWeight": "600"
+            },
+            {
+              "text": "视频工作台 · 设计系统陈列",
+              "selector": "header.showcase__topbar.wb-shell-surface > div.showcase__brand > span.showcase__subtitle",
+              "color": "rgb(154, 154, 161)",
+              "background": "#1c1c1d",
+              "ratio": 6.1,
+              "fontSize": "12px",
+              "fontWeight": "400"
+            },
+            {
+              "text": "Studio 演播室",
+              "selector": "header.showcase__topbar.wb-shell-surface > button.wb-theme-menu__trigger > span",
+              "color": "rgb(235, 235, 237)",
+              "background": "#262629",
+              "ratio": 12.67,
+              "fontSize": "13px",
+              "fontWeight": "400"
+            },
+            {
+              "text": "材质分层",
+              "selector": "main.showcase > section.showcase__section > h2.showcase__section-title",
+              "color": "rgb(235, 235, 237)",
+              "background": "#161617",
+              "ratio": 15.19,
+              "fontSize": "15px",
+              "fontWeight": "600"
+            },
+            {
+              "text": "外壳层",
+              "selector": "div.showcase__grid > div.wb-shell-surface.showcase__surface > span.showcase__surface-title",
+              "color": "rgb(235, 235, 237)",
+              "background": "#1c1c1d",
+              "ratio": 14.33,
+              "fontSize": "13px",
+              "fontWeight": "600"
+            },
+            {
+              "text": "标题栏、菜单与设置页使用；允许系统材质与柔和模糊。",
+              "selector": "div.showcase__grid > div.wb-shell-surface.showcase__surface > span.showcase__surface-text",
+              "color": "rgb(154, 154, 161)",
+              "background": "#1c1c1d",
+              "ratio": 6.1,
+              "fontSize": "12px",
+              "fontWeight": "400"
+            },
+            {
+              "text": "生产层",
+              "selector": "div.showcase__grid > div.wb-pro-surface.showcase__surface > span.showcase__surface-title",
+              "color": "rgb(235, 235, 237)",
+              "background": "#1e1e20",
+              "ratio": 13.98,
+              "fontSize": "13px",
+              "fontWeight": "600"
+            },
+            {
+              "text": "时间线、预览与参数面板使用；不透明、无毛玻璃，优先信息密度。",
+              "selector": "div.showcase__grid > div.wb-pro-surface.showcase__surface > span.showcase__surface-text",
+              "color": "rgb(154, 154, 161)",
+              "background": "#1e1e20",
+              "ratio": 5.95,
+              "fontSize": "12px",
+              "fontWeight": "400"
+            },
+            {
+              "text": "控件",
+              "selector": "main.showcase > section.showcase__section > h2.showcase__section-title",
+              "color": "rgb(235, 235, 237)",
+              "background": "#161617",
+              "ratio": 15.19,
+              "fontSize": "15px",
+              "fontWeight": "600"
+            },
+            {
+              "text": "剪辑预设",
+              "selector": "div.showcase__controls > div.wb-field > label.wb-field__label",
+              "color": "rgb(154, 154, 161)",
+              "background": "#1e1e20",
+              "ratio": 5.95,
+              "fontSize": "12px",
+              "fontWeight": "400"
+            },
+            {
+              "text": "标准剪辑",
+              "selector": "button#showcase-select > span",
+              "color": "rgb(235, 235, 237)",
+              "background": "#262629",
+              "ratio": 12.67,
+              "fontSize": "13px",
+              "fontWeight": "400"
+            },
+            {
+              "text": "对话框",
+              "selector": "div.showcase__controls > div.wb-field > span.wb-field__label",
+              "color": "rgb(154, 154, 161)",
+              "background": "#1e1e20",
+              "ratio": 5.95,
+              "fontSize": "12px",
+              "fontWeight": "400"
+            },
+            {
+              "text": "打开对话框",
+              "selector": "div.wb-field > div.showcase__row > button.wb-button.wb-button--secondary",
+              "color": "rgb(235, 235, 237)",
+              "background": "#262629",
+              "ratio": 12.67,
+              "fontSize": "13px",
+              "fontWeight": "500"
+            },
+            {
+              "text": "通知",
+              "selector": "div.showcase__controls > div.wb-field > span.wb-field__label",
+              "color": "rgb(154, 154, 161)",
+              "background": "#1e1e20",
+              "ratio": 5.95,
+              "fontSize": "12px",
+              "fontWeight": "400"
+            },
+            {
+              "text": "显示通知",
+              "selector": "div.wb-field > div.showcase__row > button.wb-button.wb-button--secondary",
+              "color": "rgb(235, 235, 237)",
+              "background": "#262629",
+              "ratio": 12.67,
+              "fontSize": "13px",
+              "fontWeight": "500"
+            },
+            {
+              "text": "图标",
+              "selector": "div.showcase__controls > div.wb-field > span.wb-field__label",
+              "color": "rgb(154, 154, 161)",
+              "background": "#1e1e20",
+              "ratio": 5.95,
+              "fontSize": "12px",
+              "fontWeight": "400"
+            },
+            {
+              "text": "1.5px 线宽 · 整数像素对齐",
+              "selector": "div.wb-field > div.showcase__row > span.showcase__feedback",
+              "color": "rgb(194, 194, 199)",
+              "background": "#1e1e20",
+              "ratio": 9.38,
+              "fontSize": "12px",
+              "fontWeight": "400"
+            },
+            {
+              "text": "开始导出",
+              "selector": "div.wb-toolbar > button.wb-button.wb-button--primary > span",
+              "color": "rgb(11, 13, 16)",
+              "background": "#5b9bd5",
+              "ratio": 6.57,
+              "fontSize": "13px",
+              "fontWeight": "500"
+            },
+            {
+              "text": "添加片段",
+              "selector": "div.wb-toolbar__group > button.wb-button.wb-button--secondary > span",
+              "color": "rgb(235, 235, 237)",
+              "background": "#262629",
+              "ratio": 12.67,
+              "fontSize": "13px",
+              "fontWeight": "500"
+            },
+            {
+              "text": "保存预设",
+              "selector": "div.wb-toolbar__group > button.wb-button.wb-button--secondary > span",
+              "color": "rgb(235, 235, 237)",
+              "background": "#262629",
+              "ratio": 12.67,
+              "fontSize": "13px",
+              "fontWeight": "500"
+            },
+            {
+              "text": "设置 → 关于",
+              "selector": "main.showcase > section.showcase__section > h2.showcase__section-title",
+              "color": "rgb(235, 235, 237)",
+              "background": "#161617",
+              "ratio": 15.19,
+              "fontSize": "15px",
+              "fontWeight": "600"
+            },
+            {
+              "text": "关于 VideoWorkbench",
+              "selector": "div.styles__card.styles__card--about > span.styles__card-text > span.styles__card-title",
+              "color": "rgb(235, 235, 237)",
+              "background": "#262629",
+              "ratio": 12.67,
+              "fontSize": "13px",
+              "fontWeight": "400"
+            },
+            {
+              "text": "视频工作台桌面端 · MIT 协议",
+              "selector": "div.styles__card.styles__card--about > span.styles__card-text > span.styles__card-hint",
+              "color": "rgb(154, 154, 161)",
+              "background": "#262629",
+              "ratio": 5.4,
+              "fontSize": "12px",
+              "fontWeight": "400"
+            },
+            {
+              "text": "版本",
+              "selector": "div.styles__card.styles__card--about > span.styles__card-control > span.styles__card-version.tnum",
+              "color": "rgb(154, 154, 161)",
+              "background": "#262629",
+              "ratio": 5.4,
+              "fontSize": "12px",
+              "fontWeight": "400"
+            },
+            {
+              "text": "0.5.0",
+              "selector": "div.styles__card.styles__card--about > span.styles__card-control > span.styles__card-version.tnum",
+              "color": "rgb(154, 154, 161)",
+              "background": "#262629",
+              "ratio": 5.4,
+              "fontSize": "12px",
+              "fontWeight": "400"
+            },
+            {
+              "text": "本软件界面中文字体使用了小米 MiSans 字体，该字体归小米科技有限责任公司所有并遵循《MiS",
+              "selector": "main.showcase > section.showcase__section > p.about__notice",
+              "color": "rgb(194, 194, 199)",
+              "background": "#161617",
+              "ratio": 10.19,
+              "fontSize": "12px",
+              "fontWeight": "400"
+            },
+            {
+              "text": "后端信息",
+              "selector": "main.showcase > section.showcase__section > h2.showcase__section-title",
+              "color": "rgb(235, 235, 237)",
+              "background": "#161617",
+              "ratio": 15.19,
+              "fontSize": "15px",
+              "fontWeight": "600"
+            },
+            {
+              "text": "产品名称",
+              "selector": "dl.showcase__facts > div.showcase__fact > dt.showcase__fact-label",
+              "color": "rgb(154, 154, 161)",
+              "background": "#1e1e20",
+              "ratio": 5.95,
+              "fontSize": "12px",
+              "fontWeight": "400"
+            },
+            {
+              "text": "VideoWorkbench",
+              "selector": "dl.showcase__facts > div.showcase__fact > dd.showcase__fact-value",
+              "color": "rgb(235, 235, 237)",
+              "background": "#1e1e20",
+              "ratio": 13.98,
+              "fontSize": "13px",
+              "fontWeight": "400"
+            },
+            {
+              "text": "版本",
+              "selector": "dl.showcase__facts > div.showcase__fact > dt.showcase__fact-label",
+              "color": "rgb(154, 154, 161)",
+              "background": "#1e1e20",
+              "ratio": 5.95,
+              "fontSize": "12px",
+              "fontWeight": "400"
+            },
+            {
+              "text": "0.5.0",
+              "selector": "dl.showcase__facts > div.showcase__fact > dd.showcase__fact-value",
+              "color": "rgb(235, 235, 237)",
+              "background": "#1e1e20",
+              "ratio": 13.98,
+              "fontSize": "13px",
+              "fontWeight": "400"
+            },
+            {
+              "text": "读取后端信息",
+              "selector": "div.showcase__panel > div.showcase__row > button.wb-button.wb-button--primary",
+              "color": "rgb(11, 13, 16)",
+              "background": "#5b9bd5",
+              "ratio": 6.57,
+              "fontSize": "13px",
+              "fontWeight": "500"
+            }
+          ]
+        },
+        "overlap": {
+          "count": 0,
+          "pairs": []
+        },
+        "scroll": {
+          "innerWidth": 1100,
+          "innerHeight": 720,
+          "documentScrollWidth": 1090,
+          "documentClientWidth": 1090,
+          "bodyScrollWidth": 1090,
+          "hasHorizontalScroll": false,
+          "verticalScrollHeight": 890
+        },
+        "fonts": {
+          "checkGeist": true,
+          "checkMiSans": true,
+          "checkGeistMono": true,
+          "bodyFont": "Geist, MiSans, \"Microsoft YaHei UI\", sans-serif",
+          "bodyFontUsesGeist": true,
+          "bodyFontUsesMiSans": true,
+          "fontFaces": [
+            {
+              "family": "Geist",
+              "weight": "100 900",
+              "style": "normal",
+              "status": "loaded"
+            },
+            {
+              "family": "Geist Mono",
+              "weight": "100 900",
+              "style": "normal",
+              "status": "loaded"
+            },
+            {
+              "family": "MiSans",
+              "weight": "400",
+              "style": "normal",
+              "status": "loaded"
+            },
+            {
+              "family": "MiSans",
+              "weight": "500",
+              "style": "normal",
+              "status": "loaded"
+            },
+            {
+              "family": "MiSans",
+              "weight": "600",
+              "style": "normal",
+              "status": "loaded"
+            }
+          ],
+          "fontResources": [],
+          "fontFaceRules": [
+            {
+              "family": "Geist",
+              "src": "url(\"./Geist-Variable-BNK-hTUD.woff2\") format(\"woff2\")",
+              "weight": "100 900"
+            },
+            {
+              "family": "\"Geist Mono\"",
+              "src": "url(\"./GeistMono-Variable-BoRIzn25.woff2\") format(\"woff2\")",
+              "weight": "100 900"
+            },
+            {
+              "family": "MiSans",
+              "src": "url(\"./MiSans-Regular-ES4DrbaF.woff2\") format(\"woff2\")",
+              "weight": "400"
+            },
+            {
+              "family": "MiSans",
+              "src": "url(\"./MiSans-Medium-D4wJKMAj.woff2\") format(\"woff2\")",
+              "weight": "500"
+            },
+            {
+              "family": "MiSans",
+              "src": "url(\"./MiSans-Semibold-B34HIk9C.woff2\") format(\"woff2\")",
+              "weight": "600"
+            }
+          ],
+          "performanceEntryCount": 6,
+          "performanceEntries": [
+            {
+              "name": "file:///C:/Users/b1596/Desktop/videoworkbench%EF%BC%88dsh%EF%BC%89/repo/desktop/dist/index.html",
+              "initiatorType": "navigation",
+              "transferSize": 952,
+              "decodedBodySize": 652
+            },
+            {
+              "name": "visible"
+            },
+            {
+              "name": "long-animation-frame"
+            },
+            {
+              "name": "first-paint"
+            },
+            {
+              "name": "first-contentful-paint"
+            },
+            {
+              "name": "pointerdown"
+            }
+          ],
+          "measure": {
+            "geistWidth": 123.47,
+            "fallbackWidth": 127.25,
+            "differs": true
+          }
+        }
+      },
+      "screenshotNames": [
+        "m1-studio-1280x800.png",
+        "m1-studio-1100x720.png",
+        "m1-studio-theme-menu-1280x800.png",
+        "m1-studio-select-1280x800.png"
+      ],
+      "failures": []
+    },
+    "ark": {
+      "desktop": {
+        "label": "main-1280x800-ark",
+        "skin": "ark",
+        "colorScheme": "light",
+        "tokens": {
+          "--bg": "#090a0b",
+          "--panel": "#111315",
+          "--panel-2": "#181b1e",
+          "--panel-3": "#202428",
+          "--text": "#f2f4f3",
+          "--text-2": "#c5cdc9",
+          "--muted": "#929b97",
+          "--dim": "#828d88",
+          "--accent": "#cfe83e"
+        },
+        "tokenMatrix": [
+          {
+            "fg": "--text",
+            "bg": "--bg",
+            "ratio": 17.94
+          },
+          {
+            "fg": "--text",
+            "bg": "--panel",
+            "ratio": 16.86
+          },
+          {
+            "fg": "--text",
+            "bg": "--panel-2",
+            "ratio": 15.65
+          },
+          {
+            "fg": "--text",
+            "bg": "--panel-3",
+            "ratio": 14.14
+          },
+          {
+            "fg": "--text-2",
+            "bg": "--bg",
+            "ratio": 12.22
+          },
+          {
+            "fg": "--text-2",
+            "bg": "--panel",
+            "ratio": 11.48
+          },
+          {
+            "fg": "--text-2",
+            "bg": "--panel-2",
+            "ratio": 10.66
+          },
+          {
+            "fg": "--text-2",
+            "bg": "--panel-3",
+            "ratio": 9.63
+          },
+          {
+            "fg": "--muted",
+            "bg": "--bg",
+            "ratio": 6.94
+          },
+          {
+            "fg": "--muted",
+            "bg": "--panel",
+            "ratio": 6.52
+          },
+          {
+            "fg": "--muted",
+            "bg": "--panel-2",
+            "ratio": 6.06
+          },
+          {
+            "fg": "--muted",
+            "bg": "--panel-3",
+            "ratio": 5.47
+          },
+          {
+            "fg": "--dim",
+            "bg": "--bg",
+            "ratio": 5.77
+          },
+          {
+            "fg": "--dim",
+            "bg": "--panel",
+            "ratio": 5.42
+          },
+          {
+            "fg": "--dim",
+            "bg": "--panel-2",
+            "ratio": 5.04
+          },
+          {
+            "fg": "--dim",
+            "bg": "--panel-3",
+            "ratio": 4.55
+          }
+        ],
+        "visibleTextCount": 32,
+        "contrast": {
+          "min": 6.06,
+          "below45": [],
+          "samples": [
+            {
+              "text": "VideoWorkbench",
+              "selector": "header.showcase__topbar.wb-shell-surface > div.showcase__brand > span.showcase__product",
+              "color": "rgb(242, 244, 243)",
+              "background": "#0f1012",
+              "ratio": 17.19,
+              "fontSize": "18px",
+              "fontWeight": "600"
+            },
+            {
+              "text": "视频工作台 · 设计系统陈列",
+              "selector": "header.showcase__topbar.wb-shell-surface > div.showcase__brand > span.showcase__subtitle",
+              "color": "rgb(146, 155, 151)",
+              "background": "#0f1012",
+              "ratio": 6.65,
+              "fontSize": "12px",
+              "fontWeight": "400"
+            },
+            {
+              "text": "Ark 暗影",
+              "selector": "header.showcase__topbar.wb-shell-surface > button.wb-theme-menu__trigger > span",
+              "color": "rgb(242, 244, 243)",
+              "background": "#181b1e",
+              "ratio": 15.65,
+              "fontSize": "13px",
+              "fontWeight": "400"
+            },
+            {
+              "text": "材质分层",
+              "selector": "main.showcase > section.showcase__section > h2.showcase__section-title",
+              "color": "rgb(242, 244, 243)",
+              "background": "#090a0b",
+              "ratio": 17.94,
+              "fontSize": "15px",
+              "fontWeight": "600"
+            },
+            {
+              "text": "外壳层",
+              "selector": "div.showcase__grid > div.wb-shell-surface.showcase__surface > span.showcase__surface-title",
+              "color": "rgb(242, 244, 243)",
+              "background": "#0f1012",
+              "ratio": 17.19,
+              "fontSize": "13px",
+              "fontWeight": "600"
+            },
+            {
+              "text": "标题栏、菜单与设置页使用；允许系统材质与柔和模糊。",
+              "selector": "div.showcase__grid > div.wb-shell-surface.showcase__surface > span.showcase__surface-text",
+              "color": "rgb(146, 155, 151)",
+              "background": "#0f1012",
+              "ratio": 6.65,
+              "fontSize": "12px",
+              "fontWeight": "400"
+            },
+            {
+              "text": "生产层",
+              "selector": "div.showcase__grid > div.wb-pro-surface.showcase__surface > span.showcase__surface-title",
+              "color": "rgb(242, 244, 243)",
+              "background": "#111315",
+              "ratio": 16.86,
+              "fontSize": "13px",
+              "fontWeight": "600"
+            },
+            {
+              "text": "时间线、预览与参数面板使用；不透明、无毛玻璃，优先信息密度。",
+              "selector": "div.showcase__grid > div.wb-pro-surface.showcase__surface > span.showcase__surface-text",
+              "color": "rgb(146, 155, 151)",
+              "background": "#111315",
+              "ratio": 6.52,
+              "fontSize": "12px",
+              "fontWeight": "400"
+            },
+            {
+              "text": "控件",
+              "selector": "main.showcase > section.showcase__section > h2.showcase__section-title",
+              "color": "rgb(242, 244, 243)",
+              "background": "#090a0b",
+              "ratio": 17.94,
+              "fontSize": "15px",
+              "fontWeight": "600"
+            },
+            {
+              "text": "剪辑预设",
+              "selector": "div.showcase__controls > div.wb-field > label.wb-field__label",
+              "color": "rgb(146, 155, 151)",
+              "background": "#111315",
+              "ratio": 6.52,
+              "fontSize": "12px",
+              "fontWeight": "400"
+            },
+            {
+              "text": "标准剪辑",
+              "selector": "button#showcase-select > span",
+              "color": "rgb(242, 244, 243)",
+              "background": "#181b1e",
+              "ratio": 15.65,
+              "fontSize": "13px",
+              "fontWeight": "400"
+            },
+            {
+              "text": "对话框",
+              "selector": "div.showcase__controls > div.wb-field > span.wb-field__label",
+              "color": "rgb(146, 155, 151)",
+              "background": "#111315",
+              "ratio": 6.52,
+              "fontSize": "12px",
+              "fontWeight": "400"
+            },
+            {
+              "text": "打开对话框",
+              "selector": "div.wb-field > div.showcase__row > button.wb-button.wb-button--secondary",
+              "color": "rgb(242, 244, 243)",
+              "background": "#181b1e",
+              "ratio": 15.65,
+              "fontSize": "13px",
+              "fontWeight": "500"
+            },
+            {
+              "text": "通知",
+              "selector": "div.showcase__controls > div.wb-field > span.wb-field__label",
+              "color": "rgb(146, 155, 151)",
+              "background": "#111315",
+              "ratio": 6.52,
+              "fontSize": "12px",
+              "fontWeight": "400"
+            },
+            {
+              "text": "显示通知",
+              "selector": "div.wb-field > div.showcase__row > button.wb-button.wb-button--secondary",
+              "color": "rgb(242, 244, 243)",
+              "background": "#181b1e",
+              "ratio": 15.65,
+              "fontSize": "13px",
+              "fontWeight": "500"
+            },
+            {
+              "text": "图标",
+              "selector": "div.showcase__controls > div.wb-field > span.wb-field__label",
+              "color": "rgb(146, 155, 151)",
+              "background": "#111315",
+              "ratio": 6.52,
+              "fontSize": "12px",
+              "fontWeight": "400"
+            },
+            {
+              "text": "1.5px 线宽 · 整数像素对齐",
+              "selector": "div.wb-field > div.showcase__row > span.showcase__feedback",
+              "color": "rgb(197, 205, 201)",
+              "background": "#111315",
+              "ratio": 11.48,
+              "fontSize": "12px",
+              "fontWeight": "400"
+            },
+            {
+              "text": "开始导出",
+              "selector": "div.wb-toolbar > button.wb-button.wb-button--primary > span",
+              "color": "rgb(9, 10, 8)",
+              "background": "#cfe83e",
+              "ratio": 14.42,
+              "fontSize": "13px",
+              "fontWeight": "500"
+            },
+            {
+              "text": "添加片段",
+              "selector": "div.wb-toolbar__group > button.wb-button.wb-button--secondary > span",
+              "color": "rgb(242, 244, 243)",
+              "background": "#181b1e",
+              "ratio": 15.65,
+              "fontSize": "13px",
+              "fontWeight": "500"
+            },
+            {
+              "text": "保存预设",
+              "selector": "div.wb-toolbar__group > button.wb-button.wb-button--secondary > span",
+              "color": "rgb(242, 244, 243)",
+              "background": "#181b1e",
+              "ratio": 15.65,
+              "fontSize": "13px",
+              "fontWeight": "500"
+            },
+            {
+              "text": "设置 → 关于",
+              "selector": "main.showcase > section.showcase__section > h2.showcase__section-title",
+              "color": "rgb(242, 244, 243)",
+              "background": "#090a0b",
+              "ratio": 17.94,
+              "fontSize": "15px",
+              "fontWeight": "600"
+            },
+            {
+              "text": "关于 VideoWorkbench",
+              "selector": "div.styles__card.styles__card--about > span.styles__card-text > span.styles__card-title",
+              "color": "rgb(242, 244, 243)",
+              "background": "#181b1e",
+              "ratio": 15.65,
+              "fontSize": "13px",
+              "fontWeight": "400"
+            },
+            {
+              "text": "视频工作台桌面端 · MIT 协议",
+              "selector": "div.styles__card.styles__card--about > span.styles__card-text > span.styles__card-hint",
+              "color": "rgb(146, 155, 151)",
+              "background": "#181b1e",
+              "ratio": 6.06,
+              "fontSize": "12px",
+              "fontWeight": "400"
+            },
+            {
+              "text": "版本",
+              "selector": "div.styles__card.styles__card--about > span.styles__card-control > span.styles__card-version.tnum",
+              "color": "rgb(146, 155, 151)",
+              "background": "#181b1e",
+              "ratio": 6.06,
+              "fontSize": "12px",
+              "fontWeight": "400"
+            },
+            {
+              "text": "0.5.0",
+              "selector": "div.styles__card.styles__card--about > span.styles__card-control > span.styles__card-version.tnum",
+              "color": "rgb(146, 155, 151)",
+              "background": "#181b1e",
+              "ratio": 6.06,
+              "fontSize": "12px",
+              "fontWeight": "400"
+            },
+            {
+              "text": "本软件界面中文字体使用了小米 MiSans 字体，该字体归小米科技有限责任公司所有并遵循《MiS",
+              "selector": "main.showcase > section.showcase__section > p.about__notice",
+              "color": "rgb(197, 205, 201)",
+              "background": "#090a0b",
+              "ratio": 12.22,
+              "fontSize": "12px",
+              "fontWeight": "400"
+            },
+            {
+              "text": "后端信息",
+              "selector": "main.showcase > section.showcase__section > h2.showcase__section-title",
+              "color": "rgb(242, 244, 243)",
+              "background": "#090a0b",
+              "ratio": 17.94,
+              "fontSize": "15px",
+              "fontWeight": "600"
+            },
+            {
+              "text": "产品名称",
+              "selector": "dl.showcase__facts > div.showcase__fact > dt.showcase__fact-label",
+              "color": "rgb(146, 155, 151)",
+              "background": "#111315",
+              "ratio": 6.52,
+              "fontSize": "12px",
+              "fontWeight": "400"
+            },
+            {
+              "text": "VideoWorkbench",
+              "selector": "dl.showcase__facts > div.showcase__fact > dd.showcase__fact-value",
+              "color": "rgb(242, 244, 243)",
+              "background": "#111315",
+              "ratio": 16.86,
+              "fontSize": "13px",
+              "fontWeight": "400"
+            },
+            {
+              "text": "版本",
+              "selector": "dl.showcase__facts > div.showcase__fact > dt.showcase__fact-label",
+              "color": "rgb(146, 155, 151)",
+              "background": "#111315",
+              "ratio": 6.52,
+              "fontSize": "12px",
+              "fontWeight": "400"
+            },
+            {
+              "text": "0.5.0",
+              "selector": "dl.showcase__facts > div.showcase__fact > dd.showcase__fact-value",
+              "color": "rgb(242, 244, 243)",
+              "background": "#111315",
+              "ratio": 16.86,
+              "fontSize": "13px",
+              "fontWeight": "400"
+            },
+            {
+              "text": "读取后端信息",
+              "selector": "div.showcase__panel > div.showcase__row > button.wb-button.wb-button--primary",
+              "color": "rgb(9, 10, 8)",
+              "background": "#cfe83e",
+              "ratio": 14.42,
+              "fontSize": "13px",
+              "fontWeight": "500"
+            }
+          ]
+        },
+        "overlap": {
+          "count": 0,
+          "pairs": []
+        },
+        "scroll": {
+          "innerWidth": 1280,
+          "innerHeight": 800,
+          "documentScrollWidth": 1270,
+          "documentClientWidth": 1270,
+          "bodyScrollWidth": 1270,
+          "hasHorizontalScroll": false,
+          "verticalScrollHeight": 890
+        },
+        "fonts": {
+          "checkGeist": true,
+          "checkMiSans": true,
+          "checkGeistMono": true,
+          "bodyFont": "Geist, MiSans, \"Microsoft YaHei UI\", sans-serif",
+          "bodyFontUsesGeist": true,
+          "bodyFontUsesMiSans": true,
+          "fontFaces": [
+            {
+              "family": "Geist",
+              "weight": "100 900",
+              "style": "normal",
+              "status": "loaded"
+            },
+            {
+              "family": "Geist Mono",
+              "weight": "100 900",
+              "style": "normal",
+              "status": "loaded"
+            },
+            {
+              "family": "MiSans",
+              "weight": "400",
+              "style": "normal",
+              "status": "loaded"
+            },
+            {
+              "family": "MiSans",
+              "weight": "500",
+              "style": "normal",
+              "status": "loaded"
+            },
+            {
+              "family": "MiSans",
+              "weight": "600",
+              "style": "normal",
+              "status": "loaded"
+            }
+          ],
+          "fontResources": [],
+          "fontFaceRules": [
+            {
+              "family": "Geist",
+              "src": "url(\"./Geist-Variable-BNK-hTUD.woff2\") format(\"woff2\")",
+              "weight": "100 900"
+            },
+            {
+              "family": "\"Geist Mono\"",
+              "src": "url(\"./GeistMono-Variable-BoRIzn25.woff2\") format(\"woff2\")",
+              "weight": "100 900"
+            },
+            {
+              "family": "MiSans",
+              "src": "url(\"./MiSans-Regular-ES4DrbaF.woff2\") format(\"woff2\")",
+              "weight": "400"
+            },
+            {
+              "family": "MiSans",
+              "src": "url(\"./MiSans-Medium-D4wJKMAj.woff2\") format(\"woff2\")",
+              "weight": "500"
+            },
+            {
+              "family": "MiSans",
+              "src": "url(\"./MiSans-Semibold-B34HIk9C.woff2\") format(\"woff2\")",
+              "weight": "600"
+            }
+          ],
+          "performanceEntryCount": 6,
+          "performanceEntries": [
+            {
+              "name": "file:///C:/Users/b1596/Desktop/videoworkbench%EF%BC%88dsh%EF%BC%89/repo/desktop/dist/index.html",
+              "initiatorType": "navigation",
+              "transferSize": 952,
+              "decodedBodySize": 652
+            },
+            {
+              "name": "visible"
+            },
+            {
+              "name": "long-animation-frame"
+            },
+            {
+              "name": "first-paint"
+            },
+            {
+              "name": "first-contentful-paint"
+            },
+            {
+              "name": "pointerdown"
+            }
+          ],
+          "measure": {
+            "geistWidth": 123.47,
+            "fallbackWidth": 127.25,
+            "differs": true
+          }
+        }
+      },
+      "compact": {
+        "label": "main-1100x720-ark",
+        "skin": "ark",
+        "colorScheme": "light",
+        "tokens": {
+          "--bg": "#090a0b",
+          "--panel": "#111315",
+          "--panel-2": "#181b1e",
+          "--panel-3": "#202428",
+          "--text": "#f2f4f3",
+          "--text-2": "#c5cdc9",
+          "--muted": "#929b97",
+          "--dim": "#828d88",
+          "--accent": "#cfe83e"
+        },
+        "tokenMatrix": [
+          {
+            "fg": "--text",
+            "bg": "--bg",
+            "ratio": 17.94
+          },
+          {
+            "fg": "--text",
+            "bg": "--panel",
+            "ratio": 16.86
+          },
+          {
+            "fg": "--text",
+            "bg": "--panel-2",
+            "ratio": 15.65
+          },
+          {
+            "fg": "--text",
+            "bg": "--panel-3",
+            "ratio": 14.14
+          },
+          {
+            "fg": "--text-2",
+            "bg": "--bg",
+            "ratio": 12.22
+          },
+          {
+            "fg": "--text-2",
+            "bg": "--panel",
+            "ratio": 11.48
+          },
+          {
+            "fg": "--text-2",
+            "bg": "--panel-2",
+            "ratio": 10.66
+          },
+          {
+            "fg": "--text-2",
+            "bg": "--panel-3",
+            "ratio": 9.63
+          },
+          {
+            "fg": "--muted",
+            "bg": "--bg",
+            "ratio": 6.94
+          },
+          {
+            "fg": "--muted",
+            "bg": "--panel",
+            "ratio": 6.52
+          },
+          {
+            "fg": "--muted",
+            "bg": "--panel-2",
+            "ratio": 6.06
+          },
+          {
+            "fg": "--muted",
+            "bg": "--panel-3",
+            "ratio": 5.47
+          },
+          {
+            "fg": "--dim",
+            "bg": "--bg",
+            "ratio": 5.77
+          },
+          {
+            "fg": "--dim",
+            "bg": "--panel",
+            "ratio": 5.42
+          },
+          {
+            "fg": "--dim",
+            "bg": "--panel-2",
+            "ratio": 5.04
+          },
+          {
+            "fg": "--dim",
+            "bg": "--panel-3",
+            "ratio": 4.55
+          }
+        ],
+        "visibleTextCount": 32,
+        "contrast": {
+          "min": 6.06,
+          "below45": [],
+          "samples": [
+            {
+              "text": "VideoWorkbench",
+              "selector": "header.showcase__topbar.wb-shell-surface > div.showcase__brand > span.showcase__product",
+              "color": "rgb(242, 244, 243)",
+              "background": "#0f1012",
+              "ratio": 17.19,
+              "fontSize": "18px",
+              "fontWeight": "600"
+            },
+            {
+              "text": "视频工作台 · 设计系统陈列",
+              "selector": "header.showcase__topbar.wb-shell-surface > div.showcase__brand > span.showcase__subtitle",
+              "color": "rgb(146, 155, 151)",
+              "background": "#0f1012",
+              "ratio": 6.65,
+              "fontSize": "12px",
+              "fontWeight": "400"
+            },
+            {
+              "text": "Ark 暗影",
+              "selector": "header.showcase__topbar.wb-shell-surface > button.wb-theme-menu__trigger > span",
+              "color": "rgb(242, 244, 243)",
+              "background": "#181b1e",
+              "ratio": 15.65,
+              "fontSize": "13px",
+              "fontWeight": "400"
+            },
+            {
+              "text": "材质分层",
+              "selector": "main.showcase > section.showcase__section > h2.showcase__section-title",
+              "color": "rgb(242, 244, 243)",
+              "background": "#090a0b",
+              "ratio": 17.94,
+              "fontSize": "15px",
+              "fontWeight": "600"
+            },
+            {
+              "text": "外壳层",
+              "selector": "div.showcase__grid > div.wb-shell-surface.showcase__surface > span.showcase__surface-title",
+              "color": "rgb(242, 244, 243)",
+              "background": "#0f1012",
+              "ratio": 17.19,
+              "fontSize": "13px",
+              "fontWeight": "600"
+            },
+            {
+              "text": "标题栏、菜单与设置页使用；允许系统材质与柔和模糊。",
+              "selector": "div.showcase__grid > div.wb-shell-surface.showcase__surface > span.showcase__surface-text",
+              "color": "rgb(146, 155, 151)",
+              "background": "#0f1012",
+              "ratio": 6.65,
+              "fontSize": "12px",
+              "fontWeight": "400"
+            },
+            {
+              "text": "生产层",
+              "selector": "div.showcase__grid > div.wb-pro-surface.showcase__surface > span.showcase__surface-title",
+              "color": "rgb(242, 244, 243)",
+              "background": "#111315",
+              "ratio": 16.86,
+              "fontSize": "13px",
+              "fontWeight": "600"
+            },
+            {
+              "text": "时间线、预览与参数面板使用；不透明、无毛玻璃，优先信息密度。",
+              "selector": "div.showcase__grid > div.wb-pro-surface.showcase__surface > span.showcase__surface-text",
+              "color": "rgb(146, 155, 151)",
+              "background": "#111315",
+              "ratio": 6.52,
+              "fontSize": "12px",
+              "fontWeight": "400"
+            },
+            {
+              "text": "控件",
+              "selector": "main.showcase > section.showcase__section > h2.showcase__section-title",
+              "color": "rgb(242, 244, 243)",
+              "background": "#090a0b",
+              "ratio": 17.94,
+              "fontSize": "15px",
+              "fontWeight": "600"
+            },
+            {
+              "text": "剪辑预设",
+              "selector": "div.showcase__controls > div.wb-field > label.wb-field__label",
+              "color": "rgb(146, 155, 151)",
+              "background": "#111315",
+              "ratio": 6.52,
+              "fontSize": "12px",
+              "fontWeight": "400"
+            },
+            {
+              "text": "标准剪辑",
+              "selector": "button#showcase-select > span",
+              "color": "rgb(242, 244, 243)",
+              "background": "#181b1e",
+              "ratio": 15.65,
+              "fontSize": "13px",
+              "fontWeight": "400"
+            },
+            {
+              "text": "对话框",
+              "selector": "div.showcase__controls > div.wb-field > span.wb-field__label",
+              "color": "rgb(146, 155, 151)",
+              "background": "#111315",
+              "ratio": 6.52,
+              "fontSize": "12px",
+              "fontWeight": "400"
+            },
+            {
+              "text": "打开对话框",
+              "selector": "div.wb-field > div.showcase__row > button.wb-button.wb-button--secondary",
+              "color": "rgb(242, 244, 243)",
+              "background": "#181b1e",
+              "ratio": 15.65,
+              "fontSize": "13px",
+              "fontWeight": "500"
+            },
+            {
+              "text": "通知",
+              "selector": "div.showcase__controls > div.wb-field > span.wb-field__label",
+              "color": "rgb(146, 155, 151)",
+              "background": "#111315",
+              "ratio": 6.52,
+              "fontSize": "12px",
+              "fontWeight": "400"
+            },
+            {
+              "text": "显示通知",
+              "selector": "div.wb-field > div.showcase__row > button.wb-button.wb-button--secondary",
+              "color": "rgb(242, 244, 243)",
+              "background": "#181b1e",
+              "ratio": 15.65,
+              "fontSize": "13px",
+              "fontWeight": "500"
+            },
+            {
+              "text": "图标",
+              "selector": "div.showcase__controls > div.wb-field > span.wb-field__label",
+              "color": "rgb(146, 155, 151)",
+              "background": "#111315",
+              "ratio": 6.52,
+              "fontSize": "12px",
+              "fontWeight": "400"
+            },
+            {
+              "text": "1.5px 线宽 · 整数像素对齐",
+              "selector": "div.wb-field > div.showcase__row > span.showcase__feedback",
+              "color": "rgb(197, 205, 201)",
+              "background": "#111315",
+              "ratio": 11.48,
+              "fontSize": "12px",
+              "fontWeight": "400"
+            },
+            {
+              "text": "开始导出",
+              "selector": "div.wb-toolbar > button.wb-button.wb-button--primary > span",
+              "color": "rgb(9, 10, 8)",
+              "background": "#cfe83e",
+              "ratio": 14.42,
+              "fontSize": "13px",
+              "fontWeight": "500"
+            },
+            {
+              "text": "添加片段",
+              "selector": "div.wb-toolbar__group > button.wb-button.wb-button--secondary > span",
+              "color": "rgb(242, 244, 243)",
+              "background": "#181b1e",
+              "ratio": 15.65,
+              "fontSize": "13px",
+              "fontWeight": "500"
+            },
+            {
+              "text": "保存预设",
+              "selector": "div.wb-toolbar__group > button.wb-button.wb-button--secondary > span",
+              "color": "rgb(242, 244, 243)",
+              "background": "#181b1e",
+              "ratio": 15.65,
+              "fontSize": "13px",
+              "fontWeight": "500"
+            },
+            {
+              "text": "设置 → 关于",
+              "selector": "main.showcase > section.showcase__section > h2.showcase__section-title",
+              "color": "rgb(242, 244, 243)",
+              "background": "#090a0b",
+              "ratio": 17.94,
+              "fontSize": "15px",
+              "fontWeight": "600"
+            },
+            {
+              "text": "关于 VideoWorkbench",
+              "selector": "div.styles__card.styles__card--about > span.styles__card-text > span.styles__card-title",
+              "color": "rgb(242, 244, 243)",
+              "background": "#181b1e",
+              "ratio": 15.65,
+              "fontSize": "13px",
+              "fontWeight": "400"
+            },
+            {
+              "text": "视频工作台桌面端 · MIT 协议",
+              "selector": "div.styles__card.styles__card--about > span.styles__card-text > span.styles__card-hint",
+              "color": "rgb(146, 155, 151)",
+              "background": "#181b1e",
+              "ratio": 6.06,
+              "fontSize": "12px",
+              "fontWeight": "400"
+            },
+            {
+              "text": "版本",
+              "selector": "div.styles__card.styles__card--about > span.styles__card-control > span.styles__card-version.tnum",
+              "color": "rgb(146, 155, 151)",
+              "background": "#181b1e",
+              "ratio": 6.06,
+              "fontSize": "12px",
+              "fontWeight": "400"
+            },
+            {
+              "text": "0.5.0",
+              "selector": "div.styles__card.styles__card--about > span.styles__card-control > span.styles__card-version.tnum",
+              "color": "rgb(146, 155, 151)",
+              "background": "#181b1e",
+              "ratio": 6.06,
+              "fontSize": "12px",
+              "fontWeight": "400"
+            },
+            {
+              "text": "本软件界面中文字体使用了小米 MiSans 字体，该字体归小米科技有限责任公司所有并遵循《MiS",
+              "selector": "main.showcase > section.showcase__section > p.about__notice",
+              "color": "rgb(197, 205, 201)",
+              "background": "#090a0b",
+              "ratio": 12.22,
+              "fontSize": "12px",
+              "fontWeight": "400"
+            },
+            {
+              "text": "后端信息",
+              "selector": "main.showcase > section.showcase__section > h2.showcase__section-title",
+              "color": "rgb(242, 244, 243)",
+              "background": "#090a0b",
+              "ratio": 17.94,
+              "fontSize": "15px",
+              "fontWeight": "600"
+            },
+            {
+              "text": "产品名称",
+              "selector": "dl.showcase__facts > div.showcase__fact > dt.showcase__fact-label",
+              "color": "rgb(146, 155, 151)",
+              "background": "#111315",
+              "ratio": 6.52,
+              "fontSize": "12px",
+              "fontWeight": "400"
+            },
+            {
+              "text": "VideoWorkbench",
+              "selector": "dl.showcase__facts > div.showcase__fact > dd.showcase__fact-value",
+              "color": "rgb(242, 244, 243)",
+              "background": "#111315",
+              "ratio": 16.86,
+              "fontSize": "13px",
+              "fontWeight": "400"
+            },
+            {
+              "text": "版本",
+              "selector": "dl.showcase__facts > div.showcase__fact > dt.showcase__fact-label",
+              "color": "rgb(146, 155, 151)",
+              "background": "#111315",
+              "ratio": 6.52,
+              "fontSize": "12px",
+              "fontWeight": "400"
+            },
+            {
+              "text": "0.5.0",
+              "selector": "dl.showcase__facts > div.showcase__fact > dd.showcase__fact-value",
+              "color": "rgb(242, 244, 243)",
+              "background": "#111315",
+              "ratio": 16.86,
+              "fontSize": "13px",
+              "fontWeight": "400"
+            },
+            {
+              "text": "读取后端信息",
+              "selector": "div.showcase__panel > div.showcase__row > button.wb-button.wb-button--primary",
+              "color": "rgb(9, 10, 8)",
+              "background": "#cfe83e",
+              "ratio": 14.42,
+              "fontSize": "13px",
+              "fontWeight": "500"
+            }
+          ]
+        },
+        "overlap": {
+          "count": 0,
+          "pairs": []
+        },
+        "scroll": {
+          "innerWidth": 1100,
+          "innerHeight": 720,
+          "documentScrollWidth": 1090,
+          "documentClientWidth": 1090,
+          "bodyScrollWidth": 1090,
+          "hasHorizontalScroll": false,
+          "verticalScrollHeight": 890
+        },
+        "fonts": {
+          "checkGeist": true,
+          "checkMiSans": true,
+          "checkGeistMono": true,
+          "bodyFont": "Geist, MiSans, \"Microsoft YaHei UI\", sans-serif",
+          "bodyFontUsesGeist": true,
+          "bodyFontUsesMiSans": true,
+          "fontFaces": [
+            {
+              "family": "Geist",
+              "weight": "100 900",
+              "style": "normal",
+              "status": "loaded"
+            },
+            {
+              "family": "Geist Mono",
+              "weight": "100 900",
+              "style": "normal",
+              "status": "loaded"
+            },
+            {
+              "family": "MiSans",
+              "weight": "400",
+              "style": "normal",
+              "status": "loaded"
+            },
+            {
+              "family": "MiSans",
+              "weight": "500",
+              "style": "normal",
+              "status": "loaded"
+            },
+            {
+              "family": "MiSans",
+              "weight": "600",
+              "style": "normal",
+              "status": "loaded"
+            }
+          ],
+          "fontResources": [],
+          "fontFaceRules": [
+            {
+              "family": "Geist",
+              "src": "url(\"./Geist-Variable-BNK-hTUD.woff2\") format(\"woff2\")",
+              "weight": "100 900"
+            },
+            {
+              "family": "\"Geist Mono\"",
+              "src": "url(\"./GeistMono-Variable-BoRIzn25.woff2\") format(\"woff2\")",
+              "weight": "100 900"
+            },
+            {
+              "family": "MiSans",
+              "src": "url(\"./MiSans-Regular-ES4DrbaF.woff2\") format(\"woff2\")",
+              "weight": "400"
+            },
+            {
+              "family": "MiSans",
+              "src": "url(\"./MiSans-Medium-D4wJKMAj.woff2\") format(\"woff2\")",
+              "weight": "500"
+            },
+            {
+              "family": "MiSans",
+              "src": "url(\"./MiSans-Semibold-B34HIk9C.woff2\") format(\"woff2\")",
+              "weight": "600"
+            }
+          ],
+          "performanceEntryCount": 6,
+          "performanceEntries": [
+            {
+              "name": "file:///C:/Users/b1596/Desktop/videoworkbench%EF%BC%88dsh%EF%BC%89/repo/desktop/dist/index.html",
+              "initiatorType": "navigation",
+              "transferSize": 952,
+              "decodedBodySize": 652
+            },
+            {
+              "name": "visible"
+            },
+            {
+              "name": "long-animation-frame"
+            },
+            {
+              "name": "first-paint"
+            },
+            {
+              "name": "first-contentful-paint"
+            },
+            {
+              "name": "pointerdown"
+            }
+          ],
+          "measure": {
+            "geistWidth": 123.47,
+            "fallbackWidth": 127.25,
+            "differs": true
+          }
+        }
+      },
+      "screenshotNames": [
+        "m1-ark-1280x800.png",
+        "m1-ark-1100x720.png",
+        "m1-ark-theme-menu-1280x800.png",
+        "m1-ark-select-1280x800.png"
+      ],
+      "failures": []
+    },
+    "exhibition": {
+      "desktop": {
+        "label": "main-1280x800-exhibition",
+        "skin": "exhibition",
+        "colorScheme": "light",
+        "tokens": {
+          "--bg": "#f7f7f5",
+          "--panel": "#fff",
+          "--panel-2": "#f2f2ee",
+          "--panel-3": "#e8e8e3",
+          "--text": "#141716",
+          "--text-2": "#333a37",
+          "--muted": "#56605c",
+          "--dim": "#5f6965",
+          "--accent": "#485e00"
+        },
+        "tokenMatrix": [
+          {
+            "fg": "--text",
+            "bg": "--bg",
+            "ratio": 16.82
+          },
+          {
+            "fg": "--text",
+            "bg": "--panel",
+            "ratio": 18.04
+          },
+          {
+            "fg": "--text",
+            "bg": "--panel-2",
+            "ratio": 16.08
+          },
+          {
+            "fg": "--text",
+            "bg": "--panel-3",
+            "ratio": 14.68
+          },
+          {
+            "fg": "--text-2",
+            "bg": "--bg",
+            "ratio": 10.87
+          },
+          {
+            "fg": "--text-2",
+            "bg": "--panel",
+            "ratio": 11.66
+          },
+          {
+            "fg": "--text-2",
+            "bg": "--panel-2",
+            "ratio": 10.39
+          },
+          {
+            "fg": "--text-2",
+            "bg": "--panel-3",
+            "ratio": 9.48
+          },
+          {
+            "fg": "--muted",
+            "bg": "--bg",
+            "ratio": 6.07
+          },
+          {
+            "fg": "--muted",
+            "bg": "--panel",
+            "ratio": 6.51
+          },
+          {
+            "fg": "--muted",
+            "bg": "--panel-2",
+            "ratio": 5.8
+          },
+          {
+            "fg": "--muted",
+            "bg": "--panel-3",
+            "ratio": 5.3
+          },
+          {
+            "fg": "--dim",
+            "bg": "--bg",
+            "ratio": 5.3
+          },
+          {
+            "fg": "--dim",
+            "bg": "--panel",
+            "ratio": 5.68
+          },
+          {
+            "fg": "--dim",
+            "bg": "--panel-2",
+            "ratio": 5.06
+          },
+          {
+            "fg": "--dim",
+            "bg": "--panel-3",
+            "ratio": 4.62
+          }
+        ],
+        "visibleTextCount": 32,
+        "contrast": {
+          "min": 5.8,
+          "below45": [],
+          "samples": [
+            {
+              "text": "VideoWorkbench",
+              "selector": "header.showcase__topbar.wb-shell-surface > div.showcase__brand > span.showcase__product",
+              "color": "rgb(20, 23, 22)",
+              "background": "#fdfdfd",
+              "ratio": 17.77,
+              "fontSize": "18px",
+              "fontWeight": "600"
+            },
+            {
+              "text": "视频工作台 · 设计系统陈列",
+              "selector": "header.showcase__topbar.wb-shell-surface > div.showcase__brand > span.showcase__subtitle",
+              "color": "rgb(86, 96, 92)",
+              "background": "#fdfdfd",
+              "ratio": 6.42,
+              "fontSize": "12px",
+              "fontWeight": "400"
+            },
+            {
+              "text": "Exhibition 展陈",
+              "selector": "header.showcase__topbar.wb-shell-surface > button.wb-theme-menu__trigger > span",
+              "color": "rgb(20, 23, 22)",
+              "background": "#f2f2ee",
+              "ratio": 16.08,
+              "fontSize": "13px",
+              "fontWeight": "400"
+            },
+            {
+              "text": "材质分层",
+              "selector": "main.showcase > section.showcase__section > h2.showcase__section-title",
+              "color": "rgb(20, 23, 22)",
+              "background": "#f7f7f5",
+              "ratio": 16.82,
+              "fontSize": "15px",
+              "fontWeight": "600"
+            },
+            {
+              "text": "外壳层",
+              "selector": "div.showcase__grid > div.wb-shell-surface.showcase__surface > span.showcase__surface-title",
+              "color": "rgb(20, 23, 22)",
+              "background": "#fdfdfd",
+              "ratio": 17.77,
+              "fontSize": "13px",
+              "fontWeight": "600"
+            },
+            {
+              "text": "标题栏、菜单与设置页使用；允许系统材质与柔和模糊。",
+              "selector": "div.showcase__grid > div.wb-shell-surface.showcase__surface > span.showcase__surface-text",
+              "color": "rgb(86, 96, 92)",
+              "background": "#fdfdfd",
+              "ratio": 6.42,
+              "fontSize": "12px",
+              "fontWeight": "400"
+            },
+            {
+              "text": "生产层",
+              "selector": "div.showcase__grid > div.wb-pro-surface.showcase__surface > span.showcase__surface-title",
+              "color": "rgb(20, 23, 22)",
+              "background": "#ffffff",
+              "ratio": 18.04,
+              "fontSize": "13px",
+              "fontWeight": "600"
+            },
+            {
+              "text": "时间线、预览与参数面板使用；不透明、无毛玻璃，优先信息密度。",
+              "selector": "div.showcase__grid > div.wb-pro-surface.showcase__surface > span.showcase__surface-text",
+              "color": "rgb(86, 96, 92)",
+              "background": "#ffffff",
+              "ratio": 6.51,
+              "fontSize": "12px",
+              "fontWeight": "400"
+            },
+            {
+              "text": "控件",
+              "selector": "main.showcase > section.showcase__section > h2.showcase__section-title",
+              "color": "rgb(20, 23, 22)",
+              "background": "#f7f7f5",
+              "ratio": 16.82,
+              "fontSize": "15px",
+              "fontWeight": "600"
+            },
+            {
+              "text": "剪辑预设",
+              "selector": "div.showcase__controls > div.wb-field > label.wb-field__label",
+              "color": "rgb(86, 96, 92)",
+              "background": "#ffffff",
+              "ratio": 6.51,
+              "fontSize": "12px",
+              "fontWeight": "400"
+            },
+            {
+              "text": "标准剪辑",
+              "selector": "button#showcase-select > span",
+              "color": "rgb(20, 23, 22)",
+              "background": "#f2f2ee",
+              "ratio": 16.08,
+              "fontSize": "13px",
+              "fontWeight": "400"
+            },
+            {
+              "text": "对话框",
+              "selector": "div.showcase__controls > div.wb-field > span.wb-field__label",
+              "color": "rgb(86, 96, 92)",
+              "background": "#ffffff",
+              "ratio": 6.51,
+              "fontSize": "12px",
+              "fontWeight": "400"
+            },
+            {
+              "text": "打开对话框",
+              "selector": "div.wb-field > div.showcase__row > button.wb-button.wb-button--secondary",
+              "color": "rgb(20, 23, 22)",
+              "background": "#f2f2ee",
+              "ratio": 16.08,
+              "fontSize": "13px",
+              "fontWeight": "500"
+            },
+            {
+              "text": "通知",
+              "selector": "div.showcase__controls > div.wb-field > span.wb-field__label",
+              "color": "rgb(86, 96, 92)",
+              "background": "#ffffff",
+              "ratio": 6.51,
+              "fontSize": "12px",
+              "fontWeight": "400"
+            },
+            {
+              "text": "显示通知",
+              "selector": "div.wb-field > div.showcase__row > button.wb-button.wb-button--secondary",
+              "color": "rgb(20, 23, 22)",
+              "background": "#f2f2ee",
+              "ratio": 16.08,
+              "fontSize": "13px",
+              "fontWeight": "500"
+            },
+            {
+              "text": "图标",
+              "selector": "div.showcase__controls > div.wb-field > span.wb-field__label",
+              "color": "rgb(86, 96, 92)",
+              "background": "#ffffff",
+              "ratio": 6.51,
+              "fontSize": "12px",
+              "fontWeight": "400"
+            },
+            {
+              "text": "1.5px 线宽 · 整数像素对齐",
+              "selector": "div.wb-field > div.showcase__row > span.showcase__feedback",
+              "color": "rgb(51, 58, 55)",
+              "background": "#ffffff",
+              "ratio": 11.66,
+              "fontSize": "12px",
+              "fontWeight": "400"
+            },
+            {
+              "text": "开始导出",
+              "selector": "div.wb-toolbar > button.wb-button.wb-button--primary > span",
+              "color": "rgb(255, 255, 255)",
+              "background": "#485e00",
+              "ratio": 7.3,
+              "fontSize": "13px",
+              "fontWeight": "500"
+            },
+            {
+              "text": "添加片段",
+              "selector": "div.wb-toolbar__group > button.wb-button.wb-button--secondary > span",
+              "color": "rgb(20, 23, 22)",
+              "background": "#f2f2ee",
+              "ratio": 16.08,
+              "fontSize": "13px",
+              "fontWeight": "500"
+            },
+            {
+              "text": "保存预设",
+              "selector": "div.wb-toolbar__group > button.wb-button.wb-button--secondary > span",
+              "color": "rgb(20, 23, 22)",
+              "background": "#f2f2ee",
+              "ratio": 16.08,
+              "fontSize": "13px",
+              "fontWeight": "500"
+            },
+            {
+              "text": "设置 → 关于",
+              "selector": "main.showcase > section.showcase__section > h2.showcase__section-title",
+              "color": "rgb(20, 23, 22)",
+              "background": "#f7f7f5",
+              "ratio": 16.82,
+              "fontSize": "15px",
+              "fontWeight": "600"
+            },
+            {
+              "text": "关于 VideoWorkbench",
+              "selector": "div.styles__card.styles__card--about > span.styles__card-text > span.styles__card-title",
+              "color": "rgb(20, 23, 22)",
+              "background": "#f2f2ee",
+              "ratio": 16.08,
+              "fontSize": "13px",
+              "fontWeight": "400"
+            },
+            {
+              "text": "视频工作台桌面端 · MIT 协议",
+              "selector": "div.styles__card.styles__card--about > span.styles__card-text > span.styles__card-hint",
+              "color": "rgb(86, 96, 92)",
+              "background": "#f2f2ee",
+              "ratio": 5.8,
+              "fontSize": "12px",
+              "fontWeight": "400"
+            },
+            {
+              "text": "版本",
+              "selector": "div.styles__card.styles__card--about > span.styles__card-control > span.styles__card-version.tnum",
+              "color": "rgb(86, 96, 92)",
+              "background": "#f2f2ee",
+              "ratio": 5.8,
+              "fontSize": "12px",
+              "fontWeight": "400"
+            },
+            {
+              "text": "0.5.0",
+              "selector": "div.styles__card.styles__card--about > span.styles__card-control > span.styles__card-version.tnum",
+              "color": "rgb(86, 96, 92)",
+              "background": "#f2f2ee",
+              "ratio": 5.8,
+              "fontSize": "12px",
+              "fontWeight": "400"
+            },
+            {
+              "text": "本软件界面中文字体使用了小米 MiSans 字体，该字体归小米科技有限责任公司所有并遵循《MiS",
+              "selector": "main.showcase > section.showcase__section > p.about__notice",
+              "color": "rgb(51, 58, 55)",
+              "background": "#f7f7f5",
+              "ratio": 10.87,
+              "fontSize": "12px",
+              "fontWeight": "400"
+            },
+            {
+              "text": "后端信息",
+              "selector": "main.showcase > section.showcase__section > h2.showcase__section-title",
+              "color": "rgb(20, 23, 22)",
+              "background": "#f7f7f5",
+              "ratio": 16.82,
+              "fontSize": "15px",
+              "fontWeight": "600"
+            },
+            {
+              "text": "产品名称",
+              "selector": "dl.showcase__facts > div.showcase__fact > dt.showcase__fact-label",
+              "color": "rgb(86, 96, 92)",
+              "background": "#ffffff",
+              "ratio": 6.51,
+              "fontSize": "12px",
+              "fontWeight": "400"
+            },
+            {
+              "text": "VideoWorkbench",
+              "selector": "dl.showcase__facts > div.showcase__fact > dd.showcase__fact-value",
+              "color": "rgb(20, 23, 22)",
+              "background": "#ffffff",
+              "ratio": 18.04,
+              "fontSize": "13px",
+              "fontWeight": "400"
+            },
+            {
+              "text": "版本",
+              "selector": "dl.showcase__facts > div.showcase__fact > dt.showcase__fact-label",
+              "color": "rgb(86, 96, 92)",
+              "background": "#ffffff",
+              "ratio": 6.51,
+              "fontSize": "12px",
+              "fontWeight": "400"
+            },
+            {
+              "text": "0.5.0",
+              "selector": "dl.showcase__facts > div.showcase__fact > dd.showcase__fact-value",
+              "color": "rgb(20, 23, 22)",
+              "background": "#ffffff",
+              "ratio": 18.04,
+              "fontSize": "13px",
+              "fontWeight": "400"
+            },
+            {
+              "text": "读取后端信息",
+              "selector": "div.showcase__panel > div.showcase__row > button.wb-button.wb-button--primary",
+              "color": "rgb(255, 255, 255)",
+              "background": "#485e00",
+              "ratio": 7.3,
+              "fontSize": "13px",
+              "fontWeight": "500"
+            }
+          ]
+        },
+        "overlap": {
+          "count": 0,
+          "pairs": []
+        },
+        "scroll": {
+          "innerWidth": 1280,
+          "innerHeight": 800,
+          "documentScrollWidth": 1270,
+          "documentClientWidth": 1270,
+          "bodyScrollWidth": 1270,
+          "hasHorizontalScroll": false,
+          "verticalScrollHeight": 890
+        },
+        "fonts": {
+          "checkGeist": true,
+          "checkMiSans": true,
+          "checkGeistMono": true,
+          "bodyFont": "Geist, MiSans, \"Microsoft YaHei UI\", sans-serif",
+          "bodyFontUsesGeist": true,
+          "bodyFontUsesMiSans": true,
+          "fontFaces": [
+            {
+              "family": "Geist",
+              "weight": "100 900",
+              "style": "normal",
+              "status": "loaded"
+            },
+            {
+              "family": "Geist Mono",
+              "weight": "100 900",
+              "style": "normal",
+              "status": "loaded"
+            },
+            {
+              "family": "MiSans",
+              "weight": "400",
+              "style": "normal",
+              "status": "loaded"
+            },
+            {
+              "family": "MiSans",
+              "weight": "500",
+              "style": "normal",
+              "status": "loaded"
+            },
+            {
+              "family": "MiSans",
+              "weight": "600",
+              "style": "normal",
+              "status": "loaded"
+            }
+          ],
+          "fontResources": [],
+          "fontFaceRules": [
+            {
+              "family": "Geist",
+              "src": "url(\"./Geist-Variable-BNK-hTUD.woff2\") format(\"woff2\")",
+              "weight": "100 900"
+            },
+            {
+              "family": "\"Geist Mono\"",
+              "src": "url(\"./GeistMono-Variable-BoRIzn25.woff2\") format(\"woff2\")",
+              "weight": "100 900"
+            },
+            {
+              "family": "MiSans",
+              "src": "url(\"./MiSans-Regular-ES4DrbaF.woff2\") format(\"woff2\")",
+              "weight": "400"
+            },
+            {
+              "family": "MiSans",
+              "src": "url(\"./MiSans-Medium-D4wJKMAj.woff2\") format(\"woff2\")",
+              "weight": "500"
+            },
+            {
+              "family": "MiSans",
+              "src": "url(\"./MiSans-Semibold-B34HIk9C.woff2\") format(\"woff2\")",
+              "weight": "600"
+            }
+          ],
+          "performanceEntryCount": 6,
+          "performanceEntries": [
+            {
+              "name": "file:///C:/Users/b1596/Desktop/videoworkbench%EF%BC%88dsh%EF%BC%89/repo/desktop/dist/index.html",
+              "initiatorType": "navigation",
+              "transferSize": 952,
+              "decodedBodySize": 652
+            },
+            {
+              "name": "visible"
+            },
+            {
+              "name": "long-animation-frame"
+            },
+            {
+              "name": "first-paint"
+            },
+            {
+              "name": "first-contentful-paint"
+            },
+            {
+              "name": "pointerdown"
+            }
+          ],
+          "measure": {
+            "geistWidth": 123.47,
+            "fallbackWidth": 127.25,
+            "differs": true
+          }
+        }
+      },
+      "compact": {
+        "label": "main-1100x720-exhibition",
+        "skin": "exhibition",
+        "colorScheme": "light",
+        "tokens": {
+          "--bg": "#f7f7f5",
+          "--panel": "#fff",
+          "--panel-2": "#f2f2ee",
+          "--panel-3": "#e8e8e3",
+          "--text": "#141716",
+          "--text-2": "#333a37",
+          "--muted": "#56605c",
+          "--dim": "#5f6965",
+          "--accent": "#485e00"
+        },
+        "tokenMatrix": [
+          {
+            "fg": "--text",
+            "bg": "--bg",
+            "ratio": 16.82
+          },
+          {
+            "fg": "--text",
+            "bg": "--panel",
+            "ratio": 18.04
+          },
+          {
+            "fg": "--text",
+            "bg": "--panel-2",
+            "ratio": 16.08
+          },
+          {
+            "fg": "--text",
+            "bg": "--panel-3",
+            "ratio": 14.68
+          },
+          {
+            "fg": "--text-2",
+            "bg": "--bg",
+            "ratio": 10.87
+          },
+          {
+            "fg": "--text-2",
+            "bg": "--panel",
+            "ratio": 11.66
+          },
+          {
+            "fg": "--text-2",
+            "bg": "--panel-2",
+            "ratio": 10.39
+          },
+          {
+            "fg": "--text-2",
+            "bg": "--panel-3",
+            "ratio": 9.48
+          },
+          {
+            "fg": "--muted",
+            "bg": "--bg",
+            "ratio": 6.07
+          },
+          {
+            "fg": "--muted",
+            "bg": "--panel",
+            "ratio": 6.51
+          },
+          {
+            "fg": "--muted",
+            "bg": "--panel-2",
+            "ratio": 5.8
+          },
+          {
+            "fg": "--muted",
+            "bg": "--panel-3",
+            "ratio": 5.3
+          },
+          {
+            "fg": "--dim",
+            "bg": "--bg",
+            "ratio": 5.3
+          },
+          {
+            "fg": "--dim",
+            "bg": "--panel",
+            "ratio": 5.68
+          },
+          {
+            "fg": "--dim",
+            "bg": "--panel-2",
+            "ratio": 5.06
+          },
+          {
+            "fg": "--dim",
+            "bg": "--panel-3",
+            "ratio": 4.62
+          }
+        ],
+        "visibleTextCount": 32,
+        "contrast": {
+          "min": 5.8,
+          "below45": [],
+          "samples": [
+            {
+              "text": "VideoWorkbench",
+              "selector": "header.showcase__topbar.wb-shell-surface > div.showcase__brand > span.showcase__product",
+              "color": "rgb(20, 23, 22)",
+              "background": "#fdfdfd",
+              "ratio": 17.77,
+              "fontSize": "18px",
+              "fontWeight": "600"
+            },
+            {
+              "text": "视频工作台 · 设计系统陈列",
+              "selector": "header.showcase__topbar.wb-shell-surface > div.showcase__brand > span.showcase__subtitle",
+              "color": "rgb(86, 96, 92)",
+              "background": "#fdfdfd",
+              "ratio": 6.42,
+              "fontSize": "12px",
+              "fontWeight": "400"
+            },
+            {
+              "text": "Exhibition 展陈",
+              "selector": "header.showcase__topbar.wb-shell-surface > button.wb-theme-menu__trigger > span",
+              "color": "rgb(20, 23, 22)",
+              "background": "#f2f2ee",
+              "ratio": 16.08,
+              "fontSize": "13px",
+              "fontWeight": "400"
+            },
+            {
+              "text": "材质分层",
+              "selector": "main.showcase > section.showcase__section > h2.showcase__section-title",
+              "color": "rgb(20, 23, 22)",
+              "background": "#f7f7f5",
+              "ratio": 16.82,
+              "fontSize": "15px",
+              "fontWeight": "600"
+            },
+            {
+              "text": "外壳层",
+              "selector": "div.showcase__grid > div.wb-shell-surface.showcase__surface > span.showcase__surface-title",
+              "color": "rgb(20, 23, 22)",
+              "background": "#fdfdfd",
+              "ratio": 17.77,
+              "fontSize": "13px",
+              "fontWeight": "600"
+            },
+            {
+              "text": "标题栏、菜单与设置页使用；允许系统材质与柔和模糊。",
+              "selector": "div.showcase__grid > div.wb-shell-surface.showcase__surface > span.showcase__surface-text",
+              "color": "rgb(86, 96, 92)",
+              "background": "#fdfdfd",
+              "ratio": 6.42,
+              "fontSize": "12px",
+              "fontWeight": "400"
+            },
+            {
+              "text": "生产层",
+              "selector": "div.showcase__grid > div.wb-pro-surface.showcase__surface > span.showcase__surface-title",
+              "color": "rgb(20, 23, 22)",
+              "background": "#ffffff",
+              "ratio": 18.04,
+              "fontSize": "13px",
+              "fontWeight": "600"
+            },
+            {
+              "text": "时间线、预览与参数面板使用；不透明、无毛玻璃，优先信息密度。",
+              "selector": "div.showcase__grid > div.wb-pro-surface.showcase__surface > span.showcase__surface-text",
+              "color": "rgb(86, 96, 92)",
+              "background": "#ffffff",
+              "ratio": 6.51,
+              "fontSize": "12px",
+              "fontWeight": "400"
+            },
+            {
+              "text": "控件",
+              "selector": "main.showcase > section.showcase__section > h2.showcase__section-title",
+              "color": "rgb(20, 23, 22)",
+              "background": "#f7f7f5",
+              "ratio": 16.82,
+              "fontSize": "15px",
+              "fontWeight": "600"
+            },
+            {
+              "text": "剪辑预设",
+              "selector": "div.showcase__controls > div.wb-field > label.wb-field__label",
+              "color": "rgb(86, 96, 92)",
+              "background": "#ffffff",
+              "ratio": 6.51,
+              "fontSize": "12px",
+              "fontWeight": "400"
+            },
+            {
+              "text": "标准剪辑",
+              "selector": "button#showcase-select > span",
+              "color": "rgb(20, 23, 22)",
+              "background": "#f2f2ee",
+              "ratio": 16.08,
+              "fontSize": "13px",
+              "fontWeight": "400"
+            },
+            {
+              "text": "对话框",
+              "selector": "div.showcase__controls > div.wb-field > span.wb-field__label",
+              "color": "rgb(86, 96, 92)",
+              "background": "#ffffff",
+              "ratio": 6.51,
+              "fontSize": "12px",
+              "fontWeight": "400"
+            },
+            {
+              "text": "打开对话框",
+              "selector": "div.wb-field > div.showcase__row > button.wb-button.wb-button--secondary",
+              "color": "rgb(20, 23, 22)",
+              "background": "#f2f2ee",
+              "ratio": 16.08,
+              "fontSize": "13px",
+              "fontWeight": "500"
+            },
+            {
+              "text": "通知",
+              "selector": "div.showcase__controls > div.wb-field > span.wb-field__label",
+              "color": "rgb(86, 96, 92)",
+              "background": "#ffffff",
+              "ratio": 6.51,
+              "fontSize": "12px",
+              "fontWeight": "400"
+            },
+            {
+              "text": "显示通知",
+              "selector": "div.wb-field > div.showcase__row > button.wb-button.wb-button--secondary",
+              "color": "rgb(20, 23, 22)",
+              "background": "#f2f2ee",
+              "ratio": 16.08,
+              "fontSize": "13px",
+              "fontWeight": "500"
+            },
+            {
+              "text": "图标",
+              "selector": "div.showcase__controls > div.wb-field > span.wb-field__label",
+              "color": "rgb(86, 96, 92)",
+              "background": "#ffffff",
+              "ratio": 6.51,
+              "fontSize": "12px",
+              "fontWeight": "400"
+            },
+            {
+              "text": "1.5px 线宽 · 整数像素对齐",
+              "selector": "div.wb-field > div.showcase__row > span.showcase__feedback",
+              "color": "rgb(51, 58, 55)",
+              "background": "#ffffff",
+              "ratio": 11.66,
+              "fontSize": "12px",
+              "fontWeight": "400"
+            },
+            {
+              "text": "开始导出",
+              "selector": "div.wb-toolbar > button.wb-button.wb-button--primary > span",
+              "color": "rgb(255, 255, 255)",
+              "background": "#485e00",
+              "ratio": 7.3,
+              "fontSize": "13px",
+              "fontWeight": "500"
+            },
+            {
+              "text": "添加片段",
+              "selector": "div.wb-toolbar__group > button.wb-button.wb-button--secondary > span",
+              "color": "rgb(20, 23, 22)",
+              "background": "#f2f2ee",
+              "ratio": 16.08,
+              "fontSize": "13px",
+              "fontWeight": "500"
+            },
+            {
+              "text": "保存预设",
+              "selector": "div.wb-toolbar__group > button.wb-button.wb-button--secondary > span",
+              "color": "rgb(20, 23, 22)",
+              "background": "#f2f2ee",
+              "ratio": 16.08,
+              "fontSize": "13px",
+              "fontWeight": "500"
+            },
+            {
+              "text": "设置 → 关于",
+              "selector": "main.showcase > section.showcase__section > h2.showcase__section-title",
+              "color": "rgb(20, 23, 22)",
+              "background": "#f7f7f5",
+              "ratio": 16.82,
+              "fontSize": "15px",
+              "fontWeight": "600"
+            },
+            {
+              "text": "关于 VideoWorkbench",
+              "selector": "div.styles__card.styles__card--about > span.styles__card-text > span.styles__card-title",
+              "color": "rgb(20, 23, 22)",
+              "background": "#f2f2ee",
+              "ratio": 16.08,
+              "fontSize": "13px",
+              "fontWeight": "400"
+            },
+            {
+              "text": "视频工作台桌面端 · MIT 协议",
+              "selector": "div.styles__card.styles__card--about > span.styles__card-text > span.styles__card-hint",
+              "color": "rgb(86, 96, 92)",
+              "background": "#f2f2ee",
+              "ratio": 5.8,
+              "fontSize": "12px",
+              "fontWeight": "400"
+            },
+            {
+              "text": "版本",
+              "selector": "div.styles__card.styles__card--about > span.styles__card-control > span.styles__card-version.tnum",
+              "color": "rgb(86, 96, 92)",
+              "background": "#f2f2ee",
+              "ratio": 5.8,
+              "fontSize": "12px",
+              "fontWeight": "400"
+            },
+            {
+              "text": "0.5.0",
+              "selector": "div.styles__card.styles__card--about > span.styles__card-control > span.styles__card-version.tnum",
+              "color": "rgb(86, 96, 92)",
+              "background": "#f2f2ee",
+              "ratio": 5.8,
+              "fontSize": "12px",
+              "fontWeight": "400"
+            },
+            {
+              "text": "本软件界面中文字体使用了小米 MiSans 字体，该字体归小米科技有限责任公司所有并遵循《MiS",
+              "selector": "main.showcase > section.showcase__section > p.about__notice",
+              "color": "rgb(51, 58, 55)",
+              "background": "#f7f7f5",
+              "ratio": 10.87,
+              "fontSize": "12px",
+              "fontWeight": "400"
+            },
+            {
+              "text": "后端信息",
+              "selector": "main.showcase > section.showcase__section > h2.showcase__section-title",
+              "color": "rgb(20, 23, 22)",
+              "background": "#f7f7f5",
+              "ratio": 16.82,
+              "fontSize": "15px",
+              "fontWeight": "600"
+            },
+            {
+              "text": "产品名称",
+              "selector": "dl.showcase__facts > div.showcase__fact > dt.showcase__fact-label",
+              "color": "rgb(86, 96, 92)",
+              "background": "#ffffff",
+              "ratio": 6.51,
+              "fontSize": "12px",
+              "fontWeight": "400"
+            },
+            {
+              "text": "VideoWorkbench",
+              "selector": "dl.showcase__facts > div.showcase__fact > dd.showcase__fact-value",
+              "color": "rgb(20, 23, 22)",
+              "background": "#ffffff",
+              "ratio": 18.04,
+              "fontSize": "13px",
+              "fontWeight": "400"
+            },
+            {
+              "text": "版本",
+              "selector": "dl.showcase__facts > div.showcase__fact > dt.showcase__fact-label",
+              "color": "rgb(86, 96, 92)",
+              "background": "#ffffff",
+              "ratio": 6.51,
+              "fontSize": "12px",
+              "fontWeight": "400"
+            },
+            {
+              "text": "0.5.0",
+              "selector": "dl.showcase__facts > div.showcase__fact > dd.showcase__fact-value",
+              "color": "rgb(20, 23, 22)",
+              "background": "#ffffff",
+              "ratio": 18.04,
+              "fontSize": "13px",
+              "fontWeight": "400"
+            },
+            {
+              "text": "读取后端信息",
+              "selector": "div.showcase__panel > div.showcase__row > button.wb-button.wb-button--primary",
+              "color": "rgb(255, 255, 255)",
+              "background": "#485e00",
+              "ratio": 7.3,
+              "fontSize": "13px",
+              "fontWeight": "500"
+            }
+          ]
+        },
+        "overlap": {
+          "count": 0,
+          "pairs": []
+        },
+        "scroll": {
+          "innerWidth": 1100,
+          "innerHeight": 720,
+          "documentScrollWidth": 1090,
+          "documentClientWidth": 1090,
+          "bodyScrollWidth": 1090,
+          "hasHorizontalScroll": false,
+          "verticalScrollHeight": 890
+        },
+        "fonts": {
+          "checkGeist": true,
+          "checkMiSans": true,
+          "checkGeistMono": true,
+          "bodyFont": "Geist, MiSans, \"Microsoft YaHei UI\", sans-serif",
+          "bodyFontUsesGeist": true,
+          "bodyFontUsesMiSans": true,
+          "fontFaces": [
+            {
+              "family": "Geist",
+              "weight": "100 900",
+              "style": "normal",
+              "status": "loaded"
+            },
+            {
+              "family": "Geist Mono",
+              "weight": "100 900",
+              "style": "normal",
+              "status": "loaded"
+            },
+            {
+              "family": "MiSans",
+              "weight": "400",
+              "style": "normal",
+              "status": "loaded"
+            },
+            {
+              "family": "MiSans",
+              "weight": "500",
+              "style": "normal",
+              "status": "loaded"
+            },
+            {
+              "family": "MiSans",
+              "weight": "600",
+              "style": "normal",
+              "status": "loaded"
+            }
+          ],
+          "fontResources": [],
+          "fontFaceRules": [
+            {
+              "family": "Geist",
+              "src": "url(\"./Geist-Variable-BNK-hTUD.woff2\") format(\"woff2\")",
+              "weight": "100 900"
+            },
+            {
+              "family": "\"Geist Mono\"",
+              "src": "url(\"./GeistMono-Variable-BoRIzn25.woff2\") format(\"woff2\")",
+              "weight": "100 900"
+            },
+            {
+              "family": "MiSans",
+              "src": "url(\"./MiSans-Regular-ES4DrbaF.woff2\") format(\"woff2\")",
+              "weight": "400"
+            },
+            {
+              "family": "MiSans",
+              "src": "url(\"./MiSans-Medium-D4wJKMAj.woff2\") format(\"woff2\")",
+              "weight": "500"
+            },
+            {
+              "family": "MiSans",
+              "src": "url(\"./MiSans-Semibold-B34HIk9C.woff2\") format(\"woff2\")",
+              "weight": "600"
+            }
+          ],
+          "performanceEntryCount": 6,
+          "performanceEntries": [
+            {
+              "name": "file:///C:/Users/b1596/Desktop/videoworkbench%EF%BC%88dsh%EF%BC%89/repo/desktop/dist/index.html",
+              "initiatorType": "navigation",
+              "transferSize": 952,
+              "decodedBodySize": 652
+            },
+            {
+              "name": "visible"
+            },
+            {
+              "name": "long-animation-frame"
+            },
+            {
+              "name": "first-paint"
+            },
+            {
+              "name": "first-contentful-paint"
+            },
+            {
+              "name": "pointerdown"
+            }
+          ],
+          "measure": {
+            "geistWidth": 123.47,
+            "fallbackWidth": 127.25,
+            "differs": true
+          }
+        }
+      },
+      "screenshotNames": [
+        "m1-exhibition-1280x800.png",
+        "m1-exhibition-1100x720.png",
+        "m1-exhibition-theme-menu-1280x800.png",
+        "m1-exhibition-select-1280x800.png"
+      ],
+      "failures": []
+    }
+  },
+  "systemMapping": {
+    "systemDarkVars": {
+      "--bg": "#161617",
+      "--panel": "#1e1e20",
+      "--panel-2": "#262629",
+      "--panel-3": "#2f2f33",
+      "--text": "#ebebed",
+      "--text-2": "#c2c2c7",
+      "--muted": "#9a9aa1",
+      "--dim": "#9898a0",
+      "--accent": "#5b9bd5"
+    },
+    "systemLightVars": {
+      "--bg": "#f7f7f5",
+      "--panel": "#fff",
+      "--panel-2": "#f2f2ee",
+      "--panel-3": "#e8e8e3",
+      "--text": "#141716",
+      "--text-2": "#333a37",
+      "--muted": "#56605c",
+      "--dim": "#5f6965",
+      "--accent": "#485e00"
+    },
+    "studioVars": {
+      "--bg": "#161617",
+      "--panel": "#1e1e20",
+      "--panel-2": "#262629",
+      "--panel-3": "#2f2f33",
+      "--text": "#ebebed",
+      "--text-2": "#c2c2c7",
+      "--muted": "#9a9aa1",
+      "--dim": "#9898a0",
+      "--accent": "#5b9bd5"
+    },
+    "exhibitionVars": {
+      "--bg": "#f7f7f5",
+      "--panel": "#fff",
+      "--panel-2": "#f2f2ee",
+      "--panel-3": "#e8e8e3",
+      "--text": "#141716",
+      "--text-2": "#333a37",
+      "--muted": "#56605c",
+      "--dim": "#5f6965",
+      "--accent": "#485e00"
+    },
+    "darkEqualsStudio": true,
+    "lightEqualsExhibition": true,
+    "darkDiffKeys": [],
+    "lightDiffKeys": []
+  },
+  "consoleErrors": [],
+  "verdict": {
+    "allSkinsPass": true,
+    "failedSkins": {
+      "studio": [],
+      "ark": [],
+      "exhibition": []
+    },
+    "consoleErrors": []
+  },
+  "consoleErrorCount": 0
+}

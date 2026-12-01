@@ -754,6 +754,65 @@ class UiConfig(_UiConfig):
     migration_notice: dict | None = None
 
 
+@dataclass
+class DesktopPrefs:
+    """桌面壳偏好（只进 workbench.json，绝不进共享 config.yaml）。
+
+    字段名与顺序严格照 desktop/shared/ipc-contract.ts 的 DesktopPrefs。
+    skin 允许第四种 system；写 config.yaml 时由 project_desktop_skin
+    投影成 bili-scribe 只认的 ark | exhibition。
+    """
+
+    skin: str = "studio"
+    mica_enabled: bool = True
+    sound_mode: str = "all"
+    keymap_preset: str = "premiere"
+    custom_keymaps: dict[str, Any] = field(default_factory=dict)
+    active_layout: str = "default"
+    saved_layouts: list[dict[str, Any]] = field(default_factory=list)
+    dev_tools_visible: bool = False
+
+
+DESKTOP_PREFS_FIELDS = tuple(f.name for f in dataclasses.fields(DesktopPrefs))
+DESKTOP_SKINS = ("studio", "ark", "exhibition", "system")
+DESKTOP_SOUND_MODES = ("all", "background", "muted")
+DESKTOP_KEYMAP_PRESETS = ("premiere", "resolve", "capcut")
+
+
+def resolve_system_theme() -> str:
+    """读 Windows 当前应用主题，返回 dark / light；读不到返回空串。
+
+    只在 desktop.skin == "system" 投影时用。注册表读不到（非 Windows、
+    权限、键不存在）一律返回空串，让调用方安全回落 ark，绝不猜。
+    """
+    if os.name != "nt":
+        return ""
+    try:
+        import winreg
+
+        key_path = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key_path) as key:
+            value, _kind = winreg.QueryValueEx(key, "AppsUseLightTheme")
+        return "light" if int(value) else "dark"
+    except (ImportError, OSError, TypeError, ValueError):
+        return ""
+
+
+def project_desktop_skin(skin: str) -> str:
+    """把桌面 skin 投影成 bili-scribe 的 SKIN_KEYS。
+
+    硬规则：studio / system 绝不写进共享 config.yaml。system 按
+    当前解析值走：dark -> studio -> ark，light -> exhibition；无法解析安全回落 ark。
+    """
+    if skin in ("ark", "exhibition"):
+        return skin
+    if skin == "studio":
+        return "ark"
+    if skin == "system":
+        return "exhibition" if resolve_system_theme() == "light" else "ark"
+    return "ark"
+
+
 # =========================================================== 根对象
 
 
@@ -763,6 +822,8 @@ class WorkbenchConfig:
 
     app: AppSectionConfig = field(default_factory=AppSectionConfig)
     ui: UiConfig = field(default_factory=UiConfig)
+    # 桌面壳偏好：只进 workbench.json（见 DesktopPrefs），不投影进 config.yaml。
+    desktop: DesktopPrefs = field(default_factory=DesktopPrefs)
     server: ServerConfig = field(default_factory=ServerConfig)
     llm: LlmConfig = field(default_factory=LlmConfig)
     storage: StorageConfig = field(default_factory=StorageConfig)
@@ -960,6 +1021,36 @@ class WorkbenchConfig:
         data.pop("source_path", None)
         return data
 
+    def desktop_prefs_view(self) -> dict[str, Any]:
+        """桌面壳偏好视图；字段顺序与 DesktopPrefs 契约一致。"""
+        return dataclasses.asdict(self.desktop)
+
+    def apply_desktop_prefs(self, patch: dict[str, Any]) -> dict[str, Any]:
+        """局部更新 desktop 偏好，含类型/枚举校验；失败整体回滚。"""
+        if not isinstance(patch, dict):
+            raise WBError("VALIDATION", "desktop 偏好必须是映射结构", repr(patch))
+        unknown = sorted(set(patch) - set(DESKTOP_PREFS_FIELDS))
+        if unknown:
+            raise WBError(
+                "VALIDATION",
+                f"desktop 存在未知配置项：{', '.join(unknown)}",
+                f"可用键：{', '.join(DESKTOP_PREFS_FIELDS)}",
+            )
+        before_desktop = dataclasses.asdict(self.desktop)
+        before_skin = self.ui.skin
+        try:
+            merged = {**before_desktop, **patch}
+            self.desktop = _fill(DesktopPrefs, merged, "desktop")
+            if "skin" in patch:
+                # 共享 config.yaml 只认 ark | exhibition；studio/system 绝不能落进去。
+                self.ui.skin = project_desktop_skin(self.desktop.skin)
+            validate(self)
+        except Exception:
+            self.desktop = _fill(DesktopPrefs, before_desktop, "desktop")
+            self.ui.skin = before_skin
+            raise
+        return self.desktop_prefs_view()
+
     def to_app_config(self):
         """给 bili-scribe 用的 ``AppConfig``。
 
@@ -1024,6 +1115,7 @@ class WorkbenchConfig:
         cfg = cls(
             app=_fill(AppSectionConfig, merged.get("app"), "app"),
             ui=_fill(UiConfig, merged.get("ui"), "ui"),
+            desktop=_fill(DesktopPrefs, merged.get("desktop"), "desktop"),
             server=_fill(ServerConfig, merged.get("server"), "server"),
             llm=_fill(LlmConfig, merged.get("llm"), "llm"),
             storage=_fill(StorageConfig, merged.get("storage"), "storage"),
@@ -1173,6 +1265,7 @@ class WorkbenchConfig:
 _SECTION_NAMES = (
     "app",
     "ui",
+    "desktop",
     "server",
     "llm",
     "storage",
@@ -1327,6 +1420,20 @@ def validate(cfg: WorkbenchConfig) -> None:
     """
     _enum(cfg.app.media_server, ("auto", "file", "http"), "app.media_server")
     _enum(cfg.ui.skin, SKIN_KEYS, "ui.skin")
+    _enum(cfg.desktop.skin, DESKTOP_SKINS, "desktop.skin")
+    _enum(cfg.desktop.sound_mode, DESKTOP_SOUND_MODES, "desktop.sound_mode")
+    _enum(cfg.desktop.keymap_preset, DESKTOP_KEYMAP_PRESETS, "desktop.keymap_preset")
+    for flag in ("mica_enabled", "dev_tools_visible"):
+        if not isinstance(getattr(cfg.desktop, flag), bool):
+            raise WBError("VALIDATION", f"desktop.{flag} 只能是 true/false")
+    if not isinstance(cfg.desktop.active_layout, str):
+        raise WBError("VALIDATION", "desktop.active_layout 必须是字符串")
+    if not isinstance(cfg.desktop.custom_keymaps, dict):
+        raise WBError("VALIDATION", "desktop.custom_keymaps 必须是映射结构")
+    if not isinstance(cfg.desktop.saved_layouts, list) or not all(
+        isinstance(item, dict) for item in cfg.desktop.saved_layouts
+    ):
+        raise WBError("VALIDATION", "desktop.saved_layouts 必须是对象数组")
     _enum(cfg.llm.thinking, THINKING_MODES, "llm.thinking")
 
     # 服务商：只挡"配了但一眼会打错门"的。地址留空不算错——新装的机器本来就没有，

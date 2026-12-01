@@ -1,0 +1,11 @@
+== M1 Zero-Port Evidence（token 修复后重跑 smoke；baseline/after 为上一轮同一台机读数） ==
+smoke.json ok=True
+smoke.json checks.noTcpListeners=True
+smoke.json checks.netstatOk=True
+smoke.json tcpListeners=[]
+Get-NetTCPConnection -State Listen baseline count=90
+Get-NetTCPConnection -State Listen after smoke count=90
+Added listening endpoints (after minus before)=0
+Removed listening endpoints=0
+smoke app config_path=C:\Users\b1596\AppData\Local\Temp\wb-smoke-config-QcbyY4\config.yaml
+smoke app name=VideoWorkbench version=0.5.0 durationMs=3337

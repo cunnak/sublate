@@ -1,0 +1,532 @@
+/* ============================================================================
+ * controls.css —— Radix 基础控件、按钮主次分级与语义光标
+ * 所有颜色/阴影只引用 tokens.css 的语义变量。
+ * ========================================================================= */
+
+/* -------------------------------------------------------------------- 按钮 */
+.wb-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--gap-1);
+  height: var(--control-h);
+  padding: 0 var(--gap-3);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background-color: var(--panel-2);
+  color: var(--text);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+  line-height: 1;
+  white-space: nowrap;
+  cursor: var(--cursor-pointer);
+  transition:
+    background-color var(--motion-fast) var(--motion-ease),
+    border-color var(--motion-fast) var(--motion-ease),
+    color var(--motion-fast) var(--motion-ease);
+}
+
+.wb-button:hover:not(:disabled) {
+  background-color: var(--panel-3);
+}
+
+.wb-button:active:not(:disabled) {
+  background-color: var(--active-wash);
+}
+
+.wb-button:disabled {
+  opacity: 0.55;
+  cursor: var(--cursor-not-allowed);
+}
+
+.wb-button--primary {
+  border-color: var(--accent);
+  background-color: var(--accent);
+  color: var(--on-accent);
+}
+
+.wb-button--primary:hover:not(:disabled) {
+  border-color: var(--accent-hover);
+  background-color: var(--accent-hover);
+}
+
+.wb-button--secondary {
+  background-color: var(--panel-2);
+  color: var(--text);
+}
+
+.wb-button--ghost {
+  border-color: transparent;
+  background-color: transparent;
+}
+
+.wb-button--ghost:hover:not(:disabled) {
+  background-color: var(--hover-wash);
+}
+
+.wb-button--danger {
+  border-color: var(--danger);
+  background-color: transparent;
+  color: var(--danger);
+}
+
+.wb-button--danger:hover:not(:disabled) {
+  background-color: var(--panel-2);
+}
+
+.wb-button--icon {
+  width: var(--control-h);
+  padding: 0;
+}
+
+.wb-icon-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: var(--radius-sm);
+  color: var(--text-2);
+  cursor: var(--cursor-pointer);
+  transition: background-color var(--motion-fast) var(--motion-ease);
+}
+
+.wb-icon-button:hover {
+  background-color: var(--hover-wash);
+  color: var(--text);
+}
+
+.wb-icon-button:disabled {
+  opacity: 0.55;
+  cursor: var(--cursor-not-allowed);
+}
+
+/* ------------------------------------------------------------------ 表单域 */
+.wb-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-1);
+  min-width: 0;
+}
+
+.wb-field__label {
+  font-size: var(--text-xs);
+  color: var(--muted);
+}
+
+.wb-field__hint {
+  font-size: var(--text-xs);
+  color: var(--muted);
+}
+
+/* -------------------------------------------------------------- Radix Select */
+.wb-select__trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--gap-2);
+  min-width: 148px;
+  height: var(--control-h);
+  padding: 0 var(--gap-2);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background-color: var(--panel-2);
+  color: var(--text);
+  font-size: var(--text-sm);
+  cursor: var(--cursor-pointer);
+  transition: border-color var(--motion-fast) var(--motion-ease);
+}
+
+.wb-select__trigger:hover:not(:disabled) {
+  border-color: var(--muted);
+}
+
+.wb-select__trigger:disabled {
+  opacity: 0.55;
+  cursor: var(--cursor-not-allowed);
+}
+
+.wb-select__value {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wb-select__value[data-placeholder] {
+  color: var(--muted);
+}
+
+.wb-select__icon {
+  flex-shrink: 0;
+  color: var(--muted);
+}
+
+.wb-select__content {
+  z-index: var(--z-popover);
+  min-width: var(--radix-select-trigger-width);
+  max-height: var(--radix-select-content-available-height);
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background-color: var(--panel);
+  box-shadow: var(--shadow-pop);
+  transform-origin: var(--radix-select-content-transform-origin);
+}
+
+.wb-select__viewport {
+  padding: var(--gap-1);
+}
+
+.wb-select__item {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: var(--gap-2);
+  height: 30px;
+  padding: 0 var(--gap-2) 0 26px;
+  border-radius: 4px;
+  color: var(--text);
+  font-size: var(--text-sm);
+  line-height: 1;
+  user-select: none;
+  outline: none;
+  cursor: var(--cursor-pointer);
+}
+
+.wb-select__item[data-highlighted] {
+  background-color: var(--panel-3);
+  color: var(--text);
+}
+
+.wb-select__item[data-disabled] {
+  color: var(--dim);
+  cursor: var(--cursor-not-allowed);
+}
+
+.wb-select__item-indicator {
+  position: absolute;
+  left: var(--gap-2);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  color: var(--accent);
+}
+
+.wb-select__label {
+  padding: 6px var(--gap-2);
+  color: var(--muted);
+  font-size: var(--text-xs);
+}
+
+.wb-select__separator {
+  height: 1px;
+  margin: var(--gap-1);
+  background-color: var(--line);
+}
+
+.wb-select__scroll {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 24px;
+  color: var(--muted);
+  cursor: var(--cursor-pointer);
+}
+
+/* -------------------------------------------------------------- Radix Dialog */
+.wb-dialog__overlay {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-modal);
+  background-color: var(--scrim);
+}
+
+.wb-dialog__content {
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  z-index: calc(var(--z-modal) + 1);
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-4);
+  width: min(420px, calc(100vw - 48px));
+  max-height: calc(100vh - 48px);
+  overflow: auto;
+  padding: var(--gap-5);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background-color: var(--panel);
+  box-shadow: var(--shadow-pop);
+  color: var(--text);
+  transform: translate(-50%, -50%);
+}
+
+.wb-dialog__header {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-1);
+  padding-right: var(--gap-5);
+}
+
+.wb-dialog__title {
+  font-size: var(--text-md);
+  font-weight: var(--weight-semibold);
+}
+
+.wb-dialog__description {
+  font-size: var(--text-sm);
+  color: var(--text-2);
+}
+
+.wb-dialog__body {
+  font-size: var(--text-sm);
+  color: var(--text-2);
+}
+
+.wb-dialog__footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--gap-2);
+}
+
+.wb-dialog__close {
+  position: absolute;
+  top: var(--gap-3);
+  right: var(--gap-3);
+}
+
+/* ------------------------------------------------------------- Radix Popover */
+.wb-popover__content {
+  z-index: var(--z-popover);
+  min-width: 200px;
+  padding: var(--gap-1);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background-color: var(--panel);
+  box-shadow: var(--shadow-pop);
+  transform-origin: var(--radix-popover-content-transform-origin);
+}
+
+.wb-popover__item {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-2);
+  width: 100%;
+  min-height: 30px;
+  padding: 0 var(--gap-2);
+  border-radius: 4px;
+  color: var(--text);
+  font-size: var(--text-sm);
+  text-align: left;
+  cursor: var(--cursor-pointer);
+  outline: none;
+}
+
+.wb-popover__item:hover,
+.wb-popover__item[data-highlighted] {
+  background-color: var(--panel-3);
+}
+
+.wb-popover__item:disabled {
+  color: var(--dim);
+  cursor: var(--cursor-not-allowed);
+}
+
+.wb-popover__item-icon {
+  flex-shrink: 0;
+  color: var(--muted);
+}
+
+.wb-popover__item-label {
+  flex: 1;
+  min-width: 0;
+}
+
+.wb-popover__item-hint {
+  color: var(--muted);
+  font-size: var(--text-xs);
+}
+
+.wb-popover__separator {
+  height: 1px;
+  margin: var(--gap-1);
+  background-color: var(--line);
+}
+
+/* ------------------------------------------------------------- Radix Tooltip */
+.wb-tooltip__content {
+  z-index: var(--z-tooltip);
+  padding: 4px var(--gap-2);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background-color: var(--panel-3);
+  color: var(--text);
+  font-size: var(--text-xs);
+  line-height: 1.4;
+  box-shadow: var(--shadow-card);
+}
+
+/* ------------------------------------------------------------- Radix Toolbar */
+.wb-toolbar {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-2);
+  padding: var(--gap-2);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background-color: var(--panel-2);
+}
+
+.wb-toolbar__group {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-2);
+}
+
+.wb-toolbar__spacer {
+  flex: 1;
+}
+
+.wb-toolbar__divider {
+  width: 1px;
+  height: 20px;
+  background-color: var(--line);
+}
+
+/* --------------------------------------------------------------- Radix Toast */
+.wb-toast__viewport {
+  position: fixed;
+  right: var(--gap-5);
+  bottom: var(--gap-5);
+  z-index: var(--z-toast);
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-2);
+  width: 360px;
+  max-width: calc(100vw - 48px);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  outline: none;
+}
+
+.wb-toast {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: var(--gap-2) var(--gap-3);
+  padding: var(--gap-3) var(--gap-4);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background-color: var(--panel);
+  box-shadow: var(--shadow-pop);
+  color: var(--text);
+}
+
+.wb-toast__content {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--gap-2);
+  min-width: 0;
+}
+
+.wb-toast__icon {
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+
+.wb-toast__icon--info {
+  color: var(--accent);
+}
+
+.wb-toast__icon--success {
+  color: var(--ok);
+}
+
+.wb-toast__icon--danger {
+  color: var(--danger);
+}
+
+.wb-toast__text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.wb-toast__title {
+  font-size: var(--text-sm);
+  font-weight: var(--weight-semibold);
+}
+
+.wb-toast__description {
+  font-size: var(--text-xs);
+  color: var(--text-2);
+}
+
+.wb-toast__close {
+  align-self: start;
+}
+
+/* --------------------------------------------------------------- 主题菜单 */
+.wb-theme-menu__trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--gap-2);
+  height: var(--control-h);
+  padding: 0 var(--gap-3);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background-color: var(--panel-2);
+  color: var(--text);
+  font-size: var(--text-sm);
+  cursor: var(--cursor-pointer);
+  transition: background-color var(--motion-fast) var(--motion-ease);
+}
+
+.wb-theme-menu__trigger:hover {
+  background-color: var(--panel-3);
+}
+
+.wb-theme-menu__icon {
+  color: var(--accent);
+}
+
+.wb-theme-menu__content {
+  min-width: 232px;
+}
+
+.wb-theme-menu__item {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-2);
+  width: 100%;
+  min-height: 34px;
+  padding: 0 var(--gap-2);
+  border-radius: 4px;
+  color: var(--text);
+  font-size: var(--text-sm);
+  text-align: left;
+  cursor: var(--cursor-pointer);
+}
+
+.wb-theme-menu__item:hover,
+.wb-theme-menu__item[data-active="true"] {
+  background-color: var(--panel-3);
+}
+
+.wb-theme-menu__item-label {
+  flex: 1;
+  min-width: 0;
+}
+
+.wb-theme-menu__item-hint {
+  color: var(--muted);
+  font-size: var(--text-xs);
+}
+
+.wb-theme-menu__check {
+  flex-shrink: 0;
+  color: var(--accent);
+}

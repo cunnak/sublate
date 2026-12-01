@@ -19,3 +19,7 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+---
+
+Third-party font notices: this software bundles Geist (SIL Open Font License 1.1) and MiSans (小米科技有限责任公司; 《MiSans 字体知识产权许可协议》). These font files are not licensed under the MIT License above. See `THIRD_PARTY_NOTICES.md` and `desktop/assets/fonts/licenses/` for the complete notices and license texts.

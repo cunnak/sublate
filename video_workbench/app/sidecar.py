@@ -1,18 +1,18 @@
 r"""Windows Named Pipe JSON-RPC sidecar。
 
-**为什么不是 HTTP。** 桌面壳要求全链路零监听端口：渲染进程 CSP 是
+为什么不是 HTTP。桌面壳要求全链路零监听端口：渲染进程 CSP 是
 connect-src 'none'，页面与后端的唯一通道就是这条 Named Pipe。管道名由
 Electron 主进程生成（\\.\pipe\wb-rpc-<pid>-<hex8>）并通过
 --sidecar-pipe 传进来；本模块不解析任何 TCP 地址，也不启动任何服务端 socket。
 
-**帧格式。** 每条消息是 4 字节大端 payload 长度 + UTF-8 JSON。长度前缀
+帧格式。每条消息是 4 字节大端 payload 长度 + UTF-8 JSON。长度前缀
 解决粘包/半包；单帧上限 32 MiB（冻结契约见 desktop/shared/ipc-contract.ts），
 超限的帧在编码端直接拒绝、在解码端只读 4 字节头就拒绝，不会按声明长度分配内存。
 
-**并发模型。** 一个连接一个读循环；Response 与 EventBus 推送共用一把写锁，
-保证一帧不会被另一帧从中间切开。WorkbenchService.dispatch 在 Python 侧
-本来就是线程安全的（既有 pywebview 每个 js_api 调用一个线程），这里不额外
-包一层线程池：M0 的请求都是毫秒级元数据调用，真正的长任务走 JobManager。
+并发模型。连接句柄以 FILE_FLAG_OVERLAPPED 打开；读、写各自用 OVERLAPPED +
+事件等待，读循环不会被一次写操作堵住。请求交给 ThreadPoolExecutor 分发；
+响应与 EventBus 推送统一进入一个专用写队列线程，保证一帧不会被另一帧从
+中间切开，也不会因为客户端暂时不读而把后台事件线程卡死。
 """
 
 from __future__ import annotations
@@ -20,8 +20,10 @@ from __future__ import annotations
 import ctypes
 import json
 import os
+import queue
 import struct
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any, BinaryIO, Mapping
 
 PROTOCOL_VERSION = 1
@@ -33,12 +35,35 @@ PIPE_TYPE_BYTE = 0x00000000
 PIPE_READMODE_BYTE = 0x00000000
 PIPE_WAIT = 0x00000000
 PIPE_UNLIMITED_INSTANCES = 255
+FILE_FLAG_OVERLAPPED = 0x40000000
 ERROR_PIPE_CONNECTED = 535
+ERROR_PIPE_BUSY = 231
+ERROR_BROKEN_PIPE = 109
+ERROR_PIPE_NOT_CONNECTED = 233
+ERROR_IO_PENDING = 997
+ERROR_OPERATION_ABORTED = 995
+WAIT_OBJECT_0 = 0
+WAIT_TIMEOUT = 258
+INFINITE = 0xFFFFFFFF
 _BUFFER_SIZE = 64 * 1024
+_READ_CHUNK = 1024 * 1024
 
 _HEADER = struct.Struct(">I")
 _PIPE_PREFIX = "\\\\.\\pipe\\"
 _INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
+
+
+class _Overlapped(ctypes.Structure):
+    """OVERLAPPED 的最小布局；不依赖 ctypes.wintypes（它没有这个类型）。"""
+
+    _fields_ = [
+        ("Internal", ctypes.c_size_t),
+        ("InternalHigh", ctypes.c_size_t),
+        ("Offset", ctypes.c_uint32),
+        ("OffsetHigh", ctypes.c_uint32),
+        ("hEvent", ctypes.c_void_p),
+    ]
+
 
 _KERNEL32: Any = None
 _KERNEL32_LOCK = threading.Lock()
@@ -137,35 +162,94 @@ def _kernel32() -> Any:
     with _KERNEL32_LOCK:
         if _KERNEL32 is not None:
             return _KERNEL32
-        from ctypes import wintypes
 
         lib = ctypes.WinDLL("kernel32", use_last_error=True)
+        handle = ctypes.c_void_p
+        dword = ctypes.c_uint32
+        bool_int = ctypes.c_int
+
         lib.CreateNamedPipeW.argtypes = [
-            wintypes.LPCWSTR,
-            wintypes.DWORD,
-            wintypes.DWORD,
-            wintypes.DWORD,
-            wintypes.DWORD,
-            wintypes.DWORD,
-            wintypes.DWORD,
-            wintypes.LPVOID,
+            ctypes.c_wchar_p,
+            dword,
+            dword,
+            dword,
+            dword,
+            dword,
+            dword,
+            ctypes.c_void_p,
         ]
-        lib.CreateNamedPipeW.restype = wintypes.HANDLE
-        lib.ConnectNamedPipe.argtypes = [wintypes.HANDLE, wintypes.LPVOID]
-        lib.ConnectNamedPipe.restype = wintypes.BOOL
-        lib.DisconnectNamedPipe.argtypes = [wintypes.HANDLE]
-        lib.DisconnectNamedPipe.restype = wintypes.BOOL
-        lib.CloseHandle.argtypes = [wintypes.HANDLE]
-        lib.CloseHandle.restype = wintypes.BOOL
+        lib.CreateNamedPipeW.restype = handle
+        lib.ConnectNamedPipe.argtypes = [handle, ctypes.POINTER(_Overlapped)]
+        lib.ConnectNamedPipe.restype = bool_int
+        lib.DisconnectNamedPipe.argtypes = [handle]
+        lib.DisconnectNamedPipe.restype = bool_int
+        lib.ReadFile.argtypes = [
+            handle,
+            ctypes.c_void_p,
+            dword,
+            ctypes.POINTER(dword),
+            ctypes.POINTER(_Overlapped),
+        ]
+        lib.ReadFile.restype = bool_int
+        lib.WriteFile.argtypes = [
+            handle,
+            ctypes.c_void_p,
+            dword,
+            ctypes.POINTER(dword),
+            ctypes.POINTER(_Overlapped),
+        ]
+        lib.WriteFile.restype = bool_int
+        lib.GetOverlappedResult.argtypes = [
+            handle,
+            ctypes.POINTER(_Overlapped),
+            ctypes.POINTER(dword),
+            bool_int,
+        ]
+        lib.GetOverlappedResult.restype = bool_int
+        lib.CreateEventW.argtypes = [ctypes.c_void_p, bool_int, bool_int, ctypes.c_wchar_p]
+        lib.CreateEventW.restype = handle
+        lib.WaitForSingleObject.argtypes = [handle, dword]
+        lib.WaitForSingleObject.restype = dword
+        lib.CloseHandle.argtypes = [handle]
+        lib.CloseHandle.restype = bool_int
+        if hasattr(lib, "CancelIoEx"):
+            lib.CancelIoEx.argtypes = [handle, ctypes.POINTER(_Overlapped)]
+            lib.CancelIoEx.restype = bool_int
         _KERNEL32 = lib
         return lib
+
+
+def _new_overlapped(api: Any) -> tuple[_Overlapped, int]:
+    event = api.CreateEventW(None, 1, 0, None)
+    if not event:
+        raise ctypes.WinError(ctypes.get_last_error())
+    overlapped = _Overlapped()
+    overlapped.hEvent = event
+    return overlapped, int(event)
+
+
+def _wait_handle(api: Any, event: int, timeout: int = INFINITE) -> int:
+    result = int(api.WaitForSingleObject(event, timeout))
+    if result == WAIT_OBJECT_0:
+        return result
+    if result == WAIT_TIMEOUT:
+        return result
+    raise ctypes.WinError(ctypes.get_last_error())
+
+
+def _overlapped_result(api: Any, handle: int, overlapped: _Overlapped) -> int:
+    transferred = ctypes.c_uint32(0)
+    ok = api.GetOverlappedResult(handle, ctypes.byref(overlapped), ctypes.byref(transferred), 0)
+    if not ok:
+        raise ctypes.WinError(ctypes.get_last_error())
+    return int(transferred.value)
 
 
 def _create_pipe_instance(pipe_name: str) -> int:
     api = _kernel32()
     handle = api.CreateNamedPipeW(
         pipe_name,
-        PIPE_ACCESS_DUPLEX,
+        PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED,
         PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
         PIPE_UNLIMITED_INSTANCES,
         _BUFFER_SIZE,
@@ -178,45 +262,221 @@ def _create_pipe_instance(pipe_name: str) -> int:
     return int(handle)
 
 
-def _pipe_stream(handle: int) -> BinaryIO:
-    """把 Win32 HANDLE 包成无缓冲二进制文件对象（读循环/写锁都复用它）。"""
-    import msvcrt
+def _connect_pipe(api: Any, handle: int, stop_event: threading.Event | None = None) -> bool:
+    overlapped, event = _new_overlapped(api)
+    try:
+        ok = api.ConnectNamedPipe(handle, ctypes.byref(overlapped))
+        if not ok:
+            error = ctypes.get_last_error()
+            if error == ERROR_PIPE_CONNECTED:
+                return True
+            if error != ERROR_IO_PENDING:
+                raise ctypes.WinError(error)
+            while True:
+                wait = _wait_handle(api, event, 100 if stop_event is not None else INFINITE)
+                if wait == WAIT_OBJECT_0:
+                    break
+                if wait == WAIT_TIMEOUT and stop_event is not None:
+                    if stop_event.is_set():
+                        if hasattr(api, "CancelIoEx"):
+                            api.CancelIoEx(handle, ctypes.byref(overlapped))
+                        return False
+                    continue
+                raise ctypes.WinError(ctypes.get_last_error())
+        _overlapped_result(api, handle, overlapped)
+        return True
+    finally:
+        api.CloseHandle(event)
 
-    fd = msvcrt.open_osfhandle(int(handle), os.O_RDWR | getattr(os, "O_BINARY", 0))
-    return os.fdopen(fd, "r+b", buffering=0)
+
+def _read_exact_handle(
+    handle: int,
+    size: int,
+    api: Any,
+    stop_event: threading.Event | None = None,
+) -> bytes:
+    if size <= 0:
+        return b""
+    chunks: list[bytes] = []
+    remaining = size
+    while remaining > 0:
+        chunk_size = min(remaining, _READ_CHUNK)
+        buffer = ctypes.create_string_buffer(chunk_size)
+        overlapped, event = _new_overlapped(api)
+        try:
+            ok = api.ReadFile(
+                handle,
+                buffer,
+                chunk_size,
+                None,
+                ctypes.byref(overlapped),
+            )
+            pending = not ok
+            if pending:
+                error = ctypes.get_last_error()
+                if error in (ERROR_BROKEN_PIPE, ERROR_PIPE_NOT_CONNECTED):
+                    if not chunks:
+                        return b""
+                    raise ProtocolError(f"帧被截断：还差 {remaining} 字节")
+                if error != ERROR_IO_PENDING:
+                    raise ctypes.WinError(error)
+            # 同步完成时事件不会置位，必须直接取结果，不能等 event。
+            if pending:
+                while True:
+                    wait = _wait_handle(api, event, 100 if stop_event is not None else INFINITE)
+                    if wait == WAIT_OBJECT_0:
+                        break
+                    if wait == WAIT_TIMEOUT and stop_event is not None:
+                        if stop_event.is_set():
+                            if hasattr(api, "CancelIoEx"):
+                                api.CancelIoEx(handle, ctypes.byref(overlapped))
+                            api.WaitForSingleObject(event, INFINITE)
+                            return b""
+                        continue
+                    raise ctypes.WinError(ctypes.get_last_error())
+            count = _overlapped_result(api, handle, overlapped)
+            if count <= 0:
+                if not chunks:
+                    return b""
+                raise ProtocolError(f"帧被截断：还差 {remaining} 字节")
+            chunks.append(buffer.raw[:count])
+            remaining -= count
+        finally:
+            api.CloseHandle(event)
+    return b"".join(chunks)
+
+
+def _read_frame_handle(
+    handle: int,
+    api: Any,
+    stop_event: threading.Event | None = None,
+) -> dict[str, Any] | None:
+    header = _read_exact_handle(handle, _HEADER.size, api, stop_event)
+    if header == b"":
+        return None
+    length = _HEADER.unpack(header)[0]
+    if length > MAX_FRAME_BYTES:
+        raise FrameTooLarge(f"帧体 {length} 字节超过上限 {MAX_FRAME_BYTES} 字节")
+    payload = _read_exact_handle(handle, length, api, stop_event)
+    if payload == b"" and length:
+        raise ProtocolError("帧体被截断：连接在帧头之后关闭")
+    return decode_frame(payload)
+
+
+def _write_all_handle(handle: int, data: bytes, api: Any) -> None:
+    view = memoryview(data)
+    while view:
+        chunk = bytes(view)
+        buffer = ctypes.create_string_buffer(chunk)
+        overlapped, event = _new_overlapped(api)
+        try:
+            ok = api.WriteFile(
+                handle,
+                buffer,
+                len(chunk),
+                None,
+                ctypes.byref(overlapped),
+            )
+            pending = not ok
+            if pending:
+                error = ctypes.get_last_error()
+                if error in (ERROR_BROKEN_PIPE, ERROR_PIPE_NOT_CONNECTED):
+                    raise ConnectionError("Named Pipe 连接已关闭")
+                if error != ERROR_IO_PENDING:
+                    raise ctypes.WinError(error)
+                _wait_handle(api, event, INFINITE)
+            # 同步完成时事件不会置位，必须直接取结果，不能等 event。
+            count = _overlapped_result(api, handle, overlapped)
+            if count <= 0:
+                raise ConnectionError("Named Pipe 写入返回 0")
+            view = view[count:]
+        finally:
+            api.CloseHandle(event)
+
+
+_STOP = object()
+
+
+class _WriteRequest:
+    __slots__ = ("data", "done", "error")
+
+    def __init__(self, data: bytes) -> None:
+        self.data = data
+        self.done = threading.Event()
+        self.error: BaseException | None = None
 
 
 class _FrameWriter:
-    """串行写帧：EventBus 线程与请求线程共用同一个管道。"""
+    """专用写队列线程：所有 WriteFile 串行，调用方只入队，不阻塞读循环。"""
 
-    def __init__(self, stream: BinaryIO) -> None:
-        self._stream = stream
-        self._lock = threading.Lock()
+    def __init__(self, handle: int, api: Any, stop_event: threading.Event) -> None:
+        self._handle = handle
+        self._api = api
+        self._stop_event = stop_event
+        self._queue: queue.Queue[Any] = queue.Queue()
         self._closed = False
+        self._error: BaseException | None = None
+        self._thread = threading.Thread(target=self._run, name="wb-sidecar-writer", daemon=True)
+        self._thread.start()
 
-    def send(self, frame: Mapping[str, Any]) -> None:
-        data = encode_frame(frame)
-        with self._lock:
-            if self._closed:
-                raise ConnectionError("管道已关闭")
-            view = memoryview(data)
-            while view:
-                written = self._stream.write(view)
-                if not written:
-                    raise ConnectionError("Named Pipe 写入返回 0")
-                view = view[written:]
-            try:
-                self._stream.flush()
-            except OSError:
-                pass
+    def send(self, frame: Mapping[str, Any], *, wait: bool = False, timeout: float = 30.0) -> None:
+        request = _WriteRequest(encode_frame(frame))
+        if self._closed:
+            raise ConnectionError("管道已关闭")
+        self._queue.put(request)
+        if wait:
+            if not request.done.wait(timeout):
+                raise TimeoutError("等待 Named Pipe 写入超时")
+            if request.error is not None:
+                raise request.error
 
     def close(self) -> None:
-        with self._lock:
-            self._closed = True
+        if self._closed:
+            return
+        self._closed = True
+        self._queue.put(_STOP)
+        self._thread.join(timeout=5)
+
+    def _fail_pending(self, error: BaseException) -> None:
+        while True:
+            try:
+                item = self._queue.get_nowait()
+            except queue.Empty:
+                return
+            if item is _STOP:
+                continue
+            if isinstance(item, _WriteRequest):
+                item.error = error
+                item.done.set()
+
+    def _run(self) -> None:
+        while True:
+            item = self._queue.get()
+            if item is _STOP:
+                return
+            request = item
+            try:
+                _write_all_handle(self._handle, request.data, self._api)
+            except BaseException as exc:  # noqa: BLE001 - 写失败要通知所有等待者并停服务
+                self._error = exc
+                request.error = exc
+                try:
+                    self._stop_event.set()
+                except Exception:  # noqa: BLE001
+                    pass
+                self._fail_pending(exc)
+                return
+            finally:
+                request.done.set()
 
 
-def _serve_connection(service: Any, stream: BinaryIO, stop_event: threading.Event) -> None:
-    writer = _FrameWriter(stream)
+def _serve_connection(
+    service: Any,
+    handle: int,
+    api: Any,
+    stop_event: threading.Event,
+) -> None:
+    writer = _FrameWriter(handle, api, stop_event)
 
     def sink(name: str, body: str) -> None:
         try:
@@ -235,21 +495,39 @@ def _serve_connection(service: Any, stream: BinaryIO, stop_event: threading.Even
         except Exception:  # noqa: BLE001 - 事件是旁路，不能反过来杀任务
             pass
 
-    service.events.set_sink(sink)
+    try:
+        service.events.set_sink(sink)
+    except Exception:  # noqa: BLE001
+        pass
+
+    pool = ThreadPoolExecutor(max_workers=8, thread_name_prefix="wb-sidecar")
     try:
         while not stop_event.is_set():
             try:
-                frame = read_frame(stream)
+                frame = _read_frame_handle(handle, api, stop_event)
             except FrameError:
+                break
+            except OSError:
                 break
             if frame is None:
                 break
-            _handle_frame(service, writer, frame, stop_event)
+            if frame.get("type") == "ping":
+                writer.send(
+                    {
+                        "v": PROTOCOL_VERSION,
+                        "type": "pong",
+                        "ts": frame.get("ts"),
+                    }
+                )
+                continue
+            pool.submit(_handle_frame, service, writer, frame, stop_event)
     finally:
         try:
             service.events.set_sink(None)
         except Exception:  # noqa: BLE001
             pass
+        pool.shutdown(wait=True)
+        writer.close()
 
 
 def _error_payload(error: Mapping[str, Any]) -> dict[str, Any]:
@@ -303,7 +581,8 @@ def _handle_frame(
                 "id": request_id,
                 "ok": True,
                 "result": {"ok": True},
-            }
+            },
+            wait=True,
         )
         stop_event.set()
         return
@@ -343,21 +622,9 @@ def _serve_forever(pipe_name: str, service: Any, stop_event: threading.Event) ->
     while not stop_event.is_set():
         handle: int | None = _create_pipe_instance(pipe_name)
         try:
-            connected = api.ConnectNamedPipe(handle, None)
-            if not connected:
-                error = ctypes.get_last_error()
-                # 客户端在 Create 与 Connect 之间就接上了：ERROR_PIPE_CONNECTED 算成功。
-                if error != ERROR_PIPE_CONNECTED:
-                    raise ctypes.WinError(error)
-            stream = _pipe_stream(handle)
-            handle = None  # 所有权已经交给 stream
-            try:
-                _serve_connection(service, stream, stop_event)
-            finally:
-                try:
-                    stream.close()
-                except OSError:
-                    pass
+            if not _connect_pipe(api, handle, stop_event):
+                break
+            _serve_connection(service, handle, api, stop_event)
         finally:
             if handle is not None:
                 api.CloseHandle(handle)

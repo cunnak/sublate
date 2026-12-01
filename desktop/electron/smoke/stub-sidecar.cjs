@@ -16,6 +16,7 @@ if (!pipeName) {
 
 const pipePath = pipeName.startsWith("\\\\") ? pipeName : "\\\\.\\pipe\\" + pipeName;
 const mediaRoot = process.env.WB_STUB_MEDIA_ROOT || path.resolve(process.cwd(), ".smoke");
+const configPath = process.env.WB_STUB_CONFIG_PATH || path.join(mediaRoot, "config.yaml");
 const startedAt = Date.now();
 
 function frame(obj) {
@@ -60,7 +61,7 @@ function handle(socket, message) {
     respond({
       name: "VideoWorkbench",
       version: "0.5.0-stub",
-      config_path: path.join(mediaRoot, "config.yaml"),
+      config_path: configPath,
       db_path: path.join(mediaRoot, "workbench.db"),
       log_dir: path.join(mediaRoot, "logs"),
       log_file: path.join(mediaRoot, "logs", "stub.log"),

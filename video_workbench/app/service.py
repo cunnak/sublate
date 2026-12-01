@@ -25,9 +25,9 @@ import threading
 import time
 from importlib.util import find_spec
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from video_workbench import APP_NAME, __version__
 from video_workbench.app.errors import ERROR_CODES, WBError
@@ -183,6 +183,21 @@ class SettingsPutParams(BaseModel):
 
 class SkinParams(BaseModel):
     skin: str
+
+
+class DesktopPrefsPutParams(BaseModel):
+    """app.desktop_prefs.put 的局部补丁；未传的字段保持原值。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    skin: Literal["studio", "ark", "exhibition", "system"] | None = None
+    mica_enabled: bool | None = None
+    sound_mode: Literal["all", "background", "muted"] | None = None
+    keymap_preset: Literal["premiere", "resolve", "capcut"] | None = None
+    custom_keymaps: dict[str, Any] | None = None
+    active_layout: str | None = None
+    saved_layouts: list[dict[str, Any]] | None = None
+    dev_tools_visible: bool | None = None
 
 
 class RailParams(BaseModel):
@@ -1198,6 +1213,8 @@ class WorkbenchService:
         r.add("app.bootstrap", self.app_bootstrap)
         r.add("app.settings.get", self.settings_get)
         r.add("app.settings.put", self.settings_put, SettingsPutParams)
+        r.add("app.desktop_prefs.get", self.desktop_prefs_get)
+        r.add("app.desktop_prefs.put", self.desktop_prefs_put, DesktopPrefsPutParams)
         r.add("app.skin.set", self.skin_set, SkinParams)
         r.add("app.rail.set", self.rail_set, RailParams)
         r.add("library.list", self.library_list, ListParams)
@@ -1421,6 +1438,18 @@ class WorkbenchService:
         else:
             self.events.toast("设置已保存", "success")
         return {"settings": self.cfg.settings_view(), "saved": saved, "restart": restarted}
+
+    def desktop_prefs_get(self) -> dict[str, Any]:
+        """返回完整的桌面壳偏好对象（workbench.json -> desktop）。"""
+        return self.cfg.desktop_prefs_view()
+
+    def desktop_prefs_put(self, **patch: Any) -> dict[str, Any]:
+        """局部更新桌面偏好；只有显式给出的字段才会被改动。"""
+        clean = {key: value for key, value in patch.items() if value is not None}
+        result = self.cfg.apply_desktop_prefs(clean)
+        # 先改内存再落盘：save 失败会抛，界面不会看到“已保存”。
+        self.cfg.save()
+        return result
 
     def skin_set(self, skin: str) -> dict[str, Any]:
         """切皮肤是高频操作，走独立接口：不整份提交设置，也不弹"已保存"。
