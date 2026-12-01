@@ -2,7 +2,7 @@ import { Download, FileText, FolderOpen, Plus, Save, Settings, Trash2 } from "lu
 import { useState } from "react";
 
 import type { AppInfo } from "../shared/ipc-contract";
-import { ThemeMenu } from "./components/ThemeMenu";
+import { M2AcceptancePanel } from "./components/M2AcceptancePanel";
 import { Dialog, Icon, Select, Toast, ToastProvider, ToastViewport, Toolbar, Tooltip } from "./components/ui";
 
 const PRODUCT_NAME = "VideoWorkbench";
@@ -52,12 +52,11 @@ export default function Showcase() {
   return (
     <ToastProvider>
       <main className="showcase" data-testid="showcase-view">
-        <header className="showcase__topbar wb-shell-surface">
+        <header className="showcase__topbar">
           <div className="showcase__brand">
-            <span className="showcase__product">{PRODUCT_NAME}</span>
-            <span className="showcase__subtitle">视频工作台 · 设计系统陈列</span>
+            <span className="showcase__product">设计系统陈列</span>
+            <span className="showcase__subtitle">M1 设计系统 · M2 外壳验收</span>
           </div>
-          <ThemeMenu />
         </header>
 
         <section className="showcase__section">
@@ -73,6 +72,8 @@ export default function Showcase() {
             </div>
           </div>
         </section>
+
+        <M2AcceptancePanel />
 
         <section className="showcase__section">
           <h2 className="showcase__section-title">控件</h2>

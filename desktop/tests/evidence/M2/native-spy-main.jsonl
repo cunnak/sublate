@@ -1,0 +1,14 @@
+{"at":1796122545611,"type":"spy.installed","args":["45.5.0",0]}
+{"at":1796122546389,"type":"BrowserWindow.flashFrame","args":[false]}
+{"at":1796122546640,"type":"BrowserWindow.setProgressBar","args":[-1,null]}
+{"at":1796122557250,"type":"BrowserWindow.setProgressBar","args":[0.5,{"mode":"normal"}]}
+{"at":1796122557266,"type":"BrowserWindow.setProgressBar","args":[0.5,{"mode":"normal"}]}
+{"at":1796122557586,"type":"BrowserWindow.setProgressBar","args":[-1,null]}
+{"at":1796122558041,"type":"BrowserWindow.setProgressBar","args":[1,{"mode":"error"}]}
+{"at":1796122564925,"type":"BrowserWindow.setProgressBar","args":[1,{"mode":"error"}]}
+{"at":1796122564926,"type":"BrowserWindow.flashFrame","args":[true]}
+{"at":1796122564927,"type":"Notification.show","args":["任务完成","Mock m2-e2e-background 已完成"]}
+{"at":1796122565390,"type":"BrowserWindow.setProgressBar","args":[1,{"mode":"error"}]}
+{"at":1796122565390,"type":"BrowserWindow.flashFrame","args":[true]}
+{"at":1796122565391,"type":"Notification.show","args":["任务失败","Mock m2-e2e-background 失败"]}
+{"at":1796122565690,"type":"BrowserWindow.flashFrame","args":[false]}

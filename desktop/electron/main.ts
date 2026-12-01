@@ -1,13 +1,16 @@
-import { app, BrowserWindow, ipcMain } from "electron";
+import { app, BrowserWindow, Menu, nativeTheme, powerSaveBlocker, screen } from "electron";
 import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { spawn, type ChildProcess } from "node:child_process";
 
+import { CleanFeedManager } from "./clean-feed";
 import { JobObjectKeeper } from "./job-object";
 import { MediaProtocol, parseMediaRoots, registerMediaScheme } from "./media-protocol";
+import { PowerSaveController } from "./power-save";
 import { SidecarClient } from "./sidecar-client";
+import { ShellIpcController, type ShellRunMode } from "./shell-ipc";
 import { runHold, runSmoke, type SmokeContext } from "./smoke-runner";
 
 // Must run before app.whenReady(): wb-media is a privileged, secure, streaming
@@ -15,15 +18,22 @@ import { runHold, runSmoke, type SmokeContext } from "./smoke-runner";
 // index.html remains authoritative.
 registerMediaScheme();
 
-type RunMode = "app" | "smoke" | "hold";
-
+const APP_USER_MODEL_ID = "com.videoworkbench.desktop";
 const DEFAULT_PYTHON = "C:\\Users\\b1596\\Desktop\\视频内容总结\\.venv\\Scripts\\python.exe";
+
+type RunMode = ShellRunMode;
+
+function resolveRunMode(argv: string[]): RunMode {
+  if (argv.includes("--smoke-hold")) return "hold";
+  if (argv.includes("--smoke")) return "smoke";
+  return "app";
+}
 
 let appRoot = "";
 let repoRoot = "";
 let smokeDir = "";
-let runMode: RunMode = "app";
-let mainWindow: BrowserWindow | null = null;
+let logFile = "";
+let runMode: RunMode = resolveRunMode(process.argv);
 let sidecar: SidecarClient | null = null;
 let sidecarProcess: ChildProcess | null = null;
 let jobKeeper: JobObjectKeeper | null = null;
@@ -34,6 +44,35 @@ let shuttingDown = false;
 let shutdownPromise: Promise<void> | null = null;
 let smokeConfigDir: string | null = null;
 let smokeConfigPath: string | null = null;
+let cleanFeed: CleanFeedManager | null = null;
+let powerSave: PowerSaveController | null = null;
+let shell: ShellIpcController | null = null;
+let secondInstanceCount = 0;
+
+// M2-2: requestSingleInstanceLock must run before app.whenReady(). Smoke/hold
+// modes are allowed to skip it so parallel test processes do not fight over
+// the same lock and never spawn a second sidecar by accident.
+const singleInstanceRequired = runMode === "app";
+const hasSingleInstanceLock = singleInstanceRequired ? app.requestSingleInstanceLock() : true;
+
+if (process.platform === "win32") {
+  app.setAppUserModelId(APP_USER_MODEL_ID);
+}
+
+if (!hasSingleInstanceLock) {
+  app.quit();
+} else if (singleInstanceRequired) {
+  app.on("second-instance", (_event, argv) => {
+    secondInstanceCount += 1;
+    log("warn", `second instance blocked; argv=${JSON.stringify(argv)}`);
+    const win = shell?.getMainWindow();
+    if (win && !win.isDestroyed()) {
+      if (win.isMinimized()) win.restore();
+      win.show();
+      win.focus();
+    }
+  });
+}
 
 function ensureDir(dir: string): void {
   fs.mkdirSync(dir, { recursive: true });
@@ -43,12 +82,20 @@ function log(level: "info" | "warn" | "error", message: string): void {
   const line = `[${new Date().toISOString()}][${level}] ${message}`;
   console.log(line);
   try {
-    if (smokeDir) {
-      ensureDir(smokeDir);
-      fs.appendFileSync(path.join(smokeDir, "main.log"), line + "\n", "utf8");
+    if (logFile) {
+      ensureDir(path.dirname(logFile));
+      fs.appendFileSync(logFile, line + "\n", "utf8");
     }
   } catch {
     /* logging is best-effort */
+  }
+}
+
+function broadcast(channel: string, payload: unknown): void {
+  for (const win of BrowserWindow.getAllWindows()) {
+    if (!win.isDestroyed()) {
+      win.webContents.send(channel, payload);
+    }
   }
 }
 
@@ -61,31 +108,47 @@ function broadcastEvent(name: string, payload: unknown): void {
   }
 }
 
+function installNativeThemeWatcher(): void {
+  nativeTheme.on("updated", () => {
+    const payload = {
+      shouldUseDarkColors: nativeTheme.shouldUseDarkColors,
+      themeSource: String(nativeTheme.themeSource),
+    };
+    broadcast("wb:native-theme", payload);
+    broadcastEvent("shell.native-theme", payload);
+  });
+}
+
+function installDisplayWatchers(): void {
+  const onChange = (): void => {
+    cleanFeed?.handleDisplaysChanged();
+    shell?.broadcastDisplaysChanged();
+  };
+  screen.on("display-added", onChange);
+  screen.on("display-removed", onChange);
+  screen.on("display-metrics-changed", onChange);
+}
+
 function resolveSidecarCommand(): { command: string; args: string[]; env: NodeJS.ProcessEnv; mode: string } {
   const pipeArgs = ["--sidecar-pipe", pipeName];
   if (runMode === "app") {
-    // Normal desktop start must not force the repo config; only an explicit
-    // WB_CONFIG opt-in is forwarded.  Without it the Python sidecar uses its
-    // own default/user configuration logic.
     if (process.env.WB_CONFIG) {
       pipeArgs.push("--config", process.env.WB_CONFIG);
     }
   } else {
-    // Smoke and smoke-hold always run against an isolated temp config.
     if (!smokeConfigPath) {
       throw new Error("isolated smoke config was not prepared");
     }
     pipeArgs.push("--config", smokeConfigPath);
   }
   if (process.env.WB_SMOKE_STUB === "1") {
+    const stubEnv: NodeJS.ProcessEnv = { ...process.env };
+    if (smokeDir) stubEnv.WB_STUB_MEDIA_ROOT = smokeDir;
+    if (smokeConfigPath) stubEnv.WB_STUB_CONFIG_PATH = smokeConfigPath;
     return {
       command: process.env.WB_NODE_EXE || "node",
       args: [path.join(appRoot, "electron", "smoke", "stub-sidecar.cjs"), pipeName],
-      env: {
-        ...process.env,
-        WB_STUB_MEDIA_ROOT: smokeDir,
-        WB_STUB_CONFIG_PATH: smokeConfigPath ?? "",
-      },
+      env: stubEnv,
       mode: "stub",
     };
   }
@@ -149,7 +212,7 @@ async function startSidecar(waitForReady: boolean): Promise<void> {
 
   sidecar = new SidecarClient({
     pipeName,
-    onEvent: (name, payload) => broadcastEvent(name, payload),
+    onEvent: (name, payload) => shell?.handleSidecarEvent(name, payload),
     log: (level, message) => log(level, message),
   });
 
@@ -177,8 +240,6 @@ async function startSidecar(waitForReady: boolean): Promise<void> {
     log("error", `sidecar spawn error: ${error.message}`);
   });
 
-  sidecar.start();
-
   if (JobObjectKeeper.supported && child.pid) {
     const unpackedRoot = appRoot.includes("app.asar")
       ? appRoot.replace(/app\.asar(?=$|[\\/])/, "app.asar.unpacked")
@@ -195,64 +256,23 @@ async function startSidecar(waitForReady: boolean): Promise<void> {
     jobKeeper.assignTree(child.pid);
   }
 
-  if (waitForReady) {
-    await sidecar.waitForConnection(60_000);
-    log("info", "sidecar pipe connected");
+  // Every successful (re)connect refreshes shell state and re-binds the job
+  // object tree. app mode cannot rely on the initial boot calls: the named
+  // pipe is usually still connecting when boot() returns.
+  sidecar.on("connected", () => {
+    log("info", `sidecar pipe connected; syncing shell state (mode=${runMode})`);
     if (jobKeeper && child.pid) {
       jobKeeper.assignTree(child.pid);
       log("info", `job object process tree assigned for pid ${child.pid}`);
     }
-  }
-}
+    void shell?.refreshDesktopPrefs();
+    void shell?.hydrateJobs();
+  });
+  sidecar.start();
 
-function registerIpc(): void {
-  ipcMain.handle("wb:rpc", async (_event, method: string, params?: unknown) => {
-    if (!sidecar) throw new Error("sidecar is not started");
-    const result = await sidecar.request(method, params);
-    if (result && typeof result === "object") {
-      const info = method === "app.bootstrap" ? (result as { info?: { media_root?: string } }).info : result;
-      if (method === "app.info" || method === "app.bootstrap") {
-        const mediaRoot = (info as { media_root?: unknown } | undefined)?.media_root;
-        if (typeof mediaRoot === "string" && mediaRoot) media?.addRoot(mediaRoot);
-      }
-    }
-    return result;
-  });
-}
-
-function createMainWindow(): BrowserWindow {
-  const win = new BrowserWindow({
-    width: 1280,
-    height: 800,
-    minWidth: 900,
-    minHeight: 600,
-    show: false,
-    title: "VideoWorkbench",
-    webPreferences: {
-      preload: path.join(appRoot, "dist-electron", "electron", "preload.js"),
-      contextIsolation: true,
-      nodeIntegration: false,
-      sandbox: true,
-      webSecurity: true,
-      spellcheck: false,
-    },
-  });
-  const indexPath = path.join(appRoot, "dist", "index.html");
-  if (fs.existsSync(indexPath)) {
-    void win.loadFile(indexPath);
-  } else {
-    void win.loadURL(
-      "data:text/html;charset=utf-8," +
-        encodeURIComponent(
-          "<!doctype html><meta charset='utf-8'><body style='font-family:Segoe UI'><h1>VideoWorkbench</h1><p>Renderer bundle not built yet — run npm run build.</p></body>",
-        ),
-    );
+  if (waitForReady) {
+    await sidecar.waitForConnection(60_000);
   }
-  win.once("ready-to-show", () => win.show());
-  win.on("closed", () => {
-    mainWindow = null;
-  });
-  return win;
 }
 
 function waitForChildExit(child: ChildProcess, timeoutMs: number): Promise<void> {
@@ -275,6 +295,12 @@ function shutdown(): Promise<void> {
   shuttingDown = true;
   shutdownPromise = (async () => {
     log("info", "shutting down");
+    powerSave?.dispose();
+    powerSave = null;
+    shell?.dispose();
+    shell = null;
+    cleanFeed?.dispose();
+    cleanFeed = null;
     try {
       if (sidecar?.isConnected) {
         await sidecar.request("app.shutdown", undefined, 2000);
@@ -308,13 +334,14 @@ function shutdown(): Promise<void> {
 async function boot(): Promise<void> {
   appRoot = app.getAppPath();
   repoRoot = process.env.WB_REPO_ROOT || path.resolve(appRoot, "..");
-  smokeDir = path.join(appRoot, ".smoke");
-  runMode = process.argv.includes("--smoke-hold")
-    ? "hold"
-    : process.argv.includes("--smoke")
-      ? "smoke"
-      : "app";
-  ensureDir(smokeDir);
+  runMode = resolveRunMode(process.argv);
+  if (runMode === "app") {
+    logFile = path.join(app.getPath("logs"), "main.log");
+  } else {
+    smokeDir = path.join(appRoot, ".smoke");
+    ensureDir(smokeDir);
+    logFile = path.join(smokeDir, "main.log");
+  }
   if (runMode !== "app") {
     if (process.env.WB_CONFIG) {
       log("warn", "WB_CONFIG is set but ignored in smoke/hold; using the isolated temp config");
@@ -322,9 +349,25 @@ async function boot(): Promise<void> {
     prepareSmokeConfig();
   }
 
+  Menu.setApplicationMenu(null);
   media = new MediaProtocol(parseMediaRoots(process.env.WB_MEDIA_ROOTS));
   media.install();
-  registerIpc();
+  cleanFeed = new CleanFeedManager({ appRoot, log });
+  shell = new ShellIpcController({
+    appRoot,
+    hasSingleInstanceLock,
+    getRunMode: () => runMode,
+    getSecondInstanceCount: () => secondInstanceCount,
+    getSidecar: () => sidecar,
+    getMedia: () => media,
+    getPowerSave: () => powerSave,
+    getCleanFeed: () => cleanFeed,
+    log,
+  });
+  powerSave = new PowerSaveController(powerSaveBlocker, () => shell?.jobTracker.hasHeavyActive() ?? false);
+  shell.register();
+  installNativeThemeWatcher();
+  installDisplayWatchers();
 
   const hasWbVideo = Boolean(process.env.WB_SMOKE_VIDEO) || runMode !== "app";
   if (hasWbVideo) {
@@ -334,7 +377,7 @@ async function boot(): Promise<void> {
   const readyPromise = startSidecar(runMode !== "app");
 
   if (runMode === "app") {
-    mainWindow = createMainWindow();
+    shell.createMainWindow();
     readyPromise.catch((error) => log("error", `sidecar startup failed: ${(error as Error).message}`));
     return;
   }
@@ -394,7 +437,9 @@ process.on("SIGTERM", () => {
   void shutdown().finally(() => app.exit(0));
 });
 
-void app.whenReady().then(boot).catch((error) => {
-  log("error", `fatal boot error: ${(error as Error).stack ?? String(error)}`);
-  app.exit(1);
-});
+if (hasSingleInstanceLock) {
+  void app.whenReady().then(boot).catch((error) => {
+    log("error", `fatal boot error: ${(error as Error).stack ?? String(error)}`);
+    app.exit(1);
+  });
+}

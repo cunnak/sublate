@@ -1,0 +1,34 @@
+ M desktop/electron/main.ts
+ M desktop/electron/preload.ts
+ M desktop/electron/smoke-runner.ts
+ M desktop/package.json
+ M desktop/shared/ipc-contract.ts
+ M desktop/src/App.tsx
+ M desktop/src/Showcase.tsx
+ M desktop/src/components/ThemeMenu.tsx
+ M desktop/src/main.tsx
+ M desktop/src/styles/base.css
+ M desktop/src/styles/tokens.css
+ M desktop/src/theme/skin.ts
+ M docs/decisions-desktop-pro-redesign.md
+?? desktop/e2e/m2/
+?? desktop/electron/clean-feed.ts
+?? desktop/electron/job-activity.ts
+?? desktop/electron/m2-selftest.cjs
+?? desktop/electron/power-save.ts
+?? desktop/electron/shell-ipc.ts
+?? desktop/electron/titlebar-theme.ts
+?? desktop/src/CleanFeed.tsx
+?? desktop/src/components/M2AcceptancePanel.tsx
+?? desktop/src/components/TitleBar.tsx
+?? desktop/src/styles/clean-feed.css
+?? desktop/src/styles/m2.css
+?? desktop/src/styles/titlebar.css
+?? desktop/src/system/
+?? desktop/src/theme/titlebar-theme.ts
+?? desktop/tests/evidence/M2/
+?? docs/decisions-oss-roadmap-phase0.md
+?? docs/handoff-gemini-m3-m6-preburial.md
+?? docs/research/
+?? docs/roadmap/
+?? docs/screenshots/desktop-pro-m2/

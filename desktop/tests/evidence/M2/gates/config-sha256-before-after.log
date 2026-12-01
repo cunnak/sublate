@@ -1,0 +1,10 @@
+M1_SOURCE=desktop/tests/evidence/M1/config-sha256.txt
+M1_LABEL=M1 收工时基线
+M2_LABEL=M2 验收后现值
+M2_COMMAND=$files = @("$env:USERPROFILE\.video-workbench\config.yaml", "$env:USERPROFILE\.bili-scribe\config.yaml", "$env:USERPROFILE\.bili-scribe\workbench.json"); foreach ($f in $files) { $h = Get-FileHash -Algorithm SHA256 $f; $b = (Get-Item $f).Length }
+M1_BASELINE_NOTE=开工前基线来自 M1 收工快照；M2 验收后复测一致。
+path|M1 收工时基线 sha256|M1 收工时基线 bytes|m1_match|M2 验收后现值 sha256|M2 验收后现值 bytes|match
+C:\Users\b1596\.video-workbench\config.yaml|83a76d0fa01804d991caae157b0a50091aa7ed7659cb113905d14d2161bb8b0e|4802|True|83A76D0FA01804D991CAAE157B0A50091AA7ED7659CB113905D14D2161BB8B0E|4802|true
+C:\Users\b1596\.bili-scribe\config.yaml|619e28cfef528d0091cf1042932bcf201e30e08162cd35de46a22a76b37bc441|4372|True|619E28CFEF528D0091CF1042932BCF201E30E08162CD35DE46A22A76B37BC441|4372|true
+C:\Users\b1596\.bili-scribe\workbench.json|0afac4091c905abccbb7b21a161a6d985f2dcc21e176cb8bdebeb8af6428fcb8|4298|True|0AFAC4091C905ABCCBB7B21A161A6D985F2DCC21E176CB8BDEBEB8AF6428FCB8|4298|true
+ALL_MATCH=true

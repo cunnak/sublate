@@ -178,3 +178,32 @@ a {
   white-space: nowrap;
   border: 0;
 }
+
+/* --------------------------------------------------------------- 应用外壳 */
+.app-shell {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  background-color: var(--bg);
+}
+
+.app-shell__content {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+
+/* M2：Mica 开启时页面根节点透明，让原生 Mica 从外壳缝隙透出；
+ * 具体卡片 / 面板仍使用自己的不透明 --panel 底色。 */
+:root[data-mica="on"],
+:root[data-mica="on"] body,
+:root[data-mica="on"] #root,
+:root[data-mica="on"] .app-shell {
+  background-color: transparent;
+}
+
+/* M2：Mica 开启时外壳层让出原生材质；生产层不引用此规则 */
+:root[data-mica="on"] .wb-shell-surface {
+  background-color: var(--shell-bg-mica);
+}

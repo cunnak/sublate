@@ -1,0 +1,69 @@
+/* ============================================================================
+ * clean-feed.css —— 副屏净画独立视图
+ * 零导航、零滚动条；纯黑铺满视频；字幕与 90%/80% 安全区为可选叠层。
+ * ========================================================================= */
+
+:root[data-route="clean-feed"],
+:root[data-route="clean-feed"] body {
+  overflow: hidden;
+  background: var(--clean-feed-bg);
+}
+
+:root[data-route="clean-feed"] #root {
+  height: 100%;
+}
+
+.clean-feed {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  background: var(--clean-feed-bg);
+  cursor: var(--cursor-default);
+}
+
+.clean-feed__video {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  background: var(--clean-feed-bg);
+}
+
+.clean-feed__subtitle {
+  position: absolute;
+  left: 50%;
+  bottom: 6%;
+  max-width: 80%;
+  padding: 6px var(--gap-3);
+  border-radius: var(--radius-sm);
+  background: var(--clean-feed-subtitle-bg);
+  color: var(--clean-feed-fg);
+  font-size: clamp(var(--text-lg), 2.2vw, 32px);
+  line-height: 1.4;
+  text-align: center;
+  transform: translateX(-50%);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.clean-feed__safe-area {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  color: var(--clean-feed-safe);
+  pointer-events: none;
+}
+
+.clean-feed__waiting {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  color: var(--clean-feed-safe);
+  font-size: var(--text-sm);
+  letter-spacing: 0.04em;
+}

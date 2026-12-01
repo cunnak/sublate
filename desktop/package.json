@@ -14,6 +14,7 @@
     "dev": "vite",
     "smoke": "npm run build && node electron/run-electron.cjs . --smoke",
     "smoke:hold": "npm run build:electron && node electron/run-electron.cjs . --smoke-hold",
+    "test:m2": "npm run build:electron && node electron/m2-selftest.cjs",
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {

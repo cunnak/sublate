@@ -1,0 +1,3 @@
+{"at":1796122569223,"type":"spy.installed","args":["45.5.0",0]}
+{"at":1796122569890,"type":"BrowserWindow.flashFrame","args":[false]}
+{"at":1796122570151,"type":"BrowserWindow.setProgressBar","args":[-1,null]}

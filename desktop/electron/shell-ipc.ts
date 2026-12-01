@@ -1,0 +1,569 @@
+/**
+ * M2 shell IPC 与状态组装。
+ * main.ts 只负责应用生命周期、sidecar 与启动编排；窗口、标题栏、任务栏、
+ * Toast/提示音、Mock 任务与 shell IPC 全部收口到这里。
+ */
+import {
+  app,
+  BrowserWindow,
+  ipcMain,
+  Notification,
+  nativeTheme,
+  screen,
+  type Display,
+} from "electron";
+import * as fs from "node:fs";
+import * as path from "node:path";
+
+import { CleanFeedManager } from "./clean-feed";
+import {
+  JobActivityTracker,
+  normalizeJobStatus,
+  shouldFlashFrame,
+  shouldPlayJobSound,
+  shouldShowJobNotification,
+  type SoundMode,
+  type TaskbarState,
+} from "./job-activity";
+import type { MediaProtocol } from "./media-protocol";
+import type { PowerSaveController } from "./power-save";
+import type { SidecarClient } from "./sidecar-client";
+import {
+  emptyTitleBarOverlay,
+  NATIVE_WINDOW_CONTROLS_WIDTH,
+  nativeThemeSourceForSkin,
+  normalizeTitleBarTheme,
+  TITLEBAR_HEIGHT,
+} from "./titlebar-theme";
+import type {
+  CleanFeedStatus,
+  DisplayInfo,
+  MockJobRequest,
+  ShellNotificationRecord,
+  ShellNotificationRequest,
+  ShellWindowState,
+  TaskbarProgressMode,
+  TitleBarTheme,
+} from "../shared/ipc-contract";
+
+export type ShellRunMode = "app" | "smoke" | "hold";
+
+export interface ShellIpcHost {
+  appRoot: string;
+  hasSingleInstanceLock: boolean;
+  getRunMode(): ShellRunMode;
+  getSecondInstanceCount(): number;
+  getSidecar(): SidecarClient | null;
+  getMedia(): MediaProtocol | null;
+  getPowerSave(): PowerSaveController | null;
+  getCleanFeed(): CleanFeedManager | null;
+  log(level: "info" | "warn" | "error", message: string): void;
+}
+
+function broadcast(channel: string, payload: unknown): void {
+  for (const win of BrowserWindow.getAllWindows()) {
+    if (!win.isDestroyed()) win.webContents.send(channel, payload);
+  }
+}
+
+function broadcastEvent(name: string, payload: unknown): void {
+  const event = { name, payload, at: Date.now() };
+  for (const win of BrowserWindow.getAllWindows()) {
+    if (!win.isDestroyed()) win.webContents.send("wb:event", event);
+  }
+}
+
+function listDisplays(): DisplayInfo[] {
+  const primary = screen.getPrimaryDisplay();
+  return screen.getAllDisplays().map((display: Display, index: number) => ({
+    id: display.id,
+    label: display.label || `显示器 ${index + 1}`,
+    primary: display.id === primary.id,
+    scaleFactor: display.scaleFactor,
+    rotation: display.rotation,
+    bounds: { ...display.bounds },
+    workArea: { ...display.workArea },
+  }));
+}
+
+export class ShellIpcController {
+  readonly jobTracker = new JobActivityTracker();
+  private mainWindow: BrowserWindow | null = null;
+  private readonly titleBarThemeByWindow = new Map<number, TitleBarTheme>();
+  private lastTaskbar: TaskbarState = { mode: "none", progress: -1 };
+  private flashFrameState = false;
+  private soundMode: SoundMode = "all";
+  private lastNotification: ShellNotificationRecord | null = null;
+  private readonly notificationHistory: ShellNotificationRecord[] = [];
+  private readonly liveNotifications = new Set<Notification>();
+  private notificationShownCount = 0;
+
+  constructor(private readonly host: ShellIpcHost) {}
+
+  getMainWindow(): BrowserWindow | null {
+    return this.mainWindow;
+  }
+
+  getSoundMode(): SoundMode {
+    return this.soundMode;
+  }
+
+  createMainWindow(): BrowserWindow {
+    const win = new BrowserWindow({
+      width: 1280,
+      height: 800,
+      minWidth: 900,
+      minHeight: 600,
+      show: false,
+      title: "VideoWorkbench",
+      titleBarStyle: "hidden",
+      titleBarOverlay: { height: TITLEBAR_HEIGHT },
+      backgroundMaterial: "mica",
+      autoHideMenuBar: true,
+      webPreferences: {
+        preload: path.join(this.host.appRoot, "dist-electron", "electron", "preload.js"),
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: true,
+        webSecurity: true,
+        spellcheck: false,
+      },
+    });
+    win.setMenu(null);
+    win.setMenuBarVisibility(false);
+    win.on("focus", () => {
+      this.flashFrameState = false;
+      if (!win.isDestroyed()) win.flashFrame(false);
+      if (!win.webContents.isDestroyed()) win.webContents.send("wb:window-focus", { focused: true });
+    });
+    win.on("blur", () => {
+      if (!win.webContents.isDestroyed()) win.webContents.send("wb:window-focus", { focused: false });
+    });
+    win.on("maximize", () => {
+      if (!win.webContents.isDestroyed()) win.webContents.send("wb:window-focus", { focused: win.isFocused() });
+    });
+    const indexPath = path.join(this.host.appRoot, "dist", "index.html");
+    if (fs.existsSync(indexPath)) {
+      void win.loadFile(indexPath);
+    } else {
+      void win.loadURL(
+        "data:text/html;charset=utf-8," +
+          encodeURIComponent(
+            "<!doctype html><meta charset='utf-8'><body style='font-family:Segoe UI'><h1>VideoWorkbench</h1><p>Renderer bundle not built yet — run npm run build.</p></body>",
+          ),
+      );
+    }
+    win.once("ready-to-show", () => {
+      if (!win.isDestroyed()) win.show();
+    });
+    win.on("closed", () => {
+      if (this.mainWindow === win) this.mainWindow = null;
+      this.host.getCleanFeed()?.close();
+    });
+    this.mainWindow = win;
+    return win;
+  }
+
+  async refreshDesktopPrefs(): Promise<void> {
+    const sidecar = this.host.getSidecar();
+    if (!sidecar?.isConnected) return;
+    try {
+      const prefs = await sidecar.request<{ sound_mode?: unknown }>("app.desktop_prefs.get");
+      const value = prefs?.sound_mode;
+      if (value === "all" || value === "background" || value === "muted") {
+        this.soundMode = value;
+      }
+    } catch (error) {
+      this.host.log("warn", `desktop prefs unavailable; keeping sound mode=${this.soundMode}: ${(error as Error).message}`);
+    }
+  }
+
+  async hydrateJobs(): Promise<void> {
+    const sidecar = this.host.getSidecar();
+    if (!sidecar?.isConnected) return;
+    try {
+      const jobs = await sidecar.request<unknown>("job.list");
+      this.jobTracker.hydrate(jobs);
+      this.applyTaskbar(this.jobTracker.aggregate());
+      this.host.getPowerSave()?.refresh("startup-hydrate");
+      this.host.log("info", `job hydration complete: ${Array.isArray(jobs) ? jobs.length : 0} job(s)`);
+    } catch (error) {
+      this.host.log("warn", `job hydration failed: ${(error as Error).message}`);
+    }
+  }
+
+  handleSidecarEvent(name: string, payload: unknown): void {
+    broadcastEvent(name, payload);
+    if (name === "app.settings") void this.refreshDesktopPrefs();
+    this.jobTracker.handleEvent(name, payload);
+    this.applyTaskbar(this.jobTracker.aggregate());
+    this.host.getPowerSave()?.refresh(this.jobTracker.hasHeavyActive() ? "heavy-jobs-active" : "idle");
+    if (name !== "job.finished") return;
+    const body = payload && typeof payload === "object" ? (payload as Record<string, unknown>) : {};
+    const status = normalizeJobStatus(body.status ?? (body.job as Record<string, unknown> | undefined)?.status);
+    const id = typeof body.id === "string" ? body.id : "";
+    const focused = this.mainWindow?.isFocused() ?? false;
+    if (shouldFlashFrame(status, focused)) {
+      this.flashFrameState = true;
+      this.mainWindow?.flashFrame(true);
+    }
+    if (shouldShowJobNotification(status, focused)) {
+      const job = id ? this.jobTracker.get(id) : undefined;
+      const title = job?.title || job?.type || id || "任务";
+      this.showNotification(
+        {
+          title: status === "failed" ? "任务失败" : "任务完成",
+          body: `${title} ${status === "failed" ? "失败" : "已完成"}`,
+          ...(id ? { jobId: id } : {}),
+          ...(job?.projectId ? { projectId: job.projectId } : {}),
+          silent: true,
+        },
+        true,
+      );
+    }
+    if (shouldPlayJobSound(this.soundMode, focused, status)) {
+      this.emitSound(status === "failed" ? "failure" : "success");
+    }
+  }
+
+  broadcastDisplaysChanged(): void {
+    const displays = listDisplays();
+    broadcast("wb:displays-changed", displays);
+    broadcastEvent("shell.displays-changed", displays);
+  }
+
+  register(): void {
+    ipcMain.handle("wb:rpc", async (_event, method: string, params?: unknown) => {
+      const sidecar = this.host.getSidecar();
+      if (!sidecar) throw new Error("sidecar is not started");
+      const result = await sidecar.request(method, params);
+      if (result && typeof result === "object") {
+        const info = method === "app.bootstrap" ? (result as { info?: { media_root?: string } }).info : result;
+        if (method === "app.info" || method === "app.bootstrap") {
+          const mediaRoot = (info as { media_root?: unknown } | undefined)?.media_root;
+          if (typeof mediaRoot === "string" && mediaRoot) this.host.getMedia()?.addRoot(mediaRoot);
+        }
+      }
+      if (method === "app.desktop_prefs.put") void this.refreshDesktopPrefs();
+      return result;
+    });
+
+    ipcMain.handle("wb:shell:set-title-bar-theme", (event, input: unknown) => {
+      const win = BrowserWindow.fromWebContents(event.sender) ?? this.mainWindow;
+      if (!win || win.isDestroyed()) return { ok: false, error: "no-window" };
+      return this.applyTitleBarTheme(win, input);
+    });
+
+    ipcMain.handle("wb:shell:set-taskbar-progress", (_event, progress: unknown, mode?: TaskbarProgressMode) => {
+      const numeric = typeof progress === "number" && Number.isFinite(progress) ? progress : -1;
+      const requestedMode: TaskbarProgressMode = mode ?? "normal";
+      if (numeric < 0 || requestedMode === "none") {
+        this.applyTaskbar({ mode: "none", progress: -1 });
+        return { ok: true, mode: "none" as TaskbarProgressMode, progress: -1 };
+      }
+      const clamped = Math.max(0, Math.min(1, numeric));
+      this.applyTaskbar({ mode: requestedMode === "indeterminate" ? "normal" : requestedMode, progress: clamped });
+      return { ok: true, mode: requestedMode, progress: clamped };
+    });
+
+    ipcMain.handle("wb:shell:flash-frame", (_event, flag: unknown) => {
+      const flashing = Boolean(flag);
+      this.flashFrameState = flashing;
+      const win = this.mainWindow;
+      if (win && !win.isDestroyed()) win.flashFrame(flashing);
+      return { ok: true, flashing };
+    });
+
+    ipcMain.handle("wb:shell:notify", (_event, request: ShellNotificationRequest) => {
+      if (!request || typeof request !== "object") {
+        return { shown: false, recorded: false, supported: Notification.isSupported() };
+      }
+      return this.showNotification(request, false);
+    });
+
+    ipcMain.handle("wb:shell:get-window-state", (event) => {
+      const win = BrowserWindow.fromWebContents(event.sender) ?? this.mainWindow;
+      return this.buildWindowState(win);
+    });
+
+    ipcMain.handle("wb:shell:get-displays", () => listDisplays());
+    ipcMain.handle("wb:shell:power-save-status", () => this.host.getPowerSave()?.getStatus() ?? { active: false, id: null, reason: "not-initialized" });
+    ipcMain.handle("wb:shell:mock-job", (_event, request: MockJobRequest) => this.handleMockJob(request ?? { state: "progress" }));
+
+    ipcMain.handle("wb:clean-feed:open", (_event, options) => {
+      const cleanFeed = this.host.getCleanFeed();
+      if (!cleanFeed) return this.buildCleanFeedClosedStatus();
+      return cleanFeed.open(options ?? {});
+    });
+    ipcMain.handle("wb:clean-feed:close", () => {
+      const cleanFeed = this.host.getCleanFeed();
+      if (!cleanFeed) return this.buildCleanFeedClosedStatus();
+      return cleanFeed.close();
+    });
+    ipcMain.handle("wb:clean-feed:sync", (_event, state) => {
+      const cleanFeed = this.host.getCleanFeed();
+      if (!cleanFeed) return this.buildCleanFeedClosedStatus();
+      return cleanFeed.sync(state);
+    });
+    ipcMain.handle("wb:clean-feed:status", () => this.host.getCleanFeed()?.getStatus() ?? this.buildCleanFeedClosedStatus());
+  }
+
+  dispose(): void {
+    for (const notification of this.liveNotifications) {
+      try {
+        notification.close();
+      } catch {
+        /* best-effort */
+      }
+    }
+    this.liveNotifications.clear();
+  }
+
+  buildWindowState(target?: BrowserWindow | null): ShellWindowState {
+    const win =
+      target && !target.isDestroyed()
+        ? target
+        : this.mainWindow && !this.mainWindow.isDestroyed()
+          ? this.mainWindow
+          : null;
+    const bounds = win ? win.getBounds() : null;
+    const displays = listDisplays();
+    const primary = screen.getPrimaryDisplay();
+    const matchedDisplay = bounds ? screen.getDisplayMatching(bounds) : primary;
+    const theme = win ? this.titleBarThemeByWindow.get(win.id) : undefined;
+    const overlay = theme
+      ? { height: theme.height ?? TITLEBAR_HEIGHT, color: theme.color, symbolColor: theme.symbolColor }
+      : emptyTitleBarOverlay();
+    return {
+      app: {
+        name: app.getName(),
+        version: app.getVersion(),
+        appUserModelId: "com.videoworkbench.desktop",
+        singleInstanceLock: this.host.hasSingleInstanceLock,
+        runMode: this.host.getRunMode(),
+        secondInstanceCount: this.host.getSecondInstanceCount(),
+        soundMode: this.soundMode,
+      },
+      window: {
+        id: win?.id ?? null,
+        title: win?.getTitle() ?? "",
+        visible: win?.isVisible() ?? false,
+        focused: win?.isFocused() ?? false,
+        maximized: win?.isMaximized() ?? false,
+        minimized: win?.isMinimized() ?? false,
+        fullScreen: win?.isFullScreen() ?? false,
+        bounds: bounds ? { ...bounds } : null,
+        devicePixelRatio: matchedDisplay.scaleFactor,
+      },
+      titleBar: {
+        style: win && win === this.mainWindow ? "hidden" : "unknown",
+        overlay,
+        backgroundMaterial: theme?.backgroundMaterial ?? "unknown",
+        backgroundColor: win ? win.getBackgroundColor() : null,
+        nativeControlsWidth: NATIVE_WINDOW_CONTROLS_WIDTH,
+        skin: theme?.skin ?? null,
+      },
+      taskbar: { ...this.lastTaskbar },
+      flashFrame: this.flashFrameState,
+      powerSave: this.host.getPowerSave()?.getStatus() ?? { active: false, id: null, reason: "not-initialized" },
+      notification: {
+        supported: Notification.isSupported(),
+        last: this.lastNotification,
+        shownCount: this.notificationShownCount,
+      },
+      cleanFeed: this.host.getCleanFeed()?.getStatus() ?? this.buildCleanFeedClosedStatus(),
+      displays,
+      display: {
+        count: displays.length,
+        primaryId: primary.id,
+        scaleFactor: primary.scaleFactor,
+      },
+      nativeTheme: {
+        shouldUseDarkColors: nativeTheme.shouldUseDarkColors,
+        themeSource: String(nativeTheme.themeSource),
+      },
+    };
+  }
+
+  private handleMockJob(request: MockJobRequest): ShellWindowState {
+    const id = typeof request.jobId === "string" && request.jobId.trim() ? request.jobId.trim() : `mock-${Date.now()}`;
+    if (request.state === "progress") {
+      this.jobTracker.upsert({
+        id,
+        status: "running",
+        progress: Math.max(0, Math.min(1, typeof request.progress === "number" ? request.progress : 0.5)),
+        type: "dev.demo",
+        projectId: "",
+        title: `Mock ${id}`,
+      });
+      this.applyTaskbar(this.jobTracker.aggregate());
+      this.host.getPowerSave()?.refresh("mock-progress");
+      return this.buildWindowState();
+    }
+    const status = request.state === "completed" ? "succeeded" : request.state === "canceled" ? "canceled" : "failed";
+    this.jobTracker.upsert({
+      id,
+      status,
+      progress: status === "succeeded" ? 1 : Math.max(0, Math.min(1, typeof request.progress === "number" ? request.progress : 0.5)),
+      type: "dev.demo",
+      projectId: "",
+      title: `Mock ${id}`,
+    });
+    this.applyTaskbar(this.jobTracker.aggregate());
+    this.host.getPowerSave()?.refresh("mock-terminal");
+    const focused = this.mainWindow?.isFocused() ?? false;
+    if (shouldFlashFrame(status, focused)) {
+      this.flashFrameState = true;
+      this.mainWindow?.flashFrame(true);
+    }
+    if (shouldShowJobNotification(status, focused)) {
+      this.showNotification(
+        {
+          title: status === "failed" ? "任务失败" : "任务完成",
+          body: `Mock ${id} ${status === "failed" ? "失败" : "已完成"}`,
+          jobId: id,
+          silent: true,
+        },
+        true,
+      );
+    }
+    if (shouldPlayJobSound(this.soundMode, focused, status)) {
+      this.emitSound(status === "failed" ? "failure" : "success");
+    }
+    return this.buildWindowState();
+  }
+
+  private applyTaskbar(state: TaskbarState): void {
+    this.lastTaskbar = state;
+    const win = this.mainWindow;
+    if (!win || win.isDestroyed()) return;
+    if (state.mode === "none" || state.progress < 0) {
+      win.setProgressBar(-1);
+      return;
+    }
+    win.setProgressBar(Math.max(0, Math.min(1, state.progress)), { mode: state.mode });
+  }
+
+  private emitSound(kind: "success" | "failure"): void {
+    const payload = { mode: this.soundMode, kind };
+    broadcast("wb:sound", payload);
+    broadcastEvent("app.sound", payload);
+  }
+
+  private handleNotificationClick(payload: { jobId?: string; projectId?: string; focus: true }): void {
+    const win = this.mainWindow;
+    if (win && !win.isDestroyed()) {
+      if (win.isMinimized()) win.restore();
+      win.show();
+      win.focus();
+      win.webContents.send("wb:notification-click", payload);
+    }
+    broadcastEvent("app.notification-click", payload);
+    broadcastEvent("app.toast", {
+      level: "info",
+      message: "已定位到任务",
+      jobId: payload.jobId,
+      projectId: payload.projectId,
+      focus: true,
+    });
+  }
+
+  private showNotification(
+    request: ShellNotificationRequest,
+    automatic = false,
+  ): { shown: boolean; recorded: boolean; supported: boolean } {
+    const title = typeof request.title === "string" && request.title.trim() ? request.title.trim().slice(0, 120) : "VideoWorkbench";
+    const body = typeof request.body === "string" ? request.body.trim().slice(0, 400) : "";
+    const supported = Notification.isSupported();
+    const record: ShellNotificationRecord = {
+      title,
+      body,
+      ...(request.jobId ? { jobId: request.jobId } : {}),
+      ...(request.projectId ? { projectId: request.projectId } : {}),
+      silent: request.silent ?? true,
+      at: Date.now(),
+      shown: false,
+      supported,
+    };
+    if (this.host.getRunMode() === "app" && supported) {
+      try {
+        const notification = new Notification({ title, body, silent: record.silent });
+        this.liveNotifications.add(notification);
+        const releaseNotification = (): void => {
+          this.liveNotifications.delete(notification);
+        };
+        notification.on("click", () => {
+          releaseNotification();
+          this.handleNotificationClick({
+            ...(record.jobId ? { jobId: record.jobId } : {}),
+            ...(record.projectId ? { projectId: record.projectId } : {}),
+            focus: true,
+          });
+        });
+        notification.on("close", releaseNotification);
+        notification.on("failed", releaseNotification);
+        notification.show();
+        record.shown = true;
+        this.notificationShownCount += 1;
+      } catch (error) {
+        this.host.log("warn", `notification failed: ${(error as Error).message}`);
+      }
+    } else if (automatic) {
+      this.host.log("info", `notification recorded without native show (mode=${this.host.getRunMode()}): ${title} — ${body}`);
+    }
+    this.lastNotification = record;
+    this.notificationHistory.unshift(record);
+    if (this.notificationHistory.length > 20) this.notificationHistory.length = 20;
+    return { shown: record.shown, recorded: true, supported };
+  }
+
+  private applyTitleBarTheme(
+    win: BrowserWindow,
+    input: unknown,
+  ): { ok: boolean; applied?: TitleBarTheme; error?: string } {
+    const theme = normalizeTitleBarTheme(input);
+    if (!theme) {
+      return { ok: false, error: "invalid-titlebar-theme: color/symbolColor must be a CSS color string" };
+    }
+    const height = theme.height ?? TITLEBAR_HEIGHT;
+    if (theme.skin) {
+      const source = nativeThemeSourceForSkin(theme.skin);
+      if (nativeTheme.themeSource !== source) nativeTheme.themeSource = source;
+    }
+    try {
+      win.setTitleBarOverlay({ color: theme.color, symbolColor: theme.symbolColor, height });
+    } catch (error) {
+      return { ok: false, error: `setTitleBarOverlay failed: ${(error as Error).message}` };
+    }
+    let applied: TitleBarTheme = { ...theme, height };
+    if (theme.backgroundMaterial) {
+      try {
+        win.setBackgroundMaterial(theme.backgroundMaterial);
+        applied = { ...applied, backgroundMaterial: theme.backgroundMaterial };
+      } catch (error) {
+        this.host.log("warn", `setBackgroundMaterial(${theme.backgroundMaterial}) failed: ${(error as Error).message}`);
+        applied = { ...applied, backgroundMaterial: "none" };
+      }
+    }
+    const backgroundColor = applied.windowBackground ?? theme.color;
+    try {
+      win.setBackgroundColor(backgroundColor);
+    } catch (error) {
+      this.host.log("warn", `setBackgroundColor failed: ${(error as Error).message}`);
+    }
+    this.titleBarThemeByWindow.set(win.id, applied);
+    return { ok: true, applied };
+  }
+
+  private buildCleanFeedClosedStatus(): CleanFeedStatus {
+    return {
+      open: false,
+      displayId: null,
+      alwaysOnTop: false,
+      fullscreen: false,
+      safeArea: true,
+      bounds: null,
+      state: null,
+    };
+  }
+}

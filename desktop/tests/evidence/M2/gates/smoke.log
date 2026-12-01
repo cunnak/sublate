@@ -1,0 +1,63 @@
+
+> videoworkbench-desktop@0.5.0 smoke
+> npm run build && node electron/run-electron.cjs . --smoke
+
+
+> videoworkbench-desktop@0.5.0 build
+> npm run build:electron && npm run build:renderer
+
+
+> videoworkbench-desktop@0.5.0 build:electron
+> tsc -p tsconfig.electron.json
+
+
+> videoworkbench-desktop@0.5.0 build:renderer
+> vite build
+
+node.exe : (!) Your Vite config uses features that are unsupported by `configLoader: 'native'`, which is planned to bec
+ome the default in a future major version of Vite:
+所在位置 行:1 字符: 1
++ & "C:\Program Files\nodejs/node.exe" "C:\Program Files\nodejs/node_mo ...
++ ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: ((!) Your Vite c...ersion of Vite::String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+  - ESM syntax in a file loaded as CommonJS (vite.config.ts:1:1). Use a `.mjs` extension or set `"type": "module"` in t
+he closest package.json
+Set `VITE_CONFIG_NATIVE_IGNORE_WARNING=true` to suppress this warning.
+vite v8.4.0 building client environment for production...
+transforming...
+✓ 2277 modules transformed.
+rendering chunks...
+computing gzip size...
+dist/index.html                                    0.65 kB │ gzip:   0.38 kB
+dist/assets/Geist-Variable-BNK-hTUD.woff2         69.48 kB
+dist/assets/GeistMono-Variable-BoRIzn25.woff2     71.21 kB
+dist/assets/MiSans-Regular-ES4DrbaF.woff2      4,858.62 kB
+dist/assets/MiSans-Medium-D4wJKMAj.woff2       4,942.36 kB
+dist/assets/MiSans-Semibold-B34HIk9C.woff2     5,034.21 kB
+dist/assets/index-CTG27jg4.css                    25.19 kB │ gzip:   5.10 kB
+dist/assets/index-BHSn3uJd.js                    376.00 kB │ gzip: 118.58 kB
+
+✓ built in 352ms
+
+[2026-12-01T10:53:40.017Z][info] isolated smoke config prepared: C:\Users\b1596\AppData\Local\Temp\wb-smoke-config-IRhYFU\config.yaml (real user configs are never used in smoke/hold)
+[2026-12-01T10:53:40.025Z][info] mode=smoke media roots=(none)
+[2026-12-01T10:53:40.026Z][info] starting sidecar mode=python command=C:\Users\b1596\Desktop\视频内容总结\.venv\Scripts\python.exe args=["-m","video_workbench.desktop","--sidecar-pipe","wb-rpc-7864-473f2fe0","--config","C:\\Users\\b1596\\AppData\\Local\\Temp\\wb-smoke-config-IRhYFU\\config.yaml"] pipe=wb-rpc-7864-473f2fe0
+[2026-12-01T10:53:40.037Z][info] sidecar pid=29480
+[2026-12-01T10:53:40.571Z][info] job object ready for pid 29480 (helper pid 49456)
+[2026-12-01T10:53:40.573Z][warn] pipe error: ENOENT connect ENOENT \\.\pipe\wb-rpc-7864-473f2fe0
+[2026-12-01T10:53:40.801Z][warn] [sidecar stderr] 2026-12-01 18:53:40 INFO    video_workbench ==== 会话开始 pid=16336 python=3.14.0 platform=Windows-11-10.0.26200-SP0 version=0.5.0 skin=ark ====
+[2026-12-01T10:53:40.802Z][warn] [sidecar stderr] 2026-12-01 18:53:40 INFO    video_workbench.service 配置 C:\Users\b1596\AppData\Local\Temp\wb-smoke-config-IRhYFU\config.yaml / 数据库 C:\Users\b1596\AppData\Local\Temp\wb-smoke-config-IRhYFU\storage\bili-scribe.db
+[2026-12-01T10:53:40.803Z][warn] [sidecar stderr] 2026-12-01 18:53:40 WARNING video_workbench.service 生效配置 C:\Users\b1596\AppData\Local\Temp\wb-smoke-config-IRhYFU\config.yaml 里有 6 个 bili-scribe 不认识的键：app, storage.cache_root, storage.export_dir, storage.ffmpeg_dir, storage.media_root, storage.models_root —— WB 不替你删、也不会自己重写这份配置；要清掉请在设置页保存一次（保存是显式动作）
+[2026-12-01T10:53:40.831Z][warn] [sidecar stderr] 2026-12-01 18:53:40 INFO    video_workbench.service sidecar: Named Pipe 就绪 \\.\pipe\wb-rpc-7864-473f2fe0
+[2026-12-01T10:53:40.978Z][info] connected \\.\pipe\wb-rpc-7864-473f2fe0
+[2026-12-01T10:53:40.979Z][info] sidecar pipe connected; syncing shell state (mode=smoke)
+[2026-12-01T10:53:40.979Z][info] job object process tree assigned for pid 29480
+[2026-12-01T10:53:41.010Z][info] job hydration complete: 0 job(s)
+[2026-12-01T10:53:44.944Z][info] notification recorded without native show (mode=smoke): 任务完成 — Mock smoke-m2 已完成
+[2026-12-01T10:53:45.064Z][info] shutting down
+[2026-12-01T10:53:45.065Z][info] smoke finished exit=0 result=C:\Users\b1596\Desktop\videoworkbench（dsh）\repo\desktop\.smoke\smoke.json
+[2026-12-01T10:53:45.068Z][info] sidecar acknowledged app.shutdown
+[2026-12-01T10:53:45.072Z][warn] sidecar exited code=null signal=SIGTERM
+[2026-12-01T10:53:45.171Z][info] isolated smoke config cleaned: C:\Users\b1596\AppData\Local\Temp\wb-smoke-config-IRhYFU

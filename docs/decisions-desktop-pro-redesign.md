@@ -238,3 +238,32 @@
 1. 全项目按 **`M0 → M1 → M2 → M3 → M4 → M5 → M6`** 七个独立里程碑严格串行推进。
 2. 新桌面壳代码全部置于 `repo/desktop/`（独立的 Electron + Vite + React + TS 工程），**在 `M0~M5` 期间不删除现有 `video_workbench/desktop.py` 与 `video_workbench/web/`**，保证任意时刻旧版可立即启动与打包。
 3. `M6` 完成全部业务页面、双轨打包整合（`electron-builder` + PyInstaller sidecar）及全量真窗/离线验收后，再切换默认交付入口并按退役清单归档旧前端资源。
+
+---
+
+## D11｜M2 IPC 增量冻结记录（2026-12-01）
+
+> 触发：`desktop/shared/ipc-contract.ts` 头部要求「additive changes require an explicit decision record」；M2 新增 shell/clean-feed/power-save 桥接属于冻结契约的 additive 增量，先记录后审查。
+
+### 11.1 新增范围（只增不删，不改既有方法语义）
+
+`desktop/shared/ipc-contract.ts` 新增以下 M2 专属类型与桥接：
+
+- `TitleBarTheme`、`TaskbarProgressMode`、`ShellNotificationRequest`、`ShellNotificationRecord`、`MockJobRequest`、`DisplayInfo`、`PowerSaveStatus`、`CleanFeedSyncState`、`CleanFeedOpenOptions`、`CleanFeedStatus`、`ShellWindowState`。
+- `ShellBridge`：`setTitleBarTheme`、`setTaskbarProgress`、`flashFrame`、`notify`、`getWindowState`、`onWindowFocusChanged`、`onNativeThemeUpdated`、`onNotificationClick`、`getDisplays`、`onDisplaysChanged`、`mockJob`、`openCleanFeed`、`closeCleanFeed`、`syncCleanFeed?`。
+- `CleanFeedBridge`：`open`、`close`、`sync`、`onSync`、`getStatus`。
+- `PowerSaveBridge`：`getStatus`。
+- `WbDesktopBridge` 增加 `cleanFeed` 与 `powerSave` 两个命名空间；既有 `rpc`、`onEvent`、`mediaUrl` 不变。
+- `WbEventMap` 增加 `app.notification-click`、`app.sound`、`shell.native-theme`、`shell.displays-changed`；`app.toast` 只追加可选字段 `jobId`/`projectId`/`focus`。
+
+### 11.2 兼容策略
+
+- 所有新增方法均为可选能力：渲染层通过 `getDesktopShell()` / `getCleanFeedBridge()` 取得 `Partial<...>` 门面，旧 preload 缺少方法时静默降级，不抛错、不阻断旧窗口。
+- 既有 IPC 通道名、参数顺序与返回结构不改；不删除、不改写 M1 已冻结的 `WbRpcMethod`/`WbEventMap` 条目。
+- 新增事件只通过 `contextBridge` 白名单暴露；主进程仍保持 `contextIsolation:true`、`nodeIntegration:false`、`sandbox:true`、`webSecurity:true`，CSP `connect-src 'none'` 不放宽，零 TCP 端口。
+
+### 11.3 冻结边界与后续
+
+- 本增量只服务 M2 外壳与系统集成（标题栏、任务栏、Toast、Clean Feed、DPI、防睡眠）；M3 工作区/Dockview 的 IPC 不在本次冻结范围。
+- M3 起若需修改本记录中的签名或语义，必须先追加新决策条目并重新跑 `npm run typecheck`、`npm run smoke` 与对应 E2E；不得以「兼容别名」名义静默改语义。
+- 审查依据：`git diff --numstat -- desktop/shared/ipc-contract.ts`（M2 增量）+ `desktop/tests/evidence/M2/report.md`。

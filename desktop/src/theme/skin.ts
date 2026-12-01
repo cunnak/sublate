@@ -32,12 +32,31 @@ export function readStoredSkin(): SkinChoice {
   return "studio";
 }
 
+type SkinListener = (skin: SkinChoice) => void;
+
+const skinListeners = new Set<SkinListener>();
+
+/** 皮肤应用后的同步订阅（标题栏主题等外壳层跟随刷新）。 */
+export function subscribeSkin(listener: SkinListener): () => void {
+  skinListeners.add(listener);
+  return () => {
+    skinListeners.delete(listener);
+  };
+}
+
 export function applySkin(skin: SkinChoice): void {
   document.documentElement.dataset.skin = skin;
   try {
     window.localStorage.setItem(SKIN_STORAGE_KEY, skin);
   } catch {
     /* 本地存储不可用时仅应用当前会话 */
+  }
+  for (const listener of Array.from(skinListeners)) {
+    try {
+      listener(skin);
+    } catch {
+      /* 单个订阅失败不影响其它外壳刷新 */
+    }
   }
 }
 

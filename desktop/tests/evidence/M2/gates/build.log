@@ -1,0 +1,38 @@
+
+> videoworkbench-desktop@0.5.0 build
+> npm run build:electron && npm run build:renderer
+
+
+> videoworkbench-desktop@0.5.0 build:electron
+> tsc -p tsconfig.electron.json
+
+
+> videoworkbench-desktop@0.5.0 build:renderer
+> vite build
+
+node.exe : (!) Your Vite config uses features that are unsupported by `configLoader: 'native'`, which is planned to bec
+ome the default in a future major version of Vite:
+所在位置 行:1 字符: 1
++ & "C:\Program Files\nodejs/node.exe" "C:\Program Files\nodejs/node_mo ...
++ ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: ((!) Your Vite c...ersion of Vite::String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+  - ESM syntax in a file loaded as CommonJS (vite.config.ts:1:1). Use a `.mjs` extension or set `"type": "module"` in t
+he closest package.json
+Set `VITE_CONFIG_NATIVE_IGNORE_WARNING=true` to suppress this warning.
+vite v8.4.0 building client environment for production...
+transforming...
+✓ 2277 modules transformed.
+rendering chunks...
+computing gzip size...
+dist/index.html                                    0.65 kB │ gzip:   0.38 kB
+dist/assets/Geist-Variable-BNK-hTUD.woff2         69.48 kB
+dist/assets/GeistMono-Variable-BoRIzn25.woff2     71.21 kB
+dist/assets/MiSans-Regular-ES4DrbaF.woff2      4,858.62 kB
+dist/assets/MiSans-Medium-D4wJKMAj.woff2       4,942.36 kB
+dist/assets/MiSans-Semibold-B34HIk9C.woff2     5,034.21 kB
+dist/assets/index-CTG27jg4.css                    25.19 kB │ gzip:   5.10 kB
+dist/assets/index-BHSn3uJd.js                    376.00 kB │ gzip: 118.58 kB
+
+✓ built in 388ms

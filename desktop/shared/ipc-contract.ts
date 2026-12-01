@@ -234,7 +234,18 @@ export interface WbEventMap {
   "job.log": { id: string; lines: string[] };
   "app.skin": { skin: string };
   "app.settings": { settings: JsonObject; saved: boolean; restart?: boolean };
-  "app.toast": { level: "info" | "success" | "warning" | "error"; message?: string; text?: string };
+  "app.toast": {
+    level: "info" | "success" | "warning" | "error";
+    message?: string;
+    text?: string;
+    jobId?: string;
+    projectId?: string;
+    focus?: boolean;
+  };
+  "app.notification-click": { jobId?: string; projectId?: string; focus: true };
+  "app.sound": { mode: "all" | "background" | "muted"; kind: "success" | "failure" };
+  "shell.native-theme": { shouldUseDarkColors: boolean; themeSource: string };
+  "shell.displays-changed": DisplayInfo[];
   "library.changed": JsonObject;
   "config.changed": JsonObject;
   "clip.updated": JsonObject;
@@ -252,12 +263,169 @@ export interface WbRpcEvent<N extends WbEventName = WbEventName> {
 
 /* ------------------------------------------------------------- preload bridge */
 
+/* ------------------------------------------------------- M2 shell surface */
+
+/** 融合标题栏固定高度（M2-1 / D4.1）。 */
+export const WB_TITLEBAR_HEIGHT = 38 as const;
+/** 右侧为 Windows 原生窗口按钮预留的宽度（用户 M2 口径 144px）。 */
+export const WB_NATIVE_WINDOW_CONTROLS_WIDTH = 144 as const;
+
+export interface TitleBarTheme {
+  /** Renderer computed style: --bg normally, --shell-bg-mica when Mica is on. Main never hard-codes a colour. */
+  color: string;
+  /** Renderer computed style --text. */
+  symbolColor: string;
+  height?: number;
+  backgroundMaterial?: "mica" | "none";
+  /** Renderer computed style: --window-bg-mica for the transparent Mica surface, --bg otherwise. */
+  windowBackground?: string;
+  /** Optional provenance used by ThemeMenu / tests; main does not resolve it. */
+  skin?: SkinName;
+}
+
+export type TaskbarProgressMode = "none" | "normal" | "paused" | "error" | "indeterminate";
+
+export interface ShellNotificationRequest {
+  title: string;
+  body: string;
+  jobId?: string;
+  projectId?: string;
+  /** Automatic job notifications stay silent; renderer owns the three-tier sound. */
+  silent?: boolean;
+}
+
+export interface ShellNotificationRecord extends ShellNotificationRequest {
+  at: number;
+  shown: boolean;
+  supported: boolean;
+}
+
+export type MockJobState = "progress" | "completed" | "failed" | "canceled";
+
+export interface MockJobRequest {
+  state: MockJobState;
+  progress?: number;
+  jobId?: string;
+}
+
+export interface DisplayInfo {
+  id: number;
+  label: string;
+  primary: boolean;
+  scaleFactor: number;
+  rotation: number;
+  bounds: { x: number; y: number; width: number; height: number };
+  workArea: { x: number; y: number; width: number; height: number };
+}
+
+export interface PowerSaveStatus {
+  active: boolean;
+  id: number | null;
+  reason: string;
+}
+
+export interface CleanFeedSyncState {
+  playing: boolean;
+  currentTime: number;
+  duration: number;
+  /** Optional so the acceptance panel can push timecode-only sync states. */
+  videoUrl?: string;
+  subtitle?: string | null;
+  safeArea?: boolean;
+}
+
+export interface CleanFeedOpenOptions {
+  displayId?: number;
+  alwaysOnTop?: boolean;
+  safeArea?: boolean;
+}
+
+export interface CleanFeedStatus {
+  open: boolean;
+  displayId: number | null;
+  alwaysOnTop: boolean;
+  fullscreen: boolean;
+  safeArea: boolean;
+  bounds: { x: number; y: number; width: number; height: number } | null;
+  state: CleanFeedSyncState | null;
+}
+
+export interface ShellWindowState {
+  app: {
+    name: string;
+    version: string;
+    appUserModelId: string;
+    singleInstanceLock: boolean;
+    runMode: "app" | "smoke" | "hold";
+    secondInstanceCount: number;
+    /** Effective sound gate owned by the main process; proves app-mode prefs hydration. */
+    soundMode: "all" | "background" | "muted";
+  };
+  window: {
+    id: number | null;
+    title: string;
+    visible: boolean;
+    focused: boolean;
+    maximized: boolean;
+    minimized: boolean;
+    fullScreen: boolean;
+    bounds: { x: number; y: number; width: number; height: number } | null;
+    devicePixelRatio: number;
+  };
+  titleBar: {
+    style: "hidden" | "unknown";
+    overlay: { height: number; color: string; symbolColor: string };
+    backgroundMaterial: "mica" | "none" | "unknown";
+    backgroundColor: string | null;
+    nativeControlsWidth: number;
+    skin: SkinName | null;
+  };
+  taskbar: { mode: TaskbarProgressMode; progress: number };
+  flashFrame: boolean;
+  powerSave: PowerSaveStatus;
+  notification: { supported: boolean; last: ShellNotificationRecord | null; shownCount: number };
+  cleanFeed: CleanFeedStatus;
+  displays: DisplayInfo[];
+  display: { count: number; primaryId: number | null; scaleFactor: number };
+  nativeTheme: { shouldUseDarkColors: boolean; themeSource: string };
+}
+
 export interface ShellBridge {
   platform: "win32" | "darwin" | "linux";
   versions: { electron: string; chrome: string; node: string };
-  /** M2+ surface, optional in M0. */
-  setTitleBarTheme?: (theme: { color: string; symbolColor: string; backgroundMaterial?: "mica" | "none" }) => Promise<void>;
-  getDisplays?: () => Promise<Array<{ id: number; label: string; workArea: { x: number; y: number; width: number; height: number } }>>;
+  /** M2-1: first-frame theme sync. Renderer sends computed --bg/--text. */
+  setTitleBarTheme: (theme: TitleBarTheme) => Promise<void>;
+  /** M2-4: manual taskbar override (job aggregation also drives this automatically). */
+  setTaskbarProgress: (progress: number, mode?: TaskbarProgressMode) => Promise<{ ok: boolean; mode: TaskbarProgressMode; progress: number }>;
+  /** M2-4: background flash gate. */
+  flashFrame: (flag: boolean) => Promise<{ ok: boolean; flashing: boolean }>;
+  /** M2-5: explicit Windows toast. */
+  notify: (request: ShellNotificationRequest) => Promise<{ shown: boolean; recorded: boolean; supported: boolean }>;
+  /** M2 testability: full native-shell snapshot. */
+  getWindowState: () => Promise<ShellWindowState>;
+  onWindowFocusChanged: (listener: (state: { focused: boolean }) => void) => () => void;
+  onNativeThemeUpdated: (listener: (state: { shouldUseDarkColors: boolean; themeSource: string }) => void) => () => void;
+  onNotificationClick: (listener: (payload: { jobId?: string; projectId?: string; focus: true }) => void) => () => void;
+  getDisplays: () => Promise<DisplayInfo[]>;
+  onDisplaysChanged: (listener: (displays: DisplayInfo[]) => void) => () => void;
+  /** Test hook used by the Showcase M2 acceptance panel; routes through the real job pipeline. */
+  mockJob: (request: MockJobRequest) => Promise<ShellWindowState>;
+  openCleanFeed: (options?: CleanFeedOpenOptions) => Promise<CleanFeedStatus>;
+  closeCleanFeed: () => Promise<CleanFeedStatus>;
+  /** Compatibility alias used by the M2 acceptance panel fallback path. */
+  syncCleanFeed?: (state: CleanFeedSyncState) => Promise<CleanFeedStatus>;
+}
+
+export interface CleanFeedBridge {
+  open: (options?: CleanFeedOpenOptions) => Promise<CleanFeedStatus>;
+  close: () => Promise<CleanFeedStatus>;
+  sync: (state: CleanFeedSyncState) => Promise<CleanFeedStatus>;
+  onSync: (listener: (state: CleanFeedSyncState) => void) => () => void;
+  getStatus: () => Promise<CleanFeedStatus>;
+}
+
+export interface PowerSaveBridge {
+  getStatus: () => Promise<PowerSaveStatus>;
 }
 
 export interface WbDesktopBridge {
@@ -266,6 +434,8 @@ export interface WbDesktopBridge {
   onEvent(listener: (event: WbRpcEvent) => void): () => void;
   mediaUrl(absPath: string): string;
   shell: ShellBridge;
+  cleanFeed: CleanFeedBridge;
+  powerSave: PowerSaveBridge;
 }
 
 declare global {

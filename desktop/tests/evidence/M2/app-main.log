@@ -1,0 +1,321 @@
+
+node:internal/modules/cjs/loader:1575
+  throw err;
+  ^
+
+Error: Cannot find module 'C:Usersb1596Desktopvideoworkbench（dsh）repodesktope2em2native-spy.cjs'
+Require stack:
+- internal/preload
+    at Module._resolveFilename (node:internal/modules/cjs/loader:1571:15)
+    at wrapResolveFilename (node:internal/modules/cjs/loader:1125:27)
+    at defaultResolveImplForCJSLoading (node:internal/modules/cjs/loader:1149:10)
+    at resolveForCJSWithHooks (node:internal/modules/cjs/loader:1176:12)
+    at Module._load (node:internal/modules/cjs/loader:1348:5)
+    at wrapModuleLoad (node:internal/modules/cjs/loader:268:19)
+    at Module.require (node:internal/modules/cjs/loader:1681:12)
+    at node:internal/modules/cjs/loader:2231:12
+    at loadPreloadModules (node:internal/process/pre_execution:737:5)
+    at initializeModuleLoaders (node:internal/process/pre_execution:244:5) {
+  code: 'MODULE_NOT_FOUND',
+  requireStack: [ 'internal/preload' ]
+}
+
+Node.js v24.22.3
+
+
+DevTools listening on ws://127.0.0.1:9726/devtools/browser/720c6136-03ed-4f40-b02c-8666011f4367
+[2026-12-01T04:40:35.949Z][info] starting sidecar mode=python command=C:\Users\b1596\Desktop\视频内容总结\.venv\Scripts\python.exe args=["-m","video_workbench.desktop","--sidecar-pipe","wb-rpc-49196-7cf428d5","--config","C:\\Users\\b1596\\AppData\\Local\\Temp\\wb-m2-main-PqYty6\\config.yaml"] pipe=wb-rpc-49196-7cf428d5
+[2026-12-01T04:40:35.963Z][info] sidecar pid=5800
+[2026-12-01T04:40:36.054Z][warn] pipe error: ENOENT connect ENOENT \\.\pipe\wb-rpc-49196-7cf428d5
+[2026-12-01T04:40:36.456Z][warn] pipe error: ENOENT connect ENOENT \\.\pipe\wb-rpc-49196-7cf428d5
+[2026-12-01T04:40:36.661Z][info] job object ready for pid 5800 (helper pid 45412)
+[2026-12-01T04:40:36.860Z][warn] pipe error: ENOENT connect ENOENT \\.\pipe\wb-rpc-49196-7cf428d5
+[2026-12-01T04:40:37.008Z][warn] [sidecar stderr] 2026-12-01 12:40:37 INFO    video_workbench ==== 会话开始 pid=49860 python=3.14.0 platform=Windows-11-10.0.26200-SP0 version=0.5.0 skin=ark ====
+[2026-12-01T04:40:37.009Z][warn] [sidecar stderr] 2026-12-01 12:40:37 INFO    video_workbench.service 配置 C:\Users\b1596\AppData\Local\Temp\wb-m2-main-PqYty6\config.yaml / 数据库 C:\Users\b1596\AppData\Local\Temp\wb-m2-main-PqYty6\storage\bili-scribe.db
+2026-12-01 12:40:37 WARNING video_workbench.service 生效配置 C:\Users\b1596\AppData\Local\Temp\wb-m2-main-PqYty6\config.yaml 里有 6 个 bili-scribe 不认识的键：app, storage.cache_root, storage.export_dir, storage.ffmpeg_dir, storage.media_root, storage.models_root —— WB 不替你删、也不会自己重写这份配置；要清掉请在设置页保存一次（保存是显式动作）
+[2026-12-01T04:40:37.037Z][warn] [sidecar stderr] 2026-12-01 12:40:37 INFO    video_workbench.service sidecar: Named Pipe 就绪 \\.\pipe\wb-rpc-49196-7cf428d5
+[2026-12-01T04:40:37.262Z][info] connected \\.\pipe\wb-rpc-49196-7cf428d5
+
+
+DevTools listening on ws://127.0.0.1:9921/devtools/browser/d3f4b871-fee6-425f-9020-8d35a5890bb3
+[2026-12-01T04:44:55.108Z][info] starting sidecar mode=python command=C:\Users\b1596\Desktop\视频内容总结\.venv\Scripts\python.exe args=["-m","video_workbench.desktop","--sidecar-pipe","wb-rpc-39460-f76edaf0","--config","C:\\Users\\b1596\\AppData\\Local\\Temp\\wb-m2-main-AJIGCh\\config.yaml"] pipe=wb-rpc-39460-f76edaf0
+[2026-12-01T04:44:55.118Z][info] sidecar pid=38088
+[2026-12-01T04:44:55.188Z][warn] pipe error: ENOENT connect ENOENT \\.\pipe\wb-rpc-39460-f76edaf0
+[2026-12-01T04:44:55.590Z][warn] pipe error: ENOENT connect ENOENT \\.\pipe\wb-rpc-39460-f76edaf0
+[2026-12-01T04:44:55.814Z][info] job object ready for pid 38088 (helper pid 49580)
+[2026-12-01T04:44:55.993Z][warn] pipe error: ENOENT connect ENOENT \\.\pipe\wb-rpc-39460-f76edaf0
+[2026-12-01T04:44:56.127Z][warn] [sidecar stderr] 2026-12-01 12:44:56 INFO    video_workbench ==== 会话开始 pid=49664 python=3.14.0 platform=Windows-11-10.0.26200-SP0 version=0.5.0 skin=ark ====
+[2026-12-01T04:44:56.129Z][warn] [sidecar stderr] 2026-12-01 12:44:56 INFO    video_workbench.service 配置 C:\Users\b1596\AppData\Local\Temp\wb-m2-main-AJIGCh\config.yaml / 数据库 C:\Users\b1596\AppData\Local\Temp\wb-m2-main-AJIGCh\storage\bili-scribe.db
+[2026-12-01T04:44:56.130Z][warn] [sidecar stderr] 2026-12-01 12:44:56 WARNING video_workbench.service 生效配置 C:\Users\b1596\AppData\Local\Temp\wb-m2-main-AJIGCh\config.yaml 里有 6 个 bili-scribe 不认识的键：app, storage.cache_root, storage.export_dir, storage.ffmpeg_dir, storage.media_root, storage.models_root —— WB 不替你删、也不会自己重写这份配置；要清掉请在设置页保存一次（保存是显式动作）
+[2026-12-01T04:44:56.162Z][warn] [sidecar stderr] 2026-12-01 12:44:56 INFO    video_workbench.service sidecar: Named Pipe 就绪 \\.\pipe\wb-rpc-39460-f76edaf0
+[2026-12-01T04:44:56.394Z][info] connected \\.\pipe\wb-rpc-39460-f76edaf0
+[2026-12-01T04:45:05.353Z][warn] second instance blocked; argv=["C:\\Users\\b1596\\Desktop\\videoworkbench（dsh）\\repo\\desktop\\node_modules\\electron\\dist\\electron.exe","--allow-file-access-from-files","--secure-schemes=wb-media","--cors-schemes=wb-media","--fetch-schemes=wb-media","--standard-schemes=wb-media","--streaming-schemes=wb-media","C:\\Users\\b1596\\Desktop\\videoworkbench（dsh）\\repo\\desktop"]
+
+
+DevTools listening on ws://127.0.0.1:9894/devtools/browser/cef0ad05-5757-4e41-9b50-645dd1917158
+[2026-12-01T04:46:19.396Z][info] starting sidecar mode=python command=C:\Users\b1596\Desktop\视频内容总结\.venv\Scripts\python.exe args=["-m","video_workbench.desktop","--sidecar-pipe","wb-rpc-47228-dbd6e7a1","--config","C:\\Users\\b1596\\AppData\\Local\\Temp\\wb-m2-main-9j2LMC\\config.yaml"] pipe=wb-rpc-47228-dbd6e7a1
+[2026-12-01T04:46:19.411Z][info] sidecar pid=10628
+[2026-12-01T04:46:19.490Z][warn] pipe error: ENOENT connect ENOENT \\.\pipe\wb-rpc-47228-dbd6e7a1
+[2026-12-01T04:46:19.892Z][warn] pipe error: ENOENT connect ENOENT \\.\pipe\wb-rpc-47228-dbd6e7a1
+[2026-12-01T04:46:20.212Z][info] job object ready for pid 10628 (helper pid 35248)
+[2026-12-01T04:46:20.294Z][warn] pipe error: ENOENT connect ENOENT \\.\pipe\wb-rpc-47228-dbd6e7a1
+[2026-12-01T04:46:20.564Z][warn] [sidecar stderr] 2026-12-01 12:46:20 INFO    video_workbench ==== 会话开始 pid=46324 python=3.14.0 platform=Windows-11-10.0.26200-SP0 version=0.5.0 skin=ark ====
+[2026-12-01T04:46:20.565Z][warn] [sidecar stderr] 2026-12-01 12:46:20 INFO    video_workbench.service 配置 C:\Users\b1596\AppData\Local\Temp\wb-m2-main-9j2LMC\config.yaml / 数据库 C:\Users\b1596\AppData\Local\Temp\wb-m2-main-9j2LMC\storage\bili-scribe.db
+2026-12-01 12:46:20 WARNING video_workbench.service 生效配置 C:\Users\b1596\AppData\Local\Temp\wb-m2-main-9j2LMC\config.yaml 里有 6 个 bili-scribe 不认识的键：app, storage.cache_root, storage.export_dir, storage.ffmpeg_dir, storage.media_root, storage.models_root —— WB 不替你删、也不会自己重写这份配置；要清掉请在设置页保存一次（保存是显式动作）
+[2026-12-01T04:46:20.595Z][warn] [sidecar stderr] 2026-12-01 12:46:20 INFO    video_workbench.service sidecar: Named Pipe 就绪 \\.\pipe\wb-rpc-47228-dbd6e7a1
+[2026-12-01T04:46:20.695Z][info] connected \\.\pipe\wb-rpc-47228-dbd6e7a1
+[2026-12-01T04:46:29.828Z][warn] second instance blocked; argv=["C:\\Users\\b1596\\Desktop\\videoworkbench（dsh）\\repo\\desktop\\node_modules\\electron\\dist\\electron.exe","--allow-file-access-from-files","--secure-schemes=wb-media","--cors-schemes=wb-media","--fetch-schemes=wb-media","--standard-schemes=wb-media","--streaming-schemes=wb-media","C:\\Users\\b1596\\Desktop\\videoworkbench（dsh）\\repo\\desktop"]
+
+
+DevTools listening on ws://127.0.0.1:9731/devtools/browser/a1abfb83-5abb-498d-83fc-5060a0097e58
+[2026-12-01T04:47:37.200Z][info] starting sidecar mode=python command=C:\Users\b1596\Desktop\视频内容总结\.venv\Scripts\python.exe args=["-m","video_workbench.desktop","--sidecar-pipe","wb-rpc-13204-cb88224b","--config","C:\\Users\\b1596\\AppData\\Local\\Temp\\wb-m2-main-E6nzuq\\config.yaml"] pipe=wb-rpc-13204-cb88224b
+[2026-12-01T04:47:37.210Z][info] sidecar pid=6048
+[2026-12-01T04:47:37.261Z][warn] pipe error: ENOENT connect ENOENT \\.\pipe\wb-rpc-13204-cb88224b
+[2026-12-01T04:47:37.663Z][warn] pipe error: ENOENT connect ENOENT \\.\pipe\wb-rpc-13204-cb88224b
+[2026-12-01T04:47:37.748Z][info] job object ready for pid 6048 (helper pid 27584)
+[2026-12-01T04:47:37.985Z][warn] [sidecar stderr] 2026-12-01 12:47:37 INFO    video_workbench ==== 会话开始 pid=27380 python=3.14.0 platform=Windows-11-10.0.26200-SP0 version=0.5.0 skin=ark ====
+[2026-12-01T04:47:37.986Z][warn] [sidecar stderr] 2026-12-01 12:47:37 INFO    video_workbench.service 配置 C:\Users\b1596\AppData\Local\Temp\wb-m2-main-E6nzuq\config.yaml / 数据库 C:\Users\b1596\AppData\Local\Temp\wb-m2-main-E6nzuq\storage\bili-scribe.db
+[2026-12-01T04:47:37.987Z][warn] [sidecar stderr] 2026-12-01 12:47:37 WARNING video_workbench.service 生效配置 C:\Users\b1596\AppData\Local\Temp\wb-m2-main-E6nzuq\config.yaml 里有 6 个 bili-scribe 不认识的键：app, storage.cache_root, storage.export_dir, storage.ffmpeg_dir, storage.media_root, storage.models_root —— WB 不替你删、也不会自己重写这份配置；要清掉请在设置页保存一次（保存是显式动作）
+[2026-12-01T04:47:38.017Z][warn] [sidecar stderr] 2026-12-01 12:47:38 INFO    video_workbench.service sidecar: Named Pipe 就绪 \\.\pipe\wb-rpc-13204-cb88224b
+[2026-12-01T04:47:38.065Z][info] connected \\.\pipe\wb-rpc-13204-cb88224b
+[2026-12-01T04:47:47.112Z][warn] second instance blocked; argv=["C:\\Users\\b1596\\Desktop\\videoworkbench（dsh）\\repo\\desktop\\node_modules\\electron\\dist\\electron.exe","--allow-file-access-from-files","--secure-schemes=wb-media","--cors-schemes=wb-media","--fetch-schemes=wb-media","--standard-schemes=wb-media","--streaming-schemes=wb-media","C:\\Users\\b1596\\Desktop\\videoworkbench（dsh）\\repo\\desktop"]
+
+
+DevTools listening on ws://127.0.0.1:9824/devtools/browser/c440210f-13e1-42dc-a238-8fa0232ab86c
+[2026-12-01T04:48:16.761Z][info] starting sidecar mode=python command=C:\Users\b1596\Desktop\视频内容总结\.venv\Scripts\python.exe args=["-m","video_workbench.desktop","--sidecar-pipe","wb-rpc-27384-811dc69f","--config","C:\\Users\\b1596\\AppData\\Local\\Temp\\wb-m2-main-b27VcG\\config.yaml"] pipe=wb-rpc-27384-811dc69f
+[2026-12-01T04:48:16.771Z][info] sidecar pid=5304
+[2026-12-01T04:48:16.830Z][warn] pipe error: ENOENT connect ENOENT \\.\pipe\wb-rpc-27384-811dc69f
+[2026-12-01T04:48:17.232Z][warn] pipe error: ENOENT connect ENOENT \\.\pipe\wb-rpc-27384-811dc69f
+[2026-12-01T04:48:17.397Z][info] job object ready for pid 5304 (helper pid 45584)
+[2026-12-01T04:48:17.633Z][warn] pipe error: ENOENT connect ENOENT \\.\pipe\wb-rpc-27384-811dc69f
+[2026-12-01T04:48:17.669Z][warn] [sidecar stderr] 2026-12-01 12:48:17 INFO    video_workbench ==== 会话开始 pid=36640 python=3.14.0 platform=Windows-11-10.0.26200-SP0 version=0.5.0 skin=ark ====
+[2026-12-01T04:48:17.669Z][warn] [sidecar stderr] 2026-12-01 12:48:17 INFO    video_workbench.service 配置 C:\Users\b1596\AppData\Local\Temp\wb-m2-main-b27VcG\config.yaml / 数据库 C:\Users\b1596\AppData\Local\Temp\wb-m2-main-b27VcG\storage\bili-scribe.db
+[2026-12-01T04:48:17.670Z][warn] [sidecar stderr] 2026-12-01 12:48:17 WARNING video_workbench.service 生效配置 C:\Users\b1596\AppData\Local\Temp\wb-m2-main-b27VcG\config.yaml 里有 6 个 bili-scribe 不认识的键：app, storage.cache_root, storage.export_dir, storage.ffmpeg_dir, storage.media_root, storage.models_root —— WB 不替你删、也不会自己重写这份配置；要清掉请在设置页保存一次（保存是显式动作）
+[2026-12-01T04:48:17.698Z][warn] [sidecar stderr] 2026-12-01 12:48:17 INFO    video_workbench.service sidecar: Named Pipe 就绪 \\.\pipe\wb-rpc-27384-811dc69f
+[2026-12-01T04:48:18.036Z][info] connected \\.\pipe\wb-rpc-27384-811dc69f
+[2026-12-01T04:48:26.743Z][warn] second instance blocked; argv=["C:\\Users\\b1596\\Desktop\\videoworkbench（dsh）\\repo\\desktop\\node_modules\\electron\\dist\\electron.exe","--allow-file-access-from-files","--secure-schemes=wb-media","--cors-schemes=wb-media","--fetch-schemes=wb-media","--standard-schemes=wb-media","--streaming-schemes=wb-media","C:\\Users\\b1596\\Desktop\\videoworkbench（dsh）\\repo\\desktop"]
+
+Debugger listening on ws://127.0.0.1:9544/d3c041ef-766c-4778-a1ae-aaf5a9f14459
+For help, see: https://nodejs.org/learn/getting-started/debugging
+Debugger attached.
+
+DevTools listening on ws://127.0.0.1:9791/devtools/browser/82b049be-982e-445a-9842-1cebba8cacfb
+Debugger ending on ws://127.0.0.1:9544/d3c041ef-766c-4778-a1ae-aaf5a9f14459
+For help, see: https://nodejs.org/learn/getting-started/debugging
+[2026-12-01T04:50:05.247Z][info] starting sidecar mode=python command=C:\Users\b1596\Desktop\视频内容总结\.venv\Scripts\python.exe args=["-m","video_workbench.desktop","--sidecar-pipe","wb-rpc-49644-13e77f18","--config","C:\\Users\\b1596\\AppData\\Local\\Temp\\wb-m2-main-dYNoVB\\config.yaml"] pipe=wb-rpc-49644-13e77f18
+[2026-12-01T04:50:05.260Z][info] sidecar pid=8964
+[2026-12-01T04:50:05.372Z][warn] pipe error: ENOENT connect ENOENT \\.\pipe\wb-rpc-49644-13e77f18
+[2026-12-01T04:50:05.778Z][warn] pipe error: ENOENT connect ENOENT \\.\pipe\wb-rpc-49644-13e77f18
+[2026-12-01T04:50:06.179Z][warn] pipe error: ENOENT connect ENOENT \\.\pipe\wb-rpc-49644-13e77f18
+[2026-12-01T04:50:06.195Z][info] job object ready for pid 8964 (helper pid 45472)
+[2026-12-01T04:50:06.528Z][warn] [sidecar stderr] 2026-12-01 12:50:06 INFO    video_workbench ==== 会话开始 pid=48068 python=3.14.0 platform=Windows-11-10.0.26200-SP0 version=0.5.0 skin=ark ====
+[2026-12-01T04:50:06.529Z][warn] [sidecar stderr] 2026-12-01 12:50:06 INFO    video_workbench.service 配置 C:\Users\b1596\AppData\Local\Temp\wb-m2-main-dYNoVB\config.yaml / 数据库 C:\Users\b1596\AppData\Local\Temp\wb-m2-main-dYNoVB\storage\bili-scribe.db
+2026-12-01 12:50:06 WARNING video_workbench.service 生效配置 C:\Users\b1596\AppData\Local\Temp\wb-m2-main-dYNoVB\config.yaml 里有 6 个 bili-scribe 不认识的键：app, storage.cache_root, storage.export_dir, storage.ffmpeg_dir, storage.media_root, storage.models_root —— WB 不替你删、也不会自己重写这份配置；要清掉请在设置页保存一次（保存是显式动作）
+[2026-12-01T04:50:06.559Z][warn] [sidecar stderr] 2026-12-01 12:50:06 INFO    video_workbench.service sidecar: Named Pipe 就绪 \\.\pipe\wb-rpc-49644-13e77f18
+[2026-12-01T04:50:06.580Z][info] connected \\.\pipe\wb-rpc-49644-13e77f18
+[2026-12-01T04:50:15.956Z][warn] second instance blocked; argv=["C:\\Users\\b1596\\Desktop\\videoworkbench（dsh）\\repo\\desktop\\node_modules\\electron\\dist\\electron.exe","--allow-file-access-from-files","--secure-schemes=wb-media","--cors-schemes=wb-media","--fetch-schemes=wb-media","--standard-schemes=wb-media","--streaming-schemes=wb-media","C:\\Users\\b1596\\Desktop\\videoworkbench（dsh）\\repo\\desktop"]
+
+Debugger listening on ws://127.0.0.1:9574/4f57458a-d5d4-4dc5-8504-7abb6dd81208
+For help, see: https://nodejs.org/learn/getting-started/debugging
+
+DevTools listening on ws://127.0.0.1:9841/devtools/browser/0247e632-eb14-4ed9-b349-4b0bd966677b
+Debugger attached.
+[2026-12-01T04:52:27.264Z][info] starting sidecar mode=python command=C:\Users\b1596\Desktop\视频内容总结\.venv\Scripts\python.exe args=["-m","video_workbench.desktop","--sidecar-pipe","wb-rpc-27368-a0e88339","--config","C:\\Users\\b1596\\AppData\\Local\\Temp\\wb-m2-main-NSTbNS\\config.yaml"] pipe=wb-rpc-27368-a0e88339
+[2026-12-01T04:52:27.275Z][info] sidecar pid=49640
+Debugger ending on ws://127.0.0.1:9574/4f57458a-d5d4-4dc5-8504-7abb6dd81208
+For help, see: https://nodejs.org/learn/getting-started/debugging
+[2026-12-01T04:52:27.328Z][warn] pipe error: ENOENT connect ENOENT \\.\pipe\wb-rpc-27368-a0e88339
+[2026-12-01T04:52:27.745Z][warn] pipe error: ENOENT connect ENOENT \\.\pipe\wb-rpc-27368-a0e88339
+[2026-12-01T04:52:27.824Z][info] job object ready for pid 49640 (helper pid 49188)
+[2026-12-01T04:52:28.072Z][warn] [sidecar stderr] 2026-12-01 12:52:28 INFO    video_workbench ==== 会话开始 pid=36416 python=3.14.0 platform=Windows-11-10.0.26200-SP0 version=0.5.0 skin=ark ====
+[2026-12-01T04:52:28.073Z][warn] [sidecar stderr] 2026-12-01 12:52:28 INFO    video_workbench.service 配置 C:\Users\b1596\AppData\Local\Temp\wb-m2-main-NSTbNS\config.yaml / 数据库 C:\Users\b1596\AppData\Local\Temp\wb-m2-main-NSTbNS\storage\bili-scribe.db
+2026-12-01 12:52:28 WARNING video_workbench.service 生效配置 C:\Users\b1596\AppData\Local\Temp\wb-m2-main-NSTbNS\config.yaml 里有 6 个 bili-scribe 不认识的键：app, storage.cache_root, storage.export_dir, storage.ffmpeg_dir, storage.media_root, storage.models_root —— WB 不替你删、也不会自己重写这份配置；要清掉请在设置页保存一次（保存是显式动作）
+[2026-12-01T04:52:28.100Z][warn] [sidecar stderr] 2026-12-01 12:52:28 INFO    video_workbench.service sidecar: Named Pipe 就绪 \\.\pipe\wb-rpc-27368-a0e88339
+[2026-12-01T04:52:28.149Z][info] connected \\.\pipe\wb-rpc-27368-a0e88339
+[2026-12-01T04:52:55.431Z][warn] second instance blocked; argv=["C:\\Users\\b1596\\Desktop\\videoworkbench（dsh）\\repo\\desktop\\node_modules\\electron\\dist\\electron.exe","--allow-file-access-from-files","--secure-schemes=wb-media","--cors-schemes=wb-media","--fetch-schemes=wb-media","--standard-schemes=wb-media","--streaming-schemes=wb-media","C:\\Users\\b1596\\Desktop\\videoworkbench（dsh）\\repo\\desktop"]
+
+Debugger listening on ws://127.0.0.1:9511/b85d1d56-0515-4190-baff-b2bd26eaca42
+For help, see: https://nodejs.org/learn/getting-started/debugging
+
+DevTools listening on ws://127.0.0.1:9745/devtools/browser/a532c8c6-03bb-4b05-bf7f-d0d1d27e09a0
+[2026-12-01T04:53:43.995Z][info] starting sidecar mode=python command=C:\Users\b1596\Desktop\视频内容总结\.venv\Scripts\python.exe args=["-m","video_workbench.desktop","--sidecar-pipe","wb-rpc-27584-d361c36c","--config","C:\\Users\\b1596\\AppData\\Local\\Temp\\wb-m2-main-IwrQpx\\config.yaml"] pipe=wb-rpc-27584-d361c36c
+Debugger attached.
+[2026-12-01T04:53:44.009Z][info] sidecar pid=19856
+Debugger ending on ws://127.0.0.1:9511/b85d1d56-0515-4190-baff-b2bd26eaca42
+For help, see: https://nodejs.org/learn/getting-started/debugging
+[2026-12-01T04:53:44.067Z][warn] pipe error: ENOENT connect ENOENT \\.\pipe\wb-rpc-27584-d361c36c
+[2026-12-01T04:53:44.479Z][warn] pipe error: ENOENT connect ENOENT \\.\pipe\wb-rpc-27584-d361c36c
+[2026-12-01T04:53:44.586Z][info] job object ready for pid 19856 (helper pid 37724)
+[2026-12-01T04:53:44.842Z][warn] [sidecar stderr] 2026-12-01 12:53:44 INFO    video_workbench ==== 会话开始 pid=48096 python=3.14.0 platform=Windows-11-10.0.26200-SP0 version=0.5.0 skin=ark ====
+[2026-12-01T04:53:44.843Z][warn] [sidecar stderr] 2026-12-01 12:53:44 INFO    video_workbench.service 配置 C:\Users\b1596\AppData\Local\Temp\wb-m2-main-IwrQpx\config.yaml / 数据库 C:\Users\b1596\AppData\Local\Temp\wb-m2-main-IwrQpx\storage\bili-scribe.db
+[2026-12-01T04:53:44.844Z][warn] [sidecar stderr] 2026-12-01 12:53:44 WARNING video_workbench.service 生效配置 C:\Users\b1596\AppData\Local\Temp\wb-m2-main-IwrQpx\config.yaml 里有 6 个 bili-scribe 不认识的键：app, storage.cache_root, storage.export_dir, storage.ffmpeg_dir, storage.media_root, storage.models_root —— WB 不替你删、也不会自己重写这份配置；要清掉请在设置页保存一次（保存是显式动作）
+[2026-12-01T04:53:44.873Z][warn] [sidecar stderr] 2026-12-01 12:53:44 INFO    video_workbench.service sidecar: Named Pipe 就绪 \\.\pipe\wb-rpc-27584-d361c36c
+[2026-12-01T04:53:44.884Z][info] connected \\.\pipe\wb-rpc-27584-d361c36c
+[2026-12-01T04:53:57.343Z][warn] second instance blocked; argv=["C:\\Users\\b1596\\Desktop\\videoworkbench（dsh）\\repo\\desktop\\node_modules\\electron\\dist\\electron.exe","--allow-file-access-from-files","--secure-schemes=wb-media","--cors-schemes=wb-media","--fetch-schemes=wb-media","--standard-schemes=wb-media","--streaming-schemes=wb-media","C:\\Users\\b1596\\Desktop\\videoworkbench（dsh）\\repo\\desktop"]
+
+Debugger listening on ws://127.0.0.1:9502/739712c3-2a70-425c-9b75-76e9bf8ef146
+For help, see: https://nodejs.org/learn/getting-started/debugging
+Debugger attached.
+
+DevTools listening on ws://127.0.0.1:9823/devtools/browser/0e7f4b6f-45d5-41ae-8595-5e798096227a
+Debugger ending on ws://127.0.0.1:9502/739712c3-2a70-425c-9b75-76e9bf8ef146
+For help, see: https://nodejs.org/learn/getting-started/debugging
+[2026-12-01T05:19:05.524Z][info] starting sidecar mode=python command=C:\Users\b1596\Desktop\视频内容总结\.venv\Scripts\python.exe args=["-m","video_workbench.desktop","--sidecar-pipe","wb-rpc-27492-dc0562cf","--config","C:\\Users\\b1596\\AppData\\Local\\Temp\\wb-m2-main-usfpmS\\config.yaml"] pipe=wb-rpc-27492-dc0562cf
+[2026-12-01T05:19:05.537Z][info] sidecar pid=38412
+[2026-12-01T05:19:05.585Z][warn] pipe error: ENOENT connect ENOENT \\.\pipe\wb-rpc-27492-dc0562cf
+[2026-12-01T05:19:05.994Z][warn] pipe error: ENOENT connect ENOENT \\.\pipe\wb-rpc-27492-dc0562cf
+[2026-12-01T05:19:06.091Z][info] job object ready for pid 38412 (helper pid 16436)
+[2026-12-01T05:19:06.401Z][warn] pipe error: ENOENT connect ENOENT \\.\pipe\wb-rpc-27492-dc0562cf
+[2026-12-01T05:19:06.424Z][warn] [sidecar stderr] 2026-12-01 13:19:06 INFO    video_workbench ==== 会话开始 pid=39516 python=3.14.0 platform=Windows-11-10.0.26200-SP0 version=0.5.0 skin=ark ====
+[2026-12-01T05:19:06.425Z][warn] [sidecar stderr] 2026-12-01 13:19:06 INFO    video_workbench.service 配置 C:\Users\b1596\AppData\Local\Temp\wb-m2-main-usfpmS\config.yaml / 数据库 C:\Users\b1596\AppData\Local\Temp\wb-m2-main-usfpmS\storage\bili-scribe.db
+[2026-12-01T05:19:06.426Z][warn] [sidecar stderr] 2026-12-01 13:19:06 WARNING video_workbench.service 生效配置 C:\Users\b1596\AppData\Local\Temp\wb-m2-main-usfpmS\config.yaml 里有 6 个 bili-scribe 不认识的键：app, storage.cache_root, storage.export_dir, storage.ffmpeg_dir, storage.media_root, storage.models_root —— WB 不替你删、也不会自己重写这份配置；要清掉请在设置页保存一次（保存是显式动作）
+[2026-12-01T05:19:06.456Z][warn] [sidecar stderr] 2026-12-01 13:19:06 INFO    video_workbench.service sidecar: Named Pipe 就绪 \\.\pipe\wb-rpc-27492-dc0562cf
+[2026-12-01T05:19:06.804Z][info] connected \\.\pipe\wb-rpc-27492-dc0562cf
+[2026-12-01T05:19:18.883Z][warn] second instance blocked; argv=["C:\\Users\\b1596\\Desktop\\videoworkbench（dsh）\\repo\\desktop\\node_modules\\electron\\dist\\electron.exe","--allow-file-access-from-files","--secure-schemes=wb-media","--cors-schemes=wb-media","--fetch-schemes=wb-media","--standard-schemes=wb-media","--streaming-schemes=wb-media","C:\\Users\\b1596\\Desktop\\videoworkbench（dsh）\\repo\\desktop"]
+
+Debugger listening on ws://127.0.0.1:9477/d90906b1-8146-4518-ab91-849bf95490bc
+For help, see: https://nodejs.org/learn/getting-started/debugging
+
+DevTools listening on ws://127.0.0.1:9891/devtools/browser/4c5f88c5-a453-4a3d-8aac-daac58b5531b
+[2026-12-01T10:11:36.539Z][info] starting sidecar mode=python command=C:\Users\b1596\Desktop\视频内容总结\.venv\Scripts\python.exe args=["-m","video_workbench.desktop","--sidecar-pipe","wb-rpc-38028-89b5d657","--config","C:\\Users\\b1596\\AppData\\Local\\Temp\\wb-m2-main-JYatgD\\config.yaml"] pipe=wb-rpc-38028-89b5d657
+[2026-12-01T10:11:36.548Z][info] sidecar pid=9456
+Debugger attached.
+Debugger ending on ws://127.0.0.1:9477/d90906b1-8146-4518-ab91-849bf95490bc
+For help, see: https://nodejs.org/learn/getting-started/debugging
+[2026-12-01T10:11:37.033Z][info] job object ready for pid 9456 (helper pid 48040)
+[2026-12-01T10:11:37.035Z][warn] pipe error: ENOENT connect ENOENT \\.\pipe\wb-rpc-38028-89b5d657
+[2026-12-01T10:11:37.210Z][warn] [sidecar stderr] 2026-12-01 18:11:37 INFO    video_workbench ==== 会话开始 pid=21864 python=3.14.0 platform=Windows-11-10.0.26200-SP0 version=0.5.0 skin=ark ====
+[2026-12-01T10:11:37.211Z][warn] [sidecar stderr] 2026-12-01 18:11:37 INFO    video_workbench.service 配置 C:\Users\b1596\AppData\Local\Temp\wb-m2-main-JYatgD\config.yaml / 数据库 C:\Users\b1596\AppData\Local\Temp\wb-m2-main-JYatgD\storage\bili-scribe.db
+2026-12-01 18:11:37 WARNING video_workbench.service 生效配置 C:\Users\b1596\AppData\Local\Temp\wb-m2-main-JYatgD\config.yaml 里有 6 个 bili-scribe 不认识的键：app, storage.cache_root, storage.export_dir, storage.ffmpeg_dir, storage.media_root, storage.models_root —— WB 不替你删、也不会自己重写这份配置；要清掉请在设置页保存一次（保存是显式动作）
+[2026-12-01T10:11:37.237Z][warn] [sidecar stderr] 2026-12-01 18:11:37 INFO    video_workbench.service sidecar: Named Pipe 就绪 \\.\pipe\wb-rpc-38028-89b5d657
+[2026-12-01T10:11:37.451Z][info] connected \\.\pipe\wb-rpc-38028-89b5d657
+[2026-12-01T10:11:37.452Z][info] sidecar pipe connected; syncing shell state (mode=app)
+[2026-12-01T10:11:37.452Z][info] job object process tree assigned for pid 9456
+[2026-12-01T10:11:37.456Z][info] job hydration complete: 0 job(s)
+[2026-12-01T10:11:49.334Z][warn] second instance blocked; argv=["C:\\Users\\b1596\\Desktop\\videoworkbench（dsh）\\repo\\desktop\\node_modules\\electron\\dist\\electron.exe","--allow-file-access-from-files","--secure-schemes=wb-media","--cors-schemes=wb-media","--fetch-schemes=wb-media","--standard-schemes=wb-media","--streaming-schemes=wb-media","C:\\Users\\b1596\\Desktop\\videoworkbench（dsh）\\repo\\desktop"]
+
+Debugger listening on ws://127.0.0.1:9638/c93c7fb6-3340-49a1-8537-8618eb79b347
+For help, see: https://nodejs.org/learn/getting-started/debugging
+
+DevTools listening on ws://127.0.0.1:9801/devtools/browser/fe79bee6-975c-48a8-aa07-b72745e0bddd
+[2026-12-01T10:17:05.963Z][info] starting sidecar mode=python command=C:\Users\b1596\Desktop\视频内容总结\.venv\Scripts\python.exe args=["-m","video_workbench.desktop","--sidecar-pipe","wb-rpc-40460-fa3384ca","--config","C:\\Users\\b1596\\AppData\\Local\\Temp\\wb-m2-main-xQZVlw\\config.yaml"] pipe=wb-rpc-40460-fa3384ca
+[2026-12-01T10:17:05.973Z][info] sidecar pid=37536
+Debugger attached.
+Debugger ending on ws://127.0.0.1:9638/c93c7fb6-3340-49a1-8537-8618eb79b347
+For help, see: https://nodejs.org/learn/getting-started/debugging
+[2026-12-01T10:17:06.424Z][info] job object ready for pid 37536 (helper pid 49316)
+[2026-12-01T10:17:06.426Z][warn] pipe error: ENOENT connect ENOENT \\.\pipe\wb-rpc-40460-fa3384ca
+[2026-12-01T10:17:06.618Z][warn] [sidecar stderr] 2026-12-01 18:17:06 INFO    video_workbench ==== 会话开始 pid=43628 python=3.14.0 platform=Windows-11-10.0.26200-SP0 version=0.5.0 skin=ark ====
+[2026-12-01T10:17:06.619Z][warn] [sidecar stderr] 2026-12-01 18:17:06 INFO    video_workbench.service 配置 C:\Users\b1596\AppData\Local\Temp\wb-m2-main-xQZVlw\config.yaml / 数据库 C:\Users\b1596\AppData\Local\Temp\wb-m2-main-xQZVlw\storage\bili-scribe.db
+2026-12-01 18:17:06 WARNING video_workbench.service 生效配置 C:\Users\b1596\AppData\Local\Temp\wb-m2-main-xQZVlw\config.yaml 里有 6 个 bili-scribe 不认识的键：app, storage.cache_root, storage.export_dir, storage.ffmpeg_dir, storage.media_root, storage.models_root —— WB 不替你删、也不会自己重写这份配置；要清掉请在设置页保存一次（保存是显式动作）
+[2026-12-01T10:17:06.673Z][warn] [sidecar stderr] 2026-12-01 18:17:06 INFO    video_workbench.service sidecar: Named Pipe 就绪 \\.\pipe\wb-rpc-40460-fa3384ca
+[2026-12-01T10:17:06.841Z][info] connected \\.\pipe\wb-rpc-40460-fa3384ca
+[2026-12-01T10:17:06.842Z][info] sidecar pipe connected; syncing shell state (mode=app)
+[2026-12-01T10:17:06.843Z][info] job object process tree assigned for pid 37536
+[2026-12-01T10:17:06.848Z][info] job hydration complete: 0 job(s)
+[2026-12-01T10:17:19.018Z][warn] second instance blocked; argv=["C:\\Users\\b1596\\Desktop\\videoworkbench（dsh）\\repo\\desktop\\node_modules\\electron\\dist\\electron.exe","--allow-file-access-from-files","--secure-schemes=wb-media","--cors-schemes=wb-media","--fetch-schemes=wb-media","--standard-schemes=wb-media","--streaming-schemes=wb-media","C:\\Users\\b1596\\Desktop\\videoworkbench（dsh）\\repo\\desktop"]
+
+Debugger listening on ws://127.0.0.1:9427/4819cc5f-407c-42c9-8670-a51b7fc2ffa1
+For help, see: https://nodejs.org/learn/getting-started/debugging
+
+DevTools listening on ws://127.0.0.1:9796/devtools/browser/9b29e54f-8007-42bd-a919-0461db31f9b7
+[2026-12-01T10:17:54.214Z][info] starting sidecar mode=python command=C:\Users\b1596\Desktop\视频内容总结\.venv\Scripts\python.exe args=["-m","video_workbench.desktop","--sidecar-pipe","wb-rpc-15144-3c5f18a2","--config","C:\\Users\\b1596\\AppData\\Local\\Temp\\wb-m2-main-mz7o82\\config.yaml"] pipe=wb-rpc-15144-3c5f18a2
+[2026-12-01T10:17:54.223Z][info] sidecar pid=36900
+Debugger attached.
+Debugger ending on ws://127.0.0.1:9427/4819cc5f-407c-42c9-8670-a51b7fc2ffa1
+For help, see: https://nodejs.org/learn/getting-started/debugging
+[2026-12-01T10:17:54.698Z][info] job object ready for pid 36900 (helper pid 37168)
+[2026-12-01T10:17:54.700Z][warn] pipe error: ENOENT connect ENOENT \\.\pipe\wb-rpc-15144-3c5f18a2
+[2026-12-01T10:17:54.876Z][warn] [sidecar stderr] 2026-12-01 18:17:54 INFO    video_workbench ==== 会话开始 pid=21524 python=3.14.0 platform=Windows-11-10.0.26200-SP0 version=0.5.0 skin=ark ====
+[2026-12-01T10:17:54.877Z][warn] [sidecar stderr] 2026-12-01 18:17:54 INFO    video_workbench.service 配置 C:\Users\b1596\AppData\Local\Temp\wb-m2-main-mz7o82\config.yaml / 数据库 C:\Users\b1596\AppData\Local\Temp\wb-m2-main-mz7o82\storage\bili-scribe.db
+[2026-12-01T10:17:54.878Z][warn] [sidecar stderr] 2026-12-01 18:17:54 WARNING video_workbench.service 生效配置 C:\Users\b1596\AppData\Local\Temp\wb-m2-main-mz7o82\config.yaml 里有 6 个 bili-scribe 不认识的键：app, storage.cache_root, storage.export_dir, storage.ffmpeg_dir, storage.media_root, storage.models_root —— WB 不替你删、也不会自己重写这份配置；要清掉请在设置页保存一次（保存是显式动作）
+[2026-12-01T10:17:54.906Z][warn] [sidecar stderr] 2026-12-01 18:17:54 INFO    video_workbench.service sidecar: Named Pipe 就绪 \\.\pipe\wb-rpc-15144-3c5f18a2
+[2026-12-01T10:17:55.114Z][info] connected \\.\pipe\wb-rpc-15144-3c5f18a2
+[2026-12-01T10:17:55.115Z][info] sidecar pipe connected; syncing shell state (mode=app)
+[2026-12-01T10:17:55.116Z][info] job object process tree assigned for pid 36900
+[2026-12-01T10:17:55.120Z][info] job hydration complete: 0 job(s)
+[2026-12-01T10:18:07.095Z][warn] second instance blocked; argv=["C:\\Users\\b1596\\Desktop\\videoworkbench（dsh）\\repo\\desktop\\node_modules\\electron\\dist\\electron.exe","--allow-file-access-from-files","--secure-schemes=wb-media","--cors-schemes=wb-media","--fetch-schemes=wb-media","--standard-schemes=wb-media","--streaming-schemes=wb-media","C:\\Users\\b1596\\Desktop\\videoworkbench（dsh）\\repo\\desktop"]
+
+Debugger listening on ws://127.0.0.1:9626/53e5838e-8eff-45a2-bd7d-679f35a582f6
+For help, see: https://nodejs.org/learn/getting-started/debugging
+
+DevTools listening on ws://127.0.0.1:9849/devtools/browser/eb6aa832-af51-415d-bdb0-d09be56f9199
+[2026-12-01T10:23:52.888Z][info] starting sidecar mode=python command=C:\Users\b1596\Desktop\视频内容总结\.venv\Scripts\python.exe args=["-m","video_workbench.desktop","--sidecar-pipe","wb-rpc-47516-f5320aff","--config","C:\\Users\\b1596\\AppData\\Local\\Temp\\wb-m2-main-JxcaUg\\config.yaml"] pipe=wb-rpc-47516-f5320aff
+[2026-12-01T10:23:52.897Z][info] sidecar pid=49544
+Debugger attached.
+Debugger ending on ws://127.0.0.1:9626/53e5838e-8eff-45a2-bd7d-679f35a582f6
+For help, see: https://nodejs.org/learn/getting-started/debugging
+[2026-12-01T10:23:53.358Z][info] job object ready for pid 49544 (helper pid 46716)
+[2026-12-01T10:23:53.361Z][warn] pipe error: ENOENT connect ENOENT \\.\pipe\wb-rpc-47516-f5320aff
+[2026-12-01T10:23:53.576Z][warn] [sidecar stderr] 2026-12-01 18:23:53 INFO    video_workbench ==== 会话开始 pid=47604 python=3.14.0 platform=Windows-11-10.0.26200-SP0 version=0.5.0 skin=ark ====
+[2026-12-01T10:23:53.577Z][warn] [sidecar stderr] 2026-12-01 18:23:53 INFO    video_workbench.service 配置 C:\Users\b1596\AppData\Local\Temp\wb-m2-main-JxcaUg\config.yaml / 数据库 C:\Users\b1596\AppData\Local\Temp\wb-m2-main-JxcaUg\storage\bili-scribe.db
+[2026-12-01T10:23:53.577Z][warn] [sidecar stderr] 2026-12-01 18:23:53 WARNING video_workbench.service 生效配置 C:\Users\b1596\AppData\Local\Temp\wb-m2-main-JxcaUg\config.yaml 里有 6 个 bili-scribe 不认识的键：app, storage.cache_root, storage.export_dir, storage.ffmpeg_dir, storage.media_root, storage.models_root —— WB 不替你删、也不会自己重写这份配置；要清掉请在设置页保存一次（保存是显式动作）
+[2026-12-01T10:23:53.606Z][warn] [sidecar stderr] 2026-12-01 18:23:53 INFO    video_workbench.service sidecar: Named Pipe 就绪 \\.\pipe\wb-rpc-47516-f5320aff
+[2026-12-01T10:23:53.777Z][info] connected \\.\pipe\wb-rpc-47516-f5320aff
+[2026-12-01T10:23:53.778Z][info] sidecar pipe connected; syncing shell state (mode=app)
+[2026-12-01T10:23:53.778Z][info] job object process tree assigned for pid 49544
+[2026-12-01T10:23:53.783Z][info] job hydration complete: 0 job(s)
+[2026-12-01T10:24:05.653Z][warn] second instance blocked; argv=["C:\\Users\\b1596\\Desktop\\videoworkbench（dsh）\\repo\\desktop\\node_modules\\electron\\dist\\electron.exe","--allow-file-access-from-files","--secure-schemes=wb-media","--cors-schemes=wb-media","--fetch-schemes=wb-media","--standard-schemes=wb-media","--streaming-schemes=wb-media","C:\\Users\\b1596\\Desktop\\videoworkbench（dsh）\\repo\\desktop"]
+
+Debugger listening on ws://127.0.0.1:9594/3056cca5-1d32-4043-9e0f-cd7142ef406a
+For help, see: https://nodejs.org/learn/getting-started/debugging
+Debugger attached.
+
+DevTools listening on ws://127.0.0.1:9847/devtools/browser/b56a7190-ba05-4485-b8b5-3ca179c75e31
+Debugger ending on ws://127.0.0.1:9594/3056cca5-1d32-4043-9e0f-cd7142ef406a
+For help, see: https://nodejs.org/learn/getting-started/debugging
+[2026-12-01T10:38:22.520Z][info] starting sidecar mode=python command=C:\Users\b1596\Desktop\视频内容总结\.venv\Scripts\python.exe args=["-m","video_workbench.desktop","--sidecar-pipe","wb-rpc-10144-a2e1d474","--config","C:\\Users\\b1596\\AppData\\Local\\Temp\\wb-m2-main-qYp6mp\\config.yaml"] pipe=wb-rpc-10144-a2e1d474
+[2026-12-01T10:38:22.530Z][info] sidecar pid=32304
+[2026-12-01T10:38:23.091Z][info] job object ready for pid 32304 (helper pid 19548)
+[2026-12-01T10:38:23.093Z][warn] pipe error: ENOENT connect ENOENT \\.\pipe\wb-rpc-10144-a2e1d474
+[2026-12-01T10:38:23.348Z][warn] [sidecar stderr] 2026-12-01 18:38:23 INFO    video_workbench ==== 会话开始 pid=48424 python=3.14.0 platform=Windows-11-10.0.26200-SP0 version=0.5.0 skin=ark ====
+[2026-12-01T10:38:23.348Z][warn] [sidecar stderr] 2026-12-01 18:38:23 INFO    video_workbench.service 配置 C:\Users\b1596\AppData\Local\Temp\wb-m2-main-qYp6mp\config.yaml / 数据库 C:\Users\b1596\AppData\Local\Temp\wb-m2-main-qYp6mp\storage\bili-scribe.db
+[2026-12-01T10:38:23.349Z][warn] [sidecar stderr] 2026-12-01 18:38:23 WARNING video_workbench.service 生效配置 C:\Users\b1596\AppData\Local\Temp\wb-m2-main-qYp6mp\config.yaml 里有 6 个 bili-scribe 不认识的键：app, storage.cache_root, storage.export_dir, storage.ffmpeg_dir, storage.media_root, storage.models_root —— WB 不替你删、也不会自己重写这份配置；要清掉请在设置页保存一次（保存是显式动作）
+[2026-12-01T10:38:23.376Z][warn] [sidecar stderr] 2026-12-01 18:38:23 INFO    video_workbench.service sidecar: Named Pipe 就绪 \\.\pipe\wb-rpc-10144-a2e1d474
+[2026-12-01T10:38:23.501Z][info] connected \\.\pipe\wb-rpc-10144-a2e1d474
+[2026-12-01T10:38:23.502Z][info] sidecar pipe connected; syncing shell state (mode=app)
+[2026-12-01T10:38:23.502Z][info] job object process tree assigned for pid 32304
+[2026-12-01T10:38:23.507Z][info] job hydration complete: 0 job(s)
+[2026-12-01T10:38:35.625Z][warn] second instance blocked; argv=["C:\\Users\\b1596\\Desktop\\videoworkbench（dsh）\\repo\\desktop\\node_modules\\electron\\dist\\electron.exe","--allow-file-access-from-files","--secure-schemes=wb-media","--cors-schemes=wb-media","--fetch-schemes=wb-media","--standard-schemes=wb-media","--streaming-schemes=wb-media","C:\\Users\\b1596\\Desktop\\videoworkbench（dsh）\\repo\\desktop"]
+
+Debugger listening on ws://127.0.0.1:9404/39fb981e-48b7-4d3a-8d01-e2a85f4bbd9b
+For help, see: https://nodejs.org/learn/getting-started/debugging
+Debugger attached.
+
+DevTools listening on ws://127.0.0.1:9909/devtools/browser/b0876672-4cae-4e11-a9d5-ecb45ed0b5a8
+Debugger ending on ws://127.0.0.1:9404/39fb981e-48b7-4d3a-8d01-e2a85f4bbd9b
+For help, see: https://nodejs.org/learn/getting-started/debugging
+[2026-12-01T10:51:30.894Z][info] starting sidecar mode=python command=C:\Users\b1596\Desktop\视频内容总结\.venv\Scripts\python.exe args=["-m","video_workbench.desktop","--sidecar-pipe","wb-rpc-20688-211667ab","--config","C:\\Users\\b1596\\AppData\\Local\\Temp\\wb-m2-main-t7ou1g\\config.yaml"] pipe=wb-rpc-20688-211667ab
+[2026-12-01T10:51:30.905Z][info] sidecar pid=14116
+[2026-12-01T10:51:31.494Z][info] job object ready for pid 14116 (helper pid 38008)
+[2026-12-01T10:51:31.496Z][warn] pipe error: ENOENT connect ENOENT \\.\pipe\wb-rpc-20688-211667ab
+[2026-12-01T10:51:31.747Z][warn] [sidecar stderr] 2026-12-01 18:51:31 INFO    video_workbench ==== 会话开始 pid=14036 python=3.14.0 platform=Windows-11-10.0.26200-SP0 version=0.5.0 skin=ark ====
+[2026-12-01T10:51:31.748Z][warn] [sidecar stderr] 2026-12-01 18:51:31 INFO    video_workbench.service 配置 C:\Users\b1596\AppData\Local\Temp\wb-m2-main-t7ou1g\config.yaml / 数据库 C:\Users\b1596\AppData\Local\Temp\wb-m2-main-t7ou1g\storage\bili-scribe.db
+[2026-12-01T10:51:31.749Z][warn] [sidecar stderr] 2026-12-01 18:51:31 WARNING video_workbench.service 生效配置 C:\Users\b1596\AppData\Local\Temp\wb-m2-main-t7ou1g\config.yaml 里有 6 个 bili-scribe 不认识的键：app, storage.cache_root, storage.export_dir, storage.ffmpeg_dir, storage.media_root, storage.models_root —— WB 不替你删、也不会自己重写这份配置；要清掉请在设置页保存一次（保存是显式动作）
+[2026-12-01T10:51:31.776Z][warn] [sidecar stderr] 2026-12-01 18:51:31 INFO    video_workbench.service sidecar: Named Pipe 就绪 \\.\pipe\wb-rpc-20688-211667ab
+[2026-12-01T10:51:31.907Z][info] connected \\.\pipe\wb-rpc-20688-211667ab
+[2026-12-01T10:51:31.907Z][info] sidecar pipe connected; syncing shell state (mode=app)
+[2026-12-01T10:51:31.908Z][info] job object process tree assigned for pid 14116
+[2026-12-01T10:51:31.913Z][info] job hydration complete: 0 job(s)
+[2026-12-01T10:51:44.197Z][warn] second instance blocked; argv=["C:\\Users\\b1596\\Desktop\\videoworkbench（dsh）\\repo\\desktop\\node_modules\\electron\\dist\\electron.exe","--allow-file-access-from-files","--secure-schemes=wb-media","--cors-schemes=wb-media","--fetch-schemes=wb-media","--standard-schemes=wb-media","--streaming-schemes=wb-media","C:\\Users\\b1596\\Desktop\\videoworkbench（dsh）\\repo\\desktop"]
+
+Debugger listening on ws://127.0.0.1:9598/db8ba093-aeb7-409d-89f8-3cc477b0d930
+For help, see: https://nodejs.org/learn/getting-started/debugging
+
+DevTools listening on ws://127.0.0.1:9746/devtools/browser/0102b688-9d63-4f92-be76-dc3cafd8d6b7
+[2026-12-01T10:55:45.601Z][info] starting sidecar mode=python command=C:\Users\b1596\Desktop\视频内容总结\.venv\Scripts\python.exe args=["-m","video_workbench.desktop","--sidecar-pipe","wb-rpc-42028-1acbab8c","--config","C:\\Users\\b1596\\AppData\\Local\\Temp\\wb-m2-main-KGgydS\\config.yaml"] pipe=wb-rpc-42028-1acbab8c
+Debugger attached.
+[2026-12-01T10:55:45.612Z][info] sidecar pid=33072
+Debugger ending on ws://127.0.0.1:9598/db8ba093-aeb7-409d-89f8-3cc477b0d930
+For help, see: https://nodejs.org/learn/getting-started/debugging
+[2026-12-01T10:55:46.224Z][info] job object ready for pid 33072 (helper pid 33264)
+[2026-12-01T10:55:46.226Z][warn] pipe error: ENOENT connect ENOENT \\.\pipe\wb-rpc-42028-1acbab8c
+[2026-12-01T10:55:46.467Z][warn] [sidecar stderr] 2026-12-01 18:55:46 INFO    video_workbench ==== 会话开始 pid=34632 python=3.14.0 platform=Windows-11-10.0.26200-SP0 version=0.5.0 skin=ark ====
+[2026-12-01T10:55:46.468Z][warn] [sidecar stderr] 2026-12-01 18:55:46 INFO    video_workbench.service 配置 C:\Users\b1596\AppData\Local\Temp\wb-m2-main-KGgydS\config.yaml / 数据库 C:\Users\b1596\AppData\Local\Temp\wb-m2-main-KGgydS\storage\bili-scribe.db
+[2026-12-01T10:55:46.469Z][warn] [sidecar stderr] 2026-12-01 18:55:46 WARNING video_workbench.service 生效配置 C:\Users\b1596\AppData\Local\Temp\wb-m2-main-KGgydS\config.yaml 里有 6 个 bili-scribe 不认识的键：app, storage.cache_root, storage.export_dir, storage.ffmpeg_dir, storage.media_root, storage.models_root —— WB 不替你删、也不会自己重写这份配置；要清掉请在设置页保存一次（保存是显式动作）
+[2026-12-01T10:55:46.500Z][warn] [sidecar stderr] 2026-12-01 18:55:46 INFO    video_workbench.service sidecar: Named Pipe 就绪 \\.\pipe\wb-rpc-42028-1acbab8c
+[2026-12-01T10:55:46.637Z][info] connected \\.\pipe\wb-rpc-42028-1acbab8c
+[2026-12-01T10:55:46.638Z][info] sidecar pipe connected; syncing shell state (mode=app)
+[2026-12-01T10:55:46.638Z][info] job object process tree assigned for pid 33072
+[2026-12-01T10:55:46.642Z][info] job hydration complete: 0 job(s)
+[2026-12-01T10:55:59.135Z][warn] second instance blocked; argv=["C:\\Users\\b1596\\Desktop\\videoworkbench（dsh）\\repo\\desktop\\node_modules\\electron\\dist\\electron.exe","--allow-file-access-from-files","--secure-schemes=wb-media","--cors-schemes=wb-media","--fetch-schemes=wb-media","--standard-schemes=wb-media","--streaming-schemes=wb-media","C:\\Users\\b1596\\Desktop\\videoworkbench（dsh）\\repo\\desktop"]

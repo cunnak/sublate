@@ -161,6 +161,27 @@ function createAppShellWindow(appRoot: string): BrowserWindow {
   });
 }
 
+function createM2ProbeWindow(appRoot: string): BrowserWindow {
+  return new BrowserWindow({
+    width: 1000,
+    height: 700,
+    show: false,
+    title: "VideoWorkbench M2 Probe",
+    titleBarStyle: "hidden",
+    titleBarOverlay: { height: 38 },
+    backgroundMaterial: "mica",
+    webPreferences: {
+      preload: path.join(appRoot, "dist-electron", "electron", "preload.js"),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      webSecurity: true,
+      spellcheck: false,
+      backgroundThrottling: false,
+    },
+  });
+}
+
 interface TcpScanResult {
   ok: boolean;
   error: string;
@@ -227,6 +248,111 @@ async function captureAppShell(
     const screenshot = path.join(smokeDir, "app-shell.png");
     fs.writeFileSync(screenshot, image.toPNG());
     return { screenshot, backendText: details.backendText, appTitle: details.appTitle };
+  } finally {
+    if (!win.isDestroyed()) win.destroy();
+  }
+}
+
+interface M2ProbeResult {
+  bg: string;
+  fg: string;
+  themeOk: boolean;
+  overlayHeight: number;
+  overlayColor: string;
+  overlaySymbolColor: string;
+  backgroundColor: string | null;
+  micaThemeOk: boolean;
+  micaBackgroundColor: string | null;
+  micaBackgroundMaterial: string;
+  nativeControlsWidth: number;
+  displayCount: number;
+  primaryScaleFactor: number;
+  mockTaskbarMode: string;
+  mockTaskbarProgress: number;
+  completedTaskbarMode: string;
+  powerSaveActive: boolean;
+  appUserModelId: string;
+  singleInstanceLock: boolean;
+}
+
+async function probeM2Shell(appRoot: string, smokeDir: string): Promise<M2ProbeResult> {
+  const indexHtml = path.join(appRoot, "dist", "index.html");
+  if (!fs.existsSync(indexHtml)) {
+    throw new Error("dist/index.html not found; run npm run build before npm run smoke");
+  }
+  const win = createM2ProbeWindow(appRoot);
+  try {
+    await win.loadFile(indexHtml);
+    // 让 bootstrap/hydrate 的 desktop prefs 与 titlebar sync 先跑完；否则探测
+    // 期间异步 hydrate 可能把 data-mica 重新打开，导致 overlayColor 读数抖动。
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    const result = (await win.webContents.executeJavaScript(
+      `(async () => {
+        const root = document.documentElement;
+        root.dataset.mica = "off";
+        const bg = getComputedStyle(root).getPropertyValue("--bg").trim();
+        const fg = getComputedStyle(root).getPropertyValue("--text").trim();
+        const micaColor = getComputedStyle(root).getPropertyValue("--shell-bg-mica").trim() || bg;
+        const micaWindowBackground = getComputedStyle(root).getPropertyValue("--window-bg-mica").trim() || bg;
+        let themeOk = false;
+        try {
+          await window.wbDesktop.shell.setTitleBarTheme({
+            color: bg,
+            symbolColor: fg,
+            height: 38,
+            backgroundMaterial: "none",
+            windowBackground: bg,
+          });
+          themeOk = true;
+        } catch {
+          themeOk = false;
+        }
+        const state = await window.wbDesktop.shell.getWindowState();
+        const displays = await window.wbDesktop.shell.getDisplays();
+        let micaThemeOk = false;
+        try {
+          root.dataset.mica = "on";
+          await window.wbDesktop.shell.setTitleBarTheme({
+            color: micaColor,
+            symbolColor: fg,
+            height: 38,
+            backgroundMaterial: "mica",
+            windowBackground: micaWindowBackground,
+          });
+          micaThemeOk = true;
+        } catch {
+          micaThemeOk = false;
+        }
+        const micaState = micaThemeOk ? await window.wbDesktop.shell.getWindowState() : null;
+        const mock = await window.wbDesktop.shell.mockJob({ state: "progress", progress: 0.42, jobId: "smoke-m2" });
+        const done = await window.wbDesktop.shell.mockJob({ state: "completed", progress: 1, jobId: "smoke-m2" });
+        return {
+          bg,
+          fg,
+          themeOk,
+          overlayHeight: state.titleBar.overlay.height,
+          overlayColor: state.titleBar.overlay.color,
+          overlaySymbolColor: state.titleBar.overlay.symbolColor,
+          backgroundColor: state.titleBar.backgroundColor,
+          micaThemeOk,
+          micaBackgroundColor: micaState ? micaState.titleBar.backgroundColor : null,
+          micaBackgroundMaterial: micaState ? micaState.titleBar.backgroundMaterial : "unknown",
+          nativeControlsWidth: state.titleBar.nativeControlsWidth,
+          displayCount: displays.length,
+          primaryScaleFactor: state.display.scaleFactor,
+          mockTaskbarMode: mock.taskbar.mode,
+          mockTaskbarProgress: mock.taskbar.progress,
+          completedTaskbarMode: done.taskbar.mode,
+          powerSaveActive: done.powerSave.active,
+          appUserModelId: state.app.appUserModelId,
+          singleInstanceLock: state.app.singleInstanceLock,
+        };
+      })()`,
+      true,
+    )) as M2ProbeResult;
+    const screenshot = await win.webContents.capturePage();
+    fs.writeFileSync(path.join(smokeDir, "m2-titlebar.png"), screenshot.toPNG());
+    return result;
   } finally {
     if (!win.isDestroyed()) win.destroy();
   }
@@ -321,6 +447,14 @@ export async function runSmoke(context: SmokeContext): Promise<{ exitCode: numbe
       result.appShellError = error instanceof Error ? error.message : String(error);
     }
 
+    let m2Shell: M2ProbeResult | null = null;
+    try {
+      m2Shell = await probeM2Shell(context.appRoot, smokeDir);
+      result.m2Shell = m2Shell;
+    } catch (error) {
+      result.m2ShellError = error instanceof Error ? error.message : String(error);
+    }
+
     const listeningPids = new Set<number>([process.pid]);
     if (context.sidecarPid) listeningPids.add(context.sidecarPid);
     const tcpScan = listListeningTcpPorts(listeningPids);
@@ -371,6 +505,27 @@ export async function runSmoke(context: SmokeContext): Promise<{ exitCode: numbe
           appShell.backendText.includes("产品名称") &&
           appShell.backendText.includes("VideoWorkbench") &&
           appShell.backendText.includes("0.5.0"),
+      ),
+      m2ShellBridge: Boolean(
+        m2Shell &&
+          m2Shell.themeOk &&
+          m2Shell.bg.length > 0 &&
+          m2Shell.fg.length > 0 &&
+          m2Shell.overlayHeight === 38 &&
+          m2Shell.overlayColor === m2Shell.bg &&
+          m2Shell.overlaySymbolColor === m2Shell.fg &&
+          m2Shell.micaThemeOk === true &&
+          m2Shell.micaBackgroundColor !== null &&
+          m2Shell.micaBackgroundColor !== m2Shell.bg &&
+          m2Shell.nativeControlsWidth === 144 &&
+          m2Shell.displayCount >= 1 &&
+          m2Shell.primaryScaleFactor > 0 &&
+          m2Shell.mockTaskbarMode === "normal" &&
+          Math.abs(m2Shell.mockTaskbarProgress - 0.42) < 0.001 &&
+          m2Shell.completedTaskbarMode === "none" &&
+          m2Shell.powerSaveActive === false &&
+          m2Shell.appUserModelId === "com.videoworkbench.desktop" &&
+          m2Shell.singleInstanceLock === true,
       ),
       netstatOk: tcpScan.ok,
       noTcpListeners: tcpScan.ok && tcpListeners.length === 0,

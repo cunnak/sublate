@@ -1,0 +1,101 @@
+/* ============================================================================
+ * titlebar.css —— M2 38px 融合标题栏
+ * 整条拖拽，交互元素 no-drag；右侧给 Windows 原生窗口按钮预留 144px。
+ * 颜色全部来自 tokens.css。
+ * ========================================================================= */
+
+.wb-titlebar {
+  position: relative;
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  gap: var(--gap-2);
+  flex: 0 0 var(--titlebar-h);
+  height: var(--titlebar-h);
+  min-height: var(--titlebar-h);
+  padding: 0 0 0 var(--gap-3);
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  border-radius: 0;
+  /* 默认实底与 --bg 对齐；Mica 开启时由 :root[data-mica="on"] .wb-shell-surface 覆盖让出材质 */
+  background-color: var(--bg);
+  -webkit-app-region: drag;
+  user-select: none;
+  overflow: hidden;
+}
+
+/* 交互元素一律 no-drag，否则 Radix 菜单与按钮收不到点击 */
+.wb-titlebar button,
+.wb-titlebar a,
+.wb-titlebar input,
+.wb-titlebar select,
+.wb-titlebar textarea,
+.wb-titlebar [role="button"],
+.wb-titlebar [role="menu"],
+.wb-titlebar [role="menuitemradio"],
+.wb-titlebar__actions {
+  -webkit-app-region: no-drag;
+}
+
+.wb-titlebar__brand {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--gap-2);
+  min-width: 0;
+}
+
+.wb-titlebar__mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background-color: var(--panel-3);
+  color: var(--accent);
+}
+
+.wb-titlebar__product {
+  font-size: var(--text-sm);
+  font-weight: var(--weight-semibold);
+  color: var(--text);
+  white-space: nowrap;
+}
+
+.wb-titlebar__divider {
+  width: 1px;
+  height: 14px;
+  background-color: var(--line);
+  flex-shrink: 0;
+}
+
+.wb-titlebar__context {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--text-xs);
+  color: var(--muted);
+}
+
+.wb-titlebar__spacer {
+  flex: 1;
+  min-width: var(--gap-2);
+}
+
+.wb-titlebar__actions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--gap-2);
+  height: 100%;
+}
+
+/* Windows 原生最小化/最大化/关闭按钮的避让区（titleBarOverlay 约 138px，留 144px） */
+.wb-titlebar__reserve {
+  flex: 0 0 var(--titlebar-controls-w);
+  width: var(--titlebar-controls-w);
+  height: 100%;
+  pointer-events: none;
+  -webkit-app-region: no-drag;
+}

@@ -76,6 +76,8 @@
   --radius-pill: 999px;
 
   --topbar-h: 48px;
+  --titlebar-h: 38px;
+  --titlebar-controls-w: 144px;
   --rail-w: 156px;
   --page-pad: 24px;
   --control-h: 32px;
@@ -100,6 +102,15 @@
   --z-modal: 60;
   --z-tooltip: 70;
   --z-toast: 80;
+
+  /* Mica 开启时 BrowserWindow 的透明底色（主进程零颜色字面量，由渲染层 computed style 传入） */
+  --window-bg-mica: #0000;
+
+  /* Clean Feed 独立窗口固定黑场，不随皮肤变化 */
+  --clean-feed-bg: #000000;
+  --clean-feed-fg: #FFFFFF;
+  --clean-feed-subtitle-bg: rgba(0, 0, 0, 0.62);
+  --clean-feed-safe: rgba(255, 255, 255, 0.72);
 }
 
 /* --------------------------------------------------------------- studio 皮肤 */
@@ -124,6 +135,7 @@
 
   --accent-hover: #74ABDF;
   --shell-bg: rgba(30, 30, 32, 0.72);
+  --shell-bg-mica: rgba(30, 30, 32, 0.42);
   --scrim: rgba(0, 0, 0, 0.58);
   --shadow-pop: 0 24px 64px rgba(0, 0, 0, 0.55);
   --shadow-card: 0 1px 0 rgba(255, 255, 255, 0.04);
@@ -154,6 +166,7 @@
 
   --accent-hover: #DCF25E;
   --shell-bg: rgba(17, 19, 21, 0.72);
+  --shell-bg-mica: rgba(17, 19, 21, 0.42);
   --scrim: rgba(0, 0, 0, 0.62);
   --shadow-pop: 0 24px 64px rgba(0, 0, 0, 0.6);
   --shadow-card: 0 1px 0 rgba(255, 255, 255, 0.04);
@@ -184,6 +197,7 @@
 
   --accent-hover: #5A7500;
   --shell-bg: rgba(255, 255, 255, 0.78);
+  --shell-bg-mica: rgba(255, 255, 255, 0.52);
   --scrim: rgba(20, 23, 22, 0.35);
   --shadow-pop: 0 24px 56px rgba(20, 23, 22, 0.16);
   --shadow-card: 0 1px 0 rgba(0, 0, 0, 0.04);
@@ -219,6 +233,7 @@
 
     --accent-hover: #74ABDF;
     --shell-bg: rgba(30, 30, 32, 0.72);
+    --shell-bg-mica: rgba(30, 30, 32, 0.42);
     --scrim: rgba(0, 0, 0, 0.58);
     --shadow-pop: 0 24px 64px rgba(0, 0, 0, 0.55);
     --shadow-card: 0 1px 0 rgba(255, 255, 255, 0.04);
@@ -250,6 +265,7 @@
 
     --accent-hover: #5A7500;
     --shell-bg: rgba(255, 255, 255, 0.78);
+    --shell-bg-mica: rgba(255, 255, 255, 0.52);
     --scrim: rgba(20, 23, 22, 0.35);
     --shadow-pop: 0 24px 56px rgba(20, 23, 22, 0.16);
     --shadow-card: 0 1px 0 rgba(0, 0, 0, 0.04);
