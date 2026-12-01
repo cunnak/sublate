@@ -1,0 +1,2701 @@
+{
+  "generatedAt": "2026-12-01T13:15:15.609Z",
+  "verdict": "pass",
+  "totals": {
+    "checks": 80,
+    "failed": 0
+  },
+  "sha256": [
+    {
+      "label": ".video-workbench/config.yaml",
+      "file": "C:\\Users\\b1596\\.video-workbench\\config.yaml",
+      "before": "83a76d0fa01804d991caae157b0a50091aa7ed7659cb113905d14d2161bb8b0e",
+      "after": "83a76d0fa01804d991caae157b0a50091aa7ed7659cb113905d14d2161bb8b0e",
+      "equal": true
+    },
+    {
+      "label": ".bili-scribe/config.yaml",
+      "file": "C:\\Users\\b1596\\.bili-scribe\\config.yaml",
+      "before": "619e28cfef528d0091cf1042932bcf201e30e08162cd35de46a22a76b37bc441",
+      "after": "619e28cfef528d0091cf1042932bcf201e30e08162cd35de46a22a76b37bc441",
+      "equal": true
+    },
+    {
+      "label": ".bili-scribe/workbench.json",
+      "file": "C:\\Users\\b1596\\.bili-scribe\\workbench.json",
+      "before": "0afac4091c905abccbb7b21a161a6d985f2dcc21e176cb8bdebeb8af6428fcb8",
+      "after": "0afac4091c905abccbb7b21a161a6d985f2dcc21e176cb8bdebeb8af6428fcb8",
+      "equal": true
+    }
+  ],
+  "checks": [
+    {
+      "group": "A",
+      "name": "7 个阶段 tab 全部存在且顺序为 capture..publish",
+      "pass": true,
+      "detail": {
+        "expected": [
+          "capture",
+          "library",
+          "subtitle",
+          "summary",
+          "clip",
+          "merge",
+          "publish"
+        ],
+        "actual": [
+          "capture",
+          "library",
+          "subtitle",
+          "summary",
+          "clip",
+          "merge",
+          "publish"
+        ]
+      }
+    },
+    {
+      "group": "A",
+      "name": "阶段 capture：hash 与 data-stage 同步且 dv-groupview>=1",
+      "pass": true,
+      "detail": {
+        "stage": "capture",
+        "hash": "#/capture",
+        "workbench": "capture",
+        "stageWrap": "capture",
+        "dock": "capture",
+        "stageTitle": "新建采集",
+        "statusStage": "新建采集",
+        "groupviews": 2
+      }
+    },
+    {
+      "group": "A",
+      "name": "阶段 library：hash 与 data-stage 同步且 dv-groupview>=1",
+      "pass": true,
+      "detail": {
+        "stage": "library",
+        "hash": "#/library",
+        "workbench": "library",
+        "stageWrap": "library",
+        "dock": "library",
+        "stageTitle": "素材库",
+        "statusStage": "素材库",
+        "groupviews": 2
+      }
+    },
+    {
+      "group": "A",
+      "name": "阶段 subtitle：hash 与 data-stage 同步且 dv-groupview>=1",
+      "pass": true,
+      "detail": {
+        "stage": "subtitle",
+        "hash": "#/subtitle",
+        "workbench": "subtitle",
+        "stageWrap": "subtitle",
+        "dock": "subtitle",
+        "stageTitle": "字幕台",
+        "statusStage": "字幕台",
+        "groupviews": 2
+      }
+    },
+    {
+      "group": "A",
+      "name": "阶段 summary：hash 与 data-stage 同步且 dv-groupview>=1",
+      "pass": true,
+      "detail": {
+        "stage": "summary",
+        "hash": "#/summary",
+        "workbench": "summary",
+        "stageWrap": "summary",
+        "dock": "summary",
+        "stageTitle": "总结台",
+        "statusStage": "总结台",
+        "groupviews": 2
+      }
+    },
+    {
+      "group": "A",
+      "name": "阶段 clip：hash 与 data-stage 同步且 dv-groupview>=1",
+      "pass": true,
+      "detail": {
+        "stage": "clip",
+        "hash": "#/clip",
+        "workbench": "clip",
+        "stageWrap": "clip",
+        "dock": "clip",
+        "stageTitle": "切片台",
+        "statusStage": "切片台",
+        "groupviews": 2
+      }
+    },
+    {
+      "group": "A",
+      "name": "阶段 merge：hash 与 data-stage 同步且 dv-groupview>=1",
+      "pass": true,
+      "detail": {
+        "stage": "merge",
+        "hash": "#/merge",
+        "workbench": "merge",
+        "stageWrap": "merge",
+        "dock": "merge",
+        "stageTitle": "合并导出",
+        "statusStage": "合并导出",
+        "groupviews": 2
+      }
+    },
+    {
+      "group": "A",
+      "name": "阶段 publish：hash 与 data-stage 同步且 dv-groupview>=1",
+      "pass": true,
+      "detail": {
+        "stage": "publish",
+        "hash": "#/publish",
+        "workbench": "publish",
+        "stageWrap": "publish",
+        "dock": "publish",
+        "stageTitle": "发布",
+        "statusStage": "发布",
+        "groupviews": 2
+      }
+    },
+    {
+      "group": "A",
+      "name": "summary 双模式 aria-pressed 互斥且跟随点击",
+      "pass": true,
+      "detail": [
+        {
+          "clicked": "light",
+          "pressed": [
+            {
+              "mode": "project",
+              "pressed": "false"
+            },
+            {
+              "mode": "light",
+              "pressed": "true"
+            }
+          ]
+        },
+        {
+          "clicked": "project",
+          "pressed": [
+            {
+              "mode": "project",
+              "pressed": "true"
+            },
+            {
+              "mode": "light",
+              "pressed": "false"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "group": "B",
+      "name": "9 个任务 Tab 切换后浮动面板 width 全相等",
+      "pass": true,
+      "detail": {
+        "widths": [
+          720,
+          720,
+          720,
+          720,
+          720,
+          720,
+          720,
+          720,
+          720
+        ],
+        "first": 720
+      }
+    },
+    {
+      "group": "B",
+      "name": "9 个任务 Tab 切换后浮动面板 height 全相等",
+      "pass": true,
+      "detail": {
+        "heights": [
+          520,
+          520,
+          520,
+          520,
+          520,
+          520,
+          520,
+          520,
+          520
+        ],
+        "first": 520
+      }
+    },
+    {
+      "group": "B",
+      "name": "浮动面板 width >= 560",
+      "pass": true,
+      "detail": {
+        "widths": [
+          720,
+          720,
+          720,
+          720,
+          720,
+          720,
+          720,
+          720,
+          720
+        ]
+      }
+    },
+    {
+      "group": "B",
+      "name": "浮动面板 height >= 440",
+      "pass": true,
+      "detail": {
+        "heights": [
+          520,
+          520,
+          520,
+          520,
+          520,
+          520,
+          520,
+          520,
+          520
+        ]
+      }
+    },
+    {
+      "group": "B",
+      "name": "每次切换都真的落到目标 Tab",
+      "pass": true,
+      "detail": [
+        "all:all",
+        "download:download",
+        "transcribe:transcribe",
+        "subtitle:subtitle",
+        "summary:summary",
+        "clip:clip",
+        "merge:merge",
+        "export:export",
+        "system:system"
+      ]
+    },
+    {
+      "group": "C",
+      "name": "C1 docked：[data-docked-panel=jobs] 存在且状态条显示区内停靠",
+      "pass": true,
+      "detail": {
+        "jobs": "区内停靠",
+        "history": "区内停靠",
+        "exportQueue": "区内停靠"
+      }
+    },
+    {
+      "group": "C",
+      "name": "C1b 停靠态 9 个分类 Tab 全部完整可见（无横向滚动、无纵向裁切）",
+      "pass": true,
+      "detail": {
+        "strip": {
+          "width": 338,
+          "height": 41,
+          "scrollWidth": 338,
+          "clientWidth": 338,
+          "scrollHeight": 40,
+          "clientHeight": 40
+        },
+        "rows": 2,
+        "tabs": [
+          {
+            "tab": "all",
+            "width": 40,
+            "height": 20,
+            "top": 69,
+            "inside": true
+          },
+          {
+            "tab": "download",
+            "width": 40,
+            "height": 20,
+            "top": 69,
+            "inside": true
+          },
+          {
+            "tab": "transcribe",
+            "width": 40,
+            "height": 20,
+            "top": 69,
+            "inside": true
+          },
+          {
+            "tab": "subtitle",
+            "width": 40,
+            "height": 20,
+            "top": 69,
+            "inside": true
+          },
+          {
+            "tab": "summary",
+            "width": 40,
+            "height": 20,
+            "top": 69,
+            "inside": true
+          },
+          {
+            "tab": "clip",
+            "width": 40,
+            "height": 20,
+            "top": 69,
+            "inside": true
+          },
+          {
+            "tab": "merge",
+            "width": 40,
+            "height": 20,
+            "top": 69,
+            "inside": true
+          },
+          {
+            "tab": "export",
+            "width": 40,
+            "height": 20,
+            "top": 69,
+            "inside": true
+          },
+          {
+            "tab": "system",
+            "width": 40,
+            "height": 20,
+            "top": 89,
+            "inside": true
+          }
+        ]
+      }
+    },
+    {
+      "group": "C",
+      "name": "C2 floating：.wb-float 出现且状态条显示主窗内浮动",
+      "pass": true,
+      "detail": {
+        "jobs": "主窗内浮动",
+        "history": "区内停靠",
+        "exportQueue": "区内停靠"
+      }
+    },
+    {
+      "group": "C",
+      "name": "C3 popout 后 electronApp.windows() 数量 +1",
+      "pass": true,
+      "detail": {
+        "windowsBefore": 1,
+        "windowsAfter": 2
+      }
+    },
+    {
+      "group": "C",
+      "name": "C4 副窗 URL 含 #/popout?panel=jobs",
+      "pass": true,
+      "detail": {
+        "url": "file:///C:/Users/b1596/Desktop/videoworkbench%EF%BC%88dsh%EF%BC%89/repo/desktop/dist/index.html#/popout?panel=jobs"
+      }
+    },
+    {
+      "group": "C",
+      "name": "C5 副窗内可读到 [data-testid=wb-popout-root][data-panel=jobs]",
+      "pass": true,
+      "detail": {
+        "panel": "jobs",
+        "tabs": 9
+      }
+    },
+    {
+      "group": "C",
+      "name": "C6 关闭副窗后主窗该面板回到 docked",
+      "pass": true,
+      "detail": {
+        "jobs": "区内停靠",
+        "history": "区内停靠",
+        "exportQueue": "区内停靠"
+      }
+    },
+    {
+      "group": "D",
+      "name": "D0 三个出厂预设都在菜单里且标记只读",
+      "pass": true,
+      "detail": [
+        {
+          "id": "default",
+          "readonly": "true"
+        },
+        {
+          "id": "dual",
+          "readonly": "true"
+        },
+        {
+          "id": "review",
+          "readonly": "true"
+        }
+      ]
+    },
+    {
+      "group": "D",
+      "name": "D1 三个出厂预设 apply 后 [data-panel-mode] 三态文本互不相同且 active_layout 落盘",
+      "pass": true,
+      "detail": {
+        "default": {
+          "modes": {
+            "jobs": "区内停靠",
+            "history": "区内停靠",
+            "exportQueue": "区内停靠"
+          },
+          "prefsVia": "rpc",
+          "active": "default",
+          "saved": 0,
+          "error": null
+        },
+        "dual": {
+          "modes": {
+            "jobs": "主窗内浮动",
+            "history": "区内停靠",
+            "exportQueue": "独立副窗"
+          },
+          "prefsVia": "rpc",
+          "active": "dual",
+          "saved": 0,
+          "error": null
+        },
+        "review": {
+          "modes": {
+            "jobs": "独立副窗",
+            "history": "主窗内浮动",
+            "exportQueue": "区内停靠"
+          },
+          "prefsVia": "rpc",
+          "active": "review",
+          "saved": 0,
+          "error": null
+        }
+      }
+    },
+    {
+      "group": "D",
+      "name": "D2 default 预设点 layout-overwrite 被拒（按钮 disabled 或出现 readonly 文案）",
+      "pass": true,
+      "detail": {
+        "overwriteDisabled": true,
+        "readonlyMessage": null
+      }
+    },
+    {
+      "group": "D",
+      "name": "D3 保存自定义布局后 active_layout 变为 custom-* 且 saved_layouts 含该名字",
+      "pass": true,
+      "detail": {
+        "prefsVia": "rpc",
+        "active": "custom-mx4pyjrv-7dr",
+        "saved": [
+          "M3 自定义布局"
+        ]
+      }
+    },
+    {
+      "group": "D",
+      "name": "D4 拖动浮窗后 layout-overwrite 把新位置落盘",
+      "pass": true,
+      "detail": {
+        "before": {
+          "x": 120,
+          "y": 96
+        },
+        "after": {
+          "x": 20,
+          "y": 136
+        },
+        "moved": true,
+        "prefsVia": "rpc",
+        "storedX": 20,
+        "storedMode": "floating"
+      }
+    },
+    {
+      "group": "D",
+      "name": "D5 重命名后 saved_layouts 里出现新名字",
+      "pass": true,
+      "detail": {
+        "prefsVia": "rpc",
+        "names": [
+          "M3 重命名布局"
+        ]
+      }
+    },
+    {
+      "group": "D",
+      "name": "D6 删除后 saved_layouts 清空且 active_layout 回到 default",
+      "pass": true,
+      "detail": {
+        "prefsVia": "rpc",
+        "active": "default",
+        "saved": 0
+      }
+    },
+    {
+      "group": "D",
+      "name": "D7 浮窗压住布局菜单时菜单按钮仍可点击",
+      "pass": true,
+      "detail": {
+        "button": {
+          "x": 1150.4,
+          "y": 234,
+          "width": 78,
+          "height": 22
+        },
+        "point": {
+          "x": 1189.4,
+          "y": 245
+        },
+        "menu": {
+          "x": 861.4,
+          "y": 36,
+          "width": 380,
+          "height": 290,
+          "position": "absolute",
+          "zIndex": "60"
+        },
+        "float": {
+          "x": 829,
+          "y": 96,
+          "width": 720,
+          "height": 520,
+          "position": "absolute",
+          "zIndex": "auto"
+        },
+        "hitChain": [
+          "wb-panel-dock__recall-btn",
+          "wb-project__note",
+          "wb-project__list",
+          "wb-project",
+          "wb-topbar__actions",
+          "wb-topbar"
+        ],
+        "hitInMenu": true,
+        "hitIsButton": true,
+        "coversButton": true
+      }
+    },
+    {
+      "group": "H",
+      "name": "H1 clip 阶段初始为 2 个分割组、2 个 tab",
+      "pass": true,
+      "detail": {
+        "groups": 2,
+        "tabs": 2,
+        "titles": [
+          "候选切片",
+          "片段预览"
+        ]
+      }
+    },
+    {
+      "group": "H",
+      "name": "H2 拖动 tab 合并成 1 个分割组、2 个 tab（与默认 2 组树不同）",
+      "pass": true,
+      "detail": {
+        "groups": 1,
+        "tabs": 2,
+        "sashes": 0,
+        "tabX": [
+          5,
+          93
+        ]
+      }
+    },
+    {
+      "group": "H",
+      "name": "H3 应用「单屏标准」后当前阶段分割树被重放：回到 2 组、右 tab 回右半区、分隔条回来",
+      "pass": true,
+      "detail": {
+        "groups": 2,
+        "tabs": [
+          5,
+          468
+        ],
+        "groupRight": 468,
+        "rightTabBackInRightHalf": true,
+        "sashes": 1
+      }
+    },
+    {
+      "group": "H",
+      "name": "H4 重放后再拖动并保存：落盘 clip 树是实时 2 组树（leaf size 与实时组宽一致），不是合并后的旧树",
+      "pass": true,
+      "detail": {
+        "initial": {
+          "groups": 2,
+          "tabs": 2,
+          "groupWidths": [
+            463,
+            463
+          ]
+        },
+        "merged": {
+          "groups": 1,
+          "tabs": 2,
+          "sashes": 0
+        },
+        "applied": {
+          "groups": 2,
+          "tabs": 2,
+          "sashes": 1,
+          "rightTabBackInRightHalf": true
+        },
+        "shots": {
+          "merged": "m3-layout-replay-merged-clip-1280x800.png",
+          "restored": "m3-layout-replay-restored-clip-1280x800.png"
+        },
+        "resized": {
+          "groupWidths": [
+            523,
+            403
+          ]
+        },
+        "savedLeafSizes": [
+          523,
+          403
+        ],
+        "savedPanelIds": [
+          "clip.candidates",
+          "clip.player"
+        ]
+      }
+    },
+    {
+      "group": "E",
+      "name": "E1 三个交付通道 data-order 恰为 otio=0 bundle=1 jianying=2",
+      "pass": true,
+      "detail": [
+        {
+          "channel": "otio",
+          "order": 0,
+          "text": "1达芬奇 OTIO · otio已检测到达芬奇，用「文件 → 导入 → 时间线」"
+        },
+        {
+          "channel": "bundle",
+          "order": 1,
+          "text": "2通用降级包 · bundle素材 + 字幕 + 文案 + 说明，手动拖进任何剪"
+        },
+        {
+          "channel": "jianying",
+          "order": 2,
+          "text": "3剪映草稿 · jianying已检测到剪映草稿箱，可以直接放进去"
+        }
+      ]
+    },
+    {
+      "group": "E",
+      "name": "E2 剪映兼容提示存在且含版本限制",
+      "pass": true,
+      "detail": {
+        "compat": "兼容提示：仅支持剪映 5.9.x 或 CapCut 国际版；大陆版 6.0+ 草稿已加密，优先推荐使用达芬奇 OTIO 或降级包。"
+      }
+    },
+    {
+      "group": "F",
+      "name": "视口 1280x800 生效",
+      "pass": true,
+      "detail": {
+        "requested": {
+          "width": 1280,
+          "height": 800
+        },
+        "actual": {
+          "width": 1280,
+          "height": 800,
+          "dpr": 1
+        },
+        "windowCount": 1,
+        "content": [
+          1280,
+          800
+        ],
+        "id": 1
+      }
+    },
+    {
+      "group": "F",
+      "name": "studio @1280x800：document 零横向滚动",
+      "pass": true,
+      "detail": {
+        "scrollWidth": 1280,
+        "clientWidth": 1280
+      }
+    },
+    {
+      "group": "F",
+      "name": "studio @1280x800：7 个阶段 tab 两两不重叠",
+      "pass": true,
+      "detail": {
+        "overlaps": [],
+        "count": 7
+      }
+    },
+    {
+      "group": "F",
+      "name": "studio @1280x800：每个阶段 tab 文字未被自身裁切",
+      "pass": true,
+      "detail": {
+        "tabClip": []
+      }
+    },
+    {
+      "group": "F",
+      "name": "studio @1280x800：顶栏阶段轨未被容器裁切（rail scrollWidth<=clientWidth+1）",
+      "pass": true,
+      "detail": {
+        "rail": {
+          "scrollWidth": 451,
+          "clientWidth": 451,
+          "width": 451
+        },
+        "clipped": []
+      }
+    },
+    {
+      "group": "F",
+      "name": "studio @1280x800：Dockview 标签栏背景色同步当前皮肤 --panel-2",
+      "pass": true,
+      "detail": {
+        "headerBg": "rgb(38, 38, 41)",
+        "expectedPanel2Bg": "rgb(38, 38, 41)",
+        "matches": true
+      }
+    },
+    {
+      "group": "F",
+      "name": "ark @1280x800：document 零横向滚动",
+      "pass": true,
+      "detail": {
+        "scrollWidth": 1280,
+        "clientWidth": 1280
+      }
+    },
+    {
+      "group": "F",
+      "name": "ark @1280x800：7 个阶段 tab 两两不重叠",
+      "pass": true,
+      "detail": {
+        "overlaps": [],
+        "count": 7
+      }
+    },
+    {
+      "group": "F",
+      "name": "ark @1280x800：每个阶段 tab 文字未被自身裁切",
+      "pass": true,
+      "detail": {
+        "tabClip": []
+      }
+    },
+    {
+      "group": "F",
+      "name": "ark @1280x800：顶栏阶段轨未被容器裁切（rail scrollWidth<=clientWidth+1）",
+      "pass": true,
+      "detail": {
+        "rail": {
+          "scrollWidth": 451,
+          "clientWidth": 451,
+          "width": 451
+        },
+        "clipped": []
+      }
+    },
+    {
+      "group": "F",
+      "name": "ark @1280x800：Dockview 标签栏背景色同步当前皮肤 --panel-2",
+      "pass": true,
+      "detail": {
+        "headerBg": "rgb(24, 27, 30)",
+        "expectedPanel2Bg": "rgb(24, 27, 30)",
+        "matches": true
+      }
+    },
+    {
+      "group": "F",
+      "name": "exhibition @1280x800：document 零横向滚动",
+      "pass": true,
+      "detail": {
+        "scrollWidth": 1280,
+        "clientWidth": 1280
+      }
+    },
+    {
+      "group": "F",
+      "name": "exhibition @1280x800：7 个阶段 tab 两两不重叠",
+      "pass": true,
+      "detail": {
+        "overlaps": [],
+        "count": 7
+      }
+    },
+    {
+      "group": "F",
+      "name": "exhibition @1280x800：每个阶段 tab 文字未被自身裁切",
+      "pass": true,
+      "detail": {
+        "tabClip": []
+      }
+    },
+    {
+      "group": "F",
+      "name": "exhibition @1280x800：顶栏阶段轨未被容器裁切（rail scrollWidth<=clientWidth+1）",
+      "pass": true,
+      "detail": {
+        "rail": {
+          "scrollWidth": 451,
+          "clientWidth": 451,
+          "width": 451
+        },
+        "clipped": []
+      }
+    },
+    {
+      "group": "F",
+      "name": "exhibition @1280x800：Dockview 标签栏背景色同步当前皮肤 --panel-2",
+      "pass": true,
+      "detail": {
+        "headerBg": "rgb(242, 242, 238)",
+        "expectedPanel2Bg": "rgb(242, 242, 238)",
+        "matches": true
+      }
+    },
+    {
+      "group": "F",
+      "name": "system @1280x800：document 零横向滚动",
+      "pass": true,
+      "detail": {
+        "scrollWidth": 1280,
+        "clientWidth": 1280
+      }
+    },
+    {
+      "group": "F",
+      "name": "system @1280x800：7 个阶段 tab 两两不重叠",
+      "pass": true,
+      "detail": {
+        "overlaps": [],
+        "count": 7
+      }
+    },
+    {
+      "group": "F",
+      "name": "system @1280x800：每个阶段 tab 文字未被自身裁切",
+      "pass": true,
+      "detail": {
+        "tabClip": []
+      }
+    },
+    {
+      "group": "F",
+      "name": "system @1280x800：顶栏阶段轨未被容器裁切（rail scrollWidth<=clientWidth+1）",
+      "pass": true,
+      "detail": {
+        "rail": {
+          "scrollWidth": 451,
+          "clientWidth": 451,
+          "width": 451
+        },
+        "clipped": []
+      }
+    },
+    {
+      "group": "F",
+      "name": "system @1280x800：Dockview 标签栏背景色同步当前皮肤 --panel-2",
+      "pass": true,
+      "detail": {
+        "headerBg": "rgb(242, 242, 238)",
+        "expectedPanel2Bg": "rgb(242, 242, 238)",
+        "matches": true
+      }
+    },
+    {
+      "group": "F",
+      "name": "视口 1100x720 生效",
+      "pass": true,
+      "detail": {
+        "requested": {
+          "width": 1100,
+          "height": 720
+        },
+        "actual": {
+          "width": 1100,
+          "height": 720,
+          "dpr": 1
+        },
+        "windowCount": 1,
+        "content": [
+          1100,
+          720
+        ],
+        "id": 1
+      }
+    },
+    {
+      "group": "F",
+      "name": "studio @1100x720：document 零横向滚动",
+      "pass": true,
+      "detail": {
+        "scrollWidth": 1100,
+        "clientWidth": 1100
+      }
+    },
+    {
+      "group": "F",
+      "name": "studio @1100x720：7 个阶段 tab 两两不重叠",
+      "pass": true,
+      "detail": {
+        "overlaps": [],
+        "count": 7
+      }
+    },
+    {
+      "group": "F",
+      "name": "studio @1100x720：每个阶段 tab 文字未被自身裁切",
+      "pass": true,
+      "detail": {
+        "tabClip": []
+      }
+    },
+    {
+      "group": "F",
+      "name": "studio @1100x720：顶栏阶段轨未被容器裁切（rail scrollWidth<=clientWidth+1）",
+      "pass": true,
+      "detail": {
+        "rail": {
+          "scrollWidth": 451,
+          "clientWidth": 451,
+          "width": 451
+        },
+        "clipped": []
+      }
+    },
+    {
+      "group": "F",
+      "name": "studio @1100x720：Dockview 标签栏背景色同步当前皮肤 --panel-2",
+      "pass": true,
+      "detail": {
+        "headerBg": "rgb(38, 38, 41)",
+        "expectedPanel2Bg": "rgb(38, 38, 41)",
+        "matches": true
+      }
+    },
+    {
+      "group": "F",
+      "name": "ark @1100x720：document 零横向滚动",
+      "pass": true,
+      "detail": {
+        "scrollWidth": 1100,
+        "clientWidth": 1100
+      }
+    },
+    {
+      "group": "F",
+      "name": "ark @1100x720：7 个阶段 tab 两两不重叠",
+      "pass": true,
+      "detail": {
+        "overlaps": [],
+        "count": 7
+      }
+    },
+    {
+      "group": "F",
+      "name": "ark @1100x720：每个阶段 tab 文字未被自身裁切",
+      "pass": true,
+      "detail": {
+        "tabClip": []
+      }
+    },
+    {
+      "group": "F",
+      "name": "ark @1100x720：顶栏阶段轨未被容器裁切（rail scrollWidth<=clientWidth+1）",
+      "pass": true,
+      "detail": {
+        "rail": {
+          "scrollWidth": 451,
+          "clientWidth": 451,
+          "width": 451
+        },
+        "clipped": []
+      }
+    },
+    {
+      "group": "F",
+      "name": "ark @1100x720：Dockview 标签栏背景色同步当前皮肤 --panel-2",
+      "pass": true,
+      "detail": {
+        "headerBg": "rgb(24, 27, 30)",
+        "expectedPanel2Bg": "rgb(24, 27, 30)",
+        "matches": true
+      }
+    },
+    {
+      "group": "F",
+      "name": "exhibition @1100x720：document 零横向滚动",
+      "pass": true,
+      "detail": {
+        "scrollWidth": 1100,
+        "clientWidth": 1100
+      }
+    },
+    {
+      "group": "F",
+      "name": "exhibition @1100x720：7 个阶段 tab 两两不重叠",
+      "pass": true,
+      "detail": {
+        "overlaps": [],
+        "count": 7
+      }
+    },
+    {
+      "group": "F",
+      "name": "exhibition @1100x720：每个阶段 tab 文字未被自身裁切",
+      "pass": true,
+      "detail": {
+        "tabClip": []
+      }
+    },
+    {
+      "group": "F",
+      "name": "exhibition @1100x720：顶栏阶段轨未被容器裁切（rail scrollWidth<=clientWidth+1）",
+      "pass": true,
+      "detail": {
+        "rail": {
+          "scrollWidth": 451,
+          "clientWidth": 451,
+          "width": 451
+        },
+        "clipped": []
+      }
+    },
+    {
+      "group": "F",
+      "name": "exhibition @1100x720：Dockview 标签栏背景色同步当前皮肤 --panel-2",
+      "pass": true,
+      "detail": {
+        "headerBg": "rgb(242, 242, 238)",
+        "expectedPanel2Bg": "rgb(242, 242, 238)",
+        "matches": true
+      }
+    },
+    {
+      "group": "F",
+      "name": "system @1100x720：document 零横向滚动",
+      "pass": true,
+      "detail": {
+        "scrollWidth": 1100,
+        "clientWidth": 1100
+      }
+    },
+    {
+      "group": "F",
+      "name": "system @1100x720：7 个阶段 tab 两两不重叠",
+      "pass": true,
+      "detail": {
+        "overlaps": [],
+        "count": 7
+      }
+    },
+    {
+      "group": "F",
+      "name": "system @1100x720：每个阶段 tab 文字未被自身裁切",
+      "pass": true,
+      "detail": {
+        "tabClip": []
+      }
+    },
+    {
+      "group": "F",
+      "name": "system @1100x720：顶栏阶段轨未被容器裁切（rail scrollWidth<=clientWidth+1）",
+      "pass": true,
+      "detail": {
+        "rail": {
+          "scrollWidth": 451,
+          "clientWidth": 451,
+          "width": 451
+        },
+        "clipped": []
+      }
+    },
+    {
+      "group": "F",
+      "name": "system @1100x720：Dockview 标签栏背景色同步当前皮肤 --panel-2",
+      "pass": true,
+      "detail": {
+        "headerBg": "rgb(242, 242, 238)",
+        "expectedPanel2Bg": "rgb(242, 242, 238)",
+        "matches": true
+      }
+    },
+    {
+      "group": "S",
+      "name": "真实配置未被改动：.video-workbench/config.yaml",
+      "pass": true,
+      "detail": {
+        "before": "83a76d0fa01804d991caae157b0a50091aa7ed7659cb113905d14d2161bb8b0e",
+        "after": "83a76d0fa01804d991caae157b0a50091aa7ed7659cb113905d14d2161bb8b0e"
+      }
+    },
+    {
+      "group": "S",
+      "name": "真实配置未被改动：.bili-scribe/config.yaml",
+      "pass": true,
+      "detail": {
+        "before": "619e28cfef528d0091cf1042932bcf201e30e08162cd35de46a22a76b37bc441",
+        "after": "619e28cfef528d0091cf1042932bcf201e30e08162cd35de46a22a76b37bc441"
+      }
+    },
+    {
+      "group": "S",
+      "name": "真实配置未被改动：.bili-scribe/workbench.json",
+      "pass": true,
+      "detail": {
+        "before": "0afac4091c905abccbb7b21a161a6d985f2dcc21e176cb8bdebeb8af6428fcb8",
+        "after": "0afac4091c905abccbb7b21a161a6d985f2dcc21e176cb8bdebeb8af6428fcb8"
+      }
+    }
+  ],
+  "readings": {
+    "stages": [
+      {
+        "stage": "capture",
+        "hash": "#/capture",
+        "workbench": "capture",
+        "stageWrap": "capture",
+        "dock": "capture",
+        "stageTitle": "新建采集",
+        "statusStage": "新建采集",
+        "groupviews": 2
+      },
+      {
+        "stage": "library",
+        "hash": "#/library",
+        "workbench": "library",
+        "stageWrap": "library",
+        "dock": "library",
+        "stageTitle": "素材库",
+        "statusStage": "素材库",
+        "groupviews": 2
+      },
+      {
+        "stage": "subtitle",
+        "hash": "#/subtitle",
+        "workbench": "subtitle",
+        "stageWrap": "subtitle",
+        "dock": "subtitle",
+        "stageTitle": "字幕台",
+        "statusStage": "字幕台",
+        "groupviews": 2
+      },
+      {
+        "stage": "summary",
+        "hash": "#/summary",
+        "workbench": "summary",
+        "stageWrap": "summary",
+        "dock": "summary",
+        "stageTitle": "总结台",
+        "statusStage": "总结台",
+        "groupviews": 2
+      },
+      {
+        "stage": "clip",
+        "hash": "#/clip",
+        "workbench": "clip",
+        "stageWrap": "clip",
+        "dock": "clip",
+        "stageTitle": "切片台",
+        "statusStage": "切片台",
+        "groupviews": 2
+      },
+      {
+        "stage": "merge",
+        "hash": "#/merge",
+        "workbench": "merge",
+        "stageWrap": "merge",
+        "dock": "merge",
+        "stageTitle": "合并导出",
+        "statusStage": "合并导出",
+        "groupviews": 2
+      },
+      {
+        "stage": "publish",
+        "hash": "#/publish",
+        "workbench": "publish",
+        "stageWrap": "publish",
+        "dock": "publish",
+        "stageTitle": "发布",
+        "statusStage": "发布",
+        "groupviews": 2
+      }
+    ],
+    "jobsTabs": [
+      {
+        "tab": "all",
+        "selected": "all",
+        "x": 120,
+        "y": 96,
+        "width": 720,
+        "height": 520
+      },
+      {
+        "tab": "download",
+        "selected": "download",
+        "x": 120,
+        "y": 96,
+        "width": 720,
+        "height": 520
+      },
+      {
+        "tab": "transcribe",
+        "selected": "transcribe",
+        "x": 120,
+        "y": 96,
+        "width": 720,
+        "height": 520
+      },
+      {
+        "tab": "subtitle",
+        "selected": "subtitle",
+        "x": 120,
+        "y": 96,
+        "width": 720,
+        "height": 520
+      },
+      {
+        "tab": "summary",
+        "selected": "summary",
+        "x": 120,
+        "y": 96,
+        "width": 720,
+        "height": 520
+      },
+      {
+        "tab": "clip",
+        "selected": "clip",
+        "x": 120,
+        "y": 96,
+        "width": 720,
+        "height": 520
+      },
+      {
+        "tab": "merge",
+        "selected": "merge",
+        "x": 120,
+        "y": 96,
+        "width": 720,
+        "height": 520
+      },
+      {
+        "tab": "export",
+        "selected": "export",
+        "x": 120,
+        "y": 96,
+        "width": 720,
+        "height": 520
+      },
+      {
+        "tab": "system",
+        "selected": "system",
+        "x": 120,
+        "y": 96,
+        "width": 720,
+        "height": 520
+      }
+    ],
+    "states": {
+      "docked": {
+        "docked": true,
+        "modes": {
+          "jobs": "区内停靠",
+          "history": "区内停靠",
+          "exportQueue": "区内停靠"
+        }
+      },
+      "dockedTabs": {
+        "strip": {
+          "width": 338,
+          "height": 41,
+          "scrollWidth": 338,
+          "clientWidth": 338,
+          "scrollHeight": 40,
+          "clientHeight": 40
+        },
+        "rows": 2,
+        "tabs": [
+          {
+            "tab": "all",
+            "width": 40,
+            "height": 20,
+            "top": 69,
+            "inside": true
+          },
+          {
+            "tab": "download",
+            "width": 40,
+            "height": 20,
+            "top": 69,
+            "inside": true
+          },
+          {
+            "tab": "transcribe",
+            "width": 40,
+            "height": 20,
+            "top": 69,
+            "inside": true
+          },
+          {
+            "tab": "subtitle",
+            "width": 40,
+            "height": 20,
+            "top": 69,
+            "inside": true
+          },
+          {
+            "tab": "summary",
+            "width": 40,
+            "height": 20,
+            "top": 69,
+            "inside": true
+          },
+          {
+            "tab": "clip",
+            "width": 40,
+            "height": 20,
+            "top": 69,
+            "inside": true
+          },
+          {
+            "tab": "merge",
+            "width": 40,
+            "height": 20,
+            "top": 69,
+            "inside": true
+          },
+          {
+            "tab": "export",
+            "width": 40,
+            "height": 20,
+            "top": 69,
+            "inside": true
+          },
+          {
+            "tab": "system",
+            "width": 40,
+            "height": 20,
+            "top": 89,
+            "inside": true
+          }
+        ]
+      },
+      "floating": {
+        "box": {
+          "x": 120,
+          "y": 96,
+          "width": 720,
+          "height": 520
+        },
+        "modes": {
+          "jobs": "主窗内浮动",
+          "history": "区内停靠",
+          "exportQueue": "区内停靠"
+        }
+      },
+      "popout": {
+        "windowsBefore": 1,
+        "windowsAfter": 2,
+        "url": "file:///C:/Users/b1596/Desktop/videoworkbench%EF%BC%88dsh%EF%BC%89/repo/desktop/dist/index.html#/popout?panel=jobs"
+      },
+      "afterClose": {
+        "modes": {
+          "jobs": "区内停靠",
+          "history": "区内停靠",
+          "exportQueue": "区内停靠"
+        },
+        "windows": 1
+      }
+    },
+    "layouts": {
+      "presetRows": [
+        {
+          "id": "default",
+          "readonly": "true"
+        },
+        {
+          "id": "dual",
+          "readonly": "true"
+        },
+        {
+          "id": "review",
+          "readonly": "true"
+        }
+      ],
+      "presets": {
+        "default": {
+          "modes": {
+            "jobs": "区内停靠",
+            "history": "区内停靠",
+            "exportQueue": "区内停靠"
+          },
+          "prefsVia": "rpc",
+          "active": "default",
+          "saved": 0,
+          "error": null
+        },
+        "dual": {
+          "modes": {
+            "jobs": "主窗内浮动",
+            "history": "区内停靠",
+            "exportQueue": "独立副窗"
+          },
+          "prefsVia": "rpc",
+          "active": "dual",
+          "saved": 0,
+          "error": null
+        },
+        "review": {
+          "modes": {
+            "jobs": "独立副窗",
+            "history": "主窗内浮动",
+            "exportQueue": "区内停靠"
+          },
+          "prefsVia": "rpc",
+          "active": "review",
+          "saved": 0,
+          "error": null
+        }
+      },
+      "readonly": {
+        "overwriteDisabled": true,
+        "readonlyMessage": null
+      },
+      "save": {
+        "prefsVia": "rpc",
+        "active": "custom-mx4pyjrv-7dr",
+        "saved": [
+          "M3 自定义布局"
+        ]
+      },
+      "overwrite": {
+        "before": {
+          "x": 120,
+          "y": 96
+        },
+        "after": {
+          "x": 20,
+          "y": 136
+        },
+        "moved": true,
+        "prefsVia": "rpc",
+        "storedX": 20,
+        "storedMode": "floating"
+      },
+      "rename": {
+        "prefsVia": "rpc",
+        "names": [
+          "M3 重命名布局"
+        ]
+      },
+      "remove": {
+        "prefsVia": "rpc",
+        "active": "default",
+        "saved": 0
+      },
+      "menuOverlap": {
+        "button": {
+          "x": 1150.4,
+          "y": 234,
+          "width": 78,
+          "height": 22
+        },
+        "point": {
+          "x": 1189.4,
+          "y": 245
+        },
+        "menu": {
+          "x": 861.4,
+          "y": 36,
+          "width": 380,
+          "height": 290,
+          "position": "absolute",
+          "zIndex": "60"
+        },
+        "float": {
+          "x": 829,
+          "y": 96,
+          "width": 720,
+          "height": 520,
+          "position": "absolute",
+          "zIndex": "auto"
+        },
+        "hitChain": [
+          "wb-panel-dock__recall-btn",
+          "wb-project__note",
+          "wb-project__list",
+          "wb-project",
+          "wb-topbar__actions",
+          "wb-topbar"
+        ],
+        "hitInMenu": true,
+        "hitIsButton": true,
+        "coversButton": true
+      },
+      "replay": {
+        "initial": {
+          "groups": 2,
+          "tabs": 2,
+          "groupWidths": [
+            463,
+            463
+          ]
+        },
+        "merged": {
+          "groups": 1,
+          "tabs": 2,
+          "sashes": 0
+        },
+        "applied": {
+          "groups": 2,
+          "tabs": 2,
+          "sashes": 1,
+          "rightTabBackInRightHalf": true
+        },
+        "shots": {
+          "merged": "m3-layout-replay-merged-clip-1280x800.png",
+          "restored": "m3-layout-replay-restored-clip-1280x800.png"
+        },
+        "resized": {
+          "groupWidths": [
+            523,
+            403
+          ]
+        },
+        "savedLeafSizes": [
+          523,
+          403
+        ],
+        "savedPanelIds": [
+          "clip.candidates",
+          "clip.player"
+        ]
+      }
+    },
+    "nle": {
+      "channels": [
+        {
+          "channel": "otio",
+          "order": 0,
+          "text": "1达芬奇 OTIO · otio已检测到达芬奇，用「文件 → 导入 → 时间线」"
+        },
+        {
+          "channel": "bundle",
+          "order": 1,
+          "text": "2通用降级包 · bundle素材 + 字幕 + 文案 + 说明，手动拖进任何剪"
+        },
+        {
+          "channel": "jianying",
+          "order": 2,
+          "text": "3剪映草稿 · jianying已检测到剪映草稿箱，可以直接放进去"
+        }
+      ],
+      "compat": "兼容提示：仅支持剪映 5.9.x 或 CapCut 国际版；大陆版 6.0+ 草稿已加密，优先推荐使用达芬奇 OTIO 或降级包。"
+    },
+    "matrix": [
+      {
+        "skin": "studio",
+        "viewport": "1280x800",
+        "skinApplied": "studio",
+        "dockTheme": {
+          "headerBg": "rgb(38, 38, 41)",
+          "expectedPanel2Bg": "rgb(38, 38, 41)",
+          "matches": true
+        },
+        "doc": {
+          "scrollWidth": 1280,
+          "clientWidth": 1280
+        },
+        "rail": {
+          "scrollWidth": 451,
+          "clientWidth": 451,
+          "width": 451
+        },
+        "tabs": [
+          {
+            "key": "capture",
+            "left": 148.13,
+            "right": 221.13,
+            "width": 73,
+            "scrollWidth": 73,
+            "clientWidth": 73,
+            "label": {
+              "text": "新建采集",
+              "scrollWidth": 48,
+              "clientWidth": 48
+            }
+          },
+          {
+            "key": "library",
+            "left": 223.13,
+            "right": 284.13,
+            "width": 61,
+            "scrollWidth": 61,
+            "clientWidth": 61,
+            "label": {
+              "text": "素材库",
+              "scrollWidth": 36,
+              "clientWidth": 36
+            }
+          },
+          {
+            "key": "subtitle",
+            "left": 286.13,
+            "right": 347.13,
+            "width": 61,
+            "scrollWidth": 61,
+            "clientWidth": 61,
+            "label": {
+              "text": "字幕台",
+              "scrollWidth": 36,
+              "clientWidth": 36
+            }
+          },
+          {
+            "key": "summary",
+            "left": 349.13,
+            "right": 410.13,
+            "width": 61,
+            "scrollWidth": 61,
+            "clientWidth": 61,
+            "label": {
+              "text": "总结台",
+              "scrollWidth": 36,
+              "clientWidth": 36
+            }
+          },
+          {
+            "key": "clip",
+            "left": 412.13,
+            "right": 473.13,
+            "width": 61,
+            "scrollWidth": 61,
+            "clientWidth": 61,
+            "label": {
+              "text": "切片台",
+              "scrollWidth": 36,
+              "clientWidth": 36
+            }
+          },
+          {
+            "key": "merge",
+            "left": 475.13,
+            "right": 548.13,
+            "width": 73,
+            "scrollWidth": 73,
+            "clientWidth": 73,
+            "label": {
+              "text": "合并导出",
+              "scrollWidth": 48,
+              "clientWidth": 48
+            }
+          },
+          {
+            "key": "publish",
+            "left": 550.13,
+            "right": 599.13,
+            "width": 49,
+            "scrollWidth": 49,
+            "clientWidth": 49,
+            "label": {
+              "text": "发布",
+              "scrollWidth": 24,
+              "clientWidth": 24
+            }
+          }
+        ],
+        "overlaps": [],
+        "tabClip": [],
+        "clipped": [],
+        "noHorizontalScroll": true,
+        "railClip": false,
+        "shot": "m3-skin-studio-1280x800-stage-capture.png"
+      },
+      {
+        "skin": "ark",
+        "viewport": "1280x800",
+        "skinApplied": "ark",
+        "dockTheme": {
+          "headerBg": "rgb(24, 27, 30)",
+          "expectedPanel2Bg": "rgb(24, 27, 30)",
+          "matches": true
+        },
+        "doc": {
+          "scrollWidth": 1280,
+          "clientWidth": 1280
+        },
+        "rail": {
+          "scrollWidth": 451,
+          "clientWidth": 451,
+          "width": 451
+        },
+        "tabs": [
+          {
+            "key": "capture",
+            "left": 148.13,
+            "right": 221.13,
+            "width": 73,
+            "scrollWidth": 73,
+            "clientWidth": 73,
+            "label": {
+              "text": "新建采集",
+              "scrollWidth": 48,
+              "clientWidth": 48
+            }
+          },
+          {
+            "key": "library",
+            "left": 223.13,
+            "right": 284.13,
+            "width": 61,
+            "scrollWidth": 61,
+            "clientWidth": 61,
+            "label": {
+              "text": "素材库",
+              "scrollWidth": 36,
+              "clientWidth": 36
+            }
+          },
+          {
+            "key": "subtitle",
+            "left": 286.13,
+            "right": 347.13,
+            "width": 61,
+            "scrollWidth": 61,
+            "clientWidth": 61,
+            "label": {
+              "text": "字幕台",
+              "scrollWidth": 36,
+              "clientWidth": 36
+            }
+          },
+          {
+            "key": "summary",
+            "left": 349.13,
+            "right": 410.13,
+            "width": 61,
+            "scrollWidth": 61,
+            "clientWidth": 61,
+            "label": {
+              "text": "总结台",
+              "scrollWidth": 36,
+              "clientWidth": 36
+            }
+          },
+          {
+            "key": "clip",
+            "left": 412.13,
+            "right": 473.13,
+            "width": 61,
+            "scrollWidth": 61,
+            "clientWidth": 61,
+            "label": {
+              "text": "切片台",
+              "scrollWidth": 36,
+              "clientWidth": 36
+            }
+          },
+          {
+            "key": "merge",
+            "left": 475.13,
+            "right": 548.13,
+            "width": 73,
+            "scrollWidth": 73,
+            "clientWidth": 73,
+            "label": {
+              "text": "合并导出",
+              "scrollWidth": 48,
+              "clientWidth": 48
+            }
+          },
+          {
+            "key": "publish",
+            "left": 550.13,
+            "right": 599.13,
+            "width": 49,
+            "scrollWidth": 49,
+            "clientWidth": 49,
+            "label": {
+              "text": "发布",
+              "scrollWidth": 24,
+              "clientWidth": 24
+            }
+          }
+        ],
+        "overlaps": [],
+        "tabClip": [],
+        "clipped": [],
+        "noHorizontalScroll": true,
+        "railClip": false,
+        "shot": "m3-skin-ark-1280x800-stage-capture.png"
+      },
+      {
+        "skin": "exhibition",
+        "viewport": "1280x800",
+        "skinApplied": "exhibition",
+        "dockTheme": {
+          "headerBg": "rgb(242, 242, 238)",
+          "expectedPanel2Bg": "rgb(242, 242, 238)",
+          "matches": true
+        },
+        "doc": {
+          "scrollWidth": 1280,
+          "clientWidth": 1280
+        },
+        "rail": {
+          "scrollWidth": 451,
+          "clientWidth": 451,
+          "width": 451
+        },
+        "tabs": [
+          {
+            "key": "capture",
+            "left": 148.13,
+            "right": 221.13,
+            "width": 73,
+            "scrollWidth": 73,
+            "clientWidth": 73,
+            "label": {
+              "text": "新建采集",
+              "scrollWidth": 48,
+              "clientWidth": 48
+            }
+          },
+          {
+            "key": "library",
+            "left": 223.13,
+            "right": 284.13,
+            "width": 61,
+            "scrollWidth": 61,
+            "clientWidth": 61,
+            "label": {
+              "text": "素材库",
+              "scrollWidth": 36,
+              "clientWidth": 36
+            }
+          },
+          {
+            "key": "subtitle",
+            "left": 286.13,
+            "right": 347.13,
+            "width": 61,
+            "scrollWidth": 61,
+            "clientWidth": 61,
+            "label": {
+              "text": "字幕台",
+              "scrollWidth": 36,
+              "clientWidth": 36
+            }
+          },
+          {
+            "key": "summary",
+            "left": 349.13,
+            "right": 410.13,
+            "width": 61,
+            "scrollWidth": 61,
+            "clientWidth": 61,
+            "label": {
+              "text": "总结台",
+              "scrollWidth": 36,
+              "clientWidth": 36
+            }
+          },
+          {
+            "key": "clip",
+            "left": 412.13,
+            "right": 473.13,
+            "width": 61,
+            "scrollWidth": 61,
+            "clientWidth": 61,
+            "label": {
+              "text": "切片台",
+              "scrollWidth": 36,
+              "clientWidth": 36
+            }
+          },
+          {
+            "key": "merge",
+            "left": 475.13,
+            "right": 548.13,
+            "width": 73,
+            "scrollWidth": 73,
+            "clientWidth": 73,
+            "label": {
+              "text": "合并导出",
+              "scrollWidth": 48,
+              "clientWidth": 48
+            }
+          },
+          {
+            "key": "publish",
+            "left": 550.13,
+            "right": 599.13,
+            "width": 49,
+            "scrollWidth": 49,
+            "clientWidth": 49,
+            "label": {
+              "text": "发布",
+              "scrollWidth": 24,
+              "clientWidth": 24
+            }
+          }
+        ],
+        "overlaps": [],
+        "tabClip": [],
+        "clipped": [],
+        "noHorizontalScroll": true,
+        "railClip": false,
+        "shot": "m3-skin-exhibition-1280x800-stage-capture.png"
+      },
+      {
+        "skin": "system",
+        "viewport": "1280x800",
+        "skinApplied": "system",
+        "dockTheme": {
+          "headerBg": "rgb(242, 242, 238)",
+          "expectedPanel2Bg": "rgb(242, 242, 238)",
+          "matches": true
+        },
+        "doc": {
+          "scrollWidth": 1280,
+          "clientWidth": 1280
+        },
+        "rail": {
+          "scrollWidth": 451,
+          "clientWidth": 451,
+          "width": 451
+        },
+        "tabs": [
+          {
+            "key": "capture",
+            "left": 148.13,
+            "right": 221.13,
+            "width": 73,
+            "scrollWidth": 73,
+            "clientWidth": 73,
+            "label": {
+              "text": "新建采集",
+              "scrollWidth": 48,
+              "clientWidth": 48
+            }
+          },
+          {
+            "key": "library",
+            "left": 223.13,
+            "right": 284.13,
+            "width": 61,
+            "scrollWidth": 61,
+            "clientWidth": 61,
+            "label": {
+              "text": "素材库",
+              "scrollWidth": 36,
+              "clientWidth": 36
+            }
+          },
+          {
+            "key": "subtitle",
+            "left": 286.13,
+            "right": 347.13,
+            "width": 61,
+            "scrollWidth": 61,
+            "clientWidth": 61,
+            "label": {
+              "text": "字幕台",
+              "scrollWidth": 36,
+              "clientWidth": 36
+            }
+          },
+          {
+            "key": "summary",
+            "left": 349.13,
+            "right": 410.13,
+            "width": 61,
+            "scrollWidth": 61,
+            "clientWidth": 61,
+            "label": {
+              "text": "总结台",
+              "scrollWidth": 36,
+              "clientWidth": 36
+            }
+          },
+          {
+            "key": "clip",
+            "left": 412.13,
+            "right": 473.13,
+            "width": 61,
+            "scrollWidth": 61,
+            "clientWidth": 61,
+            "label": {
+              "text": "切片台",
+              "scrollWidth": 36,
+              "clientWidth": 36
+            }
+          },
+          {
+            "key": "merge",
+            "left": 475.13,
+            "right": 548.13,
+            "width": 73,
+            "scrollWidth": 73,
+            "clientWidth": 73,
+            "label": {
+              "text": "合并导出",
+              "scrollWidth": 48,
+              "clientWidth": 48
+            }
+          },
+          {
+            "key": "publish",
+            "left": 550.13,
+            "right": 599.13,
+            "width": 49,
+            "scrollWidth": 49,
+            "clientWidth": 49,
+            "label": {
+              "text": "发布",
+              "scrollWidth": 24,
+              "clientWidth": 24
+            }
+          }
+        ],
+        "overlaps": [],
+        "tabClip": [],
+        "clipped": [],
+        "noHorizontalScroll": true,
+        "railClip": false,
+        "shot": "m3-skin-system-1280x800-stage-capture.png"
+      },
+      {
+        "skin": "studio",
+        "viewport": "1100x720",
+        "skinApplied": "studio",
+        "dockTheme": {
+          "headerBg": "rgb(38, 38, 41)",
+          "expectedPanel2Bg": "rgb(38, 38, 41)",
+          "matches": true
+        },
+        "doc": {
+          "scrollWidth": 1100,
+          "clientWidth": 1100
+        },
+        "rail": {
+          "scrollWidth": 451,
+          "clientWidth": 451,
+          "width": 451
+        },
+        "tabs": [
+          {
+            "key": "capture",
+            "left": 49,
+            "right": 122,
+            "width": 73,
+            "scrollWidth": 73,
+            "clientWidth": 73,
+            "label": {
+              "text": "新建采集",
+              "scrollWidth": 48,
+              "clientWidth": 48
+            }
+          },
+          {
+            "key": "library",
+            "left": 124,
+            "right": 185,
+            "width": 61,
+            "scrollWidth": 61,
+            "clientWidth": 61,
+            "label": {
+              "text": "素材库",
+              "scrollWidth": 36,
+              "clientWidth": 36
+            }
+          },
+          {
+            "key": "subtitle",
+            "left": 187,
+            "right": 248,
+            "width": 61,
+            "scrollWidth": 61,
+            "clientWidth": 61,
+            "label": {
+              "text": "字幕台",
+              "scrollWidth": 36,
+              "clientWidth": 36
+            }
+          },
+          {
+            "key": "summary",
+            "left": 250,
+            "right": 311,
+            "width": 61,
+            "scrollWidth": 61,
+            "clientWidth": 61,
+            "label": {
+              "text": "总结台",
+              "scrollWidth": 36,
+              "clientWidth": 36
+            }
+          },
+          {
+            "key": "clip",
+            "left": 313,
+            "right": 374,
+            "width": 61,
+            "scrollWidth": 61,
+            "clientWidth": 61,
+            "label": {
+              "text": "切片台",
+              "scrollWidth": 36,
+              "clientWidth": 36
+            }
+          },
+          {
+            "key": "merge",
+            "left": 376,
+            "right": 449,
+            "width": 73,
+            "scrollWidth": 73,
+            "clientWidth": 73,
+            "label": {
+              "text": "合并导出",
+              "scrollWidth": 48,
+              "clientWidth": 48
+            }
+          },
+          {
+            "key": "publish",
+            "left": 451,
+            "right": 500,
+            "width": 49,
+            "scrollWidth": 49,
+            "clientWidth": 49,
+            "label": {
+              "text": "发布",
+              "scrollWidth": 24,
+              "clientWidth": 24
+            }
+          }
+        ],
+        "overlaps": [],
+        "tabClip": [],
+        "clipped": [],
+        "noHorizontalScroll": true,
+        "railClip": false,
+        "shot": "m3-skin-studio-1100x720-stage-capture.png"
+      },
+      {
+        "skin": "ark",
+        "viewport": "1100x720",
+        "skinApplied": "ark",
+        "dockTheme": {
+          "headerBg": "rgb(24, 27, 30)",
+          "expectedPanel2Bg": "rgb(24, 27, 30)",
+          "matches": true
+        },
+        "doc": {
+          "scrollWidth": 1100,
+          "clientWidth": 1100
+        },
+        "rail": {
+          "scrollWidth": 451,
+          "clientWidth": 451,
+          "width": 451
+        },
+        "tabs": [
+          {
+            "key": "capture",
+            "left": 49,
+            "right": 122,
+            "width": 73,
+            "scrollWidth": 73,
+            "clientWidth": 73,
+            "label": {
+              "text": "新建采集",
+              "scrollWidth": 48,
+              "clientWidth": 48
+            }
+          },
+          {
+            "key": "library",
+            "left": 124,
+            "right": 185,
+            "width": 61,
+            "scrollWidth": 61,
+            "clientWidth": 61,
+            "label": {
+              "text": "素材库",
+              "scrollWidth": 36,
+              "clientWidth": 36
+            }
+          },
+          {
+            "key": "subtitle",
+            "left": 187,
+            "right": 248,
+            "width": 61,
+            "scrollWidth": 61,
+            "clientWidth": 61,
+            "label": {
+              "text": "字幕台",
+              "scrollWidth": 36,
+              "clientWidth": 36
+            }
+          },
+          {
+            "key": "summary",
+            "left": 250,
+            "right": 311,
+            "width": 61,
+            "scrollWidth": 61,
+            "clientWidth": 61,
+            "label": {
+              "text": "总结台",
+              "scrollWidth": 36,
+              "clientWidth": 36
+            }
+          },
+          {
+            "key": "clip",
+            "left": 313,
+            "right": 374,
+            "width": 61,
+            "scrollWidth": 61,
+            "clientWidth": 61,
+            "label": {
+              "text": "切片台",
+              "scrollWidth": 36,
+              "clientWidth": 36
+            }
+          },
+          {
+            "key": "merge",
+            "left": 376,
+            "right": 449,
+            "width": 73,
+            "scrollWidth": 73,
+            "clientWidth": 73,
+            "label": {
+              "text": "合并导出",
+              "scrollWidth": 48,
+              "clientWidth": 48
+            }
+          },
+          {
+            "key": "publish",
+            "left": 451,
+            "right": 500,
+            "width": 49,
+            "scrollWidth": 49,
+            "clientWidth": 49,
+            "label": {
+              "text": "发布",
+              "scrollWidth": 24,
+              "clientWidth": 24
+            }
+          }
+        ],
+        "overlaps": [],
+        "tabClip": [],
+        "clipped": [],
+        "noHorizontalScroll": true,
+        "railClip": false,
+        "shot": "m3-skin-ark-1100x720-stage-capture.png"
+      },
+      {
+        "skin": "exhibition",
+        "viewport": "1100x720",
+        "skinApplied": "exhibition",
+        "dockTheme": {
+          "headerBg": "rgb(242, 242, 238)",
+          "expectedPanel2Bg": "rgb(242, 242, 238)",
+          "matches": true
+        },
+        "doc": {
+          "scrollWidth": 1100,
+          "clientWidth": 1100
+        },
+        "rail": {
+          "scrollWidth": 451,
+          "clientWidth": 451,
+          "width": 451
+        },
+        "tabs": [
+          {
+            "key": "capture",
+            "left": 49,
+            "right": 122,
+            "width": 73,
+            "scrollWidth": 73,
+            "clientWidth": 73,
+            "label": {
+              "text": "新建采集",
+              "scrollWidth": 48,
+              "clientWidth": 48
+            }
+          },
+          {
+            "key": "library",
+            "left": 124,
+            "right": 185,
+            "width": 61,
+            "scrollWidth": 61,
+            "clientWidth": 61,
+            "label": {
+              "text": "素材库",
+              "scrollWidth": 36,
+              "clientWidth": 36
+            }
+          },
+          {
+            "key": "subtitle",
+            "left": 187,
+            "right": 248,
+            "width": 61,
+            "scrollWidth": 61,
+            "clientWidth": 61,
+            "label": {
+              "text": "字幕台",
+              "scrollWidth": 36,
+              "clientWidth": 36
+            }
+          },
+          {
+            "key": "summary",
+            "left": 250,
+            "right": 311,
+            "width": 61,
+            "scrollWidth": 61,
+            "clientWidth": 61,
+            "label": {
+              "text": "总结台",
+              "scrollWidth": 36,
+              "clientWidth": 36
+            }
+          },
+          {
+            "key": "clip",
+            "left": 313,
+            "right": 374,
+            "width": 61,
+            "scrollWidth": 61,
+            "clientWidth": 61,
+            "label": {
+              "text": "切片台",
+              "scrollWidth": 36,
+              "clientWidth": 36
+            }
+          },
+          {
+            "key": "merge",
+            "left": 376,
+            "right": 449,
+            "width": 73,
+            "scrollWidth": 73,
+            "clientWidth": 73,
+            "label": {
+              "text": "合并导出",
+              "scrollWidth": 48,
+              "clientWidth": 48
+            }
+          },
+          {
+            "key": "publish",
+            "left": 451,
+            "right": 500,
+            "width": 49,
+            "scrollWidth": 49,
+            "clientWidth": 49,
+            "label": {
+              "text": "发布",
+              "scrollWidth": 24,
+              "clientWidth": 24
+            }
+          }
+        ],
+        "overlaps": [],
+        "tabClip": [],
+        "clipped": [],
+        "noHorizontalScroll": true,
+        "railClip": false,
+        "shot": "m3-skin-exhibition-1100x720-stage-capture.png"
+      },
+      {
+        "skin": "system",
+        "viewport": "1100x720",
+        "skinApplied": "system",
+        "dockTheme": {
+          "headerBg": "rgb(242, 242, 238)",
+          "expectedPanel2Bg": "rgb(242, 242, 238)",
+          "matches": true
+        },
+        "doc": {
+          "scrollWidth": 1100,
+          "clientWidth": 1100
+        },
+        "rail": {
+          "scrollWidth": 451,
+          "clientWidth": 451,
+          "width": 451
+        },
+        "tabs": [
+          {
+            "key": "capture",
+            "left": 49,
+            "right": 122,
+            "width": 73,
+            "scrollWidth": 73,
+            "clientWidth": 73,
+            "label": {
+              "text": "新建采集",
+              "scrollWidth": 48,
+              "clientWidth": 48
+            }
+          },
+          {
+            "key": "library",
+            "left": 124,
+            "right": 185,
+            "width": 61,
+            "scrollWidth": 61,
+            "clientWidth": 61,
+            "label": {
+              "text": "素材库",
+              "scrollWidth": 36,
+              "clientWidth": 36
+            }
+          },
+          {
+            "key": "subtitle",
+            "left": 187,
+            "right": 248,
+            "width": 61,
+            "scrollWidth": 61,
+            "clientWidth": 61,
+            "label": {
+              "text": "字幕台",
+              "scrollWidth": 36,
+              "clientWidth": 36
+            }
+          },
+          {
+            "key": "summary",
+            "left": 250,
+            "right": 311,
+            "width": 61,
+            "scrollWidth": 61,
+            "clientWidth": 61,
+            "label": {
+              "text": "总结台",
+              "scrollWidth": 36,
+              "clientWidth": 36
+            }
+          },
+          {
+            "key": "clip",
+            "left": 313,
+            "right": 374,
+            "width": 61,
+            "scrollWidth": 61,
+            "clientWidth": 61,
+            "label": {
+              "text": "切片台",
+              "scrollWidth": 36,
+              "clientWidth": 36
+            }
+          },
+          {
+            "key": "merge",
+            "left": 376,
+            "right": 449,
+            "width": 73,
+            "scrollWidth": 73,
+            "clientWidth": 73,
+            "label": {
+              "text": "合并导出",
+              "scrollWidth": 48,
+              "clientWidth": 48
+            }
+          },
+          {
+            "key": "publish",
+            "left": 451,
+            "right": 500,
+            "width": 49,
+            "scrollWidth": 49,
+            "clientWidth": 49,
+            "label": {
+              "text": "发布",
+              "scrollWidth": 24,
+              "clientWidth": 24
+            }
+          }
+        ],
+        "overlaps": [],
+        "tabClip": [],
+        "clipped": [],
+        "noHorizontalScroll": true,
+        "railClip": false,
+        "shot": "m3-skin-system-1100x720-stage-capture.png"
+      }
+    ]
+  },
+  "screenshots": [
+    {
+      "name": "m3-stage-1-capture-studio-1280x800.png",
+      "file": "docs/screenshots/desktop-pro-m3/m3-stage-1-capture-studio-1280x800.png",
+      "width": 1280,
+      "height": 800,
+      "bytes": 85372
+    },
+    {
+      "name": "m3-stage-2-library-studio-1280x800.png",
+      "file": "docs/screenshots/desktop-pro-m3/m3-stage-2-library-studio-1280x800.png",
+      "width": 1280,
+      "height": 800,
+      "bytes": 84169
+    },
+    {
+      "name": "m3-stage-3-subtitle-studio-1280x800.png",
+      "file": "docs/screenshots/desktop-pro-m3/m3-stage-3-subtitle-studio-1280x800.png",
+      "width": 1280,
+      "height": 800,
+      "bytes": 84040
+    },
+    {
+      "name": "m3-stage-4-summary-studio-1280x800.png",
+      "file": "docs/screenshots/desktop-pro-m3/m3-stage-4-summary-studio-1280x800.png",
+      "width": 1280,
+      "height": 800,
+      "bytes": 85633
+    },
+    {
+      "name": "m3-stage-5-clip-studio-1280x800.png",
+      "file": "docs/screenshots/desktop-pro-m3/m3-stage-5-clip-studio-1280x800.png",
+      "width": 1280,
+      "height": 800,
+      "bytes": 84077
+    },
+    {
+      "name": "m3-stage-6-merge-studio-1280x800.png",
+      "file": "docs/screenshots/desktop-pro-m3/m3-stage-6-merge-studio-1280x800.png",
+      "width": 1280,
+      "height": 800,
+      "bytes": 126793
+    },
+    {
+      "name": "m3-stage-7-publish-studio-1280x800.png",
+      "file": "docs/screenshots/desktop-pro-m3/m3-stage-7-publish-studio-1280x800.png",
+      "width": 1280,
+      "height": 800,
+      "bytes": 83755
+    },
+    {
+      "name": "m3-state-docked-studio-1280x800.png",
+      "file": "docs/screenshots/desktop-pro-m3/m3-state-docked-studio-1280x800.png",
+      "width": 1280,
+      "height": 800,
+      "bytes": 85637
+    },
+    {
+      "name": "m3-state-floating-studio-1280x800.png",
+      "file": "docs/screenshots/desktop-pro-m3/m3-state-floating-studio-1280x800.png",
+      "width": 1280,
+      "height": 800,
+      "bytes": 95546
+    },
+    {
+      "name": "m3-state-popout-jobs-720x520.png",
+      "file": "docs/screenshots/desktop-pro-m3/m3-state-popout-jobs-720x520.png",
+      "width": 720,
+      "height": 520,
+      "bytes": 20369
+    },
+    {
+      "name": "m3-layout-replay-merged-clip-1280x800.png",
+      "file": "docs/screenshots/desktop-pro-m3/m3-layout-replay-merged-clip-1280x800.png",
+      "width": 1280,
+      "height": 800,
+      "bytes": 82020
+    },
+    {
+      "name": "m3-layout-replay-restored-clip-1280x800.png",
+      "file": "docs/screenshots/desktop-pro-m3/m3-layout-replay-restored-clip-1280x800.png",
+      "width": 1280,
+      "height": 800,
+      "bytes": 93777
+    },
+    {
+      "name": "m3-skin-studio-1280x800-stage-capture.png",
+      "file": "docs/screenshots/desktop-pro-m3/m3-skin-studio-1280x800-stage-capture.png",
+      "width": 1280,
+      "height": 800,
+      "bytes": 85917
+    },
+    {
+      "name": "m3-skin-ark-1280x800-stage-capture.png",
+      "file": "docs/screenshots/desktop-pro-m3/m3-skin-ark-1280x800-stage-capture.png",
+      "width": 1280,
+      "height": 800,
+      "bytes": 85203
+    },
+    {
+      "name": "m3-skin-exhibition-1280x800-stage-capture.png",
+      "file": "docs/screenshots/desktop-pro-m3/m3-skin-exhibition-1280x800-stage-capture.png",
+      "width": 1280,
+      "height": 800,
+      "bytes": 86257
+    },
+    {
+      "name": "m3-skin-system-1280x800-stage-capture.png",
+      "file": "docs/screenshots/desktop-pro-m3/m3-skin-system-1280x800-stage-capture.png",
+      "width": 1280,
+      "height": 800,
+      "bytes": 86034
+    },
+    {
+      "name": "m3-skin-studio-1100x720-stage-capture.png",
+      "file": "docs/screenshots/desktop-pro-m3/m3-skin-studio-1100x720-stage-capture.png",
+      "width": 1100,
+      "height": 720,
+      "bytes": 82856
+    },
+    {
+      "name": "m3-skin-ark-1100x720-stage-capture.png",
+      "file": "docs/screenshots/desktop-pro-m3/m3-skin-ark-1100x720-stage-capture.png",
+      "width": 1100,
+      "height": 720,
+      "bytes": 82162
+    },
+    {
+      "name": "m3-skin-exhibition-1100x720-stage-capture.png",
+      "file": "docs/screenshots/desktop-pro-m3/m3-skin-exhibition-1100x720-stage-capture.png",
+      "width": 1100,
+      "height": 720,
+      "bytes": 83209
+    },
+    {
+      "name": "m3-skin-system-1100x720-stage-capture.png",
+      "file": "docs/screenshots/desktop-pro-m3/m3-skin-system-1100x720-stage-capture.png",
+      "width": 1100,
+      "height": 720,
+      "bytes": 82989
+    }
+  ],
+  "consoleErrors": [],
+  "blocked": []
+}

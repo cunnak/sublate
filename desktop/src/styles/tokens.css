@@ -96,6 +96,8 @@
   --cursor-ns-resize: ns-resize;
   --cursor-col-resize: col-resize;
   --cursor-row-resize: row-resize;
+  --cursor-nwse-resize: nwse-resize;
+  --cursor-nesw-resize: nesw-resize;
   --cursor-not-allowed: not-allowed;
 
   --z-popover: 50;

@@ -222,7 +222,10 @@ async function captureAppShell(
   }
   const win = createAppShellWindow(appRoot);
   try {
-    await win.loadFile(indexHtml);
+    // M3 起 #/ 是 7 阶段工作台；设计系统陈列退到显式 hash。
+    // 这条冒烟检查验的是「渲染端 → 主进程 → sidecar → 渲染端」的 RPC 往返，
+    // 载荷（.facts--backend / rpc-button）仍在陈列页上，所以显式打开 #/showcase。
+    await win.loadFile(indexHtml, { hash: "/showcase" });
     const details = (await win.webContents.executeJavaScript(
       `(async () => {
         const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));

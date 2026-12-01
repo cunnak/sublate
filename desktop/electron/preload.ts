@@ -1,12 +1,19 @@
 import { contextBridge, ipcRenderer } from "electron";
 
 import type {
+  ClampBoundsResult,
   CleanFeedBridge,
   CleanFeedOpenOptions,
   CleanFeedStatus,
   CleanFeedSyncState,
   DisplayInfo,
+  LayoutBridge,
   MockJobRequest,
+  PopoutBridge,
+  PopoutOpenOptions,
+  PopoutPanelId,
+  PopoutStatus,
+  PopoutSyncState,
   PowerSaveBridge,
   ShellBridge,
   ShellNotificationRequest,
@@ -83,6 +90,28 @@ const powerSave: PowerSaveBridge = {
     ipcRenderer.invoke("wb:shell:power-save-status") as Promise<import("../shared/ipc-contract").PowerSaveStatus>,
 };
 
+// M3：Popout 独立 OS 副窗。全部方法都是可选能力，旧窗口取不到时静默降级。
+const popout: PopoutBridge = {
+  open: (options: PopoutOpenOptions) =>
+    ipcRenderer.invoke("wb:popout:open", options ?? {}) as Promise<PopoutStatus>,
+  close: (panel?: PopoutPanelId) =>
+    ipcRenderer.invoke("wb:popout:close", panel) as Promise<PopoutStatus>,
+  getStatus: () => ipcRenderer.invoke("wb:popout:status") as Promise<PopoutStatus>,
+  sync: (state: PopoutSyncState) =>
+    ipcRenderer.invoke("wb:popout:sync", state) as Promise<PopoutStatus>,
+  setTheme: (theme: TitleBarTheme) =>
+    ipcRenderer.invoke("wb:popout:theme", theme) as Promise<PopoutStatus>,
+  onSync: (listener) => listen<PopoutSyncState>("wb:popout:sync", listener),
+  onClosed: (listener) => listen<PopoutStatus>("wb:popout:closed", listener),
+};
+
+// M3：断屏坐标回笼由主进程权威计算，渲染层不复制算法（D12 §12.3）。
+const layout: LayoutBridge = {
+  clampBounds: (bounds) =>
+    ipcRenderer.invoke("wb:layout:clamp-bounds", bounds) as Promise<ClampBoundsResult>,
+  getDisplays: () => ipcRenderer.invoke("wb:layout:displays") as Promise<DisplayInfo[]>,
+};
+
 const bridge = {
   rpc: (method: string, params?: unknown): Promise<unknown> => ipcRenderer.invoke("wb:rpc", method, params),
   onEvent: (listener: (event: WbRpcEvent) => void): (() => void) => listen("wb:event", listener),
@@ -90,6 +119,8 @@ const bridge = {
   shell,
   cleanFeed,
   powerSave,
+  popout,
+  layout,
 };
 
 contextBridge.exposeInMainWorld("wbDesktop", bridge);

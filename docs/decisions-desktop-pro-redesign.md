@@ -267,3 +267,89 @@
 - 本增量只服务 M2 外壳与系统集成（标题栏、任务栏、Toast、Clean Feed、DPI、防睡眠）；M3 工作区/Dockview 的 IPC 不在本次冻结范围。
 - M3 起若需修改本记录中的签名或语义，必须先追加新决策条目并重新跑 `npm run typecheck`、`npm run smoke` 与对应 E2E；不得以「兼容别名」名义静默改语义。
 - 审查依据：`git diff --numstat -- desktop/shared/ipc-contract.ts`（M2 增量）+ `desktop/tests/evidence/M2/report.md`。
+
+---
+
+## D12｜M3 预埋落地与 IPC 增量冻结记录（2026-12-02）
+
+> 触发：`desktop/shared/ipc-contract.ts` 头部要求「additive changes require an explicit decision record」；M3 的 Popout 独立 OS 副窗与断屏坐标回笼需要新增桥接与常量，先记录后审查。本记录**只新增，不修改、不删除** M0–M2 已冻结的任何类型、通道名与语义。
+
+### 12.1 新增范围（additive only）
+
+`desktop/shared/ipc-contract.ts` 新增以下 M3 专属类型与常量：
+
+- 常量：`WB_POPOUT_MIN_WIDTH = 560`、`WB_POPOUT_MIN_HEIGHT = 440`、`WB_FLOATING_MIN_WIDTH = 560`、`WB_FLOATING_MIN_HEIGHT = 440`、`WB_MIN_VISIBLE_OVERLAP = 64`。
+- 类型：`RectBounds`、`PopoutPanelId`（= `FloatingPanelId` 同源别名）、`PopoutOpenOptions`、`PopoutStatus`、`PopoutSyncState`、`ClampBoundsResult`、`PopoutBridge`、`LayoutBridge`。
+- `WbDesktopBridge` 增加 `popout` 与 `layout` 两个命名空间；既有 `rpc`、`onEvent`、`mediaUrl`、`shell`、`cleanFeed`、`powerSave` 一律不变。
+- 新增 IPC 通道（全部 `ipcMain.handle` / `ipcRenderer.invoke` 与既有通道同族命名）：`wb:popout:open`、`wb:popout:close`、`wb:popout:status`、`wb:popout:sync`、`wb:popout:theme`；主进程 → 渲染进程推送通道 `wb:popout:sync`、`wb:popout:closed`；坐标回笼通道 `wb:layout:clamp-bounds`、`wb:layout:displays`。
+- **不新增任何 RPC 方法**：M3 的布局持久化直接复用既有 `app.desktop_prefs.get` / `app.desktop_prefs.put`（`active_layout: string` 与 `saved_layouts: dict[]` 在 `video_workbench/config.py` 已存在并带校验），**M3 后端零改动**。
+
+### 12.2 兼容策略
+
+- 所有新增方法均为可选能力：渲染层沿用 M2 的 `getDesktopShell()` 风格门面，取到 `undefined` 时静默降级为「区内停靠」，不抛错、不阻断旧窗口。
+- 既有 IPC 通道名、参数顺序与返回结构不改；M1/M2 冻结的 `WbRpcMethod` / `WbEventMap` 条目零删除、零改写。
+- 主进程仍保持 `contextIsolation:true`、`nodeIntegration:false`、`sandbox:true`、`webSecurity:true`，CSP `connect-src 'none'` 不放宽，零 TCP/HTTP/WS 端口。
+- Popout 窗口沿用 M2 的 38px 融合标题栏 + `setTitleBarOverlay` 皮肤同步，不新增第二套主题机制。
+
+### 12.3 单一算法源（断屏坐标回笼）
+
+- 回笼算法唯一实现落在 `desktop/electron/platform/bounds.ts`（纯函数，不 import `electron`，导出 `rectsOverlapAtLeast` 与 `clampBoundsToWorkArea`）。
+- `desktop/electron/clean-feed.ts` 改为**从该模块导入**，删除自己那份 `rectsOverlapAtLeast` / `clampBoundsToDisplays` 实现，杜绝两套逻辑；Clean Feed 对外导出符号保持不变（M2 验收脚本与自检依赖它）。
+- 渲染层不复制该算法：需要回笼时走 `layout.clampBounds` 由主进程权威计算。
+
+### 12.4 冻结边界与后续
+
+- 本增量只服务 M3 工作区拓扑、Dockview 面板与三态浮窗；M4（Keymap/右键/拖拽/命令面板）与 M5（时间轴/恢复/导出队列实体）的 IPC 不在本次冻结范围。
+- M4 起若需修改本记录中的签名或语义，必须先追加新决策条目并重跑 `npm run typecheck`、`npm run smoke` 与对应 E2E；不得以「兼容别名」名义静默改语义。
+- 审查依据：`git diff --numstat -- desktop/shared/ipc-contract.ts desktop/electron/preload.ts`（M3 增量）+ `desktop/tests/evidence/M3/report.md`。
+
+### 12.5 纯类型条目补充（渲染层开工后追加）
+
+顶栏「当前激活项目」与合并导出工作区要读真实后端，但 `WbRpcMethodMap` 里缺两条**早已在 `video_workbench/app/service.py` 注册**的方法。M3 只补类型条目，**不新增任何后端 RPC、不改 sidecar**：
+
+- `"library.list"`：`params` 为 `{ query?, limit?, offset?, stage?, sort?, include_archived?, collection?, group? }`，`result` 为 `{ items, total, limit, offset, facets, stage_labels, archived_total }`。
+- `"nle.info"`：`params: undefined`，`result` 为 `{ channels: { key, label, note, ready }[], apps }`。
+
+判据：`grep -n 'r.add("library.list"\|r.add("nle.info"' video_workbench/app/service.py` 必须命中，且 `git diff --numstat -- video_workbench/` 为空。
+
+## D13｜M3 实现期决策（2026-12-02）
+
+M3 实施过程中必须拍板、且会影响后续阶段的六件事。前四条是产品行为，后两条是测试与适配口径。
+
+### 13.1 路由：`#/` 归工作台，陈列页只留显式 hash
+
+- **决定**：`AppRoute` 四值 `workbench | showcase | clean-feed | popout`，无 hash 与 `#/` 一律进工作台；设计系统陈列页退到显式 `#/showcase`。**不做 `--dev` 门**。
+- **理由**：`--dev` 门要求主进程读 argv 并经 IPC 告诉渲染层，等于为「藏起一个已不在默认路径上的页面」新增一条通道，而 `connect-src 'none'` 与零端口约束下每一条通道都要单独论证。显式 hash 已经满足「不再默认暴露给用户」这个真实目标。
+- **代价**：任何人只要知道 `#/showcase` 就能打开它。可接受——它不含真实数据，也不写任何配置。
+- **判据**：`npm run smoke` 的 `appShellRendered` 仍须为 true（该检查显式打开 `#/showcase` 跑 RPC 往返）。
+
+### 13.2 窄窗让位：≤1180px 隐藏品牌文字
+
+- **决定**：`@media (max-width: 1180px)` 下 `.wb-topbar__brand > span` 不显示（保留图标）、`.wb-project__trigger` 收到 240px、皮肤菜单 `white-space: nowrap`。
+- **理由**：7 个阶段 tab 的自然宽度约 451px。1100×720（产品允许的窗口尺寸，主窗 `minWidth: 900`）下阶段轨可用只有 416–435px，缺口 16–35px。删掉 tab 的 01–07 序号已省下约 180px，但仍在 1100 差 1–5px；让出品牌文字（约 99px）后 rail 稳定 451/451。
+- **否决的两种做法**：① 阶段轨 `overflow:hidden` 裁掉最后 1–2 个 tab（主导航不可见）；② 让 tab `flex:0 1 auto` + ellipsis 压字（7 个标签全变成「新建采…」，可读性更差）。tab 的 ellipsis 只作兜底，不在 1100 触发。
+- **判据**：`desktop/e2e/m3/run.mjs` 的「每个阶段 tab 文字未被自身裁切」量**内层 `.wb-stage-tab__label`**（外层 button 有 ellipsis，`scrollWidth` 恒不溢出，量外层会得到恒真的假绿）。
+
+### 13.3 应用布局预设 = 重放当前阶段的 Dockview 分割树
+
+- **决定**：`WorkspaceDock` 新增 `applyToken`；`WorkbenchShell.applyPreset` 递增 token，`WorkspaceDock` 的 effect 里 `api.clear()` + `fromJSON`（JSON 坏了回落默认分割），重放期间用 `restoringRef` 挂起 120ms 去抖回写。
+- **理由**：原先只在挂载时 `fromJSON` 一次，点「应用布局」后当前阶段的树不变（要切走再切回才生效），而且此后任何拖动都会把**旧树**经 `onDidLayoutChange` 写回预设——「应用/覆盖」语义因此不闭环。
+- **代价**：应用预设会重置当前阶段的手工分割。这是预设的语义（预设里 `workspaces` 存的就是那一套树），不是副作用。
+- **判据**：`e2e/m3/run.mjs` 的「应用预设会重放当前阶段的 Dockview 分割树」。
+
+### 13.4 覆盖布局与删除/重命名共用同一道 store 守卫
+
+- **决定**：`handleOverwrite` 先调 `assertWritable(presets, activeId)`，不再自己判 `active.readonly`。
+- **理由**：守卫只活在 UI 一处时，任何绕过 UI 的调用路径（脚本、将来的命令面板）都能覆盖出厂预设。三套出厂预设「只读」是规格，必须在 UI 与 store 两处都成立。
+
+### 13.5 停靠态分类 Tab 换行，浮动态不变
+
+- **决定**：`.wb-panel-dock .wb-tabs { flex-wrap: wrap; height: auto; min-height: 28px; overflow: hidden }`。
+- **理由**：停靠态面板固定 340px 宽，9 个分类一行放不下，原来靠横向滚动，末位被裁成「系」，看不出还有内容。
+- **边界**：浮动态（`.wb-float`）不套 `.wb-panel-dock`，外框尺寸仍由内联 style 唯一决定，9 个 Tab 切换时 `width/height` 严格恒等这条不受影响。
+
+### 13.6 smoke 脚本适配路由变更（测试脚本，不是产品缺陷）
+
+- **决定**：`smoke-runner.ts:captureAppShell` 改 `loadFile(indexHtml, { hash: "/showcase" })`。
+- **理由**：该检查验的是「渲染端 → 主进程 → sidecar → 渲染端」的 RPC 往返，载荷（`[data-testid="rpc-button"]`、`.facts--backend`）住在陈列页上；D13.1 之后无 hash 的入口是工作台，断言会红在「页面换了」而不是「RPC 断了」。
+- **口径**：这条不许记成产品缺陷。产品侧没有退化——同一轮 `npm run smoke` 的 `noTcpListeners`、`m2ShellBridge`、`unauthorized403` 全部仍为 true。

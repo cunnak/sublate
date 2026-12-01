@@ -8,6 +8,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { CleanFeedManager } from "./clean-feed";
 import { JobObjectKeeper } from "./job-object";
 import { MediaProtocol, parseMediaRoots, registerMediaScheme } from "./media-protocol";
+import { PopoutWindowManager, registerPopoutIpc } from "./popout-windows";
 import { PowerSaveController } from "./power-save";
 import { SidecarClient } from "./sidecar-client";
 import { ShellIpcController, type ShellRunMode } from "./shell-ipc";
@@ -45,6 +46,7 @@ let shutdownPromise: Promise<void> | null = null;
 let smokeConfigDir: string | null = null;
 let smokeConfigPath: string | null = null;
 let cleanFeed: CleanFeedManager | null = null;
+let popout: PopoutWindowManager | null = null;
 let powerSave: PowerSaveController | null = null;
 let shell: ShellIpcController | null = null;
 let secondInstanceCount = 0;
@@ -122,6 +124,7 @@ function installNativeThemeWatcher(): void {
 function installDisplayWatchers(): void {
   const onChange = (): void => {
     cleanFeed?.handleDisplaysChanged();
+    popout?.handleDisplaysChanged();
     shell?.broadcastDisplaysChanged();
   };
   screen.on("display-added", onChange);
@@ -301,6 +304,8 @@ function shutdown(): Promise<void> {
     shell = null;
     cleanFeed?.dispose();
     cleanFeed = null;
+    popout?.dispose();
+    popout = null;
     try {
       if (sidecar?.isConnected) {
         await sidecar.request("app.shutdown", undefined, 2000);
@@ -353,6 +358,7 @@ async function boot(): Promise<void> {
   media = new MediaProtocol(parseMediaRoots(process.env.WB_MEDIA_ROOTS));
   media.install();
   cleanFeed = new CleanFeedManager({ appRoot, log });
+  popout = new PopoutWindowManager({ appRoot, log, getMainWindow: () => shell?.getMainWindow() ?? null });
   shell = new ShellIpcController({
     appRoot,
     hasSingleInstanceLock,
@@ -366,6 +372,7 @@ async function boot(): Promise<void> {
   });
   powerSave = new PowerSaveController(powerSaveBlocker, () => shell?.jobTracker.hasHeavyActive() ?? false);
   shell.register();
+  registerPopoutIpc({ getPopout: () => popout, log });
   installNativeThemeWatcher();
   installDisplayWatchers();
 

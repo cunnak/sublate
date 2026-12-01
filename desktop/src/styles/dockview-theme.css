@@ -1,0 +1,99 @@
+/* ============================================================================
+ * dockview-theme.css —— Dockview 视觉变量全部映射到 tokens.css
+ * ----------------------------------------------------------------------------
+ * 本文件是 desktop/src 下唯一允许出现 --dv-* 变量的地方；所有取值必须是
+ * var(--token)，不得出现 #RRGGBB / rgb() / rgba() / hsl() 字面量。
+ * 结构样式由 dockview-react/dist/styles/dockview.css 提供（只在 main.tsx 里
+ * import 一次），这里只做主题覆盖。
+ * ========================================================================= */
+
+.wb-dock,
+.wb-dock-theme {
+  --dv-group-view-background-color: var(--panel);
+  --dv-tabs-and-actions-container-background-color: var(--panel-2);
+  --dv-tabs-and-actions-container-height: 34px;
+  --dv-tabs-and-actions-container-font-size: var(--text-xs);
+  --dv-tab-font-size: var(--text-xs);
+  --dv-tab-divider-color: var(--line);
+  --dv-tab-margin: 0;
+  --dv-tab-border-radius: 0;
+  --dv-border-radius: 0;
+
+  --dv-activegroup-visiblepanel-tab-background-color: var(--panel);
+  --dv-activegroup-visiblepanel-tab-color: var(--text);
+  --dv-activegroup-hiddenpanel-tab-background-color: var(--panel-2);
+  --dv-activegroup-hiddenpanel-tab-color: var(--muted);
+  --dv-inactivegroup-visiblepanel-tab-background-color: var(--panel-2);
+  --dv-inactivegroup-visiblepanel-tab-color: var(--text-2);
+  --dv-inactivegroup-hiddenpanel-tab-background-color: var(--panel-2);
+  --dv-inactivegroup-hiddenpanel-tab-color: var(--dim);
+
+  --dv-separator-border: var(--line);
+  --dv-sash-color: transparent;
+  --dv-active-sash-color: var(--accent);
+  --dv-active-sash-transition-duration: 120ms;
+  --dv-active-sash-transition-delay: 0s;
+  --dv-paneview-active-outline-color: var(--accent);
+  --dv-paneview-header-border-color: var(--line);
+
+  --dv-drag-over-background-color: var(--active-wash);
+  --dv-drag-over-border-color: var(--accent);
+  --dv-drag-over-border: 1px solid var(--accent);
+  --dv-edge-dock-indicator-color: var(--accent);
+  --dv-edge-drop-strip-size: 6px;
+
+  --dv-icon-hover-background-color: var(--hover-wash);
+  --dv-tabs-container-scrollbar-color: var(--scroll-thumb);
+  --dv-scrollbar-background-color: var(--scroll-thumb);
+
+  --dv-floating-border: 1px solid var(--line);
+  --dv-floating-box-shadow: var(--shadow-pop);
+  --dv-floating-titlebar-background-color: var(--panel-2);
+  --dv-floating-titlebar-border-bottom: 1px solid var(--line);
+  --dv-overlay-z-index: var(--z-popover);
+
+  color: var(--text);
+  font-family: var(--font-sans);
+  font-size: var(--text-xs);
+  background-color: var(--panel);
+}
+
+/* 生产层：Dockview 内容区硬禁毛玻璃（D4.2） */
+.wb-dock .dv-content-container,
+.wb-dock .dv-groupview,
+.wb-dock .dv-react-part {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  background-color: var(--panel);
+}
+
+.wb-dock .dv-tab {
+  cursor: var(--cursor-pointer);
+  border-right: 1px solid var(--line);
+}
+
+.wb-dock .dv-tab.dv-active-tab {
+  box-shadow: inset 0 -2px 0 var(--accent);
+}
+
+.wb-dock .dv-sash-container .dv-sash {
+  cursor: var(--cursor-col-resize);
+}
+
+.wb-dock .dv-sash-container .dv-sash.dv-sash-horizontal {
+  cursor: var(--cursor-row-resize);
+}
+
+.wb-dock .dv-void-container {
+  cursor: var(--cursor-grab);
+}
+
+.wb-dock .dv-void-container.dv-dragging {
+  cursor: var(--cursor-grabbing);
+}
+
+.wb-dock .dv-dockview-group-drag-ghost {
+  background-color: var(--panel-3);
+  border: 1px solid var(--accent);
+  color: var(--text);
+}

@@ -13,6 +13,10 @@ import "./styles/controls.css";
 import "./styles/titlebar.css";
 import "./styles/m2.css";
 import "./styles/showcase.css";
+// Dockview 结构样式在前，本项目主题映射在后：--dv-* 只允许在 dockview-theme.css 里声明。
+import "dockview-react/dist/styles/dockview.css";
+import "./styles/dockview-theme.css";
+import "./styles/workspace.css";
 
 bootstrapSkin();
 bootstrapDesktopShell();

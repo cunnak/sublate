@@ -220,6 +220,37 @@ export interface WbRpcMethodMap {
   "export.queue.control": { params: { id: string; action: "pause" | "resume" | "cancel" | "up" | "down" | "clear_done" }; result: { ok: true } };
   "export.queue.retry_software": { params: { id: string; apply_all_pending?: boolean }; result: { retried: number } };
   "fs.probe_drop": { params: { paths: string[] }; result: FsProbeDropResult };
+
+  /* M3 (D12 §12.5): pure type entries for RPC methods the Python sidecar already
+   * registers (video_workbench/app/service.py). No new channel, no sidecar change. */
+  "library.list": {
+    params: {
+      query?: string;
+      limit?: number;
+      offset?: number;
+      stage?: string;
+      sort?: string;
+      include_archived?: boolean;
+      collection?: string;
+      group?: string;
+    };
+    result: {
+      items: JsonObject[];
+      total: number;
+      limit: number;
+      offset: number;
+      facets: JsonObject[];
+      stage_labels: JsonObject;
+      archived_total: number;
+    };
+  };
+  "nle.info": {
+    params: undefined;
+    result: {
+      channels: Array<{ key: string; label: string; note: string; ready: boolean }>;
+      apps: JsonObject;
+    };
+  };
 }
 
 export type WbRpcMethod = keyof WbRpcMethodMap;
@@ -428,6 +459,73 @@ export interface PowerSaveBridge {
   getStatus: () => Promise<PowerSaveStatus>;
 }
 
+/* ------------------------------------------------- M3 popout / layout surface */
+
+/** Popout 独立 OS 副窗尺寸下限（D12 §12.1）。 */
+export const WB_POPOUT_MIN_WIDTH = 560 as const;
+export const WB_POPOUT_MIN_HEIGHT = 440 as const;
+/** 区内浮窗（Dockview floating group）尺寸下限，与 Popout 同口径。 */
+export const WB_FLOATING_MIN_WIDTH = 560 as const;
+export const WB_FLOATING_MIN_HEIGHT = 440 as const;
+/** 断屏回笼判定：与任一显示器工作区至少 64×64 交集才算可见（D12 §12.3）。 */
+export const WB_MIN_VISIBLE_OVERLAP = 64 as const;
+
+export interface RectBounds {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+/** Popout 只服务三态浮窗的三个面板，与 FloatingPanelId 同源别名。 */
+export type PopoutPanelId = FloatingPanelId;
+
+export interface PopoutOpenOptions {
+  panel: PopoutPanelId;
+  /** 候选坐标；缺省时主进程按 displayId 居中给一扇默认尺寸的窗。 */
+  bounds?: RectBounds;
+  displayId?: number;
+  /** 首帧皮肤；主进程零色值，只把渲染端算好的 CSS 值透传给窗口。 */
+  theme?: TitleBarTheme;
+}
+
+export interface PopoutStatus {
+  open: boolean;
+  panel: PopoutPanelId | null;
+  bounds: RectBounds | null;
+  displayId: number | null;
+  /** 本次打开是否发生过断屏回笼（bounds 被主进程改写）。 */
+  clamped: boolean;
+  theme: TitleBarTheme | null;
+}
+
+export interface PopoutSyncState {
+  panel: PopoutPanelId;
+  snapshot: JsonObject;
+}
+
+export interface ClampBoundsResult {
+  bounds: RectBounds;
+  /** -1 表示没有任何显示器工作区可用（主进程按安全值返回原 bounds）。 */
+  displayId: number;
+  moved: boolean;
+}
+
+export interface PopoutBridge {
+  open: (options: PopoutOpenOptions) => Promise<PopoutStatus>;
+  close: (panel?: PopoutPanelId) => Promise<PopoutStatus>;
+  getStatus: () => Promise<PopoutStatus>;
+  sync: (state: PopoutSyncState) => Promise<PopoutStatus>;
+  setTheme: (theme: TitleBarTheme) => Promise<PopoutStatus>;
+  onSync: (listener: (state: PopoutSyncState) => void) => () => void;
+  onClosed: (listener: (status: PopoutStatus) => void) => () => void;
+}
+
+export interface LayoutBridge {
+  clampBounds: (bounds: RectBounds) => Promise<ClampBoundsResult>;
+  getDisplays: () => Promise<DisplayInfo[]>;
+}
+
 export interface WbDesktopBridge {
   rpc<M extends WbRpcMethod>(method: M, params?: WbRpcParams<M>): Promise<WbRpcResult<M>>;
   rpc(method: string, params?: JsonValue): Promise<JsonValue>;
@@ -436,6 +534,10 @@ export interface WbDesktopBridge {
   shell: ShellBridge;
   cleanFeed: CleanFeedBridge;
   powerSave: PowerSaveBridge;
+  /** M3: Popout 独立 OS 副窗（三态浮窗的 popout 态）。 */
+  popout: PopoutBridge;
+  /** M3: 断屏坐标回笼的权威计算与显示器清单。 */
+  layout: LayoutBridge;
 }
 
 declare global {

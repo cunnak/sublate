@@ -3,10 +3,14 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 
 import type { CleanFeedOpenOptions, CleanFeedStatus, CleanFeedSyncState } from "../shared/ipc-contract";
+import {
+  clampBoundsToWorkArea,
+  rectsOverlapAtLeast as rectsOverlapAtLeastImpl,
+  WB_MIN_VISIBLE_OVERLAP,
+  type WorkAreaLike,
+} from "./platform/bounds";
 
 export type CleanFeedLog = (level: "info" | "warn" | "error", message: string) => void;
-
-const MIN_VISIBLE = 64;
 
 function clampNumber(value: unknown, fallback: number): number {
   return typeof value === "number" && Number.isFinite(value) ? value : fallback;
@@ -25,10 +29,16 @@ export function normalizeCleanFeedState(input: unknown): CleanFeedSyncState | nu
   };
 }
 
-export function rectsOverlapAtLeast(a: Rectangle, b: Rectangle, minimum = MIN_VISIBLE): boolean {
-  const width = Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x);
-  const height = Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y);
-  return width >= minimum && height >= minimum;
+/**
+ * D6 / M2-6 兼容薄封装：算法本体在 ./platform/bounds（D12 §12.3 单一算法源）。
+ * 对外签名与返回值保持不变，M2 验收脚本与 m2-selftest.cjs 继续按原样调用。
+ */
+export function rectsOverlapAtLeast(
+  a: Rectangle,
+  b: Rectangle,
+  minimum: number = WB_MIN_VISIBLE_OVERLAP,
+): boolean {
+  return rectsOverlapAtLeastImpl(a, b, minimum);
 }
 
 export interface ClampResult {
@@ -37,31 +47,32 @@ export interface ClampResult {
   moved: boolean;
 }
 
+function toWorkArea(display: Display): WorkAreaLike {
+  return {
+    id: display.id,
+    x: display.workArea.x,
+    y: display.workArea.y,
+    width: display.workArea.width,
+    height: display.workArea.height,
+  };
+}
+
 /**
- * D6 / M2-6：恢复坐标前检查与在线显示器 workArea 至少 64×64 交集；
- * 不满足则居中回笼主屏，并把窗口尺寸压进主屏工作区。
+ * D6 / M2-6 兼容薄封装：恢复坐标前检查与在线显示器 workArea 至少 64×64 交集；
+ * 不满足则居中回笼主屏，并把窗口尺寸压进主屏工作区。回笼目标始终是调用方
+ * 传入的 primary —— 即使它不在 displays 列表里（正常路径下必然在里面）。
  */
 export function clampBoundsToDisplays(
   bounds: Rectangle,
   displays: Display[],
   primary: Display,
 ): ClampResult {
-  const visible = displays.find((display) => rectsOverlapAtLeast(bounds, display.workArea));
-  if (visible) {
-    return { bounds, displayId: visible.id, moved: false };
+  const workAreas = displays.map(toWorkArea);
+  if (!workAreas.some((area) => area.id === primary.id)) {
+    workAreas.unshift(toWorkArea(primary));
   }
-  const width = Math.min(Math.max(320, bounds.width), primary.workArea.width);
-  const height = Math.min(Math.max(240, bounds.height), primary.workArea.height);
-  return {
-    bounds: {
-      x: primary.workArea.x + Math.round((primary.workArea.width - width) / 2),
-      y: primary.workArea.y + Math.round((primary.workArea.height - height) / 2),
-      width,
-      height,
-    },
-    displayId: primary.id,
-    moved: true,
-  };
+  const result = clampBoundsToWorkArea(bounds, workAreas, primary.id);
+  return { bounds: result.bounds, displayId: result.displayId, moved: result.moved };
 }
 
 export interface CleanFeedManagerOptions {
