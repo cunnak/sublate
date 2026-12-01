@@ -19,6 +19,10 @@
 
 from __future__ import annotations
 
+import json
+import os
+import tempfile
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -161,3 +165,99 @@ def recover(repo: Any, *, log: Any = None, jobs: int | None = None) -> dict[str,
             log(f"{project.get('title') or pid}：{reason}")
 
     return {"jobs": jobs, "merges": merges, "projects": len(rolled), "rolled": rolled}
+
+
+# --------------------------------------------------------------- 会话草稿恢复
+#
+# 上面那一套是「库里状态自愈」，不依赖任何崩溃前的记忆。这一段正相反：它保存的
+# **就是**崩溃前的现场（活动项目、播放头、未保存的字幕/切片草稿、布局指针），
+# 由前端 2s 防抖 + 最长 10s 定时写进来，正常关窗时清 `dirty`。
+#
+# 落盘位置由调用方给的 `recovery_path` 决定，本模块**不认识任何用户目录**：
+# service 用 `<data_dir>/recovery/session-recovery.json` 拼好传进来，隔离夹具因此
+# 天然落在临时目录里。任何一处硬编码 `~/.video-workbench/` 都会让测试污染真机。
+
+#: 文件名（契约里的固定名字，前端不需要知道目录）。
+SESSION_RECOVERY_NAME = "session-recovery.json"
+
+#: 空信封。`saved_at` 不出现，表示「从来没保存过」，与「保存过但已清空」不同。
+_EMPTY_ENVELOPE: dict[str, Any] = {"dirty": False, "snapshot": None}
+
+
+def session_recovery_path(data_dir: str | Path) -> Path:
+    """`<data_dir>/recovery/session-recovery.json`。"""
+    return Path(data_dir) / "recovery" / SESSION_RECOVERY_NAME
+
+
+def _now_iso() -> str:
+    return datetime.now().astimezone().isoformat(timespec="seconds")
+
+
+def _envelope(raw: Any) -> dict[str, Any]:
+    """把任意读到的 JSON 收成信封形状；形状不对就当空信封（坏文件不该挡住启动）。"""
+    if not isinstance(raw, dict):
+        return dict(_EMPTY_ENVELOPE)
+    snapshot = raw.get("snapshot")
+    out: dict[str, Any] = {
+        "dirty": bool(raw.get("dirty")),
+        "snapshot": snapshot if isinstance(snapshot, dict) else None,
+    }
+    saved_at = raw.get("saved_at")
+    if isinstance(saved_at, str) and saved_at:
+        out["saved_at"] = saved_at
+    return out
+
+
+def read_session_recovery(recovery_path: str | Path) -> dict[str, Any]:
+    """读信封。文件不存在 / 读不出 / 不是 JSON / 形状不对，一律返回空信封且不抛。
+
+    为什么不抛：这条调用在首屏，它一挂整个窗口就起不来；而「没有草稿」本来就是一个
+    合法答案——用户看不到恢复卡，比看到一屏 traceback 强。
+    """
+    path = Path(recovery_path)
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, ValueError):
+        return dict(_EMPTY_ENVELOPE)
+    try:
+        raw = json.loads(text)
+    except ValueError:
+        return dict(_EMPTY_ENVELOPE)
+    return _envelope(raw)
+
+
+def write_session_recovery(
+    recovery_path: str | Path,
+    *,
+    dirty: bool,
+    snapshot: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """原子写信封：同目录 `.tmp` + `os.replace`。
+
+    临时文件必须和目标**同目录**——跨盘 `os.replace` 会退化成复制再删除，
+    中途被杀就又是半截文件，正是这段代码要防的那件事。
+    """
+    path = Path(recovery_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    envelope = {
+        "dirty": bool(dirty),
+        "snapshot": snapshot if isinstance(snapshot, dict) else None,
+        "saved_at": _now_iso(),
+    }
+    fd, tmp = tempfile.mkstemp(prefix=path.name + ".", suffix=".tmp", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
+            json.dump(envelope, handle, ensure_ascii=False)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+    return envelope
+
+
+def clear_session_recovery(recovery_path: str | Path) -> dict[str, Any]:
+    """置 `dirty=False, snapshot=None`。**文件保留**：排查时还要看上次存了什么。"""
+    return write_session_recovery(recovery_path, dirty=False, snapshot=None)

@@ -181,6 +181,8 @@ export interface ExportQueueItem {
   encoder: string;
   error_code: string;
   error_message: string;
+  /** M5 additive（D15 §15.3）：该条目已降级为 CPU 软解（libx264）重跑。 */
+  force_software?: boolean;
 }
 
 export interface FsProbeDropResult {
@@ -219,6 +221,11 @@ export interface WbRpcMethodMap {
   "export.queue.enqueue": { params: { items: JsonObject[] }; result: { queued: string[] } };
   "export.queue.control": { params: { id: string; action: "pause" | "resume" | "cancel" | "up" | "down" | "clear_done" }; result: { ok: true } };
   "export.queue.retry_software": { params: { id: string; apply_all_pending?: boolean }; result: { retried: number } };
+  /** D15-amend-1（2026-12-04）：换输出目录；后端按原条目内部 params/duration/bitrate 重建新任务。 */
+  "export.queue.change_output": {
+    params: { item_id: string; output_path: string };
+    result: { id: string };
+  };
   "fs.probe_drop": { params: { paths: string[] }; result: FsProbeDropResult };
 
   /* M3 (D12 §12.5): pure type entries for RPC methods the Python sidecar already
@@ -282,6 +289,8 @@ export interface WbEventMap {
   "clip.updated": JsonObject;
   "publish.updated": JsonObject;
   "media.proxy.status": MediaProxyStatus;
+  /** M5 additive（D15 §15.2）：导出队列任何状态变更后的完整队列快照。 */
+  "export.queue.updated": ExportQueueItem[];
 }
 
 export type WbEventName = keyof WbEventMap;

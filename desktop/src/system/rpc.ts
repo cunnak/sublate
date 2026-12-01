@@ -2,7 +2,7 @@
  * rpc.ts —— 渲染层对 sidecar RPC 的唯一调用入口。
  * 桥不存在（浏览器直开、旧 preload）时抛 offline 语义错误，由调用方降级。
  */
-import type { WbRpcMethod, WbRpcParams, WbRpcResult } from "../../shared/ipc-contract";
+import type { JsonObject, WbRpcMethod, WbRpcParams, WbRpcResult } from "../../shared/ipc-contract";
 
 export const OFFLINE_CODE = "OFFLINE";
 
@@ -46,3 +46,26 @@ export async function callRawRpc(method: string, params?: unknown): Promise<unkn
   if (!bridge || !bridge.rpc) throw new OfflineError();
   return bridge.rpc(method, params as never) as Promise<unknown>;
 }
+
+/* --------------------------------------------------------- M5 类型化门面 */
+/**
+ * D15 已冻结的 recovery / export.queue 方法优先走类型化门面，避免调用点各自
+ * 猜参数名。未收录进契约的既有方法继续走 callRawRpc。
+ */
+export const recoveryRpc = {
+  get: () => callRpc("workspace.recovery.get"),
+  save: (snapshot: JsonObject) => callRpc("workspace.recovery.save", { dirty: true, snapshot }),
+  clear: () => callRpc("workspace.recovery.clear"),
+} as const;
+
+export const exportQueueRpc = {
+  list: () => callRpc("export.queue.list"),
+  enqueue: (items: JsonObject[]) => callRpc("export.queue.enqueue", { items }),
+  control: (id: string, action: "pause" | "resume" | "cancel" | "up" | "down" | "clear_done") =>
+    callRpc("export.queue.control", { id, action }),
+  retrySoftware: (id: string, applyAllPending = false) =>
+    callRpc("export.queue.retry_software", { id, apply_all_pending: applyAllPending }),
+  /** t17 additive：按原条目 id 重建并换输出路径（params/duration/bitrate 由后端 raw(item_id) 取）。 */
+  changeOutput: (itemId: string, outputPath: string) =>
+    callRawRpc("export.queue.change_output", { item_id: itemId, output_path: outputPath }),
+} as const;

@@ -69,10 +69,12 @@ from video_workbench.core import (
 from video_workbench.core import bili_subs as bili_subs_core
 from video_workbench.core import cover as cover_core
 from video_workbench.core import downloader as downloader_mod
+from video_workbench.core import ffmpeg_errors as ffmpeg_errors_core
 from video_workbench.core import frames as frames_core
 from video_workbench.core import layout as layout_mod
 from video_workbench.core import onboard as onboard_core
 from video_workbench.core import overview as overview_core
+from video_workbench.core import proxy as proxy_core
 from video_workbench.core import publisher as publisher_core
 from video_workbench.core import recovery as recovery_core
 from video_workbench.core import resolver as resolver_mod
@@ -96,7 +98,7 @@ from video_workbench.infra import log as log_mod
 from video_workbench.infra import models as models_mod
 from video_workbench.infra.db import DB_LOCK, open_and_migrate, schema_version
 from video_workbench.infra.db import now_iso as db_now_iso
-from video_workbench.infra.ffmpeg import FFmpeg, subtitle_filter
+from video_workbench.infra.ffmpeg import FFmpeg, detect_encoder, media_timeout, subtitle_filter
 from video_workbench.infra.files import (
     atomic_write_text,
     disk_usage,
@@ -110,7 +112,10 @@ from video_workbench.infra.notecache import NoteCache
 from video_workbench.infra.subtitle_cache import SubtitleCache
 from video_workbench.infra.repo import Repo, RepoClosed, new_id
 from video_workbench.infra.resources import (
+    SOFTWARE_ENCODER,
+    cached_nvidia,
     detect_nvidia_cuda,
+    hardware_summary,
     heavy_concurrency,
     resolve_transcribe_device,
 )
@@ -1014,6 +1019,57 @@ def roles_payload(cfg: WorkbenchConfig) -> dict[str, Any]:
     }
 
 
+class ProjectIdParams(BaseModel):
+    """按项目定位的只读/轻写口（`media.proxy.*`）。
+
+    `project_id` 留默认空串而不是必填：缺参数要走 `VALIDATION` 的中文文案
+    （「缺少 project_id」），而不是 pydantic 的英文字段错误——界面 toast 直接显示后者很难看。
+    """
+
+    project_id: str = ""
+
+
+class ProxyEnsureParams(BaseModel):
+    """`media.proxy.ensure`。`force` 为真时忽略「这个编码不需要代理」的判定，无条件建。"""
+
+    project_id: str = ""
+    force: bool = False
+
+
+class RecoverySaveParams(BaseModel):
+    """`workspace.recovery.save`。`snapshot` 是界面自己的会话状态，后端不解释它的键。"""
+
+    dirty: bool = False
+    snapshot: dict[str, Any] | None = None
+
+
+class ExportEnqueueParams(BaseModel):
+    """`export.queue.enqueue`。逐条校验放在方法里，为了报出「第 N 条缺什么」。"""
+
+    items: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class ExportControlParams(BaseModel):
+    """`export.queue.control`。`id` 在 `clear_done` 时可以不填（它清全部已完成）。"""
+
+    id: str = ""
+    action: str = ""
+
+
+class ExportRetrySoftwareParams(BaseModel):
+    """`export.queue.retry_software`。`apply_all_pending`为真时按批扫全部失败项。"""
+
+    id: str = ""
+    apply_all_pending: bool = False
+
+
+class ExportChangeOutputParams(BaseModel):
+    """`export.queue.change_output`。换输出目录时由后端复用原条目的内部执行字段。"""
+
+    item_id: str = ""
+    output_path: str = ""
+
+
 class WorkbenchService:
     def __init__(
         self,
@@ -1212,6 +1268,27 @@ class WorkbenchService:
         # 交付：写草稿/OTIO 是磁盘活，降级包可能拷几百 MB，串行更稳
         self.jobs.register("clip.deliver", self._clip_deliver_job, limit=1)
 
+        # ---- M5 专业剪辑核心：代理构建 + 导出队列
+        # 编码器探测结论进程内缓存一次：底栏硬件条、代理构建、导出队列共用同一个结论，
+        # 不能让「刷新底栏」每次都去跑一遍 ffmpeg -encoders（实测冷启动 300ms 起）。
+        self._active_encoder = ""
+        # ffprobe 结论按 (mtime, size) 失效：代理判定、底栏、导出预检都要读它，
+        # 同一部片被反复问不该反复解码。
+        self._media_cache: dict[str, tuple[tuple[int, int], Any]] = {}
+        self._proxy = proxy_core.ProxyManager(
+            self.cfg.cache_root,
+            events=self.events,
+            logger=self.logger.info,
+        )
+        # 导出队列是**独立的有序队列**（D9 §3）：它只管状态机，执行交给 JobManager 的
+        # heavy 池——这样「重排优先级」才有意义，也不会绕过全局重任务互斥。
+        self._export_queue = exporter.ExportQueue(
+            launch=self._launch_export_item,
+            on_change=self._broadcast_export_queue,
+        )
+        self.jobs.register("media.proxy", self._proxy_job, limit=1, pool="heavy")
+        self.jobs.register("export.queue.item", self._export_item_job, limit=1, pool="heavy")
+
         # 自定义处理模式的流水线编排。它只借 jobs/repo/events，不持有自己的队列：
         # 任务终态仍由 JobManager 唯一说了算，这里只负责「按顺序把它们串起来」。
         self.pipelines = task_modes_mod.PipelineCoordinator(self)
@@ -1376,11 +1453,448 @@ class WorkbenchService:
         r.add("app.log_tail", self.app_log_tail, LogTailParams)
         r.add("fs.pick", self.fs_pick, _PickParams)
         r.add("fs.media", self.fs_media)
+        # ---- M5 专业剪辑核心（D15 §15.1 冻结的 11 条，签名零改动）
+        r.add("system.hardware.summary", self.system_hardware_summary)
+        r.add("media.proxy.status", self.media_proxy_status, ProjectIdParams)
+        r.add("media.proxy.ensure", self.media_proxy_ensure, ProxyEnsureParams)
+        r.add("media.proxy.clear", self.media_proxy_clear, ProjectIdParams)
+        r.add("workspace.recovery.get", self.workspace_recovery_get)
+        r.add("workspace.recovery.save", self.workspace_recovery_save, RecoverySaveParams)
+        r.add("workspace.recovery.clear", self.workspace_recovery_clear)
+        r.add("export.queue.list", self.export_queue_list)
+        r.add("export.queue.enqueue", self.export_queue_enqueue, ExportEnqueueParams)
+        r.add("export.queue.control", self.export_queue_control, ExportControlParams)
+        r.add(
+            "export.queue.retry_software",
+            self.export_queue_retry_software,
+            ExportRetrySoftwareParams,
+        )
+        # D15-amend-1：第三条 additive RPC，保留原 11 条 + 前两条 additive 的历史语义。
+        r.add(
+            "export.queue.change_output",
+            self.export_queue_change_output,
+            ExportChangeOutputParams,
+        )
 
     def dispatch(
         self, method: str, params: Any = None, request_id: str | None = None
     ) -> dict[str, Any]:
         return self.router.dispatch(method, params, request_id)
+
+    # ------------------------------------------------------- M5 专业剪辑核心
+    #
+    # D15 冻结的 11 条 RPC 的实现层。三条纪律写在这里，后面每个方法都按它走：
+    #
+    # 1. **代理只服务预览**：ProxyManager 的 source_path 与 proxy_path 是两个格子，
+    #    mark_ready 会在写状态前拒绝两者相同；导出/切片仍然走既有母版路径。
+    # 2. **落盘路径全部从当前 service 的 config 解析**：恢复快照落
+    #    `<db_path 所在目录>/recovery/session-recovery.json`（D15 §15.5 的 data_dir），
+    #    代理落 `<cache_root>/proxies/`。隔离夹具因此天然不碰用户真实目录。
+    # 3. **事件是快照式**：export.queue.updated 每次广播完整队列；media.proxy.status
+    #    直接复用 ProxyManager 的五态广播，不在这里另造一份状态。
+
+    def _data_dir(self) -> Path:
+        """service 的数据目录：数据库文件所在目录（D15 §15.5 的 data_dir）。"""
+        return Path(self.cfg.db_path).parent
+
+    def _recovery_file(self) -> Path:
+        return recovery_core.session_recovery_path(self._data_dir())
+
+    def _encoder_name(self) -> str:
+        """编码器探测结论的进程内缓存。
+
+        底栏、代理构建、导出队列共用同一结论。`detect_encoder` 自己按 ffmpeg
+        路径缓存，这里再存一层是为了让 service 的生命周期内不再走属性探测；
+        没有 ffmpeg 时按软编算，绝不抛错（底栏是首屏的一部分）。
+        """
+        if not self._active_encoder:
+            binary = self._ffmpeg.ffmpeg
+            self._active_encoder = detect_encoder(binary) if binary else SOFTWARE_ENCODER
+        return self._active_encoder
+
+    def _media_info(self, path: str) -> Any:
+        """按 (mtime, size) 缓存的 ffprobe 结果；文件没变就不重复解码。"""
+        stat = os.stat(path)
+        key = (int(stat.st_mtime_ns), int(stat.st_size))
+        cached = self._media_cache.get(path)
+        if cached is not None and cached[0] == key:
+            return cached[1]
+        info = probe_file(path)
+        self._media_cache[path] = (key, info)
+        return info
+
+    # -------------------------------------------------- system.hardware.summary
+
+    def system_hardware_summary(self) -> dict[str, Any]:
+        """底栏硬件状态条：只读、幂等、不跑慢探测（D15 §15.5）。"""
+        return hardware_summary(
+            self.cfg.media_root,
+            encoder=self._encoder_name(),
+            nvidia=cached_nvidia(),
+        )
+
+    # -------------------------------------------------- media.proxy.*
+
+    def media_proxy_status(self, project_id: str = "") -> dict[str, Any]:
+        """代理状态六字段（MediaProxyStatus 逐字）。"""
+        pid = str(project_id or "").strip()
+        if not pid:
+            raise WBError("VALIDATION", "缺少 project_id")
+        payload = self._proxy.status(pid)
+        if payload["status"] != "none":
+            return payload
+        # 状态表只活在内存里：重启后按「产物在不在」重新判成 ready。
+        # 这一条只做只读探测，不广播、不写状态。
+        source = self._source_file_or_empty(pid)
+        if not source or not Path(source).is_file():
+            return payload
+        try:
+            info = self._media_info(source)
+        except (WBError, OSError):
+            return payload
+        dest = proxy_core.proxy_output_path(self.cfg.cache_root, pid, source)
+        if dest.is_file() and dest.stat().st_size > 0:
+            payload = dict(payload)
+            payload["status"] = "ready"
+            payload["progress"] = 100
+            payload["proxy_path"] = str(dest)
+        payload["codec"] = str(getattr(info, "vcodec", "") or "")
+        return payload
+
+    def media_proxy_ensure(self, project_id: str = "", force: bool = False) -> dict[str, Any]:
+        """提交后台代理任务；重复调用幂等（building/ready 返回既有 job_id）。"""
+        pid = str(project_id or "").strip()
+        if not pid:
+            raise WBError("VALIDATION", "缺少 project_id")
+        if self.repo.project_get(pid) is None:
+            raise WBError("NOT_FOUND", "项目不存在", pid)
+        current = self._proxy.status(pid)
+        if current["status"] in {"queued", "building"}:
+            return {"job_id": self._proxy.job_id(pid)}
+        if current["status"] == "ready" and current.get("proxy_path"):
+            if Path(str(current["proxy_path"])).is_file():
+                return {"job_id": self._proxy.job_id(pid)}
+        source = self._source_file_or_empty(pid)
+        if not source or not Path(source).is_file():
+            raise WBError("CONFLICT", "这个项目还没有源视频，无法生成代理")
+        info = self._media_info(source)
+        codec = str(getattr(info, "vcodec", "") or "")
+        dest = proxy_core.proxy_output_path(self.cfg.cache_root, pid, source)
+        if dest.is_file() and dest.stat().st_size > 0:
+            self._proxy.mark_ready(pid, proxy_path=dest, codec=codec)
+            return {"job_id": self._proxy.job_id(pid)}
+        need, _reason = proxy_core.needs_proxy(
+            codec,
+            Path(source).suffix,
+            pix_fmt=str(getattr(info, "pix_fmt", "") or ""),
+            force_always=bool(force),
+        )
+        if not need:
+            return {"job_id": ""}
+        job = self.jobs.submit(
+            "media.proxy",
+            pid,
+            {
+                "project_id": pid,
+                "source": source,
+                "dest": str(dest),
+                "codec": codec,
+                "width": int(getattr(info, "width", 0) or 0),
+                "height": int(getattr(info, "height", 0) or 0),
+                "duration_ms": int(getattr(info, "duration_ms", 0) or 0),
+            },
+        )
+        job_id = str(job.get("id") or "")
+        self._proxy.mark_queued(
+            pid,
+            job_id=job_id,
+            codec=codec,
+            proxy_path=str(dest),
+            source_path=source,
+        )
+        return {"job_id": job_id}
+
+    def media_proxy_clear(self, project_id: str = "") -> dict[str, Any]:
+        """清 `<cache_root>/proxies/` 下产物；绝不碰源文件。"""
+        pid = str(project_id or "").strip()
+        if not pid:
+            raise WBError("VALIDATION", "缺少 project_id")
+        return self._proxy.clear(pid)
+
+    def _proxy_job(self, ctx: JobContext, payload: dict[str, Any]) -> dict[str, Any]:
+        """后台代理构建：低优先级 + heavy 池（注册在 __init__ 的 jobs.register）。"""
+        pid = str(payload.get("project_id") or ctx.project_id or "")
+        source = str(payload.get("source") or "")
+        dest = Path(str(payload.get("dest") or ""))
+        codec = str(payload.get("codec") or "")
+        if not source or not Path(source).is_file():
+            self._proxy.mark_error(pid, reason="源视频文件不在了", codec=codec)
+            raise WBError("NOT_FOUND", "源视频文件不在了", source)
+        if not str(dest):
+            self._proxy.mark_error(pid, reason="代理输出路径为空", codec=codec)
+            raise WBError("VALIDATION", "代理输出路径为空")
+        self._proxy.mark_building(pid)
+        encoder = self._encoder_name()
+        duration_ms = int(payload.get("duration_ms") or 0)
+        last = {"progress": -1}
+
+        def report(progress: int) -> None:
+            if progress >= 99 or progress - last["progress"] >= 2:
+                last["progress"] = progress
+                self._proxy.mark_progress(pid, progress)
+            ctx.progress(0.02 + max(0, min(99, progress)) / 100.0 * 0.9)
+
+        try:
+            result = proxy_core.run_proxy(
+                run=self._ffmpeg.run,
+                source=source,
+                dest=dest,
+                ffmpeg_bin=self._ffmpeg.ffmpeg or "ffmpeg",
+                encoder=encoder,
+                width=int(payload.get("width") or 0),
+                height=int(payload.get("height") or 0),
+                duration_ms=duration_ms,
+                on_progress=report,
+                on_log=ctx.log,
+                should_cancel=ctx.should_cancel,
+                on_proc=ctx.register_process,
+                timeout=media_timeout(duration_ms / 1000.0),
+            )
+        except Exception as exc:  # noqa: BLE001 - 归因后再抛，失败态必须落到状态表
+            found = ffmpeg_errors_core.diagnose_error(exc, encoder=encoder)
+            self._proxy.mark_error(pid, reason=f"{found.code}：{found.human_reason}", codec=codec)
+            raise
+        ctx.progress(0.96, "校验代理")
+        if not dest.is_file() or dest.stat().st_size <= 0:
+            self._proxy.mark_error(pid, reason="代理文件没有生成成功", codec=codec)
+            raise WBError("PROCESS_FAILED", "代理文件没有生成成功", str(dest))
+        try:
+            info = self._ffmpeg.probe(dest)
+        except Exception as exc:  # noqa: BLE001 - 与编码失败同一条归因出口
+            found = ffmpeg_errors_core.diagnose_error(exc, encoder=encoder)
+            self._proxy.mark_error(pid, reason=f"{found.code}：{found.human_reason}", codec=codec)
+            raise
+        self._proxy.mark_ready(pid, proxy_path=dest, codec=str(info.vcodec or codec))
+        ctx.progress(1.0, "代理就绪")
+        return {
+            "proxy_path": str(dest),
+            "encoder": result.get("encoder"),
+            "fallback": bool(result.get("fallback")),
+            "codec": str(info.vcodec or codec),
+        }
+
+    # -------------------------------------------------- workspace.recovery.*
+
+    def workspace_recovery_get(self) -> dict[str, Any]:
+        return recovery_core.read_session_recovery(self._recovery_file())
+
+    def workspace_recovery_save(
+        self, dirty: bool = False, snapshot: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
+        recovery_core.write_session_recovery(
+            self._recovery_file(), dirty=bool(dirty), snapshot=snapshot
+        )
+        return {"saved": True}
+
+    def workspace_recovery_clear(self) -> dict[str, Any]:
+        recovery_core.clear_session_recovery(self._recovery_file())
+        return {"cleared": True}
+
+    # -------------------------------------------------- export.queue.*
+
+    def export_queue_list(self) -> list[dict[str, Any]]:
+        return self._export_queue.items()
+
+    def export_queue_enqueue(self, items: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+        """整批校验后入队；缺字段整批拒绝，磁盘不足的条目单独落 failed。"""
+        rows = list(items or [])
+        if not rows:
+            raise WBError("VALIDATION", "入队清单为空")
+        problems: list[str] = []
+        for index, row in enumerate(rows, start=1):
+            if not isinstance(row, dict):
+                problems.append(f"第 {index} 条不是对象")
+                continue
+            for key in ("project_id", "title", "output_path"):
+                if not str(row.get(key) or "").strip():
+                    problems.append(f"第 {index} 条缺少 {key}")
+        if problems:
+            raise WBError("VALIDATION", "导出队列参数不合法", "；".join(problems))
+        encoder = self._encoder_name()
+        queued: list[str] = []
+        for row in rows:
+            duration_sec = float(row.get("duration_sec") or 0)
+            bitrate_bps = row.get("bitrate_bps")
+            estimated = exporter.estimate_output_bytes(duration_sec, bitrate_bps)
+            ok, free, _shortfall = exporter.check_disk_headroom(str(row["output_path"]), estimated)
+            if not ok:
+                diagnosis = ffmpeg_errors_core.disk_full_diagnosis(
+                    free, int(estimated * exporter.DISK_HEADROOM_FACTOR)
+                )
+                self._export_queue.add(
+                    project_id=str(row["project_id"]),
+                    title=str(row["title"]),
+                    output_path=str(row["output_path"]),
+                    estimated_bytes=estimated,
+                    encoder=encoder,
+                    status="failed",
+                    error_code=diagnosis.code,
+                    error_message=diagnosis.human_reason,
+                    params=dict(row.get("params") or {}),
+                    duration_sec=duration_sec,
+                    bitrate_bps=bitrate_bps,
+                )
+                continue
+            added = self._export_queue.add(
+                project_id=str(row["project_id"]),
+                title=str(row["title"]),
+                output_path=str(row["output_path"]),
+                estimated_bytes=estimated,
+                encoder=encoder,
+                params=dict(row.get("params") or {}),
+                duration_sec=duration_sec,
+                bitrate_bps=bitrate_bps,
+            )
+            queued.append(str(added.get("id") or ""))
+        if queued:
+            self._export_queue.pump()
+        return {"queued": queued}
+
+    def export_queue_control(self, id: str = "", action: str = "") -> dict[str, Any]:
+        name = str(action or "").strip()
+        if name not in exporter.QUEUE_ACTIONS:
+            raise WBError("VALIDATION", f"未知队列操作：{action}")
+        try:
+            self._export_queue.control(str(id or ""), name)
+        except ValueError as exc:
+            raise WBError("VALIDATION", str(exc)) from exc
+        if name == "resume":
+            self._export_queue.pump()
+        return {"ok": True}
+
+    def export_queue_retry_software(
+        self, id: str = "", apply_all_pending: bool = False
+    ) -> dict[str, Any]:
+        retried = self._export_queue.retry_software(
+            str(id or ""), apply_all_pending=bool(apply_all_pending)
+        )
+        if retried:
+            self._export_queue.pump()
+        return {"retried": retried}
+
+    def export_queue_change_output(
+        self, item_id: str = "", output_path: str = ""
+    ) -> dict[str, Any]:
+        """D15-amend-1：按原条目内部 params/duration/bitrate 重建一条新任务。"""
+        target = str(output_path or "").strip()
+        if not target:
+            raise WBError("VALIDATION", "输出路径不能为空")
+        source = self._export_queue.raw(str(item_id or ""))
+        if source is None:
+            raise WBError("NOT_FOUND", "导出队列条目不存在", str(item_id))
+        was_running = str(source.get("status") or "") == "running"
+        changed = self._export_queue.change_output(str(item_id or ""), target)
+        if changed is None:
+            raise WBError("NOT_FOUND", "导出队列条目不存在", str(item_id))
+        # running 条目只在后端异步收尾，不在这里并发启动新条目；其 finally
+        # 会再次 pump，把新条目接上。其余情况立即尝试启动。
+        if not was_running:
+            self._export_queue.pump()
+        return {"id": str(changed.get("id") or "")}
+
+    def _broadcast_export_queue(self, items: list[dict[str, Any]]) -> None:
+        """D15 §15.2：任何状态变更后广播完整队列快照。"""
+        self.events.emit_now("export.queue.updated", items)
+
+    def _launch_export_item(self, item: dict[str, Any]) -> dict[str, Any]:
+        """队列泵的 launch 口：把条目交给 JobManager 的 heavy 池。"""
+        item_id = str(item.get("id") or "")
+        raw = self._export_queue.raw(item_id) or {}
+        payload = {
+            "item_id": item_id,
+            "project_id": str(item.get("project_id") or ""),
+            "title": str(item.get("title") or ""),
+            "output_path": str(item.get("output_path") or ""),
+            "force_software": bool(item.get("force_software")),
+            "params": dict(raw.get("params") or {}),
+        }
+        return self.jobs.submit("export.queue.item", payload["project_id"], payload)
+
+    def _export_item_job(self, ctx: JobContext, payload: dict[str, Any]) -> dict[str, Any]:
+        """执行一条导出队列条目。失败按 ffmpeg_errors 归因后落到条目上。"""
+        item_id = str(payload.get("item_id") or "")
+        output = str(payload.get("output_path") or "")
+        params = dict(payload.get("params") or {})
+        force = bool(payload.get("force_software"))
+        if self._export_queue.raw(item_id) is None:
+            return {"skipped": True, "reason": "队列条目已不存在"}
+        encoder = self._encoder_name()
+        try:
+            args = params.get("args")
+            if not args:
+                source = str(params.get("source") or "")
+                if not source or not Path(source).is_file():
+                    raise WBError("NOT_FOUND", "导出源文件不在了", source)
+                args = exporter.build_args(
+                    self._ffmpeg.ffmpeg or "ffmpeg",
+                    src=source,
+                    dest=output,
+                    start_ms=int(params.get("start_ms") or 0),
+                    end_ms=int(params.get("end_ms") or 0),
+                    mode=str(params.get("mode") or "precise"),
+                    subtitle=str(params.get("subtitle") or ""),
+                    subtitle_mode=str(params.get("subtitle_mode") or "none"),
+                    aspect=str(params.get("aspect") or "16x9"),
+                    encoder=encoder,
+                    force_software=force or bool(params.get("force_software")),
+                )
+            if not isinstance(args, list) or not args:
+                raise WBError("VALIDATION", "导出参数不合法：args 必须是非空字符串数组")
+            duration_ms = int(params.get("duration_ms") or 0)
+            on_progress = None
+            if duration_ms > 0:
+                on_progress = _make_ffmpeg_progress(
+                    ctx, total_ms=duration_ms, start=0.02, end=0.95, stage="导出"
+                )
+            ctx.progress(0.02, "开始导出")
+            self._ffmpeg.run(
+                [str(token) for token in args],
+                timeout=media_timeout(duration_ms / 1000.0),
+                on_progress=on_progress,
+                should_cancel=ctx.should_cancel,
+                on_proc=ctx.register_process,
+            )
+            size = Path(output).stat().st_size if Path(output).is_file() else 0
+            if size <= 0:
+                raise WBError("PROCESS_FAILED", "导出文件没有生成成功", output)
+            self._export_queue.update(
+                item_id,
+                status="done",
+                progress=100,
+                encoder=encoder,
+                error_code="",
+                error_message="",
+            )
+            ctx.progress(1.0, "完成")
+            return {"path": output, "bytes": size}
+        except Exception as exc:  # noqa: BLE001 - 归因后落 failed 再抛给任务系统
+            found = ffmpeg_errors_core.diagnose_error(exc, encoder=encoder)
+            code, reason = found.code, found.human_reason
+            if isinstance(exc, WBError) and exc.code in {"NOT_FOUND", "VALIDATION", "CANCELED"}:
+                # 这些不是 ffmpeg 的归因范围，保留原始业务码，界面才能说清是
+                # 「源文件不在了」而不是笼统的「FFmpeg 执行失败」。
+                code, reason = exc.code, exc.message
+            self._export_queue.update(
+                item_id,
+                status="failed",
+                progress=0,
+                encoder=encoder,
+                error_code=code,
+                error_message=reason,
+            )
+            raise
+        finally:
+            self._export_queue.pump()
 
     # ------------------------------------------------------- 信息
 

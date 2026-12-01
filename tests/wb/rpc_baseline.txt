@@ -39,8 +39,14 @@ download.backends
 download.resolve
 download.retry_failed
 download.start
+export.queue.change_output
+export.queue.control
+export.queue.enqueue
+export.queue.list
+export.queue.retry_software
 fs.media
 fs.pick
+fs.probe_drop
 fs.reveal
 glossary.export_csv
 glossary.get
@@ -60,6 +66,9 @@ library.get
 library.list
 llm.models
 llm.test
+media.proxy.clear
+media.proxy.ensure
+media.proxy.status
 merge.list
 merge.preflight
 merge.reveal_output
@@ -118,6 +127,7 @@ summary.restore
 summary.roles
 summary.start
 summary.versions
+system.hardware.summary
 task_mode.cancel_merge
 task_mode.confirm_merge
 task_mode.delete
@@ -133,3 +143,6 @@ transcribe.model.download
 transcribe.model.remove
 transcribe.models
 transcribe.start
+workspace.recovery.clear
+workspace.recovery.get
+workspace.recovery.save

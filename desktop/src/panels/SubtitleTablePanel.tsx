@@ -1,26 +1,23 @@
 /**
  * SubtitleTablePanel.tsx —— 字幕逐行表（M4-4 第 2 类上下文的真实挂载点）。
  * ---------------------------------------------------------------------------
- * 三件事：
- *   1. 真实读 `subtitle.get`（按当前激活项目），有字幕就列出来，没有就给空态；
- *   2. 行的点击语义走 `subtitle-selection.ts`（普通 / Ctrl 切换 / Shift 连选）；
- *   3. 右键挂 `ContextMenu`，菜单由 `subtitle-menu.ts` 构建——批量时顶部显示
- *      「已选 N 行」，可用性按选中集合现算。
- *
- * 只在需要时调后端：AG 优化走 `subtitle.optimize`，分割走 `subtitle.split`。
- * 本轮不做本地乐观更新（M5 的历史栈会接管撤销语义），成功后重拉一次列表。
+ * M5-3 在 M4 的读/选/右键菜单基础上补齐：
+ *   - 真实 subtitle.get 参数与 segments 形状（project_id + start_ms/end_ms）；
+ *   - subtitle.op 的编辑动作（split/merge/insert/delete/toggle key）；
+ *   - 每个编辑动作成功且内容确实变化后，记录一条可撤销的 Command Pattern 快照；
+ *   - 历史栈 undo/redo 通过 subtitle.save 整份恢复后，由 wb:subtitle:changed 事件重新拉取。
  */
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { AlertTriangle, Captions, Check } from "lucide-react";
 
-import { t } from "../i18n";
+import { t, type I18nKey } from "../i18n";
 import { resolveUnknownError } from "../i18n/error-message";
 import { Icon } from "../components/ui/Icon";
 import { ContextMenu } from "../components/ui/ContextMenu";
 import { DropZone } from "../components/DropZone";
 import { callRawRpc, hasDesktopBridge } from "../system/rpc";
 import { useActiveProject } from "../workspace/active-project";
-import { buildSubtitleMenu, splitPointOf, type SubtitleMenuRow } from "./subtitle-menu";
+import { buildSubtitleMenu, insertSpanFor, splitPointOf, type SubtitleMenuRow } from "./subtitle-menu";
 import {
   applySelection,
   emptySelection,
@@ -29,15 +26,21 @@ import {
   type SelectionState,
 } from "./subtitle-selection";
 import { useMenuFeedback } from "./use-menu-feedback";
+import { recordSubtitleSnapshotCommand } from "../history/store";
+import { publishSubtitleDraft } from "../recovery/draft-registry";
 
-/** 后端字幕段的一个可渲染形状（`subtitle.get` 的 items）。 */
+/** 后端字幕段的一个可渲染形状（subtitle.get 的 segments）。 */
 interface RawSegment {
   id?: unknown;
   start?: unknown;
   end?: unknown;
+  start_ms?: unknown;
+  end_ms?: unknown;
   text?: unknown;
   key?: unknown;
 }
+
+type RawSubtitleRow = Record<string, unknown>;
 
 function toNumber(value: unknown): number {
   if (typeof value === "number" && Number.isFinite(value)) return value;
@@ -48,24 +51,44 @@ function toNumber(value: unknown): number {
   return 0;
 }
 
-/** `subtitle.get` 的返回形状在不同版本里是 `{items}` 或裸数组，两种都认。 */
+function rawItems(raw: unknown): RawSegment[] {
+  if (Array.isArray(raw)) return raw as RawSegment[];
+  const record = raw as { segments?: unknown; items?: unknown } | null;
+  if (Array.isArray(record?.segments)) return record.segments as RawSegment[];
+  if (Array.isArray(record?.items)) return record.items as RawSegment[];
+  return [];
+}
+
+/** 原始段数组保留 start_ms/end_ms/words/key 等全部字段，供撤销快照整份回放。 */
+export function extractSubtitleSegments(raw: unknown): RawSubtitleRow[] {
+  return rawItems(raw)
+    .filter((item): item is RawSubtitleRow => Boolean(item) && typeof item === "object")
+    .map((item) => ({ ...item }));
+}
+
+function segmentStart(item: RawSegment): number {
+  if (item.start_ms !== undefined && item.start_ms !== null) return toNumber(item.start_ms) / 1000;
+  return toNumber(item.start);
+}
+
+function segmentEnd(item: RawSegment): number {
+  if (item.end_ms !== undefined && item.end_ms !== null) return toNumber(item.end_ms) / 1000;
+  return toNumber(item.end);
+}
+
+/** subtitle.get 的 segments（M5）与旧版 items 两种形状都认。 */
 export function normalizeSegments(raw: unknown): SubtitleMenuRow[] {
-  const items: RawSegment[] = Array.isArray(raw)
-    ? (raw as RawSegment[])
-    : Array.isArray((raw as { items?: unknown })?.items)
-      ? ((raw as { items: RawSegment[] }).items ?? [])
-      : [];
-  return items.map((item, index) => ({
+  return rawItems(raw).map((item, index) => ({
     id: String(item.id ?? "seg-" + index),
     index,
-    start: toNumber(item.start),
-    end: toNumber(item.end),
+    start: segmentStart(item),
+    end: segmentEnd(item),
     text: typeof item.text === "string" ? item.text : "",
     keyMarked: Boolean(item.key),
   }));
 }
 
-/** 毫秒 → `MM:SS.mmm`（表格里显示时间码，不引第三方）。 */
+/** 毫秒 → MM:SS.mmm（表格里显示时间码，不引第三方）。 */
 export function formatTimecode(seconds: number): string {
   const total = Math.max(0, Number.isFinite(seconds) ? seconds : 0);
   const minutes = Math.floor(total / 60);
@@ -76,6 +99,21 @@ export function formatTimecode(seconds: number): string {
   return pad(minutes, 2) + ":" + pad(secs, 2) + "." + pad(millis, 3);
 }
 
+function rowsEqual(before: readonly SubtitleMenuRow[], after: readonly SubtitleMenuRow[]): boolean {
+  if (before.length !== after.length) return false;
+  return before.every((row, index) => {
+    const next = after[index];
+    return (
+      next !== undefined &&
+      row.id === next.id &&
+      row.start === next.start &&
+      row.end === next.end &&
+      row.text === next.text &&
+      Boolean(row.keyMarked) === Boolean(next.keyMarked)
+    );
+  });
+}
+
 export function SubtitleTablePanel(): ReactNode {
   const { project, offline, error: projectError } = useActiveProject();
   const feedback = useMenuFeedback();
@@ -83,22 +121,34 @@ export function SubtitleTablePanel(): ReactNode {
   const [selection, setSelection] = useState<SelectionState>(emptySelection);
   const [loading, setLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
+  const rawRef = useRef<RawSubtitleRow[]>([]);
+  const loadFailedRef = useRef<boolean>(false);
 
   const projectId = project?.id ?? "";
 
-  const load = useCallback(async (): Promise<void> => {
+  const load = useCallback(async (): Promise<SubtitleMenuRow[]> => {
+    loadFailedRef.current = false;
     if (!projectId || !hasDesktopBridge()) {
       setRows([]);
-      return;
+      rawRef.current = [];
+      return [];
     }
     setLoading(true);
     try {
-      const result = await callRawRpc("subtitle.get", { id: projectId });
-      setRows(normalizeSegments(result));
+      const result = await callRawRpc("subtitle.get", { project_id: projectId });
+      const raw = extractSubtitleSegments(result);
+      const next = normalizeSegments(raw);
+      rawRef.current = raw;
+      setRows(next);
+      publishSubtitleDraft(projectId, next.length);
       setError(null);
+      return next;
     } catch (caught) {
+      loadFailedRef.current = true;
       setRows([]);
+      rawRef.current = [];
       setError(resolveUnknownError(caught));
+      return [];
     } finally {
       setLoading(false);
     }
@@ -109,9 +159,16 @@ export function SubtitleTablePanel(): ReactNode {
   }, [load]);
 
   useEffect(() => {
-    // 换项目即清选择：否则会把上一个项目的行 id 带进新项目的批量操作。
     setSelection(emptySelection());
   }, [projectId]);
+
+  useEffect(() => {
+    const onSubtitleChanged = (): void => {
+      void load();
+    };
+    window.addEventListener("wb:subtitle:changed", onSubtitleChanged);
+    return () => window.removeEventListener("wb:subtitle:changed", onSubtitleChanged);
+  }, [load]);
 
   const rowIds = useMemo(() => rows.map((row) => row.id), [rows]);
 
@@ -124,30 +181,128 @@ export function SubtitleTablePanel(): ReactNode {
     setSelection((current) => applySelection(current, rowIds, rowId, gesture));
   };
 
-  // 右键前先收敛选择，菜单里的"已选 N 行"与批量作用范围才与用户预期一致。
   const prepareContext = (rowId: string): void => {
     const next = selectionForContextMenu(selection, rowId);
     if (next.selection !== selection) setSelection(next.selection);
   };
 
+  const executeOp = async (
+    payload: Record<string, unknown>,
+    labelKey: I18nKey,
+    summaryKey?: I18nKey,
+  ): Promise<void> => {
+    if (!projectId) return;
+    const beforeRows = rows;
+    const beforeRaw = rawRef.current.map((row) => ({ ...row }));
+    try {
+      await callRawRpc("subtitle.op", { project_id: projectId, ...payload });
+      const afterRows = await load();
+      if (loadFailedRef.current || rowsEqual(beforeRows, afterRows)) return;
+      const afterRaw = rawRef.current.map((row) => ({ ...row }));
+      const summary = summaryKey
+        ? t(summaryKey, { before: beforeRaw.length, after: afterRaw.length })
+        : undefined;
+      recordSubtitleSnapshotCommand({
+        projectId,
+        label: t(labelKey),
+        summary,
+        before: beforeRaw,
+        after: afterRaw,
+      });
+    } catch (caught: unknown) {
+      feedback.reportText(resolveUnknownError(caught), "danger");
+    }
+  };
+
   const onSplit = (rowId: string): void => {
     const row = rows.find((item) => item.id === rowId);
-    if (!row || !projectId) return;
-    void callRawRpc("subtitle.split", { id: projectId, at: splitPointOf(row) })
-      .then(() => load())
-      .catch((caught: unknown) => feedback.reportText(resolveUnknownError(caught), "danger"));
+    if (!row) return;
+    void executeOp(
+      { op: "split", segment_id: rowId, at_ms: Math.max(0, Math.round(splitPointOf(row) * 1000)) },
+      "subtitle.history.split",
+      "subtitle.history.summary",
+    );
   };
 
   const onOptimize = (ids: string[]): void => {
     if (!projectId || !ids.length) return;
-    void Promise.allSettled(ids.map((id) => callRawRpc("subtitle.optimize", { id: projectId, seg_id: id })))
-      .then((results) => {
+    const beforeRows = rows;
+    const beforeRaw = rawRef.current.map((row) => ({ ...row }));
+    void Promise.allSettled(ids.map((id) => callRawRpc("subtitle.optimize", { project_id: projectId, seg_id: id })))
+      .then(async (results) => {
         const failed = results.filter((item) => item.status === "rejected").length;
-        if (failed) feedback.reportText(resolveUnknownError((results.find((item) => item.status === "rejected") as PromiseRejectedResult | undefined)?.reason), "danger");
-        else feedback.reportText(t("menu.action.unavailable"), "ok");
-        return load();
+        if (failed) {
+          const first = results.find((item) => item.status === "rejected") as PromiseRejectedResult | undefined;
+          feedback.reportText(resolveUnknownError(first?.reason), "danger");
+        }
+        const afterRows = await load();
+        if (loadFailedRef.current || rowsEqual(beforeRows, afterRows)) return;
+        const afterRaw = rawRef.current.map((row) => ({ ...row }));
+        recordSubtitleSnapshotCommand({
+          projectId,
+          label: t("subtitle.history.optimize"),
+          summary: t("subtitle.history.summary", { before: beforeRaw.length, after: afterRaw.length }),
+          before: beforeRaw,
+          after: afterRaw,
+        });
       })
       .catch((caught: unknown) => feedback.reportText(resolveUnknownError(caught), "danger"));
+  };
+
+  const onToggleKey = (ids: string[], next: boolean): void => {
+    if (!projectId || !ids.length) return;
+    const beforeRows = rows;
+    const beforeRaw = rawRef.current.map((row) => ({ ...row }));
+    const afterRaw = beforeRaw.map((row) =>
+      ids.includes(String(row.id ?? "")) ? { ...row, key: next } : row,
+    );
+    void callRawRpc("subtitle.save", { project_id: projectId, segments: afterRaw })
+      .then(async () => {
+        const afterRows = await load();
+        if (loadFailedRef.current || rowsEqual(beforeRows, afterRows)) return;
+        recordSubtitleSnapshotCommand({
+          projectId,
+          label: t("subtitle.history.toggleKey"),
+          summary: t("subtitle.history.summary", { before: beforeRaw.length, after: afterRows.length }),
+          before: beforeRaw,
+          after: afterRaw,
+        });
+      })
+      .catch((caught: unknown) => feedback.reportText(resolveUnknownError(caught), "danger"));
+  };
+
+  const onMergeNext = (ids: string[]): void => {
+    void executeOp(
+      { op: "merge", segment_ids: ids },
+      "subtitle.history.merge",
+      "subtitle.history.summary",
+    );
+  };
+
+  const onInsert = (rowId: string, where: "above" | "below"): void => {
+    const row = rows.find((item) => item.id === rowId);
+    if (!row) return;
+    const span = insertSpanFor(row, where);
+    void executeOp(
+      {
+        op: "insert",
+        segment: {
+          start_ms: Math.max(0, Math.round(span.start * 1000)),
+          end_ms: Math.max(1, Math.round(span.end * 1000)),
+          text: t("subtitle.newText"),
+        },
+      },
+      "subtitle.history.insert",
+      "subtitle.history.summary",
+    );
+  };
+
+  const onDelete = (ids: string[]): void => {
+    void executeOp(
+      { op: "delete", segment_ids: ids },
+      "subtitle.history.delete",
+      "subtitle.history.summary",
+    );
   };
 
   const menuGroups = (rowId: string) =>
@@ -156,12 +311,10 @@ export function SubtitleTablePanel(): ReactNode {
       rows,
       onSplit,
       onOptimize,
-      // 重点标记 / 合并 / 插入 / 删除都依赖 M5 的 subtitle.op + 历史栈；
-      // 传 null 让菜单如实禁用而不是"点了没反应"。
-      onToggleKey: null,
-      onMergeNext: null,
-      onInsert: null,
-      onDelete: null,
+      onToggleKey,
+      onMergeNext,
+      onInsert,
+      onDelete,
     });
 
   if (offline || projectError) {
@@ -217,7 +370,6 @@ export function SubtitleTablePanel(): ReactNode {
                     aria-selected={selected}
                     tabIndex={0}
                     onMouseDown={(event) => {
-                      // 右键（button 2）走这里的收敛；左键走标准手势。
                       if (event.button === 2) {
                         prepareContext(row.id);
                         return;

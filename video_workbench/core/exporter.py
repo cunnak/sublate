@@ -13,7 +13,12 @@
 
 from __future__ import annotations
 
-from ..infra.files import sanitize_name
+import threading
+import uuid
+from pathlib import Path
+from typing import Any, Callable
+
+from ..infra.files import disk_usage, sanitize_name
 from ..infra.resources import SOFTWARE_ENCODER, encoder_video_args
 
 #: 导出模式：精确重编码（默认）/ 关键帧快速切
@@ -164,6 +169,7 @@ def build_args(
     encoder: str = SOFTWARE_ENCODER,
     decode_threads: int = 0,
     encode_threads: int = 0,
+    force_software: bool = False,
 ) -> list[str]:
     """拼导出命令。
 
@@ -190,6 +196,10 @@ def build_args(
         aspect = normalize_aspect(aspect)
     if subtitle_mode != "none" and not subtitle:
         raise ValueError("选了字幕处理却没给字幕文件")
+    # 一键软解降级（D9 §3）：force_software 为真时**无条件**走 libx264，不看硬编探测结论。
+    # 必须在这里收口——命令是本函数拼的，改调用方等于每个调用点都要记得改一次。
+    if force_software:
+        encoder = SOFTWARE_ENCODER
 
     start = max(0, int(start_ms))
     span = max(1, int(end_ms) - start)
@@ -341,6 +351,373 @@ def duration_delta_ms(expected_ms: int, actual_ms: int) -> int:
     没偏移——第一版就是这么错的：多带 1.4 秒还报"正好落在关键帧上"。
     """
     return int(actual_ms) - int(expected_ms)
+
+
+# ---------------------------------------------------------------- 体积与空间
+#
+# D9 §3 的两条硬预检：入队前按源片码率 × 时长估输出体积，并要求目标盘可用空间
+# ≥ 估算体积 × 1.5。这两个数都要能被界面直接显示（"还差 2.3 GB"），所以函数返回
+# 数字而不是布尔。
+
+#: 没给 `bitrate_bps` 时的导出码率假设。取 8 Mbps：1080p H.264 的常见落点，
+#: 也是"宁可多留一点余量"的那一侧——估小了会让导出跑到一半才 DISK_FULL。
+DEFAULT_EXPORT_BPS = 8_000_000
+#: 空间硬预检倍数（D9 §3 逐字：`估算体积 × 1.5`）。
+DISK_HEADROOM_FACTOR = 1.5
+
+
+def estimate_output_bytes(duration_sec: float, bitrate_bps: int | None = None) -> int:
+    """按时长 × 码率估输出体积（字节）。音频按 `AUDIO_KBPS` 叠在视频码率上。
+
+    码率缺省/非法一律回落到 `DEFAULT_EXPORT_BPS`，时长负数按 0 算——
+    预检拿到的永远是"至少这么大"，不会因为一个脏参数放行一次注定失败的导出。
+    """
+    try:
+        rate = int(bitrate_bps) if bitrate_bps else 0
+    except (TypeError, ValueError):
+        rate = 0
+    if rate <= 0:
+        rate = DEFAULT_EXPORT_BPS
+    rate += AUDIO_KBPS * 1000
+    try:
+        seconds = max(0.0, float(duration_sec or 0.0))
+    except (TypeError, ValueError):
+        seconds = 0.0
+    return int(seconds * rate / 8.0)
+
+
+def check_disk_headroom(
+    output_path: str | Path,
+    estimated_bytes: int,
+    *,
+    factor: float = DISK_HEADROOM_FACTOR,
+) -> tuple[bool, int, int]:
+    """空间硬预检：返回 `(够不够, 可用字节, 缺口字节)`。
+
+    `output_path` 可以是文件也可以是目录：带后缀且不是已存在目录时按它的父目录探。
+
+    **读不到磁盘时不拦截**（返回 `(True, 0, 0)`）。理由：读不到不等于满了，
+    而把"网络盘偶发超时"判成 DISK_FULL 会让每一次导出都被一道假闸挡住；
+    真写不进去时 FFmpeg 自己会报 `No space left on device`，那条路同样归因。
+    """
+    probe = Path(output_path)
+    if probe.suffix and not probe.is_dir():
+        probe = probe.parent
+    usage = disk_usage(probe)
+    need = int(max(0, int(estimated_bytes or 0)) * float(factor or 0.0))
+    if usage is None:
+        return (True, 0, 0)
+    free = int(usage.get("free_bytes") or 0)
+    return (free >= need, free, max(0, need - free))
+
+
+# ---------------------------------------------------------------- 导出队列
+#
+# 字段 owner 是 `desktop/shared/ipc-contract.ts` 的 `ExportQueueItem`：11 个字段
+# 加 D15 唯一 additive 的 `force_software?`。`export.queue.list` 里多一个键就是
+# 契约外扩，所以 `item_view()` 是唯一出口，内部字段（params / 排序号）不外泄。
+
+#: 六态。
+QUEUE_STATUSES = ("queued", "running", "paused", "done", "failed", "canceled")
+#: 终态：`control` 对它们一律幂等空操作。
+QUEUE_TERMINAL = frozenset({"done", "failed", "canceled"})
+#: `export.queue.control` 的六个动作（D15 §15.5 逐字）。
+QUEUE_ACTIONS = ("pause", "resume", "cancel", "up", "down", "clear_done")
+#: 对外字段（顺序即 `ExportQueueItem` 的声明顺序）。
+ITEM_KEYS = (
+    "id",
+    "project_id",
+    "title",
+    "status",
+    "progress",
+    "estimated_bytes",
+    "output_path",
+    "encoder",
+    "error_code",
+    "error_message",
+)
+#: 允许由 `update()` 改的内部字段（其余只能由队列自己动）。
+_EDITABLE = frozenset(
+    {"status", "progress", "encoder", "error_code", "error_message", "estimated_bytes"}
+)
+
+
+def item_view(item: dict[str, Any]) -> dict[str, Any]:
+    """内部条目 → `ExportQueueItem`。`force_software` 恒为布尔（可选字段给足值）。"""
+    view = {key: item.get(key) for key in ITEM_KEYS}
+    view["progress"] = max(0, min(100, int(item.get("progress") or 0)))
+    view["estimated_bytes"] = (
+        None if item.get("estimated_bytes") is None else int(item["estimated_bytes"])
+    )
+    view["force_software"] = bool(item.get("force_software"))
+    return view
+
+
+class ExportQueue:
+    """导出/合并任务的独立有序队列（D9 §3）。
+
+    **只做状态机，不自己跑 FFmpeg。** 真正的执行由 `launch` 注入：service 把它接到
+    `JobManager`（`pool="heavy"`，受 `heavy_concurrency` 护栏），单测注入一个
+    记账函数。这样"队列逻辑"与"编码执行"分开验，也不会在单测里意外起一个真进程。
+
+    `on_change` 在**每一次**状态变更后调用一次，参数是完整快照——`export.queue.updated`
+    是快照式事件（D15 §15.2），不做增量 diff。
+    """
+
+    def __init__(
+        self,
+        *,
+        id_factory: Callable[[], str] | None = None,
+        launch: Callable[[dict[str, Any]], Any] | None = None,
+        on_change: Callable[[list[dict[str, Any]]], None] | None = None,
+    ) -> None:
+        self._items: list[dict[str, Any]] = []
+        self._lock = threading.Lock()
+        self._id_factory = id_factory or (lambda: "q_" + uuid.uuid4().hex[:12])
+        self.launch = launch
+        self.on_change = on_change
+
+    # ------------------------------------------------------------ 读
+
+    def items(self) -> list[dict[str, Any]]:
+        with self._lock:
+            return [item_view(item) for item in self._items]
+
+    def raw(self, item_id: str) -> dict[str, Any] | None:
+        with self._lock:
+            found = self._find(item_id)
+            return None if found is None else dict(found)
+
+    def running(self) -> dict[str, Any] | None:
+        with self._lock:
+            found = next((i for i in self._items if i["status"] == "running"), None)
+            return None if found is None else item_view(found)
+
+    def _find(self, item_id: str) -> dict[str, Any] | None:
+        wanted = str(item_id or "")
+        return next((item for item in self._items if item["id"] == wanted), None)
+
+    # ------------------------------------------------------------ 写
+
+    def _changed(self) -> None:
+        if self.on_change is None:
+            return
+        try:
+            self.on_change(self.items())
+        except Exception:  # noqa: BLE001 - 广播失败不该让队列跟着挂
+            pass
+
+    def add(
+        self,
+        *,
+        project_id: str,
+        title: str,
+        output_path: str,
+        estimated_bytes: int | None = None,
+        encoder: str = "",
+        status: str = "queued",
+        error_code: str = "",
+        error_message: str = "",
+        params: dict[str, Any] | None = None,
+        duration_sec: float = 0.0,
+        bitrate_bps: int | None = None,
+    ) -> dict[str, Any]:
+        item = {
+            "id": self._id_factory(),
+            "project_id": str(project_id or ""),
+            "title": str(title or ""),
+            "status": status if status in QUEUE_STATUSES else "queued",
+            "progress": 0,
+            "estimated_bytes": None if estimated_bytes is None else int(estimated_bytes),
+            "output_path": str(output_path or ""),
+            "encoder": str(encoder or ""),
+            "error_code": str(error_code or ""),
+            "error_message": str(error_message or ""),
+            "force_software": False,
+            "params": dict(params or {}),
+            # 内部字段：供 change_output 重建时复用；item_view() 不外泄。
+            "duration_sec": float(duration_sec or 0.0),
+            "bitrate_bps": bitrate_bps,
+        }
+        with self._lock:
+            self._items.append(item)
+        self._changed()
+        return item_view(item)
+
+    def update(self, item_id: str, **fields: Any) -> dict[str, Any] | None:
+        with self._lock:
+            item = self._find(item_id)
+            if item is None:
+                return None
+            for key, value in fields.items():
+                if key in _EDITABLE:
+                    item[key] = value
+            snapshot = item_view(item)
+        self._changed()
+        return snapshot
+
+    def change_output(self, item_id: str, output_path: str) -> dict[str, Any] | None:
+        """换输出目录：按原条目的内部执行字段重建一条 queued 新条目。
+
+        语义（D15-amend-1）：新条目追加到队尾，原条目若不是终态则置为
+        canceled（保留历史）；原条目是 done/failed/canceled 时保持原状态。
+        params / duration_sec / bitrate_bps 原样沿用，output_path 只换新值。
+        """
+        target_path = str(output_path or "").strip()
+        if not target_path:
+            raise ValueError("输出路径不能为空")
+        with self._lock:
+            source = self._find(item_id)
+            if source is None:
+                return None
+            params = dict(source.get("params") or {})
+            duration_sec = float(source.get("duration_sec") or 0.0)
+            if duration_sec <= 0:
+                start_ms = float(params.get("start_ms") or 0)
+                end_ms = float(params.get("end_ms") or 0)
+                if end_ms > start_ms:
+                    duration_sec = (end_ms - start_ms) / 1000.0
+            bitrate_bps = source.get("bitrate_bps")
+            estimated = estimate_output_bytes(duration_sec, bitrate_bps)
+            if estimated <= 0:
+                estimated = int(source.get("estimated_bytes") or 0)
+            if estimated <= 0:
+                estimated = estimate_output_bytes(1.0, bitrate_bps)
+            new_item = {
+                "id": self._id_factory(),
+                "project_id": str(source.get("project_id") or ""),
+                "title": str(source.get("title") or ""),
+                "status": "queued",
+                "progress": 0,
+                "estimated_bytes": estimated,
+                "output_path": target_path,
+                "encoder": str(source.get("encoder") or ""),
+                "error_code": "",
+                "error_message": "",
+                "force_software": bool(source.get("force_software")),
+                "params": params,
+                "duration_sec": duration_sec,
+                "bitrate_bps": bitrate_bps,
+            }
+            if source["status"] in {"queued", "paused"}:
+                source["status"] = "canceled"
+                source["progress"] = 0
+            self._items.append(new_item)
+            snapshot = item_view(new_item)
+        self._changed()
+        return snapshot
+
+    def control(self, item_id: str, action: str) -> dict[str, Any]:
+        """六选一。对不存在/终态条目、以及队列边界上的 up/down，一律幂等空操作。"""
+        name = str(action or "").strip()
+        if name not in QUEUE_ACTIONS:
+            raise ValueError(f"未知队列操作：{action}")
+        with self._lock:
+            if name == "clear_done":
+                self._items = [item for item in self._items if item["status"] != "done"]
+            else:
+                item = self._find(item_id)
+                if item is not None:
+                    self._apply(item, name)
+        self._changed()
+        return {"ok": True}
+
+    def _apply(self, item: dict[str, Any], action: str) -> None:
+        status = item["status"]
+        if action == "pause":
+            if status == "queued":
+                item["status"] = "paused"
+            return
+        if action == "resume":
+            if status == "paused":
+                item["status"] = "queued"
+            return
+        if action == "cancel":
+            if status not in QUEUE_TERMINAL:
+                item["status"] = "canceled"
+                item["progress"] = 0
+            return
+        index = next(i for i, other in enumerate(self._items) if other is item)
+        target = index - 1 if action == "up" else index + 1
+        if 0 <= target < len(self._items):
+            self._items[index], self._items[target] = self._items[target], self._items[index]
+
+    def clear_done(self) -> int:
+        with self._lock:
+            before = len(self._items)
+            self._items = [item for item in self._items if item["status"] != "done"]
+            removed = before - len(self._items)
+        if removed:
+            self._changed()
+        return removed
+
+    # ------------------------------------------------------------ 软解降级
+
+    @staticmethod
+    def _software_retryable(item: dict[str, Any]) -> bool:
+        """只有 `HWENC_*` 的失败才值得换 CPU 重跑（D15 §15.3 逐字）。"""
+        if item.get("force_software"):
+            return False
+        if item.get("status") != "failed":
+            return False
+        return str(item.get("error_code") or "").startswith("HWENC_")
+
+    def retry_software(self, item_id: str = "", *, apply_all_pending: bool = False) -> int:
+        """把失败的硬编条目降级为 `libx264` 并重排到队尾；返回真正重排了几条。
+
+        `DISK_FULL` / `UNSUPPORTED_FORMAT` / `FFMPEG_UNKNOWN` **不可软解**，
+        单条模式返回 0 且不抛错——那不是错误，是"这条换 CPU 也没用"。
+        """
+        with self._lock:
+            if apply_all_pending:
+                targets = [item for item in self._items if self._software_retryable(item)]
+            else:
+                found = self._find(item_id)
+                targets = [found] if found is not None and self._software_retryable(found) else []
+            for item in targets:
+                item["force_software"] = True
+                item["error_code"] = ""
+                item["error_message"] = ""
+                item["progress"] = 0
+                item["status"] = "queued"
+                index = next(i for i, other in enumerate(self._items) if other is item)
+                self._items.append(self._items.pop(index))
+            retried = len(targets)
+        if retried:
+            self._changed()
+        return retried
+
+    # ------------------------------------------------------------ 执行
+
+    def pump(self) -> dict[str, Any] | None:
+        """没有 running 条目时，把队首的 `queued` 交给 `launch`。
+
+        队列是**串行**的：一次只跑一条。并发上限由 JobManager 的 heavy 池负责，
+        这里再串一道是为了让"优先级重排"有意义——同时跑三条时 up/down 等于没用。
+        """
+        if self.launch is None:
+            return None
+        with self._lock:
+            if any(item["status"] == "running" for item in self._items):
+                return None
+            target = next((item for item in self._items if item["status"] == "queued"), None)
+            if target is None:
+                return None
+            target["status"] = "running"
+            target["progress"] = 0
+            snapshot = item_view(target)
+        try:
+            self.launch(snapshot)
+        except Exception as exc:  # noqa: BLE001 - 起不来要落成 failed，不能永远 running
+            self.update(
+                snapshot["id"],
+                status="failed",
+                error_code="INTERNAL",
+                error_message=str(exc) or exc.__class__.__name__,
+            )
+            return None
+        self._changed()
+        return snapshot
 
 
 def offset_note(mode: str, delta_ms: int) -> str:

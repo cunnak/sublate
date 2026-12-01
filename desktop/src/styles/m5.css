@@ -1,0 +1,662 @@
+/* ============================================================================
+ * m5.css —— M5-2 专业单轨时间轴 + 底栏生产力状态条
+ * ----------------------------------------------------------------------------
+ * 颜色一律走 tokens.css 语义变量（check_colors.py 守着 desktop/src 零硬编码颜色）：
+ *   缓存四态  未缓存 --line / 计算中 --ember / 就绪 --ok / 失败 --danger
+ *   播放头    --accent（D8：播放头红/强调线）
+ *   入出点    --active-wash 填充 + --accent 边线
+ * 生产层硬约束：时间轴主区不参与双层材质，禁止 backdrop-filter（由 .wb-pro-surface 保证）。
+ * ========================================================================= */
+
+/* --------------------------------------------------------------- 时间轴头栏 */
+.wb-timeline {
+  gap: var(--gap-2);
+  min-height: 0;
+}
+
+/* 时间码从静态文本升级为"点击直输"的按钮：清掉按钮默认外观，保留 M4 的字形与颜色。 */
+button.wb-timeline__tc {
+  appearance: none;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: var(--cursor-text);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  color: var(--accent);
+}
+
+button.wb-timeline__tc:hover {
+  text-decoration: underline dotted;
+}
+
+.wb-timeline__tc-input {
+  width: 104px;
+  height: 20px;
+  padding: 0 var(--gap-1);
+  border: 1px solid var(--accent);
+  border-radius: var(--radius-sm);
+  background-color: var(--panel-2);
+  color: var(--accent);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+}
+
+.wb-timeline__tc-input:focus-visible {
+  outline: 1px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+
+.wb-timeline__shuttle {
+  flex: 0 0 auto;
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+}
+
+button.wb-timeline__snap {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  flex: 0 0 auto;
+  padding: 0 var(--gap-1);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--muted);
+  cursor: var(--cursor-pointer);
+}
+
+button.wb-timeline__snap[data-state="on"] {
+  color: var(--accent);
+  background-color: var(--active-wash);
+}
+
+.wb-timeline__fit {
+  flex: 0 0 auto;
+}
+
+/* ------------------------------------------------------------- 4px 缓存色条 */
+.wb-timeline__cachebar {
+  position: relative;
+  flex: 0 0 auto;
+  height: 4px;
+  border-radius: var(--radius-pill);
+  background-color: var(--line);
+  overflow: hidden;
+}
+
+.wb-timeline__cachebar-seg {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+}
+
+.wb-timeline__cachebar-seg[data-state="none"] {
+  background-color: var(--line);
+}
+
+/* 计算中：琥珀底 + 流动条纹（"正在算"的一眼信号，不是装饰）。 */
+.wb-timeline__cachebar-seg[data-state="building"] {
+  background-color: var(--ember);
+  background-image: linear-gradient(90deg, transparent 0 50%, var(--panel) 50% 100%);
+  background-size: 12px 100%;
+  animation: wb-cache-flow 900ms linear infinite;
+}
+
+.wb-timeline__cachebar-seg[data-state="ready"] {
+  background-color: var(--ok);
+}
+
+.wb-timeline__cachebar-seg[data-state="error"] {
+  background-color: var(--danger);
+}
+
+.wb-timeline__cachebar-progress {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  background-color: var(--ok);
+  opacity: 0.5;
+}
+
+@keyframes wb-cache-flow {
+  from {
+    background-position: 0 0;
+  }
+  to {
+    background-position: 12px 0;
+  }
+}
+
+/* ------------------------------------------------------------ Minimap 全览 */
+.wb-timeline__minimap {
+  position: relative;
+  flex: 0 0 auto;
+  height: 22px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background-color: var(--panel-2);
+  cursor: var(--cursor-pointer);
+  touch-action: none;
+  overflow: hidden;
+}
+
+.wb-timeline__minimap-window {
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  border: 1px solid var(--accent);
+  border-radius: var(--radius-sm);
+  background-color: var(--active-wash);
+  cursor: var(--cursor-grab);
+}
+
+.wb-timeline__minimap-window:active {
+  cursor: var(--cursor-grabbing);
+}
+
+.wb-timeline__minimap-handle {
+  position: absolute;
+  top: -2px;
+  bottom: -2px;
+  width: 6px;
+  background-color: var(--accent);
+  opacity: 0.85;
+}
+
+.wb-timeline__minimap-handle[data-edge="start"] {
+  left: -3px;
+  cursor: var(--cursor-col-resize);
+}
+
+.wb-timeline__minimap-handle[data-edge="end"] {
+  right: -3px;
+  cursor: var(--cursor-col-resize);
+}
+
+/* -------------------------------------------------------------- 主画布区 */
+.wb-timeline__stage {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 96px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background-color: var(--panel);
+  overflow: hidden;
+  cursor: var(--cursor-ew-resize);
+  touch-action: none;
+}
+
+.wb-timeline__stage:focus-visible {
+  outline: 1px solid var(--focus-ring);
+  outline-offset: -1px;
+}
+
+.wb-timeline__canvas {
+  display: block;
+  width: 100%;
+}
+
+.wb-timeline__cursor {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background-color: var(--accent);
+  pointer-events: none;
+}
+
+.wb-timeline__wave-hint {
+  position: absolute;
+  left: var(--gap-2);
+  bottom: var(--gap-1);
+  color: var(--dim);
+  font-size: var(--text-xs);
+  pointer-events: none;
+}
+
+.wb-timeline__wave-hint[data-state="error"] {
+  color: var(--danger);
+}
+
+/* ================================================================ 底栏状态条 */
+.wb-status {
+  height: 24px;
+  min-width: 0;
+  gap: var(--gap-2);
+}
+
+.wb-status__stage {
+  flex: 0 0 auto;
+  color: var(--text-2);
+  white-space: nowrap;
+}
+
+.wb-status__progress {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-2);
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.wb-status__progress-label {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wb-status__progress-track {
+  position: relative;
+  flex: 0 0 72px;
+  height: 3px;
+  border-radius: var(--radius-pill);
+  background-color: var(--line);
+  overflow: hidden;
+}
+
+.wb-status__progress-fill {
+  display: block;
+  height: 100%;
+  border-radius: var(--radius-pill);
+  background-color: var(--ok);
+  transition: width var(--motion-base) var(--motion-ease);
+}
+
+.wb-status__progress[data-state="idle"] .wb-status__progress-fill {
+  background-color: var(--line);
+}
+
+.wb-status__progress-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--gap-2);
+  flex: 0 0 auto;
+  color: var(--dim);
+  white-space: nowrap;
+}
+
+/* 硬件徽章组：整组是一个按钮（点击开诊断弹层），徽章本身只是读数。 */
+.wb-status__hw {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex: 0 0 auto;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: var(--cursor-pointer);
+}
+
+.wb-status__badge {
+  height: 16px;
+  padding: 0 4px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  color: var(--dim);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  line-height: 14px;
+  white-space: nowrap;
+}
+
+.wb-status__badge[data-available="true"][data-active="false"] {
+  color: var(--text-2);
+}
+
+.wb-status__badge[data-active="true"] {
+  border-color: var(--accent);
+  background-color: var(--accent);
+  color: var(--on-accent);
+}
+
+.wb-status__badge--cuda[data-state="ready"] {
+  border-color: var(--ok);
+  color: var(--ok);
+}
+
+.wb-status__badge--cuda[data-state="unknown"] {
+  color: var(--muted);
+}
+
+.wb-status__disk {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--gap-1);
+  flex: 0 0 auto;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--dim);
+  font-size: var(--text-xs);
+  cursor: var(--cursor-pointer);
+  white-space: nowrap;
+}
+
+.wb-status__disk:hover {
+  color: var(--text-2);
+}
+
+.wb-status__divider {
+  flex: 0 0 auto;
+  width: 1px;
+  height: 12px;
+  background-color: var(--line);
+}
+
+.wb-status__panels {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--gap-2);
+  flex: 0 0 auto;
+  color: var(--dim);
+  white-space: nowrap;
+}
+
+.wb-status__panel-mode {
+  white-space: nowrap;
+}
+
+.wb-status__cpu {
+  display: inline-flex;
+  align-items: center;
+  flex: 0 0 auto;
+  color: var(--muted);
+}
+
+/* 硬件诊断弹层：只读快照表。 */
+.wb-status__diag {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: var(--gap-1) var(--gap-3);
+  margin: 0;
+  font-size: var(--text-sm);
+}
+
+.wb-status__diag dt {
+  color: var(--muted);
+}
+
+.wb-status__diag dd {
+  margin: 0;
+  color: var(--text);
+}
+
+.wb-status__diag-error {
+  margin: var(--gap-2) 0 0;
+  color: var(--danger);
+  font-size: var(--text-xs);
+}
+
+.wb-status__diag-hint {
+  margin: var(--gap-2) 0 0;
+  color: var(--dim);
+  font-size: var(--text-xs);
+}
+
+/*
+ * 窄窗让位（产品窗口下限 1100px，D13.2 的窄窗口径）：
+ * 只压缩进度条与右侧纯装饰，不隐藏任何读数——隐藏"ETA"或"磁盘"等于把状态条变成摆设。
+ */
+@media (max-width: 1180px) {
+  .wb-status__progress-track {
+    flex-basis: 48px;
+  }
+
+  .wb-status__cpu {
+    display: none;
+  }
+}
+
+/* ============================================================== 历史栈 M5-3 */
+.wb-history {
+  gap: var(--gap-2);
+}
+
+.wb-history__toolbar {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-1);
+  flex: 0 0 auto;
+}
+
+.wb-history__spacer,
+.wb-queue__spacer {
+  flex: 1 1 auto;
+}
+
+.wb-history__position {
+  color: var(--muted);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+}
+
+.wb-history__list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  min-height: 0;
+  overflow: auto;
+}
+
+.wb-history__row {
+  appearance: none;
+  display: grid;
+  grid-template-columns: 7px minmax(0, 1fr) auto auto auto;
+  align-items: center;
+  gap: var(--gap-2);
+  width: 100%;
+  padding: 5px var(--gap-2);
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: var(--text-2);
+  text-align: left;
+  cursor: var(--cursor-pointer);
+}
+
+.wb-history__row:hover {
+  background-color: var(--hover-wash);
+}
+
+.wb-history__row:focus-visible {
+  box-shadow: inset 0 0 0 1px var(--focus-ring);
+}
+
+.wb-history__row[data-current="true"] {
+  background-color: var(--active-wash);
+  box-shadow: inset 2px 0 0 var(--accent);
+  color: var(--text);
+}
+
+.wb-history__marker {
+  width: 6px;
+  height: 6px;
+  border-radius: var(--radius-pill);
+  background-color: var(--line);
+}
+
+.wb-history__row[data-current="true"] .wb-history__marker {
+  background-color: var(--accent);
+}
+
+.wb-history__label {
+  min-width: 0;
+  overflow: hidden;
+  color: inherit;
+  font-size: var(--text-sm);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wb-history__summary,
+.wb-history__time {
+  color: var(--dim);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+}
+
+.wb-history__scope {
+  color: var(--muted);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+}
+
+/* ============================================================ 崩溃恢复 M5-3 */
+.wb-recovery__dialog {
+  width: min(480px, calc(100vw - 48px));
+}
+
+.wb-recovery__badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border-radius: var(--radius-pill);
+  background-color: var(--active-wash);
+  color: var(--accent);
+}
+
+.wb-recovery__body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-2);
+}
+
+.wb-recovery__time {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--text-xs);
+}
+
+.wb-recovery__facts {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: var(--gap-1) var(--gap-3);
+  margin: 0;
+  font-size: var(--text-sm);
+}
+
+.wb-recovery__facts dt {
+  color: var(--muted);
+}
+
+.wb-recovery__facts dd {
+  margin: 0;
+  color: var(--text);
+}
+
+.wb-recovery__history-index {
+  color: var(--dim);
+}
+
+/* ============================================================ 导出队列 M5-3 */
+.wb-queue__toolbar {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-1);
+  flex: 0 0 auto;
+  margin-bottom: var(--gap-1);
+}
+
+.wb-queue__hint {
+  color: var(--dim);
+  font-size: var(--text-xs);
+}
+
+.wb-queue__meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--gap-2);
+  color: var(--dim);
+  font-size: var(--text-xs);
+}
+
+.wb-queue__progress {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--gap-1);
+  flex: 0 0 auto;
+}
+
+.wb-queue__progress-track {
+  display: block;
+  width: 64px;
+  height: 4px;
+  overflow: hidden;
+  border-radius: var(--radius-pill);
+  background-color: var(--line);
+}
+
+.wb-queue__progress-fill {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background-color: var(--accent);
+}
+
+.wb-queue__progress-text {
+  color: var(--muted);
+  font-size: var(--text-xs);
+}
+
+.wb-queue__row[data-disk-short="true"] {
+  box-shadow: inset 0 0 0 1px var(--danger);
+}
+
+.wb-queue__row[data-disk-short="true"] .wb-queue__status,
+.wb-queue__row[data-disk-short="true"] .wb-queue__title {
+  color: var(--danger);
+}
+
+.wb-queue__row[data-disk-short="true"] .wb-queue__error {
+  overflow: visible;
+  text-overflow: clip;
+  white-space: normal;
+  line-height: 1.35;
+}
+
+/* 主文案走 err.<code> 后，后端原始 message（DISK_FULL 的需/可用/还差数字）另起一行保留。 */
+.wb-queue__error-detail {
+  display: block;
+  margin-top: var(--gap-0);
+  white-space: normal;
+  color: inherit;
+}
+
+.wb-queue__actions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--gap-1);
+  flex: 0 0 auto;
+}
+
+.wb-queue__change {
+  flex: 0 0 auto;
+}
+.wb-queue__change-dialog {
+  width: min(520px, calc(100vw - 48px));
+}
+
+.wb-queue__change-input {
+  width: 100%;
+  padding: 6px var(--gap-2);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background-color: var(--panel);
+  color: var(--text);
+}
+
+.wb-queue__change-input:focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 1px var(--focus-ring);
+}

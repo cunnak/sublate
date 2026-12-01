@@ -18,6 +18,8 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from .files import disk_usage
+
 PRECISE_CRF = 18
 # 兜底 CPU 编码用 `fast`：相比 `medium` 省约 15% CPU 时间，画质差在噪声级。
 PRECISE_PRESET = "fast"
@@ -397,3 +399,78 @@ def resolve_transcribe_device(configured: str, *, has_nvidia: bool) -> str:
     if value in {"cuda", "gpu", "auto", ""}:
         return "cuda" if has_nvidia else "cpu"
     return "cuda" if has_nvidia else "cpu"
+
+
+# ---------------------------------------------------------------- 硬件摘要
+#
+# `system.hardware.summary` 的载荷 owner。形状与 `desktop/shared/ipc-contract.ts`
+# 的 `HardwareSummary` 逐字一致：八个键，一个不多、一个不少。
+
+#: 编码器名 → 底栏徽章名（`HardwareSummary.encoder_active` 的取值域）。
+ENCODER_BADGES = {
+    "h264_nvenc": "nvenc",
+    "h264_amf": "amf",
+    "h264_qsv": "qsv",
+    SOFTWARE_ENCODER: "cpu",
+}
+
+#: 没探测过 CUDA 时的原因文案。**不用空串**：空串在界面上等于「一切正常」。
+CUDA_NOT_PROBED = "尚未探测 CUDA 运行时"
+
+
+def encoder_badge(encoder: str) -> str:
+    """`h264_nvenc` → `nvenc`；未知/空一律 `cpu`。
+
+    宁可少报一个徽章，也不可错报：底栏那个徽章是用户判断"我这台机器到底有没有吃到
+    硬编"的唯一读数，错报比不报坏得多。
+    """
+    return ENCODER_BADGES.get(str(encoder or "").strip(), "cpu")
+
+
+def cached_nvidia(models_root: str | os.PathLike[str] | None = None) -> dict[str, Any] | None:
+    """只读 `detect_nvidia_cuda` 留下的缓存；没探测过返回 None。
+
+    **刻意不触发探测**：`_probe_nvidia_smi` 的 timeout 是 8 秒，驱动挂死时这 8 秒
+    会原样转嫁给首屏。谁想要真结果，先在设置页跑一次 `transcribe.hardware`。
+    """
+    if models_root is None:
+        if not _NVIDIA_CACHE:
+            return None
+        return dict(next(iter(_NVIDIA_CACHE.values())))
+    found = _NVIDIA_CACHE.get(str(models_root))
+    return dict(found) if found else None
+
+
+def hardware_summary(
+    media_root: str | os.PathLike[str] | None = None,
+    *,
+    encoder: str | None = None,
+    nvidia: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """底栏硬件状态条的完整载荷（`HardwareSummary` 八键）。
+
+    只读、幂等：同样的输入调两次得到同样的字典，不写任何文件、不改任何全局状态。
+
+    **不引入慢阻塞**——这是本函数唯一的硬约束，因此三项探测全部走"已探测结果"：
+
+    - `encoder`：调用方传进来（service 缓存了 `detect_encoder` 的结论）；
+      不传按 `libx264` 算，**不在这里现场编 0.2s 黑场**；
+    - `nvidia`：调用方传进来，或读 `_NVIDIA_CACHE`，**不在这里跑 nvidia-smi**；
+    - 磁盘：`disk_usage` 只是一次 `shutil.disk_usage`（微秒级），取不到返回
+      `None` 而不是 0——盘拔了/网络盘断线时界面要画「?」，不能画成「0 字节可用」。
+    """
+    active = str(encoder or SOFTWARE_ENCODER)
+    probe = dict(nvidia) if isinstance(nvidia, dict) else (cached_nvidia() or {})
+    badge = encoder_badge(active)
+    available = [SOFTWARE_ENCODER] if badge == "cpu" else [active, SOFTWARE_ENCODER]
+    disk = disk_usage(media_root) if media_root else None
+    return {
+        "encoder_active": badge,
+        "encoders_available": available,
+        "cuda_ready": bool(probe.get("cuda_ready")),
+        "cuda_reason": str(probe.get("reason") or CUDA_NOT_PROBED),
+        "gpu_name": str(probe.get("gpu_name") or ""),
+        "cpu_threads": int(cpu_threads()),
+        "heavy_concurrency": int(heavy_concurrency()),
+        "disk_free_bytes": None if disk is None else int(disk["free_bytes"]),
+    }

@@ -413,3 +413,121 @@ M3 实施过程中必须拍板、且会影响后续阶段的六件事。前四�
 - M5 起若需修改本记录中的签名或语义，必须先追加新决策条目并重跑 `npm run typecheck`、`npm run smoke` 与对应 E2E；不得以「兼容别名」名义静默改语义。
 - 审查依据：`git diff --numstat -- desktop/shared/ipc-contract.ts desktop/electron/preload.ts desktop/electron/shell-ipc.ts desktop/electron/platform/` 与 `git diff --numstat -- video_workbench/core/importer.py video_workbench/app/service.py`（M4 增量）+ `desktop/tests/evidence/M4/report.md`。
 - 施工纪律：本轮团队成员与队长**严禁 `git commit` / `git push`**，所有改动留在工作区等独立审查。
+
+---
+
+## D15｜M5 专业剪辑核心 RPC 与事件冻结记录（2026-12-04）
+
+> 触发：`desktop/shared/ipc-contract.ts` 头部要求「additive changes require an explicit decision record」；M5（专业剪辑核心）需要 Proxy 代理、硬件摘要、会话恢复、导出队列四族通道。开工前逐条只读核实：**11 条 M5 RPC 与 `media.proxy.status` 事件已在 `ipc-contract.ts:211-221` 与 `:284` 预置**，本轮**不新增任何 RPC、不改既有签名**，只冻结语义并补两处 additive。本记录**只新增，不修改、不删除** M0–M4 已冻结的类型、通道名与语义；上游依据为 D1.2、D8、D9 与 `docs/plan-desktop-pro-redesign.md` §3.2 / §3.3 / §3.7。
+
+### 15.1 冻结结论（先冻后写）
+
+| 项 | 结论 |
+|---|---|
+| RPC 条数 | 11 条，与 `plan` §3.3 清单逐条对齐，**已预置，签名零改动** |
+| 事件 | `media.proxy.status` 已预置；**新增 1 条** `export.queue.updated`（本轮唯一 additive 事件） |
+| 类型 | `HardwareSummary` / `MediaProxyStatus` / `RecoveryEnvelope` / `ExportQueueItem` 四型已预置；`ExportQueueItem` **新增 1 个 optional 字段** |
+| M0–M4 既有通道 | 签名与返回体**零改动**，`tests/wb/rpc_baseline.txt` 既有条目不变 |
+| 写者 | `desktop/shared/ipc-contract.ts` 本轮**只由 `backend-sidecar-implementer` 一处写**，且只允许落 15.2 / 15.3 两项 |
+
+### 15.2 唯一 additive 事件：`export.queue.updated`
+
+```ts
+"export.queue.updated": ExportQueueItem[];
+```
+
+- **语义**：导出队列**任何**状态变更（入队 / 开始 / 进度 / 暂停 / 恢复 / 取消 / 完成 / 失败 / 软解重试 / 上下移 / 清完成）后，广播**当前完整队列快照**（不是增量 diff）。
+- **理由**：`ExportQueuePanel` 需要实时进度与失败归因；无此事件只能轮询，违反 `AGENTS.md` §7.1 的「事件驱动优先」不变量。快照式载荷让前端可无条件幂等覆盖本地状态，不需要做序列号对齐。
+- **约束**：该事件**只广播、不可反向调用**；渲染层不得依赖事件到达顺序推导状态，一律以最后一次快照为准。首帧仍必须主动调一次 `export.queue.list` 建初值。
+
+### 15.3 唯一 additive 字段：`ExportQueueItem.force_software?`
+
+```ts
+export interface ExportQueueItem {
+  // ...既有 11 个字段原样不动...
+  /** M5 additive：该条目已降级为 CPU 软解（libx264）重跑。 */
+  force_software?: boolean;
+}
+```
+
+- **理由**：`export.queue.retry_software` 之后前端要能区分「本来就走 CPU」与「因硬编失败被降级」，据此显示降级标记并隐藏重复的软解按钮。
+- **是否展示软解按钮由 `error_code` 前缀判定**（`HWENC_` 才展示，`DISK_FULL` / `UNSUPPORTED_FORMAT` / `FFMPEG_UNKNOWN` 不展示），**不新增** `retry_available` 冗余字段。
+
+### 15.4 `export.queue.enqueue` 入队项形状冻结
+
+契约里 `params.items` 是 `JsonObject[]`（有意留松），语义在此冻死，后端按此校验，前端按此构造：
+
+```ts
+{
+  project_id: string;        // 必填，活动项目 ID
+  title: string;             // 必填，面板展示标题
+  output_path: string;       // 必填，绝对路径；后端不得改写为用户真实目录
+  duration_sec?: number;     // 选填，用于 estimate_output_bytes
+  bitrate_bps?: number;      // 选填，缺省走导出预设
+  params?: JsonObject;       // 选填，透传给既有导出命令构建器
+}
+```
+
+- 缺 `project_id` / `title` / `output_path` 任一项 → 结构化 `VALIDATION` 错误，**整批不入队**（不做部分入队）。
+- 入队时逐条做 1.5× 磁盘硬预检（`check_disk_headroom`）：不足则该条以 `status="failed"` + `error_code="DISK_FULL"` 入队并携带缺口字节数，**其余条目正常入队**——用户需要看见是「哪一条」缺空间，而不是整批静默失败。
+
+### 15.5 逐条语义冻结
+
+**`system.hardware.summary`**：`{ encoder_active, encoders_available, cuda_ready, cuda_reason, gpu_name, cpu_threads, heavy_concurrency, disk_free_bytes }`，形状与 `HardwareSummary` 逐字一致。只读、幂等、**不得引入慢阻塞**（复用既有编码器/CUDA/并发/磁盘探测结果，不现场跑长探测）。`disk_free_bytes` 取不到时返回 `null`，不返回 0 冒充。
+
+**`media.proxy.status`**（RPC + 事件同名）：`{ project_id, status: none|queued|building|ready|error, progress: 0..100, proxy_path, codec, reason }`。`status="ready"` 时 `proxy_path` 必非空；`status="error"` 时 `reason` 必非空。**任何状态下 `proxy_path` 都不得等于原始母版路径**（导出严格绑定母版，代理只服务预览）。
+
+**`media.proxy.ensure` / `media.proxy.clear`**：`ensure` 返回 `{ job_id }` 后立即广播一次 `queued`；重复调用幂等（已在 `building`/`ready` 直接返回既有 `job_id`/`ready`，不重复编码）。`clear` 只删 `<cache_root>/proxies/` 下产物，返回 `{ removed: number }`，**不碰源文件**。
+
+**`workspace.recovery.get/save/clear`**：`RecoveryEnvelope = { dirty, snapshot: JsonObject|null, saved_at?: string }`。落盘路径由当前 service 的 `data_dir` 解析出 `<data_dir>/recovery/session-recovery.json`，**严禁硬编码 `~/.video-workbench/`**——隔离配置目录下必须写进隔离目录。写入一律 `.tmp` + `os.replace` 原子替换。`clear` 置 `dirty=false, snapshot=null`，文件保留（便于排查），不删文件。
+
+**`export.queue.control`**：`action` 六选一 `pause|resume|cancel|up|down|clear_done`，一律返回 `{ ok: true }`；对不存在或终态条目为**幂等空操作**，不抛错。`up`/`down` 在队列边界处为幂等空操作。每次控制后广播 `export.queue.updated`。
+
+**`export.queue.retry_software`**：`{ id, apply_all_pending?: boolean }` → `{ retried: number }`。单条模式把该条目标记为 `force_software=true`、清空 `error_code/error_message`、重置 `progress=0`、重新排到队尾运行；`apply_all_pending=true` 时把**当前所有 `status="failed"` 且 `error_code` 以 `HWENC_` 开头**的条目一并降级重排。`DISK_FULL` / `UNSUPPORTED_FORMAT` / `FFMPEG_UNKNOWN` **不可**软解，传单条时返回 `retried: 0` 且不抛错。
+
+### 15.6 i18n 错误码注册表（M5 冻结清单）
+
+`desktop/src/i18n/zh-CN.ts` 必须把下列 7 个键注册为强类型 `I18nKey`，前端一律经 `resolveRpcError(...)` 消费，**不得在 TSX 里内联中文错误文案**：
+
+| 键 | 状态 | 是否给软解按钮 |
+|---|---|---|
+| `err.HWENC_OOM` | 新增 | 是 |
+| `err.HWENC_DRIVER_UNSUPPORTED` | 新增 | 是 |
+| `err.HWENC_SESSION_LIMIT` | 新增 | 是 |
+| `err.HWENC_FAILED` | 新增 | 是 |
+| `err.DISK_FULL` | **已存在（zh-CN.ts:338）**，复用不改 | 否 |
+| `err.UNSUPPORTED_FORMAT` | 新增 | 否 |
+| `err.FFMPEG_UNKNOWN` | 新增 | 否 |
+
+### 15.7 不变量复核（本轮不放松任何一条）
+
+- `contextIsolation: true`、`nodeIntegration: false`、`sandbox: true`、`webSecurity: true` 四个窗口全部保持原值，**不改一行**。
+- CSP `connect-src 'none'` 不放宽；零 TCP/HTTP/WS 端口不变；Proxy 与导出队列**不新增任何网络面**。
+- preload 仍只经 `contextBridge.exposeInMainWorld` 白名单暴露；本轮不新增 preload 成员。
+- 路径展示与折叠一律走 `desktop/shared/path-utils.ts`，禁止 `.split("\\")`、`+ "\\"` 或盘符正则（预埋 3）。
+- Proxy 与导出队列的一切落盘路径按 service 的 `config` / `cache_root` / `data_dir` 解析，**严禁污染用户真实 `~/.video-workbench/`**。
+
+### 15.8 冻结边界与后续
+
+- 本记录只服务 M5（M5-0 ~ M5-4）。M6 的 7 大业务页表单与双轨打包脚本**不在冻结范围**。
+- M5 施工期间若发现签名不足，**只能由队长追加 D15.x 修订条目**，并由 `backend-sidecar-implementer` 在 `ipc-contract.ts` 单点落地；不得以「兼容别名」名义静默改语义。
+- 审查依据：`git diff --numstat -- desktop/shared/ipc-contract.ts desktop/src/i18n/ video_workbench/core/proxy.py video_workbench/core/ffmpeg_errors.py video_workbench/app/service.py` + `desktop/tests/evidence/M5/report.md`。
+- 施工纪律：本轮队长与全部子智能体**严禁 `git add` / `git commit` / `git push`**，所有改动留在工作区等独立审查签 `APPROVED`。
+
+### 15.9 D15-amend-1：`export.queue.change_output`（2026-12-04）
+
+> 触发：`ExportQueuePanel` 的「更换输出目录」需要保留原条目的编码参数。前端只拿得到 `export.queue.list` 的 `item_view()`，而 `item_view()` 按 §15.4 有意不外露 `params`；纯前端无法重建任务。故在既有 11 条 M5 RPC 与两条更早 additive 之外，再追加一条 **additive RPC**，**不改任何既有签名**。
+
+```ts
+"export.queue.change_output": {
+  params: { item_id: string; output_path: string };
+  result: { id: string };
+};
+```
+
+- **后端入口**：`ExportQueue.change_output(item_id, output_path)`。它只从 `raw(item_id)` 读内部字段，先复制原条目的 `project_id` / `title` / `params` / `encoder` / `force_software`，再以新 `output_path` 追加一条 `status="queued"` 的新条目；新条目沿用原条目的 `duration_sec` / `bitrate_bps`，`estimated_bytes` 由 `estimate_output_bytes(duration_sec, bitrate_bps)` 重算（源条目无时长时回退到源 `estimated_bytes`，最后回退一秒下限），**保证 > 0**。
+- **原条目语义**：新条目成功入队后，`queued` / `paused` 的原条目置为 `canceled` 并清进度；`running` 的原条目保留 `running`，等正在跑的 ffmpeg 由任务系统收尾（不冒充已取消），其 `finally` 再次 pump 后才启动新条目；`done` / `failed` / `canceled` 原样保留作历史。
+- **返回值**：`{ id: string }` 为新建条目 id；前端无需自己猜队列顺序，随后以 `export.queue.updated` 快照或重新 `list` 为准。
+- **错误**：未知 `item_id` → `NOT_FOUND`；空白 `output_path` → `VALIDATION`。两项都不改变现有队列。
+- **不变量**：仍只广播 `export.queue.updated` 一条事件；`ExportQueueItem` 的 11 个公开字段与 `force_software?` 不变；`params` / `duration_sec` / `bitrate_bps` 继续只留内部，**不进入 `item_view()`**；不新增网络面、不写 `desktop/src`（前端接线另卡）。
+- **基线**：`tests/wb/rpc_baseline.txt` 145 → **146**，`tests/wb/test_sidecar_pipe.py` 的三处字面量与双向严格断言同步为 146。

@@ -19,9 +19,11 @@ import { getPopoutBridge, getDesktopShell, callSilently } from "../system/shell-
 import { attachKeymapListener, scopesForStage } from "../keymap/engine";
 import { hydrateKeymap, registerCommandRunner, runCommand, useKeymap } from "../keymap/store";
 import { GlobalPanelHost } from "../panels/GlobalPanelHost";
+import { StatusBar } from "../components/StatusBar";
+import { runTimelineCommand } from "../timeline/command-bus";
 import type { FloatRect } from "../panels/FloatingPanel";
 import { FLOAT_MIN_HEIGHT, FLOAT_MIN_WIDTH } from "../panels/FloatingPanel";
-import { PANEL_IDS, PANEL_MODE_KEYS, type PanelId, type PanelMode } from "../panels/types";
+import { PANEL_IDS, type PanelId, type PanelMode } from "../panels/types";
 import { useActiveProject } from "./active-project";
 import { LayoutMenu } from "./LayoutMenu";
 import { ProjectCapsule } from "./ProjectCapsule";
@@ -159,7 +161,11 @@ function WorkbenchShellChrome(): ReactNode {
       callSilently(() => shell?.openCleanFeed?.({}));
       return;
     }
-    // 其余（播放/穿梭/入出点/分割/撤销…）需要 M5 的时间轴与历史栈实体：
+    // M5-2：时间轴命令（J/K/L 穿梭、I/O 入出点、S 磁吸、Shift+Z 适配全片、
+    // 缩放、逐帧）交给挂载中的 TimelinePanel。命令总线返回 true 表示已消费，
+    // 这里不再落到兜底分支——否则"按了有角标却没反应"。
+    if (runTimelineCommand(commandId)) return;
+    // 其余（分割/撤销/重做…）需要 M5-3 的历史栈与片段模型：
     // 这里不伪造，命令仍可从面板搜到并有角标，执行时如实提示"尚未接入"。
     setMessage(null);
   };
@@ -518,16 +524,8 @@ function WorkbenchShellChrome(): ReactNode {
           onBounds={onBounds}
         />
       </div>
-      <footer className="wb-status" data-testid="wb-status">
-        <span className="wb-status__dot wb-status__dot--ok" data-state="ok" />
-        <span data-testid="wb-status-stage">{t(STAGES.find((item) => item.key === stage)?.titleKey ?? "app.name")}</span>
-        <span className="wb-status__spacer" />
-        {PANEL_IDS.map((id) => (
-          <span key={id} data-panel-mode={id}>
-            {t(PANEL_MODE_KEYS[modes[id]])}
-          </span>
-        ))}
-      </footer>
+      {/* M5-2：底栏升级为生产力状态条（进度 + 硬件徽章 + 磁盘 + 面板三态）。 */}
+      <StatusBar stage={stage} modes={modes} />
 
       {/* ------------------------------------------------------ M4 键鼠生态 */}
       <GlobalDropLayer stage={stage} />

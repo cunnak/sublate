@@ -32,6 +32,8 @@ export interface TimelineMenuDeps {
   clipId: string | null;
   /** 该片段的源文件绝对路径（定位源文件用）。 */
   sourcePath: string;
+  /** 是否具备真实导出源；没有源文件时导出项禁用（不能生成必然失败的队列条目）。 */
+  canExport?: boolean;
   /** 导出目标路径（导出此片段后打开/定位用）。 */
   exportPath?: string;
   bindings: PresetBindings;
@@ -84,7 +86,7 @@ export function buildTimelineMenu(deps: TimelineMenuDeps): ContextMenuEntry[] {
       id: "timeline.export",
       label: t("menu.timeline.export"),
       icon: Send,
-      disabled: !deps.clipId,
+      disabled: !(deps.canExport ?? deps.clipId),
       onSelect: deps.onExportClip,
     },
   ];
