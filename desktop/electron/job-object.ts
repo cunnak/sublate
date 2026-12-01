@@ -1,6 +1,8 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import * as fs from "node:fs";
 
+import { isWindowsPlatform } from "./platform";
+
 export interface JobObjectLog {
   (level: "info" | "warn" | "error", message: string): void;
 }
@@ -31,7 +33,8 @@ export class JobObjectKeeper {
   }
 
   static get supported(): boolean {
-    return process.platform === "win32";
+    // 预埋 4：平台判断统一走 electron/platform 的语义函数，业务模块不再自写平台名。
+    return isWindowsPlatform();
   }
 
   async attach(targetPid: number): Promise<void> {

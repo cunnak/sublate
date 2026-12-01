@@ -21,8 +21,16 @@ export interface StagePanelDef {
   /** Dockview 面板 id（同一阶段内唯一）。 */
   id: string;
   titleKey: I18nKey;
-  /** 面板内容种类；M3 只区分空态与 NLE 交付。 */
-  kind: "placeholder" | "nle";
+  /**
+   * 面板内容种类：
+   *   - `placeholder`：M3 式空态；
+   *   - `nle`：NLE 交付通道；
+   *   - `library`：素材库列表（M4 右键菜单 → `LibraryListPanel`）；
+   *   - `subtitle`：字幕逐行（M4 多选 + 右键菜单 → `SubtitleTablePanel`）；
+   *   - `timeline`：时间轴播放头（M4 右键菜单 → `TimelinePanel`）；
+   *   - `params`：参数区（M4 Scrubby 数值控件 → `ParamsPanel`）。
+   */
+  kind: "placeholder" | "nle" | "library" | "subtitle" | "timeline" | "params";
 }
 
 export interface StageDef {
@@ -47,8 +55,8 @@ export const STAGES: StageDef[] = [
     titleKey: "stage.library.title",
     icon: Library,
     panels: [
-      { id: "library.list", titleKey: "workspace.panel.library.list", kind: "placeholder" },
-      { id: "library.detail", titleKey: "workspace.panel.library.detail", kind: "placeholder" },
+      { id: "library.list", titleKey: "workspace.panel.library.list", kind: "library" },
+      { id: "library.detail", titleKey: "workspace.panel.library.detail", kind: "params" },
     ],
   },
   {
@@ -56,8 +64,8 @@ export const STAGES: StageDef[] = [
     titleKey: "stage.subtitle.title",
     icon: Captions,
     panels: [
-      { id: "subtitle.table", titleKey: "workspace.panel.subtitle.table", kind: "placeholder" },
-      { id: "subtitle.preview", titleKey: "workspace.panel.subtitle.preview", kind: "placeholder" },
+      { id: "subtitle.table", titleKey: "workspace.panel.subtitle.table", kind: "subtitle" },
+      { id: "subtitle.preview", titleKey: "workspace.panel.subtitle.preview", kind: "timeline" },
     ],
   },
   {
@@ -65,7 +73,7 @@ export const STAGES: StageDef[] = [
     titleKey: "stage.summary.title",
     icon: NotebookPen,
     panels: [
-      { id: "summary.editor", titleKey: "workspace.panel.summary.editor", kind: "placeholder" },
+      { id: "summary.editor", titleKey: "workspace.panel.summary.editor", kind: "params" },
       { id: "summary.outline", titleKey: "workspace.panel.summary.outline", kind: "placeholder" },
     ],
   },
@@ -74,8 +82,8 @@ export const STAGES: StageDef[] = [
     titleKey: "stage.clip.title",
     icon: Scissors,
     panels: [
-      { id: "clip.candidates", titleKey: "workspace.panel.clip.candidates", kind: "placeholder" },
-      { id: "clip.player", titleKey: "workspace.panel.clip.player", kind: "placeholder" },
+      { id: "clip.candidates", titleKey: "workspace.panel.clip.candidates", kind: "timeline" },
+      { id: "clip.player", titleKey: "workspace.panel.clip.player", kind: "params" },
     ],
   },
   {
@@ -83,7 +91,7 @@ export const STAGES: StageDef[] = [
     titleKey: "stage.merge.title",
     icon: GitMerge,
     panels: [
-      { id: "merge.sequence", titleKey: "workspace.panel.merge.sequence", kind: "placeholder" },
+      { id: "merge.sequence", titleKey: "workspace.panel.merge.sequence", kind: "timeline" },
       { id: "merge.delivery", titleKey: "workspace.panel.merge.delivery", kind: "nle" },
     ],
   },

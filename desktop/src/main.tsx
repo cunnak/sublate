@@ -13,6 +13,9 @@ import "./styles/controls.css";
 import "./styles/titlebar.css";
 import "./styles/m2.css";
 import "./styles/showcase.css";
+// M4 键鼠生态：右键菜单 / Keymap 弹窗 / 命令面板 / 拖拽遮罩 / Scrubby。
+import "./styles/context-menu.css";
+import "./styles/m4.css";
 // Dockview 结构样式在前，本项目主题映射在后：--dv-* 只允许在 dockview-theme.css 里声明。
 import "dockview-react/dist/styles/dockview.css";
 import "./styles/dockview-theme.css";

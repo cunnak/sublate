@@ -9,6 +9,7 @@ import { CleanFeedManager } from "./clean-feed";
 import { JobObjectKeeper } from "./job-object";
 import { MediaProtocol, parseMediaRoots, registerMediaScheme } from "./media-protocol";
 import { PopoutWindowManager, registerPopoutIpc } from "./popout-windows";
+import { isNonMacOSPlatform, isWindowsPlatform } from "./platform";
 import { PowerSaveController } from "./power-save";
 import { SidecarClient } from "./sidecar-client";
 import { ShellIpcController, type ShellRunMode } from "./shell-ipc";
@@ -57,7 +58,8 @@ let secondInstanceCount = 0;
 const singleInstanceRequired = runMode === "app";
 const hasSingleInstanceLock = singleInstanceRequired ? app.requestSingleInstanceLock() : true;
 
-if (process.platform === "win32") {
+// 预埋 4：平台判断统一走 electron/platform 的语义函数（主进程业务层不写平台名）。
+if (isWindowsPlatform()) {
   app.setAppUserModelId(APP_USER_MODEL_ID);
 }
 
@@ -434,7 +436,7 @@ app.on("before-quit", (event) => {
 });
 
 app.on("window-all-closed", () => {
-  if (process.platform !== "darwin") app.quit();
+  if (isNonMacOSPlatform()) app.quit();
 });
 
 process.on("SIGINT", () => {

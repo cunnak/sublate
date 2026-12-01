@@ -11,16 +11,28 @@
 
 **重复导入静默跳过。** 用户会把整个文件夹拖两次。第二次不该报错，也不该多出
 第二条项目——按「视频绝对路径」判重。
+
+**拖拽探测只读**（``probe_drop``，D14 §14.1）：「用户把东西拖进窗口」这个动作
+发生在**任何导入决定之前**。所以它只回答"这几条路径里有哪些文件、各是什么类型"，
+不写库、不建目录、不搬文件、不抛错——路径不存在或读不出来一律记进 ``rejected``。
 """
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
 from ..app.errors import WBError
 from .layout import allocate
-from .probe import is_video, make_thumbnail, probe_file, sibling_subtitles
+from .probe import (
+    SUBTITLE_EXTS,
+    VIDEO_EXTS,
+    is_video,
+    make_thumbnail,
+    probe_file,
+    sibling_subtitles,
+)
 
 Prober = Callable[[Path], Any]
 ThumbMaker = Callable[..., Any]
@@ -134,6 +146,254 @@ def import_videos(
         "failed": failed,
         "total": len(files),
     }
+
+
+# --------------------------------------------------------------- 拖拽探测（D14 §14.1）
+
+#: 拖拽探测里**只在这里定义一次**的分类扩展名。``video`` / ``subtitle`` 不写在这里：
+#: 它们必须复用 ``core/probe.py`` 的 ``VIDEO_EXTS`` / ``SUBTITLE_EXTS``（D14 §14.1
+#: 语义冻结第 2 条要求分类元组只有一个 owner）。音频/图片没有既有 owner，所以落在
+#: 本模块，供 ``probe_drop`` 与判据共用——不许在测试里再抄一份当产品口径。
+AUDIO_EXTS = (".mp3", ".wav", ".m4a", ".aac", ".flac", ".ogg", ".opus", ".wma", ".aif", ".aiff")
+IMAGE_EXTS = (".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".tif", ".tiff", ".heic", ".avif")
+
+#: 探测结果里的分类取值，与 ``desktop/shared/ipc-contract.ts`` 的 ``FsProbeDropKind`` 同集。
+PROBE_KINDS = ("video", "audio", "subtitle", "image", "other")
+
+PROBE_DROP_MAX_DEPTH = 8
+PROBE_DROP_MAX_ENTRIES = 5000
+
+
+def classify_suffix(suffix: str) -> str:
+    """按扩展名分类（大小写不敏感）。认不出的归 ``other``。
+
+    ``other`` 不是"扔掉"：前端要显示"这个文件拖进来也不会用"，所以它必须被列出来
+    而**不是**进 ``rejected``。``rejected`` 只留给真正读不到的东西。
+    """
+    ext = str(suffix or "").lower()
+    if ext in VIDEO_EXTS:
+        return "video"
+    if ext in AUDIO_EXTS:
+        return "audio"
+    if ext in SUBTITLE_EXTS:
+        return "subtitle"
+    if ext in IMAGE_EXTS:
+        return "image"
+    return "other"
+
+
+def probe_drop(
+    paths: Iterable[str | Path],
+    *,
+    max_depth: int = PROBE_DROP_MAX_DEPTH,
+    max_entries: int = PROBE_DROP_MAX_ENTRIES,
+) -> dict[str, Any]:
+    """探测一批被拖进窗口的路径，返回 ``FsProbeDropResult`` 形状的清单。
+
+    契约真源是 ``docs/decisions-desktop-pro-redesign.md`` 的 D14 §14.1，这里逐条对齐：
+
+    * 目录**递归展开**，``path`` 一律是 ``Path.resolve()`` 之后的绝对规范路径。
+    * 分类只按扩展名（大小写不敏感）；``video`` / ``subtitle`` 复用 ``core/probe.py``
+      的元组，音频/图片用本模块的 ``AUDIO_EXTS`` / ``IMAGE_EXTS``。
+    * **容忍缺失**：不存在 / 既非文件也非目录 / ``stat`` 失败，一律进 ``rejected`` 并带
+      ``reason``，**绝不抛**。拖到一半被删掉是正常用户场景，不是异常。
+    * **防爆上限**：深度与条目双闸。触顶的那个根路径进 ``rejected``，``reason`` 里
+      能看出是哪一把闸，绝不静默丢弃。
+    * **只读**：不写库、不建目录、不搬文件；同输入两次调用结果逐字一致。
+    * 去重按 ``resolve()`` 后的小写路径，所以「文件 + 它的父目录」一起传只出现一次。
+
+    空输入返回 ``{"files": [], "rejected": []}``——由 RPC 层决定要不要报参数错误。
+    """
+    files: list[dict[str, Any]] = []
+    rejected: list[dict[str, Any]] = []
+    seen_files: set[str] = set()
+    seen_rejects: set[str] = set()
+
+    for raw in paths:
+        text = str(raw or "").strip()
+        if not text:
+            continue
+        target = Path(text)
+        try:
+            resolved = target.resolve()
+        except (OSError, ValueError) as exc:
+            _reject(rejected, seen_rejects, text, f"路径无法解析：{exc}")
+            continue
+        try:
+            is_dir = resolved.is_dir()
+            is_file = resolved.is_file()
+        except OSError as exc:
+            _reject(rejected, seen_rejects, str(resolved), f"读取失败：{exc}")
+            continue
+        if is_dir:
+            _walk_drop_root(
+                resolved,
+                files=files,
+                rejected=rejected,
+                seen_files=seen_files,
+                seen_rejects=seen_rejects,
+                max_depth=max(0, int(max_depth)),
+                max_entries=max(0, int(max_entries)),
+            )
+        elif is_file:
+            _collect_drop_file(
+                resolved,
+                files=files,
+                rejected=rejected,
+                seen_files=seen_files,
+                seen_rejects=seen_rejects,
+            )
+        else:
+            _reject(rejected, seen_rejects, str(resolved), "路径不存在")
+
+    files.sort(key=lambda item: str(item["path"]).lower())
+    rejected.sort(key=lambda item: (str(item["path"]).lower(), str(item["reason"])))
+    return {"files": files, "rejected": rejected}
+
+
+def _walk_drop_root(
+    root: Path,
+    *,
+    files: list[dict[str, Any]],
+    rejected: list[dict[str, Any]],
+    seen_files: set[str],
+    seen_rejects: set[str],
+    max_depth: int,
+    max_entries: int,
+) -> None:
+    """广度优先展开一个拖进来的目录，两把闸都是「触顶立刻停 + 记账」。
+
+    用 BFS 而不是递归 ``glob``：遍历顺序决定条目闸截在哪一批——BFS 先收齐浅层的，
+    截断处才是"前面那些肯定拿到了"。两把闸各自只记一次 ``rejected``（记的是**被截断
+    的那个根路径**，不是第 N 层那个目录），不按文件刷屏。
+
+    **深度闸按"子目录深度"算，根目录算第 0 层**：``max_depth=2`` 表示"根 + 一层子目录"，
+    ``max_depth=0`` 表示**根目录本身都不许展开**（根里的文件一个也不收）。
+    所以闸必须在 ``os.scandir(root)`` **之前**判——先扫再判会把根里的文件收进 files，
+    那就成了"闸没拦住"。
+    """
+    if max_depth <= 0:
+        _reject(
+            rejected,
+            seen_rejects,
+            str(root),
+            f"目录嵌套层数超过深度上限 {max_depth} 层，已停止下钻（files 只含截断前的条目）",
+        )
+        return
+
+    truncated = {"depth": False, "entries": False}
+    queue: list[tuple[Path, int]] = [(root, 0)]
+    while queue and not truncated["depth"] and not truncated["entries"]:
+        current, depth = queue.pop(0)
+        try:
+            with os.scandir(current) as scan:
+                entries = sorted(scan, key=lambda entry: entry.name.lower())
+        except OSError as exc:
+            _reject(rejected, seen_rejects, str(current), f"读取失败：{exc}")
+            continue
+        subdirs: list[tuple[Path, int]] = []
+        for entry in entries:
+            if len(files) >= max_entries:
+                truncated["entries"] = True
+                break
+            try:
+                if entry.is_dir(follow_symlinks=False):
+                    child_depth = depth + 1
+                    if child_depth >= max_depth and _has_entries(entry.path):
+                        # 下一层还有东西但已经到闸了：说"深度上限"比说"空目录"诚实。
+                        # 注意这一支只看**子目录**：根里直接躺着的文件与深度无关，
+                        # 只要还没触顶就该照常收（`test_depth_limit_stops_digging…` 里
+                        # `foo.mp4` 与 `b/` 同层，不能因为 `b/` 触顶就漏掉 `foo.mp4`）。
+                        # 所以这里只**跳过这条子目录**，不 break：break 会连同一层里
+                        # 剩余条目（含普通文件）一起丢掉，那是"闸吃多了"的缺陷。
+                        truncated["depth"] = True
+                        continue
+                    subdirs.append((Path(entry.path), child_depth))
+                    continue
+                if not entry.is_file(follow_symlinks=False):
+                    # 断链、设备文件、管道：不是"用户拖了个坏文件"，只是这里没东西可用。
+                    continue
+            except OSError:
+                continue
+            path = Path(entry.path)
+            try:
+                path = path.resolve()
+            except (OSError, ValueError) as exc:
+                _reject(rejected, seen_rejects, str(path), f"路径无法解析：{exc}")
+                continue
+            _collect_drop_file(
+                path,
+                files=files,
+                rejected=rejected,
+                seen_files=seen_files,
+                seen_rejects=seen_rejects,
+            )
+        queue.extend(subdirs)
+    if truncated["entries"]:
+        _reject(
+            rejected,
+            seen_rejects,
+            str(root),
+            f"目录条目数超过上限 {max_entries} 条，已停止展开（files 只含截断前的条目）",
+        )
+    if truncated["depth"]:
+        _reject(
+            rejected,
+            seen_rejects,
+            str(root),
+            f"目录嵌套层数超过深度上限 {max_depth} 层，已停止下钻（files 只含截断前的条目）",
+        )
+
+
+def _has_entries(path: str | Path) -> bool:
+    """这一层里还有没有条目。读不出来按"有"算——宁可在闸上多记一条，也不静默丢。"""
+    try:
+        with os.scandir(path) as scan:
+            return next(iter(scan), None) is not None
+    except OSError:
+        return True
+
+
+def _collect_drop_file(
+    path: Path,
+    *,
+    files: list[dict[str, Any]],
+    rejected: list[dict[str, Any]],
+    seen_files: set[str],
+    seen_rejects: set[str],
+) -> None:
+    """一个文件：去重、分类、读 size。``stat`` 读不出来记 ``rejected``（契约要求 size 必填）。"""
+    key = str(path).lower()
+    if key in seen_files:
+        return
+    try:
+        size = path.stat().st_size
+    except OSError as exc:
+        _reject(rejected, seen_rejects, str(path), f"读取失败：{exc}")
+        return
+    seen_files.add(key)
+    files.append(
+        {
+            "path": str(path),
+            "name": path.name,
+            "kind": classify_suffix(path.suffix),
+            "size": int(size),
+        }
+    )
+
+
+def _reject(
+    rejected: list[dict[str, Any]],
+    seen: set[str],
+    path: str,
+    reason: str,
+) -> None:
+    """记账去重：同一条路径同一个原因只说一次（同一目录拖两次不该出现两遍）。"""
+    key = f"{str(path).lower()}\x00{reason}"
+    if key in seen:
+        return
+    seen.add(key)
+    rejected.append({"path": str(path), "reason": reason})
 
 
 def _find_by_path(repo: Any, absolute: str) -> dict[str, Any] | None:

@@ -445,6 +445,25 @@ export interface ShellBridge {
   closeCleanFeed: () => Promise<CleanFeedStatus>;
   /** Compatibility alias used by the M2 acceptance panel fallback path. */
   syncCleanFeed?: (state: CleanFeedSyncState) => Promise<CleanFeedStatus>;
+  /* ------------------------------------------------- M4 OS 平台动作（D14 §14.2） */
+  /**
+   * 全部 optional：M4 增量对 M1–M3 已冻结的契约只做 additive 追加，
+   * 旧 preload（未升级的窗口 / 旧 smoke 产物）拿不到就是 `undefined`，
+   * 渲染层沿用 M2 的 getDesktopShell() 门面静默降级（隐藏或禁用菜单项），
+   * 不抛错、不阻断旧窗口。通道：wb:shell:reveal-in-file-manager。
+   * 主进程先校验绝对路径且存在，否则 `ok:false`，不抛错。
+   */
+  revealInFileManager?: (absPath: string) => Promise<{ ok: boolean }>;
+  /** M4 / D14 §14.2：系统默认程序打开（wb:shell:open-path）。校验先行，error 透传 shell.openPath。 */
+  openPath?: (absPath: string) => Promise<{ ok: boolean; error?: string }>;
+  /** M4 / D14 §14.2：写剪贴板（wb:shell:copy-text），经 Electron clipboard.writeText。 */
+  copyText?: (text: string) => Promise<{ ok: boolean }>;
+  /**
+   * M4 / D14 §14.2：拖拽路径桥。preload 内同步调 webUtils.getPathForFile(file)，
+   * **不新增 IPC 通道**、只取本地绝对路径，不返回 Node fs/path 能力。
+   * 入参缺失或不是 File 句柄时返回空串，不抛错。
+   */
+  getPathForFile?: (file: File) => string;
 }
 
 export interface CleanFeedBridge {

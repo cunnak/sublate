@@ -4,6 +4,7 @@ import * as path from "node:path";
 import { Readable } from "node:stream";
 
 import { WB_MEDIA_SCHEME } from "../shared/ipc-contract";
+import { isWindowsPlatform } from "./platform";
 
 export const MEDIA_SCHEME = WB_MEDIA_SCHEME;
 
@@ -74,7 +75,8 @@ function normalizePath(input: string): string {
   } catch {
     /* keep the lexical path when the target does not exist yet */
   }
-  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+  // 预埋 4：Windows 路径大小写不敏感的比较收敛到 electron/platform 的统一出口。
+  return isWindowsPlatform() ? resolved.toLowerCase() : resolved;
 }
 
 function isInside(child: string, parent: string): boolean {

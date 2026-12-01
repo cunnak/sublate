@@ -6,6 +6,14 @@
  * #/popout      独立 OS 副窗（?panel=jobs|history|exportQueue）
  * #/showcase    M1/M2 设计系统陈列（仅显式 hash 可达，不在主界面提供入口）
  * #/clean-feed  纯净预览副窗
+ *
+ * ActiveProjectProvider 挂在这一层而不是 WorkbenchShell 内部：
+ * WorkbenchShell 自身在函数体顶部就要 `useActiveProject()`（命令面板、素材库回调、
+ * 命令总线都要用项目上下文），provider 若写在它的 return JSX 里，hook 就落在了
+ * provider 之上，首次 render 必抛「useActiveProject 必须在 ActiveProjectProvider
+ * 内使用」并把整棵树卸载成白屏。挂在这里 provider 在 WorkbenchShell 之外，
+ * hook 自然在作用域内；且只有 `workbench` 分支需要它，其余三条路由（clean-feed /
+ * popout / showcase）保持原样不包 provider。
  */
 import { useEffect, useState } from "react";
 
@@ -13,6 +21,7 @@ import CleanFeed from "./CleanFeed";
 import Showcase from "./Showcase";
 import { TitleBar } from "./components/TitleBar";
 import { PopoutHost } from "./panels/PopoutHost";
+import { ActiveProjectProvider } from "./workspace/active-project";
 import { WorkbenchShell } from "./workspace/WorkbenchShell";
 
 export type AppRoute = "workbench" | "showcase" | "clean-feed" | "popout";
@@ -58,5 +67,11 @@ export default function App() {
     );
   }
 
-  return <WorkbenchShell />;
+  // 只有工作台需要「当前激活项目」上下文；其余路由不包 provider，避免在
+  // 纯净副窗 / Popout / 陈列页里多跑一份 `library.list` 拉取与事件订阅。
+  return (
+    <ActiveProjectProvider>
+      <WorkbenchShell />
+    </ActiveProjectProvider>
+  );
 }

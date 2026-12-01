@@ -5,3 +5,6 @@ release/
 .smoke/
 *.tsbuildinfo
 npm-debug.log*
+# M4 纯函数自检的临时打包产物（scripts/verify-pure-logic.mjs）
+.m4-out/
+.m4-logic-entry.ts

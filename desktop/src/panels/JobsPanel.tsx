@@ -1,12 +1,25 @@
 /**
- * JobsPanel.tsx —— 任务中心（9 个分类 Tab）。
- * 分类与后端真实 job type 对齐：download / transcribe / subtitle / summary /
- * clip / merge / export / system。M3 只验证面板形态与尺寸稳定性，明细在 M5 接入。
- * 注意：每个 Tab 的正文结构完全相同，切换分类不得改变面板外框尺寸。
+ * JobsPanel.tsx —— 任务中心（9 个分类 Tab + 条目右键菜单）。
+ * ---------------------------------------------------------------------------
+ * M3 版只有分类 Tab 与一句空态占位；M4 补上**真实任务列表 + 条目右键菜单**
+ * （M4-4 第 4 类上下文）。数据来自既有 `job.list`（sidecar 已注册），
+ * 菜单由 `queue-menu.ts:buildJobsMenu` 构建。
+ *
+ * 分类 Tab 与后端真实 job type 对齐：download / transcribe / subtitle / summary /
+ * clip / merge / export / system。每个 Tab 的正文结构完全相同，
+ * 切换分类不得改变面板外框尺寸（M3 门禁，M4 不放松）。
  */
-import { useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 
 import { t, type I18nKey } from "../i18n";
+import { resolveUnknownError } from "../i18n/error-message";
+import { truncatePathMiddle } from "../../shared/path-utils";
+import { Icon } from "../components/ui/Icon";
+import { ContextMenu } from "../components/ui/ContextMenu";
+import { callRawRpc, hasDesktopBridge } from "../system/rpc";
+import { Ban, RefreshCw, RotateCcw } from "lucide-react";
+import { buildJobsMenu, type QueueItem } from "./queue-menu";
+import { useMenuFeedback } from "./use-menu-feedback";
 
 interface JobTab {
   id: string;
@@ -25,8 +38,103 @@ export const JOB_TABS: JobTab[] = [
   { id: "system", key: "jobs.tab.system" },
 ];
 
-export function JobsPanel(): ReactNode {
+/** `job.list` 的一行 → 菜单/列表所需的最小形状（字段名多键兜底）。 */
+function pickString(source: Record<string, unknown>, keys: string[]): string {
+  for (const key of keys) {
+    const value = source[key];
+    if (typeof value === "string" && value) return value;
+  }
+  return "";
+}
+
+export function toQueueItem(raw: unknown): QueueItem | null {
+  if (!raw || typeof raw !== "object") return null;
+  const record = raw as Record<string, unknown>;
+  const id = pickString(record, ["id", "job_id"]);
+  if (!id) return null;
+  return {
+    id,
+    title: pickString(record, ["title", "name", "kind", "type"]) || id,
+    status: pickString(record, ["status", "state"]) || "queued",
+    errorCode: pickString(record, ["error_code", "code"]) || undefined,
+    errorMessage: pickString(record, ["error_message", "message"]) || undefined,
+    outputPath: pickString(record, ["output_path", "output", "path"]) || undefined,
+  };
+}
+
+function normalizeJobList(raw: unknown): QueueItem[] {
+  const items = Array.isArray(raw)
+    ? raw
+    : Array.isArray((raw as { items?: unknown })?.items)
+      ? ((raw as { items: unknown[] }).items ?? [])
+      : [];
+  return items.map(toQueueItem).filter((item): item is QueueItem => item !== null);
+}
+
+export interface JobsPanelProps {
+  /** 分类筛选用的 job kind；不传则只做前端 Tab 过滤。 */
+  onRunCommand?: (commandId: string) => void;
+}
+
+export function JobsPanel(_props: JobsPanelProps): ReactNode {
   const [tab, setTab] = useState<string>("all");
+  const [items, setItems] = useState<QueueItem[]>([]);
+  const [error, setError] = useState<string | null>(null);
+  const feedback = useMenuFeedback();
+
+  const load = useCallback(async (): Promise<void> => {
+    if (!hasDesktopBridge()) return;
+    try {
+      // `job_list()` 在 service.py 里**不接受任何参数**（上限 100 是后端常量）。
+      // 早先传了 `{ limit: 100 }`，后端按参数签名校验直接抛
+      // 「got an unexpected keyword argument 'limit'」——被 catch 住没崩，
+      // 但每次进面板都会在控制台刷一条 error。这里按真实签名调。
+      const result = await callRawRpc("job.list");
+      setItems(normalizeJobList(result));
+      setError(null);
+    } catch (caught) {
+      setItems([]);
+      setError(resolveUnknownError(caught));
+    }
+  }, []);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const filtered = useMemo(() => {
+    if (tab === "all") return items;
+    return items.filter((item) => item.title.toLowerCase().includes(tab) || item.id.includes(tab));
+  }, [items, tab]);
+
+  const menuFor = (item: QueueItem) =>
+    buildJobsMenu(
+      item,
+      {
+        onRetry: (id) => {
+          void callRawRpc("job.retry", { id })
+            .then(() => load())
+            .catch((caught: unknown) => feedback.reportText(resolveUnknownError(caught), "danger"));
+        },
+        onRetrySoftware: (id) => {
+          // 任务中心的"软解重试"直接落 export.queue.retry_software（D9 的唯一入口）。
+          void callRawRpc("export.queue.retry_software", { id })
+            .then(() => load())
+            .catch((caught: unknown) => feedback.reportText(resolveUnknownError(caught), "danger"));
+        },
+        onPause: () => undefined,
+        onResume: () => undefined,
+        onCancel: (id) => {
+          void callRawRpc("job.cancel", { id })
+            .then(() => load())
+            .catch((caught: unknown) => feedback.reportText(resolveUnknownError(caught), "danger"));
+        },
+        onResult: feedback.report,
+      },
+      // 暂停/继续需要 M5 的队列控制，`job.*` 没有对应方法 → 整项不渲染。
+      { pauseSupported: false, retrySoftwareSupported: true },
+    );
+
   return (
     <div className="wb-panel" data-panel="jobs">
       <div className="wb-tabs" role="tablist" aria-label={t("panel.jobs.title")} data-testid="jobs-tabs">
@@ -45,11 +153,53 @@ export function JobsPanel(): ReactNode {
         ))}
       </div>
       <div className="wb-panel__body">
-        <div className="wb-empty" data-testid="jobs-empty">
-          <span className="wb-empty__title">{t("panel.empty.title")}</span>
-          <span className="wb-empty__hint">{t("jobs.placeholder")}</span>
-        </div>
+        {error ? <p className="wb-muted">{error}</p> : null}
+        {!filtered.length ? (
+          <div className="wb-empty" data-testid="jobs-empty">
+            <span className="wb-empty__title">{t("panel.empty.title")}</span>
+            <span className="wb-empty__hint">{t("jobs.placeholder")}</span>
+          </div>
+        ) : (
+          <ul className="wb-queue__list" data-testid="jobs-list">
+            {filtered.map((item) => (
+              <li key={item.id}>
+                <ContextMenu items={menuFor(item)} contentTestId="jobs-context-menu" maxWidth={320}>
+                  <div className="wb-queue__row" data-job-id={item.id} data-status={item.status} tabIndex={0}>
+                    <span className="wb-queue__icon" aria-hidden="true">
+                      <Icon
+                        icon={
+                          item.status === "failed" ? Ban : item.status === "running" ? RotateCcw : RefreshCw
+                        }
+                        size={13}
+                      />
+                    </span>
+                    <span className="wb-queue__text">
+                      <span className="wb-queue__title">{item.title}</span>
+                      {item.errorMessage ? (
+                        <span className="wb-queue__error">{item.errorMessage}</span>
+                      ) : item.outputPath ? (
+                        <span className="wb-queue__path tnum">{truncatePathMiddle(item.outputPath, 48)}</span>
+                      ) : null}
+                    </span>
+                    <span className="wb-queue__status">{t(jobStatusKey(item.status))}</span>
+                  </div>
+                </ContextMenu>
+              </li>
+            ))}
+          </ul>
+        )}
+        {feedback.node}
       </div>
     </div>
   );
+}
+
+/** 后端状态枚举 → i18n 键（D5 第 3 条要求全站零英文原始枚举）。 */
+export function jobStatusKey(status: string): I18nKey {
+  if (status === "running") return "jobs.status.running";
+  if (status === "queued") return "jobs.status.queued";
+  if (status === "failed") return "jobs.status.failed";
+  if (status === "canceled") return "jobs.status.canceled";
+  if (status === "paused") return "jobs.status.paused";
+  return "jobs.status.done";
 }

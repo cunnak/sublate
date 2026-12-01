@@ -26,6 +26,11 @@ import {
   type TaskbarState,
 } from "./job-activity";
 import type { MediaProtocol } from "./media-protocol";
+import {
+  copyTextToClipboard,
+  openWithSystemDefault,
+  revealInFileManager,
+} from "./platform";
 import type { PowerSaveController } from "./power-save";
 import type { SidecarClient } from "./sidecar-client";
 import {
@@ -306,6 +311,21 @@ export class ShellIpcController {
       return cleanFeed.sync(state);
     });
     ipcMain.handle("wb:clean-feed:status", () => this.host.getCleanFeed()?.getStatus() ?? this.buildCleanFeedClosedStatus());
+
+    // M4 / D14 §14.2：OS 平台动作。平台分支与前置校验全部住在 electron/platform/，
+    // 这里只做入参防呆（非 string 直接 ok:false，不抛）后委托语义方法。
+    ipcMain.handle("wb:shell:reveal-in-file-manager", (_event, absPath: unknown) => {
+      if (typeof absPath !== "string") return { ok: false };
+      return revealInFileManager(absPath);
+    });
+    ipcMain.handle("wb:shell:open-path", (_event, absPath: unknown) => {
+      if (typeof absPath !== "string") return { ok: false };
+      return openWithSystemDefault(absPath);
+    });
+    ipcMain.handle("wb:shell:copy-text", (_event, text: unknown) => {
+      if (typeof text !== "string") return { ok: false };
+      return copyTextToClipboard(text);
+    });
   }
 
   dispose(): void {

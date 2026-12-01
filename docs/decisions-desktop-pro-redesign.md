@@ -353,3 +353,63 @@ M3 实施过程中必须拍板、且会影响后续阶段的六件事。前四�
 - **决定**：`smoke-runner.ts:captureAppShell` 改 `loadFile(indexHtml, { hash: "/showcase" })`。
 - **理由**：该检查验的是「渲染端 → 主进程 → sidecar → 渲染端」的 RPC 往返，载荷（`[data-testid="rpc-button"]`、`.facts--backend`）住在陈列页上；D13.1 之后无 hash 的入口是工作台，断言会红在「页面换了」而不是「RPC 断了」。
 - **口径**：这条不许记成产品缺陷。产品侧没有退化——同一轮 `npm run smoke` 的 `noTcpListeners`、`m2ShellBridge`、`unauthorized403` 全部仍为 true。
+
+---
+
+## D14｜M4 键鼠/平台/拖拽 IPC 增量冻结记录（2026-12-03）
+
+> 触发：`desktop/shared/ipc-contract.ts` 头部要求「additive changes require an explicit decision record」；M4（Windows 键鼠生态）需要后端拖拽探测 RPC 与 OS 平台动作桥，先把契约冻下来再并行施工。本记录**只新增，不修改、不删除** M0–M3 已冻结的任何类型、通道名与语义；D7（键鼠生态规格）与预埋 4（平台适配边界）是本记录的上游依据。
+
+### 14.1 后端 RPC：`fs.probe_drop`（唯一新增通道）
+
+- **注册点**：`video_workbench/app/service.py:_register_rpc`，唯一实现落在 `video_workbench/core/importer.py:probe_drop`。既有 131+ 条 RPC 的签名与返回体**零改动**。
+- **参数**：`{ "paths": string[] }`。允许混合传单个文件与目录，允许不存在/不可读路径。
+- **返回（`FsProbeDropResult` 形状，`ipc-contract.ts` 已预置同名类型，本次只冻结语义）**：
+
+  ```ts
+  {
+    files: Array<{ path: string; name: string; kind: "video" | "audio" | "subtitle" | "image" | "other"; size: number }>;
+    rejected: Array<{ path: string; reason: string }>;
+  }
+  ```
+
+- **语义冻结**：
+  1. 目录**递归展开**；`path` 一律输出 `Path.resolve()` 后的绝对规范路径（Windows 下为正斜杠或反斜杠均可，前端展示必须走 `desktop/shared/path-utils.ts`）。
+  2. 分类依据扩展名（大小写不敏感）：`video` 复用 `core/probe.py:VIDEO_EXTS`，`subtitle` 复用 `SUBTITLE_EXTS`（`.srt/.ass/.ssa/.vtt`），音频/图片各自独立元组。分类元组**只认 `core/probe.py` 单一定义**，`importer.py` 与 `ipc-contract.ts` 不得各写一份。
+  3. **防爆上限**：目录递归有最大深度与最大条目数保护，触顶时提前终止并把**被截断的根路径**记进 `rejected`（`reason` 说明是深度或条目上限），不静默丢弃。
+  4. **容忍缺失**：路径不存在 / 不是文件也不是目录 / 读取失败，一律进 `rejected` 并带 `reason`，**不抛 RPC 错误**。「拖了一半被删掉」是正常用户场景，不是异常。
+  5. 本 RPC **只读**：不写库、不建目录、不搬文件，可重复调用且幂等。
+- **前端消费口径**：拖拽路径经 `webUtils.getPathForFile` 提取后交给本 RPC，再按目标阶段过滤（视频/音频入素材库与采集，字幕入字幕台与轻量总结）。前端不自行判断扩展名类别，以免与后端两套口径。
+
+### 14.2 `ShellBridge` 可选 OS 平台方法（additive，全部 optional）
+
+`ShellBridge` 新增三个**可选**方法与一个只读文件桥：
+
+| 成员 | 签名 | 语义 |
+|---|---|---|
+| `revealInFileManager` | `?(absPath: string) => Promise<{ ok: boolean }>` | 资源管理器定位（`shell.showItemInFolder`）。**先校验**绝对路径且存在，否则 `ok:false`，不抛错。 |
+| `openPath` | `?(absPath: string) => Promise<{ ok: boolean; error?: string }>` | 系统默认程序打开（`shell.openPath`）。同上校验先行。 |
+| `copyText` | `?(text: string) => Promise<{ ok: boolean }>` | 经 Electron `clipboard.writeText` 写剪贴板。 |
+| `getPathForFile` | `?(file: File) => string` | 经 Electron `webUtils.getPathForFile(file)` 取本地绝对路径，**只取路径**，不返回 Node `fs`/`path` 能力，不暴露任意读写。 |
+
+- 全部为 optional，渲染层沿用 M2 的 `getDesktopShell()` 门面：取到 `undefined` 即静默降级（菜单项隐藏或禁用），不抛错、不阻断旧窗口。
+- 通道命名与既有族一致：`wb:shell:reveal-in-file-manager`、`wb:shell:open-path`、`wb:shell:copy-text`；`getPathForFile` 走 preload 内同步调用，**不新增 IPC 通道**（`webUtils` 在 preload 可用，路径提取无需往返主进程）。
+- **平台分支唯一出口**：`process.platform === "win32"` 只允许出现在 `desktop/electron/platform/**`。`desktop/src/**` 与主进程业务层（`shell-ipc.ts`、`main.ts` 等）只调语义方法 `revealInFileManager` / `openWithSystemDefault` / `copyTextToClipboard`，不判平台名（预埋 4）。
+
+### 14.3 不变量复核（本轮不放松任何一条）
+
+- `contextIsolation: true`、`nodeIntegration: false`、`sandbox: true`、`webSecurity: true` 四个窗口（主窗 / Popout / Clean Feed / smoke）全部保持原值，**不改一行**。
+- CSP `connect-src 'none'` 不放宽；零 TCP/HTTP/WS 端口不变；不因拖拽功能新增任何网络面。
+- preload 仍只经 `contextBridge.exposeInMainWorld` 白名单暴露；`getPathForFile` 只接受渲染层传入的 `File` 句柄，不接受字符串路径猜测。
+- 拖拽/右键里的路径展示与折叠**一律**调用 `desktop/shared/path-utils.ts`，禁止 `.split("\\")`、`+ "\\"` 或盘符正则（预埋 3）。
+
+### 14.4 新增依赖
+
+- `@radix-ui/react-context-menu`（**MIT**，与既有 `@radix-ui/react-*` 同族）。写入 `desktop/package.json` 与 `package-lock.json`；装前核验 license 为 MIT，零 GPL/AGPL，符合 D2 与 `AGENTS.md` §7.1 第 4 条。
+
+### 14.5 冻结边界与后续
+
+- 本增量只服务 M4 第一波（后端 `fs.probe_drop` + Electron 平台适配器/拖拽路径桥 + 右键菜单依赖）。Keymap 引擎、命令面板、Scrubby、全站右键菜单实体属于 `pro-editor-timeline-implementer` 的 M4-3~M4-5，**不在本次冻结范围**（它们不新增 RPC，只消费本记录与 D7）。
+- M5 起若需修改本记录中的签名或语义，必须先追加新决策条目并重跑 `npm run typecheck`、`npm run smoke` 与对应 E2E；不得以「兼容别名」名义静默改语义。
+- 审查依据：`git diff --numstat -- desktop/shared/ipc-contract.ts desktop/electron/preload.ts desktop/electron/shell-ipc.ts desktop/electron/platform/` 与 `git diff --numstat -- video_workbench/core/importer.py video_workbench/app/service.py`（M4 增量）+ `desktop/tests/evidence/M4/report.md`。
+- 施工纪律：本轮团队成员与队长**严禁 `git commit` / `git push`**，所有改动留在工作区等独立审查。

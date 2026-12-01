@@ -1,0 +1,167 @@
+/* ============================================================================
+ * context-menu.css —— Radix ContextMenu 统一封装样式（M4-4 / D7 第 2 条）
+ * ----------------------------------------------------------------------------
+ * Win11 菜单形态：11px 圆角、1px 描边、`--panel` 底、`--shadow-pop` 投影、
+ * 30px 行高、右侧快捷键角标、1px 分组分隔线。
+ * 动效按 D5 第 4 条：右键菜单 **0ms 即时响应**，只保留 `data-instant` 的
+ * 透明度切换，不含位移（位移会让人感觉"菜单在飞过来"）。
+ * 颜色 100% 走 tokens.css 语义变量。
+ * ========================================================================= */
+
+.wb-menu__trigger {
+  display: block;
+  min-width: 0;
+  /* 右键区域本身不需要指针样式变化：右键在任何一行都是可用的。 */
+}
+
+.wb-menu__content {
+  z-index: var(--z-popover);
+  min-width: 208px;
+  max-width: 360px;
+  padding: var(--gap-1);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background-color: var(--panel);
+  box-shadow: var(--shadow-pop);
+  color: var(--text);
+  font-size: var(--text-sm);
+  /* 0ms：不挂过渡，Radix 打开即就位。 */
+  animation: none;
+  transform-origin: var(--radix-context-menu-content-transform-origin);
+}
+
+.wb-menu__content[data-state="open"] {
+  /* 保留极短透明度渐变（避免闪白），位移为 0。 */
+  opacity: 1;
+  transition: opacity 0ms linear;
+}
+
+.wb-menu__group {
+  display: flex;
+  flex-direction: column;
+}
+
+.wb-menu__group-label {
+  padding: 5px var(--gap-2);
+  color: var(--muted);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.wb-menu__item {
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: var(--gap-2);
+  min-height: 30px;
+  padding: 0 var(--gap-2);
+  border-radius: 4px;
+  color: var(--text);
+  font-size: var(--text-sm);
+  line-height: 1.2;
+  text-align: left;
+  user-select: none;
+  outline: none;
+  cursor: var(--cursor-pointer);
+}
+
+.wb-menu__item[data-highlighted] {
+  background-color: var(--panel-3);
+  color: var(--text);
+}
+
+.wb-menu__item[data-disabled] {
+  color: var(--dim);
+  cursor: var(--cursor-not-allowed);
+}
+
+/* 危险动作：文字与图标都用 --danger，与按钮的 Danger 轮廓同语义。 */
+.wb-menu__item[data-danger="true"] {
+  color: var(--danger);
+}
+
+.wb-menu__item[data-danger="true"][data-highlighted] {
+  background-color: var(--panel-3);
+}
+
+.wb-menu__icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  color: var(--muted);
+}
+
+.wb-menu__item[data-danger="true"] .wb-menu__icon {
+  color: var(--danger);
+}
+
+.wb-menu__item[data-disabled] .wb-menu__icon {
+  color: var(--dim);
+}
+
+.wb-menu__label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wb-menu__check {
+  color: var(--accent);
+  font-size: var(--text-xs);
+  line-height: 1;
+}
+
+/* 右侧快捷键角标：等宽数字 + 弱化色，不与主文案争注意力。 */
+.wb-menu__shortcut {
+  justify-self: end;
+  padding-left: var(--gap-3);
+  color: var(--muted);
+  font-size: var(--text-xs);
+  font-family: var(--font-mono);
+  white-space: nowrap;
+}
+
+.wb-menu__item[data-disabled] .wb-menu__shortcut {
+  color: var(--dim);
+}
+
+.wb-menu__sep {
+  height: 1px;
+  margin: var(--gap-1) calc(var(--gap-1) * -1);
+  background-color: var(--line);
+}
+
+.wb-menu__empty {
+  padding: var(--gap-2);
+  color: var(--dim);
+  font-size: var(--text-xs);
+}
+
+/* 菜单动作的临时反馈（定位失败、复制成功等），就地显示在面板里。 */
+.wb-menu-feedback {
+  margin-top: var(--gap-2);
+  padding: 4px var(--gap-2);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  color: var(--text-2);
+  font-size: var(--text-xs);
+  word-break: break-all;
+}
+
+.wb-menu-feedback[data-tone="ok"] {
+  border-color: var(--ok);
+  color: var(--ok);
+}
+
+.wb-menu-feedback[data-tone="danger"] {
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
+.wb-menu-feedback[data-tone="muted"] {
+  color: var(--muted);
+}

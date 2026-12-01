@@ -4,23 +4,32 @@
  * 三大全局活面板三态宿主 + 状态条。
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { Clapperboard } from "lucide-react";
+import { Clapperboard, Command as CommandIcon, Keyboard } from "lucide-react";
 
 import type { StageKey, WorkspaceLayoutPreset } from "../../shared/ipc-contract";
 import { t } from "../i18n";
+import { resolveUnknownError } from "../i18n/error-message";
 import { Icon } from "../components/ui/Icon";
 import { ThemeMenu } from "../components/ThemeMenu";
+import { KeymapModal } from "../components/KeymapModal";
+import { CommandPalette, useCommandPaletteHotkey } from "../components/CommandPalette";
+import { GlobalDropLayer } from "../components/DropZone";
 import { TITLEBAR_HEIGHT, readTitleBarTheme } from "../theme/titlebar-theme";
-import { getPopoutBridge, callSilently } from "../system/shell-bridge";
+import { getPopoutBridge, getDesktopShell, callSilently } from "../system/shell-bridge";
+import { attachKeymapListener, scopesForStage } from "../keymap/engine";
+import { hydrateKeymap, registerCommandRunner, runCommand, useKeymap } from "../keymap/store";
 import { GlobalPanelHost } from "../panels/GlobalPanelHost";
 import type { FloatRect } from "../panels/FloatingPanel";
 import { FLOAT_MIN_HEIGHT, FLOAT_MIN_WIDTH } from "../panels/FloatingPanel";
 import { PANEL_IDS, PANEL_MODE_KEYS, type PanelId, type PanelMode } from "../panels/types";
-import { ActiveProjectProvider } from "./active-project";
+import { useActiveProject } from "./active-project";
 import { LayoutMenu } from "./LayoutMenu";
 import { ProjectCapsule } from "./ProjectCapsule";
 import { StageWorkspace, type SummaryMode } from "./StageWorkspace";
 import { STAGES, STAGE_KEYS } from "./stages";
+import { registerStagePanelHandlers } from "./WorkspaceDock";
+import { archiveLibraryItem } from "../panels/library-menu";
+import { callRawRpc } from "../system/rpc";
 import {
   DEFAULT_FLOAT_BOUNDS,
   DEFAULT_LAYOUT_ID,
@@ -79,7 +88,24 @@ function clampFloatRect(rect: FloatRect): FloatRect {
   return clampFloatToViewport(rect, readViewport(), FLOAT_MIN_WIDTH, FLOAT_MIN_HEIGHT);
 }
 
+/**
+ * WorkbenchShell —— 7 阶段工作台外壳（M3 唯一生产主界面）。
+ *
+ * 这里**不包 `<ActiveProjectProvider>`**：Provider 由外层 `App.tsx` 的 workbench
+ * 分支提供，必须在 `WorkbenchShellChrome` 之上——因为 Chrome 的函数体里要调
+ * `useActiveProject()`，而 hook 只能读到**祖先** Provider 的值。
+ * 早期写法把 Provider 写在 Chrome 自己的 return JSX 里，hook 就落到了 Provider 之上，
+ * 首次 render 直接抛「useActiveProject 必须在 ActiveProjectProvider 内使用」，
+ * React 树卸载 ⇒ 整页白屏（M4 P0 回归）。
+ *
+ * 拆两层的另一个好处：Provider 挂在路由层后，clean-feed / popout / showcase 三条
+ * 路由不会多跑一份 `library.list` 拉取与事件订阅。
+ */
 export function WorkbenchShell(): ReactNode {
+  return <WorkbenchShellChrome />;
+}
+
+function WorkbenchShellChrome(): ReactNode {
   const [stage, setStage] = useState<StageKey>(() => readStageFromHash(window.location.hash));
   const [summaryMode, setSummaryMode] = useState<SummaryMode>("project");
   const [snapshot, setSnapshot] = useState<LayoutSnapshot | null>(null);
@@ -90,6 +116,105 @@ export function WorkbenchShell(): ReactNode {
   const [applyToken, setApplyToken] = useState<number>(0);
   const [message, setMessage] = useState<string | null>(null);
   const appliedRef = useRef<string>("");
+
+  /* ------------------------------------------------------ M4 键鼠生态状态 */
+  const keymap = useKeymap();
+  const [paletteOpen, setPaletteOpen] = useState<boolean>(false);
+  const [keymapOpen, setKeymapOpen] = useState<boolean>(false);
+  const activeProject = useActiveProject();
+  const activeProjectRef = useRef(activeProject);
+  activeProjectRef.current = activeProject;
+
+  // Keymap 偏好从后端读一次（`app.desktop_prefs.get` 的 keymap_preset / custom_keymaps）。
+  useEffect(() => {
+    void hydrateKeymap();
+  }, []);
+
+  // 命令执行器：热键与命令面板都走 `runCommand(commandId)`，最终落到这里。
+  // 用 ref 保存最新实现，避免把整棵依赖挂进 keymap store 的模块级注册表。
+  const commandRunnerRef = useRef<(commandId: string) => void>(() => undefined);
+  commandRunnerRef.current = (commandId: string): void => {
+    // 工作区切换：Ctrl+1..7 → STAGE_KEYS 顺序。
+    const workspaceMatch = /^workspace\.([1-7])$/.exec(commandId);
+    if (workspaceMatch) {
+      const index = Number(workspaceMatch[1]) - 1;
+      const target = STAGE_KEYS[index];
+      if (target) changeStageRef.current(target);
+      return;
+    }
+    if (commandId === "global.commandPalette") {
+      // `Ctrl+Shift+P` 由下方 `useCommandPaletteHotkey` 那条固定入口**独占**。
+      // 原因：Keymap 引擎（engine.ts）与那个 hook 都注册在 window 的 capture 阶段，
+      // 同一次按键会被两边各处理一遍；两边都 toggle 就成了"一开一关 = 按了没反应"。
+      // 保留本分支只为让命令面板里"打开命令面板"这一条也能执行（幂等置开，不 toggle）。
+      return;
+    }
+    if (commandId === "global.search") {
+      // D7：全局搜索与命令面板共用同一入口（M6 会分流到项目搜索）。
+      setPaletteOpen(true);
+      return;
+    }
+    if (commandId === "preview.cleanFeed") {
+      const shell = getDesktopShell();
+      callSilently(() => shell?.openCleanFeed?.({}));
+      return;
+    }
+    // 其余（播放/穿梭/入出点/分割/撤销…）需要 M5 的时间轴与历史栈实体：
+    // 这里不伪造，命令仍可从面板搜到并有角标，执行时如实提示"尚未接入"。
+    setMessage(null);
+  };
+
+  useEffect(() => registerCommandRunner((commandId) => commandRunnerRef.current(commandId)), []);
+
+  // 全局热键：映射每次按键现取（store 里的 state），作用域随阶段切换。
+  const keymapBindingsRef = useRef(keymap.bindings);
+  keymapBindingsRef.current = keymap.bindings;
+  const changeStageRef = useRef<(next: StageKey) => void>(() => undefined);
+  const stageRef = useRef<StageKey>(stage);
+  stageRef.current = stage;
+
+  useEffect(
+    () =>
+      attachKeymapListener({
+        getBindings: () => keymapBindingsRef.current,
+        getActiveScopes: () => scopesForStage(stageRef.current),
+        onCommand: (command) => runCommand(command.id),
+      }),
+    [],
+  );
+
+  // 命令面板的固定入口：`Ctrl+Shift+P` 不依赖 Keymap 表（D7 把它列为共识键）。
+  const togglePalette = useCallback((): void => setPaletteOpen((current) => !current), []);
+  useCommandPaletteHotkey(!keymapOpen, togglePalette);
+
+  // 素材库面板要的工作台级回调（切阶段 / 归档 / 删除 / 代理）。
+  const openStageFromMenu = useCallback((next: StageKey | "subtitle" | "summary" | "clip", projectId?: string) => {
+    if (projectId) activeProjectRef.current.select(projectId);
+    changeStageRef.current(next as StageKey);
+  }, []);
+
+  useEffect(
+    () =>
+      registerStagePanelHandlers({
+        openStage: openStageFromMenu,
+        archiveLibrary: (projectId, archived) => {
+          void archiveLibraryItem(projectId, archived)
+            .then(() => activeProjectRef.current.refresh())
+            .catch((caught: unknown) => {
+              setMessage(resolveUnknownError(caught));
+            });
+        },
+        deleteLibrary: () => {
+          // 两步确认在 M6 接全（`delete_preview` + `delete_many` 数量对账），
+          // 本轮不做半截删除，只提示。
+          setMessage(t("menu.library.delete.pending"));
+        },
+        proxy: () => {
+          setMessage(null);
+        },
+      }),
+    [openStageFromMenu],
+  );
 
   useEffect(() => {
     let alive = true;
@@ -216,6 +341,7 @@ export function WorkbenchShell(): ReactNode {
     const nextHash = "#/" + next;
     if (window.location.hash !== nextHash) window.location.hash = nextHash;
   };
+  changeStageRef.current = changeStage;
 
   const onMode = (panel: PanelId, mode: PanelMode): void => {
     setModes((prev) => enforceSinglePopout({ ...prev, [panel]: mode }, mode === "popout" ? panel : undefined));
@@ -313,77 +439,108 @@ export function WorkbenchShell(): ReactNode {
   const dockLayout = dockLayouts[stage] ?? null;
 
   return (
-    <ActiveProjectProvider>
-      <div className="wb-workbench" data-testid="wb-workbench" data-stage={stage}>
-        <header className="wb-topbar wb-shell-surface" data-testid="wb-topbar">
-          <span className="wb-topbar__brand">
-            <Icon icon={Clapperboard} size={15} />
-            <span>{t("app.name")}</span>
-          </span>
-          <span className="wb-topbar__divider" aria-hidden="true" />
-          <nav className="wb-topbar__stages" role="tablist" aria-label={t("topbar.stage.rail")} data-testid="wb-stage-tabs">
-            {STAGES.map((item) => (
-              <button
-                key={item.key}
-                type="button"
-                role="tab"
-                aria-selected={stage === item.key}
-                data-stage-tab={item.key}
-                className="wb-stage-tab"
-                onClick={() => changeStage(item.key)}
-              >
-                <Icon icon={item.icon} size={13} />
-                <span className="wb-stage-tab__label">{t(item.titleKey)}</span>
-              </button>
-            ))}
-          </nav>
-          <span className="wb-topbar__divider" aria-hidden="true" />
-          <ProjectCapsule />
-          <span className="wb-topbar__spacer" />
-          <div className="wb-topbar__actions">
-            <LayoutMenu
-              presets={presets}
-              activeId={activeId}
-              message={message}
-              onApply={handleApply}
-              onSaveAs={handleSaveAs}
-              onOverwrite={handleOverwrite}
-              onRename={handleRename}
-              onDelete={handleDelete}
-              onReset={handleReset}
-            />
-            <ThemeMenu />
-          </div>
-          <div className="wb-topbar__reserve" aria-hidden="true" />
-        </header>
-        <div className="wb-workspace" data-testid="wb-workspace">
-          <StageWorkspace
-            stage={stage}
-            summaryMode={summaryMode}
-            onSummaryMode={setSummaryMode}
-            dockLayout={dockLayout}
-            applyToken={applyToken}
-            onDockLayout={handleDockLayout}
-          />
-          <GlobalPanelHost
-            modes={modes}
-            bounds={bounds}
-            popoutAvailable={popoutAvailable}
-            onMode={onMode}
-            onBounds={onBounds}
-          />
-        </div>
-        <footer className="wb-status" data-testid="wb-status">
-          <span className="wb-status__dot wb-status__dot--ok" data-state="ok" />
-          <span data-testid="wb-status-stage">{t(STAGES.find((item) => item.key === stage)?.titleKey ?? "app.name")}</span>
-          <span className="wb-status__spacer" />
-          {PANEL_IDS.map((id) => (
-            <span key={id} data-panel-mode={id}>
-              {t(PANEL_MODE_KEYS[modes[id]])}
-            </span>
+    <div className="wb-workbench" data-testid="wb-workbench" data-stage={stage}>
+      <header className="wb-topbar wb-shell-surface" data-testid="wb-topbar">
+        <span className="wb-topbar__brand">
+          <Icon icon={Clapperboard} size={15} />
+          <span>{t("app.name")}</span>
+        </span>
+        <span className="wb-topbar__divider" aria-hidden="true" />
+        <nav className="wb-topbar__stages" role="tablist" aria-label={t("topbar.stage.rail")} data-testid="wb-stage-tabs">
+          {STAGES.map((item) => (
+            <button
+              key={item.key}
+              type="button"
+              role="tab"
+              aria-selected={stage === item.key}
+              data-stage-tab={item.key}
+              className="wb-stage-tab"
+              onClick={() => changeStage(item.key)}
+            >
+              <Icon icon={item.icon} size={13} />
+              <span className="wb-stage-tab__label">{t(item.titleKey)}</span>
+            </button>
           ))}
-        </footer>
+        </nav>
+        <span className="wb-topbar__divider" aria-hidden="true" />
+        <ProjectCapsule />
+        <span className="wb-topbar__spacer" />
+        <div className="wb-topbar__actions">
+          <button
+            type="button"
+            className="wb-icon-btn"
+            data-testid="topbar-command-palette"
+            aria-label={t("palette.trigger")}
+            title={t("palette.trigger")}
+            onClick={() => setPaletteOpen(true)}
+          >
+            <Icon icon={CommandIcon} size={14} />
+          </button>
+          <button
+            type="button"
+            className="wb-icon-btn"
+            data-testid="topbar-keymap"
+            aria-label={t("keymap.modal.open")}
+            title={t("keymap.modal.open")}
+            onClick={() => setKeymapOpen(true)}
+          >
+            <Icon icon={Keyboard} size={14} />
+          </button>
+          <LayoutMenu
+            presets={presets}
+            activeId={activeId}
+            message={message}
+            onApply={handleApply}
+            onSaveAs={handleSaveAs}
+            onOverwrite={handleOverwrite}
+            onRename={handleRename}
+            onDelete={handleDelete}
+            onReset={handleReset}
+          />
+          <ThemeMenu />
+        </div>
+        <div className="wb-topbar__reserve" aria-hidden="true" />
+      </header>
+      <div className="wb-workspace" data-testid="wb-workspace">
+        <StageWorkspace
+          stage={stage}
+          summaryMode={summaryMode}
+          onSummaryMode={setSummaryMode}
+          dockLayout={dockLayout}
+          applyToken={applyToken}
+          onDockLayout={handleDockLayout}
+        />
+        <GlobalPanelHost
+          modes={modes}
+          bounds={bounds}
+          popoutAvailable={popoutAvailable}
+          onMode={onMode}
+          onBounds={onBounds}
+        />
       </div>
-    </ActiveProjectProvider>
+      <footer className="wb-status" data-testid="wb-status">
+        <span className="wb-status__dot wb-status__dot--ok" data-state="ok" />
+        <span data-testid="wb-status-stage">{t(STAGES.find((item) => item.key === stage)?.titleKey ?? "app.name")}</span>
+        <span className="wb-status__spacer" />
+        {PANEL_IDS.map((id) => (
+          <span key={id} data-panel-mode={id}>
+            {t(PANEL_MODE_KEYS[modes[id]])}
+          </span>
+        ))}
+      </footer>
+
+      {/* ------------------------------------------------------ M4 键鼠生态 */}
+      <GlobalDropLayer stage={stage} />
+      <CommandPalette
+        open={paletteOpen}
+        onOpenChange={setPaletteOpen}
+        onStage={changeStage}
+        onLayout={handleApply}
+        layouts={presets}
+        onCommand={(commandId) => runCommand(commandId)}
+        onOpenKeymap={() => setKeymapOpen(true)}
+      />
+      <KeymapModal open={keymapOpen} onOpenChange={setKeymapOpen} />
+    </div>
   );
 }

@@ -1,4 +1,4 @@
-import { contextBridge, ipcRenderer } from "electron";
+import { contextBridge, ipcRenderer, webUtils } from "electron";
 
 import type {
   ClampBoundsResult,
@@ -73,6 +73,24 @@ const shell: ShellBridge = {
   closeCleanFeed: () => ipcRenderer.invoke("wb:clean-feed:close") as Promise<CleanFeedStatus>,
   syncCleanFeed: (state: CleanFeedSyncState) =>
     ipcRenderer.invoke("wb:clean-feed:sync", state) as Promise<CleanFeedStatus>,
+  // M4 / D14 §14.2：OS 平台动作。四个成员在契约里都是 optional 的补充能力，
+  // 旧 preload 取不到即静默降级，不影响上面任何既有字段。
+  revealInFileManager: (absPath: string) =>
+    ipcRenderer.invoke("wb:shell:reveal-in-file-manager", absPath) as Promise<{ ok: boolean }>,
+  openPath: (absPath: string) =>
+    ipcRenderer.invoke("wb:shell:open-path", absPath) as Promise<{ ok: boolean; error?: string }>,
+  copyText: (text: string) =>
+    ipcRenderer.invoke("wb:shell:copy-text", text) as Promise<{ ok: boolean }>,
+  // 拖拽路径桥：webUtils 在 preload 内可用，路径提取无需往返主进程（不新增通道）。
+  // 只取路径字符串，不把 Node fs/path 能力交给渲染层；入参不是 File 时返回空串、不抛。
+  getPathForFile: (file: File) => {
+    if (typeof File === "undefined" || !(file instanceof File)) return "";
+    try {
+      return webUtils.getPathForFile(file) ?? "";
+    } catch {
+      return "";
+    }
+  },
 };
 
 const cleanFeed: CleanFeedBridge = {

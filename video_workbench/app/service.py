@@ -86,6 +86,7 @@ from video_workbench.core.cuda_installer import (
 )
 from video_workbench.core.downloader import BACKENDS
 from video_workbench.core.importer import import_videos
+from video_workbench.core.importer import probe_drop as probe_drop_core
 from video_workbench.core.probe import make_thumbnail, probe_file
 from video_workbench.core.stages import STAGE_LABELS, STAGE_ORDER, stage_label
 from video_workbench.core.transcriber import format_srt, make_transcribe_handler
@@ -165,6 +166,10 @@ def natural_key(text: str) -> tuple[tuple[int, str], ...]:
 # 删除/归档一次最多处理多少个项目。1000 条以上要用户先缩小筛选——
 # 一个 IN (...) 绑一千个参数是 SQLite 的常规上限，再往上没有现实意义。
 MAX_BATCH_PROJECTS = 1000
+
+#: `fs.probe_drop` 一次最多收多少条拖入路径（D14 §14.1）。超过就先报 VALIDATION，
+#: 让前端提示"分批拖"——后端再摊平下去只会返回一个必然被条目闸截断的清单。
+MAX_DROP_PATHS = 5000
 
 
 # ============================================================ 参数模型
@@ -317,6 +322,17 @@ class ImportParams(BaseModel):
     mode_id: str = ""
     steps: list[dict[str, Any]] | None = None
     out_dir: str = ""
+
+
+class FsProbeDropParams(BaseModel):
+    """拖拽探测（D14 §14.1）：只回答"这些路径里有什么"，不做任何导入决定。
+
+    ``paths`` 允许混合单文件与目录、允许不存在。上限与 ``core.importer.probe_drop``
+    的条目闸同量级——一次拖进来超过 5000 条已经超出用户能处理的范围，先报参数错，
+    让前端提示"分批拖"，而不是让后端慢慢摊平再返回一个必然被截断的清单。
+    """
+
+    paths: list[str] = Field(default_factory=list, max_length=MAX_DROP_PATHS)
 
 
 class TranscribeStartParams(BaseModel):
@@ -1244,6 +1260,8 @@ class WorkbenchService:
         r.add("download.retry_failed", self.download_retry_failed, DownloadRetryParams)
         r.add("download.backends", self.download_backends, NoParams)
         r.add("import.local", self.import_local, ImportParams)
+        # 拖拽探测（D14 §14.1）：只读、幂等、容忍缺失路径，绝不抛 RPC 错误。
+        r.add("fs.probe_drop", self.fs_probe_drop, FsProbeDropParams)
         r.add("transcribe.start", self.transcribe_start, TranscribeStartParams)
         r.add("transcribe.cancel", self.transcribe_cancel, IdParams)
         r.add("transcribe.models", self.transcribe_models)
@@ -2644,6 +2662,35 @@ class WorkbenchService:
                 source_kind="local",
             )
         return out
+
+    # ------------------------------------------------------- FS 拖拽探测
+
+    def fs_probe_drop(self, paths: list[str] | None = None) -> dict[str, Any]:
+        """拖拽探测（D14 §14.1）：把拖进来的路径摊平成"有什么文件、各是什么类"。
+
+        语义唯一实现在 ``core/importer.py:probe_drop``，这里只做**参数校验 + 委托**，
+        不重复一遍分类逻辑（两处口径就是两套真相）。只读、幂等、不抛：
+        「拖到一半文件被删掉」是正常用户场景，记进 ``rejected`` 就够。
+
+        空列表按参数错误回报——那不是"什么都没拖进来所以成功"，而是调用方没拿到路径，
+        继续往下走只会在 UI 上表现为"拖了没反应"。
+        """
+        picked = paths if isinstance(paths, list) else []
+        if not picked:
+            raise WBError("VALIDATION", "没有拖入任何路径")
+        if len(picked) > MAX_DROP_PATHS:
+            raise WBError(
+                "VALIDATION", f"一次最多 {MAX_DROP_PATHS} 条路径，请分批拖入", str(len(picked))
+            )
+        cleaned: list[str] = []
+        for item in picked:
+            if not isinstance(item, str):
+                raise WBError("VALIDATION", "参数不合法：paths 必须是字符串数组")
+            if item.strip():
+                cleaned.append(item)
+        if not cleaned:
+            raise WBError("VALIDATION", "没有拖入任何路径")
+        return probe_drop_core(cleaned)
 
     def _pipeline_title_for(self, project_ids: list[str]) -> str:
         """流水线父卡的标题：多集要说清是「哪一批」，而不是只报第一集。

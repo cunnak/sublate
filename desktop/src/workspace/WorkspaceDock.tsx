@@ -16,11 +16,18 @@ import {
 import type { StageKey } from "../../shared/ipc-contract";
 import { hasI18nKey, t, type I18nKey } from "../i18n";
 import { NleDeliveryPanel } from "../panels/NleDeliveryPanel";
+import { LibraryListPanel } from "../panels/LibraryListPanel";
+import { SubtitleTablePanel } from "../panels/SubtitleTablePanel";
+import { TimelinePanel } from "../panels/TimelinePanel";
+import { ParamsPanel } from "../panels/ParamsPanel";
 import { findStage } from "./stages";
+import type { StagePanelHandlers } from "./stage-panel-handlers";
 
 interface StagePanelParams {
   titleKey?: unknown;
   kind?: unknown;
+  /** 阶段 key：面板本体需要知道自己在哪个阶段（拖入过滤、右键动作都用）。 */
+  stage?: unknown;
 }
 
 function StagePanelView(props: IDockviewPanelProps): ReactNode {
@@ -29,7 +36,17 @@ function StagePanelView(props: IDockviewPanelProps): ReactNode {
     typeof params.titleKey === "string" && hasI18nKey(params.titleKey)
       ? params.titleKey
       : "workspace.panel.empty.title";
+
+  // 阶段由 params.stage 带进来：Dockview 的 fromJSON 恢复时组件 props 不会重新求值，
+  // 只有 params 是序列化进去的，所以不能靠外层 context 传 stage。
+  const stage = (typeof params.stage === "string" ? params.stage : "capture") as StageKey;
+
   if (params.kind === "nle") return <NleDeliveryPanel />;
+  if (params.kind === "library") return <StagePanelHost kind="library" stage={stage} />;
+  if (params.kind === "subtitle") return <StagePanelHost kind="subtitle" stage={stage} />;
+  if (params.kind === "timeline") return <TimelinePanel />;
+  if (params.kind === "params") return <ParamsPanel />;
+
   return (
     <div className="wb-panel" data-dock-panel={props.api.id}>
       <div className="wb-panel__body">
@@ -39,6 +56,48 @@ function StagePanelView(props: IDockviewPanelProps): ReactNode {
         </div>
       </div>
     </div>
+  );
+}
+
+/**
+ * 需要工作台级回调（切阶段、归档、删除）的面板走这一个宿主。
+ * 回调用模块级注册表注入：Dockview 的面板组件只能拿到 `params`，拿不到 React props，
+ * 而把回调塞进 params 会被 toJSON 序列化失败（函数不可序列化）。
+ */
+function StagePanelHost({ kind, stage }: { kind: "library" | "subtitle"; stage: StageKey }): ReactNode {
+  const handlers = getStagePanelHandlers();
+  if (kind === "library") {
+    return (
+      <LibraryListPanel
+        onOpenStage={(target, projectId) => handlers.openStage(target, projectId)}
+        onArchive={(projectId, archived) => handlers.archiveLibrary(projectId, archived)}
+        onDelete={(projectId) => handlers.deleteLibrary(projectId)}
+        onProxy={(projectId, action) => handlers.proxy(projectId, action)}
+      />
+    );
+  }
+  return <SubtitleTablePanel />;
+}
+
+/* ------------------------------------------------- 面板回调注册表（模块级） */
+
+let stagePanelHandlers: StagePanelHandlers | null = null;
+
+export function registerStagePanelHandlers(handlers: StagePanelHandlers): () => void {
+  stagePanelHandlers = handlers;
+  return () => {
+    if (stagePanelHandlers === handlers) stagePanelHandlers = null;
+  };
+}
+
+function getStagePanelHandlers(): StagePanelHandlers {
+  return (
+    stagePanelHandlers ?? {
+      openStage: () => undefined,
+      archiveLibrary: () => undefined,
+      deleteLibrary: () => undefined,
+      proxy: () => undefined,
+    }
   );
 }
 
@@ -60,14 +119,15 @@ function buildDefaultLayout(api: DockviewApi, stage: StageKey): void {
     id: first.id,
     component: "stagePanel",
     title: t(first.titleKey),
-    params: { titleKey: first.titleKey, kind: first.kind },
+    // stage 一起进 params：面板本体要知道自己在哪个阶段（拖入过滤 / 右键动作都用）。
+    params: { titleKey: first.titleKey, kind: first.kind, stage },
   });
   if (second) {
     api.addPanel({
       id: second.id,
       component: "stagePanel",
       title: t(second.titleKey),
-      params: { titleKey: second.titleKey, kind: second.kind },
+      params: { titleKey: second.titleKey, kind: second.kind, stage },
       position: { referencePanel: first.id, direction: "right" },
     });
   }
