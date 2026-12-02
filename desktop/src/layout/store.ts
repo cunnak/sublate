@@ -55,13 +55,30 @@ function writeFallback(presets: WorkspaceLayoutPreset[], activeId: string): void
   }
 }
 
+/**
+ * 旧布局兼容：D17.1 之前保存的预设可能带 `workspaces.publish`。
+ * 发布能力已并入总结台，读到旧键时把它回落到 `workspaces.summary`
+ * （summary 已有布局则不覆盖），并移除已不存在的 publish 键。
+ */
+function normalizeLegacyWorkspaces(preset: WorkspaceLayoutPreset): WorkspaceLayoutPreset {
+  const workspaces = preset && typeof preset.workspaces === "object" && preset.workspaces ? preset.workspaces : null;
+  if (!workspaces) return preset;
+  const record = workspaces as Record<string, unknown>;
+  if (!("publish" in record)) return preset;
+  const next: Record<string, unknown> = { ...record };
+  const legacyPublish = next.publish;
+  delete next.publish;
+  if (!next.summary && legacyPublish && typeof legacyPublish === "object") next.summary = legacyPublish;
+  return { ...preset, workspaces: next as WorkspaceLayoutPreset["workspaces"] };
+}
+
 /** 出厂预设永远在场且排在最前，自定义布局按保存顺序追加。 */
 export function mergeWithFactory(saved: unknown): WorkspaceLayoutPreset[] {
   const factory = factoryLayoutPresets();
   const list = Array.isArray(saved) ? (saved as WorkspaceLayoutPreset[]) : [];
-  const custom = list.filter(
-    (item) => item && typeof item.id === "string" && !isFactoryLayoutId(item.id),
-  );
+  const custom = list
+    .filter((item) => item && typeof item.id === "string" && !isFactoryLayoutId(item.id))
+    .map((item) => normalizeLegacyWorkspaces(item));
   return [...factory, ...custom];
 }
 

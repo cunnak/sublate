@@ -1,7 +1,11 @@
 /**
- * stages.ts —— 7 阶段工作区定义（D3.1）。
+ * stages.ts —— 6 阶段工作区定义（D17.1：7 → 6 收口）。
  * 唯一真源：阶段顺序、标题 i18n 键、图标与每个阶段的默认面板。
  * 新增阶段只改这里；顶栏、Dockview、布局预设都从本表派生。
+ *
+ * 原独立「发布」阶段已并入总结台：顶栏不再出现 publish Tab，但
+ * `#/publish` 路由与旧布局/持久化数据里的 `publish` 仍会安全归一为
+ * `summary`，并由总结台打开「发布到 B 站」视图（见 readStageRoute）。
  */
 import {
   Captions,
@@ -10,12 +14,12 @@ import {
   Library,
   NotebookPen,
   Scissors,
-  Send,
   type LucideIcon,
 } from "lucide-react";
 
-import type { StageKey } from "../../shared/ipc-contract";
+import { ACTIVE_STAGE_KEYS, normalizeStageKey, type ActiveStageKey, type StageKey } from "../../shared/ipc-contract";
 import type { I18nKey } from "../i18n";
+import type { SummaryProjectView } from "./summary-mode";
 
 export interface StagePanelDef {
   /** Dockview 面板 id（同一阶段内唯一）。 */
@@ -34,7 +38,7 @@ export interface StagePanelDef {
 }
 
 export interface StageDef {
-  key: StageKey;
+  key: ActiveStageKey;
   titleKey: I18nKey;
   icon: LucideIcon;
   panels: StagePanelDef[];
@@ -95,23 +99,38 @@ export const STAGES: StageDef[] = [
       { id: "merge.delivery", titleKey: "workspace.panel.merge.delivery", kind: "nle" },
     ],
   },
-  {
-    key: "publish",
-    titleKey: "stage.publish.title",
-    icon: Send,
-    panels: [
-      { id: "publish.checklist", titleKey: "workspace.panel.publish.checklist", kind: "placeholder" },
-      { id: "publish.status", titleKey: "workspace.panel.publish.status", kind: "placeholder" },
-    ],
-  },
 ];
 
-export const STAGE_KEYS: StageKey[] = STAGES.map((stage) => stage.key);
+export const STAGE_KEYS: ActiveStageKey[] = STAGES.map((stage) => stage.key);
 
-export function findStage(key: StageKey): StageDef {
-  return STAGES.find((stage) => stage.key === key) ?? STAGES[0];
+// 单一真源：历史键归一化由 ipc-contract 的 normalizeStageKey() 负责（publish → summary，未知 → capture）。
+export { ACTIVE_STAGE_KEYS, normalizeStageKey };
+
+export interface StageRoute {
+  stage: ActiveStageKey;
+  /** `#/publish` 需要打开总结台的发布视图；普通阶段地址为 null（保留当前视图）。 */
+  summaryView: SummaryProjectView | null;
 }
 
-export function findStagePanel(stageKey: StageKey, panelId: string): StagePanelDef | undefined {
+/** Hash → 阶段路由。`#/publish` 永远落在 summary，并打开发布视图。 */
+export function readStageRoute(hash: string): StageRoute {
+  const path = hash.replace(/^#\/?/, "").split("?")[0];
+  if (path === "publish") return { stage: "summary", summaryView: "publish" };
+  if ((STAGE_KEYS as string[]).includes(path)) {
+    return { stage: path as ActiveStageKey, summaryView: null };
+  }
+  return { stage: "capture", summaryView: null };
+}
+
+export function readStageFromHash(hash: string): ActiveStageKey {
+  return readStageRoute(hash).stage;
+}
+
+export function findStage(key: StageKey | string): StageDef {
+  const normalized = normalizeStageKey(String(key));
+  return STAGES.find((stage) => stage.key === normalized) ?? STAGES[0];
+}
+
+export function findStagePanel(stageKey: StageKey | string, panelId: string): StagePanelDef | undefined {
   return findStage(stageKey).panels.find((panel) => panel.id === panelId);
 }

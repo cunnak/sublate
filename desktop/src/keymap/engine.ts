@@ -518,7 +518,8 @@ const STAGE_SCOPE_ORDER: Record<string, KeymapScope[]> = {
   summary: ["transport", "global", "workspace"],
   clip: ["transport", "timeline", "global", "workspace"],
   merge: ["transport", "timeline", "queue", "global", "workspace"],
-  publish: ["global", "workspace"],
+  // 历史 `publish` 阶段已并入总结台（D17.1）：不再保留独立发布阶段的键位映射。
+  // 旧 #/publish 会先归一为 summary，再按 summary 的作用域解析。
 };
 
 export function scopesForStage(stage: string): KeymapScope[] {

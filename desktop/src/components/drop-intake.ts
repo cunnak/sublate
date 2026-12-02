@@ -19,20 +19,20 @@ export type DroppedKind = "video" | "audio" | "subtitle" | "image" | "other";
 export type DroppedFile = FsProbeDropResult["files"][number];
 
 /**
- * 每个阶段接受哪些类别。未列出的阶段（`publish`）不接受任何拖入——
- * 发布台面对的是已发布记录，不是本地素材。
+ * 每个阶段接受哪些类别。D17.1 之后顶栏只剩 6 个活跃阶段，独立 `publish`
+ * 已并入总结台，不再是拖入目标——历史 `publish` 数据没有对应业务页，
+ * 进入时也会先归一到 summary。
  *
  * 依据 D7 第 3 条：素材/采集/合并队列/切片台收音视频；字幕台与总结台（轻量总结）
  * 收字幕文件。
  */
-export const STAGE_ACCEPTS: Record<StageKey, DroppedKind[]> = {
+export const STAGE_ACCEPTS: Partial<Record<StageKey, DroppedKind[]>> = {
   capture: ["video", "audio"],
   library: ["video", "audio"],
   subtitle: ["subtitle"],
   summary: ["subtitle"],
   clip: ["video", "audio"],
   merge: ["video", "audio"],
-  publish: [],
 };
 
 /** 该阶段是否接受拖入。 */

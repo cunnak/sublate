@@ -15,7 +15,7 @@
  *     行内两个软解按钮 -> retry_software 后 force_software=true ->
  *     真实 build_args(force_software=True) 产出可被 ffprobe 读取的 libx264 文件
  *   E 底栏：real system.hardware.summary 编码器徽章 / CUDA / 磁盘 -> 点徽章开诊断弹层
- *   F 三皮肤 studio/ark/exhibition x 1280x800 / 1100x720 六截图 + 1100 顶栏 7 Tab 零省略
+ *   F 三皮肤 studio/ark/exhibition x 1280x800 / 1100x720 六截图 + 1100 顶栏 6 Tab 零省略（D17.1）
  *
  * 隔离：配置复制到 %TEMP% 并只改写 storage 段；真实四份配置启动前/退出后逐字 sha256 比对。
  * 退出码：0 = PASS；1 = 有红；2 = 无法起窗 / 产品阻塞（BLOCKED）。
@@ -1332,7 +1332,7 @@ async function main() {
                 const combo = skin + " " + viewport.width + "x" + viewport.height;
                 const clipped = layout.tabs.filter((tab) => !tab.label || tab.label.slack < 0 || tab.label.textWidth > tab.label.boxWidth || tab.label.scrollWidth > tab.label.clientWidth + 1);
                 const railOverflow = layout.rail ? layout.rail.scrollWidth > layout.rail.clientWidth + 1 : true;
-                check("F", combo + "：7 个阶段 Tab 全部存在且零省略", layout.tabs.length === 7 && clipped.length === 0 && !railOverflow, {
+                check("F", combo + "：6 个阶段 Tab 全部存在且零省略", layout.tabs.length === 6 && clipped.length === 0 && !railOverflow, {
                   count: layout.tabs.length,
                   clipped: clipped.map((tab) => tab.key),
                   rail: layout.rail ? { scrollWidth: layout.rail.scrollWidth, clientWidth: layout.rail.clientWidth } : null,
@@ -1340,7 +1340,7 @@ async function main() {
                   project: layout.project,
                   actual: resized.actual,
                 });
-                if (layout.tabs.length !== 7 || clipped.length > 0 || railOverflow) {
+                if (layout.tabs.length !== 6 || clipped.length > 0 || railOverflow) {
                   fClippedCombos.push({
                     combo,
                     clipped: clipped.map((tab) => tab.key),
@@ -1360,7 +1360,7 @@ async function main() {
               }
             }
             if (fClippedCombos.length > 0) {
-              block("F", "真实项目下顶栏 7 个阶段 Tab 零省略失败（M4 继承断言回归，产品缺陷）", { combos: fClippedCombos });
+              block("F", "真实项目下顶栏 6 个阶段 Tab 零省略失败（M4 继承断言回归，产品缺陷）", { combos: fClippedCombos });
             }
             await resizeWindow(app, page, 1280, 800);
           } catch (error) {

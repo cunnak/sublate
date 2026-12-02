@@ -73,8 +73,8 @@ export interface KeymapCommand {
 }
 
 /**
- * §3.6 对照表的 21 条命令 + 工作区 7 条（`workspace.1..7` 合并成 7 个独立命令，
- * 这样每一条都能单独重绑；对照表里它写的就是 `Ctrl+1` ~ `Ctrl+7`）。
+ * §3.6 对照表的 21 条命令 + 工作区 6 条（`workspace.1..6` 合并成 6 个独立命令，
+ * 这样每一条都能单独重绑；D17.1 收口后对照表只剩 `Ctrl+1` ~ `Ctrl+6`）。
  *
  * 顺序即设置面板与命令面板的展示顺序：transport → mark → edit → timeline →
  * history → global → workspace。
@@ -133,7 +133,6 @@ export const KEYMAP_COMMANDS: KeymapCommand[] = [
   { id: "workspace.4", labelKey: "keymap.cmd.workspace.4", scope: "workspace", runnable: true },
   { id: "workspace.5", labelKey: "keymap.cmd.workspace.5", scope: "workspace", runnable: true },
   { id: "workspace.6", labelKey: "keymap.cmd.workspace.6", scope: "workspace", runnable: true },
-  { id: "workspace.7", labelKey: "keymap.cmd.workspace.7", scope: "workspace", runnable: true },
 ];
 
 export const KEYMAP_COMMAND_IDS: string[] = KEYMAP_COMMANDS.map((command) => command.id);
@@ -181,7 +180,6 @@ export const PRESET_BINDINGS: Record<PresetId, PresetBindings> = {
     "workspace.4": "Ctrl+4",
     "workspace.5": "Ctrl+5",
     "workspace.6": "Ctrl+6",
-    "workspace.7": "Ctrl+7",
   },
 
   /* ------------------------------------------------------ DaVinci Resolve */
@@ -219,7 +217,6 @@ export const PRESET_BINDINGS: Record<PresetId, PresetBindings> = {
     "workspace.4": "Ctrl+4",
     "workspace.5": "Ctrl+5",
     "workspace.6": "Ctrl+6",
-    "workspace.7": "Ctrl+7",
   },
 
   /* ------------------------------------------------------- 剪映（CapCut） */
@@ -250,7 +247,6 @@ export const PRESET_BINDINGS: Record<PresetId, PresetBindings> = {
     "workspace.4": "Ctrl+4",
     "workspace.5": "Ctrl+5",
     "workspace.6": "Ctrl+6",
-    "workspace.7": "Ctrl+7",
   },
 };
 

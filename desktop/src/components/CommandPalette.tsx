@@ -5,7 +5,7 @@
  * `Esc` 退出（含输入框内）；模糊搜索四类条目，键盘上下 + 回车执行：
  *
  *   1. **命令**：`KEYMAP_COMMANDS` 全量，右侧角标是当前方案的组合键；
- *   2. **7 阶段工作区**：跳转阶段（等价点顶栏 Tab）；
+ *   2. **6 阶段工作区**：跳转阶段（等价点顶栏 Tab；另保留「前往发布（总结台）」直达总结台发布视图）；
  *   3. **已入库项目**：取 `useActiveProject()` 的真实 `library.list` 结果；
  *   4. **布局预设**：应用预设（出厂三套 + 自定义）。
  *
@@ -106,6 +106,8 @@ export interface CommandPaletteProps {
   onOpenChange: (open: boolean) => void;
   /** 切阶段。 */
   onStage: (stage: StageKey) => void;
+  /** 前往发布（总结台）：发布能力已并入总结台，不再有独立阶段。 */
+  onSummaryPublish: () => void;
   /** 应用布局预设。 */
   onLayout: (presetId: string) => void;
   /** 布局预设清单（来自 WorkbenchShell 的 store）。 */
@@ -120,6 +122,7 @@ export function CommandPalette({
   open,
   onOpenChange,
   onStage,
+  onSummaryPublish,
   onLayout,
   layouts,
   onCommand,
@@ -163,6 +166,18 @@ export function CommandPalette({
       });
     }
 
+    // D17.1：独立发布 Tab 已并入总结台，但「前往发布」的入口仍保留在命令面板。
+    // 条目不来自 STAGES（它不是一级阶段），执行后会切到总结台并打开「发布到 B 站」视图。
+    list.push({
+      id: "summary:publish",
+      group: "stages",
+      title: t("palette.action.openPublish"),
+      subtitle: t("palette.action.openPublish.hint"),
+      shortcut: "",
+      keywords: "stage publish summary publish-note 发布 总结台",
+      onRun: () => onSummaryPublish(),
+    });
+
     for (const project of activeProject.projects) {
       list.push({
         id: "project:" + project.id,
@@ -201,7 +216,7 @@ export function CommandPalette({
     });
 
     return list;
-  }, [activeProject, keymap.bindings, layouts, onCommand, onLayout, onOpenKeymap, onStage]);
+  }, [activeProject, keymap.bindings, layouts, onCommand, onLayout, onOpenKeymap, onStage, onSummaryPublish]);
 
   const filtered = useMemo(() => filterPaletteEntries(entries, query), [entries, query]);
 

@@ -9,15 +9,17 @@ import { t } from "../i18n";
 import { Icon } from "../components/ui/Icon";
 import { WorkspaceDock } from "./WorkspaceDock";
 import { findStage } from "./stages";
-import { SummaryModeProvider } from "./summary-mode";
+import { SummaryModeProvider, type SummaryMode, type SummaryProjectView } from "./summary-mode";
 import { StageBusinessPage } from "./StageBusinessPage";
 
-export type SummaryMode = "project" | "light";
+export type { SummaryMode, SummaryProjectView } from "./summary-mode";
 
 export interface StageWorkspaceProps {
   stage: StageKey;
   summaryMode: SummaryMode;
   onSummaryMode: (mode: SummaryMode) => void;
+  summaryProjectView: SummaryProjectView;
+  onSummaryProjectView: (view: SummaryProjectView) => void;
   dockLayout: Record<string, unknown> | null;
   applyToken: number;
   onDockLayout: (stage: StageKey, json: Record<string, unknown>) => void;
@@ -27,6 +29,8 @@ export function StageWorkspace({
   stage,
   summaryMode,
   onSummaryMode,
+  summaryProjectView,
+  onSummaryProjectView,
   dockLayout,
   applyToken,
   onDockLayout,
@@ -66,7 +70,14 @@ export function StageWorkspace({
       </div>
       {view === "page" ? (
         <div className="wb-workspace__page" data-testid="wb-stage-page">
-          <SummaryModeProvider value={{ mode: summaryMode, setMode: onSummaryMode }}>
+          <SummaryModeProvider
+            value={{
+              mode: summaryMode,
+              setMode: onSummaryMode,
+              projectView: summaryProjectView,
+              setProjectView: onSummaryProjectView,
+            }}
+          >
             <StageBusinessPage stage={stage} />
           </SummaryModeProvider>
         </div>

@@ -13,7 +13,7 @@
  *       键入 1280 + Enter 切 custom 并保留 1280；ArrowUp/Down 同步输入框
  *   #10 新建采集：视频链接输入框与画质标签/下拉框 boundingBox 零重叠且底边对齐
  *   #12/#2 1920×1080 全屏截图 5 张 + 1280×800 / 1100×720 三皮肤矩阵：
- *       零横向滚动、7 阶段 Tab 零省略、卡片 backgroundColor != 画布且 borderTopWidth=1px
+ *       零横向滚动、6 阶段 Tab 零省略（D17.1 发布并入总结台）、卡片 backgroundColor != 画布且 borderTopWidth=1px
  *
  * 隔离：真实四份配置复制到 %TEMP% 并只改写 storage 段；启动前/退出后逐字 sha256。
  * 退出码：0 = PASS；1 = 有红；2 = 无法起窗 / 产品阻塞（BLOCKED）。
@@ -52,9 +52,8 @@ const BUSINESS_PAGES = [
   { key: "summary", testId: "summary-page", label: "总结" },
   { key: "clip", testId: "clip-page", label: "切片" },
   { key: "merge", testId: "merge-page", label: "合并" },
-  { key: "publish", testId: "publish-page", label: "发布" },
 ];
-const STAGE_KEYS = ["capture", "library", "subtitle", "summary", "clip", "merge", "publish"];
+const STAGE_KEYS = ["capture", "library", "subtitle", "summary", "clip", "merge"];
 
 const REAL_CONFIGS = [
   { label: ".bili-scribe/config.yaml", file: path.join(os.homedir(), ".bili-scribe", "config.yaml") },
@@ -532,7 +531,7 @@ async function main() {
       check("A", "真窗工作台已挂载", Boolean(ready && ready.workbenchNodes > 0), ready);
       check("A", "默认路由为 capture", Boolean(ready && ready.stage === "capture"), ready ? { stage: ready.stage, hash: ready.hash } : null);
       const tabKeys = await page.evaluate(() => [...document.querySelectorAll("[data-stage-tab]")].map((element) => element.getAttribute("data-stage-tab")));
-      check("A", "顶栏 7 个阶段 Tab 完整", JSON.stringify(tabKeys) === JSON.stringify(STAGE_KEYS), tabKeys);
+      check("A", "顶栏 6 个阶段 Tab 完整（发布已并入总结台）", JSON.stringify(tabKeys) === JSON.stringify(STAGE_KEYS), tabKeys);
 
       // ---------- 1920x1080 全屏 ----------
       const full = await resizeWindow(app, page, 1920, 1080);
@@ -657,13 +656,13 @@ async function main() {
           const name = "b1-matrix-" + skin + "-" + viewport.width + "x" + viewport.height + ".png";
           await shot(page, name);
           const tabs = topbar.tabs;
-          const tabsOk = tabs.length === 7 && tabs.every((tab) => tab.label && tab.label.text && tab.label.scrollWidth <= tab.label.clientWidth + 1 && tab.label.textWidth <= tab.label.boxWidth + 0.01);
+          const tabsOk = tabs.length === 6 && tabs.every((tab) => tab.label && tab.label.text && tab.label.scrollWidth <= tab.label.clientWidth + 1 && tab.label.textWidth <= tab.label.boxWidth + 0.01);
           const topbarOk = Boolean(topbar.rail && topbar.topbar) && topbar.rail.scrollWidth <= topbar.rail.clientWidth + 1 && topbar.topbar.scrollWidth <= topbar.topbar.clientWidth + 1;
           const overflowBad = overflows.filter((item) => item.docScrollWidth > item.viewportWidth + 1 || (item.bodyScrollWidth || 0) > item.viewportWidth + 1 || (item.pageScrollWidth !== null && item.pageClientWidth !== null && item.pageScrollWidth > item.pageClientWidth + 1));
           readings.matrix.push({ skin, viewport, actual: resized.actual, tabs: tabs.map((tab) => ({ key: tab.key, text: tab.label ? tab.label.text : null, textWidth: tab.label ? tab.label.textWidth : null, boxWidth: tab.label ? tab.label.boxWidth : null, scrollWidth: tab.label ? tab.label.scrollWidth : null, clientWidth: tab.label ? tab.label.clientWidth : null, slack: tab.label ? tab.label.slack : null })), topbar: topbar.topbar, rail: topbar.rail, surfaces, overflows, screenshot: name });
-          check("H", skin + " " + viewport.width + "x" + viewport.height + " 7 阶段 Tab 零省略", tabsOk, tabs.map((tab) => ({ key: tab.key, slack: tab.label ? tab.label.slack : null })));
+          check("H", skin + " " + viewport.width + "x" + viewport.height + " 6 阶段 Tab 零省略", tabsOk, tabs.map((tab) => ({ key: tab.key, slack: tab.label ? tab.label.slack : null })));
           check("H", skin + " " + viewport.width + "x" + viewport.height + " 顶栏/阶段栏零横向滚动", topbarOk, { rail: topbar.rail, topbar: topbar.topbar });
-          check("H", skin + " " + viewport.width + "x" + viewport.height + " 全站 7 页零横向滚动", overflowBad.length === 0, overflowBad);
+          check("H", skin + " " + viewport.width + "x" + viewport.height + " 全站 6 页零横向滚动", overflowBad.length === 0, overflowBad);
           check("H", skin + " " + viewport.width + "x" + viewport.height + " 卡片 background != 画布且 borderTopWidth=1px", surfaces.differs && surfaces.borderTopWidth === "1px", { canvasBg: surfaces.canvasBg, sectionBg: surfaces.sectionBg, borderTopWidth: surfaces.borderTopWidth, differs: surfaces.differs });
         }
       }

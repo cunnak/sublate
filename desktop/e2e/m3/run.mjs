@@ -23,7 +23,7 @@ fs.mkdirSync(evidenceDir, { recursive: true });
 
 const electronExe = path.join(desktop, "node_modules", "electron", "dist", "electron.exe");
 
-const STAGES = ["capture", "library", "subtitle", "summary", "clip", "merge", "publish"];
+const STAGES = ["capture", "library", "subtitle", "summary", "clip", "merge"];
 const JOB_TABS = ["all", "download", "transcribe", "subtitle", "summary", "clip", "merge", "export", "system"];
 const SKINS = ["studio", "ark", "exhibition", "system"];
 const VIEWPORTS = [
@@ -349,7 +349,7 @@ async function main() {
     // ---------------------------------------------------------------- A 阶段
     try {
       const tabKeys = await page.evaluate(() => [...document.querySelectorAll("[data-stage-tab]")].map((el) => el.getAttribute("data-stage-tab")));
-      check("A", "7 个阶段 tab 全部存在且顺序为 capture..publish", tabKeys.length === 7 && STAGES.every((key, index) => tabKeys[index] === key), { expected: STAGES, actual: tabKeys });
+      check("A", "6 个阶段 tab 全部存在且顺序为 capture..merge（D17.1 发布并入总结台）", tabKeys.length === 6 && STAGES.every((key, index) => tabKeys[index] === key), { expected: STAGES, actual: tabKeys });
 
       for (let index = 0; index < STAGES.length; index += 1) {
         const stage = STAGES[index];
@@ -921,7 +921,7 @@ async function main() {
           readings.matrix.push(record);
           await shot(page, record.shot);
           check("F", skin + " @" + record.viewport + "：document 零横向滚动", noHorizontalScroll, { scrollWidth: measured.doc.scrollWidth, clientWidth: measured.doc.clientWidth });
-          check("F", skin + " @" + record.viewport + "：7 个阶段 tab 两两不重叠", overlaps.length === 0, { overlaps, count: measured.tabs.length });
+          check("F", skin + " @" + record.viewport + "：6 个阶段 tab 两两不重叠", overlaps.length === 0, { overlaps, count: measured.tabs.length });
           check("F", skin + " @" + record.viewport + "：每个阶段 tab 文字未被自身裁切", tabClip.length === 0, { tabClip: record.tabClip });
           check(
             "F",

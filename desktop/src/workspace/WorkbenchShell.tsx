@@ -1,5 +1,5 @@
 /**
- * WorkbenchShell.tsx —— 7 阶段工作台外壳（M3 唯一生产主界面）。
+ * WorkbenchShell.tsx —— 6 阶段工作台外壳（M3 唯一生产主界面 / D17.1 收口）。
  * 组合：顶栏（阶段切换 + 项目胶囊 + 布局菜单 + 皮肤）+ 阶段工作区 +
  * 三大全局活面板三态宿主 + 状态条。
  */
@@ -27,8 +27,8 @@ import { PANEL_IDS, type PanelId, type PanelMode } from "../panels/types";
 import { useActiveProject } from "./active-project";
 import { LayoutMenu } from "./LayoutMenu";
 import { ProjectCapsule } from "./ProjectCapsule";
-import { StageWorkspace, type SummaryMode } from "./StageWorkspace";
-import { STAGES, STAGE_KEYS } from "./stages";
+import { StageWorkspace, type SummaryMode, type SummaryProjectView } from "./StageWorkspace";
+import { STAGES, STAGE_KEYS, readStageFromHash, readStageRoute } from "./stages";
 import { registerStagePanelHandlers } from "./WorkspaceDock";
 import { archiveLibraryItem } from "../panels/library-menu";
 import { callRawRpc } from "../system/rpc";
@@ -58,10 +58,9 @@ const ALL_DOCKED: Record<PanelId, PanelMode> = {
   exportQueue: "docked",
 };
 
-export function readStageFromHash(hash: string): StageKey {
-  const path = hash.replace(/^#\/?/, "").split("?")[0];
-  return (STAGE_KEYS as string[]).includes(path) ? (path as StageKey) : "capture";
-}
+// readStageFromHash 已迁到 stages.ts（纯函数、无 React 依赖），这里保留同名再导出，
+// 兼容既有 e2e / 调用点；D17.1 收口后 #/publish 会归一为 summary。
+export { readStageFromHash };
 
 /** 同一时刻只允许一个面板处于 popout；keep 指定本次刚切换的那个。 */
 export function enforceSinglePopout(
@@ -91,7 +90,7 @@ function clampFloatRect(rect: FloatRect): FloatRect {
 }
 
 /**
- * WorkbenchShell —— 7 阶段工作台外壳（M3 唯一生产主界面）。
+ * WorkbenchShell —— 6 阶段工作台外壳（M3 唯一生产主界面 / D17.1）。
  *
  * 这里**不包 `<ActiveProjectProvider>`**：Provider 由外层 `App.tsx` 的 workbench
  * 分支提供，必须在 `WorkbenchShellChrome` 之上——因为 Chrome 的函数体里要调
@@ -110,6 +109,9 @@ export function WorkbenchShell(): ReactNode {
 function WorkbenchShellChrome(): ReactNode {
   const [stage, setStage] = useState<StageKey>(() => readStageFromHash(window.location.hash));
   const [summaryMode, setSummaryMode] = useState<SummaryMode>("project");
+  const [summaryProjectView, setSummaryProjectView] = useState<SummaryProjectView>(
+    () => readStageRoute(window.location.hash).summaryView ?? "draft",
+  );
   const [snapshot, setSnapshot] = useState<LayoutSnapshot | null>(null);
   const [modes, setModes] = useState<Record<PanelId, PanelMode>>(ALL_DOCKED);
   const [bounds, setBounds] = useState<Record<PanelId, FloatRect>>(DEFAULT_FLOAT_BOUNDS);
@@ -136,8 +138,8 @@ function WorkbenchShellChrome(): ReactNode {
   // 用 ref 保存最新实现，避免把整棵依赖挂进 keymap store 的模块级注册表。
   const commandRunnerRef = useRef<(commandId: string) => void>(() => undefined);
   commandRunnerRef.current = (commandId: string): void => {
-    // 工作区切换：Ctrl+1..7 → STAGE_KEYS 顺序。
-    const workspaceMatch = /^workspace\.([1-7])$/.exec(commandId);
+    // 工作区切换：Ctrl+1..6 → STAGE_KEYS 顺序（D17.1 收口为 6 阶段）。
+    const workspaceMatch = /^workspace\.([1-6])$/.exec(commandId);
     if (workspaceMatch) {
       const index = Number(workspaceMatch[1]) - 1;
       const target = STAGE_KEYS[index];
@@ -233,7 +235,18 @@ function WorkbenchShellChrome(): ReactNode {
   }, []);
 
   useEffect(() => {
-    const onHash = (): void => setStage(readStageFromHash(window.location.hash));
+    const onHash = (): void => {
+      const route = readStageRoute(window.location.hash);
+      setStage(route.stage);
+      if (route.summaryView) {
+        // #/publish：旧书签/旧布局直达总结台的「发布到 B 站」视图。
+        setSummaryMode("project");
+        setSummaryProjectView(route.summaryView);
+      } else if (route.stage !== "summary") {
+        // 离开总结台后回到默认的「总结草稿」视图，避免下次进入莫名停在发布页。
+        setSummaryProjectView("draft");
+      }
+    };
     window.addEventListener("hashchange", onHash);
     return () => window.removeEventListener("hashchange", onHash);
   }, []);
@@ -348,6 +361,13 @@ function WorkbenchShellChrome(): ReactNode {
     if (window.location.hash !== nextHash) window.location.hash = nextHash;
   };
   changeStageRef.current = changeStage;
+
+  /** 命令面板「前往发布（总结台）」/ 旧布局 publish 兼容：切到总结台并打开发布视图。 */
+  const openSummaryPublish = useCallback((): void => {
+    setSummaryMode("project");
+    setSummaryProjectView("publish");
+    changeStageRef.current("summary");
+  }, []);
 
   const onMode = (panel: PanelId, mode: PanelMode): void => {
     setModes((prev) => enforceSinglePopout({ ...prev, [panel]: mode }, mode === "popout" ? panel : undefined));
@@ -533,6 +553,8 @@ function WorkbenchShellChrome(): ReactNode {
           stage={stage}
           summaryMode={summaryMode}
           onSummaryMode={setSummaryMode}
+          summaryProjectView={summaryProjectView}
+          onSummaryProjectView={setSummaryProjectView}
           dockLayout={dockLayout}
           applyToken={applyToken}
           onDockLayout={handleDockLayout}
@@ -554,6 +576,7 @@ function WorkbenchShellChrome(): ReactNode {
         open={paletteOpen}
         onOpenChange={setPaletteOpen}
         onStage={changeStage}
+        onSummaryPublish={openSummaryPublish}
         onLayout={handleApply}
         layouts={presets}
         onCommand={(commandId) => runCommand(commandId)}

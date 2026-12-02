@@ -2,8 +2,8 @@
  * SummaryPage.tsx —— 总结台（M6-1）。
  * 项目总结走 summary.start/refine/get；轻量总结走 summary.light.probe/prepare。
  */
-import { useMemo, useState, type ReactNode } from "react";
-import { FileText, Link2, Play, RefreshCw, Sparkles, Upload } from "lucide-react";
+import { useEffect, useState, type ReactNode } from "react";
+import { Play, RefreshCw, Sparkles } from "lucide-react";
 
 import { DropZone, type DropHandled } from "../components/DropZone";
 import { Select } from "../components/ui/Select";
@@ -14,49 +14,156 @@ import { callRawRpc } from "../system/rpc";
 import { useActiveProject } from "../workspace/active-project";
 import { useSummaryMode } from "../workspace/summary-mode";
 import { asRecord, asRows, ErrorLine, formatMs, PageFrame, PageSection, PageToolbar, pickNumber, pickString, useAsyncData, type Obj } from "./business-shared";
+import { SummaryMarkdown } from "./SummaryMarkdown";
+import { SummaryPublishPanel } from "./PublishPage";
+import { SummaryUsageCard } from "./SummaryUsageCard";
+
+type SummaryOptions = {
+  roles: Obj[];
+  defaultRole: string;
+  models: Obj[];
+  defaultModel: string;
+  configured: boolean;
+};
+
+type JobRef = {
+  id: string;
+  projectId: string;
+};
+
+const TERMINAL_JOB_STATUSES = new Set(["succeeded", "failed", "canceled", "cancelled", "interrupted", "skipped"]);
+
+async function loadSummaryOptions(): Promise<SummaryOptions> {
+  const [rolesRaw, modelsRaw] = await Promise.all([
+    callRawRpc("summary.roles"),
+    callRawRpc("summary.models"),
+  ]);
+  const roles = asRecord(rolesRaw);
+  const models = asRecord(modelsRaw);
+  return {
+    roles: asRows(roles.roles),
+    defaultRole: pickString(roles, ["default"]),
+    models: asRows(models.items),
+    defaultModel: pickString(models, ["default"]),
+    configured: Boolean(models.configured),
+  };
+}
 
 export function SummaryPage(): ReactNode {
   const { mode } = useSummaryMode();
-  return mode === "light" ? <LightSummary /> : <ProjectSummary />;
+  const [activeJob, setActiveJob] = useState<JobRef | null>(null);
+  return mode === "light"
+    ? <LightSummary onJobStarted={setActiveJob} />
+    : <ProjectSummary activeJob={activeJob} onJobStarted={setActiveJob} onJobDone={() => setActiveJob(null)} />;
 }
 
-function ProjectSummary(): ReactNode {
+function ProjectSummary({ activeJob, onJobStarted, onJobDone }: { activeJob: JobRef | null; onJobStarted: (job: JobRef) => void; onJobDone: () => void }): ReactNode {
   const { project, refresh } = useActiveProject();
+  const { projectView, setProjectView } = useSummaryMode();
   const projectId = project?.id ?? "";
   const [role, setRole] = useState<string>("");
   const [model, setModel] = useState<string>("");
-  const [danmaku, setDanmaku] = useState<string>("");
+  const [selectedSummaryId, setSelectedSummaryId] = useState<string>("");
+  const [danmakuOverride, setDanmakuOverride] = useState<boolean | null>(null);
   const [refine, setRefine] = useState<string>("");
   const [message, setMessage] = useState<string>("");
   const [error, setError] = useState<string>("");
 
-  const optionsState = useAsyncData(async () => {
-    const [rolesRaw, modelsRaw] = await Promise.all([
-      callRawRpc("summary.roles"),
-      callRawRpc("summary.models"),
-    ]);
-    const roles = asRecord(rolesRaw);
-    const models = asRecord(modelsRaw);
-    return {
-      roles: asRows(roles.roles),
-      defaultRole: pickString(roles, ["default"]),
-      models: asRows(models.items),
-      defaultModel: pickString(models, ["default"]),
-      configured: Boolean(models.configured),
-    };
-  }, []);
+  const optionsState = useAsyncData(loadSummaryOptions, []);
 
   const summaryState = useAsyncData(async () => {
     if (!projectId) return null;
-    return asRecord(await callRawRpc("summary.get", { id: projectId }));
+    const params: Obj = { id: projectId };
+    if (selectedSummaryId) params.summary_id = selectedSummaryId;
+    return asRecord(await callRawRpc("summary.get", params));
+  }, [projectId, selectedSummaryId]);
+
+  useEffect(() => {
+    setSelectedSummaryId("");
+    setDanmakuOverride(null);
   }, [projectId]);
+
+  useEffect(() => {
+    if (!activeJob || activeJob.projectId !== projectId) return undefined;
+    let cancelled = false;
+    let timer: number | null = null;
+    const poll = async (): Promise<void> => {
+      try {
+        const raw = asRecord(await callRawRpc("job.get", { id: activeJob.id }));
+        if (!pickString(raw, ["id"])) {
+          if (!cancelled) {
+            summaryState.reload();
+            onJobDone();
+          }
+          return;
+        }
+        const status = pickString(raw, ["status"]).toLowerCase();
+        if (TERMINAL_JOB_STATUSES.has(status)) {
+          if (!cancelled) {
+            if (status === "failed") {
+              setError(pickString(raw, ["error_message"]) || t("summary.job.failed"));
+            } else {
+              setMessage(t("summary.job.done"));
+            }
+            summaryState.reload();
+            onJobDone();
+          }
+          return;
+        }
+      } catch {
+        // 事件通道是主通道；轮询只是兜底，单次失败不打断。
+      }
+      if (!cancelled) {
+        timer = window.setTimeout(() => { void poll(); }, 1500);
+      }
+    };
+    timer = window.setTimeout(() => { void poll(); }, 500);
+    return () => {
+      cancelled = true;
+      if (timer !== null) window.clearTimeout(timer);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeJob, projectId, summaryState.reload, onJobDone]);
+
+  useEffect(() => {
+    const bridge = window.wbDesktop;
+    if (!bridge?.onEvent) return undefined;
+    const off = bridge.onEvent((event) => {
+      const name = String(event.name);
+      if (name !== "job.finished") return;
+      const payload = asRecord(event.payload);
+      const job = asRecord(payload.job);
+      if (pickString(job, ["type"]) !== "summary.run") return;
+      summaryState.reload();
+      onJobDone();
+    });
+    return () => {
+      if (typeof off === "function") off();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [projectId, summaryState.reload, onJobDone]);
 
   const effectiveRole = role || optionsState.data?.defaultRole || "";
   const effectiveModel = model || optionsState.data?.defaultModel || "";
-  const latest = asRecord(summaryState.data?.summary);
-  const content = pickString(latest, ["content_md"]);
-  const versions = asRows(summaryState.data?.versions);
-  const totals = asRecord(summaryState.data?.totals);
+  const summaryData = asRecord(summaryState.data);
+  const viewSummary = asRecord(summaryData.summary);
+  const content = pickString(viewSummary, ["content_md", "markdown"]) || pickString(asRecord(viewSummary.content), ["summary_md", "markdown"]);
+  const versions = asRows(summaryData.versions);
+  const totals = asRecord(summaryData.totals);
+  const currentSummaryId = pickString(summaryData, ["current_id"]) || pickString(versions[0] ?? {}, ["id"]);
+  const viewingSummaryId = selectedSummaryId || currentSummaryId;
+  const currentVersionRow = versions.find((version) => pickString(version, ["id"]) === currentSummaryId);
+  const currentVersionNumber = pickNumber(currentVersionRow ?? {}, ["version"]);
+  const viewVersionNumber = pickNumber(viewSummary, ["version"]);
+  const isHistorical = Boolean(selectedSummaryId) && selectedSummaryId !== currentSummaryId;
+
+  const danmakuStatus = asRecord(summaryData.danmaku);
+  const hasDanmakuEnabled = Object.prototype.hasOwnProperty.call(danmakuStatus, "enabled");
+  const danmakuEnabled = danmakuOverride ?? (hasDanmakuEnabled ? Boolean(danmakuStatus.enabled) : true);
+  const hasDanmakuStatus = Boolean(summaryData.danmaku) && typeof summaryData.danmaku === "object";
+  const danmakuAvailable = hasDanmakuStatus ? Boolean(danmakuStatus.available) || Boolean(danmakuStatus.can_fetch) : true;
+  const danmakuNote = pickString(danmakuStatus, ["note"]) || t("summary.danmaku.statusFallback");
+
   const roleName = (key: string): string => {
     const found = (optionsState.data?.roles ?? []).find((item) => pickString(item, ["key"]) === key);
     return found ? pickString(found, ["name"]) || key : key || "—";
@@ -78,11 +185,13 @@ function ProjectSummary(): ReactNode {
       const raw = asRecord(await callRawRpc("summary.start", {
         project_id: projectId,
         role: effectiveRole,
-        danmaku: danmaku.split(/\r?\n/).map((line) => line.trim()).filter(Boolean),
         model: effectiveModel,
+        use_danmaku: danmakuEnabled,
       }));
       const job = asRecord(raw.job);
-      return t("summary.started", { id: pickString(job, ["id"]) });
+      const jobId = pickString(job, ["id"]);
+      if (jobId) onJobStarted({ id: jobId, projectId });
+      return t("summary.started", { id: jobId });
     });
   };
 
@@ -100,15 +209,34 @@ function ProjectSummary(): ReactNode {
 
   const refineNow = (): void => {
     void run(async () => {
-      const raw = asRecord(await callRawRpc("summary.refine", {
+      const params: Obj = {
         project_id: projectId,
         requirement: refine,
         role: effectiveRole,
         model: effectiveModel,
-      }));
+      };
+      if (selectedSummaryId) params.summary_id = selectedSummaryId;
+      const raw = asRecord(await callRawRpc("summary.refine", params));
       const job = asRecord(raw.job);
-      return t("summary.refine.started", { id: pickString(job, ["id"]) });
+      const jobId = pickString(job, ["id"]);
+      if (jobId) onJobStarted({ id: jobId, projectId });
+      return t("summary.refine.started", { id: jobId });
     });
+  };
+
+  const restoreVersion = (): void => {
+    if (!selectedSummaryId) return;
+    void run(async () => {
+      const raw = asRecord(await callRawRpc("summary.restore", { project_id: projectId, summary_id: selectedSummaryId }));
+      const restored = pickNumber(raw, ["restored_from"]);
+      setSelectedSummaryId("");
+      return t("summary.history.restored", { version: restored ?? "—" });
+    });
+  };
+
+  const selectVersion = (id: string): void => {
+    setMessage("");
+    setSelectedSummaryId(id === currentSummaryId ? "" : id);
   };
 
   if (!projectId) {
@@ -117,79 +245,163 @@ function ProjectSummary(): ReactNode {
 
   return (
     <PageFrame testId="summary-page" className="wb-page--summary">
-      <PageToolbar>
-        <Select
-          value={effectiveRole}
-          onValueChange={setRole}
-          options={(optionsState.data?.roles ?? []).map((item) => ({ value: pickString(item, ["key"]), label: pickString(item, ["name"]) || pickString(item, ["key"]) }))}
-          ariaLabel={t("summary.role")}
-          triggerTestId="summary-role"
-        />
-        <Select
-          value={effectiveModel}
-          onValueChange={setModel}
-          options={(optionsState.data?.models ?? []).map((item) => { const spec = pickString(item, ["spec"]); return { value: spec, label: spec || pickString(item, ["model"]) }; })}
-          ariaLabel={t("summary.model")}
-          triggerTestId="summary-model"
-        />
-        <span className="wb-page__spacer" />
-        <Toolbar
-          label={t("summary.toolbar.label")}
-          primary={{ id: "generate", label: t("summary.generate"), icon: Sparkles, onSelect: start, testId: "summary-generate" }}
-          secondary={[{ id: "refresh", label: t("summary.refresh"), icon: RefreshCw, onSelect: summaryState.reload, testId: "summary-refresh" }]}
-        />
-      </PageToolbar>
+      {projectView === "draft" ? (
+        <PageToolbar>
+          <Select
+            value={effectiveRole}
+            onValueChange={setRole}
+            options={(optionsState.data?.roles ?? []).map((item) => ({ value: pickString(item, ["key"]), label: pickString(item, ["name"]) || pickString(item, ["key"]) }))}
+            ariaLabel={t("summary.role")}
+            triggerTestId="summary-role"
+          />
+          <Select
+            value={effectiveModel}
+            onValueChange={setModel}
+            options={(optionsState.data?.models ?? []).map((item) => { const spec = pickString(item, ["spec"]); return { value: spec, label: spec || pickString(item, ["model"]) }; })}
+            ariaLabel={t("summary.model")}
+            triggerTestId="summary-model"
+          />
+          <span className="wb-page__spacer" />
+          <Toolbar
+            label={t("summary.toolbar.label")}
+            primary={{ id: "generate", label: t("summary.generate"), icon: Sparkles, onSelect: start, testId: "summary-generate" }}
+            secondary={[{ id: "refresh", label: t("summary.refresh"), icon: RefreshCw, onSelect: summaryState.reload, testId: "summary-refresh" }]}
+          />
+        </PageToolbar>
+      ) : null}
 
-      {message ? <div className="wb-page__notice" data-testid="summary-message">{message}</div> : null}
-      {error ? <ErrorLine message={error} /> : null}
-      {optionsState.error ? <ErrorLine message={optionsState.error} /> : null}
-      {!optionsState.loading && optionsState.data && !optionsState.data.configured ? <div className="wb-page__notice">{t("summary.noModel")}</div> : null}
-
-      <PageSection title={t("summary.danmaku.title")} hint={t("summary.danmaku.hint")} testId="summary-danmaku-section">
-        <textarea className="wb-textarea" rows={3} value={danmaku} placeholder={t("summary.danmaku.placeholder")} onChange={(event) => setDanmaku(event.target.value)} />
-      </PageSection>
-
-      <div className="wb-summary-grid">
-        <PageSection title={t("summary.editor.title")} hint={latest && Object.keys(latest).length ? t("summary.editor.meta", { version: pickNumber(latest, ["version"]) ?? 1, chars: pickNumber(latest, ["chars"]) ?? 0 }) : undefined} actions={content ? <button type="button" className="wb-button wb-button--secondary" onClick={exportMarkdown} data-testid="summary-export">{t("summary.export")}</button> : undefined} testId="summary-editor-section">
-          {summaryState.loading ? <div className="wb-page__empty-inline">{t("page.loading")}</div> : null}
-          {!summaryState.loading && !content ? <div className="wb-page__empty-inline" data-testid="summary-no-content">{t("summary.editor.empty")}</div> : null}
-          {content ? <pre className="wb-summary-content" data-testid="summary-content">{content}</pre> : null}
-        </PageSection>
-
-        <PageSection title={t("summary.versions.title")} hint={t("summary.versions.hint", { count: versions.length })} testId="summary-versions-section">
-          <ul className="wb-version-list" data-testid="summary-versions">
-            {versions.map((version) => (
-              <li key={pickString(version, ["id"])} className="wb-version-list__item">
-                <span className="wb-mono">v{pickNumber(version, ["version"]) ?? 1}</span>
-                <span>{roleName(pickString(version, ["role"]))}</span>
-                <span className="wb-mono">{pickNumber(version, ["chars"]) ?? 0} {t("summary.chars")}</span>
-              </li>
-            ))}
-            {versions.length === 0 ? <li className="wb-page__empty-inline">{t("summary.versions.empty")}</li> : null}
-          </ul>
-          <div className="wb-page__meta" data-testid="summary-totals">{t("summary.totals", { calls: pickNumber(totals, ["calls"]) ?? 0, tokens: pickNumber(totals, ["total_tokens"]) ?? 0 })}</div>
-        </PageSection>
+      <div className="wb-summary-subviews">
+        <div className="wb-segmented" role="group" aria-label={t("summary.projectView.label")} data-testid="summary-project-view">
+          <button type="button" aria-pressed={projectView === "draft"} data-view="draft" className="wb-segmented__item" data-testid="summary-view-draft" onClick={() => setProjectView("draft")}>{t("summary.projectView.draft")}</button>
+          <button type="button" aria-pressed={projectView === "publish"} data-view="publish" className="wb-segmented__item" data-testid="summary-view-publish" onClick={() => setProjectView("publish")}>{t("summary.projectView.publish")}</button>
+        </div>
+        {projectView === "publish" ? (
+          <span className="wb-summary-subviews__hint" data-testid="summary-publish-hint">
+            {viewVersionNumber !== null
+              ? t("summary.projectView.publish.hintVersion", {
+                version: viewVersionNumber,
+                state: isHistorical ? t("summary.projectView.publish.historical") : t("summary.versions.current"),
+              })
+              : t("summary.projectView.publish.hint")}
+          </span>
+        ) : null}
       </div>
 
-      <PageSection title={t("summary.refine.title")} hint={t("summary.refine.hint")} testId="summary-refine-section">
-        <div className="wb-summary-refine">
-          <input className="wb-input" value={refine} placeholder={t("summary.refine.placeholder")} onChange={(event) => setRefine(event.target.value)} data-testid="summary-refine-input" />
-          <button type="button" className="wb-button wb-button--secondary" onClick={refineNow} disabled={refine.trim().length < 4} data-testid="summary-refine-button">{t("summary.refine.button")}</button>
-        </div>
-      </PageSection>
+      {projectView === "publish" ? (
+        <SummaryPublishPanel projectId={projectId} summaryId={viewingSummaryId} />
+      ) : (
+        <>
+          {message ? <div className="wb-page__notice" data-testid="summary-message">{message}</div> : null}
+          {error ? <ErrorLine message={error} /> : null}
+          {optionsState.error ? <ErrorLine message={optionsState.error} /> : null}
+          {!optionsState.loading && optionsState.data && !optionsState.data.configured ? <div className="wb-page__notice">{t("summary.noModel")}</div> : null}
+
+          <PageSection title={t("summary.danmaku.title")} testId="summary-danmaku-section">
+            <div className="wb-danmaku-bar" data-testid="summary-danmaku-status" data-enabled={danmakuEnabled ? "true" : "false"} data-available={danmakuAvailable ? "true" : "false"}>
+              <span className="wb-danmaku-bar__dot" aria-hidden="true" />
+              <div className="wb-danmaku-bar__body">
+                <span className="wb-danmaku-bar__note" data-testid="summary-danmaku-note">{danmakuNote}</span>
+              </div>
+              <label className="wb-switch">
+                <input
+                  type="checkbox"
+                  data-testid="summary-danmaku-toggle"
+                  checked={danmakuEnabled}
+                  aria-label={t("summary.danmaku.toggle")}
+                  onChange={(event) => setDanmakuOverride(event.target.checked)}
+                />
+                <span className="wb-switch__track" aria-hidden="true"><span className="wb-switch__thumb" /></span>
+              </label>
+            </div>
+          </PageSection>
+
+          <div className="wb-summary-grid">
+            <PageSection
+              title={t("summary.editor.title")}
+              hint={viewSummary && Object.keys(viewSummary).length ? t("summary.editor.meta", { version: viewVersionNumber ?? 1, chars: pickNumber(viewSummary, ["chars"]) ?? 0 }) : undefined}
+              actions={content ? <button type="button" className="wb-button wb-button--secondary" onClick={exportMarkdown} data-testid="summary-export">{t("summary.export")}</button> : undefined}
+              testId="summary-editor-section"
+            >
+              {isHistorical ? (
+                <div className="wb-summary-history" data-testid="summary-history-banner">
+                  <span className="wb-summary-history__text">
+                    {t("summary.history.banner", { version: viewVersionNumber ?? "—", current: currentVersionNumber ?? "—" })}
+                  </span>
+                  <span className="wb-summary-history__actions">
+                    <button type="button" className="wb-button wb-button--secondary" onClick={restoreVersion} data-testid="summary-restore">{t("summary.history.restore")}</button>
+                    <button type="button" className="wb-button wb-button--ghost" onClick={() => setSelectedSummaryId("")} data-testid="summary-history-back">{t("summary.history.back")}</button>
+                  </span>
+                </div>
+              ) : null}
+              {summaryState.loading ? <div className="wb-page__empty-inline">{t("page.loading")}</div> : null}
+              {!summaryState.loading && !content ? <div className="wb-page__empty-inline" data-testid="summary-no-content">{t("summary.editor.empty")}</div> : null}
+              {content ? <SummaryMarkdown text={content} /> : null}
+            </PageSection>
+
+            <div className="wb-summary-side">
+              <PageSection title={t("summary.versions.title")} hint={t("summary.versions.hint", { count: versions.length })} testId="summary-versions-section">
+                <ul className="wb-version-list" data-testid="summary-versions">
+                  {versions.map((version) => {
+                    const id = pickString(version, ["id"]);
+                    const versionNumber = pickNumber(version, ["version"]) ?? 1;
+                    const isCurrent = id === currentSummaryId;
+                    const isViewing = id === viewingSummaryId;
+                    const oneLine = pickString(version, ["one_line"]);
+                    return (
+                      <li key={id}>
+                        <button
+                          type="button"
+                          className="wb-version-list__item"
+                          data-testid={"summary-version-" + versionNumber}
+                          data-current={isCurrent ? "true" : "false"}
+                          data-viewing={isViewing ? "true" : "false"}
+                          aria-pressed={isViewing}
+                          aria-label={t("summary.versions.open", { version: versionNumber })}
+                          onClick={() => selectVersion(id)}
+                        >
+                          <span className="wb-version-list__main">
+                            <span className="wb-version-list__title">v{versionNumber} · {roleName(pickString(version, ["role"]))}</span>
+                            <span className="wb-version-list__meta">{pickNumber(version, ["chars"]) ?? 0} {t("summary.chars")}</span>
+                          </span>
+                          {isCurrent ? <span className="wb-version-list__badge">{t("summary.versions.current")}</span> : null}
+                          {oneLine ? <span className="wb-version-list__sub">{oneLine}</span> : null}
+                        </button>
+                      </li>
+                    );
+                  })}
+                  {versions.length === 0 ? <li className="wb-page__empty-inline">{t("summary.versions.empty")}</li> : null}
+                </ul>
+              </PageSection>
+              <SummaryUsageCard summary={viewSummary} totals={totals} version={viewVersionNumber} />
+            </div>
+          </div>
+
+          <PageSection title={t("summary.refine.title")} hint={t("summary.refine.hint")} testId="summary-refine-section">
+            <div className="wb-summary-refine">
+              <input className="wb-input" value={refine} placeholder={t("summary.refine.placeholder")} onChange={(event) => setRefine(event.target.value)} data-testid="summary-refine-input" />
+              <button type="button" className="wb-button wb-button--secondary" onClick={refineNow} disabled={refine.trim().length < 4} data-testid="summary-refine-button">{t("summary.refine.button")}</button>
+            </div>
+          </PageSection>
+        </>
+      )}
     </PageFrame>
   );
 }
 
-function LightSummary(): ReactNode {
+function LightSummary({ onJobStarted }: { onJobStarted: (job: JobRef) => void }): ReactNode {
   const { setMode } = useSummaryMode();
-  const { select } = useActiveProject();
+  const { project, select } = useActiveProject();
+  const [lightView, setLightView] = useState<"draft" | "publish">("draft");
   const [url, setUrl] = useState<string>("");
+  const [track, setTrack] = useState<string>("");
+  const [role, setRole] = useState<string>("");
+  const [model, setModel] = useState<string>("");
   const [probe, setProbe] = useState<Obj | null>(null);
   const [prepared, setPrepared] = useState<Obj | null>(null);
   const [busy, setBusy] = useState<boolean>(false);
   const [message, setMessage] = useState<string>("");
   const [error, setError] = useState<string>("");
+  const optionsState = useAsyncData(loadSummaryOptions, []);
 
   const run = async (task: () => Promise<string>): Promise<void> => {
     setBusy(true);
@@ -206,9 +418,24 @@ function LightSummary(): ReactNode {
 
   const parse = (): void => {
     void run(async () => {
+      setPrepared(null);
       setProbe(asRecord(await callRawRpc("summary.light.probe", { url: url.trim() })));
       return t("summary.light.parse.done");
     });
+  };
+
+  const tracks = asRows(asRecord(probe).subtitles);
+  const items = asRows(asRecord(probe).items);
+  const trackValue = track || pickString(tracks[0] ?? {}, ["lan"]);
+  const effectiveRole = role || optionsState.data?.defaultRole || "";
+  const effectiveModel = model || optionsState.data?.defaultModel || "";
+  const canStart = !busy && (Boolean(prepared) || Boolean(url.trim()));
+
+  const preparePayload = async (path?: string): Promise<Obj> => {
+    const params: Obj = { url: url.trim() };
+    if (trackValue) params.lang = trackValue;
+    if (path) params.path = path;
+    return asRecord(await callRawRpc("summary.light.prepare", params));
   };
 
   const pickSubtitle = (): void => {
@@ -216,7 +443,7 @@ function LightSummary(): ReactNode {
       const raw = asRecord(await callRawRpc("fs.pick", { kind: "file" }));
       const path = pickString(raw, ["path"]);
       if (!path) return t("summary.light.pick.canceled");
-      const payload = asRecord(await callRawRpc("summary.light.prepare", { url: url.trim(), path }));
+      const payload = await preparePayload(path);
       setPrepared(payload);
       return t("summary.light.prepared", { title: pickString(payload, ["title"]) || path, segments: pickNumber(payload, ["segments"]) ?? 0 });
     });
@@ -224,7 +451,7 @@ function LightSummary(): ReactNode {
 
   const prepare = (): void => {
     void run(async () => {
-      const payload = asRecord(await callRawRpc("summary.light.prepare", { url: url.trim() }));
+      const payload = await preparePayload();
       setPrepared(payload);
       return t("summary.light.prepared", { title: pickString(payload, ["title"]), segments: pickNumber(payload, ["segments"]) ?? 0 });
     });
@@ -234,85 +461,148 @@ function LightSummary(): ReactNode {
     const file = handled.filtered.accepted[0];
     if (!file) return;
     void run(async () => {
-      const payload = asRecord(await callRawRpc("summary.light.prepare", { url: url.trim(), path: file.path }));
+      const payload = await preparePayload(file.path);
       setPrepared(payload);
       return t("summary.light.prepared", { title: pickString(payload, ["title"]) || file.name, segments: pickNumber(payload, ["segments"]) ?? 0 });
     });
   };
 
-  const startSummary = (): void => {
-    if (!prepared) return;
-    const projectId = pickString(prepared, ["project_id"]);
-    if (!projectId) return;
-    select(projectId);
-    setMode("project");
+  const extractAndStart = (): void => {
+    void run(async () => {
+      let payload = prepared;
+      if (!payload) {
+        if (!url.trim()) throw new Error(t("summary.light.needUrl"));
+        payload = await preparePayload();
+        setPrepared(payload);
+      }
+      const targetId = pickString(payload, ["project_id"]);
+      if (!targetId) throw new Error(t("summary.light.prepareFailed"));
+      const raw = asRecord(await callRawRpc("summary.start", {
+        project_id: targetId,
+        role: effectiveRole,
+        model: effectiveModel,
+      }));
+      const job = asRecord(raw.job);
+      const jobId = pickString(job, ["id"]);
+      if (jobId) onJobStarted({ id: jobId, projectId: targetId });
+      select(targetId);
+      setMode("project");
+      return t("summary.light.started", { id: jobId });
+    });
   };
 
-  const tracks = asRows(asRecord(probe).subtitles);
-  const items = asRows(asRecord(probe).items);
+  const publishProjectId = pickString(prepared ?? {}, ["project_id"]) || project?.id || "";
 
   return (
     <DropZone stage="summary" onFiles={acceptDroppedSubtitle} testId="summary-light-drop">
-      <PageFrame testId="summary-page" className="wb-page--summary-light">
-      <PageSection title={t("summary.light.title")} hint={t("summary.light.hint")} testId="summary-light-section">
-        <div className="wb-light-row">
-          <label className="wb-light-row__field">
-            <span className="wb-field__label">{t("summary.light.label")}</span>
-            <input
-              className="wb-input wb-light-row__input"
-              data-testid="summary-light-url"
-              value={url}
-              placeholder={t("summary.light.placeholder")}
-              onChange={(event) => setUrl(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === "Enter" && url.trim() && !busy) parse();
-              }}
-            />
-          </label>
-          <button type="button" className="wb-button wb-button--secondary wb-light-row__button" onClick={parse} disabled={!url.trim() || busy} data-testid="summary-light-parse">{t("summary.light.parse")}</button>
-          <button type="button" className="wb-button wb-button--secondary wb-light-row__button" onClick={pickSubtitle} disabled={busy} data-testid="summary-light-pick">{t("summary.light.pick")}</button>
+      <PageFrame testId="summary-page" className={lightView === "publish" ? "wb-page--summary" : "wb-page--summary-light"}>
+        <div className="wb-summary-subviews">
+          <div className="wb-segmented" role="group" aria-label={t("summary.light.view.label")} data-testid="summary-light-view">
+            <button type="button" aria-pressed={lightView === "draft"} data-view="draft" className="wb-segmented__item" data-testid="summary-light-view-draft" onClick={() => setLightView("draft")}>{t("summary.light.view.extract")}</button>
+            <button type="button" aria-pressed={lightView === "publish"} data-view="publish" className="wb-segmented__item" data-testid="summary-light-view-publish" onClick={() => setLightView("publish")}>{t("summary.projectView.publish")}</button>
+          </div>
+          {lightView === "publish" ? <span className="wb-summary-subviews__hint">{t("summary.light.publish.hint")}</span> : null}
         </div>
-      </PageSection>
 
-      {message ? <div className="wb-page__notice" data-testid="summary-light-message">{message}</div> : null}
-      {error ? <ErrorLine message={error} /> : null}
+        {lightView === "publish" ? (
+          <SummaryPublishPanel projectId={publishProjectId} emptyMessage={t("summary.light.publish.empty")} />
+        ) : (
+          <>
+            <PageSection title={t("summary.light.title")} hint={t("summary.light.hint")} testId="summary-light-section">
+              <div className="wb-light-row">
+                <label className="wb-light-row__field">
+                  <span className="wb-field__label">{t("summary.light.label")}</span>
+                  <input
+                    className="wb-input wb-light-row__input"
+                    data-testid="summary-light-url"
+                    value={url}
+                    placeholder={t("summary.light.placeholder")}
+                    onChange={(event) => {
+                      setUrl(event.target.value);
+                      setPrepared(null);
+                    }}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter" && url.trim() && !busy) parse();
+                    }}
+                  />
+                </label>
+                <button type="button" className="wb-button wb-button--secondary wb-light-row__button" onClick={parse} disabled={!url.trim() || busy} data-testid="summary-light-parse">{t("summary.light.parse")}</button>
+                <button type="button" className="wb-button wb-button--secondary wb-light-row__button" onClick={pickSubtitle} disabled={busy} data-testid="summary-light-pick">{t("summary.light.pick")}</button>
+              </div>
 
-      {probe ? (
-        <PageSection title={t("summary.light.probe.title")} hint={pickString(probe, ["title"])} testId="summary-light-probe">
-          <dl className="wb-detail__grid">
-            <dt>{t("summary.light.probe.up")}</dt><dd>{pickString(probe, ["up_name"]) || "—"}</dd>
-            <dt>{t("summary.light.probe.count")}</dt><dd className="wb-mono">{items.length}</dd>
-            <dt>{t("summary.light.probe.duration")}</dt><dd className="wb-mono">{formatMs(pickNumber(probe, ["duration_ms"]))}</dd>
-            <dt>{t("summary.light.probe.login")}</dt><dd>{probe.logged_in ? t("summary.light.probe.loggedIn") : t("summary.light.probe.loggedOut")}</dd>
-          </dl>
-          <ul className="wb-track-list">
-            {tracks.map((track, index) => (
-              <li key={String(index)} className="wb-track-list__item">
-                <span>{pickString(track, ["label", "lang", "language"]) || t("summary.light.track")}</span>
-                <span className="wb-mono">{pickString(track, ["lang", "language"])}</span>
-              </li>
-            ))}
-            {tracks.length === 0 ? <li className="wb-page__empty-inline">{pickString(probe, ["note"]) || t("summary.light.noTrack")}</li> : null}
-          </ul>
-          <div className="wb-page__actions">
-            <button type="button" className="wb-button wb-button--secondary" onClick={prepare} disabled={!url.trim() || busy} data-testid="summary-light-prepare">{t("summary.light.prepare")}</button>
-          </div>
-        </PageSection>
-      ) : null}
+              <div className="wb-light-params">
+                <label className="wb-light-param">
+                  <span className="wb-field__label">{t("summary.light.role")}</span>
+                  <Select
+                    value={effectiveRole}
+                    onValueChange={setRole}
+                    options={(optionsState.data?.roles ?? []).map((item) => ({ value: pickString(item, ["key"]), label: pickString(item, ["name"]) || pickString(item, ["key"]) }))}
+                    ariaLabel={t("summary.light.role")}
+                    triggerTestId="summary-light-role"
+                  />
+                </label>
+                <label className="wb-light-param">
+                  <span className="wb-field__label">{t("summary.light.model")}</span>
+                  <Select
+                    value={effectiveModel}
+                    onValueChange={setModel}
+                    options={(optionsState.data?.models ?? []).map((item) => { const spec = pickString(item, ["spec"]); return { value: spec, label: spec || pickString(item, ["model"]) }; })}
+                    ariaLabel={t("summary.light.model")}
+                    triggerTestId="summary-light-model"
+                  />
+                </label>
+                {tracks.length > 0 ? (
+                  <label className="wb-light-param">
+                    <span className="wb-field__label">{t("summary.light.trackLabel")}</span>
+                    <Select
+                      value={trackValue}
+                      onValueChange={setTrack}
+                      options={tracks.map((item) => {
+                        const lan = pickString(item, ["lan"]);
+                        const label = pickString(item, ["lan_doc"]) || lan;
+                        const isAi = Boolean(item.is_ai);
+                        return { value: lan, label: isAi ? label + " · " + t("summary.light.track.ai") : label };
+                      })}
+                      ariaLabel={t("summary.light.trackLabel")}
+                      triggerTestId="summary-light-track"
+                    />
+                  </label>
+                ) : null}
+                <span className="wb-light-params__spacer" />
+                <button type="button" className="wb-button wb-button--primary" onClick={extractAndStart} disabled={!canStart} data-testid="summary-light-start"><Play size={14} /> {t("summary.light.extractStart")}</button>
+              </div>
+            </PageSection>
 
-      {prepared ? (
-        <PageSection title={t("summary.light.prepared.title")} testId="summary-light-prepared">
-          <dl className="wb-detail__grid">
-            <dt>{t("summary.light.prepared.project")}</dt><dd>{pickString(prepared, ["title"])}</dd>
-            <dt>{t("summary.light.prepared.segments")}</dt><dd className="wb-mono">{pickNumber(prepared, ["segments"]) ?? 0}</dd>
-            <dt>{t("summary.light.prepared.origin")}</dt><dd>{pickString(prepared, ["origin"]) || "—"}</dd>
-            <dt>{t("summary.light.prepared.duration")}</dt><dd className="wb-mono">{formatMs((pickNumber(prepared, ["duration_sec"]) ?? 0) * 1000)}</dd>
-          </dl>
-          <div className="wb-page__actions">
-            <button type="button" className="wb-button wb-button--primary" onClick={startSummary} data-testid="summary-light-start"><Play size={14} /> {t("summary.light.start")}</button>
-          </div>
-        </PageSection>
-      ) : null}
+            {message ? <div className="wb-page__notice" data-testid="summary-light-message">{message}</div> : null}
+            {error ? <ErrorLine message={error} /> : null}
+
+            {probe ? (
+              <PageSection title={t("summary.light.probe.title")} hint={pickString(probe, ["title"])} testId="summary-light-probe">
+                <dl className="wb-detail__grid">
+                  <dt>{t("summary.light.probe.up")}</dt><dd>{pickString(probe, ["up_name"]) || "—"}</dd>
+                  <dt>{t("summary.light.probe.count")}</dt><dd className="wb-mono">{items.length}</dd>
+                  <dt>{t("summary.light.probe.duration")}</dt><dd className="wb-mono">{formatMs(pickNumber(probe, ["duration_ms"]))}</dd>
+                  <dt>{t("summary.light.probe.login")}</dt><dd>{probe.logged_in ? t("summary.light.probe.loggedIn") : t("summary.light.probe.loggedOut")}</dd>
+                </dl>
+                {tracks.length === 0 ? <div className="wb-page__empty-inline">{pickString(probe, ["note"]) || t("summary.light.noTrack")}</div> : null}
+                <div className="wb-page__actions">
+                  <button type="button" className="wb-button wb-button--secondary" onClick={prepare} disabled={!url.trim() || busy} data-testid="summary-light-prepare">{t("summary.light.prepare")}</button>
+                </div>
+              </PageSection>
+            ) : null}
+
+            {prepared ? (
+              <PageSection title={t("summary.light.prepared.title")} testId="summary-light-prepared">
+                <dl className="wb-detail__grid">
+                  <dt>{t("summary.light.prepared.project")}</dt><dd>{pickString(prepared, ["title"])}</dd>
+                  <dt>{t("summary.light.prepared.segments")}</dt><dd className="wb-mono">{pickNumber(prepared, ["segments"]) ?? 0}</dd>
+                  <dt>{t("summary.light.prepared.origin")}</dt><dd>{pickString(prepared, ["origin"]) || "—"}</dd>
+                  <dt>{t("summary.light.prepared.duration")}</dt><dd className="wb-mono">{formatMs((pickNumber(prepared, ["duration_sec"]) ?? 0) * 1000)}</dd>
+                </dl>
+              </PageSection>
+            ) : null}
+          </>
+        )}
       </PageFrame>
     </DropZone>
   );

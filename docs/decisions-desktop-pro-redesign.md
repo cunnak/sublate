@@ -606,3 +606,14 @@ export interface ExportQueueItem {
 - **严禁修改** `video_workbench/**`、`bili_scribe/**`、`desktop/electron/**`、`desktop/shared/ipc-contract.ts`。
 - 队长与全部子智能体**严禁 `git add` / `git commit` / `git push`**；所有改动留在工作区，待独立只读审查签 `APPROVED` 后由用户确认再由外部主控存档。
 - 批次 1 的实现、QA 与审查必须使用多智能体团队：`captain` 只写本决策档；`ui-layout-implementer` 与 `controls-bugfix-implementer` 按不重叠文件集并行；`qa-e2e-verifier` 只写测试与证据；`spec-and-visual-reviewer` 纯只读双阶段审查。每个文件同一时刻只有一个写者。
+
+
+## D17.1｜批次 2 契约修订（6 阶段收口、只读版本查询、自动弹幕字段）
+
+> 2026-12-05 批次 2 开工前冻结。父决策 D17；本修订只覆盖批次 2 契约，不改批次 3 边界。
+
+1. **顶栏阶段 7→6**：`STAGES` 移除独立 `publish` Tab，保留 `#/publish` 路由兼容跳转至总结台发布区；旧布局/持久化数据中的 `publish` 安全回落 `summary`。原发布页能力整体并入总结台，发布相关 RPC 与数据表不动。
+2. **`summary.get` 向后兼容扩展**：参数追加可选 `summary_id?: string`，只读查询指定版本正文与该版 `usage`；不改变数据库当前版本指针。返回追加 `current_id: string` 与 `danmaku: {available, count, cached, can_fetch, enabled, source, note}`。`summary.get` 本身不发起公网请求。
+3. **`summary.start` 向后兼容扩展**：参数追加可选 `use_danmaku?: boolean`，缺省跟随 `cfg.collect.danmaku.enabled`；`false` 显式关闭；继续兼容旧 `danmaku?: string[]` 显式列表。
+4. **RPC 基线 146 不变**：只扩展既有方法参数/返回字段，不新增或删除 RPC 方法名；`tests/wb/rpc_baseline.txt` 与 `test_sidecar_pipe.py` 双向断言保持不漂移。
+5. **批次边界**：本批不做批次 3：不碰字幕台/切片台视频预览播放器与波形生成修复；不触碰 `video_workbench/web/**`、`bili_scribe/**`、`db.py`、`config.py`、`prompts/**`、`core/summary/{roles,summarizer}.py`、`notecache.py`、`nle.py`。

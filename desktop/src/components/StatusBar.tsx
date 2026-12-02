@@ -31,7 +31,7 @@ import { STAGES } from "../workspace/stages";
 import "../styles/m5.css";
 
 export interface StatusBarProps {
-  /** 当前工作区（顶栏切换的 7 阶段之一）。 */
+  /** 当前工作区（顶栏切换的 6 阶段之一）。 */
   stage: StageKey;
   /** 三大全局面板的三态（M3 既有指示，保持可用）。 */
   modes: Record<PanelId, PanelMode>;

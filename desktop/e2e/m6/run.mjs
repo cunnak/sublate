@@ -5,13 +5,13 @@
  * docs/screenshots/desktop-pro-m6/**，绝不改产品源码。
  *
  * 组：
- *   A 七业务页迁移：capture/library/subtitle/summary(项目+轻量)/clip/merge/publish
+ *   A 六业务页迁移：capture/library/subtitle/summary(项目+轻量)/clip/merge（D17.1 发布并入总结台）
  *     真实业务控件存在、零 M3 占位、零原生 select、工具栏主按钮 <=1、零控制台错误
  *   B 图 1-6 图 5：轻量总结输入行 32px 同底、label 与 placeholder 去重；
  *     任务中心状态全中文、终态 100% 摘要、演示按钮默认隐藏
  *   C NLE 交付：otio->bundle->jianying 顺序、默认 otio、剪映兼容 token 色、零 bili-scribe
  *   D 设置：styles__card、外观/提示音/开发开关真实交互、关于 MiSans 逐字声明
- *   E 三皮肤 x 双视口截图矩阵 + 7 阶段/设置/关于代表截图 + 1100x720 顶栏 7 Tab 零省略
+ *   E 三皮肤 x 双视口截图矩阵 + 6 阶段/设置/关于代表截图 + 1100x720 顶栏 6 Tab 零省略
  *
  * 隔离：真实四份配置复制到 %TEMP% 并只改写 storage 段；启动前/退出后逐字 sha256。
  * 退出码：0 = PASS；1 = 有红；2 = 无法起窗 / 产品阻塞（BLOCKED）。
@@ -51,9 +51,8 @@ const BUSINESS_PAGES = [
   { key: "summary", testId: "summary-page", label: "总结", controls: ["summary-refine-input"] },
   { key: "clip", testId: "clip-page", label: "切片", controls: ["clip-candidates", "nle-channels"] },
   { key: "merge", testId: "merge-page", label: "合并", controls: ["merge-dropzone", "merge-start"] },
-  { key: "publish", testId: "publish-page", label: "发布", controls: ["publish-title", "publish-content"] },
 ];
-const STAGE_KEYS = ["capture", "library", "subtitle", "summary", "clip", "merge", "publish"];
+const STAGE_KEYS = ["capture", "library", "subtitle", "summary", "clip", "merge"];
 
 const REAL_CONFIGS = [
   { label: ".bili-scribe/config.yaml", file: path.join(os.homedir(), ".bili-scribe", "config.yaml") },
@@ -139,9 +138,11 @@ function makeIsolatedConfig(tag) {
   if (isolatedYaml === realYaml) throw new Error("config.yaml storage block was not rewritten");
   const configPath = path.join(dir, "config.yaml");
   fs.writeFileSync(configPath, isolatedYaml, "utf8");
+  const profileDir = path.join(dir, "electron-profile");
+  fs.mkdirSync(profileDir, { recursive: true });
   const scrub = (text) => text.split(asPosix(dir)).join("<ISO>").split(dir).join("<ISO>");
   if (scrub(isolatedYaml).includes(os.homedir())) throw new Error("isolated config still points at the real home directory");
-  return { dir, configPath, storage };
+  return { dir, configPath, storage, profileDir };
 }
 
 function makeSourceMedia(isolated) {
@@ -179,7 +180,7 @@ function seedDatabase(isolated, media) {
   return JSON.parse(line);
 }
 
-async function launchWorkbench(env, tag) {
+async function launchWorkbench(env, tag, userDataDir) {
   let app = null;
   let page = null;
   let launchError = null;
@@ -187,7 +188,7 @@ async function launchWorkbench(env, tag) {
   for (let attempt = 1; attempt <= 2 && !app; attempt += 1) {
     attempts = attempt;
     try {
-      app = await electron.launch({ executablePath: electronExe, args: [desktop], cwd: desktop, env, timeout: 180000 });
+      app = await electron.launch({ executablePath: electronExe, args: ["--user-data-dir=" + userDataDir, desktop], cwd: desktop, env, timeout: 180000 });
       console.log("[" + tag + "] app launched (attempt " + attempt + ")");
       page = await app.firstWindow({ timeout: 120000 });
       page.setDefaultTimeout(25000);
@@ -398,7 +399,7 @@ async function main() {
     readings.seed = seeded;
     const env = { ...process.env, WB_CONFIG: isolated.configPath };
     delete env.ELECTRON_RUN_AS_NODE;
-    launch = await launchWorkbench(env, "m6");
+    launch = await launchWorkbench(env, "m6", isolated.profileDir);
     readings.launch = { attempts: launch.attempts, error: launch.launchError };
     if (!launch.app || !launch.page) {
       block("launch", "无法启动 M6 真窗", { error: launch.launchError });
@@ -409,7 +410,8 @@ async function main() {
       check("A", "真窗工作台已挂载", Boolean(ready && ready.workbenchNodes > 0), ready);
       check("A", "默认路由为 capture", Boolean(ready && ready.stage === "capture"), ready ? { stage: ready.stage, hash: ready.hash } : null);
       const tabKeys = await page.evaluate(() => [...document.querySelectorAll("[data-stage-tab]")].map((element) => element.getAttribute("data-stage-tab")));
-      check("A", "顶栏 7 个阶段 Tab 完整", JSON.stringify(tabKeys) === JSON.stringify(STAGE_KEYS), tabKeys);
+      check("A", "顶栏 6 个阶段 Tab 完整（发布已并入总结台）", JSON.stringify(tabKeys) === JSON.stringify(STAGE_KEYS), tabKeys);
+      check("A", "顶栏不存在独立 publish Tab", !tabKeys.includes("publish"), tabKeys);
       for (const pageDef of BUSINESS_PAGES) {
         await gotoStage(page, pageDef.key, pageDef.testId);
         const info = await readBusinessPage(page, pageDef.testId);
@@ -543,14 +545,14 @@ async function main() {
           await selectSkin(page, skin);
           await gotoStage(page, "capture", "capture-page");
           const measure = await measureTopbar(page);
-          const tabsOk = measure.tabs.length === 7 && measure.tabs.every((tab) => tab.label && tab.label.text && tab.label.scrollWidth <= tab.label.clientWidth + 1 && tab.label.textWidth <= tab.label.boxWidth + 0.01);
+          const tabsOk = measure.tabs.length === 6 && measure.tabs.every((tab) => tab.label && tab.label.text && tab.label.scrollWidth <= tab.label.clientWidth + 1 && tab.label.textWidth <= tab.label.boxWidth + 0.01);
           const noOverflow = measure.rail && measure.rail.scrollWidth <= measure.rail.clientWidth + 1 && measure.topbar && measure.topbar.scrollWidth <= measure.topbar.clientWidth + 1;
           const noPageScroll = measure.docScrollWidth <= measure.viewport.width + 1 && measure.bodyScrollWidth <= measure.viewport.width + 1;
           const name = "m6-E-" + skin + "-" + viewport.width + "x" + viewport.height + "-workbench.png";
           await shot(page, name);
           readings.matrix.push({ skin, viewport, actual: resized.actual, tabs: measure.tabs.map((tab) => ({ key: tab.key, text: tab.label ? tab.label.text : null, textWidth: tab.label ? tab.label.textWidth : null, boxWidth: tab.label ? tab.label.boxWidth : null, scrollWidth: tab.label ? tab.label.scrollWidth : null, clientWidth: tab.label ? tab.label.clientWidth : null })), rail: measure.rail, topbar: measure.topbar, docScrollWidth: measure.docScrollWidth, screenshot: name });
           if (!tabsOk) block("E", skin + " " + viewport.width + "x" + viewport.height + " 顶栏阶段标签被省略", { offending: measure.tabs.filter((tab) => !tab.label || tab.label.textWidth > tab.label.boxWidth + 0.01).map((tab) => ({ key: tab.key, text: tab.label ? tab.label.text : null, textWidth: tab.label ? tab.label.textWidth : null, boxWidth: tab.label ? tab.label.boxWidth : null, scrollWidth: tab.label ? tab.label.scrollWidth : null, clientWidth: tab.label ? tab.label.clientWidth : null })), screenshot: name });
-          else check("E", skin + " " + viewport.width + "x" + viewport.height + " 顶栏 7 Tab 零省略", true, measure.tabs.map((tab) => ({ key: tab.key, slack: tab.label ? tab.label.slack : null })));
+          else check("E", skin + " " + viewport.width + "x" + viewport.height + " 顶栏 6 Tab 零省略", true, measure.tabs.map((tab) => ({ key: tab.key, slack: tab.label ? tab.label.slack : null })));
           check("E", skin + " " + viewport.width + "x" + viewport.height + " 顶栏/阶段栏零横向滚动", Boolean(noOverflow) && noPageScroll, { rail: measure.rail, topbar: measure.topbar, docScrollWidth: measure.docScrollWidth, viewport: measure.viewport.width });
         }
       }
@@ -565,7 +567,7 @@ async function main() {
       await shot(page, "m6-E-settings.png");
       await openRoute(page, "#/about", "about-page");
       await shot(page, "m6-E-about.png");
-      check("E", "截图矩阵共 15 张（6 皮肤视口 + 7 阶段 + 设置/关于）", screenshots.length === 15, screenshots.length);
+      check("E", "截图矩阵共 14 张（6 皮肤视口 + 6 阶段 + 设置/关于）", screenshots.length === 14, screenshots.length);
       check("A", "全程零控制台错误", consoleErrors.length === 0, consoleErrors.slice(0, 10));
       await app.close().catch(() => undefined);
     }

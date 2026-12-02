@@ -786,7 +786,7 @@ async function main() {
   /* ===================================================================== *
    * 9. 命令 ID 覆盖面（三方案 × 21+ 命令，防止方案表悄悄少一条）
    * ===================================================================== */
-  check("9-coverage", "§3.6 的 20 条命令 + 7 条工作区命令全部在册且键名唯一", () => {
+  check("9-coverage", "§3.6 的 20 条命令 + 6 条工作区命令全部在册且键名唯一（D17.1 六阶段收口）", () => {
     const ids = presets.KEYMAP_COMMAND_IDS;
     const required = [
       "transport.playPause",
@@ -813,17 +813,23 @@ async function main() {
     const missing = required.filter((id) => !ids.includes(id));
     eq(missing, [], "缺少的命令");
     eq(new Set(ids).size, ids.length, "命令 ID 必须唯一");
-    for (let index = 1; index <= 7; index += 1) {
+    for (let index = 1; index <= 6; index += 1) {
       eq(presets.findCommand("workspace." + index)?.scope, "workspace", "workspace." + index);
       eq(presets.presetBindings("premiere")["workspace." + index], "Ctrl+" + index, "workspace." + index + " 绑定");
     }
+    // D17.1 六阶段收口：不复存在第 7 条工作区命令，旧键也不能被静默保留成"第 7 个阶段"。
+    eq(presets.findCommand("workspace.7"), undefined, "workspace.7 必须已移除");
+    eq(presets.presetBindings("premiere")["workspace.7"], undefined, "workspace.7 不得仍有键位");
     return { detail: { commands: ids.length } };
   });
 
-  check("9-coverage", "阶段 → 作用域：字幕台先 subtitle 再 timeline，发布台无 timeline", () => {
+  check("9-coverage", "阶段 → 作用域：字幕台先 subtitle 再 timeline，总结台/历史 publish 键均无 timeline", () => {
     const subtitle = engine.scopesForStage("subtitle");
     ok(subtitle.indexOf("subtitle") < subtitle.indexOf("timeline"), "字幕台必须先匹配 subtitle");
-    eq(engine.scopesForStage("publish"), ["global", "workspace"]);
+    eq(engine.scopesForStage("summary"), ["transport", "global", "workspace"], "总结台作用域");
+    ok(engine.scopesForStage("summary").indexOf("timeline") < 0, "总结台不得落到 timeline");
+    // 历史 publish 键已并入总结台：即使仍被旧布局直接喂进来，也绝不能命中 timeline。
+    ok(engine.scopesForStage("publish").indexOf("timeline") < 0, "历史 publish 键不得落到 timeline");
     // 不存在的阶段回落默认序，不能返回 undefined
     ok(Array.isArray(engine.scopesForStage("nope")) && engine.scopesForStage("nope").length > 0);
     return true;

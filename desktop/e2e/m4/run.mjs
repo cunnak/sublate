@@ -17,7 +17,7 @@
  *   D 右键触发 Radix ContextMenu（含字幕行 Ctrl/Shift 多选批量右键）
  *   E ScrubbyNumberInput 横向拖拽 + Shift/Alt 倍率 + 双击复原
  *   F 三皮肤 studio/ark/exhibition × 双视口 1280x800 / 1100x720 截图 + Dockview 标签栏颜色同步
- *     + 顶栏布局读数：7 个阶段 tab 零省略、右侧动作区不重叠/不折行/不裁切、顶栏单行 38px（M4 收口补）
+ *     + 顶栏布局读数：6 个阶段 tab 零省略（D17.1 发布并入总结台）、右侧动作区不重叠/不折行/不裁切、顶栏单行 38px（M4 收口补）
  *
  * 退出码：0 = PASS；1 = 有红；2 = 无法起窗（BLOCKED，禁止当 PASS 报）。
  */
@@ -827,7 +827,7 @@ async function main() {
                 },
               });
               check("F", combo + "：Dockview 标签栏背景色同步 --panel-2", theme.matches, theme);
-              check("F", combo + "：7 个阶段 tab 文字零省略（label scrollWidth<=clientWidth+1）", layout.tabs.length === 7 && tabClipped.length === 0, {
+              check("F", combo + "：6 个阶段 tab 文字零省略（label scrollWidth<=clientWidth+1）", layout.tabs.length === 6 && tabClipped.length === 0, {
                 count: layout.tabs.length,
                 tabClipped,
                 tabs: tabReadings,

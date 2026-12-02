@@ -1,8 +1,8 @@
 /**
  * App.tsx —— 路由分发。
  * ---------------------------------------------------------------------------
- * #/            工作台（M3 起唯一生产主界面，默认落地 7 阶段工作台）
- * #/<stage>     工作台 + 指定阶段（capture/library/subtitle/summary/clip/merge/publish）
+ * #/            工作台（M3 起唯一生产主界面，D17.1 起为 6 阶段工作台）
+ * #/<stage>     工作台 + 指定阶段（capture/library/subtitle/summary/clip/merge；#/publish 兼容归一 summary）
  * #/popout      独立 OS 副窗（?panel=jobs|history|exportQueue）
  * #/showcase    M1/M2 设计系统陈列（仅显式 hash 可达，不在主界面提供入口）
  * #/clean-feed  纯净预览副窗

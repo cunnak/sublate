@@ -84,7 +84,33 @@ export interface FrameCodec {
 
 /* ------------------------------------------------------------- domain types */
 
+/**
+ * 阶段键（D17.1 批次 2 修订）。
+ *
+ * 顶栏正式工作区是 **6 个**（ACTIVE_STAGE_KEYS，不含独立 publish）；
+ * "publish" 是历史键：旧布局预设、旧持久化状态与旧的 #/publish 深链里还会出现，
+ * 读取时一律经 normalizeStageKey() 归一化为 "summary"（发布区收进总结台），
+ * 写回时不再产生 "publish"。保留在 StageKey 联合里是为了让旧数据仍能通过类型检查，
+ * 而不是宣称它还是一个可进入的阶段。
+ */
 export type StageKey = "capture" | "library" | "subtitle" | "summary" | "clip" | "merge" | "publish";
+export type ActiveStageKey = Exclude<StageKey, "publish">;
+export const ACTIVE_STAGE_KEYS: readonly ActiveStageKey[] = [
+  "capture",
+  "library",
+  "subtitle",
+  "summary",
+  "clip",
+  "merge",
+];
+
+export function normalizeStageKey(value: string): ActiveStageKey {
+  if (value === "publish") return "summary";
+  return (ACTIVE_STAGE_KEYS as readonly string[]).includes(value)
+    ? (value as ActiveStageKey)
+    : "capture";
+}
+
 export type SkinName = "studio" | "ark" | "exhibition" | "system";
 export type FloatingPanelId = "jobs" | "history" | "exportQueue";
 export type FloatingPanelMode = "docked" | "floating" | "popout";
@@ -529,10 +555,42 @@ export interface WbRpcMethodMap {
   // ---- 总结台（双模式）
   "summary.models": { params: undefined; result: JsonObject };
   "summary.start": {
-    params: { project_id?: string; role?: string; danmaku?: string[]; model?: string };
+    params: {
+      project_id?: string;
+      role?: string;
+      /** 兼容旧调用：显式传一批弹幕正文；空数组 = 交给 use_danmaku / 配置决定。 */
+      danmaku?: string[];
+      /** D17.1：null/缺省跟随 collect.danmaku.enabled；false 显式关闭自动弹幕。 */
+      use_danmaku?: boolean | null;
+      model?: string;
+    };
     result: { job: WbJobSnapshot; role: string; model: string; provider: string; segments: number };
   };
-  "summary.get": { params: { id: string }; result: JsonObject };
+  "summary.get": {
+    params: {
+      /** 项目 id。 */
+      id: string;
+      /** 可选：只读查看指定历史版本；不传 = 当前版。绝不移动库里的当前指针。 */
+      summary_id?: string;
+    };
+    result: {
+      found: boolean;
+      summary: JsonObject;
+      versions: JsonObject[];
+      totals: JsonObject;
+      /** 当前版 id（即使 summary_id 指向旧版，这里仍是库里的当前指针）。 */
+      current_id: string;
+      danmaku: {
+        available: boolean;
+        count: number;
+        cached: boolean;
+        can_fetch: boolean;
+        enabled: boolean;
+        source: string;
+        note: string;
+      };
+    };
+  };
   "summary.versions": { params: { id: string }; result: JsonObject };
   "summary.refine": {
     params: { project_id?: string; requirement?: string; role?: string; summary_id?: string };

@@ -1,9 +1,15 @@
 /**
- * PublishPage.tsx —— 发布（M6-1）。
- * 草稿编辑、门禁清单、确认发布与发布记录都走真实 publish.* RPC。
+ * PublishPage.tsx —— 发布（M6-1 / D17.1 并入总结台）。
+ * ---------------------------------------------------------------------------
+ * 原独立发布台已并入总结台：这里把完整发布能力（稿件标题/正文编辑、发布摘要、
+ * 三道门禁检查清单、确认发布、保存草稿、草稿列表与历史发布记录）收敛为可嵌入的
+ * `SummaryPublishPanel`，由 `SummaryPage` 的「总结草稿 / 发布到 B 站」二级切换
+ * 直接消费，并自动带入当前项目与正在查看的 `summary_id`。
+ *
+ * `PublishPage` 仅作为旧路由/旧调用的薄壳保留；顶栏已不再提供独立发布 Tab。
  */
 import { useEffect, useState, type ReactNode } from "react";
-import { FileCheck2, RefreshCw, Save, Send, Undo2 } from "lucide-react";
+import { RefreshCw, Save, Send, Undo2 } from "lucide-react";
 
 import { Toolbar } from "../components/ui/Toolbar";
 import { t } from "../i18n";
@@ -48,9 +54,21 @@ function recordStatusLabel(status: string): string {
   return status || "—";
 }
 
-export function PublishPage(): ReactNode {
-  const { project } = useActiveProject();
-  const projectId = project?.id ?? "";
+export interface SummaryPublishPanelProps {
+  /** 当前激活项目；空串显示「先选项目」空态。 */
+  projectId?: string;
+  /** 正在查看的总结版本 id；随 publish.preview / publish.note 传给后端。 */
+  summaryId?: string;
+  /** 未选项目时的空态提示（默认回落 page.noProject）。 */
+  emptyMessage?: string;
+}
+
+/**
+ * 可嵌入的发布面板：不含页面骨架（PageFrame），可在总结台内直接渲染。
+ * 所有 data-testid（publish-title/content/gates/confirm/submit/save/drafts/records）
+ * 与原独立发布页保持一致，便于既有 QA 与自动化继续定位。
+ */
+export function SummaryPublishPanel({ projectId = "", summaryId = "", emptyMessage }: SummaryPublishPanelProps): ReactNode {
   const [draftId, setDraftId] = useState<string>("");
   const [title, setTitle] = useState<string>("");
   const [content, setContent] = useState<string>("");
@@ -60,8 +78,8 @@ export function PublishPage(): ReactNode {
 
   const previewState = useAsyncData(async () => {
     if (!projectId) return null;
-    return asRecord(await callRawRpc("publish.preview", { project_id: projectId, confirmed }));
-  }, [projectId, confirmed]);
+    return asRecord(await callRawRpc("publish.preview", { project_id: projectId, summary_id: summaryId || undefined, confirmed }));
+  }, [projectId, summaryId, confirmed]);
 
   const draftsState = useAsyncData(async () => {
     if (!projectId) return { notes: [] as Obj[] };
@@ -80,7 +98,7 @@ export function PublishPage(): ReactNode {
     setTitle("");
     setContent("");
     setConfirmed(false);
-  }, [projectId]);
+  }, [projectId, summaryId]);
 
   useEffect(() => {
     if (!preview) return;
@@ -110,6 +128,7 @@ export function PublishPage(): ReactNode {
       const raw = asRecord(await callRawRpc("publish.note", {
         project_id: projectId,
         note_pk: draftId,
+        summary_id: summaryId || undefined,
         title,
         content,
       }));
@@ -140,7 +159,11 @@ export function PublishPage(): ReactNode {
   };
 
   if (!projectId) {
-    return <PageFrame testId="publish-page"><div className="wb-page__empty-inline" data-testid="publish-empty">{t("page.noProject")}</div></PageFrame>;
+    return (
+      <div className="wb-publish-panel" data-testid="summary-publish-panel">
+        <div className="wb-page__empty-inline" data-testid="publish-empty">{emptyMessage || t("page.noProject")}</div>
+      </div>
+    );
   }
 
   const drafts = asRows(draftsState.data?.notes);
@@ -159,7 +182,7 @@ export function PublishPage(): ReactNode {
   };
 
   return (
-    <PageFrame testId="publish-page" className="wb-page--publish">
+    <div className="wb-publish-panel" data-testid="summary-publish-panel" data-project-id={projectId} data-summary-id={summaryId}>
       <PageToolbar>
         <span className="wb-page__meta" data-testid="publish-meta">{t("publish.meta", { title: title.length, max: titleMax, chars: content.length })}</span>
         <span className="wb-page__spacer" />
@@ -253,6 +276,16 @@ export function PublishPage(): ReactNode {
           <div className="wb-page__meta"><Undo2 size={12} /> {t("publish.records.withdrawHint")}</div>
         </PageSection>
       </div>
+    </div>
+  );
+}
+
+/** 旧独立发布路由的薄壳：保留原有页面骨架与 testId，内部复用同一个发布面板。 */
+export function PublishPage(): ReactNode {
+  const { project } = useActiveProject();
+  return (
+    <PageFrame testId="publish-page" className="wb-page--publish">
+      <SummaryPublishPanel projectId={project?.id ?? ""} />
     </PageFrame>
   );
 }

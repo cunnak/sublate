@@ -53,6 +53,7 @@ from video_workbench.core import (
     clip_refine,
     clipper,
     copywriter,
+    danmaku as danmaku_core,
     exporter,
     merger,
     nle,
@@ -591,12 +592,22 @@ class SummaryStartParams(BaseModel):
     ``role`` 留空 ＝ 用配置里的默认角色（``config.llm.role``）。
     ``danmaku`` 可以带一批弹幕正文；不带就只有字幕——弹幕是"观众反应"，
     缺了不影响正文，只是模型会少一个判断观众情绪的依据。
+    ``use_danmaku`` 控制自动弹幕：``None`` 跟随配置 ``collect.danmaku.enabled``，
+    ``False`` 显式跳过（本地视频或用户不想付这份开销时的明确选择）。
     """
 
     project_id: str = ""
     role: str = ""
     danmaku: list[str] = Field(default_factory=list)
     model: str = ""
+    use_danmaku: bool | None = None
+
+
+class SummaryGetParams(BaseModel):
+    """读总结：``summary_id`` 留空 ＝ 当前版；给了 ＝ 只读查看指定历史版本。"""
+
+    id: str = ""
+    summary_id: str = ""
 
 
 class SummaryRefineParams(BaseModel):
@@ -1371,7 +1382,7 @@ class WorkbenchService:
         r.add("subtitle.reveal_export", self.subtitle_reveal_export, SubtitleRevealExportParams)
         r.add("summary.models", self.summary_models)
         r.add("summary.start", self.summary_start, SummaryStartParams)
-        r.add("summary.get", self.summary_get, IdParams)
+        r.add("summary.get", self.summary_get, SummaryGetParams)
         r.add("summary.versions", self.summary_versions, IdParams)
         r.add("summary.refine", self.summary_refine, SummaryRefineParams)
         r.add("summary.restore", self.summary_restore, SummaryRestoreParams)
@@ -5535,6 +5546,7 @@ class WorkbenchService:
         role: str = "",
         danmaku: list[str] | None = None,
         model: str = "",
+        use_danmaku: bool | None = None,
     ) -> dict[str, Any]:
         if not project_id:
             raise WBError("VALIDATION", "缺少 project_id")
@@ -5570,6 +5582,7 @@ class WorkbenchService:
                 "role": picked,
                 "role_notice": role_notice,
                 "danmaku": [str(item) for item in (danmaku or [])][:400],
+                "use_danmaku": use_danmaku,
                 "model": client.model,
                 "provider": provider_id,
             },
@@ -5582,18 +5595,61 @@ class WorkbenchService:
             "segments": len(row.get("segments") or []),
         }
 
-    def summary_get(self, id: str = "") -> dict[str, Any]:
-        """读最新一版（``id`` 是项目 id）。没有总结时返回 ``found=False``。"""
+    def summary_get(self, id: str = "", summary_id: str = "") -> dict[str, Any]:
+        """读一版总结。
+
+        ``id`` 是项目 id。不传 ``summary_id`` 时读当前版（库里的当前指针）；
+        传了则只读那一版——**不移动当前指针**，供界面预览历史版本。
+        """
         project_id = id
         if not project_id:
             raise WBError("VALIDATION", "缺少项目 id")
         latest = self.repo.summary_latest(project_id)
         versions = self.repo.summary_list(project_id, limit=50)
+        target = latest
+        if summary_id:
+            target = self.repo.summary_get(summary_id)
+            if not target:
+                raise WBError("NOT_FOUND", "找不到这一版总结")
+            if str(target.get("project_id") or "") != project_id:
+                raise WBError("VALIDATION", "这一版总结不属于这个项目")
+        project = self.repo.project_get(project_id) or {}
         return {
-            "found": bool(latest),
-            "summary": latest or {},
+            "found": bool(target),
+            "summary": target or {},
             "versions": _version_rows(versions),
             "totals": _usage_totals(versions),
+            "current_id": str((latest or {}).get("id") or ""),
+            "danmaku": self._danmaku_status(project),
+        }
+
+    def _danmaku_status(self, project: dict[str, Any]) -> dict[str, Any]:
+        """只读探测项目弹幕状态；**不发起任何网络请求**（summary.get 要秒开/离线可用）。"""
+        cfg = self.cfg.collect.danmaku
+        enabled = bool(getattr(cfg, "enabled", False))
+        root = str(project.get("root_dir") or "")
+        cache = danmaku_core.read_cache(root) if root else None
+        local_items = danmaku_core.read_local_xml(root) if root and not cache else []
+        count = len(cache.get("items") or []) if cache else len(local_items)
+        can_fetch = bool(str(project.get("bvid") or "").strip() and project.get("cid"))
+        if cache:
+            source, note = "cache", f"已缓存 {count} 条弹幕"
+        elif local_items:
+            source, note = "local_xml", f"发现同目录弹幕文件，共 {count} 条，生成时自动使用"
+        elif can_fetch:
+            source, note = "bilibili", "生成时自动抓取 B 站弹幕"
+        else:
+            source, note = "none", "本地视频无 B 站弹幕"
+        if not enabled:
+            note = f"自动弹幕已关闭；{note}"
+        return {
+            "available": bool(count),
+            "count": count,
+            "cached": bool(cache),
+            "can_fetch": can_fetch,
+            "enabled": enabled,
+            "source": source,
+            "note": note,
         }
 
     def summary_versions(self, id: str = "") -> dict[str, Any]:
@@ -8487,6 +8543,71 @@ class WorkbenchService:
             ctx.log(f"画面：{note}")
         return frameset
 
+    def _danmaku_payload(
+        self, parsed: list[tuple[float, str]], project: dict[str, Any]
+    ) -> dict[str, Any]:
+        cfg = self.cfg.collect.danmaku
+        try:
+            cid = int(project.get("cid") or 0)
+        except (TypeError, ValueError):
+            cid = 0
+        return danmaku_core.build_payload(
+            parsed,
+            cid=cid,
+            bvid=str(project.get("bvid") or ""),
+            hot_items=int(getattr(cfg, "hot_items", 200) or 200),
+            sample_items=int(getattr(cfg, "sample_items", 200) or 200),
+            max_items=int(getattr(cfg, "max_items", 800) or 800),
+        )
+
+    def _store_danmaku_cache(self, ctx: JobContext, root: str, payload: dict[str, Any]) -> None:
+        if not root:
+            return
+        try:
+            danmaku_core.write_cache(root, payload)
+        except OSError as exc:
+            # 缓存只是加速下一次；写不进去不影响本次已经拿到的弹幕。
+            ctx.log(f"弹幕缓存写入失败（不影响本次总结）：{exc}")
+
+    def _summary_danmaku(self, ctx: JobContext, project: dict[str, Any]) -> list[str] | None:
+        """自动弹幕：缓存 > 同目录 XML > 公网抓取；任何失败都只记日志并返回 None。"""
+        root = str(project.get("root_dir") or "")
+        cached = danmaku_core.read_cache(root) if root else None
+        if cached:
+            items = list(cached.get("items") or [])
+            ctx.log(f"已复用本地缓存弹幕 {len(items)} 条")
+            return items
+        local_items = danmaku_core.read_local_xml(root) if root else []
+        if local_items:
+            payload = self._danmaku_payload(local_items, project)
+            self._store_danmaku_cache(ctx, root, payload)
+            ctx.log(f"已从同目录弹幕文件解析 {len(payload['items'])} 条弹幕")
+            return list(payload["items"])
+        try:
+            cid = int(project.get("cid") or 0)
+        except (TypeError, ValueError):
+            cid = 0
+        if not cid:
+            ctx.log("未附弹幕：本地视频无 B 站弹幕")
+            return None
+        try:
+            client = self._gateway.client()
+            raw = client.get_bytes(danmaku_core.DANMAKU_XML_URL, {"oid": cid})
+        except Exception as exc:  # noqa: BLE001 - 弹幕是佐料，抓不到就只降级
+            ctx.log(f"弹幕拉取失败，已仅用字幕继续：{exc}")
+            return None
+        parsed = danmaku_core.parse_bytes(raw)
+        if not parsed:
+            ctx.log("未附弹幕：该视频没有弹幕或弹幕解析为空")
+            return None
+        payload = self._danmaku_payload(parsed, project)
+        self._store_danmaku_cache(ctx, root, payload)
+        ctx.log(
+            f"已自动附带 {len(payload['items'])} 条弹幕"
+            f"（高频 {payload['hot']} + 时间轴 {payload['sampled']}）"
+        )
+        return list(payload["items"])
+
     def _summary_job(self, ctx: JobContext, payload: dict[str, Any]) -> dict[str, Any]:
         project_id = str(payload.get("project_id") or "")
         project = self.repo.project_get(project_id)
@@ -8519,6 +8640,21 @@ class WorkbenchService:
         # 它决定提示词里那句「素材类型／可信度」怎么写。判据只有一处：
         # core/summary_source.py，这里不自己判。
         origin = summary_source_mod.origin_of(project)
+        # 弹幕是"观众反应"：旧调用显式给的列表优先（向后兼容），否则按开关自动取。
+        auto_danmaku: list[str] | None = None
+        if str(payload.get("kind")) != "refine":
+            supplied = [str(item) for item in (payload.get("danmaku") or []) if str(item).strip()]
+            if supplied:
+                auto_danmaku = supplied[:400]
+                ctx.log(f"附带你提供的 {len(auto_danmaku)} 条弹幕")
+            else:
+                wanted = payload.get("use_danmaku")
+                if wanted is None:
+                    wanted = bool(getattr(self.cfg.collect.danmaku, "enabled", False))
+                if wanted:
+                    auto_danmaku = self._summary_danmaku(ctx, project)
+                else:
+                    ctx.log("未附弹幕：已关闭自动弹幕")
 
         if str(payload.get("kind")) == "refine":
             previous = self.repo.summary_get(str(payload.get("previous_id") or ""))
@@ -8551,7 +8687,7 @@ class WorkbenchService:
                 cfg=self.cfg,
                 ctx=ctx,
                 role=role,
-                danmaku=payload.get("danmaku") or None,
+                danmaku=auto_danmaku,
                 model=client.model,
                 cache=self.notes,
                 task_key=project_id,
