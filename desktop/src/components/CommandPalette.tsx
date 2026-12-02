@@ -15,7 +15,7 @@
  * 中文按连续子串命中、英文按子序列命中，两边命中都算，命中位置越靠前排名越前。
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { Command, LayoutTemplate, Search, Settings2, CornerDownLeft } from "lucide-react";
+import { Command, LayoutTemplate, Search, Settings2, CornerDownLeft, X } from "lucide-react";
 
 import type { StageKey, WorkspaceLayoutPreset } from "../../shared/ipc-contract";
 import { hasI18nKey, t, type I18nKey } from "../i18n";
@@ -319,6 +319,16 @@ export function CommandPalette({
             spellCheck={false}
           />
           <span className="wb-palette__hint">{t("palette.hint")}</span>
+          <button
+            type="button"
+            className="wb-palette__close"
+            data-testid="palette-close"
+            aria-label={t("palette.close")}
+            title={t("palette.close")}
+            onClick={() => onOpenChange(false)}
+          >
+            <Icon icon={X} size={14} />
+          </button>
         </div>
 
         <div className="wb-palette__list" data-testid="palette-list" ref={listRef}>

@@ -93,8 +93,40 @@
 .wb-topbar__actions {
   display: inline-flex;
   align-items: center;
-  gap: var(--gap-1);
+  gap: var(--gap-2);
+  padding-inline-end: var(--gap-1);
   -webkit-app-region: no-drag;
+}
+
+.wb-topbar__actions .wb-icon-btn {
+  width: 26px;
+  height: 26px;
+}
+
+.wb-topbar__actions .wb-topbar__divider {
+  margin-inline: var(--gap-0);
+}
+
+/* 顶栏右侧下拉控件（布局预设 + 皮肤切换）统一为 26px 高度与 6px 圆角，消除一圆一方、一高一矮的割裂感。 */
+.wb-topbar__actions .wb-project__trigger {
+  height: 26px;
+  gap: var(--gap-1);
+  padding-inline: var(--gap-2);
+  border-radius: var(--radius-sm);
+}
+
+.wb-topbar .wb-theme-menu__trigger {
+  height: 26px;
+  gap: var(--gap-1);
+  padding-inline: var(--gap-2);
+  border-radius: var(--radius-sm);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+}
+
+.wb-topbar .wb-theme-menu__icon {
+  width: 14px;
+  height: 14px;
 }
 
 .wb-topbar__reserve {
@@ -179,7 +211,12 @@
   }
 
   .wb-topbar__actions {
-    gap: var(--gap-0);
+    gap: var(--gap-1);
+  }
+
+  .wb-topbar__actions .wb-icon-btn {
+    width: 24px;
+    height: 24px;
   }
 
   /* 项目胶囊与布局胶囊共用这个类：窄窗下标题本来就该 ellipsis，先压外壳。 */
@@ -214,6 +251,10 @@
   .wb-topbar [data-testid="topbar-command-palette"],
   .wb-topbar [data-testid="topbar-keymap"] {
     display: none;
+  }
+
+  .wb-topbar__actions {
+    gap: var(--gap-1);
   }
 }
 

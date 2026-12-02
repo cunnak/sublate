@@ -575,3 +575,34 @@ export interface ExportQueueItem {
 - 全仓 MIT，零 GPL/AGPL；MiSans 声明在 `THIRD_PARTY_NOTICES.md`、`LICENSE` 与「设置 → 关于」逐字保留。
 - M6 期间队长与全部子智能体**严禁 `git add` / `git commit` / `git push`**；所有改动留工作区，待独立只读双阶段审查签 `APPROVED` 后由用户决定提交。
 - 审查依据：`git diff --numstat -- desktop/shared/ipc-contract.ts desktop/electron desktop/package.json desktop/electron-builder.yml scripts/accept_desktop_package.py` + `desktop/tests/evidence/M6/gates.md`。
+
+---
+
+## D17｜Post-M6 用户实测缺陷清零与三批修复口径（2026-12-05）
+
+> 触发：M6 收官后用户实测发现 CSS 断链、全屏布局、命令面板关闭、素材类型英文、合并导出宽高输入等问题。经用户拍板，Post-M6 分三批串行修复；本记录先冻结总口径与批次 1 边界，后续批次不得提前越界。
+
+### 17.1 用户拍板的四项总口径
+
+1. **1A（批次 2 执行）**：顶栏从 7 阶段收口为 **6 阶段**——`新建采集 · 素材库 · 字幕台 · 总结台 · 切片台 · 合并导出`；发布功能合回总结台内。
+2. **2B（批次 2 执行）**：总结台移除手动弹幕大文本框，改为后端自动捕捉/缓存 B 站弹幕，前端只读展示与开关。
+3. **3A + 总消耗（批次 2 执行）**：总结台历史版本（v1/v2）点击**只读切换查看**对应版本正文与该版 Token 消耗明细，另提供「恢复为当前版」按钮；同时展示**所有版本累计的总 Token 消耗明细**。
+4. **分批节奏（三批确认制）**：严格按 **批次 1 → 用户确认并存档 → 批次 2 → 用户确认并存档 → 批次 3** 串行推进。每批完成后由独立审查签 `APPROVED`，经用户确认并完成 Git 存档后才进入下一批。
+
+### 17.2 批次 1 的唯一范围
+
+批次 1 只做以下六项，另加本 D17 决策记录：
+
+- **B1-0**：追加本 D17 决策记录。
+- **B1-1（#12 / #10 / #2）**：清零 `desktop/src/pages/*.tsx` 在 `desktop/src/styles/*.css` 中未定义的 38 个静态 CSS 类名；重建 `PageSection` / `Field` / `LoadingLine` 卡片与表单层级；修复新建采集「视频链接 + 画质」并排布局；拉开页面画布、卡片、表头、表格行与次级信息条的表面色阶；宽屏左右分栏撑满可用高度并独立滚动，单栏页设置合理最大宽度。
+- **B1-2（#1）**：命令面板搜索栏最右侧增加鼠标可点击的关闭按钮（lucide `X`，`data-testid="palette-close"`，三皮肤适配）。
+- **B1-3（#3）**：素材库「素材文件」类型全中文化，`assetKindLabel(kind)` 覆盖 `source/thumb/audio/subtitle/transcript/summary/export/proxy/danmaku/unknown`，详情页不再出现裸英文 `summary`。
+- **B1-4（#7）**：修复 `ScrubbyNumberInput` 直输态把 `displayText`（如「跟随源片」）写入 `input.value` 的 Bug；`ArrowUp/ArrowDown` 微调同步更新 `draft`；数值框最小宽度 ≥ 88px；合并导出「宽度 / 高度」成对不拆散，`source` 显示「跟随源片」，点击可直接切 `custom`，并可通过输出规格切回 `source`。
+- **批次 1 验收门禁**：CSS 未定义类名 0；`typecheck` / `build` / `test:m2` / M3–M6 单测与 `e2e/m6/run.mjs` 全 EXIT=0；`scripts/check_colors.py --root desktop/src` 0 命中；`desktop/e2e/m6/scan_preburial.py` PASS；真 Electron 1920×1080 全屏截图覆盖新建采集、素材库、合并导出、总结台、命令面板；1280×800 与 1100×720 三皮肤（studio / ark / exhibition）零回归、7 个阶段 Tab 零省略、零横向滚动；卡片 `backgroundColor !==` 画布底色且 `borderTopWidth === "1px"`。
+
+### 17.3 批次 1 硬边界与施工纪律
+
+- **严禁提前改动批次 2**（6 阶段收口、发布合回总结台、自动弹幕、版本只读切换与总 Token 消耗）或**批次 3**（视频预览播放器）。
+- **严禁修改** `video_workbench/**`、`bili_scribe/**`、`desktop/electron/**`、`desktop/shared/ipc-contract.ts`。
+- 队长与全部子智能体**严禁 `git add` / `git commit` / `git push`**；所有改动留在工作区，待独立只读审查签 `APPROVED` 后由用户确认再由外部主控存档。
+- 批次 1 的实现、QA 与审查必须使用多智能体团队：`captain` 只写本决策档；`ui-layout-implementer` 与 `controls-bugfix-implementer` 按不重叠文件集并行；`qa-e2e-verifier` 只写测试与证据；`spec-and-visual-reviewer` 纯只读双阶段审查。每个文件同一时刻只有一个写者。

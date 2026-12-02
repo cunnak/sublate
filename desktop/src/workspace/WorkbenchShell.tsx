@@ -512,6 +512,7 @@ function WorkbenchShellChrome(): ReactNode {
           >
             <Icon icon={Info} size={14} />
           </button>
+          <span className="wb-topbar__divider" aria-hidden="true" />
           <LayoutMenu
             presets={presets}
             activeId={activeId}

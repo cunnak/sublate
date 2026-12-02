@@ -133,6 +133,8 @@ export function ScrubbyNumberInput({
   const inputRef = useRef<HTMLInputElement | null>(null);
   /** 松开后紧跟的 click 不应再进入直输模式（拖拽结束不是"点了一下"）。 */
   const suppressClickRef = useRef<boolean>(false);
+  /** 直输态打开时的数值文本：没改过就失焦时不提交，避免「点一下」误把跟随源片切成自定义。 */
+  const typingInitialRef = useRef<string>("");
 
   const digits = useMemo(() => {
     if (typeof precision === "number") return precision;
@@ -143,12 +145,17 @@ export function ScrubbyNumberInput({
 
   const display = useMemo(() => displayText ?? value.toFixed(digits), [displayText, value, digits]);
 
+  /** 归一化：夹紧 + 对齐步进网格；commit 与直输态上下键共用同一把尺。 */
+  const normalize = useCallback(
+    (raw: number): number => snapToStep(clampValue(raw, min, max), step, digits),
+    [digits, max, min, step],
+  );
+
   const commit = useCallback(
     (raw: number): void => {
-      const normalized = snapToStep(clampValue(raw, min, max), step, digits);
-      onChange(normalized);
+      onChange(normalize(raw));
     },
-    [digits, max, min, onChange, step],
+    [normalize, onChange],
   );
 
   const endDrag = useCallback((): void => {
@@ -207,7 +214,11 @@ export function ScrubbyNumberInput({
       suppressClickRef.current = false;
       return;
     }
-    setDraft(display);
+    // 直输态只放可编辑的数值文本：displayText（如「跟随源片」）只做 idle 显示，
+    // 绝不能写进 input.value，否则 parseTypedValue 会拿到中文并留下文字残留。
+    const initial = value.toFixed(digits);
+    typingInitialRef.current = initial;
+    setDraft(initial);
     setMode("typing");
   };
 
@@ -221,12 +232,14 @@ export function ScrubbyNumberInput({
   }, [mode]);
 
   const finishTyping = (accept: boolean): void => {
-    if (accept) {
+    // 没实际改过文本就不提交：点击进入直输再失焦不应把「跟随源片」误切成自定义。
+    if (accept && draft.trim() !== typingInitialRef.current.trim()) {
       const parsed = parseTypedValue(draft, min, max);
       if (parsed !== null) commit(parsed);
     }
     setMode("idle");
     setDraft("");
+    typingInitialRef.current = "";
   };
 
   const onInputKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>): void => {
@@ -245,7 +258,12 @@ export function ScrubbyNumberInput({
       event.preventDefault();
       const direction = event.key === "ArrowUp" ? 1 : -1;
       const multiplier = event.shiftKey ? 10 : event.altKey ? 0.1 : 1;
-      commit(value + direction * step * multiplier);
+      // 以当前草稿为基准（用户可能刚键入一半），并同步回写 draft：
+      // 旧实现只 commit 不改 draft，输入框里的数字纹丝不动。
+      const base = parseTypedValue(draft, min, max) ?? value;
+      const next = normalize(base + direction * step * multiplier);
+      setDraft(next.toFixed(digits));
+      commit(next);
     }
   };
 

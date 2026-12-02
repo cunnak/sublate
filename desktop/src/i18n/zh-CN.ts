@@ -344,6 +344,7 @@ export const zhCN = {
   "palette.placeholder": "搜索命令、工作区、项目或布局…",
   "palette.empty": "没有匹配的命令",
   "palette.hint": "↑↓ 选择 · Enter 执行 · Esc 关闭",
+  "palette.close": "关闭命令面板",
   "palette.group.commands": "命令",
   "palette.group.stages": "工作区",
   "palette.group.projects": "已入库项目",
@@ -913,5 +914,25 @@ export const zhCN = {
   "about.build.channel": "渠道",
   "about.build.channelValue": "Desktop Pro",
 } as const;
+
+/**
+ * 素材文件类型 → 中文。
+ * 对齐旧版 `video_workbench/web/js/components/ui.js` 的 ASSET_KINDS，
+ * 并补上 M5/M6 新写入的 proxy / danmaku 与未知兜底。
+ */
+export const ASSET_KIND_LABELS = {
+  source: "源文件",
+  thumb: "封面",
+  audio: "音频",
+  subtitle: "字幕",
+  transcript: "转录稿",
+  summary: "总结",
+  export: "导出",
+  proxy: "代理视频",
+  danmaku: "弹幕",
+  unknown: "未知",
+} as const;
+
+export type AssetKind = keyof typeof ASSET_KIND_LABELS;
 
 export type I18nKey = keyof typeof zhCN;

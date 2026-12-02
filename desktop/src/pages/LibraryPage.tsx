@@ -17,6 +17,7 @@ import { buildLibraryMenu } from "../panels/library-menu";
 import { useMenuFeedback } from "../panels/use-menu-feedback";
 import { t } from "../i18n";
 import { resolveUnknownError } from "../i18n/error-message";
+import { ASSET_KIND_LABELS, type AssetKind } from "../i18n/zh-CN";
 import { callRawRpc } from "../system/rpc";
 import { useActiveProject } from "../workspace/active-project";
 import { asRecord, asRows, ErrorLine, formatBytes, formatSeconds, PageFrame, PageSection, PageToolbar, pickNumber, pickString, useAsyncData, type Obj } from "./business-shared";
@@ -55,6 +56,18 @@ interface LibraryRow {
 function stageLabel(stage: string): string {
   const item = STAGE_OPTIONS.find((option) => option.value === stage);
   return item ? t(item.labelKey) : stage || "—";
+}
+
+/**
+ * 素材文件类型 → 中文。未知/空值统一回落「未知」，详情页不再透出裸英文 kind。
+ * 纯函数导出，供 e2e unit-checks 直接断言。
+ */
+export function assetKindLabel(kind: string | null | undefined): string {
+  const key = String(kind ?? "").trim();
+  if (key && Object.prototype.hasOwnProperty.call(ASSET_KIND_LABELS, key)) {
+    return ASSET_KIND_LABELS[key as AssetKind];
+  }
+  return ASSET_KIND_LABELS.unknown;
 }
 
 function formatCreatedAt(value: string): string {
@@ -360,8 +373,8 @@ function LibraryDetail({ detail, proxy, onOpenStage, onSetActive }: { detail: Ob
       <div className="wb-detail__subtitle">{t("library.detail.assets", { count: assets.length })}</div>
       <ul className="wb-asset-list">
         {assets.map((asset, index) => (
-          <li key={pickString(asset, ["id"]) || String(index)} className="wb-asset-list__item">
-            <span>{pickString(asset, ["kind"]) || "—"}</span>
+          <li key={pickString(asset, ["id"]) || String(index)} className="wb-asset-list__item wb-asset-list__item--kind">
+            <span className="wb-status-pill wb-asset-kind-pill" data-tone="muted" data-testid="library-asset-kind">{assetKindLabel(pickString(asset, ["kind"]))}</span>
             <span className="wb-mono" title={pickString(asset, ["path"])}>{pickString(asset, ["path"]) ? truncatePathMiddle(pickString(asset, ["path"]), 64) : "—"}</span>
             <span className="wb-mono">{formatBytes(pickNumber(asset, ["bytes"]))}</span>
           </li>

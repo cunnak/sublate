@@ -128,16 +128,16 @@ export function PageToolbar({ children }: { children: ReactNode }): ReactNode {
   return <div className="wb-page__toolbar">{children}</div>;
 }
 
-export function PageSection({ title, hint, actions, children, testId }: { title: string; hint?: string; actions?: ReactNode; children: ReactNode; testId?: string }): ReactNode {
+export function PageSection({ title, hint, actions, children, testId, className }: { title: string; hint?: string; actions?: ReactNode; children: ReactNode; testId?: string; className?: string }): ReactNode {
   return (
-    <section className="wb-page__section" data-testid={testId}>
+    <section className={["wb-page__section", className].filter(Boolean).join(" ")} data-testid={testId}>
       <header className="wb-page__section-head">
         <h3 className="wb-page__section-title">{title}</h3>
         {hint ? <span className="wb-page__section-hint">{hint}</span> : null}
         <span className="wb-page__section-spacer" />
         {actions}
       </header>
-      {children}
+      <div className="wb-page__section-body">{children}</div>
     </section>
   );
 }

@@ -249,8 +249,10 @@ export function MergePage(): ReactNode {
             <label className="wb-field wb-field--inline"><span className="wb-field__label">{t("merge.field.mode")}</span><Select value={mode} onValueChange={setMode} options={MODE_OPTIONS.map((item) => ({ value: item.value, label: t(item.labelKey) }))} ariaLabel={t("merge.field.mode")} triggerTestId="merge-mode" /></label>
             <label className="wb-field wb-field--inline"><span className="wb-field__label">{t("merge.field.subtitle")}</span><Select value={subtitleMode} onValueChange={setSubtitleMode} options={SUBTITLE_OPTIONS.map((item) => ({ value: item.value, label: t(item.labelKey) }))} ariaLabel={t("merge.field.subtitle")} triggerTestId="merge-subtitle" /></label>
             <label className="wb-field wb-field--inline" title={t("merge.codec.hint")}><span className="wb-field__label">{t("merge.field.codec")}</span><Select value={codec} onValueChange={setCodec} options={[{ value: "auto", label: t("merge.codec.auto") }]} ariaLabel={t("merge.field.codec")} triggerTestId="merge-codec" /></label>
-            <ScrubbyNumberInput label={t("merge.field.width")} value={resolution.width || 1920} defaultValue={1920} min={320} max={7680} step={2} displayText={size === "source" ? t("merge.size.source") : undefined} onChange={(value) => { setSize("custom"); setCustomWidth(value); }} testId="merge-width" />
-            <ScrubbyNumberInput label={t("merge.field.height")} value={resolution.height || 1080} defaultValue={1080} min={240} max={4320} step={2} displayText={size === "source" ? t("merge.size.source") : undefined} onChange={(value) => { setSize("custom"); setCustomHeight(value); }} testId="merge-height" />
+            <div className="wb-merge-size-pair" data-testid="merge-size-pair">
+              <ScrubbyNumberInput label={t("merge.field.width")} value={resolution.width || 1920} defaultValue={1920} min={320} max={7680} step={2} displayText={size === "source" ? t("merge.size.source") : undefined} onChange={(value) => { setSize("custom"); setCustomWidth(value); }} testId="merge-width" />
+              <ScrubbyNumberInput label={t("merge.field.height")} value={resolution.height || 1080} defaultValue={1080} min={240} max={4320} step={2} displayText={size === "source" ? t("merge.size.source") : undefined} onChange={(value) => { setSize("custom"); setCustomHeight(value); }} testId="merge-height" />
+            </div>
           </div>
 
           <div className="wb-merge-output">

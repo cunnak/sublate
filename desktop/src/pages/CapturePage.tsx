@@ -205,7 +205,7 @@ export function CapturePage(): ReactNode {
 
             <PageSection title={t("capture.result.title")} hint={resolved ? t("capture.result.hint", { count: videos.length }) : undefined} testId="capture-result-section">
               {!resolved ? <div className="wb-page__empty-inline">{t("capture.result.empty")}</div> : (
-                <table className="wb-table" data-testid="capture-result-table">
+                <table className="wb-table wb-table--capture" data-testid="capture-result-table">
                   <thead>
                     <tr>
                       <th className="wb-table__check">
