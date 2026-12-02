@@ -1923,6 +1923,9 @@ class WorkbenchService:
             "log_dir": self.logs["dir"],
             "log_file": self.logs["file"],
             "media_root": self.cfg.media_root,
+            # 代理视频落 `<cache_root>/proxies/`：桌面壳要把这个根也加进
+            # wb-media:// 白名单，否则代理预览必吃 403。
+            "cache_root": self.cfg.cache_root,
             "skin": self.cfg.ui.skin,
             "rail_collapsed": self.cfg.ui.rail_collapsed,
             # 首屏据此决定要不要浮出"五件事体检"（看过就不再弹）
@@ -3365,7 +3368,11 @@ class WorkbenchService:
     # ------------------------------------------------------- 波形
 
     def audio_peaks(self, project_id: str = "", refresh: bool = False) -> dict[str, Any]:
-        """给编辑器画布用的峰值包络。失败返回空列表 + error，不抛。"""
+        """给编辑器画布用的峰值包络。失败返回空列表 + error，不抛。
+
+        取媒体按 source → audio → proxy 的顺序回退：原片被移走/清理后，只要
+        转录抽出的音频或代理还在，波形就不该整条消失。
+        """
         if not project_id:
             raise WBError("VALIDATION", "缺少 project_id")
         project = self.repo.project_get(project_id)
@@ -3373,12 +3380,33 @@ class WorkbenchService:
             raise WBError("NOT_FOUND", "项目不存在")
         root = Path(str(project.get("root_dir") or ""))
         assets = self.repo.asset_list(project_id)
-        source = next((a for a in assets if a.get("kind") == "source"), None)
-        media = Path(str((source or {}).get("path") or "")) if source else None
+        selected: dict[str, Any] = {}
+        media: Path | None = None
+        for kind in ("source", "audio", "proxy"):
+            for asset in assets:
+                if asset.get("kind") != kind:
+                    continue
+                candidate = Path(str(asset.get("path") or ""))
+                if candidate.is_file():
+                    selected, media = asset, candidate
+                    break
+            if media is not None:
+                break
+        if media is None:
+            proxy_path = str(self._proxy.status(project_id).get("proxy_path") or "")
+            if proxy_path and Path(proxy_path).is_file():
+                media = Path(proxy_path)
+                selected = {"path": proxy_path}
         # 时长只存在于 wb_asset.duration_ms（wb_project 没有这一列）；
         # 读错了整条波形就退化成"时长 0"，播放头拖不动。
-        duration_ms = int((source or {}).get("duration_ms") or 0)
-        if not media or not media.is_file():
+        duration_ms = int(selected.get("duration_ms") or 0)
+        if duration_ms == 0 and media is not None:
+            try:
+                info = self._media_info(str(media))
+            except (WBError, OSError, ValueError):
+                info = None
+            duration_ms = int(getattr(info, "duration_ms", 0) or 0)
+        if media is None:
             return {
                 "project_id": project_id,
                 "peaks": [],
@@ -3424,10 +3452,17 @@ class WorkbenchService:
                     "status": str(r.get("status") or "draft"),
                 }
             )
+        source = next(
+            (a for a in self.repo.asset_list(project_id) if a.get("kind") == "source"), {}
+        )
         return {
             "cleared": False,
             "project_id": project_id,
             "title": project.get("title"),
+            # 字幕台要一次 RPC 就拿齐视频预览路径与时长：source_path 为空时
+            # 前端退回 library.get 的资产列表；duration_ms 供播放器显示总长。
+            "source_path": self._source_file_or_empty(project_id),
+            "duration_ms": int(source.get("duration_ms") or 0),
             "has_transcript": bool(row),
             "language": row.get("language") or "",
             "model": row.get("model") or "",

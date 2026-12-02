@@ -485,6 +485,53 @@
   color: var(--muted);
   font-size: var(--text-xs);
 }
+/* --------------------------------------------- Post-M6 B3 字幕台 42/58 双栏 */
+.wb-page--subtitle > .wb-subtitle-workspace {
+  width: 100%;
+  max-width: 1120px;
+  margin-inline: auto;
+}
+.wb-subtitle-workspace {
+  display: grid;
+  grid-template-columns: minmax(0, 42fr) minmax(0, 58fr);
+  align-items: start;
+  gap: var(--gap-3);
+  min-width: 0;
+}
+.wb-subtitle-workspace > .wb-page__section {
+  min-width: 0;
+}
+.wb-subtitle-workspace > .wb-page__section:last-child {
+  align-self: stretch;
+}
+.wb-subtitle-workspace > .wb-page__section:last-child > .wb-page__section-body {
+  max-height: 480px;
+}
+.wb-subtitle-row {
+  cursor: var(--cursor-pointer);
+}
+.wb-subtitle-time {
+  appearance: none;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+  cursor: var(--cursor-pointer);
+  white-space: nowrap;
+}
+.wb-subtitle-time:hover {
+  text-decoration: underline dotted;
+}
+.wb-table--subtitle tbody tr[data-active="true"] {
+  background-color: var(--active-wash);
+}
+.wb-table--subtitle tbody tr[data-active="true"] td:first-child {
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+
 
 /* ------------------------------------------------------------------ 总结台 */
 /* 项目总结的二级视图切换：总结草稿 / 发布到 B 站（原独立发布台并入后） */
@@ -751,6 +798,49 @@
 .wb-clip-editor { display: flex; flex-direction: column; gap: var(--gap-3); }
 .wb-clip-times { display: flex; flex-wrap: wrap; gap: var(--gap-3); }
 .wb-clip-options { display: flex; flex-wrap: wrap; gap: var(--gap-3); }
+/* --------------------------------------------- Post-M6 B3 切片台上双栏 + 全宽时间轴 */
+.wb-clip-top {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+  align-items: start;
+  gap: var(--gap-3);
+  min-width: 0;
+}
+.wb-clip-side {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-3);
+  min-width: 0;
+}
+.wb-clip-side > .wb-page__section {
+  min-width: 0;
+}
+.wb-clip-side > .wb-page__section:first-child > .wb-page__section-body {
+  max-height: 300px;
+}
+.wb-clip-timeline {
+  width: 100%;
+  min-width: 0;
+}
+
+/* Post-M6 B3 视觉修复：字幕台/切片台由 .wb-page 自己纵向滚动。
+ * 页面是定高 flex 容器，子项默认 flex-shrink:1 会把时间轴卡片压成表头高度；
+ * 这里固定页面直接子项不收缩，并给时间轴卡片保底高度 + body 不裁切，
+ * 让 96px 波形画布在 1920 首屏完整可见。 */
+.wb-page--subtitle > *,
+.wb-page--clip > * {
+  flex-shrink: 0;
+}
+.wb-page--subtitle > .wb-page__section[data-testid="subtitle-timeline-section"],
+.wb-page--clip > .wb-page__section[data-testid="clip-timeline-section"] {
+  flex: 0 0 auto;
+  min-height: 190px;
+}
+.wb-page--subtitle > .wb-page__section[data-testid="subtitle-timeline-section"] > .wb-page__section-body,
+.wb-page--clip > .wb-page__section[data-testid="clip-timeline-section"] > .wb-page__section-body {
+  overflow: visible;
+}
+
 
 /* ------------------------------------------------------------------ 合并导出 */
 .wb-merge-grid {
@@ -1005,6 +1095,19 @@ html[data-motion="reduced"] * { animation-duration: 0.001ms !important; transiti
 .about__grid { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px var(--gap-3); margin: 0; font-size: var(--text-xs); }
 .about__grid dt { color: var(--muted); }
 .about__grid dd { margin: 0; }
+
+/* Post-M6 B3：宽屏双栏、窄屏上下堆叠（最小窗口 1100px 仍走双栏切片台）。 */
+@media (max-width: 1279px) {
+  .wb-subtitle-workspace {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .wb-subtitle-workspace > .wb-page__section:last-child > .wb-page__section-body {
+    max-height: none;
+  }
+  .wb-clip-top {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
 
 @media (max-width: 900px) {
   .wb-library,

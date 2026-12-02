@@ -2,7 +2,7 @@
  * SubtitlePage.tsx —— 字幕台（M6-1）。
  * 行表编辑走 subtitle.save，语义编辑走 subtitle.op；优化/翻译/导出都落到真实任务。
  */
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Languages, ListTree, RefreshCw, Save, Scissors, Sparkles, Trash2, Upload } from "lucide-react";
 
 import { Select } from "../components/ui/Select";
@@ -12,6 +12,8 @@ import { resolveUnknownError } from "../i18n/error-message";
 import { callRawRpc } from "../system/rpc";
 import { recordSubtitleSnapshotCommand } from "../history/store";
 import { HistoryPanel } from "../panels/HistoryPanel";
+import { VideoPlayer, type VideoSeekRequest } from "../components/VideoPlayer";
+import { findActiveSubtitle } from "../components/video-player-logic";
 import { TimelinePanel } from "../panels/TimelinePanel";
 import { useActiveProject } from "../workspace/active-project";
 import { asRecord, asRows, ErrorLine, formatTime, PageFrame, PageSection, PageToolbar, pickNumber, pickString, useAsyncData, type Obj } from "./business-shared";
@@ -56,6 +58,9 @@ export function SubtitlePage(): ReactNode {
   const [shiftMs, setShiftMs] = useState<number>(0);
   const [message, setMessage] = useState<string>("");
   const [error, setError] = useState<string>("");
+  const [currentMs, setCurrentMs] = useState<number>(0);
+  const [seekRequest, setSeekRequest] = useState<VideoSeekRequest | null>(null);
+  const seekSeqRef = useRef(0);
 
   const state = useAsyncData(async () => {
     if (!projectId) return null;
@@ -79,6 +84,16 @@ export function SubtitlePage(): ReactNode {
 
   const stats = asRecord(state.data?.stats);
   const qc = asRecord(state.data?.qc);
+  const sourcePath = pickString(asRecord(state.data), ["source_path"]);
+  const durationMs =
+    pickNumber(asRecord(state.data), ["duration_ms"]) ??
+    Math.round((project?.durationSec ?? 0) * 1000);
+  const activeSegment = useMemo(() => findActiveSubtitle(segments, currentMs), [segments, currentMs]);
+
+  const seekToSegment = (segment: Segment): void => {
+    seekSeqRef.current += 1;
+    setSeekRequest({ ms: segment.startMs, seq: seekSeqRef.current });
+  };
 
   const run = async (task: () => Promise<string>): Promise<void> => {
     setError("");
@@ -220,7 +235,20 @@ export function SubtitlePage(): ReactNode {
         </label>
       </div>
 
-      <PageSection title={t("subtitle.table.title")} hint={t("subtitle.table.hint", { count: visible.length })} testId="subtitle-table-section">
+      <div className="wb-subtitle-workspace">
+        <PageSection title={t("subtitle.preview.title")} hint={t("subtitle.preview.hint")} testId="subtitle-preview-section">
+          <VideoPlayer
+            projectId={projectId}
+            sourcePath={sourcePath}
+            durationMs={durationMs}
+            seekRequest={seekRequest}
+            subtitleText={activeSegment?.text ?? ""}
+            onTimeUpdate={setCurrentMs}
+            testId="subtitle-video"
+          />
+        </PageSection>
+
+        <PageSection title={t("subtitle.table.title")} hint={t("subtitle.table.hint", { count: visible.length })} testId="subtitle-table-section">
         {state.loading ? <div className="wb-page__empty-inline">{t("page.loading")}</div> : null}
         {!state.loading && segments.length === 0 ? <div className="wb-page__empty-inline" data-testid="subtitle-no-transcript">{t("subtitle.table.empty")}</div> : null}
         {segments.length > 0 ? (
@@ -236,10 +264,33 @@ export function SubtitlePage(): ReactNode {
             </thead>
             <tbody>
               {visible.map((segment, index) => (
-                <tr key={segment.id} data-segment-id={segment.id}>
+                <tr
+                  key={segment.id}
+                  className="wb-subtitle-row"
+                  data-segment-id={segment.id}
+                  data-active={activeSegment?.id === segment.id ? "true" : undefined}
+                  onClick={(event) => {
+                    const target = event.target as HTMLElement;
+                    if (target.closest("button, a, select, textarea")) return;
+                    if (target instanceof HTMLInputElement && target.type === "checkbox") return;
+                    seekToSegment(segment);
+                  }}
+                >
                   <td className="wb-table__check"><input type="checkbox" aria-label={segment.id} checked={selected.has(segment.id)} onChange={(event) => setSelected((current) => { const next = new Set(current); if (event.target.checked) next.add(segment.id); else next.delete(segment.id); return next; })} /></td>
                   <td className="wb-mono">{index + 1}</td>
-                  <td className="wb-mono wb-nowrap">{formatTime(segment.startMs)} → {formatTime(segment.endMs)}</td>
+                  <td className="wb-mono wb-nowrap">
+                    <button
+                      type="button"
+                      className="wb-subtitle-time"
+                      data-testid="subtitle-seek-row"
+                      data-segment-id={segment.id}
+                      aria-label={t("subtitle.seekRow", { time: formatTime(segment.startMs) })}
+                      title={t("subtitle.seekRow", { time: formatTime(segment.startMs) })}
+                      onClick={() => seekToSegment(segment)}
+                    >
+                      {formatTime(segment.startMs)} → {formatTime(segment.endMs)}
+                    </button>
+                  </td>
                   <td>
                     <input
                       className="wb-input wb-input--block"
@@ -257,14 +308,15 @@ export function SubtitlePage(): ReactNode {
             </tbody>
           </table>
         ) : null}
+        </PageSection>
+      </div>
+
+      <PageSection title={t("subtitle.timeline.title")} hint={t("subtitle.timeline.hint")} testId="subtitle-timeline-section">
+        <TimelinePanel boundaries={segments.map((segment) => segment.startMs / 1000)} />
       </PageSection>
 
       <PageSection title={t("panel.history.title")} testId="subtitle-history-section">
         <HistoryPanel />
-      </PageSection>
-
-      <PageSection title={t("workspace.panel.subtitle.preview")} testId="subtitle-preview-section">
-        <TimelinePanel />
       </PageSection>
 
       <div className="wb-subtitle-qc" data-testid="subtitle-qc">

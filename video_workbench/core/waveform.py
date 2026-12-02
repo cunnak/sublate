@@ -23,8 +23,19 @@ from typing import Any
 BUCKETS = 1200
 #: 8kHz 单声道：16KB/s，一小时 57MB 流式读完，不落盘。
 SAMPLE_RATE = 8000
+#: 长视频（>= 30 分钟）降到 2kHz 解码：1 小时只有 720 万个采样，
+#: 峰值包络的形状不受影响，解码与扫描量却降到 1/4，避免撞 RPC 超时。
+LONG_DURATION_MS = 30 * 60 * 1000
+LONG_SAMPLE_RATE = 2000
 CACHE_NAME = "peaks.json"
 CACHE_VERSION = 1
+
+
+def sample_rate_for_duration(duration_ms: int | None) -> int:
+    """按片长选自适应采样率：>= 30 分钟用 2kHz，其余保持 8kHz。"""
+    if duration_ms is not None and int(duration_ms) >= LONG_DURATION_MS:
+        return LONG_SAMPLE_RATE
+    return SAMPLE_RATE
 
 
 def _cache_path(root: Path) -> Path:
@@ -55,11 +66,12 @@ def bucketize(samples: array.array, buckets: int = BUCKETS) -> list[int]:
         if start >= total:
             break
         chunk = samples[start : min(total, start + size)]
-        peak = 0
-        for value in chunk:
-            magnitude = value if value >= 0 else -value
-            if magnitude > peak:
-                peak = magnitude
+        # C 级的 max/min 直接扫底层数组，别在 Python 里逐元素比较——两小时素材
+        # 有上千万个采样，纯 Python 循环能跑到 RPC 超时。
+        hi = max(chunk)
+        lo = min(chunk)
+        # -32768 取负是 32768，Python 整数不会溢出；正好补上 short 最小值。
+        peak = hi if hi >= -lo else -lo
         out[index] = min(255, peak * 255 // 32768)
     return out
 
@@ -102,6 +114,7 @@ def read_peaks(
     ffmpeg_bin: str | None = None,
     buckets: int = BUCKETS,
     timeout: float = 300.0,
+    duration_ms: int | None = None,
 ) -> list[int]:
     """解码音频算峰值。ffmpeg 不在或解码失败时抛 ``RuntimeError``。"""
     binary = ffmpeg_bin or _ffmpeg_binary()
@@ -119,7 +132,7 @@ def read_peaks(
         "-ac",
         "1",
         "-ar",
-        str(SAMPLE_RATE),
+        str(sample_rate_for_duration(duration_ms)),
         "-f",
         "s16le",
         "-",
@@ -167,15 +180,21 @@ def get_peaks(
             and cached.get("stat") == key
             and isinstance(cached.get("peaks"), list)
         ):
+            cached_peaks = cached["peaks"] or [0] * max(1, buckets)
             return {
-                "peaks": cached["peaks"],
+                "peaks": cached_peaks,
                 "buckets": buckets,
                 "duration_ms": int(cached.get("duration_ms") or 0),
                 "cached": True,
             }
 
     try:
-        peaks = read_peaks(media_path, ffmpeg_bin=ffmpeg_bin, buckets=buckets)
+        peaks = read_peaks(
+            media_path,
+            ffmpeg_bin=ffmpeg_bin,
+            buckets=buckets,
+            duration_ms=duration_ms,
+        )
     except (RuntimeError, OSError) as exc:
         return {
             "peaks": [],
@@ -184,6 +203,11 @@ def get_peaks(
             "cached": False,
             "error": str(exc),
         }
+
+    if not peaks:
+        # 解码器返回 0 字节（静音轨/损坏容器）时给全 0 平线而不是空列表：
+        # 前端按 buckets 长度画布，空数组会让整条波形区变成异常态。
+        peaks = [0] * max(1, buckets)
 
     payload = {
         "version": CACHE_VERSION,

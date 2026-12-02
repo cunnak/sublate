@@ -1,0 +1,109 @@
+{
+  "generated_at": "2026-12-02T10:54:24.589Z",
+  "task": "post-m6-b3 t3 / B3-3 单测 + 真实 MP4 夹具 + 真窗 Electron E2E + 回归",
+  "verdict": "PASS",
+  "commands": [
+    {
+      "command": "node e2e/post-m6-b3/unit-checks.mjs",
+      "cwd": "repo/desktop",
+      "exit_code": 0,
+      "result": "ok=9 red=0 total=9; VERDICT PASS",
+      "evidence": "desktop/tests/evidence/PostM6-B3/unit-checks.json"
+    },
+    {
+      "command": "node e2e/post-m6-b3/legacy-post-m6-b1-unit-checks.mjs",
+      "cwd": "repo/desktop",
+      "exit_code": 0,
+      "result": "ok=4 red=0 total=4"
+    },
+    {
+      "command": "node e2e/post-m6-b3/legacy-post-m6-b2-unit-checks.mjs",
+      "cwd": "repo/desktop",
+      "exit_code": 0,
+      "result": "17 ok, 0 red, 17 total"
+    },
+    {
+      "command": "node e2e/post-m6-b3/legacy-m6-unit-checks.mjs",
+      "cwd": "repo/desktop",
+      "exit_code": 0,
+      "result": "ok=24 red=0 total=24"
+    },
+    {
+      "command": "node e2e/post-m6-b3/check_css_classes.mjs",
+      "cwd": "repo/desktop",
+      "exit_code": 0,
+      "result": "missing=0; CSS_CLASS_VERDICT PASS"
+    },
+    {
+      "command": ".venv/Scripts/python.exe -m pytest tests/wb/test_waveform.py tests/wb/test_waveform_b3.py tests/wb/test_media_guardrails.py tests/wb/test_sidecar_pipe.py tests/wb/test_summary_b2.py -q",
+      "cwd": "repo",
+      "exit_code": 0,
+      "result": "99 passed in 8.11s"
+    },
+    {
+      "command": ".venv/Scripts/ruff.exe check video_workbench/app/service.py video_workbench/core/waveform.py tests/wb/test_waveform_b3.py",
+      "cwd": "repo",
+      "exit_code": 0,
+      "result": "All checks passed!"
+    },
+    {
+      "command": ".venv/Scripts/ruff.exe format --check --diff video_workbench/app/service.py video_workbench/core/waveform.py tests/wb/test_waveform_b3.py",
+      "cwd": "repo",
+      "exit_code": 0,
+      "result": "3 files already formatted"
+    },
+    {
+      "command": "npm run typecheck",
+      "cwd": "repo/desktop",
+      "exit_code": 0,
+      "result": "tsc --noEmit clean"
+    },
+    {
+      "command": "npm run build",
+      "cwd": "repo/desktop",
+      "exit_code": 0,
+      "result": "dist built (index-B4GHHqk2.css / index-CBvPxBBe.js)"
+    },
+    {
+      "command": "python scripts/check_colors.py",
+      "cwd": "repo",
+      "exit_code": 0,
+      "result": "no hardcoded colors"
+    },
+    {
+      "command": "python desktop/e2e/m6/scan_preburial.py --root desktop",
+      "cwd": "repo",
+      "exit_code": 0,
+      "result": "PREBURIAL_VIOLATIONS=0; VERDICT PASS"
+    },
+    {
+      "command": "node e2e/post-m6-b3/run.mjs",
+      "cwd": "repo/desktop",
+      "exit_code": 0,
+      "result": "ok=72 red=0 blocked=0 console_errors=0 screenshots=33; VERDICT PASS",
+      "evidence": "desktop/tests/evidence/PostM6-B3/e2e-metrics.json"
+    }
+  ],
+  "config_sha256": {
+    "before": {
+      "~/.bili-scribe/config.yaml": "619e28cfef528d0091cf1042932bcf201e30e08162cd35de46a22a76b37bc441",
+      "~/.bili-scribe/workbench.json": "0afac4091c905abccbb7b21a161a6d985f2dcc21e176cb8bdebeb8af6428fcb8",
+      "~/.video-workbench/config.yaml": "97ea62380faaa5463d1100781cf8a208b07712af90b6db8cd99e8fb72231b49f",
+      "~/.video-workbench/workbench.json": "7bea199886176954519c47475812e5274efc7efb3fbb867e75ec4a107772dbe4"
+    },
+    "after": {
+      "~/.bili-scribe/config.yaml": "619e28cfef528d0091cf1042932bcf201e30e08162cd35de46a22a76b37bc441",
+      "~/.bili-scribe/workbench.json": "0afac4091c905abccbb7b21a161a6d985f2dcc21e176cb8bdebeb8af6428fcb8",
+      "~/.video-workbench/config.yaml": "97ea62380faaa5463d1100781cf8a208b07712af90b6db8cd99e8fb72231b49f",
+      "~/.video-workbench/workbench.json": "7bea199886176954519c47475812e5274efc7efb3fbb867e75ec4a107772dbe4"
+    },
+    "equal": true
+  },
+  "screenshot_count": 33,
+  "screenshot_dir": "docs/screenshots/desktop-pro-b3",
+  "unverified": [
+    "完整 tests/wb（2623 条）在本机跑至 41%（约 1075/2623）后超过外层工具 120s 被终止，log 无失败输出、未取得全量退出码；任务书点名的 5 个测试文件 99 passed 已覆盖 B3 相关面。",
+    "post-m6-b1 / post-m6-b2 的 run.mjs 未执行：旧批次截图/evidence 在 git status 中已被其他成员改动，按 captain 指令不重跑、不回写旧证据；只执行了其 unit-checks（重定向输出到本批次 legacy 目录）。",
+    "repo-wide `ruff check video_workbench tests/wb` 仍有 5 条既存 E402/F401/F402（tests/wb/test_asr_guardrails.py、test_cuda_installer.py、video_workbench/core/summary/roles.py、summarizer.py），`ruff format --check` 有 16 个既存未格式化文件；均不在 B3 改动面，B3 三个 Python 文件 scoped ruff 全过。"
+  ]
+}\n

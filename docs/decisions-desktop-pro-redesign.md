@@ -617,3 +617,14 @@ export interface ExportQueueItem {
 3. **`summary.start` 向后兼容扩展**：参数追加可选 `use_danmaku?: boolean`，缺省跟随 `cfg.collect.danmaku.enabled`；`false` 显式关闭；继续兼容旧 `danmaku?: string[]` 显式列表。
 4. **RPC 基线 146 不变**：只扩展既有方法参数/返回字段，不新增或删除 RPC 方法名；`tests/wb/rpc_baseline.txt` 与 `test_sidecar_pipe.py` 双向断言保持不漂移。
 5. **批次边界**：本批不做批次 3：不碰字幕台/切片台视频预览播放器与波形生成修复；不触碰 `video_workbench/web/**`、`bili_scribe/**`、`db.py`、`config.py`、`prompts/**`、`core/summary/{roles,summarizer}.py`、`notecache.py`、`nle.py`。
+
+## D17.2｜批次 3 契约修订（双舞台嵌入式视频预览、wb-media 资产放行与长视频波形优化）
+
+> 2026-12-06 批次 3 开工前冻结。父决策 D17；本修订只覆盖批次 3 契约。
+
+1. **统一播放器**：新增 `<VideoPlayer>` 组件，嵌入字幕台（#6）与切片台（#9）；全部播放经 `window.wbDesktop.mediaUrl(absPath)` 走 `wb-media://local?path=...` 的 206 Range，绝不新增本地 HTTP/TCP 端口，CSP `connect-src 'none'` 不变。
+2. **代理优先、原片兜底**：播放器读取 `media.proxy.status` 并订阅同事件；`status === "ready"` 时优先播放代理并允许手动切换「代理 / 原片」，其余状态直接播放原片、不阻塞出画；无代理且有原片时提供「生成代理」触发 `media.proxy.ensure`。代理与源片均只作为 `wb-media://` 的显式放行文件，不扩大 `media-protocol.ts` 的 `isAllowed` 边界。
+3. **Electron 白名单补全**：`shell-ipc.ts` 在 `wb:rpc` 返回处统一放行 —— `app.info` / `app.bootstrap` 同时 `addRoot(media_root)` 与 `addRoot(cache_root)`；`library.get` 放行 `project.assets[*].path` 与 `project.source_path`；`clip.candidates` / `subtitle.get` 放行 `source_path`；`media.proxy.status` 放行 `proxy_path` 与 `source_path`。只放行绝对路径；任意未授权绝对路径（如 `C:\Windows\System32\drivers\etc\hosts`）继续 `403`。
+4. **后端向后兼容字段**：`app.info` 追加 `cache_root`；`subtitle.get` 追加 `source_path` 与 `duration_ms`；`audio.peaks` 的媒体查找顺序扩为 `source（文件存在）→ audio（文件存在）→ proxy（文件存在或 proxy.status 的 proxy_path 文件存在）`，并在时长缺失时从所选资产或 media_info 兜底。RPC 方法名基线维持 **146 不变**，不新增/删除任何方法。
+5. **长视频波形优化**：`waveform.py` 保留 `_spawn`、`-threads` 在 `-i` 之前与缓存契约；`bucketize` 改为 C 级 `max`/`min` 峰值运算，`>= 30 min` 长视频使用 `2000 Hz` 自适应采样率（`LONG_DURATION_MS` / `LONG_SAMPLE_RATE`），空采样安全产出全 0。
+6. **批次边界**：本批不碰 `bili_scribe/**`、`prompts/**`、`config.py`、`db.py`、`nle.py`、`web/**`、`core/summary/{roles,summarizer}.py`、`notecache.py`；不做批次 4；所有改动留在工作区，待独立审查 `APPROVED` 后交外部主控复检。

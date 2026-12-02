@@ -1,0 +1,4567 @@
+{
+  "generated_at": "2026-12-02T10:55:42.065Z",
+  "verdict": "PASS",
+  "exit_code": 0,
+  "checks": [
+    {
+      "group": "A0",
+      "name": "真窗工作台已挂载且桥可用",
+      "pass": true,
+      "detail": {
+        "readyState": "complete",
+        "route": "workbench",
+        "hash": "",
+        "workbenchNodes": 1,
+        "stageTabs": 6,
+        "skin": "studio",
+        "stage": "capture",
+        "hasBridge": true
+      }
+    },
+    {
+      "group": "A0",
+      "name": "默认六阶段 Tab 完整",
+      "pass": true,
+      "detail": {
+        "stageTabs": 6
+      }
+    },
+    {
+      "group": "A0",
+      "name": "1920x1080 视口精确生效",
+      "pass": true,
+      "detail": {
+        "requested": {
+          "width": 1920,
+          "height": 1080
+        },
+        "actual": {
+          "width": 1920,
+          "height": 1080
+        },
+        "windowCount": 1,
+        "content": [
+          1920,
+          1080
+        ],
+        "id": 1
+      }
+    },
+    {
+      "group": "A",
+      "name": "字幕台真实视频加载（readyState>=1 / videoWidth=640 / duration≈6s）",
+      "pass": true,
+      "detail": {
+        "src": "wb-media://local/?path=C%3A%5CUsers%5Cb1596%5CAppData%5CLocal%5CTemp%5Cwb-b3-run-1oFViG%5Cstorage%5Cmedia%5Cprojects%5Cb3-standard%5Csource.mp4",
+        "srcAttr": "wb-media://local?path=C%3A%5CUsers%5Cb1596%5CAppData%5CLocal%5CTemp%5Cwb-b3-run-1oFViG%5Cstorage%5Cmedia%5Cprojects%5Cb3-standard%5Csource.mp4",
+        "readyState": 4,
+        "networkState": 1,
+        "videoWidth": 640,
+        "videoHeight": 360,
+        "duration": 6,
+        "paused": true,
+        "error": null
+      }
+    },
+    {
+      "group": "A",
+      "name": "字幕台视频 src 以 wb-media://local?path= 开头",
+      "pass": true,
+      "detail": {
+        "srcAttr": "wb-media://local?path=C%3A%5CUsers%5Cb1596%5CAppData%5CLocal%5CTemp%5Cwb-b3-run-1oFViG%5Cstorage%5Cmedia%5Cprojects%5Cb3",
+        "resolvedSrc": "wb-media://local/?path=C%3A%5CUsers%5Cb1596%5CAppData%5CLocal%5CTemp%5Cwb-b3-run-1oFViG%5Cstorage%5Cmedia%5Cprojects%5Cb"
+      }
+    },
+    {
+      "group": "A",
+      "name": "字幕台 42/58 双栏比例成立",
+      "pass": true,
+      "detail": {
+        "columns": [
+          465.359,
+          642.641
+        ],
+        "ratio": 0.42
+      }
+    },
+    {
+      "group": "A",
+      "name": "字幕台波形画布首屏完整可见（高度≥60px）",
+      "pass": true,
+      "detail": {
+        "canvas": {
+          "left": 252,
+          "right": 1314,
+          "top": 784.88,
+          "bottom": 880.88,
+          "width": 1062,
+          "height": 96,
+          "scrollWidth": 1062,
+          "clientWidth": 1062,
+          "clientHeight": 96,
+          "scrollHeight": 96
+        },
+        "track": {
+          "left": 251,
+          "right": 1315,
+          "top": 783.88,
+          "bottom": 881.88,
+          "width": 1064,
+          "height": 98,
+          "scrollWidth": 1062,
+          "clientWidth": 1062,
+          "clientHeight": 96,
+          "scrollHeight": 96
+        },
+        "canvasHeightAttr": 96
+      }
+    },
+    {
+      "group": "A",
+      "name": "字幕台恰有 3 条字幕行",
+      "pass": true,
+      "detail": {
+        "count": 3
+      }
+    },
+    {
+      "group": "A",
+      "name": "点击第二条字幕 seek≈2s",
+      "pass": true,
+      "detail": {
+        "currentTime": 2
+      }
+    },
+    {
+      "group": "A",
+      "name": "字幕叠字正文命中第二条字幕",
+      "pass": true,
+      "detail": {
+        "overlayText": "第二条字幕：点击此行应跳到两秒"
+      }
+    },
+    {
+      "group": "A",
+      "name": "第二条字幕行 data-active=true",
+      "pass": true,
+      "detail": {
+        "activeRows": [
+          2
+        ],
+        "rowTexts": [
+          "第一条字幕：开场画面与波形基线",
+          "第二条字幕：点击此行应跳到两秒",
+          "第三条字幕：试看片段到五秒半"
+        ]
+      }
+    },
+    {
+      "group": "B",
+      "name": "切片台真实视频加载（readyState>=1 / videoWidth=640 / duration≈6s）",
+      "pass": true,
+      "detail": {
+        "src": "wb-media://local/?path=C%3A%5CUsers%5Cb1596%5CAppData%5CLocal%5CTemp%5Cwb-b3-run-1oFViG%5Cstorage%5Cmedia%5Cprojects%5Cb3-standard%5Csource.mp4",
+        "srcAttr": "wb-media://local?path=C%3A%5CUsers%5Cb1596%5CAppData%5CLocal%5CTemp%5Cwb-b3-run-1oFViG%5Cstorage%5Cmedia%5Cprojects%5Cb3-standard%5Csource.mp4",
+        "readyState": 4,
+        "networkState": 1,
+        "videoWidth": 640,
+        "videoHeight": 360,
+        "duration": 6,
+        "paused": true,
+        "error": null
+      }
+    },
+    {
+      "group": "B",
+      "name": "切片台波形 ready：audio.peaks 有非零波形且 DOM 无错误",
+      "pass": true,
+      "detail": {
+        "waveformDom": {
+          "track": true,
+          "clipCount": 2,
+          "canvasWidth": 1450,
+          "canvasHeight": 96,
+          "waveHint": [],
+          "errorText": "",
+          "retryCount": 0
+        },
+        "peaks": {
+          "count": 1200,
+          "nonzero": 1200,
+          "duration_ms": 6000
+        }
+      }
+    },
+    {
+      "group": "B",
+      "name": "切片台 timeline-track 存在且候选数=2",
+      "pass": true,
+      "detail": {
+        "track": true,
+        "clipCount": 2,
+        "canvasWidth": 1450,
+        "canvasHeight": 96,
+        "waveHint": [],
+        "errorText": "",
+        "retryCount": 0
+      }
+    },
+    {
+      "group": "B",
+      "name": "切片台波形画布首屏完整可见（高度≥60px）",
+      "pass": true,
+      "detail": {
+        "canvas": {
+          "left": 58,
+          "right": 1508,
+          "top": 859.22,
+          "bottom": 955.22,
+          "width": 1450,
+          "height": 96,
+          "scrollWidth": 1450,
+          "clientWidth": 1450,
+          "clientHeight": 96,
+          "scrollHeight": 96
+        },
+        "track": {
+          "left": 57,
+          "right": 1509,
+          "top": 858.22,
+          "bottom": 956.22,
+          "width": 1452,
+          "height": 98,
+          "scrollWidth": 1450,
+          "clientWidth": 1450,
+          "clientHeight": 96,
+          "scrollHeight": 96
+        },
+        "canvasHeightAttr": 96
+      }
+    },
+    {
+      "group": "B",
+      "name": "切片台恰有 2 个候选",
+      "pass": true,
+      "detail": {
+        "count": 2
+      }
+    },
+    {
+      "group": "B",
+      "name": "点击第 2 个候选 seek≈3s",
+      "pass": true,
+      "detail": {
+        "currentTime": 3
+      }
+    },
+    {
+      "group": "B",
+      "name": "候选 2 片段徽标 00:00:03→00:00:05.500",
+      "pass": true,
+      "detail": {
+        "badgeText": "片段 00:00:03.000 → 00:00:05.500"
+      }
+    },
+    {
+      "group": "B",
+      "name": "试看片段让播放头前进（≥0.35s）",
+      "pass": true,
+      "detail": {
+        "before": {
+          "currentTime": 3,
+          "paused": true
+        },
+        "during": {
+          "currentTime": 4.354405,
+          "paused": false
+        }
+      }
+    },
+    {
+      "group": "B",
+      "name": "试看期间视频不暂停",
+      "pass": true,
+      "detail": {
+        "paused": false
+      }
+    },
+    {
+      "group": "C",
+      "name": "外部项目视频加载（readyState>=1 / videoWidth=640）",
+      "pass": true,
+      "detail": {
+        "src": "wb-media://local/?path=C%3A%5CUsers%5Cb1596%5CAppData%5CLocal%5CTemp%5Cwb-b3-run-1oFViG%5Cexternal%5Cb3-local-import%5Csource.mp4",
+        "srcAttr": "wb-media://local?path=C%3A%5CUsers%5Cb1596%5CAppData%5CLocal%5CTemp%5Cwb-b3-run-1oFViG%5Cexternal%5Cb3-local-import%5Csource.mp4",
+        "readyState": 4,
+        "networkState": 1,
+        "videoWidth": 640,
+        "videoHeight": 360,
+        "duration": 6,
+        "paused": true,
+        "error": null
+      }
+    },
+    {
+      "group": "C",
+      "name": "外部项目源路径位于 media_root 之外",
+      "pass": true,
+      "detail": {
+        "sourcePath": "C:\\Users\\b1596\\AppData\\Local\\Temp\\wb-b3-run-1oFViG\\external\\b3-local-import\\source.mp4"
+      }
+    },
+    {
+      "group": "C",
+      "name": "外部本地视频无 Range 加载 200（或 206）",
+      "pass": true,
+      "detail": {
+        "ok": true,
+        "status": 200,
+        "headers": {
+          "accept-ranges": "bytes",
+          "content-range": null,
+          "content-length": "1553792",
+          "content-type": "video/mp4"
+        },
+        "bodyBytes": 1553792
+      }
+    },
+    {
+      "group": "C",
+      "name": "外部本地视频 Range 请求 206 + content-range",
+      "pass": true,
+      "detail": {
+        "ok": true,
+        "status": 206,
+        "headers": {
+          "accept-ranges": "bytes",
+          "content-range": "bytes 0-1023/1553792",
+          "content-length": "1024",
+          "content-type": "video/mp4"
+        },
+        "bodyBytes": 1024
+      }
+    },
+    {
+      "group": "C",
+      "name": "未授权 hosts 路径仍 403",
+      "pass": true,
+      "detail": {
+        "ok": true,
+        "status": 403,
+        "headers": {
+          "accept-ranges": null,
+          "content-range": null,
+          "content-length": null,
+          "content-type": "application/json; charset=utf-8"
+        },
+        "bodyBytes": 73
+      }
+    },
+    {
+      "group": "D",
+      "name": "studio 1920x1080 视口生效",
+      "pass": true,
+      "detail": {
+        "requested": {
+          "width": 1920,
+          "height": 1080
+        },
+        "actual": {
+          "width": 1920,
+          "height": 1080
+        },
+        "windowCount": 1,
+        "content": [
+          1920,
+          1080
+        ],
+        "id": 1
+      }
+    },
+    {
+      "group": "D",
+      "name": "studio 1920 字幕台零横向滚动/零裁切",
+      "pass": true,
+      "detail": {
+        "columns": [
+          465.359,
+          642.641
+        ],
+        "video": {
+          "left": 239,
+          "right": 672.36,
+          "top": 318,
+          "bottom": 560.88,
+          "width": 433.36,
+          "height": 242.88,
+          "scrollWidth": 433,
+          "clientWidth": 433,
+          "clientHeight": 243,
+          "scrollHeight": 243
+        },
+        "scrollWidths": {
+          "doc": 1920,
+          "body": 1920,
+          "page": 1556,
+          "pageClient": 1556
+        },
+        "rows": 3
+      }
+    },
+    {
+      "group": "D",
+      "name": "studio 1920 字幕台波形画布未被压扁且首屏可见",
+      "pass": true,
+      "detail": {
+        "canvas": {
+          "left": 252,
+          "right": 1314,
+          "top": 784.88,
+          "bottom": 880.88,
+          "width": 1062,
+          "height": 96,
+          "scrollWidth": 1062,
+          "clientWidth": 1062,
+          "clientHeight": 96,
+          "scrollHeight": 96
+        },
+        "track": {
+          "left": 251,
+          "right": 1315,
+          "top": 783.88,
+          "bottom": 881.88,
+          "width": 1064,
+          "height": 98,
+          "scrollWidth": 1062,
+          "clientWidth": 1062,
+          "clientHeight": 96,
+          "scrollHeight": 96
+        },
+        "canvasHeightAttr": 96
+      }
+    },
+    {
+      "group": "D",
+      "name": "studio 1920 切片台零横向滚动/零裁切",
+      "pass": true,
+      "detail": {
+        "columns": [
+          800.172,
+          695.812
+        ],
+        "video": {
+          "left": 45,
+          "right": 813.17,
+          "top": 230,
+          "bottom": 661.22,
+          "width": 768.17,
+          "height": 431.22,
+          "scrollWidth": 768,
+          "clientWidth": 768,
+          "clientHeight": 431,
+          "scrollHeight": 431
+        },
+        "candidates": {
+          "left": 856.17,
+          "right": 1521.98,
+          "top": 189,
+          "bottom": 259,
+          "width": 665.81,
+          "height": 70,
+          "scrollWidth": 666,
+          "clientWidth": 666,
+          "clientHeight": 70,
+          "scrollHeight": 70
+        },
+        "track": {
+          "left": 57,
+          "right": 1509,
+          "top": 858.22,
+          "bottom": 956.22,
+          "width": 1452,
+          "height": 98,
+          "scrollWidth": 1450,
+          "clientWidth": 1450,
+          "clientHeight": 96,
+          "scrollHeight": 96
+        },
+        "scrollWidths": {
+          "doc": 1920,
+          "body": 1920,
+          "page": 1556,
+          "pageClient": 1556
+        }
+      }
+    },
+    {
+      "group": "D",
+      "name": "studio 1920 切片台波形画布未被压扁且首屏可见",
+      "pass": true,
+      "detail": {
+        "canvas": {
+          "left": 58,
+          "right": 1508,
+          "top": 859.22,
+          "bottom": 955.22,
+          "width": 1450,
+          "height": 96,
+          "scrollWidth": 1450,
+          "clientWidth": 1450,
+          "clientHeight": 96,
+          "scrollHeight": 96
+        },
+        "track": {
+          "left": 57,
+          "right": 1509,
+          "top": 858.22,
+          "bottom": 956.22,
+          "width": 1452,
+          "height": 98,
+          "scrollWidth": 1450,
+          "clientWidth": 1450,
+          "clientHeight": 96,
+          "scrollHeight": 96
+        },
+        "canvasHeightAttr": 96
+      }
+    },
+    {
+      "group": "D",
+      "name": "studio 1280x800 视口生效",
+      "pass": true,
+      "detail": {
+        "requested": {
+          "width": 1280,
+          "height": 800
+        },
+        "actual": {
+          "width": 1280,
+          "height": 800
+        },
+        "windowCount": 1,
+        "content": [
+          1280,
+          800
+        ],
+        "id": 1
+      }
+    },
+    {
+      "group": "D",
+      "name": "studio 1280 字幕台零横向滚动/零裁切",
+      "pass": true,
+      "detail": {
+        "columns": [
+          359.516,
+          496.484
+        ],
+        "video": {
+          "left": 45,
+          "right": 372.52,
+          "top": 318,
+          "bottom": 501.34,
+          "width": 327.52,
+          "height": 183.34,
+          "scrollWidth": 328,
+          "clientWidth": 328,
+          "clientHeight": 183,
+          "scrollHeight": 183
+        },
+        "scrollWidths": {
+          "doc": 1280,
+          "body": 1280,
+          "page": 916,
+          "pageClient": 916
+        },
+        "rows": 3
+      }
+    },
+    {
+      "group": "D",
+      "name": "studio 1280 字幕台波形画布未被压扁",
+      "pass": true,
+      "detail": {
+        "canvas": {
+          "left": 58,
+          "right": 868,
+          "top": 751.34,
+          "bottom": 847.34,
+          "width": 810,
+          "height": 96,
+          "scrollWidth": 810,
+          "clientWidth": 810,
+          "clientHeight": 96,
+          "scrollHeight": 96
+        },
+        "track": {
+          "left": 57,
+          "right": 869,
+          "top": 750.34,
+          "bottom": 848.34,
+          "width": 812,
+          "height": 98,
+          "scrollWidth": 810,
+          "clientWidth": 810,
+          "clientHeight": 96,
+          "scrollHeight": 96
+        },
+        "canvasHeightAttr": 96
+      }
+    },
+    {
+      "group": "D",
+      "name": "studio 1280 切片台零横向滚动/零裁切",
+      "pass": true,
+      "detail": {
+        "columns": [
+          457.859,
+          398.125
+        ],
+        "video": {
+          "left": 45,
+          "right": 470.86,
+          "top": 230,
+          "bottom": 468.66,
+          "width": 425.86,
+          "height": 238.66,
+          "scrollWidth": 426,
+          "clientWidth": 426,
+          "clientHeight": 239,
+          "scrollHeight": 239
+        },
+        "candidates": {
+          "left": 513.86,
+          "right": 881.98,
+          "top": 189,
+          "bottom": 259,
+          "width": 368.13,
+          "height": 70,
+          "scrollWidth": 368,
+          "clientWidth": 368,
+          "clientHeight": 70,
+          "scrollHeight": 70
+        },
+        "track": {
+          "left": 57,
+          "right": 869,
+          "top": 727.66,
+          "bottom": 825.66,
+          "width": 812,
+          "height": 98,
+          "scrollWidth": 810,
+          "clientWidth": 810,
+          "clientHeight": 96,
+          "scrollHeight": 96
+        },
+        "scrollWidths": {
+          "doc": 1280,
+          "body": 1280,
+          "page": 916,
+          "pageClient": 916
+        }
+      }
+    },
+    {
+      "group": "D",
+      "name": "studio 1280 切片台波形画布未被压扁",
+      "pass": true,
+      "detail": {
+        "canvas": {
+          "left": 58,
+          "right": 868,
+          "top": 728.66,
+          "bottom": 824.66,
+          "width": 810,
+          "height": 96,
+          "scrollWidth": 810,
+          "clientWidth": 810,
+          "clientHeight": 96,
+          "scrollHeight": 96
+        },
+        "track": {
+          "left": 57,
+          "right": 869,
+          "top": 727.66,
+          "bottom": 825.66,
+          "width": 812,
+          "height": 98,
+          "scrollWidth": 810,
+          "clientWidth": 810,
+          "clientHeight": 96,
+          "scrollHeight": 96
+        },
+        "canvasHeightAttr": 96
+      }
+    },
+    {
+      "group": "D",
+      "name": "studio 1100x720 视口生效",
+      "pass": true,
+      "detail": {
+        "requested": {
+          "width": 1100,
+          "height": 720
+        },
+        "actual": {
+          "width": 1100,
+          "height": 720
+        },
+        "windowCount": 1,
+        "content": [
+          1100,
+          720
+        ],
+        "id": 1
+      }
+    },
+    {
+      "group": "D",
+      "name": "studio 1100 字幕台零横向滚动/零裁切",
+      "pass": true,
+      "detail": {
+        "columns": [
+          688
+        ],
+        "video": {
+          "left": 45,
+          "right": 701,
+          "top": 398,
+          "bottom": 766.13,
+          "width": 656,
+          "height": 368.13,
+          "scrollWidth": 656,
+          "clientWidth": 656,
+          "clientHeight": 368,
+          "scrollHeight": 368
+        },
+        "scrollWidths": {
+          "doc": 1100,
+          "body": 1100,
+          "page": 736,
+          "pageClient": 736
+        },
+        "rows": 3
+      }
+    },
+    {
+      "group": "D",
+      "name": "studio 1100 字幕台波形画布未被压扁",
+      "pass": true,
+      "detail": {
+        "canvas": {
+          "left": 58,
+          "right": 688,
+          "top": 1169.13,
+          "bottom": 1265.13,
+          "width": 630,
+          "height": 96,
+          "scrollWidth": 630,
+          "clientWidth": 630,
+          "clientHeight": 96,
+          "scrollHeight": 96
+        },
+        "track": {
+          "left": 57,
+          "right": 689,
+          "top": 1168.13,
+          "bottom": 1266.13,
+          "width": 632,
+          "height": 98,
+          "scrollWidth": 630,
+          "clientWidth": 630,
+          "clientHeight": 96,
+          "scrollHeight": 96
+        },
+        "canvasHeightAttr": 96
+      }
+    },
+    {
+      "group": "D",
+      "name": "studio 1100 切片台零横向滚动/零裁切",
+      "pass": true,
+      "detail": {
+        "columns": [
+          688
+        ],
+        "video": {
+          "left": 45,
+          "right": 701,
+          "top": 260,
+          "bottom": 628.13,
+          "width": 656,
+          "height": 368.13,
+          "scrollWidth": 656,
+          "clientWidth": 656,
+          "clientHeight": 368,
+          "scrollHeight": 368
+        },
+        "candidates": {
+          "left": 44,
+          "right": 702,
+          "top": 774.13,
+          "bottom": 844.13,
+          "width": 658,
+          "height": 70,
+          "scrollWidth": 658,
+          "clientWidth": 658,
+          "clientHeight": 70,
+          "scrollHeight": 70
+        },
+        "track": {
+          "left": 57,
+          "right": 689,
+          "top": 1203.13,
+          "bottom": 1301.13,
+          "width": 632,
+          "height": 98,
+          "scrollWidth": 630,
+          "clientWidth": 630,
+          "clientHeight": 96,
+          "scrollHeight": 96
+        },
+        "scrollWidths": {
+          "doc": 1100,
+          "body": 1100,
+          "page": 736,
+          "pageClient": 736
+        }
+      }
+    },
+    {
+      "group": "D",
+      "name": "studio 1100 切片台波形画布未被压扁",
+      "pass": true,
+      "detail": {
+        "canvas": {
+          "left": 58,
+          "right": 688,
+          "top": 1204.13,
+          "bottom": 1300.13,
+          "width": 630,
+          "height": 96,
+          "scrollWidth": 630,
+          "clientWidth": 630,
+          "clientHeight": 96,
+          "scrollHeight": 96
+        },
+        "track": {
+          "left": 57,
+          "right": 689,
+          "top": 1203.13,
+          "bottom": 1301.13,
+          "width": 632,
+          "height": 98,
+          "scrollWidth": 630,
+          "clientWidth": 630,
+          "clientHeight": 96,
+          "scrollHeight": 96
+        },
+        "canvasHeightAttr": 96
+      }
+    },
+    {
+      "group": "D",
+      "name": "ark 1920x1080 视口生效",
+      "pass": true,
+      "detail": {
+        "requested": {
+          "width": 1920,
+          "height": 1080
+        },
+        "actual": {
+          "width": 1920,
+          "height": 1080
+        },
+        "windowCount": 1,
+        "content": [
+          1920,
+          1080
+        ],
+        "id": 1
+      }
+    },
+    {
+      "group": "D",
+      "name": "ark 1920 字幕台零横向滚动/零裁切",
+      "pass": true,
+      "detail": {
+        "columns": [
+          465.359,
+          642.641
+        ],
+        "video": {
+          "left": 239,
+          "right": 672.36,
+          "top": 318,
+          "bottom": 560.88,
+          "width": 433.36,
+          "height": 242.88,
+          "scrollWidth": 433,
+          "clientWidth": 433,
+          "clientHeight": 243,
+          "scrollHeight": 243
+        },
+        "scrollWidths": {
+          "doc": 1920,
+          "body": 1920,
+          "page": 1556,
+          "pageClient": 1556
+        },
+        "rows": 3
+      }
+    },
+    {
+      "group": "D",
+      "name": "ark 1920 字幕台波形画布未被压扁且首屏可见",
+      "pass": true,
+      "detail": {
+        "canvas": {
+          "left": 252,
+          "right": 1314,
+          "top": 784.88,
+          "bottom": 880.88,
+          "width": 1062,
+          "height": 96,
+          "scrollWidth": 1062,
+          "clientWidth": 1062,
+          "clientHeight": 96,
+          "scrollHeight": 96
+        },
+        "track": {
+          "left": 251,
+          "right": 1315,
+          "top": 783.88,
+          "bottom": 881.88,
+          "width": 1064,
+          "height": 98,
+          "scrollWidth": 1062,
+          "clientWidth": 1062,
+          "clientHeight": 96,
+          "scrollHeight": 96
+        },
+        "canvasHeightAttr": 96
+      }
+    },
+    {
+      "group": "D",
+      "name": "ark 1920 切片台零横向滚动/零裁切",
+      "pass": true,
+      "detail": {
+        "columns": [
+          800.172,
+          695.812
+        ],
+        "video": {
+          "left": 45,
+          "right": 813.17,
+          "top": 230,
+          "bottom": 661.22,
+          "width": 768.17,
+          "height": 431.22,
+          "scrollWidth": 768,
+          "clientWidth": 768,
+          "clientHeight": 431,
+          "scrollHeight": 431
+        },
+        "candidates": {
+          "left": 856.17,
+          "right": 1521.98,
+          "top": 189,
+          "bottom": 259,
+          "width": 665.81,
+          "height": 70,
+          "scrollWidth": 666,
+          "clientWidth": 666,
+          "clientHeight": 70,
+          "scrollHeight": 70
+        },
+        "track": {
+          "left": 57,
+          "right": 1509,
+          "top": 858.22,
+          "bottom": 956.22,
+          "width": 1452,
+          "height": 98,
+          "scrollWidth": 1450,
+          "clientWidth": 1450,
+          "clientHeight": 96,
+          "scrollHeight": 96
+        },
+        "scrollWidths": {
+          "doc": 1920,
+          "body": 1920,
+          "page": 1556,
+          "pageClient": 1556
+        }
+      }
+    },
+    {
+      "group": "D",
+      "name": "ark 1920 切片台波形画布未被压扁且首屏可见",
+      "pass": true,
+      "detail": {
+        "canvas": {
+          "left": 58,
+          "right": 1508,
+          "top": 859.22,
+          "bottom": 955.22,
+          "width": 1450,
+          "height": 96,
+          "scrollWidth": 1450,
+          "clientWidth": 1450,
+          "clientHeight": 96,
+          "scrollHeight": 96
+        },
+        "track": {
+          "left": 57,
+          "right": 1509,
+          "top": 858.22,
+          "bottom": 956.22,
+          "width": 1452,
+          "height": 98,
+          "scrollWidth": 1450,
+          "clientWidth": 1450,
+          "clientHeight": 96,
+          "scrollHeight": 96
+        },
+        "canvasHeightAttr": 96
+      }
+    },
+    {
+      "group": "D",
+      "name": "ark 1280x800 视口生效",
+      "pass": true,
+      "detail": {
+        "requested": {
+          "width": 1280,
+          "height": 800
+        },
+        "actual": {
+          "width": 1280,
+          "height": 800
+        },
+        "windowCount": 1,
+        "content": [
+          1280,
+          800
+        ],
+        "id": 1
+      }
+    },
+    {
+      "group": "D",
+      "name": "ark 1280 字幕台零横向滚动/零裁切",
+      "pass": true,
+      "detail": {
+        "columns": [
+          359.516,
+          496.484
+        ],
+        "video": {
+          "left": 45,
+          "right": 372.52,
+          "top": 318,
+          "bottom": 501.34,
+          "width": 327.52,
+          "height": 183.34,
+          "scrollWidth": 328,
+          "clientWidth": 328,
+          "clientHeight": 183,
+          "scrollHeight": 183
+        },
+        "scrollWidths": {
+          "doc": 1280,
+          "body": 1280,
+          "page": 916,
+          "pageClient": 916
+        },
+        "rows": 3
+      }
+    },
+    {
+      "group": "D",
+      "name": "ark 1280 字幕台波形画布未被压扁",
+      "pass": true,
+      "detail": {
+        "canvas": {
+          "left": 58,
+          "right": 868,
+          "top": 751.34,
+          "bottom": 847.34,
+          "width": 810,
+          "height": 96,
+          "scrollWidth": 810,
+          "clientWidth": 810,
+          "clientHeight": 96,
+          "scrollHeight": 96
+        },
+        "track": {
+          "left": 57,
+          "right": 869,
+          "top": 750.34,
+          "bottom": 848.34,
+          "width": 812,
+          "height": 98,
+          "scrollWidth": 810,
+          "clientWidth": 810,
+          "clientHeight": 96,
+          "scrollHeight": 96
+        },
+        "canvasHeightAttr": 96
+      }
+    },
+    {
+      "group": "D",
+      "name": "ark 1280 切片台零横向滚动/零裁切",
+      "pass": true,
+      "detail": {
+        "columns": [
+          457.859,
+          398.125
+        ],
+        "video": {
+          "left": 45,
+          "right": 470.86,
+          "top": 230,
+          "bottom": 468.66,
+          "width": 425.86,
+          "height": 238.66,
+          "scrollWidth": 426,
+          "clientWidth": 426,
+          "clientHeight": 239,
+          "scrollHeight": 239
+        },
+        "candidates": {
+          "left": 513.86,
+          "right": 881.98,
+          "top": 189,
+          "bottom": 259,
+          "width": 368.13,
+          "height": 70,
+          "scrollWidth": 368,
+          "clientWidth": 368,
+          "clientHeight": 70,
+          "scrollHeight": 70
+        },
+        "track": {
+          "left": 57,
+          "right": 869,
+          "top": 727.66,
+          "bottom": 825.66,
+          "width": 812,
+          "height": 98,
+          "scrollWidth": 810,
+          "clientWidth": 810,
+          "clientHeight": 96,
+          "scrollHeight": 96
+        },
+        "scrollWidths": {
+          "doc": 1280,
+          "body": 1280,
+          "page": 916,
+          "pageClient": 916
+        }
+      }
+    },
+    {
+      "group": "D",
+      "name": "ark 1280 切片台波形画布未被压扁",
+      "pass": true,
+      "detail": {
+        "canvas": {
+          "left": 58,
+          "right": 868,
+          "top": 728.66,
+          "bottom": 824.66,
+          "width": 810,
+          "height": 96,
+          "scrollWidth": 810,
+          "clientWidth": 810,
+          "clientHeight": 96,
+          "scrollHeight": 96
+        },
+        "track": {
+          "left": 57,
+          "right": 869,
+          "top": 727.66,
+          "bottom": 825.66,
+          "width": 812,
+          "height": 98,
+          "scrollWidth": 810,
+          "clientWidth": 810,
+          "clientHeight": 96,
+          "scrollHeight": 96
+        },
+        "canvasHeightAttr": 96
+      }
+    },
+    {
+      "group": "D",
+      "name": "ark 1100x720 视口生效",
+      "pass": true,
+      "detail": {
+        "requested": {
+          "width": 1100,
+          "height": 720
+        },
+        "actual": {
+          "width": 1100,
+          "height": 720
+        },
+        "windowCount": 1,
+        "content": [
+          1100,
+          720
+        ],
+        "id": 1
+      }
+    },
+    {
+      "group": "D",
+      "name": "ark 1100 字幕台零横向滚动/零裁切",
+      "pass": true,
+      "detail": {
+        "columns": [
+          688
+        ],
+        "video": {
+          "left": 45,
+          "right": 701,
+          "top": 398,
+          "bottom": 766.13,
+          "width": 656,
+          "height": 368.13,
+          "scrollWidth": 656,
+          "clientWidth": 656,
+          "clientHeight": 368,
+          "scrollHeight": 368
+        },
+        "scrollWidths": {
+          "doc": 1100,
+          "body": 1100,
+          "page": 736,
+          "pageClient": 736
+        },
+        "rows": 3
+      }
+    },
+    {
+      "group": "D",
+      "name": "ark 1100 字幕台波形画布未被压扁",
+      "pass": true,
+      "detail": {
+        "canvas": {
+          "left": 58,
+          "right": 688,
+          "top": 1169.13,
+          "bottom": 1265.13,
+          "width": 630,
+          "height": 96,
+          "scrollWidth": 630,
+          "clientWidth": 630,
+          "clientHeight": 96,
+          "scrollHeight": 96
+        },
+        "track": {
+          "left": 57,
+          "right": 689,
+          "top": 1168.13,
+          "bottom": 1266.13,
+          "width": 632,
+          "height": 98,
+          "scrollWidth": 630,
+          "clientWidth": 630,
+          "clientHeight": 96,
+          "scrollHeight": 96
+        },
+        "canvasHeightAttr": 96
+      }
+    },
+    {
+      "group": "D",
+      "name": "ark 1100 切片台零横向滚动/零裁切",
+      "pass": true,
+      "detail": {
+        "columns": [
+          688
+        ],
+        "video": {
+          "left": 45,
+          "right": 701,
+          "top": 260,
+          "bottom": 628.13,
+          "width": 656,
+          "height": 368.13,
+          "scrollWidth": 656,
+          "clientWidth": 656,
+          "clientHeight": 368,
+          "scrollHeight": 368
+        },
+        "candidates": {
+          "left": 44,
+          "right": 702,
+          "top": 774.13,
+          "bottom": 844.13,
+          "width": 658,
+          "height": 70,
+          "scrollWidth": 658,
+          "clientWidth": 658,
+          "clientHeight": 70,
+          "scrollHeight": 70
+        },
+        "track": {
+          "left": 57,
+          "right": 689,
+          "top": 1203.13,
+          "bottom": 1301.13,
+          "width": 632,
+          "height": 98,
+          "scrollWidth": 630,
+          "clientWidth": 630,
+          "clientHeight": 96,
+          "scrollHeight": 96
+        },
+        "scrollWidths": {
+          "doc": 1100,
+          "body": 1100,
+          "page": 736,
+          "pageClient": 736
+        }
+      }
+    },
+    {
+      "group": "D",
+      "name": "ark 1100 切片台波形画布未被压扁",
+      "pass": true,
+      "detail": {
+        "canvas": {
+          "left": 58,
+          "right": 688,
+          "top": 1204.13,
+          "bottom": 1300.13,
+          "width": 630,
+          "height": 96,
+          "scrollWidth": 630,
+          "clientWidth": 630,
+          "clientHeight": 96,
+          "scrollHeight": 96
+        },
+        "track": {
+          "left": 57,
+          "right": 689,
+          "top": 1203.13,
+          "bottom": 1301.13,
+          "width": 632,
+          "height": 98,
+          "scrollWidth": 630,
+          "clientWidth": 630,
+          "clientHeight": 96,
+          "scrollHeight": 96
+        },
+        "canvasHeightAttr": 96
+      }
+    },
+    {
+      "group": "D",
+      "name": "exhibition 1920x1080 视口生效",
+      "pass": true,
+      "detail": {
+        "requested": {
+          "width": 1920,
+          "height": 1080
+        },
+        "actual": {
+          "width": 1920,
+          "height": 1080
+        },
+        "windowCount": 1,
+        "content": [
+          1920,
+          1080
+        ],
+        "id": 1
+      }
+    },
+    {
+      "group": "D",
+      "name": "exhibition 1920 字幕台零横向滚动/零裁切",
+      "pass": true,
+      "detail": {
+        "columns": [
+          465.359,
+          642.641
+        ],
+        "video": {
+          "left": 239,
+          "right": 672.36,
+          "top": 318,
+          "bottom": 560.88,
+          "width": 433.36,
+          "height": 242.88,
+          "scrollWidth": 433,
+          "clientWidth": 433,
+          "clientHeight": 243,
+          "scrollHeight": 243
+        },
+        "scrollWidths": {
+          "doc": 1920,
+          "body": 1920,
+          "page": 1556,
+          "pageClient": 1556
+        },
+        "rows": 3
+      }
+    },
+    {
+      "group": "D",
+      "name": "exhibition 1920 字幕台波形画布未被压扁且首屏可见",
+      "pass": true,
+      "detail": {
+        "canvas": {
+          "left": 252,
+          "right": 1314,
+          "top": 784.88,
+          "bottom": 880.88,
+          "width": 1062,
+          "height": 96,
+          "scrollWidth": 1062,
+          "clientWidth": 1062,
+          "clientHeight": 96,
+          "scrollHeight": 96
+        },
+        "track": {
+          "left": 251,
+          "right": 1315,
+          "top": 783.88,
+          "bottom": 881.88,
+          "width": 1064,
+          "height": 98,
+          "scrollWidth": 1062,
+          "clientWidth": 1062,
+          "clientHeight": 96,
+          "scrollHeight": 96
+        },
+        "canvasHeightAttr": 96
+      }
+    },
+    {
+      "group": "D",
+      "name": "exhibition 1920 切片台零横向滚动/零裁切",
+      "pass": true,
+      "detail": {
+        "columns": [
+          800.172,
+          695.812
+        ],
+        "video": {
+          "left": 45,
+          "right": 813.17,
+          "top": 230,
+          "bottom": 661.22,
+          "width": 768.17,
+          "height": 431.22,
+          "scrollWidth": 768,
+          "clientWidth": 768,
+          "clientHeight": 431,
+          "scrollHeight": 431
+        },
+        "candidates": {
+          "left": 856.17,
+          "right": 1521.98,
+          "top": 189,
+          "bottom": 259,
+          "width": 665.81,
+          "height": 70,
+          "scrollWidth": 666,
+          "clientWidth": 666,
+          "clientHeight": 70,
+          "scrollHeight": 70
+        },
+        "track": {
+          "left": 57,
+          "right": 1509,
+          "top": 858.22,
+          "bottom": 956.22,
+          "width": 1452,
+          "height": 98,
+          "scrollWidth": 1450,
+          "clientWidth": 1450,
+          "clientHeight": 96,
+          "scrollHeight": 96
+        },
+        "scrollWidths": {
+          "doc": 1920,
+          "body": 1920,
+          "page": 1556,
+          "pageClient": 1556
+        }
+      }
+    },
+    {
+      "group": "D",
+      "name": "exhibition 1920 切片台波形画布未被压扁且首屏可见",
+      "pass": true,
+      "detail": {
+        "canvas": {
+          "left": 58,
+          "right": 1508,
+          "top": 859.22,
+          "bottom": 955.22,
+          "width": 1450,
+          "height": 96,
+          "scrollWidth": 1450,
+          "clientWidth": 1450,
+          "clientHeight": 96,
+          "scrollHeight": 96
+        },
+        "track": {
+          "left": 57,
+          "right": 1509,
+          "top": 858.22,
+          "bottom": 956.22,
+          "width": 1452,
+          "height": 98,
+          "scrollWidth": 1450,
+          "clientWidth": 1450,
+          "clientHeight": 96,
+          "scrollHeight": 96
+        },
+        "canvasHeightAttr": 96
+      }
+    },
+    {
+      "group": "D",
+      "name": "exhibition 1280x800 视口生效",
+      "pass": true,
+      "detail": {
+        "requested": {
+          "width": 1280,
+          "height": 800
+        },
+        "actual": {
+          "width": 1280,
+          "height": 800
+        },
+        "windowCount": 1,
+        "content": [
+          1280,
+          800
+        ],
+        "id": 1
+      }
+    },
+    {
+      "group": "D",
+      "name": "exhibition 1280 字幕台零横向滚动/零裁切",
+      "pass": true,
+      "detail": {
+        "columns": [
+          359.516,
+          496.484
+        ],
+        "video": {
+          "left": 45,
+          "right": 372.52,
+          "top": 318,
+          "bottom": 501.34,
+          "width": 327.52,
+          "height": 183.34,
+          "scrollWidth": 328,
+          "clientWidth": 328,
+          "clientHeight": 183,
+          "scrollHeight": 183
+        },
+        "scrollWidths": {
+          "doc": 1280,
+          "body": 1280,
+          "page": 916,
+          "pageClient": 916
+        },
+        "rows": 3
+      }
+    },
+    {
+      "group": "D",
+      "name": "exhibition 1280 字幕台波形画布未被压扁",
+      "pass": true,
+      "detail": {
+        "canvas": {
+          "left": 58,
+          "right": 868,
+          "top": 751.34,
+          "bottom": 847.34,
+          "width": 810,
+          "height": 96,
+          "scrollWidth": 810,
+          "clientWidth": 810,
+          "clientHeight": 96,
+          "scrollHeight": 96
+        },
+        "track": {
+          "left": 57,
+          "right": 869,
+          "top": 750.34,
+          "bottom": 848.34,
+          "width": 812,
+          "height": 98,
+          "scrollWidth": 810,
+          "clientWidth": 810,
+          "clientHeight": 96,
+          "scrollHeight": 96
+        },
+        "canvasHeightAttr": 96
+      }
+    },
+    {
+      "group": "D",
+      "name": "exhibition 1280 切片台零横向滚动/零裁切",
+      "pass": true,
+      "detail": {
+        "columns": [
+          457.859,
+          398.125
+        ],
+        "video": {
+          "left": 45,
+          "right": 470.86,
+          "top": 230,
+          "bottom": 468.66,
+          "width": 425.86,
+          "height": 238.66,
+          "scrollWidth": 426,
+          "clientWidth": 426,
+          "clientHeight": 239,
+          "scrollHeight": 239
+        },
+        "candidates": {
+          "left": 513.86,
+          "right": 881.98,
+          "top": 189,
+          "bottom": 259,
+          "width": 368.13,
+          "height": 70,
+          "scrollWidth": 368,
+          "clientWidth": 368,
+          "clientHeight": 70,
+          "scrollHeight": 70
+        },
+        "track": {
+          "left": 57,
+          "right": 869,
+          "top": 727.66,
+          "bottom": 825.66,
+          "width": 812,
+          "height": 98,
+          "scrollWidth": 810,
+          "clientWidth": 810,
+          "clientHeight": 96,
+          "scrollHeight": 96
+        },
+        "scrollWidths": {
+          "doc": 1280,
+          "body": 1280,
+          "page": 916,
+          "pageClient": 916
+        }
+      }
+    },
+    {
+      "group": "D",
+      "name": "exhibition 1280 切片台波形画布未被压扁",
+      "pass": true,
+      "detail": {
+        "canvas": {
+          "left": 58,
+          "right": 868,
+          "top": 728.66,
+          "bottom": 824.66,
+          "width": 810,
+          "height": 96,
+          "scrollWidth": 810,
+          "clientWidth": 810,
+          "clientHeight": 96,
+          "scrollHeight": 96
+        },
+        "track": {
+          "left": 57,
+          "right": 869,
+          "top": 727.66,
+          "bottom": 825.66,
+          "width": 812,
+          "height": 98,
+          "scrollWidth": 810,
+          "clientWidth": 810,
+          "clientHeight": 96,
+          "scrollHeight": 96
+        },
+        "canvasHeightAttr": 96
+      }
+    },
+    {
+      "group": "D",
+      "name": "exhibition 1100x720 视口生效",
+      "pass": true,
+      "detail": {
+        "requested": {
+          "width": 1100,
+          "height": 720
+        },
+        "actual": {
+          "width": 1100,
+          "height": 720
+        },
+        "windowCount": 1,
+        "content": [
+          1100,
+          720
+        ],
+        "id": 1
+      }
+    },
+    {
+      "group": "D",
+      "name": "exhibition 1100 字幕台零横向滚动/零裁切",
+      "pass": true,
+      "detail": {
+        "columns": [
+          688
+        ],
+        "video": {
+          "left": 45,
+          "right": 701,
+          "top": 398,
+          "bottom": 766.13,
+          "width": 656,
+          "height": 368.13,
+          "scrollWidth": 656,
+          "clientWidth": 656,
+          "clientHeight": 368,
+          "scrollHeight": 368
+        },
+        "scrollWidths": {
+          "doc": 1100,
+          "body": 1100,
+          "page": 736,
+          "pageClient": 736
+        },
+        "rows": 3
+      }
+    },
+    {
+      "group": "D",
+      "name": "exhibition 1100 字幕台波形画布未被压扁",
+      "pass": true,
+      "detail": {
+        "canvas": {
+          "left": 58,
+          "right": 688,
+          "top": 1169.13,
+          "bottom": 1265.13,
+          "width": 630,
+          "height": 96,
+          "scrollWidth": 630,
+          "clientWidth": 630,
+          "clientHeight": 96,
+          "scrollHeight": 96
+        },
+        "track": {
+          "left": 57,
+          "right": 689,
+          "top": 1168.13,
+          "bottom": 1266.13,
+          "width": 632,
+          "height": 98,
+          "scrollWidth": 630,
+          "clientWidth": 630,
+          "clientHeight": 96,
+          "scrollHeight": 96
+        },
+        "canvasHeightAttr": 96
+      }
+    },
+    {
+      "group": "D",
+      "name": "exhibition 1100 切片台零横向滚动/零裁切",
+      "pass": true,
+      "detail": {
+        "columns": [
+          688
+        ],
+        "video": {
+          "left": 45,
+          "right": 701,
+          "top": 260,
+          "bottom": 628.13,
+          "width": 656,
+          "height": 368.13,
+          "scrollWidth": 656,
+          "clientWidth": 656,
+          "clientHeight": 368,
+          "scrollHeight": 368
+        },
+        "candidates": {
+          "left": 44,
+          "right": 702,
+          "top": 774.13,
+          "bottom": 844.13,
+          "width": 658,
+          "height": 70,
+          "scrollWidth": 658,
+          "clientWidth": 658,
+          "clientHeight": 70,
+          "scrollHeight": 70
+        },
+        "track": {
+          "left": 57,
+          "right": 689,
+          "top": 1203.13,
+          "bottom": 1301.13,
+          "width": 632,
+          "height": 98,
+          "scrollWidth": 630,
+          "clientWidth": 630,
+          "clientHeight": 96,
+          "scrollHeight": 96
+        },
+        "scrollWidths": {
+          "doc": 1100,
+          "body": 1100,
+          "page": 736,
+          "pageClient": 736
+        }
+      }
+    },
+    {
+      "group": "D",
+      "name": "exhibition 1100 切片台波形画布未被压扁",
+      "pass": true,
+      "detail": {
+        "canvas": {
+          "left": 58,
+          "right": 688,
+          "top": 1204.13,
+          "bottom": 1300.13,
+          "width": 630,
+          "height": 96,
+          "scrollWidth": 630,
+          "clientWidth": 630,
+          "clientHeight": 96,
+          "scrollHeight": 96
+        },
+        "track": {
+          "left": 57,
+          "right": 689,
+          "top": 1203.13,
+          "bottom": 1301.13,
+          "width": 632,
+          "height": 98,
+          "scrollWidth": 630,
+          "clientWidth": 630,
+          "clientHeight": 96,
+          "scrollHeight": 96
+        },
+        "canvasHeightAttr": 96
+      }
+    },
+    {
+      "group": "E",
+      "name": "全程零控制台错误",
+      "pass": true,
+      "detail": []
+    },
+    {
+      "group": "Z",
+      "name": "真实四份配置启动前后 sha256 完全一致",
+      "pass": true,
+      "detail": {
+        "before": {
+          ".bili-scribe/config.yaml": "619e28cfef528d0091cf1042932bcf201e30e08162cd35de46a22a76b37bc441",
+          ".bili-scribe/workbench.json": "0afac4091c905abccbb7b21a161a6d985f2dcc21e176cb8bdebeb8af6428fcb8",
+          ".video-workbench/config.yaml": "97ea62380faaa5463d1100781cf8a208b07712af90b6db8cd99e8fb72231b49f",
+          ".video-workbench/workbench.json": "7bea199886176954519c47475812e5274efc7efb3fbb867e75ec4a107772dbe4"
+        },
+        "after": {
+          ".bili-scribe/config.yaml": "619e28cfef528d0091cf1042932bcf201e30e08162cd35de46a22a76b37bc441",
+          ".bili-scribe/workbench.json": "0afac4091c905abccbb7b21a161a6d985f2dcc21e176cb8bdebeb8af6428fcb8",
+          ".video-workbench/config.yaml": "97ea62380faaa5463d1100781cf8a208b07712af90b6db8cd99e8fb72231b49f",
+          ".video-workbench/workbench.json": "7bea199886176954519c47475812e5274efc7efb3fbb867e75ec4a107772dbe4"
+        }
+      }
+    }
+  ],
+  "screenshots": [
+    {
+      "name": "b3-1920-subtitle-preview.png",
+      "file": "docs/screenshots/desktop-pro-b3/b3-1920-subtitle-preview.png",
+      "width": 1920,
+      "height": 1080,
+      "bytes": 206728
+    },
+    {
+      "name": "b3-1920-clip-preview.png",
+      "file": "docs/screenshots/desktop-pro-b3/b3-1920-clip-preview.png",
+      "width": 1920,
+      "height": 1080,
+      "bytes": 265202
+    },
+    {
+      "name": "b3-1920-external-subtitle.png",
+      "file": "docs/screenshots/desktop-pro-b3/b3-1920-external-subtitle.png",
+      "width": 1920,
+      "height": 1080,
+      "bytes": 203907
+    },
+    {
+      "name": "b3-matrix-subtitle-studio-1920x1080.png",
+      "file": "docs/screenshots/desktop-pro-b3/b3-matrix-subtitle-studio-1920x1080.png",
+      "width": 1920,
+      "height": 1080,
+      "bytes": 203637
+    },
+    {
+      "name": "b3-matrix-clip-studio-1920x1080.png",
+      "file": "docs/screenshots/desktop-pro-b3/b3-matrix-clip-studio-1920x1080.png",
+      "width": 1920,
+      "height": 1080,
+      "bytes": 246195
+    },
+    {
+      "name": "b3-matrix-subtitle-studio-1280x800.png",
+      "file": "docs/screenshots/desktop-pro-b3/b3-matrix-subtitle-studio-1280x800.png",
+      "width": 1280,
+      "height": 800,
+      "bytes": 165637
+    },
+    {
+      "name": "b3-matrix-subtitle-studio-1280x800-timeline.png",
+      "file": "docs/screenshots/desktop-pro-b3/b3-matrix-subtitle-studio-1280x800-timeline.png",
+      "width": 1280,
+      "height": 800,
+      "bytes": 125825
+    },
+    {
+      "name": "b3-matrix-clip-studio-1280x800.png",
+      "file": "docs/screenshots/desktop-pro-b3/b3-matrix-clip-studio-1280x800.png",
+      "width": 1280,
+      "height": 800,
+      "bytes": 183494
+    },
+    {
+      "name": "b3-matrix-clip-studio-1280x800-timeline.png",
+      "file": "docs/screenshots/desktop-pro-b3/b3-matrix-clip-studio-1280x800-timeline.png",
+      "width": 1280,
+      "height": 800,
+      "bytes": 142431
+    },
+    {
+      "name": "b3-matrix-subtitle-studio-1100x720.png",
+      "file": "docs/screenshots/desktop-pro-b3/b3-matrix-subtitle-studio-1100x720.png",
+      "width": 1100,
+      "height": 720,
+      "bytes": 148446
+    },
+    {
+      "name": "b3-matrix-subtitle-studio-1100x720-timeline.png",
+      "file": "docs/screenshots/desktop-pro-b3/b3-matrix-subtitle-studio-1100x720-timeline.png",
+      "width": 1100,
+      "height": 720,
+      "bytes": 127816
+    },
+    {
+      "name": "b3-matrix-clip-studio-1100x720.png",
+      "file": "docs/screenshots/desktop-pro-b3/b3-matrix-clip-studio-1100x720.png",
+      "width": 1100,
+      "height": 720,
+      "bytes": 162417
+    },
+    {
+      "name": "b3-matrix-clip-studio-1100x720-timeline.png",
+      "file": "docs/screenshots/desktop-pro-b3/b3-matrix-clip-studio-1100x720-timeline.png",
+      "width": 1100,
+      "height": 720,
+      "bytes": 130976
+    },
+    {
+      "name": "b3-matrix-subtitle-ark-1920x1080.png",
+      "file": "docs/screenshots/desktop-pro-b3/b3-matrix-subtitle-ark-1920x1080.png",
+      "width": 1920,
+      "height": 1080,
+      "bytes": 204534
+    },
+    {
+      "name": "b3-matrix-clip-ark-1920x1080.png",
+      "file": "docs/screenshots/desktop-pro-b3/b3-matrix-clip-ark-1920x1080.png",
+      "width": 1920,
+      "height": 1080,
+      "bytes": 246926
+    },
+    {
+      "name": "b3-matrix-subtitle-ark-1280x800.png",
+      "file": "docs/screenshots/desktop-pro-b3/b3-matrix-subtitle-ark-1280x800.png",
+      "width": 1280,
+      "height": 800,
+      "bytes": 166685
+    },
+    {
+      "name": "b3-matrix-subtitle-ark-1280x800-timeline.png",
+      "file": "docs/screenshots/desktop-pro-b3/b3-matrix-subtitle-ark-1280x800-timeline.png",
+      "width": 1280,
+      "height": 800,
+      "bytes": 126356
+    },
+    {
+      "name": "b3-matrix-clip-ark-1280x800.png",
+      "file": "docs/screenshots/desktop-pro-b3/b3-matrix-clip-ark-1280x800.png",
+      "width": 1280,
+      "height": 800,
+      "bytes": 184222
+    },
+    {
+      "name": "b3-matrix-clip-ark-1280x800-timeline.png",
+      "file": "docs/screenshots/desktop-pro-b3/b3-matrix-clip-ark-1280x800-timeline.png",
+      "width": 1280,
+      "height": 800,
+      "bytes": 142868
+    },
+    {
+      "name": "b3-matrix-subtitle-ark-1100x720.png",
+      "file": "docs/screenshots/desktop-pro-b3/b3-matrix-subtitle-ark-1100x720.png",
+      "width": 1100,
+      "height": 720,
+      "bytes": 149051
+    },
+    {
+      "name": "b3-matrix-subtitle-ark-1100x720-timeline.png",
+      "file": "docs/screenshots/desktop-pro-b3/b3-matrix-subtitle-ark-1100x720-timeline.png",
+      "width": 1100,
+      "height": 720,
+      "bytes": 128775
+    },
+    {
+      "name": "b3-matrix-clip-ark-1100x720.png",
+      "file": "docs/screenshots/desktop-pro-b3/b3-matrix-clip-ark-1100x720.png",
+      "width": 1100,
+      "height": 720,
+      "bytes": 162935
+    },
+    {
+      "name": "b3-matrix-clip-ark-1100x720-timeline.png",
+      "file": "docs/screenshots/desktop-pro-b3/b3-matrix-clip-ark-1100x720-timeline.png",
+      "width": 1100,
+      "height": 720,
+      "bytes": 131562
+    },
+    {
+      "name": "b3-matrix-subtitle-exhibition-1920x1080.png",
+      "file": "docs/screenshots/desktop-pro-b3/b3-matrix-subtitle-exhibition-1920x1080.png",
+      "width": 1920,
+      "height": 1080,
+      "bytes": 205654
+    },
+    {
+      "name": "b3-matrix-clip-exhibition-1920x1080.png",
+      "file": "docs/screenshots/desktop-pro-b3/b3-matrix-clip-exhibition-1920x1080.png",
+      "width": 1920,
+      "height": 1080,
+      "bytes": 248451
+    },
+    {
+      "name": "b3-matrix-subtitle-exhibition-1280x800.png",
+      "file": "docs/screenshots/desktop-pro-b3/b3-matrix-subtitle-exhibition-1280x800.png",
+      "width": 1280,
+      "height": 800,
+      "bytes": 167151
+    },
+    {
+      "name": "b3-matrix-subtitle-exhibition-1280x800-timeline.png",
+      "file": "docs/screenshots/desktop-pro-b3/b3-matrix-subtitle-exhibition-1280x800-timeline.png",
+      "width": 1280,
+      "height": 800,
+      "bytes": 126862
+    },
+    {
+      "name": "b3-matrix-clip-exhibition-1280x800.png",
+      "file": "docs/screenshots/desktop-pro-b3/b3-matrix-clip-exhibition-1280x800.png",
+      "width": 1280,
+      "height": 800,
+      "bytes": 184724
+    },
+    {
+      "name": "b3-matrix-clip-exhibition-1280x800-timeline.png",
+      "file": "docs/screenshots/desktop-pro-b3/b3-matrix-clip-exhibition-1280x800-timeline.png",
+      "width": 1280,
+      "height": 800,
+      "bytes": 143574
+    },
+    {
+      "name": "b3-matrix-subtitle-exhibition-1100x720.png",
+      "file": "docs/screenshots/desktop-pro-b3/b3-matrix-subtitle-exhibition-1100x720.png",
+      "width": 1100,
+      "height": 720,
+      "bytes": 149803
+    },
+    {
+      "name": "b3-matrix-subtitle-exhibition-1100x720-timeline.png",
+      "file": "docs/screenshots/desktop-pro-b3/b3-matrix-subtitle-exhibition-1100x720-timeline.png",
+      "width": 1100,
+      "height": 720,
+      "bytes": 128890
+    },
+    {
+      "name": "b3-matrix-clip-exhibition-1100x720.png",
+      "file": "docs/screenshots/desktop-pro-b3/b3-matrix-clip-exhibition-1100x720.png",
+      "width": 1100,
+      "height": 720,
+      "bytes": 163666
+    },
+    {
+      "name": "b3-matrix-clip-exhibition-1100x720-timeline.png",
+      "file": "docs/screenshots/desktop-pro-b3/b3-matrix-clip-exhibition-1100x720-timeline.png",
+      "width": 1100,
+      "height": 720,
+      "bytes": 131709
+    }
+  ],
+  "console_errors": [],
+  "blocked": [],
+  "readings": {
+    "launch": {
+      "attempts": 1,
+      "error": null
+    },
+    "seed": {
+      "ok": true,
+      "db": "C:\\Users\\b1596\\AppData\\Local\\Temp\\wb-b3-run-1oFViG\\storage\\bili-scribe.db",
+      "media_root": "C:\\Users\\b1596\\AppData\\Local\\Temp\\wb-b3-run-1oFViG\\storage\\media",
+      "cache_root": "C:\\Users\\b1596\\AppData\\Local\\Temp\\wb-b3-run-1oFViG\\storage\\cache",
+      "project1": {
+        "project_id": "pj_b3_standard",
+        "title": "B3 标准项目（media_root 内）",
+        "root": "C:\\Users\\b1596\\AppData\\Local\\Temp\\wb-b3-run-1oFViG\\storage\\media\\projects\\b3-standard",
+        "source": "C:\\Users\\b1596\\AppData\\Local\\Temp\\wb-b3-run-1oFViG\\storage\\media\\projects\\b3-standard\\source.mp4",
+        "source_bytes": 1553792,
+        "duration_ms": 6000,
+        "candidate_ids": [
+          "cand_a9a843307ec6",
+          "cand_293cbcf8ad05"
+        ],
+        "transcript": "C:\\Users\\b1596\\AppData\\Local\\Temp\\wb-b3-run-1oFViG\\storage\\media\\projects\\b3-standard\\transcript.json"
+      },
+      "project2": {
+        "project_id": "pj_b3_local",
+        "title": "B3 本地导入项目（media_root 外）",
+        "root": "C:\\Users\\b1596\\AppData\\Local\\Temp\\wb-b3-run-1oFViG\\external\\b3-local-import",
+        "source": "C:\\Users\\b1596\\AppData\\Local\\Temp\\wb-b3-run-1oFViG\\external\\b3-local-import\\source.mp4",
+        "source_bytes": 1553792,
+        "duration_ms": 6000,
+        "candidate_ids": [
+          "cand_05b9c6c179ee",
+          "cand_91cd39a8ad5c"
+        ],
+        "transcript": "C:\\Users\\b1596\\AppData\\Local\\Temp\\wb-b3-run-1oFViG\\external\\b3-local-import\\transcript.json"
+      },
+      "segments": 3
+    },
+    "sha256": {
+      "before": {
+        ".bili-scribe/config.yaml": "619e28cfef528d0091cf1042932bcf201e30e08162cd35de46a22a76b37bc441",
+        ".bili-scribe/workbench.json": "0afac4091c905abccbb7b21a161a6d985f2dcc21e176cb8bdebeb8af6428fcb8",
+        ".video-workbench/config.yaml": "97ea62380faaa5463d1100781cf8a208b07712af90b6db8cd99e8fb72231b49f",
+        ".video-workbench/workbench.json": "7bea199886176954519c47475812e5274efc7efb3fbb867e75ec4a107772dbe4"
+      },
+      "after": {
+        ".bili-scribe/config.yaml": "619e28cfef528d0091cf1042932bcf201e30e08162cd35de46a22a76b37bc441",
+        ".bili-scribe/workbench.json": "0afac4091c905abccbb7b21a161a6d985f2dcc21e176cb8bdebeb8af6428fcb8",
+        ".video-workbench/config.yaml": "97ea62380faaa5463d1100781cf8a208b07712af90b6db8cd99e8fb72231b49f",
+        ".video-workbench/workbench.json": "7bea199886176954519c47475812e5274efc7efb3fbb867e75ec4a107772dbe4"
+      },
+      "equal": true
+    },
+    "subtitle": {
+      "video": {
+        "src": "wb-media://local/?path=C%3A%5CUsers%5Cb1596%5CAppData%5CLocal%5CTemp%5Cwb-b3-run-1oFViG%5Cstorage%5Cmedia%5Cprojects%5Cb3-standard%5Csource.mp4",
+        "srcAttr": "wb-media://local?path=C%3A%5CUsers%5Cb1596%5CAppData%5CLocal%5CTemp%5Cwb-b3-run-1oFViG%5Cstorage%5Cmedia%5Cprojects%5Cb3-standard%5Csource.mp4",
+        "readyState": 4,
+        "networkState": 1,
+        "videoWidth": 640,
+        "videoHeight": 360,
+        "duration": 6,
+        "paused": true,
+        "error": null
+      },
+      "seek": {
+        "currentTime": 2,
+        "readyState": 4,
+        "overlayText": "第二条字幕：点击此行应跳到两秒",
+        "overlayVisible": true,
+        "activeRows": [
+          2
+        ],
+        "rowTexts": [
+          "第一条字幕：开场画面与波形基线",
+          "第二条字幕：点击此行应跳到两秒",
+          "第三条字幕：试看片段到五秒半"
+        ]
+      }
+    },
+    "clip": {
+      "video": {
+        "src": "wb-media://local/?path=C%3A%5CUsers%5Cb1596%5CAppData%5CLocal%5CTemp%5Cwb-b3-run-1oFViG%5Cstorage%5Cmedia%5Cprojects%5Cb3-standard%5Csource.mp4",
+        "srcAttr": "wb-media://local?path=C%3A%5CUsers%5Cb1596%5CAppData%5CLocal%5CTemp%5Cwb-b3-run-1oFViG%5Cstorage%5Cmedia%5Cprojects%5Cb3-standard%5Csource.mp4",
+        "readyState": 4,
+        "networkState": 1,
+        "videoWidth": 640,
+        "videoHeight": 360,
+        "duration": 6,
+        "paused": true,
+        "error": null
+      },
+      "waveformDom": {
+        "track": true,
+        "clipCount": 2,
+        "canvasWidth": 1450,
+        "canvasHeight": 96,
+        "waveHint": [],
+        "errorText": "",
+        "retryCount": 0
+      },
+      "peaks": {
+        "count": 1200,
+        "nonzero": 1200,
+        "duration_ms": 6000
+      },
+      "layout": {
+        "viewport": {
+          "width": 1920,
+          "height": 1080
+        },
+        "docScrollWidth": 1920,
+        "bodyScrollWidth": 1920,
+        "page": {
+          "left": 5,
+          "right": 1571,
+          "top": 71,
+          "bottom": 1051,
+          "width": 1566,
+          "height": 980,
+          "scrollWidth": 1556,
+          "clientWidth": 1556,
+          "clientHeight": 980,
+          "scrollHeight": 1315
+        },
+        "top": {
+          "left": 29,
+          "right": 1537,
+          "top": 145,
+          "bottom": 715.22,
+          "width": 1508,
+          "height": 570.22,
+          "scrollWidth": 1508,
+          "clientWidth": 1508,
+          "clientHeight": 570,
+          "scrollHeight": 570
+        },
+        "columns": [
+          800.172,
+          695.812
+        ],
+        "video": {
+          "left": 45,
+          "right": 813.17,
+          "top": 230,
+          "bottom": 661.22,
+          "width": 768.17,
+          "height": 431.22,
+          "scrollWidth": 768,
+          "clientWidth": 768,
+          "clientHeight": 431,
+          "scrollHeight": 431
+        },
+        "candidates": {
+          "left": 856.17,
+          "right": 1521.98,
+          "top": 189,
+          "bottom": 259,
+          "width": 665.81,
+          "height": 70,
+          "scrollWidth": 666,
+          "clientWidth": 666,
+          "clientHeight": 70,
+          "scrollHeight": 70
+        },
+        "candidateCount": 2,
+        "track": {
+          "left": 57,
+          "right": 1509,
+          "top": 858.22,
+          "bottom": 956.22,
+          "width": 1452,
+          "height": 98,
+          "scrollWidth": 1450,
+          "clientWidth": 1450,
+          "clientHeight": 96,
+          "scrollHeight": 96
+        },
+        "waveform": {
+          "canvas": {
+            "left": 58,
+            "right": 1508,
+            "top": 859.22,
+            "bottom": 955.22,
+            "width": 1450,
+            "height": 96,
+            "scrollWidth": 1450,
+            "clientWidth": 1450,
+            "clientHeight": 96,
+            "scrollHeight": 96
+          },
+          "track": {
+            "left": 57,
+            "right": 1509,
+            "top": 858.22,
+            "bottom": 956.22,
+            "width": 1452,
+            "height": 98,
+            "scrollWidth": 1450,
+            "clientWidth": 1450,
+            "clientHeight": 96,
+            "scrollHeight": 96
+          },
+          "canvasHeightAttr": 96
+        },
+        "scrollWidths": {
+          "doc": 1920,
+          "body": 1920,
+          "page": 1556,
+          "pageClient": 1556
+        }
+      },
+      "candidate2": {
+        "currentTime": 3,
+        "badgeText": "片段 00:00:03.000 → 00:00:05.500",
+        "previewVisible": true,
+        "previewText": "试看片段"
+      },
+      "preview": {
+        "before": {
+          "currentTime": 3,
+          "paused": true
+        },
+        "during": {
+          "currentTime": 4.354405,
+          "paused": false
+        }
+      }
+    },
+    "external": {
+      "video": {
+        "src": "wb-media://local/?path=C%3A%5CUsers%5Cb1596%5CAppData%5CLocal%5CTemp%5Cwb-b3-run-1oFViG%5Cexternal%5Cb3-local-import%5Csource.mp4",
+        "srcAttr": "wb-media://local?path=C%3A%5CUsers%5Cb1596%5CAppData%5CLocal%5CTemp%5Cwb-b3-run-1oFViG%5Cexternal%5Cb3-local-import%5Csource.mp4",
+        "readyState": 4,
+        "networkState": 1,
+        "videoWidth": 640,
+        "videoHeight": 360,
+        "duration": 6,
+        "paused": true,
+        "error": null
+      },
+      "source_path": "C:\\Users\\b1596\\AppData\\Local\\Temp\\wb-b3-run-1oFViG\\external\\b3-local-import\\source.mp4"
+    },
+    "mediaProbe": {
+      "plain": {
+        "ok": true,
+        "status": 200,
+        "headers": {
+          "accept-ranges": "bytes",
+          "content-range": null,
+          "content-length": "1553792",
+          "content-type": "video/mp4"
+        },
+        "bodyBytes": 1553792
+      },
+      "ranged": {
+        "ok": true,
+        "status": 206,
+        "headers": {
+          "accept-ranges": "bytes",
+          "content-range": "bytes 0-1023/1553792",
+          "content-length": "1024",
+          "content-type": "video/mp4"
+        },
+        "bodyBytes": 1024
+      },
+      "hosts": {
+        "ok": true,
+        "status": 403,
+        "headers": {
+          "accept-ranges": null,
+          "content-range": null,
+          "content-length": null,
+          "content-type": "application/json; charset=utf-8"
+        },
+        "bodyBytes": 73
+      }
+    },
+    "matrix": [
+      {
+        "skin": "studio",
+        "viewport": {
+          "width": 1920,
+          "height": 1080
+        },
+        "subtitle": {
+          "video": {
+            "src": "wb-media://local/?path=C%3A%5CUsers%5Cb1596%5CAppData%5CLocal%5CTemp%5Cwb-b3-run-1oFViG%5Cstorage%5Cmedia%5Cprojects%5Cb3-standard%5Csource.mp4",
+            "srcAttr": "wb-media://local?path=C%3A%5CUsers%5Cb1596%5CAppData%5CLocal%5CTemp%5Cwb-b3-run-1oFViG%5Cstorage%5Cmedia%5Cprojects%5Cb3-standard%5Csource.mp4",
+            "readyState": 4,
+            "networkState": 1,
+            "videoWidth": 640,
+            "videoHeight": 360,
+            "duration": 6,
+            "paused": true,
+            "error": null
+          },
+          "metrics": {
+            "viewport": {
+              "width": 1920,
+              "height": 1080
+            },
+            "docScrollWidth": 1920,
+            "bodyScrollWidth": 1920,
+            "page": {
+              "left": 5,
+              "right": 1571,
+              "top": 71,
+              "bottom": 1051,
+              "width": 1566,
+              "height": 980,
+              "scrollWidth": 1556,
+              "clientWidth": 1556,
+              "clientHeight": 980,
+              "scrollHeight": 1097
+            },
+            "workspace": {
+              "left": 223,
+              "right": 1343,
+              "top": 233,
+              "bottom": 640.88,
+              "width": 1120,
+              "height": 407.88,
+              "scrollWidth": 1120,
+              "clientWidth": 1120,
+              "clientHeight": 408,
+              "scrollHeight": 408
+            },
+            "columns": [
+              465.359,
+              642.641
+            ],
+            "video": {
+              "left": 239,
+              "right": 672.36,
+              "top": 318,
+              "bottom": 560.88,
+              "width": 433.36,
+              "height": 242.88,
+              "scrollWidth": 433,
+              "clientWidth": 433,
+              "clientHeight": 243,
+              "scrollHeight": 243
+            },
+            "overlay": {
+              "rect": {
+                "left": 347.33,
+                "right": 564.02,
+                "top": 480.73,
+                "bottom": 531.73,
+                "width": 216.69,
+                "height": 51,
+                "scrollWidth": 215,
+                "clientWidth": 215,
+                "clientHeight": 49,
+                "scrollHeight": 49
+              },
+              "text": "第一条字幕：开场画面与波形基线"
+            },
+            "table": {
+              "left": 715.36,
+              "right": 1328,
+              "top": 277,
+              "bottom": 413,
+              "width": 612.64,
+              "height": 136,
+              "scrollWidth": 613,
+              "clientWidth": 613,
+              "clientHeight": 136,
+              "scrollHeight": 136
+            },
+            "waveform": {
+              "canvas": {
+                "left": 252,
+                "right": 1314,
+                "top": 784.88,
+                "bottom": 880.88,
+                "width": 1062,
+                "height": 96,
+                "scrollWidth": 1062,
+                "clientWidth": 1062,
+                "clientHeight": 96,
+                "scrollHeight": 96
+              },
+              "track": {
+                "left": 251,
+                "right": 1315,
+                "top": 783.88,
+                "bottom": 881.88,
+                "width": 1064,
+                "height": 98,
+                "scrollWidth": 1062,
+                "clientWidth": 1062,
+                "clientHeight": 96,
+                "scrollHeight": 96
+              },
+              "canvasHeightAttr": 96
+            },
+            "rowCount": 3,
+            "activeRows": [
+              1
+            ],
+            "scrollWidths": {
+              "doc": 1920,
+              "body": 1920,
+              "page": 1556,
+              "pageClient": 1556
+            }
+          }
+        },
+        "clip": {
+          "metrics": {
+            "viewport": {
+              "width": 1920,
+              "height": 1080
+            },
+            "docScrollWidth": 1920,
+            "bodyScrollWidth": 1920,
+            "page": {
+              "left": 5,
+              "right": 1571,
+              "top": 71,
+              "bottom": 1051,
+              "width": 1566,
+              "height": 980,
+              "scrollWidth": 1556,
+              "clientWidth": 1556,
+              "clientHeight": 980,
+              "scrollHeight": 1315
+            },
+            "top": {
+              "left": 29,
+              "right": 1537,
+              "top": 145,
+              "bottom": 715.22,
+              "width": 1508,
+              "height": 570.22,
+              "scrollWidth": 1508,
+              "clientWidth": 1508,
+              "clientHeight": 570,
+              "scrollHeight": 570
+            },
+            "columns": [
+              800.172,
+              695.812
+            ],
+            "video": {
+              "left": 45,
+              "right": 813.17,
+              "top": 230,
+              "bottom": 661.22,
+              "width": 768.17,
+              "height": 431.22,
+              "scrollWidth": 768,
+              "clientWidth": 768,
+              "clientHeight": 431,
+              "scrollHeight": 431
+            },
+            "candidates": {
+              "left": 856.17,
+              "right": 1521.98,
+              "top": 189,
+              "bottom": 259,
+              "width": 665.81,
+              "height": 70,
+              "scrollWidth": 666,
+              "clientWidth": 666,
+              "clientHeight": 70,
+              "scrollHeight": 70
+            },
+            "candidateCount": 2,
+            "track": {
+              "left": 57,
+              "right": 1509,
+              "top": 858.22,
+              "bottom": 956.22,
+              "width": 1452,
+              "height": 98,
+              "scrollWidth": 1450,
+              "clientWidth": 1450,
+              "clientHeight": 96,
+              "scrollHeight": 96
+            },
+            "waveform": {
+              "canvas": {
+                "left": 58,
+                "right": 1508,
+                "top": 859.22,
+                "bottom": 955.22,
+                "width": 1450,
+                "height": 96,
+                "scrollWidth": 1450,
+                "clientWidth": 1450,
+                "clientHeight": 96,
+                "scrollHeight": 96
+              },
+              "track": {
+                "left": 57,
+                "right": 1509,
+                "top": 858.22,
+                "bottom": 956.22,
+                "width": 1452,
+                "height": 98,
+                "scrollWidth": 1450,
+                "clientWidth": 1450,
+                "clientHeight": 96,
+                "scrollHeight": 96
+              },
+              "canvasHeightAttr": 96
+            },
+            "scrollWidths": {
+              "doc": 1920,
+              "body": 1920,
+              "page": 1556,
+              "pageClient": 1556
+            }
+          }
+        }
+      },
+      {
+        "skin": "studio",
+        "viewport": {
+          "width": 1280,
+          "height": 800
+        },
+        "subtitle": {
+          "video": {
+            "src": "wb-media://local/?path=C%3A%5CUsers%5Cb1596%5CAppData%5CLocal%5CTemp%5Cwb-b3-run-1oFViG%5Cstorage%5Cmedia%5Cprojects%5Cb3-standard%5Csource.mp4",
+            "srcAttr": "wb-media://local?path=C%3A%5CUsers%5Cb1596%5CAppData%5CLocal%5CTemp%5Cwb-b3-run-1oFViG%5Cstorage%5Cmedia%5Cprojects%5Cb3-standard%5Csource.mp4",
+            "readyState": 4,
+            "networkState": 1,
+            "videoWidth": 640,
+            "videoHeight": 360,
+            "duration": 6,
+            "paused": true,
+            "error": null
+          },
+          "metrics": {
+            "viewport": {
+              "width": 1280,
+              "height": 800
+            },
+            "docScrollWidth": 1280,
+            "bodyScrollWidth": 1280,
+            "page": {
+              "left": 5,
+              "right": 931,
+              "top": 71,
+              "bottom": 771,
+              "width": 926,
+              "height": 700,
+              "scrollWidth": 916,
+              "clientWidth": 916,
+              "clientHeight": 700,
+              "scrollHeight": 1063
+            },
+            "workspace": {
+              "left": 29,
+              "right": 897,
+              "top": 233,
+              "bottom": 607.34,
+              "width": 868,
+              "height": 374.34,
+              "scrollWidth": 868,
+              "clientWidth": 868,
+              "clientHeight": 374,
+              "scrollHeight": 374
+            },
+            "columns": [
+              359.516,
+              496.484
+            ],
+            "video": {
+              "left": 45,
+              "right": 372.52,
+              "top": 318,
+              "bottom": 501.34,
+              "width": 327.52,
+              "height": 183.34,
+              "scrollWidth": 328,
+              "clientWidth": 328,
+              "clientHeight": 183,
+              "scrollHeight": 183
+            },
+            "overlay": {
+              "rect": {
+                "left": 126.87,
+                "right": 290.63,
+                "top": 428.34,
+                "bottom": 479.34,
+                "width": 163.77,
+                "height": 51,
+                "scrollWidth": 162,
+                "clientWidth": 162,
+                "clientHeight": 49,
+                "scrollHeight": 49
+              },
+              "text": "第一条字幕：开场画面与波形基线"
+            },
+            "table": {
+              "left": 415.52,
+              "right": 882,
+              "top": 277,
+              "bottom": 413,
+              "width": 466.48,
+              "height": 136,
+              "scrollWidth": 466,
+              "clientWidth": 466,
+              "clientHeight": 136,
+              "scrollHeight": 136
+            },
+            "waveform": {
+              "canvas": {
+                "left": 58,
+                "right": 868,
+                "top": 751.34,
+                "bottom": 847.34,
+                "width": 810,
+                "height": 96,
+                "scrollWidth": 810,
+                "clientWidth": 810,
+                "clientHeight": 96,
+                "scrollHeight": 96
+              },
+              "track": {
+                "left": 57,
+                "right": 869,
+                "top": 750.34,
+                "bottom": 848.34,
+                "width": 812,
+                "height": 98,
+                "scrollWidth": 810,
+                "clientWidth": 810,
+                "clientHeight": 96,
+                "scrollHeight": 96
+              },
+              "canvasHeightAttr": 96
+            },
+            "rowCount": 3,
+            "activeRows": [
+              1
+            ],
+            "scrollWidths": {
+              "doc": 1280,
+              "body": 1280,
+              "page": 916,
+              "pageClient": 916
+            }
+          }
+        },
+        "clip": {
+          "metrics": {
+            "viewport": {
+              "width": 1280,
+              "height": 800
+            },
+            "docScrollWidth": 1280,
+            "bodyScrollWidth": 1280,
+            "page": {
+              "left": 5,
+              "right": 931,
+              "top": 71,
+              "bottom": 771,
+              "width": 926,
+              "height": 700,
+              "scrollWidth": 916,
+              "clientWidth": 916,
+              "clientHeight": 700,
+              "scrollHeight": 1184
+            },
+            "top": {
+              "left": 29,
+              "right": 897,
+              "top": 145,
+              "bottom": 584.66,
+              "width": 868,
+              "height": 439.66,
+              "scrollWidth": 868,
+              "clientWidth": 868,
+              "clientHeight": 440,
+              "scrollHeight": 440
+            },
+            "columns": [
+              457.859,
+              398.125
+            ],
+            "video": {
+              "left": 45,
+              "right": 470.86,
+              "top": 230,
+              "bottom": 468.66,
+              "width": 425.86,
+              "height": 238.66,
+              "scrollWidth": 426,
+              "clientWidth": 426,
+              "clientHeight": 239,
+              "scrollHeight": 239
+            },
+            "candidates": {
+              "left": 513.86,
+              "right": 881.98,
+              "top": 189,
+              "bottom": 259,
+              "width": 368.13,
+              "height": 70,
+              "scrollWidth": 368,
+              "clientWidth": 368,
+              "clientHeight": 70,
+              "scrollHeight": 70
+            },
+            "candidateCount": 2,
+            "track": {
+              "left": 57,
+              "right": 869,
+              "top": 727.66,
+              "bottom": 825.66,
+              "width": 812,
+              "height": 98,
+              "scrollWidth": 810,
+              "clientWidth": 810,
+              "clientHeight": 96,
+              "scrollHeight": 96
+            },
+            "waveform": {
+              "canvas": {
+                "left": 58,
+                "right": 868,
+                "top": 728.66,
+                "bottom": 824.66,
+                "width": 810,
+                "height": 96,
+                "scrollWidth": 810,
+                "clientWidth": 810,
+                "clientHeight": 96,
+                "scrollHeight": 96
+              },
+              "track": {
+                "left": 57,
+                "right": 869,
+                "top": 727.66,
+                "bottom": 825.66,
+                "width": 812,
+                "height": 98,
+                "scrollWidth": 810,
+                "clientWidth": 810,
+                "clientHeight": 96,
+                "scrollHeight": 96
+              },
+              "canvasHeightAttr": 96
+            },
+            "scrollWidths": {
+              "doc": 1280,
+              "body": 1280,
+              "page": 916,
+              "pageClient": 916
+            }
+          }
+        }
+      },
+      {
+        "skin": "studio",
+        "viewport": {
+          "width": 1100,
+          "height": 720
+        },
+        "subtitle": {
+          "video": {
+            "src": "wb-media://local/?path=C%3A%5CUsers%5Cb1596%5CAppData%5CLocal%5CTemp%5Cwb-b3-run-1oFViG%5Cstorage%5Cmedia%5Cprojects%5Cb3-standard%5Csource.mp4",
+            "srcAttr": "wb-media://local?path=C%3A%5CUsers%5Cb1596%5CAppData%5CLocal%5CTemp%5Cwb-b3-run-1oFViG%5Cstorage%5Cmedia%5Cprojects%5Cb3-standard%5Csource.mp4",
+            "readyState": 4,
+            "networkState": 1,
+            "videoWidth": 640,
+            "videoHeight": 360,
+            "duration": 6,
+            "paused": true,
+            "error": null
+          },
+          "metrics": {
+            "viewport": {
+              "width": 1100,
+              "height": 720
+            },
+            "docScrollWidth": 1100,
+            "bodyScrollWidth": 1100,
+            "page": {
+              "left": 5,
+              "right": 751,
+              "top": 71,
+              "bottom": 691,
+              "width": 746,
+              "height": 620,
+              "scrollWidth": 736,
+              "clientWidth": 736,
+              "clientHeight": 620,
+              "scrollHeight": 1481
+            },
+            "workspace": {
+              "left": 29,
+              "right": 717,
+              "top": 313,
+              "bottom": 1025.13,
+              "width": 688,
+              "height": 712.13,
+              "scrollWidth": 688,
+              "clientWidth": 688,
+              "clientHeight": 712,
+              "scrollHeight": 712
+            },
+            "columns": [
+              688
+            ],
+            "video": {
+              "left": 45,
+              "right": 701,
+              "top": 398,
+              "bottom": 766.13,
+              "width": 656,
+              "height": 368.13,
+              "scrollWidth": 656,
+              "clientWidth": 656,
+              "clientHeight": 368,
+              "scrollHeight": 368
+            },
+            "overlay": {
+              "rect": {
+                "left": 262.5,
+                "right": 483.5,
+                "top": 690.45,
+                "bottom": 721.95,
+                "width": 221,
+                "height": 31.5,
+                "scrollWidth": 219,
+                "clientWidth": 219,
+                "clientHeight": 30,
+                "scrollHeight": 30
+              },
+              "text": "第一条字幕：开场画面与波形基线"
+            },
+            "table": {
+              "left": 44,
+              "right": 702,
+              "top": 876.13,
+              "bottom": 1012.13,
+              "width": 658,
+              "height": 136,
+              "scrollWidth": 658,
+              "clientWidth": 658,
+              "clientHeight": 136,
+              "scrollHeight": 136
+            },
+            "waveform": {
+              "canvas": {
+                "left": 58,
+                "right": 688,
+                "top": 1169.13,
+                "bottom": 1265.13,
+                "width": 630,
+                "height": 96,
+                "scrollWidth": 630,
+                "clientWidth": 630,
+                "clientHeight": 96,
+                "scrollHeight": 96
+              },
+              "track": {
+                "left": 57,
+                "right": 689,
+                "top": 1168.13,
+                "bottom": 1266.13,
+                "width": 632,
+                "height": 98,
+                "scrollWidth": 630,
+                "clientWidth": 630,
+                "clientHeight": 96,
+                "scrollHeight": 96
+              },
+              "canvasHeightAttr": 96
+            },
+            "rowCount": 3,
+            "activeRows": [
+              1
+            ],
+            "scrollWidths": {
+              "doc": 1100,
+              "body": 1100,
+              "page": 736,
+              "pageClient": 736
+            }
+          }
+        },
+        "clip": {
+          "metrics": {
+            "viewport": {
+              "width": 1100,
+              "height": 720
+            },
+            "docScrollWidth": 1100,
+            "bodyScrollWidth": 1100,
+            "page": {
+              "left": 5,
+              "right": 751,
+              "top": 71,
+              "bottom": 691,
+              "width": 746,
+              "height": 620,
+              "scrollWidth": 736,
+              "clientWidth": 736,
+              "clientHeight": 620,
+              "scrollHeight": 1678
+            },
+            "top": {
+              "left": 29,
+              "right": 717,
+              "top": 175,
+              "bottom": 1060.13,
+              "width": 688,
+              "height": 885.13,
+              "scrollWidth": 688,
+              "clientWidth": 688,
+              "clientHeight": 885,
+              "scrollHeight": 885
+            },
+            "columns": [
+              688
+            ],
+            "video": {
+              "left": 45,
+              "right": 701,
+              "top": 260,
+              "bottom": 628.13,
+              "width": 656,
+              "height": 368.13,
+              "scrollWidth": 656,
+              "clientWidth": 656,
+              "clientHeight": 368,
+              "scrollHeight": 368
+            },
+            "candidates": {
+              "left": 44,
+              "right": 702,
+              "top": 774.13,
+              "bottom": 844.13,
+              "width": 658,
+              "height": 70,
+              "scrollWidth": 658,
+              "clientWidth": 658,
+              "clientHeight": 70,
+              "scrollHeight": 70
+            },
+            "candidateCount": 2,
+            "track": {
+              "left": 57,
+              "right": 689,
+              "top": 1203.13,
+              "bottom": 1301.13,
+              "width": 632,
+              "height": 98,
+              "scrollWidth": 630,
+              "clientWidth": 630,
+              "clientHeight": 96,
+              "scrollHeight": 96
+            },
+            "waveform": {
+              "canvas": {
+                "left": 58,
+                "right": 688,
+                "top": 1204.13,
+                "bottom": 1300.13,
+                "width": 630,
+                "height": 96,
+                "scrollWidth": 630,
+                "clientWidth": 630,
+                "clientHeight": 96,
+                "scrollHeight": 96
+              },
+              "track": {
+                "left": 57,
+                "right": 689,
+                "top": 1203.13,
+                "bottom": 1301.13,
+                "width": 632,
+                "height": 98,
+                "scrollWidth": 630,
+                "clientWidth": 630,
+                "clientHeight": 96,
+                "scrollHeight": 96
+              },
+              "canvasHeightAttr": 96
+            },
+            "scrollWidths": {
+              "doc": 1100,
+              "body": 1100,
+              "page": 736,
+              "pageClient": 736
+            }
+          }
+        }
+      },
+      {
+        "skin": "ark",
+        "viewport": {
+          "width": 1920,
+          "height": 1080
+        },
+        "subtitle": {
+          "video": {
+            "src": "wb-media://local/?path=C%3A%5CUsers%5Cb1596%5CAppData%5CLocal%5CTemp%5Cwb-b3-run-1oFViG%5Cstorage%5Cmedia%5Cprojects%5Cb3-standard%5Csource.mp4",
+            "srcAttr": "wb-media://local?path=C%3A%5CUsers%5Cb1596%5CAppData%5CLocal%5CTemp%5Cwb-b3-run-1oFViG%5Cstorage%5Cmedia%5Cprojects%5Cb3-standard%5Csource.mp4",
+            "readyState": 4,
+            "networkState": 1,
+            "videoWidth": 640,
+            "videoHeight": 360,
+            "duration": 6,
+            "paused": true,
+            "error": null
+          },
+          "metrics": {
+            "viewport": {
+              "width": 1920,
+              "height": 1080
+            },
+            "docScrollWidth": 1920,
+            "bodyScrollWidth": 1920,
+            "page": {
+              "left": 5,
+              "right": 1571,
+              "top": 71,
+              "bottom": 1051,
+              "width": 1566,
+              "height": 980,
+              "scrollWidth": 1556,
+              "clientWidth": 1556,
+              "clientHeight": 980,
+              "scrollHeight": 1097
+            },
+            "workspace": {
+              "left": 223,
+              "right": 1343,
+              "top": 233,
+              "bottom": 640.88,
+              "width": 1120,
+              "height": 407.88,
+              "scrollWidth": 1120,
+              "clientWidth": 1120,
+              "clientHeight": 408,
+              "scrollHeight": 408
+            },
+            "columns": [
+              465.359,
+              642.641
+            ],
+            "video": {
+              "left": 239,
+              "right": 672.36,
+              "top": 318,
+              "bottom": 560.88,
+              "width": 433.36,
+              "height": 242.88,
+              "scrollWidth": 433,
+              "clientWidth": 433,
+              "clientHeight": 243,
+              "scrollHeight": 243
+            },
+            "overlay": {
+              "rect": {
+                "left": 347.33,
+                "right": 564.02,
+                "top": 480.73,
+                "bottom": 531.73,
+                "width": 216.69,
+                "height": 51,
+                "scrollWidth": 215,
+                "clientWidth": 215,
+                "clientHeight": 49,
+                "scrollHeight": 49
+              },
+              "text": "第一条字幕：开场画面与波形基线"
+            },
+            "table": {
+              "left": 715.36,
+              "right": 1328,
+              "top": 277,
+              "bottom": 413,
+              "width": 612.64,
+              "height": 136,
+              "scrollWidth": 613,
+              "clientWidth": 613,
+              "clientHeight": 136,
+              "scrollHeight": 136
+            },
+            "waveform": {
+              "canvas": {
+                "left": 252,
+                "right": 1314,
+                "top": 784.88,
+                "bottom": 880.88,
+                "width": 1062,
+                "height": 96,
+                "scrollWidth": 1062,
+                "clientWidth": 1062,
+                "clientHeight": 96,
+                "scrollHeight": 96
+              },
+              "track": {
+                "left": 251,
+                "right": 1315,
+                "top": 783.88,
+                "bottom": 881.88,
+                "width": 1064,
+                "height": 98,
+                "scrollWidth": 1062,
+                "clientWidth": 1062,
+                "clientHeight": 96,
+                "scrollHeight": 96
+              },
+              "canvasHeightAttr": 96
+            },
+            "rowCount": 3,
+            "activeRows": [
+              1
+            ],
+            "scrollWidths": {
+              "doc": 1920,
+              "body": 1920,
+              "page": 1556,
+              "pageClient": 1556
+            }
+          }
+        },
+        "clip": {
+          "metrics": {
+            "viewport": {
+              "width": 1920,
+              "height": 1080
+            },
+            "docScrollWidth": 1920,
+            "bodyScrollWidth": 1920,
+            "page": {
+              "left": 5,
+              "right": 1571,
+              "top": 71,
+              "bottom": 1051,
+              "width": 1566,
+              "height": 980,
+              "scrollWidth": 1556,
+              "clientWidth": 1556,
+              "clientHeight": 980,
+              "scrollHeight": 1315
+            },
+            "top": {
+              "left": 29,
+              "right": 1537,
+              "top": 145,
+              "bottom": 715.22,
+              "width": 1508,
+              "height": 570.22,
+              "scrollWidth": 1508,
+              "clientWidth": 1508,
+              "clientHeight": 570,
+              "scrollHeight": 570
+            },
+            "columns": [
+              800.172,
+              695.812
+            ],
+            "video": {
+              "left": 45,
+              "right": 813.17,
+              "top": 230,
+              "bottom": 661.22,
+              "width": 768.17,
+              "height": 431.22,
+              "scrollWidth": 768,
+              "clientWidth": 768,
+              "clientHeight": 431,
+              "scrollHeight": 431
+            },
+            "candidates": {
+              "left": 856.17,
+              "right": 1521.98,
+              "top": 189,
+              "bottom": 259,
+              "width": 665.81,
+              "height": 70,
+              "scrollWidth": 666,
+              "clientWidth": 666,
+              "clientHeight": 70,
+              "scrollHeight": 70
+            },
+            "candidateCount": 2,
+            "track": {
+              "left": 57,
+              "right": 1509,
+              "top": 858.22,
+              "bottom": 956.22,
+              "width": 1452,
+              "height": 98,
+              "scrollWidth": 1450,
+              "clientWidth": 1450,
+              "clientHeight": 96,
+              "scrollHeight": 96
+            },
+            "waveform": {
+              "canvas": {
+                "left": 58,
+                "right": 1508,
+                "top": 859.22,
+                "bottom": 955.22,
+                "width": 1450,
+                "height": 96,
+                "scrollWidth": 1450,
+                "clientWidth": 1450,
+                "clientHeight": 96,
+                "scrollHeight": 96
+              },
+              "track": {
+                "left": 57,
+                "right": 1509,
+                "top": 858.22,
+                "bottom": 956.22,
+                "width": 1452,
+                "height": 98,
+                "scrollWidth": 1450,
+                "clientWidth": 1450,
+                "clientHeight": 96,
+                "scrollHeight": 96
+              },
+              "canvasHeightAttr": 96
+            },
+            "scrollWidths": {
+              "doc": 1920,
+              "body": 1920,
+              "page": 1556,
+              "pageClient": 1556
+            }
+          }
+        }
+      },
+      {
+        "skin": "ark",
+        "viewport": {
+          "width": 1280,
+          "height": 800
+        },
+        "subtitle": {
+          "video": {
+            "src": "wb-media://local/?path=C%3A%5CUsers%5Cb1596%5CAppData%5CLocal%5CTemp%5Cwb-b3-run-1oFViG%5Cstorage%5Cmedia%5Cprojects%5Cb3-standard%5Csource.mp4",
+            "srcAttr": "wb-media://local?path=C%3A%5CUsers%5Cb1596%5CAppData%5CLocal%5CTemp%5Cwb-b3-run-1oFViG%5Cstorage%5Cmedia%5Cprojects%5Cb3-standard%5Csource.mp4",
+            "readyState": 4,
+            "networkState": 1,
+            "videoWidth": 640,
+            "videoHeight": 360,
+            "duration": 6,
+            "paused": true,
+            "error": null
+          },
+          "metrics": {
+            "viewport": {
+              "width": 1280,
+              "height": 800
+            },
+            "docScrollWidth": 1280,
+            "bodyScrollWidth": 1280,
+            "page": {
+              "left": 5,
+              "right": 931,
+              "top": 71,
+              "bottom": 771,
+              "width": 926,
+              "height": 700,
+              "scrollWidth": 916,
+              "clientWidth": 916,
+              "clientHeight": 700,
+              "scrollHeight": 1063
+            },
+            "workspace": {
+              "left": 29,
+              "right": 897,
+              "top": 233,
+              "bottom": 607.34,
+              "width": 868,
+              "height": 374.34,
+              "scrollWidth": 868,
+              "clientWidth": 868,
+              "clientHeight": 374,
+              "scrollHeight": 374
+            },
+            "columns": [
+              359.516,
+              496.484
+            ],
+            "video": {
+              "left": 45,
+              "right": 372.52,
+              "top": 318,
+              "bottom": 501.34,
+              "width": 327.52,
+              "height": 183.34,
+              "scrollWidth": 328,
+              "clientWidth": 328,
+              "clientHeight": 183,
+              "scrollHeight": 183
+            },
+            "overlay": {
+              "rect": {
+                "left": 126.87,
+                "right": 290.63,
+                "top": 428.34,
+                "bottom": 479.34,
+                "width": 163.77,
+                "height": 51,
+                "scrollWidth": 162,
+                "clientWidth": 162,
+                "clientHeight": 49,
+                "scrollHeight": 49
+              },
+              "text": "第一条字幕：开场画面与波形基线"
+            },
+            "table": {
+              "left": 415.52,
+              "right": 882,
+              "top": 277,
+              "bottom": 413,
+              "width": 466.48,
+              "height": 136,
+              "scrollWidth": 466,
+              "clientWidth": 466,
+              "clientHeight": 136,
+              "scrollHeight": 136
+            },
+            "waveform": {
+              "canvas": {
+                "left": 58,
+                "right": 868,
+                "top": 751.34,
+                "bottom": 847.34,
+                "width": 810,
+                "height": 96,
+                "scrollWidth": 810,
+                "clientWidth": 810,
+                "clientHeight": 96,
+                "scrollHeight": 96
+              },
+              "track": {
+                "left": 57,
+                "right": 869,
+                "top": 750.34,
+                "bottom": 848.34,
+                "width": 812,
+                "height": 98,
+                "scrollWidth": 810,
+                "clientWidth": 810,
+                "clientHeight": 96,
+                "scrollHeight": 96
+              },
+              "canvasHeightAttr": 96
+            },
+            "rowCount": 3,
+            "activeRows": [
+              1
+            ],
+            "scrollWidths": {
+              "doc": 1280,
+              "body": 1280,
+              "page": 916,
+              "pageClient": 916
+            }
+          }
+        },
+        "clip": {
+          "metrics": {
+            "viewport": {
+              "width": 1280,
+              "height": 800
+            },
+            "docScrollWidth": 1280,
+            "bodyScrollWidth": 1280,
+            "page": {
+              "left": 5,
+              "right": 931,
+              "top": 71,
+              "bottom": 771,
+              "width": 926,
+              "height": 700,
+              "scrollWidth": 916,
+              "clientWidth": 916,
+              "clientHeight": 700,
+              "scrollHeight": 1184
+            },
+            "top": {
+              "left": 29,
+              "right": 897,
+              "top": 145,
+              "bottom": 584.66,
+              "width": 868,
+              "height": 439.66,
+              "scrollWidth": 868,
+              "clientWidth": 868,
+              "clientHeight": 440,
+              "scrollHeight": 440
+            },
+            "columns": [
+              457.859,
+              398.125
+            ],
+            "video": {
+              "left": 45,
+              "right": 470.86,
+              "top": 230,
+              "bottom": 468.66,
+              "width": 425.86,
+              "height": 238.66,
+              "scrollWidth": 426,
+              "clientWidth": 426,
+              "clientHeight": 239,
+              "scrollHeight": 239
+            },
+            "candidates": {
+              "left": 513.86,
+              "right": 881.98,
+              "top": 189,
+              "bottom": 259,
+              "width": 368.13,
+              "height": 70,
+              "scrollWidth": 368,
+              "clientWidth": 368,
+              "clientHeight": 70,
+              "scrollHeight": 70
+            },
+            "candidateCount": 2,
+            "track": {
+              "left": 57,
+              "right": 869,
+              "top": 727.66,
+              "bottom": 825.66,
+              "width": 812,
+              "height": 98,
+              "scrollWidth": 810,
+              "clientWidth": 810,
+              "clientHeight": 96,
+              "scrollHeight": 96
+            },
+            "waveform": {
+              "canvas": {
+                "left": 58,
+                "right": 868,
+                "top": 728.66,
+                "bottom": 824.66,
+                "width": 810,
+                "height": 96,
+                "scrollWidth": 810,
+                "clientWidth": 810,
+                "clientHeight": 96,
+                "scrollHeight": 96
+              },
+              "track": {
+                "left": 57,
+                "right": 869,
+                "top": 727.66,
+                "bottom": 825.66,
+                "width": 812,
+                "height": 98,
+                "scrollWidth": 810,
+                "clientWidth": 810,
+                "clientHeight": 96,
+                "scrollHeight": 96
+              },
+              "canvasHeightAttr": 96
+            },
+            "scrollWidths": {
+              "doc": 1280,
+              "body": 1280,
+              "page": 916,
+              "pageClient": 916
+            }
+          }
+        }
+      },
+      {
+        "skin": "ark",
+        "viewport": {
+          "width": 1100,
+          "height": 720
+        },
+        "subtitle": {
+          "video": {
+            "src": "wb-media://local/?path=C%3A%5CUsers%5Cb1596%5CAppData%5CLocal%5CTemp%5Cwb-b3-run-1oFViG%5Cstorage%5Cmedia%5Cprojects%5Cb3-standard%5Csource.mp4",
+            "srcAttr": "wb-media://local?path=C%3A%5CUsers%5Cb1596%5CAppData%5CLocal%5CTemp%5Cwb-b3-run-1oFViG%5Cstorage%5Cmedia%5Cprojects%5Cb3-standard%5Csource.mp4",
+            "readyState": 4,
+            "networkState": 1,
+            "videoWidth": 640,
+            "videoHeight": 360,
+            "duration": 6,
+            "paused": true,
+            "error": null
+          },
+          "metrics": {
+            "viewport": {
+              "width": 1100,
+              "height": 720
+            },
+            "docScrollWidth": 1100,
+            "bodyScrollWidth": 1100,
+            "page": {
+              "left": 5,
+              "right": 751,
+              "top": 71,
+              "bottom": 691,
+              "width": 746,
+              "height": 620,
+              "scrollWidth": 736,
+              "clientWidth": 736,
+              "clientHeight": 620,
+              "scrollHeight": 1481
+            },
+            "workspace": {
+              "left": 29,
+              "right": 717,
+              "top": 313,
+              "bottom": 1025.13,
+              "width": 688,
+              "height": 712.13,
+              "scrollWidth": 688,
+              "clientWidth": 688,
+              "clientHeight": 712,
+              "scrollHeight": 712
+            },
+            "columns": [
+              688
+            ],
+            "video": {
+              "left": 45,
+              "right": 701,
+              "top": 398,
+              "bottom": 766.13,
+              "width": 656,
+              "height": 368.13,
+              "scrollWidth": 656,
+              "clientWidth": 656,
+              "clientHeight": 368,
+              "scrollHeight": 368
+            },
+            "overlay": {
+              "rect": {
+                "left": 262.5,
+                "right": 483.5,
+                "top": 690.45,
+                "bottom": 721.95,
+                "width": 221,
+                "height": 31.5,
+                "scrollWidth": 219,
+                "clientWidth": 219,
+                "clientHeight": 30,
+                "scrollHeight": 30
+              },
+              "text": "第一条字幕：开场画面与波形基线"
+            },
+            "table": {
+              "left": 44,
+              "right": 702,
+              "top": 876.13,
+              "bottom": 1012.13,
+              "width": 658,
+              "height": 136,
+              "scrollWidth": 658,
+              "clientWidth": 658,
+              "clientHeight": 136,
+              "scrollHeight": 136
+            },
+            "waveform": {
+              "canvas": {
+                "left": 58,
+                "right": 688,
+                "top": 1169.13,
+                "bottom": 1265.13,
+                "width": 630,
+                "height": 96,
+                "scrollWidth": 630,
+                "clientWidth": 630,
+                "clientHeight": 96,
+                "scrollHeight": 96
+              },
+              "track": {
+                "left": 57,
+                "right": 689,
+                "top": 1168.13,
+                "bottom": 1266.13,
+                "width": 632,
+                "height": 98,
+                "scrollWidth": 630,
+                "clientWidth": 630,
+                "clientHeight": 96,
+                "scrollHeight": 96
+              },
+              "canvasHeightAttr": 96
+            },
+            "rowCount": 3,
+            "activeRows": [
+              1
+            ],
+            "scrollWidths": {
+              "doc": 1100,
+              "body": 1100,
+              "page": 736,
+              "pageClient": 736
+            }
+          }
+        },
+        "clip": {
+          "metrics": {
+            "viewport": {
+              "width": 1100,
+              "height": 720
+            },
+            "docScrollWidth": 1100,
+            "bodyScrollWidth": 1100,
+            "page": {
+              "left": 5,
+              "right": 751,
+              "top": 71,
+              "bottom": 691,
+              "width": 746,
+              "height": 620,
+              "scrollWidth": 736,
+              "clientWidth": 736,
+              "clientHeight": 620,
+              "scrollHeight": 1678
+            },
+            "top": {
+              "left": 29,
+              "right": 717,
+              "top": 175,
+              "bottom": 1060.13,
+              "width": 688,
+              "height": 885.13,
+              "scrollWidth": 688,
+              "clientWidth": 688,
+              "clientHeight": 885,
+              "scrollHeight": 885
+            },
+            "columns": [
+              688
+            ],
+            "video": {
+              "left": 45,
+              "right": 701,
+              "top": 260,
+              "bottom": 628.13,
+              "width": 656,
+              "height": 368.13,
+              "scrollWidth": 656,
+              "clientWidth": 656,
+              "clientHeight": 368,
+              "scrollHeight": 368
+            },
+            "candidates": {
+              "left": 44,
+              "right": 702,
+              "top": 774.13,
+              "bottom": 844.13,
+              "width": 658,
+              "height": 70,
+              "scrollWidth": 658,
+              "clientWidth": 658,
+              "clientHeight": 70,
+              "scrollHeight": 70
+            },
+            "candidateCount": 2,
+            "track": {
+              "left": 57,
+              "right": 689,
+              "top": 1203.13,
+              "bottom": 1301.13,
+              "width": 632,
+              "height": 98,
+              "scrollWidth": 630,
+              "clientWidth": 630,
+              "clientHeight": 96,
+              "scrollHeight": 96
+            },
+            "waveform": {
+              "canvas": {
+                "left": 58,
+                "right": 688,
+                "top": 1204.13,
+                "bottom": 1300.13,
+                "width": 630,
+                "height": 96,
+                "scrollWidth": 630,
+                "clientWidth": 630,
+                "clientHeight": 96,
+                "scrollHeight": 96
+              },
+              "track": {
+                "left": 57,
+                "right": 689,
+                "top": 1203.13,
+                "bottom": 1301.13,
+                "width": 632,
+                "height": 98,
+                "scrollWidth": 630,
+                "clientWidth": 630,
+                "clientHeight": 96,
+                "scrollHeight": 96
+              },
+              "canvasHeightAttr": 96
+            },
+            "scrollWidths": {
+              "doc": 1100,
+              "body": 1100,
+              "page": 736,
+              "pageClient": 736
+            }
+          }
+        }
+      },
+      {
+        "skin": "exhibition",
+        "viewport": {
+          "width": 1920,
+          "height": 1080
+        },
+        "subtitle": {
+          "video": {
+            "src": "wb-media://local/?path=C%3A%5CUsers%5Cb1596%5CAppData%5CLocal%5CTemp%5Cwb-b3-run-1oFViG%5Cstorage%5Cmedia%5Cprojects%5Cb3-standard%5Csource.mp4",
+            "srcAttr": "wb-media://local?path=C%3A%5CUsers%5Cb1596%5CAppData%5CLocal%5CTemp%5Cwb-b3-run-1oFViG%5Cstorage%5Cmedia%5Cprojects%5Cb3-standard%5Csource.mp4",
+            "readyState": 4,
+            "networkState": 1,
+            "videoWidth": 640,
+            "videoHeight": 360,
+            "duration": 6,
+            "paused": true,
+            "error": null
+          },
+          "metrics": {
+            "viewport": {
+              "width": 1920,
+              "height": 1080
+            },
+            "docScrollWidth": 1920,
+            "bodyScrollWidth": 1920,
+            "page": {
+              "left": 5,
+              "right": 1571,
+              "top": 71,
+              "bottom": 1051,
+              "width": 1566,
+              "height": 980,
+              "scrollWidth": 1556,
+              "clientWidth": 1556,
+              "clientHeight": 980,
+              "scrollHeight": 1097
+            },
+            "workspace": {
+              "left": 223,
+              "right": 1343,
+              "top": 233,
+              "bottom": 640.88,
+              "width": 1120,
+              "height": 407.88,
+              "scrollWidth": 1120,
+              "clientWidth": 1120,
+              "clientHeight": 408,
+              "scrollHeight": 408
+            },
+            "columns": [
+              465.359,
+              642.641
+            ],
+            "video": {
+              "left": 239,
+              "right": 672.36,
+              "top": 318,
+              "bottom": 560.88,
+              "width": 433.36,
+              "height": 242.88,
+              "scrollWidth": 433,
+              "clientWidth": 433,
+              "clientHeight": 243,
+              "scrollHeight": 243
+            },
+            "overlay": {
+              "rect": {
+                "left": 347.33,
+                "right": 564.02,
+                "top": 480.73,
+                "bottom": 531.73,
+                "width": 216.69,
+                "height": 51,
+                "scrollWidth": 215,
+                "clientWidth": 215,
+                "clientHeight": 49,
+                "scrollHeight": 49
+              },
+              "text": "第一条字幕：开场画面与波形基线"
+            },
+            "table": {
+              "left": 715.36,
+              "right": 1328,
+              "top": 277,
+              "bottom": 413,
+              "width": 612.64,
+              "height": 136,
+              "scrollWidth": 613,
+              "clientWidth": 613,
+              "clientHeight": 136,
+              "scrollHeight": 136
+            },
+            "waveform": {
+              "canvas": {
+                "left": 252,
+                "right": 1314,
+                "top": 784.88,
+                "bottom": 880.88,
+                "width": 1062,
+                "height": 96,
+                "scrollWidth": 1062,
+                "clientWidth": 1062,
+                "clientHeight": 96,
+                "scrollHeight": 96
+              },
+              "track": {
+                "left": 251,
+                "right": 1315,
+                "top": 783.88,
+                "bottom": 881.88,
+                "width": 1064,
+                "height": 98,
+                "scrollWidth": 1062,
+                "clientWidth": 1062,
+                "clientHeight": 96,
+                "scrollHeight": 96
+              },
+              "canvasHeightAttr": 96
+            },
+            "rowCount": 3,
+            "activeRows": [
+              1
+            ],
+            "scrollWidths": {
+              "doc": 1920,
+              "body": 1920,
+              "page": 1556,
+              "pageClient": 1556
+            }
+          }
+        },
+        "clip": {
+          "metrics": {
+            "viewport": {
+              "width": 1920,
+              "height": 1080
+            },
+            "docScrollWidth": 1920,
+            "bodyScrollWidth": 1920,
+            "page": {
+              "left": 5,
+              "right": 1571,
+              "top": 71,
+              "bottom": 1051,
+              "width": 1566,
+              "height": 980,
+              "scrollWidth": 1556,
+              "clientWidth": 1556,
+              "clientHeight": 980,
+              "scrollHeight": 1315
+            },
+            "top": {
+              "left": 29,
+              "right": 1537,
+              "top": 145,
+              "bottom": 715.22,
+              "width": 1508,
+              "height": 570.22,
+              "scrollWidth": 1508,
+              "clientWidth": 1508,
+              "clientHeight": 570,
+              "scrollHeight": 570
+            },
+            "columns": [
+              800.172,
+              695.812
+            ],
+            "video": {
+              "left": 45,
+              "right": 813.17,
+              "top": 230,
+              "bottom": 661.22,
+              "width": 768.17,
+              "height": 431.22,
+              "scrollWidth": 768,
+              "clientWidth": 768,
+              "clientHeight": 431,
+              "scrollHeight": 431
+            },
+            "candidates": {
+              "left": 856.17,
+              "right": 1521.98,
+              "top": 189,
+              "bottom": 259,
+              "width": 665.81,
+              "height": 70,
+              "scrollWidth": 666,
+              "clientWidth": 666,
+              "clientHeight": 70,
+              "scrollHeight": 70
+            },
+            "candidateCount": 2,
+            "track": {
+              "left": 57,
+              "right": 1509,
+              "top": 858.22,
+              "bottom": 956.22,
+              "width": 1452,
+              "height": 98,
+              "scrollWidth": 1450,
+              "clientWidth": 1450,
+              "clientHeight": 96,
+              "scrollHeight": 96
+            },
+            "waveform": {
+              "canvas": {
+                "left": 58,
+                "right": 1508,
+                "top": 859.22,
+                "bottom": 955.22,
+                "width": 1450,
+                "height": 96,
+                "scrollWidth": 1450,
+                "clientWidth": 1450,
+                "clientHeight": 96,
+                "scrollHeight": 96
+              },
+              "track": {
+                "left": 57,
+                "right": 1509,
+                "top": 858.22,
+                "bottom": 956.22,
+                "width": 1452,
+                "height": 98,
+                "scrollWidth": 1450,
+                "clientWidth": 1450,
+                "clientHeight": 96,
+                "scrollHeight": 96
+              },
+              "canvasHeightAttr": 96
+            },
+            "scrollWidths": {
+              "doc": 1920,
+              "body": 1920,
+              "page": 1556,
+              "pageClient": 1556
+            }
+          }
+        }
+      },
+      {
+        "skin": "exhibition",
+        "viewport": {
+          "width": 1280,
+          "height": 800
+        },
+        "subtitle": {
+          "video": {
+            "src": "wb-media://local/?path=C%3A%5CUsers%5Cb1596%5CAppData%5CLocal%5CTemp%5Cwb-b3-run-1oFViG%5Cstorage%5Cmedia%5Cprojects%5Cb3-standard%5Csource.mp4",
+            "srcAttr": "wb-media://local?path=C%3A%5CUsers%5Cb1596%5CAppData%5CLocal%5CTemp%5Cwb-b3-run-1oFViG%5Cstorage%5Cmedia%5Cprojects%5Cb3-standard%5Csource.mp4",
+            "readyState": 4,
+            "networkState": 1,
+            "videoWidth": 640,
+            "videoHeight": 360,
+            "duration": 6,
+            "paused": true,
+            "error": null
+          },
+          "metrics": {
+            "viewport": {
+              "width": 1280,
+              "height": 800
+            },
+            "docScrollWidth": 1280,
+            "bodyScrollWidth": 1280,
+            "page": {
+              "left": 5,
+              "right": 931,
+              "top": 71,
+              "bottom": 771,
+              "width": 926,
+              "height": 700,
+              "scrollWidth": 916,
+              "clientWidth": 916,
+              "clientHeight": 700,
+              "scrollHeight": 1063
+            },
+            "workspace": {
+              "left": 29,
+              "right": 897,
+              "top": 233,
+              "bottom": 607.34,
+              "width": 868,
+              "height": 374.34,
+              "scrollWidth": 868,
+              "clientWidth": 868,
+              "clientHeight": 374,
+              "scrollHeight": 374
+            },
+            "columns": [
+              359.516,
+              496.484
+            ],
+            "video": {
+              "left": 45,
+              "right": 372.52,
+              "top": 318,
+              "bottom": 501.34,
+              "width": 327.52,
+              "height": 183.34,
+              "scrollWidth": 328,
+              "clientWidth": 328,
+              "clientHeight": 183,
+              "scrollHeight": 183
+            },
+            "overlay": {
+              "rect": {
+                "left": 126.87,
+                "right": 290.63,
+                "top": 428.34,
+                "bottom": 479.34,
+                "width": 163.77,
+                "height": 51,
+                "scrollWidth": 162,
+                "clientWidth": 162,
+                "clientHeight": 49,
+                "scrollHeight": 49
+              },
+              "text": "第一条字幕：开场画面与波形基线"
+            },
+            "table": {
+              "left": 415.52,
+              "right": 882,
+              "top": 277,
+              "bottom": 413,
+              "width": 466.48,
+              "height": 136,
+              "scrollWidth": 466,
+              "clientWidth": 466,
+              "clientHeight": 136,
+              "scrollHeight": 136
+            },
+            "waveform": {
+              "canvas": {
+                "left": 58,
+                "right": 868,
+                "top": 751.34,
+                "bottom": 847.34,
+                "width": 810,
+                "height": 96,
+                "scrollWidth": 810,
+                "clientWidth": 810,
+                "clientHeight": 96,
+                "scrollHeight": 96
+              },
+              "track": {
+                "left": 57,
+                "right": 869,
+                "top": 750.34,
+                "bottom": 848.34,
+                "width": 812,
+                "height": 98,
+                "scrollWidth": 810,
+                "clientWidth": 810,
+                "clientHeight": 96,
+                "scrollHeight": 96
+              },
+              "canvasHeightAttr": 96
+            },
+            "rowCount": 3,
+            "activeRows": [
+              1
+            ],
+            "scrollWidths": {
+              "doc": 1280,
+              "body": 1280,
+              "page": 916,
+              "pageClient": 916
+            }
+          }
+        },
+        "clip": {
+          "metrics": {
+            "viewport": {
+              "width": 1280,
+              "height": 800
+            },
+            "docScrollWidth": 1280,
+            "bodyScrollWidth": 1280,
+            "page": {
+              "left": 5,
+              "right": 931,
+              "top": 71,
+              "bottom": 771,
+              "width": 926,
+              "height": 700,
+              "scrollWidth": 916,
+              "clientWidth": 916,
+              "clientHeight": 700,
+              "scrollHeight": 1184
+            },
+            "top": {
+              "left": 29,
+              "right": 897,
+              "top": 145,
+              "bottom": 584.66,
+              "width": 868,
+              "height": 439.66,
+              "scrollWidth": 868,
+              "clientWidth": 868,
+              "clientHeight": 440,
+              "scrollHeight": 440
+            },
+            "columns": [
+              457.859,
+              398.125
+            ],
+            "video": {
+              "left": 45,
+              "right": 470.86,
+              "top": 230,
+              "bottom": 468.66,
+              "width": 425.86,
+              "height": 238.66,
+              "scrollWidth": 426,
+              "clientWidth": 426,
+              "clientHeight": 239,
+              "scrollHeight": 239
+            },
+            "candidates": {
+              "left": 513.86,
+              "right": 881.98,
+              "top": 189,
+              "bottom": 259,
+              "width": 368.13,
+              "height": 70,
+              "scrollWidth": 368,
+              "clientWidth": 368,
+              "clientHeight": 70,
+              "scrollHeight": 70
+            },
+            "candidateCount": 2,
+            "track": {
+              "left": 57,
+              "right": 869,
+              "top": 727.66,
+              "bottom": 825.66,
+              "width": 812,
+              "height": 98,
+              "scrollWidth": 810,
+              "clientWidth": 810,
+              "clientHeight": 96,
+              "scrollHeight": 96
+            },
+            "waveform": {
+              "canvas": {
+                "left": 58,
+                "right": 868,
+                "top": 728.66,
+                "bottom": 824.66,
+                "width": 810,
+                "height": 96,
+                "scrollWidth": 810,
+                "clientWidth": 810,
+                "clientHeight": 96,
+                "scrollHeight": 96
+              },
+              "track": {
+                "left": 57,
+                "right": 869,
+                "top": 727.66,
+                "bottom": 825.66,
+                "width": 812,
+                "height": 98,
+                "scrollWidth": 810,
+                "clientWidth": 810,
+                "clientHeight": 96,
+                "scrollHeight": 96
+              },
+              "canvasHeightAttr": 96
+            },
+            "scrollWidths": {
+              "doc": 1280,
+              "body": 1280,
+              "page": 916,
+              "pageClient": 916
+            }
+          }
+        }
+      },
+      {
+        "skin": "exhibition",
+        "viewport": {
+          "width": 1100,
+          "height": 720
+        },
+        "subtitle": {
+          "video": {
+            "src": "wb-media://local/?path=C%3A%5CUsers%5Cb1596%5CAppData%5CLocal%5CTemp%5Cwb-b3-run-1oFViG%5Cstorage%5Cmedia%5Cprojects%5Cb3-standard%5Csource.mp4",
+            "srcAttr": "wb-media://local?path=C%3A%5CUsers%5Cb1596%5CAppData%5CLocal%5CTemp%5Cwb-b3-run-1oFViG%5Cstorage%5Cmedia%5Cprojects%5Cb3-standard%5Csource.mp4",
+            "readyState": 4,
+            "networkState": 1,
+            "videoWidth": 640,
+            "videoHeight": 360,
+            "duration": 6,
+            "paused": true,
+            "error": null
+          },
+          "metrics": {
+            "viewport": {
+              "width": 1100,
+              "height": 720
+            },
+            "docScrollWidth": 1100,
+            "bodyScrollWidth": 1100,
+            "page": {
+              "left": 5,
+              "right": 751,
+              "top": 71,
+              "bottom": 691,
+              "width": 746,
+              "height": 620,
+              "scrollWidth": 736,
+              "clientWidth": 736,
+              "clientHeight": 620,
+              "scrollHeight": 1481
+            },
+            "workspace": {
+              "left": 29,
+              "right": 717,
+              "top": 313,
+              "bottom": 1025.13,
+              "width": 688,
+              "height": 712.13,
+              "scrollWidth": 688,
+              "clientWidth": 688,
+              "clientHeight": 712,
+              "scrollHeight": 712
+            },
+            "columns": [
+              688
+            ],
+            "video": {
+              "left": 45,
+              "right": 701,
+              "top": 398,
+              "bottom": 766.13,
+              "width": 656,
+              "height": 368.13,
+              "scrollWidth": 656,
+              "clientWidth": 656,
+              "clientHeight": 368,
+              "scrollHeight": 368
+            },
+            "overlay": {
+              "rect": {
+                "left": 262.5,
+                "right": 483.5,
+                "top": 690.45,
+                "bottom": 721.95,
+                "width": 221,
+                "height": 31.5,
+                "scrollWidth": 219,
+                "clientWidth": 219,
+                "clientHeight": 30,
+                "scrollHeight": 30
+              },
+              "text": "第一条字幕：开场画面与波形基线"
+            },
+            "table": {
+              "left": 44,
+              "right": 702,
+              "top": 876.13,
+              "bottom": 1012.13,
+              "width": 658,
+              "height": 136,
+              "scrollWidth": 658,
+              "clientWidth": 658,
+              "clientHeight": 136,
+              "scrollHeight": 136
+            },
+            "waveform": {
+              "canvas": {
+                "left": 58,
+                "right": 688,
+                "top": 1169.13,
+                "bottom": 1265.13,
+                "width": 630,
+                "height": 96,
+                "scrollWidth": 630,
+                "clientWidth": 630,
+                "clientHeight": 96,
+                "scrollHeight": 96
+              },
+              "track": {
+                "left": 57,
+                "right": 689,
+                "top": 1168.13,
+                "bottom": 1266.13,
+                "width": 632,
+                "height": 98,
+                "scrollWidth": 630,
+                "clientWidth": 630,
+                "clientHeight": 96,
+                "scrollHeight": 96
+              },
+              "canvasHeightAttr": 96
+            },
+            "rowCount": 3,
+            "activeRows": [
+              1
+            ],
+            "scrollWidths": {
+              "doc": 1100,
+              "body": 1100,
+              "page": 736,
+              "pageClient": 736
+            }
+          }
+        },
+        "clip": {
+          "metrics": {
+            "viewport": {
+              "width": 1100,
+              "height": 720
+            },
+            "docScrollWidth": 1100,
+            "bodyScrollWidth": 1100,
+            "page": {
+              "left": 5,
+              "right": 751,
+              "top": 71,
+              "bottom": 691,
+              "width": 746,
+              "height": 620,
+              "scrollWidth": 736,
+              "clientWidth": 736,
+              "clientHeight": 620,
+              "scrollHeight": 1678
+            },
+            "top": {
+              "left": 29,
+              "right": 717,
+              "top": 175,
+              "bottom": 1060.13,
+              "width": 688,
+              "height": 885.13,
+              "scrollWidth": 688,
+              "clientWidth": 688,
+              "clientHeight": 885,
+              "scrollHeight": 885
+            },
+            "columns": [
+              688
+            ],
+            "video": {
+              "left": 45,
+              "right": 701,
+              "top": 260,
+              "bottom": 628.13,
+              "width": 656,
+              "height": 368.13,
+              "scrollWidth": 656,
+              "clientWidth": 656,
+              "clientHeight": 368,
+              "scrollHeight": 368
+            },
+            "candidates": {
+              "left": 44,
+              "right": 702,
+              "top": 774.13,
+              "bottom": 844.13,
+              "width": 658,
+              "height": 70,
+              "scrollWidth": 658,
+              "clientWidth": 658,
+              "clientHeight": 70,
+              "scrollHeight": 70
+            },
+            "candidateCount": 2,
+            "track": {
+              "left": 57,
+              "right": 689,
+              "top": 1203.13,
+              "bottom": 1301.13,
+              "width": 632,
+              "height": 98,
+              "scrollWidth": 630,
+              "clientWidth": 630,
+              "clientHeight": 96,
+              "scrollHeight": 96
+            },
+            "waveform": {
+              "canvas": {
+                "left": 58,
+                "right": 688,
+                "top": 1204.13,
+                "bottom": 1300.13,
+                "width": 630,
+                "height": 96,
+                "scrollWidth": 630,
+                "clientWidth": 630,
+                "clientHeight": 96,
+                "scrollHeight": 96
+              },
+              "track": {
+                "left": 57,
+                "right": 689,
+                "top": 1203.13,
+                "bottom": 1301.13,
+                "width": 632,
+                "height": 98,
+                "scrollWidth": 630,
+                "clientWidth": 630,
+                "clientHeight": 96,
+                "scrollHeight": 96
+              },
+              "canvasHeightAttr": 96
+            },
+            "scrollWidths": {
+              "doc": 1100,
+              "body": 1100,
+              "page": 736,
+              "pageClient": 736
+            }
+          }
+        }
+      }
+    ],
+    "isolated": {
+      "dir": "C:\\Users\\b1596\\AppData\\Local\\Temp\\wb-b3-run-1oFViG",
+      "config": "C:\\Users\\b1596\\AppData\\Local\\Temp\\wb-b3-run-1oFViG\\config.yaml",
+      "underTemp": true
+    }
+  }
+}

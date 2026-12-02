@@ -217,6 +217,7 @@ export function TimelinePanel({ boundaries = [] }: TimelinePanelProps): ReactNod
   const [skinTick, setSkinTick] = useState<number>(0);
   const [proxy, setProxy] = useState<MediaProxyStatus | null>(null);
   const [waveform, setWaveform] = useState<WaveformState>("none");
+  const [waveformError, setWaveformError] = useState<string>("");
   const [peaks, setPeaks] = useState<number[]>([]);
   const [editingTimecode, setEditingTimecode] = useState<boolean>(false);
   const [timecodeDraft, setTimecodeDraft] = useState<string>("");
@@ -390,43 +391,64 @@ export function TimelinePanel({ boundaries = [] }: TimelinePanelProps): ReactNod
     };
   }, [projectId]);
 
-  useEffect(() => {
-    setPeaks([]);
-    if (!projectId || !hasDesktopBridge()) {
-      setWaveform("none");
-      return undefined;
-    }
-    let alive = true;
-    setWaveform("building");
-    void callRawRpc("audio.peaks", { project_id: projectId })
-      .then((raw) => {
-        if (!alive) return;
-        const data = (raw ?? {}) as { peaks?: unknown; error?: unknown };
-        const list = Array.isArray(data.peaks)
-          ? data.peaks.filter((value): value is number => typeof value === "number")
-          : [];
-        if (typeof data.error === "string" && data.error) {
+  const peaksRequestRef = useRef(0);
+
+  /** 波形加载/重试共用一条腿：错误原因必须原样保留，界面不再只显示「生成失败」。 */
+  const loadPeaks = useCallback(
+    (refresh: boolean): void => {
+      setWaveformError("");
+      if (!projectId || !hasDesktopBridge()) {
+        setPeaks([]);
+        setWaveform("none");
+        return;
+      }
+      peaksRequestRef.current += 1;
+      const requestId = peaksRequestRef.current;
+      setWaveform("building");
+      void callRawRpc("audio.peaks", { project_id: projectId, refresh })
+        .then((raw) => {
+          if (peaksRequestRef.current !== requestId) return;
+          const data = (raw ?? {}) as { peaks?: unknown; error?: unknown };
+          const list = Array.isArray(data.peaks)
+            ? data.peaks.filter((value): value is number => typeof value === "number")
+            : [];
+          if (typeof data.error === "string" && data.error) {
+            setPeaks([]);
+            setWaveform("error");
+            setWaveformError(data.error);
+            return;
+          }
+          if (!list.length) {
+            setPeaks([]);
+            setWaveform("none");
+            return;
+          }
+          setPeaks(list);
+          setWaveform("ready");
+        })
+        .catch((caught: unknown) => {
+          if (peaksRequestRef.current !== requestId) return;
           setPeaks([]);
           setWaveform("error");
-          return;
-        }
-        if (!list.length) {
-          setPeaks([]);
-          setWaveform("none");
-          return;
-        }
-        setPeaks(list);
-        setWaveform("ready");
-      })
-      .catch(() => {
-        if (!alive) return;
-        setPeaks([]);
-        setWaveform("error");
-      });
+          setWaveformError(resolveUnknownError(caught));
+        });
+    },
+    [projectId],
+  );
+
+  useEffect(() => {
+    setPeaks([]);
+    setWaveformError("");
+    loadPeaks(false);
     return () => {
-      alive = false;
+      peaksRequestRef.current += 1;
     };
-  }, [projectId]);
+  }, [loadPeaks]);
+
+  const retryWaveform = useCallback((): void => {
+    setPeaks([]);
+    loadPeaks(true);
+  }, [loadPeaks]);
 
   /* ------------------------------------------------------------- 播放头跟随 */
 
@@ -500,6 +522,28 @@ export function TimelinePanel({ boundaries = [] }: TimelinePanelProps): ReactNod
     [duration],
   );
 
+  /** 用户主动定位播放头：广播给视频播放器（点击 / 拖拽 / 键盘步进 / 时间码直输）。 */
+  const broadcastSeek = useCallback(
+    (seconds: number): void => {
+      if (!projectId || typeof window === "undefined") return;
+      window.dispatchEvent(new CustomEvent("wb:timeline-seek", { detail: { projectId, timeSec: seconds } }));
+    },
+    [projectId],
+  );
+
+  // 播放器播放时反向驱动播放头；拖拽时间轴期间的 player-time 不抢控制权。
+  useEffect(() => {
+    const onPlayerTime = (event: Event): void => {
+      const detail = (event as CustomEvent<{ projectId?: string; timeSec?: number }>).detail;
+      if (!detail || detail.projectId !== projectId) return;
+      if (typeof detail.timeSec !== "number" || !Number.isFinite(detail.timeSec)) return;
+      if (dragRef.current?.mode === "playhead") return;
+      setPlayhead(clampTime(detail.timeSec));
+    };
+    window.addEventListener("wb:player-time", onPlayerTime);
+    return () => window.removeEventListener("wb:player-time", onPlayerTime);
+  }, [projectId, clampTime]);
+
   /** 恢复快照里的三个时间值：先解析，再按当前片长 clamp 后写回。 */
   const applyRecoveryTimeline = useCallback(
     (timeline: TimelineRecoveryState): void => {
@@ -528,9 +572,11 @@ export function TimelinePanel({ boundaries = [] }: TimelinePanelProps): ReactNod
       if (!node) return;
       const rect = node.getBoundingClientRect();
       const offset = Math.max(0, Math.min(rect.width, clientX - rect.left));
-      setPlayhead(clampTime(snapTime(xToTime(viewport, offset))));
+      const next = clampTime(snapTime(xToTime(viewport, offset)));
+      setPlayhead(next);
+      broadcastSeek(next);
     },
-    [clampTime, snapTime, viewport],
+    [broadcastSeek, clampTime, snapTime, viewport],
   );
 
   const zoomBy = useCallback((factor: number, anchorX?: number): void => {
@@ -580,12 +626,15 @@ export function TimelinePanel({ boundaries = [] }: TimelinePanelProps): ReactNod
     const onClipRange = (event: Event): void => {
       const detail = (event as CustomEvent<{ startMs?: number; endMs?: number }>).detail;
       if (!detail || !Number.isFinite(detail.startMs) || !Number.isFinite(detail.endMs)) return;
-      setInPoint(Math.max(0, Number(detail.startMs) / 1000));
+      const startSec = Math.max(0, Number(detail.startMs) / 1000);
+      setInPoint(startSec);
       setOutPoint(Math.max(0, Number(detail.endMs) / 1000));
+      // 调整入出点时画面跟到入点：播放器监听 wb:timeline-seek，80ms 内重复会被忽略。
+      broadcastSeek(startSec);
     };
     window.addEventListener("wb:clip-range", onClipRange);
     return () => window.removeEventListener("wb:clip-range", onClipRange);
-  }, []);
+  }, [broadcastSeek]);
 
   const recordTimelineRange = useCallback(
     (after: TimelineRangeSnapshot, label: string, summary?: string): void => {
@@ -829,12 +878,18 @@ export function TimelinePanel({ boundaries = [] }: TimelinePanelProps): ReactNod
           case "transport.playPause":
             setShuttle((rate) => (rate === 0 ? 1 : 0));
             return true;
-          case "transport.stepBack":
-            setPlayhead((value) => Math.max(0, stepFrame(value, -1, DEFAULT_FPS)));
+          case "transport.stepBack": {
+            const next = Math.max(0, stepFrame(playheadRef.current, -1, DEFAULT_FPS));
+            setPlayhead(next);
+            broadcastSeek(next);
             return true;
-          case "transport.stepFwd":
-            setPlayhead((value) => Math.max(0, stepFrame(value, 1, DEFAULT_FPS)));
+          }
+          case "transport.stepFwd": {
+            const next = Math.max(0, stepFrame(playheadRef.current, 1, DEFAULT_FPS));
+            setPlayhead(next);
+            broadcastSeek(next);
             return true;
+          }
           case "mark.in":
             setIn();
             return true;
@@ -863,7 +918,7 @@ export function TimelinePanel({ boundaries = [] }: TimelinePanelProps): ReactNod
             return false;
         }
       }),
-    [deleteSelectedClip, fitToAll, setIn, setOut, splitAtPlayhead, toggleSnap, zoomBy],
+    [broadcastSeek, deleteSelectedClip, fitToAll, setIn, setOut, splitAtPlayhead, toggleSnap, zoomBy],
   );
 
   // S / N 是磁吸的两个剪辑师同义键（PR 用 S、Resolve/剪映用 N）。三套方案都只绑
@@ -1013,6 +1068,7 @@ export function TimelinePanel({ boundaries = [] }: TimelinePanelProps): ReactNod
     }
     const next = clampTime(parsed);
     setPlayhead(next);
+    broadcastSeek(next);
     setViewport((current) => {
       const width = Math.max(1, boundsRef.current.width);
       const span = current.secondsPerPixel * width;
@@ -1187,7 +1243,9 @@ export function TimelinePanel({ boundaries = [] }: TimelinePanelProps): ReactNod
             playhead * 1000,
             boundaries.map((value) => value * 1000),
           );
-          setPlayhead(clampTime(next / 1000));
+          const snapped = clampTime(next / 1000);
+          setPlayhead(snapped);
+          broadcastSeek(snapped);
         },
         onDeleteClip: deleteSelectedClip,
         onExportClip: exportSelectedClip,
@@ -1195,6 +1253,7 @@ export function TimelinePanel({ boundaries = [] }: TimelinePanelProps): ReactNod
       }),
     [
       boundaries,
+      broadcastSeek,
       clampTime,
       deleteSelectedClip,
       exportSelectedClip,
@@ -1396,8 +1455,24 @@ export function TimelinePanel({ boundaries = [] }: TimelinePanelProps): ReactNod
               <span className="wb-timeline__wave-hint">{t("timeline.waveform.loading")}</span>
             ) : null}
             {waveform === "error" ? (
-              <span className="wb-timeline__wave-hint" data-state="error">
-                {t("timeline.waveform.error")}
+              <span className="wb-timeline__wave-hint" data-state="error" data-testid="timeline-waveform-error">
+                <span className="wb-timeline__wave-reason">
+                  {t("timeline.waveform.errorDetail", {
+                    reason: waveformError || t("timeline.waveform.errorUnknown"),
+                  })}
+                </span>
+                <button
+                  type="button"
+                  className="wb-button wb-button--secondary wb-timeline__wave-retry"
+                  data-testid="timeline-waveform-retry"
+                  onPointerDown={(event) => event.stopPropagation()}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    retryWaveform();
+                  }}
+                >
+                  {t("timeline.waveform.retry")}
+                </button>
               </span>
             ) : null}
           </div>

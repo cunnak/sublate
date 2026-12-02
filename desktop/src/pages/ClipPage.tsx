@@ -2,7 +2,7 @@
  * ClipPage.tsx —— 切片台（M6-1）。
  * 候选生成、时间微调、单段导出与 NLE 交付都走真实 clip.* / nle.info RPC。
  */
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Film, RefreshCw, Sparkles, Wand2 } from "lucide-react";
 
 import { Select } from "../components/ui/Select";
@@ -13,6 +13,7 @@ import { resolveUnknownError } from "../i18n/error-message";
 import { callRawRpc } from "../system/rpc";
 import { useActiveProject } from "../workspace/active-project";
 import { NleDeliveryPanel } from "../panels/NleDeliveryPanel";
+import { VideoPlayer, type VideoSeekRequest } from "../components/VideoPlayer";
 import { TimelinePanel } from "../panels/TimelinePanel";
 import { asRecord, asRows, ErrorLine, formatTime, PageFrame, PageSection, PageToolbar, pickNumber, pickString, useAsyncData, type Obj } from "./business-shared";
 
@@ -65,6 +66,8 @@ export function ClipPage(): ReactNode {
   const [subtitleMode, setSubtitleMode] = useState<string>("none");
   const [message, setMessage] = useState<string>("");
   const [error, setError] = useState<string>("");
+  const [seekRequest, setSeekRequest] = useState<VideoSeekRequest | null>(null);
+  const seekSeqRef = useRef(0);
 
   const state = useAsyncData(async () => {
     if (!projectId) return null;
@@ -104,6 +107,14 @@ export function ClipPage(): ReactNode {
   }, []);
 
   const durationMs = pickNumber(asRecord(state.data), ["duration_ms"]) ?? 0;
+  const sourcePath = pickString(asRecord(state.data), ["source_path"]);
+  const boundaries = useMemo(() => candidates.map((candidate) => candidate.startMs / 1000), [candidates]);
+
+  const selectCandidate = (candidate: Candidate): void => {
+    setSelectedId(candidate.id);
+    seekSeqRef.current += 1;
+    setSeekRequest({ ms: candidate.startMs, seq: seekSeqRef.current });
+  };
 
   const run = async (task: () => Promise<string>): Promise<void> => {
     setError("");
@@ -179,14 +190,25 @@ export function ClipPage(): ReactNode {
       {error ? <ErrorLine message={error} /> : null}
       {state.error ? <ErrorLine message={state.error} /> : null}
 
-      <div className="wb-clip-grid">
+      <div className="wb-clip-top">
+        <PageSection title={t("workspace.panel.clip.player")} hint={t("clip.preview.hint")} testId="clip-preview-section">
+          <VideoPlayer
+            projectId={projectId}
+            sourcePath={sourcePath}
+            durationMs={durationMs}
+            seekRequest={seekRequest}
+            segmentRange={endMs > startMs ? { startMs, endMs, label: title || selected?.title || "" } : null}
+            testId="clip-video"
+          />
+        </PageSection>
+        <div className="wb-clip-side">
         <PageSection title={t("clip.list.title")} hint={t("clip.list.hint")} testId="clip-list-section">
           {state.loading ? <div className="wb-page__empty-inline">{t("page.loading")}</div> : null}
           {!state.loading && candidates.length === 0 ? <div className="wb-page__empty-inline" data-testid="clip-no-candidates">{t("clip.list.empty")}</div> : null}
           <ul className="wb-candidate-list" data-testid="clip-candidates">
             {candidates.map((candidate) => (
               <li key={candidate.id}>
-                <button type="button" className="wb-candidate" data-selected={selected?.id === candidate.id ? "true" : undefined} onClick={() => setSelectedId(candidate.id)}>
+                <button type="button" className="wb-candidate" data-selected={selected?.id === candidate.id ? "true" : undefined} onClick={() => selectCandidate(candidate)}>
                   <span className="wb-candidate__title">{candidate.title}</span>
                   <span className="wb-candidate__meta wb-mono">{formatTime(candidate.startMs)} → {formatTime(candidate.endMs)}</span>
                   <span className="wb-candidate__score wb-mono">{candidate.score === null ? "—" : String(candidate.score)}</span>
@@ -215,10 +237,11 @@ export function ClipPage(): ReactNode {
             </div>
           )}
         </PageSection>
+        </div>
       </div>
 
-      <PageSection title={t("workspace.panel.clip.player")} testId="clip-preview-section">
-        <TimelinePanel />
+      <PageSection className="wb-clip-timeline" title={t("clip.timeline.title")} hint={t("clip.timeline.hint")} testId="clip-timeline-section">
+        <TimelinePanel boundaries={boundaries} />
       </PageSection>
 
       <PageSection title={t("clip.nle.title")} hint={t("clip.nle.hint")} testId="clip-nle-section">

@@ -65,6 +65,73 @@ export interface ShellIpcHost {
   log(level: "info" | "warn" | "error", message: string): void;
 }
 
+/** wb-media:// 白名单只需要这两个写入口，单测可以传最小假对象。 */
+export interface MediaAllowList {
+  addRoot(root: string | null | undefined): void;
+  allowFile(filePath: string): void;
+}
+
+function allowRootValue(media: MediaAllowList, value: unknown): void {
+  if (typeof value !== "string") return;
+  const trimmed = value.trim();
+  if (!trimmed || !path.isAbsolute(trimmed)) return;
+  media.addRoot(trimmed);
+}
+
+function allowFileValue(media: MediaAllowList, value: unknown): void {
+  if (typeof value !== "string") return;
+  const trimmed = value.trim();
+  if (!trimmed || !path.isAbsolute(trimmed)) return;
+  media.allowFile(trimmed);
+}
+
+/**
+ * 根据 RPC 返回值把合法的媒体路径补进 wb-media:// 白名单。
+ *
+ * 只处理 sidecar 已授权的业务载荷（app.info/bootstrap、library.get、
+ * clip.candidates、subtitle.get、media.proxy.status）；相对路径、空值与
+ * 未在此列出的方法一律不碰——协议层 isAllowed 仍然负责最终 403 判定。
+ */
+export function allowMediaPathsFromRpc(
+  media: MediaAllowList | null | undefined,
+  method: string,
+  result: unknown,
+): void {
+  if (!media || !result || typeof result !== "object") return;
+  const payload = result as Record<string, unknown>;
+  if (method === "app.info" || method === "app.bootstrap") {
+    const info =
+      method === "app.bootstrap"
+        ? (payload.info as Record<string, unknown> | undefined)
+        : payload;
+    if (info && typeof info === "object") {
+      allowRootValue(media, info.media_root);
+      allowRootValue(media, info.cache_root);
+    }
+    return;
+  }
+  if (method === "library.get") {
+    const project = payload.project as Record<string, unknown> | undefined;
+    if (!project || typeof project !== "object") return;
+    allowFileValue(media, project.source_path);
+    const assets = Array.isArray(project.assets) ? project.assets : [];
+    for (const asset of assets) {
+      if (asset && typeof asset === "object") {
+        allowFileValue(media, (asset as Record<string, unknown>).path);
+      }
+    }
+    return;
+  }
+  if (method === "clip.candidates" || method === "subtitle.get") {
+    allowFileValue(media, payload.source_path);
+    return;
+  }
+  if (method === "media.proxy.status") {
+    allowFileValue(media, payload.proxy_path);
+    allowFileValue(media, payload.source_path);
+  }
+}
+
 function broadcast(channel: string, payload: unknown): void {
   for (const win of BrowserWindow.getAllWindows()) {
     if (!win.isDestroyed()) win.webContents.send(channel, payload);
@@ -242,13 +309,7 @@ export class ShellIpcController {
       const sidecar = this.host.getSidecar();
       if (!sidecar) throw new Error("sidecar is not started");
       const result = await sidecar.request(method, params);
-      if (result && typeof result === "object") {
-        const info = method === "app.bootstrap" ? (result as { info?: { media_root?: string } }).info : result;
-        if (method === "app.info" || method === "app.bootstrap") {
-          const mediaRoot = (info as { media_root?: unknown } | undefined)?.media_root;
-          if (typeof mediaRoot === "string" && mediaRoot) this.host.getMedia()?.addRoot(mediaRoot);
-        }
-      }
+      allowMediaPathsFromRpc(this.host.getMedia(), method, result);
       if (method === "app.desktop_prefs.put") void this.refreshDesktopPrefs();
       return result;
     });

@@ -1,0 +1,265 @@
+/* ============================================================================
+ * timeline.css —— 统一视频播放器 + 时间轴波形错误重试（Post-M6 B3）
+ * ----------------------------------------------------------------------------
+ * 颜色只引用 tokens.css 的语义变量（check_colors.py 守住 desktop/src 零硬编码）。
+ * 播放器面板不是 .wb-pro-surface，但仍然不使用渐变/发光；表面层级沿用业务页：
+ * 页面 --bg → 卡片 --panel → 视频舞台 --panel-2。
+ * ========================================================================= */
+
+/* ------------------------------------------------------------- 统一播放器 */
+.wb-player {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-2);
+  min-width: 0;
+}
+
+.wb-player__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--gap-2);
+  min-height: 26px;
+}
+
+.wb-player__badges,
+.wb-player__head-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--gap-1);
+  min-width: 0;
+}
+
+.wb-player__badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background-color: var(--panel-2);
+  color: var(--muted);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+}
+
+.wb-player__badge[data-tone="accent"] {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.wb-player__badge[data-tone="warn"] {
+  color: var(--ember);
+}
+
+.wb-player__badge[data-tone="danger"] {
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
+.wb-player__notice {
+  overflow: hidden;
+  color: var(--muted);
+  font-size: var(--text-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wb-player__notice[data-tone="danger"] {
+  color: var(--danger);
+}
+
+.wb-player__head-actions .wb-button {
+  flex: 0 0 auto;
+}
+
+/* 16:9 稳定画幅：容器按宽度定高，切源/切项目不跳版。 */
+.wb-player__stage {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background-color: var(--panel-2);
+  overflow: hidden;
+}
+
+.wb-player__video {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  background-color: var(--panel-2);
+}
+
+/* 高对比度半透明字幕叠加条：底色由 --panel 与透明混合，两套皮肤都读得清。 */
+.wb-player__subtitle {
+  position: absolute;
+  left: 50%;
+  bottom: 12%;
+  max-width: min(88%, 920px);
+  padding: 5px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background-color: color-mix(in srgb, var(--panel) 82%, transparent);
+  color: var(--text);
+  font-size: var(--text-sm);
+  line-height: 1.5;
+  text-align: center;
+  transform: translateX(-50%);
+  pointer-events: none;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.wb-player__overlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--gap-1);
+  padding: var(--gap-4);
+  background-color: var(--panel-2);
+  text-align: center;
+}
+
+.wb-player__overlay[data-tone="danger"] .wb-player__overlay-title {
+  color: var(--danger);
+}
+
+.wb-player__overlay-title {
+  color: var(--text);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+}
+
+.wb-player__overlay-hint {
+  max-width: 420px;
+  color: var(--muted);
+  font-size: var(--text-xs);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.wb-player__transport {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--gap-1);
+  min-height: 30px;
+}
+
+.wb-player__transport-btn {
+  flex: 0 0 auto;
+}
+
+.wb-player__time {
+  flex: 0 0 auto;
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* 进度条：点击/拖拽定位；片段区间以 --active-wash 高亮。 */
+.wb-player__seek {
+  position: relative;
+  flex: 1 1 180px;
+  min-width: 120px;
+  height: 22px;
+  cursor: var(--cursor-pointer);
+  touch-action: none;
+}
+
+.wb-player__seek:focus-visible {
+  outline: 1px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.wb-player__seek-track {
+  position: absolute;
+  top: 9px;
+  right: 0;
+  left: 0;
+  height: 4px;
+  border-radius: var(--radius-pill);
+  background-color: var(--line);
+  overflow: hidden;
+}
+
+.wb-player__seek-fill {
+  height: 100%;
+  background-color: var(--accent);
+}
+
+.wb-player__seek-range {
+  position: absolute;
+  top: 7px;
+  height: 8px;
+  border-right: 1px solid var(--accent);
+  border-left: 1px solid var(--accent);
+  background-color: var(--active-wash);
+  pointer-events: none;
+}
+
+.wb-player__seek-thumb {
+  position: absolute;
+  top: 6px;
+  width: 10px;
+  height: 10px;
+  margin-left: -5px;
+  border-radius: var(--radius-pill);
+  background-color: var(--accent);
+  pointer-events: none;
+}
+
+.wb-player__seek[data-dragging="true"] .wb-player__seek-thumb {
+  cursor: var(--cursor-grabbing);
+}
+
+.wb-player__preview {
+  flex: 0 0 auto;
+}
+
+.wb-player__rate {
+  flex: 0 0 auto;
+  min-width: 84px;
+}
+
+.wb-player__rate .wb-select__trigger {
+  height: 28px;
+}
+
+/* --------------------------------------------- 时间轴波形错误：原因 + 重试 */
+.wb-timeline .wb-timeline__wave-hint[data-state="error"] {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--gap-2);
+  right: var(--gap-2);
+  padding: 3px 7px;
+  border: 1px solid var(--danger);
+  border-radius: var(--radius-sm);
+  background-color: var(--panel-2);
+  pointer-events: auto;
+}
+
+.wb-timeline__wave-reason {
+  min-width: 0;
+  max-width: 100%;
+  color: var(--danger);
+  font-size: var(--text-xs);
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.wb-timeline__wave-retry.wb-button {
+  flex: 0 0 auto;
+  height: 22px;
+  padding: 0 8px;
+  font-size: var(--text-xs);
+}
