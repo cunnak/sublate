@@ -264,7 +264,7 @@ export function formatTimecode(seconds: number, fps: number = DEFAULT_FPS): stri
 /**
  * 时间（秒）→ `MM:SS.mmm`（入出点/游标用的短时间码）。
  *
- * `null` 是"未设入出点"的合法态，直接给占位符而不是画成 00:00.000——
+ * `null` 是"未设入出点"的合法态，直接给缺省值而不是画成 00:00.000——
  * 两者在界面上必须能区分。
  */
 export function formatClock(seconds: number | null): string {

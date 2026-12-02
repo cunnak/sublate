@@ -2,6 +2,8 @@ node_modules/
 dist/
 dist-electron/
 release/
+# PyInstaller sidecar payload (build artifact assembled from dist/VideoWorkbench)
+sidecar/
 .smoke/
 *.tsbuildinfo
 npm-debug.log*

@@ -4,7 +4,7 @@
  * 三大全局活面板三态宿主 + 状态条。
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { Clapperboard, Command as CommandIcon, Keyboard } from "lucide-react";
+import { Clapperboard, Command as CommandIcon, Info, Keyboard, Settings } from "lucide-react";
 
 import type { StageKey, WorkspaceLayoutPreset } from "../../shared/ipc-contract";
 import { t } from "../i18n";
@@ -491,6 +491,26 @@ function WorkbenchShellChrome(): ReactNode {
             onClick={() => setKeymapOpen(true)}
           >
             <Icon icon={Keyboard} size={14} />
+          </button>
+          <button
+            type="button"
+            className="wb-icon-btn"
+            data-testid="topbar-settings"
+            aria-label={t("settings.open")}
+            title={t("settings.open")}
+            onClick={() => { window.location.hash = "#/settings"; }}
+          >
+            <Icon icon={Settings} size={14} />
+          </button>
+          <button
+            type="button"
+            className="wb-icon-btn"
+            data-testid="topbar-about"
+            aria-label={t("about.open")}
+            title={t("about.open")}
+            onClick={() => { window.location.hash = "#/about"; }}
+          >
+            <Icon icon={Info} size={14} />
           </button>
           <LayoutMenu
             presets={presets}

@@ -5,14 +5,30 @@ directories:
 files:
   - dist/**
   - dist-electron/**
-  - electron/**/*
+  # 开发期 smoke 运行器只在 npm run smoke 用；生产包不携带。
+  - "!dist-electron/electron/smoke-runner.js"
+  - electron/job-object.ps1
+  - assets/fonts/**
   - package.json
 asar: true
 asarUnpack:
   - electron/job-object.ps1
+extraResources:
+  # 双轨：PyInstaller sidecar 由独立构建产出后放到 desktop/sidecar/，
+  # 打包时整体挂到 resources/sidecar/（主进程 app.isPackaged 时优先解析）。
+  - from: sidecar
+    to: sidecar
+    filter:
+      - "**/*"
+  # 法务可见文件：从仓库根复制到 resources/，随安装包分发。
+  - from: ../THIRD_PARTY_NOTICES.md
+    to: THIRD_PARTY_NOTICES.md
+  - from: ../LICENSE
+    to: LICENSE
 win:
   target:
     - nsis
+    - dir
 nsis:
   oneClick: false
   allowToChangeInstallationDirectory: true

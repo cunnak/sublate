@@ -83,7 +83,7 @@ const MIN_TICK_PIXELS = 68;
 const ZOOM_WHEEL_SENSITIVITY = 0.0016;
 /** 磁吸吸附半径（px）。 */
 const SNAP_PIXELS = 8;
-/** 时间码直输态的占位提示。 */
+/** 时间码直输态的缺省提示。 */
 const TIMECODE_PLACEHOLDER_KEY: I18nKey = "timeline.timecode.placeholder";
 
 /** 缓存四态的文案键：动态拼接字符串过不了 I18nKey 的编译期校验，这里显式列表。 */
@@ -331,6 +331,23 @@ export function TimelinePanel({ boundaries = [] }: TimelinePanelProps): ReactNod
   }, [readCandidates]);
 
   useEffect(() => {
+    const onSelect = (event: Event): void => {
+      const id = (event as CustomEvent<{ candidateId?: string }>).detail?.candidateId;
+      if (id) setSelectedCandidateId(id);
+    };
+    window.addEventListener("wb:clip-select", onSelect);
+    return () => window.removeEventListener("wb:clip-select", onSelect);
+  }, []);
+
+  useEffect(() => {
+    const selected = candidates.find((candidate) => candidate.id === selectedCandidateId);
+    if (!selected) return;
+    setInPoint(selected.startMs / 1000);
+    setOutPoint(selected.endMs / 1000);
+    setPlayhead(Math.min(selected.startMs / 1000, Math.max(0, duration - 1 / DEFAULT_FPS)));
+  }, [candidates, selectedCandidateId, duration]);
+
+  useEffect(() => {
     const bridge = window.wbDesktop;
     const off = bridge?.onEvent
       ? bridge.onEvent((event) => {
@@ -550,6 +567,24 @@ export function TimelinePanel({ boundaries = [] }: TimelinePanelProps): ReactNod
   const applyTimelineRange = useCallback((range: TimelineRangeSnapshot): void => {
     setInPoint(range.inPoint);
     setOutPoint(range.outPoint);
+  }, []);
+
+  useEffect(() => {
+    if (inPoint === null || outPoint === null) return;
+    window.dispatchEvent(new CustomEvent("wb:timeline-range", {
+      detail: { startMs: Math.round(inPoint * 1000), endMs: Math.round(outPoint * 1000) },
+    }));
+  }, [inPoint, outPoint]);
+
+  useEffect(() => {
+    const onClipRange = (event: Event): void => {
+      const detail = (event as CustomEvent<{ startMs?: number; endMs?: number }>).detail;
+      if (!detail || !Number.isFinite(detail.startMs) || !Number.isFinite(detail.endMs)) return;
+      setInPoint(Math.max(0, Number(detail.startMs) / 1000));
+      setOutPoint(Math.max(0, Number(detail.endMs) / 1000));
+    };
+    window.addEventListener("wb:clip-range", onClipRange);
+    return () => window.removeEventListener("wb:clip-range", onClipRange);
   }, []);
 
   const recordTimelineRange = useCallback(

@@ -14,6 +14,7 @@ import {
   type ReactNode,
 } from "react";
 
+import { t } from "../i18n";
 import { resolveUnknownError } from "../i18n/error-message";
 import { callRpc, hasDesktopBridge } from "../system/rpc";
 
@@ -201,6 +202,6 @@ export function ActiveProjectProvider({ children }: { children: ReactNode }): Re
 
 export function useActiveProject(): ActiveProjectState {
   const value = useContext(ActiveProjectContext);
-  if (!value) throw new Error("useActiveProject 必须在 ActiveProjectProvider 内使用");
+  if (!value) throw new Error(t("workspace.activeProject.providerMissing"));
   return value;
 }

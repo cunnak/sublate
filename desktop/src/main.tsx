@@ -20,6 +20,7 @@ import "./styles/m4.css";
 import "dockview-react/dist/styles/dockview.css";
 import "./styles/dockview-theme.css";
 import "./styles/workspace.css";
+import "./styles/business-pages.css";
 
 bootstrapSkin();
 bootstrapDesktopShell();

@@ -34,6 +34,10 @@ export interface QueueItem {
   id: string;
   title: string;
   status: string;
+  /** 后端 job type（中文标签见 JobsPanel.jobTypeKey）。 */
+  type?: string;
+  /** 终态耗时（毫秒）；运行中为空。 */
+  durationMs?: number | null;
   errorCode?: string;
   errorMessage?: string;
   outputPath?: string;

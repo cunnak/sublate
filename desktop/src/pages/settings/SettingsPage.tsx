@@ -1,0 +1,406 @@
+/**
+ * SettingsPage.tsx —— 设置页（M6-1）。
+ * 外观／通知／快捷键／存储／模型／关于六块全部接真实 RPC；每行用 DESIGN.md 的 styles__card 结构。
+ */
+import { useEffect, useMemo, useState, type ReactNode } from "react";
+import {
+  ArrowLeft,
+  Bell,
+  Database,
+  Keyboard,
+  Palette,
+  Plug,
+  Sparkles,
+  Info,
+  FolderOpen,
+  Volume2,
+  Save,
+} from "lucide-react";
+
+import { truncatePathMiddle } from "../../../shared/path-utils";
+import { Select } from "../../components/ui/Select";
+import { t, type I18nKey } from "../../i18n";
+import { resolveUnknownError } from "../../i18n/error-message";
+import { callRawRpc } from "../../system/rpc";
+import {
+  setMicaEnabled,
+  setSkinPreference,
+  setSoundMode,
+  useDesktopShellPrefs,
+  type SoundMode,
+} from "../../system/desktop-prefs";
+import { SKIN_OPTIONS, type SkinChoice } from "../../theme/skin";
+import { asRecord, asRows, ErrorLine, PageFrame, pickNumber, pickString, useAsyncData, type Obj } from "../business-shared";
+import { AboutSection } from "./AboutSection";
+
+type TabId = "appearance" | "notify" | "keymap" | "storage" | "model" | "about";
+
+const TABS: { id: TabId; labelKey: I18nKey; icon: typeof Palette }[] = [
+  { id: "appearance", labelKey: "settings.tab.appearance", icon: Palette },
+  { id: "notify", labelKey: "settings.tab.notify", icon: Bell },
+  { id: "keymap", labelKey: "settings.tab.keymap", icon: Keyboard },
+  { id: "storage", labelKey: "settings.tab.storage", icon: Database },
+  { id: "model", labelKey: "settings.tab.model", icon: Sparkles },
+  { id: "about", labelKey: "settings.tab.about", icon: Info },
+];
+
+const KEYMAP_OPTIONS = ["premiere", "resolve", "capcut"];
+const SOUND_OPTIONS: { value: SoundMode; labelKey: I18nKey }[] = [
+  { value: "all", labelKey: "settings.sound.all" },
+  { value: "background", labelKey: "settings.sound.background" },
+  { value: "muted", labelKey: "settings.sound.muted" },
+];
+
+const REDUCED_MOTION_KEY = "wb.desktop.reduced-motion";
+
+const SKIN_LABEL_KEYS: Record<SkinChoice, I18nKey> = {
+  studio: "settings.skin.studio",
+  ark: "settings.skin.ark",
+  exhibition: "settings.skin.exhibition",
+  system: "settings.skin.system",
+};
+
+const KEYMAP_LABEL_KEYS: Record<string, I18nKey> = {
+  premiere: "settings.keymap.premiere",
+  resolve: "settings.keymap.resolve",
+  capcut: "settings.keymap.capcut",
+};
+
+const STORAGE_ROWS: { key: string; titleKey: I18nKey }[] = [
+  { key: "media_root", titleKey: "settings.storage.media" },
+  { key: "cache_root", titleKey: "settings.storage.cache" },
+  { key: "models_root", titleKey: "settings.storage.models" },
+  { key: "ffmpeg_dir", titleKey: "settings.storage.ffmpeg" },
+  { key: "export_dir", titleKey: "settings.storage.export" },
+];
+
+function PrefRow({ title, hint, children }: { title: string; hint?: string; children: ReactNode }): ReactNode {
+  return (
+    <div className="styles__card">
+      <span className="styles__card-text">
+        <span className="styles__card-title">{title}</span>
+        {hint ? <span className="styles__card-hint">{hint}</span> : null}
+      </span>
+      <span className="styles__card-control">{children}</span>
+    </div>
+  );
+}
+
+function readReducedMotion(): boolean {
+  try {
+    return window.localStorage.getItem(REDUCED_MOTION_KEY) === "on";
+  } catch {
+    return false;
+  }
+}
+
+export function SettingsPage(): ReactNode {
+  const prefs = useDesktopShellPrefs();
+  const [tab, setTab] = useState<TabId>("appearance");
+  const [devTools, setDevTools] = useState<boolean>(false);
+  const [keymap, setKeymap] = useState<string>("premiere");
+  const [reducedMotion, setReducedMotion] = useState<boolean>(() => readReducedMotion());
+  const [message, setMessage] = useState<string>("");
+  const [error, setError] = useState<string>("");
+
+  const settingsState = useAsyncData(async () => asRecord(await callRawRpc("app.settings.get")), []);
+  const prefsState = useAsyncData(async () => asRecord(await callRawRpc("app.desktop_prefs.get")), []);
+
+  useEffect(() => {
+    if (!prefsState.data) return;
+    setDevTools(Boolean(prefsState.data.dev_tools_visible));
+    const preset = pickString(prefsState.data, ["keymap_preset"]);
+    if (preset) setKeymap(preset);
+  }, [prefsState.data]);
+
+  useEffect(() => {
+    document.documentElement.dataset.motion = reducedMotion ? "reduced" : "full";
+    try {
+      window.localStorage.setItem(REDUCED_MOTION_KEY, reducedMotion ? "on" : "off");
+    } catch {
+      /* 仅当前会话 */
+    }
+  }, [reducedMotion]);
+
+  const settings = settingsState.data ?? {};
+  const storage = asRecord(settings.storage);
+  const llm = asRecord(settings.llm);
+  const providers = useMemo(() => asRows(llm.providers), [llm.providers]);
+  const [providerDrafts, setProviderDrafts] = useState<Obj[]>([]);
+  useEffect(() => {
+    setProviderDrafts(providers.map((provider) => ({ ...provider })));
+  }, [providers.length]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const notify = (text: string): void => {
+    setError("");
+    setMessage(text);
+  };
+
+  const fail = (caught: unknown): void => {
+    setMessage("");
+    setError(resolveUnknownError(caught));
+  };
+
+  const savePref = (patch: Record<string, unknown>): void => {
+    void callRawRpc("app.desktop_prefs.put", patch).then(() => notify(t("settings.saved"))).catch(fail);
+  };
+
+  const pickDir = (key: string): void => {
+    void (async () => {
+      try {
+        const picked = asRecord(await callRawRpc("fs.pick", { kind: "dir" }));
+        const path = pickString(picked, ["path"]);
+        if (!path) return;
+        const nextStorage = { ...storage, [key]: path };
+        const result = asRecord(await callRawRpc("app.settings.put", { storage: nextStorage }));
+        settingsState.reload();
+        notify(result.restart ? t("settings.savedRestart") : t("settings.saved"));
+      } catch (caught) {
+        fail(caught);
+      }
+    })();
+  };
+
+  const saveProvider = (index: number): void => {
+    const draft = providerDrafts[index];
+    if (!draft) return;
+    const next = providerDrafts.map((item, idx) => (idx === index ? draft : item));
+    void (async () => {
+      try {
+        const result = asRecord(await callRawRpc("app.settings.put", { llm: { ...llm, providers: next } }));
+        settingsState.reload();
+        notify(result.restart ? t("settings.savedRestart") : t("settings.saved"));
+      } catch (caught) {
+        fail(caught);
+      }
+    })();
+  };
+
+  const updateDraft = (index: number, key: string, value: unknown): void => {
+    setProviderDrafts((current) => current.map((item, idx) => (idx === index ? { ...item, [key]: value } : item)));
+  };
+
+  const previewSound = (): void => {
+    try {
+      const Ctor = window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (!Ctor) return;
+      const context = new Ctor();
+      const oscillator = context.createOscillator();
+      const gain = context.createGain();
+      oscillator.type = "sine";
+      oscillator.frequency.value = 880;
+      gain.gain.value = 0.06;
+      oscillator.connect(gain).connect(context.destination);
+      oscillator.start();
+      oscillator.stop(context.currentTime + 0.18);
+    } catch {
+      /* 浏览器策略拦截时静默 */
+    }
+  };
+
+  const renderAppearance = (): ReactNode => (
+    <div className="styles__cards" data-testid="settings-appearance">
+      <div className="styles__card styles__card--stack">
+        <span className="styles__card-text">
+          <span className="styles__card-title">{t("settings.skin.title")}</span>
+          <span className="styles__card-hint">{t("settings.skin.hint")}</span>
+        </span>
+        <div className="settings-skins" role="radiogroup" aria-label={t("settings.skin.title")}>
+          {SKIN_OPTIONS.map((option) => {
+            const active = prefs.skin === option.value;
+            return (
+              <button
+                key={option.value}
+                type="button"
+                role="radio"
+                aria-checked={active}
+                className="settings-skin"
+                data-active={active ? "true" : "false"}
+                data-testid={`settings-skin-${option.value}`}
+                onClick={() => setSkinPreference(option.value as SkinChoice)}
+              >
+                <span className="settings-skin__swatch" data-skin={option.value} aria-hidden="true" />
+                <span className="settings-skin__label">{t(SKIN_LABEL_KEYS[option.value as SkinChoice])}</span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+      <PrefRow title={t("settings.mica.title")} hint={t("settings.mica.hint")}>
+        <label className="wb-switch">
+          <input type="checkbox" data-testid="settings-mica" checked={prefs.micaEnabled} onChange={(event) => setMicaEnabled(event.target.checked)} />
+          <span className="wb-switch__track" aria-hidden="true"><span className="wb-switch__thumb" /></span>
+        </label>
+      </PrefRow>
+      <PrefRow title={t("settings.motion.title")} hint={t("settings.motion.hint")}>
+        <label className="wb-switch">
+          <input type="checkbox" data-testid="settings-motion" checked={reducedMotion} onChange={(event) => setReducedMotion(event.target.checked)} />
+          <span className="wb-switch__track" aria-hidden="true"><span className="wb-switch__thumb" /></span>
+        </label>
+      </PrefRow>
+      <PrefRow title={t("settings.dev.title")} hint={t("settings.dev.hint")}>
+        <label className="wb-switch">
+          <input
+            type="checkbox"
+            data-testid="settings-dev"
+            checked={devTools}
+            onChange={(event) => {
+              setDevTools(event.target.checked);
+              savePref({ dev_tools_visible: event.target.checked });
+            }}
+          />
+          <span className="wb-switch__track" aria-hidden="true"><span className="wb-switch__thumb" /></span>
+        </label>
+      </PrefRow>
+    </div>
+  );
+
+  const renderNotify = (): ReactNode => (
+    <div className="styles__cards" data-testid="settings-notify">
+      <div className="styles__card styles__card--stack">
+        <span className="styles__card-text">
+          <span className="styles__card-title">{t("settings.sound.title")}</span>
+          <span className="styles__card-hint">{t("settings.sound.hint")}</span>
+        </span>
+        <div className="settings-sound" role="radiogroup" aria-label={t("settings.sound.title")}>
+          {SOUND_OPTIONS.map((option) => (
+            <button
+              key={option.value}
+              type="button"
+              role="radio"
+              aria-checked={prefs.soundMode === option.value}
+              className="settings-choice"
+              data-active={prefs.soundMode === option.value ? "true" : "false"}
+              data-testid={`settings-sound-${option.value}`}
+              onClick={() => setSoundMode(option.value)}
+            >
+              {t(option.labelKey)}
+            </button>
+          ))}
+        </div>
+        <div className="settings-actions">
+          <button type="button" className="wb-button wb-button--secondary" onClick={previewSound} data-testid="settings-sound-preview"><Volume2 size={14} /> {t("settings.sound.preview")}</button>
+        </div>
+      </div>
+    </div>
+  );
+
+  const renderKeymap = (): ReactNode => (
+    <div className="styles__cards" data-testid="settings-keymap">
+      <PrefRow title={t("settings.keymap.title")} hint={t("settings.keymap.hint")}>
+        <Select
+          value={keymap}
+          onValueChange={(value) => {
+            setKeymap(value);
+            savePref({ keymap_preset: value });
+          }}
+          options={KEYMAP_OPTIONS.map((value) => ({ value, label: t(KEYMAP_LABEL_KEYS[value] ?? "settings.keymap.premiere") }))}
+          ariaLabel={t("settings.keymap.title")}
+          triggerTestId="settings-keymap-select"
+        />
+      </PrefRow>
+      <PrefRow title={t("settings.keymap.custom.title")} hint={t("settings.keymap.custom.hint")}>
+        <span className="wb-mono">{Object.keys(asRecord(prefsState.data?.custom_keymaps)).length}</span>
+      </PrefRow>
+    </div>
+  );
+
+  const renderStorage = (): ReactNode => (
+    <div className="styles__cards" data-testid="settings-storage">
+      {STORAGE_ROWS.map((row) => (
+        <PrefRow key={row.key} title={t(row.titleKey)} hint={pickString(storage, [row.key]) ? truncatePathMiddle(pickString(storage, [row.key]), 64) : t("settings.storage.unset")}>
+          <button type="button" className="wb-button wb-button--secondary" onClick={() => pickDir(row.key)} data-testid={`settings-pick-${row.key}`}>
+            <FolderOpen size={14} /> {t("settings.storage.browse")}
+          </button>
+        </PrefRow>
+      ))}
+      <PrefRow title={t("settings.storage.retention")} hint={t("settings.storage.retention.hint")}>
+        <span className="wb-mono">
+          {t("settings.storage.retention.value", {
+            source: pickNumber(asRecord(storage.retention), ["source_days"]) ?? 0,
+            audio: pickNumber(asRecord(storage.retention), ["audio_days"]) ?? 0,
+            frames: pickNumber(asRecord(storage.retention), ["frames_days"]) ?? 0,
+          })}
+        </span>
+      </PrefRow>
+    </div>
+  );
+
+  const renderModel = (): ReactNode => (
+    <div className="styles__cards" data-testid="settings-model">
+      {providerDrafts.length === 0 ? <div className="wb-page__empty-inline">{t("settings.model.empty")}</div> : null}
+      {providerDrafts.map((provider, index) => (
+        <div className="settings-provider" key={pickString(provider, ["id"]) || String(index)}>
+          <div className="settings-provider__head">
+            <span className="settings-provider__name">{pickString(provider, ["name"]) || pickString(provider, ["id"])}</span>
+            <span className="wb-mono">{pickString(provider, ["protocol"])}</span>
+          </div>
+          <label className="wb-field"><span className="wb-field__label">{t("settings.model.baseUrl")}</span><input className="wb-input" value={pickString(provider, ["base_url"])} onChange={(event) => updateDraft(index, "base_url", event.target.value)} /></label>
+          <label className="wb-field"><span className="wb-field__label">{t("settings.model.apiKey")}</span><input className="wb-input" type="password" value={pickString(provider, ["api_key"])} onChange={(event) => updateDraft(index, "api_key", event.target.value)} /></label>
+          <label className="wb-field"><span className="wb-field__label">{t("settings.model.models")}</span><input className="wb-input" value={Array.isArray(provider.models) ? provider.models.map((model) => String(model)).join(", ") : ""} onChange={(event) => updateDraft(index, "models", event.target.value.split(",").map((item) => item.trim()).filter(Boolean))} /></label>
+          <label className="wb-field"><span className="wb-field__label">{t("settings.model.concurrency")}</span><input className="wb-input" type="number" min={1} max={16} value={pickNumber(provider, ["concurrency"]) ?? 1} onChange={(event) => updateDraft(index, "concurrency", Number(event.target.value))} /></label>
+          <div className="settings-actions">
+            <button type="button" className="wb-button wb-button--primary" onClick={() => saveProvider(index)} data-testid={`settings-provider-save-${index}`}><Save size={14} /> {t("settings.save")}</button>
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+
+  const renderTab = (): ReactNode => {
+    switch (tab) {
+      case "appearance": return renderAppearance();
+      case "notify": return renderNotify();
+      case "keymap": return renderKeymap();
+      case "storage": return renderStorage();
+      case "model": return renderModel();
+      case "about": return <AboutSection />;
+    }
+  };
+
+  return (
+    <PageFrame testId="settings-page" className="wb-page--settings">
+      <div className="settings">
+        <aside className="settings__nav">
+          <button
+            type="button"
+            className="wb-button wb-button--secondary"
+            onClick={() => {
+              window.location.hash = "#/";
+            }}
+            data-testid="settings-back"
+          >
+            <ArrowLeft size={14} /> {t("about.back")}
+          </button>
+          <div className="settings__nav-head">
+            <span className="settings__nav-title">{t("settings.title")}</span>
+            <span className="settings__nav-hint">{t("settings.subtitle")}</span>
+          </div>
+          <nav className="settings__tabs" aria-label={t("settings.title")}>
+            {TABS.map((item) => {
+              const Icon = item.icon;
+              return (
+                <button key={item.id} type="button" className="settings__tab" data-active={tab === item.id ? "true" : "false"} onClick={() => setTab(item.id)} data-testid={`settings-tab-${item.id}`}>
+                  <Icon size={15} /> {t(item.labelKey)}
+                </button>
+              );
+            })}
+          </nav>
+          <div className="settings__nav-foot">
+            <Plug size={13} />
+            <span>{t("settings.runtime")}</span>
+          </div>
+        </aside>
+        <section className="settings__body">
+          <header className="settings__head">
+            <h1 className="settings__title">{t(TABS.find((item) => item.id === tab)?.labelKey ?? "settings.title")}</h1>
+            {message ? <span className="settings__saved" data-testid="settings-message">{message}</span> : null}
+          </header>
+          {error ? <ErrorLine message={error} /> : null}
+          {settingsState.error ? <ErrorLine message={settingsState.error} /> : null}
+          {settingsState.loading ? <div className="wb-page__empty-inline">{t("page.loading")}</div> : renderTab()}
+        </section>
+      </div>
+    </PageFrame>
+  );
+}

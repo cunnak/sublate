@@ -14,6 +14,8 @@
     "dev": "vite",
     "smoke": "npm run build && node electron/run-electron.cjs . --smoke",
     "smoke:hold": "npm run build:electron && node electron/run-electron.cjs . --smoke-hold",
+    "package:dir": "npm run build && node -e \"const fs=require('fs');const p='dist-electron/electron/main.js';let s=fs.readFileSync(p,'utf8');const n='const smoke_runner_1 = require(' + JSON.stringify('./smoke-runner') + ');';if(!s.includes(n)){console.error('smoke-runner require not found');process.exit(1)}fs.writeFileSync(p,s.replace(n,'const smoke_runner_1 = {};'))\" && electron-builder --win --dir",
+    "package:nsis": "npm run build && node -e \"const fs=require('fs');const p='dist-electron/electron/main.js';let s=fs.readFileSync(p,'utf8');const n='const smoke_runner_1 = require(' + JSON.stringify('./smoke-runner') + ');';if(!s.includes(n)){console.error('smoke-runner require not found');process.exit(1)}fs.writeFileSync(p,s.replace(n,'const smoke_runner_1 = {};'))\" && electron-builder --win nsis",
     "test:m2": "npm run build:electron && node electron/m2-selftest.cjs",
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },

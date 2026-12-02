@@ -106,6 +106,8 @@ export interface ContextMenuProps {
   triggerTestId?: string;
   /** 菜单最大宽度（长路径折叠后仍可能超长）。 */
   maxWidth?: number;
+  /** 直接以 children 作为触发器（表格行等不能多包一层 div 的场景）。 */
+  asChild?: boolean;
 }
 
 /**
@@ -122,6 +124,7 @@ export function ContextMenu({
   contentTestId = "wb-context-menu",
   triggerTestId,
   maxWidth,
+  asChild = false,
 }: ContextMenuProps): ReactNode {
   const groups = normalizeMenuGroups(items);
   const isEmpty = groups.every((group) => group.items.filter((entry) => entry !== "separator").length === 0);
@@ -129,7 +132,7 @@ export function ContextMenu({
   return (
     <ContextMenuPrimitive.Root>
       <ContextMenuPrimitive.Trigger asChild data-testid={triggerTestId}>
-        <div className={["wb-menu__trigger", className].filter(Boolean).join(" ")}>{children}</div>
+        {asChild ? children : <div className={["wb-menu__trigger", className].filter(Boolean).join(" ")}>{children}</div>}
       </ContextMenuPrimitive.Trigger>
       <ContextMenuPrimitive.Portal>
         <ContextMenuPrimitive.Content

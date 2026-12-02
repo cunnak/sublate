@@ -1,0 +1,181 @@
+/**
+ * business-shared.tsx —— M6 七大业务页共用的小工具。
+ * 只放真正重复的东西：对象投影、异步加载、卡片/字段/空态容器。
+ * 业务细节留在各页面，避免再造一层“元框架”。
+ */
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+
+import { t, type I18nKey } from "../i18n";
+import { resolveUnknownError } from "../i18n/error-message";
+import { Icon } from "../components/ui/Icon";
+import { Loader2 } from "lucide-react";
+
+export type Obj = Record<string, unknown>;
+
+export function asRecord(value: unknown): Obj {
+  return value && typeof value === "object" && !Array.isArray(value) ? (value as Obj) : {};
+}
+
+export function asRows(value: unknown): Obj[] {
+  return Array.isArray(value) ? value.filter((item): item is Obj => Boolean(item) && typeof item === "object") : [];
+}
+
+export function pickString(source: Obj, keys: string[]): string {
+  for (const key of keys) {
+    const value = source[key];
+    if (typeof value === "string" && value) return value;
+  }
+  return "";
+}
+
+export function pickNumber(source: Obj, keys: string[]): number | null {
+  for (const key of keys) {
+    const value = source[key];
+    if (typeof value === "number" && Number.isFinite(value)) return value;
+    if (typeof value === "string" && value.trim() && Number.isFinite(Number(value))) return Number(value);
+  }
+  return null;
+}
+
+export function formatBytes(bytes: number | null): string {
+  if (bytes === null || !Number.isFinite(bytes) || bytes <= 0) return "—";
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  let value = bytes;
+  let unit = 0;
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024;
+    unit += 1;
+  }
+  return value.toFixed(unit === 0 ? 0 : 1) + " " + units[unit];
+}
+
+export function formatSeconds(seconds: number | null): string {
+  if (seconds === null || !Number.isFinite(seconds) || seconds <= 0) return "--:--";
+  const total = Math.round(seconds);
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  const pad = (v: number): string => String(v).padStart(2, "0");
+  return h > 0 ? pad(h) + ":" + pad(m) + ":" + pad(s) : pad(m) + ":" + pad(s);
+}
+
+export function formatMs(ms: number | null): string {
+  return formatSeconds(ms === null ? null : ms / 1000);
+}
+
+export function formatTime(ms: number | null): string {
+  if (ms === null || !Number.isFinite(ms) || ms < 0) return "00:00.000";
+  const total = Math.floor(ms);
+  const m = Math.floor(total / 60000);
+  const s = Math.floor((total % 60000) / 1000);
+  const milli = total % 1000;
+  const pad = (v: number, n = 2): string => String(v).padStart(n, "0");
+  return pad(m) + ":" + pad(s) + "." + pad(milli, 3);
+}
+
+export interface AsyncState<T> {
+  data: T | null;
+  loading: boolean;
+  error: string | null;
+  reload: () => void;
+}
+
+export function useAsyncData<T>(loader: () => Promise<T>, deps: unknown[]): AsyncState<T> {
+  const [data, setData] = useState<T | null>(null);
+  const [loading, setLoading] = useState<boolean>(true);
+  const [error, setError] = useState<string | null>(null);
+  const tick = useRef(0);
+  const [version, setVersion] = useState(0);
+  const loaderRef = useRef(loader);
+  loaderRef.current = loader;
+
+  const reload = useCallback((): void => setVersion((v) => v + 1), []);
+
+  useEffect(() => {
+    const current = ++tick.current;
+    setLoading(true);
+    loaderRef.current().then(
+      (result) => {
+        if (current !== tick.current) return;
+        setData(result);
+        setError(null);
+      },
+      (caught: unknown) => {
+        if (current !== tick.current) return;
+        setError(resolveUnknownError(caught));
+      },
+    ).finally(() => {
+      if (current === tick.current) setLoading(false);
+    });
+    return () => {
+      tick.current += 1;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [...deps, version]);
+
+  return { data, loading, error, reload };
+}
+
+export function PageFrame({ testId, className, children }: { testId: string; className?: string; children: ReactNode }): ReactNode {
+  return (
+    <div className={["wb-page", className].filter(Boolean).join(" ")} data-testid={testId}>
+      {children}
+    </div>
+  );
+}
+
+export function PageToolbar({ children }: { children: ReactNode }): ReactNode {
+  return <div className="wb-page__toolbar">{children}</div>;
+}
+
+export function PageSection({ title, hint, actions, children, testId }: { title: string; hint?: string; actions?: ReactNode; children: ReactNode; testId?: string }): ReactNode {
+  return (
+    <section className="wb-page__section" data-testid={testId}>
+      <header className="wb-page__section-head">
+        <h3 className="wb-page__section-title">{title}</h3>
+        {hint ? <span className="wb-page__section-hint">{hint}</span> : null}
+        <span className="wb-page__section-spacer" />
+        {actions}
+      </header>
+      {children}
+    </section>
+  );
+}
+
+export function Field({ label, hint, children }: { label: string; hint?: string; children: ReactNode }): ReactNode {
+  return (
+    <label className="wb-field">
+      <span className="wb-field__text">
+        <span className="wb-field__label">{label}</span>
+        {hint ? <span className="wb-field__hint">{hint}</span> : null}
+      </span>
+      <span className="wb-field__control">{children}</span>
+    </label>
+  );
+}
+
+export function EmptyState({ titleKey, hintKey }: { titleKey: I18nKey; hintKey?: I18nKey }): ReactNode {
+  return (
+    <div className="wb-empty">
+      <span className="wb-empty__title">{t(titleKey)}</span>
+      {hintKey ? <span className="wb-empty__hint">{t(hintKey)}</span> : null}
+    </div>
+  );
+}
+
+export function LoadingLine({ label }: { label?: string }): ReactNode {
+  return (
+    <div className="wb-page__loading" role="status">
+      <Icon icon={Loader2} size={14} className="wb-page__spin" />
+      <span>{label ?? t("page.loading")}</span>
+    </div>
+  );
+}
+
+export function ErrorLine({ message }: { message: string }): ReactNode {
+  return <div className="wb-page__error" role="alert">{message}</div>;
+}
+
+export function StatusPill({ tone, children }: { tone: "ok" | "warn" | "danger" | "muted"; children: ReactNode }): ReactNode {
+  return <span className="wb-status-pill" data-tone={tone}>{children}</span>;
+}

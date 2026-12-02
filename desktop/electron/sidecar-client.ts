@@ -1,5 +1,6 @@
 import * as net from "node:net";
 import * as crypto from "node:crypto";
+import * as path from "node:path";
 import { EventEmitter } from "node:events";
 
 import {
@@ -13,6 +14,55 @@ import {
   type RpcResponseFrame,
   type WbFrame,
 } from "../shared/ipc-contract";
+
+/** sidecar 可执行文件解析结果。source 只用于日志与验收报告。 */
+export interface SidecarExecutableResolution {
+  command: string;
+  mode: "packaged-sidecar" | "python";
+  source: "env:WB_SIDECAR_EXE" | "env:WB_PYTHON_EXE" | "packaged" | "dev-default";
+}
+
+export interface SidecarExecutableOptions {
+  isPackaged: boolean;
+  resourcesPath: string;
+  defaultPython: string;
+  env?: NodeJS.ProcessEnv;
+}
+
+function looksLikeSidecarBinary(command: string): boolean {
+  const base = path.basename(command).toLowerCase();
+  if (/^videoworkbenchsidecar(\.exe)?$/i.test(base)) return true;
+  // 其它显式 .exe（非 python）按独立 sidecar 处理：它自己就是入口，不能再加 -m。
+  return base.endsWith(".exe") && !base.startsWith("python");
+}
+
+/**
+ * 解析 sidecar 启动命令。优先级：
+ * 1) WB_SIDECAR_EXE（显式独立 sidecar，最高优先）
+ * 2) WB_PYTHON_EXE（开发/验收用的 Python 解释器，或显式 sidecar exe）
+ * 3) app.isPackaged 时固定位置 process.resourcesPath/sidecar/VideoWorkbenchSidecar.exe
+ * 4) 开发态默认 Python
+ */
+export function resolveSidecarExecutable(options: SidecarExecutableOptions): SidecarExecutableResolution {
+  const env = options.env ?? process.env;
+  const sidecarExe = String(env.WB_SIDECAR_EXE || "").trim();
+  if (sidecarExe) {
+    return { command: sidecarExe, mode: looksLikeSidecarBinary(sidecarExe) ? "packaged-sidecar" : "python", source: "env:WB_SIDECAR_EXE" };
+  }
+  const pythonExe = String(env.WB_PYTHON_EXE || "").trim();
+  if (pythonExe) {
+    return { command: pythonExe, mode: looksLikeSidecarBinary(pythonExe) ? "packaged-sidecar" : "python", source: "env:WB_PYTHON_EXE" };
+  }
+  if (options.isPackaged) {
+    return {
+      command: path.join(options.resourcesPath, "sidecar", "VideoWorkbenchSidecar.exe"),
+      mode: "packaged-sidecar",
+      source: "packaged",
+    };
+  }
+  return { command: options.defaultPython, mode: "python", source: "dev-default" };
+}
+
 
 export interface SidecarLog {
   (level: "info" | "warn" | "error", message: string): void;

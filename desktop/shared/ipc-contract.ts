@@ -195,6 +195,112 @@ export interface FsProbeDropResult {
   rejected: Array<{ path: string; reason: string }>;
 }
 
+/* --------------------------------------------------- M6-0 领域类型（D16 §16.1/16.2） */
+
+/** 后端 `wb_job` 行 + `_decorate_jobs` 追加的展示字段。 */
+export interface WbJobSnapshot {
+  id: string;
+  type: string;
+  status: "queued" | "running" | "succeeded" | "failed" | "canceled";
+  progress: number;
+  stage: string | null;
+  project_id: string | null;
+  payload?: JsonObject | null;
+  result?: JsonObject | null;
+  error_code?: string | null;
+  error_message?: string | null;
+  attempts?: number;
+  cancel_requested?: boolean;
+  created_at?: string;
+  updated_at?: string | null;
+  started_at?: string | null;
+  finished_at?: string | null;
+  kind?: string;
+  target_title?: string;
+  batch_total?: number;
+}
+
+/** download.backends 的单个下载后端探测结果（downloader.*_info()）。 */
+export interface DownloadBackendInfo {
+  found: boolean;
+  path: string;
+  name: string;
+  configured: string;
+  hint: string;
+  module?: boolean;
+}
+
+export interface DownloadBackendsResult {
+  default: string;
+  ytdlp: DownloadBackendInfo;
+  bbdown: DownloadBackendInfo;
+}
+
+/** download.resolve 的单个候选条目。 */
+export interface DownloadResolveItem {
+  bvid: string;
+  aid: number;
+  cid: number;
+  page: number;
+  title: string;
+  part_title: string;
+  page_count: number;
+  duration_ms: number;
+  collection_index: number;
+  cover: string;
+}
+
+export interface DownloadResolveResult {
+  kind: string;
+  title: string;
+  up_name: string;
+  up_mid: number;
+  cover: string;
+  collection_title: string;
+  season_id: number;
+  note: string;
+  raw: JsonObject;
+  count: number;
+  items: DownloadResolveItem[];
+}
+
+export interface LibraryArchiveResult {
+  changed: number;
+  skipped: Array<{ id: string; reason: string }>;
+}
+
+export interface LibraryDeletePreviewResult {
+  total: number;
+  with_draft: number;
+  with_clip: number;
+  with_candidate: number;
+  items: JsonObject[];
+}
+
+export interface LibraryDeleteManyResult {
+  deleted: number;
+  skipped: Array<{ id: string; reason: string }>;
+}
+
+/** nle.info 单通道能力（M6 预埋 5：除 key/label/note/ready 外均为可选增量）。 */
+export interface NleChannelInfo {
+  key: string;
+  label: string;
+  note: string;
+  ready: boolean;
+  tier?: "recommended" | "fallback" | "legacy";
+  compat_status?: "verified" | "version_limited" | "experimental";
+  compat_code?: string;
+  note_code?: string;
+  note_params?: Record<string, string | number>;
+  capabilities?: {
+    timeline: boolean;
+    subtitle_track: boolean;
+    multi_clip: boolean;
+    copy_media: boolean;
+  };
+}
+
 /* --------------------------------------------------------------- RPC table */
 
 /** M0 methods actually implemented by the Python sidecar. */
@@ -254,10 +360,333 @@ export interface WbRpcMethodMap {
   "nle.info": {
     params: undefined;
     result: {
-      channels: Array<{ key: string; label: string; note: string; ready: boolean }>;
+      channels: NleChannelInfo[];
       apps: JsonObject;
+      /** D16 §16.2：后端当前不返回时前端回落 "otio"。 */
+      default_channel?: string;
     };
   };
+
+  /* M6-0（D16 §16.1）：7 大业务页 + 设置页消费的既有 RPC 纯类型签名。
+   * 全部已在 service.py:_register_rpc 注册；本段不新增通道、不改后端。 */
+
+  // ---- 采集 / 导入 / 任务
+  "download.backends": { params: undefined; result: DownloadBackendsResult };
+  "download.resolve": { params: { url: string }; result: DownloadResolveResult };
+  "download.start": {
+    params: {
+      url?: string;
+      quality?: string;
+      items?: JsonObject[] | null;
+      up_name?: string;
+      collection_title?: string;
+      backend?: string;
+      mode_id?: string;
+      steps?: JsonObject[] | null;
+      out_dir?: string;
+    };
+    result: { job: WbJobSnapshot; count: number; title: string; pipeline?: JsonObject };
+  };
+  "import.local": {
+    params: {
+      paths?: string[];
+      recursive?: boolean;
+      mode_id?: string;
+      steps?: JsonObject[] | null;
+      out_dir?: string;
+    };
+    result: JsonObject;
+  };
+  "job.list": { params: undefined; result: WbJobSnapshot[] };
+  "job.get": { params: { id: string }; result: WbJobSnapshot };
+  "job.cancel": { params: { id: string }; result: WbJobSnapshot };
+  "job.retry": { params: { id: string }; result: WbJobSnapshot };
+  "job.demo.submit": { params: { seconds?: number }; result: WbJobSnapshot };
+
+  // ---- 素材库
+  "library.get": { params: { id: string }; result: JsonObject };
+  "library.archive": { params: { ids?: string[]; archived?: boolean }; result: LibraryArchiveResult };
+  "library.delete_preview": {
+    params: { ids?: string[]; query?: string; stage?: string; collection?: string; group?: string };
+    result: LibraryDeletePreviewResult;
+  };
+  "library.delete_many": {
+    params: {
+      ids?: string[];
+      query?: string;
+      stage?: string;
+      collection?: string;
+      group?: string;
+      expect_total: number;
+    };
+    result: LibraryDeleteManyResult;
+  };
+
+  // ---- 字幕台
+  "subtitle.get": { params: { project_id?: string }; result: JsonObject };
+  "subtitle.save": { params: { project_id?: string; segments?: JsonObject[] }; result: JsonObject };
+  "subtitle.op": {
+    params: {
+      project_id?: string;
+      op?: string;
+      segment_id?: string;
+      segment_ids?: string[];
+      at_ms?: number;
+      offset_ms?: number;
+      pattern?: string;
+      replacement?: string;
+      text?: string;
+      regex?: boolean;
+      case_sensitive?: boolean;
+      segment?: JsonObject;
+    };
+    result: JsonObject;
+  };
+  "subtitle.split": {
+    params: { project_id?: string; segment_ids?: string[]; allow_no_words?: boolean | string | null };
+    result: { job: WbJobSnapshot; segments: number; model: string };
+  };
+  "subtitle.split.apply": {
+    params: { project_id?: string; segments?: JsonObject[]; accepted_ids?: string[]; job_id?: string };
+    result: JsonObject;
+  };
+  "subtitle.split.dismiss": { params: { project_id?: string; job_id?: string }; result: JsonObject };
+  "subtitle.optimize": {
+    params: {
+      project_id?: string;
+      batch_size?: number;
+      segment_ids?: string[];
+      auto_apply?: boolean | null;
+      extra_context?: string;
+      retry_job_id?: string;
+    };
+    result: { job: WbJobSnapshot; segments: number; model: string };
+  };
+  "subtitle.optimize.apply": {
+    params: {
+      project_id?: string;
+      changes?: JsonObject[];
+      accepted_ids?: string[];
+      job_id?: string;
+      skip_stale?: boolean;
+    };
+    result: JsonObject;
+  };
+  "subtitle.optimize.dismiss": { params: { project_id?: string; job_id?: string }; result: JsonObject };
+  "subtitle.rollback": { params: { id: string }; result: JsonObject };
+  "subtitle.translate": {
+    params: {
+      project_id?: string;
+      target?: string;
+      layout?: string;
+      batch_size?: number;
+      segment_ids?: string[];
+      extra_context?: string;
+      mode?: string;
+    };
+    result: { job: WbJobSnapshot; target: string; source: string; segments: number; model: string };
+  };
+  "subtitle.translation": { params: { project_id?: string; target?: string }; result: JsonObject };
+  "subtitle.translation.apply": {
+    params: {
+      project_id?: string;
+      target?: string;
+      layout?: string;
+      accepted_ids?: string[];
+      overrides?: Record<string, string>;
+    };
+    result: JsonObject;
+  };
+  "subtitle.export": {
+    params: {
+      project_id?: string;
+      formats?: string[];
+      mode?: string;
+      height?: number;
+      style_id?: string;
+      language?: string;
+      out_dir?: string;
+      strip_punctuation?: boolean;
+    };
+    result: JsonObject;
+  };
+  "audio.peaks": { params: { project_id?: string; refresh?: boolean }; result: JsonObject };
+  "transcribe.start": {
+    params: {
+      project_ids?: string[];
+      model?: string;
+      language?: string;
+      device?: string;
+      compute_type?: string;
+      vad?: boolean | null;
+      word_timestamps?: boolean | null;
+    };
+    result: { jobs: WbJobSnapshot[]; count: number; skipped: Array<{ project_id: string; reason: string }> };
+  };
+  "transcribe.models": { params: undefined; result: JsonObject };
+  "transcribe.hardware": { params: undefined; result: JsonObject };
+
+  // ---- 总结台（双模式）
+  "summary.models": { params: undefined; result: JsonObject };
+  "summary.start": {
+    params: { project_id?: string; role?: string; danmaku?: string[]; model?: string };
+    result: { job: WbJobSnapshot; role: string; model: string; provider: string; segments: number };
+  };
+  "summary.get": { params: { id: string }; result: JsonObject };
+  "summary.versions": { params: { id: string }; result: JsonObject };
+  "summary.refine": {
+    params: { project_id?: string; requirement?: string; role?: string; summary_id?: string };
+    result: { job: WbJobSnapshot; requirement: string; base: JsonValue };
+  };
+  "summary.restore": { params: { project_id?: string; summary_id?: string }; result: JsonObject };
+  "summary.roles": {
+    params: undefined;
+    result: {
+      roles: JsonObject[];
+      default: string;
+      configured_unrecognized: string;
+      configured_hint: string;
+      retired: string[];
+      retired_labels: Array<{ key: string; display: string }>;
+      extra_prompt: boolean;
+    };
+  };
+  "summary.light.probe": { params: { url?: string }; result: JsonObject };
+  "summary.light.prepare": { params: { url?: string; lang?: string; path?: string }; result: JsonObject };
+  "summary.notes.stats": { params: undefined; result: JsonObject };
+
+  // ---- 切片台
+  "clip.analyze": {
+    params: {
+      project_id?: string;
+      kinds?: string[];
+      count?: number;
+      refine?: boolean | null;
+      require_summary?: boolean;
+    };
+    result: { job: WbJobSnapshot };
+  };
+  "clip.candidates": { params: { id: string }; result: JsonObject };
+  "clip.update": {
+    params: {
+      id?: string;
+      start_ms?: number | null;
+      end_ms?: number | null;
+      title?: string | null;
+      score?: number | null;
+      status?: string;
+      align?: string;
+    };
+    result: JsonObject;
+  };
+  "clip.create": {
+    params: {
+      project_id?: string;
+      kind?: string;
+      start_ms?: number;
+      end_ms?: number;
+      title?: string;
+      align?: string;
+    };
+    result: JsonObject;
+  };
+  "clip.delete": { params: { id: string }; result: JsonObject };
+  "clip.export": {
+    params: {
+      project_id?: string;
+      candidate_id?: string;
+      mode?: string;
+      subtitle_mode?: string;
+      aspect?: string;
+      vertical_mode?: string;
+      crop_x?: number;
+      style_id?: string;
+      bgm?: string;
+      bgm_volume?: number;
+      bgm_duck?: boolean | null;
+      fade_ms?: number;
+    };
+    result: { job: WbJobSnapshot };
+  };
+  "clip.export.batch": {
+    params: {
+      project_id?: string;
+      candidate_ids?: string[];
+      mode?: string;
+      subtitle_mode?: string;
+      aspect?: string;
+      vertical_mode?: string;
+      crop_x?: number;
+      style_id?: string;
+      skip_exported?: boolean;
+      bgm?: string;
+      bgm_volume?: number;
+      bgm_duck?: boolean | null;
+      fade_ms?: number;
+    };
+    result: { batch_id: string; jobs: Array<{ candidate_id: string; job_id: string; name: string }>; skipped: Array<{ candidate_id: string; reason: string }>; submitted: number; estimate_bytes: number };
+  };
+  "clip.exports": { params: { project_id?: string }; result: JsonObject };
+  "clip.deliver": {
+    params: { project_id?: string; candidate_id?: string; channel?: string; place_in_app?: boolean };
+    result: JsonObject;
+  };
+
+  // ---- 合并导出
+  "merge.sources": { params: { project_id?: string; query?: string }; result: JsonObject };
+  "merge.preflight": {
+    params: { paths?: string[]; width?: number; height?: number; fps?: number };
+    result: JsonObject;
+  };
+  "merge.start": {
+    params: {
+      paths?: string[];
+      mode?: string;
+      out_dir?: string;
+      out_name?: string;
+      width?: number;
+      height?: number;
+      fps?: number;
+    };
+    result: JsonObject;
+  };
+  "merge.list": { params: undefined; result: JsonObject };
+
+  // ---- 发布
+  "publish.resolve_video": { params: { video?: string }; result: JsonObject };
+  "publish.preview": {
+    params: { project_id: string; summary_id?: string; confirmed?: boolean };
+    result: JsonObject;
+  };
+  "publish.note": {
+    params: {
+      project_id: string;
+      note_pk?: string;
+      summary_id?: string;
+      title?: string;
+      summary?: string;
+      content?: string;
+      video?: string;
+      bvid?: string;
+      aid?: string;
+    };
+    result: JsonObject;
+  };
+  "publish.list": { params: { project_id?: string }; result: JsonObject };
+  "publish.get": { params: { id: string; confirmed?: boolean }; result: JsonObject };
+  "publish.publish": { params: { id: string; confirmed?: boolean }; result: JsonObject };
+  "publish.records": { params: { limit?: number }; result: JsonObject };
+  "publish.regenerate": { params: { id: string; part?: string }; result: JsonObject };
+  "publish.delete": { params: { id: string }; result: JsonObject };
+
+  // ---- 设置 / 系统
+  "app.settings.get": { params: undefined; result: JsonObject };
+  "app.settings.put": { params: { values?: JsonObject }; result: JsonObject };
+  "app.skin.set": { params: { skin: string }; result: JsonObject };
+  "app.diagnostics": { params: { path?: string; log_lines?: number }; result: JsonObject };
+  "llm.models": { params: undefined; result: JsonObject };
+  "llm.test": { params: undefined; result: JsonObject };
+  "fs.pick": { params: { kind?: string }; result: { path: string } };
 }
 
 export type WbRpcMethod = keyof WbRpcMethodMap;

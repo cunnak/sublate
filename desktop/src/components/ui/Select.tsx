@@ -1,6 +1,7 @@
 import * as SelectPrimitive from "@radix-ui/react-select";
 import { Check, ChevronDown, ChevronUp } from "lucide-react";
 
+import { t } from "../../i18n";
 import { Icon } from "./Icon";
 
 export interface SelectOption {
@@ -26,7 +27,7 @@ export interface SelectProps {
 }
 
 /**
- * Radix Select 封装：替代原生 <select>，支持键盘导航与类型筛选。
+ * Radix Select 封装：替代原生下拉控件，支持键盘导航与类型筛选。
  * 选项悬停/高亮使用 --panel-3 表面，并强制语义 cursor:pointer（见 controls.css）。
  */
 export function Select({
@@ -34,7 +35,7 @@ export function Select({
   defaultValue,
   onValueChange,
   options,
-  placeholder = "请选择",
+  placeholder = t("common.selectPlaceholder"),
   disabled = false,
   id,
   name,

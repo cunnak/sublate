@@ -1,7 +1,7 @@
 /**
  * JobsPanel.tsx —— 任务中心（9 个分类 Tab + 条目右键菜单）。
  * ---------------------------------------------------------------------------
- * M3 版只有分类 Tab 与一句空态占位；M4 补上**真实任务列表 + 条目右键菜单**
+ * 早期只有分类 Tab 与一句空态说明；M4 补上**真实任务列表 + 条目右键菜单**
  * （M4-4 第 4 类上下文）。数据来自既有 `job.list`（sidecar 已注册），
  * 菜单由 `queue-menu.ts:buildJobsMenu` 构建。
  *
@@ -17,7 +17,7 @@ import { truncatePathMiddle } from "../../shared/path-utils";
 import { Icon } from "../components/ui/Icon";
 import { ContextMenu } from "../components/ui/ContextMenu";
 import { callRawRpc, hasDesktopBridge } from "../system/rpc";
-import { Ban, RefreshCw, RotateCcw } from "lucide-react";
+import { Ban, FlaskConical, RefreshCw, RotateCcw } from "lucide-react";
 import { buildJobsMenu, type QueueItem } from "./queue-menu";
 import { useMenuFeedback } from "./use-menu-feedback";
 
@@ -52,13 +52,29 @@ export function toQueueItem(raw: unknown): QueueItem | null {
   const record = raw as Record<string, unknown>;
   const id = pickString(record, ["id", "job_id"]);
   if (!id) return null;
+  const type = pickString(record, ["type", "kind"]);
+  const startedAt = parseTime(record.started_at ?? record.created_at);
+  const finishedAt = parseTime(record.finished_at);
+  const durationMs = startedAt !== null && finishedAt !== null ? Math.max(0, finishedAt - startedAt) : null;
+  const resultRaw = record.result_json ?? record.result;
+  let result: unknown = resultRaw;
+  if (typeof resultRaw === "string") {
+    try {
+      result = JSON.parse(resultRaw);
+    } catch {
+      result = null;
+    }
+  }
+  const resultPath = pickResultPath(result);
   return {
     id,
-    title: pickString(record, ["title", "name", "kind", "type"]) || id,
+    title: pickString(record, ["title", "name"]) || type || id,
     status: pickString(record, ["status", "state"]) || "queued",
+    type: type || undefined,
     errorCode: pickString(record, ["error_code", "code"]) || undefined,
     errorMessage: pickString(record, ["error_message", "message"]) || undefined,
-    outputPath: pickString(record, ["output_path", "output", "path"]) || undefined,
+    outputPath: pickString(record, ["output_path", "output", "path"]) || resultPath || undefined,
+    durationMs,
   };
 }
 
@@ -76,9 +92,46 @@ export interface JobsPanelProps {
   onRunCommand?: (commandId: string) => void;
 }
 
+/** 任务类型 → 中文标签（后端 type 是英文枚举，界面不得直接显示）。 */
+export function jobTypeKey(type: string): I18nKey {
+  const known = new Set(["download", "transcribe", "subtitle", "summary", "clip", "merge", "export", "system", "proxy", "render", "publish"]);
+  return known.has(type) ? (`jobs.type.${type}` as I18nKey) : "jobs.type.unknown";
+}
+
+/** 毫秒 → "1 分 23 秒"；未知返回空串。 */
+export function formatJobDuration(ms: number): string {
+  if (!Number.isFinite(ms) || ms <= 0) return "";
+  const total = Math.round(ms / 1000);
+  const minutes = Math.floor(total / 60);
+  const seconds = total % 60;
+  if (minutes <= 0) return t("jobs.duration.seconds", { seconds });
+  return t("jobs.duration.minutes", { minutes, seconds });
+}
+
+function parseTime(value: unknown): number | null {
+  if (typeof value === "number" && Number.isFinite(value)) return value < 1e12 ? value * 1000 : value;
+  if (typeof value === "string" && value.trim()) {
+    const parsed = Date.parse(value);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  return null;
+}
+
+function pickResultPath(result: unknown): string {
+  if (!result || typeof result !== "object") return "";
+  const record = result as Record<string, unknown>;
+  for (const key of ["output_path", "path", "out_dir", "dir", "file"]) {
+    const value = record[key];
+    if (typeof value === "string" && value) return value;
+  }
+  if (Array.isArray(record.files) && typeof record.files[0] === "string") return record.files[0];
+  return "";
+}
+
 export function JobsPanel(_props: JobsPanelProps): ReactNode {
   const [tab, setTab] = useState<string>("all");
   const [items, setItems] = useState<QueueItem[]>([]);
+  const [devTools, setDevTools] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
   const feedback = useMenuFeedback();
 
@@ -100,11 +153,30 @@ export function JobsPanel(_props: JobsPanelProps): ReactNode {
 
   useEffect(() => {
     void load();
+    const timer = window.setInterval(() => { void load(); }, 2500);
+    return () => { window.clearInterval(timer); };
   }, [load]);
+
+  useEffect(() => {
+    if (!hasDesktopBridge()) return;
+    void callRawRpc("app.desktop_prefs.get")
+      .then((raw) => {
+        const record = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+        setDevTools(record.dev_tools_visible === true);
+      })
+      .catch(() => setDevTools(false));
+  }, []);
+
+  const addDemoJob = (): void => {
+    setItems((current) => [
+      ...current,
+      { id: `demo-${Date.now()}`, title: "demo", type: "system", status: "done", durationMs: 4200, outputPath: "demo-output.mp4" },
+    ]);
+  };
 
   const filtered = useMemo(() => {
     if (tab === "all") return items;
-    return items.filter((item) => item.title.toLowerCase().includes(tab) || item.id.includes(tab));
+    return items.filter((item) => (item.type ? item.type === tab : item.title.toLowerCase().includes(tab)));
   }, [items, tab]);
 
   const menuFor = (item: QueueItem) =>
@@ -151,6 +223,11 @@ export function JobsPanel(_props: JobsPanelProps): ReactNode {
             {t(item.key)}
           </button>
         ))}
+        {devTools ? (
+          <button type="button" className="wb-tabs__item wb-job-dev" data-testid="jobs-demo" onClick={addDemoJob}>
+            <FlaskConical size={12} /> {t("jobs.demo")}
+          </button>
+        ) : null}
       </div>
       <div className="wb-panel__body">
         {error ? <p className="wb-muted">{error}</p> : null}
@@ -174,11 +251,19 @@ export function JobsPanel(_props: JobsPanelProps): ReactNode {
                       />
                     </span>
                     <span className="wb-queue__text">
-                      <span className="wb-queue__title">{item.title}</span>
+                      <span className="wb-queue__title">{item.type && item.title === item.type ? t(jobTypeKey(item.type)) : item.title}</span>
                       {item.errorMessage ? (
                         <span className="wb-queue__error">{item.errorMessage}</span>
                       ) : item.outputPath ? (
                         <span className="wb-queue__path tnum">{truncatePathMiddle(item.outputPath, 48)}</span>
+                      ) : null}
+                      {["done", "completed", "success", "succeeded", "failed", "canceled"].includes(item.status) ? (
+                        <span className="wb-job-summary" data-testid="jobs-terminal-summary">
+                          {t("jobs.summary", {
+                            duration: item.durationMs ? formatJobDuration(item.durationMs) : t("jobs.durationUnknown"),
+                            artifact: item.outputPath ? truncatePathMiddle(item.outputPath, 36) : t("jobs.noArtifact"),
+                          })}
+                        </span>
                       ) : null}
                     </span>
                     <span className="wb-queue__status">{t(jobStatusKey(item.status))}</span>
@@ -201,5 +286,6 @@ export function jobStatusKey(status: string): I18nKey {
   if (status === "failed") return "jobs.status.failed";
   if (status === "canceled") return "jobs.status.canceled";
   if (status === "paused") return "jobs.status.paused";
-  return "jobs.status.done";
+  if (status === "done" || status === "completed" || status === "success" || status === "succeeded") return "jobs.status.done";
+  return "jobs.status.unknown";
 }

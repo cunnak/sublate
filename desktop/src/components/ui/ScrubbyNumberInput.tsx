@@ -100,6 +100,8 @@ export interface ScrubbyNumberInputProps {
   precision?: number;
   /** 后缀单位（`x`、`dB`、`%`），空串不渲染。 */
   unit?: string;
+  /** 只改显示文本、不改数值语义（如 0 表示“跟随源片”）。 */
+  displayText?: string;
   disabled?: boolean;
   /** 无障碍标签的补充说明。 */
   ariaLabel?: string;
@@ -119,6 +121,7 @@ export function ScrubbyNumberInput({
   step = 1,
   precision,
   unit = "",
+  displayText,
   disabled = false,
   ariaLabel,
   testId = "wb-scrubby",
@@ -138,7 +141,7 @@ export function ScrubbyNumberInput({
     return dot >= 0 ? Math.min(6, text.length - dot - 1) : 0;
   }, [precision, step]);
 
-  const display = useMemo(() => value.toFixed(digits), [value, digits]);
+  const display = useMemo(() => displayText ?? value.toFixed(digits), [displayText, value, digits]);
 
   const commit = useCallback(
     (raw: number): void => {

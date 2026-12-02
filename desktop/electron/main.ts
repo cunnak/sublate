@@ -11,7 +11,7 @@ import { MediaProtocol, parseMediaRoots, registerMediaScheme } from "./media-pro
 import { PopoutWindowManager, registerPopoutIpc } from "./popout-windows";
 import { isNonMacOSPlatform, isWindowsPlatform } from "./platform";
 import { PowerSaveController } from "./power-save";
-import { SidecarClient } from "./sidecar-client";
+import { SidecarClient, resolveSidecarExecutable } from "./sidecar-client";
 import { ShellIpcController, type ShellRunMode } from "./shell-ipc";
 import { runHold, runSmoke, type SmokeContext } from "./smoke-runner";
 
@@ -27,9 +27,14 @@ type RunMode = ShellRunMode;
 
 function resolveRunMode(argv: string[]): RunMode {
   if (argv.includes("--smoke-hold")) return "hold";
-  if (argv.includes("--smoke")) return "smoke";
+  // --package-probe 复用 smoke 的启动编排（隔离配置 + 等 sidecar），但产出
+  // 打包态验收 JSON，不写 app.asar 内的 .smoke 目录。
+  if (argv.includes("--smoke") || argv.includes("--package-probe")) return "smoke";
   return "app";
 }
+
+/** 打包态验收探针：真实 exe + 隔离配置 + 真 RPC/wb-media 往返。 */
+const packageProbeMode = process.argv.includes("--package-probe");
 
 let appRoot = "";
 let repoRoot = "";
@@ -157,8 +162,18 @@ function resolveSidecarCommand(): { command: string; args: string[]; env: NodeJS
       mode: "stub",
     };
   }
-  const pythonExe = process.env.WB_PYTHON_EXE || DEFAULT_PYTHON;
-  if (/VideoWorkbenchSidecar(\.exe)?$/i.test(pythonExe)) {
+  // 打包态优先解析 process.resourcesPath/sidecar/VideoWorkbenchSidecar.exe；
+  // WB_SIDECAR_EXE / WB_PYTHON_EXE 等环境变量可覆盖（开发与验收都必须能注入）。
+  const resolved = resolveSidecarExecutable({
+    isPackaged: app.isPackaged,
+    resourcesPath: process.resourcesPath,
+    defaultPython: DEFAULT_PYTHON,
+  });
+  const pythonExe = resolved.command;
+  if (resolved.mode === "packaged-sidecar") {
+    if (app.isPackaged && resolved.source === "packaged" && !fs.existsSync(pythonExe)) {
+      throw new Error(`packaged sidecar not found: ${pythonExe}; set WB_SIDECAR_EXE or WB_PYTHON_EXE for development`);
+    }
     return { command: pythonExe, args: pipeArgs, env: { ...process.env }, mode: "packaged-sidecar" };
   }
   return {
@@ -338,6 +353,146 @@ function shutdown(): Promise<void> {
   return shutdownPromise;
 }
 
+interface PackageProbeCheck {
+  name: string;
+  ok: boolean;
+  note?: string;
+}
+
+/**
+ * 打包态验收探针（--package-probe）。
+ *
+ * 与 --smoke 的区别：它直接运行在已打包的 VideoWorkbench.exe 内，验证的是
+ * asar 内的 dist / dist-electron、process.resourcesPath 的 sidecar 解析链和
+ * 真实 wb-media:// 协议分发；产物写 WB_PACKAGE_PROBE_OUT，不往 app.asar 里写。
+ */
+async function runPackageProbe(context: SmokeContext): Promise<number> {
+  const startedAt = new Date().toISOString();
+  const outPath = process.env.WB_PACKAGE_PROBE_OUT || path.join(os.tmpdir(), "wb-package-probe.json");
+  const checks: PackageProbeCheck[] = [];
+  const add = (name: string, ok: boolean, note?: string): void => {
+    checks.push({ name, ok: Boolean(ok), note });
+  };
+  const report: Record<string, unknown> = {
+    mode: "package-probe",
+    ok: false,
+    startedAt,
+    appRoot,
+    resourcesPath: process.resourcesPath,
+    isPackaged: app.isPackaged,
+    electronPid: process.pid,
+    sidecarPid: context.sidecarPid,
+    jobObjectPid: context.jobKeeper?.helperPid ?? null,
+    sidecarMode: context.sidecarMode,
+    pipeName: context.pipeName,
+    smokeConfigPath: context.smokeConfigPath,
+  };
+  let win: BrowserWindow | null = null;
+  try {
+    add("app.isPackaged", app.isPackaged);
+    const indexHtml = path.join(appRoot, "dist", "index.html");
+    add("renderer dist/index.html 存在", fs.existsSync(indexHtml), indexHtml);
+
+    win = new BrowserWindow({
+      width: 1100,
+      height: 760,
+      show: false,
+      title: "VideoWorkbench Package Probe",
+      webPreferences: {
+        preload: path.join(appRoot, "dist-electron", "electron", "preload.js"),
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: true,
+        webSecurity: true,
+        spellcheck: false,
+        backgroundThrottling: false,
+      },
+    });
+    // Electron 45 的 WebContents 类型没有暴露 getLastWebPreferences；运行时仍在。
+    const webPrefs =
+      (win.webContents as unknown as { getLastWebPreferences?: () => Record<string, unknown> }).getLastWebPreferences?.() ??
+      {};
+    const security = {
+      contextIsolation: webPrefs.contextIsolation === true,
+      nodeIntegration: webPrefs.nodeIntegration === true,
+      sandbox: webPrefs.sandbox === true,
+      webSecurity: webPrefs.webSecurity === true,
+    };
+    report.security = security;
+    add("contextIsolation=true", security.contextIsolation);
+    add("nodeIntegration=false", security.nodeIntegration === false);
+    add("sandbox=true", security.sandbox);
+    add("webSecurity=true", security.webSecurity);
+
+    await win.loadFile(indexHtml);
+
+    const script = [
+      "(async () => {",
+      "  if (!window.wbDesktop || typeof window.wbDesktop.rpc !== 'function') throw new Error('wbDesktop bridge missing');",
+      "  const rpc = (method, params) => window.wbDesktop.rpc(method, params);",
+      "  const info = await rpc('app.info');",
+      "  const before = await rpc('app.desktop_prefs.get');",
+      "  const flipped = await rpc('app.desktop_prefs.put', { dev_tools_visible: !before.dev_tools_visible });",
+      "  const after = await rpc('app.desktop_prefs.get');",
+      "  const restored = await rpc('app.desktop_prefs.put', { dev_tools_visible: before.dev_tools_visible });",
+      "  const final = await rpc('app.desktop_prefs.get');",
+      "  return { info, before, flipped, after, restored, final };",
+      "})()",
+    ].join("\n");
+    const bridge = (await win.webContents.executeJavaScript(script, true)) as {
+      info: { name?: string; version?: string } & Record<string, unknown>;
+      before: { dev_tools_visible?: boolean } & Record<string, unknown>;
+      flipped: { dev_tools_visible?: boolean } & Record<string, unknown>;
+      after: { dev_tools_visible?: boolean } & Record<string, unknown>;
+      restored: { dev_tools_visible?: boolean } & Record<string, unknown>;
+      final: { dev_tools_visible?: boolean } & Record<string, unknown>;
+    };
+    report.appInfo = bridge.info;
+    report.prefs = {
+      before: bridge.before,
+      flipped: bridge.flipped,
+      after: bridge.after,
+      restored: bridge.restored,
+      final: bridge.final,
+    };
+    add("app.info 往返", Boolean(bridge.info && bridge.info.name), String(bridge.info?.name ?? ""));
+    const beforeFlag = bridge.before.dev_tools_visible;
+    const roundtrip =
+      typeof beforeFlag === "boolean" &&
+      bridge.flipped.dev_tools_visible === !beforeFlag &&
+      bridge.after.dev_tools_visible === !beforeFlag &&
+      bridge.restored.dev_tools_visible === beforeFlag &&
+      bridge.final.dev_tools_visible === beforeFlag;
+    add("app.desktop_prefs.get/put 往返", roundtrip, `before=${String(beforeFlag)}`);
+
+    let videoPath = process.env.WB_SMOKE_VIDEO || "";
+    if (!videoPath) {
+      videoPath = path.join(os.tmpdir(), `wb-package-probe-${process.pid}.bin`);
+      fs.writeFileSync(videoPath, Buffer.alloc(4096, 0x11));
+    }
+    context.media.allowFile(videoPath);
+    const range = await context.media.probeRange(videoPath, 0, 1023);
+    const denied = await context.media.probeUnauthorized();
+    report.media = { videoPath, range, unauthorized: denied };
+    add("wb-media:// 206 Range", range.status === 206, JSON.stringify(range.headers));
+    add("wb-media:// 403 越权", denied.status === 403, String(denied.status));
+  } catch (error) {
+    const message = error instanceof Error ? error.stack || error.message : String(error);
+    report.error = message;
+    add("probe 未抛异常", false, message);
+  } finally {
+    if (win && !win.isDestroyed()) win.destroy();
+  }
+  report.checks = checks;
+  report.ok = checks.every((item) => item.ok);
+  report.finishedAt = new Date().toISOString();
+  fs.mkdirSync(path.dirname(outPath), { recursive: true });
+  fs.writeFileSync(outPath, JSON.stringify(report, null, 2) + "\n", "utf8");
+  log(report.ok ? "info" : "error", `package probe ${report.ok ? "PASS" : "FAIL"} -> ${outPath}`);
+  await shutdown();
+  return report.ok ? 0 : 1;
+}
+
 async function boot(): Promise<void> {
   appRoot = app.getAppPath();
   repoRoot = process.env.WB_REPO_ROOT || path.resolve(appRoot, "..");
@@ -345,7 +500,10 @@ async function boot(): Promise<void> {
   if (runMode === "app") {
     logFile = path.join(app.getPath("logs"), "main.log");
   } else {
-    smokeDir = path.join(appRoot, ".smoke");
+    // 开发态仍写仓库内 .smoke（smoke-runner 的既有约定）；打包态 appRoot 在
+    // app.asar 内只读，运行产物必须落到系统临时区。
+    const artifactRoot = app.isPackaged ? path.join(os.tmpdir(), `wb-${runMode}-${process.pid}`) : appRoot;
+    smokeDir = path.join(artifactRoot, ".smoke");
     ensureDir(smokeDir);
     logFile = path.join(smokeDir, "main.log");
   }
@@ -408,6 +566,17 @@ async function boot(): Promise<void> {
     media,
     jobKeeper,
   };
+
+  if (packageProbeMode) {
+    const probeExit = await runPackageProbe(context);
+    if (probeExit === 0) {
+      cleanupSmokeConfig();
+    } else if (smokeConfigPath) {
+      log("warn", `package probe failed; keeping isolated config for diagnostics: ${smokeConfigPath}`);
+    }
+    app.exit(probeExit);
+    return;
+  }
 
   if (runMode === "smoke") {
     const smoke = await runSmoke(context);

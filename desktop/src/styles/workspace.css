@@ -44,7 +44,10 @@
   display: flex;
   align-items: center;
   gap: var(--gap-0);
-  min-width: 0;
+  /* 阶段轨是产品主路径：保留 7 个 Tab 的自然宽度，不参与顶栏的压缩分摊。
+     窄窗下由右侧项目胶囊 / 控制簇先收缩或让位。 */
+  flex: 0 0 auto;
+  min-width: max-content;
   overflow: hidden;
   -webkit-app-region: no-drag;
 }
@@ -53,9 +56,9 @@
   display: inline-flex;
   align-items: center;
   gap: var(--gap-1);
-  /* 允许收缩 + 标签 ellipsis：窄窗下宁可省略文字，也不许把整条阶段轨裁掉 */
-  flex: 0 1 auto;
-  min-width: 0;
+  /* 阶段 Tab 保持自然宽度；窄窗压缩交给顶栏右侧让位，不再把标签 ellipsis。 */
+  flex: 0 0 auto;
+  min-width: max-content;
   height: 26px;
   padding-inline: var(--gap-1);
   border-radius: var(--radius-sm);
@@ -202,6 +205,15 @@
     gap: var(--gap-1);
     padding-inline: var(--gap-2);
     white-space: nowrap;
+  }
+}
+
+/* 1100 档：阶段轨优先于次要控制。先收起两个可经快捷键/命令面板到达的
+   图标入口，把宽度留给 7 个阶段 Tab；1280 档不触发，避免无谓回归。 */
+@media (max-width: 1180px) {
+  .wb-topbar [data-testid="topbar-command-palette"],
+  .wb-topbar [data-testid="topbar-keymap"] {
+    display: none;
   }
 }
 

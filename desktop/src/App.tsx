@@ -19,12 +19,15 @@ import { useEffect, useState } from "react";
 
 import CleanFeed from "./CleanFeed";
 import Showcase from "./Showcase";
+import { RouteAbout } from "./pages/RouteAbout";
+import { SettingsPage } from "./pages/settings/SettingsPage";
 import { TitleBar } from "./components/TitleBar";
+import { t } from "./i18n";
 import { PopoutHost } from "./panels/PopoutHost";
 import { ActiveProjectProvider } from "./workspace/active-project";
 import { WorkbenchShell } from "./workspace/WorkbenchShell";
 
-export type AppRoute = "workbench" | "showcase" | "clean-feed" | "popout";
+export type AppRoute = "workbench" | "showcase" | "clean-feed" | "popout" | "settings" | "about";
 
 export function readRoute(): AppRoute {
   const raw = window.location.hash.replace(/^#\/?/, "");
@@ -32,6 +35,8 @@ export function readRoute(): AppRoute {
   if (path === "clean-feed") return "clean-feed";
   if (path === "showcase") return "showcase";
   if (path === "popout") return "popout";
+  if (path === "settings") return "settings";
+  if (path === "about") return "about";
   return "workbench";
 }
 
@@ -62,6 +67,28 @@ export default function App() {
         <TitleBar />
         <div className="app-shell__content">
           <Showcase />
+        </div>
+      </div>
+    );
+  }
+
+  if (route === "settings") {
+    return (
+      <div className="app-shell">
+        <TitleBar context={t("settings.title")} />
+        <div className="app-shell__content">
+          <SettingsPage />
+        </div>
+      </div>
+    );
+  }
+
+  if (route === "about") {
+    return (
+      <div className="app-shell">
+        <TitleBar context={t("about.title")} />
+        <div className="app-shell__content">
+          <RouteAbout />
         </div>
       </div>
     );

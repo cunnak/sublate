@@ -531,3 +531,47 @@ export interface ExportQueueItem {
 - **错误**：未知 `item_id` → `NOT_FOUND`；空白 `output_path` → `VALIDATION`。两项都不改变现有队列。
 - **不变量**：仍只广播 `export.queue.updated` 一条事件；`ExportQueueItem` 的 11 个公开字段与 `force_software?` 不变；`params` / `duration_sec` / `bitrate_bps` 继续只留内部，**不进入 `item_view()`**；不新增网络面、不写 `desktop/src`（前端接线另卡）。
 - **基线**：`tests/wb/rpc_baseline.txt` 145 → **146**，`tests/wb/test_sidecar_pipe.py` 的三处字面量与双向严格断言同步为 146。
+
+---
+
+## D16｜M6 业务页迁移纯类型契约与双轨打包边界记录（2026-12-05）
+
+> 触发：`desktop/shared/ipc-contract.ts` 头部要求「additive changes require an explicit decision record」；M6 的 7 大业务工作区与设置页要消费既有后端 RPC，但 `WbRpcMethodMap` 只覆盖到 M5 为止的部分方法。本记录**先冻后写**：只允许纯类型 additive，不新增任何后端 RPC、不改任何既有 M0–M5 签名、不改 `video_workbench/**` 的 Python 业务表/配置/NLE。上游依据：M6 任务书 §2、`docs/plan-desktop-pro-redesign.md` 第 4 章 M6、`docs/handoff-gemini-m3-m6-preburial.md` 预埋 5。
+
+### 16.1 冻结范围（纯类型条目）
+
+以下方法**均已**在 `video_workbench/app/service.py:_register_rpc` 与 `tests/wb/rpc_baseline.txt` 注册，M6 只把它们补进 `WbRpcMethodMap` 的 TypeScript 类型层：
+
+| 业务域 | 既有 RPC 方法（补 TS 签名） |
+|---|---|
+| 采集/导入/任务 | `download.backends`、`download.resolve`、`download.start`、`import.local`、`job.list`、`job.get`、`job.cancel`、`job.retry`、`job.demo.submit` |
+| 素材库 | `library.get`、`library.archive`、`library.delete_preview`、`library.delete_many` |
+| 字幕台 | `subtitle.get`、`subtitle.save`、`subtitle.op`、`subtitle.split`、`subtitle.split.apply`、`subtitle.split.dismiss`、`subtitle.optimize`、`subtitle.optimize.apply`、`subtitle.optimize.dismiss`、`subtitle.rollback`、`subtitle.translate`、`subtitle.translation`、`subtitle.translation.apply`、`subtitle.export`、`audio.peaks`、`transcribe.start`、`transcribe.models`、`transcribe.hardware` |
+| 总结台（双模式） | `summary.models`、`summary.start`、`summary.get`、`summary.versions`、`summary.refine`、`summary.restore`、`summary.roles`、`summary.light.probe`、`summary.light.prepare`、`summary.notes.stats` |
+| 切片台 | `clip.analyze`、`clip.candidates`、`clip.update`、`clip.create`、`clip.delete`、`clip.export`、`clip.export.batch`、`clip.exports`、`clip.deliver` |
+| 合并导出 | `merge.sources`、`merge.preflight`、`merge.start`、`merge.list` |
+| 发布 | `publish.resolve_video`、`publish.preview`、`publish.note`、`publish.list`、`publish.get`、`publish.publish`、`publish.records`、`publish.regenerate`、`publish.delete` |
+| 设置/系统 | `app.settings.get`、`app.settings.put`、`app.skin.set`、`app.diagnostics`、`llm.models`、`llm.test`、`fs.pick` |
+
+**契约形状唯一真源**：每个方法的 params/result 以 `service.py` 的注册签名与参数 dataclass 为准逐项转写；后端返回自由结构（如 `JsonObject`）时 TS 侧保留 `JsonObject`，不臆造内部字段。**允许同族追加**：若页面实际调用的同族既有方法仍缺签名，可在本记录末尾追加 `### 16.1.1 实测补充清单` 逐条列名后补类型，仍属本冻结边界。
+
+### 16.2 `nle.info` 的前向兼容可选字段（预埋 5）
+
+`nle.info` 既有 result 只保证 `channels: { key, label, note, ready }[]` 与 `apps`；M6 前端按**可选增量**读取以下字段，后端当前不返回时不得报错：
+
+- 顶层：`default_channel?: string`
+- 单通道：`tier?: "recommended" | "fallback" | "legacy"`、`compat_status?: "verified" | "version_limited" | "experimental"`、`compat_code?: string`、`note_code?: string`、`note_params?: Record<string, string | number>`、`capabilities?: { timeline: boolean; subtitle_track: boolean; multi_clip: boolean; copy_media: boolean }`
+
+**M6 前端默认行为**：通道排序强制 `otio → bundle → jianying`；默认选中 `default_channel ?? "otio"`；`compat_status === "version_limited"` 或旧后端兜底 `channel.key === "jianying"` 时展示兼容提示槽（颜色只读 `--ember` / `--line`，文案 `t(compat_code ?? "nle.jianying.v5_limit")`）；`clip.deliver` 调用必须显式传当前选中 `channel`。**不改 `video_workbench/core/nle.py` 与其默认参数。**
+
+### 16.3 双轨打包边界
+
+- 新增/修改：`desktop/electron-builder.yml`（appId `com.videoworkbench.desktop`、productName `VideoWorkbench`、`asar: true`、files 覆盖 `dist/**` / `dist-electron/**` / `assets/fonts/**`、`extraResources` 挂 sidecar 目录、Windows `nsis` + `dir` 双目标）；`desktop/package.json` 增补 `package:dir` 等命令（不破坏 `build` / `smoke` / `test:m2` / `typecheck`）；`desktop/.gitignore` 忽略 `release/` 与 `dist*`；`desktop/electron/main.ts` / `sidecar-client.ts` 在 `app.isPackaged` 时优先解析 `process.resourcesPath/sidecar/VideoWorkbenchSidecar.exe`，并支持环境变量覆盖 sidecar 可执行路径；新增 `scripts/accept_desktop_package.py`。
+- **旧轨零破坏**：`video_workbench.spec`、`scripts/build_wb.py`、`scripts/accept_frozen_package.py`、`video_workbench/desktop.py` 默认 pywebview 入口与 `video_workbench/web/**` 不动。
+- 安全不变量不变：四个窗口 `contextIsolation: true` / `nodeIntegration: false` / `sandbox: true` / `webSecurity: true`；CSP `connect-src 'none'`；零 TCP/HTTP/WS 监听；Win32 Job Object 防孤儿；打包产物不进仓库。
+
+### 16.4 不变量与施工纪律
+
+- 全仓 MIT，零 GPL/AGPL；MiSans 声明在 `THIRD_PARTY_NOTICES.md`、`LICENSE` 与「设置 → 关于」逐字保留。
+- M6 期间队长与全部子智能体**严禁 `git add` / `git commit` / `git push`**；所有改动留工作区，待独立只读双阶段审查签 `APPROVED` 后由用户决定提交。
+- 审查依据：`git diff --numstat -- desktop/shared/ipc-contract.ts desktop/electron desktop/package.json desktop/electron-builder.yml scripts/accept_desktop_package.py` + `desktop/tests/evidence/M6/gates.md`。

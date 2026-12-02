@@ -10,7 +10,7 @@
  *
  * 数据来源只有两条真通道：\`system.hardware.summary\`（RPC）与 \`job.updated\` /
  * \`job.finished\` 事件（首帧用 \`job.list\` 建初值）。**不自己造进度**：
- * 后端没报 speed / eta 时那两格显示占位符而不是拿耗时估一个数。
+ * 后端没报 speed / eta 时那两格显示缺省值而不是拿耗时估一个数。
  *
  * 布局口径：1100×720 是产品窗口下限（D13.2 的窄窗让位线），底栏在这个宽度下
  * 必须完整不挤坏——所以左侧进度块是唯一可收缩的格子（min-width:0 + 省略号），
@@ -133,7 +133,7 @@ function normalizeJobList(raw: unknown): JobEntry[] {
   return out;
 }
 
-/** 字节数 → 人类可读（GB/TB）；取不到时返回空串，由调用方显示占位符。 */
+/** 字节数 → 人类可读（GB/TB）；取不到时返回空串，由调用方显示缺省文本。 */
 export function formatBytes(value: number | null | undefined): string {
   if (typeof value !== "number" || !Number.isFinite(value) || value < 0) return "";
   const units = ["B", "KB", "MB", "GB", "TB", "PB"];
