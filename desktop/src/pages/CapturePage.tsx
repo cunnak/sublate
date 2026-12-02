@@ -138,8 +138,12 @@ export function CapturePage(): ReactNode {
   };
 
   const onDrop = (handled: DropHandled): void => {
-    const added = handled.filtered.accepted.map((file) => file.path);
+    const added = handled.filtered.accepted.map((file) => file.path).filter(Boolean);
+    if (!added.length) return;
     setPaths((current) => Array.from(new Set([...current, ...added])));
+    setTab("local");
+    setError("");
+    setMessage(added.length > 1 ? t("capture.pick.multi", { count: added.length }) : added[0]);
   };
 
   const probeRows = asRows(asRecord(probe).files);

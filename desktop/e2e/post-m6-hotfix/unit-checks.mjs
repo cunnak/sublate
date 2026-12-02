@@ -389,6 +389,9 @@ function runPageContracts() {
   ok(capture.includes('pickPaths("files")'), "「选择本地文件」走后端多选");
   ok(capture.includes('pickPaths("dir")'), "「选择本地目录」仍走 dir");
   ok(capture.includes("resolvePickedPaths"), "CapturePage 复用拆解逻辑");
+  const onDropAt = capture.indexOf("const onDrop = (handled: DropHandled)");
+  ok(onDropAt > 0, "CapturePage 存在 onDrop");
+  ok(capture.slice(onDropAt, onDropAt + 420).includes('setTab("local")'), "在链接采集页拖入本地文件后自动切到本地导入页");
   ok(merge.includes('callRawRpc("fs.pick", { kind: "files" })'), "MergePage 多选加入合并源");
   ok(merge.includes('callRawRpc("fs.pick", { kind: "dir" })'), "MergePage 输出目录仍走 dir");
   ok(summary.includes('callRawRpc("fs.pick", { kind: "subtitle" })'), "SummaryPage 轻量总结选字幕");
