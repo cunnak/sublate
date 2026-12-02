@@ -6,6 +6,7 @@
 import {
   app,
   BrowserWindow,
+  dialog,
   ipcMain,
   Notification,
   nativeTheme,
@@ -130,6 +131,133 @@ export function allowMediaPathsFromRpc(
     allowFileValue(media, payload.proxy_path);
     allowFileValue(media, payload.source_path);
   }
+}
+
+/* ------------------------------------------------- D17.3 fs.pick / 内部方法 */
+
+/** 视频与音频的常见容器（`files` 选材用，只做过滤器，不做格式校验）。 */
+const PICK_VIDEO_AUDIO_EXTENSIONS = [
+  "mp4",
+  "mkv",
+  "webm",
+  "mov",
+  "avi",
+  "flv",
+  "m4v",
+  "ts",
+  "mp3",
+  "wav",
+  "flac",
+  "m4a",
+  "aac",
+  "ogg",
+  "opus",
+];
+
+/** 纯音频（`audio` 选材用）。 */
+const PICK_AUDIO_EXTENSIONS = ["mp3", "wav", "flac", "m4a", "aac", "ogg", "opus", "wma"];
+
+/** 字幕（`subtitle` 选材用）。 */
+const PICK_SUBTITLE_EXTENSIONS = ["srt", "ass", "ssa", "vtt"];
+
+const PICK_ALL_FILES_FILTER = { name: "全部文件", extensions: ["*"] };
+
+/**
+ * 内部方法闸：渲染进程不许直接调 sidecar 的退出/登记这类传输层命令。
+ *
+ * `app.shutdown` 由主进程在退出编排里直接发；`sidecar.*` 是传输层控制命令
+ * （见 `video_workbench/app/sidecar.py` 的 `sidecar.register_picked_dir`），
+ * 都不属于渲染进程能碰的业务 RPC。
+ */
+export function isInternalSidecarMethod(method: string): boolean {
+  return method === "app.shutdown" || method.startsWith("sidecar.");
+}
+
+/**
+ * 把渲染层给的 `kind` 折成 Electron 对话框参数（D17.3）。
+ *
+ * `dir` 是默认值：任何未知/缺省 `kind` 都当"选目录"，与旧 `fs.pick` 行为一致。
+ */
+export function buildOpenDialogOptions(kind?: string): Electron.OpenDialogOptions {
+  const normalized = typeof kind === "string" ? kind.trim().toLowerCase() : "";
+  if (normalized === "files") {
+    return {
+      properties: ["openFile", "multiSelections"],
+      filters: [
+        { name: "视频 / 音频", extensions: PICK_VIDEO_AUDIO_EXTENSIONS },
+        PICK_ALL_FILES_FILTER,
+      ],
+    };
+  }
+  if (normalized === "audio") {
+    return {
+      properties: ["openFile"],
+      filters: [{ name: "音频", extensions: PICK_AUDIO_EXTENSIONS }, PICK_ALL_FILES_FILTER],
+    };
+  }
+  if (normalized === "subtitle") {
+    return {
+      properties: ["openFile"],
+      filters: [{ name: "字幕", extensions: PICK_SUBTITLE_EXTENSIONS }, PICK_ALL_FILES_FILTER],
+    };
+  }
+  if (normalized === "file") {
+    return { properties: ["openFile"] };
+  }
+  return { properties: ["openDirectory"] };
+}
+
+export interface FsPickDialogResult {
+  canceled: boolean;
+  filePaths: string[];
+}
+
+/** `executeFsPick` 的副作用入口，全部注入，便于单测不碰真 Electron。 */
+export interface FsPickDeps {
+  showOpenDialog(options: Electron.OpenDialogOptions): Promise<FsPickDialogResult>;
+  registerPickedDir(dirPath: string): Promise<void> | void;
+  allowFile(filePath: string): void;
+}
+
+export interface FsPickResult {
+  path: string;
+  paths: string[];
+}
+
+/**
+ * 真弹系统对话框并把它翻译成契约里的 `{ path, paths }`（D17.3）。
+ *
+ * - 取消 / 空数组 → `{ path: "", paths: [] }`；
+ * - `dir` → 先 `registerPickedDir`（Python 侧 `_picked_dirs` 记账，`merge.start`
+ *   才肯往工作区外写），再把这一条作为 `path` 与 `paths[0]` 返回；
+ * - `files` → 每条绝对路径都进 `wb-media://` 白名单（视频预览要用），
+ *   `path` 用 `|` 拼接给只读 `path` 的旧调用点；
+ * - `file` / `audio` / `subtitle` → 只放行第一条。
+ */
+export async function executeFsPick(params: unknown, deps: FsPickDeps): Promise<FsPickResult> {
+  const kind =
+    params && typeof params === "object" && typeof (params as Record<string, unknown>).kind === "string"
+      ? String((params as Record<string, unknown>).kind)
+      : undefined;
+  const normalized = kind && kind.trim() ? kind.trim().toLowerCase() : "dir";
+  const selection = await deps.showOpenDialog(buildOpenDialogOptions(normalized));
+  const filePaths = (selection?.filePaths ?? []).filter(
+    (item): item is string => typeof item === "string" && Boolean(item.trim()),
+  );
+  if (selection?.canceled || filePaths.length === 0) return { path: "", paths: [] };
+
+  if (normalized === "files") {
+    for (const picked of filePaths) {
+      if (path.isAbsolute(picked)) deps.allowFile(picked);
+    }
+    return { path: filePaths.join("|"), paths: [...filePaths] };
+  }
+  if (normalized === "dir") {
+    await deps.registerPickedDir(filePaths[0]);
+    return { path: filePaths[0], paths: [filePaths[0]] };
+  }
+  if (path.isAbsolute(filePaths[0])) deps.allowFile(filePaths[0]);
+  return { path: filePaths[0], paths: [filePaths[0]] };
 }
 
 function broadcast(channel: string, payload: unknown): void {
@@ -305,9 +433,29 @@ export class ShellIpcController {
   }
 
   register(): void {
-    ipcMain.handle("wb:rpc", async (_event, method: string, params?: unknown) => {
+    ipcMain.handle("wb:rpc", async (event, method: string, params?: unknown) => {
+      // D17.3：`app.shutdown` 与 `sidecar.*` 是传输层控制命令，只有主进程能发。
+      if (isInternalSidecarMethod(method)) {
+        throw new Error("forbidden internal sidecar method");
+      }
       const sidecar = this.host.getSidecar();
       if (!sidecar) throw new Error("sidecar is not started");
+      if (method === "fs.pick") {
+        // D17.3：对话框由 Electron 主进程弹，不再转发给 sidecar。选目录时把路径
+        // 经 `sidecar.register_picked_dir` 登记回 Python（`_picked_dirs`），
+        // 否则 `merge.start` 会拒掉工作区外的输出目录。
+        const win = BrowserWindow.fromWebContents(event.sender) ?? this.mainWindow;
+        return executeFsPick(params, {
+          showOpenDialog: (options) =>
+            win && !win.isDestroyed() ? dialog.showOpenDialog(win, options) : dialog.showOpenDialog(options),
+          registerPickedDir: async (picked: string) => {
+            await sidecar.request("sidecar.register_picked_dir", { path: picked });
+          },
+          allowFile: (picked: string) => {
+            this.host.getMedia()?.allowFile(picked);
+          },
+        });
+      }
       const result = await sidecar.request(method, params);
       allowMediaPathsFromRpc(this.host.getMedia(), method, result);
       if (method === "app.desktop_prefs.put") void this.refreshDesktopPrefs();

@@ -744,7 +744,15 @@ export interface WbRpcMethodMap {
   "app.diagnostics": { params: { path?: string; log_lines?: number }; result: JsonObject };
   "llm.models": { params: undefined; result: JsonObject };
   "llm.test": { params: undefined; result: JsonObject };
-  "fs.pick": { params: { kind?: string }; result: { path: string } };
+  /**
+   * D17.3：`fs.pick` 已由 Electron 主进程接管（`dialog.showOpenDialog`）。
+   *
+   * `kind`：`dir`（默认）/ `file` / `files` / `audio` / `subtitle`。
+   * 返回向后兼容：单选与选目录时 `path` 是那一条路径；多选（`files`）时
+   * `path` 是多条绝对路径以 `|` 拼接，`paths` 是同一批路径的数组；
+   * 取消或无选择时 `{ path: "", paths: [] }`。旧调用点只读 `path` 即可。
+   */
+  "fs.pick": { params: { kind?: string }; result: { path: string; paths?: string[] } };
 }
 
 export type WbRpcMethod = keyof WbRpcMethodMap;

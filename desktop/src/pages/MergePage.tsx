@@ -13,6 +13,7 @@ import { Toolbar } from "../components/ui/Toolbar";
 import { t } from "../i18n";
 import { resolveUnknownError } from "../i18n/error-message";
 import { callRawRpc } from "../system/rpc";
+import { resolvePickedPaths } from "../system/pick-result";
 import { asRecord, asRows, ErrorLine, formatBytes, formatMs, PageFrame, PageSection, PageToolbar, pickNumber, pickString, useAsyncData, type Obj } from "./business-shared";
 
 const SIZE_OPTIONS = [
@@ -120,10 +121,13 @@ export function MergePage(): ReactNode {
 
   const pickFile = (): void => {
     void run(async () => {
-      const raw = asRecord(await callRawRpc("fs.pick", { kind: "file" }));
-      const path = pickString(raw, ["path"]);
-      if (path) add(path);
-      return path ? path : t("merge.pick.canceled");
+      // D17.3：一次多选多个合并源视频；路径拆解走共用逻辑（paths 优先、path 按 | 兜底）。
+      const picked = resolvePickedPaths(await callRawRpc("fs.pick", { kind: "files" }));
+      if (!picked.length) return t("merge.pick.canceled");
+      setPaths((current) => Array.from(new Set([...current, ...picked])));
+      setPreflight(null);
+      setMergeJob("");
+      return t("merge.drop.added", { count: picked.length });
     });
   };
 

@@ -60,6 +60,43 @@ const IDLE_STATE: DropProbeState = {
 };
 
 /**
+ * 整窗接管层把「这次拖放的结果」广播给页面里各个区域的 `<DropZone>`（D17.3）。
+ *
+ * 为什么需要这条自定义事件：`GlobalDropLayer` 在 **window 捕获阶段**处理 drop 并
+ * `stopPropagation()`，于是页面里的 `<DropZone onDrop>` 对同一次拖放永远收不到事件
+ * （历史缺陷：整窗捕获把拖拽"吞"掉了，拖进新建采集页什么都不发生）。
+ * 现在整窗层探测完仍然自己出结果条，同时把 `DropHandled` 用这个事件广播出去；
+ * 带 `onFiles` 的 `<DropZone>` 按 `stage` 认领，转发给自己最新的 `onFiles`。
+ *
+ * 语义边界：同一次拖放**不会**在 `<DropZone>` 的 `onDrop` 上再触发一遍（捕获阶段已
+ * `stopPropagation()`）；反过来，脱离 `GlobalDropLayer` 独立挂载的 `<DropZone>`
+ * （素材列表面板、字幕表）继续走自有 `onDrop`，行为完全不变。
+ */
+export const WB_GLOBAL_DROP_EVENT = "wb:global-drop";
+
+/** 广播一次已处理的拖放（供 `GlobalDropLayer` 用）。 */
+export function dispatchGlobalDrop(handled: DropHandled): void {
+  if (typeof window === "undefined" || typeof window.dispatchEvent !== "function") return;
+  if (typeof CustomEvent !== "function") return;
+  window.dispatchEvent(new CustomEvent<DropHandled>(WB_GLOBAL_DROP_EVENT, { detail: handled }));
+}
+
+/** 订阅本阶段的整窗拖放广播；返回解绑函数（供 `<DropZone>` 用）。 */
+export function subscribeGlobalDrop(
+  stage: StageKey,
+  handler: (handled: DropHandled) => void,
+): () => void {
+  if (typeof window === "undefined" || typeof window.addEventListener !== "function") return () => undefined;
+  const listener = (event: Event): void => {
+    const detail = (event as CustomEvent<DropHandled>).detail;
+    if (!detail || detail.stage !== stage) return;
+    handler(detail);
+  };
+  window.addEventListener(WB_GLOBAL_DROP_EVENT, listener as EventListener);
+  return () => window.removeEventListener(WB_GLOBAL_DROP_EVENT, listener as EventListener);
+}
+
+/**
  * 执行一次真实的拖入探测（不碰 React 状态，便于复用与单测注入）。
  * 任何一步失败都收敛成 `DropProbeState`，不向 UI 抛错。
  */
@@ -159,6 +196,23 @@ function useDropIntake({ stage, onFiles }: UseDropIntakeOptions): UseDropIntakeR
     setState(IDLE_STATE);
   }, []);
 
+  // 兜底防卡遮罩：无论拖放被整窗层 stopPropagation、在窗外取消（dragend）还是切走焦点（blur），
+  // 一律把本区域悬停态清零，避免「松手即可导入」遮罩永远卡在页面上。
+  useEffect(() => {
+    const resetHover = (): void => {
+      depthRef.current = 0;
+      setHovering(false);
+    };
+    window.addEventListener("drop", resetHover, true);
+    window.addEventListener("dragend", resetHover, true);
+    window.addEventListener("blur", resetHover);
+    return () => {
+      window.removeEventListener("drop", resetHover, true);
+      window.removeEventListener("dragend", resetHover, true);
+      window.removeEventListener("blur", resetHover);
+    };
+  }, []);
+
   const handleDragEnter = useCallback((event: ReactDragEvent<HTMLElement>): void => {
     if (!transferHasFiles(event.dataTransfer)) return;
     event.preventDefault();
@@ -255,6 +309,18 @@ export function DropZone({
 }: DropZoneProps): ReactNode {
   const intake = useDropIntake({ stage, onFiles });
   const accepts = stageAcceptsDrop(stage);
+  /** 最新 `onFiles` 走 ref：父组件每次渲染都传新函数，直接进 useEffect 依赖会反复解绑/重绑。 */
+  const onFilesRef = useRef(onFiles);
+  onFilesRef.current = onFiles;
+  const hasOnFiles = Boolean(onFiles);
+
+  useEffect(() => {
+    if (!hasOnFiles) return undefined;
+    return subscribeGlobalDrop(stage, (handled) => {
+      onFilesRef.current?.(handled);
+    });
+  }, [hasOnFiles, stage]);
+
   return (
     <div
       className={["wb-drop", className].filter(Boolean).join(" ")}
@@ -326,9 +392,16 @@ export function GlobalDropLayer({ stage, onFiles, enabled = true }: GlobalDropLa
       return undefined;
     }
 
+    const resetHover = (): void => {
+      depthRef.current = 0;
+      setHovering(false);
+    };
     const onDragEnter = (event: DragEvent): void => {
       if (!transferHasFiles(event.dataTransfer)) return;
       event.preventDefault();
+      // 与 onDrop 一致在捕获阶段拦截，避免内层 <DropZone> 收到 dragenter/dragover
+      // 后叠出第二层遮罩、又因 onDrop 被拦截而永远收不到 drop 导致遮罩卡死。
+      event.stopPropagation();
       depthRef.current += 1;
       setHovering(true);
     };
@@ -336,6 +409,7 @@ export function GlobalDropLayer({ stage, onFiles, enabled = true }: GlobalDropLa
       if (!transferHasFiles(event.dataTransfer)) return;
       // 不 preventDefault 的话 Electron 会尝试用系统默认行为打开文件。
       event.preventDefault();
+      event.stopPropagation();
       if (event.dataTransfer) {
         event.dataTransfer.dropEffect = stageAcceptsDrop(stageRef.current) ? "copy" : "none";
       }
@@ -343,26 +417,30 @@ export function GlobalDropLayer({ stage, onFiles, enabled = true }: GlobalDropLa
     };
     const onDragLeave = (event: DragEvent): void => {
       if (!transferHasFiles(event.dataTransfer)) return;
+      event.stopPropagation();
       depthRef.current = Math.max(0, depthRef.current - 1);
       // relatedTarget 为空才表示真的离开了窗口（拖到窗口外）。
       if (depthRef.current === 0 || !event.relatedTarget) {
-        depthRef.current = 0;
-        setHovering(false);
+        resetHover();
       }
     };
     const onDrop = (event: DragEvent): void => {
       if (!transferHasFiles(event.dataTransfer)) return;
       event.preventDefault();
       event.stopPropagation();
-      depthRef.current = 0;
-      setHovering(false);
+      resetHover();
       const files = collectDroppedFiles(event.dataTransfer);
       if (!files.length) return;
       setStrip({ status: "scanning", messageKey: "drop.scanning", messageVars: {}, tone: "ok" });
       void probeDroppedFiles(files, stageRef.current)
         .then(({ state, handled }) => {
           setStrip(state);
-          if (handled) onFilesRef.current?.(handled);
+          if (handled) {
+            onFilesRef.current?.(handled);
+            // 整窗捕获已 stopPropagation，页面里的 <DropZone onDrop> 收不到这次拖放；
+            // 用自定义事件把结果广播给当前挂载、带 onFiles 的区域。
+            dispatchGlobalDrop(handled);
+          }
         })
         .catch((caught: unknown) => {
           setStrip({
@@ -378,11 +456,15 @@ export function GlobalDropLayer({ stage, onFiles, enabled = true }: GlobalDropLa
     window.addEventListener("dragover", onDragOver, true);
     window.addEventListener("dragleave", onDragLeave, true);
     window.addEventListener("drop", onDrop, true);
+    window.addEventListener("dragend", resetHover, true);
+    window.addEventListener("blur", resetHover);
     return () => {
       window.removeEventListener("dragenter", onDragEnter, true);
       window.removeEventListener("dragover", onDragOver, true);
       window.removeEventListener("dragleave", onDragLeave, true);
       window.removeEventListener("drop", onDrop, true);
+      window.removeEventListener("dragend", resetHover, true);
+      window.removeEventListener("blur", resetHover);
     };
   }, [enabled]);
 

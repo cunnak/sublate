@@ -541,6 +541,48 @@ def _error_payload(error: Mapping[str, Any]) -> dict[str, Any]:
     return payload
 
 
+_PICKED_DIR_INVALID = {
+    "code": "VALIDATION",
+    "message": "目录路径不合法",
+    "detail": "",
+}
+
+
+def _register_picked_dir_envelope(service: Any, params: Any) -> dict[str, Any]:
+    """校验 `sidecar.register_picked_dir` 的入参并登记一个用户手选目录。
+
+    这是**传输层控制命令**，不是业务 RPC：它不进 `service.dispatch` 的路由表，
+    所以 RPC 基线仍然是 146 条。只有 Electron 主进程（经 Named Pipe）能调它，
+    渲染进程在 `shell-ipc.ts` 的 `wb:rpc` 就被挡掉了。
+
+    为什么必须有这一条：`fs.pick` 现在由 Electron 的 `dialog.showOpenDialog`
+    接管，Python 侧再也看不到"用户真的在系统对话框里点过哪个目录"这件事；
+    而 `merge.start` 只肯往工作区内或本进程登记过的目录写文件（见
+    `service._resolve_manual_out_dir`）。没有这个登记口，用户在工作区外选一次
+    输出目录就会被判 VALIDATION。
+    """
+    raw = params.get("path") if isinstance(params, Mapping) else None
+    candidate = raw.strip() if isinstance(raw, str) else ""
+    if candidate:
+        try:
+            absolute = os.path.isabs(candidate)
+        except (TypeError, ValueError):  # 含 NUL 等非法字符时 isabs 自己会抛
+            absolute = False
+        device = candidate.startswith("\\\\?\\") or candidate.startswith("\\\\.\\")
+        if not absolute or device:
+            candidate = ""
+    if not candidate:
+        return {"ok": False, "error": dict(_PICKED_DIR_INVALID)}
+    try:
+        service._remember_picked_dir(candidate)
+    except Exception as exc:  # noqa: BLE001 - 记账失败不能把整条连接打断
+        return {
+            "ok": False,
+            "error": {"code": "INTERNAL", "message": str(exc) or type(exc).__name__, "detail": ""},
+        }
+    return {"ok": True, "result": {"ok": True, "path": candidate}}
+
+
 def _handle_frame(
     service: Any,
     writer: _FrameWriter,
@@ -585,6 +627,23 @@ def _handle_frame(
             wait=True,
         )
         stop_event.set()
+        return
+
+    if method == "sidecar.register_picked_dir":
+        # 传输层控制命令：与 app.shutdown 同级，走自己的校验分支，不进
+        # service.dispatch，因此 146 条 RPC 基线不变。
+        reply = _register_picked_dir_envelope(service, frame.get("params"))
+        payload: dict[str, Any] = {
+            "v": PROTOCOL_VERSION,
+            "type": "res",
+            "id": request_id,
+            "ok": bool(reply.get("ok")),
+        }
+        if reply.get("ok"):
+            payload["result"] = reply.get("result")
+        else:
+            payload["error"] = reply.get("error")
+        writer.send(payload)
         return
 
     try:

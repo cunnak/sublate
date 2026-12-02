@@ -11,6 +11,7 @@ import { Toolbar } from "../components/ui/Toolbar";
 import { t } from "../i18n";
 import { resolveUnknownError } from "../i18n/error-message";
 import { callRawRpc } from "../system/rpc";
+import { resolvePickedPaths } from "../system/pick-result";
 import { useActiveProject } from "../workspace/active-project";
 import { useSummaryMode } from "../workspace/summary-mode";
 import { asRecord, asRows, ErrorLine, formatMs, PageFrame, PageSection, PageToolbar, pickNumber, pickString, useAsyncData, type Obj } from "./business-shared";
@@ -440,8 +441,8 @@ function LightSummary({ onJobStarted }: { onJobStarted: (job: JobRef) => void })
 
   const pickSubtitle = (): void => {
     void run(async () => {
-      const raw = asRecord(await callRawRpc("fs.pick", { kind: "file" }));
-      const path = pickString(raw, ["path"]);
+      // D17.3：轻量总结选的是字幕文件，交给 Electron 的 subtitle 过滤器（srt/ass/ssa/vtt）。
+      const [path] = resolvePickedPaths(await callRawRpc("fs.pick", { kind: "subtitle" }));
       if (!path) return t("summary.light.pick.canceled");
       const payload = await preparePayload(path);
       setPrepared(payload);

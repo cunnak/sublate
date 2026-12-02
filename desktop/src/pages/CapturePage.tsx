@@ -13,6 +13,7 @@ import { Toolbar } from "../components/ui/Toolbar";
 import { t } from "../i18n";
 import { resolveUnknownError } from "../i18n/error-message";
 import { callRawRpc } from "../system/rpc";
+import { resolvePickedPaths } from "../system/pick-result";
 import { asRecord, asRows, ErrorLine, formatBytes, formatMs, PageFrame, PageSection, PageToolbar, pickNumber, pickString, type Obj } from "./business-shared";
 
 const QUALITY_OPTIONS = ["1080P", "720P", "480P", "360P", "best"];
@@ -110,13 +111,13 @@ export function CapturePage(): ReactNode {
     });
   };
 
-  const pickPath = (kind: "dir" | "file"): void => {
+  const pickPaths = (kind: "dir" | "files"): void => {
     void run(async () => {
       const raw = await callRawRpc("fs.pick", { kind });
-      const path = pickString(asRecord(raw), ["path"]);
-      if (!path) return t("capture.pick.canceled");
-      setPaths((current) => (current.includes(path) ? current : [...current, path]));
-      return path;
+      const picked = resolvePickedPaths(raw);
+      if (!picked.length) return t("capture.pick.canceled");
+      setPaths((current) => Array.from(new Set([...current, ...picked])));
+      return picked.length > 1 ? t("capture.pick.multi", { count: picked.length }) : picked[0];
     });
   };
 
@@ -168,8 +169,8 @@ export function CapturePage(): ReactNode {
               tab === "link"
                 ? [{ id: "enqueue", label: t("capture.enqueue"), icon: ListPlus, onSelect: enqueueDownload, disabled: selected.size === 0 || busy, testId: "capture-enqueue" }]
                 : [
-                    { id: "pick-dir", label: t("capture.pick.dir"), icon: FolderOpen, onSelect: () => pickPath("dir"), disabled: busy, testId: "capture-pick-dir" },
-                    { id: "pick-file", label: t("capture.pick.file"), icon: FolderOpen, onSelect: () => pickPath("file"), disabled: busy, testId: "capture-pick-file" },
+                    { id: "pick-dir", label: t("capture.pick.dir"), icon: FolderOpen, onSelect: () => pickPaths("dir"), disabled: busy, testId: "capture-pick-dir" },
+                    { id: "pick-file", label: t("capture.pick.file"), icon: FolderOpen, onSelect: () => pickPaths("files"), disabled: busy, testId: "capture-pick-file" },
                     { id: "probe", label: t("capture.probe"), icon: RefreshCw, onSelect: probePaths, disabled: paths.length === 0 || busy, testId: "capture-probe" },
                   ]
             }

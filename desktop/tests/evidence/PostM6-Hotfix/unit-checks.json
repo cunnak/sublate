@@ -1,0 +1,98 @@
+{
+  "generatedAt": "2026-12-02T17:25:58.498Z",
+  "scope": "post-m6-hotfix / D17.3",
+  "total": 9,
+  "passed": 9,
+  "failed": 0,
+  "checks": [
+    {
+      "group": "1-shell-ipc",
+      "name": "isInternalSidecarMethod 拦 sidecar.* 与 app.shutdown、放行普通 RPC",
+      "pass": true,
+      "detail": {
+        "cases": 8
+      }
+    },
+    {
+      "group": "1-shell-ipc",
+      "name": "buildOpenDialogOptions 五种 kind（dir/file/files/audio/subtitle）",
+      "pass": true,
+      "detail": {
+        "kinds": 5,
+        "filesProperties": [
+          "openFile",
+          "multiSelections"
+        ],
+        "subtitleExtensions": [
+          "srt",
+          "ass",
+          "ssa",
+          "vtt"
+        ]
+      }
+    },
+    {
+      "group": "1-shell-ipc",
+      "name": "executeFsPick 选目录/多选/单选/取消",
+      "pass": true,
+      "detail": {
+        "dirRegistered": 1,
+        "filesAllowed": 3
+      }
+    },
+    {
+      "group": "1-shell-ipc",
+      "name": "wb:rpc 静态契约：内部闸在前、fs.pick 不再转发 sidecar",
+      "pass": true,
+      "detail": {
+        "order": {
+          "gate": 12929,
+          "pick": 13153,
+          "forward": 13756
+        }
+      }
+    },
+    {
+      "group": "2-dropzone",
+      "name": "wb:global-drop：广播一次只送达一次、stage 过滤、解绑静音",
+      "pass": true,
+      "detail": {
+        "deliveries": 2,
+        "stageFiltered": true
+      }
+    },
+    {
+      "group": "2-dropzone",
+      "name": "DropZone/GlobalDropLayer 静态契约：捕获停播 + 订阅 + 自有 onDrop 兼容",
+      "pass": true,
+      "detail": {
+        "captureListeners": 4
+      }
+    },
+    {
+      "group": "3-pages",
+      "name": "resolvePickedPaths：paths 优先 / | 兜底 / 去重 / 取消",
+      "pass": true,
+      "detail": {
+        "cases": 8
+      }
+    },
+    {
+      "group": "3-pages",
+      "name": "Capture/Merge/Summary 三页 kind 与契约扩展",
+      "pass": true,
+      "detail": {
+        "pages": 3
+      }
+    },
+    {
+      "group": "3-pages",
+      "name": "zh-CN 文案与零裸中文",
+      "pass": true,
+      "detail": {
+        "dictKeysChecked": 4,
+        "offenders": 0
+      }
+    }
+  ]
+}
