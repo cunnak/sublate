@@ -84,6 +84,7 @@ const ENTRY_SOURCE = [
   'export * as shell from "../../electron/shell-ipc.ts";',
   'export * as drop from "../../src/components/DropZone.tsx";',
   'export * as pick from "../../src/system/pick-result.ts";',
+  'export * as summaryDrop from "../../src/pages/summary-drop.ts";',
 ].join("\n");
 
 async function bundleModules() {
@@ -428,6 +429,185 @@ function runI18nContract() {
 }
 
 /* ===================================================================== *
+ * 4. 总结台拖入本地字幕：模式/子视图切换 + prepare 参数
+ * ===================================================================== */
+
+function runSummaryDropRouting(summaryDrop) {
+  const next = summaryDrop.nextPendingSummaryDrop;
+  const consumed = summaryDrop.isPendingSummaryDropConsumed;
+  const build = summaryDrop.buildLightPrepareParams;
+
+  const handled = (accepted, rejected) => ({
+    stage: "summary",
+    filtered: { accepted, skipped: [], rejected: rejected || [] },
+    rows: [],
+    raw: {},
+  });
+
+  eq(next(handled([{ path: "C:\\a.srt", name: "a.srt", kind: "subtitle", size: 1 }]), 1),
+    { path: "C:\\a.srt", name: "a.srt", seq: 1 }, "首条本地字幕 -> 待处理请求");
+  eq(next(handled([{ path: "C:\\a.srt", name: "a.srt" }]), 7).seq, 7, "seq 原样透传");
+
+  eq(next(handled([]), 1), null, "accepted 为空 -> null（不切模式）");
+  eq(next(handled([], [{ path: "C:\\a.mp4", name: "a.mp4", reason: "stage" }]), 1), null,
+    "只有被拒文件 -> null（不切模式）");
+  eq(next(handled([{ path: "   ", name: "a.srt" }]), 1), null, "空白路径 -> null");
+  eq(next(handled([{ name: "a.srt" }]), 1), null, "缺 path 字段 -> null");
+
+  eq(consumed(null, 0), true, "没有待处理项 = 已消费");
+  eq(consumed({ path: "C:\\a.srt", name: "a.srt", seq: 3 }, 0), false, "新 seq 未消费");
+  eq(consumed({ path: "C:\\a.srt", name: "a.srt", seq: 3 }, 3), true, "同 seq 已消费（不重复发 prepare）");
+  eq(consumed({ path: "C:\\a.srt", name: "a.srt", seq: 4 }, 3), false, "更大的 seq 是新请求");
+  eq(consumed({ path: "C:\\a.srt", name: "a.srt", seq: 2 }, 3), true, "更小的 seq 不再触发");
+
+  eq(build({ url: "https://b/x", lang: "zh", path: "C:\\a.srt" }), { path: "C:\\a.srt" },
+    "本地字幕只发 path（残留 url 会顶替标题）");
+  eq(Object.keys(build({ url: "https://b/x", lang: "zh", path: "C:\\a.srt" })), ["path"], "键集只有 path");
+  eq(build({ url: "  https://b/x  ", lang: " zh " }), { url: "https://b/x", lang: "zh" }, "链接路径 trim 后照发");
+  eq(build({ url: "  ", lang: "  ", path: "  " }), {}, "全空 -> 空参数");
+  eq(build({ path: "C:\\a.ass", url: "" }), { path: "C:\\a.ass" }, "无链接时同样只发 path");
+  return { detail: { cases: 15 } };
+}
+
+function runSummaryDropWiringContract() {
+  const summary = stripComments(readSource("src/pages/SummaryPage.tsx"));
+
+  const mounts = summary.split('stage="summary"').length - 1;
+  eq(mounts, 1, 'SummaryPage 全文件只有一个 stage="summary" 接收区');
+
+  const pageAt = summary.indexOf("export function SummaryPage()");
+  const projectAt = summary.indexOf("function ProjectSummary(");
+  const mountAt = summary.indexOf('stage="summary"');
+  ok(pageAt > 0 && projectAt > pageAt && mountAt > pageAt && mountAt < projectAt,
+    "接收区挂在 SummaryPage 上（ProjectSummary/LightSummary 之外），两种模式下都常驻");
+
+  const lightAt = summary.indexOf("function LightSummary(");
+  ok(lightAt > projectAt, "LightSummary 在 ProjectSummary 之后");
+  ok(!summary.slice(lightAt).includes("<DropZone"), "LightSummary 内部不再挂 DropZone");
+
+  const between = summary.slice(mountAt, projectAt);
+  ok(between.includes('mode === "light"'), "接收区同时包住 light 分支");
+  ok(between.includes("<ProjectSummary"), "接收区同时包住 project 分支");
+
+  const handlerAt = summary.indexOf("const onSummaryDrop = (handled: DropHandled)");
+  ok(handlerAt > 0, "SummaryPage 有 onSummaryDrop");
+  const handler = summary.slice(handlerAt, handlerAt + 520);
+  ok(handler.includes("nextPendingSummaryDrop(handled"), "回调复用纯逻辑取首条");
+  const guardAt = handler.indexOf("if (!next) return;");
+  const setModeAt = handler.indexOf('setMode("light")');
+  ok(guardAt > 0 && setModeAt > guardAt, "先判空再切模式（被拒文件不弹走用户）");
+
+  const consumeAt = summary.indexOf("isPendingSummaryDropConsumed(pendingDrop");
+  ok(consumeAt > 0, "LightSummary 用 seq 判重消费");
+  const consume = summary.slice(consumeAt, consumeAt + 900);
+  ok(consume.includes('setLightView("draft")'), "消费时切回抽取视图（发布视图下拖入不再卡住）");
+  ok(consume.includes("preparePayload(dropped.path)"), "消费时准备这条本地字幕");
+  ok(consume.includes("onConsumePendingDrop(dropped.seq)"), "消费后立刻清空待处理项");
+
+  const prepareAt = summary.indexOf("const preparePayload = async (path?: string)");
+  ok(prepareAt > 0, "preparePayload 仍在");
+  const prepare = summary.slice(prepareAt, prepareAt + 360);
+  ok(prepare.includes("buildLightPrepareParams("), "prepare 参数走 buildLightPrepareParams");
+  ok(!prepare.includes("params.url ="), "不再手动塞 url");
+
+  // 请求代际：run() 必须发/核票，且五类写回都走 applyIfLatest
+  const runAt = summary.indexOf("const run = async (task: (request: LightRequest) => Promise<string>)");
+  ok(runAt > 0, "run 接收请求票");
+  const runBody = summary.slice(runAt, runAt + 700);
+  ok(runBody.includes("beginLightRequest(requestSeq.current)"), "run 起手领票");
+  ok(runBody.includes("requestSeq.current = request.seq"), "领到票立刻记为最新代际");
+  ok(runBody.includes("applyIfLatest(request, requestSeq.current, next, setMessage)"), "message 走代际守卫");
+  ok(runBody.includes("applyIfLatest(request, requestSeq.current, resolveUnknownError(caught), setError)"),
+    "error 走代际守卫");
+  ok(runBody.includes("applyIfLatest(request, requestSeq.current, false, setBusy)"),
+    "busy 复位走代际守卫（慢请求不许提前清零）");
+  ok(!/\n\s*setBusy\(false\);/.test(runBody), "run 里不再有裸 setBusy(false)");
+  ok(!/\n\s*setMessage\(await task\(\)\);/.test(runBody), "run 里不再有裸 setMessage(await task())");
+
+  ok(summary.includes("applyIfLatest(request, requestSeq.current, probed, setProbe)"), "probe 写回走守卫");
+
+  // 本地字幕接管：消费拖放与点选两条路径都要清旧 B 站态，取消选文件不许清
+  const takeoverAt = summary.indexOf("const takeLocalSubtitle = (request: LightRequest)");
+  ok(takeoverAt > 0, "有 takeLocalSubtitle");
+  const takeover = summary.slice(takeoverAt, takeoverAt + 420);
+  ok(takeover.includes("localSubtitleTakeover()"), "接管复用纯逻辑");
+  ok(takeover.includes("setProbe(takeover.probe)"), "接管清 probe");
+  ok(takeover.includes("setTrack(takeover.track)"), "接管清 track");
+  ok(takeover.includes("setPrepared(null)"), "接管清 prepared");
+
+  const pickAt = summary.indexOf("const pickSubtitle = (): void =>");
+  ok(pickAt > 0, "pickSubtitle 仍在");
+  const pick = summary.slice(pickAt, pickAt + 640);
+  const cancelAt = pick.indexOf("if (!path) return t(\"summary.light.pick.canceled\");");
+  const takeAt = pick.indexOf("takeLocalSubtitle(request)");
+  ok(cancelAt > 0, "取消选文件有独立分支");
+  ok(takeAt > cancelAt, "先判取消再接管（取消不动旧状态）");
+  ok(pick.includes("applyIfLatest(request, requestSeq.current, payload, setPrepared)"), "选中的字幕走代际守卫");
+
+  const consumeTakeAt = consume.indexOf("takeLocalSubtitle(request)");
+  ok(consumeTakeAt > 0, "拖入消费时也接管（清掉旧解析卡片）");
+  ok(consume.includes("applyIfLatest(request, requestSeq.current, payload, setPrepared)"),
+    "拖入的结果写回走代际守卫");
+
+  return { detail: { summaryDropMounts: mounts } };
+}
+
+/* ===================================================================== *
+ * 5. 轻量总结请求代际：慢请求晚到不许覆盖最新结果
+ * ===================================================================== */
+
+function runLightRequestGuard(summaryDrop) {
+  const begin = summaryDrop.beginLightRequest;
+  const isLatest = summaryDrop.isLatestLightRequest;
+  const apply = summaryDrop.applyIfLatest;
+  const takeover = summaryDrop.localSubtitleTakeover;
+
+  // 连拖两次：a.srt 慢、b.srt 快
+  const slow = begin(0);
+  eq(slow.seq, 1, "第一次请求领到 seq=1");
+  let latest = slow.seq;
+  const fast = begin(latest);
+  latest = fast.seq;
+  eq(fast.seq, 2, "第二次请求领到 seq=2");
+  ok(fast.seq > slow.seq, "代际号严格递增");
+
+  // 快请求先回：写回被接受
+  const written = [];
+  eq(apply(fast, latest, { title: "b" }, (value) => written.push(["prepared", value.title])), true,
+    "最新请求的结果写回被接受");
+  eq(written, [["prepared", "b"]], "prepared 落成 b.srt 的结果");
+
+  // 慢请求后到：四类写回全部必须被拒
+  eq(apply(slow, latest, { title: "a" }, (value) => written.push(["prepared", value.title])), false,
+    "慢请求晚到不许覆盖 prepared");
+  eq(apply(slow, latest, { title: "a" }, (value) => written.push(["probe", value.title])), false,
+    "慢请求晚到不许覆盖 probe");
+  eq(apply(slow, latest, "已准备：a.srt", (value) => written.push(["message", value])), false,
+    "慢请求晚到不许覆盖 message");
+  eq(apply(slow, latest, "boom", (value) => written.push(["error", value])), false,
+    "慢请求晚到不许覆盖 error");
+  eq(apply(slow, latest, false, (value) => written.push(["busy", value])), false,
+    "慢请求 finally 不许把 busy 提前清零");
+  eq(written, [["prepared", "b"]], "被拒的写回一个都没落地");
+
+  // 最新请求自己的 finally 才能清 busy
+  eq(apply(fast, latest, false, (value) => written.push(["busy", value])), true,
+    "最新请求自己可以清 busy");
+  eq(written[written.length - 1], ["busy", false], "busy 由最新请求清零");
+
+  // 票的判等语义
+  eq(isLatest({ seq: 2 }, 2), true, "票号等于最新代际号 = 最新");
+  eq(isLatest({ seq: 1 }, 2), false, "更小的票号 = 过期");
+  eq(isLatest({ seq: 3 }, 2), false, "更大的票号不该出现（只能等于）");
+
+  // 本地字幕接管必须清掉旧 B 站解析态
+  eq(takeover(), { prepared: null, probe: null, track: "" },
+    "本地字幕接管清 prepared/probe/track（否则上下两张卡片自相矛盾）");
+  return { detail: { cases: 12 } };
+}
+
+
+/* ===================================================================== *
  * 主流程
  * ===================================================================== */
 let logic;
@@ -440,8 +620,8 @@ try {
   process.exit(2);
 }
 
-if (!logic.shell || !logic.drop || !logic.pick) {
-  console.error("[ENV] 打包产物缺少导出：shell / drop / pick");
+if (!logic.shell || !logic.drop || !logic.pick || !logic.summaryDrop) {
+  console.error("[ENV] 打包产物缺少导出：shell / drop / pick / summaryDrop");
   fs.rmSync(path.join(here, ".out"), { recursive: true, force: true });
   process.exit(2);
 }
@@ -455,6 +635,9 @@ await check("2-dropzone", "DropZone/GlobalDropLayer 静态契约：捕获停播 
 await check("3-pages", "resolvePickedPaths：paths 优先 / | 兜底 / 去重 / 取消", () => runResolvePickedPaths(logic.pick));
 await check("3-pages", "Capture/Merge/Summary 三页 kind 与契约扩展", () => runPageContracts());
 await check("3-pages", "zh-CN 文案与零裸中文", () => runI18nContract());
+await check("4-summary-drop", "拖入本地字幕：切模式/切子视图/seq 判重/prepare 只发 path", () => runSummaryDropRouting(logic.summaryDrop));
+await check("4-summary-drop", "SummaryPage 静态契约：唯一接收区在父组件、LightSummary 内不再挂", () => runSummaryDropWiringContract());
+await check("5-light-guard", "慢请求晚到不许覆盖最新结果、本地字幕接管清旧解析态", () => runLightRequestGuard(logic.summaryDrop));
 
 const passed = checks.filter((item) => item.pass).length;
 const failed = checks.length - passed;

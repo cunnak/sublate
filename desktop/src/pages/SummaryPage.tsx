@@ -2,7 +2,7 @@
  * SummaryPage.tsx —— 总结台（M6-1）。
  * 项目总结走 summary.start/refine/get；轻量总结走 summary.light.probe/prepare。
  */
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Play, RefreshCw, Sparkles } from "lucide-react";
 
 import { DropZone, type DropHandled } from "../components/DropZone";
@@ -18,6 +18,17 @@ import { asRecord, asRows, ErrorLine, formatMs, PageFrame, PageSection, PageTool
 import { SummaryMarkdown } from "./SummaryMarkdown";
 import { SummaryPublishPanel } from "./PublishPage";
 import { SummaryUsageCard } from "./SummaryUsageCard";
+import {
+  applyIfLatest,
+  beginLightRequest,
+  buildLightPrepareParams,
+  isLatestLightRequest,
+  isPendingSummaryDropConsumed,
+  localSubtitleTakeover,
+  nextPendingSummaryDrop,
+  type LightRequest,
+  type PendingSummaryDrop,
+} from "./summary-drop";
 
 type SummaryOptions = {
   roles: Obj[];
@@ -51,11 +62,39 @@ async function loadSummaryOptions(): Promise<SummaryOptions> {
 }
 
 export function SummaryPage(): ReactNode {
-  const { mode } = useSummaryMode();
+  const { mode, setMode } = useSummaryMode();
   const [activeJob, setActiveJob] = useState<JobRef | null>(null);
-  return mode === "light"
-    ? <LightSummary onJobStarted={setActiveJob} />
-    : <ProjectSummary activeJob={activeJob} onJobStarted={setActiveJob} onJobDone={() => setActiveJob(null)} />;
+  const [pendingDrop, setPendingDrop] = useState<PendingSummaryDrop | null>(null);
+  const dropSeq = useRef<number>(0);
+
+  /**
+   * 整窗拖放的接收点必须挂在**父组件**上：`GlobalDropLayer` 只把 `wb:global-drop`
+   * 广播给已挂载的 `<DropZone onFiles>`，而轻量总结在 `mode === "project"` 时根本
+   * 不渲染（历史缺陷：项目总结视图里拖入字幕静默丢弃）。这里常驻**唯一一个**
+   * `stage="summary"` 的接收区，两种模式下都在。
+   */
+  const onSummaryDrop = (handled: DropHandled): void => {
+    const next = nextPendingSummaryDrop(handled, dropSeq.current + 1);
+    // 没有可用的本地字幕：不改模式、不改子视图
+    if (!next) return;
+    dropSeq.current = next.seq;
+    setPendingDrop(next);
+    setMode("light");
+  };
+
+  return (
+    <DropZone stage="summary" onFiles={onSummaryDrop} testId="summary-light-drop">
+      {mode === "light"
+        ? (
+          <LightSummary
+            pendingDrop={pendingDrop}
+            onConsumePendingDrop={(seq) => setPendingDrop((current) => (current && current.seq === seq ? null : current))}
+            onJobStarted={setActiveJob}
+          />
+        )
+        : <ProjectSummary activeJob={activeJob} onJobStarted={setActiveJob} onJobDone={() => setActiveJob(null)} />}
+    </DropZone>
+  );
 }
 
 function ProjectSummary({ activeJob, onJobStarted, onJobDone }: { activeJob: JobRef | null; onJobStarted: (job: JobRef) => void; onJobDone: () => void }): ReactNode {
@@ -389,7 +428,11 @@ function ProjectSummary({ activeJob, onJobStarted, onJobDone }: { activeJob: Job
   );
 }
 
-function LightSummary({ onJobStarted }: { onJobStarted: (job: JobRef) => void }): ReactNode {
+function LightSummary({ pendingDrop, onConsumePendingDrop, onJobStarted }: {
+  pendingDrop: PendingSummaryDrop | null;
+  onConsumePendingDrop: (seq: number) => void;
+  onJobStarted: (job: JobRef) => void;
+}): ReactNode {
   const { setMode } = useSummaryMode();
   const { project, select } = useActiveProject();
   const [lightView, setLightView] = useState<"draft" | "publish">("draft");
@@ -404,23 +447,42 @@ function LightSummary({ onJobStarted }: { onJobStarted: (job: JobRef) => void })
   const [error, setError] = useState<string>("");
   const optionsState = useAsyncData(loadSummaryOptions, []);
 
-  const run = async (task: () => Promise<string>): Promise<void> => {
+  /**
+   * 请求代际号：连续拖入 a.srt 与 b.srt 时，先发的慢请求可能后到。
+   * 每个请求领一张票，只有票仍是最新时才允许写回 prepared/probe/message/error 与 busy。
+   */
+  const requestSeq = useRef<number>(0);
+
+  /** 本地字幕接管：清掉上一个 B 站链接留下的解析卡片与字幕轨，避免上下两张卡片互相矛盾。 */
+  const takeLocalSubtitle = (request: LightRequest): void => {
+    if (!isLatestLightRequest(request, requestSeq.current)) return;
+    const takeover = localSubtitleTakeover();
+    setProbe(takeover.probe);
+    setTrack(takeover.track);
+    setPrepared(null);
+  };
+
+  const run = async (task: (request: LightRequest) => Promise<string>): Promise<void> => {
+    const request = beginLightRequest(requestSeq.current);
+    requestSeq.current = request.seq;
     setBusy(true);
     setError("");
     setMessage("");
     try {
-      setMessage(await task());
+      const next = await task(request);
+      applyIfLatest(request, requestSeq.current, next, setMessage);
     } catch (caught) {
-      setError(resolveUnknownError(caught));
+      applyIfLatest(request, requestSeq.current, resolveUnknownError(caught), setError);
     } finally {
-      setBusy(false);
+      applyIfLatest(request, requestSeq.current, false, setBusy);
     }
   };
 
   const parse = (): void => {
-    void run(async () => {
+    void run(async (request) => {
       setPrepared(null);
-      setProbe(asRecord(await callRawRpc("summary.light.probe", { url: url.trim() })));
+      const probed = asRecord(await callRawRpc("summary.light.probe", { url: url.trim() }));
+      applyIfLatest(request, requestSeq.current, probed, setProbe);
       return t("summary.light.parse.done");
     });
   };
@@ -433,48 +495,61 @@ function LightSummary({ onJobStarted }: { onJobStarted: (job: JobRef) => void })
   const canStart = !busy && (Boolean(prepared) || Boolean(url.trim()));
 
   const preparePayload = async (path?: string): Promise<Obj> => {
-    const params: Obj = { url: url.trim() };
-    if (trackValue) params.lang = trackValue;
-    if (path) params.path = path;
+    // 本地字幕只发 path：残留的 url 会让后端先 probe 那个链接、用它的标题顶替本地文件名，
+    // lang 只在 URL 分支被消费，对文件无效（见 summary-drop.ts 的说明）。
+    const params = buildLightPrepareParams({ url: url.trim(), lang: trackValue, path });
     return asRecord(await callRawRpc("summary.light.prepare", params));
   };
 
   const pickSubtitle = (): void => {
-    void run(async () => {
+    void run(async (request) => {
       // D17.3：轻量总结选的是字幕文件，交给 Electron 的 subtitle 过滤器（srt/ass/ssa/vtt）。
       const [path] = resolvePickedPaths(await callRawRpc("fs.pick", { kind: "subtitle" }));
+      // 取消选文件：什么都没接管，旧状态一律不动
       if (!path) return t("summary.light.pick.canceled");
+      takeLocalSubtitle(request);
       const payload = await preparePayload(path);
-      setPrepared(payload);
+      applyIfLatest(request, requestSeq.current, payload, setPrepared);
       return t("summary.light.prepared", { title: pickString(payload, ["title"]) || path, segments: pickNumber(payload, ["segments"]) ?? 0 });
     });
   };
 
   const prepare = (): void => {
-    void run(async () => {
+    void run(async (request) => {
       const payload = await preparePayload();
-      setPrepared(payload);
+      applyIfLatest(request, requestSeq.current, payload, setPrepared);
       return t("summary.light.prepared", { title: pickString(payload, ["title"]), segments: pickNumber(payload, ["segments"]) ?? 0 });
     });
   };
 
-  const acceptDroppedSubtitle = (handled: DropHandled): void => {
-    const file = handled.filtered.accepted[0];
-    if (!file) return;
-    void run(async () => {
-      const payload = await preparePayload(file.path);
-      setPrepared(payload);
-      return t("summary.light.prepared", { title: pickString(payload, ["title"]) || file.name, segments: pickNumber(payload, ["segments"]) ?? 0 });
+  /**
+   * 消费父组件记下的拖放请求：先切回抽取视图，再准备这条本地字幕。
+   * 用 seq 判重 —— StrictMode 双挂载或任意重渲染都不会把 `summary.light.prepare`
+   * 再发一次；消费后立刻回调清空，避免同一条请求被重复执行。
+   */
+  const consumedDropSeq = useRef<number>(0);
+  useEffect(() => {
+    if (!pendingDrop) return;
+    if (isPendingSummaryDropConsumed(pendingDrop, consumedDropSeq.current)) return;
+    const dropped = pendingDrop;
+    consumedDropSeq.current = dropped.seq;
+    setLightView("draft");
+    onConsumePendingDrop(dropped.seq);
+    void run(async (request) => {
+      takeLocalSubtitle(request);
+      const payload = await preparePayload(dropped.path);
+      applyIfLatest(request, requestSeq.current, payload, setPrepared);
+      return t("summary.light.prepared", { title: pickString(payload, ["title"]) || dropped.name, segments: pickNumber(payload, ["segments"]) ?? 0 });
     });
-  };
+  }, [pendingDrop]);
 
   const extractAndStart = (): void => {
-    void run(async () => {
+    void run(async (request) => {
       let payload = prepared;
       if (!payload) {
         if (!url.trim()) throw new Error(t("summary.light.needUrl"));
         payload = await preparePayload();
-        setPrepared(payload);
+        applyIfLatest(request, requestSeq.current, payload, setPrepared);
       }
       const targetId = pickString(payload, ["project_id"]);
       if (!targetId) throw new Error(t("summary.light.prepareFailed"));
@@ -495,116 +570,114 @@ function LightSummary({ onJobStarted }: { onJobStarted: (job: JobRef) => void })
   const publishProjectId = pickString(prepared ?? {}, ["project_id"]) || project?.id || "";
 
   return (
-    <DropZone stage="summary" onFiles={acceptDroppedSubtitle} testId="summary-light-drop">
-      <PageFrame testId="summary-page" className={lightView === "publish" ? "wb-page--summary" : "wb-page--summary-light"}>
-        <div className="wb-summary-subviews">
-          <div className="wb-segmented" role="group" aria-label={t("summary.light.view.label")} data-testid="summary-light-view">
-            <button type="button" aria-pressed={lightView === "draft"} data-view="draft" className="wb-segmented__item" data-testid="summary-light-view-draft" onClick={() => setLightView("draft")}>{t("summary.light.view.extract")}</button>
-            <button type="button" aria-pressed={lightView === "publish"} data-view="publish" className="wb-segmented__item" data-testid="summary-light-view-publish" onClick={() => setLightView("publish")}>{t("summary.projectView.publish")}</button>
-          </div>
-          {lightView === "publish" ? <span className="wb-summary-subviews__hint">{t("summary.light.publish.hint")}</span> : null}
+    <PageFrame testId="summary-page" className={lightView === "publish" ? "wb-page--summary" : "wb-page--summary-light"}>
+      <div className="wb-summary-subviews">
+        <div className="wb-segmented" role="group" aria-label={t("summary.light.view.label")} data-testid="summary-light-view">
+          <button type="button" aria-pressed={lightView === "draft"} data-view="draft" className="wb-segmented__item" data-testid="summary-light-view-draft" onClick={() => setLightView("draft")}>{t("summary.light.view.extract")}</button>
+          <button type="button" aria-pressed={lightView === "publish"} data-view="publish" className="wb-segmented__item" data-testid="summary-light-view-publish" onClick={() => setLightView("publish")}>{t("summary.projectView.publish")}</button>
         </div>
+        {lightView === "publish" ? <span className="wb-summary-subviews__hint">{t("summary.light.publish.hint")}</span> : null}
+      </div>
 
-        {lightView === "publish" ? (
-          <SummaryPublishPanel projectId={publishProjectId} emptyMessage={t("summary.light.publish.empty")} />
-        ) : (
-          <>
-            <PageSection title={t("summary.light.title")} hint={t("summary.light.hint")} testId="summary-light-section">
-              <div className="wb-light-row">
-                <label className="wb-light-row__field">
-                  <span className="wb-field__label">{t("summary.light.label")}</span>
-                  <input
-                    className="wb-input wb-light-row__input"
-                    data-testid="summary-light-url"
-                    value={url}
-                    placeholder={t("summary.light.placeholder")}
-                    onChange={(event) => {
-                      setUrl(event.target.value);
-                      setPrepared(null);
-                    }}
-                    onKeyDown={(event) => {
-                      if (event.key === "Enter" && url.trim() && !busy) parse();
-                    }}
-                  />
-                </label>
-                <button type="button" className="wb-button wb-button--secondary wb-light-row__button" onClick={parse} disabled={!url.trim() || busy} data-testid="summary-light-parse">{t("summary.light.parse")}</button>
-                <button type="button" className="wb-button wb-button--secondary wb-light-row__button" onClick={pickSubtitle} disabled={busy} data-testid="summary-light-pick">{t("summary.light.pick")}</button>
-              </div>
+      {lightView === "publish" ? (
+        <SummaryPublishPanel projectId={publishProjectId} emptyMessage={t("summary.light.publish.empty")} />
+      ) : (
+        <>
+          <PageSection title={t("summary.light.title")} hint={t("summary.light.hint")} testId="summary-light-section">
+            <div className="wb-light-row">
+              <label className="wb-light-row__field">
+                <span className="wb-field__label">{t("summary.light.label")}</span>
+                <input
+                  className="wb-input wb-light-row__input"
+                  data-testid="summary-light-url"
+                  value={url}
+                  placeholder={t("summary.light.placeholder")}
+                  onChange={(event) => {
+                    setUrl(event.target.value);
+                    setPrepared(null);
+                  }}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter" && url.trim() && !busy) parse();
+                  }}
+                />
+              </label>
+              <button type="button" className="wb-button wb-button--secondary wb-light-row__button" onClick={parse} disabled={!url.trim() || busy} data-testid="summary-light-parse">{t("summary.light.parse")}</button>
+              <button type="button" className="wb-button wb-button--secondary wb-light-row__button" onClick={pickSubtitle} disabled={busy} data-testid="summary-light-pick">{t("summary.light.pick")}</button>
+            </div>
 
-              <div className="wb-light-params">
+            <div className="wb-light-params">
+              <label className="wb-light-param">
+                <span className="wb-field__label">{t("summary.light.role")}</span>
+                <Select
+                  value={effectiveRole}
+                  onValueChange={setRole}
+                  options={(optionsState.data?.roles ?? []).map((item) => ({ value: pickString(item, ["key"]), label: pickString(item, ["name"]) || pickString(item, ["key"]) }))}
+                  ariaLabel={t("summary.light.role")}
+                  triggerTestId="summary-light-role"
+                />
+              </label>
+              <label className="wb-light-param">
+                <span className="wb-field__label">{t("summary.light.model")}</span>
+                <Select
+                  value={effectiveModel}
+                  onValueChange={setModel}
+                  options={(optionsState.data?.models ?? []).map((item) => { const spec = pickString(item, ["spec"]); return { value: spec, label: spec || pickString(item, ["model"]) }; })}
+                  ariaLabel={t("summary.light.model")}
+                  triggerTestId="summary-light-model"
+                />
+              </label>
+              {tracks.length > 0 ? (
                 <label className="wb-light-param">
-                  <span className="wb-field__label">{t("summary.light.role")}</span>
+                  <span className="wb-field__label">{t("summary.light.trackLabel")}</span>
                   <Select
-                    value={effectiveRole}
-                    onValueChange={setRole}
-                    options={(optionsState.data?.roles ?? []).map((item) => ({ value: pickString(item, ["key"]), label: pickString(item, ["name"]) || pickString(item, ["key"]) }))}
-                    ariaLabel={t("summary.light.role")}
-                    triggerTestId="summary-light-role"
+                    value={trackValue}
+                    onValueChange={setTrack}
+                    options={tracks.map((item) => {
+                      const lan = pickString(item, ["lan"]);
+                      const label = pickString(item, ["lan_doc"]) || lan;
+                      const isAi = Boolean(item.is_ai);
+                      return { value: lan, label: isAi ? label + " · " + t("summary.light.track.ai") : label };
+                    })}
+                    ariaLabel={t("summary.light.trackLabel")}
+                    triggerTestId="summary-light-track"
                   />
                 </label>
-                <label className="wb-light-param">
-                  <span className="wb-field__label">{t("summary.light.model")}</span>
-                  <Select
-                    value={effectiveModel}
-                    onValueChange={setModel}
-                    options={(optionsState.data?.models ?? []).map((item) => { const spec = pickString(item, ["spec"]); return { value: spec, label: spec || pickString(item, ["model"]) }; })}
-                    ariaLabel={t("summary.light.model")}
-                    triggerTestId="summary-light-model"
-                  />
-                </label>
-                {tracks.length > 0 ? (
-                  <label className="wb-light-param">
-                    <span className="wb-field__label">{t("summary.light.trackLabel")}</span>
-                    <Select
-                      value={trackValue}
-                      onValueChange={setTrack}
-                      options={tracks.map((item) => {
-                        const lan = pickString(item, ["lan"]);
-                        const label = pickString(item, ["lan_doc"]) || lan;
-                        const isAi = Boolean(item.is_ai);
-                        return { value: lan, label: isAi ? label + " · " + t("summary.light.track.ai") : label };
-                      })}
-                      ariaLabel={t("summary.light.trackLabel")}
-                      triggerTestId="summary-light-track"
-                    />
-                  </label>
-                ) : null}
-                <span className="wb-light-params__spacer" />
-                <button type="button" className="wb-button wb-button--primary" onClick={extractAndStart} disabled={!canStart} data-testid="summary-light-start"><Play size={14} /> {t("summary.light.extractStart")}</button>
+              ) : null}
+              <span className="wb-light-params__spacer" />
+              <button type="button" className="wb-button wb-button--primary" onClick={extractAndStart} disabled={!canStart} data-testid="summary-light-start"><Play size={14} /> {t("summary.light.extractStart")}</button>
+            </div>
+          </PageSection>
+
+          {message ? <div className="wb-page__notice" data-testid="summary-light-message">{message}</div> : null}
+          {error ? <ErrorLine message={error} /> : null}
+
+          {probe ? (
+            <PageSection title={t("summary.light.probe.title")} hint={pickString(probe, ["title"])} testId="summary-light-probe">
+              <dl className="wb-detail__grid">
+                <dt>{t("summary.light.probe.up")}</dt><dd>{pickString(probe, ["up_name"]) || "—"}</dd>
+                <dt>{t("summary.light.probe.count")}</dt><dd className="wb-mono">{items.length}</dd>
+                <dt>{t("summary.light.probe.duration")}</dt><dd className="wb-mono">{formatMs(pickNumber(probe, ["duration_ms"]))}</dd>
+                <dt>{t("summary.light.probe.login")}</dt><dd>{probe.logged_in ? t("summary.light.probe.loggedIn") : t("summary.light.probe.loggedOut")}</dd>
+              </dl>
+              {tracks.length === 0 ? <div className="wb-page__empty-inline">{pickString(probe, ["note"]) || t("summary.light.noTrack")}</div> : null}
+              <div className="wb-page__actions">
+                <button type="button" className="wb-button wb-button--secondary" onClick={prepare} disabled={!url.trim() || busy} data-testid="summary-light-prepare">{t("summary.light.prepare")}</button>
               </div>
             </PageSection>
+          ) : null}
 
-            {message ? <div className="wb-page__notice" data-testid="summary-light-message">{message}</div> : null}
-            {error ? <ErrorLine message={error} /> : null}
-
-            {probe ? (
-              <PageSection title={t("summary.light.probe.title")} hint={pickString(probe, ["title"])} testId="summary-light-probe">
-                <dl className="wb-detail__grid">
-                  <dt>{t("summary.light.probe.up")}</dt><dd>{pickString(probe, ["up_name"]) || "—"}</dd>
-                  <dt>{t("summary.light.probe.count")}</dt><dd className="wb-mono">{items.length}</dd>
-                  <dt>{t("summary.light.probe.duration")}</dt><dd className="wb-mono">{formatMs(pickNumber(probe, ["duration_ms"]))}</dd>
-                  <dt>{t("summary.light.probe.login")}</dt><dd>{probe.logged_in ? t("summary.light.probe.loggedIn") : t("summary.light.probe.loggedOut")}</dd>
-                </dl>
-                {tracks.length === 0 ? <div className="wb-page__empty-inline">{pickString(probe, ["note"]) || t("summary.light.noTrack")}</div> : null}
-                <div className="wb-page__actions">
-                  <button type="button" className="wb-button wb-button--secondary" onClick={prepare} disabled={!url.trim() || busy} data-testid="summary-light-prepare">{t("summary.light.prepare")}</button>
-                </div>
-              </PageSection>
-            ) : null}
-
-            {prepared ? (
-              <PageSection title={t("summary.light.prepared.title")} testId="summary-light-prepared">
-                <dl className="wb-detail__grid">
-                  <dt>{t("summary.light.prepared.project")}</dt><dd>{pickString(prepared, ["title"])}</dd>
-                  <dt>{t("summary.light.prepared.segments")}</dt><dd className="wb-mono">{pickNumber(prepared, ["segments"]) ?? 0}</dd>
-                  <dt>{t("summary.light.prepared.origin")}</dt><dd>{pickString(prepared, ["origin"]) || "—"}</dd>
-                  <dt>{t("summary.light.prepared.duration")}</dt><dd className="wb-mono">{formatMs((pickNumber(prepared, ["duration_sec"]) ?? 0) * 1000)}</dd>
-                </dl>
-              </PageSection>
-            ) : null}
-          </>
-        )}
-      </PageFrame>
-    </DropZone>
+          {prepared ? (
+            <PageSection title={t("summary.light.prepared.title")} testId="summary-light-prepared">
+              <dl className="wb-detail__grid">
+                <dt>{t("summary.light.prepared.project")}</dt><dd>{pickString(prepared, ["title"])}</dd>
+                <dt>{t("summary.light.prepared.segments")}</dt><dd className="wb-mono">{pickNumber(prepared, ["segments"]) ?? 0}</dd>
+                <dt>{t("summary.light.prepared.origin")}</dt><dd>{pickString(prepared, ["origin"]) || "—"}</dd>
+                <dt>{t("summary.light.prepared.duration")}</dt><dd className="wb-mono">{formatMs((pickNumber(prepared, ["duration_sec"]) ?? 0) * 1000)}</dd>
+              </dl>
+            </PageSection>
+          ) : null}
+        </>
+      )}
+    </PageFrame>
   );
 }

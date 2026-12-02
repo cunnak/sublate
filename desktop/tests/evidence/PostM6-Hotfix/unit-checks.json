@@ -1,8 +1,8 @@
 {
-  "generatedAt": "2026-12-02T17:30:21.796Z",
+  "generatedAt": "2026-12-02T17:59:14.118Z",
   "scope": "post-m6-hotfix / D17.3",
-  "total": 9,
-  "passed": 9,
+  "total": 12,
+  "passed": 12,
   "failed": 0,
   "checks": [
     {
@@ -92,6 +92,30 @@
       "detail": {
         "dictKeysChecked": 4,
         "offenders": 0
+      }
+    },
+    {
+      "group": "4-summary-drop",
+      "name": "拖入本地字幕：切模式/切子视图/seq 判重/prepare 只发 path",
+      "pass": true,
+      "detail": {
+        "cases": 15
+      }
+    },
+    {
+      "group": "4-summary-drop",
+      "name": "SummaryPage 静态契约：唯一接收区在父组件、LightSummary 内不再挂",
+      "pass": true,
+      "detail": {
+        "summaryDropMounts": 1
+      }
+    },
+    {
+      "group": "5-light-guard",
+      "name": "慢请求晚到不许覆盖最新结果、本地字幕接管清旧解析态",
+      "pass": true,
+      "detail": {
+        "cases": 12
       }
     }
   ]
