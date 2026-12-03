@@ -124,6 +124,14 @@ export interface DiskUsage {
   total_bytes: number;
 }
 
+/** 旧目录导入探测（D2.2 1A：恰 4 键）。 */
+export interface LegacyImportInfo {
+  available: boolean;
+  source_dir: string;
+  has_credential: boolean;
+  completed: boolean;
+}
+
 export interface AppInfo {
   name: string;
   version: string;
@@ -142,6 +150,8 @@ export interface AppInfo {
   deps: { ffmpeg: boolean; yt_dlp: boolean; faster_whisper: boolean };
   /** 界面语言（Phase 0 增量；旧后端缺省）。 */
   language?: "zh-CN" | "en-US";
+  /** 旧目录导入探测（Phase 0 增量；旧后端缺省）。 */
+  legacy_import?: LegacyImportInfo;
 }
 
 export interface AppBootstrap {
@@ -750,6 +760,15 @@ export interface WbRpcMethodMap {
   "app.settings.put": { params: { values?: JsonObject }; result: JsonObject };
   "app.skin.set": { params: { skin: string }; result: JsonObject };
   "app.diagnostics": { params: { path?: string; log_lines?: number }; result: JsonObject };
+  /** Phase 0：从旧目录只读导入（第 147 条 RPC；D2.2 1A：参数/结果精确形状）。 */
+  "app.legacy_import.run": {
+    params: { include_credential?: boolean };
+    result: {
+      imported_tables: Record<string, number>;
+      credential_imported: boolean;
+      source_dir: string;
+    };
+  };
   "llm.models": { params: undefined; result: JsonObject };
   "llm.test": { params: undefined; result: JsonObject };
   /**

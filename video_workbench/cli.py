@@ -304,8 +304,14 @@ class Cli:
         }
         self.emit("migrate-check", data)
         if not self.json:
-            print(f"数据库：{db_path}" + ("" if exists else "（不存在，首次启动会直接建到 v{0}）".format(SCHEMA_VERSION)))
-            print(f"schema_version：{current}" + (f" → {SCHEMA_VERSION}（需要迁移）" if needed else "（已是最新）"))
+            print(
+                f"数据库：{db_path}"
+                + ("" if exists else "（不存在，首次启动会直接建到 v{0}）".format(SCHEMA_VERSION))
+            )
+            print(
+                f"schema_version：{current}"
+                + (f" → {SCHEMA_VERSION}（需要迁移）" if needed else "（已是最新）")
+            )
             print("将补列：" + ("、".join(pending) if pending else "无"))
             print("备份落点：" + (data["backup_path"] or "无（无需迁移）"))
         return EXIT_OK
@@ -623,7 +629,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--config",
         default="",
-        help="配置文件路径（默认 ~/.video-workbench/config.yaml；旧家 ~/.bili-scribe/config.yaml 只读）",
+        help="配置文件路径（默认 ~/.video-workbench/workbench.json；旧目录的 config.yaml 只在首次启动时被只读导入一次，不会写回）",
     )
     parser.add_argument("--json", action="store_true", help="输出一行 JSON，日志走 stderr")
     parser.add_argument("--quiet", action="store_true", help="不打印过程信息")

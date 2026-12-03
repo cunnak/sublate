@@ -102,9 +102,13 @@ export function SettingsPage(): ReactNode {
   const [reducedMotion, setReducedMotion] = useState<boolean>(() => readReducedMotion());
   const [message, setMessage] = useState<string>("");
   const [error, setError] = useState<string>("");
+  const [legacyBusy, setLegacyBusy] = useState<boolean>(false);
+  const [legacyIncludeCredential, setLegacyIncludeCredential] = useState<boolean>(false);
+  const [legacyResult, setLegacyResult] = useState<Obj | null>(null);
 
   const settingsState = useAsyncData(async () => asRecord(await callRawRpc("app.settings.get")), []);
   const prefsState = useAsyncData(async () => asRecord(await callRawRpc("app.desktop_prefs.get")), []);
+  const appInfoState = useAsyncData(async () => asRecord(await callRawRpc("app.info")), []);
 
   useEffect(() => {
     if (!prefsState.data) return;
@@ -124,6 +128,17 @@ export function SettingsPage(): ReactNode {
 
   const settings = settingsState.data ?? {};
   const storage = asRecord(settings.storage);
+  const legacyInfo = asRecord(appInfoState.data?.legacy_import);
+  const legacyAvailable = legacyInfo.available === true;
+  const legacyCompleted = legacyInfo.completed === true;
+  const legacySourceDir = pickString(legacyInfo, ["source_dir"]);
+  const legacyHasCredential = legacyInfo.has_credential === true;
+  const legacyVisible = legacyAvailable || legacyCompleted;
+  const legacyTables = asRecord(legacyResult?.imported_tables);
+  const legacyTableRows = Object.keys(legacyTables).map((name) => ({ name, count: pickNumber(legacyTables, [name]) ?? 0 }));
+  const legacyImportedTableNames = legacyTableRows.filter((row) => row.count > 0);
+  const legacyRowTotal = legacyTableRows.reduce((total, row) => total + row.count, 0);
+  const legacyTableDetail = legacyImportedTableNames.map((row) => `${row.name} ${row.count}`).join(" · ");
   const llm = asRecord(settings.llm);
   const providers = useMemo(() => asRows(llm.providers), [llm.providers]);
   const [providerDrafts, setProviderDrafts] = useState<Obj[]>([]);
@@ -159,6 +174,23 @@ export function SettingsPage(): ReactNode {
         fail(caught);
       }
     })();
+  };
+
+  const runLegacyImport = (): void => {
+    setLegacyBusy(true);
+    setLegacyResult(null);
+    setMessage("");
+    setError("");
+    const params: { include_credential?: boolean } = {};
+    if (legacyHasCredential && legacyIncludeCredential) params.include_credential = true;
+    void callRawRpc("app.legacy_import.run", params)
+      .then((raw) => {
+        setLegacyResult(asRecord(raw));
+        settingsState.reload();
+        appInfoState.reload();
+      })
+      .catch(fail)
+      .finally(() => setLegacyBusy(false));
   };
 
   const saveProvider = (index: number): void => {
@@ -323,6 +355,65 @@ export function SettingsPage(): ReactNode {
           })}
         </span>
       </PrefRow>
+      {legacyVisible ? (
+        <div className="styles__card styles__card--stack" data-testid="settings-legacy-import">
+          <span className="styles__card-text">
+            <span className="styles__card-title">{t("settings.legacy_import.title")}</span>
+            {legacyCompleted ? (
+              <span className="styles__card-hint" data-testid="settings-legacy-import-completed">
+                {t("settings.legacy_import.done")}
+              </span>
+            ) : (
+              <span className="styles__card-hint">{t("settings.legacy_import.idle")}</span>
+            )}
+            {legacyAvailable && legacySourceDir ? (
+              <span className="styles__card-hint" data-testid="settings-legacy-import-source">
+                {t("settings.legacy_import.hint", { path: legacySourceDir })}
+              </span>
+            ) : null}
+            {legacyResult ? (
+              <>
+                <span className="styles__card-hint" data-testid="settings-legacy-import-result">
+                  {t("settings.legacy_import.result", { tables: legacyImportedTableNames.length, rows: legacyRowTotal })}
+                </span>
+                {legacyTableDetail ? (
+                  <span className="styles__card-hint" data-testid="settings-legacy-import-tables">{legacyTableDetail}</span>
+                ) : null}
+                {legacyResult.credential_imported === true ? (
+                  <span className="styles__card-hint" data-testid="settings-legacy-import-credential-result">
+                    {t("settings.legacy_import.credentialImported")}
+                  </span>
+                ) : null}
+              </>
+            ) : null}
+          </span>
+          {legacyAvailable && !legacyCompleted ? (
+            <div className="settings-actions">
+              {legacyHasCredential ? (
+                <label className="wb-switch" data-testid="settings-legacy-import-credential-label">
+                  <input
+                    type="checkbox"
+                    data-testid="settings-legacy-import-credential"
+                    checked={legacyIncludeCredential}
+                    onChange={(event) => setLegacyIncludeCredential(event.target.checked)}
+                  />
+                  <span className="wb-switch__track" aria-hidden="true"><span className="wb-switch__thumb" /></span>
+                  <span className="styles__card-hint">{t("settings.legacy_import.credential")}</span>
+                </label>
+              ) : null}
+              <button
+                type="button"
+                className="wb-button wb-button--secondary"
+                disabled={legacyBusy}
+                onClick={runLegacyImport}
+                data-testid="settings-legacy-import-run"
+              >
+                {legacyBusy ? t("settings.legacy_import.running") : t("settings.legacy_import.action")}
+              </button>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
     </div>
   );
 

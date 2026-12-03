@@ -320,8 +320,7 @@ def report(*, cfg: Any, gateway: Any, command_line: str = "") -> dict[str, Any]:
             else "没有可用的登录态",
             hint=""
             if bili["logged_in"]
-            else "我们是复用 bili-scribe 的登录态（同一台机器上登录一次就行）。"
-            "没登录也能用：把本地视频拖进素材库即可。",
+            else "未检测到本机登录态；如曾使用旧版工具，可在设置 → 存储中从旧目录导入历史凭据。没登录也能用：把本地视频拖进素材库即可。",
             action=None if bili["logged_in"] else {"kind": "note", "label": "知道了"},
         )
     )

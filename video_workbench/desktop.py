@@ -671,7 +671,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--config",
         default=None,
-        help="配置文件路径（默认 ~/.video-workbench/config.yaml；旧家 ~/.bili-scribe/config.yaml 只在首次启动时被只读搬运一次）",
+        help="配置文件路径（默认 ~/.video-workbench/workbench.json；旧目录的 config.yaml 只在首次启动时被只读导入一次，不会写回）",
     )
     parser.add_argument("--debug", action="store_true", help="打开 WebView 开发者工具")
     parser.add_argument("--check", action="store_true", help="只做装配自检，不开窗口")

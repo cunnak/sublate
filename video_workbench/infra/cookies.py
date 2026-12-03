@@ -18,7 +18,7 @@ from typing import Any, Iterable, Mapping
 
 HEADER = (
     "# Netscape HTTP Cookie File\n"
-    "# 由 VideoWorkbench 从 bili-scribe 登录态导出，仅供 yt-dlp 使用\n"
+    "# 由 VideoWorkbench 导出本机登录态，仅供 yt-dlp 使用\n"
     "# 明文 Cookie，用完请删；不要提交到版本库\n"
 )
 

@@ -44,7 +44,7 @@ from video_workbench.config import (
     WorkbenchConfig,
     find_provider,
     parse_model_spec,
-    render_yaml,
+    render_config_text,
     resolve_provider_execution,
     resolve_task_model,
 )
@@ -72,6 +72,7 @@ from video_workbench.core import cover as cover_core
 from video_workbench.core import downloader as downloader_mod
 from video_workbench.core import ffmpeg_errors as ffmpeg_errors_core
 from video_workbench.core import frames as frames_core
+from video_workbench.core import legacy_import
 from video_workbench.core import layout as layout_mod
 from video_workbench.core import onboard as onboard_core
 from video_workbench.core import overview as overview_core
@@ -221,6 +222,10 @@ class DiagnosticsParams(BaseModel):
     # 给了路径就必须落在媒体/缓存/日志目录里（诊断包里有脱敏配置，别随便落盘）
     path: str = ""
     log_lines: int = 400
+
+
+class LegacyImportRunParams(BaseModel):
+    include_credential: bool = False
 
 
 class OnboardDoneParams(BaseModel):
@@ -1119,18 +1124,6 @@ class WorkbenchService:
                 self.cfg.migrated_from,
                 self.cfg.source_path,
             )
-            # 搬家时旧家留下的「挡住 bili-scribe 的键」：界面上有一次性弹窗
-            # （app.migration_notice），日志这边留同一件事的事后追溯。
-            # **只报键名，一个值都不打** —— 那些键的值里可能有密钥。
-            notice = getattr(self.cfg.ui, "migration_notice", None)
-            if isinstance(notice, dict) and notice.get("keys") and not notice.get("dismissed"):
-                self.logger.info(
-                    "旧家 %s 里有 %d 个 bili-scribe 不认识的键：%s —— WB 不替你删，"
-                    "但 bili-scribe 会因为它们报「未知配置项」而起不来，需要你在 bili-scribe 那边自己清",
-                    notice.get("from", ""),
-                    len(notice.get("keys") or []),
-                    ", ".join(str(k) for k in (notice.get("keys") or [])),
-                )
         # 配置文件里有 bili-scribe 不认识的键：只报，不修（`config.load()` 里那段注释写了
         # 为什么不修——一次纯读查询就重写用户的配置文件，用户手里连原本那份都没了）。
         # 这里是有日志的现场，所以把那句话从"读盘时静默改文件"换成"启动时打一行"。
@@ -1315,6 +1308,7 @@ class WorkbenchService:
     def _register_rpc(self) -> None:
         r = self.router
         r.add("app.info", self.app_info)
+        r.add("app.legacy_import.run", self.app_legacy_import_run, LegacyImportRunParams)
         r.add("app.bootstrap", self.app_bootstrap)
         r.add("app.settings.get", self.settings_get)
         r.add("app.settings.put", self.settings_put, SettingsPutParams)
@@ -1921,6 +1915,7 @@ class WorkbenchService:
             "version": __version__,
             "config_path": self.cfg.source_path,
             "db_path": self.cfg.db_path,
+            "legacy_import": legacy_import.view(self.cfg, self.repo.conn),
             "log_dir": self.logs["dir"],
             "log_file": self.logs["file"],
             "media_root": self.cfg.media_root,
@@ -1966,6 +1961,21 @@ class WorkbenchService:
             "jobs": self.jobs.list(limit=100),
             "styles": self.style_list(),
         }
+
+    def app_legacy_import_run(self, include_credential: bool = False) -> dict[str, Any]:
+        """把旧目录的 12 张 wb_* 表分层只读复制进当前连接。"""
+        with DB_LOCK:
+            result = legacy_import.run(
+                self.cfg,
+                self.repo.conn,
+                include_credential=include_credential,
+            )
+        if result["credential_imported"]:
+            # Store 刚拿到旧 key 与 credential 行，重建登录链路让登录态免重启生效。
+            self._gateway = default_gateway(self.cfg.db_path, self.cfg.key_path)
+            self._resolver = resolver_mod.Resolver(self._gateway)
+        self.events.toast("已从旧目录导入", "success")
+        return result
 
     # ------------------------------------------------------- 设置
 
@@ -9690,32 +9700,12 @@ class WorkbenchService:
         return {"onboarded": True, "skipped": bool(skipped)}
 
     def app_migration_notice(self) -> dict[str, Any]:
-        """搬家一次性提示。没搬过家 / 旧家干净 / 已经确认过 → ``notice`` 为 None。
-
-        这份数据只有路径与**键名**，没有任何值：值里可能有 ``api_key``，弹到屏幕上
-        就是泄露。已确认后刻意返回 None 而不是「带 dismissed=True 的原件」——前端只需
-        要一个判断，把决定留在后端（口径只有一个出处）。
-        """
-        notice = getattr(self.cfg.ui, "migration_notice", None)
-        if not isinstance(notice, dict):
-            return {"notice": None, "dismissed": False}
-        if notice.get("dismissed") or not notice.get("keys"):
-            return {"notice": None, "dismissed": bool(notice.get("dismissed"))}
-        return {"notice": dict(notice), "dismissed": False}
+        """搬家提示已随旧配置层退场：保留 RPC 只为旧前端兼容，恒返回空态。"""
+        return {"notice": None, "dismissed": False}
 
     def app_migration_notice_dismiss(self) -> dict[str, Any]:
-        """记下「这条我看过了」。弹窗的四条关闭路径（知道了 / ESC / 点遮罩 / ×）都走这一次。
-
-        只改标记、不删事实：旧家那批键还在，事实不该跟着消失，只是不再打扰。
-        ``save()`` 会整体重写 sidecar，所以这个标记必须熬得过之后任何一次无关保存
-        （V5 验的就是这条链路）。
-        """
-        notice = getattr(self.cfg.ui, "migration_notice", None)
-        if not isinstance(notice, dict):
-            return {"dismissed": False, "reason": "没有需要确认的搬家提示"}
-        notice["dismissed"] = True
-        self.cfg.save()
-        return {"dismissed": True}
+        """没有提示可确认，也不写配置；保留 RPC 只为旧前端兼容。"""
+        return {"notice": None, "dismissed": True}
 
     def app_diagnostics(self, path: str = "", log_lines: int = 400) -> dict[str, Any]:
         """导出一个诊断 zip：环境 + 脱敏配置 + 最近日志。
@@ -9740,7 +9730,7 @@ class WorkbenchService:
                 resolved,
                 title=f"{APP_NAME} 诊断包",
                 sections=self._diagnostics_sections(),
-                config_yaml=render_yaml(self.cfg),
+                config_yaml=render_config_text(self.cfg),
                 log_file=self.logs["file"],
                 log_lines=max(20, min(5000, int(log_lines or 400))),
             )

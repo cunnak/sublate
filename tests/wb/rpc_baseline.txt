@@ -5,6 +5,7 @@ app.desktop_prefs.get
 app.desktop_prefs.put
 app.diagnostics
 app.info
+app.legacy_import.run
 app.log_tail
 app.migration_notice
 app.migration_notice.dismiss

@@ -490,6 +490,6 @@ def open_and_migrate(db_path: str | Path) -> sqlite3.Connection:
             time.sleep(3)
     raise WBError(
         "CONFLICT",
-        "数据库被占用，请先关闭 bili-scribe 后重试",
+        "数据库被占用，请先关闭占用它的程序后重试",
         str(last) if last else "",
     )
