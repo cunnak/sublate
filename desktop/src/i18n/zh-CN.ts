@@ -613,6 +613,17 @@ export const zhCN = {
   "subtitle.op.done": "字幕已更新",
   "subtitle.qc.title": "质检",
   "subtitle.qc.score": "{score}",
+  /* 拖入字幕：D17.3 热修补——STAGE_ACCEPTS 的 subtitle 阶段必须真有接收点 */
+  "subtitle.drop.loading": "正在载入拖入的字幕…",
+  "subtitle.drop.loaded": "已载入 {title}（{count} 段字幕）",
+  /* 一次拖入多份字幕时本页只处理第一份（prepare 是「一份 → 一个项目」），
+     整窗层那句「已导入 N 个文件」数的是 accepted，与实际处理数不是一回事。 */
+  "subtitle.drop.loadedMulti": "已载入 {title}（{count} 段字幕）；拖入 {total} 份，本页只处理第一份",
+  /* 后端返回的 title 可能为空（prepare 只从文件名/标题推），这时用拖入文件自己的名字兜底。
+     不借用 `clip.untitled`：那是「未命名切片」，字幕台显示成「已载入 未命名切片」语义就错了。 */
+  "subtitle.drop.untitled": "未命名字幕",
+  "subtitle.drop.failed": "这份字幕没能载入：{message}",
+  "subtitle.drop.noProject": "这份字幕没能建立项目，换个文件再试一次",
 
   /* -------------------------------------------------------------- 总结台 */
   "summary.role": "角色",
@@ -734,6 +745,16 @@ export const zhCN = {
   "clip.subtitle.hard": "硬字幕",
   "clip.nle.title": "NLE 交付",
   "clip.nle.hint": "导出切片后可选择交付通道；默认 OTIO。",
+  /* 拖入素材：D17.3 热修补——STAGE_ACCEPTS 的 clip 阶段必须真有接收点 */
+  "clip.drop.importing": "正在把拖入的素材收进媒体箱…",
+  "clip.drop.imported": "已导入 {count} 个素材，已切到新项目",
+  "clip.drop.reused": "这些素材已经在素材库里，已切到该项目",
+  "clip.drop.partial": "已导入 {count} 个素材，另有 {failed} 个失败",
+  /* reused 分支同样可能夹着失败：2 个文件里 1 个已在库、1 个损坏 → imported=0、failed=1，
+     早退只报「已在素材库里」会把那条失败整个吞掉。 */
+  "clip.drop.reusedPartial": "这些素材已在素材库里，已切到该项目；另有 {failed} 个失败",
+  "clip.drop.failed": "拖入的素材没能导入：{message}",
+  "clip.drop.noProject": "这批素材没有可用项目，未切换当前项目",
 
   /* ------------------------------------------------------------ 合并导出 */
   "merge.search.placeholder": "搜索可合并素材",

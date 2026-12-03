@@ -1,8 +1,8 @@
 {
-  "generatedAt": "2026-12-02T17:59:14.118Z",
+  "generatedAt": "2026-12-03T04:55:08.012Z",
   "scope": "post-m6-hotfix / D17.3",
-  "total": 12,
-  "passed": 12,
+  "total": 15,
+  "passed": 15,
   "failed": 0,
   "checks": [
     {
@@ -99,7 +99,7 @@
       "name": "拖入本地字幕：切模式/切子视图/seq 判重/prepare 只发 path",
       "pass": true,
       "detail": {
-        "cases": 15
+        "cases": 16
       }
     },
     {
@@ -115,7 +115,32 @@
       "name": "慢请求晚到不许覆盖最新结果、本地字幕接管清旧解析态",
       "pass": true,
       "detail": {
-        "cases": 12
+        "cases": 16
+      }
+    },
+    {
+      "group": "6-subtitle-drop",
+      "name": "拖入字幕：取路径/只发 path/读回 project_id/reload 判据/代际守卫",
+      "pass": true,
+      "detail": {
+        "cases": 46
+      }
+    },
+    {
+      "group": "7-clip-drop",
+      "name": "拖入素材：路径去重/import.local 参数/imported 优先 skipped 兜底/代际守卫",
+      "pass": true,
+      "detail": {
+        "cases": 29
+      }
+    },
+    {
+      "group": "8-stage-contract",
+      "name": "六阶段静态契约：STAGE_ACCEPTS 每阶段都有页面接收点且空态不吞错误",
+      "pass": true,
+      "detail": {
+        "stages": 6,
+        "pages": 6
       }
     }
   ]

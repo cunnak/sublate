@@ -5,6 +5,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Film, RefreshCw, Sparkles, Wand2 } from "lucide-react";
 
+import { DropZone, type DropHandled } from "../components/DropZone";
 import { Select } from "../components/ui/Select";
 import { ScrubbyNumberInput } from "../components/ui/ScrubbyNumberInput";
 import { Toolbar } from "../components/ui/Toolbar";
@@ -16,6 +17,14 @@ import { NleDeliveryPanel } from "../panels/NleDeliveryPanel";
 import { VideoPlayer, type VideoSeekRequest } from "../components/VideoPlayer";
 import { TimelinePanel } from "../panels/TimelinePanel";
 import { asRecord, asRows, ErrorLine, formatTime, PageFrame, PageSection, PageToolbar, pickNumber, pickString, useAsyncData, type Obj } from "./business-shared";
+import {
+  applyIfLatestDrop,
+  beginDropRequest,
+  buildClipImportParams,
+  collectClipDropPaths,
+  readClipImportOutcome,
+  shouldReloadAfterClipDrop,
+} from "./clip-drop";
 
 const EXPORT_MODES = [
   { value: "precise", labelKey: "clip.mode.precise" },
@@ -55,7 +64,7 @@ function toCandidate(raw: Obj, index: number): Candidate {
 }
 
 export function ClipPage(): ReactNode {
-  const { project } = useActiveProject();
+  const { project, select, refresh } = useActiveProject();
   const projectId = project?.id ?? "";
   const [selectedId, setSelectedId] = useState<string>("");
   const [startMs, setStartMs] = useState<number>(0);
@@ -68,6 +77,26 @@ export function ClipPage(): ReactNode {
   const [error, setError] = useState<string>("");
   const [seekRequest, setSeekRequest] = useState<VideoSeekRequest | null>(null);
   const seekSeqRef = useRef(0);
+  /**
+   * 拖入素材的请求代际号。连续拖两批时先发的慢请求可能后到，把新结果覆盖回旧值，
+   * 所以每次拖放先领票，写回前再核票（见 `clip-drop.ts`）。
+   */
+  const dropSeqRef = useRef(0);
+  /**
+   * 拖放那一帧捕到的 `projectId` 会过期：`import.local` 要跑 ffprobe 并抽缩略图，在飞期间
+   * `ActiveProjectProvider` 可能刚拉完 `library.list`（`""` → `"pj_1"`），或用户顶栏切了
+   * 项目。闭包里比旧值会让 `shouldReloadAfterClipDrop` 误判成「不是当前项目」而跳过 reload。
+   * 所以判据一律现读 ref，不读闭包。
+   */
+  const projectIdRef = useRef(projectId);
+  projectIdRef.current = projectId;
+
+  /**
+   * 卸载即作废在飞票号：切到别的阶段后 `import.local` 可能还在飞（ffprobe + 抽缩略图很慢），
+   * 返回时若票号仍是最新，`applyIfLatestDrop` 会放行 —— 那会在已卸载的页面里 `select(...)`，
+   * 把用户当前正在看的全局激活项目劫持走。
+   */
+  useEffect(() => () => { dropSeqRef.current += 1; }, []);
 
   const state = useAsyncData(async () => {
     if (!projectId) return null;
@@ -165,11 +194,80 @@ export function ClipPage(): ReactNode {
     });
   };
 
+  /**
+   * 整窗拖入的一批视频/音频（D17.3 热修补）。
+   *
+   * 路径全部来自 `fs.probe_drop`（前端不判扩展名）。没有可用路径时**什么都不做**：
+   * 不发 RPC、不切项目。后端零改动：复用 `import.local({ paths, recursive: true })`，
+   * 它返回 `{ imported, skipped, failed, total }`。
+   *
+   * 三种落点各说各的：
+   *   - 有新素材 → 切到新项目，说「已导入 N 个」；
+   *   - 全部已在库里 → 切到那个既有项目，说「已经在素材库里」；
+   *   - 一条 project_id 都没拿到 → 不切项目，页面报可读错误。
+   */
+  const onClipDrop = (handled: DropHandled): void => {
+    const params = buildClipImportParams(collectClipDropPaths(handled));
+    if (!params) return;
+
+    const request = beginDropRequest(dropSeqRef.current);
+    dropSeqRef.current = request.seq;
+    setMessage(t("clip.drop.importing"));
+    setError("");
+
+    void callRawRpc("import.local", params)
+      .then((raw) => {
+        const outcome = readClipImportOutcome(raw);
+        applyIfLatestDrop(request, dropSeqRef.current, outcome, (value) => {
+          if (value.status === "noProject") {
+            setMessage("");
+            setError(t("clip.drop.noProject"));
+            return;
+          }
+          select(value.targetId);
+          refresh();
+          // 现读 ref：闭包里的 projectId 是拖放那一帧的，可能在 RPC 在飞期间已经变了
+          if (shouldReloadAfterClipDrop(value.targetId, projectIdRef.current)) state.reload();
+          setError("");
+          if (value.status === "reused") {
+            // reused 也可能夹着失败（2 个文件里 1 个已在库、1 个损坏 → imported=0、failed=1），
+            // 早退只报「已在素材库里」会把那条失败整个吞掉。
+            setMessage(
+              value.failed > 0
+                ? t("clip.drop.reusedPartial", { failed: value.failed })
+                : t("clip.drop.reused"),
+            );
+            return;
+          }
+          setMessage(
+            value.failed > 0
+              ? t("clip.drop.partial", { count: value.imported, failed: value.failed })
+              : t("clip.drop.imported", { count: value.imported }),
+          );
+        });
+      })
+      .catch((caught: unknown) => {
+        applyIfLatestDrop(request, dropSeqRef.current, resolveUnknownError(caught), (text) => {
+          setMessage("");
+          setError(t("clip.drop.failed", { message: text }));
+        });
+      });
+  };
+
   if (!projectId) {
-    return <PageFrame testId="clip-page"><div className="wb-page__empty-inline" data-testid="clip-empty">{t("page.noProject")}</div></PageFrame>;
+    return (
+      <DropZone stage="clip" onFiles={onClipDrop} testId="clip-dropzone">
+        <PageFrame testId="clip-page">
+          <div className="wb-page__empty-inline" data-testid="clip-empty">{t("page.noProject")}</div>
+          {message ? <div className="wb-page__notice" data-testid="clip-message">{message}</div> : null}
+          {error ? <ErrorLine message={error} /> : null}
+        </PageFrame>
+      </DropZone>
+    );
   }
 
   return (
+    <DropZone stage="clip" onFiles={onClipDrop} testId="clip-dropzone">
     <PageFrame testId="clip-page" className="wb-page--clip">
       <PageToolbar>
         <span className="wb-page__meta" data-testid="clip-meta">{t("clip.meta", { count: candidates.length, duration: formatTime(durationMs) })}</span>
@@ -248,5 +346,6 @@ export function ClipPage(): ReactNode {
         <NleDeliveryPanel projectId={projectId} candidateId={selected?.id ?? ""} />
       </PageSection>
     </PageFrame>
+    </DropZone>
   );
 }

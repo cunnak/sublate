@@ -5,6 +5,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Languages, ListTree, RefreshCw, Save, Scissors, Sparkles, Trash2, Upload } from "lucide-react";
 
+import { DropZone, type DropHandled } from "../components/DropZone";
 import { Select } from "../components/ui/Select";
 import { Toolbar } from "../components/ui/Toolbar";
 import { t } from "../i18n";
@@ -16,7 +17,18 @@ import { VideoPlayer, type VideoSeekRequest } from "../components/VideoPlayer";
 import { findActiveSubtitle } from "../components/video-player-logic";
 import { TimelinePanel } from "../panels/TimelinePanel";
 import { useActiveProject } from "../workspace/active-project";
+import { pathBasename } from "../../shared/path-utils";
 import { asRecord, asRows, ErrorLine, formatTime, PageFrame, PageSection, PageToolbar, pickNumber, pickString, useAsyncData, type Obj } from "./business-shared";
+import {
+  applyIfLatestDrop,
+  beginDropRequest,
+  buildSubtitleLightParams,
+  droppedSubtitlePaths,
+  firstDroppedSubtitlePath,
+  readSubtitlePrepared,
+  shouldReloadAfterSubtitleDrop,
+  subtitleDropTitle,
+} from "./subtitle-drop";
 
 interface Segment {
   id: string;
@@ -47,7 +59,7 @@ const EXPORT_MODES = [
 ] as const;
 
 export function SubtitlePage(): ReactNode {
-  const { project } = useActiveProject();
+  const { project, select, refresh } = useActiveProject();
   const projectId = project?.id ?? "";
   const [segments, setSegments] = useState<Segment[]>([]);
   const [selected, setSelected] = useState<Set<string>>(new Set());
@@ -61,6 +73,26 @@ export function SubtitlePage(): ReactNode {
   const [currentMs, setCurrentMs] = useState<number>(0);
   const [seekRequest, setSeekRequest] = useState<VideoSeekRequest | null>(null);
   const seekSeqRef = useRef(0);
+  /**
+   * 拖入字幕的请求代际号。连续拖两份时先发的慢请求可能后到，把新结果覆盖回旧值，
+   * 所以每次拖放先领票，写回前再核票（见 `subtitle-drop.ts`）。
+   */
+  const dropSeqRef = useRef(0);
+  /**
+   * 拖放那一帧捕到的 `projectId` 会过期：RPC 在飞期间 `ActiveProjectProvider` 可能刚
+   * 拉完 `library.list`（`""` → `"pj_1"`），或用户顶栏切了项目。闭包里比旧值会让
+   * `shouldReloadAfterSubtitleDrop` 误判成「不是当前项目」而跳过 reload。
+   * 所以判据一律现读 ref，不读闭包。
+   */
+  const projectIdRef = useRef(projectId);
+  projectIdRef.current = projectId;
+
+  /**
+   * 卸载即作废在飞票号：切到别的阶段后 `import`/`prepare` 可能还在飞，返回时若票号
+   * 仍是最新，`applyIfLatestDrop` 会放行 —— 那会在已卸载的页面里 `select(...)`，
+   * 把用户当前正在看的全局激活项目劫持走。
+   */
+  useEffect(() => () => { dropSeqRef.current += 1; }, []);
 
   const state = useAsyncData(async () => {
     if (!projectId) return null;
@@ -172,11 +204,84 @@ export function SubtitlePage(): ReactNode {
     });
   };
 
+  /**
+   * 整窗拖入的一份字幕文件（D17.3 热修补）。
+   *
+   * 路径全部来自 `fs.probe_drop`（前端不判扩展名），所以这里只认 `accepted` 里的
+   * `path`。没有可用路径时**什么都不做**：不发 RPC、不切项目、不清当前字幕表——
+   * 拖错一个文件不该把用户手上的字幕清空。
+   *
+   * 后端零改动：`summary.light.prepare({ path })` 的文件分支会读盘、切段、落项目。
+   * 它的失败（`segments_from_srt` 不认这个格式、文件读不了）原样变成页面上一条
+   * 可读错误，不把用户从当前项目弹走。
+   */
+  const onSubtitleDrop = (handled: DropHandled): void => {
+    const dropped = droppedSubtitlePaths(handled);
+    const path = firstDroppedSubtitlePath(handled);
+    const params = buildSubtitleLightParams(path);
+    if (!params) return;
+    // 本页一次只 prepare 一份（后端语义是「一份字幕 → 一个项目」）。拖入多份时
+    // 必须把「只处理了第一份」写进提示，否则整窗层那句「已导入 N 个文件」会让人
+    // 以为另外几份也进了字幕台。
+    const droppedTotal = dropped.length;
+    // 后端 title 可能为空：那时用本次拖入首条文件自己的名字兜底（`pathBasename` 走
+    // `shared/path-utils.ts`，不手切分隔符——预埋 3）。
+    const droppedName =
+      String(handled?.filtered?.accepted?.find((file) => String(file?.name ?? "").trim())?.name ?? "").trim() ||
+      pathBasename(path);
+
+    const request = beginDropRequest(dropSeqRef.current);
+    dropSeqRef.current = request.seq;
+    setMessage(t("subtitle.drop.loading"));
+    setError("");
+
+    void callRawRpc("summary.light.prepare", params)
+      .then((raw) => {
+        const prepared = readSubtitlePrepared(raw);
+        if (!prepared) {
+          applyIfLatestDrop(request, dropSeqRef.current, t("subtitle.drop.noProject"), (text) => {
+            setMessage("");
+            setError(text);
+          });
+          return;
+        }
+        applyIfLatestDrop(request, dropSeqRef.current, prepared, (value) => {
+          select(value.projectId);
+          refresh();
+          // 现读 ref：闭包里的 projectId 是拖放那一帧的，可能在 RPC 在飞期间已经变了
+          if (shouldReloadAfterSubtitleDrop(value.projectId, projectIdRef.current)) state.reload();
+          setError("");
+          // 标题兜底用拖入文件自己的名字（后端 title 为空时），不借用 `clip.untitled`
+          const title = subtitleDropTitle(value, droppedName) || t("subtitle.drop.untitled");
+          setMessage(
+            droppedTotal > 1
+              ? t("subtitle.drop.loadedMulti", { title, count: value.segments, total: droppedTotal })
+              : t("subtitle.drop.loaded", { title, count: value.segments }),
+          );
+        });
+      })
+      .catch((caught: unknown) => {
+        applyIfLatestDrop(request, dropSeqRef.current, resolveUnknownError(caught), (text) => {
+          setMessage("");
+          setError(t("subtitle.drop.failed", { message: text }));
+        });
+      });
+  };
+
   if (!projectId) {
-    return <PageFrame testId="subtitle-page"><div className="wb-page__empty-inline" data-testid="subtitle-empty">{t("page.noProject")}</div></PageFrame>;
+    return (
+      <DropZone stage="subtitle" onFiles={onSubtitleDrop} testId="subtitle-dropzone">
+        <PageFrame testId="subtitle-page">
+          <div className="wb-page__empty-inline" data-testid="subtitle-empty">{t("page.noProject")}</div>
+          {message ? <div className="wb-page__notice" data-testid="subtitle-message">{message}</div> : null}
+          {error ? <ErrorLine message={error} /> : null}
+        </PageFrame>
+      </DropZone>
+    );
   }
 
   return (
+    <DropZone stage="subtitle" onFiles={onSubtitleDrop} testId="subtitle-dropzone">
     <PageFrame testId="subtitle-page" className="wb-page--subtitle">
       <PageToolbar>
         <input className="wb-input wb-input--search" data-testid="subtitle-search" value={filter} placeholder={t("subtitle.search.placeholder")} onChange={(event) => setFilter(event.target.value)} />
@@ -324,5 +429,6 @@ export function SubtitlePage(): ReactNode {
         <span className="wb-mono">{t("subtitle.qc.score", { score: pickNumber(qc, ["score", "total"]) ?? "—" })}</span>
       </div>
     </PageFrame>
+    </DropZone>
   );
 }
