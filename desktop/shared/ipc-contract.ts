@@ -35,6 +35,10 @@ export interface RpcErrorPayload {
   message: string;
   detail?: JsonValue;
   retryable?: boolean;
+  /** 细语义码（i18n 词条 key）；缺省 = 旧后端，不增字段。 */
+  msg_code?: string;
+  /** 语义码文案的占位值。 */
+  msg_params?: Record<string, JsonPrimitive>;
 }
 
 export interface RpcSuccessFrame {
@@ -136,6 +140,8 @@ export interface AppInfo {
   foreign_keys: string[];
   disk: DiskUsage | null;
   deps: { ffmpeg: boolean; yt_dlp: boolean; faster_whisper: boolean };
+  /** 界面语言（Phase 0 增量；旧后端缺省）。 */
+  language?: "zh-CN" | "en-US";
 }
 
 export interface AppBootstrap {
@@ -155,6 +161,8 @@ export interface DesktopPrefs {
   active_layout: string;
   saved_layouts: WorkspaceLayoutPreset[];
   dev_tools_visible: boolean;
+  /** 界面语言（Phase 0 增量；缺省视为 zh-CN）。 */
+  language?: "zh-CN" | "en-US";
 }
 
 export interface WorkspaceLayoutPreset {
@@ -388,8 +396,8 @@ export interface WbRpcMethodMap {
     result: {
       channels: NleChannelInfo[];
       apps: JsonObject;
-      /** D16 §16.2：后端当前不返回时前端回落 "otio"。 */
-      default_channel?: string;
+      /** D16 §16.2：后端当前不返回时前端回落 "otio"。Phase 0 起由后端显式给出。 */
+      default_channel?: "otio" | "bundle" | "jianying";
     };
   };
 

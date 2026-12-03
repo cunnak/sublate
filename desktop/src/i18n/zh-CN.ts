@@ -8,6 +8,7 @@ export const zhCN = {
   /* ------------------------------------------------------------------ 应用 */
   "app.name": "VideoWorkbench",
   "app.offline": "后端未连接，界面处于离线状态",
+  "app.rootMissing": "未找到根节点：请检查 index.html 是否提供 #root 容器",
 
   /* ----------------------------------------------------------------- 顶栏 */
   "topbar.stage.rail": "工作区阶段",
@@ -22,6 +23,17 @@ export const zhCN = {
   "topbar.project.badge.resolution": "分辨率",
   "topbar.search.placeholder": "搜索项目与命令",
   "topbar.search.hint": "全局搜索（命令面板在 M4 接入）",
+
+  /* ------------------------------------------------------------ 外壳通用文案 */
+  "titlebar.context.default": "设计系统陈列",
+  "theme.menu.label": "皮肤",
+  "theme.menu.trigger": "切换皮肤，当前为{skin}",
+  "toolbar.label": "工具栏",
+  "toolbar.more": "更多操作",
+  "dialog.close": "关闭",
+  "dialog.close.label": "关闭对话框",
+  "toast.close.label": "关闭通知",
+  "cleanFeed.waiting": "等待主窗画面…",
 
   /* --------------------------------------------------------- 6 阶段工作区（D17.1） */
   "stage.capture.title": "新建采集",
@@ -76,6 +88,11 @@ export const zhCN = {
   "nle.jianying.label": "剪映草稿",
   "nle.jianying.v5_limit":
     "仅支持剪映 5.9.x 或 CapCut 国际版；大陆版 6.0+ 草稿已加密，优先推荐使用达芬奇 OTIO 或降级包。",
+  "nle.otio.detected": "已检测到达芬奇，用「文件 → 导入 → 时间线」打开 .otio",
+  "nle.otio.fallback": "没检测到达芬奇；.otio 是标准 OpenTimelineIO，别的剪辑软件也能读",
+  "nle.bundle.note": "素材 + 字幕 + 文案 + 说明，手动拖进任何剪辑软件",
+  "nle.jianying.detected": "已检测到剪映草稿箱，可以直接放进去",
+  "nle.jianying.fallback": "没检测到剪映草稿箱，草稿会写到项目的 export/jianying 下",
   "nle.compat.title": "兼容提示",
   "nle.channel.loading": "读取交付通道…",
   "nle.channel.error": "交付通道读取失败",
@@ -350,6 +367,7 @@ export const zhCN = {
   "palette.empty": "没有匹配的命令",
   "palette.hint": "↑↓ 选择 · Enter 执行 · Esc 关闭",
   "palette.close": "关闭命令面板",
+  "palette.keywords.publish": "stage publish summary publish-note 发布 总结台",
   "palette.group.commands": "命令",
   "palette.group.stages": "工作区",
   "palette.group.projects": "已入库项目",

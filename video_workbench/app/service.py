@@ -209,6 +209,7 @@ class DesktopPrefsPutParams(BaseModel):
     active_layout: str | None = None
     saved_layouts: list[dict[str, Any]] | None = None
     dev_tools_visible: bool | None = None
+    language: Literal["zh-CN", "en-US"] | None = None
 
 
 class RailParams(BaseModel):
@@ -1927,6 +1928,8 @@ class WorkbenchService:
             # wb-media:// 白名单，否则代理预览必吃 403。
             "cache_root": self.cfg.cache_root,
             "skin": self.cfg.ui.skin,
+            # 界面语言：桌面壳据此切换文案；旧字段缺省时前端按 zh-CN 处理。
+            "language": self.cfg.app.language,
             "rail_collapsed": self.cfg.ui.rail_collapsed,
             # 首屏据此决定要不要浮出"五件事体检"（看过就不再弹）
             "onboarded": self.cfg.ui.onboarded,
@@ -7880,7 +7883,12 @@ class WorkbenchService:
     # ---------------------------------------------------------------- 交付（P6-04）
 
     def nle_info(self) -> dict[str, Any]:
-        """三个通道各是什么、本机有没有对应的软件。只读探测，不启动它们。"""
+        """三个通道各是什么、本机有没有对应的软件。只读探测，不启动它们。
+
+        能力字段（tier / compat_status / compat_code / capabilities）的唯一真源是
+        nle.CHANNEL_CAPABILITIES；这里只负责把本机探测结果映射成 note 与 note_code，
+        不另写一份通道能力表。
+        """
         apps = nle.detect_apps()
         notes = {
             "jianying": (
@@ -7895,18 +7903,31 @@ class WorkbenchService:
             ),
             "bundle": "素材 + 字幕 + 文案 + 说明，手动拖进任何剪辑软件",
         }
-        return {
-            "channels": [
+        note_codes = {
+            "jianying": (
+                "nle.jianying.detected" if apps["jianying"]["found"] else "nle.jianying.fallback"
+            ),
+            "otio": "nle.otio.detected" if apps["resolve"]["found"] else "nle.otio.fallback",
+            "bundle": "nle.bundle.note",
+        }
+        channels = []
+        for key in nle.CHANNELS:
+            caps = nle.CHANNEL_CAPABILITIES[key]
+            channels.append(
                 {
                     "key": key,
                     "label": nle.CHANNEL_LABELS[key],
                     "note": notes[key],
                     "ready": True,
+                    "tier": caps["tier"],
+                    "compat_status": caps["compat_status"],
+                    "compat_code": caps["compat_code"],
+                    "note_code": note_codes[key],
+                    "note_params": {},
+                    "capabilities": dict(caps["capabilities"]),
                 }
-                for key in nle.CHANNELS
-            ],
-            "apps": apps,
-        }
+            )
+        return {"channels": channels, "apps": apps, "default_channel": nle.DEFAULT_CHANNEL}
 
     def clip_deliver(
         self,

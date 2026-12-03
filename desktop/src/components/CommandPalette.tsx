@@ -174,7 +174,7 @@ export function CommandPalette({
       title: t("palette.action.openPublish"),
       subtitle: t("palette.action.openPublish.hint"),
       shortcut: "",
-      keywords: "stage publish summary publish-note 发布 总结台",
+      keywords: t("palette.keywords.publish"),
       onRun: () => onSummaryPublish(),
     });
 

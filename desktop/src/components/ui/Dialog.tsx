@@ -2,6 +2,7 @@ import * as DialogPrimitive from "@radix-ui/react-dialog";
 import { X } from "lucide-react";
 import type { ReactElement, ReactNode } from "react";
 
+import { t } from "../../i18n";
 import { Icon } from "./Icon";
 
 export interface DialogProps {
@@ -44,13 +45,13 @@ export function Dialog({
             {footer ?? (
               <DialogPrimitive.Close asChild>
                 <button type="button" className="wb-button wb-button--secondary">
-                  关闭
+                  {t("dialog.close")}
                 </button>
               </DialogPrimitive.Close>
             )}
           </div>
           <DialogPrimitive.Close asChild>
-            <button type="button" className="wb-icon-button wb-dialog__close" aria-label="关闭对话框">
+            <button type="button" className="wb-icon-button wb-dialog__close" aria-label={t("dialog.close.label")}>
               <Icon icon={X} size={16} />
             </button>
           </DialogPrimitive.Close>

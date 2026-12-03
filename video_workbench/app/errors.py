@@ -75,7 +75,8 @@ class WBError(Exception):
     以下是它在盘上真实的三条去处（逐条可核对，不是设想）：
 
     1. **同步 RPC 的错误信封带全文**：``app/rpc.py`` 的 ``_error`` 原样返回
-       ``to_payload()`` 的四键，前端 ``web/js/rpc.js`` 装进 ``RpcError.detail``；
+       ``to_payload()`` 的键（默认四键；带语义码时追加 ``msg_code`` / ``msg_params``），
+       前端 ``web/js/rpc.js`` 装进 ``RpcError.detail``；
        ``pages/settings.js``、``pages/merge.js`` 会读它。
     2. **任务事件的载荷也带全文，但没有任何一处渲染它**：``app/jobs.py`` 的 ``_finish``
        把 ``error``（含全文 ``detail``）放进 ``job.finished`` 事件，而 ``web/js/app.js``
@@ -110,6 +111,8 @@ class WBError(Exception):
         retryable: bool | None = None,
         *,
         timed_out: bool = False,
+        msg_code: str = "",
+        msg_params: dict[str, Any] | None = None,
     ) -> None:
         if code not in ERROR_CODES:
             # 拼错错误码会让前端掉进兜底分支，而这种错误最难查——当场炸出来。
@@ -120,34 +123,75 @@ class WBError(Exception):
         self.detail = detail
         self.retryable = RETRYABLE_CODES.__contains__(code) if retryable is None else retryable
         self.timed_out = bool(timed_out)
+        # 语义码是**追加**字段，和 ``code`` 是两件事：``code`` 是给程序判定的粗分类，
+        # ``msg_code`` 是给前端查 i18n 词条的细语义（``error.title_too_long`` 这种），
+        # ``msg_params`` 是那句文案要填的占位值。两者都缺省时载荷键集与加这层之前
+        # 逐字相同（仍是四个键）——前端和既有用例按「键集相等」比过它，多一个键就红。
+        self.msg_code = msg_code or ""
+        self.msg_params = dict(msg_params) if msg_params else None
 
     def to_payload(self) -> dict[str, Any]:
-        return {
+        payload: dict[str, Any] = {
             "code": self.code,
             "message": self.message,
             "detail": self.detail,
             "retryable": bool(self.retryable),
         }
+        # 两个键**各自独立**判断：只给码不给参数（或反过来）也要原样带出去，
+        # 别写成「有 msg_code 才带 msg_params」。
+        if self.msg_code:
+            payload["msg_code"] = self.msg_code
+        if self.msg_params:
+            payload["msg_params"] = dict(self.msg_params)
+        return payload
 
     def __str__(self) -> str:  # pragma: no cover - 只为日志可读
         return f"[{self.code}] {self.message}"
 
 
-def canceled(message: str = "任务已取消") -> WBError:
-    return WBError("CANCELED", message)
+def canceled(
+    message: str = "任务已取消",
+    *,
+    msg_code: str = "",
+    msg_params: dict[str, Any] | None = None,
+) -> WBError:
+    return WBError("CANCELED", message, msg_code=msg_code, msg_params=msg_params)
 
 
-def validation(message: str, detail: str = "") -> WBError:
-    return WBError("VALIDATION", message, detail)
+def validation(
+    message: str,
+    detail: str = "",
+    *,
+    msg_code: str = "",
+    msg_params: dict[str, Any] | None = None,
+) -> WBError:
+    return WBError("VALIDATION", message, detail, msg_code=msg_code, msg_params=msg_params)
 
 
-def not_found(message: str) -> WBError:
-    return WBError("NOT_FOUND", message)
+def not_found(
+    message: str,
+    *,
+    msg_code: str = "",
+    msg_params: dict[str, Any] | None = None,
+) -> WBError:
+    return WBError("NOT_FOUND", message, msg_code=msg_code, msg_params=msg_params)
 
 
-def unsupported(message: str, detail: str = "") -> WBError:
-    return WBError("UNSUPPORTED", message, detail)
+def unsupported(
+    message: str,
+    detail: str = "",
+    *,
+    msg_code: str = "",
+    msg_params: dict[str, Any] | None = None,
+) -> WBError:
+    return WBError("UNSUPPORTED", message, detail, msg_code=msg_code, msg_params=msg_params)
 
 
-def dependency(message: str, detail: str = "") -> WBError:
-    return WBError("DEPENDENCY_MISSING", message, detail)
+def dependency(
+    message: str,
+    detail: str = "",
+    *,
+    msg_code: str = "",
+    msg_params: dict[str, Any] | None = None,
+) -> WBError:
+    return WBError("DEPENDENCY_MISSING", message, detail, msg_code=msg_code, msg_params=msg_params)

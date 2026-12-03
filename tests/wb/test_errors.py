@@ -16,7 +16,16 @@ from pathlib import Path
 
 import pytest
 
-from video_workbench.app.errors import ERROR_CODES, RETRYABLE_CODES, WBError
+from video_workbench.app.errors import (
+    ERROR_CODES,
+    RETRYABLE_CODES,
+    WBError,
+    canceled,
+    dependency,
+    not_found,
+    unsupported,
+    validation,
+)
 from video_workbench.infra import log as log_mod
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -52,6 +61,99 @@ def test_payload_shape_and_retryable_default() -> None:
     assert WBError("VALIDATION", "参数不合法").to_payload()["retryable"] is False
     assert WBError("VALIDATION", "x", retryable=True).to_payload()["retryable"] is True
     assert str(err) == "[LLM_TIMEOUT] 模型超时了"
+
+
+# ------------------------------------------------- 语义码 msg_code / msg_params
+
+
+FOUR_KEYS = {"code", "message", "detail", "retryable"}
+
+
+def test_semantic_codes_absent_keeps_strict_four_keys() -> None:
+    """不传语义码时载荷键集必须与加这层之前逐字相同（老的键集断言不能红）。"""
+    for err in (
+        WBError("VALIDATION", "参数不合法"),
+        WBError("VALIDATION", "参数不合法", msg_code="", msg_params=None),
+        WBError("VALIDATION", "参数不合法", msg_code="", msg_params={}),
+    ):
+        assert set(err.to_payload()) == FOUR_KEYS
+
+
+def test_semantic_code_only_appends_msg_code() -> None:
+    payload = WBError("VALIDATION", "参数不合法", msg_code="error.demo").to_payload()
+    assert set(payload) == FOUR_KEYS | {"msg_code"}
+    assert payload["msg_code"] == "error.demo"
+
+
+def test_semantic_params_only_appends_msg_params() -> None:
+    payload = WBError("VALIDATION", "参数不合法", msg_params={"field": "title"}).to_payload()
+    assert set(payload) == FOUR_KEYS | {"msg_params"}
+    assert payload["msg_params"] == {"field": "title"}
+
+
+def test_semantic_code_and_params_together_six_keys() -> None:
+    payload = WBError(
+        "VALIDATION", "参数不合法", msg_code="error.demo", msg_params={"field": "title"}
+    ).to_payload()
+    assert set(payload) == FOUR_KEYS | {"msg_code", "msg_params"}
+
+
+def test_semantic_params_payload_is_a_copy() -> None:
+    params = {"field": "title"}
+    err = WBError("VALIDATION", "参数不合法", msg_params=params)
+    payload = err.to_payload()
+    payload["msg_params"]["field"] = "changed"
+    assert err.msg_params == {"field": "title"}
+    assert err.to_payload()["msg_params"] == {"field": "title"}
+
+
+@pytest.mark.parametrize(
+    ("factory", "args"),
+    [
+        (canceled, ()),
+        (validation, ("参数不合法",)),
+        (not_found, ("对象不存在",)),
+        (unsupported, ("当前环境不支持",)),
+        (dependency, ("缺少外部依赖",)),
+    ],
+)
+def test_error_factories_forward_semantic_codes(factory, args: tuple) -> None:
+    payload = factory(*args, msg_code="error.demo", msg_params={"field": "title"}).to_payload()
+    assert payload["msg_code"] == "error.demo"
+    assert payload["msg_params"] == {"field": "title"}
+
+
+def test_error_factories_keep_existing_positional_signatures() -> None:
+    err = validation("参数不合法", "字段 title 缺失")
+    assert (err.code, err.message, err.detail) == ("VALIDATION", "参数不合法", "字段 title 缺失")
+    assert canceled().message == "任务已取消"
+    assert dependency("缺少外部依赖", "ffmpeg 不在 PATH").detail == "ffmpeg 不在 PATH"
+
+
+def test_router_error_envelope_passes_semantic_codes_through() -> None:
+    """Router.dispatch 的错误信封原样透传 to_payload()，语义码不能被吞。"""
+    from video_workbench.app.rpc import Router
+
+    router = Router()
+
+    def always_fails() -> None:
+        raise WBError(
+            "VALIDATION", "参数不合法", msg_code="error.demo", msg_params={"field": "title"}
+        )
+
+    router.add("demo.semantic.fail", always_fails)
+    reply = router.dispatch("demo.semantic.fail", {})
+    assert reply["ok"] is False
+    assert reply["error"]["code"] == "VALIDATION"
+    assert reply["error"]["msg_code"] == "error.demo"
+    assert reply["error"]["msg_params"] == {"field": "title"}
+
+
+def test_router_error_envelope_without_semantic_codes_keeps_four_keys(service) -> None:
+    """真后端走一遍错误信封：没有语义码时错误载荷仍严格四键。"""
+    reply = service.dispatch("demo.semantic.missing", {})
+    assert reply["ok"] is False
+    assert set(reply["error"]) == FOUR_KEYS
 
 
 def test_source_codes_are_all_registered() -> None:

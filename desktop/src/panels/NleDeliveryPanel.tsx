@@ -86,6 +86,16 @@ function asCapabilities(value: unknown): NleCapabilities | undefined {
   return Object.fromEntries(keys.map((key) => [key, record[key]])) as NleCapabilities;
 }
 
+/** 解析单通道说明文案：优先用 note_code 走 i18n 字典，缺省或未命中时回落后端原文 note。 */
+export function resolveChannelNote(channel: NleChannel): string {
+  const code = asString(channel.note_code);
+  if (code && hasI18nKey(code)) {
+    const vars = asNoteParams(channel.note_params);
+    return t(code, vars);
+  }
+  return channel.note || "";
+}
+
 /** 单通道可选字段优先；顶层同名字段只作为旧后端兜底（D16 §16.2）。 */
 export function readCompat(
   raw: Record<string, unknown> | null,
@@ -208,6 +218,7 @@ export function NleDeliveryPanel({ projectId = "", candidateId = "", onDelivered
   }
 
   const ordered = channels.length ? channels : fallbackChannels();
+  const selectedChannel = ordered.find((item) => item.key === selected);
   const jianying = ordered.find((item) => item.key === "jianying");
   const selectedCompat = readCompat(rawInfo, ordered, selected);
   const jianyingCompat = readCompat(rawInfo, ordered, "jianying");
@@ -220,6 +231,9 @@ export function NleDeliveryPanel({ projectId = "", candidateId = "", onDelivered
   const noteVars = Object.fromEntries(
     Object.entries(selectedCompat.note_params ?? {}).filter(([, value]) => typeof value === "string" || typeof value === "number"),
   ) as Record<string, string | number>;
+  const showTopLevelFallbackNote = Boolean(
+    !asString(selectedChannel?.note_code) && selectedCompat.note_code && hasI18nKey(selectedCompat.note_code),
+  );
 
   return (
     <div className="wb-panel__body">
@@ -227,6 +241,7 @@ export function NleDeliveryPanel({ projectId = "", candidateId = "", onDelivered
         {ordered.map((channel, index) => {
           const labelKey = channelLabelKey(channel.key);
           const label = hasI18nKey(labelKey) ? t(labelKey) : channel.label;
+          const noteText = resolveChannelNote(channel);
           const active = selected === channel.key;
           return (
             <button
@@ -245,7 +260,7 @@ export function NleDeliveryPanel({ projectId = "", candidateId = "", onDelivered
               <span>
                 <span className="wb-nle__name">{label}</span>
                 <span className="wb-nle__order"> · {channel.key}</span>
-                {channel.note ? <div className="wb-nle__note">{channel.note}</div> : null}
+                {noteText ? <div className="wb-nle__note">{noteText}</div> : null}
                 {channel.key === defaultChannel ? <div className="wb-nle__default">{t("nle.channel.default")}</div> : null}
               </span>
               {active ? <Icon icon={Check} size={14} /> : null}
@@ -274,7 +289,9 @@ export function NleDeliveryPanel({ projectId = "", candidateId = "", onDelivered
           })}
         </ul>
       ) : null}
-      {selectedCompat.note_code && hasI18nKey(selectedCompat.note_code) ? <p className="wb-nle__note">{t(selectedCompat.note_code, noteVars)}</p> : null}
+      {showTopLevelFallbackNote && selectedCompat.note_code && hasI18nKey(selectedCompat.note_code) ? (
+        <p className="wb-nle__note">{t(selectedCompat.note_code, noteVars)}</p>
+      ) : null}
       <p className="wb-nle__note">{t("nle.channel.order.hint")}</p>
       {projectId && candidateId ? (
         <div className="wb-nle__deliver">

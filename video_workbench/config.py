@@ -567,6 +567,10 @@ class RetentionConfig:
     export_days: int = 0
 
 
+#: 界面语言白名单：设置页只提供这两项，apply/put 时后端再挡一次。
+APP_LANGUAGES = ("zh-CN", "en-US")
+
+
 @dataclass
 class AppSectionConfig:
     language: str = "zh-CN"
@@ -771,6 +775,7 @@ class DesktopPrefs:
     active_layout: str = "default"
     saved_layouts: list[dict[str, Any]] = field(default_factory=list)
     dev_tools_visible: bool = False
+    language: str = "zh-CN"
 
 
 DESKTOP_PREFS_FIELDS = tuple(f.name for f in dataclasses.fields(DesktopPrefs))
@@ -1038,16 +1043,21 @@ class WorkbenchConfig:
             )
         before_desktop = dataclasses.asdict(self.desktop)
         before_skin = self.ui.skin
+        before_language = self.app.language
         try:
             merged = {**before_desktop, **patch}
             self.desktop = _fill(DesktopPrefs, merged, "desktop")
             if "skin" in patch:
                 # 共享 config.yaml 只认 ark | exhibition；studio/system 绝不能落进去。
                 self.ui.skin = project_desktop_skin(self.desktop.skin)
+            if "language" in patch:
+                # 桌面偏好是界面语言的入口；app 段跟着走，两个字段永远说同一句话。
+                self.app.language = self.desktop.language
             validate(self)
         except Exception:
             self.desktop = _fill(DesktopPrefs, before_desktop, "desktop")
             self.ui.skin = before_skin
+            self.app.language = before_language
             raise
         return self.desktop_prefs_view()
 
@@ -1127,6 +1137,20 @@ class WorkbenchConfig:
             publish=_fill(PublishConfig, merged.get("publish"), "publish"),
             source_path=str(target),
         )
+        # 历史文件里语言字段可能只出现一边（app.language 是老字段，desktop.language 是
+        # Phase 0 新增）。判"显式写过"只能看 merged：_fill 会给缺失键填默认 "zh-CN"，
+        # 从 cfg 的值分不清"没写"与"写的就是 zh-CN"。这里只对齐内存，绝不写盘。
+        app_section = merged.get("app")
+        desktop_section = merged.get("desktop")
+        app_has_language = isinstance(app_section, dict) and "language" in app_section
+        desktop_has_language = isinstance(desktop_section, dict) and "language" in desktop_section
+        if app_has_language and not desktop_has_language:
+            cfg.desktop.language = cfg.app.language
+        elif desktop_has_language and not app_has_language:
+            cfg.app.language = cfg.desktop.language
+        elif app_has_language and desktop_has_language and cfg.app.language != cfg.desktop.language:
+            # 两边都写过且值不同：app.language 是老字段，历史配置更可能只有它，以 app 为准。
+            cfg.desktop.language = cfg.app.language
         # 服务商先归一，再谈环境变量：反过来的话 ``sync_providers`` 会把文件里那把密钥
         # 抄回扁平字段，环境变量覆盖就被吃掉了（表现为"设了 env 还是 401"）。
         cfg.sync_providers()
@@ -1216,6 +1240,40 @@ class WorkbenchConfig:
                 current = getattr(self, name)
                 merged = _deep_merge(snapshot.get(name) or {}, incoming)
                 setattr(self, name, _fill(type(current), merged, name))
+            # 语言字段有两个入口（设置页走 app 段、桌面壳走 desktop 段）。上一版这里是
+            # 两条连续 if，有两个真实缺陷：
+            #   (a) 第 2 条 if（desktop→app）会把设置页整份提交时刚改的 app.language
+            #       覆盖回 desktop 的旧值 —— 表现为"保存了但没改"；
+            #   (b) 第 1 条 if 先写 app、第 2 条 if 再写 desktop，会把显式提交的非法
+            #       app.language（如 fr-FR）在校验前覆盖掉，非法值逃过 VALIDATION。
+            # 所以顺序必须是：先校验显式值，再按"谁真的变了"决定同步方向；判不出来
+            # 就抛错走外层 except 的整体回滚。
+            app_in = values.get("app")
+            desk_in = values.get("desktop")
+            app_lang_given = isinstance(app_in, dict) and "language" in app_in
+            desk_lang_given = isinstance(desk_in, dict) and "language" in desk_in
+            if app_lang_given:
+                _enum(self.app.language, APP_LANGUAGES, "app.language")
+            if desk_lang_given:
+                _enum(self.desktop.language, APP_LANGUAGES, "desktop.language")
+            if app_lang_given and not desk_lang_given:
+                self.desktop.language = self.app.language
+            elif desk_lang_given and not app_lang_given:
+                self.app.language = self.desktop.language
+            elif app_lang_given and desk_lang_given and self.app.language != self.desktop.language:
+                old_app = (snapshot.get("app") or {}).get("language")
+                old_desk = (snapshot.get("desktop") or {}).get("language")
+                app_changed = self.app.language != old_app
+                desk_changed = self.desktop.language != old_desk
+                if app_changed and not desk_changed:
+                    self.desktop.language = self.app.language
+                elif desk_changed and not app_changed:
+                    self.app.language = self.desktop.language
+                else:
+                    raise WBError(
+                        "VALIDATION",
+                        "app.language 与 desktop.language 同时被改成不同值，无法判定以哪一侧为准",
+                    )
             self.sync_providers()
             validate(self)
         except Exception:
@@ -1419,8 +1477,10 @@ def validate(cfg: WorkbenchConfig) -> None:
     相距很远（"模型服务挂了"其实是代理写了 `127.0.0.1:7897` 少了协议）。
     """
     _enum(cfg.app.media_server, ("auto", "file", "http"), "app.media_server")
+    _enum(cfg.app.language, APP_LANGUAGES, "app.language")
     _enum(cfg.ui.skin, SKIN_KEYS, "ui.skin")
     _enum(cfg.desktop.skin, DESKTOP_SKINS, "desktop.skin")
+    _enum(cfg.desktop.language, APP_LANGUAGES, "desktop.language")
     _enum(cfg.desktop.sound_mode, DESKTOP_SOUND_MODES, "desktop.sound_mode")
     _enum(cfg.desktop.keymap_preset, DESKTOP_KEYMAP_PRESETS, "desktop.keymap_preset")
     for flag in ("mica_enabled", "dev_tools_visible"):

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 
+import { t } from "./i18n";
 import {
   getCleanFeedBridge,
   requestCloseCleanFeed,
@@ -187,7 +188,7 @@ export default function CleanFeed() {
       ) : null}
       {!state.videoUrl ? (
         <div className="clean-feed__waiting" data-testid="clean-feed-waiting">
-          等待主窗画面…
+          {t("cleanFeed.waiting")}
         </div>
       ) : null}
     </div>

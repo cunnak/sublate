@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 import yaml
 
+from video_workbench.app.errors import WBError
 from video_workbench.config import (
     DESKTOP_PREFS_FIELDS,
     WorkbenchConfig,
@@ -28,6 +29,7 @@ DEFAULTS = {
     "active_layout": "default",
     "saved_layouts": [],
     "dev_tools_visible": False,
+    "language": "zh-CN",
 }
 
 
@@ -137,6 +139,109 @@ def test_invalid_patch_is_rejected_without_changing_state(service, cfg_path: Pat
         assert response["ok"] is False, (patch, response)
         assert response["error"]["code"] == "VALIDATION"
     assert service.desktop_prefs_get() == before
+
+
+def test_language_partial_update_only_touches_language(service) -> None:
+    """只传 language 时，其它桌面偏好保持原样。"""
+    before = service.desktop_prefs_get()
+    response = service.router.dispatch("app.desktop_prefs.put", {"language": "en-US"})
+    assert response["ok"] is True
+    assert response["data"] == {**before, "language": "en-US"}
+    assert service.desktop_prefs_get() == {**before, "language": "en-US"}
+
+
+def test_language_update_syncs_app_info(service) -> None:
+    """界面语言只有一个事实：desktop 更新后 app.info 必须读得到同一个值。"""
+    response = service.router.dispatch("app.desktop_prefs.put", {"language": "en-US"})
+    assert response["ok"] is True
+    info = service.router.dispatch("app.info", {})["data"]
+    assert info["language"] == "en-US"
+
+
+def test_language_persists_across_reload(service, cfg_path: Path) -> None:
+    response = service.router.dispatch("app.desktop_prefs.put", {"language": "en-US"})
+    assert response["ok"] is True
+    reloaded = WorkbenchConfig.load(str(cfg_path))
+    assert reloaded.desktop.language == "en-US"
+    assert reloaded.app.language == "en-US"
+    assert _ext(cfg_path)["desktop"]["language"] == "en-US"
+
+
+def test_invalid_language_is_rejected_without_changing_state(service) -> None:
+    before_desktop = service.desktop_prefs_get()
+    before_language = service.router.dispatch("app.info", {})["data"]["language"]
+    response = service.router.dispatch("app.desktop_prefs.put", {"language": "fr-FR"})
+    assert response["ok"] is False
+    assert response["error"]["code"] == "VALIDATION"
+    assert service.desktop_prefs_get() == before_desktop
+    assert service.router.dispatch("app.info", {})["data"]["language"] == before_language
+
+
+def test_apply_desktop_prefs_invalid_language_rolls_back_app_language(service) -> None:
+    """绕过 RPC 的枚举校验也要整体回滚：app.language 不许被半截改动带走。"""
+    before_desktop = service.desktop_prefs_get()
+    before_language = service.cfg.app.language
+    with pytest.raises(WBError) as exc:
+        service.cfg.apply_desktop_prefs({"language": "fr-FR"})
+    assert exc.value.code == "VALIDATION"
+    assert service.cfg.app.language == before_language
+    assert service.desktop_prefs_get() == before_desktop
+
+
+def test_apply_app_section_language_syncs_desktop(service) -> None:
+    """设置页走 app 段提交语言时，desktop 段要跟着变。"""
+    service.cfg.apply({"app": {"language": "en-US"}})
+    assert service.cfg.desktop.language == "en-US"
+
+
+def test_load_aligns_app_language_when_desktop_field_is_absent(cfg_path: Path) -> None:
+    """老 workbench.json 只有 app.language：load 后两处一致，且磁盘字节原样。"""
+    ext_file = cfg_path.parent / "workbench.json"
+    ext_file.write_text(
+        json.dumps({"app": {"language": "en-US"}}, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    before = ext_file.read_bytes()
+    cfg = WorkbenchConfig.load(str(cfg_path))
+    assert cfg.app.language == "en-US"
+    assert cfg.desktop.language == "en-US"
+    assert ext_file.read_bytes() == before
+
+
+def test_load_aligns_desktop_language_when_app_field_is_absent(cfg_path: Path) -> None:
+    """对称场景：老 workbench.json 只有 desktop.language。"""
+    ext_file = cfg_path.parent / "workbench.json"
+    ext_file.write_text(
+        json.dumps({"desktop": {"language": "en-US"}}, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    before = ext_file.read_bytes()
+    cfg = WorkbenchConfig.load(str(cfg_path))
+    assert cfg.app.language == "en-US"
+    assert cfg.desktop.language == "en-US"
+    assert ext_file.read_bytes() == before
+
+
+def test_apply_full_settings_does_not_swallow_app_language(service) -> None:
+    """settings.get 的完整视图里 desktop.language 仍是旧值：不许把 app.language 吞改回 zh-CN。"""
+    assert service.cfg.app.language == "zh-CN"
+    assert service.cfg.desktop.language == "zh-CN"
+    values = service.cfg.settings_view()
+    values["app"]["language"] = "en-US"
+    service.cfg.apply(values)
+    assert service.cfg.app.language == "en-US"
+    assert service.cfg.desktop.language == "en-US"
+
+
+def test_apply_rejects_invalid_app_language_even_when_desktop_has_valid_value(service) -> None:
+    """非法 app.language 不许被同时提交的合法 desktop.language 覆盖掉。"""
+    before_app = service.cfg.app.language
+    before_desktop = service.cfg.desktop.language
+    with pytest.raises(WBError) as exc:
+        service.cfg.apply({"app": {"language": "fr-FR"}, "desktop": {"language": "en-US"}})
+    assert exc.value.code == "VALIDATION"
+    assert service.cfg.app.language == before_app
+    assert service.cfg.desktop.language == before_desktop
 
 
 def test_bili_scribe_loader_reads_the_written_config_yaml(service, cfg_path: Path) -> None:

@@ -1,21 +1,23 @@
 import type { LucideIcon } from "lucide-react";
 import { Clapperboard, Monitor, Moon, Sun } from "lucide-react";
 
+import type { I18nKey } from "../i18n";
+
 export type SkinChoice = "studio" | "ark" | "exhibition" | "system";
 
 export interface SkinOption {
   value: SkinChoice;
-  label: string;
+  labelKey: I18nKey;
   icon: LucideIcon;
 }
 
 export const SKIN_STORAGE_KEY = "wb.desktop.skin";
 
 export const SKIN_OPTIONS: SkinOption[] = [
-  { value: "studio", label: "Studio 演播室", icon: Clapperboard },
-  { value: "ark", label: "Ark 暗影", icon: Moon },
-  { value: "exhibition", label: "Exhibition 展陈", icon: Sun },
-  { value: "system", label: "跟随系统", icon: Monitor },
+  { value: "studio", labelKey: "settings.skin.studio", icon: Clapperboard },
+  { value: "ark", labelKey: "settings.skin.ark", icon: Moon },
+  { value: "exhibition", labelKey: "settings.skin.exhibition", icon: Sun },
+  { value: "system", labelKey: "settings.skin.system", icon: Monitor },
 ];
 
 export function isSkinChoice(value: string | null | undefined): value is SkinChoice {

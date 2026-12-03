@@ -1,5 +1,6 @@
 import { Clapperboard } from "lucide-react";
 
+import { t } from "../i18n";
 import { ThemeMenu } from "./ThemeMenu";
 import { Icon } from "./ui/Icon";
 
@@ -14,7 +15,7 @@ export interface TitleBarProps {
  * - 按钮/菜单等交互元素统一 no-drag（见 titlebar.css）
  * - 右侧预留 144px 给 Windows 原生窗口按钮，避免被 titleBarOverlay 覆盖
  */
-export function TitleBar({ context = "设计系统陈列" }: TitleBarProps) {
+export function TitleBar({ context = t("titlebar.context.default") }: TitleBarProps) {
   return (
     <header className="wb-titlebar wb-shell-surface" data-testid="wb-titlebar">
       <div className="wb-titlebar__brand">

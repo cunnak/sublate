@@ -219,7 +219,12 @@ def main() -> int:
         # --------------------------------------------------------- 0. 通道与本机软件
         nle_info = call(router, "nle.info", {})
         keys = [item["key"] for item in nle_info["channels"]]
-        check("三个通道齐全", keys == ["jianying", "otio", "bundle"], str(keys))
+        check("三个通道齐全", keys == ["otio", "bundle", "jianying"], str(keys))
+        check(
+            "默认通道为 otio",
+            nle_info.get("default_channel") == "otio",
+            str(nle_info.get("default_channel")),
+        )
         detected = nle.detect_apps()
         check(
             "本机软件探测与 nle.info 一致",

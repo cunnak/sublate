@@ -35,12 +35,52 @@ from ..infra.files import ensure_free_space, sanitize_name, unique_path
 
 # ---------------------------------------------------------------- 常量
 
-#: 交付通道
-CHANNELS = ("jianying", "otio", "bundle")
+#: 默认交付通道（Phase 0 用 OTIO：免插件、标准格式；Phase 1 上 FCPXML 后再升级）
+DEFAULT_CHANNEL = "otio"
+
+#: 交付通道（展示顺位：推荐 → 兜底 → 旧版）
+CHANNELS = ("otio", "bundle", "jianying")
 CHANNEL_LABELS = {
     "jianying": "剪映草稿",
     "otio": "达芬奇 OTIO",
     "bundle": "降级包",
+}
+
+#: 每个通道的能力真值表。service.nle_info() 直接取这里，别在别处再抄一份。
+CHANNEL_CAPABILITIES: dict[str, dict[str, Any]] = {
+    "otio": {
+        "tier": "recommended",
+        "compat_status": "verified",
+        "compat_code": "",
+        "capabilities": {
+            "timeline": True,
+            "subtitle_track": False,
+            "multi_clip": True,
+            "copy_media": False,
+        },
+    },
+    "bundle": {
+        "tier": "fallback",
+        "compat_status": "verified",
+        "compat_code": "",
+        "capabilities": {
+            "timeline": False,
+            "subtitle_track": False,
+            "multi_clip": False,
+            "copy_media": True,
+        },
+    },
+    "jianying": {
+        "tier": "legacy",
+        "compat_status": "version_limited",
+        "compat_code": "nle.jianying.v5_limit",
+        "capabilities": {
+            "timeline": True,
+            "subtitle_track": True,
+            "multi_clip": False,
+            "copy_media": False,
+        },
+    },
 }
 
 TEMPLATE_DIR = Path(__file__).resolve().parent.parent / "resources" / "export_templates"
@@ -87,7 +127,7 @@ def draft_uid() -> str:
 def check_channel(channel: str) -> str:
     value = str(channel or "").strip().lower()
     if value not in CHANNELS:
-        raise WBError("VALIDATION", "交付通道只能是 jianying / otio / bundle")
+        raise WBError("VALIDATION", "交付通道只能是 otio / bundle / jianying")
     return value
 
 

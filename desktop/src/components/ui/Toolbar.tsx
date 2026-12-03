@@ -1,6 +1,7 @@
 import type { LucideIcon } from "lucide-react";
 import { Ellipsis } from "lucide-react";
 
+import { t } from "../../i18n";
 import { Icon } from "./Icon";
 import { Popover } from "./Popover";
 
@@ -45,7 +46,7 @@ function ActionButton({ action, variant }: { action: ToolbarAction; variant: "pr
   );
 }
 
-export function Toolbar({ label = "工具栏", primary, secondary = [], more = [], moreTestId }: ToolbarProps) {
+export function Toolbar({ label = t("toolbar.label"), primary, secondary = [], more = [], moreTestId }: ToolbarProps) {
   return (
     <div className="wb-toolbar" role="toolbar" aria-label={label}>
       {primary ? <ActionButton action={primary} variant="primary" /> : null}
@@ -66,14 +67,14 @@ export function Toolbar({ label = "工具栏", primary, secondary = [], more = [
               <button
                 type="button"
                 className="wb-button wb-button--secondary wb-button--icon"
-                aria-label="更多操作"
+                aria-label={t("toolbar.more")}
                 data-testid={moreTestId}
               >
                 <Icon icon={Ellipsis} size={16} />
               </button>
             }
           >
-            <div role="menu" aria-label="更多操作">
+            <div role="menu" aria-label={t("toolbar.more")}>
               {more.map((action) => (
                 <button
                   key={action.id}

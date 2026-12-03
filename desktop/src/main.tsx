@@ -2,6 +2,7 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 
 import App from "./App";
+import { t } from "./i18n";
 import { bootstrapDesktopShell, hydrateDesktopShellPrefs } from "./system/desktop-prefs";
 import { initNotificationSounds } from "./system/sound";
 import { bootstrapSkin } from "./theme/skin";
@@ -31,7 +32,7 @@ void hydrateDesktopShellPrefs();
 const container = document.getElementById("root");
 
 if (!container) {
-  throw new Error("未找到根节点：请检查 index.html 是否提供 #root 容器");
+  throw new Error(t("app.rootMissing"));
 }
 
 createRoot(container).render(

@@ -159,7 +159,8 @@ def test_nle_info_lists_three_channels(service, monkeypatch):
     )
     data = call(service, "nle.info")
     keys = [item["key"] for item in data["channels"]]
-    assert keys == ["jianying", "otio", "bundle"]
+    assert keys == ["otio", "bundle", "jianying"]
+    assert data["default_channel"] == "otio"
     labels = {item["key"]: item["label"] for item in data["channels"]}
     assert labels["jianying"] == "剪映草稿" and labels["otio"] == "达芬奇 OTIO"
     # 检测到剪映、没检测到达芬奇 → 说明文案要跟着变
@@ -167,6 +168,67 @@ def test_nle_info_lists_three_channels(service, monkeypatch):
     assert "已检测到剪映草稿箱" in notes["jianying"]
     assert "没检测到达芬奇" in notes["otio"]
     assert data["apps"]["jianying"]["found"] is True
+
+    # 能力字段逐通道对真值表（唯一 owner 是 nle.CHANNEL_CAPABILITIES）
+    expected = {
+        "otio": {
+            "tier": "recommended",
+            "compat_status": "verified",
+            "compat_code": "",
+            "note_code": "nle.otio.fallback",
+            "capabilities": {
+                "timeline": True,
+                "subtitle_track": False,
+                "multi_clip": True,
+                "copy_media": False,
+            },
+        },
+        "bundle": {
+            "tier": "fallback",
+            "compat_status": "verified",
+            "compat_code": "",
+            "note_code": "nle.bundle.note",
+            "capabilities": {
+                "timeline": False,
+                "subtitle_track": False,
+                "multi_clip": False,
+                "copy_media": True,
+            },
+        },
+        "jianying": {
+            "tier": "legacy",
+            "compat_status": "version_limited",
+            "compat_code": "nle.jianying.v5_limit",
+            "note_code": "nle.jianying.detected",
+            "capabilities": {
+                "timeline": True,
+                "subtitle_track": True,
+                "multi_clip": False,
+                "copy_media": False,
+            },
+        },
+    }
+    by_key = {item["key"]: item for item in data["channels"]}
+    for key, fields in expected.items():
+        for field, want in fields.items():
+            assert by_key[key][field] == want, (key, field, by_key[key].get(field))
+        assert by_key[key]["note_params"] == {}
+
+
+def test_nle_info_note_codes_follow_detection(service, monkeypatch):
+    """note_code 随本机探测结果切换：检测到 → detected，没检测到 → fallback。"""
+    monkeypatch.setattr(
+        nle,
+        "detect_apps",
+        lambda home=None: {
+            "jianying": {"found": False, "root": ""},
+            "resolve": {"found": True, "root": "C:/r"},
+        },
+    )
+    data = call(service, "nle.info")
+    by_key = {item["key"]: item for item in data["channels"]}
+    assert by_key["otio"]["note_code"] == "nle.otio.detected"
+    assert by_key["jianying"]["note_code"] == "nle.jianying.fallback"
 
 
 def test_deliver_rejects_unknown_candidate(service):
