@@ -7,11 +7,11 @@
 
 from __future__ import annotations
 
+import json
 import textwrap
 from pathlib import Path
 
 import pytest
-import yaml
 
 from video_workbench.app.errors import WBError
 from video_workbench.config import (
@@ -19,12 +19,9 @@ from video_workbench.config import (
     LlmProviderConfig,
     SubtitleConfig,
     WorkbenchConfig,
-    ext_path,
-    read_ext,
     resolve_provider_execution,
     resolve_task_model,
     validate,
-    write_ext,
 )
 
 
@@ -37,42 +34,47 @@ def _write(path: Path, text: str) -> Path:
 
 
 def test_missing_file_falls_back_to_defaults(tmp_path: Path):
-    cfg = WorkbenchConfig.load(tmp_path / "nope.yaml")
+    path = tmp_path / "nope.json"
+    cfg = WorkbenchConfig.load(path)
     assert cfg.ui.skin in SKIN_KEYS
-    # 默认库沿用 bili-scribe 的库（方案书要求两个应用共用一份数据），
-    # 但实例化时必须给出**绝对**路径，不能让 cwd 决定数据落哪儿。
-    assert cfg.db_path.lower().endswith("bili-scribe.db")
+    # 单文件时代：默认库是 Workbench 自己的 wb.db，与旧 bili-scribe 库彻底分开。
+    assert cfg.db_path.lower().endswith("wb.db")
     # source_path 仍然要记住"本来想读哪个文件"：save() 靠它决定写哪儿
-    assert str(cfg.source_path).endswith("nope.yaml")
+    assert Path(str(cfg.source_path)) == path
 
 
 def test_defaults_are_valid_and_absolute(tmp_path: Path):
-    cfg = WorkbenchConfig.load(tmp_path / "nope.yaml")
+    cfg = WorkbenchConfig.load(tmp_path / "nope.json")
     for value in (cfg.db_path, cfg.media_root, cfg.cache_root, cfg.models_root):
         assert Path(value).is_absolute(), value
 
 
-def test_yaml_roundtrip(cfg_path: Path):
+def test_json_roundtrip(cfg_path: Path):
     cfg = WorkbenchConfig.load(cfg_path)
     cfg.download.concurrency = 3
     cfg.ui.skin = "exhibition"
     first = cfg.save()
     assert first["bytes"] > 0
-    # 夹具里 config.yaml 本来就在，所以第一保存也会留 .bak —— 覆盖前必须能回退
-    assert first["backup"] and Path(first["backup"]).exists()
+    # 单文件 save() 就地覆盖 workbench.json：不再留 .bak / .tmp / yaml。
+    assert first["backup"] is None
+    assert Path(first["path"]) == cfg_path
+    assert not list(cfg_path.parent.glob("*.bak*"))
+    assert not list(cfg_path.parent.glob("*.tmp*"))
 
     again = WorkbenchConfig.load(cfg_path)
     assert again.download.concurrency == 3
     assert again.ui.skin == "exhibition"
 
     second = cfg.save()
-    assert second["backup"] and Path(second["backup"]).exists()
+    assert second["backup"] is None
+    assert Path(second["path"]) == cfg_path
 
 
 # --------------------------------------------------------------- 坏值
 
 
 def test_bad_yaml_reports_clearly(tmp_path: Path):
+    """刻意保留（旧 YAML 只读导入兼容）：显式 .yaml 仍要能读、坏 YAML 要报清楚。"""
     path = _write(
         tmp_path / "bad.yaml",
         """
@@ -87,13 +89,17 @@ def test_bad_yaml_reports_clearly(tmp_path: Path):
     assert "解析失败" in info.value.message
 
 
-def test_unknown_key_is_rejected_not_ignored(cfg_path: Path):
-    """未知键必须报错。静默忽略会让用户以为改生效了。"""
-    raw = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
-    raw["download"] = {"max_frame": 40}  # 少一个 s
-    cfg_path.write_text(yaml.safe_dump(raw, allow_unicode=True, sort_keys=False), encoding="utf-8")
+def test_unknown_keys_are_named_on_load_and_rejected_on_apply(cfg_path: Path):
+    """未知键 load 不阻断（只记键名），apply 仍明确拒绝——不静默吞掉。"""
+    raw = json.loads(cfg_path.read_text(encoding="utf-8"))
+    raw.setdefault("download", {})["max_frame"] = 40  # 少一个 s
+    cfg_path.write_text(json.dumps(raw, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+    cfg = WorkbenchConfig.load(cfg_path)
+    assert "download.max_frame" in cfg.foreign_keys
+
     with pytest.raises(WBError) as info:
-        WorkbenchConfig.load(cfg_path)
+        cfg.apply({"download": {"max_frame": 40}})
     assert info.value.code == "VALIDATION"
     blob = f"{info.value.message} {info.value.detail or ''}"
     assert "max_frame" in blob
@@ -112,10 +118,10 @@ def test_unknown_key_is_rejected_not_ignored(cfg_path: Path):
     ],
 )
 def test_bad_values_rejected(cfg_path: Path, patch: dict, needle: str):
-    raw = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
+    raw = json.loads(cfg_path.read_text(encoding="utf-8"))
     for section, values in patch.items():
         raw.setdefault(section, {}).update(values)
-    cfg_path.write_text(yaml.safe_dump(raw, allow_unicode=True, sort_keys=False), encoding="utf-8")
+    cfg_path.write_text(json.dumps(raw, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
     with pytest.raises(WBError) as info:
         WorkbenchConfig.load(cfg_path)
@@ -157,35 +163,29 @@ def test_views_hide_api_key_but_settings_show_it(cfg_path: Path):
 # --------------------------------------------------------------- 并发与一次性迁移
 
 
-def test_subtitle_concurrency_default_and_sidecar_only_persistence(cfg_path: Path):
+def test_subtitle_concurrency_default_and_workbench_json_persistence(cfg_path: Path):
     cfg = WorkbenchConfig.load(cfg_path)
     assert cfg.subtitle.concurrency == 3
 
     cfg.apply({"subtitle": {"concurrency": 5}})
     cfg.save()
 
-    ext = read_ext(cfg_path)
-    assert ext["subtitle"]["concurrency"] == 5
-
-    raw_yaml = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
-    assert "subtitle" not in raw_yaml
+    saved = json.loads(cfg_path.read_text(encoding="utf-8"))
+    assert saved["subtitle"]["concurrency"] == 5
 
     reloaded = WorkbenchConfig.load(cfg_path)
     assert reloaded.subtitle.concurrency == 5
 
 
-def test_subtitle_optimize_auto_apply_default_and_sidecar_only_persistence(cfg_path: Path):
+def test_subtitle_optimize_auto_apply_default_and_workbench_json_persistence(cfg_path: Path):
     cfg = WorkbenchConfig.load(cfg_path)
     assert cfg.subtitle.optimize_auto_apply is False
 
     cfg.apply({"subtitle": {"optimize_auto_apply": True}})
     cfg.save()
 
-    ext = read_ext(cfg_path)
-    assert ext["subtitle"]["optimize_auto_apply"] is True
-
-    raw_yaml = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
-    assert "subtitle" not in raw_yaml
+    saved = json.loads(cfg_path.read_text(encoding="utf-8"))
+    assert saved["subtitle"]["optimize_auto_apply"] is True
 
     reloaded = WorkbenchConfig.load(cfg_path)
     assert reloaded.subtitle.optimize_auto_apply is True
@@ -201,31 +201,31 @@ def test_subtitle_concurrency_rejects_invalid_values(cfg_path: Path, bad_value: 
 
 
 def test_legacy_task_modes_merge_migrates_once_without_silent_write(cfg_path: Path):
-    legacy_ext = {
-        "app": {
-            "task_modes": [
-                {
-                    "id": "tm_quick",
-                    "name": "老快速模式",
-                    "steps": [
-                        {"module": "merge.run", "params": {"mode": "quick"}},
-                        {"module": "transcribe", "params": {}},
-                    ],
-                },
-                {
-                    "id": "tm_precise",
-                    "name": "老精确模式",
-                    "steps": [
-                        {"module": "merge.run", "params": {"mode": "precise"}},
-                        {"module": "transcribe", "params": {}},
-                    ],
-                },
-            ]
-        }
+    legacy_payload = json.loads(cfg_path.read_text(encoding="utf-8"))
+    legacy_payload["app"] = {
+        "task_modes": [
+            {
+                "id": "tm_quick",
+                "name": "老快速模式",
+                "steps": [
+                    {"module": "merge.run", "params": {"mode": "quick"}},
+                    {"module": "transcribe", "params": {}},
+                ],
+            },
+            {
+                "id": "tm_precise",
+                "name": "老精确模式",
+                "steps": [
+                    {"module": "merge.run", "params": {"mode": "precise"}},
+                    {"module": "transcribe", "params": {}},
+                ],
+            },
+        ]
     }
-    write_ext(cfg_path, legacy_ext)
-    before_ext_bytes = ext_path(cfg_path).read_bytes()
-    before_yaml_bytes = cfg_path.read_bytes()
+    cfg_path.write_text(
+        json.dumps(legacy_payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
+    before_bytes = cfg_path.read_bytes()
 
     cfg = WorkbenchConfig.load(cfg_path)
     assert cfg.app.task_modes_merge_auto_migrated is True
@@ -234,12 +234,11 @@ def test_legacy_task_modes_merge_migrates_once_without_silent_write(cfg_path: Pa
     assert modes_by_id["tm_precise"]["steps"][0]["params"]["mode"] == "auto"
 
     # load() 零静默写盘：磁盘字节必须原封不动
-    assert ext_path(cfg_path).read_bytes() == before_ext_bytes
-    assert cfg_path.read_bytes() == before_yaml_bytes
+    assert cfg_path.read_bytes() == before_bytes
 
     cfg.save()
-    saved_ext = read_ext(cfg_path)
-    assert saved_ext["app"]["task_modes_merge_auto_migrated"] is True
+    saved = json.loads(cfg_path.read_text(encoding="utf-8"))
+    assert saved["app"]["task_modes_merge_auto_migrated"] is True
 
     # 显式改回 quick 并保存后，再次 load 不得被二次覆盖
     updated_modes = [dict(m) for m in cfg.app.task_modes]

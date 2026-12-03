@@ -765,6 +765,8 @@ SETTINGS_JS = ROOT / "video_workbench" / "web" / "js" / "pages" / "settings.js"
 #: 旧家仍然存在并且是 bili-scribe 自己的配置。所以这个清单必须**同时**盯三处：
 #: 只盯旧家的话，「误写新家」这件事根本看不见；只盯新家的话，「又开始写对方文件」
 #: 也看不见。新家连 sidecar 一起列——``workbench.json`` 里是全量配置（含每把 api_key）。
+#: 单文件改造后，界面夹具一律写 workbench.json（schema_version=1），不再生成临时
+#: config.yaml；这份清单继续把 legacy 位置一起盯着，防止「新家写了、旧家又被带出来」。
 CONFIG_PATHS = [
     ROOT / "config.yaml",
     ROOT / "workbench.json",

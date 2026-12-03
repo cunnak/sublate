@@ -107,7 +107,7 @@ def _use_dirty_role(service, monkeypatch, value: str) -> StubClient:
     """把配置里的默认角色改成 value（等价于用户配置文件里写着这一行）。
 
     改的是**运行期配置对象的值**，不是 `video_workbench/config.py` 的默认值——后者是
-    产品码，不归测试动。真实用户手上那份 `config.yaml` 里就是可能有 `role: standard`。
+    产品码，不归测试动。真实用户手上那份 `workbench.json` 里就是可能有 `role: standard`。
     """
     client = StubClient([json.dumps(_stub_payload())] * 3)
     configure(service, monkeypatch, client)

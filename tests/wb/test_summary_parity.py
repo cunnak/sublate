@@ -153,10 +153,10 @@ from pathlib import Path
 
 import pytest
 
-from bili_scribe.config import AppConfig
 from bili_scribe.core import roles as bs_roles
 from bili_scribe.core import summarizer as bs_summarizer
 from bili_scribe.core.collector import Bundle
+from video_workbench.config import WorkbenchConfig
 from video_workbench.core import prompt_source as ps
 
 #: 合同值：cfg 固定这三个参数（`bili_scribe/config.py` 的默认值就是它们，这里显式写出来，
@@ -265,8 +265,14 @@ class FakeLLM:
 # --------------------------------------------------------------------- 素材与配置
 
 
-def make_cfg(**llm_overrides) -> AppConfig:
-    cfg = AppConfig()
+def make_cfg(**llm_overrides) -> WorkbenchConfig:
+    """夹具配置：单文件时代的权威配置对象（D2.1），不再是 bs 的 AppConfig。
+
+    两侧（副本与 bs 原件）都只读 cfg.llm 的 max_input_chars / chunk_size /
+    chunk_overlap / max_tokens / temperature / role，WorkbenchConfig 全部有；
+    断言与语义零改动，仅换配置构造。
+    """
+    cfg = WorkbenchConfig()
     cfg.llm.max_input_chars = MAX_INPUT_CHARS
     cfg.llm.chunk_size = CHUNK_SIZE
     cfg.llm.chunk_overlap = CHUNK_OVERLAP
@@ -453,7 +459,7 @@ FRAMES_PRECONDITION_NOTE = (
 EXTRA_MARKERS = ("奇美拉", "Guardian")
 
 
-def _normalized(requests, cfg: AppConfig) -> list[dict]:
+def _normalized(requests, cfg: WorkbenchConfig) -> list[dict]:
     """把两侧记录的请求还原成「模型实际会收到什么」，键固定为 `EFFECTIVE_FIELDS`。
 
     为什么必须还原而不是直接比原始 kwargs：`summarize()` 调 `llm.chat` 时**根本不写**
@@ -527,7 +533,7 @@ def _assert_wb_system_by_rule(system: str, role_key: str, bs_role) -> None:
 
 
 def assert_sequences_match_plan_a(
-    wb_requests, bs_requests, cfg: AppConfig, role_key: str, *, label: str = ""
+    wb_requests, bs_requests, cfg: WorkbenchConfig, role_key: str, *, label: str = ""
 ) -> list[int]:
     """除 system 正文外**逐维度要求一致**，system 两侧各按自己的构造规则断言。
 

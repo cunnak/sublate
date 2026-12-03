@@ -20,7 +20,7 @@ import shutil
 import types
 from pathlib import Path
 
-from test_config_home_split import homes as homes  # fixture：新旧两家都在 Temp
+import pytest
 
 from video_workbench.app.errors import WBError
 from video_workbench.core import summarizer as adapter
@@ -41,6 +41,16 @@ FENCE = (
 )
 BAD = "这不是 JSON，也不会被修好"
 MSGS = [{"role": "user", "content": "给我 JSON"}]
+
+
+@pytest.fixture
+def homes(tmp_path, monkeypatch):
+    """单文件时代的家：HOME / USERPROFILE 都指到 Temp，避免碰真实 ~/.video-workbench。"""
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    yield home
 
 
 def _strict(monkeypatch):
@@ -307,14 +317,20 @@ def test_the_key_round_trips_through_the_settings_file(homes, monkeypatch):
     assert WorkbenchConfig.load().llm.rescue_json is False
 
 
-def test_the_key_does_not_leak_into_the_bili_facing_yaml():
-    """`render_yaml` 按 bili-scribe 的 AppConfig 投影，WB 扩展键故意不写进 config.yaml。
+def test_the_key_is_visible_in_the_zero_dependency_config_snapshot():
+    """`render_config_text` 是零 bili 依赖的诊断快照：WB 扩展键必须原值出现在这一份里。
 
-    这条不是「顺便绿」：它钉的是新开关不会污染对方那份配置——真污染了，
-    bili-scribe load 时会报未知键。
+    迁移说明：旧断言钉的是「扩展键不写进 bili-scribe 面向的 config.yaml」。D2.1 之后
+    bili 面向的 YAML 已退场，唯一配置真源是 workbench.json；诊断包仍要能看出抢救开关
+    开没开，所以改成钉「快照里带着这个键，且不带任何 bili_scribe 依赖」。
     """
-    from video_workbench.config import WorkbenchConfig, render_yaml
+    import yaml
+
+    from video_workbench.config import WorkbenchConfig, render_config_text
 
     cfg = WorkbenchConfig()
     cfg.llm.rescue_json = True
-    assert "rescue_json" not in render_yaml(cfg)
+    text = render_config_text(cfg)
+    payload = yaml.safe_load(text)
+    assert payload["llm"]["rescue_json"] is True
+    assert "bili_scribe" not in text

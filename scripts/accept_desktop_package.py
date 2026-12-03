@@ -15,7 +15,8 @@ r"""桌面双轨打包验收：把「package:dir 真能产出可运行壳」变�
    与越权 403；四个安全开关从 webContents 实际取值；
 4. 运行期间采样本进程树，断言零新增 TCP LISTENING；
 5. 退出后断言 sidecar 与 Job Object helper 无孤儿；
-6. 四份真实配置文件的 sha256 前后逐字相同（隔离配置只写临时区）。
+6. 六份真实用户配置/数据文件的 sha256 前后逐字相同（隔离配置只写临时区；
+   旧文件允许 ABSENT，绝不假设 .video-workbench/config.yaml 必须存在）。
 
 读数落系统临时区（wb-desktop-accept.json），不进仓库；打包产物本来就由
 desktop/.gitignore 的 release/ 与 dist* 挡在版本库外。
@@ -40,12 +41,16 @@ OUT = Path(tempfile.gettempdir()).resolve() / "wb-desktop-accept.json"
 UNPACKED = DESKTOP / "release" / "win-unpacked"
 EXE = UNPACKED / "VideoWorkbench.exe"
 
-# 四份真实用户配置：验收前后必须逐字相同。顺序固定，报告里按这个顺序列出。
+# 六份真实用户配置/数据文件：验收前后必须逐字相同。顺序固定，报告里按这个顺序列出。
+# sha256() 对不存在的文件返回 "ABSENT"：旧文件可能从未建过，.video-workbench/config.yaml
+# 尤其不能假设存在；新增的 workbench.json/wb.db/key.bin 是单文件配置的落点，同样容错。
 CONFIG_FILES = (
     Path.home() / ".bili-scribe" / "config.yaml",
     Path.home() / ".bili-scribe" / "workbench.json",
     Path.home() / ".video-workbench" / "config.yaml",
     Path.home() / ".video-workbench" / "workbench.json",
+    Path.home() / ".video-workbench" / "wb.db",
+    Path.home() / ".video-workbench" / "key.bin",
 )
 
 EXPECTED_APP_ID = "com.videoworkbench.desktop"
@@ -445,6 +450,18 @@ def main() -> int:
             bool(info.get("name")),
             f"name={info.get('name')} version={info.get('version')}",
         )
+        config_name = Path(str(info.get("config_path") or "")).name
+        db_name = Path(str(info.get("db_path") or "")).name
+        check(
+            "app.info config_path 指向 workbench.json",
+            config_name == "workbench.json",
+            f"config_path={info.get('config_path')}",
+        )
+        check(
+            "app.info db_path 指向 wb.db",
+            db_name == "wb.db",
+            f"db_path={info.get('db_path')}",
+        )
         prefs = probe.get("prefs") or {}
         before_flag = (prefs.get("before") or {}).get("dev_tools_visible")
         roundtrip = (
@@ -494,7 +511,11 @@ def main() -> int:
         for path in before
         if before.get(path) != after.get(path)
     }
-    check("四份真实配置 sha256 前后一致", not changed, json.dumps(changed, ensure_ascii=False))
+    check(
+        "六份真实配置/数据文件 sha256 前后一致",
+        not changed,
+        json.dumps(changed, ensure_ascii=False),
+    )
 
     ok = all(item["ok"] for item in checks)
     payload = {

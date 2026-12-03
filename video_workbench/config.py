@@ -124,6 +124,29 @@ def legacy_config_path() -> Path:
     return legacy_home() / LEGACY_CONFIG_NAME
 
 
+def _points_into_legacy_home(raw: str) -> bool:
+    """判断一个 storage 路径是否落在旧家 ~/.bili-scribe 里面（含旧家本身）。"""
+    text = os.path.expanduser(os.path.expandvars(str(raw or "").strip()))
+    if not text:
+        return False
+    path = Path(os.path.abspath(text))
+    root = Path(os.path.abspath(str(legacy_home())))
+    return path == root or root in path.parents
+
+
+def _reroot_legacy_storage(storage: StorageConfig) -> None:
+    """旧 YAML 搬家时，把仍指向旧家的库/密钥/缓存路径重定到新家默认。
+
+    只改真正指向 legacy_home 的三项；用户写在别处的绝对路径原样保留。
+    """
+    if _points_into_legacy_home(storage.db_path):
+        storage.db_path = "~/.video-workbench/wb.db"
+    if _points_into_legacy_home(storage.key_path):
+        storage.key_path = "~/.video-workbench/key.bin"
+    if _points_into_legacy_home(storage.cache_root):
+        storage.cache_root = "~/.video-workbench/cache"
+
+
 def __getattr__(name: str) -> Any:
     """旧常量名的惰性兼容：值仍然随 HOME / USERPROFILE 变化，不是 import 期快照。"""
     if name == "DEFAULT_HOME":
@@ -925,6 +948,10 @@ class WorkbenchConfig:
             if "cache_root" not in storage_dict:
                 cfg.storage.cache_root = str(target.parent / "cache")
         cfg.migrated_from = migrated_from
+        if migrated_from is not None:
+            # 旧 YAML 里的 storage 可能仍指着 ~/.bili-scribe（共用旧库/旧密钥）。
+            # 搬家必须在 save() 之前重定到新家默认，否则新库会继续打开旧库。
+            _reroot_legacy_storage(cfg.storage)
         cfg.foreign_keys = sorted(set(foreign))
         for key in cfg.foreign_keys:
             logger.warning("配置包含未知键，已忽略：%s", key)
@@ -1169,10 +1196,7 @@ def foreign_keys(raw: Any) -> list[str]:
     return sorted(out)
 
 
-# =========================================================== 兼容导出（勿在新代码里用）
-# 以下名字历史上有外部测试/调用方直接 import；仅为兼容保留，新代码不要再使用。
-# LEGACY_LLM_EXT_NAME 仍在文件头定义为 "workbench.llm.json"。
-EXT_NAME = "workbench.json"
+# =========================================================== 旧 sidecar 读取
 
 
 def _read_json(path: Path) -> dict[str, Any]:
@@ -1184,48 +1208,6 @@ def _read_json(path: Path) -> dict[str, Any]:
     except (OSError, ValueError):
         return {}
     return data if isinstance(data, dict) else {}
-
-
-def ext_path(config_path: str | os.PathLike[str]) -> Path:
-    """兼容导出：旧 sidecar 路径 = 同目录 workbench.json。勿在新代码里用。"""
-    raw = os.path.abspath(os.path.expanduser(str(config_path)))
-    return Path(raw).with_name(EXT_NAME)
-
-
-def read_ext(config_path: str | os.PathLike[str]) -> dict[str, Any]:
-    """兼容导出：先读同目录 workbench.json；空则回落旧 workbench.llm.json 三键。
-
-    勿在新代码里用。
-    """
-    data = _read_json(ext_path(config_path))
-    if data:
-        return data
-    raw = os.path.abspath(os.path.expanduser(str(config_path)))
-    legacy = _read_json(Path(raw).with_name(LEGACY_LLM_EXT_NAME))
-    if legacy:
-        keys = ("providers", "active_provider", "tasks")
-        return {"llm": {key: legacy[key] for key in keys if legacy.get(key) is not None}}
-    return {}
-
-
-def write_ext(config_path: str | os.PathLike[str], data: dict[str, Any]) -> Path:
-    """兼容导出：原子写同目录 workbench.json。勿在新代码里用。"""
-    target = ext_path(config_path)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    tmp = target.with_name(target.name + ".tmp")
-    with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
-        json.dump(data, fh, ensure_ascii=False, indent=2)
-        fh.write("\n")
-    os.replace(tmp, target)
-    return target
-
-
-def render_yaml(cfg: WorkbenchConfig) -> str:
-    """Deprecated 别名：历史名字保留只为兼容既有测试导入，真正实现是 render_config_text。
-
-    不要再基于 bili_scribe 投影；新代码直接用 render_config_text。
-    """
-    return render_config_text(cfg)
 
 
 def _read_yaml(path: Path) -> dict[str, Any]:

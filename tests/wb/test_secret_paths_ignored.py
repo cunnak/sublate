@@ -26,7 +26,7 @@ rc==0 才算被忽略；并把「已被跟踪」这条单独钉住（`.gitignore
 
 以前只有 `base + ".bak"` / `base + ".tmp"` 两个精确名，所以 lead 这次的
 `config.yaml.bak-32768` 压根不在射程里——**这才是他能漏过去的真正原因**，
-不是 `.gitignore` 少写一个星号。名单从代码常量真源推（`EXT_NAME` 改了这里跟着改），
+不是 `.gitignore` 少写一个星号。名单从代码常量真源推（`CONFIG_FILE_NAME` 改了这里跟着改），
 后缀形状写在 `BACKUP_SUFFIXES`：空串＝本体，`.bak`/`.tmp` 是 `save()` 自己留的，
 带 `-32768` 与时间戳的是人手留的（这台机器上真出现过）。
 
@@ -83,9 +83,9 @@ BACKUP_SUFFIXES = (
 def _secret_bearing_bases() -> list[str]:
     """所有可能写着 api_key 的**本体**文件名，取自代码里的常量，不是抄的。"""
     return [
-        "config.yaml",  # 含当前服务商的 key
+        "config.yaml",  # 旧 YAML 只读导入源，含当前服务商的 key
         "config.yml",  # 同名兼容写法
-        wb_config.EXT_NAME,  # workbench.json：全量快照，每家的 key 都在
+        wb_config.CONFIG_FILE_NAME,  # workbench.json：单文件全量快照，每家的 key 都在
         wb_config.LEGACY_LLM_EXT_NAME,  # 旧 sidecar，仍可能被读到/重写
     ]
 
@@ -151,7 +151,7 @@ def test_a_secret_bearing_candidate_list_is_not_vacuous() -> None:
         for suffix in BACKUP_SUFFIXES:
             if suffix:
                 assert base + suffix in names, f"{base}{suffix} 漏出名单"
-    assert wb_config.EXT_NAME in names, "sidecar 本体必须在名单里"
+    assert wb_config.CONFIG_FILE_NAME in names, "workbench.json 本体必须在名单里"
 
 
 def test_every_secret_bearing_file_is_gitignored() -> None:
@@ -199,8 +199,8 @@ def test_the_ignore_check_actually_discriminates() -> None:
     assert NOT_SECRET and _secret_bearing_names(), "对照名单或候选名单空了＝这条是摆设"
 
 
-def test_sidecar_is_strictly_more_sensitive_than_config_yaml() -> None:
-    """把「sidecar 装的是全部服务商的 key」这个事实钉住，防止有人日后精简成不含 providers。
+def test_workbench_json_is_strictly_more_sensitive_than_config_yaml() -> None:
+    """把「workbench.json 装的是全部服务商的 key」这个事实钉住，防止有人日后精简成不含 providers。
 
     精简本身可以，但那时这条会红，逼对方看见：忽略规则的理由还成不成立。
     """

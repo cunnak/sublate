@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -69,22 +70,30 @@ BRIDGE_JS = """
 
 
 def _temp_config(tmp_path: Path) -> Path:
-    src = ROOT / "config.yaml"
-    lines = []
-    for line in src.read_text(encoding="utf-8").splitlines():
-        s = line.strip()
-        if s.startswith("db_path:"):
-            lines.append('  db_path: "%s"' % (tmp_path / "p.db").as_posix())
-        elif s.startswith("key_path:"):
-            lines.append('  key_path: "%s"' % (tmp_path / "p.key").as_posix())
-        elif s.startswith("media_root:"):
-            lines.append('  media_root: "%s"' % (tmp_path / "media").as_posix())
-        elif s.startswith("cache_root:"):
-            lines.append('  cache_root: "%s"' % (tmp_path / "cache").as_posix())
-        else:
-            lines.append(line)
-    target = tmp_path / "config.yaml"
-    target.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    """写一份最小可用的 workbench.json（单文件真源，schema_version=1）。
+
+    路径全部落在 tmp_path 内；不再依赖仓库根那份机器相关的 config.yaml。
+    """
+    media_root = tmp_path / "media"
+    cache_root = tmp_path / "cache"
+    models_root = tmp_path / "models"
+    ffmpeg_dir = tmp_path / "tools"
+    for folder in (media_root, cache_root, models_root, ffmpeg_dir):
+        folder.mkdir(parents=True, exist_ok=True)
+    data = {
+        "schema_version": 1,
+        "ui": {"skin": "ark"},
+        "storage": {
+            "db_path": str(tmp_path / "p.db"),
+            "key_path": str(tmp_path / "p.key"),
+            "media_root": str(media_root),
+            "cache_root": str(cache_root),
+            "models_root": str(models_root),
+            "ffmpeg_dir": str(ffmpeg_dir),
+        },
+    }
+    target = tmp_path / "workbench.json"
+    target.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return target
 
 

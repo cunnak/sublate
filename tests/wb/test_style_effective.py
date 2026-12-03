@@ -8,11 +8,10 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 from pathlib import Path
-
-import yaml
 
 from video_workbench.core import styles
 
@@ -251,7 +250,7 @@ def test_editing_the_style_afterwards_does_not_change_a_started_job(service, tmp
 
 
 # ------------------------------------------------------- 路径必须已展开
-def test_every_storage_path_the_service_uses_is_already_expanded(tmp_path):
+def test_every_storage_path_the_service_uses_is_already_expanded(tmp_path, monkeypatch):
     """服务内部取路径必须走**已展开**的 property，不许读原始 storage 字段。
 
     这条守的是一个已经真发生过的污染：`style.render` 用 `cfg.storage.media_root`
@@ -262,26 +261,34 @@ def test_every_storage_path_the_service_uses_is_already_expanded(tmp_path):
     判据是形状而不是逐个点名：把 storage 里每个路径字段都写成带 `%APPDATA%` 的串，
     起真 service，然后**扫产品码**确认没有 `cfg.storage.<路径字段>` 这种读法。
     """
-    raw = {"media_root": "%APPDATA%/wb-check/media", "cache_root": "%APPDATA%/wb-check/cache"}
+    # 用测试自己的环境变量当"未展开串"，展开后落在 tmp_path，绝不写真实 AppData。
+    monkeypatch.setenv("WB_TEST_PATH_ROOT", str(tmp_path))
+    raw = {
+        "media_root": "%WB_TEST_PATH_ROOT%/media",
+        "cache_root": "%WB_TEST_PATH_ROOT%/cache",
+    }
     data = {
         "storage": {
             "db_path": str(tmp_path / "data" / "wb.sqlite"),
             "key_path": str(tmp_path / "data" / "keys.json"),
             "media_root": raw["media_root"],
             "cache_root": raw["cache_root"],
-            "models_root": "%APPDATA%/wb-check/models",
-            "ffmpeg_dir": "%APPDATA%/wb-check/bin",
+            "models_root": "%WB_TEST_PATH_ROOT%/models",
+            "ffmpeg_dir": "%WB_TEST_PATH_ROOT%/bin",
         }
     }
-    cfg_file = tmp_path / "config.yaml"
-    cfg_file.write_text(yaml.safe_dump(data, allow_unicode=True), encoding="utf-8")
+    cfg_file = tmp_path / "workbench.json"
+    cfg_file.write_text(
+        json.dumps({"schema_version": 1, **data}, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
     from video_workbench.app.service import WorkbenchService
 
     svc = WorkbenchService(config_path=str(cfg_file), picker=None)
     try:
         for name in ("media_root", "cache_root", "models_root", "ffmpeg_dir"):
             got = getattr(svc.cfg, name)
-            assert "%APPDATA%" not in got, f"{name} 没展开：{got}"
+            assert "%" not in got, f"{name} 没展开：{got}"
             assert Path(got).is_absolute(), f"{name} 不是绝对路径：{got}"
     finally:
         svc.close()

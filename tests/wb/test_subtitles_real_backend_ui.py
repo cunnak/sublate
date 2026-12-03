@@ -18,8 +18,8 @@ frontend_test.js 那批复刻的是 mock 形状，测不到「library.list 真�
 
 ## 夹具要点（规划书 §5.6 的夹具要求，逐条落地）
 
-- _temp_config：复制仓库 config.yaml，只把 storage.db_path / storage.key_path 指到 Temp。
-  notes-cache 跟 db 走，磁盘缓存也隔离。
+- _temp_config：在 Temp 写一份最小可用的 workbench.json（schema_version=1），
+  storage.db_path / storage.key_path 与各类存储根全部指到 Temp；notes-cache 跟 db 走，磁盘缓存也隔离。
 - 两个项目 proj-a / proj-b 直接 service.svc.repo.project_create(...) 建，root_dir 是 Temp
   下两个真目录，各写 transcript.json 占位，再用 subtitle.save 写入两份不同字幕
   （服务端 _store_subtitles 同时写 DB 与 transcript.json）。
@@ -52,6 +52,7 @@ frontend_test.js 那批复刻的是 mock 形状，测不到「library.list 真�
 
 from __future__ import annotations
 
+import json
 import os
 import time
 from pathlib import Path
@@ -109,20 +110,30 @@ BRIDGE_JS = """
 
 
 def _temp_config(tmp_path: Path) -> Path:
-    """复制仓库配置到 Temp，只把 db / key 指到 Temp（照抄范式文件的同一函数）。"""
-    src = ROOT / "config.yaml"
-    text = src.read_text(encoding="utf-8")
-    lines = []
-    for line in text.splitlines():
-        stripped = line.strip()
-        if stripped.startswith("db_path:"):
-            lines.append('  db_path: "%s"' % (tmp_path / "wb-sub-e2e.db").as_posix())
-        elif stripped.startswith("key_path:"):
-            lines.append('  key_path: "%s"' % (tmp_path / "wb-sub-e2e.key").as_posix())
-        else:
-            lines.append(line)
-    target = tmp_path / "config.yaml"
-    target.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    """写一份最小可用的 workbench.json（单文件真源，schema_version=1）。
+
+    db / key 与各类存储根全部指到 tmp_path；不再依赖仓库根那份 config.yaml。
+    """
+    media_root = tmp_path / "media"
+    cache_root = tmp_path / "cache"
+    models_root = tmp_path / "models"
+    ffmpeg_dir = tmp_path / "tools"
+    for folder in (media_root, cache_root, models_root, ffmpeg_dir):
+        folder.mkdir(parents=True, exist_ok=True)
+    data = {
+        "schema_version": 1,
+        "ui": {"skin": "ark"},
+        "storage": {
+            "db_path": str(tmp_path / "wb-sub-e2e.db"),
+            "key_path": str(tmp_path / "wb-sub-e2e.key"),
+            "media_root": str(media_root),
+            "cache_root": str(cache_root),
+            "models_root": str(models_root),
+            "ffmpeg_dir": str(ffmpeg_dir),
+        },
+    }
+    target = tmp_path / "workbench.json"
+    target.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return target
 
 

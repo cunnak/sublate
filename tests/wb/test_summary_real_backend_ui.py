@@ -17,9 +17,9 @@
 
 ## 隔离（lead 要求落进用例，不是写注释）
 
-- 配置：从仓库 `config.yaml` 复制一份到 Temp，只把 `storage.db_path` / `storage.key_path`
-  改成 Temp 里的文件；**notes-cache 跟着 db 走**（`config.py:650 notes_dir = db 同级/notes-cache`），
-  所以磁盘缓存也不会碰到用户的。
+- 配置：在 Temp 写一份最小可用的 `workbench.json`（schema_version=1），
+  `storage.db_path` / `storage.key_path` 与各类存储根都指到 Temp；**notes-cache 跟着 db 走**
+  （`config.py:650 notes_dir = db 同级/notes-cache`），所以磁盘缓存也不会碰到用户的。
 - 证据：用例真的拿后端值比，判据 1 那条若前端改成硬编码就会红（牙齿见 test_a_poisoned_backend_sha...）。
 
 ## 判据 3 的可观测面（与合同措辞的偏差，报过 lead）
@@ -56,7 +56,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import tempfile
 from pathlib import Path
 
 import pytest
@@ -150,24 +149,31 @@ def _source_help(page):
 
 
 def _temp_config(tmp_path: Path) -> Path:
-    """复制仓库配置到 Temp，只把 db / key 指到 Temp。
+    """写一份最小可用的 workbench.json（单文件真源，schema_version=1）。
 
-    不直接写一份最小配置：真实用户的配置里有 provider/apiKey 之类，判据 2 要看的是
-    「用户实际那份配置翻转了吗」，用最小程序跑出来的绿灯不代表真实路径。
+    判据 2/3 看的是「服务实际读写的那份配置翻转了吗」；服务显式吃这份 Temp 配置，
+    路径全部落在 tmp_path 内，用户目录一个字节都不碰。
     """
-    src = ROOT / "config.yaml"
-    text = src.read_text(encoding="utf-8")
-    lines = []
-    for line in text.splitlines():
-        stripped = line.strip()
-        if stripped.startswith("db_path:"):
-            lines.append('  db_path: "%s"' % (tmp_path / "wb-e2e.db").as_posix())
-        elif stripped.startswith("key_path:"):
-            lines.append('  key_path: "%s"' % (tmp_path / "wb-e2e.key").as_posix())
-        else:
-            lines.append(line)
-    target = tmp_path / "config.yaml"
-    target.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    media_root = tmp_path / "media"
+    cache_root = tmp_path / "cache"
+    models_root = tmp_path / "models"
+    ffmpeg_dir = tmp_path / "tools"
+    for folder in (media_root, cache_root, models_root, ffmpeg_dir):
+        folder.mkdir(parents=True, exist_ok=True)
+    data = {
+        "schema_version": 1,
+        "ui": {"skin": "ark"},
+        "storage": {
+            "db_path": str(tmp_path / "wb-e2e.db"),
+            "key_path": str(tmp_path / "wb-e2e.key"),
+            "media_root": str(media_root),
+            "cache_root": str(cache_root),
+            "models_root": str(models_root),
+            "ffmpeg_dir": str(ffmpeg_dir),
+        },
+    }
+    target = tmp_path / "workbench.json"
+    target.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return target
 
 
@@ -491,24 +497,17 @@ def test_clicking_and_saving_flips_the_backend_value_and_the_effective_system(re
 
 
 def _value_in_files(config_dir: Path):
-    """配置真写到了盘上哪一份都行（yaml 或 workbench.json），但值必须是 True。"""
-    for name in ("config.yaml", "workbench.json"):
-        candidate = config_dir / name
-        if not candidate.exists():
-            continue
-        text = candidate.read_text(encoding="utf-8")
-        if name.endswith(".json"):
-            try:
-                data = json.loads(text)
-            except json.JSONDecodeError:
-                continue
-            if "extra_prompt" in json.dumps(data):
-                return bool(data.get("llm", {}).get("extra_prompt"))
-        else:
-            for line in text.splitlines():
-                if line.strip().startswith("extra_prompt:"):
-                    return line.split(":", 1)[1].strip().lower() in ("true", "yes", "1")
-    return None
+    """配置真写到盘上 workbench.json（单文件真源），值必须是 True。"""
+    candidate = config_dir / "workbench.json"
+    if not candidate.exists():
+        return None
+    try:
+        data = json.loads(candidate.read_text(encoding="utf-8"))
+    except json.JSONDecodeError:
+        return None
+    if "extra_prompt" not in json.dumps(data):
+        return None
+    return bool(data.get("llm", {}).get("extra_prompt"))
 
 
 # ================================================================ 双皮肤（真后端下）
@@ -592,7 +591,7 @@ def test_the_product_page_forbids_its_own_http_calls(real_page):
     )
 
 
-def test_the_real_user_database_and_config_stay_untouched(real_page):
+def test_the_real_user_database_and_config_stay_untouched(real_page, tmp_path):
     """隔离硬要求**落进用例**：跑完整条真后端界面验收，用户自己的库与配置一个字节都没变。
 
     `WorkbenchService(config_path=Temp)` 只是把「读哪份配置」指到 Temp；产品照常会在装配时
@@ -600,14 +599,14 @@ def test_the_real_user_database_and_config_stay_untouched(real_page):
 
     1. 用户库 `~/.bili-scribe/bili-scribe.db` 的 sha256 + mtime + size（本文件全程不碰它，
        Temp 配置把 `storage.db_path` 指到 Temp 的 `wb-e2e.db`）；
-    2. 工作区里的 `config.yaml` 与 `workbench.json`（判据 3 点过「保存」，写只能是 Temp 那份）。
+    2. 工作区里的 `workbench.json`（判据 3 点过「保存」，写只能是 Temp 那份）。
 
     前置不满足（用户库不存在）时明确 skip，不许把「没东西可比」当成「比过了」。
     """
     user_db = Path.home() / ".bili-scribe" / "bili-scribe.db"
     if not user_db.exists():
         pytest.skip(f"用户库不在盘上（{user_db}），这条隔离证明没法跑——不是通过，是没跑")
-    watched = [user_db, ROOT / "config.yaml", ROOT / "workbench.json"]
+    watched = [user_db, ROOT / "workbench.json"]
     before = {_stat_of(p): p for p in watched if p.exists()}
     assert before, "一个可观测文件都没有，前置不成立"
 
@@ -624,11 +623,9 @@ def test_the_real_user_database_and_config_stay_untouched(real_page):
     assert set(after) == set(before), f"观测集合变了：{sorted(set(after) ^ set(before))}"
     for stat, path in before.items():
         assert stat in after, f"{path} 的 sha/mtime/size 变了——真后端用例写到用户文件了"
-    # 服务装配用的配置必须在系统 Temp 下面，而不是工作区那份（写得含糊就等于没钉）。
-    assert Path(tempfile.gettempdir()).resolve() in cfg_path.resolve().parents, (
-        f"服务用的配置不在系统 Temp 里：{cfg_path}"
-    )
-    assert cfg_path.resolve() != (ROOT / "config.yaml").resolve(), cfg_path
+    # 服务装配用的配置必须就是本用例 tmp_path 里那份 workbench.json，而不是工作区那份。
+    assert cfg_path == tmp_path / "workbench.json", cfg_path
+    assert cfg_path.resolve() != (ROOT / "workbench.json").resolve(), cfg_path
     assert errors == [], f"控制台有 error：{errors}"
 
 

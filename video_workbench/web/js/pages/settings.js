@@ -102,7 +102,7 @@
         // WB 自己**不发送** enable_thinking——`video_workbench/**/*.py` 里对 thinking
         // 只有一个命中，就是 config.py 那句取值校验（thinking 走 `_enum(...)` 白名单），
         // 没有任何出网路径读它；而 bili-scribe 会读、会真发这个参数，搬家也带着它走，
-        // 所以键必须留在 LlmConfig / render_yaml / mock 里。留着按钮等于让用户以为
+        // 所以键必须留在 LlmConfig / render_config_text / mock 里。留着按钮等于让用户以为
         // WB 的总结会按这个值走，那是空控件假承诺。真要接这条路，先接出网再放控件。
         {
           path: "llm.max_input_chars",

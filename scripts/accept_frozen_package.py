@@ -26,7 +26,9 @@ r"""打包版（onedir）交付验收：把「这个包里到底有没有今天�
    `build/exe/bili-scribe/PYZ-00.toc`），且它的 mtime 不早于 `video_workbench/` 下最新的源文件；
 5. `--check` / `--roles` 各跑一次：退出码 0、包内自显示版本 == 仓库 `__version__`
    （不钉字面量，钉的是 owner 那条）、六把角色 + 三把退役仍在；
-6. 验收前后三个真实配置文件的 sha256 逐字相同 —— 窗口可能在你看不见的时候写盘。
+6. 验收前后六份真实用户配置/数据文件的 sha256 逐字相同 —— 窗口可能在你看不见的
+   时候写盘；旧文件允许 ABSENT（从未建过也算通过），新增 workbench.json/wb.db/key.bin
+   是单文件配置的落点。
 
 读数一律落到系统临时区（`wb-frozen-accept.json`），不落仓库根：这份脚本会被
 `sync_mirror` 搬进发布仓，产物不落仓才不会在下一次同步里被当成漂移。
@@ -57,8 +59,14 @@ HELP_MUST_NOT = ("给总结配图用；关掉可明显提速。", "省流量就�
 
 RETIRED = ["shipin", "standard", "xueshu"]
 
+# 六份真实用户配置/数据文件：验收前后必须逐字相同。sha256() 对不存在的文件返回
+# "ABSENT" —— 旧文件可能从未建过，保留容错守卫；workbench.json/wb.db/key.bin 是
+# 单文件配置的落点，必须覆盖。
 CONFIG_FILES = (
     Path.home() / ".video-workbench" / "config.yaml",
+    Path.home() / ".video-workbench" / "workbench.json",
+    Path.home() / ".video-workbench" / "wb.db",
+    Path.home() / ".video-workbench" / "key.bin",
     Path.home() / ".bili-scribe" / "config.yaml",
     Path.home() / ".bili-scribe" / "workbench.json",
 )
@@ -292,7 +300,7 @@ def main() -> int:
     )
 
     after = configs()
-    check("验收前后三份真实配置一字未动", after == before, f"前 {before} 后 {after}")
+    check("验收前后六份真实配置/数据文件一字未动", after == before, f"前 {before} 后 {after}")
 
     OUT.write_text(
         json.dumps(

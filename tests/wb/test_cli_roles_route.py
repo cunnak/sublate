@@ -18,7 +18,7 @@
   的每个文件 `(sha256, mtime_ns, size)` 必须一致（lead 的 V6 判据）；Temp 那份配置本身
   也不许被写 —— task-34 之后这条从「幂等」抬回「一次都不写」。
 * **C5 连副作用都没有**：`roles` / `--roles` / `--roles --json` 三种写法都不许建库、
-  不许建 `logs/`、不许落 sidecar。**范围只到这两个入口**：`info` 与 `--check` 的语义就是
+  不许建 `logs/`、不许多落配置文件。**范围只到这两个入口**：`info` 与 `--check` 的语义就是
   体检「写得进去」，仍会建库建 logs，那是 `AGENTS.md` 第四节记在案的有意边界，不是缺陷。
 
 冲突那条（`info --roles`）钉的是**报错方式**：必须明确说「--roles 就是 roles 子命令」，
@@ -66,24 +66,27 @@ def _home_tree() -> dict:
 def temp_cfg(tmp_path):
     """一份只属于本次调用的 Temp 配置：库、密钥、日志、缓存全在 tmp 里。
 
-    注意 `storage.db_path` **不跟配置家走**（两程序共库），必须显式指到 tmp，
-    否则所谓沙盒会去读真实的 `~/.bili-scribe/bili-scribe.db`。
+    单文件 workbench.json 时代，`storage.db_path` 必须显式指到 tmp（默认会在
+    配置家下建 wb.db），否则所谓沙盒会去读真实的用户数据库。
     """
     cfg_dir = tmp_path / "cfg"
     cfg_dir.mkdir()
-    text = (
-        "llm:\n"
-        f"  api_key: {json.dumps(SENTINEL)}\n"
-        '  model: "m"\n'
-        '  base_url: "http://127.0.0.1:9/v1"\n'
-        '  role: "wengao"\n'
-        "storage:\n"
-        f"  db_path: {json.dumps((cfg_dir / 'cli.db').as_posix())}\n"
-        f"  key_path: {json.dumps((cfg_dir / 'key.bin').as_posix())}\n"
-        f"  cache_root: {json.dumps((tmp_path / 'cache').as_posix())}\n"
-    )
-    path = cfg_dir / "config.yaml"
-    path.write_text(text, encoding="utf-8")
+    payload = {
+        "schema_version": 1,
+        "llm": {
+            "api_key": SENTINEL,
+            "model": "m",
+            "base_url": "http://127.0.0.1:9/v1",
+            "role": "wengao",
+        },
+        "storage": {
+            "db_path": str(cfg_dir / "cli.db"),
+            "key_path": str(cfg_dir / "key.bin"),
+            "cache_root": str(tmp_path / "cache"),
+        },
+    }
+    path = cfg_dir / "workbench.json"
+    path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return path
 
 
@@ -267,12 +270,12 @@ def test_the_command_writes_neither_the_real_homes_nor_the_config(temp_cfg):
     )
 
 
-def test_a_read_only_route_leaves_no_database_logs_or_sidecar(temp_cfg):
+def test_a_read_only_route_leaves_no_database_logs_or_extra_files(temp_cfg):
     """合同「不写任何配置」的完整版：**只针对 `roles` / `--roles` 这两个入口**。
 
     判据不是「配置字节不变」这一条 —— 一次「只是看看角色表」的运行如果在用户目录里
-    留下 `cli.db`、`logs/`、`workbench.json`，用户看到的仍是「跑一下诊断口，环境被改了」。
-    所以这里钉四件事：配置不变、不落 sidecar、不建库、不建 logs 目录。三种写法都验
+    留下 `cli.db`、`logs/`、额外配置文件，用户看到的仍是「跑一下诊断口，环境被改了」。
+    所以这里钉四件事：配置不变、配置目录不许多出文件、不建库、不建 logs 目录。三种写法都验
     （`--roles`、`roles`、`--roles --json`），因为打包验收会用哪一种不该决定副作用。
 
     **`info` 与 `--check` 不在本条范围内**：它们的语义就是体检「写得进去」，现在仍会
@@ -286,10 +289,8 @@ def test_a_read_only_route_leaves_no_database_logs_or_sidecar(temp_cfg):
         proc = _cli(*argv, "--config", str(temp_cfg))
         assert proc.returncode == 0, f"{argv}：{proc.stderr[-300:]}"
     assert temp_cfg.read_bytes() == original, "配置被写过（见上一条的口径）"
-    sidecar = cfg_dir / "workbench.json"
-    assert not sidecar.exists(), (
-        f"sidecar 落盘了：{sidecar}（配置里只有一个 yaml 应当是唯一事实文件）"
-    )
+    extras = sorted(p.name for p in cfg_dir.iterdir() if p.name != temp_cfg.name)
+    assert extras == [], f"只读路由在配置目录多落了文件：{extras}"
     db = cfg_dir / "cli.db"
     assert not db.exists(), f"只读路由建了库：{db}"
     logs = tmp_root / "logs"

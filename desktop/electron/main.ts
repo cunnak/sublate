@@ -190,9 +190,10 @@ function prepareSmokeConfig(): void {
   const storageRoot = path.join(dir, "storage");
   const asPosix = (value: string): string => value.replace(/\\/g, "/");
   const config = {
+    schema_version: 1,
     app: { language: "zh-CN" },
     storage: {
-      db_path: asPosix(path.join(storageRoot, "bili-scribe.db")),
+      db_path: asPosix(path.join(storageRoot, "wb.db")),
       key_path: asPosix(path.join(storageRoot, "key.bin")),
       media_root: asPosix(path.join(storageRoot, "media")),
       cache_root: asPosix(path.join(storageRoot, "cache")),
@@ -204,7 +205,7 @@ function prepareSmokeConfig(): void {
   for (const child of ["media", "cache", "models", "bin", "export"]) {
     fs.mkdirSync(path.join(storageRoot, child), { recursive: true });
   }
-  const file = path.join(dir, "config.yaml");
+  const file = path.join(dir, "workbench.json");
   fs.writeFileSync(file, JSON.stringify(config, null, 2) + "\n", "utf8");
   smokeConfigDir = dir;
   smokeConfigPath = file;

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
 
@@ -16,9 +17,14 @@ from video_workbench.app.service import WorkbenchService  # noqa: E402
 
 @pytest.fixture()
 def service(tmp_path):
-    cfg = tmp_path / "config.yaml"
+    cfg = tmp_path / "workbench.json"
     cfg.write_text(
-        "storage:\n  db_path: " + str(tmp_path / "wb.db").replace("\\", "/") + "\n",
+        json.dumps(
+            {"schema_version": 1, "storage": {"db_path": str(tmp_path / "wb.db")}},
+            ensure_ascii=False,
+            indent=2,
+        )
+        + "\n",
         encoding="utf-8",
     )
     svc = WorkbenchService(config_path=cfg)

@@ -14,7 +14,6 @@ from pathlib import Path
 import pytest
 
 from video_workbench.app.errors import WBError
-from video_workbench.config import ext_path, read_ext
 from video_workbench.core import clipper, task_modes
 
 
@@ -28,6 +27,11 @@ def err(service, method, params=None):
     out = service.dispatch(method, params or {})
     assert not out.get("ok"), out
     return out["error"]
+
+
+def _saved_config(cfg_path):
+    """读单文件 workbench.json 的落盘内容（D2.1 唯一配置真源）。"""
+    return json.loads(Path(cfg_path).read_text(encoding="utf-8"))
 
 
 def _project(service, with_transcript=True):
@@ -294,12 +298,12 @@ def test_task_mode_save_creates_custom_mode_and_persists(service, cfg_path):
     assert saved["builtin"] is False
     assert [step["module"] for step in saved["steps"]] == ["transcribe", "summary.run"]
 
-    ext = read_ext(cfg_path)
-    assert ext["app"]["active_task_mode"] == custom["id"]
-    assert [item["name"] for item in ext["app"]["task_modes"]] == ["我的流程"]
-    assert ext_path(cfg_path).is_file()
-    # config.yaml 是 bili-scribe 的共享面，扩展键只许进 sidecar。
-    assert "task_modes" not in Path(cfg_path).read_text(encoding="utf-8")
+    saved_json = _saved_config(cfg_path)
+    assert saved_json["app"]["active_task_mode"] == custom["id"]
+    assert [item["name"] for item in saved_json["app"]["task_modes"]] == ["我的流程"]
+    # D2.1 单文件：自定义模式直接落在 workbench.json 里，不再有第二份 sidecar。
+    assert Path(cfg_path).name == "workbench.json"
+    assert not Path(cfg_path).with_name("workbench.llm.json").exists()
 
 
 def test_task_mode_save_gives_duplicate_names_a_serial(service):
@@ -346,7 +350,7 @@ def test_task_mode_save_overwrites_an_existing_custom_mode_in_place(service):
 def test_task_mode_select_switches_and_persists(service, cfg_path):
     data = call(service, "task_mode.select", {"mode_id": "summary_clips"})
     assert data["active_id"] == "summary_clips"
-    assert read_ext(cfg_path)["app"]["active_task_mode"] == "summary_clips"
+    assert _saved_config(cfg_path)["app"]["active_task_mode"] == "summary_clips"
     error = err(service, "task_mode.select", {"mode_id": "nope"})
     assert error["code"] == "NOT_FOUND"
 
@@ -357,7 +361,7 @@ def test_task_mode_delete_keeps_builtins_and_resets_active(service, cfg_path):
     assert data["deleted"] == mode["id"]
     assert mode["id"] not in [item["id"] for item in data["modes"]]
     assert data["active_id"] == task_modes.DEFAULT_TASK_MODE_ID
-    assert read_ext(cfg_path)["app"]["task_modes"] == []
+    assert _saved_config(cfg_path)["app"]["task_modes"] == []
     builtin_error = err(service, "task_mode.delete", {"id": "merge_full"})
     assert builtin_error["code"] == "CONFLICT"
     missing_error = err(service, "task_mode.delete", {"id": "tm_missing"})

@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import json
 import threading
 from pathlib import Path
 
@@ -80,35 +81,31 @@ def _temp_config(
     models_root_expr: str | None = None,
     ffmpeg_dir_expr: str | None = None,
 ) -> Path:
-    src = ROOT / "config.yaml"
-    text = src.read_text(encoding="utf-8")
+    """写一份最小可用的 workbench.json（单文件真源，schema_version=1）。
+
+    models_root_expr / ffmpeg_dir_expr 保留原语义：允许写 %ENV% 模板，
+    由配置层在读取时展开（本文件用它验「环境变量目录下模型就绪」）。
+    """
     media_root = tmp_path / "media"
     cache_root = tmp_path / "cache"
     models_root = tmp_path / "models"
     ffmpeg_dir = tmp_path / "tools"
-    for d in (media_root, cache_root, models_root, ffmpeg_dir):
-        d.mkdir(parents=True, exist_ok=True)
-    lines = []
-    for line in text.splitlines():
-        stripped = line.strip()
-        if stripped.startswith("db_path:"):
-            lines.append(f'  db_path: "{(tmp_path / "wb-ui-e2e.db").as_posix()}"')
-        elif stripped.startswith("key_path:"):
-            lines.append(f'  key_path: "{(tmp_path / "wb-ui-e2e.key").as_posix()}"')
-        elif stripped.startswith("media_root:"):
-            lines.append(f'  media_root: "{media_root.as_posix()}"')
-        elif stripped.startswith("cache_root:"):
-            lines.append(f'  cache_root: "{cache_root.as_posix()}"')
-        elif stripped.startswith("models_root:"):
-            val = models_root_expr or models_root.as_posix()
-            lines.append(f'  models_root: "{val}"')
-        elif stripped.startswith("ffmpeg_dir:"):
-            val = ffmpeg_dir_expr or ffmpeg_dir.as_posix()
-            lines.append(f'  ffmpeg_dir: "{val}"')
-        else:
-            lines.append(line)
-    target = tmp_path / "config.yaml"
-    target.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    for folder in (media_root, cache_root, models_root, ffmpeg_dir):
+        folder.mkdir(parents=True, exist_ok=True)
+    data = {
+        "schema_version": 1,
+        "ui": {"skin": "ark"},
+        "storage": {
+            "db_path": str(tmp_path / "wb-ui-e2e.db"),
+            "key_path": str(tmp_path / "wb-ui-e2e.key"),
+            "media_root": str(media_root),
+            "cache_root": str(cache_root),
+            "models_root": models_root_expr or str(models_root),
+            "ffmpeg_dir": ffmpeg_dir_expr or str(ffmpeg_dir),
+        },
+    }
+    target = tmp_path / "workbench.json"
+    target.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return target
 
 

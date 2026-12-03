@@ -18,13 +18,14 @@
 
 ## 隔离
 
-- 配置复制到 Temp，只把 `storage.db_path` / `storage.key_path` 改到 Temp；
+- 配置在 Temp 写一份 `workbench.json`（schema_version=1），`storage` 各路径全部落在 Temp；
   **`APPDATA` / `LOCALAPPDATA` 一律不动**（AGENTS.md 第四节：动了 pythonnet 起不来）。
 - 每个用例结束 `close()` 真 service。
 """
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -85,24 +86,31 @@ BRIDGE_JS = """
 
 
 def _temp_config(tmp_path: Path) -> Path:
-    """复制仓库配置到 Temp，只把 db / key 指到 Temp。
+    """写一份最小可用的 workbench.json（单文件真源，schema_version=1）。
 
-    不用最小配置：真实配置里的 provider / apiKey 与判据无关，但「用户实际那份配置
-    被改了吗」这类断言只有拿真配置才成立。
+    样式判据只依赖服务自己的默认值与数据库，不依赖机器上那份真实配置；
+    路径全部落在 tmp_path 内，用户目录一个字节都不碰。
     """
-    src = ROOT / "config.yaml"
-    text = src.read_text(encoding="utf-8")
-    lines = []
-    for line in text.splitlines():
-        stripped = line.strip()
-        if stripped.startswith("db_path:"):
-            lines.append('  db_path: "%s"' % (tmp_path / "wb-styles.db").as_posix())
-        elif stripped.startswith("key_path:"):
-            lines.append('  key_path: "%s"' % (tmp_path / "wb-styles.key").as_posix())
-        else:
-            lines.append(line)
-    target = tmp_path / "config.yaml"
-    target.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    media_root = tmp_path / "media"
+    cache_root = tmp_path / "cache"
+    models_root = tmp_path / "models"
+    ffmpeg_dir = tmp_path / "tools"
+    for folder in (media_root, cache_root, models_root, ffmpeg_dir):
+        folder.mkdir(parents=True, exist_ok=True)
+    data = {
+        "schema_version": 1,
+        "ui": {"skin": "ark"},
+        "storage": {
+            "db_path": str(tmp_path / "wb-styles.db"),
+            "key_path": str(tmp_path / "wb-styles.key"),
+            "media_root": str(media_root),
+            "cache_root": str(cache_root),
+            "models_root": str(models_root),
+            "ffmpeg_dir": str(ffmpeg_dir),
+        },
+    }
+    target = tmp_path / "workbench.json"
+    target.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return target
 
 

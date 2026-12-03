@@ -149,9 +149,23 @@ def test_version_row_exposes_usage():
 
 @pytest.fixture()
 def service(tmp_path):
-    cfg = tmp_path / "config.yaml"
+    """单文件 workbench.json（D2.1）：库落 tmp_path/wb.db，不再造旧 config.yaml。"""
+    data = tmp_path / "data"
+    data.mkdir()
+    cfg = tmp_path / "workbench.json"
     cfg.write_text(
-        "storage:\n  db_path: " + str(tmp_path / "wb.db").replace("\\", "/") + "\n",
+        json.dumps(
+            {
+                "schema_version": 1,
+                "storage": {
+                    "db_path": str(data / "wb.db"),
+                    "key_path": str(data / "key.bin"),
+                },
+            },
+            ensure_ascii=False,
+            indent=2,
+        )
+        + "\n",
         encoding="utf-8",
     )
     svc = WorkbenchService(config_path=cfg)

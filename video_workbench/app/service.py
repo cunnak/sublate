@@ -1115,11 +1115,12 @@ class WorkbenchService:
         self.logger = log_mod.get_logger("service")
         self.logger.info("配置 %s / 数据库 %s", self.cfg.source_path or "(默认)", self.cfg.db_path)
         # 搬家发生过就要在日志里留一句：用户第一次启动会发现「生效的配置不是我打开过
-        # 的那份文件」，没有这行日志就只能靠猜。只报路径与「没改值」这件事，不打印任何
-        # 配置内容 —— 这一份里可能有密钥。
+        # 的那份文件」，没有这行日志就只能靠猜。只报路径与「仅 storage 三路径重定、
+        # 其余值未改」这件事，不打印任何配置内容 —— 这一份里可能有密钥。
         if getattr(self.cfg, "migrated_from", None):
             self.logger.info(
-                "首次启动：配置已从旧家 %s 搬到新家 %s（逐字段原样搬运，没有改任何值）；"
+                "首次启动：配置已从旧家 %s 搬到新家 %s"
+                "（逐字段原样搬运；仅 storage 的库/密钥/缓存路径按新家位置重定，其余值未改）；"
                 "旧家是 bili-scribe 的文件，此后只读、不再被写入",
                 self.cfg.migrated_from,
                 self.cfg.source_path,

@@ -16,7 +16,7 @@ if (!pipeName) {
 
 const pipePath = pipeName.startsWith("\\\\") ? pipeName : "\\\\.\\pipe\\" + pipeName;
 const mediaRoot = process.env.WB_STUB_MEDIA_ROOT || path.resolve(process.cwd(), ".smoke");
-const configPath = process.env.WB_STUB_CONFIG_PATH || path.join(mediaRoot, "config.yaml");
+const configPath = process.env.WB_STUB_CONFIG_PATH || path.join(mediaRoot, "workbench.json");
 const startedAt = Date.now();
 
 function frame(obj) {

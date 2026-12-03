@@ -1,374 +1,237 @@
-"""config.yaml + workbench.json 这一对的**形状契约**（方案书 6.6 / 偏差记录）。
+"""单文件 workbench.json 的形状与脱敏契约（D2.1：Q2=A 单文件）。
 
-## task-23 搬家之后：这份文件还钉什么，为什么还钉
+旧双文件时代的契约（yaml 只含 bili-scribe 认识的键 / 扩展进 sidecar / 老形状就地重写）
+已随 D2.1 退场。本文件钉的是新契约：
 
-原来这条边界是「共享边界」：``config.yaml`` 两边共用，bili-scribe 的 ``AppConfig.load``
-遇到不认识的键**直接报错**，所以 WB 把 ``ui.onboarded``、``llm.tasks`` 写进去就等于
-让用户打开 bili-scribe 时看到 ``ValueError: LlmConfig 存在未知配置项：tasks``。
-
-搬家（``DEFAULT_HOME`` 从 ``~/.bili-scribe`` 换成 ``~/.video-workbench``）之后，
-**「共用同一个文件」这个前提没了**：默认情况下各读各的，WB 写脏也不会打到对方。
-但形状契约**一条都不删**，因为 vendor 选的是「只搬家、不改存储格式」
-（``video_workbench/config.py`` 搬家后的注释给了两条还站得住的理由）：
-
-1. yaml 的形状继续由 bili-scribe 自己的 ``render_config_yaml`` 生成——省得两份模板各说一套；
-2. 这份文件仍然**被 bili-scribe 读得动**（实测），搬家后不依赖它，但也没必要主动
-   把它变成一个读不了的形状。
-
-于是本文件与 ``tests/wb/test_config_home_split.py`` 的分工是：
-
-- 本文件：一份**指定路径**的 yaml + sidecar 的形状（写出保守、读入合并、老形状就地重写）；
-- ``test_config_home_split.py``：**默认家在哪、迁移读谁写谁、旧家零写入、库仍共用**。
-
-三条契约的前后口径（逐条，写给下一个读的人）：
-
-- 契约 1 ``test_save_keeps_yaml_bili_only``：原来钉「不能出现 bili 不认识的键，因为
-  bili 会读这份文件并报错」；现在钉的是同样的形状，理由换成「形状由它说了算 +
-  搬家换来的自由是目录自由、不是随便写」。断言一个字没放宽。
-- 契约 2 ``test_yaml_wins_for_shared_keys`` / ``test_save_puts_extensions_in_sidecar``：
-  原来「共享键以 yaml 为准」的前提是两边都会改同一份文件；搬家后只剩 WB 自己改，
-  但**用户仍会手改 yaml**，所以「手改的共享键必须生效」这条照旧成立，保留。
-- 契约 3（``5cc6abf`` 翻正）：「load 一次就把老形状就地重写成新形状」这条**已经不成立**，
-  而且不是回归——撤掉自愈写盘是有意的：只读的诊断口不许重写用户配置。现在的口径是
-  ``test_legacy_yaml_is_read_but_never_rewritten``：脏值照样读得到，文件一个字节都不动，
-  扩展键的清理归 bili-scribe 自己（它读到脏键照样 ``ValueError``）。
-  「搬家」（旧家→新家）那条仍要求旧家零写入、新家落 sidecar，见 ``test_config_home_split.py``
-  与本文件的 ``test_migration_keeps_providers``；两者都不许被当成「load 可以随便写盘」放宽。
+1. 唯一落盘文件是 workbench.json：save() 不生成 config.yaml / .bak / .tmp。
+2. 配置层彻底脱离 bili_scribe.config：源码不 import bili_scribe，工作台独有段
+   （desktop / app / legacy_import / clip 等）在同一个 JSON 里独立演化。
+3. 顶层 schema_version 恒为 1（写盘归一）。
+4. desktop.skin 直接持久化四肤值，不再投影成 ark/exhibition。
+5. public_view() 脱敏：llm.api_key 整个移除，providers[*].api_key 清空但保留 key_tail。
 """
 
 from __future__ import annotations
 
+import ast
 import json
 from pathlib import Path
 
-import pytest
-import yaml
-
-from video_workbench.config import WorkbenchConfig, ext_path, read_ext
-
-BILI_SECTIONS = {"server", "llm", "collect", "publish", "storage", "ui"}
-BILI_LLM_KEYS = {
-    "base_url",
-    "api_key",
-    "model",
-    "temperature",
-    "max_tokens",
-    "max_input_chars",
-    "chunk_size",
-    "chunk_overlap",
-    "thinking",
-    "timeout_seconds",
-    "proxy",
-    "role",
-}
+from video_workbench import config as wb_config
+from video_workbench.config import SKIN_KEYS, WorkbenchConfig, migrate_config
 
 
-def _cfg(tmp_path: Path, **kw) -> WorkbenchConfig:
-    cfg = WorkbenchConfig(**(kw or {}))
-    cfg.storage.db_path = str(tmp_path / "wb.db")
-    cfg.storage.media_root = str(tmp_path / "media")
-    cfg.storage.cache_root = str(tmp_path / "cache")
-    cfg.storage.models_root = str(tmp_path / "models")
-    cfg.ui.rail_collapsed = True
-    cfg.ui.onboarded = True
-    cfg.download.quality = "720p"
-    cfg.transcribe.model = "small"
-    cfg.llm.tasks.summary = "kimi/moonshot-v1-8k"
-    return cfg
+def _write_json(path: Path, payload: dict) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return path
 
 
-def test_save_keeps_yaml_bili_only(tmp_path):
-    """写盘的 yaml 里不能出现任何 bili-scribe 不认识的键。"""
-    target = tmp_path / "config.yaml"
-    cfg = _cfg(tmp_path)
-    cfg.save(target)
-
-    raw = yaml.safe_load(target.read_text(encoding="utf-8"))
-    assert set(raw) == BILI_SECTIONS, f"多出来的段：{sorted(set(raw) - BILI_SECTIONS)}"
-    assert set(raw["llm"]) == BILI_LLM_KEYS, "llm 段冒出扩展键"
-    assert set(raw["ui"]) == {"skin"}, "ui 段冒出扩展键"
-    assert set(raw["storage"]) == {"db_path", "key_path"}, "storage 段冒出扩展键"
+def _payload(path: Path) -> dict:
+    return json.loads(path.read_text(encoding="utf-8"))
 
 
-def test_save_puts_extensions_in_sidecar(tmp_path):
-    """扩展配置一条不落地进 sidecar —— 否则「保存了重启就没了」。"""
-    target = tmp_path / "config.yaml"
-    cfg = _cfg(tmp_path)
-    cfg.save(target)
-
-    ext = read_ext(target)
-    assert ext["ui"]["rail_collapsed"] is True
-    assert ext["ui"]["onboarded"] is True
-    assert ext["download"]["quality"] == "720p"
-    assert ext["transcribe"]["model"] == "small"
-    assert ext["llm"]["tasks"]["summary"] == "kimi/moonshot-v1-8k"
-    assert ext["llm"]["providers"], "服务商列表必须落盘"
+def _names(folder: Path) -> list[str]:
+    return sorted(p.name for p in folder.iterdir())
 
 
-def test_bili_scribe_can_load_shared_file(tmp_path):
-    """真正的验收断言：bili-scribe 自己的加载器能读这个文件。"""
-    bc = __import__("bili_scribe.config", fromlist=["AppConfig"])
-
-    target = tmp_path / "config.yaml"
-    _cfg(tmp_path).save(target)
-
-    theirs = bc.AppConfig.load(target)  # 有扩展键的话这里就 ValueError
-    assert theirs.ui.skin in {"ark", "exhibition"}
+# ---------------------------------------------------------------- 1. 单文件落盘
 
 
-def test_round_trip(tmp_path):
-    """存了再读，扩展配置一个都不能少。"""
-    target = tmp_path / "config.yaml"
-    before = _cfg(tmp_path)
-    before.save(target)
+def test_save_writes_only_workbench_json_and_never_a_yaml_or_backup(tmp_path: Path) -> None:
+    """save() 只原子写 workbench.json：目录里不许出现 config.yaml / .bak / .tmp。"""
+    folder = tmp_path / "profile"
+    folder.mkdir()
+    path = folder / "workbench.json"
+    cfg = WorkbenchConfig.load(str(path))
+    cfg.apply({"ui": {"skin": "system"}})
 
-    after = WorkbenchConfig.load(target)
-    assert after.ui.rail_collapsed is True
-    assert after.ui.onboarded is True
-    assert after.download.quality == "720p"
-    assert after.transcribe.model == "small"
-    assert after.llm.tasks.summary == "kimi/moonshot-v1-8k"
-    assert [p.id for p in after.llm.providers] == [p.id for p in before.llm.providers]
+    info = cfg.save()
+
+    assert Path(info["path"]) == path
+    assert info["ext"] is None
+    assert info["backup"] is None
+    assert info["schema_version"] == 1
+    assert _names(folder) == ["workbench.json"]
+    assert not (folder / "config.yaml").exists()
+    assert not list(folder.glob("*.yaml"))
+    assert not list(folder.glob("*.yml"))
+    assert not list(folder.glob("*.bak"))
+    assert not list(folder.glob("*.tmp"))
+
+    # 连续保存也不生成备份/临时残留。
+    cfg.save()
+    cfg.save()
+    assert _names(folder) == ["workbench.json"]
 
 
-def test_yaml_wins_for_shared_keys(tmp_path):
-    """用户手改 yaml 的共享键要生效（bili-scribe 那边也会改同一个文件）。"""
-    target = tmp_path / "config.yaml"
-    cfg = _cfg(tmp_path)
-    cfg.save(target)
-
-    raw = yaml.safe_load(target.read_text(encoding="utf-8"))
-    raw["llm"]["temperature"] = 0.9
-    target.write_text(yaml.safe_dump(raw, allow_unicode=True), encoding="utf-8")
-
-    assert WorkbenchConfig.load(target).llm.temperature == 0.9
+# ---------------------------------------------------------------- 2. 脱离 bili_scribe.config
 
 
-def test_legacy_yaml_is_read_but_never_rewritten(tmp_path):
-    """老文件（扩展键写在 yaml 里）：值读得到，但 `load()` 一个字节都不改它。
-
-    以前为什么绿：`load()` 带「自愈写盘」——读到扩展键就顺手把整份 yaml 重写成新形状
-    并落 sidecar，所以旧断言能写 `set(raw) == BILI_SECTIONS`，还能写「bili-scribe 又读得动了」。
-    现在绿在哪（`5cc6abf` 的契约变更，不是回归）：只读诊断口不许重写用户配置。这份文件
-    按现在的形状钉四件事，一条都不许退回去：
-    1. 脏值照样读得到（`ui.onboarded` / `ui.rail_collapsed` / `download.quality` / `llm.tasks`），
-       并且被登记进 `cfg.foreign_keys`——搬家提示文案与 `test_config_migration_notice` 都吃这份清单；
-    2. 被读的那份文件字节前后一致（原始字节比原始字节，不许拿 `git cat-file -s` 那种
-       已归一化的数当指纹）；
-    3. 不顺手造 sidecar、不造 `.bak`（读就是读，目录里只剩它自己）；
-    4. bili-scribe 读它**照样报错**——扩展键的清理责任在 bili 那一侧，WB 不替它改文件。
-       「WB 自己写出的文件 bili 读得动」由 `test_bili_scribe_can_load_shared_file` 钉，
-       两件事别混成一条。
-    """
-    bc = __import__("bili_scribe.config", fromlist=["AppConfig"])
-
-    target = tmp_path / "config.yaml"
-    target.write_text(
-        "\n".join(
-            [
-                "ui:",
-                "  skin: ark",
-                "  rail_collapsed: true",
-                "  onboarded: true",
-                "llm:",
-                "  model: deepseek-chat",
-                "  tasks:",
-                "    summary: ''",
-                "download:",
-                "  quality: 720p",
-                "storage:",
-                f"  db_path: '{tmp_path.as_posix()}/wb.db'",
-                f"  media_root: '{tmp_path.as_posix()}/media'",
-                "",
-            ]
-        ),
-        encoding="utf-8",
+def test_config_module_does_not_import_bili_scribe() -> None:
+    """配置层是自持的 WorkbenchConfig，不再 import bili_scribe.config 的任何东西。"""
+    source = Path(wb_config.__file__).read_text(encoding="utf-8")
+    tree = ast.parse(source)
+    imported: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            imported.update(alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            imported.add(node.module)
+    offenders = sorted(
+        name for name in imported if name == "bili_scribe" or name.startswith("bili_scribe.")
     )
-    before = target.read_bytes()
+    assert offenders == [], f"配置层仍在 import {offenders}"
 
-    cfg = WorkbenchConfig.load(target)
+    # 旧投影函数必须已经退场；留着它们就说明还有第二份形状真源。
+    assert not hasattr(wb_config, "to_bili_config")
+    assert not hasattr(wb_config, "project_desktop_skin")
 
-    # 1) 值读得到，不许因为「不认识的键」就丢
-    assert cfg.ui.rail_collapsed is True
-    assert cfg.ui.onboarded is True
-    assert cfg.download.quality == "720p"
-    assert cfg.llm.model == "deepseek-chat"
-    assert cfg.llm.tasks.summary == ""
-    assert set(cfg.foreign_keys) == {
-        "ui.rail_collapsed",
-        "ui.onboarded",
-        "llm.tasks",
-        "download",
-        "storage.media_root",
-    }, f"扩展键清单变了，搬家提示的文案要跟着重评：{cfg.foreign_keys}"
-    assert cfg.foreign_keys == sorted(cfg.foreign_keys), "清单顺序应当稳定（sorted）"
 
-    # 2) 文件一个字节都没动
-    assert target.read_bytes() == before, "load() 又开始的自愈写盘：只读诊断口不许改用户配置"
-
-    # 3) 读不产生副作用：没有 sidecar、没有 .bak，目录里只有它自己
-    assert ext_path(target).exists() is False, "load() 不许顺手造 sidecar"
-    assert sorted(p.name for p in tmp_path.iterdir()) == ["config.yaml"], "读盘不该留下任何文件"
-
-    # 4) 脏键仍然烫到 bili——清理归它自己，WB 不替它改
-    with pytest.raises(ValueError) as exc:
-        bc.AppConfig.load(target)
-    assert "未知配置项" in str(exc.value), (
-        f"bili 的报错形状变了，先看是不是换了校验方式：{exc.value}"
+def test_workbench_only_sections_round_trip_in_one_json(tmp_path: Path) -> None:
+    """desktop / app / legacy_import / clip 等 bili-scribe 不认识的段，单文件里独立演化。"""
+    path = _write_json(
+        tmp_path / "sections" / "workbench.json",
+        {
+            "schema_version": 1,
+            "desktop": {"skin": "studio", "mica_enabled": False, "sound_mode": "muted"},
+            "app": {"language": "en-US", "active_task_mode": "custom"},
+            "legacy_import": {
+                "completed": True,
+                "imported_at": "2026-01-02T03:04:05",
+                "source_dir": "C:/old/.bili-scribe",
+            },
+            "clip": {"highlight_min_seconds": 20, "candidate_count": 8},
+            "collect": {"frames": {"enabled": False, "max_frames": 6}},
+        },
     )
 
+    cfg = WorkbenchConfig.load(str(path))
+    assert cfg.desktop.skin == "studio"
+    assert cfg.desktop.mica_enabled is False
+    assert cfg.desktop.sound_mode == "muted"
+    assert cfg.app.language == "en-US"
+    assert cfg.app.active_task_mode == "custom"
+    assert cfg.legacy_import.completed is True
+    assert cfg.legacy_import.source_dir == "C:/old/.bili-scribe"
+    assert cfg.clip.highlight_min_seconds == 20
+    assert cfg.collect.frames.enabled is False
 
-def test_migration_keeps_providers(tmp_path, monkeypatch):
-    """真搬家那趟必须把服务商落到新家 sidecar，且旧家一个字节都不写。
+    cfg.save()
+    saved = _payload(path)
+    assert saved["desktop"]["skin"] == "studio"
+    assert saved["app"]["language"] == "en-US"
+    assert saved["legacy_import"]["completed"] is True
+    assert saved["clip"]["highlight_min_seconds"] == 20
 
-    以前为什么红：夹具传了**显式路径**（`load(target)`）。`WorkbenchConfig.load(path)` 按设计
-    绝不触发搬家（`config.py` 里的条件是 `path is None`，注释逐字「指到哪读到哪是用户的意图」），
-    所以 sidecar 永远不落，读它就 `FileNotFoundError`。这是夹具错，不是产品错。
-    现在绿在哪：改走真搬家分支——新家不存在 + 旧家有文件，调 `load()` 不带路径。
-    家目录常量是 **import 期**用 `Path.home()` 算的，改 `HOME`/`USERPROFILE` 对已经 import 的
-    常量无效，所以直接 monkeypatch 模块属性（`WorkbenchConfig.load` 在调用时现取这些名字，
-    patch 有效；别的测试也不看常量本身，只看函数行为）。
-    这条同时钉住旧契约里仍然成立的两半：搬家不许把服务商弄空、旧家零写入。
-    """
-    import video_workbench.config as cfg_mod
+    reloaded = WorkbenchConfig.load(str(path))
+    assert reloaded.desktop.skin == "studio"
+    assert reloaded.legacy_import.imported_at == "2026-01-02T03:04:05"
 
-    home = tmp_path / "home"
-    new_home = home / ".video-workbench"
-    old_home = home / ".bili-scribe"
-    old_home.mkdir(parents=True)
-    legacy_yaml = old_home / "config.yaml"
-    legacy_yaml.write_text(
-        "\n".join(
-            [
-                "llm:",
-                "  base_url: 'https://api.deepseek.com/v1'",
-                "  api_key: 'sk-legacy'",
-                "  model: deepseek-chat",
-                "storage:",
-                f"  db_path: '{(old_home / 'bs.db').as_posix()}'",
-                f"  media_root: '{(old_home / 'media').as_posix()}'",
-                "",
-            ]
-        ),
-        encoding="utf-8",
+
+# ---------------------------------------------------------------- 3. desktop.skin 四值
+
+
+def test_desktop_skin_persists_all_four_values_without_projection(tmp_path: Path) -> None:
+    """desktop.skin 直接持久化 studio / ark / exhibition / system，不做兼容投影。"""
+    path = tmp_path / "skins" / "workbench.json"
+    cfg = WorkbenchConfig.load(str(path))
+    assert SKIN_KEYS == ("studio", "ark", "exhibition", "system")
+
+    for skin in SKIN_KEYS:
+        result = cfg.apply_desktop_prefs({"skin": skin})
+        assert result["skin"] == skin
+        cfg.save()
+
+        payload = _payload(path)
+        assert payload["desktop"]["skin"] == skin
+        assert payload["schema_version"] == 1
+        # ui.skin 不被 desktop.skin 带着走：两者独立。
+        assert payload["ui"]["skin"] == "ark"
+
+        reloaded = WorkbenchConfig.load(str(path))
+        assert reloaded.desktop.skin == skin
+        assert reloaded.ui.skin == "ark"
+
+
+# ---------------------------------------------------------------- 4. schema_version
+
+
+def test_top_level_schema_version_is_one_after_every_save(tmp_path: Path) -> None:
+    """顶层 schema_version 写盘恒为 1；旧文件里的别的版本会被归一。"""
+    path = _write_json(
+        tmp_path / "schema" / "workbench.json",
+        {"schema_version": 42, "llm": {"model": "schema-model"}},
     )
-    legacy_before = legacy_yaml.read_bytes()
+    cfg = WorkbenchConfig.load(str(path))
+    assert cfg.llm.model == "schema-model"
 
-    monkeypatch.setattr(cfg_mod, "DEFAULT_HOME", new_home)
-    monkeypatch.setattr(cfg_mod, "DEFAULT_CONFIG_PATH", new_home / "config.yaml")
-    monkeypatch.setattr(cfg_mod, "LEGACY_HOME", old_home)
-    monkeypatch.setattr(cfg_mod, "LEGACY_CONFIG_PATH", legacy_yaml)
+    info = cfg.save()
+    assert info["schema_version"] == 1
+    assert _payload(path)["schema_version"] == 1
 
-    cfg = WorkbenchConfig.load()
+    again = WorkbenchConfig.load(str(path))
+    assert again.save()["schema_version"] == 1
+    assert _payload(path)["schema_version"] == 1
 
-    assert cfg.migrated_from is not None, "这条测的就是真搬家分支，migrated_from 必须指回旧家"
-    assert Path(cfg.migrated_from) == legacy_yaml, f"搬家的来源不对：{cfg.migrated_from}"
+    # migrate_config 幂等：同一份旧形状连跑两次结果完全一致。
+    raw = {"schema_version": 42, "llm": {"model": "m"}, "providers": [{"id": "p"}]}
+    once = migrate_config(raw)
+    twice = migrate_config(once)
+    assert once == twice
+    assert once["schema_version"] == 1
 
-    sidecar = ext_path(new_home / "config.yaml")
-    assert sidecar.exists(), "搬家必须把扩展段落到新家 sidecar，不能只搬 yaml"
-    ext = json.loads(sidecar.read_text(encoding="utf-8"))
-    assert ext["llm"]["providers"], "搬家把服务商列表写空了（sync_providers 得在写 sidecar 之前）"
-    assert ext["llm"]["providers"][0]["base_url"] == "https://api.deepseek.com/v1"
-    assert ext["llm"]["providers"][0]["api_key"] == "sk-legacy"
 
-    # 旧家是 bili-scribe 的文件：读可以，写不行，连 .bak 都不许留
-    assert legacy_yaml.read_bytes() == legacy_before, "搬家不许写旧家一个字节"
-    assert sorted(p.name for p in old_home.iterdir()) == ["config.yaml"], (
-        "旧家不许多出 .bak/sidecar"
+# ---------------------------------------------------------------- 5. public_view 脱敏
+
+
+def test_public_view_masks_llm_keys_and_keeps_only_the_tail(tmp_path: Path) -> None:
+    """public_view 不泄露任何完整密钥；providers 只留尾 4 位供界面显示。"""
+    path = _write_json(
+        tmp_path / "secret" / "workbench.json",
+        {
+            "schema_version": 1,
+            "llm": {
+                "base_url": "https://api.example/v1",
+                "api_key": "sk-live-SECRET-2E55",
+                "model": "main-model",
+                "active_provider": "p1",
+                "providers": [
+                    {
+                        "id": "p1",
+                        "name": "Provider One",
+                        "base_url": "https://p1.example/v1",
+                        "api_key": "sk-provider-ABCD",
+                        "models": ["main-model"],
+                    },
+                    {
+                        "id": "p2",
+                        "name": "Provider Two",
+                        "base_url": "https://p2.example/v1",
+                        "api_key": "sk-1234",
+                        "models": ["other-model"],
+                    },
+                ],
+            },
+        },
     )
+    cfg = WorkbenchConfig.load(str(path))
 
+    public = cfg.public_view()
 
-def test_sidecar_survives_missing(tmp_path):
-    """sidecar 被别人删了也不能拦启动：退回单服务商默认。"""
-    target = tmp_path / "config.yaml"
-    _cfg(tmp_path).save(target)
-    ext_path(target).unlink()
+    assert "api_key" not in public["llm"]
+    providers = public["llm"]["providers"]
+    assert [p["api_key"] for p in providers] == ["", ""]
+    assert [p["key_tail"] for p in providers] == ["ABCD", "1234"]
+    dumped = json.dumps(public, ensure_ascii=False)
+    assert "sk-live-SECRET-2E55" not in dumped
+    assert "sk-provider-ABCD" not in dumped
+    assert "sk-1234" not in dumped
+    assert public["llm"]["configured"] is True
 
-    cfg = WorkbenchConfig.load(target)
-    assert cfg.llm.providers, "没有 sidecar 时应该由扁平字段合成一张卡"
-
-
-def test_provider_execution_profile_round_trips_through_sidecar(tmp_path):
-    """0.4.0 的执行档位只活在 sidecar：yaml 仍是 bili-scribe 的形状，读回来一个不丢。
-
-    这些键（profile / thinking_protocol / concurrency / 批量尺寸 / json_mode /
-    local_gpu）是 WB 自己的执行语义，bili-scribe 的 LlmConfig 一个都不认识，
-    落进 config.yaml 就是给它喂「未知配置项」。所以口径有两条，缺一不可：
-    yaml 侧形状一个字节都不放宽；sidecar 侧必须原样往返（否则「保存了重启就没了」）。
-    """
-    from video_workbench.config import LlmProviderConfig
-
-    target = tmp_path / "config.yaml"
-    cfg = _cfg(tmp_path)
-    cfg.llm.providers = [
-        LlmProviderConfig(
-            id="p1",
-            base_url="https://api.deepseek.com/v1",
-            api_key="sk-test",
-            models=["deepseek-chat"],
-            profile="local",
-            thinking_protocol="chat_template",
-            concurrency=12,
-            optimize_batch_size=40,
-            translate_batch_size=6,
-            json_mode=True,
-            local_gpu=True,
-        )
-    ]
-    cfg.llm.active_provider = "p1"
-    cfg.llm.tasks.split = "p1/split-fast"
-    cfg.subtitle.auto_glossary = False
-    cfg.subtitle.cache_enabled = False
-    cfg.subtitle.cache_ttl_days = 30
-    cfg.subtitle.split_max_cjk = 18
-    cfg.subtitle.split_max_en = 12
-    cfg.subtitle.split_allow_no_words = True
-    cfg.save(target)
-
-    raw = yaml.safe_load(target.read_text(encoding="utf-8"))
-    assert set(raw["llm"]) == BILI_LLM_KEYS, "执行档位混进了 bili-scribe 会读的那份 yaml"
-    assert "subtitle" not in raw, "subtitle 段整段不该出现在 yaml 里"
-
-    ext = read_ext(target)
-    saved = ext["llm"]["providers"][0]
-    assert saved["profile"] == "local"
-    assert saved["thinking_protocol"] == "chat_template"
-    assert saved["concurrency"] == 12
-    assert saved["optimize_batch_size"] == 40
-    assert saved["translate_batch_size"] == 6
-    assert saved["json_mode"] is True
-    assert saved["local_gpu"] is True
-    assert ext["subtitle"]["cache_ttl_days"] == 30
-    assert ext["subtitle"]["split_allow_no_words"] is True
-    assert ext["llm"]["tasks"]["split"] == "p1/split-fast"
-
-    after = WorkbenchConfig.load(target)
-    p = after.llm.providers[0]
-    assert after.llm.tasks.split == "p1/split-fast"
-    assert (p.profile, p.thinking_protocol) == ("local", "chat_template")
-    assert (p.concurrency, p.optimize_batch_size, p.translate_batch_size) == (12, 40, 6)
-    assert p.json_mode is True
-    assert p.local_gpu is True
-    assert after.subtitle.auto_glossary is False
-    assert after.subtitle.cache_enabled is False
-    assert after.subtitle.cache_ttl_days == 30
-    assert (after.subtitle.split_max_cjk, after.subtitle.split_max_en) == (18, 12)
-    assert after.subtitle.split_allow_no_words is True
-
-
-def test_shared_yaml_contract_excludes_execution_profile_keys():
-    """契约锁：新执行档位永远不许登记进 yaml 的 llm 键表，thinking 也不许被顺手删。"""
-    execution_keys = {
-        "profile",
-        "thinking_protocol",
-        "concurrency",
-        "optimize_batch_size",
-        "translate_batch_size",
-        "json_mode",
-        "local_gpu",
-    }
-    assert execution_keys.isdisjoint(BILI_LLM_KEYS), (
-        f"这些键是 WB 执行语义，bili-scribe 不认识：{sorted(execution_keys & BILI_LLM_KEYS)}"
-    )
-    assert "thinking" in BILI_LLM_KEYS, "llm.thinking 是 bili-scribe 自己的键，别当成新键删掉"
-    assert BILI_SECTIONS == {"server", "llm", "collect", "publish", "storage", "ui"}
+    # public_view 只做视图，不改内存里的真值；设置页仍拿得到完整密钥。
+    # load() 的 sync_providers() 会把 active_provider 的 key 同步到 llm.api_key。
+    assert cfg.llm.api_key == "sk-provider-ABCD"
+    settings = cfg.settings_view()
+    assert settings["llm"]["api_key"] == "sk-provider-ABCD"
+    assert settings["llm"]["providers"][0]["api_key"] == "sk-provider-ABCD"

@@ -38,27 +38,24 @@ WEB_DIR = ROOT / "video_workbench" / "web"
 SKINS = ("ark", "exhibition")
 
 
-def _temp_config(tmp_path: Path) -> tuple[Path, Path]:
-    """复制仓库 config.yaml 到 Temp，改 db/key；返回 (yaml, sidecar)。"""
-    src = ROOT / "config.yaml"
-    text = src.read_text(encoding="utf-8")
-    lines: list[str] = []
-    for line in text.splitlines():
-        stripped = line.strip()
-        if stripped.startswith("db_path:"):
-            lines.append('  db_path: "%s"' % (tmp_path / "wb-subai.db").as_posix())
-        elif stripped.startswith("key_path:"):
-            lines.append('  key_path: "%s"' % (tmp_path / "wb-subai.key").as_posix())
-        else:
-            lines.append(line)
-    yaml_path = tmp_path / "config.yaml"
-    yaml_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+def _temp_config(tmp_path: Path) -> Path:
+    """写一份完整的 workbench.json（单文件真源，schema_version=1）。
 
+    路径全部落在 tmp_path 内；不再生成 / 依赖仓库根那份机器相关的 config.yaml。
+    """
+    media_root = tmp_path / "media"
+    cache_root = tmp_path / "cache"
+    models_root = tmp_path / "models"
+    ffmpeg_dir = tmp_path / "bin"
+    for folder in (media_root, cache_root, models_root, ffmpeg_dir):
+        folder.mkdir(parents=True, exist_ok=True)
     base = WorkbenchConfig()
-    base.storage.media_root = str(tmp_path / "media")
-    base.storage.cache_root = str(tmp_path / "cache")
-    base.storage.models_root = str(tmp_path / "models")
-    base.storage.ffmpeg_dir = str(tmp_path / "bin")
+    base.storage.db_path = str(tmp_path / "wb-subai.db")
+    base.storage.key_path = str(tmp_path / "wb-subai.key")
+    base.storage.media_root = str(media_root)
+    base.storage.cache_root = str(cache_root)
+    base.storage.models_root = str(models_root)
+    base.storage.ffmpeg_dir = str(ffmpeg_dir)
     base.storage.export_dir = ""
     base.llm.providers = [
         LlmProviderConfig(
@@ -75,12 +72,15 @@ def _temp_config(tmp_path: Path) -> tuple[Path, Path]:
     base.llm.base_url = "http://127.0.0.1:3425/v1"
     base.llm.api_key = "magpie"
     base.llm.model = "deepseek-chat"
-    sidecar = tmp_path / "workbench.json"
-    sidecar.write_text(
-        json.dumps(dataclasses.asdict(base), ensure_ascii=False, indent=2),
+    target = tmp_path / "workbench.json"
+    data = dataclasses.asdict(base)
+    data.pop("source_path", None)
+    payload = {"schema_version": 1, **data}
+    target.write_text(
+        json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
         encoding="utf-8",
     )
-    return yaml_path, sidecar
+    return target
 
 
 BRIDGE_JS = """
@@ -244,9 +244,9 @@ class _World:
     """真 service 的薄壳：记录页面发来的方法/参数，再交给真 dispatch。"""
 
     def __init__(self, tmp_path: Path, stub: _StubClient | None = None) -> None:
-        yaml_path, _sidecar = _temp_config(tmp_path)
+        cfg_path = _temp_config(tmp_path)
         self.tmp_path = tmp_path
-        self.svc = WorkbenchService(config_path=str(yaml_path))
+        self.svc = WorkbenchService(config_path=str(cfg_path))
         self.stub = stub or _StubClient()
         self.calls: list[tuple[str, dict]] = []
         self.split_jobs: list[str] = []

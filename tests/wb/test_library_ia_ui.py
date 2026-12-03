@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import sqlite3
 from pathlib import Path
@@ -50,18 +51,23 @@ def _copy_real_db(dest: Path) -> bool:
 
 
 def _temp_config(tmp_path: Path) -> Path:
-    text = (ROOT / "config.yaml").read_text(encoding="utf-8")
-    lines = []
-    for line in text.splitlines():
-        stripped = line.strip()
-        if stripped.startswith("db_path:"):
-            lines.append('  db_path: "%s"' % (tmp_path / "wb-ui.db").as_posix())
-        elif stripped.startswith("key_path:"):
-            lines.append('  key_path: "%s"' % (tmp_path / "wb-ui.key").as_posix())
-        else:
-            lines.append(line)
-    target = tmp_path / "config.yaml"
-    target.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    """写一份最小可用的 workbench.json（单文件真源，schema_version=1）。
+
+    路径全部落在 tmp_path 内；不再依赖仓库根那份机器相关的 config.yaml。
+    """
+    storage = {
+        "db_path": str(tmp_path / "wb-ui.db"),
+        "key_path": str(tmp_path / "wb-ui.key"),
+        "media_root": str(tmp_path / "media"),
+        "cache_root": str(tmp_path / "cache"),
+        "models_root": str(tmp_path / "models"),
+        "ffmpeg_dir": str(tmp_path / "tools"),
+    }
+    for folder in ("media", "cache", "models", "tools"):
+        (tmp_path / folder).mkdir(parents=True, exist_ok=True)
+    data = {"schema_version": 1, "ui": {"skin": "ark"}, "storage": storage}
+    target = tmp_path / "workbench.json"
+    target.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return target
 
 

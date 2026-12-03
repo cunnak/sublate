@@ -48,3 +48,7 @@
 - 记忆系统归档**未成功**：`hindsight_ingest_document` 返回
   `POST https://api.hindsight.vectorize.io/v1/default/banks/coding-agent%3A%3A视频内容总结/memories -> 401 {"detail":"Authentication failed: API key required"}`；
   本会话亦无 `cg` 写入工具（`ops_discover_tools` 只选中 `ops_write_file`）。故本文件是唯一归档载体，**没有节点 id 可给**。
+
+## 后续变更（Phase 0 · S3）
+
+D5#4 要求配置/库/凭据唯一落盘 `~/.video-workbench/{workbench.json,wb.db,key.bin}`，因此搬家分支新增 storage 三路径重定：旧 YAML 里指向 `~/.bili-scribe` 的 `storage.db_path` / `storage.key_path` / `storage.cache_root` 在 `cfg.save()` 之前改到新家默认。原文那行日志承诺随之改为「仅 storage 路径重定，其余值未改」。

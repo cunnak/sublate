@@ -325,7 +325,7 @@ def test_local_profile_without_key_omits_authorization_and_lists_models() -> Non
 def test_from_config_local_task_provider_does_not_leak_active_cloud_key(tmp_path) -> None:
     from video_workbench.config import LlmProviderConfig, WorkbenchConfig
 
-    cfg = WorkbenchConfig.load(tmp_path / "nope.yaml")
+    cfg = WorkbenchConfig()
     cfg.llm.providers = [
         LlmProviderConfig(
             id="cloud",

@@ -456,23 +456,27 @@ SHAPE_PATCH = {
 
 
 def _write_cfg(home: Path, base_url: str) -> Path:
-    """Temp 里的一份 config.yaml（CRLF，同上一轮探针写法），db/key/cache 全落 Temp。"""
+    """Temp 里的一份 workbench.json（单文件 JSON，schema_version=1），db/key/cache 全落 Temp。"""
     cfg_dir = home / "cfg"
     cfg_dir.mkdir(parents=True, exist_ok=True)
-    text = (
-        "llm:\n"
-        '  api_key: "sk-SENTINEL-not-a-real-key"\n'
-        f'  base_url: "{base_url}"\n'
-        '  model: "workbuddy/deepseek-v4.1-flash"\n'
-        '  role: "renhua"\n'
-        "  max_tokens: 32768\n"
-        "storage:\n"
-        f'  db_path: "{(home / "wb.db").as_posix()}"\n'
-        f'  key_path: "{(home / "key.bin").as_posix()}"\n'
-        f'  cache_root: "{(home / "cache").as_posix()}"\n'
-    ).replace("\n", "\r\n")
-    (cfg_dir / "config.yaml").write_bytes(text.encode("utf-8"))
-    return cfg_dir / "config.yaml"
+    payload = {
+        "schema_version": 1,
+        "llm": {
+            "api_key": "sk-SENTINEL-not-a-real-key",  # allow-secret-fixture
+            "base_url": base_url,
+            "model": "workbuddy/deepseek-v4.1-flash",
+            "role": "renhua",
+            "max_tokens": 32768,
+        },
+        "storage": {
+            "db_path": (home / "wb.db").as_posix(),
+            "key_path": (home / "key.bin").as_posix(),
+            "cache_root": (home / "cache").as_posix(),
+        },
+    }
+    path = cfg_dir / "workbench.json"
+    path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return path
 
 
 def _seed_project(svc, title: str, home: Path) -> str:

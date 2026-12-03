@@ -380,7 +380,7 @@ def test_stale_tmp_dirs_are_swept_on_start(tmp_path):
     keep = cache / "keep.txt"
     keep.write_text("x", encoding="utf-8")
 
-    cfg_path = tmp_path / "config.yaml"
+    cfg_path = tmp_path / "workbench.json"
     cfg = WorkbenchConfig()
     cfg.storage.db_path = str(tmp_path / "db.sqlite")
     cfg.storage.cache_root = str(cache)

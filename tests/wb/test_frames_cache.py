@@ -198,7 +198,7 @@ def test_startup_sweep_uses_frames_days_and_leaves_fresh_caches(tmp_path: Path):
         set_age(item, 30)
     thumb = make_cache_tree(cache / "frames")
 
-    cfg_path = tmp_path / "config.yaml"
+    cfg_path = tmp_path / "workbench.json"
     cfg = WorkbenchConfig()
     cfg.storage.db_path = str(tmp_path / "db.sqlite")
     cfg.storage.cache_root = str(cache)
@@ -234,7 +234,7 @@ def test_startup_sweep_does_nothing_when_frames_days_is_zero(tmp_path: Path):
     for item in [old, *sorted(old.iterdir())]:
         set_age(item, 365)
 
-    cfg_path = tmp_path / "config.yaml"
+    cfg_path = tmp_path / "workbench.json"
     cfg = WorkbenchConfig()
     cfg.storage.db_path = str(tmp_path / "db.sqlite")
     cfg.storage.cache_root = str(cache)

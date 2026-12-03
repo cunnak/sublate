@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
+import json
 import time
 from pathlib import Path
 
 import pytest
-import yaml
 
 sync_api = pytest.importorskip(
     "playwright.sync_api",
@@ -18,7 +18,7 @@ from test_settings_role_warning_ui import browser as browser  # noqa: E402,F401
 from test_settings_role_warning_ui import web_base_url as web_base_url  # noqa: E402,F401
 
 from video_workbench.app.service import WorkbenchService  # noqa: E402
-from video_workbench.config import WorkbenchConfig, read_ext  # noqa: E402
+from video_workbench.config import WorkbenchConfig  # noqa: E402
 from video_workbench.infra.ffmpeg import MediaInfo  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -107,33 +107,30 @@ class _FakeProbeFFmpeg:
 
 
 def _temp_config(tmp_path: Path) -> Path:
-    src = ROOT / "config.yaml"
-    text = src.read_text(encoding="utf-8")
+    """写一份最小可用的 workbench.json（单文件真源，schema_version=1）。
+
+    路径全部落在 tmp_path 内；不再依赖仓库根那份机器相关的 config.yaml。
+    """
     media_root = tmp_path / "media"
     cache_root = tmp_path / "cache"
     models_root = tmp_path / "models"
     ffmpeg_dir = tmp_path / "tools"
-    for d in (media_root, cache_root, models_root, ffmpeg_dir):
-        d.mkdir(parents=True, exist_ok=True)
-    lines = []
-    for line in text.splitlines():
-        stripped = line.strip()
-        if stripped.startswith("db_path:"):
-            lines.append(f'  db_path: "{(tmp_path / "wb-ui-e2e.db").as_posix()}"')
-        elif stripped.startswith("key_path:"):
-            lines.append(f'  key_path: "{(tmp_path / "wb-ui-e2e.key").as_posix()}"')
-        elif stripped.startswith("media_root:"):
-            lines.append(f'  media_root: "{media_root.as_posix()}"')
-        elif stripped.startswith("cache_root:"):
-            lines.append(f'  cache_root: "{cache_root.as_posix()}"')
-        elif stripped.startswith("models_root:"):
-            lines.append(f'  models_root: "{models_root.as_posix()}"')
-        elif stripped.startswith("ffmpeg_dir:"):
-            lines.append(f'  ffmpeg_dir: "{ffmpeg_dir.as_posix()}"')
-        else:
-            lines.append(line)
-    target = tmp_path / "config.yaml"
-    target.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    for folder in (media_root, cache_root, models_root, ffmpeg_dir):
+        folder.mkdir(parents=True, exist_ok=True)
+    data = {
+        "schema_version": 1,
+        "ui": {"skin": "ark"},
+        "storage": {
+            "db_path": str(tmp_path / "wb-ui-e2e.db"),
+            "key_path": str(tmp_path / "wb-ui-e2e.key"),
+            "media_root": str(media_root),
+            "cache_root": str(cache_root),
+            "models_root": str(models_root),
+            "ffmpeg_dir": str(ffmpeg_dir),
+        },
+    }
+    target = tmp_path / "workbench.json"
+    target.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return target
 
 
@@ -407,10 +404,10 @@ def test_newtask_merge_auto_outdir_waiting_event_and_subtitle_concurrency(
         timeout=8000,
     )
 
-    ext_data = read_ext(cfg_path)
-    assert ext_data["subtitle"]["concurrency"] == 5
-    raw_yaml = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
-    assert "subtitle" not in raw_yaml
+    payload = json.loads(cfg_path.read_text(encoding="utf-8"))
+    assert payload["schema_version"] == 1
+    assert payload["subtitle"]["concurrency"] == 5
+    assert not (cfg_path.parent / "config.yaml").exists(), "单文件配置不许再生成 config.yaml"
     assert WorkbenchConfig.load(cfg_path).subtitle.concurrency == 5
 
     _assert_clean_and_snap(page, errors, shot_dir, f"settings-subtitle-conc-{skin}.png", skin=skin)

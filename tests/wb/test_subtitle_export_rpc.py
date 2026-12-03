@@ -11,12 +11,13 @@
 
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 
 import yaml
 
-from video_workbench.config import WorkbenchConfig, read_ext
+from video_workbench.config import WorkbenchConfig
 from video_workbench.core.subtitles import format_ass, normalize
 
 SEGS = [
@@ -375,15 +376,12 @@ def test_subtitle_reveal_export_allows_authorized_external_dir_while_fs_reveal_r
     assert bad_reveal["ok"] is False and bad_reveal["error"]["code"] == "VALIDATION"
 
 
-def test_export_dir_persists_in_sidecar_only_not_shared_yaml(service, cfg_path, tmp_path_factory):
+def test_export_dir_persists_in_workbench_json(service, cfg_path, tmp_path_factory):
     export_dir = tmp_path_factory.mktemp("persisted_export")
     rpc(service, "app.settings.put", {"values": {"storage": {"export_dir": str(export_dir)}}})
 
-    shared_yaml = yaml.safe_load(Path(cfg_path).read_text(encoding="utf-8"))
-    assert "export_dir" not in (shared_yaml.get("storage") or {})
-
-    saved_ext = read_ext(cfg_path)
-    assert saved_ext["storage"]["export_dir"] == str(export_dir)
+    saved = json.loads(Path(cfg_path).read_text(encoding="utf-8"))
+    assert saved["storage"]["export_dir"] == str(export_dir)
 
     reloaded = WorkbenchConfig.load(cfg_path)
     assert reloaded.storage.export_dir == str(export_dir)

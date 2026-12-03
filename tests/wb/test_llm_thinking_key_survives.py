@@ -30,9 +30,8 @@
   之前插一行 `{ path: "llm.thinking", label: "深度思考", type: "select", … }` →
   源码侧与页面侧**两条都红**（`exit=1 红了 2 条`）。
   副本目录先做**控制组**（原样不改）：0 红 —— 证明红来自这一行插入，不来自换了个目录。
-* **S-6 让保存吞掉键**：运行时插件替换 `video_workbench.config.render_yaml`，
-  把含 `thinking` 的行全部滤掉（`config.py:903` 是 `fh.write(render_yaml(self))`，
-  按模块全局名解析，所以替换名字就精确复现了「模板不认识这个键」）→
+* **S-6 让保存吞掉键**：运行时把 `LlmConfig` 的 `thinking` 字段从落盘载荷里滤掉
+  （单文件 save 走 `dataclasses.asdict`，少一列就少一行）→
   只红 1 条：`test_an_unrelated_save_carries_the_thinking_value_verbatim`。
 
 坏法与恢复都只在 `%TEMP%/parity-t25d/` 下我自己建的哨兵目录里做；
@@ -46,27 +45,39 @@ from __future__ import annotations
 import importlib
 import json
 import re
+from pathlib import Path
 
 import pytest
 from test_settings_role_warning_ui import WEB_DIR, require_expanded  # noqa: E402
 
 # fixture 与桥的搭法都从真后端那份复用；页面侧「读得到」的定义从 mock 那份复用。
-from test_summary_real_backend_ui import (  # noqa: F401
-    browser as browser,
-)
-from test_summary_real_backend_ui import (
-    real_page as real_page,
-)
-from test_summary_real_backend_ui import (
-    real_service as real_service,
-)
-from test_summary_real_backend_ui import (
-    web_base_url as web_base_url,
-)
+from test_summary_real_backend_ui import web_base_url as web_base_url  # noqa: F401, E402
+
+ROOT = Path(__file__).resolve().parents[2]
 
 NL = chr(10)
 THINKING_PATH = "llm.thinking"
 THINKING_LABEL = "深度思考"
+
+
+def _temp_config(tmp_path: Path) -> Path:
+    """把仓库 config.yaml 只读导入成 Temp 的**单文件 workbench.json**。
+
+    旧 YAML 只在这里充当只读导入源；所有存储路径改到 tmp，绝不碰真实家目录。
+    """
+    from video_workbench.config import WorkbenchConfig
+
+    seed = tmp_path / "import.yaml"
+    seed.write_text((ROOT / "config.yaml").read_text(encoding="utf-8"), encoding="utf-8")
+    cfg = WorkbenchConfig.load(seed)
+    cfg.storage.db_path = str(tmp_path / "wb-e2e.db")
+    cfg.storage.key_path = str(tmp_path / "wb-e2e.key")
+    cfg.storage.media_root = str(tmp_path / "media")
+    cfg.storage.cache_root = str(tmp_path / "cache")
+    cfg.storage.models_root = str(tmp_path / "models")
+    target = tmp_path / "workbench.json"
+    cfg.save(str(target))
+    return target
 
 
 def _settings_source() -> str:
@@ -118,7 +129,54 @@ def test_the_retired_thinking_control_is_not_in_the_field_table():
 # =============================================== 判据 6：真页面上那条 CSS 选择器
 
 
-def test_the_rendered_page_has_no_thinking_control(real_page):
+@pytest.fixture(scope="module")
+def browser():
+    """Playwright Chromium；沙箱起不来就明确 skip（不是通过，是没跑）。"""
+    try:
+        from playwright.sync_api import sync_playwright
+
+        pw = sync_playwright().start()
+    except Exception as exc:  # noqa: BLE001 - 起不来只该 skip，不该把整片用例染红
+        pytest.skip(
+            "本沙箱起不了 Playwright/Chromium（命名管道被限制），界面验收没跑："
+            f"{type(exc).__name__}: {str(exc)[:200]}"
+        )
+    launched = None
+    try:
+        try:
+            launched = pw.chromium.launch()
+        except Exception as exc:  # noqa: BLE001
+            pytest.skip(
+                "chromium 起不来，界面验收没跑（不是通过，是没跑）。"
+                f"原因：{type(exc).__name__}: {str(exc)[:200]}"
+            )
+        yield launched
+    finally:
+        if launched is not None:
+            launched.close()
+        pw.stop()
+
+
+@pytest.fixture()
+def settings_page(browser, web_base_url, tmp_path):
+    """真后端 + 单文件 workbench.json，页面已经走进 设置→模型。"""
+    from test_summary_real_backend_ui import _Service, _open_real
+
+    from video_workbench.app.service import WorkbenchService
+
+    cfg_path = _temp_config(tmp_path)
+    handle = _Service(WorkbenchService(config_path=str(cfg_path)), cfg_path)
+    page = errors = None
+    try:
+        page, errors = _open_real(browser, web_base_url, handle)
+        yield page, errors, handle
+    finally:
+        if page is not None:
+            page.close()
+        handle.shutdown()
+
+
+def test_the_rendered_page_has_no_thinking_control(settings_page):
     """页面侧：字段 label 集合里不许出现「深度思考」，且必须有「温度」（正对照）。
 
     合同那条 `[data-path="llm.thinking"]` 在这里**不能用**，理由见文件头：
@@ -128,7 +186,7 @@ def test_the_rendered_page_has_no_thinking_control(real_page):
     顺带钉住「键确实还在后端载荷里」——所以这条红了不是「配置被删了」，
     而是「控件自己长回来了」；两种红的修法完全不同，必须能在报错里分辨。
     """
-    page, errors, backend, _ = real_page
+    page, errors, backend = settings_page
     labels = page.locator("label.field__label").evaluate_all(
         "els => els.map(e => e.textContent.trim())"
     )
@@ -150,17 +208,17 @@ def test_the_rendered_page_has_no_thinking_control(real_page):
 
 
 def test_the_key_still_lives_in_the_config_class_and_the_written_file(tmp_path):
-    """`thinking` 必须同时活在 `LlmConfig` 的字段里、`render_yaml` 的输出里、mock 的形状里。
+    """`thinking` 必须同时活在 `LlmConfig` 的字段里、`render_config_text` 的输出里、mock 的形状里。
 
     三处是三个不同的丢失方式：
       * 从 dataclass 删字段 → 搬家与旧文件直接读不进来（task-23 的逐字段搬运会少一列）；
-      * `render_yaml` 不再写它 → 保存一次就静默丢；
+      * `render_config_text` 不再写它 → 保存一次就静默丢；
       * mock 里没有 → 界面用例的形状与真后端不一致（合同要求 mock 保持原样，
         所以这一半只是「别把它从 mock 里删掉」的守门）。
     """
     from dataclasses import fields
 
-    from video_workbench.config import LlmConfig, WorkbenchConfig, render_yaml
+    from video_workbench.config import LlmConfig, WorkbenchConfig, render_config_text
 
     names = {f.name for f in fields(LlmConfig)}
     assert "thinking" in names, (
@@ -170,12 +228,10 @@ def test_the_key_still_lives_in_the_config_class_and_the_written_file(tmp_path):
 
     # 从 Temp 的那份副本装配，绝不碰真实家目录：`WorkbenchConfig.load()` 不带路径
     # 会读（并按需创建）~/.video-workbench，那是用户的东西，不是我这条用例的现场。
-    from test_summary_real_backend_ui import _temp_config
-
     cfg = WorkbenchConfig.load(_temp_config(tmp_path))
-    rendered = render_yaml(cfg)
+    rendered = render_config_text(cfg)
     assert re.search(r"^\s*thinking\s*:", rendered, re.M), (
-        f"render_yaml 的输出里没有 thinking —— 保存一次这个键就没了：{rendered!r}"
+        f"render_config_text 的输出里没有 thinking —— 保存一次这个键就没了：{rendered!r}"
     )
 
     mock_text = (WEB_DIR / "js" / "mock.js").read_text(encoding="utf-8")
@@ -198,18 +254,12 @@ def test_the_enum_still_rejects_an_unknown_thinking_value(tmp_path):
     与 `[VALIDATION] 配置项不合法：llm.thinking='sometimes'（可选值：auto/off/on）`；
     「两侧都拒 + 都能看到字段名和可选值」才是判据，逐字对账归 `test_config_home_split`）。
     """
-    from test_summary_real_backend_ui import _temp_config
-
     from video_workbench.config import WorkbenchConfig
 
     cfg_path = _temp_config(tmp_path)
-    text = cfg_path.read_text(encoding="utf-8")
-    broken = re.sub(r"^(\s*)thinking:.*$", r'\1thinking: "sometimes"', text, count=1, flags=re.M)
-    assert broken != text, (
-        f"没能把 thinking 改成 sometimes（现读 {[line for line in text.split(NL) if 'thinking' in line]}）"
-        "—— 夹具不成立，这条会空转"
-    )
-    cfg_path.write_text(broken, encoding="utf-8")
+    payload = json.loads(cfg_path.read_text(encoding="utf-8"))
+    payload.setdefault("llm", {})["thinking"] = "sometimes"
+    cfg_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + NL, encoding="utf-8")
     with pytest.raises(Exception) as caught:
         WorkbenchConfig.load(cfg_path)
     message = str(caught.value)
@@ -227,27 +277,19 @@ def test_the_enum_still_rejects_an_unknown_thinking_value(tmp_path):
 
 @pytest.fixture()
 def thinking_off_page(browser, web_base_url, tmp_path):
-    """真后端 + 一份把 `llm.thinking` 写成 `off` 的 Temp 配置，并已走进 设置→模型。
+    """真后端 + 一份把 `llm.thinking` 写成 `off` 的单文件 workbench.json，并已走进 设置→模型。
 
     不用默认值 `auto` 当现场：值与默认相同时，「被重置成 auto」和「原本就是 auto」
     长得一样，判据 7 最想拦的那一种坏法就看不见了。
     """
-    from test_summary_real_backend_ui import _open_real, _Service, _temp_config
+    from test_summary_real_backend_ui import _Service, _open_real
 
     from video_workbench.app.service import WorkbenchService
 
     cfg_path = _temp_config(tmp_path)
-    text = cfg_path.read_text(encoding="utf-8")
-    if re.search(r"^\s*thinking:", text, re.M):
-        text = re.sub(r"^(\s*)thinking:.*$", r'\1thinking: "off"', text, count=1, flags=re.M)
-    else:
-        lines = []
-        for line in text.split(NL):
-            lines.append(line)
-            if line.rstrip() == "llm:":
-                lines.append('  thinking: "off"')
-        text = NL.join(lines)
-    cfg_path.write_text(text, encoding="utf-8")
+    payload = json.loads(cfg_path.read_text(encoding="utf-8"))
+    payload.setdefault("llm", {})["thinking"] = "off"
+    cfg_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + NL, encoding="utf-8")
 
     handle = _Service(WorkbenchService(config_path=str(cfg_path)), cfg_path)
     page = errors = None
@@ -263,18 +305,18 @@ def thinking_off_page(browser, web_base_url, tmp_path):
 def test_an_unrelated_save_carries_the_thinking_value_verbatim(thinking_off_page):
     """判据 7：界面上没有这个旋钮，保存别的内容时它必须**逐字留在文件里**。
 
-    现场：Temp 配置先写 `thinking: "off"` → 真页面上只改「温度」→ 点保存 →
-    从磁盘文本、sidecar、重新装配三份读回来。
+    现场：Temp 的单文件 workbench.json 先写 `thinking: "off"` → 真页面上只改「温度」→ 点保存 →
+    从磁盘 JSON、无第二份配置、重新装配三份读回来。
     三个失败面分开钉，因为坏法不同：
-      * 整个键没了 → 第一条红（写盘模板不认识它 / 保存路径重建了对象）；
+      * 整个键没了 → 第一条红（保存路径重建了对象 / 写盘漏字段）；
       * 被重置成 `auto` → 第二条红（有人拿默认值新建了 LlmConfig）；
-      * yaml 与 `workbench.json` 不一致 → 第三条红（两份真相，搬家读的是 yaml）。
+      * 旁边又落一份旧 sidecar → 第三条红（两份真相）。
     页面只改温度，**不碰角色、不点默认角色**，所以这里不会牵动 task-23 的 C 组。
     """
     page, errors, backend, cfg_path = thinking_off_page
-    seed = cfg_path.read_text(encoding="utf-8")
-    assert re.search(r'^\s{2}thinking:\s*"off"\s*$', seed, re.M), (
-        f"夹具没能把 thinking 写成 off（现读 {[line for line in seed.split(NL) if 'thinking' in line]}）"
+    seed = json.loads(cfg_path.read_text(encoding="utf-8"))
+    assert seed.get("llm", {}).get("thinking") == "off", (
+        f"夹具没能把 thinking 写成 off（现读 {seed.get('llm', {}).get('thinking')!r}）"
         "—— 这一步不成立，下面三条都在测别的东西"
     )
 
@@ -289,18 +331,12 @@ def test_an_unrelated_save_carries_the_thinking_value_verbatim(thinking_off_page
     page.get_by_role("button", name="保存").first.click()
     page.wait_for_timeout(600)
 
-    saved = cfg_path.read_text(encoding="utf-8")
-    kept = [ln for ln in saved.split(NL) if "thinking" in ln]
-    assert kept and re.search(r'^\s{2}thinking:\s*"off"\s*$', saved, re.M), (
-        f"保存别的字段之后，文件里的 llm.thinking 不见了或被改了：{kept}；"
+    saved = json.loads(cfg_path.read_text(encoding="utf-8"))
+    assert saved.get("llm", {}).get("thinking") == "off", (
+        f"保存别的字段之后，文件里的 llm.thinking 不见了或被改了：{saved.get('llm', {}).get('thinking')!r}；"
         "界面上没有控件时，这个键唯一的活路就是随文件往返"
     )
-    sidecar = cfg_path.parent / "workbench.json"
-    if sidecar.exists():
-        ext = json.loads(sidecar.read_text(encoding="utf-8"))
-        assert ext.get("llm", {}).get("thinking") == "off", (
-            f"sidecar 与 yaml 不一致：{ext.get('llm')}"
-        )
+    assert not (cfg_path.parent / "workbench.llm.json").exists(), "又落了一份旧 sidecar：两份真相"
     reloaded = importlib.import_module("video_workbench.config").WorkbenchConfig.load(cfg_path)
     assert reloaded.llm.thinking == "off", (
         f"重新装配读到 {reloaded.llm.thinking!r}，不是磁盘上那句 off"

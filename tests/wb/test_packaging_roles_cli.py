@@ -28,7 +28,7 @@ def tmp_config(tmp_path):
     cfg = WorkbenchConfig()
     cfg.storage.db_path = str(tmp_path / "wb-roles-test.db")
     cfg.storage.key_path = str(tmp_path / "wb-roles-test.key")
-    path = tmp_path / "config.yaml"
+    path = tmp_path / "workbench.json"
     cfg.save(path)
     return path
 

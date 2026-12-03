@@ -498,37 +498,33 @@ def test_unsaved_base_url_overrides_active_card(tmp_path):
     """
     from video_workbench.app.service import WorkbenchService
 
-    NL = chr(10)
-    media = str(tmp_path / "media")
-    cache = str(tmp_path / "cache")
-    models = str(tmp_path / "models")
-    db = str(tmp_path / "wb.db")
-    cfg = tmp_path / "config.yaml"
-    cfg.write_text(
-        NL.join(
-            [
-                "llm:",
-                "  base_url: https://api.deepseek.com/v1",
-                "  api_key: sk-old",
-                "  model: deepseek-chat",
-                "  providers:",
-                "    - id: deepseek",
-                "      name: DeepSeek",
-                "      protocol: openai",
-                "      base_url: https://api.deepseek.com/v1",
-                "      api_key: sk-old",
-                "      models: [deepseek-chat]",
-                "  active_provider: deepseek",
-                "storage:",
-                "  db_path: " + db,
-                "  media_root: " + media,
-                "  cache_root: " + cache,
-                "  models_root: " + models,
-                "",
-            ]
-        ),
-        encoding="utf-8",
-    )
+    payload = {
+        "schema_version": 1,
+        "llm": {
+            "base_url": "https://api.deepseek.com/v1",
+            "api_key": "sk-old",
+            "model": "deepseek-chat",
+            "providers": [
+                {
+                    "id": "deepseek",
+                    "name": "DeepSeek",
+                    "protocol": "openai",
+                    "base_url": "https://api.deepseek.com/v1",
+                    "api_key": "sk-old",
+                    "models": ["deepseek-chat"],
+                }
+            ],
+            "active_provider": "deepseek",
+        },
+        "storage": {
+            "db_path": str(tmp_path / "wb.db"),
+            "media_root": str(tmp_path / "media"),
+            "cache_root": str(tmp_path / "cache"),
+            "models_root": str(tmp_path / "models"),
+        },
+    }
+    cfg = tmp_path / "workbench.json"
+    cfg.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     service = WorkbenchService(config_path=cfg)
     try:
         client = service._llm_client_for(base_url="http://127.0.0.1:3425/v1", api_key="magpie")

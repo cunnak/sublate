@@ -2,7 +2,7 @@
 
 两条铁律，写在这里免得后面忘了：
 
-1. **不碰用户的真目录**。每个测试用 ``tmp_path`` 造一份 config，把 storage 全部
+1. **不碰用户的真目录**。每个测试用 ``tmp_path`` 造一份配置，把 storage 全部
    指到临时目录里。跑测试绝不能在 ``%APPDATA%`` 下留垃圾——那是最难擦的那种。
 2. **不依赖网络/ffmpeg/模型**。P0 的验收面是"界面能起、配置能存、任务状态机
    能转"，这些都该在没有 GPU、没有 ffmpeg 的机器上跑绿。
@@ -10,12 +10,12 @@
 
 from __future__ import annotations
 
+import json
 import os
 import sys
 from pathlib import Path
 
 import pytest
-import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
@@ -24,20 +24,24 @@ if str(ROOT) not in sys.path:
 
 @pytest.fixture
 def cfg_path(tmp_path: Path) -> Path:
-    """写一份最小可用的 config.yaml，路径全部落在 tmp_path 内。"""
+    """写一份最小可用的 workbench.json，路径全部落在 tmp_path 内。"""
     data = {
+        "schema_version": 1,
         "ui": {"skin": "ark"},
         "storage": {
-            "db_path": str(tmp_path / "data" / "wb.sqlite"),
-            "key_path": str(tmp_path / "data" / "keys.json"),
+            "db_path": str(tmp_path / "data" / "wb.db"),
+            "key_path": str(tmp_path / "data" / "key.bin"),
             "media_root": str(tmp_path / "media"),
             "cache_root": str(tmp_path / "cache"),
             "models_root": str(tmp_path / "models"),
             "ffmpeg_dir": str(tmp_path / "tools"),
         },
     }
-    path = tmp_path / "config.yaml"
-    path.write_text(yaml.safe_dump(data, allow_unicode=True, sort_keys=False), encoding="utf-8")
+    path = tmp_path / "workbench.json"
+    path.write_text(
+        json.dumps(data, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
     for sub in ("data", "media", "cache", "models", "tools"):
         (tmp_path / sub).mkdir(parents=True, exist_ok=True)
     return path
@@ -58,7 +62,13 @@ def service(cfg_path: Path):
 @pytest.fixture(autouse=True)
 def _isolate_env(monkeypatch):
     """清掉可能污染配置的环境变量，避免本机 shell 里的值影响断言。"""
-    for name in ("WB_LLM_API_KEY", "VIDEO_WORKBENCH_CONFIG", "APPDATA_WB"):
+    for name in (
+        "WB_LLM_API_KEY",
+        "VIDEO_WORKBENCH_CONFIG",
+        "APPDATA_WB",
+        "VIDEO_WORKBENCH_API_KEY",
+        "BILI_SCRIBE_API_KEY",
+    ):
         monkeypatch.delenv(name, raising=False)
     yield
 

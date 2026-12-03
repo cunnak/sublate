@@ -15,23 +15,22 @@ from __future__ import annotations
 import json
 
 import pytest
-import yaml
 
 from video_workbench.config import (
     LlmProviderConfig,
     WorkbenchConfig,
-    ext_path,
     find_provider,
     parse_model_spec,
     provider_id,
-    render_yaml,
+    render_config_text,
     resolve_task_model,
 )
 
 
 def write_cfg(tmp_path, llm: dict) -> WorkbenchConfig:
-    """把一份 llm 段落写成 config.yaml 再读回来（走真实 load 链路，不手搓对象）。"""
+    """把一份 llm 段落写成单文件 workbench.json 再读回来（走真实 load 链路，不手搓对象）。"""
     data = {
+        "schema_version": 1,
         "ui": {"skin": "ark"},
         "llm": llm,
         "storage": {
@@ -42,9 +41,9 @@ def write_cfg(tmp_path, llm: dict) -> WorkbenchConfig:
             "ffmpeg_dir": str(tmp_path / "tools"),
         },
     }
-    path = tmp_path / "config.yaml"
+    path = tmp_path / "workbench.json"
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(yaml.safe_dump(data, allow_unicode=True, sort_keys=False), encoding="utf-8")
+    path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return WorkbenchConfig.load(path)
 
 
@@ -423,21 +422,21 @@ def _two_cards(tmp_path):
 
 
 def test_save_roundtrip_keeps_cards(tmp_path):
-    """`save()` 往返必须带得住两张卡——这才是用户真正走的那条路（两个文件一起落）。
+    """`save()` 往返必须带得住两张卡——单文件 workbench.json 就是唯一事实文件。
 
-    以前这条测的是「`render_yaml` 单独往返也能保住两张卡」，而它绿是靠 `load()` 的自愈写盘：
-    load 顺手把 sidecar 补了出来，第二张卡才从那里读回来。`5cc6abf` 撤掉自愈写以后就露了底
-    （实得 ['moonshot']，那是用扁平 base_url 推的一张，id 来自域名）。翻成正方向：
-    `save()` 会同时写 yaml 与 `workbench.json`（先 `sync_providers()` 再写），所以卡不丢。
+    `save()` 先 `sync_providers()` 再整份 `asdict` 落盘，所以服务商卡不丢；
+    同时目录里不该再长出 yaml / sidecar 第二份真相。
     """
     cfg = _two_cards(tmp_path)
     saved_dir = tmp_path / "saved"
     saved_dir.mkdir()
-    target = saved_dir / "config.yaml"
+    target = saved_dir / "workbench.json"
 
     cfg.save(target)
 
-    assert ext_path(target).exists(), "save() 必须一起落 sidecar，服务商就住在那儿"
+    assert target.exists(), "save() 必须落 workbench.json"
+    assert not (saved_dir / "config.yaml").exists(), "单文件时代不许再生成 yaml"
+    assert sorted(p.name for p in saved_dir.iterdir()) == ["workbench.json"]
     back = WorkbenchConfig.load(target)
     assert [p.id for p in back.llm.providers] == ["deepseek", "kimi"]
     assert back.llm.active_provider == "kimi"
@@ -445,84 +444,60 @@ def test_save_roundtrip_keeps_cards(tmp_path):
     assert back.llm.model == "moonshot-v1-8k"
 
 
-def test_render_yaml_alone_drops_the_cards(tmp_path):
-    """说明性一条：`render_yaml` 只渲染 bili-scribe 认识的键，服务商不在 yaml 里。
+def test_render_config_text_is_a_full_snapshot_that_keeps_the_cards(tmp_path):
+    """`render_config_text` 是整份配置快照（含 providers），旧 YAML 只读导入也带得住卡。
 
-    这不是缺陷，是形状：`providers` / `active_provider` 属 WB 扩展段，住在 `workbench.json`。
-    所以「把 `render_yaml` 的文本单独写成一份 yaml、旁边不放 sidecar 就去 load」**必然**只剩
-    一张由扁平字段合成的卡。这条把它钉住，是为了拦下另一种走法：有人为了让旧断言重新绿，
-    把 providers 塞进 `render_yaml`（那会让 bili-scribe 读到不认识的键，直接 ValueError）。
-    期望值用现读：扁平 base_url 是 active 那张（kimi → moonshot 域名），推出来的 id 由
-    `provider_id()` 决定，所以这里断「只剩一张 + 那张的 base_url 是 active 的地址」，
-    不把 id 的字面量钉死。
-
-    旧假绿的机制（实测，不是推测）：`foreign_keys()` 把 `llm.providers` / `llm.active_provider`
-    算成 bili-scribe 不认识的扩展键，而 `5cc6abf` 之前 `load()` 见到扩展键就 `cfg.save(target)`
-    ——于是 `write_cfg` 那次 load 把 sidecar 落在了 **config.yaml 所在的同一目录**；sidecar 是
-    按目录共用的（见 `test_the_sidecar_is_scoped_per_directory`），所以同目录那份 `again.yaml`
-    读得回两张卡。今天的夹具必须把「单独 yaml」放进**另一个目录**才测得到真实形状。
+    这条守两件事：① 诊断快照不许退回 bili-scribe 投影（那会丢掉服务商卡）；
+    ② 旧 YAML 只读导入链路（`load(.yaml)`）依然能把 llm.providers 读进单文件世界。
     """
     cfg = _two_cards(tmp_path)
-    text = render_yaml(cfg)
+    text = render_config_text(cfg)
 
-    assert "providers" not in text, "render_yaml 不该渲染 WB 扩展键，bili 读到会报错"
-    assert "active_provider" not in text
+    assert "providers" in text, "render_config_text 丢了服务商段：诊断快照不再完整"
+    assert "active_provider" in text
 
     solo_dir = tmp_path / "solo"
     solo_dir.mkdir()
-    solo = solo_dir / "config.yaml"
+    solo = solo_dir / "legacy.yaml"
     solo.write_text(text, encoding="utf-8")
 
-    assert ext_path(solo).exists() is False, (
-        "这份夹具旁边不该有 sidecar（否则就测不到单 yaml 的形状）"
-    )
     back = WorkbenchConfig.load(solo)
-    assert len(back.llm.providers) == 1, (
-        f"单 yaml 往返只剩扁平推出的那一张：{[p.id for p in back.llm.providers]}"
-    )
-    assert back.llm.providers[0].base_url == "https://api.moonshot.cn/v1", (
-        "扁平字段是 active 那张的地址"
-    )
-    assert back.llm.model == "moonshot-v1-8k", "model 是共享键，单 yaml 往返带得住"
+    assert [p.id for p in back.llm.providers] == ["deepseek", "kimi"]
+    assert back.llm.active_provider == "kimi"
+    assert back.llm.model == "moonshot-v1-8k"
 
 
-def test_the_sidecar_is_scoped_per_directory(tmp_path):
-    """`workbench.json` 按**目录**共用，不按文件名——本轮夹具各占一个目录就是这个原因。
+def test_each_workbench_json_is_self_contained(tmp_path):
+    """单文件时代：每份 workbench.json 自带全部段，不靠目录里的 sidecar 共用。
 
-    这条钉形状，不钉功能：同一个目录里放两份不同名的 config，`ext_path()` 给的是同一个
-    sidecar；换目录才换 sidecar。它解释了上面那条旧用例为什么能假绿（`5cc6abf` 之前
-    `load()` 见到 `llm.providers` / `llm.active_provider` 这类扩展键就 `cfg.save(target)`，
-    把两张卡写进**同目录**的 `workbench.json`，随后同目录那份 `again.yaml` 再 load 就
-    「什么都保住了」），也是 `test_save_roundtrip_keeps_cards` 与
-    `test_render_yaml_alone_drops_the_cards` 各自 `mkdir()` 一个子目录的理由。
-    哪天 sidecar 改成按文件名走，这条会红：那不是回归，是提醒这一族用例的独立性靠的是目录。
+    两个目录各有一份配置：改其中一份并保存，另一份字节不动；配置目录里也不会
+    长出 yaml / workbench.llm.json 这类第二份真相。
     """
-    same_dir = tmp_path / "same"
-    other_dir = tmp_path / "other"
-    same_dir.mkdir()
-    other_dir.mkdir()
+    first_dir = tmp_path / "first"
+    second_dir = tmp_path / "second"
+    first_dir.mkdir()
+    second_dir.mkdir()
 
-    first = same_dir / "config.yaml"
-    second_in_same_dir = same_dir / "another.yaml"
-    third = other_dir / "config.yaml"
-    for p in (first, second_in_same_dir, third):
-        p.write_text(
-            render_yaml(
-                write_cfg(
-                    same_dir,
-                    {
-                        "base_url": "https://api.deepseek.com/v1",
-                        "api_key": "sk-one",
-                        "model": "deepseek-chat",
-                    },
-                )
-            ),
-            encoding="utf-8",
-        )
+    first_cfg = write_cfg(
+        first_dir,
+        {"base_url": "https://api.deepseek.com/v1", "api_key": "sk-one", "model": "deepseek-chat"},
+    )
+    second_cfg = write_cfg(
+        second_dir,
+        {"base_url": "https://api.moonshot.cn/v1", "api_key": "sk-two", "model": "moonshot-v1-8k"},
+    )
+    first_path = first_dir / "workbench.json"
+    second_path = second_dir / "workbench.json"
+    second_before = second_path.read_bytes()
 
-    assert ext_path(first).name == "workbench.json"
-    assert ext_path(first) == ext_path(second_in_same_dir), "同目录两份 config 现在共用一份 sidecar"
-    assert ext_path(first) != ext_path(third), "换了目录就该换 sidecar"
+    first_cfg.download.quality = "720p"
+    first_cfg.save()
+
+    assert second_path.read_bytes() == second_before, "保存一份配置改动了另一份"
+    assert sorted(p.name for p in first_dir.iterdir()) == ["workbench.json"]
+    assert WorkbenchConfig.load(first_path).download.quality == "720p"
+    assert WorkbenchConfig.load(second_path).llm.model == "moonshot-v1-8k"
+    assert second_cfg.llm.api_key == "sk-two"
 
 
 def test_public_view_hides_keys_settings_view_keeps(tmp_path):
