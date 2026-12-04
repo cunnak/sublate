@@ -406,8 +406,8 @@ export interface WbRpcMethodMap {
     result: {
       channels: NleChannelInfo[];
       apps: JsonObject;
-      /** D16 §16.2：后端当前不返回时前端回落 "otio"。Phase 0 起由后端显式给出。 */
-      default_channel?: "otio" | "bundle" | "jianying";
+      /** S1：5 通道联合类型；后端当前不返回时前端回落 "fcpxml"。 */
+      default_channel?: "fcpxml" | "otio" | "premiere_xml" | "bundle" | "jianying";
     };
   };
 
@@ -704,7 +704,15 @@ export interface WbRpcMethodMap {
   };
   "clip.exports": { params: { project_id?: string }; result: JsonObject };
   "clip.deliver": {
-    params: { project_id?: string; candidate_id?: string; channel?: string; place_in_app?: boolean };
+    params: {
+      project_id?: string;
+      candidate_id?: string;
+      channel?: string;
+      place_in_app?: boolean;
+      /** S1 多选：显式传入时必须非空；长度 1 仍按单选兼容。 */
+      candidate_ids?: string[];
+      order_mode?: "timeline" | "selection";
+    };
     result: JsonObject;
   };
 

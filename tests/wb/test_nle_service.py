@@ -1,4 +1,4 @@
-"""P6-04 服务层：三通道交付（`clip.deliver` / `nle.info`）。
+"""P6-04 / Phase 1 S1 服务层：五通道交付（`clip.deliver` / `nle.info`）。
 
 约定与其它服务层用例一致：错误看信封（`dispatch` 不抛）、不真跑 ffprobe
 （假 mp4 探不出来会把断言引到错地方，真素材在 `scripts/accept_p6_nle.py` 里跑）。
@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+import inspect
 import json
 import time
 from pathlib import Path
@@ -148,34 +149,83 @@ def deliver(service, project_id, candidate_id, **params):
     return out, job
 
 
-def test_nle_info_lists_three_channels(service, monkeypatch):
+def test_nle_info_lists_five_channels(service, monkeypatch):
+    """AC-C1：nle.info 必须按 CHANNELS 顺序返回 5 通道，默认 FCPXML。"""
     monkeypatch.setattr(
         nle,
         "detect_apps",
         lambda home=None: {
-            "jianying": {"found": True, "root": "C:/d"},
+            "jianying": {
+                "found": True,
+                "root": "C:/Users/example/AppData/Local/JianyingPro/User Data/Projects/com.lveditor.draft",
+                "edition": "jianying",
+                "version": "11.5.3.14501",
+            },
             "resolve": {"found": False, "root": ""},
+            "premiere": {
+                "found": True,
+                "root": "C:/Program Files/Adobe/Adobe Premiere Pro 2026",
+            },
         },
     )
     data = call(service, "nle.info")
     keys = [item["key"] for item in data["channels"]]
-    assert keys == ["otio", "bundle", "jianying"]
-    assert data["default_channel"] == "otio"
+    assert keys == ["fcpxml", "otio", "premiere_xml", "bundle", "jianying"]
+    assert keys == list(nle.CHANNELS)
+    assert data["default_channel"] == "fcpxml"
     labels = {item["key"]: item["label"] for item in data["channels"]}
-    assert labels["jianying"] == "剪映草稿" and labels["otio"] == "达芬奇 OTIO"
-    # 检测到剪映、没检测到达芬奇 → 说明文案要跟着变
+    assert labels == {
+        "fcpxml": "FCPXML 工程",
+        "otio": "达芬奇 OTIO",
+        "premiere_xml": "Premiere XML",
+        "bundle": "通用降级包",
+        "jianying": "剪映草稿",
+    }
+    # 检测到剪映与 Premiere、没检测到达芬奇 → 说明文案要跟着变
     notes = {item["key"]: item["note"] for item in data["channels"]}
     assert "已检测到剪映草稿箱" in notes["jianying"]
+    assert "已检测到 Premiere" in notes["premiere_xml"]
     assert "没检测到达芬奇" in notes["otio"]
+    assert notes["bundle"] == "素材 + 字幕 + 文案 + 说明，手动拖进任何剪辑软件"
     assert data["apps"]["jianying"]["found"] is True
+    assert data["apps"]["jianying"]["root"] == "com.lveditor.draft"
+    assert data["apps"]["premiere"]["root"] == "Adobe Premiere Pro 2026"
+    # 只返回 basename，完整路径不得出现在 nle_info 结果里
+    blob = json.dumps(data, ensure_ascii=False)
+    assert "C:/Users/example" not in blob
+    assert "C:/Program Files" not in blob
 
     # 能力字段逐通道对真值表（唯一 owner 是 nle.CHANNEL_CAPABILITIES）
     expected = {
+        "fcpxml": {
+            "tier": "recommended",
+            "compat_status": "verified",
+            "compat_code": "",
+            "note_code": "nle.fcpxml.fallback",
+            "capabilities": {
+                "timeline": True,
+                "subtitle_track": False,
+                "multi_clip": True,
+                "copy_media": False,
+            },
+        },
         "otio": {
             "tier": "recommended",
             "compat_status": "verified",
             "compat_code": "",
             "note_code": "nle.otio.fallback",
+            "capabilities": {
+                "timeline": True,
+                "subtitle_track": False,
+                "multi_clip": True,
+                "copy_media": False,
+            },
+        },
+        "premiere_xml": {
+            "tier": "recommended",
+            "compat_status": "verified",
+            "compat_code": "",
+            "note_code": "nle.premiere_xml.detected",
             "capabilities": {
                 "timeline": True,
                 "subtitle_track": False,
@@ -212,7 +262,28 @@ def test_nle_info_lists_three_channels(service, monkeypatch):
     for key, fields in expected.items():
         for field, want in fields.items():
             assert by_key[key][field] == want, (key, field, by_key[key].get(field))
+    assert by_key["jianying"]["note_params"] == {
+        "edition": "jianying",
+        "version": "11.5.3.14501",
+    }
+    for key in ("fcpxml", "otio", "premiere_xml", "bundle"):
         assert by_key[key]["note_params"] == {}
+
+
+def test_clip_deliver_signature_keeps_legacy_defaults():
+    """AC-C2：Python 默认值仍是旧 RPC 契约，不能为了多选把默认通道改掉。"""
+    from video_workbench.app.service import ClipDeliverParams, WorkbenchService
+
+    sig = inspect.signature(WorkbenchService.clip_deliver)
+    assert sig.parameters["candidate_id"].default == ""
+    assert sig.parameters["channel"].default == "jianying"
+    assert sig.parameters["candidate_ids"].default is None
+    assert sig.parameters["order_mode"].default == "timeline"
+    model = ClipDeliverParams()
+    assert model.candidate_id == ""
+    assert model.channel == "jianying"
+    assert model.candidate_ids is None
+    assert model.order_mode == "timeline"
 
 
 def test_nle_info_note_codes_follow_detection(service, monkeypatch):
@@ -303,7 +374,12 @@ def test_jianying_places_draft_when_asked_and_detected(service, tmp_path, monkey
     box = tmp_path / "draftbox"
     box.mkdir()
     monkeypatch.setattr(nle, "find_jianying_root", lambda home=None: box)
-    _out, job = deliver(service, made["project"]["id"], made["candidate"]["id"], place_in_app=True)
+    _out, job = deliver(
+        service,
+        made["project"]["id"],
+        made["candidate"]["id"],
+        place_in_app=True,
+    )
     result = job["result"]
     assert result["placed_in_app"] is True
     assert Path(result["path"]).parent == box
@@ -314,7 +390,12 @@ def test_jianying_falls_back_when_draftbox_missing(service, tmp_path, monkeypatc
     made = make_project(service, tmp_path)
     use_ffmpeg(service, monkeypatch)
     monkeypatch.setattr(nle, "find_jianying_root", lambda home=None: None)
-    _out, job = deliver(service, made["project"]["id"], made["candidate"]["id"], place_in_app=True)
+    _out, job = deliver(
+        service,
+        made["project"]["id"],
+        made["candidate"]["id"],
+        place_in_app=True,
+    )
     result = job["result"]
     assert result["placed_in_app"] is False
     assert Path(result["path"]).parent == made["root"] / "export" / "jianying"

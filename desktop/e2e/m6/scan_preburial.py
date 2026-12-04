@@ -5,7 +5,7 @@ P1 i18n 强类型骨架：所有 TSX 的 t("...") 键必须存在于 zh-CN.ts；
 P2 RPC 错误语义码解析器：error-message.ts 存在并导出 resolveRpcError；业务页/面板使用它。
 P3 跨平台路径工具：shared/path-utils.ts 五个导出齐全；desktop/src 无 split 反斜杠/盘符正则。
 P4 Electron 平台适配边界：desktop/electron/platform 存在；渲染层无 process.platform。
-P5 NLE 交付面板预埋：otio -> bundle -> jianying 排序、默认 otio、兼容槽位、显式 channel。
+P5 NLE 交付面板预埋：fcpxml -> otio -> premiere_xml -> bundle -> jianying 排序、默认 fcpxml、兼容槽位、显式 channel。
 
 任一违规 -> EXIT=1；全 0 -> EXIT=0。
 """
@@ -125,9 +125,14 @@ def scan(root: Path) -> dict[str, object]:
 
     # P5
     nle = strip_comments(read(nle_file)) if nle_file.is_file() else ""
+    p5_checks_channel_order = ("fcpxml:", "otio:", "premiere_xml:", "bundle:", "jianying:")
+    p5_checks_positions = tuple(nle.find(key) for key in p5_checks_channel_order)
+    p5_checks_default_markers = ('useState<string>("fcpxml")', "resolveDefaultChannel", '"fcpxml"')
     p5_checks = {
-        "P5_CHANNEL_ORDER": '"otio", "bundle", "jianying"' in nle,
-        "P5_DEFAULT_OTIO": 'useState<string>("otio")' in nle,
+        "P5_CHANNEL_ORDER": all(pos >= 0 for pos in p5_checks_positions)
+        and all(p5_checks_positions[i] < p5_checks_positions[i + 1] for i in range(4)),
+        "P5_DEFAULT_FCPXML": all(marker in nle for marker in p5_checks_default_markers)
+        and 'useState<string>("otio")' not in nle,
         "P5_COMPAT_FALLBACK": 'compat.compat_code ?? "nle.jianying.v5_limit"' in nle,
         "P5_EXPLICIT_CHANNEL": re.search(r"channel:\s*selected", nle) is not None,
     }

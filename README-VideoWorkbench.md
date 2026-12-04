@@ -152,12 +152,29 @@ UA 写 `python-urllib/3.x` 或写 `VideoWorkbench/0.1 …` 一律 403（`blocked
 2. **素材库**：选一条 →「转录」（首次要下模型）→「字幕」进去改文本、跑质检；
 3. **总结**：生成，挑一版「按这个改」微调；
 4. **切片台**：生成候选 → 改切点（2 秒磁吸、±1 帧）→ 预览 → 导出（可 9:16 竖屏、可烧字幕、
-   可配 BGM 与人声闪避）→ 「交付」成剪映草稿 / 达芬奇 OTIO / 降级包；
+   可配 BGM 与人声闪避）→ 「交付」成 FCPXML 工程 / 达芬奇 OTIO / Premiere XML / 通用降级包 /
+   剪映草稿（默认 FCPXML）；专业通道支持多选拼接并生成伴生 `.srt` 字幕；
 5. **合并**：把几条成片拼成一条（预检规格不一致会自动转精确重编码）；
 6. **发布**：从总结生成草稿 → 三关检查（内容 / 账号 / 节奏）→ 勾确认 → 发笔记；
    **只有发布不可撤销**，其余每一步都能改。
 
 详细操作见 [`docs/用户手册.md`](docs/用户手册.md)。
+
+## NLE 交付通道（5 通道，默认 FCPXML）
+
+切片台「交付」默认生成 **FCPXML 工程**；完整通道如下：
+
+| 通道 | 用途 | 时间轴 | 多选拼接 | 说明 |
+|---|---|---|---|---|
+| `fcpxml`（默认） | FCPXML 1.10，达芬奇 / Premiere 等可导入 | ✓ | ✓ | 音视频联轨 |
+| `otio` | OpenTimelineIO，达芬奇等 | ✓ | ✓ | 音视频联轨 |
+| `premiere_xml` | Adobe Premiere Pro XMEML v4 | ✓ | ✓ | 音视频联轨 |
+| `bundle` | 通用降级包（素材 + 字幕 + 文案） | — | — | 会复制素材 |
+| `jianying` | 剪映草稿 | ✓ | — | 仅面向剪映 5.9.x / CapCut 国际版 |
+
+实机样本见 `build/accept/phase1_s1/samples/`。
+
+专业通道不内嵌字幕轨；项目有字幕时会生成同目录同名 `.srt`（按片段 0 点对齐），拖进 NLE 的字幕轨即可。**剪映 6.0+ 草稿只做只读探测，不解密、不逆向、不破解。**
 
 ## 命令行（不想开窗口 / 要脚本化）
 
@@ -207,14 +224,14 @@ pyinstaller video_workbench.spec --noconfirm
 | 转录报 `cublas64_12.dll is not found` | cuBLAS 缺；程序自动退回 CPU/int8，日志里有 `notes: gpu_fallback` |
 | 唱歌/强背景音乐段落转录为空 | VAD 把音乐判成非语音；自动关 VAD 重跑一次，`notes: vad_fallback` |
 | 人脸检测一直「按居中裁切」 | OpenCV 5 没有 Haar 了，改用 YuNet；下载要走代理（`llm.proxy`） |
-| 草稿在剪映里字幕样式不是自己设的 | 设计如此：**字幕样式不跟随草稿**，要样式就导出硬字幕 |
+| 草稿在剪映里字幕样式不是自己设的 | 设计如此：**字幕样式不跟随草稿**，要样式就导出硬字幕；剪映草稿仅面向剪映 5.9.x / CapCut 国际版，剪映 6.0+ 草稿只读探测、不解密 |
 | 发布提示「这个视频已经发过笔记了」 | 60 秒节奏按**账号**算，换视频不算换账号 |
 | 数据库被占用 | bili-scribe 与工作台共用 SQLite；关掉另一个再来 |
 | 大模型只说「内部错误」 | 多半是鉴权 / 限流；设置页「测试连接」会给出具体错误码 |
 
 ## 边界（有意不做）
 
-- 不做剪映 / 达芬奇的完整工程复刻，草稿只保证「能打开、时间轴对」；
+- 不做剪映 / 达芬奇的完整工程复刻；剪映草稿仅面向剪映 5.9.x / CapCut 国际版（剪映 6.0+ 草稿只读探测、不解密 / 不逆向 / 不破解）；专业剪辑走 FCPXML / OTIO / Premiere XML，字幕用伴生 `.srt`（0 点对齐），样式不跟随草稿；
 - 不自动发布：AI 产物一律是草稿，没有「关掉确认直接发」的开关；
 - 不托管模型与 FFmpeg，不分发字体；
 - 前端没有 Node 构建链：原生 ES Modules + CSS 变量，第三方库放 `web/vendor/`。
@@ -232,7 +249,7 @@ video_workbench/
   infra/                # db/schema、repo、ffmpeg、llm、models、log、files、cookies
   workers/              # 子进程 worker：asr_worker、download_worker、batch_worker
   resources/prompts/    # 提示词（总结、优化、翻译、切片、精析、选主体…）
-  resources/export_templates/jianying/   # 剪映草稿骨架（从真草稿剥出来的）
+  resources/export_templates/jianying/   # 剪映 5.9.0 草稿骨架（从真草稿剥出来的明文模板）
   web/                  # index.html、css/（tokens + 分页样式）、js/（router/pages/components）
 tests/wb/               # pytest 与前端 jsdom 测试
 scripts/                # 验收脚本、截图、矩阵、色值检查

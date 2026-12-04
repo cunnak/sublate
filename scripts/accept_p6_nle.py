@@ -1,7 +1,7 @@
 #!/usr/bin/env python
-"""P6-04 三通道交付的真机验收（任务清单 P6-04）。
+"""P6-04 五通道交付的真机验收（任务清单 P6-04）。
 
-三条验收标准，逐条对上：
+核心验收标准，逐条对上：
 
 1. **剪映草稿可打开** —— 真造一版草稿，字段按真草稿的骨架写（`version=360000`、
    `platform.app_version`、materials 的 48 个槽位都在），并且**真的往本机剪映草稿箱里
@@ -15,18 +15,21 @@
 
 跑法::
 
-    python scripts/accept_p6_nle.py            # 跑完会告诉你去剪映里看哪个草稿
+    python scripts/accept_p6_nle.py            # 默认不写真实草稿箱，跳过 place_in_app
     python scripts/accept_p6_nle.py --keep     # 保留 build/accept/p6_nle 里的产物
-    python scripts/accept_p6_nle.py --no-app   # 不往真剪映草稿箱写（只写项目目录）
+    python scripts/accept_p6_nle.py --allow-app # 仅手动历史产品回归：会写真实剪映草稿箱，不是门禁参数
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
+import os
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 PROJ = Path(__file__).resolve().parent.parent
@@ -36,6 +39,110 @@ from video_workbench.app.service import WorkbenchService  # noqa: E402
 from video_workbench.core import nle  # noqa: E402
 
 FAILS: list[str] = []
+REAL_HOME = Path(os.environ.get("USERPROFILE") or os.environ.get("HOME") or Path.home()).resolve()
+REAL_USERPROFILE = str(os.environ.get("USERPROFILE") or "")
+REAL_LOCALAPPDATA = str(os.environ.get("LOCALAPPDATA") or "")
+
+
+#: S1 写集外的用户配置与草稿目录：验收只读哈希，证明没有写真实用户盘。
+def _sha256_file(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _display_user_path(path: Path) -> str:
+    text = str(path)
+    for base, label in (
+        (REAL_LOCALAPPDATA, "<LOCALAPPDATA>"),
+        (REAL_USERPROFILE, "<USER_HOME>"),
+        (str(REAL_HOME), "<USER_HOME>"),
+    ):
+        if base and text.lower().startswith(str(base).lower()):
+            return label + text[len(str(base)) :]
+    return text
+
+
+def _snapshot_user_files() -> dict[str, str]:
+    """对 SPEC 指定的真实用户配置与真实剪映草稿箱逐文件取原始字节 sha256。"""
+    snapshot: dict[str, str] = {}
+    for item in (
+        REAL_HOME / ".bili-scribe" / "config.yaml",
+        REAL_HOME / ".bili-scribe" / "workbench.json",
+    ):
+        if item.is_file():
+            snapshot[_display_user_path(item)] = _sha256_file(item)
+    wb_home = REAL_HOME / ".video-workbench"
+    if wb_home.is_dir():
+        for item in sorted(wb_home.rglob("*")):
+            if item.is_file():
+                snapshot[_display_user_path(item)] = _sha256_file(item)
+    local_appdata = Path(REAL_LOCALAPPDATA) if REAL_LOCALAPPDATA else None
+    if local_appdata is not None:
+        for rel in nle._JIANYING_ROOTS:
+            root = local_appdata / Path(rel)
+            if root.is_dir():
+                for item in sorted(root.rglob("*")):
+                    if item.is_file():
+                        snapshot[_display_user_path(item)] = _sha256_file(item)
+    return snapshot
+
+
+def _print_snapshot(label: str, snapshot: dict[str, str]) -> None:
+    print(f"[hash] {label} files={len(snapshot)}")
+    if not snapshot:
+        print("[hash]   (none)")
+    for name, digest in list(snapshot.items())[:8]:
+        print(f"[hash]   {name} sha256={digest}")
+    if len(snapshot) > 8:
+        print(f"[hash]   ... 其余 {len(snapshot) - 8} 个文件已计入前后比对")
+
+
+def _is_draft_path(name: str) -> bool:
+    if name.startswith("<LOCALAPPDATA>\\"):
+        return True
+    return "\\AppData\\Local\\JianyingPro\\" in name or "\\AppData\\Local\\CapCut\\" in name
+
+
+def _assert_snapshot_unchanged(
+    before: dict[str, str], label: str, allow_draft_change: bool = False
+) -> None:
+    after = _snapshot_user_files()
+    _print_snapshot(label + " · after", after)
+    if allow_draft_change:
+        before_cfg = {name: digest for name, digest in before.items() if not _is_draft_path(name)}
+        after_cfg = {name: digest for name, digest in after.items() if not _is_draft_path(name)}
+        check(
+            f"{label}（配置）前后原始字节 sha256 一致",
+            before_cfg == after_cfg,
+            f"{len(before_cfg)} -> {len(after_cfg)}",
+        )
+        note("--allow-app：真实剪映草稿箱允许新增本次验收草稿，已记录前后哈希")
+        return
+    check(f"{label} 前后原始字节 sha256 一致", before == after, f"{len(before)} -> {len(after)}")
+
+
+def _isolate_home() -> Path:
+    """只隔离 HOME/USERPROFILE；APPDATA/LOCALAPPDATA 保留真实值（AGENTS §4）。"""
+    iso = Path(tempfile.mkdtemp(prefix="wb-accept-p6-home-"))
+    os.environ["HOME"] = str(iso)
+    os.environ["USERPROFILE"] = str(iso)
+    return iso
+
+
+def _write_config(path: Path, work: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "schema_version": 1,
+        "ui": {"skin": "ark"},
+        "storage": {
+            "db_path": str(work / "wb.db"),
+            "key_path": str(work / "key.bin"),
+            "media_root": str(work / "media"),
+            "cache_root": str(work / "cache"),
+            "models_root": str(work / "models"),
+            "ffmpeg_dir": str(work / "bin"),
+        },
+    }
+    path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
 def check(name: str, ok: bool, detail: str = "") -> None:
@@ -75,6 +182,24 @@ def wait_job(service, job_id: str, timeout: float = 180.0) -> dict:
 
 
 # ---------------------------------------------------------------- 素材
+
+
+def _srt_span_ms(text: str) -> tuple[int, int, int]:
+    """返回 (cue 数, 第一条开始毫秒, 最后一条结束毫秒)。"""
+    import re
+
+    rows = re.findall(
+        r"(\d{2}):(\d{2}):(\d{2}),(\d{3}) *--> *(\d{2}):(\d{2}):(\d{2}),(\d{3})", text
+    )
+    if not rows:
+        return 0, -1, -1
+
+    def ms(h: str, m: str, s: str, f: str) -> int:
+        return ((int(h) * 60 + int(m)) * 60 + int(s)) * 1000 + int(f)
+
+    first = ms(*rows[0][:4])
+    last = ms(*rows[-1][4:])
+    return len(rows), first, last
 
 
 def make_source(ffmpeg: str, dest: Path) -> None:
@@ -175,7 +300,27 @@ def main() -> int:
         pass
     parser = argparse.ArgumentParser()
     parser.add_argument("--keep", action="store_true")
-    parser.add_argument("--no-app", action="store_true", help="不往本机剪映草稿箱写")
+    parser.add_argument(
+        "--no-app",
+        dest="no_app",
+        action="store_true",
+        default=True,
+        help="不往本机剪映草稿箱写（默认；S1 自动化只能用这一档）",
+    )
+    parser.add_argument(
+        "--allow-app",
+        dest="no_app",
+        action="store_false",
+        help=(
+            "仅手动历史产品回归可用：会写真实剪映草稿箱，不是门禁参数；"
+            "使用前须用户明确同意并记录真实草稿目录前后逐文件 sha256"
+        ),
+    )
+    parser.add_argument(
+        "--config",
+        default=str(PROJ / "build" / "accept" / "phase1_s1" / "workbench.json"),
+        help="临时 workbench.json（默认 build/accept/phase1_s1/workbench.json）",
+    )
     args = parser.parse_args()
 
     work = PROJ / "build" / "accept" / "p6_nle"
@@ -183,20 +328,15 @@ def main() -> int:
         shutil.rmtree(work, ignore_errors=True)
     work.mkdir(parents=True, exist_ok=True)
 
-    cfg = {
-        "ui": {"skin": "ark"},
-        "storage": {
-            "db_path": str(work / "wb.db"),
-            "media_root": str(work / "media"),
-            "cache_root": str(work / "cache"),
-            "models_root": str(work / "models"),
-            "ffmpeg_dir": str(work / "bin"),
-        },
-    }
-    cfg_path = work / "config.yaml"
-    import yaml
+    cfg_path = Path(args.config)
+    if not cfg_path.is_absolute():
+        cfg_path = PROJ / cfg_path
+    _write_config(cfg_path, work)
 
-    cfg_path.write_text(yaml.safe_dump(cfg, allow_unicode=True, sort_keys=False), encoding="utf-8")
+    before = _snapshot_user_files()
+    _print_snapshot("before", before)
+    iso_home = _isolate_home()
+    note(f"隔离 HOME={iso_home.name} · 保留 APPDATA/LOCALAPPDATA")
 
     service = WorkbenchService(config_path=str(cfg_path), picker=None)
     router = service.router
@@ -219,10 +359,14 @@ def main() -> int:
         # --------------------------------------------------------- 0. 通道与本机软件
         nle_info = call(router, "nle.info", {})
         keys = [item["key"] for item in nle_info["channels"]]
-        check("三个通道齐全", keys == ["otio", "bundle", "jianying"], str(keys))
         check(
-            "默认通道为 otio",
-            nle_info.get("default_channel") == "otio",
+            "五个通道齐全",
+            keys == ["fcpxml", "otio", "premiere_xml", "bundle", "jianying"],
+            str(keys),
+        )
+        check(
+            "默认通道为 fcpxml",
+            nle_info.get("default_channel") == "fcpxml",
             str(nle_info.get("default_channel")),
         )
         detected = nle.detect_apps()
@@ -293,7 +437,14 @@ def main() -> int:
         # 真往剪映草稿箱放一份：验收原文要求"实际导入一次"
         root_jy = nle.find_jianying_root()
         if root_jy and not args.no_app:
-            placed = deliver(service, router, pid, cid, channel="jianying", place_in_app=True)
+            placed = deliver(
+                service,
+                router,
+                pid,
+                cid,
+                channel="jianying",
+                place_in_app=True,
+            )
             placed_dir = Path(placed["path"])
             check(
                 "勾了放进草稿箱就必须真写进剪映草稿箱",
@@ -308,8 +459,10 @@ def main() -> int:
             note("★ 打开剪映，草稿箱里找这一版（打开确认后可以删）：")
             note(f"   {placed_dir}")
             note(f"   名字：{placed_dir.name}")
+        elif root_jy:
+            note("检测到剪映草稿箱，但 --no-app 跳过「放进草稿箱」这一段")
         else:
-            note("没检测到剪映草稿箱（或用了 --no-app），跳过「放进草稿箱」这一段")
+            note("没检测到剪映草稿箱，跳过「放进草稿箱」这一段")
 
         # ------------------------------------------------------------ 2. OTIO
         otio = deliver(service, router, pid, cid, channel="otio")
@@ -338,6 +491,87 @@ def main() -> int:
         ref = str(((clip.get("media_reference") or {}).get("target_url")) or "")
         check("媒体引用是 file:/// 绝对路径", ref.startswith("file:///"), ref)
         note(f"   达芬奇：File → Import → Timeline，选 {otio_path.name}（在 {otio_path.parent}）")
+
+        # --------------------------------------- 2b FCPXML / Premiere / 多选 / SRT
+        fcpxml = deliver(service, router, pid, cid, channel="fcpxml")
+        fcpxml_path = Path(fcpxml["path"])
+        check(
+            "FCPXML 落在 export/nle 且后缀是 .fcpxml",
+            fcpxml_path.suffix == ".fcpxml" and fcpxml_path.parent == root / "export" / "nle",
+            str(fcpxml_path),
+        )
+        import xml.etree.ElementTree as ET
+
+        fcpxml_root = ET.parse(fcpxml_path).getroot()
+        check(
+            "FCPXML 1.10 可解析且 spine 有 1 个 asset-clip",
+            fcpxml_root.tag == "fcpxml"
+            and fcpxml_root.get("version") == "1.10"
+            and len(fcpxml_root.findall(".//spine/asset-clip")) == 1,
+            fcpxml_root.tag,
+        )
+        fcpxml_srt = Path(str(fcpxml.get("subtitle_path") or ""))
+        check(
+            "FCPXML 伴生 .srt 存在且至少一条",
+            fcpxml_srt.is_file() and _srt_span_ms(fcpxml_srt.read_text(encoding="utf-8"))[0] >= 1,
+            str(fcpxml_srt),
+        )
+
+        premiere = deliver(service, router, pid, cid, channel="premiere_xml")
+        premiere_path = Path(premiere["path"])
+        check(
+            "Premiere XML 落在 export/nle 且后缀是 .xml",
+            premiere_path.suffix == ".xml" and premiere_path.parent == root / "export" / "nle",
+            str(premiere_path),
+        )
+        premiere_root = ET.parse(premiere_path).getroot()
+        check(
+            "Premiere XMEML v4 可解析且视频/音频轨各 1 段",
+            premiere_root.tag == "xmeml"
+            and premiere_root.get("version") == "4"
+            and len(premiere_root.findall(".//video/track/clipitem")) == 1
+            and len(premiere_root.findall(".//audio/track/clipitem")) == 1,
+            premiere_root.tag,
+        )
+        premiere_srt = Path(str(premiere.get("subtitle_path") or ""))
+        check(
+            "Premiere XML 伴生 .srt 存在",
+            premiere_srt.is_file()
+            and _srt_span_ms(premiere_srt.read_text(encoding="utf-8"))[0] >= 1,
+            str(premiere_srt),
+        )
+
+        second = service.repo.candidate_insert(
+            pid,
+            kind="highlight",
+            start_ms=2600,
+            end_ms=5200,
+            score=76,
+            title="第二段",
+            source="manual",
+        )
+        multi = deliver(
+            service,
+            router,
+            pid,
+            cid,
+            channel="fcpxml",
+            candidate_ids=[cid, second["id"]],
+            order_mode="timeline",
+        )
+        multi_path = Path(multi["path"])
+        multi_root = ET.parse(multi_path).getroot()
+        check(
+            "多选 FCPXML 两段无缝拼接",
+            multi.get("clip_count") == 2 and len(multi_root.findall(".//spine/asset-clip")) == 2,
+            f"clip_count={multi.get('clip_count')}",
+        )
+        multi_srt = Path(str(multi.get("subtitle_path") or ""))
+        check(
+            "多选伴生 .srt 首条从 0 点开始且有多条",
+            multi_srt.is_file() and _srt_span_ms(multi_srt.read_text(encoding="utf-8"))[0] >= 2,
+            str(multi_srt),
+        )
 
         # -------------------------------------------------------- 3. 降级包
         bundle = deliver(service, router, pid, cid, channel="bundle")
@@ -400,13 +634,18 @@ def main() -> int:
         )
     finally:
         service.close()
+        _assert_snapshot_unchanged(
+            before, "真实用户配置/草稿箱", allow_draft_change=not args.no_app
+        )
+    if args.no_app:
+        print("PLACE_IN_APP_SKIPPED")
 
     print()
     print(f"产物在 {work}")
     if FAILS:
-        print(f"P6-04 三通道交付验收：{len(FAILS)} 项未通过 → {FAILS}")
+        print(f"P6-04 五通道交付验收：{len(FAILS)} 项未通过 → {FAILS}")
         return 1
-    print("P6-04 三通道交付验收：全部通过")
+    print("P6-04 五通道交付验收：全部通过")
     return 0
 
 

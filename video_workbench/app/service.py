@@ -107,6 +107,7 @@ from video_workbench.infra.files import (
     ensure_free_space,
     is_within,
     sanitize_name,
+    reserve_output_pair,
     unique_path,
 )
 from video_workbench.infra.llm import ChatClient, ChatError, thinking_warning
@@ -128,6 +129,9 @@ from video_workbench.workers.batch_worker import (
     make_batch_handler,
 )
 from video_workbench.workers.download_worker import make_download_handler
+
+#: NLE 专业通道「选路径 + 写工程 + 写伴生 SRT」的进程内临界区。
+_NLE_EXPORT_LOCK = threading.Lock()
 
 
 def _make_ffmpeg_progress(
@@ -801,13 +805,16 @@ class ClipFocusParams(BaseModel):
 
 
 class ClipDeliverParams(BaseModel):
-    """P6-04：把一段切片交给别的软件（剪映草稿 / 达芬奇 OTIO / 降级包）。"""
+    """P6-04：把一段或多段切片交给别的软件（5 通道 NLE / 旧剪映草稿 / 降级包）。"""
 
     project_id: str = ""
     candidate_id: str = ""
     channel: str = "jianying"
     # 剪映：直接放进剪映的草稿箱（检测到才生效），否则放项目 export/ 下
     place_in_app: bool = False
+    # Phase 1 S1：多选交付（additive，旧前端不传时保持单段行为）
+    candidate_ids: list[str] | None = None
+    order_mode: str = "timeline"
 
 
 class NleInfoParams(BaseModel):
@@ -7894,32 +7901,87 @@ class WorkbenchService:
     # ---------------------------------------------------------------- 交付（P6-04）
 
     def nle_info(self) -> dict[str, Any]:
-        """三个通道各是什么、本机有没有对应的软件。只读探测，不启动它们。
+        """五个 NLE 通道各是什么、本机有没有对应的软件。只读探测，不启动它们。
 
         能力字段（tier / compat_status / compat_code / capabilities）的唯一真源是
         nle.CHANNEL_CAPABILITIES；这里只负责把本机探测结果映射成 note 与 note_code，
         不另写一份通道能力表。
         """
-        apps = nle.detect_apps()
+        raw_apps = nle.detect_apps() or {}
+
+        def _app(key: str) -> dict[str, Any]:
+            item = raw_apps.get(key) or {}
+            if not isinstance(item, dict):
+                item = {}
+            root = str(item.get("root") or "")
+            return {
+                "found": bool(item.get("found")),
+                "root": Path(root).name if root else "",
+            }
+
+        jianying_raw = raw_apps.get("jianying") or {}
+        if not isinstance(jianying_raw, dict):
+            jianying_raw = {}
+        jianying = _app("jianying")
+        jianying["edition"] = str(jianying_raw.get("edition") or "")
+        jianying["version"] = str(jianying_raw.get("version") or "")
+        apps = {
+            "jianying": jianying,
+            "resolve": _app("resolve"),
+            "premiere": _app("premiere"),
+        }
+        capcut = apps["jianying"]["edition"] == "capcut"
         notes = {
-            "jianying": (
-                "已检测到剪映草稿箱，可以直接放进去"
-                if apps["jianying"]["found"]
-                else "没检测到剪映草稿箱，草稿会写到项目的 export/jianying 下"
+            "fcpxml": (
+                "已检测到达芬奇，可导入 .fcpxml 工程"
+                if apps["resolve"]["found"]
+                else "FCPXML 是专业剪辑通用工程格式，可导入达芬奇 / Premiere"
             ),
             "otio": (
                 "已检测到达芬奇，用「文件 → 导入 → 时间线」打开 .otio"
                 if apps["resolve"]["found"]
                 else "没检测到达芬奇；.otio 是标准 OpenTimelineIO，别的剪辑软件也能读"
             ),
+            "premiere_xml": (
+                "已检测到 Premiere，可导入 .xml 工程"
+                if apps["premiere"]["found"]
+                else "Premiere XML 可导入 Premiere Pro 或兼容的剪辑软件"
+            ),
             "bundle": "素材 + 字幕 + 文案 + 说明，手动拖进任何剪辑软件",
+            "jianying": (
+                (
+                    "已检测到 CapCut 草稿箱，可以直接放进去"
+                    if capcut
+                    else "已检测到剪映草稿箱，可以直接放进去"
+                )
+                if apps["jianying"]["found"]
+                else (
+                    "没检测到 CapCut 草稿箱，草稿会写到项目的 export/jianying 下"
+                    if capcut
+                    else "没检测到剪映草稿箱，草稿会写到项目的 export/jianying 下"
+                )
+            ),
         }
         note_codes = {
-            "jianying": (
-                "nle.jianying.detected" if apps["jianying"]["found"] else "nle.jianying.fallback"
+            "fcpxml": (
+                "nle.fcpxml.detected" if apps["resolve"]["found"] else "nle.fcpxml.fallback"
             ),
             "otio": "nle.otio.detected" if apps["resolve"]["found"] else "nle.otio.fallback",
+            "premiere_xml": (
+                "nle.premiere_xml.detected"
+                if apps["premiere"]["found"]
+                else "nle.premiere_xml.fallback"
+            ),
             "bundle": "nle.bundle.note",
+            "jianying": (
+                ("nle.capcut.detected" if apps["jianying"]["found"] else "nle.capcut.fallback")
+                if capcut
+                else (
+                    "nle.jianying.detected"
+                    if apps["jianying"]["found"]
+                    else "nle.jianying.fallback"
+                )
+            ),
         }
         channels = []
         for key in nle.CHANNELS:
@@ -7934,7 +7996,14 @@ class WorkbenchService:
                     "compat_status": caps["compat_status"],
                     "compat_code": caps["compat_code"],
                     "note_code": note_codes[key],
-                    "note_params": {},
+                    "note_params": (
+                        {
+                            "edition": apps["jianying"]["edition"],
+                            "version": apps["jianying"]["version"],
+                        }
+                        if key == "jianying"
+                        else {}
+                    ),
                     "capabilities": dict(caps["capabilities"]),
                 }
             )
@@ -7946,19 +8015,61 @@ class WorkbenchService:
         candidate_id: str = "",
         channel: str = "jianying",
         place_in_app: bool = False,
+        candidate_ids: list[str] | None = None,
+        order_mode: str = "timeline",
     ) -> dict[str, Any]:
-        candidate = self._candidate_or_404(candidate_id)
-        if project_id and str(candidate["project_id"]) != project_id:
-            raise WBError("VALIDATION", "候选不属于这个项目")
+        if order_mode not in ("timeline", "selection"):
+            raise WBError(
+                "VALIDATION",
+                "排序方式只能是「按原片时间 / 按勾选顺序」",
+                msg_code="err.NLE_ORDER_MODE_INVALID",
+            )
+        if candidate_ids is not None:
+            if not candidate_ids:
+                raise WBError("VALIDATION", "至少选择一个片段")
+            raw_ids: list[str] = []
+            for item in candidate_ids:
+                cid = str(item or "").strip()
+                if not cid:
+                    raise WBError("VALIDATION", "候选 ID 不能为空")
+                raw_ids.append(cid)
+        else:
+            raw_ids = [str(candidate_id or "")]
+        unique_ids = list(dict.fromkeys(raw_ids))
+        candidates = [self._candidate_or_404(cid) for cid in unique_ids]
+        project_ids = {str(candidate.get("project_id") or "") for candidate in candidates}
+        if project_id:
+            if any(pid != project_id for pid in project_ids):
+                raise WBError("VALIDATION", "候选不属于这个项目")
+        elif len(project_ids) > 1:
+            raise WBError("VALIDATION", "候选不属于同一项目")
         target = nle.check_channel(channel)
+        capabilities = nle.CHANNEL_CAPABILITIES[target]["capabilities"]
+        if len(candidates) > 1 and not capabilities.get("multi_clip"):
+            raise WBError(
+                "VALIDATION",
+                "当前通道不支持多段拼接，请改选 FCPXML / OTIO / Premiere XML",
+                msg_code="err.NLE_MULTI_CLIP_UNSUPPORTED",
+            )
+        if order_mode == "timeline":
+            candidates.sort(
+                key=lambda candidate: (
+                    int(candidate.get("start_ms") or 0),
+                    int(candidate.get("end_ms") or 0),
+                    str(candidate.get("id") or ""),
+                )
+            )
+        target_project_id = project_id or str(candidates[0].get("project_id") or "")
         payload = {
-            "project_id": str(candidate["project_id"]),
-            "candidate_id": candidate_id,
+            "project_id": target_project_id,
+            "candidate_id": str(candidates[0].get("id") or ""),
+            "candidate_ids": [str(candidate.get("id") or "") for candidate in candidates],
             "channel": target,
             "place_in_app": bool(place_in_app),
+            "order_mode": order_mode,
         }
         return {
-            "job": self.jobs.submit("clip.deliver", str(candidate["project_id"]), payload),
+            "job": self.jobs.submit("clip.deliver", target_project_id, payload),
             "channel": target,
         }
 
@@ -8017,9 +8128,19 @@ class WorkbenchService:
         root = str((self.repo.project_get(project_id) or {}).get("root_dir") or "")
         if not root:
             return ""
-        dest = Path(root) / "transcript.srt"
+        dest = unique_path(Path(root) / "transcript.srt")
         dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_text(format_srt(segments), encoding="utf-8")
+        cleaned = []
+        for segment in segments:
+            text = nle.normalize_cue_text(str(segment.get("text") or ""))
+            if not text:
+                continue
+            item = dict(segment)
+            item["text"] = text
+            cleaned.append(item)
+        if not cleaned:
+            return ""
+        atomic_write_text(dest, format_srt(cleaned))
         return str(dest)
 
     def _deliver_files(self, candidate: dict[str, Any]) -> list[tuple[str, str]]:
@@ -8041,7 +8162,17 @@ class WorkbenchService:
     def _clip_deliver_job(self, ctx: JobContext, payload: dict[str, Any]) -> dict[str, Any]:
         channel = nle.check_channel(payload.get("channel") or "jianying")
         project_id = str(payload.get("project_id") or "")
-        candidate = self._candidate_or_404(str(payload.get("candidate_id") or ""))
+        raw_ids = payload.get("candidate_ids")
+        if raw_ids is None:
+            raw_ids = [payload.get("candidate_id") or ""]
+        candidate_ids = [str(item or "").strip() for item in raw_ids]
+        candidate_ids = [cid for cid in candidate_ids if cid]
+        candidates = [self._candidate_or_404(cid) for cid in candidate_ids]
+        if not candidates:
+            raise WBError("NOT_FOUND", "找不到这个切片候选")
+        if not project_id:
+            project_id = str(candidates[0].get("project_id") or "")
+        candidate = candidates[0]
         project = self.repo.project_get(project_id) or {}
         sources = [a for a in self.repo.asset_list(project_id) if a.get("kind") == "source"]
         if not sources:
@@ -8052,10 +8183,16 @@ class WorkbenchService:
 
         start_ms = int(candidate.get("start_ms") or 0)
         end_ms = int(candidate.get("end_ms") or 0)
-        span = max(1, end_ms - start_ms)
-        name = nle.safe_draft_name(
-            f"{project.get('title') or '项目'}_{candidate.get('title') or '切片'}"
+        span = sum(
+            max(1, int(item.get("end_ms") or 0) - int(item.get("start_ms") or 0))
+            for item in candidates
         )
+        project_title = str(project.get("title") or "项目")
+        first_title = str(candidate.get("title") or "切片")
+        if len(candidates) == 1:
+            name = nle.safe_draft_name(f"{project_title}_{first_title}")
+        else:
+            name = nle.safe_draft_name(f"{project_title}_粗剪_{first_title}_等{len(candidates)}段")
         ctx.log(f"交付通道：{nle.CHANNEL_LABELS[channel]}")
         ctx.progress(0.1)
 
@@ -8064,14 +8201,27 @@ class WorkbenchService:
         height = int(getattr(info, "height", 0) or 0)
         duration_ms = int(getattr(info, "duration_ms", 0) or 0)
         fps = float(getattr(info, "fps", 0) or 0) or 30.0
+        has_audio = bool(getattr(info, "has_audio", True))
+        clips = [
+            {
+                "name": str(item.get("title") or ""),
+                "start_ms": int(item.get("start_ms") or 0),
+                "end_ms": int(item.get("end_ms") or 0),
+            }
+            for item in candidates
+        ]
         notes: list[str] = []
         result: dict[str, Any] = {
             "channel": channel,
             "label": nle.CHANNEL_LABELS[channel],
             "candidate_id": str(candidate.get("id") or ""),
+            "candidate_ids": [str(item.get("id") or "") for item in candidates],
+            "order_mode": str(payload.get("order_mode") or "timeline"),
+            "clip_count": len(candidates),
             "start_ms": start_ms,
             "end_ms": end_ms,
             "subtitle_style_followed": False,
+            "subtitle_path": "",
         }
 
         if channel == "jianying":
@@ -8120,30 +8270,100 @@ class WorkbenchService:
                     "files": written["files"],
                     "bytes": written["bytes"],
                     "placed_in_app": placed,
-                    "jianying_root": str(root or ""),
+                    "jianying_root": Path(str(root)).name if root else "",
                 }
             )
-        elif channel == "otio":
+        elif channel in ("fcpxml", "otio", "premiere_xml"):
+            suffix = {
+                "fcpxml": "_fcpxml.fcpxml",
+                "premiere_xml": "_premiere_xml.xml",
+                "otio": "_otio.otio",
+            }[channel]
             out_dir = Path(str(project.get("root_dir") or "")) / "export" / "nle"
-            target = unique_path(out_dir / f"{name}.otio")
-            doc = nle.otio_document(
-                name=target.stem,
-                video_path=source,
-                start_ms=start_ms,
-                end_ms=end_ms,
-                width=width,
-                height=height,
-                source_duration_ms=duration_ms,
-            )
+            segments = list((self.repo.transcript_get(project_id) or {}).get("segments") or [])
+            if channel == "fcpxml":
+                document = nle.fcpxml_document(
+                    name=name,
+                    video_path=source,
+                    clips=clips,
+                    width=width,
+                    height=height,
+                    fps=fps,
+                    source_duration_ms=duration_ms,
+                    has_audio=has_audio,
+                )
+            elif channel == "premiere_xml":
+                document = nle.premiere_xml_document(
+                    name=name,
+                    video_path=source,
+                    clips=clips,
+                    width=width,
+                    height=height,
+                    fps=fps,
+                    source_duration_ms=duration_ms,
+                    has_audio=has_audio,
+                )
+            else:
+                document = nle.otio_document(
+                    name=name,
+                    video_path=source,
+                    clips=clips,
+                    width=width,
+                    height=height,
+                    rate=fps,
+                    source_duration_ms=duration_ms,
+                    has_audio=has_audio,
+                )
+            srt_text = nle.build_aligned_srt(segments, clips)
             ctx.progress(0.5)
-            written = nle.write_otio(target, doc)
-            notes.append(
-                "用达芬奇「文件 → 导入 → 时间线」选这个 .otio；素材按原路径引用，别挪源文件"
-            )
-            notes.append("字幕样式不跟随：OTIO 只带画面与时长，字幕请在成片里烧好或单独导入")
+            created: set[Path] = set()
+            with _NLE_EXPORT_LOCK:
+                target, srt_path, created = reserve_output_pair(out_dir, name, suffix)
+                if not srt_text:
+                    srt_path.unlink(missing_ok=True)
+                    created.discard(srt_path)
+                try:
+                    if channel == "fcpxml":
+                        written = nle.write_fcpxml(target, document)
+                    elif channel == "premiere_xml":
+                        written = nle.write_premiere_xml(target, document)
+                    else:
+                        written = nle.write_otio(target, document)
+                    created.add(Path(written["path"]))
+                    if srt_text:
+                        atomic_write_text(srt_path, srt_text)
+                        created.add(srt_path)
+                except BaseException:
+                    for created_path in created:
+                        try:
+                            created_path.unlink()
+                        except OSError:
+                            pass
+                    raise
             result.update(
-                {"path": written["path"], "files": [written["path"]], "bytes": written["bytes"]}
+                {
+                    "path": written["path"],
+                    "files": [written["path"]],
+                    "bytes": int(written["bytes"]),
+                }
             )
+            if channel == "otio":
+                notes.append(
+                    "用达芬奇「文件 → 导入 → 时间线」选这个 .otio；素材按原路径引用，别挪源文件"
+                )
+            elif channel == "premiere_xml":
+                notes.append("用 Premiere「文件 → 导入」选这个 .xml；素材按原路径引用，别挪源文件")
+            else:
+                notes.append(
+                    "用达芬奇 / Premiere「导入」选这个 .fcpxml；素材按原路径引用，别挪源文件"
+                )
+            if srt_text:
+                result["subtitle_path"] = str(srt_path)
+                result["files"].append(str(srt_path))
+                result["bytes"] = int(result["bytes"]) + int(srt_path.stat().st_size)
+                notes.append("字幕样式不跟随，直接将伴生 .srt 拖入 NLE 字幕轨即可")
+            else:
+                notes.append("字幕样式不跟随：所选片段范围内没有可用字幕，未生成伴生 .srt")
         else:
             files = self._deliver_files(candidate)
             clip_path, is_export = self._deliver_clip_file(candidate)
@@ -8191,7 +8411,7 @@ class WorkbenchService:
             str(result["path"]),
             bytes=int(result.get("bytes") or 0),
             status="ready",
-            duration_ms=0 if channel != "otio" else span,
+            duration_ms=span if channel in ("fcpxml", "otio", "premiere_xml") else 0,
         )
         self.events.emit_now("clip.updated", {"project_id": project_id, "reason": "deliver"})
         for note in notes:
