@@ -549,6 +549,53 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* D4：总结台与合集综述共用的内联导出条（不另开页面） */
+.wb-note-export {
+  flex: 0 0 auto;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background-color: var(--panel-2);
+}
+.wb-note-export__controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--gap-2);
+}
+.wb-note-export__actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--gap-2);
+  margin-top: 6px;
+}
+.wb-note-export__field {
+  display: flex;
+  align-items: center;
+  flex: 0 0 auto;
+  gap: 6px;
+  color: var(--muted);
+  font-size: var(--text-xs);
+}
+.wb-note-export__number {
+  width: 64px;
+  padding: 4px 6px;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+.wb-note-export__dir {
+  flex: 1 1 220px;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: var(--text-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wb-page__hint {
+  color: var(--muted);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+}
 /* ------------------------------------------------------------------ 总结台：B2-3 */
 .wb-danmaku-bar {
   display: flex;

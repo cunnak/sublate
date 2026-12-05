@@ -699,3 +699,153 @@ def collect(
 def timeline_label(seconds: int) -> str:
     """给测试与文档用：把帧时刻格式化成与 bs `Frame.label` 一致的样子。"""
     return _hhmmss(int(seconds))
+
+
+# ------------------------------------------------ 知识出口：导出笔记专用抽帧
+#
+# 与上面两条腿（给总结模型看的 480px 小图）分开：导出笔记要的是落进
+# Obsidian 包里的 1280px 截图，宽度、质量、命名都有自己的口径，不能借
+# 总结那条腿的旋钮——否则将来改「总结最多 12 帧」会连带改变导出包大小。
+
+#: 导出截图宽度。1280 在 Obsidian 里放大看 PPT 字够用，单张约 100–300KB。
+EXPORT_FRAME_WIDTH = 1280
+#: 导出截图的 JPEG quality（Pillow 口径，1–100，走 quality_to_qv 换算）。
+EXPORT_FRAME_QUALITY = 85
+
+
+def export_frame_name(index: int, seconds: int) -> str:
+    """导出截图的固定文件名：frame_{idx:03d}_{mm}m{ss}s.jpg。"""
+    sec = max(0, int(seconds))
+    return f"frame_{int(index):03d}_{sec // 60:02d}m{sec % 60:02d}s.jpg"
+
+
+def extract_at_timestamps(
+    ffmpeg: Any,
+    source: str | Path,
+    timestamps: list[int] | tuple[int, ...],
+    out_dir: str | Path,
+    *,
+    width: int = EXPORT_FRAME_WIDTH,
+    quality: int = EXPORT_FRAME_QUALITY,
+) -> dict[str, Any]:
+    """按给定秒数逐帧抽取导出截图。
+
+    返回 {"frames": [{index, seconds, filename, path}], "notes": [...]}。
+    index 是**请求序号**（从 1 起），不是成功序号：某一帧失败时后面的
+    文件名不跟着挪位，markdown 里的图片引用才能和时间线节点稳定对应。
+    单帧失败只记 note，不抛异常——一整次导出不该被一帧毁掉。
+    """
+    src = Path(str(source))
+    if not src.is_file():
+        raise FrameError(f"源视频不在盘上：{src.name}")
+    out = Path(out_dir)
+    try:
+        out.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise FrameError(f"截图目录不可用：{exc}") from exc
+    qv = quality_to_qv(int(quality or EXPORT_FRAME_QUALITY))
+    frames: list[dict[str, Any]] = []
+    notes: list[str] = []
+    for order, raw in enumerate(timestamps, start=1):
+        try:
+            sec = max(0, int(raw))
+        except (TypeError, ValueError):
+            notes.append(f"第 {order} 个时间点不合法，已跳过")
+            continue
+        name = export_frame_name(order, sec)
+        dest = out / name
+        try:
+            ffmpeg.thumbnail(src, dest, at=sec, width=int(width), quality=qv)
+        except Exception as exc:  # noqa: BLE001 - 单帧失败只降级这一帧
+            notes.append(f"{sec // 60:02d}:{sec % 60:02d} 这帧没抽出来：{exc}")
+            continue
+        try:
+            size = dest.stat().st_size
+        except OSError:
+            size = 0
+        if size <= 0:
+            notes.append(f"{sec // 60:02d}:{sec % 60:02d} 这帧是空文件，已丢弃")
+            continue
+        frames.append({"index": order, "seconds": sec, "filename": name, "path": str(dest)})
+    if not frames:
+        notes.append("没有抽出任何可用截图")
+    return {"frames": frames, "notes": notes}
+
+
+def _cache_stride(entries: list[dict[str, Any]]) -> float:
+    """缓存时间点之间的典型间隔（秒），用来定「最近格」的容忍半径。"""
+    stamps = sorted({int(item["seconds"]) for item in entries})
+    if len(stamps) < 2:
+        return 4.0
+    gaps = [b - a for a, b in zip(stamps, stamps[1:]) if b > a]
+    if not gaps:
+        return 4.0
+    gaps.sort()
+    return float(gaps[len(gaps) // 2])
+
+
+def videoshot_cache_timestamps(cache_dir: str | Path) -> list[dict[str, Any]]:
+    """只读列出 videoshot 缓存里可用的单格（cell / seconds / path）。"""
+    cache = Path(cache_dir)
+    meta = _load_meta(cache)
+    if not meta:
+        return []
+    out: list[dict[str, Any]] = []
+    for cell, stamp in enumerate(meta.get("index") or []):
+        if stamp is None:
+            continue
+        path = cache / f"{cell}.jpg"
+        try:
+            if not path.is_file() or path.stat().st_size <= 0:
+                continue
+        except OSError:
+            continue
+        out.append({"cell": int(cell), "seconds": int(stamp), "path": str(path)})
+    return out
+
+
+def copy_from_videoshot_cache(
+    cache_dir: str | Path,
+    timestamps: list[int] | tuple[int, ...],
+    out_dir: str | Path,
+    *,
+    tolerance: float | None = None,
+) -> dict[str, Any]:
+    """把已缓存的 B站 videoshot 单格复制成导出截图（**只读，不联网**）。
+
+    缓存格是 480px 的小图；导出时原字节复制，不再放大——放大不会增加信息。
+    时间点按缓存 index 里的最近时刻匹配，超过容忍半径就跳过并记 note。
+    缓存不存在/为空时返回空 frames，由服务层降级成纯文本笔记。
+    """
+    entries = videoshot_cache_timestamps(cache_dir)
+    if not entries:
+        return {"frames": [], "notes": ["没有可复用的本地抽帧缓存"]}
+    limit = float(tolerance) if tolerance is not None else max(2.0, _cache_stride(entries) / 2)
+    out = Path(out_dir)
+    try:
+        out.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise FrameError(f"截图目录不可用：{exc}") from exc
+    frames: list[dict[str, Any]] = []
+    notes: list[str] = []
+    for order, raw in enumerate(timestamps, start=1):
+        try:
+            sec = max(0, int(raw))
+        except (TypeError, ValueError):
+            notes.append(f"第 {order} 个时间点不合法，已跳过")
+            continue
+        best = min(entries, key=lambda item: abs(int(item["seconds"]) - sec))
+        if abs(int(best["seconds"]) - sec) > limit:
+            notes.append(f"{sec // 60:02d}:{sec % 60:02d} 附近没有缓存画面，已跳过")
+            continue
+        name = export_frame_name(order, sec)
+        dest = out / name
+        try:
+            shutil.copyfile(str(best["path"]), str(dest))
+        except OSError as exc:
+            notes.append(f"{sec // 60:02d}:{sec % 60:02d} 缓存复制失败：{exc}")
+            continue
+        frames.append({"index": order, "seconds": sec, "filename": name, "path": str(dest)})
+    if not frames:
+        notes.append("缓存里没有匹配到可用的画面")
+    return {"frames": frames, "notes": notes}

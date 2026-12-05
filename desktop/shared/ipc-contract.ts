@@ -615,6 +615,22 @@ export interface WbRpcMethodMap {
     result: { job: WbJobSnapshot; requirement: string; base: JsonValue };
   };
   "summary.restore": { params: { project_id?: string; summary_id?: string }; result: JsonObject };
+  "summary.export": {
+    params: {
+      /** 单集导出：项目 id；与 collection_id 二选一。 */
+      project_id?: string;
+      /** 合集导出：合集 id 或合集名；与 project_id 二选一。 */
+      collection_id?: string;
+      /** 可选：导出指定历史版本；不传 = 当前版。 */
+      summary_id?: string;
+      include_frames?: boolean;
+      max_frames?: number;
+      format?: "folder" | "zip";
+      /** 可选：绝对路径；不传走配置/项目导出目录。 */
+      out_dir?: string;
+    };
+    result: JsonObject;
+  };
   "summary.roles": {
     params: undefined;
     result: {
@@ -630,6 +646,43 @@ export interface WbRpcMethodMap {
   "summary.light.probe": { params: { url?: string }; result: JsonObject };
   "summary.light.prepare": { params: { url?: string; lang?: string; path?: string }; result: JsonObject };
   "summary.notes.stats": { params: undefined; result: JsonObject };
+
+  // ---- 合集综述
+  "collection.list": {
+    params: undefined;
+    result: {
+      collections: Array<{
+        title: string;
+        collection_id: string;
+        items: number;
+        summarized: number;
+        ready: boolean;
+        has_overview: boolean;
+        version: number;
+        updated_at: string;
+        children: Array<{
+          id: string;
+          title: string;
+          stage: string;
+          bvid: string;
+          has_summary: boolean;
+          one_line: string;
+        }>;
+      }>;
+    };
+  };
+  "summary.collection.overview": {
+    params: { collection?: string; role?: string; extra?: string; model?: string };
+    result: {
+      job: WbJobSnapshot;
+      collection: string;
+      items: number;
+      model: string;
+      provider: string;
+      role: string;
+    };
+  };
+  "summary.collection.get": { params: { id: string }; result: JsonObject };
 
   // ---- 切片台
   "clip.analyze": {

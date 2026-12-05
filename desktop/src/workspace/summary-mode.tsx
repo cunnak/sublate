@@ -6,7 +6,7 @@ import { createContext, useContext } from "react";
 
 import { t } from "../i18n";
 
-export type SummaryMode = "project" | "light";
+export type SummaryMode = "project" | "light" | "collection";
 
 /** 项目总结内的二级视图：总结草稿 / 发布到 B 站（原独立发布台并入这里）。 */
 export type SummaryProjectView = "draft" | "publish";

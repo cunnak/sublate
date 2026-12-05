@@ -116,6 +116,7 @@ subtitle.translation
 subtitle.translation.apply
 summary.collection.get
 summary.collection.overview
+summary.export
 summary.get
 summary.light.prepare
 summary.light.probe
