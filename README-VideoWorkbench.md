@@ -101,7 +101,7 @@ WB 没有权限制去动它）。但老版本的 WB 曾经往那份文件里写�
 | `llm` | `providers[]`（`id`/`name`/`protocol`/`base_url`/`api_key`/`models[]`）、`active_provider`、`base_url`/`api_key`/`model`（**当前服务商的镜像，别手改**）、`proxy`、`temperature`、`max_tokens`、`thinking`、`timeout_seconds`、`tasks.{summary,collection_overview,translate,clip_analyze,copy,refine,vision}`、`max_input_chars`、`chunk_size`、`chunk_overlap` |
 | `storage` | `db_path`、`media_root`、`cache_root`、`models_root`、`ffmpeg_dir`、`retention.{source,audio,frames,subtitle,export}` |
 | `collect` | 采集开关（沿用上游） |
-| `download` | `quality`（4k/1080p/720p/480p）、`codec`（h264/hevc/av1）、`concurrency`（1–8）、`cookies_from`、`dir_template`、`backend`（`ytdlp`/`bbdown`）、`bbdown_path`、`bbdown_args` |
+| `download` | `quality`（规范值 `4K` / `1080P+` / `1080P` / `720P` / `480P`；旧值 `4k` / `1080p` / `720p` / `480p` / `best` / `360P` 读入时自动归一）、`codec`（h264/hevc/av1）、`proxy`（下载/解析代理，留空继承环境变量）、`youtube_cookies_file`（YouTube 专用 Netscape `cookies.txt`，与 B 站凭据隔离）、`concurrency`（1–8）、`cookies_from`（仅 B 站凭据来源）、`dir_template`、`backend`（`ytdlp`/`bbdown`）、`bbdown_path`、`bbdown_args` |
 | `transcribe` | `engine`（faster-whisper）、`model`、`device`（auto/cuda/cpu）、`language`、`vad`、`word_timestamps` |
 | `subtitle` | `default_style`、`optimize`、`translate.{target,bilingual,glossary}` |
 | `clip` | `highlight_min/max`、`segment_min/max`、`candidate_count`、`snap_tolerance_ms`、`vertical_mode`、`follow_enhance`、`bgm_volume`、`bgm_duck`、`fade_ms` |
@@ -148,7 +148,7 @@ UA 写 `python-urllib/3.x` 或写 `VideoWorkbench/0.1 …` 一律 403（`blocked
 
 ## 跑一单（最短路径）
 
-1. **新建任务**：贴 BV / av / ep / ss / 合集链接，或「选本地文件」导入；
+1. **新建任务**：贴 BV / av / ep / ss / 合集链接、YouTube 视频或 Playlist 链接，或「选本地文件」导入；
 2. **素材库**：选一条 →「转录」（首次要下模型）→「字幕」进去改文本、跑质检；
 3. **总结**：生成，挑一版「按这个改」微调；
 4. **切片台**：生成候选 → 改切点（2 秒磁吸、±1 帧）→ 预览 → 导出（可 9:16 竖屏、可烧字幕、
@@ -159,6 +159,25 @@ UA 写 `python-urllib/3.x` 或写 `VideoWorkbench/0.1 …` 一律 403（`blocked
    **只有发布不可撤销**，其余每一步都能改。
 
 详细操作见 [`docs/用户手册.md`](docs/用户手册.md)。
+
+## YouTube 一等公民（Phase 1）
+
+- **链接与条目**：支持单视频（`youtube.com/watch?v=`、`youtu.be/`、`shorts/`、`live/`）与播放列表（`playlist?list=`）；Playlist 解析后在采集页按视频条目列出并勾选。YouTube 项目用 `platform=youtube` + `external_id` 标识，不占用 B 站 `bvid`。
+- **Chapters**：解析时读取并保存章节标题与起止时间（项目侧车 `source.wb.json` 的 `chapters` 字段），供后续按章节整理。
+- **字幕策略**：检测到官方人工字幕时默认复用（按原声 → 中文 → 英文选轨），跳过本地 Whisper；只有自动字幕时默认走本地 Whisper，界面提供「复用自动字幕」开关，勾选后才直接使用 `youtube_auto`。
+- **轻量总结**：总结台「轻量总结」走 `summary.light.probe` → `summary.light.prepare`，不下载源视频，只获取所选字幕轨；YouTube 链接不要求 B 站登录态。
+- **下载与网络**：设置页 Tab 7「下载与网络」集中管理 `download.proxy` 与 `download.youtube_cookies_file`。代理留空时继承 `HTTP_PROXY` / `HTTPS_PROXY`；YouTube cookies 使用 Netscape 格式 `cookies.txt`（`fs.pick` 选择 `.txt`），与 B 站 `cookies_from` / `key.bin` 完全隔离，不使用 `--cookies-from-browser`。
+- **错误提示**：Bot 验证、年龄限制、频道会员/私享视频等返回结构化 `msg_code`（`err.YT_BOT_CHECK` / `err.YT_AGE_RESTRICTED` / `err.YT_PRIVATE`），界面不暴露 raw traceback。
+
+## Markdown / Obsidian 带图笔记包
+
+- **入口**：总结台每版总结的「导出笔记包」调用后端 `summary.export`（RPC 基线 148 条），不再用前端 Blob 直接下载。
+- **输出形态**：`format=folder` 生成 `<标题>.md` + `assets/`；`format=zip` 打包同结构，压缩包内统一 POSIX `/` 路径。
+- **截图规则**：默认 `max_frames=16`（RPC 上限 64），按 `summary.timeline` 的时间点抽帧，首尾必留，中间按时间跨度均匀抽稀；导出图宽 **1280px**、JPEG quality 85，文件名为 `frame_{idx:03d}_{mm}m{ss}s.jpg`。总结阶段给模型看的 480px 内存帧不受影响。
+- **Frontmatter**：固定 10 个键——`title`、`source_url`、`platform`、`author`、`duration`、`role`、`model`、`summary_version`、`exported_at`、`tags`。
+- **时间码反链**：B 站为 `https://www.bilibili.com/video/{bvid}?t={sec}`（分 P 追加 `&p={page_no}`）；YouTube 为 `https://youtu.be/{external_id}?t={sec}`；本地视频保留 `[mm:ss]` / `[h:mm:ss]` 文本锚点。
+- **合集综述 MOC**：总结台「合集综述」子视图可选择合集 / Playlist、生成总览、查看版本并导出 Markdown；导出内容为 Frontmatter + 总览正文 + 分集索引与可点击链接。
+- **无源视频降级**：优先复用已有 B 站截图缓存；没有可用源视频时导出纯文本 Markdown，返回的 `notes` / `note_code` 会说明原因，不阻断导出。
 
 ## NLE 交付通道（5 通道，默认 FCPXML）
 
@@ -245,7 +264,7 @@ video_workbench/
   app/                  # service.py（RPC 总入口）、rpc.py、jobs.py、events.py、errors.py
   core/                 # resolver/downloader/transcriber/subtitles/summarizer/clipper/
                         # exporter/reframe/merger/publisher/styles/copywriter/cover/
-                        # audio_mix/nle/overview/recovery/subtitle_llm/translator
+                        # audio_mix/nle/note_export/overview/recovery/subtitle_llm/translator/youtube
   infra/                # db/schema、repo、ffmpeg、llm、models、log、files、cookies
   workers/              # 子进程 worker：asr_worker、download_worker、batch_worker
   resources/prompts/    # 提示词（总结、优化、翻译、切片、精析、选主体…）

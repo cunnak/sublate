@@ -54,6 +54,17 @@ function recordStatusLabel(status: string): string {
   return status || "—";
 }
 
+/**
+ * 后端 publish.note 的 content 字段是 Quill Delta JSON（旧网页富文本编辑器的产物）。
+ * 桌面版正文是纯 textarea；直接把纯文本交给后端，plain_text() 会解析失败并报「正文不能为空」。
+ * 这里只在提交前包一层最小 Delta（一个 insert op），保留换行，不动用户的纯文本编辑体验。
+ */
+function textToDelta(text: string): string {
+  const value = text.replace(/\r\n/g, "\n");
+  if (!value.trim()) return "";
+  return JSON.stringify([{ insert: value.endsWith("\n") ? value : value + "\n" }]);
+}
+
 export interface SummaryPublishPanelProps {
   /** 当前激活项目；空串显示「先选项目」空态。 */
   projectId?: string;
@@ -135,7 +146,7 @@ export function SummaryPublishPanel({ projectId = "", summaryId = "", emptyMessa
         note_pk: draftId,
         summary_id: summaryId || undefined,
         title,
-        content,
+        content: textToDelta(content),
       }));
       const note = asRecord(raw.note);
       const id = pickString(note, ["id"]);
@@ -154,7 +165,7 @@ export function SummaryPublishPanel({ projectId = "", summaryId = "", emptyMessa
         note_pk: draftId,
         summary_id: summaryId || undefined,
         title,
-        content,
+        content: textToDelta(content),
         video,
       });
       setBindValue("");

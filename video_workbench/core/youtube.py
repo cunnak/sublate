@@ -538,11 +538,20 @@ def _ytdlp_extra(cookies_file: str = "", proxy: str = "") -> list[str]:
     return args
 
 
+#: find_ytdlp 可能返回的模块启动尾巴。顺序有意义：先匹配更长的 `-m yt_dlp`。
+_MODULE_LAUNCH_SUFFIXES: tuple[tuple[str, list[str]], ...] = (
+    (" -m yt_dlp", ["-m", "yt_dlp"]),
+    (" --ytdlp", ["--ytdlp"]),
+)
+
+
 def _ytdlp_argv(binary: str) -> list[str]:
     """把 find_ytdlp 的返回值拆成 argv。
 
     真实 exe 路径（尤其 C:/Program Files/...）必须原样保留；只有
-    "<python> -m yt_dlp" / "<python> --ytdlp" 这种模块启动串才按空格拆。
+    "<python> -m yt_dlp" / "<python> --ytdlp" 这种模块启动串才拆成
+    [解释器路径, 模块标志]。解释器路径本身也可能带空格（例如
+    C:\\Program Files\\Python311\\python.exe），不能交给 text.split() 按空格截断。
     """
     text = str(binary or "").strip()
     if not text:
@@ -552,6 +561,14 @@ def _ytdlp_argv(binary: str) -> list[str]:
             return [text]
     except OSError:
         pass
+    for suffix, tail in _MODULE_LAUNCH_SUFFIXES:
+        if not text.endswith(suffix):
+            continue
+        head = text[: -len(suffix)].strip()
+        if len(head) >= 2 and head[0] == head[-1] and head[0] in {'"', "'"}:
+            head = head[1:-1].strip()
+        if head:
+            return [head, *tail]
     return text.split()
 
 

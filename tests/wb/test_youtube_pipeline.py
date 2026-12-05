@@ -359,6 +359,24 @@ def test_ytdlp_argv_keeps_real_path_but_splits_module_command(tmp_path: Path):
     ]
 
 
+def test_ytdlp_argv_keeps_spaced_executable_for_both_launch_forms(tmp_path: Path):
+    """带空格的可执行文件路径：.exe 直启与 <python> -m yt_dlp 都不能被空格截断。"""
+    exe = tmp_path / "Program Files" / "yt-dlp" / "yt-dlp.exe"
+    exe.parent.mkdir(parents=True)
+    exe.write_bytes(b"fake")
+    assert youtube._ytdlp_argv(str(exe)) == [str(exe)]
+
+    assert youtube._ytdlp_argv("C:\\Program Files\\Python311\\python.exe -m yt_dlp") == [
+        "C:\\Program Files\\Python311\\python.exe",
+        "-m",
+        "yt_dlp",
+    ]
+    assert youtube._ytdlp_argv('"C:\\Program Files\\Python311\\python.exe" --ytdlp') == [
+        "C:\\Program Files\\Python311\\python.exe",
+        "--ytdlp",
+    ]
+
+
 def test_lang_bucket_keeps_non_zh_en_primary_codes_distinct():
     assert (
         youtube.select_track(

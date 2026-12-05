@@ -63,7 +63,7 @@
 |---|---|---|---|---|---|---|---|
 | `fcpxml`（默认） | FCPXML 工程 | recommended | 是 | 否 | 是 | 否 | FCPXML 1.10；达芬奇 / Premiere 等专业 NLE 可导入；S1 默认通道 |
 | `otio` | 达芬奇 OTIO | recommended | 是 | 否 | 是 | 否 | OpenTimelineIO；达芬奇「文件 → 导入 → 时间线」等 |
-| `premiere_xml` | Premiere XML | recommended | 是 | 否 | 是 | 否 | Adobe Premiere Pro XMEML v4；Premiere 2026 实机导入未验证 |
+| `premiere_xml` | Premiere XML | recommended | 是 | 否 | 是 | 否 | Adobe Premiere Pro XMEML v4；Premiere Pro 2026（26.2.0.65）实机导入已验证（2026-12-05） |
 | `bundle` | 通用降级包 | fallback | 否 | 否 | 否 | 是 | 素材 + 字幕 + 文案 + 说明，手动拖进任意 NLE |
 | `jianying` | 剪映草稿 | legacy | 是 | 是 | 否 | 否 | **仅面向剪映 5.9.x / CapCut 国际版**；剪映 6.0+ 草稿只读探测，不解密 / 不逆向 / 不破解；字幕样式不跟随草稿 |
 
@@ -72,7 +72,7 @@
 - `fcpxml` / `otio` / `premiere_xml` 三个专业通道均为音视频联轨；不内嵌字幕轨，项目有可用字幕时在同目录生成同名 **0 点对齐 `.srt`**，拖入 NLE 字幕轨即可。
 - `bundle` / `jianying` 不支持多选拼接（`multi_clip=false`）；多选交付会返回校验错误并提示改选专业通道。
 - `jianying` 的 `compat_status` 恒为 `version_limited`，`compat_code` 为 `nle.jianying.v5_limit`。
-- 表中 `verified` 指工程结构与生成逻辑的自动化验证，不等于本机 GUI 导入已验证；本报告第 6 节列出仍需人工实机复核的项目。
+- 表中 `verified` 指工程结构与生成逻辑的自动化验证，不等于本机 GUI 导入已验证；本报告第 6 节列出真机复核结果：Premiere Pro 2026（26.2.0.65）与剪映专业版 11.5.3.14501 已实测通过，DaVinci Resolve 未验证。
 
 ## 4. VideoWorkbench 5.9.0 模板字段说明
 
