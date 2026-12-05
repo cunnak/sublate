@@ -113,6 +113,79 @@ def unique_path(path: str | os.PathLike) -> Path:
     raise WBError("CONFLICT", f"同名文件过多：{target.name}")
 
 
+def unique_output_pair(
+    out_dir: str | os.PathLike, name: str, suffix: str
+) -> tuple[Path, Path, set[Path]]:
+    """成对预留 NLE 主工程与伴生 .srt 的唯一路径。
+
+    ``suffix`` 带扩展名（如 ``_fcpxml.fcpxml``）。主工程与字幕必须同时不存在，
+    同名冲突按 ``-2`` / ``-3`` 插在扩展名前循环。本函数只选路径，不创建文件；
+    ``created`` 由调用方在每次写成功后加入，供失败清理精确回滚。
+    """
+    out = Path(out_dir)
+    base = out / (name + suffix)
+    stem = base.stem
+    ext = base.suffix
+    target = base
+    srt_path = out / (stem + ".srt")
+    index = 2
+    while target.exists() or srt_path.exists():
+        target = out / (stem + "-" + str(index) + ext)
+        srt_path = out / (target.stem + ".srt")
+        index += 1
+    return target, srt_path, set()
+
+
+def reserve_output_pair(
+    out_dir: str | os.PathLike, name: str, suffix: str
+) -> tuple[Path, Path, set[Path]]:
+    """原子预留 NLE 主工程与伴生 .srt 的两个空文件。
+
+    和 unique_output_pair 的命名规则一致，但用 O_CREAT|O_EXCL 真正占位：
+    两个进程同时选到同一个名字时只有一个能创建成功，另一个自动换 -2 / -3。
+    返回的 created 就是这两个占位文件，调用方写失败时要按它清理。
+    """
+    out = Path(out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    base = out / (name + suffix)
+    stem = base.stem
+    ext = base.suffix
+    for index in range(1, 1000):
+        target = base if index == 1 else out / (stem + "-" + str(index) + ext)
+        srt_path = out / (target.stem + ".srt")
+        if target.exists() or srt_path.exists():
+            continue
+        target_fd = None
+        srt_fd = None
+        try:
+            target_fd = os.open(target, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            srt_fd = os.open(srt_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            os.close(target_fd)
+            os.close(srt_fd)
+            return target, srt_path, {target, srt_path}
+        except FileExistsError:
+            for fd, path in ((target_fd, target), (srt_fd, srt_path)):
+                if fd is not None:
+                    os.close(fd)
+                if fd is not None:
+                    try:
+                        path.unlink()
+                    except OSError:
+                        pass
+            continue
+        except BaseException:
+            for fd, path in ((target_fd, target), (srt_fd, srt_path)):
+                if fd is not None:
+                    os.close(fd)
+                if fd is not None:
+                    try:
+                        path.unlink()
+                    except OSError:
+                        pass
+            raise
+    raise WBError("CONFLICT", f"同名文件过多：{base.name}")
+
+
 def atomic_write_text(path: str | os.PathLike, text: str, encoding: str = "utf-8") -> Path:
     """同目录临时文件 + ``os.replace``：中途失败不会把目标截成半截。
 

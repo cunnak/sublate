@@ -20,6 +20,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from ..app.errors import WBError
+from . import youtube as youtube_mod
 from .bili import BiliGateway
 
 API = "https://api.bilibili.com"
@@ -65,6 +66,12 @@ def normalize_cover(url: Any) -> str:
     text = str(url or "").strip()
     if not text:
         return ""
+    if youtube_mod.is_youtube_url(text):
+        return youtube_mod.normalize_cover(text)
+    # i.ytimg.com / yt3.ggpht.com 这类封面图本身不是视频页，但同样要过白名单。
+    youtube_cover = youtube_mod.normalize_cover(text)
+    if youtube_cover:
+        return youtube_cover
     if text.startswith("//"):
         return "https:" + text
     if text.startswith("https://"):
@@ -96,6 +103,14 @@ class Item:
     # 在合集/番剧里的顺位（0 起）；单稿、多P 为 None。
     # 用它排合集目录，比按标题猜顺序可靠（「第10讲」不会被排到「第2讲」前面）。
     collection_index: int | None = None
+    # v8：平台身份。B 站项目 platform='bilibili'、external_id 为空；YouTube 项目
+    # bvid/aid/cid 全为空，身份在 external_id（11 位），绝不混写。
+    platform: str = "bilibili"
+    external_id: str = ""
+    source_url: str = ""
+    chapters: list[dict[str, Any]] = field(default_factory=list)
+    subtitles: list[dict[str, Any]] = field(default_factory=list)
+    subtitles_auto_only: bool = False
 
     @property
     def display_title(self) -> str:
@@ -117,6 +132,12 @@ class Item:
             "collection_index": self.collection_index,
             # 出口统一归一：CSP 只放行 https，API 给的 pic 常常是明文 http。
             "cover": normalize_cover(self.cover),
+            "platform": self.platform,
+            "external_id": self.external_id,
+            "source_url": self.source_url,
+            "chapters": self.chapters,
+            "subtitles": self.subtitles,
+            "subtitles_auto_only": self.subtitles_auto_only,
         }
 
 
@@ -132,6 +153,8 @@ class Resolution:
     items: list[Item] = field(default_factory=list)
     note: str = ""
     raw: str = ""
+    platform: str = "bilibili"
+    playlist_id: str = ""
 
     @property
     def is_batch(self) -> bool:
@@ -150,6 +173,8 @@ class Resolution:
             "raw": self.raw,
             "count": len(self.items),
             "items": [it.to_payload() for it in self.items],
+            "platform": self.platform,
+            "playlist_id": self.playlist_id,
         }
 
 
@@ -354,11 +379,18 @@ def _from_season(data: dict[str, Any], ep_id: int | None, raw: str) -> Resolutio
 class Resolver:
     """解析入口。持有网关，所以同一实例内的缓存能跨调用生效。"""
 
-    def __init__(self, gateway: BiliGateway) -> None:
+    def __init__(
+        self, gateway: BiliGateway, youtube_client: youtube_mod.YouTubeClient | None = None
+    ) -> None:
         self.gw = gateway
+        # YouTube 探测需要 cookies/proxy；由 service 按当前配置注入。留空则用无凭据客户端
+        # （单测会 monkeypatch YouTubeClient.probe，不会真联网）。
+        self.youtube_client = youtube_client
 
     def resolve(self, raw: str) -> Resolution:
         text = _norm(raw)
+        if youtube_mod.is_youtube_url(text):
+            return self._resolve_youtube(text, raw)
         short_hit = _SHORT_IN_TEXT.search(text)
         if short_hit:
             short_url = short_hit.group(0)
@@ -394,3 +426,51 @@ class Resolver:
 
         self.gw.cache.put(cache_key, result)
         return result
+
+    def _resolve_youtube(self, text: str, raw: str) -> Resolution:
+        """YouTube 分支：身份、字幕、章节全部来自 yt-dlp 的 --dump-single-json。"""
+        client = self.youtube_client or youtube_mod.YouTubeClient()
+        try:
+            data = client.resolve(text)
+        except WBError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - 外部进程的任意失败都要变成带码错误
+            raise WBError("PROCESS_FAILED", f"YouTube 解析失败：{exc}", str(exc)) from exc
+        items = [
+            Item(
+                bvid="",
+                aid=None,
+                cid=None,
+                page_no=int(item.get("page") or 1),
+                title=str(item.get("title") or ""),
+                part_title=str(item.get("part_title") or ""),
+                page_count=int(item.get("page_count") or 1),
+                duration_ms=int(item.get("duration_ms") or 0),
+                cover=str(item.get("cover") or ""),
+                collection_index=item.get("collection_index"),
+                platform=str(item.get("platform") or youtube_mod.PLATFORM),
+                external_id=str(item.get("external_id") or ""),
+                source_url=str(item.get("source_url") or ""),
+                chapters=list(item.get("chapters") or []),
+                subtitles=list(item.get("subtitles") or []),
+                subtitles_auto_only=bool(item.get("subtitles_auto_only")),
+            )
+            for item in (data.get("items") or [])
+            if isinstance(item, dict)
+        ]
+        if not items:
+            raise WBError("NOT_FOUND", "这个 YouTube 链接没有可下载的视频", raw[:200])
+        return Resolution(
+            kind=str(data.get("kind") or KIND_SINGLE),
+            title=str(data.get("title") or ""),
+            up_name=str(data.get("up_name") or ""),
+            up_mid=None,
+            cover=str(data.get("cover") or ""),
+            collection_title=str(data.get("collection_title") or ""),
+            season_id=None,
+            items=items,
+            note=str(data.get("note") or ""),
+            raw=str(data.get("raw") or "")[:4000],
+            platform=youtube_mod.PLATFORM,
+            playlist_id=str(data.get("playlist_id") or ""),
+        )

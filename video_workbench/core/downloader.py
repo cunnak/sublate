@@ -41,15 +41,35 @@ DEFAULT_QUALITY = "1080P"
 _PROGRESS_PREFIX = "download:"
 _PRINT_PREFIX = "wb-meta:"
 
-# stderr 关键词 → 错误码。顺序有意义：先判权限，再判地区，最后才是网络。
-_FAILURE_PATTERNS: list[tuple[str, str, str]] = [
-    (r"大会员|premium|vip", "AUTH_REQUIRED", "这个视频需要大会员或更高权限"),
-    (r"login|登录|cookies|SESSDATA", "AUTH_REQUIRED", "需要登录后才能下载"),
-    (r"geo|地区|region|not available in your country", "GEO_BLOCKED", "该视频在当前地区不可用"),
-    (r"不存在|已删除|404|not found", "NOT_FOUND", "视频不存在或已删除"),
-    (r"412|429|rate.?limit|too many requests|风控", "RATE_LIMITED", "触发限流，请稍后再试"),
-    (r"no space|磁盘|Errno 28", "DISK_FULL", "磁盘空间不足"),
-    (r"timed? ?out|timeout|connection|dns|proxy|网络|SSL", "NETWORK", "网络不通或超时"),
+# stderr 关键词 → (错误码, 文案, msg_code)。顺序有意义：先判权限，再判地区，最后才是网络。
+# YouTube 三条必须排在泛化的 login|cookies 之前——它们的 stderr 里也常带 cookies，
+# 被泛化规则吞掉就只剩「需要登录」，用户不知道要换 cookies 还是关掉风控。
+_FAILURE_PATTERNS: list[tuple[str, str, str, str]] = [
+    (
+        r"sign in to confirm (you'?re|your) not a bot|confirm you.?re not a bot|bot check",
+        "AUTH_REQUIRED",
+        "YouTube 要求人机校验，请在设置页配置 cookies.txt 后重试",
+        "err.YT_BOT_CHECK",
+    ),
+    (
+        r"sign in to confirm your age|age.?restricted|confirm your age",
+        "AUTH_REQUIRED",
+        "这个 YouTube 视频有年龄限制，需要登录的 cookies 才能下载",
+        "err.YT_AGE_RESTRICTED",
+    ),
+    (
+        r"join this channel|members.?only|private video",
+        "AUTH_REQUIRED",
+        "这是 YouTube 频道会员或私享视频，当前账号无权访问",
+        "err.YT_PRIVATE",
+    ),
+    (r"大会员|premium|vip", "AUTH_REQUIRED", "这个视频需要大会员或更高权限", ""),
+    (r"login|登录|cookies|SESSDATA", "AUTH_REQUIRED", "需要登录后才能下载", ""),
+    (r"geo|地区|region|not available in your country", "GEO_BLOCKED", "该视频在当前地区不可用", ""),
+    (r"不存在|已删除|404|not found", "NOT_FOUND", "视频不存在或已删除", ""),
+    (r"412|429|rate.?limit|too many requests|风控", "RATE_LIMITED", "触发限流，请稍后再试", ""),
+    (r"no space|磁盘|Errno 28", "DISK_FULL", "磁盘空间不足", ""),
+    (r"timed? ?out|timeout|connection|dns|proxy|网络|SSL", "NETWORK", "网络不通或超时", ""),
 ]
 
 _PERCENT = re.compile(r"(\d+(?:\.\d+)?)%")
@@ -75,6 +95,7 @@ def build_command(
     home: str | Path,
     quality: str = DEFAULT_QUALITY,
     cookie_file: str | Path | None = None,
+    proxy: str = "",
     ffmpeg_dir: str | None = None,
     single: bool = True,
 ) -> list[str]:
@@ -105,6 +126,10 @@ def build_command(
         cmd.append("--no-playlist")
     if cookie_file:
         cmd += ["--cookies", str(cookie_file)]
+    proxy_text = str(proxy or "").strip()
+    if proxy_text:
+        # 留空不传，让 yt-dlp 继承进程环境 HTTP_PROXY/HTTPS_PROXY（D3.5）。
+        cmd += ["--proxy", proxy_text]
     if ffmpeg_dir:
         cmd += ["--ffmpeg-location", ffmpeg_dir]
     cmd.append(url)
@@ -171,13 +196,14 @@ def classify_failure(text: str) -> WBError:
     """把 yt-dlp 的失败输出翻成带码的错误。认不出的就是 PROCESS_FAILED。"""
     detail = (text or "").strip()
     tail = "\n".join(detail.splitlines()[-50:])
-    for pattern, code, message in _FAILURE_PATTERNS:
+    for pattern, code, message, msg_code in _FAILURE_PATTERNS:
         if re.search(pattern, tail, re.IGNORECASE):
             return WBError(
                 code,
                 message,
                 tail[-4000:],
                 retryable=code in {"NETWORK", "RATE_LIMITED", "PROCESS_FAILED"},
+                msg_code=msg_code,
             )
     return WBError("PROCESS_FAILED", "yt-dlp 执行失败", tail[-4000:], retryable=True)
 
@@ -328,6 +354,20 @@ def ytdlp_info(configured: str | Path | None = None) -> dict[str, Any]:
         if found
         else "缺少 yt-dlp：pip install yt-dlp，或把 yt-dlp.exe 放进 tools/ 目录",
     }
+
+
+def find_ytdlp(configured: str | Path | None = None) -> str:
+    """找到可用的 yt-dlp 启动命令；找不到返回空串。"""
+    path = str(configured or "")
+    if not path:
+        path = shutil.which("yt-dlp") or shutil.which("yt_dlp") or ""
+    if path:
+        return path
+    if getattr(sys, "frozen", False):
+        return f"{sys.executable} --ytdlp"
+    if _module_available("yt_dlp"):
+        return f"{sys.executable} -m yt_dlp"
+    return ""
 
 
 def find_bbdown(configured: str | Path | None = None) -> str:
@@ -496,6 +536,7 @@ def download(
     quality: str = DEFAULT_QUALITY,
     yt_dlp_bin: str | None = None,
     cookie_file: str | Path | None = None,
+    proxy: str = "",
     ffmpeg_dir: str | None = None,
     on_event: Callable[[dict[str, Any]], None] | None = None,
     cancel: Callable[[], bool] = lambda: False,
@@ -560,6 +601,7 @@ def download(
             home=home_path,
             quality=quality,
             cookie_file=cookie_file,
+            proxy=proxy,
             ffmpeg_dir=ffmpeg_dir or ffmpeg_location(),
         )
         if prefix:

@@ -14,6 +14,7 @@ import { resolveUnknownError } from "../i18n/error-message";
 import { callRawRpc } from "../system/rpc";
 import { useActiveProject } from "../workspace/active-project";
 import { NleDeliveryPanel } from "../panels/NleDeliveryPanel";
+import "../styles/nle-multi-select.css";
 import { VideoPlayer, type VideoSeekRequest } from "../components/VideoPlayer";
 import { TimelinePanel } from "../panels/TimelinePanel";
 import { asRecord, asRows, ErrorLine, formatTime, PageFrame, PageSection, PageToolbar, pickNumber, pickString, useAsyncData, type Obj } from "./business-shared";
@@ -67,6 +68,9 @@ export function ClipPage(): ReactNode {
   const { project, select, refresh } = useActiveProject();
   const projectId = project?.id ?? "";
   const [selectedId, setSelectedId] = useState<string>("");
+  /** 多选勾选清单（唯一 owner 在页面）；勾选不改变 selectedId，预览与单段编辑不受影响。 */
+  const [checkedIds, setCheckedIds] = useState<string[]>([]);
+  const [orderMode, setOrderMode] = useState<"timeline" | "selection">("timeline");
   const [startMs, setStartMs] = useState<number>(0);
   const [endMs, setEndMs] = useState<number>(0);
   const [title, setTitle] = useState<string>("");
@@ -106,6 +110,14 @@ export function ClipPage(): ReactNode {
   const candidates = useMemo(() => asRows(state.data?.candidates).map(toCandidate), [state.data]);
   const selected = candidates.find((candidate) => candidate.id === selectedId) ?? candidates[0] ?? null;
 
+  /** 候选列表刷新后，已消失的 id 不留在勾选清单里。 */
+  useEffect(() => {
+    setCheckedIds((prev) => {
+      const next = prev.filter((id) => candidates.some((candidate) => candidate.id === id));
+      return next.length === prev.length ? prev : next;
+    });
+  }, [candidates]);
+
   useEffect(() => {
     if (!selected) return;
     setSelectedId(selected.id);
@@ -144,6 +156,19 @@ export function ClipPage(): ReactNode {
     seekSeqRef.current += 1;
     setSeekRequest({ ms: candidate.startMs, seq: seekSeqRef.current });
   };
+
+  const toggleChecked = (candidateId: string): void => {
+    setCheckedIds((prev) => (
+      prev.includes(candidateId) ? prev.filter((id) => id !== candidateId) : [...prev, candidateId]
+    ));
+  };
+
+  const selectAllCandidates = (): void => setCheckedIds(candidates.map((candidate) => candidate.id));
+
+  const clearChecked = (): void => setCheckedIds([]);
+
+  /** 未勾选任何候选时回落当前单选；勾选后按勾选顺序作为多选清单。 */
+  const deliverCandidateIds = checkedIds.length > 0 ? checkedIds : selected ? [selected.id] : [];
 
   const run = async (task: () => Promise<string>): Promise<void> => {
     setError("");
@@ -303,16 +328,72 @@ export function ClipPage(): ReactNode {
         <PageSection title={t("clip.list.title")} hint={t("clip.list.hint")} testId="clip-list-section">
           {state.loading ? <div className="wb-page__empty-inline">{t("page.loading")}</div> : null}
           {!state.loading && candidates.length === 0 ? <div className="wb-page__empty-inline" data-testid="clip-no-candidates">{t("clip.list.empty")}</div> : null}
+          <div className="wb-clip-select" data-testid="clip-multi-select-bar">
+            <span className="wb-clip-select__count" data-testid="clip-multi-select-count">
+              {t("clip.multi.count", { count: checkedIds.length })}
+            </span>
+            <button
+              type="button"
+              className="wb-button wb-button--ghost wb-clip-select__button"
+              data-testid="clip-select-all"
+              onClick={selectAllCandidates}
+              disabled={candidates.length === 0 || checkedIds.length === candidates.length}
+            >
+              {t("clip.multi.selectAll")}
+            </button>
+            <button
+              type="button"
+              className="wb-button wb-button--ghost wb-clip-select__button"
+              data-testid="clip-clear-selection"
+              onClick={clearChecked}
+              disabled={checkedIds.length === 0}
+            >
+              {t("clip.multi.clear")}
+            </button>
+            <div className="wb-clip-select__order">
+              <span className="wb-clip-select__label" title={t("clip.multi.orderHint")}>{t("clip.multi.order")}</span>
+              <button
+                type="button"
+                className="wb-button wb-button--ghost wb-clip-select__mode"
+                data-testid="clip-order-mode-timeline"
+                aria-pressed={orderMode === "timeline"}
+                onClick={() => setOrderMode("timeline")}
+              >
+                {t("nle.order.timeline")}
+              </button>
+              <button
+                type="button"
+                className="wb-button wb-button--ghost wb-clip-select__mode"
+                data-testid="clip-order-mode-selection"
+                aria-pressed={orderMode === "selection"}
+                onClick={() => setOrderMode("selection")}
+              >
+                {t("nle.order.selection")}
+              </button>
+            </div>
+          </div>
           <ul className="wb-candidate-list" data-testid="clip-candidates">
-            {candidates.map((candidate) => (
-              <li key={candidate.id}>
-                <button type="button" className="wb-candidate" data-selected={selected?.id === candidate.id ? "true" : undefined} onClick={() => selectCandidate(candidate)}>
-                  <span className="wb-candidate__title">{candidate.title}</span>
-                  <span className="wb-candidate__meta wb-mono">{formatTime(candidate.startMs)} → {formatTime(candidate.endMs)}</span>
-                  <span className="wb-candidate__score wb-mono">{candidate.score === null ? "—" : String(candidate.score)}</span>
-                </button>
-              </li>
-            ))}
+            {candidates.map((candidate) => {
+              const checked = checkedIds.includes(candidate.id);
+              return (
+                <li key={candidate.id} className="wb-candidate-row" data-checked={checked ? "true" : "false"}>
+                  <input
+                    type="checkbox"
+                    className="wb-candidate-checkbox"
+                    data-testid="clip-candidate-checkbox"
+                    data-candidate-id={candidate.id}
+                    aria-label={t("clip.candidate.select", { title: candidate.title })}
+                    checked={checked}
+                    onChange={() => toggleChecked(candidate.id)}
+                  />
+                  <button type="button" className="wb-candidate" data-selected={selected?.id === candidate.id ? "true" : undefined} onClick={() => selectCandidate(candidate)}>
+                    <span className="wb-candidate__title">{candidate.title}</span>
+                    <span className="wb-candidate__meta wb-mono">{formatTime(candidate.startMs)} → {formatTime(candidate.endMs)}</span>
+                    <span className="wb-candidate__score wb-mono">{candidate.score === null ? "—" : String(candidate.score)}</span>
+                  </button>
+                </li>
+              );
+            })}
           </ul>
         </PageSection>
 
@@ -343,7 +424,7 @@ export function ClipPage(): ReactNode {
       </PageSection>
 
       <PageSection title={t("clip.nle.title")} hint={t("clip.nle.hint")} testId="clip-nle-section">
-        <NleDeliveryPanel projectId={projectId} candidateId={selected?.id ?? ""} />
+        <NleDeliveryPanel projectId={projectId} candidateId={selected?.id ?? ""} candidateIds={deliverCandidateIds} orderMode={orderMode} />
       </PageSection>
     </PageFrame>
     </DropZone>

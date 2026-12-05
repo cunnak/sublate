@@ -1,12 +1,11 @@
 /**
- * NleDeliveryPanel.tsx —— 合并导出的 NLE 交付通道（预埋 5 前向兼容口径）。
+ * NleDeliveryPanel.tsx —— 合并导出的 NLE 交付通道（S1：5 通道唯读后端顺序）。
  * ---------------------------------------------------------------------------
- * 后端 nle.CHANNELS 的物理顺序是 ("jianying","otio","bundle")，剪映在最前。
- * 换壳期前端口径固定为 otio → bundle → jianying，且默认通道回落 otio，
- * 避免默认落到 6.0+ 已加密的剪映草稿。后端 nle.py 一字不改。
+ * 通道列表只读后端 nle.info.channels 的数组顺序，前端不维护第二份通道顺序表。
+ * 离线/旧后端兜底由 NLE_LABEL_KEYS 的键顺序派生（5 通道），默认通道回落 fcpxml。
  *
- * 预埋 5：nle.info 可能带 default_channel / tier / compat_status / compat_code /
- * note_code / note_params / capabilities —— 有就用，没有就按老口径回落。
+ * 单通道可选字段 tier / compat_status / compat_code / note_code / note_params /
+ * capabilities —— 有就展示，没有就按旧后端口径回落。
  */
 import { useEffect, useState, type ReactNode } from "react";
 import { AlertTriangle, Check, Send } from "lucide-react";
@@ -39,31 +38,36 @@ export const NLE_CAPABILITY_LABELS: Array<{ key: keyof NleCapabilities; labelKey
   { key: "copy_media", labelKey: "nle.cap.copyMedia" },
 ];
 
-/** 前端口径的交付顺序（D3 / 预埋 5）。 */
-export const NLE_CHANNEL_ORDER = ["otio", "bundle", "jianying"] as const;
-
+/** 通道标签 key 的唯一映射（5 通道）；未知 key 返回 undefined，由渲染层回落 channel.label。 */
 export const NLE_LABEL_KEYS: Record<string, I18nKey> = {
+  fcpxml: "nle.fcpxml.label",
   otio: "nle.otio.label",
+  premiere_xml: "nle.premiere_xml.label",
   bundle: "nle.bundle.label",
   jianying: "nle.jianying.label",
 };
 
-/** 未知通道排在已知通道之后，保持后端返回的相对顺序。 */
+/** 离线/旧后端兜底也带能力真值，缺失 capabilities 时多选按不支持处理。 */
+const FALLBACK_CAPABILITIES: Record<string, NleCapabilities> = {
+  fcpxml: { timeline: true, subtitle_track: false, multi_clip: true, copy_media: false },
+  otio: { timeline: true, subtitle_track: false, multi_clip: true, copy_media: false },
+  premiere_xml: { timeline: true, subtitle_track: false, multi_clip: true, copy_media: false },
+  bundle: { timeline: false, subtitle_track: false, multi_clip: false, copy_media: true },
+  jianying: { timeline: true, subtitle_track: true, multi_clip: false, copy_media: false },
+};
+
+/** 直接尊重后端 nle.info.channels 的顺序；空输入按标签映射的 5 通道顺序兜底。 */
 export function orderNleChannels(input: NleChannel[]): NleChannel[] {
-  const known = NLE_CHANNEL_ORDER.map((key) => input.find((item) => item.key === key)).filter(
-    (item): item is NleChannel => Boolean(item),
-  );
-  const rest = input.filter((item) => !(NLE_CHANNEL_ORDER as readonly string[]).includes(item.key));
-  return [...known, ...rest];
+  return input.length ? input.slice() : fallbackChannels();
 }
 
-/** default_channel 缺失或空串时回落 otio。 */
+/** default_channel 缺失或空串时回落 fcpxml。 */
 export function resolveDefaultChannel(value: unknown): string {
-  return typeof value === "string" && value.trim() ? value : "otio";
+  return typeof value === "string" && value.trim() ? value : "fcpxml";
 }
 
-export function channelLabelKey(key: string): I18nKey {
-  return NLE_LABEL_KEYS[key] ?? "nle.bundle.label";
+export function channelLabelKey(key: string): I18nKey | undefined {
+  return NLE_LABEL_KEYS[key];
 }
 
 function asString(value: unknown): string | undefined {
@@ -86,6 +90,17 @@ function asCapabilities(value: unknown): NleCapabilities | undefined {
   return Object.fromEntries(keys.map((key) => [key, record[key]])) as NleCapabilities;
 }
 
+/** tier / compat_status 的展示文案；未知取值不渲染，避免把未来字段显示成错误标签。 */
+function tierLabel(value?: string): string {
+  const key = value ? `nle.tier.${value}` : "";
+  return key && hasI18nKey(key) ? t(key) : "";
+}
+
+function compatStatusLabel(value?: string): string {
+  const key = value ? `nle.status.${value}` : "";
+  return key && hasI18nKey(key) ? t(key) : "";
+}
+
 /** 解析单通道说明文案：优先用 note_code 走 i18n 字典，缺省或未命中时回落后端原文 note。 */
 export function resolveChannelNote(channel: NleChannel): string {
   const code = asString(channel.note_code);
@@ -97,6 +112,10 @@ export function resolveChannelNote(channel: NleChannel): string {
 }
 
 /** 单通道可选字段优先；顶层同名字段只作为旧后端兜底（D16 §16.2）。 */
+export function isMultiBlocked(isMulti: boolean, compat: NleInfoCompat): boolean {
+  return isMulti && compat.capabilities?.multi_clip !== true;
+}
+
 export function readCompat(
   raw: Record<string, unknown> | null,
   channels: NleChannel[] = [],
@@ -130,31 +149,46 @@ export function readCompat(
   };
 }
 
+/** 离线兜底 = 标签映射的键顺序（唯一一份 5 通道清单，不另立第二份数组）。 */
 function fallbackChannels(): NleChannel[] {
-  return NLE_CHANNEL_ORDER.map((key) => ({
-    key,
-    label: t(channelLabelKey(key)),
-    note: "",
-    ready: true,
-  }));
+  return Object.keys(NLE_LABEL_KEYS).map((key) => {
+    const labelKey = channelLabelKey(key);
+    return {
+      key,
+      label: labelKey ? t(labelKey) : key,
+      note: "",
+      ready: true,
+      capabilities: FALLBACK_CAPABILITIES[key],
+    };
+  });
 }
 
 export interface NleDeliveryPanelProps {
   projectId?: string;
   candidateId?: string;
+  /** ClipPage 唯一 owner 传下来的多选清单；不传或长度 <= 1 时按单选兼容。 */
+  candidateIds?: string[];
+  /** 多选交付排序：按原片时间 / 按勾选顺序。 */
+  orderMode?: "timeline" | "selection";
   /** 交付成功后回调，用于父级刷新状态。 */
   onDelivered?: () => void;
 }
 
-export function NleDeliveryPanel({ projectId = "", candidateId = "", onDelivered }: NleDeliveryPanelProps = {}): ReactNode {
+export function NleDeliveryPanel({
+  projectId = "",
+  candidateId = "",
+  candidateIds,
+  orderMode = "timeline",
+  onDelivered,
+}: NleDeliveryPanelProps = {}): ReactNode {
   const [channels, setChannels] = useState<NleChannel[]>([]);
   const [rawInfo, setRawInfo] = useState<Record<string, unknown> | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string>("");
   const [loading, setLoading] = useState<boolean>(true);
   const [delivering, setDelivering] = useState<boolean>(false);
-  const [selected, setSelected] = useState<string>("otio");
-  const [defaultChannel, setDefaultChannel] = useState<string>("otio");
+  const [selected, setSelected] = useState<string>("fcpxml");
+  const [defaultChannel, setDefaultChannel] = useState<string>("fcpxml");
 
   useEffect(() => {
     let alive = true;
@@ -170,11 +204,11 @@ export function NleDeliveryPanel({ projectId = "", candidateId = "", onDelivered
         if (!alive) return;
         const record = (result ?? {}) as Record<string, unknown>;
         const raw = Array.isArray(record.channels) ? (record.channels as NleChannel[]) : [];
-        const orderedChannels = orderNleChannels(raw.length ? raw : fallbackChannels());
+        const orderedChannels = orderNleChannels(raw);
         setChannels(orderedChannels);
         setRawInfo(record);
         const preferred = resolveDefaultChannel(record.default_channel);
-        const resolved = orderedChannels.some((item) => item.key === preferred) ? preferred : orderedChannels[0]?.key ?? "otio";
+        const resolved = orderedChannels.some((item) => item.key === preferred) ? preferred : orderedChannels[0]?.key ?? "fcpxml";
         setDefaultChannel(resolved);
         setSelected(resolved);
         setError(null);
@@ -192,17 +226,32 @@ export function NleDeliveryPanel({ projectId = "", candidateId = "", onDelivered
     };
   }, []);
 
+  /** candidateIds 由 ClipPage 唯一持有；面板只派生，不维护第二份已选列表。 */
+  const selectedCandidateIds = (candidateIds ?? []).filter(
+    (id): id is string => typeof id === "string" && Boolean(id.trim()),
+  );
+  const isMulti = selectedCandidateIds.length > 1;
+
   const deliver = (): void => {
-    if (!projectId || !candidateId) return;
+    if (!projectId) return;
+    const ids = selectedCandidateIds.length ? selectedCandidateIds : candidateId ? [candidateId] : [];
+    if (!ids.length) return;
     setDelivering(true);
     setError(null);
     setMessage("");
-    void callRawRpc("clip.deliver", {
+    const params: Record<string, unknown> = {
       project_id: projectId,
-      candidate_id: candidateId,
       channel: selected,
       place_in_app: false,
-    })
+    };
+    if (isMulti) {
+      params.candidate_ids = ids;
+      params.order_mode = orderMode;
+      params.candidate_id = ids[0];
+    } else {
+      params.candidate_id = ids[0];
+    }
+    void callRawRpc("clip.deliver", params)
       .then((raw) => {
         const record = (raw ?? {}) as Record<string, unknown>;
         const notes = Array.isArray(record.notes) ? record.notes.map((item) => String(item)).join("；") : "";
@@ -234,14 +283,23 @@ export function NleDeliveryPanel({ projectId = "", candidateId = "", onDelivered
   const showTopLevelFallbackNote = Boolean(
     !asString(selectedChannel?.note_code) && selectedCompat.note_code && hasI18nKey(selectedCompat.note_code),
   );
+  const multiBlocked = isMultiBlocked(isMulti, selectedCompat);
 
   return (
     <div className="wb-panel__body">
+      {isMulti ? (
+        <div className="wb-nle__multi" data-testid="nle-multi-summary" data-order-mode={orderMode}>
+          <span data-testid="nle-multi-count">{t("nle.multi.selected", { count: selectedCandidateIds.length })}</span>
+          <span>{t("nle.multi.order", { mode: t(orderMode === "selection" ? "nle.order.selection" : "nle.order.timeline") })}</span>
+        </div>
+      ) : null}
       <div className="wb-nle" data-testid="nle-channels" data-tier={selectedCompat.tier ?? "standard"} data-compat-status={selectedCompat.compat_status ?? "unknown"}>
         {ordered.map((channel, index) => {
           const labelKey = channelLabelKey(channel.key);
-          const label = hasI18nKey(labelKey) ? t(labelKey) : channel.label;
+          const label = labelKey && hasI18nKey(labelKey) ? t(labelKey) : channel.label;
           const noteText = resolveChannelNote(channel);
+          const tierText = tierLabel(channel.tier);
+          const statusText = compatStatusLabel(channel.compat_status);
           const active = selected === channel.key;
           return (
             <button
@@ -249,10 +307,12 @@ export function NleDeliveryPanel({ projectId = "", candidateId = "", onDelivered
               type="button"
               role="radio"
               aria-checked={active}
+              data-testid={`nle-channel-${channel.key}`}
               data-channel={channel.key}
               data-order={index}
               data-tier={channel.tier ?? ""}
               data-compat-status={channel.compat_status ?? ""}
+              data-note-code={channel.note_code ?? ""}
               className="wb-nle__card"
               onClick={() => setSelected(channel.key)}
             >
@@ -260,6 +320,12 @@ export function NleDeliveryPanel({ projectId = "", candidateId = "", onDelivered
               <span>
                 <span className="wb-nle__name">{label}</span>
                 <span className="wb-nle__order"> · {channel.key}</span>
+                {tierText || statusText ? (
+                  <span className="wb-nle__badges">
+                    {tierText ? <span className="wb-nle__status" data-tier={channel.tier ?? ""}>{tierText}</span> : null}
+                    {statusText ? <span className="wb-nle__status" data-status={channel.compat_status ?? ""}>{statusText}</span> : null}
+                  </span>
+                ) : null}
                 {noteText ? <div className="wb-nle__note">{noteText}</div> : null}
                 {channel.key === defaultChannel ? <div className="wb-nle__default">{t("nle.channel.default")}</div> : null}
               </span>
@@ -293,9 +359,21 @@ export function NleDeliveryPanel({ projectId = "", candidateId = "", onDelivered
         <p className="wb-nle__note">{t(selectedCompat.note_code, noteVars)}</p>
       ) : null}
       <p className="wb-nle__note">{t("nle.channel.order.hint")}</p>
-      {projectId && candidateId ? (
+      {multiBlocked ? (
+        <p className="wb-nle__note" data-testid="nle-deliver-disabled-hint" data-channel={selected}>
+          {t("nle.multi.unsupported")}
+        </p>
+      ) : null}
+      {projectId && (candidateId || selectedCandidateIds.length > 0) ? (
         <div className="wb-nle__deliver">
-          <button type="button" className="wb-button wb-button--primary" onClick={deliver} disabled={delivering} data-testid="nle-deliver">
+          <button
+            type="button"
+            className="wb-button wb-button--primary"
+            onClick={deliver}
+            disabled={delivering || multiBlocked}
+            data-testid="nle-deliver-button"
+            data-disabled-reason={multiBlocked ? "multi_clip" : undefined}
+          >
             <Send size={14} /> {t("nle.deliver")}
           </button>
           {message ? <span className="wb-nle__note" data-testid="nle-message">{message}</span> : null}

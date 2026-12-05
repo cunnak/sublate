@@ -16,13 +16,17 @@ import { callRawRpc } from "../system/rpc";
 import { resolvePickedPaths } from "../system/pick-result";
 import { asRecord, asRows, ErrorLine, formatBytes, formatMs, PageFrame, PageSection, PageToolbar, pickNumber, pickString, type Obj } from "./business-shared";
 
-const QUALITY_OPTIONS = ["1080P", "720P", "480P", "360P", "best"];
+const QUALITY_OPTIONS = ["4K", "1080P+", "1080P", "720P", "480P"];
 
 type CaptureTab = "link" | "local";
 
 interface ResolvedVideo {
   key: string;
   bvid: string;
+  externalId: string;
+  platform: string;
+  sourceUrl: string;
+  subtitlesAutoOnly: boolean;
   title: string;
   partTitle: string;
   durationMs: number;
@@ -34,11 +38,17 @@ interface ResolvedVideo {
 function toResolvedVideos(value: Obj): ResolvedVideo[] {
   return asRows(value.items).map((item, index) => {
     const bvid = pickString(item, ["bvid"]);
+    const externalId = pickString(item, ["external_id"]);
+    const platform = pickString(item, ["platform"]) || (externalId ? "youtube" : "bilibili");
     const page = pickNumber(item, ["page"]) ?? index + 1;
     return {
-      key: bvid + ":" + String(page) + ":" + index,
+      key: (bvid || externalId || "video") + ":" + String(page) + ":" + index,
       bvid,
-      title: pickString(item, ["title"]) || bvid,
+      externalId,
+      platform,
+      sourceUrl: pickString(item, ["source_url"]),
+      subtitlesAutoOnly: item.subtitles_auto_only === true,
+      title: pickString(item, ["title"]) || bvid || externalId,
       partTitle: pickString(item, ["part_title"]),
       durationMs: pickNumber(item, ["duration_ms"]) ?? 0,
       page,
@@ -51,6 +61,7 @@ export function CapturePage(): ReactNode {
   const [tab, setTab] = useState<CaptureTab>("link");
   const [url, setUrl] = useState<string>("");
   const [quality, setQuality] = useState<string>("1080P");
+  const [useAutoSubtitle, setUseAutoSubtitle] = useState<boolean>(false);
   const [resolving, setResolving] = useState<boolean>(false);
   const [resolved, setResolved] = useState<Obj | null>(null);
   const [selected, setSelected] = useState<Set<string>>(new Set());
@@ -105,6 +116,7 @@ export function CapturePage(): ReactNode {
         items,
         up_name: pickString(payload, ["up_name"]),
         collection_title: pickString(payload, ["collection_title"]),
+        use_auto_subtitle: useAutoSubtitle,
       });
       const job = asRecord(asRecord(raw).job);
       return t("capture.enqueue.done", { id: pickString(job, ["id"]) });
@@ -209,6 +221,15 @@ export function CapturePage(): ReactNode {
             </PageSection>
 
             <PageSection title={t("capture.result.title")} hint={resolved ? t("capture.result.hint", { count: videos.length }) : undefined} testId="capture-result-section">
+              {videos.some((item) => item.subtitlesAutoOnly) ? (
+                <div className="wb-page__notice" data-testid="capture-youtube-auto-hint">
+                  <span>{t("capture.youtube.autoOnly")}</span>
+                  <label className="wb-check">
+                    <input type="checkbox" checked={useAutoSubtitle} onChange={(event) => setUseAutoSubtitle(event.target.checked)} data-testid="capture-youtube-use-auto" />
+                    <span>{t("capture.youtube.useAuto")}</span>
+                  </label>
+                </div>
+              ) : null}
               {!resolved ? <div className="wb-page__empty-inline">{t("capture.result.empty")}</div> : (
                 <table className="wb-table wb-table--capture" data-testid="capture-result-table">
                   <thead>
@@ -246,7 +267,7 @@ export function CapturePage(): ReactNode {
                           />
                         </td>
                         <td title={item.title + (item.partTitle ? " · " + item.partTitle : "")}>{item.title}{item.partTitle ? <span className="wb-table__sub"> · {item.partTitle}</span> : null}</td>
-                        <td className="wb-mono">{item.bvid || "—"}</td>
+                        <td className="wb-mono" title={item.sourceUrl || undefined}>{item.bvid || item.externalId || "—"}</td>
                         <td className="wb-mono">{formatMs(item.durationMs)}</td>
                         <td><span className="wb-status-pill" data-tone="ok">{t("capture.status.ready")}</span></td>
                       </tr>

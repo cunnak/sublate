@@ -339,4 +339,10 @@ def test_payload_shape_is_json_ready():
         "duration_ms",
         "cover",
         "collection_index",
+        "platform",
+        "external_id",
+        "source_url",
+        "chapters",
+        "subtitles",
+        "subtitles_auto_only",
     }

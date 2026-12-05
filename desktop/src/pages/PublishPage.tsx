@@ -54,6 +54,17 @@ function recordStatusLabel(status: string): string {
   return status || "—";
 }
 
+/**
+ * 后端 publish.note 的 content 字段是 Quill Delta JSON（旧网页富文本编辑器的产物）。
+ * 桌面版正文是纯 textarea；直接把纯文本交给后端，plain_text() 会解析失败并报「正文不能为空」。
+ * 这里只在提交前包一层最小 Delta（一个 insert op），保留换行，不动用户的纯文本编辑体验。
+ */
+function textToDelta(text: string): string {
+  const value = text.replace(/\r\n/g, "\n");
+  if (!value.trim()) return "";
+  return JSON.stringify([{ insert: value.endsWith("\n") ? value : value + "\n" }]);
+}
+
 export interface SummaryPublishPanelProps {
   /** 当前激活项目；空串显示「先选项目」空态。 */
   projectId?: string;
@@ -75,6 +86,8 @@ export function SummaryPublishPanel({ projectId = "", summaryId = "", emptyMessa
   const [confirmed, setConfirmed] = useState<boolean>(false);
   const [message, setMessage] = useState<string>("");
   const [error, setError] = useState<string>("");
+  const [bindValue, setBindValue] = useState<string>("");
+  const [binding, setBinding] = useState<boolean>(false);
 
   const previewState = useAsyncData(async () => {
     if (!projectId) return null;
@@ -92,6 +105,9 @@ export function SummaryPublishPanel({ projectId = "", summaryId = "", emptyMessa
 
   const preview = previewState.data;
   const gates = toGates(asRecord(preview?.gates));
+  const videoView = asRecord(preview?.video);
+  const isYoutubeSource = pickString(videoView, ["platform"]) === "youtube";
+  const boundBvid = pickString(videoView, ["bvid"]);
 
   useEffect(() => {
     setDraftId("");
@@ -130,13 +146,31 @@ export function SummaryPublishPanel({ projectId = "", summaryId = "", emptyMessa
         note_pk: draftId,
         summary_id: summaryId || undefined,
         title,
-        content,
+        content: textToDelta(content),
       }));
       const note = asRecord(raw.note);
       const id = pickString(note, ["id"]);
       if (id) setDraftId(id);
       return t("publish.save.done");
     });
+  };
+
+  const bindVideo = (): void => {
+    const video = bindValue.trim();
+    if (!video || binding) return;
+    setBinding(true);
+    void run(async () => {
+      await callRawRpc("publish.note", {
+        project_id: projectId,
+        note_pk: draftId,
+        summary_id: summaryId || undefined,
+        title,
+        content: textToDelta(content),
+        video,
+      });
+      setBindValue("");
+      return t("publish.binding.done");
+    }).finally(() => setBinding(false));
   };
 
   const publish = (): void => {
@@ -199,6 +233,11 @@ export function SummaryPublishPanel({ projectId = "", summaryId = "", emptyMessa
       {message ? <div className="wb-page__notice" data-testid="publish-message">{message}</div> : null}
       {error ? <ErrorLine message={error} /> : null}
       {previewState.error ? <ErrorLine message={previewState.error} /> : null}
+      {isYoutubeSource ? (
+        <div className="wb-page__notice" data-testid="publish-youtube-boundary" data-tone="warn">
+          <strong>{t("publish.youtube.title")}</strong> {t("publish.youtube.boundary")}
+        </div>
+      ) : null}
 
       <div className="wb-publish-grid">
         <PageSection title={t("publish.editor.title")} hint={t("publish.editor.hint")} testId="publish-editor-section">
@@ -212,6 +251,14 @@ export function SummaryPublishPanel({ projectId = "", summaryId = "", emptyMessa
             </dl>
           </div>
           <label className="wb-field"><span className="wb-field__label">{t("publish.field.title")}</span><input className="wb-input" data-testid="publish-title" value={title} maxLength={titleMax} onChange={(event) => setTitle(event.target.value)} /></label>
+          <label className="wb-field">
+            <span className="wb-field__label">{t("publish.binding.label")}</span>
+            <div className="wb-inline">
+              <input className="wb-input" data-testid="publish-bind-input" value={bindValue} placeholder={t("publish.binding.placeholder")} onChange={(event) => setBindValue(event.target.value)} />
+              <button type="button" className="wb-button wb-button--secondary" data-testid="publish-bind" onClick={bindVideo} disabled={!bindValue.trim() || binding}>{t("publish.binding.action")}</button>
+            </div>
+            {boundBvid ? <span className="wb-page__meta" data-testid="publish-bound">{t("publish.binding.current", { bvid: boundBvid })}</span> : null}
+          </label>
           <label className="wb-field"><span className="wb-field__label">{t("publish.field.content")}</span><textarea className="wb-textarea" data-testid="publish-content" rows={12} value={content} onChange={(event) => setContent(event.target.value)} /></label>
           <div className="wb-page__meta">{t("publish.editor.count", { chars: content.length })}</div>
         </PageSection>

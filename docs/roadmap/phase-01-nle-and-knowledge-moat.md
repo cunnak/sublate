@@ -88,11 +88,11 @@
 - 不动 `bili_scribe/**` 与 6 份字节锁定提示词 `video_workbench/resources/prompts/*.txt`。
 
 ### Definition of Done（验收标准，Q6 = 验收 A）
-- [ ] 在本机 **剪映专业版 `11.5.3.14501`** 完成实测并产出《剪映 6.x+/CapCut 草稿兼容性实测结论》，UI 与文档提示闭环。
-- [ ] 同一多选切片工程导出 `fcpxml`、`otio`、`premiere_xml` + 伴生 `.srt`（前端 5 通道顺位与多选透传正常）：在本机 **Adobe Premiere Pro 2026** 实机导入 `premiere_xml` + `.srt`（含多段拼接与 `29.97` NTSC 帧率）验证音画同步与字幕对齐；`fcpxml` 与 `otio` 通过严格自动化 XML/Schema 与帧率算术回归测试（若另装免费版 DaVinci Resolve 则追加实机核验但不硬阻塞）。
-- [ ] 对含章节 30 分钟+ 本地视频经 `summary.export` 导出 Markdown/Obsidian（`folder` 与 `zip`），本地阅读器 100% 正常渲染且 Frontmatter、反链、16 张抽稀正确；轻量总结降级与 Electron 总结台「合集综述」子视图端到端（生成/查看/导出）可用。
-- [ ] 实测 YouTube 长视频（带人工字幕+章节）走通「轻量总结（`summary.light.*`）」与「下载+复用人工字幕」，无人工字幕视频走通默认 Whisper + 手选跳过开关，Playlist、设置页「下载与网络」Tab 代理/Cookie 与 `bot_check`/`age_restricted` 错误码清晰无 raw traceback。
-- [ ] 全仓回归与静态门禁通过（`pytest tests/wb -q` 含 `rpc_baseline.txt = 148`、`ruff check .`、`ruff format --check --diff .`、`npm run typecheck`、`check_colors.py`、`scan_preburial.py`、`npm run smoke` 隔离态），且锁定文件零改动。
+- [x] 在本机 **剪映专业版 `11.5.3.14501`** 完成实测并产出《剪映 6.x+/CapCut 草稿兼容性实测结论》，UI 与文档提示闭环。
+- [x] 同一多选切片工程导出 `fcpxml`、`otio`、`premiere_xml` + 伴生 `.srt`（前端 5 通道顺位与多选透传正常）：在本机 **Adobe Premiere Pro 2026** 实机导入 `premiere_xml` + `.srt`（含多段拼接与 `29.97` NTSC 帧率）验证音画同步与字幕对齐；`fcpxml` 与 `otio` 通过严格自动化 XML/Schema 与帧率算术回归测试（若另装免费版 DaVinci Resolve 则追加实机核验但不硬阻塞）。
+- [x] 对含章节 30 分钟+ 本地视频经 `summary.export` 导出 Markdown/Obsidian（`folder` 与 `zip`），本地阅读器 100% 正常渲染且 Frontmatter、反链、16 张抽稀正确；轻量总结降级与 Electron 总结台「合集综述」子视图端到端（生成/查看/导出）可用。
+- [x] 实测 YouTube 长视频（带人工字幕+章节）走通「轻量总结（`summary.light.*`）」与「下载+复用人工字幕」，无人工字幕视频走通默认 Whisper + 手选跳过开关，Playlist、设置页「下载与网络」Tab 代理/Cookie 与 `bot_check`/`age_restricted` 错误码清晰无 raw traceback。
+- [x] 全仓回归与静态门禁通过（`pytest tests/wb -q` 含 `rpc_baseline.txt = 148`、`ruff check .`、`ruff format --check --diff .`、`npm run typecheck`、`check_colors.py`、`scan_preburial.py`、`npm run smoke` 隔离态），且锁定文件零改动。
 
 ---
 

@@ -24,31 +24,59 @@ from __future__ import annotations
 
 import copy
 import json
+import math
 import os
+import re
 import shutil
 import uuid
+import xml.etree.ElementTree as ET
+from fractions import Fraction
 from pathlib import Path
 from typing import Any, Iterable
 
 from ..app.errors import WBError
-from ..infra.files import ensure_free_space, sanitize_name, unique_path
+from ..infra.files import atomic_write_text, ensure_free_space, sanitize_name, unique_path
 
 # ---------------------------------------------------------------- 常量
 
-#: 默认交付通道（Phase 0 用 OTIO：免插件、标准格式；Phase 1 上 FCPXML 后再升级）
-DEFAULT_CHANNEL = "otio"
+#: 默认交付通道（Phase 1 起专业 NLE 主推 FCPXML）
+DEFAULT_CHANNEL = "fcpxml"
 
 #: 交付通道（展示顺位：推荐 → 兜底 → 旧版）
-CHANNELS = ("otio", "bundle", "jianying")
+CHANNELS = ("fcpxml", "otio", "premiere_xml", "bundle", "jianying")
 CHANNEL_LABELS = {
-    "jianying": "剪映草稿",
+    "fcpxml": "FCPXML 工程",
     "otio": "达芬奇 OTIO",
-    "bundle": "降级包",
+    "premiere_xml": "Premiere XML",
+    "bundle": "通用降级包",
+    "jianying": "剪映草稿",
 }
 
 #: 每个通道的能力真值表。service.nle_info() 直接取这里，别在别处再抄一份。
 CHANNEL_CAPABILITIES: dict[str, dict[str, Any]] = {
+    "fcpxml": {
+        "tier": "recommended",
+        "compat_status": "verified",
+        "compat_code": "",
+        "capabilities": {
+            "timeline": True,
+            "subtitle_track": False,
+            "multi_clip": True,
+            "copy_media": False,
+        },
+    },
     "otio": {
+        "tier": "recommended",
+        "compat_status": "verified",
+        "compat_code": "",
+        "capabilities": {
+            "timeline": True,
+            "subtitle_track": False,
+            "multi_clip": True,
+            "copy_media": False,
+        },
+    },
+    "premiere_xml": {
         "tier": "recommended",
         "compat_status": "verified",
         "compat_code": "",
@@ -127,8 +155,84 @@ def draft_uid() -> str:
 def check_channel(channel: str) -> str:
     value = str(channel or "").strip().lower()
     if value not in CHANNELS:
-        raise WBError("VALIDATION", "交付通道只能是 otio / bundle / jianying")
+        raise WBError("VALIDATION", f"交付通道只能是 {' / '.join(CHANNELS)}")
     return value
+
+
+def round_half_up(value: float) -> int:
+    """四舍五入（0.5 向上）；不用 Python 内建 round 的银行家舍入。"""
+    return int(math.floor(float(value) + 0.5))
+
+
+def rational_fps(fps: float | int | str) -> tuple[int, int, bool]:
+    """帧率 → (分子, 分母, 是否 NTSC 分数帧率)。
+
+    NTSC 的 23.976 / 29.97 / 59.94 必须映射到精确的 1001 分母，否则长视频会
+    以每 1000 秒约 1 帧的速率漂移；其余合理浮点用 limit_denominator(1001)。
+    """
+    try:
+        if isinstance(fps, str):
+            text = fps.strip()
+            if not text:
+                raise ValueError
+            value = float(text)
+        else:
+            value = float(fps)
+    except (TypeError, ValueError):
+        raise WBError("VALIDATION", "帧率必须是大于 0 的有限数值") from None
+    if not math.isfinite(value) or value <= 0:
+        raise WBError("VALIDATION", "帧率必须是大于 0 的有限数值")
+
+    if math.isclose(value, 23.976, rel_tol=0.0, abs_tol=0.001):
+        return 24000, 1001, True
+    if math.isclose(value, 29.97, rel_tol=0.0, abs_tol=0.001):
+        return 30000, 1001, True
+    if math.isclose(value, 59.94, rel_tol=0.0, abs_tol=0.001):
+        return 60000, 1001, True
+
+    integral = int(round_half_up(value))
+    if abs(value - integral) < 1e-9 and integral > 0:
+        return integral, 1, False
+
+    fraction = Fraction(str(value)).limit_denominator(1001)
+    return fraction.numerator, fraction.denominator, fraction.denominator != 1
+
+
+def media_file_uri(path: str | Path, *, style: str = "rfc8089") -> str:
+    """源文件路径 → file:// URI；只引用，不拷贝、不读取内容。"""
+    if style not in ("rfc8089", "premiere"):
+        raise WBError("VALIDATION", "URI 风格只能是 rfc8089 / premiere")
+    uri = Path(os.path.abspath(str(path))).as_uri()
+    if style == "premiere" and uri.startswith("file:///"):
+        uri = "file://localhost/" + uri[len("file:///") :]
+    return uri
+
+
+def align_frames(
+    start_ms: int, end_ms: int, *, fps: float | int | str = 30.0
+) -> tuple[int, int, int]:
+    """毫秒区间 → (起帧, 止帧, 时长帧)；全部整数帧，避免浮点累计漂移。"""
+    start = int(start_ms)
+    end = int(end_ms)
+    if start < 0:
+        raise WBError("VALIDATION", "片段开始时间不能为负数")
+    if end <= start:
+        raise WBError("VALIDATION", "片段结束时间必须大于开始时间")
+    num, den, _ = rational_fps(fps)
+    start_frame = round_half_up(start * num / (1000 * den))
+    end_frame = round_half_up(end * num / (1000 * den))
+    return start_frame, end_frame, max(1, end_frame - start_frame)
+
+
+def frames_to_rational(frames: int, num: int, den: int) -> str:
+    """帧数 → FCPXML 的既约分数时间，如 29.97 的 1 帧 → 1001/30000s。"""
+    count = int(frames)
+    if count < 0:
+        raise WBError("VALIDATION", "帧数不能为负数")
+    if int(num) <= 0 or int(den) <= 0:
+        raise WBError("VALIDATION", "帧率分子分母必须大于 0")
+    value = Fraction(count * int(den), int(num))
+    return f"{value.numerator}/{value.denominator}s"
 
 
 def load_template(name: str, *, template_dir: Path | None = None) -> dict[str, Any]:
@@ -146,14 +250,52 @@ def load_template(name: str, *, template_dir: Path | None = None) -> dict[str, A
     return data
 
 
-def find_jianying_root(home: str | Path | None = None) -> Path | None:
-    """找剪映的草稿箱目录；找不到返回 None（不是错误，装没装都可能）。"""
-    base = Path(home) if home else Path(os.environ.get("LOCALAPPDATA") or Path.home())
+_VERSION_DIR_RE = re.compile(r"^\d+(?:\.\d+)*$")
+
+
+def _semver_key(name: str) -> tuple[int, ...] | None:
+    """版本目录名 → 可比较的数值元组；不是纯数字点分目录就返回 None。"""
+    if not _VERSION_DIR_RE.match(name):
+        return None
+    return tuple(int(part) for part in name.split("."))
+
+
+def _read_app_version(app_home: Path) -> str:
+    """只读枚举 <App>/Apps 下的语义版本目录，取最高版本；读不到返回空串。"""
+    apps = app_home / "Apps"
+    try:
+        if not apps.is_dir():
+            return ""
+        best_name = ""
+        best_key: tuple[int, ...] | None = None
+        for child in apps.iterdir():
+            key = _semver_key(child.name)
+            if key is None or not child.is_dir():
+                continue
+            if best_key is None or key > best_key:
+                best_key = key
+                best_name = child.name
+        return best_name
+    except OSError:
+        return ""
+
+
+def _find_jianying_entry(home: str | Path | None = None) -> tuple[Path, str] | None:
+    """按 _JIANYING_ROOTS 声明顺序找草稿箱，返回 (草稿箱路径, edition)。"""
+    base = Path(home) if home is not None else Path(os.environ.get("LOCALAPPDATA") or Path.home())
     for rel in _JIANYING_ROOTS:
         path = base / Path(rel)
         if path.is_dir():
-            return path
+            prefix = Path(rel).parts[0]
+            edition = "capcut" if prefix.lower() == "capcut" else "jianying"
+            return path, edition
     return None
+
+
+def find_jianying_root(home: str | Path | None = None) -> Path | None:
+    """找剪映的草稿箱目录；找不到返回 None（不是错误，装没装都可能）。"""
+    entry = _find_jianying_entry(home)
+    return entry[0] if entry else None
 
 
 #: 达芬奇安装/用户目录的候选（只要有一个存在就当装了）
@@ -187,13 +329,60 @@ def find_resolve_root(home: str | Path | None = None) -> Path | None:
     return None
 
 
+#: Premiere Pro 安装/用户目录的候选（按顺序取首个存在）
+_PREMIERE_ROOTS = (
+    "Adobe/Premiere Pro",
+    "Adobe/Adobe Premiere Pro",
+)
+
+
+def find_premiere_root(home: str | Path | None = None) -> Path | None:
+    """找 Premiere Pro 的安装/用户目录；找不到返回 None，只读探测。"""
+    explicit = home is not None
+    base = Path(home) if explicit else Path(os.environ.get("LOCALAPPDATA") or Path.home())
+    for rel in _PREMIERE_ROOTS:
+        path = base / Path(rel)
+        if path.exists():
+            return path
+    if explicit:
+        return None
+    for env_name, fallback in (
+        ("PROGRAMFILES", "C:/Program Files"),
+        ("PROGRAMFILES(X86)", "C:/Program Files (x86)"),
+    ):
+        adobe = Path(os.environ.get(env_name) or fallback) / "Adobe"
+        try:
+            if not adobe.is_dir():
+                continue
+            for path in sorted(adobe.glob("Adobe Premiere Pro*")):
+                if path.exists():
+                    return path
+        except OSError:
+            continue
+    return None
+
+
 def detect_apps(home: str | Path | None = None) -> dict[str, Any]:
     """本机装了哪些能接工程文件的软件（只读探测，不启动它们）。"""
-    jianying = find_jianying_root(home)
+    base = Path(home) if home is not None else Path(os.environ.get("LOCALAPPDATA") or Path.home())
+    entry = _find_jianying_entry(home)
+    if entry:
+        draft_root, edition = entry
+        app_name = "JianyingPro" if edition == "jianying" else "CapCut"
+        jianying = {
+            "found": True,
+            "root": str(draft_root),
+            "edition": edition,
+            "version": _read_app_version(base / app_name),
+        }
+    else:
+        jianying = {"found": False, "root": "", "edition": "", "version": ""}
     resolve = find_resolve_root(home)
+    premiere = find_premiere_root(home)
     return {
-        "jianying": {"found": bool(jianying), "root": str(jianying or "")},
+        "jianying": jianying,
         "resolve": {"found": bool(resolve), "root": str(resolve or "")},
+        "premiere": {"found": bool(premiere), "root": str(premiere or "")},
     }
 
 
@@ -528,34 +717,321 @@ def write_jianying(
     content: dict[str, Any],
     meta: dict[str, Any],
 ) -> dict[str, Any]:
-    """落两个文件。剪映认的是**文件夹名**，文件夹名和 `draft_name` 得一致。"""
+    """落两个文件。剪映认的是**文件夹名**，文件夹名和 `draft_name` 得一致。
+
+    S-17：先在同级临时目录写全两个文件，全部成功后再整体切换；失败只清理
+    临时目录，不触碰既有草稿文件。
+    """
     folder = Path(folder)
-    folder.mkdir(parents=True, exist_ok=True)
-    content_path = folder / DRAFT_CONTENT_TEMPLATE
-    meta_path = folder / DRAFT_META_TEMPLATE
-    content_path.write_text(
-        json.dumps(content, ensure_ascii=False, separators=(",", ":")), encoding="utf-8"
-    )
-    meta_path.write_text(json.dumps(meta, ensure_ascii=False, indent=1), encoding="utf-8")
+    parent = folder.parent
+    parent.mkdir(parents=True, exist_ok=True)
+    if folder.exists():
+        raise WBError("CONFLICT", f"目标草稿目录已存在，拒绝覆盖：{folder.name}")
+    temp = parent / f".{folder.name}.{uuid.uuid4().hex}.tmp"
+    temp.mkdir(parents=True, exist_ok=True)
+    content_path = temp / DRAFT_CONTENT_TEMPLATE
+    meta_path = temp / DRAFT_META_TEMPLATE
+    try:
+        content_path.write_text(
+            json.dumps(content, ensure_ascii=False, separators=(",", ":")), encoding="utf-8"
+        )
+        meta_path.write_text(json.dumps(meta, ensure_ascii=False, indent=1), encoding="utf-8")
+        os.replace(temp, folder)
+    except BaseException:
+        shutil.rmtree(temp, ignore_errors=True)
+        raise
+    final_content = folder / DRAFT_CONTENT_TEMPLATE
+    final_meta = folder / DRAFT_META_TEMPLATE
     return {
         "dir": str(folder),
-        "files": [str(content_path), str(meta_path)],
-        "bytes": content_path.stat().st_size + meta_path.stat().st_size,
+        "files": [str(final_content), str(final_meta)],
+        "bytes": final_content.stat().st_size + final_meta.stat().st_size,
     }
+
+
+# ---------------------------------------------------------------- FCPXML / Premiere XMEML
+
+
+def _export_clips(clips: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """校验并归一化导出片段列表；空列表不算合法工程。"""
+    if not clips:
+        raise WBError("VALIDATION", "至少需要一个片段")
+    rows: list[dict[str, Any]] = []
+    for item in clips:
+        try:
+            start = int(item.get("start_ms"))
+            end = int(item.get("end_ms"))
+        except (TypeError, ValueError):
+            raise WBError("VALIDATION", "片段区间必须是毫秒整数") from None
+        if start < 0:
+            raise WBError("VALIDATION", "片段开始时间不能为负数")
+        if end <= start:
+            raise WBError("VALIDATION", "片段结束时间必须大于开始时间")
+        rows.append({"name": str(item.get("name") or ""), "start_ms": start, "end_ms": end})
+    return rows
+
+
+def _check_dimensions(width: int, height: int, source_duration_ms: int) -> tuple[int, int, int]:
+    width = int(width)
+    height = int(height)
+    source_duration_ms = int(source_duration_ms)
+    if width <= 0 or height <= 0:
+        raise WBError("VALIDATION", "画布宽高必须大于 0")
+    if source_duration_ms < 0:
+        raise WBError("VALIDATION", "源视频时长不能为负数")
+    return width, height, source_duration_ms
+
+
+def _frame_segments(
+    rows: list[dict[str, Any]], fps: float | int | str
+) -> tuple[list[dict[str, Any]], int, int]:
+    """把毫秒片段换算成整数帧时间线，返回 (段列表, 时间线总帧数, 最大源出帧)。"""
+    segments: list[dict[str, Any]] = []
+    offset = 0
+    max_end = 0
+    for row in rows:
+        start_frame, end_frame, duration_frames = align_frames(
+            row["start_ms"], row["end_ms"], fps=fps
+        )
+        segments.append(
+            {
+                "name": row["name"],
+                "start_ms": row["start_ms"],
+                "end_ms": row["end_ms"],
+                "offset": offset,
+                "start_frame": start_frame,
+                "end_frame": end_frame,
+                "duration_frames": duration_frames,
+            }
+        )
+        offset += duration_frames
+        max_end = max(max_end, end_frame)
+    return segments, offset, max_end
+
+
+def fcpxml_document(
+    *,
+    name: str,
+    video_path: str,
+    clips: list[dict[str, Any]],
+    width: int = 1920,
+    height: int = 1080,
+    fps: float | int | str = 30.0,
+    source_duration_ms: int = 0,
+    has_audio: bool = True,
+) -> str:
+    """生成 FCPXML v1.10 工程文本（纯内存，不落盘、不拷贝素材）。"""
+    rows = _export_clips(clips)
+    width, height, source_duration_ms = _check_dimensions(width, height, source_duration_ms)
+    num, den, is_ntsc = rational_fps(fps)
+    segments, timeline_frames, max_end = _frame_segments(rows, fps)
+    source_frames = round_half_up(source_duration_ms * num / (1000 * den))
+    total_frames = max(source_frames, max_end)
+
+    root = ET.Element("fcpxml", {"version": "1.10"})
+    resources = ET.SubElement(root, "resources")
+    ET.SubElement(
+        resources,
+        "format",
+        {
+            "id": "r1",
+            "frameDuration": f"{den}/{num}s",
+            "width": str(width),
+            "height": str(height),
+        },
+    )
+    asset_attrs = {
+        "id": "r2",
+        "name": Path(str(video_path)).name,
+        "start": "0s",
+        "duration": frames_to_rational(total_frames, num, den),
+        "hasVideo": "1",
+        "hasAudio": "1" if has_audio else "0",
+        "format": "r1",
+    }
+    if has_audio:
+        asset_attrs.update({"audioSources": "1", "audioChannels": "2", "audioRate": "48000"})
+    asset = ET.SubElement(resources, "asset", asset_attrs)
+    ET.SubElement(asset, "media-rep", {"kind": "original-media", "src": media_file_uri(video_path)})
+    library = ET.SubElement(root, "library")
+    event = ET.SubElement(library, "event", {"name": str(name)})
+    project = ET.SubElement(event, "project", {"name": str(name)})
+    sequence = ET.SubElement(
+        project,
+        "sequence",
+        {
+            "format": "r1",
+            "duration": frames_to_rational(timeline_frames, num, den),
+            "tcStart": "0s",
+            "tcFormat": "DF" if is_ntsc else "NDF",
+        },
+    )
+    spine = ET.SubElement(sequence, "spine")
+    for index, segment in enumerate(segments):
+        ET.SubElement(
+            spine,
+            "asset-clip",
+            {
+                "ref": "r2",
+                "name": segment["name"] or f"clip-{index + 1}",
+                "offset": frames_to_rational(segment["offset"], num, den),
+                "start": frames_to_rational(segment["start_frame"], num, den),
+                "duration": frames_to_rational(segment["duration_frames"], num, den),
+                "format": "r1",
+            },
+        )
+    body = ET.tostring(root, encoding="utf-8")
+    return '<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE fcpxml>\n' + body.decode("utf-8")
+
+
+def write_fcpxml(path: str | Path, xml_text: str) -> dict[str, Any]:
+    """原子写 FCPXML；中途失败不留下半截目标或 .tmp 残留。"""
+    target = Path(path)
+    atomic_write_text(target, xml_text)
+    return {"path": str(target), "bytes": target.stat().st_size}
+
+
+def _premiere_rate(parent: ET.Element, timebase: int, is_ntsc: bool) -> None:
+    rate = ET.SubElement(parent, "rate")
+    ET.SubElement(rate, "timebase").text = str(timebase)
+    ET.SubElement(rate, "ntsc").text = "TRUE" if is_ntsc else "FALSE"
+
+
+def _premiere_file(
+    parent: ET.Element,
+    *,
+    video_path: str,
+    width: int,
+    height: int,
+    timebase: int,
+    is_ntsc: bool,
+    duration_frames: int,
+    has_audio: bool,
+) -> None:
+    file_el = ET.SubElement(parent, "file", {"id": "file-1"})
+    ET.SubElement(file_el, "name").text = Path(str(video_path)).name
+    ET.SubElement(file_el, "pathurl").text = media_file_uri(video_path, style="premiere")
+    _premiere_rate(file_el, timebase, is_ntsc)
+    ET.SubElement(file_el, "duration").text = str(max(0, int(duration_frames)))
+    media = ET.SubElement(file_el, "media")
+    video = ET.SubElement(media, "video")
+    sample = ET.SubElement(video, "samplecharacteristics")
+    ET.SubElement(sample, "width").text = str(width)
+    ET.SubElement(sample, "height").text = str(height)
+    if has_audio:
+        audio = ET.SubElement(media, "audio")
+        audio_sample = ET.SubElement(audio, "samplecharacteristics")
+        ET.SubElement(audio_sample, "depth").text = "16"
+        ET.SubElement(audio_sample, "samplerate").text = "48000"
+        ET.SubElement(audio, "channelcount").text = "2"
+
+
+def premiere_xml_document(
+    *,
+    name: str,
+    video_path: str,
+    clips: list[dict[str, Any]],
+    width: int = 1920,
+    height: int = 1080,
+    fps: float | int | str = 30.0,
+    source_duration_ms: int = 0,
+    has_audio: bool = True,
+) -> str:
+    """生成 Adobe Premiere Pro XMEML v4 工程文本（纯内存，不落盘）。"""
+    rows = _export_clips(clips)
+    width, height, source_duration_ms = _check_dimensions(width, height, source_duration_ms)
+    num, den, is_ntsc = rational_fps(fps)
+    timebase = max(1, round_half_up(num / den))
+    segments, timeline_frames, max_end = _frame_segments(rows, fps)
+    source_frames = round_half_up(source_duration_ms * num / (1000 * den))
+    total_source_frames = max(source_frames, max_end)
+
+    root = ET.Element("xmeml", {"version": "4"})
+    sequence = ET.SubElement(root, "sequence", {"id": "sequence-1"})
+    ET.SubElement(sequence, "name").text = str(name)
+    ET.SubElement(sequence, "duration").text = str(timeline_frames)
+    _premiere_rate(sequence, timebase, is_ntsc)
+    media = ET.SubElement(sequence, "media")
+    video = ET.SubElement(media, "video")
+    video_track = ET.SubElement(video, "track")
+    for index, segment in enumerate(segments):
+        number = index + 1
+        item = ET.SubElement(video_track, "clipitem", {"id": f"clipitem-v-{number}"})
+        ET.SubElement(item, "name").text = segment["name"] or f"clip-{number}"
+        ET.SubElement(item, "enabled").text = "TRUE"
+        ET.SubElement(item, "duration").text = str(segment["duration_frames"])
+        _premiere_rate(item, timebase, is_ntsc)
+        ET.SubElement(item, "start").text = str(segment["offset"])
+        ET.SubElement(item, "end").text = str(segment["offset"] + segment["duration_frames"])
+        ET.SubElement(item, "in").text = str(segment["start_frame"])
+        ET.SubElement(item, "out").text = str(segment["end_frame"])
+        if index == 0:
+            _premiere_file(
+                item,
+                video_path=video_path,
+                width=width,
+                height=height,
+                timebase=timebase,
+                is_ntsc=is_ntsc,
+                duration_frames=total_source_frames,
+                has_audio=has_audio,
+            )
+        else:
+            ET.SubElement(item, "file", {"id": "file-1"})
+        if has_audio:
+            link = ET.SubElement(item, "link")
+            ET.SubElement(link, "linkclipref").text = f"clipitem-a-{number}"
+            ET.SubElement(link, "mediatype").text = "audio"
+            ET.SubElement(link, "trackindex").text = "1"
+            ET.SubElement(link, "clipindex").text = str(number)
+            ET.SubElement(link, "groupindex").text = "1"
+    if has_audio:
+        audio = ET.SubElement(media, "audio")
+        audio_track = ET.SubElement(audio, "track")
+        for index, segment in enumerate(segments):
+            number = index + 1
+            item = ET.SubElement(audio_track, "clipitem", {"id": f"clipitem-a-{number}"})
+            ET.SubElement(item, "name").text = segment["name"] or f"clip-{number}"
+            ET.SubElement(item, "enabled").text = "TRUE"
+            ET.SubElement(item, "duration").text = str(segment["duration_frames"])
+            _premiere_rate(item, timebase, is_ntsc)
+            ET.SubElement(item, "start").text = str(segment["offset"])
+            ET.SubElement(item, "end").text = str(segment["offset"] + segment["duration_frames"])
+            ET.SubElement(item, "in").text = str(segment["start_frame"])
+            ET.SubElement(item, "out").text = str(segment["end_frame"])
+            ET.SubElement(item, "file", {"id": "file-1"})
+            source_track = ET.SubElement(item, "sourcetrack")
+            ET.SubElement(source_track, "mediatype").text = "audio"
+            ET.SubElement(source_track, "trackindex").text = "1"
+            link = ET.SubElement(item, "link")
+            ET.SubElement(link, "linkclipref").text = f"clipitem-v-{number}"
+            ET.SubElement(link, "mediatype").text = "video"
+            ET.SubElement(link, "trackindex").text = "1"
+            ET.SubElement(link, "clipindex").text = str(number)
+            ET.SubElement(link, "groupindex").text = "1"
+    body = ET.tostring(root, encoding="utf-8")
+    return '<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE xmeml>\n' + body.decode("utf-8")
+
+
+def write_premiere_xml(path: str | Path, xml_text: str) -> dict[str, Any]:
+    """原子写 Premiere XMEML；中途失败不留下半截目标或 .tmp 残留。"""
+    target = Path(path)
+    atomic_write_text(target, xml_text)
+    return {"path": str(target), "bytes": target.stat().st_size}
 
 
 # ---------------------------------------------------------------- 达芬奇 OTIO
 
 
-def _rational(value: float, rate: float = OTIO_RATE) -> dict[str, Any]:
+def _rational(value: int | float, rate: float) -> dict[str, Any]:
     return {"OTIO_SCHEMA": "RationalTime.1", "rate": float(rate), "value": float(value)}
 
 
-def _time_range(start_ms: int, span_ms: int, rate: float = OTIO_RATE) -> dict[str, Any]:
+def _time_range(start_frames: int, duration_frames: int, rate: float) -> dict[str, Any]:
     return {
         "OTIO_SCHEMA": "TimeRange.1",
-        "start_time": _rational(int(start_ms) / 1000.0 * rate, rate),
-        "duration": _rational(max(1, int(span_ms)) / 1000.0 * rate, rate),
+        "start_time": _rational(start_frames, rate),
+        "duration": _rational(duration_frames, rate),
     }
 
 
@@ -563,50 +1039,87 @@ def otio_document(
     *,
     name: str,
     video_path: str,
-    start_ms: int,
-    end_ms: int,
+    start_ms: int = 0,
+    end_ms: int = 0,
     width: int = 1920,
     height: int = 1080,
     rate: float = OTIO_RATE,
     source_duration_ms: int = 0,
+    clips: list[dict[str, Any]] | None = None,
+    has_audio: bool = True,
 ) -> dict[str, Any]:
-    """OTIO 时间线：一条视频轨，一个 Clip，素材用 `file://` 引用（不拷贝）。"""
-    span = max(1, int(end_ms) - int(start_ms))
+    """OTIO 时间线：V1 视频轨（多段顺序拼接），有音轨时追加同步 A1。"""
+    if clips is None:
+        if int(end_ms) <= int(start_ms):
+            raise WBError("VALIDATION", "片段结束时间必须大于开始时间")
+        rows = [{"name": str(name), "start_ms": int(start_ms), "end_ms": int(end_ms)}]
+    else:
+        rows = _export_clips(clips)
+    width, height, source_duration_ms = _check_dimensions(width, height, source_duration_ms)
+    num, den, _ = rational_fps(rate)
+    rate_value = num / den
+    segments, _, max_end = _frame_segments(rows, rate)
+    source_frames = round_half_up(source_duration_ms * num / (1000 * den))
+    available_frames = max(source_frames, max_end)
     target = Path(str(video_path))
-    url = target.as_uri() if target.is_absolute() else Path(os.path.abspath(target)).as_uri()
-    reference: dict[str, Any] = {
-        "OTIO_SCHEMA": "ExternalReference.1",
-        "metadata": {},
-        "name": target.name,
-        "target_url": url,
-        "available_range": _time_range(0, max(int(source_duration_ms or 0), int(end_ms)), rate),
-    }
-    clip = {
-        "OTIO_SCHEMA": "Clip.1",
-        "metadata": {
-            "video_workbench": {
-                "source_start_ms": int(start_ms),
-                "source_end_ms": int(end_ms),
+
+    def _make_clip(segment: dict[str, Any], label: str) -> dict[str, Any]:
+        reference = {
+            "OTIO_SCHEMA": "ExternalReference.1",
+            "metadata": {},
+            "name": target.name,
+            "target_url": media_file_uri(video_path),
+            "available_range": _time_range(0, available_frames, rate_value),
+        }
+        return {
+            "OTIO_SCHEMA": "Clip.1",
+            "metadata": {
+                "video_workbench": {
+                    "source_start_ms": segment["start_ms"],
+                    "source_end_ms": segment["end_ms"],
+                }
+            },
+            "name": label,
+            "source_range": _time_range(
+                segment["start_frame"], segment["duration_frames"], rate_value
+            ),
+            "media_reference": reference,
+            "effects": [],
+            "markers": [],
+            "enabled": True,
+        }
+
+    video_clips = [_make_clip(segment, segment["name"] or str(name)) for segment in segments]
+    tracks: list[dict[str, Any]] = [
+        {
+            "OTIO_SCHEMA": "Track.1",
+            "metadata": {"video_workbench": {"width": width, "height": height}},
+            "name": "V1",
+            "source_range": None,
+            "effects": [],
+            "markers": [],
+            "enabled": True,
+            "children": video_clips,
+            "kind": "Video",
+        }
+    ]
+    if has_audio:
+        audio_clips = [
+            _make_clip(segment, f"{segment['name'] or str(name)} (audio)") for segment in segments
+        ]
+        tracks.append(
+            {
+                "OTIO_SCHEMA": "Track.1",
+                "metadata": {"video_workbench": {"channels": 2}},
+                "name": "A1",
+                "source_range": None,
+                "effects": [],
+                "markers": [],
+                "enabled": True,
+                "children": audio_clips,
+                "kind": "Audio",
             }
-        },
-        "name": str(name),
-        "source_range": _time_range(int(start_ms), span, rate),
-        "media_reference": reference,
-        "effects": [],
-        "markers": [],
-        "enabled": True,
-    }
-    track = {
-        "OTIO_SCHEMA": "Track.1",
-        "metadata": {"video_workbench": {"width": int(width), "height": int(height)}},
-        "name": "V1",
-        "source_range": None,
-        "effects": [],
-        "markers": [],
-        "enabled": True,
-        "children": [clip],
-        "kind": "Video",
-    }
+        )
     stack = {
         "OTIO_SCHEMA": "Stack.1",
         "metadata": {},
@@ -615,14 +1128,14 @@ def otio_document(
         "effects": [],
         "markers": [],
         "enabled": True,
-        "children": [track],
+        "children": tracks,
     }
     return {
         "OTIO_SCHEMA": "Timeline.1",
         "metadata": {
             "video_workbench": {
-                "width": int(width),
-                "height": int(height),
+                "width": width,
+                "height": height,
                 "note": "字幕样式不跟随：字幕在成片里烧好或单独导入，OTIO 只带画面",
             }
         },
@@ -632,11 +1145,94 @@ def otio_document(
     }
 
 
-def write_otio(path: Path, doc: dict[str, Any]) -> dict[str, Any]:
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(doc, ensure_ascii=False, indent=1), encoding="utf-8")
-    return {"path": str(path), "bytes": path.stat().st_size}
+def write_otio(path: str | Path, doc: dict[str, Any]) -> dict[str, Any]:
+    """原子写 OTIO JSON；中途失败不留下半截目标或 .tmp 残留。"""
+    target = Path(path)
+    atomic_write_text(target, json.dumps(doc, ensure_ascii=False, indent=1))
+    return {"path": str(target), "bytes": target.stat().st_size}
+
+
+def normalize_cue_text(text: str) -> str:
+    """字幕文本归一：CRLF/CR → LF、去 NUL、转义 cue 边界标记。"""
+    if not isinstance(text, str):
+        raise WBError("VALIDATION", "字幕文本必须是字符串")
+    value = text.replace("\r\n", "\n").replace("\r", "\n").replace("\x00", "")
+    value = re.sub(r"\n{2,}", "\n", value)
+    value = value.replace("<!--", "&lt;!--").replace("-->", "--&gt;")
+    return "" if not value.strip() else value
+
+
+def remap_subtitles_for_clips(
+    segments: Iterable[dict[str, Any]],
+    clips: list[dict[str, Any]],
+    *,
+    min_fragment_ms: int = 80,
+) -> list[dict[str, Any]]:
+    """把原片字幕按交付片段顺序裁剪，并重映射到 0 点开始的时间线。"""
+    if int(min_fragment_ms) < 0:
+        raise WBError("VALIDATION", "最小字幕碎片不能为负数")
+    rows = list(segments or [])
+    if not clips:
+        return []
+    result: list[dict[str, Any]] = []
+    offset = 0
+    for clip in clips:
+        try:
+            clip_start = int(clip.get("start_ms"))
+            clip_end = int(clip.get("end_ms"))
+        except (TypeError, ValueError):
+            continue
+        span = clip_end - clip_start
+        if span <= 0:
+            continue
+        for segment in rows:
+            try:
+                seg_start = int(segment.get("start_ms"))
+                seg_end = int(segment.get("end_ms"))
+            except (TypeError, ValueError):
+                continue
+            clipped_start = max(seg_start, clip_start)
+            clipped_end = min(seg_end, clip_end)
+            if clipped_end - clipped_start < int(min_fragment_ms):
+                continue
+            text = normalize_cue_text(segment.get("text") or "")
+            if not text:
+                continue
+            result.append(
+                {
+                    "start_ms": offset + (clipped_start - clip_start),
+                    "end_ms": offset + (clipped_end - clip_start),
+                    "text": text,
+                }
+            )
+        offset += span
+    return result
+
+
+def _format_srt_time(ms: int) -> str:
+    total = max(0, int(ms))
+    hours, rest = divmod(total, 3_600_000)
+    minutes, rest = divmod(rest, 60_000)
+    seconds, millis = divmod(rest, 1000)
+    return f"{hours:02d}:{minutes:02d}:{seconds:02d},{millis:03d}"
+
+
+def build_aligned_srt(
+    segments: Iterable[dict[str, Any]],
+    clips: list[dict[str, Any]],
+    *,
+    min_fragment_ms: int = 80,
+) -> str:
+    """生成伴生 0 点对齐 SRT 文本；没有有效字幕返回空串，调用方不得写空文件。"""
+    cues = remap_subtitles_for_clips(segments, clips, min_fragment_ms=min_fragment_ms)
+    if not cues:
+        return ""
+    blocks = []
+    for index, cue in enumerate(cues, 1):
+        blocks.append(
+            f"{index}\n{_format_srt_time(cue['start_ms'])} --> {_format_srt_time(cue['end_ms'])}\n{cue['text']}\n"
+        )
+    return "\n".join(blocks) + "\n"
 
 
 # ---------------------------------------------------------------- 降级包

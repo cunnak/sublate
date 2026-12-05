@@ -52,19 +52,31 @@ export function StageWorkspace({
         </div>
         {stage === "summary" ? (
           <div className="wb-segmented" role="group" aria-label={t("stage.summary.mode.label")} data-testid="summary-mode">
-            {(["project", "light"] as SummaryMode[]).map((mode) => (
-              <button
-                key={mode}
-                type="button"
-                aria-pressed={summaryMode === mode}
-                data-mode={mode}
-                className="wb-segmented__item"
-                title={t(mode === "project" ? "stage.summary.mode.project.hint" : "stage.summary.mode.light.hint")}
-                onClick={() => onSummaryMode(mode)}
-              >
-                {t(mode === "project" ? "stage.summary.mode.project" : "stage.summary.mode.light")}
-              </button>
-            ))}
+            {(["project", "light", "collection"] as SummaryMode[]).map((mode) => {
+              const labelKey = mode === "project"
+                ? "stage.summary.mode.project"
+                : mode === "light"
+                  ? "stage.summary.mode.light"
+                  : "stage.summary.mode.collection";
+              const hintKey = mode === "project"
+                ? "stage.summary.mode.project.hint"
+                : mode === "light"
+                  ? "stage.summary.mode.light.hint"
+                  : "stage.summary.mode.collection.hint";
+              return (
+                <button
+                  key={mode}
+                  type="button"
+                  aria-pressed={summaryMode === mode}
+                  data-mode={mode}
+                  className="wb-segmented__item"
+                  title={t(hintKey)}
+                  onClick={() => onSummaryMode(mode)}
+                >
+                  {t(labelKey)}
+                </button>
+              );
+            })}
           </div>
         ) : null}
       </div>

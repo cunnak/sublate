@@ -21,6 +21,7 @@ import os
 import re
 import shutil
 import subprocess
+import tempfile
 import threading
 import time
 from importlib.util import find_spec
@@ -40,8 +41,10 @@ from video_workbench.app.jobs import (
 )
 from video_workbench.app.rpc import Router
 from video_workbench.config import (
+    QUALITY_VALUES,
     TRANSLATE_TARGETS,
     WorkbenchConfig,
+    normalize_quality,
     find_provider,
     parse_model_spec,
     render_config_text,
@@ -74,6 +77,7 @@ from video_workbench.core import ffmpeg_errors as ffmpeg_errors_core
 from video_workbench.core import frames as frames_core
 from video_workbench.core import legacy_import
 from video_workbench.core import layout as layout_mod
+from video_workbench.core import note_export
 from video_workbench.core import onboard as onboard_core
 from video_workbench.core import overview as overview_core
 from video_workbench.core import proxy as proxy_core
@@ -83,6 +87,7 @@ from video_workbench.core import resolver as resolver_mod
 from video_workbench.core import styles as styles_core
 from video_workbench.core import summary_source as summary_source_mod
 from video_workbench.core import task_modes as task_modes_mod
+from video_workbench.core import youtube as youtube_core
 from video_workbench.core.bili import default_gateway
 from video_workbench.core.cuda_installer import (
     cuda_install_supported,
@@ -107,6 +112,7 @@ from video_workbench.infra.files import (
     ensure_free_space,
     is_within,
     sanitize_name,
+    reserve_output_pair,
     unique_path,
 )
 from video_workbench.infra.llm import ChatClient, ChatError, thinking_warning
@@ -128,6 +134,9 @@ from video_workbench.workers.batch_worker import (
     make_batch_handler,
 )
 from video_workbench.workers.download_worker import make_download_handler
+
+#: NLE 专业通道「选路径 + 写工程 + 写伴生 SRT」的进程内临界区。
+_NLE_EXPORT_LOCK = threading.Lock()
 
 
 def _make_ffmpeg_progress(
@@ -316,6 +325,8 @@ class DownloadParams(BaseModel):
     mode_id: str = ""
     steps: list[dict[str, Any]] | None = None
     out_dir: str = ""
+    # 仅 YouTube 自动字幕场景使用：用户显式允许跳过 Whisper 复用自动字幕。
+    use_auto_subtitle: bool = False
 
 
 class DownloadRetryParams(BaseModel):
@@ -387,6 +398,8 @@ class LightPrepareParams(BaseModel):
     url: str = ""
     lang: str = ""
     path: str = ""
+    # 仅 YouTube：是否允许直接复用自动字幕（默认 false ⇒ 走 Whisper）。
+    use_auto_subtitle: bool = False
 
 
 class SubtitleGetParams(BaseModel):
@@ -632,6 +645,27 @@ class SummaryRestoreParams(BaseModel):
     summary_id: str = ""
 
 
+class SummaryExportParams(BaseModel):
+    """D4：把一版总结导出成 Obsidian 笔记包（单集或合集二选一）。
+
+    project_id 与 collection_id 必须且只能给一个；summary_id 留空 = 当前版。
+    include_frames 控制要不要带截图；max_frames 在带截图时生效（1–64，
+    超出由 Pydantic 直接拒绝）。format 只认文件夹包 / zip 包两种。
+    """
+
+    project_id: str = ""
+    collection_id: str = ""
+    summary_id: str = ""
+    include_frames: bool = True
+    max_frames: int = Field(
+        default=note_export.DEFAULT_FRAME_COUNT,
+        ge=1,
+        le=note_export.MAX_EXPORT_FRAMES,
+    )
+    format: Literal["folder", "zip"] = "folder"
+    out_dir: str = ""
+
+
 class PublishRegenerateParams(BaseModel):
     id: str
     part: str = "all"  # all | summary | title
@@ -801,13 +835,16 @@ class ClipFocusParams(BaseModel):
 
 
 class ClipDeliverParams(BaseModel):
-    """P6-04：把一段切片交给别的软件（剪映草稿 / 达芬奇 OTIO / 降级包）。"""
+    """P6-04：把一段或多段切片交给别的软件（5 通道 NLE / 旧剪映草稿 / 降级包）。"""
 
     project_id: str = ""
     candidate_id: str = ""
     channel: str = "jianying"
     # 剪映：直接放进剪映的草稿箱（检测到才生效），否则放项目 export/ 下
     place_in_app: bool = False
+    # Phase 1 S1：多选交付（additive，旧前端不传时保持单段行为）
+    candidate_ids: list[str] | None = None
+    order_mode: str = "timeline"
 
 
 class NleInfoParams(BaseModel):
@@ -1231,6 +1268,10 @@ class WorkbenchService:
                 backend=str(self.cfg.download.backend or "ytdlp"),
                 bbdown_path=str(self.cfg.download.bbdown_path or ""),
                 bbdown_args=str(self.cfg.download.bbdown_args or ""),
+                youtube_cookies_file=str(self.cfg.download.youtube_cookies_file or ""),
+                proxy=str(self.cfg.download.proxy or ""),
+                download_settings=lambda: self.cfg.download,
+                youtube_subtitle_fetcher=self._fetch_youtube_subtitles,
             ),
             limit=max(1, int(self.cfg.download.concurrency)),
         )
@@ -1382,6 +1423,7 @@ class WorkbenchService:
         r.add("summary.versions", self.summary_versions, IdParams)
         r.add("summary.refine", self.summary_refine, SummaryRefineParams)
         r.add("summary.restore", self.summary_restore, SummaryRestoreParams)
+        r.add("summary.export", self.summary_export, SummaryExportParams)
         r.add("summary.roles", self.summary_roles)
         # 轻量总结：不下载视频，只拿字幕。两步分开是因为「有哪些字幕」与「取哪一条」
         # 是两个决定，而第一步要在未登录时也能回答（返回 logged_in=false + 说明）。
@@ -3011,8 +3053,19 @@ class WorkbenchService:
     def download_resolve(self, url: str) -> dict[str, Any]:
         """解析链接，但**不建任务**：先让用户看清要下多少集再决定。"""
         if not str(url or "").strip():
-            raise WBError("VALIDATION", "请先粘贴 B站链接")
+            raise WBError("VALIDATION", "请先粘贴视频链接（B站或 YouTube）")
+        self._bind_youtube_client()
         return self._resolver.resolve(str(url).strip()).to_payload()
+
+    def _bind_youtube_client(self) -> None:
+        """每次解析前把当前配置里的 YouTube cookies/proxy 注入 Resolver。
+
+        设置页改完立即生效，不需要重启；B 站那条路完全不受影响。
+        """
+        self._resolver.youtube_client = youtube_core.YouTubeClient(
+            cookies_file=str(self.cfg.download.youtube_cookies_file or ""),
+            proxy=str(self.cfg.download.proxy or ""),
+        )
 
     def download_start(
         self,
@@ -3025,9 +3078,12 @@ class WorkbenchService:
         mode_id: str = "",
         steps: list[dict[str, Any]] | None = None,
         out_dir: str = "",
+        use_auto_subtitle: bool = False,
     ) -> dict[str, Any]:
         """建一个批量下载任务。单集也走批量——只有一条代码路径才不会被漏测。"""
-        quality = str(quality or "1080P").upper()
+        quality = normalize_quality(quality)
+        if quality not in QUALITY_VALUES:
+            quality = "1080P"
         backend = str(backend or "").strip().lower()
         if backend and backend not in BACKENDS:
             raise WBError("VALIDATION", "下载后端只能是 ytdlp 或 bbdown", backend)
@@ -3038,6 +3094,7 @@ class WorkbenchService:
         title = ""
         page_count = len(rows)
         if not rows:
+            self._bind_youtube_client()
             res = self._resolver.resolve(str(url or "").strip())
             rows = [it.to_payload() for it in res.items]
             title = res.title
@@ -3078,6 +3135,7 @@ class WorkbenchService:
                     "page_count": page_count,
                     "title": title,
                     "backend": backend,
+                    "use_auto_subtitle": bool(use_auto_subtitle),
                 },
             )
         out: dict[str, Any] = {
@@ -5209,6 +5267,37 @@ class WorkbenchService:
             self.repo.project_update(project_id, stage="transcribed")
         self.events.emit_now("library.changed", {"project_id": project_id, "reason": "subtitle"})
 
+    def _fetch_youtube_subtitles(
+        self, project_id: str, url: str, allow_auto: bool = False
+    ) -> dict[str, Any] | None:
+        """下载 YouTube 字幕并写 transcript，供下载 worker 跳过 Whisper。
+
+        这是下载链路的"可复用字幕"出口：只处理字幕，不碰已经下好的视频。
+        返回摘要给 worker 记日志；没有合适字幕轨时返回 None。
+        """
+        client = self._youtube_client()
+        info = client.probe(url)
+        track = youtube_core.select_track(
+            info.tracks,
+            original_language=info.language,
+            allow_auto=bool(allow_auto),
+        )
+        if track is None:
+            return None
+        temp_dir = Path(tempfile.mkdtemp(prefix="wb-yt-dl-sub-"))
+        try:
+            subtitle_path = client.download_subtitle(url, track, temp_dir)
+            segments = youtube_core.parse_subtitle_file(subtitle_path)
+        finally:
+            shutil.rmtree(temp_dir, ignore_errors=True)
+        origin = "youtube_human" if not track.auto else "youtube_auto"
+        self._store_subtitles(project_id, segments, origin=origin)
+        return {
+            "origin": origin,
+            "language": track.language,
+            "segments": len(segments),
+        }
+
     # ------------------------------------------------------------- 总结（P2-07）
     #
     # 这一层的职责只有三件：**定素材、交给适配器、把产出入库**。
@@ -5280,7 +5369,9 @@ class WorkbenchService:
         """
         raw = str(url or "").strip()
         if not raw:
-            raise WBError("VALIDATION", "请先输入 av/BV 号或视频链接")
+            raise WBError("VALIDATION", "请先输入 av/BV 号、YouTube 链接或本地字幕")
+        if youtube_core.is_youtube_url(raw):
+            return self._light_probe_youtube(raw)
         res = self._resolver.resolve(raw)
         items = [item.to_payload() for item in res.items]
         # Resolver 对合集返回整季，这是下载器需要的形状；轻量总结只处理用户
@@ -5340,6 +5431,108 @@ class WorkbenchService:
             "logged_in": logged_in,
             "subtitles": subtitles,
             "note": note,
+            "platform": "bilibili",
+            "external_id": "",
+            "source_url": raw,
+            "chapters": [],
+            "subtitles_auto_only": False,
+        }
+
+    def _youtube_client(self) -> youtube_core.YouTubeClient:
+        return youtube_core.YouTubeClient(
+            cookies_file=str(self.cfg.download.youtube_cookies_file or ""),
+            proxy=str(self.cfg.download.proxy or ""),
+        )
+
+    def _light_probe_youtube(self, raw: str) -> dict[str, Any]:
+        """YouTube 轻量探测：只跑 yt-dlp 元信息，不下载任何媒体。"""
+        info = self._youtube_client().probe(raw)
+        tracks = [track.to_payload() for track in info.tracks]
+        if info.kind == "playlist" and info.entries:
+            first = info.entries[0]
+            selected: dict[str, Any] = {
+                "title": first.get("title") or info.title,
+                "bvid": "",
+                "aid": 0,
+                "cid": 0,
+                "page": 1,
+                "duration_ms": int(first.get("duration_ms") or 0),
+                "collection_index": 0,
+                "part_title": "",
+                "platform": "youtube",
+                "external_id": first.get("external_id") or "",
+                "source_url": first.get("url") or raw,
+                "chapters": [],
+                "subtitles": [],
+                "subtitles_auto_only": False,
+            }
+            items = [
+                {
+                    "bvid": "",
+                    "aid": 0,
+                    "cid": 0,
+                    "page": index + 1,
+                    "title": entry.get("title") or "",
+                    "part_title": "",
+                    "page_count": len(info.entries),
+                    "duration_ms": int(entry.get("duration_ms") or 0),
+                    "collection_index": index,
+                    "cover": entry.get("cover") or "",
+                    "platform": "youtube",
+                    "external_id": entry.get("external_id") or "",
+                    "source_url": entry.get("url") or "",
+                    "chapters": [],
+                    "subtitles": [],
+                    "subtitles_auto_only": False,
+                }
+                for index, entry in enumerate(info.entries)
+            ]
+        else:
+            selected = {
+                "title": info.title,
+                "bvid": "",
+                "aid": 0,
+                "cid": 0,
+                "page": 1,
+                "duration_ms": info.duration_ms,
+                "collection_index": None,
+                "part_title": "",
+                "platform": "youtube",
+                "external_id": info.video_id,
+                "source_url": youtube_core.canonical_url(info.video_id),
+                "chapters": info.chapters,
+                "subtitles": tracks,
+                "subtitles_auto_only": info.auto_only,
+            }
+            items = [selected]
+        return {
+            "raw": raw,
+            "kind": info.kind,
+            "title": str(selected.get("title") or info.title),
+            "up_name": info.channel,
+            "up_mid": 0,
+            "collection_title": info.title if info.kind == "playlist" else "",
+            "page_count": len(items) or 1,
+            "bvid": "",
+            "aid": 0,
+            "cid": 0,
+            "page": 1,
+            "duration_ms": int(selected.get("duration_ms") or 0),
+            "collection_index": selected.get("collection_index"),
+            "part_title": "",
+            "items": items,
+            "logged_in": bool(str(self.cfg.download.youtube_cookies_file or "").strip()),
+            "subtitles": tracks,
+            "subtitles_human": [track for track in tracks if not track.get("auto")],
+            "subtitles_auto": [track for track in tracks if track.get("auto")],
+            "subtitles_auto_only": info.auto_only,
+            "note": "只有自动字幕：默认走 Whisper，可打开「复用自动字幕」开关"
+            if info.auto_only
+            else "",
+            "platform": "youtube",
+            "external_id": str(selected.get("external_id") or ""),
+            "source_url": str(selected.get("source_url") or raw),
+            "chapters": list(selected.get("chapters") or []),
         }
 
     def _light_project(
@@ -5356,6 +5549,9 @@ class WorkbenchService:
         collection_index: int | None,
         part_title: str,
         url: str,
+        platform: str = "bilibili",
+        external_id: str = "",
+        source_url: str = "",
     ) -> tuple[dict[str, Any], bool]:
         """找到或建出这条视频的项目行，返回 ``(project, reused)``。
 
@@ -5367,7 +5563,13 @@ class WorkbenchService:
         是不是同一集"。写了它，之后真的去下载这一集时会**复用**这个目录；不写就会
         在旁边多出一个 " (2)" 的空目录，两份字幕各说各话。
         """
-        if bvid:
+        if str(platform or "").lower() == "youtube":
+            found = (
+                self.repo.project_find_by_external(platform, external_id) if external_id else None
+            )
+            if found:
+                return found, True
+        elif bvid:
             found = self.repo.project_find_by_bvid(bvid, cid)
             if found:
                 return found, True
@@ -5395,6 +5597,8 @@ class WorkbenchService:
             part_title=part_title,
             bvid=bvid,
             cid=cid,
+            platform=platform,
+            external_id=external_id,
         )
         root = Path(str(spot.root))
         root.mkdir(parents=True, exist_ok=True)
@@ -5403,6 +5607,9 @@ class WorkbenchService:
                 spot,
                 layout_mod.build_sidecar(
                     bvid=bvid,
+                    platform=platform,
+                    external_id=external_id,
+                    source_url=source_url or url,
                     aid=aid,
                     cid=cid,
                     page=page,
@@ -5419,8 +5626,15 @@ class WorkbenchService:
             title=title or bvid or "未命名视频",
             # 有 bvid 就是「轻量」——它在库页归到未分组，因为它确实是一条 B站视频；
             # 没有 bvid（只给了一份 srt）就是本地素材，归本地分组才对得上它的身份。
-            source_kind="bili_light" if bvid else "local",
+            source_kind=(
+                "youtube_light"
+                if str(platform or "").lower() == "youtube"
+                else ("bili_light" if bvid else "local")
+            ),
             bvid=bvid,
+            platform=platform,
+            external_id=external_id,
+            source_url=source_url or url,
             aid=aid,
             cid=cid,
             page_no=page,
@@ -5478,9 +5692,94 @@ class WorkbenchService:
             "reused": bool(reused),
             "encoding": encoding,
             "warnings": list(warnings or []),
+            "platform": str(project.get("platform") or "bilibili"),
+            "external_id": str(project.get("external_id") or ""),
         }
 
-    def _light_prepare(self, url: str = "", lang: str = "", path: str = "") -> dict[str, Any]:
+    def _light_prepare_youtube(
+        self, raw: str, *, lang: str = "", use_auto_subtitle: bool = False
+    ) -> dict[str, Any]:
+        """YouTube 轻量链路：只拉字幕、不下载视频；无字幕才提示走 Whisper。"""
+        client = self._youtube_client()
+        info = client.probe(raw)
+        target_url = raw
+        selected_title = info.title
+        selected_id = info.video_id
+        collection_title = ""
+        collection_index: int | None = None
+        if info.kind == "playlist" and info.entries:
+            first = info.entries[0]
+            target_url = str(first.get("url") or raw)
+            selected_title = str(first.get("title") or info.title)
+            selected_id = str(first.get("external_id") or info.video_id)
+            collection_title = info.title
+            collection_index = 0
+            info = client.probe(target_url)
+        preferred = youtube_core.find_track(info.tracks, lang)
+        if preferred is not None and preferred.auto and not use_auto_subtitle:
+            raise WBError(
+                "VALIDATION",
+                "手选的这条是自动字幕。默认走 Whisper；要直接复用自动字幕，"
+                "请打开「复用自动字幕」开关后重试",
+                msg_code="err.YT_AUTO_ONLY",
+            )
+        track = youtube_core.select_track(
+            info.tracks,
+            original_language=info.language,
+            preferred_lang=lang,
+            allow_auto=bool(use_auto_subtitle),
+        )
+        if track is None:
+            if info.auto_only:
+                raise WBError(
+                    "VALIDATION",
+                    "这个 YouTube 视频只有自动字幕。默认走 Whisper；要直接复用自动字幕，"
+                    "请打开「复用自动字幕」开关后重试",
+                    msg_code="err.YT_AUTO_ONLY",
+                )
+            raise WBError("NOT_FOUND", "这个 YouTube 视频没有可用字幕轨", raw)
+        temp_dir = Path(tempfile.mkdtemp(prefix="wb-yt-sub-"))
+        try:
+            subtitle_path = client.download_subtitle(target_url, track, temp_dir)
+            segments = youtube_core.parse_subtitle_file(subtitle_path)
+        finally:
+            shutil.rmtree(temp_dir, ignore_errors=True)
+        origin = "youtube_human" if not track.auto else "youtube_auto"
+        project, reused = self._light_project(
+            bvid="",
+            aid=0,
+            cid=0,
+            page=1,
+            title=selected_title,
+            up_name=info.channel,
+            up_mid=0,
+            collection_title=collection_title,
+            collection_index=collection_index,
+            part_title="",
+            url=raw,
+            platform="youtube",
+            external_id=selected_id,
+            source_url=target_url,
+        )
+        project_id = str(project.get("id") or "")
+        self._store_subtitles(project_id, segments, origin=origin)
+        return self._light_payload(
+            project,
+            origin=origin,
+            segments=len(segments),
+            duration_ms=int(info.duration_ms or 0),
+            reused=reused,
+            encoding="",
+            warnings=["已使用 YouTube 自动字幕，未重新跑 Whisper"] if track.auto else [],
+        )
+
+    def _light_prepare(
+        self,
+        url: str = "",
+        lang: str = "",
+        path: str = "",
+        use_auto_subtitle: bool = False,
+    ) -> dict[str, Any]:
         """拿到素材并落成一个可总结的项目。返回给页面的只是"可以开始总结了"。"""
         file_path = str(path or "").strip()
         raw = str(url or "").strip()
@@ -5490,6 +5789,8 @@ class WorkbenchService:
         # 所以链接解析失败**不拦**——它只用来把标题和时长补得好看一点。为了一个锦上添花
         # 的元信息，把用户手上那份字幕挡在门外，是最不值得的失败方式。
         info: dict[str, Any] = {}
+        if raw and youtube_core.is_youtube_url(raw):
+            return self._light_prepare_youtube(raw, lang=lang, use_auto_subtitle=use_auto_subtitle)
         if raw:
             try:
                 info = self._light_probe(raw)
@@ -5555,6 +5856,9 @@ class WorkbenchService:
             collection_index=info.get("collection_index"),
             part_title=str(info.get("part_title") or ""),
             url=raw or file_path,
+            platform=str(info.get("platform") or "bilibili"),
+            external_id=str(info.get("external_id") or ""),
+            source_url=str(info.get("source_url") or raw or file_path),
         )
         project_id = str(project.get("id") or "")
         # 走到这里说明手上是刚取到的素材。已有本地项目那一支在上面就早退了，
@@ -5774,6 +6078,364 @@ class WorkbenchService:
         self.repo.summary_set_current(project_id, str(old.get("id") or ""), "video")
         self._write_summary_files(project_id, old)
         return {"summary": old, "restored_from": old.get("version")}
+
+    # ------------------------------------------------------- D4 知识出口
+    #
+    # 导出笔记包是三件事的组合：读一版总结（不改库）、按时间线抽几张图、
+    # 把 Markdown + 图片写成一个自包含目录或 zip。所有落盘逻辑在
+    # core/note_export.py，这里只负责取数与把失败翻译成带语义码的 WBError。
+
+    def summary_export(
+        self,
+        project_id: str = "",
+        collection_id: str = "",
+        summary_id: str = "",
+        include_frames: bool = True,
+        max_frames: int = note_export.DEFAULT_FRAME_COUNT,
+        format: str = "folder",
+        out_dir: str = "",
+    ) -> dict[str, Any]:
+        """D4：导出一版单集总结或一份合集综述为 Obsidian 笔记包。"""
+        has_project = bool(str(project_id or "").strip())
+        has_collection = bool(str(collection_id or "").strip())
+        if has_project == has_collection:
+            raise WBError(
+                "VALIDATION",
+                "单集导出与合集导出只能二选一",
+                msg_code="err.SUMMARY_EXPORT_TARGET",
+            )
+        if has_collection:
+            return self._export_collection_notes(
+                collection_id=collection_id,
+                summary_id=summary_id,
+                format=format,
+                out_dir=out_dir,
+            )
+        return self._export_project_notes(
+            project_id=project_id,
+            summary_id=summary_id,
+            include_frames=include_frames,
+            max_frames=max_frames,
+            format=format,
+            out_dir=out_dir,
+        )
+
+    def _notes_export_base(self, root: str = "", out_dir: str = "") -> Path:
+        """笔记包根目录：显式选择优先，否则配置 export_dir，最后项目/媒体根下 export/notes。"""
+        raw = str(out_dir or "").strip()
+        if raw:
+            expanded = os.path.expandvars(os.path.expanduser(raw))
+            if not os.path.isabs(expanded):
+                raise WBError(
+                    "VALIDATION",
+                    "导出目录要给绝对路径",
+                    raw,
+                    msg_code="err.SUMMARY_EXPORT_OUT_DIR",
+                )
+            if expanded.startswith("\\\\?\\") or expanded.startswith("\\\\.\\"):
+                raise WBError(
+                    "VALIDATION",
+                    "导出目录不能是设备路径",
+                    raw,
+                    msg_code="err.SUMMARY_EXPORT_OUT_DIR",
+                )
+            target = Path(os.path.abspath(expanded))
+            if target.exists() and not target.is_dir():
+                raise WBError(
+                    "VALIDATION",
+                    "导出目录指向的是一个文件",
+                    str(target),
+                    msg_code="err.SUMMARY_EXPORT_OUT_DIR",
+                )
+            norm = os.path.normcase(str(target))
+            in_roots = any(is_within(item, str(target)) for item in self._allowed_roots())
+            under_project = bool(root) and is_within(root, str(target))
+            if not (in_roots or under_project or norm in self._picked_dirs):
+                raise WBError(
+                    "VALIDATION",
+                    "导出目录要在工作区内，或者用「选择目录」按钮选一次",
+                    str(target),
+                    msg_code="err.SUMMARY_EXPORT_OUT_DIR",
+                )
+            try:
+                target.mkdir(parents=True, exist_ok=True)
+            except OSError as exc:
+                raise WBError(
+                    "IO",
+                    f"导出目录不可用：{exc}",
+                    str(target),
+                    msg_code="err.SUMMARY_EXPORT_OUT_DIR",
+                ) from exc
+            ensure_free_space(target, 1_048_576)
+            return target
+        export_root = str(self.cfg.export_dir or "").strip()
+        if export_root:
+            base = Path(export_root) / "notes"
+        else:
+            anchor = str(root or "").strip() or str(self.cfg.media_root)
+            base = Path(anchor) / "export" / "notes"
+        try:
+            base.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            raise WBError(
+                "IO",
+                f"导出目录不可用：{exc}",
+                str(base),
+                msg_code="err.SUMMARY_EXPORT_OUT_DIR",
+            ) from exc
+        ensure_free_space(base, 1_048_576)
+        return base
+
+    def _export_project_notes(
+        self,
+        *,
+        project_id: str,
+        summary_id: str,
+        include_frames: bool,
+        max_frames: int,
+        format: str,
+        out_dir: str,
+    ) -> dict[str, Any]:
+        project = self.repo.project_get(str(project_id or "").strip())
+        if not project:
+            raise WBError(
+                "NOT_FOUND",
+                "找不到这个项目",
+                str(project_id),
+                msg_code="err.SUMMARY_EXPORT_NOT_FOUND",
+            )
+        if str(summary_id or "").strip():
+            row = self.repo.summary_get(str(summary_id))
+            if not row or str(row.get("scope") or "video") != "video":
+                raise WBError(
+                    "NOT_FOUND",
+                    "找不到这一版总结",
+                    str(summary_id),
+                    msg_code="err.SUMMARY_EXPORT_NO_SUMMARY",
+                )
+            if str(row.get("project_id") or "") != str(project_id):
+                raise WBError(
+                    "VALIDATION",
+                    "这一版总结不属于这个项目",
+                    msg_code="err.SUMMARY_EXPORT_TARGET",
+                )
+        else:
+            row = self.repo.summary_latest(str(project_id))
+        if not row:
+            raise WBError(
+                "NOT_FOUND",
+                "这个项目还没有可导出的总结",
+                str(project_id),
+                msg_code="err.SUMMARY_EXPORT_NO_SUMMARY",
+            )
+        content = dict(row.get("content") or {})
+        timeline = note_export.normalize_timeline(content.get("timeline"))
+        selected = (
+            note_export.select_export_timestamps(timeline, int(max_frames))
+            if include_frames
+            else []
+        )
+        sources = [
+            asset
+            for asset in self.repo.asset_list(str(project_id))
+            if asset.get("kind") == "source" and str(asset.get("path") or "").strip()
+        ]
+        duration_sec = 0
+        if sources:
+            try:
+                duration_sec = int(sources[0].get("duration_ms") or 0) // 1000
+            except (TypeError, ValueError):
+                duration_sec = 0
+        base = self._notes_export_base(str(project.get("root_dir") or ""), out_dir)
+        staging = Path(tempfile.mkdtemp(prefix=".wb-note-", dir=str(base)))
+        frame_map: dict[int, str] = {}
+        notes: list[str] = []
+        note_code = ""
+        packaged: dict[str, Any] = {}
+        try:
+            result: dict[str, Any] | None = None
+            if include_frames and selected:
+                assets_dir = staging / "assets"
+                if sources:
+                    source_path = str(sources[0].get("path") or "")
+                    if Path(source_path).is_file():
+                        try:
+                            result = frames_core.extract_at_timestamps(
+                                self._ffmpeg,
+                                source_path,
+                                [node.seconds for node in selected if node.seconds is not None],
+                                assets_dir,
+                                width=frames_core.EXPORT_FRAME_WIDTH,
+                                quality=frames_core.EXPORT_FRAME_QUALITY,
+                            )
+                        except Exception as exc:  # noqa: BLE001 - 抽帧失败降级成纯文本
+                            notes.append(f"本地抽帧失败：{exc}")
+                    else:
+                        notes.append("源视频文件不在盘上，改用缓存或纯文本")
+                else:
+                    notes.append("这个项目没有源视频，改用缓存或纯文本")
+                if not result or not result.get("frames"):
+                    bvid = str(project.get("bvid") or "").strip()
+                    if bvid:
+                        cache_dir = Path(str(self.cfg.cache_root)) / "frames" / bvid
+                        cached = frames_core.copy_from_videoshot_cache(
+                            cache_dir,
+                            [node.seconds for node in selected if node.seconds is not None],
+                            assets_dir,
+                        )
+                        if cached.get("frames"):
+                            result = cached
+                            note_code = "summary.export.note.cache"
+                        else:
+                            notes.extend(cached.get("notes") or [])
+                if result and result.get("frames"):
+                    notes.extend(result.get("notes") or [])
+                    for item in result["frames"]:
+                        try:
+                            slot = int(item.get("index") or 0) - 1
+                        except (TypeError, ValueError):
+                            continue
+                        if 0 <= slot < len(selected):
+                            frame_map[selected[slot].index] = str(item.get("filename") or "")
+                    if len(frame_map) < len(selected) and not note_code:
+                        note_code = "summary.export.note.partialFrames"
+                else:
+                    note_code = (
+                        "summary.export.note.noSource"
+                        if not sources
+                        else "summary.export.note.noFrames"
+                    )
+            elif include_frames and not selected:
+                notes.append("这一版没有可用的时间线节点，未抽取截图")
+                note_code = "summary.export.note.noTimeline"
+            markdown = note_export.build_note_markdown(
+                project=project,
+                row=row,
+                content=content,
+                timeline=timeline,
+                frames=frame_map,
+                duration_sec=duration_sec,
+            )
+            asset_paths = [
+                str(item.get("path") or "")
+                for item in (result.get("frames") if result else []) or []
+                if item.get("path")
+            ]
+            packaged = note_export.write_note_package(
+                base_dir=base,
+                title=str(project.get("title") or ""),
+                markdown=markdown,
+                assets=asset_paths,
+                format=format,
+            )
+        finally:
+            shutil.rmtree(staging, ignore_errors=True)
+        return {
+            "target": "project",
+            "scope": "project",
+            "summary_id": str(row.get("id") or ""),
+            "version": int(row.get("version") or 0),
+            "title": packaged.get("title") or str(project.get("title") or ""),
+            "path": packaged.get("path") or "",
+            "markdown_path": packaged.get("markdown_path") or "",
+            "format": packaged.get("format") or format,
+            "frames": len(frame_map),
+            "frames_count": len(frame_map),
+            "degraded": bool(include_frames and not frame_map),
+            "assets": int(packaged.get("assets") or 0),
+            "bytes": int(packaged.get("bytes") or 0),
+            "notes": notes,
+            "note_code": note_code,
+        }
+
+    def _export_collection_notes(
+        self,
+        *,
+        collection_id: str,
+        summary_id: str,
+        format: str,
+        out_dir: str,
+    ) -> dict[str, Any]:
+        key = str(collection_id or "").strip()
+        title = key
+        record = self.repo.collection_get(key)
+        if record is None:
+            lookup_id = self.repo.collection_id_for(key)
+            record = self.repo.collection_get(lookup_id)
+        if record:
+            title = str(record.get("title") or key).strip()
+            resolved_id = str(record.get("id") or self.repo.collection_id_for(title))
+        else:
+            resolved_id = self.repo.collection_id_for(title)
+        if str(summary_id or "").strip():
+            row = self.repo.summary_get(str(summary_id))
+            if not row or str(row.get("scope") or "") != "collection":
+                raise WBError(
+                    "NOT_FOUND",
+                    "找不到这一版合集综述",
+                    str(summary_id),
+                    msg_code="err.SUMMARY_EXPORT_NO_COLLECTION",
+                )
+            if str(row.get("collection_id") or "") != resolved_id:
+                raise WBError(
+                    "VALIDATION",
+                    "这一版综述不属于这个合集",
+                    msg_code="err.SUMMARY_EXPORT_TARGET",
+                )
+        else:
+            row = self.repo.collection_summary_latest(resolved_id)
+        if not row:
+            raise WBError(
+                "NOT_FOUND",
+                "这个合集还没有可导出的综述",
+                title,
+                msg_code="err.SUMMARY_EXPORT_NO_COLLECTION",
+            )
+        children = self._collection_children(title)
+        entries: list[dict[str, Any]] = []
+        for entry in children:
+            project = dict(entry.get("project") or {})
+            summary = dict(entry.get("summary") or {})
+            child_content = dict(summary.get("content") or {})
+            entries.append(
+                {
+                    "title": str(project.get("title") or ""),
+                    "url": note_export.source_url_for(project),
+                    "one_line": str(child_content.get("one_line") or ""),
+                }
+            )
+        root = str((record or {}).get("root_dir") or "") or self._collection_root(children)
+        base = self._notes_export_base(root, out_dir)
+        markdown = note_export.build_collection_markdown(
+            collection=dict(record or {"title": title}),
+            row=row,
+            children=entries,
+        )
+        packaged = note_export.write_note_package(
+            base_dir=base,
+            title=title or "合集综述",
+            markdown=markdown,
+            assets=[],
+            format=format,
+        )
+        return {
+            "target": "collection",
+            "scope": "collection",
+            "summary_id": str(row.get("id") or ""),
+            "version": int(row.get("version") or 0),
+            "title": packaged.get("title") or title,
+            "path": packaged.get("path") or "",
+            "markdown_path": packaged.get("markdown_path") or "",
+            "format": packaged.get("format") or format,
+            "items": len(entries),
+            "frames": 0,
+            "frames_count": 0,
+            "degraded": False,
+            "assets": 0,
+            "bytes": int(packaged.get("bytes") or 0),
+            "notes": [],
+            "note_code": "",
+        }
 
     # ------------------------------------------------------- 合集总览（P2-08）
     #
@@ -6086,6 +6748,8 @@ class WorkbenchService:
         return {
             "bvid": str(project.get("bvid") or ""),
             "aid": aid,
+            "platform": str(project.get("platform") or "bilibili"),
+            "external_id": str(project.get("external_id") or ""),
             "source_kind": str(project.get("source_kind") or ""),
             "bound": bool(project.get("publish_bvid") or project.get("publish_aid")),
         }
@@ -7894,32 +8558,87 @@ class WorkbenchService:
     # ---------------------------------------------------------------- 交付（P6-04）
 
     def nle_info(self) -> dict[str, Any]:
-        """三个通道各是什么、本机有没有对应的软件。只读探测，不启动它们。
+        """五个 NLE 通道各是什么、本机有没有对应的软件。只读探测，不启动它们。
 
         能力字段（tier / compat_status / compat_code / capabilities）的唯一真源是
         nle.CHANNEL_CAPABILITIES；这里只负责把本机探测结果映射成 note 与 note_code，
         不另写一份通道能力表。
         """
-        apps = nle.detect_apps()
+        raw_apps = nle.detect_apps() or {}
+
+        def _app(key: str) -> dict[str, Any]:
+            item = raw_apps.get(key) or {}
+            if not isinstance(item, dict):
+                item = {}
+            root = str(item.get("root") or "")
+            return {
+                "found": bool(item.get("found")),
+                "root": Path(root).name if root else "",
+            }
+
+        jianying_raw = raw_apps.get("jianying") or {}
+        if not isinstance(jianying_raw, dict):
+            jianying_raw = {}
+        jianying = _app("jianying")
+        jianying["edition"] = str(jianying_raw.get("edition") or "")
+        jianying["version"] = str(jianying_raw.get("version") or "")
+        apps = {
+            "jianying": jianying,
+            "resolve": _app("resolve"),
+            "premiere": _app("premiere"),
+        }
+        capcut = apps["jianying"]["edition"] == "capcut"
         notes = {
-            "jianying": (
-                "已检测到剪映草稿箱，可以直接放进去"
-                if apps["jianying"]["found"]
-                else "没检测到剪映草稿箱，草稿会写到项目的 export/jianying 下"
+            "fcpxml": (
+                "已检测到达芬奇，可导入 .fcpxml 工程"
+                if apps["resolve"]["found"]
+                else "FCPXML 是专业剪辑通用工程格式，可导入达芬奇 / Premiere"
             ),
             "otio": (
                 "已检测到达芬奇，用「文件 → 导入 → 时间线」打开 .otio"
                 if apps["resolve"]["found"]
                 else "没检测到达芬奇；.otio 是标准 OpenTimelineIO，别的剪辑软件也能读"
             ),
+            "premiere_xml": (
+                "已检测到 Premiere，可导入 .xml 工程"
+                if apps["premiere"]["found"]
+                else "Premiere XML 可导入 Premiere Pro 或兼容的剪辑软件"
+            ),
             "bundle": "素材 + 字幕 + 文案 + 说明，手动拖进任何剪辑软件",
+            "jianying": (
+                (
+                    "已检测到 CapCut 草稿箱，可以直接放进去"
+                    if capcut
+                    else "已检测到剪映草稿箱，可以直接放进去"
+                )
+                if apps["jianying"]["found"]
+                else (
+                    "没检测到 CapCut 草稿箱，草稿会写到项目的 export/jianying 下"
+                    if capcut
+                    else "没检测到剪映草稿箱，草稿会写到项目的 export/jianying 下"
+                )
+            ),
         }
         note_codes = {
-            "jianying": (
-                "nle.jianying.detected" if apps["jianying"]["found"] else "nle.jianying.fallback"
+            "fcpxml": (
+                "nle.fcpxml.detected" if apps["resolve"]["found"] else "nle.fcpxml.fallback"
             ),
             "otio": "nle.otio.detected" if apps["resolve"]["found"] else "nle.otio.fallback",
+            "premiere_xml": (
+                "nle.premiere_xml.detected"
+                if apps["premiere"]["found"]
+                else "nle.premiere_xml.fallback"
+            ),
             "bundle": "nle.bundle.note",
+            "jianying": (
+                ("nle.capcut.detected" if apps["jianying"]["found"] else "nle.capcut.fallback")
+                if capcut
+                else (
+                    "nle.jianying.detected"
+                    if apps["jianying"]["found"]
+                    else "nle.jianying.fallback"
+                )
+            ),
         }
         channels = []
         for key in nle.CHANNELS:
@@ -7934,7 +8653,14 @@ class WorkbenchService:
                     "compat_status": caps["compat_status"],
                     "compat_code": caps["compat_code"],
                     "note_code": note_codes[key],
-                    "note_params": {},
+                    "note_params": (
+                        {
+                            "edition": apps["jianying"]["edition"],
+                            "version": apps["jianying"]["version"],
+                        }
+                        if key == "jianying"
+                        else {}
+                    ),
                     "capabilities": dict(caps["capabilities"]),
                 }
             )
@@ -7946,19 +8672,61 @@ class WorkbenchService:
         candidate_id: str = "",
         channel: str = "jianying",
         place_in_app: bool = False,
+        candidate_ids: list[str] | None = None,
+        order_mode: str = "timeline",
     ) -> dict[str, Any]:
-        candidate = self._candidate_or_404(candidate_id)
-        if project_id and str(candidate["project_id"]) != project_id:
-            raise WBError("VALIDATION", "候选不属于这个项目")
+        if order_mode not in ("timeline", "selection"):
+            raise WBError(
+                "VALIDATION",
+                "排序方式只能是「按原片时间 / 按勾选顺序」",
+                msg_code="err.NLE_ORDER_MODE_INVALID",
+            )
+        if candidate_ids is not None:
+            if not candidate_ids:
+                raise WBError("VALIDATION", "至少选择一个片段")
+            raw_ids: list[str] = []
+            for item in candidate_ids:
+                cid = str(item or "").strip()
+                if not cid:
+                    raise WBError("VALIDATION", "候选 ID 不能为空")
+                raw_ids.append(cid)
+        else:
+            raw_ids = [str(candidate_id or "")]
+        unique_ids = list(dict.fromkeys(raw_ids))
+        candidates = [self._candidate_or_404(cid) for cid in unique_ids]
+        project_ids = {str(candidate.get("project_id") or "") for candidate in candidates}
+        if project_id:
+            if any(pid != project_id for pid in project_ids):
+                raise WBError("VALIDATION", "候选不属于这个项目")
+        elif len(project_ids) > 1:
+            raise WBError("VALIDATION", "候选不属于同一项目")
         target = nle.check_channel(channel)
+        capabilities = nle.CHANNEL_CAPABILITIES[target]["capabilities"]
+        if len(candidates) > 1 and not capabilities.get("multi_clip"):
+            raise WBError(
+                "VALIDATION",
+                "当前通道不支持多段拼接，请改选 FCPXML / OTIO / Premiere XML",
+                msg_code="err.NLE_MULTI_CLIP_UNSUPPORTED",
+            )
+        if order_mode == "timeline":
+            candidates.sort(
+                key=lambda candidate: (
+                    int(candidate.get("start_ms") or 0),
+                    int(candidate.get("end_ms") or 0),
+                    str(candidate.get("id") or ""),
+                )
+            )
+        target_project_id = project_id or str(candidates[0].get("project_id") or "")
         payload = {
-            "project_id": str(candidate["project_id"]),
-            "candidate_id": candidate_id,
+            "project_id": target_project_id,
+            "candidate_id": str(candidates[0].get("id") or ""),
+            "candidate_ids": [str(candidate.get("id") or "") for candidate in candidates],
             "channel": target,
             "place_in_app": bool(place_in_app),
+            "order_mode": order_mode,
         }
         return {
-            "job": self.jobs.submit("clip.deliver", str(candidate["project_id"]), payload),
+            "job": self.jobs.submit("clip.deliver", target_project_id, payload),
             "channel": target,
         }
 
@@ -8017,9 +8785,19 @@ class WorkbenchService:
         root = str((self.repo.project_get(project_id) or {}).get("root_dir") or "")
         if not root:
             return ""
-        dest = Path(root) / "transcript.srt"
+        dest = unique_path(Path(root) / "transcript.srt")
         dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_text(format_srt(segments), encoding="utf-8")
+        cleaned = []
+        for segment in segments:
+            text = nle.normalize_cue_text(str(segment.get("text") or ""))
+            if not text:
+                continue
+            item = dict(segment)
+            item["text"] = text
+            cleaned.append(item)
+        if not cleaned:
+            return ""
+        atomic_write_text(dest, format_srt(cleaned))
         return str(dest)
 
     def _deliver_files(self, candidate: dict[str, Any]) -> list[tuple[str, str]]:
@@ -8041,7 +8819,17 @@ class WorkbenchService:
     def _clip_deliver_job(self, ctx: JobContext, payload: dict[str, Any]) -> dict[str, Any]:
         channel = nle.check_channel(payload.get("channel") or "jianying")
         project_id = str(payload.get("project_id") or "")
-        candidate = self._candidate_or_404(str(payload.get("candidate_id") or ""))
+        raw_ids = payload.get("candidate_ids")
+        if raw_ids is None:
+            raw_ids = [payload.get("candidate_id") or ""]
+        candidate_ids = [str(item or "").strip() for item in raw_ids]
+        candidate_ids = [cid for cid in candidate_ids if cid]
+        candidates = [self._candidate_or_404(cid) for cid in candidate_ids]
+        if not candidates:
+            raise WBError("NOT_FOUND", "找不到这个切片候选")
+        if not project_id:
+            project_id = str(candidates[0].get("project_id") or "")
+        candidate = candidates[0]
         project = self.repo.project_get(project_id) or {}
         sources = [a for a in self.repo.asset_list(project_id) if a.get("kind") == "source"]
         if not sources:
@@ -8052,10 +8840,16 @@ class WorkbenchService:
 
         start_ms = int(candidate.get("start_ms") or 0)
         end_ms = int(candidate.get("end_ms") or 0)
-        span = max(1, end_ms - start_ms)
-        name = nle.safe_draft_name(
-            f"{project.get('title') or '项目'}_{candidate.get('title') or '切片'}"
+        span = sum(
+            max(1, int(item.get("end_ms") or 0) - int(item.get("start_ms") or 0))
+            for item in candidates
         )
+        project_title = str(project.get("title") or "项目")
+        first_title = str(candidate.get("title") or "切片")
+        if len(candidates) == 1:
+            name = nle.safe_draft_name(f"{project_title}_{first_title}")
+        else:
+            name = nle.safe_draft_name(f"{project_title}_粗剪_{first_title}_等{len(candidates)}段")
         ctx.log(f"交付通道：{nle.CHANNEL_LABELS[channel]}")
         ctx.progress(0.1)
 
@@ -8064,14 +8858,27 @@ class WorkbenchService:
         height = int(getattr(info, "height", 0) or 0)
         duration_ms = int(getattr(info, "duration_ms", 0) or 0)
         fps = float(getattr(info, "fps", 0) or 0) or 30.0
+        has_audio = bool(getattr(info, "has_audio", True))
+        clips = [
+            {
+                "name": str(item.get("title") or ""),
+                "start_ms": int(item.get("start_ms") or 0),
+                "end_ms": int(item.get("end_ms") or 0),
+            }
+            for item in candidates
+        ]
         notes: list[str] = []
         result: dict[str, Any] = {
             "channel": channel,
             "label": nle.CHANNEL_LABELS[channel],
             "candidate_id": str(candidate.get("id") or ""),
+            "candidate_ids": [str(item.get("id") or "") for item in candidates],
+            "order_mode": str(payload.get("order_mode") or "timeline"),
+            "clip_count": len(candidates),
             "start_ms": start_ms,
             "end_ms": end_ms,
             "subtitle_style_followed": False,
+            "subtitle_path": "",
         }
 
         if channel == "jianying":
@@ -8120,30 +8927,100 @@ class WorkbenchService:
                     "files": written["files"],
                     "bytes": written["bytes"],
                     "placed_in_app": placed,
-                    "jianying_root": str(root or ""),
+                    "jianying_root": Path(str(root)).name if root else "",
                 }
             )
-        elif channel == "otio":
+        elif channel in ("fcpxml", "otio", "premiere_xml"):
+            suffix = {
+                "fcpxml": "_fcpxml.fcpxml",
+                "premiere_xml": "_premiere_xml.xml",
+                "otio": "_otio.otio",
+            }[channel]
             out_dir = Path(str(project.get("root_dir") or "")) / "export" / "nle"
-            target = unique_path(out_dir / f"{name}.otio")
-            doc = nle.otio_document(
-                name=target.stem,
-                video_path=source,
-                start_ms=start_ms,
-                end_ms=end_ms,
-                width=width,
-                height=height,
-                source_duration_ms=duration_ms,
-            )
+            segments = list((self.repo.transcript_get(project_id) or {}).get("segments") or [])
+            if channel == "fcpxml":
+                document = nle.fcpxml_document(
+                    name=name,
+                    video_path=source,
+                    clips=clips,
+                    width=width,
+                    height=height,
+                    fps=fps,
+                    source_duration_ms=duration_ms,
+                    has_audio=has_audio,
+                )
+            elif channel == "premiere_xml":
+                document = nle.premiere_xml_document(
+                    name=name,
+                    video_path=source,
+                    clips=clips,
+                    width=width,
+                    height=height,
+                    fps=fps,
+                    source_duration_ms=duration_ms,
+                    has_audio=has_audio,
+                )
+            else:
+                document = nle.otio_document(
+                    name=name,
+                    video_path=source,
+                    clips=clips,
+                    width=width,
+                    height=height,
+                    rate=fps,
+                    source_duration_ms=duration_ms,
+                    has_audio=has_audio,
+                )
+            srt_text = nle.build_aligned_srt(segments, clips)
             ctx.progress(0.5)
-            written = nle.write_otio(target, doc)
-            notes.append(
-                "用达芬奇「文件 → 导入 → 时间线」选这个 .otio；素材按原路径引用，别挪源文件"
-            )
-            notes.append("字幕样式不跟随：OTIO 只带画面与时长，字幕请在成片里烧好或单独导入")
+            created: set[Path] = set()
+            with _NLE_EXPORT_LOCK:
+                target, srt_path, created = reserve_output_pair(out_dir, name, suffix)
+                if not srt_text:
+                    srt_path.unlink(missing_ok=True)
+                    created.discard(srt_path)
+                try:
+                    if channel == "fcpxml":
+                        written = nle.write_fcpxml(target, document)
+                    elif channel == "premiere_xml":
+                        written = nle.write_premiere_xml(target, document)
+                    else:
+                        written = nle.write_otio(target, document)
+                    created.add(Path(written["path"]))
+                    if srt_text:
+                        atomic_write_text(srt_path, srt_text)
+                        created.add(srt_path)
+                except BaseException:
+                    for created_path in created:
+                        try:
+                            created_path.unlink()
+                        except OSError:
+                            pass
+                    raise
             result.update(
-                {"path": written["path"], "files": [written["path"]], "bytes": written["bytes"]}
+                {
+                    "path": written["path"],
+                    "files": [written["path"]],
+                    "bytes": int(written["bytes"]),
+                }
             )
+            if channel == "otio":
+                notes.append(
+                    "用达芬奇「文件 → 导入 → 时间线」选这个 .otio；素材按原路径引用，别挪源文件"
+                )
+            elif channel == "premiere_xml":
+                notes.append("用 Premiere「文件 → 导入」选这个 .xml；素材按原路径引用，别挪源文件")
+            else:
+                notes.append(
+                    "用达芬奇 / Premiere「导入」选这个 .fcpxml；素材按原路径引用，别挪源文件"
+                )
+            if srt_text:
+                result["subtitle_path"] = str(srt_path)
+                result["files"].append(str(srt_path))
+                result["bytes"] = int(result["bytes"]) + int(srt_path.stat().st_size)
+                notes.append("字幕样式不跟随，直接将伴生 .srt 拖入 NLE 字幕轨即可")
+            else:
+                notes.append("字幕样式不跟随：所选片段范围内没有可用字幕，未生成伴生 .srt")
         else:
             files = self._deliver_files(candidate)
             clip_path, is_export = self._deliver_clip_file(candidate)
@@ -8191,7 +9068,7 @@ class WorkbenchService:
             str(result["path"]),
             bytes=int(result.get("bytes") or 0),
             status="ready",
-            duration_ms=0 if channel != "otio" else span,
+            duration_ms=span if channel in ("fcpxml", "otio", "premiere_xml") else 0,
         )
         self.events.emit_now("clip.updated", {"project_id": project_id, "reason": "deliver"})
         for note in notes:

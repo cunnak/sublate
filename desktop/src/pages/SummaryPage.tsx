@@ -45,6 +45,29 @@ type JobRef = {
 
 const TERMINAL_JOB_STATUSES = new Set(["succeeded", "failed", "canceled", "cancelled", "interrupted", "skipped"]);
 
+/** 清掉 yt-dlp 偶尔把语言码粘在显示名后的尾巴（Englishen → English）。 */
+function cleanTrackLabel(label: string, lan: string): string {
+  const code = lan.trim().toLowerCase().replace(/_/g, "-").split("-")[0];
+  let text = label.trim();
+  if (code && text.toLowerCase().endsWith(code) && text.length > code.length) {
+    const cut = text.slice(0, -code.length).replace(/[\s_/()\-]+$/g, "");
+    if (cut && !cut.toLowerCase().endsWith(code)) text = cut;
+  }
+  return text || label || lan;
+}
+
+function exportNoteText(raw: Obj): string {
+  const code = pickString(raw, ["note_code"]);
+  if (code === "summary.export.note.cache") return t("summary.export.note.cache");
+  if (code === "summary.export.note.partialFrames") return t("summary.export.note.partialFrames");
+  if (code === "summary.export.note.noSource") return t("summary.export.note.noSource");
+  if (code === "summary.export.note.noFrames") return t("summary.export.note.noFrames");
+  if (code === "summary.export.note.noTimeline") return t("summary.export.note.noTimeline");
+  const notes = Array.isArray(raw.notes) ? raw.notes : [];
+  const first = notes.find((item) => typeof item === "string" && item.trim());
+  return typeof first === "string" ? first.trim() : "";
+}
+
 async function loadSummaryOptions(): Promise<SummaryOptions> {
   const [rolesRaw, modelsRaw] = await Promise.all([
     callRawRpc("summary.roles"),
@@ -92,7 +115,9 @@ export function SummaryPage(): ReactNode {
             onJobStarted={setActiveJob}
           />
         )
-        : <ProjectSummary activeJob={activeJob} onJobStarted={setActiveJob} onJobDone={() => setActiveJob(null)} />}
+        : mode === "collection"
+          ? <CollectionSummary />
+          : <ProjectSummary activeJob={activeJob} onJobStarted={setActiveJob} onJobDone={() => setActiveJob(null)} />}
     </DropZone>
   );
 }
@@ -108,6 +133,12 @@ function ProjectSummary({ activeJob, onJobStarted, onJobDone }: { activeJob: Job
   const [refine, setRefine] = useState<string>("");
   const [message, setMessage] = useState<string>("");
   const [error, setError] = useState<string>("");
+  const [exportOpen, setExportOpen] = useState(false);
+  const [exportFormat, setExportFormat] = useState<"folder" | "zip">("folder");
+  const [exportIncludeFrames, setExportIncludeFrames] = useState(true);
+  const [exportMaxFrames, setExportMaxFrames] = useState(16);
+  const [exportDir, setExportDir] = useState("");
+  const [exportBusy, setExportBusy] = useState(false);
 
   const optionsState = useAsyncData(loadSummaryOptions, []);
 
@@ -121,6 +152,7 @@ function ProjectSummary({ activeJob, onJobStarted, onJobDone }: { activeJob: Job
   useEffect(() => {
     setSelectedSummaryId("");
     setDanmakuOverride(null);
+    setExportOpen(false);
   }, [projectId]);
 
   useEffect(() => {
@@ -235,16 +267,46 @@ function ProjectSummary({ activeJob, onJobStarted, onJobDone }: { activeJob: Job
     });
   };
 
-  const exportMarkdown = (): void => {
-    if (!content) return;
-    const blob = new Blob([content], { type: "text/markdown;charset=utf-8" });
-    const href = URL.createObjectURL(blob);
-    const anchor = document.createElement("a");
-    anchor.href = href;
-    anchor.download = (projectId || "summary") + ".md";
-    anchor.click();
-    window.setTimeout(() => URL.revokeObjectURL(href), 0);
-    setMessage(t("summary.export.done"));
+  const pickExportDir = (): void => {
+    void (async () => {
+      try {
+        const picked = resolvePickedPaths(await callRawRpc("fs.pick", { kind: "dir" }));
+        if (picked[0]) setExportDir(picked[0]);
+      } catch (caught) {
+        setError(resolveUnknownError(caught));
+      }
+    })();
+  };
+
+  const exportNotes = (): void => {
+    if (!content || exportBusy) return;
+    void (async () => {
+      setExportBusy(true);
+      setError("");
+      setMessage("");
+      try {
+        const params: Obj = {
+          project_id: projectId,
+          include_frames: exportIncludeFrames,
+          max_frames: exportMaxFrames,
+          format: exportFormat,
+        };
+        if (selectedSummaryId) params.summary_id = selectedSummaryId;
+        if (exportDir.trim()) params.out_dir = exportDir.trim();
+        const raw = asRecord(await callRawRpc("summary.export", params));
+        const path = pickString(raw, ["path"]);
+        const frames = pickNumber(raw, ["frames_count"]) ?? 0;
+        const note = exportNoteText(raw) || (Boolean(raw.degraded) ? t("summary.export.note.noFrames") : "");
+        setMessage(note
+          ? t("summary.export.doneWithNote", { path, frames, note })
+          : t("summary.export.done", { path, frames }));
+        setExportOpen(false);
+      } catch (caught) {
+        setError(resolveUnknownError(caught));
+      } finally {
+        setExportBusy(false);
+      }
+    })();
   };
 
   const refineNow = (): void => {
@@ -359,9 +421,56 @@ function ProjectSummary({ activeJob, onJobStarted, onJobDone }: { activeJob: Job
             <PageSection
               title={t("summary.editor.title")}
               hint={viewSummary && Object.keys(viewSummary).length ? t("summary.editor.meta", { version: viewVersionNumber ?? 1, chars: pickNumber(viewSummary, ["chars"]) ?? 0 }) : undefined}
-              actions={content ? <button type="button" className="wb-button wb-button--secondary" onClick={exportMarkdown} data-testid="summary-export">{t("summary.export")}</button> : undefined}
+              actions={content ? <button type="button" className="wb-button wb-button--secondary" onClick={() => setExportOpen((open) => !open)} aria-expanded={exportOpen} data-testid="summary-export">{t("summary.export")}</button> : undefined}
               testId="summary-editor-section"
             >
+              {exportOpen ? (
+                <div className="wb-note-export" data-testid="summary-export-panel">
+                  <div className="wb-note-export__controls">
+                    <label className="wb-note-export__field">
+                      <span>{t("summary.export.format")}</span>
+                      <Select
+                        value={exportFormat}
+                        onValueChange={(value) => setExportFormat(value === "zip" ? "zip" : "folder")}
+                        options={[
+                          { value: "folder", label: t("summary.export.format.folder") },
+                          { value: "zip", label: t("summary.export.format.zip") },
+                        ]}
+                        ariaLabel={t("summary.export.format")}
+                        triggerTestId="summary-export-format"
+                      />
+                    </label>
+                    <label className="wb-check">
+                      <input
+                        type="checkbox"
+                        checked={exportIncludeFrames}
+                        onChange={(event) => setExportIncludeFrames(event.target.checked)}
+                        data-testid="summary-export-include-frames"
+                      />
+                      {t("summary.export.includeFrames")}
+                    </label>
+                    <label className="wb-note-export__field">
+                      <span>{t("summary.export.maxFrames")}</span>
+                      <input
+                        className="wb-input wb-note-export__number"
+                        type="number"
+                        min={1}
+                        max={64}
+                        value={exportMaxFrames}
+                        disabled={!exportIncludeFrames}
+                        onChange={(event) => setExportMaxFrames(Math.max(1, Math.min(64, Number(event.target.value) || 1)))}
+                        data-testid="summary-export-max-frames"
+                      />
+                    </label>
+                    <button type="button" className="wb-button wb-button--ghost" onClick={pickExportDir} data-testid="summary-export-pick-dir">{t("summary.export.pickDir")}</button>
+                    <span className="wb-note-export__dir" title={exportDir || t("summary.export.outDirHint")} data-testid="summary-export-dir">{exportDir || t("summary.export.outDirHint")}</span>
+                  </div>
+                  <div className="wb-note-export__actions">
+                    <button type="button" className="wb-button wb-button--ghost" onClick={() => setExportOpen(false)} data-testid="summary-export-cancel">{t("summary.export.cancel")}</button>
+                    <button type="button" className="wb-button wb-button--primary" onClick={exportNotes} disabled={exportBusy} data-testid="summary-export-submit">{exportBusy ? t("summary.export.working") : t("summary.export.submit")}</button>
+                  </div>
+                </div>
+              ) : null}
               {isHistorical ? (
                 <div className="wb-summary-history" data-testid="summary-history-banner">
                   <span className="wb-summary-history__text">
@@ -428,6 +537,246 @@ function ProjectSummary({ activeJob, onJobStarted, onJobDone }: { activeJob: Job
   );
 }
 
+function CollectionSummary(): ReactNode {
+  const [selectedTitle, setSelectedTitle] = useState<string>("");
+  const [format, setFormat] = useState<"folder" | "zip">("folder");
+  const [outDir, setOutDir] = useState<string>("");
+  const [message, setMessage] = useState<string>("");
+  const [error, setError] = useState<string>("");
+  const [busy, setBusy] = useState(false);
+  const [job, setJob] = useState<{ id: string } | null>(null);
+
+  const listState = useAsyncData(async () => {
+    const raw = asRecord(await callRawRpc("collection.list"));
+    return asRows(raw.collections);
+  }, []);
+
+  useEffect(() => {
+    const rows = listState.data ?? [];
+    if (!rows.length) {
+      if (selectedTitle) setSelectedTitle("");
+      return;
+    }
+    const exists = rows.some((row) => pickString(row, ["title"]) === selectedTitle);
+    if (!selectedTitle || !exists) setSelectedTitle(pickString(rows[0], ["title"]));
+  }, [listState.data, selectedTitle]);
+
+  const detailState = useAsyncData(async () => {
+    if (!selectedTitle) return null;
+    return asRecord(await callRawRpc("summary.collection.get", { id: selectedTitle }));
+  }, [selectedTitle]);
+
+  useEffect(() => {
+    if (!job) return undefined;
+    let cancelled = false;
+    let timer: number | null = null;
+    const poll = async (): Promise<void> => {
+      try {
+        const raw = asRecord(await callRawRpc("job.get", { id: job.id }));
+        if (!pickString(raw, ["id"])) {
+          if (!cancelled) {
+            detailState.reload();
+            listState.reload();
+            setJob(null);
+          }
+          return;
+        }
+        const status = pickString(raw, ["status"]).toLowerCase();
+        if (TERMINAL_JOB_STATUSES.has(status)) {
+          if (!cancelled) {
+            if (status === "failed") setError(pickString(raw, ["error_message"]) || t("summary.collection.failed"));
+            else setMessage(t("summary.collection.done"));
+            detailState.reload();
+            listState.reload();
+            setJob(null);
+          }
+          return;
+        }
+      } catch {
+        // 事件通道是主通道；轮询只是兜底。
+      }
+      if (!cancelled) timer = window.setTimeout(() => { void poll(); }, 1500);
+    };
+    timer = window.setTimeout(() => { void poll(); }, 500);
+    return () => {
+      cancelled = true;
+      if (timer !== null) window.clearTimeout(timer);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [job, detailState.reload, listState.reload]);
+
+  useEffect(() => {
+    const bridge = window.wbDesktop;
+    if (!bridge?.onEvent) return undefined;
+    const off = bridge.onEvent((event) => {
+      if (String(event.name) !== "job.finished") return;
+      const payload = asRecord(event.payload);
+      const job = asRecord(payload.job);
+      if (pickString(job, ["type"]) !== "summary.collection") return;
+      detailState.reload();
+      listState.reload();
+      if (pickString(job, ["status"]).toLowerCase() === "failed") {
+        setMessage("");
+        setError(pickString(job, ["error_message"]) || t("summary.collection.failed"));
+      } else {
+        setError("");
+        setMessage(t("summary.collection.done"));
+      }
+      setJob(null);
+    });
+    return () => {
+      if (typeof off === "function") off();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [detailState.reload, listState.reload]);
+
+  const rows = listState.data ?? [];
+  const current = rows.find((row) => pickString(row, ["title"]) === selectedTitle);
+  const detail = asRecord(detailState.data);
+  const collection = asRecord(detail.collection);
+  const overview = asRecord(detail.overview);
+  const overviewContent = pickString(overview, ["content_md", "markdown"]) || pickString(asRecord(overview.content), ["summary_md", "markdown"]);
+  const children = asRows(detail.children);
+  const summarized = children.filter((child) => Boolean(child.has_summary)).length;
+
+  const generate = (): void => {
+    if (!selectedTitle) return;
+    setError("");
+    setMessage("");
+    void (async () => {
+      try {
+        const raw = asRecord(await callRawRpc("summary.collection.overview", { collection: selectedTitle }));
+        const jobId = pickString(asRecord(raw.job), ["id"]);
+        if (jobId) setJob({ id: jobId });
+        setMessage(t("summary.collection.started", { id: jobId }));
+      } catch (caught) {
+        setError(resolveUnknownError(caught));
+      }
+    })();
+  };
+
+  const pickOutDir = (): void => {
+    void (async () => {
+      try {
+        const picked = resolvePickedPaths(await callRawRpc("fs.pick", { kind: "dir" }));
+        if (picked[0]) setOutDir(picked[0]);
+      } catch (caught) {
+        setError(resolveUnknownError(caught));
+      }
+    })();
+  };
+
+  const exportCollection = (): void => {
+    if (!selectedTitle || busy) return;
+    void (async () => {
+      setBusy(true);
+      setError("");
+      setMessage("");
+      try {
+        const params: Obj = {
+          collection_id: pickString(collection, ["id"]) || selectedTitle,
+          format,
+        };
+        if (outDir.trim()) params.out_dir = outDir.trim();
+        const raw = asRecord(await callRawRpc("summary.export", params));
+        setMessage(t("summary.collection.export.done", { path: pickString(raw, ["path"]) }));
+      } catch (caught) {
+        setError(resolveUnknownError(caught));
+      } finally {
+        setBusy(false);
+      }
+    })();
+  };
+
+  if (listState.loading) {
+    return <PageFrame testId="summary-collection-page"><div className="wb-page__empty-inline">{t("page.loading")}</div></PageFrame>;
+  }
+  if (!rows.length) {
+    return <PageFrame testId="summary-collection-page"><div className="wb-page__empty-inline" data-testid="summary-collection-empty">{t("summary.collection.empty")}</div></PageFrame>;
+  }
+
+  return (
+    <PageFrame testId="summary-collection-page" className="wb-page--summary">
+      <PageToolbar>
+        <Select
+          value={selectedTitle}
+          onValueChange={setSelectedTitle}
+          options={rows.map((row) => ({
+            value: pickString(row, ["title"]),
+            label: t("summary.collection.option", {
+              title: pickString(row, ["title"]),
+              items: pickNumber(row, ["items"]) ?? 0,
+            }),
+          }))}
+          ariaLabel={t("summary.collection.select")}
+          triggerTestId="summary-collection-select"
+        />
+        <span className="wb-page__hint" data-testid="summary-collection-status">
+          {t("summary.collection.progress", { summarized, total: children.length || (pickNumber(current ?? {}, ["items"]) ?? 0) })}
+        </span>
+        <span className="wb-page__spacer" />
+        <button type="button" className="wb-button wb-button--primary" onClick={generate} disabled={Boolean(job)} data-testid="summary-collection-generate">{t("summary.collection.generate")}</button>
+        <button type="button" className="wb-button wb-button--secondary" onClick={() => { detailState.reload(); listState.reload(); }} data-testid="summary-collection-refresh">{t("summary.refresh")}</button>
+      </PageToolbar>
+
+      {message ? <div className="wb-page__notice" data-testid="summary-collection-message">{message}</div> : null}
+      {error ? <ErrorLine message={error} /> : null}
+      {listState.error ? <ErrorLine message={listState.error} /> : null}
+      {detailState.error ? <ErrorLine message={detailState.error} /> : null}
+
+      <div className="wb-note-export" data-testid="summary-collection-export">
+        <div className="wb-note-export__controls">
+          <label className="wb-note-export__field">
+            <span>{t("summary.export.format")}</span>
+            <Select
+              value={format}
+              onValueChange={(value) => setFormat(value === "zip" ? "zip" : "folder")}
+              options={[
+                { value: "folder", label: t("summary.export.format.folder") },
+                { value: "zip", label: t("summary.export.format.zip") },
+              ]}
+              ariaLabel={t("summary.export.format")}
+              triggerTestId="summary-collection-export-format"
+            />
+          </label>
+          <button type="button" className="wb-button wb-button--ghost" onClick={pickOutDir} data-testid="summary-collection-pick-dir">{t("summary.export.pickDir")}</button>
+          <span className="wb-note-export__dir" title={outDir || t("summary.export.outDirHint")}>{outDir || t("summary.export.outDirHint")}</span>
+          <span className="wb-page__spacer" />
+          <button type="button" className="wb-button wb-button--primary" onClick={exportCollection} disabled={busy || !overviewContent} data-testid="summary-collection-export-submit">{busy ? t("summary.export.working") : t("summary.collection.export")}</button>
+        </div>
+      </div>
+
+      <PageSection title={t("summary.collection.children.title")} hint={t("summary.collection.children.hint", { count: children.length })} testId="summary-collection-children">
+        <ul className="wb-version-list">
+          {children.map((child) => {
+            const ready = Boolean(child.has_summary);
+            return (
+              <li key={pickString(child, ["id"])}>
+                <div className="wb-version-list__item" data-testid={"summary-collection-child-" + pickString(child, ["id"])} data-ready={ready ? "true" : "false"}>
+                  <span className="wb-version-list__main">
+                    <span className="wb-version-list__title">{pickString(child, ["title"]) || t("clip.untitled")}</span>
+                    <span className="wb-version-list__meta">{ready ? t("summary.collection.child.ready") : t("summary.collection.child.missing")}</span>
+                  </span>
+                </div>
+              </li>
+            );
+          })}
+        </ul>
+      </PageSection>
+
+      <PageSection
+        title={t("summary.collection.overview.title")}
+        hint={pickNumber(overview, ["version"]) !== null ? t("summary.collection.overview.version", { version: pickNumber(overview, ["version"]) ?? 1 }) : undefined}
+        testId="summary-collection-overview"
+      >
+        {detailState.loading ? <div className="wb-page__empty-inline">{t("page.loading")}</div> : null}
+        {!detailState.loading && !overviewContent ? <div className="wb-page__empty-inline" data-testid="summary-collection-no-overview">{t("summary.collection.overview.empty")}</div> : null}
+        {overviewContent ? <SummaryMarkdown text={overviewContent} /> : null}
+      </PageSection>
+    </PageFrame>
+  );
+}
+
 function LightSummary({ pendingDrop, onConsumePendingDrop, onJobStarted }: {
   pendingDrop: PendingSummaryDrop | null;
   onConsumePendingDrop: (seq: number) => void;
@@ -438,6 +787,7 @@ function LightSummary({ pendingDrop, onConsumePendingDrop, onJobStarted }: {
   const [lightView, setLightView] = useState<"draft" | "publish">("draft");
   const [url, setUrl] = useState<string>("");
   const [track, setTrack] = useState<string>("");
+  const [useAutoSubtitle, setUseAutoSubtitle] = useState<boolean>(false);
   const [role, setRole] = useState<string>("");
   const [model, setModel] = useState<string>("");
   const [probe, setProbe] = useState<Obj | null>(null);
@@ -487,9 +837,22 @@ function LightSummary({ pendingDrop, onConsumePendingDrop, onJobStarted }: {
     });
   };
 
-  const tracks = asRows(asRecord(probe).subtitles);
-  const items = asRows(asRecord(probe).items);
-  const trackValue = track || pickString(tracks[0] ?? {}, ["lan"]);
+  const probeRecord = asRecord(probe);
+  const platform = pickString(probeRecord, ["platform"]) || "bilibili";
+  const isYoutube = platform === "youtube";
+  const tracks = asRows(probeRecord.subtitles);
+  const items = asRows(probeRecord.items);
+  // 同一语言可能同时有人工轨和自动轨（yt-dlp 会同时给出 en 的两种）。
+  // Select 的 value 只能是语言码，重复值会让 Radix 把两条标签拼在一起（Englishen · AI）。
+  const trackOptions: Obj[] = [];
+  const seenTrackLanguages = new Set<string>();
+  for (const item of tracks) {
+    const lan = pickString(item, ["lan"]) || pickString(item, ["language"]);
+    if (!lan || seenTrackLanguages.has(lan)) continue;
+    seenTrackLanguages.add(lan);
+    trackOptions.push(item);
+  }
+  const trackValue = track || pickString(trackOptions[0] ?? {}, ["lan"]) || pickString(trackOptions[0] ?? {}, ["language"]);
   const effectiveRole = role || optionsState.data?.defaultRole || "";
   const effectiveModel = model || optionsState.data?.defaultModel || "";
   const canStart = !busy && (Boolean(prepared) || Boolean(url.trim()));
@@ -497,7 +860,7 @@ function LightSummary({ pendingDrop, onConsumePendingDrop, onJobStarted }: {
   const preparePayload = async (path?: string): Promise<Obj> => {
     // 本地字幕只发 path：残留的 url 会让后端先 probe 那个链接、用它的标题顶替本地文件名，
     // lang 只在 URL 分支被消费，对文件无效（见 summary-drop.ts 的说明）。
-    const params = buildLightPrepareParams({ url: url.trim(), lang: trackValue, path });
+    const params = buildLightPrepareParams({ url: url.trim(), lang: trackValue, path, use_auto_subtitle: useAutoSubtitle });
     return asRecord(await callRawRpc("summary.light.prepare", params));
   };
 
@@ -632,15 +995,22 @@ function LightSummary({ pendingDrop, onConsumePendingDrop, onJobStarted }: {
                   <Select
                     value={trackValue}
                     onValueChange={setTrack}
-                    options={tracks.map((item) => {
-                      const lan = pickString(item, ["lan"]);
-                      const label = pickString(item, ["lan_doc"]) || lan;
-                      const isAi = Boolean(item.is_ai);
+                    options={trackOptions.map((item) => {
+                      const lan = pickString(item, ["lan"]) || pickString(item, ["language"]);
+                      const rawLabel = pickString(item, ["lan_doc"]) || pickString(item, ["label"]) || lan;
+                      const label = cleanTrackLabel(rawLabel, lan);
+                      const isAi = item.is_ai === true || item.auto === true;
                       return { value: lan, label: isAi ? label + " · " + t("summary.light.track.ai") : label };
                     })}
                     ariaLabel={t("summary.light.trackLabel")}
                     triggerTestId="summary-light-track"
                   />
+                </label>
+              ) : null}
+              {probeRecord.subtitles_auto_only === true ? (
+                <label className="wb-check" data-testid="summary-light-use-auto">
+                  <input type="checkbox" checked={useAutoSubtitle} onChange={(event) => setUseAutoSubtitle(event.target.checked)} />
+                  <span>{t("summary.light.youtube.useAuto")}</span>
                 </label>
               ) : null}
               <span className="wb-light-params__spacer" />
@@ -654,12 +1024,13 @@ function LightSummary({ pendingDrop, onConsumePendingDrop, onJobStarted }: {
           {probe ? (
             <PageSection title={t("summary.light.probe.title")} hint={pickString(probe, ["title"])} testId="summary-light-probe">
               <dl className="wb-detail__grid">
+                <dt>{t("summary.light.probe.platform")}</dt><dd>{isYoutube ? "YouTube" : "Bilibili"}</dd>
                 <dt>{t("summary.light.probe.up")}</dt><dd>{pickString(probe, ["up_name"]) || "—"}</dd>
                 <dt>{t("summary.light.probe.count")}</dt><dd className="wb-mono">{items.length}</dd>
                 <dt>{t("summary.light.probe.duration")}</dt><dd className="wb-mono">{formatMs(pickNumber(probe, ["duration_ms"]))}</dd>
-                <dt>{t("summary.light.probe.login")}</dt><dd>{probe.logged_in ? t("summary.light.probe.loggedIn") : t("summary.light.probe.loggedOut")}</dd>
+                {isYoutube ? null : <><dt>{t("summary.light.probe.login")}</dt><dd>{probe.logged_in ? t("summary.light.probe.loggedIn") : t("summary.light.probe.loggedOut")}</dd></>}
               </dl>
-              {tracks.length === 0 ? <div className="wb-page__empty-inline">{pickString(probe, ["note"]) || t("summary.light.noTrack")}</div> : null}
+              {tracks.length === 0 ? <div className="wb-page__empty-inline">{probeRecord.subtitles_auto_only === true ? t("summary.light.youtube.autoOnly") : pickString(probe, ["note"]) || t("summary.light.noTrack")}</div> : null}
               <div className="wb-page__actions">
                 <button type="button" className="wb-button wb-button--secondary" onClick={prepare} disabled={!url.trim() || busy} data-testid="summary-light-prepare">{t("summary.light.prepare")}</button>
               </div>

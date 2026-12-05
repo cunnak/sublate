@@ -280,6 +280,15 @@ export interface DownloadBackendsResult {
   bbdown: DownloadBackendInfo;
 }
 
+/** YouTube 字幕轨（download.resolve 的 subtitles 增量）。 */
+export interface DownloadSubtitleTrack {
+  language: string;
+  label: string;
+  auto: boolean;
+  ext: string;
+  name: string;
+}
+
 /** download.resolve 的单个候选条目。 */
 export interface DownloadResolveItem {
   bvid: string;
@@ -290,22 +299,30 @@ export interface DownloadResolveItem {
   part_title: string;
   page_count: number;
   duration_ms: number;
-  collection_index: number;
+  collection_index: number | null;
   cover: string;
+  platform?: "bilibili" | "youtube" | string;
+  external_id?: string;
+  source_url?: string;
+  chapters?: Array<{ title: string; start_ms: number; end_ms: number }>;
+  subtitles?: DownloadSubtitleTrack[];
+  subtitles_auto_only?: boolean;
 }
 
 export interface DownloadResolveResult {
   kind: string;
   title: string;
   up_name: string;
-  up_mid: number;
+  up_mid: number | null;
   cover: string;
   collection_title: string;
-  season_id: number;
+  season_id: number | null;
   note: string;
   raw: JsonObject;
   count: number;
   items: DownloadResolveItem[];
+  platform?: string;
+  playlist_id?: string;
 }
 
 export interface LibraryArchiveResult {
@@ -406,8 +423,8 @@ export interface WbRpcMethodMap {
     result: {
       channels: NleChannelInfo[];
       apps: JsonObject;
-      /** D16 §16.2：后端当前不返回时前端回落 "otio"。Phase 0 起由后端显式给出。 */
-      default_channel?: "otio" | "bundle" | "jianying";
+      /** S1：5 通道联合类型；后端当前不返回时前端回落 "fcpxml"。 */
+      default_channel?: "fcpxml" | "otio" | "premiere_xml" | "bundle" | "jianying";
     };
   };
 
@@ -428,6 +445,7 @@ export interface WbRpcMethodMap {
       mode_id?: string;
       steps?: JsonObject[] | null;
       out_dir?: string;
+      use_auto_subtitle?: boolean;
     };
     result: { job: WbJobSnapshot; count: number; title: string; pipeline?: JsonObject };
   };
@@ -615,6 +633,22 @@ export interface WbRpcMethodMap {
     result: { job: WbJobSnapshot; requirement: string; base: JsonValue };
   };
   "summary.restore": { params: { project_id?: string; summary_id?: string }; result: JsonObject };
+  "summary.export": {
+    params: {
+      /** 单集导出：项目 id；与 collection_id 二选一。 */
+      project_id?: string;
+      /** 合集导出：合集 id 或合集名；与 project_id 二选一。 */
+      collection_id?: string;
+      /** 可选：导出指定历史版本；不传 = 当前版。 */
+      summary_id?: string;
+      include_frames?: boolean;
+      max_frames?: number;
+      format?: "folder" | "zip";
+      /** 可选：绝对路径；不传走配置/项目导出目录。 */
+      out_dir?: string;
+    };
+    result: JsonObject;
+  };
   "summary.roles": {
     params: undefined;
     result: {
@@ -628,8 +662,48 @@ export interface WbRpcMethodMap {
     };
   };
   "summary.light.probe": { params: { url?: string }; result: JsonObject };
-  "summary.light.prepare": { params: { url?: string; lang?: string; path?: string }; result: JsonObject };
+  "summary.light.prepare": {
+    params: { url?: string; lang?: string; path?: string; use_auto_subtitle?: boolean };
+    result: JsonObject;
+  };
   "summary.notes.stats": { params: undefined; result: JsonObject };
+
+  // ---- 合集综述
+  "collection.list": {
+    params: undefined;
+    result: {
+      collections: Array<{
+        title: string;
+        collection_id: string;
+        items: number;
+        summarized: number;
+        ready: boolean;
+        has_overview: boolean;
+        version: number;
+        updated_at: string;
+        children: Array<{
+          id: string;
+          title: string;
+          stage: string;
+          bvid: string;
+          has_summary: boolean;
+          one_line: string;
+        }>;
+      }>;
+    };
+  };
+  "summary.collection.overview": {
+    params: { collection?: string; role?: string; extra?: string; model?: string };
+    result: {
+      job: WbJobSnapshot;
+      collection: string;
+      items: number;
+      model: string;
+      provider: string;
+      role: string;
+    };
+  };
+  "summary.collection.get": { params: { id: string }; result: JsonObject };
 
   // ---- 切片台
   "clip.analyze": {
@@ -704,7 +778,15 @@ export interface WbRpcMethodMap {
   };
   "clip.exports": { params: { project_id?: string }; result: JsonObject };
   "clip.deliver": {
-    params: { project_id?: string; candidate_id?: string; channel?: string; place_in_app?: boolean };
+    params: {
+      project_id?: string;
+      candidate_id?: string;
+      channel?: string;
+      place_in_app?: boolean;
+      /** S1 多选：显式传入时必须非空；长度 1 仍按单选兼容。 */
+      candidate_ids?: string[];
+      order_mode?: "timeline" | "selection";
+    };
     result: JsonObject;
   };
 
