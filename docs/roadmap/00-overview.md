@@ -36,7 +36,7 @@
 | --- | --- | --- | --- | --- | --- |
 | **Phase 0** | [decisions-oss-roadmap-phase0.md](../decisions-oss-roadmap-phase0.md) | **技术地基与去耦合**：强类型 i18n + 单文件 `workbench.json` 与独立 `wb.db`/`key.bin` + NLE 通道契约升级 + 跨平台适配器护栏 | Electron 新壳（M0–M6）打磨满意 | 消除双文件/共享库耦合包袱，冻结 `Phase 1–3` 前后端扩展契约 | **是（阻塞 Phase 1–3）** |
 | **Phase 1** | [decisions-oss-roadmap-phase1.md](../decisions-oss-roadmap-phase1.md) · [phase-01](phase-01-nle-and-knowledge-moat.md) | **核心护城河加固（已拍板）**：剪映 5.9.x 收窄与 `11.5.3` 实测 + `fcpxml` 默认 / 5 通道多选粗剪与伴生 `.srt` + `1280px` Obsidian 图文包 + YouTube 一等公民（`SCHEMA_VERSION = 8`） | Phase 0 完成 | 规避剪映加密高频差评；对标 `Eddie AI`/`Gling` 与 `BiliNote`/`BibiGPT` | **是（阻塞 v1.0）** |
-| **Phase 2** | [phase-02-zero-friction-packaging-and-decoupling.md](phase-02-zero-friction-packaging-and-decoupling.md) | **零摩擦安装与开箱体验**：Windows 一键安装器 + LGPL FFmpeg/模型零卡顿引导 + Ollama 零 Key 体验 + 纯净机实测（去耦合已在 Phase 0 完成） | Phase 0–1 确定边界与 NLE 依赖 | 消除开源视频工具最大流失点（环境部署劝退），对齐 `AutoClip` 开箱体验 | **是（阻塞 v1.0）** |
+| **Phase 2** | [decisions-oss-roadmap-phase2.md](../decisions-oss-roadmap-phase2.md) · [phase-02](phase-02-zero-friction-packaging-and-decoupling.md) | **零摩擦安装与开箱体验（已拍板）**：专用零 GPL Sidecar（去旧壳 + 去 PyAV）+ 内置 LGPL FFmpeg 与软编兜底链 + Electron 3 分钟首启向导（Ollama/LM Studio 探测 + 内置演示短片）+ NSIS/便携 ZIP + CI 与 Windows Sandbox 纯净机终验 | Phase 0–1 确定边界与 NLE 依赖 | 消除开源视频工具最大流失点（环境部署劝退），对齐 `AutoClip` 开箱体验 | **是（阻塞 v1.0）** |
 | **Phase 3** | [phase-03-mcp-agent-and-i18n.md](phase-03-mcp-agent-and-i18n.md) | **2026 分发杠杆**：基于稳定 CLI/RPC 封装 `videoworkbench-mcp`（`uvx`）+ `SKILL.md` + 全站 `zh-CN`/`en-US` 双语 | Phase 0–2 契约与界面文案稳定 | 补齐 2026 年 `AutoClip`/`OpenShorts`/`HotClip` 标配 MCP 入口；打开英文区天花板 | **强烈建议随 v1.0 同步** |
 | **Phase 4** | [phase-04-open-source-launch-and-seed-beta.md](phase-04-open-source-launch-and-seed-beta.md) | **门面重塑、种子内测与首发**：内部路径脱敏 + 双语根 `README.md` + 15 秒 GIF/演示视频 + 5–10 人种子内测 + `v1.0.0` 分发 | Phase 1–3 全部闭环 | 解决无公开根 `README`、无演示素材、未经纯净陌生用户检验的盲区 | **v1.0 首发关口** |
 | **Phase 5** | [phase-05-post-launch-second-curve.md](phase-05-post-launch-second-curve.md) | **第二增长曲线**：macOS Apple Silicon 移植 + 弹幕/YouTube Heatmap 多信号选段 + 后端超大单文件拆分与社区可持续机制 | `v1.0.0` 首发且获得真实外部留存/反馈信号 | 释放 Mac 本地算力用户群；提升长视频高光命中率与社区 PR 可维护性 | 否（`v1.1+` / `v1.2+`） |
@@ -66,6 +66,7 @@
 
 - 阶段 0 技术决策档案：[docs/decisions-oss-roadmap-phase0.md](../decisions-oss-roadmap-phase0.md)
 - 阶段 1 技术决策档案：[docs/decisions-oss-roadmap-phase1.md](../decisions-oss-roadmap-phase1.md)
+- 阶段 2 技术决策档案：[docs/decisions-oss-roadmap-phase2.md](../decisions-oss-roadmap-phase2.md)
 - 竞品调研依据：[docs/research/2026-12-01-videoworkbench-competitors.md](../research/2026-12-01-videoworkbench-competitors.md)
 - 新壳决策档案：[docs/decisions-desktop-pro-redesign.md](../decisions-desktop-pro-redesign.md)
 - 新壳施工任务书：[docs/plan-desktop-pro-redesign.md](../plan-desktop-pro-redesign.md)
