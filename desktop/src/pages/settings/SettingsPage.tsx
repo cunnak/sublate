@@ -7,6 +7,7 @@ import {
   ArrowLeft,
   Bell,
   Database,
+  Download,
   Keyboard,
   Palette,
   Plug,
@@ -22,6 +23,7 @@ import { Select } from "../../components/ui/Select";
 import { t, type I18nKey } from "../../i18n";
 import { resolveUnknownError } from "../../i18n/error-message";
 import { callRawRpc } from "../../system/rpc";
+import { resolvePickedPaths } from "../../system/pick-result";
 import {
   setMicaEnabled,
   setSkinPreference,
@@ -33,7 +35,7 @@ import { SKIN_OPTIONS, type SkinChoice } from "../../theme/skin";
 import { asRecord, asRows, ErrorLine, PageFrame, pickNumber, pickString, useAsyncData, type Obj } from "../business-shared";
 import { AboutSection } from "./AboutSection";
 
-type TabId = "appearance" | "notify" | "keymap" | "storage" | "model" | "about";
+type TabId = "appearance" | "notify" | "keymap" | "storage" | "model" | "download" | "about";
 
 const TABS: { id: TabId; labelKey: I18nKey; icon: typeof Palette }[] = [
   { id: "appearance", labelKey: "settings.tab.appearance", icon: Palette },
@@ -41,10 +43,21 @@ const TABS: { id: TabId; labelKey: I18nKey; icon: typeof Palette }[] = [
   { id: "keymap", labelKey: "settings.tab.keymap", icon: Keyboard },
   { id: "storage", labelKey: "settings.tab.storage", icon: Database },
   { id: "model", labelKey: "settings.tab.model", icon: Sparkles },
+  { id: "download", labelKey: "settings.tab.download", icon: Download },
   { id: "about", labelKey: "settings.tab.about", icon: Info },
 ];
 
 const KEYMAP_OPTIONS = ["premiere", "resolve", "capcut"];
+const QUALITY_OPTIONS = ["4K", "1080P+", "1080P", "720P", "480P"];
+const QUALITY_ALIASES: Record<string, string> = {
+  "4k": "4K",
+  "1080p+": "1080P+",
+  "1080p": "1080P",
+  "720p": "720P",
+  "480p": "480P",
+  best: "1080P",
+  "360p": "480P",
+};
 const SOUND_OPTIONS: { value: SoundMode; labelKey: I18nKey }[] = [
   { value: "all", labelKey: "settings.sound.all" },
   { value: "background", labelKey: "settings.sound.background" },
@@ -105,10 +118,20 @@ export function SettingsPage(): ReactNode {
   const [legacyBusy, setLegacyBusy] = useState<boolean>(false);
   const [legacyIncludeCredential, setLegacyIncludeCredential] = useState<boolean>(false);
   const [legacyResult, setLegacyResult] = useState<Obj | null>(null);
+  const [downloadDraft, setDownloadDraft] = useState<Obj>({ quality: "1080P", proxy: "", youtube_cookies_file: "" });
 
   const settingsState = useAsyncData(async () => asRecord(await callRawRpc("app.settings.get")), []);
   const prefsState = useAsyncData(async () => asRecord(await callRawRpc("app.desktop_prefs.get")), []);
   const appInfoState = useAsyncData(async () => asRecord(await callRawRpc("app.info")), []);
+
+  useEffect(() => {
+    const download = asRecord(settingsState.data?.download);
+    setDownloadDraft({
+      quality: pickString(download, ["quality"]) || "1080P",
+      proxy: pickString(download, ["proxy"]),
+      youtube_cookies_file: pickString(download, ["youtube_cookies_file"]),
+    });
+  }, [settingsState.data]);
 
   useEffect(() => {
     if (!prefsState.data) return;
@@ -167,9 +190,32 @@ export function SettingsPage(): ReactNode {
         const path = pickString(picked, ["path"]);
         if (!path) return;
         const nextStorage = { ...storage, [key]: path };
-        const result = asRecord(await callRawRpc("app.settings.put", { storage: nextStorage }));
+        const result = asRecord(await callRawRpc("app.settings.put", { values: { storage: nextStorage } }));
         settingsState.reload();
         notify(result.restart ? t("settings.savedRestart") : t("settings.saved"));
+      } catch (caught) {
+        fail(caught);
+      }
+    })();
+  };
+
+  const saveDownload = (patch: Record<string, string>): void => {
+    const next = { ...downloadDraft, ...patch };
+    setDownloadDraft(next);
+    void callRawRpc("app.settings.put", { values: { download: next } })
+      .then(() => {
+        settingsState.reload();
+        notify(t("settings.saved"));
+      })
+      .catch(fail);
+  };
+
+  const pickYoutubeCookies = (): void => {
+    void (async () => {
+      try {
+        const [path] = resolvePickedPaths(await callRawRpc("fs.pick", { kind: "file" }));
+        if (!path) return;
+        saveDownload({ youtube_cookies_file: path });
       } catch (caught) {
         fail(caught);
       }
@@ -199,7 +245,7 @@ export function SettingsPage(): ReactNode {
     const next = providerDrafts.map((item, idx) => (idx === index ? draft : item));
     void (async () => {
       try {
-        const result = asRecord(await callRawRpc("app.settings.put", { llm: { ...llm, providers: next } }));
+        const result = asRecord(await callRawRpc("app.settings.put", { values: { llm: { ...llm, providers: next } } }));
         settingsState.reload();
         notify(result.restart ? t("settings.savedRestart") : t("settings.saved"));
       } catch (caught) {
@@ -417,6 +463,50 @@ export function SettingsPage(): ReactNode {
     </div>
   );
 
+  const renderDownload = (): ReactNode => (
+    <div className="styles__cards" data-testid="settings-download">
+      <PrefRow title={t("settings.download.quality")} hint={t("settings.download.quality.hint")}>
+        <Select
+          value={(() => {
+            const raw = pickString(downloadDraft, ["quality"]);
+            return QUALITY_OPTIONS.includes(raw) ? raw : QUALITY_ALIASES[raw.toLowerCase()] || "1080P";
+          })()}
+          onValueChange={(value) => saveDownload({ quality: value })}
+          options={QUALITY_OPTIONS.map((value) => ({ value, label: value }))}
+          ariaLabel={t("settings.download.quality")}
+          triggerTestId="settings-download-quality"
+        />
+      </PrefRow>
+      <PrefRow title={t("settings.download.proxy")} hint={t("settings.download.proxy.hint")}>
+        <input
+          className="wb-input"
+          data-testid="settings-download-proxy"
+          value={pickString(downloadDraft, ["proxy"])}
+          placeholder="http://127.0.0.1:7897"
+          onChange={(event) => setDownloadDraft((current) => ({ ...current, proxy: event.target.value }))}
+        />
+      </PrefRow>
+      <PrefRow
+        title={t("settings.download.youtubeCookies")}
+        hint={pickString(downloadDraft, ["youtube_cookies_file"]) ? truncatePathMiddle(pickString(downloadDraft, ["youtube_cookies_file"]), 64) : t("settings.download.unset")}
+      >
+        <span className="settings-actions">
+          <button type="button" className="wb-button wb-button--secondary" onClick={pickYoutubeCookies} data-testid="settings-download-cookies-pick">
+            <FolderOpen size={14} /> {t("settings.download.browse")}
+          </button>
+          <button type="button" className="wb-button wb-button--secondary" onClick={() => saveDownload({ youtube_cookies_file: "" })} data-testid="settings-download-cookies-clear">
+            {t("settings.download.clear")}
+          </button>
+        </span>
+      </PrefRow>
+      <div className="settings-actions">
+        <button type="button" className="wb-button wb-button--primary" onClick={() => saveDownload({})} data-testid="settings-download-save">
+          <Save size={14} /> {t("settings.download.save")}
+        </button>
+      </div>
+    </div>
+  );
+
   const renderModel = (): ReactNode => (
     <div className="styles__cards" data-testid="settings-model">
       {providerDrafts.length === 0 ? <div className="wb-page__empty-inline">{t("settings.model.empty")}</div> : null}
@@ -445,6 +535,7 @@ export function SettingsPage(): ReactNode {
       case "keymap": return renderKeymap();
       case "storage": return renderStorage();
       case "model": return renderModel();
+      case "download": return renderDownload();
       case "about": return <AboutSection />;
     }
   };

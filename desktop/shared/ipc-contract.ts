@@ -280,6 +280,15 @@ export interface DownloadBackendsResult {
   bbdown: DownloadBackendInfo;
 }
 
+/** YouTube 字幕轨（download.resolve 的 subtitles 增量）。 */
+export interface DownloadSubtitleTrack {
+  language: string;
+  label: string;
+  auto: boolean;
+  ext: string;
+  name: string;
+}
+
 /** download.resolve 的单个候选条目。 */
 export interface DownloadResolveItem {
   bvid: string;
@@ -290,22 +299,30 @@ export interface DownloadResolveItem {
   part_title: string;
   page_count: number;
   duration_ms: number;
-  collection_index: number;
+  collection_index: number | null;
   cover: string;
+  platform?: "bilibili" | "youtube" | string;
+  external_id?: string;
+  source_url?: string;
+  chapters?: Array<{ title: string; start_ms: number; end_ms: number }>;
+  subtitles?: DownloadSubtitleTrack[];
+  subtitles_auto_only?: boolean;
 }
 
 export interface DownloadResolveResult {
   kind: string;
   title: string;
   up_name: string;
-  up_mid: number;
+  up_mid: number | null;
   cover: string;
   collection_title: string;
-  season_id: number;
+  season_id: number | null;
   note: string;
   raw: JsonObject;
   count: number;
   items: DownloadResolveItem[];
+  platform?: string;
+  playlist_id?: string;
 }
 
 export interface LibraryArchiveResult {
@@ -428,6 +445,7 @@ export interface WbRpcMethodMap {
       mode_id?: string;
       steps?: JsonObject[] | null;
       out_dir?: string;
+      use_auto_subtitle?: boolean;
     };
     result: { job: WbJobSnapshot; count: number; title: string; pipeline?: JsonObject };
   };
@@ -644,7 +662,10 @@ export interface WbRpcMethodMap {
     };
   };
   "summary.light.probe": { params: { url?: string }; result: JsonObject };
-  "summary.light.prepare": { params: { url?: string; lang?: string; path?: string }; result: JsonObject };
+  "summary.light.prepare": {
+    params: { url?: string; lang?: string; path?: string; use_auto_subtitle?: boolean };
+    result: JsonObject;
+  };
   "summary.notes.stats": { params: undefined; result: JsonObject };
 
   // ---- 合集综述

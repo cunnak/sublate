@@ -41,8 +41,10 @@ from video_workbench.app.jobs import (
 )
 from video_workbench.app.rpc import Router
 from video_workbench.config import (
+    QUALITY_VALUES,
     TRANSLATE_TARGETS,
     WorkbenchConfig,
+    normalize_quality,
     find_provider,
     parse_model_spec,
     render_config_text,
@@ -85,6 +87,7 @@ from video_workbench.core import resolver as resolver_mod
 from video_workbench.core import styles as styles_core
 from video_workbench.core import summary_source as summary_source_mod
 from video_workbench.core import task_modes as task_modes_mod
+from video_workbench.core import youtube as youtube_core
 from video_workbench.core.bili import default_gateway
 from video_workbench.core.cuda_installer import (
     cuda_install_supported,
@@ -322,6 +325,8 @@ class DownloadParams(BaseModel):
     mode_id: str = ""
     steps: list[dict[str, Any]] | None = None
     out_dir: str = ""
+    # 仅 YouTube 自动字幕场景使用：用户显式允许跳过 Whisper 复用自动字幕。
+    use_auto_subtitle: bool = False
 
 
 class DownloadRetryParams(BaseModel):
@@ -393,6 +398,8 @@ class LightPrepareParams(BaseModel):
     url: str = ""
     lang: str = ""
     path: str = ""
+    # 仅 YouTube：是否允许直接复用自动字幕（默认 false ⇒ 走 Whisper）。
+    use_auto_subtitle: bool = False
 
 
 class SubtitleGetParams(BaseModel):
@@ -1261,6 +1268,10 @@ class WorkbenchService:
                 backend=str(self.cfg.download.backend or "ytdlp"),
                 bbdown_path=str(self.cfg.download.bbdown_path or ""),
                 bbdown_args=str(self.cfg.download.bbdown_args or ""),
+                youtube_cookies_file=str(self.cfg.download.youtube_cookies_file or ""),
+                proxy=str(self.cfg.download.proxy or ""),
+                download_settings=lambda: self.cfg.download,
+                youtube_subtitle_fetcher=self._fetch_youtube_subtitles,
             ),
             limit=max(1, int(self.cfg.download.concurrency)),
         )
@@ -3042,8 +3053,19 @@ class WorkbenchService:
     def download_resolve(self, url: str) -> dict[str, Any]:
         """解析链接，但**不建任务**：先让用户看清要下多少集再决定。"""
         if not str(url or "").strip():
-            raise WBError("VALIDATION", "请先粘贴 B站链接")
+            raise WBError("VALIDATION", "请先粘贴视频链接（B站或 YouTube）")
+        self._bind_youtube_client()
         return self._resolver.resolve(str(url).strip()).to_payload()
+
+    def _bind_youtube_client(self) -> None:
+        """每次解析前把当前配置里的 YouTube cookies/proxy 注入 Resolver。
+
+        设置页改完立即生效，不需要重启；B 站那条路完全不受影响。
+        """
+        self._resolver.youtube_client = youtube_core.YouTubeClient(
+            cookies_file=str(self.cfg.download.youtube_cookies_file or ""),
+            proxy=str(self.cfg.download.proxy or ""),
+        )
 
     def download_start(
         self,
@@ -3056,9 +3078,12 @@ class WorkbenchService:
         mode_id: str = "",
         steps: list[dict[str, Any]] | None = None,
         out_dir: str = "",
+        use_auto_subtitle: bool = False,
     ) -> dict[str, Any]:
         """建一个批量下载任务。单集也走批量——只有一条代码路径才不会被漏测。"""
-        quality = str(quality or "1080P").upper()
+        quality = normalize_quality(quality)
+        if quality not in QUALITY_VALUES:
+            quality = "1080P"
         backend = str(backend or "").strip().lower()
         if backend and backend not in BACKENDS:
             raise WBError("VALIDATION", "下载后端只能是 ytdlp 或 bbdown", backend)
@@ -3069,6 +3094,7 @@ class WorkbenchService:
         title = ""
         page_count = len(rows)
         if not rows:
+            self._bind_youtube_client()
             res = self._resolver.resolve(str(url or "").strip())
             rows = [it.to_payload() for it in res.items]
             title = res.title
@@ -3109,6 +3135,7 @@ class WorkbenchService:
                     "page_count": page_count,
                     "title": title,
                     "backend": backend,
+                    "use_auto_subtitle": bool(use_auto_subtitle),
                 },
             )
         out: dict[str, Any] = {
@@ -5240,6 +5267,37 @@ class WorkbenchService:
             self.repo.project_update(project_id, stage="transcribed")
         self.events.emit_now("library.changed", {"project_id": project_id, "reason": "subtitle"})
 
+    def _fetch_youtube_subtitles(
+        self, project_id: str, url: str, allow_auto: bool = False
+    ) -> dict[str, Any] | None:
+        """下载 YouTube 字幕并写 transcript，供下载 worker 跳过 Whisper。
+
+        这是下载链路的"可复用字幕"出口：只处理字幕，不碰已经下好的视频。
+        返回摘要给 worker 记日志；没有合适字幕轨时返回 None。
+        """
+        client = self._youtube_client()
+        info = client.probe(url)
+        track = youtube_core.select_track(
+            info.tracks,
+            original_language=info.language,
+            allow_auto=bool(allow_auto),
+        )
+        if track is None:
+            return None
+        temp_dir = Path(tempfile.mkdtemp(prefix="wb-yt-dl-sub-"))
+        try:
+            subtitle_path = client.download_subtitle(url, track, temp_dir)
+            segments = youtube_core.parse_subtitle_file(subtitle_path)
+        finally:
+            shutil.rmtree(temp_dir, ignore_errors=True)
+        origin = "youtube_human" if not track.auto else "youtube_auto"
+        self._store_subtitles(project_id, segments, origin=origin)
+        return {
+            "origin": origin,
+            "language": track.language,
+            "segments": len(segments),
+        }
+
     # ------------------------------------------------------------- 总结（P2-07）
     #
     # 这一层的职责只有三件：**定素材、交给适配器、把产出入库**。
@@ -5311,7 +5369,9 @@ class WorkbenchService:
         """
         raw = str(url or "").strip()
         if not raw:
-            raise WBError("VALIDATION", "请先输入 av/BV 号或视频链接")
+            raise WBError("VALIDATION", "请先输入 av/BV 号、YouTube 链接或本地字幕")
+        if youtube_core.is_youtube_url(raw):
+            return self._light_probe_youtube(raw)
         res = self._resolver.resolve(raw)
         items = [item.to_payload() for item in res.items]
         # Resolver 对合集返回整季，这是下载器需要的形状；轻量总结只处理用户
@@ -5371,6 +5431,108 @@ class WorkbenchService:
             "logged_in": logged_in,
             "subtitles": subtitles,
             "note": note,
+            "platform": "bilibili",
+            "external_id": "",
+            "source_url": raw,
+            "chapters": [],
+            "subtitles_auto_only": False,
+        }
+
+    def _youtube_client(self) -> youtube_core.YouTubeClient:
+        return youtube_core.YouTubeClient(
+            cookies_file=str(self.cfg.download.youtube_cookies_file or ""),
+            proxy=str(self.cfg.download.proxy or ""),
+        )
+
+    def _light_probe_youtube(self, raw: str) -> dict[str, Any]:
+        """YouTube 轻量探测：只跑 yt-dlp 元信息，不下载任何媒体。"""
+        info = self._youtube_client().probe(raw)
+        tracks = [track.to_payload() for track in info.tracks]
+        if info.kind == "playlist" and info.entries:
+            first = info.entries[0]
+            selected: dict[str, Any] = {
+                "title": first.get("title") or info.title,
+                "bvid": "",
+                "aid": 0,
+                "cid": 0,
+                "page": 1,
+                "duration_ms": int(first.get("duration_ms") or 0),
+                "collection_index": 0,
+                "part_title": "",
+                "platform": "youtube",
+                "external_id": first.get("external_id") or "",
+                "source_url": first.get("url") or raw,
+                "chapters": [],
+                "subtitles": [],
+                "subtitles_auto_only": False,
+            }
+            items = [
+                {
+                    "bvid": "",
+                    "aid": 0,
+                    "cid": 0,
+                    "page": index + 1,
+                    "title": entry.get("title") or "",
+                    "part_title": "",
+                    "page_count": len(info.entries),
+                    "duration_ms": int(entry.get("duration_ms") or 0),
+                    "collection_index": index,
+                    "cover": entry.get("cover") or "",
+                    "platform": "youtube",
+                    "external_id": entry.get("external_id") or "",
+                    "source_url": entry.get("url") or "",
+                    "chapters": [],
+                    "subtitles": [],
+                    "subtitles_auto_only": False,
+                }
+                for index, entry in enumerate(info.entries)
+            ]
+        else:
+            selected = {
+                "title": info.title,
+                "bvid": "",
+                "aid": 0,
+                "cid": 0,
+                "page": 1,
+                "duration_ms": info.duration_ms,
+                "collection_index": None,
+                "part_title": "",
+                "platform": "youtube",
+                "external_id": info.video_id,
+                "source_url": youtube_core.canonical_url(info.video_id),
+                "chapters": info.chapters,
+                "subtitles": tracks,
+                "subtitles_auto_only": info.auto_only,
+            }
+            items = [selected]
+        return {
+            "raw": raw,
+            "kind": info.kind,
+            "title": str(selected.get("title") or info.title),
+            "up_name": info.channel,
+            "up_mid": 0,
+            "collection_title": info.title if info.kind == "playlist" else "",
+            "page_count": len(items) or 1,
+            "bvid": "",
+            "aid": 0,
+            "cid": 0,
+            "page": 1,
+            "duration_ms": int(selected.get("duration_ms") or 0),
+            "collection_index": selected.get("collection_index"),
+            "part_title": "",
+            "items": items,
+            "logged_in": bool(str(self.cfg.download.youtube_cookies_file or "").strip()),
+            "subtitles": tracks,
+            "subtitles_human": [track for track in tracks if not track.get("auto")],
+            "subtitles_auto": [track for track in tracks if track.get("auto")],
+            "subtitles_auto_only": info.auto_only,
+            "note": "只有自动字幕：默认走 Whisper，可打开「复用自动字幕」开关"
+            if info.auto_only
+            else "",
+            "platform": "youtube",
+            "external_id": str(selected.get("external_id") or ""),
+            "source_url": str(selected.get("source_url") or raw),
+            "chapters": list(selected.get("chapters") or []),
         }
 
     def _light_project(
@@ -5387,6 +5549,9 @@ class WorkbenchService:
         collection_index: int | None,
         part_title: str,
         url: str,
+        platform: str = "bilibili",
+        external_id: str = "",
+        source_url: str = "",
     ) -> tuple[dict[str, Any], bool]:
         """找到或建出这条视频的项目行，返回 ``(project, reused)``。
 
@@ -5398,7 +5563,13 @@ class WorkbenchService:
         是不是同一集"。写了它，之后真的去下载这一集时会**复用**这个目录；不写就会
         在旁边多出一个 " (2)" 的空目录，两份字幕各说各话。
         """
-        if bvid:
+        if str(platform or "").lower() == "youtube":
+            found = (
+                self.repo.project_find_by_external(platform, external_id) if external_id else None
+            )
+            if found:
+                return found, True
+        elif bvid:
             found = self.repo.project_find_by_bvid(bvid, cid)
             if found:
                 return found, True
@@ -5426,6 +5597,8 @@ class WorkbenchService:
             part_title=part_title,
             bvid=bvid,
             cid=cid,
+            platform=platform,
+            external_id=external_id,
         )
         root = Path(str(spot.root))
         root.mkdir(parents=True, exist_ok=True)
@@ -5434,6 +5607,9 @@ class WorkbenchService:
                 spot,
                 layout_mod.build_sidecar(
                     bvid=bvid,
+                    platform=platform,
+                    external_id=external_id,
+                    source_url=source_url or url,
                     aid=aid,
                     cid=cid,
                     page=page,
@@ -5450,8 +5626,15 @@ class WorkbenchService:
             title=title or bvid or "未命名视频",
             # 有 bvid 就是「轻量」——它在库页归到未分组，因为它确实是一条 B站视频；
             # 没有 bvid（只给了一份 srt）就是本地素材，归本地分组才对得上它的身份。
-            source_kind="bili_light" if bvid else "local",
+            source_kind=(
+                "youtube_light"
+                if str(platform or "").lower() == "youtube"
+                else ("bili_light" if bvid else "local")
+            ),
             bvid=bvid,
+            platform=platform,
+            external_id=external_id,
+            source_url=source_url or url,
             aid=aid,
             cid=cid,
             page_no=page,
@@ -5509,9 +5692,94 @@ class WorkbenchService:
             "reused": bool(reused),
             "encoding": encoding,
             "warnings": list(warnings or []),
+            "platform": str(project.get("platform") or "bilibili"),
+            "external_id": str(project.get("external_id") or ""),
         }
 
-    def _light_prepare(self, url: str = "", lang: str = "", path: str = "") -> dict[str, Any]:
+    def _light_prepare_youtube(
+        self, raw: str, *, lang: str = "", use_auto_subtitle: bool = False
+    ) -> dict[str, Any]:
+        """YouTube 轻量链路：只拉字幕、不下载视频；无字幕才提示走 Whisper。"""
+        client = self._youtube_client()
+        info = client.probe(raw)
+        target_url = raw
+        selected_title = info.title
+        selected_id = info.video_id
+        collection_title = ""
+        collection_index: int | None = None
+        if info.kind == "playlist" and info.entries:
+            first = info.entries[0]
+            target_url = str(first.get("url") or raw)
+            selected_title = str(first.get("title") or info.title)
+            selected_id = str(first.get("external_id") or info.video_id)
+            collection_title = info.title
+            collection_index = 0
+            info = client.probe(target_url)
+        preferred = youtube_core.find_track(info.tracks, lang)
+        if preferred is not None and preferred.auto and not use_auto_subtitle:
+            raise WBError(
+                "VALIDATION",
+                "手选的这条是自动字幕。默认走 Whisper；要直接复用自动字幕，"
+                "请打开「复用自动字幕」开关后重试",
+                msg_code="err.YT_AUTO_ONLY",
+            )
+        track = youtube_core.select_track(
+            info.tracks,
+            original_language=info.language,
+            preferred_lang=lang,
+            allow_auto=bool(use_auto_subtitle),
+        )
+        if track is None:
+            if info.auto_only:
+                raise WBError(
+                    "VALIDATION",
+                    "这个 YouTube 视频只有自动字幕。默认走 Whisper；要直接复用自动字幕，"
+                    "请打开「复用自动字幕」开关后重试",
+                    msg_code="err.YT_AUTO_ONLY",
+                )
+            raise WBError("NOT_FOUND", "这个 YouTube 视频没有可用字幕轨", raw)
+        temp_dir = Path(tempfile.mkdtemp(prefix="wb-yt-sub-"))
+        try:
+            subtitle_path = client.download_subtitle(target_url, track, temp_dir)
+            segments = youtube_core.parse_subtitle_file(subtitle_path)
+        finally:
+            shutil.rmtree(temp_dir, ignore_errors=True)
+        origin = "youtube_human" if not track.auto else "youtube_auto"
+        project, reused = self._light_project(
+            bvid="",
+            aid=0,
+            cid=0,
+            page=1,
+            title=selected_title,
+            up_name=info.channel,
+            up_mid=0,
+            collection_title=collection_title,
+            collection_index=collection_index,
+            part_title="",
+            url=raw,
+            platform="youtube",
+            external_id=selected_id,
+            source_url=target_url,
+        )
+        project_id = str(project.get("id") or "")
+        self._store_subtitles(project_id, segments, origin=origin)
+        return self._light_payload(
+            project,
+            origin=origin,
+            segments=len(segments),
+            duration_ms=int(info.duration_ms or 0),
+            reused=reused,
+            encoding="",
+            warnings=["已使用 YouTube 自动字幕，未重新跑 Whisper"] if track.auto else [],
+        )
+
+    def _light_prepare(
+        self,
+        url: str = "",
+        lang: str = "",
+        path: str = "",
+        use_auto_subtitle: bool = False,
+    ) -> dict[str, Any]:
         """拿到素材并落成一个可总结的项目。返回给页面的只是"可以开始总结了"。"""
         file_path = str(path or "").strip()
         raw = str(url or "").strip()
@@ -5521,6 +5789,8 @@ class WorkbenchService:
         # 所以链接解析失败**不拦**——它只用来把标题和时长补得好看一点。为了一个锦上添花
         # 的元信息，把用户手上那份字幕挡在门外，是最不值得的失败方式。
         info: dict[str, Any] = {}
+        if raw and youtube_core.is_youtube_url(raw):
+            return self._light_prepare_youtube(raw, lang=lang, use_auto_subtitle=use_auto_subtitle)
         if raw:
             try:
                 info = self._light_probe(raw)
@@ -5586,6 +5856,9 @@ class WorkbenchService:
             collection_index=info.get("collection_index"),
             part_title=str(info.get("part_title") or ""),
             url=raw or file_path,
+            platform=str(info.get("platform") or "bilibili"),
+            external_id=str(info.get("external_id") or ""),
+            source_url=str(info.get("source_url") or raw or file_path),
         )
         project_id = str(project.get("id") or "")
         # 走到这里说明手上是刚取到的素材。已有本地项目那一支在上面就早退了，
@@ -6475,6 +6748,8 @@ class WorkbenchService:
         return {
             "bvid": str(project.get("bvid") or ""),
             "aid": aid,
+            "platform": str(project.get("platform") or "bilibili"),
+            "external_id": str(project.get("external_id") or ""),
             "source_kind": str(project.get("source_kind") or ""),
             "bound": bool(project.get("publish_bvid") or project.get("publish_aid")),
         }

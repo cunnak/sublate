@@ -120,6 +120,8 @@ def test_local_project_preview_exposes_empty_video_and_blocks_account(service, t
         "aid": 0,
         "source_kind": "local",
         "bound": False,
+        "platform": "local",
+        "external_id": "",
     }
     gate = account_gate(data["gates"])
     assert gate["status"] == "blocked"

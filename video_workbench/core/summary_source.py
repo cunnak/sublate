@@ -31,8 +31,9 @@ from bili_scribe.core import srt as srt_mod
 from bili_scribe.core.collector import SOURCE_META
 from video_workbench.app.errors import WBError
 
-#: 四种素材来源。**顺序有意义**：第一个是默认值，也是老项目（没有 origin 键）的读法。
-ORIGINS = ("asr", "bili_ai", "bili_human", "user_srt")
+#: 六种素材来源。**顺序有意义**：第一个是默认值，也是老项目（没有 origin 键）的读法。
+#: YouTube 两种排在 B 站之后：它们只在 YouTube 链路出现，不会抢默认值。
+ORIGINS = ("asr", "bili_ai", "bili_human", "user_srt", "youtube_human", "youtube_auto")
 DEFAULT_ORIGIN = ORIGINS[0]
 
 #: origin -> Bundle.source_kind。前者是我们的词，后者是 bs 的词表（提示词与
@@ -42,6 +43,8 @@ _SOURCE_KIND = {
     "bili_ai": "subtitle_ai",
     "bili_human": "subtitle_human",
     "user_srt": "subtitle_user",
+    "youtube_human": "subtitle_human",
+    "youtube_auto": "subtitle_ai",
 }
 
 #: origin -> SOURCE_META 的键。`asr` 没有对应项（见模块 docstring），单独写文案。
@@ -55,6 +58,21 @@ _META_KEY = {
 #: 但 label 不能说成「B站 AI 字幕」——那是平台生成的东西，可信度不是一回事。
 _ASR_LABEL = "AI 转录字幕"
 _ASR_TRUST = "中（机器转录，可能有错字，时间戳可信）"
+
+#: YouTube 字幕的 label / trust。不抄 SOURCE_META 的 B 站文案——「B站 AI 字幕」
+#: 出现在 YouTube 总结里会让模型和用户都读错来源。
+_YOUTUBE_META = {
+    "youtube_human": (
+        "YouTube 人工字幕",
+        "高（上传者提供，可能有少量听写错误，时间戳可信）",
+        "字幕来自 YouTube 上传者提供的人工字幕",
+    ),
+    "youtube_auto": (
+        "YouTube 自动字幕",
+        "中（机器生成，可能有无标点与专有名词错误，时间戳可信）",
+        "字幕来自 YouTube 自动生成字幕",
+    ),
+}
 
 
 def _clean(value: Any) -> str:
@@ -106,6 +124,9 @@ def bundle_meta(origin: str, *, segments: int, danmaku: int = 0) -> tuple[str, s
     if key == "asr":
         label, trust = _ASR_LABEL, _ASR_TRUST
         detail = f"字幕来自本机 ASR，共 {count} 段，含时间戳。"
+    elif key in _YOUTUBE_META:
+        label, trust, caveat = _YOUTUBE_META[key]
+        detail = f"{caveat}，共 {count} 段，含时间戳。"
     else:
         meta = SOURCE_META[_META_KEY[key]]
         label, trust, caveat = meta[0], meta[1], meta[2]

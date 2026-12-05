@@ -22,7 +22,7 @@ from pathlib import Path
 
 from video_workbench.app.errors import WBError
 
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 
 # 一个连接要在三类线程间共享：WebView 的 RPC 回调线程、后台任务线程、
 # 事件推送线程。sqlite3 的连接对象本身不是线程安全的，所以**所有 SQL 都过这把锁**。
@@ -333,6 +333,14 @@ _V7_COLUMNS = {
     "wb_project": {"subtitle_style_json": "TEXT"},
 }
 
+# v8：YouTube 一等公民。平台身份单独成列，**绝不复用 bvid/aid**——那两列是 B 站
+# 下载去重身份（download_worker 用 project_find_by_bvid 找同一集）；YouTube 的 11 位
+# external_id 一旦写进 bvid，后续同 BV 的下载会把这条 YouTube 项目当成「同一集」。
+# source_url 存规范化后的原始链接（分享/去参后的），用于反链与重新解析。
+_V8_COLUMNS = {
+    "wb_project": {"platform": "TEXT", "external_id": "TEXT", "source_url": "TEXT"},
+}
+
 # 所有补列桶，**按版本顺序**排。加版本时必须往这里补一个桶（哪怕空 dict）——
 # 下面的检查是"忘了写迁移"的牙：schema_version 涨了但没登记桶，import 直接失败。
 _ALL_COLUMN_BUCKETS = (
@@ -342,6 +350,7 @@ _ALL_COLUMN_BUCKETS = (
     _V5_COLUMNS,
     _V6_COLUMNS,
     _V7_COLUMNS,
+    _V8_COLUMNS,
 )
 
 
@@ -443,6 +452,12 @@ def migrate(conn: sqlite3.Connection, db_path: str | Path | None = None) -> dict
     # executescript 自带隐式 COMMIT，不能放在事务里，所以这里不用 BEGIN。
     conn.executescript(_DDL)
     added = _add_missing_columns(conn)
+    # 索引必须**等补列之后**再建：v7 老库的 wb_project 还没有 platform/external_id，
+    # 把这条放进 _DDL 会在 executescript 阶段直接报 "no such column: platform"，
+    # 整个迁移连备份都白做。
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_wb_project_external ON wb_project(platform, external_id)"
+    )
 
     stamp = now_iso()
     for style_id, name, mode, config_json, builtin in _builtin_style_rows():

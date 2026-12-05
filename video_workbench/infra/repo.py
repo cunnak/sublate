@@ -460,6 +460,18 @@ class Repo:
 
     # ------------------------------------------------------------- 项目
 
+    @staticmethod
+    def _with_platform(row: dict[str, Any] | None) -> dict[str, Any] | None:
+        """老 v7 行没有 platform：读侧按身份推断，绝不回写数据库。"""
+        if not row:
+            return row
+        if str(row.get("platform") or "").strip():
+            return row
+        inferred = "bilibili" if str(row.get("bvid") or "").strip() else "local"
+        copy = dict(row)
+        copy["platform"] = inferred
+        return copy
+
     def project_create(self, **fields: Any) -> dict[str, Any]:
         stamp = now_iso()
         data = {
@@ -467,6 +479,10 @@ class Repo:
             "title": fields["title"],
             "source_kind": fields.get("source_kind", "bilibili"),
             "bvid": fields.get("bvid"),
+            # YouTube 身份列：绝不复用 bvid/aid（见 db.py _V8_COLUMNS 注释）。
+            "platform": fields.get("platform") or ("bilibili" if fields.get("bvid") else "local"),
+            "external_id": fields.get("external_id"),
+            "source_url": fields.get("source_url"),
             "aid": fields.get("aid"),
             "cid": fields.get("cid"),
             "page_no": fields.get("page_no"),
@@ -489,7 +505,7 @@ class Repo:
         return self.project_get(data["id"]) or {}
 
     def project_get(self, project_id: str) -> dict[str, Any] | None:
-        return self._one("SELECT * FROM wb_project WHERE id=?", (project_id,))
+        return self._with_platform(self._one("SELECT * FROM wb_project WHERE id=?", (project_id,)))
 
     def project_find_by_bvid(self, bvid: str, cid: int | None = None) -> dict[str, Any] | None:
         """按 bvid(+cid) 找已有项目——「重复添加同一集」是最高频的误操作。"""
@@ -498,6 +514,23 @@ class Repo:
                 "SELECT * FROM wb_project WHERE bvid=? ORDER BY created_at LIMIT 1", (bvid,)
             )
         return self._one("SELECT * FROM wb_project WHERE bvid=? AND cid=?", (bvid, cid))
+
+    def project_find_by_external(self, platform: str, external_id: str) -> dict[str, Any] | None:
+        """按平台 + 外部 ID 找已有项目（YouTube 去重身份）。
+
+        B 站仍走 :meth:`project_find_by_bvid`；YouTube 没有 BV 号，不能把 11 位
+        external_id 塞进 bvid，否则两种平台会在同一列里互相误判成「同一集」。
+        空 platform / 空 ID 一律不匹配，避免旧行 NULL 被当成命中。
+        """
+        name = str(platform or "").strip().lower()
+        key = str(external_id or "").strip()
+        if not name or not key:
+            return None
+        return self._one(
+            "SELECT * FROM wb_project WHERE platform=? AND external_id=?"
+            " ORDER BY created_at LIMIT 1",
+            (name, key),
+        )
 
     def project_find_by_root(self, root_dir: str) -> dict[str, Any] | None:
         """按项目目录找项目。
@@ -541,7 +574,7 @@ class Repo:
         )
         sql = f"SELECT * FROM wb_project{where} ORDER BY {order} LIMIT ? OFFSET ?"
         params.extend([max(1, min(int(limit), 500)), max(0, int(offset))])
-        return self._all(sql, params)
+        return [self._with_platform(row) or {} for row in self._all(sql, params)]
 
     def project_count(
         self,
@@ -653,7 +686,7 @@ class Repo:
             return []
         marks = ",".join("?" for _ in wanted)
         rows = self._all(f"SELECT * FROM wb_project WHERE id IN ({marks})", wanted)
-        by_id = {str(row["id"]): row for row in rows}
+        by_id = {str(row["id"]): (self._with_platform(row) or {}) for row in rows}
         return [by_id[pid] for pid in wanted if pid in by_id]
 
     def project_related_counts(self, ids: Sequence[str]) -> dict[str, int]:
@@ -744,6 +777,11 @@ class Repo:
             # 合集内序号允许更新：老项目是在 v5 之前导入的，这一列全是 NULL，
             # 回填脚本要靠 project_update 把它补上。
             "collection_index",
+            # v8：平台身份列允许回填（老项目迁移后 platform 为 NULL），但下载 worker
+            # 仍以 project_find_by_external 为准，不靠改这两列来「换视频」。
+            "platform",
+            "external_id",
+            "source_url",
         }
         sets: list[str] = []
         params: list[Any] = []

@@ -45,6 +45,10 @@ SUBDIRS = ("frames", "clips", "export", "logs")
 # 侧车文件里必须有这些键，少一个就不算完整（P1-03 验收项）。
 SIDECAR_KEYS = (
     "bvid",
+    "platform",
+    "external_id",
+    "source_url",
+    "chapters",
     "aid",
     "cid",
     "page",
@@ -263,8 +267,23 @@ def _read_sidecar(path: Path) -> dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
-def _same_item(sidecar: dict[str, Any], bvid: str, cid: int | None) -> bool:
-    """目录是不是就是这一集：bvid 相同且（有 cid 时）cid 也相同。"""
+def _same_item(
+    sidecar: dict[str, Any],
+    bvid: str,
+    cid: int | None,
+    *,
+    platform: str = "bilibili",
+    external_id: str = "",
+) -> bool:
+    """目录是不是就是这一集。
+
+    B 站：bvid 相同且（有 cid 时）cid 也相同。YouTube：bvid 为空，身份在
+    platform + external_id，绝不能拿空 bvid 去比（否则所有 YouTube 项目互相命中）。
+    """
+    if str(platform or "").lower() == "youtube" or external_id:
+        return str(sidecar.get("platform") or "").lower() == "youtube" and str(
+            sidecar.get("external_id") or ""
+        ) == str(external_id or "")
     if not bvid or sidecar.get("bvid") != bvid:
         return False
     if cid is None:
@@ -304,6 +323,8 @@ def allocate(
     part_title: str = "",
     bvid: str = "",
     cid: int | None = None,
+    platform: str = "bilibili",
+    external_id: str = "",
 ) -> Layout:
     """算出这一集该落在哪，必要时追加 `` (2)``。
 
@@ -321,14 +342,14 @@ def allocate(
         return Layout(target)
 
     sidecar = _read_sidecar(target / SIDECAR)
-    if _same_item(sidecar, bvid, cid):
+    if _same_item(sidecar, bvid, cid, platform=platform, external_id=external_id):
         return Layout(target)
 
     # unique_path 处理" (2) (3) ..."的递增，但复用判断还要再看一眼——
     # 已经存在 " (2)" 而且正是这一集时，应该写回那一份。
     candidate = unique_path(target)
     sidecar2 = _read_sidecar(candidate / SIDECAR)
-    if _same_item(sidecar2, bvid, cid):
+    if _same_item(sidecar2, bvid, cid, platform=platform, external_id=external_id):
         return Layout(candidate)
     return Layout(candidate)
 
@@ -336,6 +357,10 @@ def allocate(
 def build_sidecar(
     *,
     bvid: str = "",
+    platform: str = "bilibili",
+    external_id: str = "",
+    source_url: str = "",
+    chapters: list[dict[str, Any]] | None = None,
     aid: int | None = None,
     cid: int | None = None,
     page: int = 1,
@@ -352,6 +377,10 @@ def build_sidecar(
     """拼出 ``source.wb.json`` 的内容。字段名与方案书 5.3.3 一一对应。"""
     data: dict[str, Any] = {
         "bvid": bvid,
+        "platform": platform,
+        "external_id": external_id,
+        "source_url": source_url,
+        "chapters": list(chapters or []),
         "aid": aid,
         "cid": cid,
         "page": page,

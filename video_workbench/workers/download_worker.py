@@ -43,8 +43,11 @@ MIN_REUSE_BYTES = 64 * 1024
 
 CookieProvider = Callable[[], str | None]
 Prober = Callable[[Path], Any]
+# YouTube 字幕复用回调：(project_id, url, allow_auto) -> 结果摘要或 None。
+# 由 service 注入真实 YouTubeClient + _store_subtitles；worker 只负责在正确的时机调用。
+YouTubeSubtitleFetcher = Callable[[str, str, bool], dict[str, Any] | None]
 
-QUALITY_LABELS = {"720P", "1080P", "1080P+", "4K"}
+QUALITY_LABELS = {"480P", "720P", "1080P", "1080P+", "4K"}
 
 
 def watch_url(bvid: str, page: int = 1) -> str:
@@ -82,22 +85,75 @@ def _existing_source(repo: Any, project_id: str, layout_root: Path, *, stem: str
     return find_source(layout_root, prefer=_preferred_source_path(repo, project_id), stem=stem)
 
 
-def _existing_is_same(source: Path | None, sidecar_path: Path, bvid: str, cid: int | None) -> bool:
+def _existing_is_same(
+    source: Path | None,
+    sidecar_path: Path,
+    bvid: str,
+    cid: int | None,
+    *,
+    platform: str = "bilibili",
+    external_id: str = "",
+) -> bool:
     """目录里那一份是不是就是这一集，且文件确实在。
 
-    判据是**侧车里的 bvid+cid**，不是文件名——所以文件名换成视频标题之后，
-    续传命中同一集这件事不受影响。
+    判据是**侧车里的 bvid+cid（YouTube 是 platform+external_id）**，不是文件名——
+    所以文件名换成视频标题之后，续传命中同一集这件事不受影响。
     """
     if source is None or not source.is_file() or source.stat().st_size < MIN_REUSE_BYTES:
         return False
     if not sidecar_path.is_file():
         return False
     data = read_sidecar(sidecar_path)
+    if str(platform or "").lower() == "youtube" or external_id:
+        return str(data.get("platform") or "").lower() == "youtube" and str(
+            data.get("external_id") or ""
+        ) == str(external_id or "")
     if not data or data.get("bvid") != bvid:
         return False
     if cid is not None and int(data.get("cid") or 0) != int(cid):
         return False
     return True
+
+
+def _youtube_target_url(
+    payload: dict[str, Any],
+    item: dict[str, Any],
+    *,
+    platform: str,
+    external_id: str,
+    bvid: str,
+    page_no: int,
+) -> str:
+    """这一集真正要交给 yt-dlp 的 URL（单集/播放列表条目都已由 resolver 展开）。"""
+    explicit = str(payload.get("url") or item.get("source_url") or "").strip()
+    if explicit:
+        return explicit
+    if platform == "youtube":
+        return f"https://www.youtube.com/watch?v={external_id}"
+    return watch_url(bvid, page_no)
+
+
+def _reuse_youtube_subtitles(
+    ctx: JobContext,
+    fetcher: YouTubeSubtitleFetcher | None,
+    project_id: str,
+    url: str,
+    allow_auto: bool,
+) -> dict[str, Any] | None:
+    """尝试复用 YouTube 字幕写 transcript；失败只记日志，不影响已下载的视频。"""
+    if fetcher is None:
+        return None
+    try:
+        result = fetcher(project_id, url, allow_auto)
+    except Exception as exc:  # noqa: BLE001 —— 字幕失败不能把下载判负
+        ctx.log(f"[youtube] 复用字幕失败（视频已保留，可继续走 Whisper）：{exc}")
+        return None
+    if result:
+        origin = str(result.get("origin") or "")
+        ctx.log(f"[youtube] 复用字幕成功，跳过 Whisper：{origin or 'subtitle'}")
+    else:
+        ctx.log("[youtube] 没有可复用的字幕轨，后续交给 Whisper")
+    return result
 
 
 def make_download_handler(
@@ -117,15 +173,27 @@ def make_download_handler(
     backend: str = "ytdlp",
     bbdown_path: str = "",
     bbdown_args: str = "",
+    youtube_cookies_file: str = "",
+    proxy: str = "",
+    download_settings: Callable[[], Any] | None = None,
+    youtube_subtitle_fetcher: YouTubeSubtitleFetcher | None = None,
 ) -> Callable[[JobContext, dict[str, Any]], dict[str, Any]]:
     """装配一个 handler。依赖全部在这里注入，测试时换成假的即可。"""
     media_root = str(media_root)
     run_download = downloader or downloader_mod.download
 
     def handler(ctx: JobContext, payload: dict[str, Any]) -> dict[str, Any]:
+        # 设置页改代理/cookies 不需要重启：每次任务现读一次配置。
+        live_cfg = download_settings() if download_settings is not None else None
+        live_cookies = str(getattr(live_cfg, "youtube_cookies_file", "") or "")
+        live_proxy = str(getattr(live_cfg, "proxy", "") or "")
         item = payload.get("item") or {}
+        platform = str(item.get("platform") or payload.get("platform") or "bilibili").lower()
         bvid = str(item.get("bvid") or payload.get("bvid") or "")
-        if not bvid:
+        external_id = str(item.get("external_id") or payload.get("external_id") or "")
+        if platform == "youtube" and not external_id:
+            raise WBError("VALIDATION", "缺少 YouTube external_id，无法下载")
+        if platform != "youtube" and not bvid:
             raise WBError("VALIDATION", "缺少 bvid，无法下载")
         cid = item.get("cid")
         cid = int(cid) if cid not in (None, "") else None
@@ -145,7 +213,7 @@ def make_download_handler(
         ctx.progress(0.02, stage="准备目录")
         # 标题是外部可控字段，清洗与截断都在 source_stem 里收口；目录名和文件名用同一个
         # 来源，避免"目录叫 A、里面的文件叫 B"。
-        source_title = str(item.get("title") or payload.get("title") or bvid)
+        source_title = str(item.get("title") or payload.get("title") or external_id or bvid)
         source_part = str(item.get("part_title") or "")
         stem = source_stem(source_title, source_part)
         layout = allocate(
@@ -159,19 +227,28 @@ def make_download_handler(
             part_title=source_part,
             bvid=bvid,
             cid=cid,
+            platform=platform,
+            external_id=external_id,
         ).ensure()
 
         project = _upsert_project(
             repo,
             bvid=bvid,
+            platform=platform,
+            external_id=external_id,
+            source_url=str(
+                item.get("source_url")
+                or payload.get("source_url")
+                or ("" if platform == "youtube" else watch_url(bvid, page_no))
+            ),
             # aid（av 号）必须落库：发布笔记时接口要拿它当 oid。
             # 这里曾经漏传，导致所有项目的 wb_project.aid 都是 NULL，
             # 发布一律死在「这条草稿没有 aid，定位不到视频」。
             aid=item.get("aid"),
             cid=cid,
             page_no=page_no,
-            title=str(item.get("title") or bvid),
-            up_name=str(payload.get("up_name") or ""),
+            title=str(item.get("title") or external_id or bvid),
+            up_name=str(payload.get("up_name") or item.get("up_name") or ""),
             up_mid=item.get("up_mid"),
             collection_title=str(payload.get("collection_title") or ""),
             # 合集内顺位由 resolver 的全局 enumerate 给；单稿/多P 是 None。
@@ -182,9 +259,31 @@ def make_download_handler(
         project_id = str(project.get("id") or "")
 
         existing = _existing_source(repo, project_id, layout.root, stem=stem)
-        if _existing_is_same(existing, layout.sidecar, bvid, cid):
+        if _existing_is_same(
+            existing,
+            layout.sidecar,
+            bvid,
+            cid,
+            platform=platform,
+            external_id=external_id,
+        ):
             ctx.log(f"[reuse] 已存在同集文件，跳过下载：{existing.name}")
             _finish_project(repo, project_id, stage="downloaded")
+            if platform == "youtube" and not (layout.root / "transcript.json").is_file():
+                _reuse_youtube_subtitles(
+                    ctx,
+                    youtube_subtitle_fetcher,
+                    project_id,
+                    _youtube_target_url(
+                        payload,
+                        item,
+                        platform=platform,
+                        external_id=external_id,
+                        bvid=bvid,
+                        page_no=page_no,
+                    ),
+                    bool(payload.get("use_auto_subtitle")),
+                )
             return {
                 "project_id": project_id,
                 "path": str(existing),
@@ -193,7 +292,13 @@ def make_download_handler(
             }
 
         cookie_file = None
-        if cookie_provider is not None:
+        if platform == "youtube":
+            # YouTube 只认设置页选的 cookies.txt（Netscape 格式），与 B 站凭据完全隔离；
+            # 绝不走 cookie_provider（那是 B 站 key.bin 的出口）。
+            cookie_file = str(live_cookies or youtube_cookies_file or "").strip() or None
+            if cookie_file:
+                ctx.log("[cookie] 使用 YouTube cookies.txt（与 B 站凭据隔离）")
+        elif cookie_provider is not None:
             try:
                 cookie_file = cookie_provider()
             except Exception as exc:  # noqa: BLE001 —— 拿不到 Cookie 也要能下低清
@@ -224,10 +329,19 @@ def make_download_handler(
 
         try:
             result = run_download(
-                url=str(payload.get("url") or watch_url(bvid, page_no)),
+                url=str(
+                    payload.get("url")
+                    or item.get("source_url")
+                    or (
+                        f"https://www.youtube.com/watch?v={external_id}"
+                        if platform == "youtube"
+                        else watch_url(bvid, page_no)
+                    )
+                ),
                 home=layout.root,
                 quality=quality,
                 cookie_file=cookie_file,
+                proxy=live_proxy or proxy,
                 on_event=on_event,
                 cancel=ctx.should_cancel,
                 need_bytes=int(payload.get("need_bytes") or 0),
@@ -255,15 +369,23 @@ def make_download_handler(
             ctx.log(f"[name] 源文件命名为：{source_path.name}")
         sidecar = build_sidecar(
             bvid=bvid,
+            platform=platform,
+            external_id=external_id,
+            source_url=str(payload.get("url") or item.get("source_url") or ""),
+            chapters=list(item.get("chapters") or []),
             aid=item.get("aid"),
             cid=cid,
             page=page_no,
-            title=str(item.get("title") or bvid),
-            up=str(payload.get("up_name") or ""),
+            title=str(item.get("title") or external_id or bvid),
+            up=str(payload.get("up_name") or item.get("up_name") or ""),
             collection=str(payload.get("collection_title") or ""),
             quality_requested=quality,
             quality_actual=getattr(result, "quality_actual", "") or "",
-            url=str(payload.get("url") or watch_url(bvid, page_no)),
+            url=str(
+                payload.get("url")
+                or item.get("source_url")
+                or ("" if platform == "youtube" else watch_url(bvid, page_no))
+            ),
             downloaded_at=now_iso(),
             tool_version=tool_version,
         )
@@ -297,6 +419,22 @@ def make_download_handler(
                     ctx.log(f"[thumb] 记录缩略图失败：{exc}")
 
         _finish_project(repo, project_id, stage="downloaded")
+        subtitle_result: dict[str, Any] | None = None
+        if platform == "youtube" and not (layout.root / "transcript.json").is_file():
+            subtitle_result = _reuse_youtube_subtitles(
+                ctx,
+                youtube_subtitle_fetcher,
+                project_id,
+                _youtube_target_url(
+                    payload,
+                    item,
+                    platform=platform,
+                    external_id=external_id,
+                    bvid=bvid,
+                    page_no=page_no,
+                ),
+                bool(payload.get("use_auto_subtitle")),
+            )
         ctx.progress(1.0, stage="完成")
         return {
             "project_id": project_id,
@@ -306,6 +444,7 @@ def make_download_handler(
             "quality_actual": getattr(result, "quality_actual", "") or "",
             "elapsed_s": getattr(result, "elapsed_s", None),
             "batch_id": payload.get("batch_id"),
+            "subtitle": subtitle_result,
         }
 
     return handler
@@ -362,11 +501,19 @@ def _upsert_project(repo: Any, **fields: Any) -> dict[str, Any]:
     """同一集只该有一个项目。已有就更新目录与状态，没有才新建。"""
     bvid = fields.get("bvid") or ""
     cid = fields.get("cid")
-    existing = repo.project_find_by_bvid(bvid, cid) if bvid else None
+    platform = str(fields.get("platform") or "bilibili").lower()
+    external_id = str(fields.get("external_id") or "")
+    if platform == "youtube":
+        existing = repo.project_find_by_external(platform, external_id) if external_id else None
+    else:
+        existing = repo.project_find_by_bvid(bvid, cid) if bvid else None
     if existing:
         repo.project_update(
             existing["id"],
             title=fields.get("title") or existing.get("title"),
+            platform=fields.get("platform") or existing.get("platform") or "bilibili",
+            external_id=fields.get("external_id") or existing.get("external_id"),
+            source_url=fields.get("source_url") or existing.get("source_url"),
             # 老项目这一列是 NULL，重新下载一次就把 aid 补回来
             aid=fields.get("aid") or existing.get("aid"),
             root_dir=fields.get("root_dir") or existing.get("root_dir"),

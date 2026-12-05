@@ -936,6 +936,13 @@
   gap: var(--gap-3);
   min-height: 260px;
 }
+/* 发布卡嵌在总结台的纵向滚动里：按内容高度排，别压成固定视口高——
+   否则「绑定 B站视频号」这一行会被下一张卡的头盖住，按钮点不到。 */
+.wb-page--summary .wb-publish-grid {
+  grid-template-rows: auto;
+  flex: 0 0 auto;
+  min-height: 0;
+}
 .wb-publish-summary {
   display: flex;
   flex-direction: column;

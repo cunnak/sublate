@@ -45,6 +45,17 @@ type JobRef = {
 
 const TERMINAL_JOB_STATUSES = new Set(["succeeded", "failed", "canceled", "cancelled", "interrupted", "skipped"]);
 
+/** 清掉 yt-dlp 偶尔把语言码粘在显示名后的尾巴（Englishen → English）。 */
+function cleanTrackLabel(label: string, lan: string): string {
+  const code = lan.trim().toLowerCase().replace(/_/g, "-").split("-")[0];
+  let text = label.trim();
+  if (code && text.toLowerCase().endsWith(code) && text.length > code.length) {
+    const cut = text.slice(0, -code.length).replace(/[\s_/()\-]+$/g, "");
+    if (cut && !cut.toLowerCase().endsWith(code)) text = cut;
+  }
+  return text || label || lan;
+}
+
 function exportNoteText(raw: Obj): string {
   const code = pickString(raw, ["note_code"]);
   if (code === "summary.export.note.cache") return t("summary.export.note.cache");
@@ -776,6 +787,7 @@ function LightSummary({ pendingDrop, onConsumePendingDrop, onJobStarted }: {
   const [lightView, setLightView] = useState<"draft" | "publish">("draft");
   const [url, setUrl] = useState<string>("");
   const [track, setTrack] = useState<string>("");
+  const [useAutoSubtitle, setUseAutoSubtitle] = useState<boolean>(false);
   const [role, setRole] = useState<string>("");
   const [model, setModel] = useState<string>("");
   const [probe, setProbe] = useState<Obj | null>(null);
@@ -825,9 +837,22 @@ function LightSummary({ pendingDrop, onConsumePendingDrop, onJobStarted }: {
     });
   };
 
-  const tracks = asRows(asRecord(probe).subtitles);
-  const items = asRows(asRecord(probe).items);
-  const trackValue = track || pickString(tracks[0] ?? {}, ["lan"]);
+  const probeRecord = asRecord(probe);
+  const platform = pickString(probeRecord, ["platform"]) || "bilibili";
+  const isYoutube = platform === "youtube";
+  const tracks = asRows(probeRecord.subtitles);
+  const items = asRows(probeRecord.items);
+  // 同一语言可能同时有人工轨和自动轨（yt-dlp 会同时给出 en 的两种）。
+  // Select 的 value 只能是语言码，重复值会让 Radix 把两条标签拼在一起（Englishen · AI）。
+  const trackOptions: Obj[] = [];
+  const seenTrackLanguages = new Set<string>();
+  for (const item of tracks) {
+    const lan = pickString(item, ["lan"]) || pickString(item, ["language"]);
+    if (!lan || seenTrackLanguages.has(lan)) continue;
+    seenTrackLanguages.add(lan);
+    trackOptions.push(item);
+  }
+  const trackValue = track || pickString(trackOptions[0] ?? {}, ["lan"]) || pickString(trackOptions[0] ?? {}, ["language"]);
   const effectiveRole = role || optionsState.data?.defaultRole || "";
   const effectiveModel = model || optionsState.data?.defaultModel || "";
   const canStart = !busy && (Boolean(prepared) || Boolean(url.trim()));
@@ -835,7 +860,7 @@ function LightSummary({ pendingDrop, onConsumePendingDrop, onJobStarted }: {
   const preparePayload = async (path?: string): Promise<Obj> => {
     // 本地字幕只发 path：残留的 url 会让后端先 probe 那个链接、用它的标题顶替本地文件名，
     // lang 只在 URL 分支被消费，对文件无效（见 summary-drop.ts 的说明）。
-    const params = buildLightPrepareParams({ url: url.trim(), lang: trackValue, path });
+    const params = buildLightPrepareParams({ url: url.trim(), lang: trackValue, path, use_auto_subtitle: useAutoSubtitle });
     return asRecord(await callRawRpc("summary.light.prepare", params));
   };
 
@@ -970,15 +995,22 @@ function LightSummary({ pendingDrop, onConsumePendingDrop, onJobStarted }: {
                   <Select
                     value={trackValue}
                     onValueChange={setTrack}
-                    options={tracks.map((item) => {
-                      const lan = pickString(item, ["lan"]);
-                      const label = pickString(item, ["lan_doc"]) || lan;
-                      const isAi = Boolean(item.is_ai);
+                    options={trackOptions.map((item) => {
+                      const lan = pickString(item, ["lan"]) || pickString(item, ["language"]);
+                      const rawLabel = pickString(item, ["lan_doc"]) || pickString(item, ["label"]) || lan;
+                      const label = cleanTrackLabel(rawLabel, lan);
+                      const isAi = item.is_ai === true || item.auto === true;
                       return { value: lan, label: isAi ? label + " · " + t("summary.light.track.ai") : label };
                     })}
                     ariaLabel={t("summary.light.trackLabel")}
                     triggerTestId="summary-light-track"
                   />
+                </label>
+              ) : null}
+              {probeRecord.subtitles_auto_only === true ? (
+                <label className="wb-check" data-testid="summary-light-use-auto">
+                  <input type="checkbox" checked={useAutoSubtitle} onChange={(event) => setUseAutoSubtitle(event.target.checked)} />
+                  <span>{t("summary.light.youtube.useAuto")}</span>
                 </label>
               ) : null}
               <span className="wb-light-params__spacer" />
@@ -992,12 +1024,13 @@ function LightSummary({ pendingDrop, onConsumePendingDrop, onJobStarted }: {
           {probe ? (
             <PageSection title={t("summary.light.probe.title")} hint={pickString(probe, ["title"])} testId="summary-light-probe">
               <dl className="wb-detail__grid">
+                <dt>{t("summary.light.probe.platform")}</dt><dd>{isYoutube ? "YouTube" : "Bilibili"}</dd>
                 <dt>{t("summary.light.probe.up")}</dt><dd>{pickString(probe, ["up_name"]) || "—"}</dd>
                 <dt>{t("summary.light.probe.count")}</dt><dd className="wb-mono">{items.length}</dd>
                 <dt>{t("summary.light.probe.duration")}</dt><dd className="wb-mono">{formatMs(pickNumber(probe, ["duration_ms"]))}</dd>
-                <dt>{t("summary.light.probe.login")}</dt><dd>{probe.logged_in ? t("summary.light.probe.loggedIn") : t("summary.light.probe.loggedOut")}</dd>
+                {isYoutube ? null : <><dt>{t("summary.light.probe.login")}</dt><dd>{probe.logged_in ? t("summary.light.probe.loggedIn") : t("summary.light.probe.loggedOut")}</dd></>}
               </dl>
-              {tracks.length === 0 ? <div className="wb-page__empty-inline">{pickString(probe, ["note"]) || t("summary.light.noTrack")}</div> : null}
+              {tracks.length === 0 ? <div className="wb-page__empty-inline">{probeRecord.subtitles_auto_only === true ? t("summary.light.youtube.autoOnly") : pickString(probe, ["note"]) || t("summary.light.noTrack")}</div> : null}
               <div className="wb-page__actions">
                 <button type="button" className="wb-button wb-button--secondary" onClick={prepare} disabled={!url.trim() || busy} data-testid="summary-light-prepare">{t("summary.light.prepare")}</button>
               </div>

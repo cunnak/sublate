@@ -343,10 +343,36 @@ class AppSectionConfig:
     task_modes_merge_auto_migrated: bool = False
 
 
+#: 画质规范值（对外的唯一集合）。旧配置里的 720p/1080p/4k/best/360P 在读入时
+#: 通过 normalize_quality 收敛，校验不炸老文件；保存时写规范值。
+QUALITY_VALUES = ("4K", "1080P+", "1080P", "720P", "480P")
+_QUALITY_ALIASES = {
+    "4k": "4K",
+    "1080p+": "1080P+",
+    "1080p": "1080P",
+    "720p": "720P",
+    "480p": "480P",
+    "best": "1080P",
+    "360p": "480P",
+}
+
+
+def normalize_quality(value: Any) -> str:
+    """任意历史画质值 → 规范值。认不出返回默认 1080P，不抛。"""
+    text = str(value or "").strip()
+    if text in QUALITY_VALUES:
+        return text
+    return _QUALITY_ALIASES.get(text.lower(), "1080P")
+
+
 @dataclass
 class DownloadConfig:
-    quality: str = "1080p"
+    quality: str = "1080P"
     codec: str = "h264"
+    # 非空时透传给所有 yt-dlp/YouTube 子进程 --proxy；留空继承环境变量。
+    proxy: str = ""
+    # YouTube 专用 Netscape cookies.txt。与 B 站 cookies_from / key.bin 完全隔离。
+    youtube_cookies_file: str = ""
     concurrency: int = 2
     # 凭据来源：默认走 Workbench 自己的本地凭据，不再依赖 bili-scribe 登录态。
     cookies_from: str = "local"
@@ -995,6 +1021,11 @@ class WorkbenchConfig:
                 current = getattr(self, name)
                 merged = _deep_merge(snapshot.get(name) or {}, incoming)
                 setattr(self, name, _fill(type(current), merged, name))
+            # 设置页保存时归一旧画质写法（1080p/4k/best），磁盘上的历史值也
+            # 不需要用户手动改。直接给 dataclass 字段赋值再 save 的低层调用保持原样，
+            # 避免把 test_config_single_json 的 720p 透传语义变成另一条规则。
+            if isinstance(values.get("download"), dict):
+                self.download.quality = normalize_quality(self.download.quality)
             # 语言字段有两个入口（设置页走 app 段、桌面壳走 desktop 段）。
             # 顺序必须是：先校验显式值，再按"谁真的变了"决定同步方向；判不出来
             # 就抛错走外层 except 的整体回滚。
@@ -1383,7 +1414,24 @@ def validate(cfg: WorkbenchConfig) -> None:
     _range(cfg.collect.frames.max_frames, 0, None, "collect.frames.max_frames")
     _range(cfg.collect.frames.quality, 1, 100, "collect.frames.quality")
 
-    _enum(cfg.download.quality, ("4k", "1080p", "720p", "480p"), "download.quality")
+    if (
+        str(cfg.download.quality or "").strip().lower()
+        not in {value.lower() for value in QUALITY_VALUES}
+        and str(cfg.download.quality or "").strip().lower() not in _QUALITY_ALIASES
+    ):
+        raise WBError(
+            "VALIDATION",
+            f"download.quality 只能是 {' / '.join(QUALITY_VALUES)}（兼容旧值 4k/1080p/720p/480p/best/360P）",
+            f"收到：{cfg.download.quality!r}",
+        )
+    if cfg.download.proxy:
+        scheme = cfg.download.proxy.split("://", 1)[0].lower()
+        if "://" not in cfg.download.proxy or scheme not in PROXY_SCHEMES:
+            raise WBError(
+                "VALIDATION",
+                f"download.proxy 必须是带协议的完整地址（如 http://127.0.0.1:7897），"
+                f"收到：{cfg.download.proxy!r}",
+            )
     _enum(cfg.download.codec, ("h264", "hevc", "av1"), "download.codec")
     _range(cfg.download.concurrency, 1, 8, "download.concurrency")
     _enum(cfg.download.backend, ("ytdlp", "bbdown"), "download.backend")

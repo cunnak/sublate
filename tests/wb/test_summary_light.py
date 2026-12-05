@@ -93,8 +93,15 @@ PLAYER = "https://api.bilibili.com/x/player/wbi/v2"
 # ------------------------------------------------------------------ 来源词表
 
 
-def test_the_four_origins_and_the_default():
-    assert summary_source.ORIGINS == ("asr", "bili_ai", "bili_human", "user_srt")
+def test_the_six_origins_and_the_default():
+    assert summary_source.ORIGINS == (
+        "asr",
+        "bili_ai",
+        "bili_human",
+        "user_srt",
+        "youtube_human",
+        "youtube_auto",
+    )
     assert summary_source.DEFAULT_ORIGIN == "asr"
 
 

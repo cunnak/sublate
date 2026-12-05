@@ -44,6 +44,7 @@ export interface LightPrepareInput {
   url?: string;
   lang?: string;
   path?: string;
+  use_auto_subtitle?: boolean;
 }
 
 /**
@@ -59,6 +60,7 @@ export function buildLightPrepareParams(input: LightPrepareInput): LightPrepareI
   if (url) params.url = url;
   const lang = String(input.lang ?? "").trim();
   if (lang) params.lang = lang;
+  if (input.use_auto_subtitle === true) params.use_auto_subtitle = true;
   return params;
 }
 
