@@ -10,7 +10,7 @@ import pytest
 from video_workbench.app.errors import WBError
 from video_workbench.config import DownloadConfig, WorkbenchConfig, normalize_quality, validate
 from video_workbench.core import note_export, youtube
-from video_workbench.core.downloader import build_command, classify_failure
+from video_workbench.core.downloader import build_command, classify_failure, ytdlp_argv
 from video_workbench.core.youtube import SubtitleTrack, YouTubeInfo
 from video_workbench.infra import db as wbdb
 from video_workbench.infra.repo import Repo
@@ -334,7 +334,7 @@ def test_download_subtitle_runs_in_target_dir_and_finds_vtt(tmp_path: Path, monk
         Path(str(kwargs["cwd"]), "subtitle.en.vtt").write_text("WEBVTT\n", encoding="utf-8")
         return Proc()
 
-    monkeypatch.setattr(youtube, "find_ytdlp", lambda: str(exe))
+    monkeypatch.setattr(youtube, "find_ytdlp", lambda *_a, **_k: str(exe))
     monkeypatch.setattr(youtube.subprocess, "run", fake_run)
     out = tmp_path / "out"
     picked = youtube.YouTubeClient().download_subtitle(
@@ -351,8 +351,8 @@ def test_ytdlp_argv_keeps_real_path_but_splits_module_command(tmp_path: Path):
     exe = tmp_path / "Program Files" / "yt-dlp.exe"
     exe.parent.mkdir(parents=True)
     exe.write_bytes(b"fake")
-    assert youtube._ytdlp_argv(str(exe)) == [str(exe)]
-    assert youtube._ytdlp_argv("C:\\Python\\python.exe -m yt_dlp") == [
+    assert ytdlp_argv(str(exe)) == [str(exe)]
+    assert ytdlp_argv("C:\\Python\\python.exe -m yt_dlp") == [
         "C:\\Python\\python.exe",
         "-m",
         "yt_dlp",
@@ -364,14 +364,14 @@ def test_ytdlp_argv_keeps_spaced_executable_for_both_launch_forms(tmp_path: Path
     exe = tmp_path / "Program Files" / "yt-dlp" / "yt-dlp.exe"
     exe.parent.mkdir(parents=True)
     exe.write_bytes(b"fake")
-    assert youtube._ytdlp_argv(str(exe)) == [str(exe)]
+    assert ytdlp_argv(str(exe)) == [str(exe)]
 
-    assert youtube._ytdlp_argv("C:\\Program Files\\Python311\\python.exe -m yt_dlp") == [
+    assert ytdlp_argv("C:\\Program Files\\Python311\\python.exe -m yt_dlp") == [
         "C:\\Program Files\\Python311\\python.exe",
         "-m",
         "yt_dlp",
     ]
-    assert youtube._ytdlp_argv('"C:\\Program Files\\Python311\\python.exe" --ytdlp') == [
+    assert ytdlp_argv('"C:\\Program Files\\Python311\\python.exe" --ytdlp') == [
         "C:\\Program Files\\Python311\\python.exe",
         "--ytdlp",
     ]

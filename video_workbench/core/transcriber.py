@@ -398,6 +398,12 @@ def make_transcribe_handler(
             "_spec_path": str(root / TASK_NAME),
             "_cwd": str(Path(__file__).resolve().parents[2]),
         }
+        # 内置 FFmpeg 所在目录：worker 拿它规整非标准音频（mp3/m4a/44.1k 立体声 wav）。
+        # 一律传字符串、**不传 None**——spec 会整体 JSON 序列化给子进程，
+        # worker 侧 ``if ffmpeg_dir:`` 自己会兜住空串。
+        # prefer_dir 是 FFmpeg 已有的属性，这里只读不新增参数（不碰 infra 的写面），
+        # 也刻意不调 ffmpeg.resolve()：那会为每次转录多起一个探测子进程。
+        spec["ffmpeg_dir"] = str(getattr(ffmpeg, "prefer_dir", "") or "")
 
         errors: list[dict[str, Any]] = []
 

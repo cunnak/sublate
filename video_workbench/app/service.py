@@ -105,7 +105,13 @@ from video_workbench.infra import log as log_mod
 from video_workbench.infra import models as models_mod
 from video_workbench.infra.db import DB_LOCK, open_and_migrate, schema_version
 from video_workbench.infra.db import now_iso as db_now_iso
-from video_workbench.infra.ffmpeg import FFmpeg, detect_encoder, media_timeout, subtitle_filter
+from video_workbench.infra.ffmpeg import (
+    FFmpeg,
+    detect_encoder,
+    detect_software_encoder,
+    media_timeout,
+    subtitle_filter,
+)
 from video_workbench.infra.files import (
     atomic_write_text,
     disk_usage,
@@ -1272,6 +1278,15 @@ class WorkbenchService:
                 proxy=str(self.cfg.download.proxy or ""),
                 download_settings=lambda: self.cfg.download,
                 youtube_subtitle_fetcher=self._fetch_youtube_subtitles,
+                # 配置里的 download.yt_dlp_path 原样透传（不是解析好的 exe）：
+                # handler 里两个名字不是同义词，只有原始值才会走 expanduser/expandvars，
+                # 填错的路径也才能带着「你填的那格有问题」失败，而不是静默回落到 PATH。
+                yt_dlp_path=str(self.cfg.download.yt_dlp_path or ""),
+                # storage.ffmpeg_dir 也原样透传，且必须是 lambda 不是快照：设置页改了
+                # FFmpeg 目录不该要求重启应用（与上一行的 download_settings 同构）。
+                # 只有这一格时 yt-dlp 才拿得到 --ffmpeg-location，否则合并音视频流会失败，
+                # 而设置页/诊断里 ffmpeg 却显示「找到了」——那种自相矛盾最难排查。
+                ffmpeg_dir=lambda: str(self.cfg.ffmpeg_dir or ""),
             ),
             limit=max(1, int(self.cfg.download.concurrency)),
         )
@@ -1319,6 +1334,9 @@ class WorkbenchService:
         # 编码器探测结论进程内缓存一次：底栏硬件条、代理构建、导出队列共用同一个结论，
         # 不能让「刷新底栏」每次都去跑一遍 ffmpeg -encoders（实测冷启动 300ms 起）。
         self._active_encoder = ""
+        # 软编结论单独缓存：`_active_encoder` 是「硬编优先」，本机有 nvenc 时是 h264_nvenc；
+        # 降级兜底要的是**真正的软编**（纯 LGPL 构建上 libx264 不存在），两件事不能共用一格。
+        self._software_encoder = ""
         # ffprobe 结论按 (mtime, size) 失效：代理判定、底栏、导出预检都要读它，
         # 同一部片被反复问不该反复解码。
         self._media_cache: dict[str, tuple[tuple[int, int], Any]] = {}
@@ -1555,11 +1573,34 @@ class WorkbenchService:
         底栏、代理构建、导出队列共用同一结论。`detect_encoder` 自己按 ffmpeg
         路径缓存，这里再存一层是为了让 service 的生命周期内不再走属性探测；
         没有 ffmpeg 时按软编算，绝不抛错（底栏是首屏的一部分）。
+
+        取二进制用 `getattr` 而不是直接读属性：这是同一条「没有 ffmpeg」契约的
+        另一半。不完整的包装（单测里的替身、只实现几个方法的外壳）根本没有
+        `ffmpeg` 属性，读属性会抛 `AttributeError`，而它等价于「拿不到路径」——
+        该走软编兜底，不该炸。也**不许**因此去补一个假路径让它跑真探测：那会在
+        单测里起 ffmpeg 子进程，把确定性用例变成环境相关且慢。
         """
         if not self._active_encoder:
-            binary = self._ffmpeg.ffmpeg
+            binary = getattr(self._ffmpeg, "ffmpeg", "") or ""
             self._active_encoder = detect_encoder(binary) if binary else SOFTWARE_ENCODER
         return self._active_encoder
+
+    def _software_encoder_name(self) -> str:
+        """软编探测结论的进程内缓存（与 `_encoder_name` 分开一格）。
+
+        `_encoder_name` 是「硬编优先」，本机有 nvenc 时它返回 `h264_nvenc`——拿它当
+        软编兜底，等于把硬编名写进「已降级到软编」的命令里，跑起来必然失败。所以兜底名
+        必须真探测：`detect_software_encoder` 按 `SOFTWARE_ENCODER_ORDER` 逐个试，
+        纯 LGPL 构建上 libx264 不存在就落到 `h264_mf`/`libopenh264`/`mpeg4`。
+
+        没有 ffmpeg 时按 `SOFTWARE_ENCODER` 算，绝不抛错——底栏与代理预检都在首屏路径上。
+        取路径同样用 `getattr`，理由见 `_encoder_name`（不完整包装没有 `ffmpeg` 属性
+        等价于「没有 ffmpeg」，不是错误）。
+        """
+        if not self._software_encoder:
+            binary = getattr(self._ffmpeg, "ffmpeg", "") or ""
+            self._software_encoder = detect_software_encoder(binary) if binary else SOFTWARE_ENCODER
+        return self._software_encoder
 
     def _media_info(self, path: str) -> Any:
         """按 (mtime, size) 缓存的 ffprobe 结果；文件没变就不重复解码。"""
@@ -1700,6 +1741,7 @@ class WorkbenchService:
                 dest=dest,
                 ffmpeg_bin=self._ffmpeg.ffmpeg or "ffmpeg",
                 encoder=encoder,
+                software_encoder=self._software_encoder_name(),
                 width=int(payload.get("width") or 0),
                 height=int(payload.get("height") or 0),
                 duration_ms=duration_ms,
@@ -1895,6 +1937,7 @@ class WorkbenchService:
                     subtitle_mode=str(params.get("subtitle_mode") or "none"),
                     aspect=str(params.get("aspect") or "16x9"),
                     encoder=encoder,
+                    software_encoder=self._software_encoder_name(),
                     force_software=force or bool(params.get("force_software")),
                 )
             if not isinstance(args, list) or not args:
@@ -1985,15 +2028,11 @@ class WorkbenchService:
             # app.info 一挂，界面连"哪里出错"都显示不出来。
             "disk": disk_usage(self.cfg.media_root),
             "deps": {
-                "ffmpeg": bool(shutil.which("ffmpeg") or self._ffmpeg_in_config_dir()),
+                "ffmpeg": bool(self._ffmpeg.ffmpeg),
                 "yt_dlp": find_spec("yt_dlp") is not None,
                 "faster_whisper": find_spec("faster_whisper") is not None,
             },
         }
-
-    def _ffmpeg_in_config_dir(self) -> bool:
-        candidate = os.path.join(self.cfg.ffmpeg_dir, "ffmpeg.exe")
-        return os.path.isfile(candidate)
 
     def app_bootstrap(self) -> dict[str, Any]:
         """首屏一次拿全。分四次调用会让界面在弱机器上闪四帧空状态。"""
@@ -3065,6 +3104,7 @@ class WorkbenchService:
         self._resolver.youtube_client = youtube_core.YouTubeClient(
             cookies_file=str(self.cfg.download.youtube_cookies_file or ""),
             proxy=str(self.cfg.download.proxy or ""),
+            yt_dlp_path=str(self.cfg.download.yt_dlp_path or ""),
         )
 
     def download_start(
@@ -3166,7 +3206,7 @@ class WorkbenchService:
         bbdown = downloader_mod.bbdown_info(cfg.bbdown_path)
         return {
             "default": str(cfg.backend or "ytdlp"),
-            "ytdlp": downloader_mod.ytdlp_info(),
+            "ytdlp": downloader_mod.ytdlp_info(cfg.yt_dlp_path),
             "bbdown": bbdown,
         }
 
@@ -5172,6 +5212,7 @@ class WorkbenchService:
                     source,
                     subtitle,
                     output,
+                    encoder=self._encoder_name(),
                     duration_ms=duration_ms,
                     on_progress=on_progress,
                     on_log=ctx.log,
@@ -5442,6 +5483,7 @@ class WorkbenchService:
         return youtube_core.YouTubeClient(
             cookies_file=str(self.cfg.download.youtube_cookies_file or ""),
             proxy=str(self.cfg.download.proxy or ""),
+            yt_dlp_path=str(self.cfg.download.yt_dlp_path or ""),
         )
 
     def _light_probe_youtube(self, raw: str) -> dict[str, Any]:
@@ -8494,6 +8536,7 @@ class WorkbenchService:
                 bgm_volume=float(payload.get("bgm_volume") or audio_mix.BGM_VOLUME),
                 bgm_duck=bool(payload.get("bgm_duck", True)),
                 fade_ms=int(payload.get("fade_ms") or 0),
+                encoder=self._encoder_name(),
                 on_progress=on_progress,
                 on_log=ctx.log,
                 **ctx.guard_kwargs(),
@@ -9754,6 +9797,7 @@ class WorkbenchService:
         result = models_mod.download(
             self.cfg.models_root,
             found.name,
+            model_mirror=str(self.cfg.transcribe.model_mirror or "mirror"),
             progress=progress,
             # models.download 里的是"轮询线程"的取消；job 层的取消标志直接传进去
             cancel=ctx.should_cancel,
@@ -10179,6 +10223,7 @@ class WorkbenchService:
                 plan=plan,
                 segments_ms=segments,
                 expected_ms=expected,
+                encoder=self._encoder_name(),
                 on_progress=report,
                 should_cancel=ctx.should_cancel,
                 # 中间 .ts 落到任务自己的 tmp 里（收尾由 _sweep_tmp 清）；
@@ -10506,8 +10551,8 @@ class WorkbenchService:
     def _diagnostics_sections(self) -> list[tuple[str, str]]:
         """诊断包的正文分段。全部纯文本，方便人直接读，不依赖任何工具。"""
         deps = {
-            "ffmpeg": shutil.which("ffmpeg") or self._ffmpeg_in_config_dir() or "(未找到)",
-            "ffprobe": shutil.which("ffprobe") or "(未找到)",
+            "ffmpeg": self._ffmpeg.ffmpeg or "(未找到)",
+            "ffprobe": self._ffmpeg.ffprobe or "(未找到)",
             "yt_dlp": "已装" if find_spec("yt_dlp") is not None else "未装",
             "faster_whisper": "已装" if find_spec("faster_whisper") is not None else "未装",
         }

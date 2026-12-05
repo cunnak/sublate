@@ -8,6 +8,8 @@
 - 中文探针/输出先 `export PYTHONIOENCODING=utf-8`，否则 GBK 控制台会乱码或抛 `UnicodeEncodeError`。
 - 计数类命令**不要接 `head`/`tail`**：管道会让中途退出的 `[exit code]` 变成 0，把失败洗成成功。
 - 全量回归：`.venv/Scripts/python.exe -m pytest tests/wb -q`（离线，约 85–95s）。
+- **`pytest tests/wb` 有写盘副作用：4 个 UI 测试每次运行都会重写 `docs/screenshots/**.png`，跑完必须还原。** 落点分别是 `test_library_ia_ui.py` 的 `SHOTS`、`test_route_progress_and_onboard_ui.py` / `test_subtitle_export_ui.py` / `test_subtitle_optimize_ui.py` 的 `SCREENSHOT_DIR`，写法都是 `page.screenshot(path=str(<目录>/<文件名>), full_page=True)` 直接覆盖仓库里的那一版。Playwright 重编码出来的 PNG 尺寸不变、字节不同（现读这四个目录 18 张的尺寸分布：`1440x960` 11 张、`1100x720` 3 张、`1100x760` 2 张、`1280x800` 2 张，色型一律 ct=2 即 RGB 8-bit）⇒ 每次跑完工作树里多出一批 `M docs/screenshots/**`，混进 diff 会让 review 白读一堆二进制块，也会让人误以为谁改了验收图。**收尾一律 `git restore -- docs/screenshots`**；交差前 `git status --porcelain` 里不许出现任何 `docs/screenshots/**` 行，出现了就还原，**不要 `git add`、不要「顺手一起提交」**，改动清单只列真改过的源码/测试。现读这四个目录的 png 数（`Get-ChildItem -Filter *.png`）：`library-ia` 6 / `bugfix-progress-onboard` 4 / `subtitle-export-ai-0.3.10` 5 / `subtitle-optimize-0.3.15` 3，`git ls-files docs/screenshots` = 195 张。
+- **`pytest tests/wb`（全量）是独占资源：同一时刻全机只允许 1 个 pytest 进程。** 实测 2026-12-05 有 4 个并发全量进程在 `test_summary_error_display.py` 上互相死锁，把一张卡拖了 50 分钟并堵死下游三张卡（进程 17:27 / 17:30 / 17:38 各起一个，`Get-CimInstance Win32_Process -Filter "Name='python.exe'"` 现读命令行确认）。规矩：单卡只跑自己的专项 + 直接相关的既有测试文件 + `ruff`；全量只在最后一张验收卡上单进程串行跑一次，跑完立刻 `git restore -- docs/screenshots`。要跑第二条 pytest，等第一条结束，不许并发。
 
 ## 二、两套包，别当一回事
 

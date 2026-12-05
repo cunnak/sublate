@@ -25,7 +25,7 @@ from typing import Any
 from urllib.parse import parse_qs, urlparse
 
 from ..app.errors import WBError
-from .downloader import classify_failure, find_ytdlp
+from .downloader import classify_failure, find_ytdlp, ytdlp_argv
 
 PLATFORM = "youtube"
 VIDEO_HOSTS = {
@@ -538,48 +538,14 @@ def _ytdlp_extra(cookies_file: str = "", proxy: str = "") -> list[str]:
     return args
 
 
-#: find_ytdlp 可能返回的模块启动尾巴。顺序有意义：先匹配更长的 `-m yt_dlp`。
-_MODULE_LAUNCH_SUFFIXES: tuple[tuple[str, list[str]], ...] = (
-    (" -m yt_dlp", ["-m", "yt_dlp"]),
-    (" --ytdlp", ["--ytdlp"]),
-)
-
-
-def _ytdlp_argv(binary: str) -> list[str]:
-    """把 find_ytdlp 的返回值拆成 argv。
-
-    真实 exe 路径（尤其 C:/Program Files/...）必须原样保留；只有
-    "<python> -m yt_dlp" / "<python> --ytdlp" 这种模块启动串才拆成
-    [解释器路径, 模块标志]。解释器路径本身也可能带空格（例如
-    C:\\Program Files\\Python311\\python.exe），不能交给 text.split() 按空格截断。
-    """
-    text = str(binary or "").strip()
-    if not text:
-        return []
-    try:
-        if Path(text).is_file():
-            return [text]
-    except OSError:
-        pass
-    for suffix, tail in _MODULE_LAUNCH_SUFFIXES:
-        if not text.endswith(suffix):
-            continue
-        head = text[: -len(suffix)].strip()
-        if len(head) >= 2 and head[0] == head[-1] and head[0] in {'"', "'"}:
-            head = head[1:-1].strip()
-        if head:
-            return [head, *tail]
-    return text.split()
-
-
-def _run_json(args: list[str], *, timeout: int = 90) -> dict[str, Any]:
-    binary = find_ytdlp()
+def _run_json(args: list[str], *, timeout: int = 90, yt_dlp_path: str = "") -> dict[str, Any]:
+    binary = find_ytdlp(yt_dlp_path)
     if not binary:
         raise WBError(
             "DEPENDENCY_MISSING",
             "缺少 yt-dlp：pip install yt-dlp，或把 yt-dlp.exe 放进 tools/ 目录",
         )
-    argv = [*_ytdlp_argv(binary), *args]
+    argv = [*ytdlp_argv(binary), *args]
     env = dict(os.environ)
     env.setdefault("PYTHONIOENCODING", "utf-8")
     try:
@@ -732,9 +698,11 @@ def info_from_json(raw: dict[str, Any], *, kind: str = "") -> YouTubeInfo:
 class YouTubeClient:
     """带 cookies/proxy 的 yt-dlp 客户端。每次调用都从配置里现读，不缓存凭据。"""
 
-    def __init__(self, cookies_file: str = "", proxy: str = "") -> None:
+    def __init__(self, cookies_file: str = "", proxy: str = "", yt_dlp_path: str = "") -> None:
         self.cookies_file = str(cookies_file or "")
         self.proxy = str(proxy or "")
+        # 自定义 yt-dlp 路径（download.yt_dlp_path）。空串 = 自动探测。
+        self.yt_dlp_path = str(yt_dlp_path or "")
 
     def _base(self) -> list[str]:
         return _ytdlp_extra(self.cookies_file, self.proxy)
@@ -746,7 +714,7 @@ class YouTubeClient:
         if parsed["kind"] == "playlist":
             args += ["--flat-playlist"]
         args += [target]
-        data = _run_json(args, timeout=timeout)
+        data = _run_json(args, timeout=timeout, yt_dlp_path=self.yt_dlp_path)
         info = info_from_json(data, kind=parsed["kind"])
         if parsed["video_id"]:
             info.video_id = parsed["video_id"]
@@ -838,7 +806,7 @@ class YouTubeClient:
         timeout: int = 120,
     ) -> Path:
         """把一条字幕轨落成 dest_dir/subtitle.vtt（不下载视频）。"""
-        binary = find_ytdlp()
+        binary = find_ytdlp(self.yt_dlp_path)
         if not binary:
             raise WBError("DEPENDENCY_MISSING", "缺少 yt-dlp，无法下载 YouTube 字幕")
         target_dir = Path(dest_dir)
@@ -848,7 +816,7 @@ class YouTubeClient:
         args += ["--sub-langs", track.language, "-o", "subtitle.%(ext)s", url]
         try:
             proc = subprocess.run(
-                [*_ytdlp_argv(binary), *args],
+                [*ytdlp_argv(binary), *args],
                 capture_output=True,
                 text=True,
                 encoding="utf-8",
@@ -868,12 +836,16 @@ class YouTubeClient:
         raise WBError("NOT_FOUND", "yt-dlp 没有产出字幕文件", output[-4000:])
 
 
-def probe_available(url: str, *, cookies_file: str = "", proxy: str = "") -> YouTubeInfo:
-    return YouTubeClient(cookies_file, proxy).probe(url)
+def probe_available(
+    url: str, *, cookies_file: str = "", proxy: str = "", yt_dlp_path: str = ""
+) -> YouTubeInfo:
+    return YouTubeClient(cookies_file, proxy, yt_dlp_path).probe(url)
 
 
-def resolve_available(url: str, *, cookies_file: str = "", proxy: str = "") -> dict[str, Any]:
-    return YouTubeClient(cookies_file, proxy).resolve(url)
+def resolve_available(
+    url: str, *, cookies_file: str = "", proxy: str = "", yt_dlp_path: str = ""
+) -> dict[str, Any]:
+    return YouTubeClient(cookies_file, proxy, yt_dlp_path).resolve(url)
 
 
 __all__ = [

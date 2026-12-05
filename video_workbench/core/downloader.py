@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable
 
 from ..app.errors import WBError
+from ..infra.ffmpeg import resolve_binary
 
 # 画质 → 格式选择器（方案书 5.3.4）。
 # 1080P/720P 明确要 avc1，因为剪辑软件对 hevc 支持参差；4K/1080P+ 才放开编码，
@@ -82,10 +83,23 @@ def format_selector(quality: str) -> str:
     return QUALITY_FORMATS.get((quality or "").upper(), QUALITY_FORMATS[DEFAULT_QUALITY])
 
 
-def ffmpeg_location() -> str | None:
-    """ffmpeg 所在目录（yt-dlp 的 ``--ffmpeg-location`` 要目录不要文件）。"""
-    exe = shutil.which("ffmpeg")
-    return str(Path(exe).parent) if exe else None
+def ffmpeg_location(prefer_dir: str | os.PathLike[str] | None = None) -> str | None:
+    """ffmpeg 所在目录（yt-dlp 的 ``--ffmpeg-location`` 要目录不要文件）。
+
+    解析顺序只有一份，在 :func:`infra.ffmpeg.resolve_binary` 里：配置目录 → 内置目录
+    （``WB_BUNDLED_FFMPEG_DIR``）→ PATH。这里以前自己写了一遍 ``shutil.which``，
+    于是「配置里指了目录、但没进 PATH」的机器会被判成没装 ffmpeg，而设置页明明
+    写着找到了——同一个问题在两处各有一份答案。
+    """
+    exe, _source = resolve_binary("ffmpeg", prefer_dir)
+    if not exe:
+        return None
+    path = Path(exe)
+    if not path.is_absolute():
+        # which 可能只回一个裸名字（PATH 里只有相对项，或测试桩），此时 parent 是 "."，
+        # 传给 yt-dlp 就成了 ``--ffmpeg-location .``——比不传更糟。
+        return None
+    return str(path.parent)
 
 
 def build_command(
@@ -338,11 +352,26 @@ def _bbdown_candidates(configured: str | Path | None = None) -> list[Path]:
 
 
 def ytdlp_info(configured: str | Path | None = None) -> dict[str, Any]:
-    """yt-dlp 的探测结果，形状与 :func:`bbdown_info` 对齐（设置页并排显示）。"""
-    path = str(configured or "")
-    if not path:
-        path = shutil.which("yt-dlp") or shutil.which("yt_dlp") or ""
+    """yt-dlp 的探测结果，形状与 :func:`bbdown_info` 对齐（设置页并排显示）。
+
+    **状态查询，永不抛。** :func:`find_ytdlp` 在「配置了路径但文件不在」时会抛
+    ``DEPENDENCY_MISSING``（用户填错路径必须当场看得见），但设置页要的恰恰是
+    「没找到 + 你填的那个路径有问题」这行字，抛出去只会变成一句「内部错误」。
+    所以这里把那个异常收成 ``found=False`` + ``hint``。
+    """
     module = _module_available("yt_dlp")
+    try:
+        path = find_ytdlp(configured)
+    except WBError as exc:
+        # hint 里带上用户填的原文，他才知道该改哪一格。
+        return {
+            "found": False,
+            "path": str(configured or ""),
+            "name": "",
+            "module": module,
+            "configured": str(configured or ""),
+            "hint": exc.message,
+        }
     found = bool(path) or module
     return {
         "found": found,
@@ -357,10 +386,29 @@ def ytdlp_info(configured: str | Path | None = None) -> dict[str, Any]:
 
 
 def find_ytdlp(configured: str | Path | None = None) -> str:
-    """找到可用的 yt-dlp 启动命令；找不到返回空串。"""
-    path = str(configured or "")
-    if not path:
-        path = shutil.which("yt-dlp") or shutil.which("yt_dlp") or ""
+    """找到可用的 yt-dlp 启动命令；找不到返回空串。
+
+    配置了 ``download.yt_dlp_path`` 时以它为准：先展开环境变量与 ``~``，
+    再确认文件真的在。**写错路径必须抛错，不许静默回落**——否则用户明明
+    填了一个不存在的 exe，界面却继续用 PATH 上那个旧版本，排查时完全看不出来。
+    留空时保持原有的内置/PATH/模块三级探测不变。
+    """
+    raw = str(configured or "").strip()
+    if raw:
+        expanded = os.path.expanduser(os.path.expandvars(raw))
+        candidate = Path(expanded)
+        try:
+            usable = candidate.is_file()
+        except OSError:
+            usable = False
+        if not usable:
+            raise WBError(
+                "DEPENDENCY_MISSING",
+                f"找不到配置指定的 yt-dlp：{raw}",
+                f"展开后：{expanded}\n请改 download.yt_dlp_path，或留空改用自动探测",
+            )
+        return str(candidate)
+    path = shutil.which("yt-dlp") or shutil.which("yt_dlp") or ""
     if path:
         return path
     if getattr(sys, "frozen", False):
@@ -368,6 +416,43 @@ def find_ytdlp(configured: str | Path | None = None) -> str:
     if _module_available("yt_dlp"):
         return f"{sys.executable} -m yt_dlp"
     return ""
+
+
+#: find_ytdlp 可能返回的模块启动尾巴。顺序有意义：先匹配更长的 -m yt_dlp。
+MODULE_LAUNCH_SUFFIXES: tuple[tuple[str, list[str]], ...] = (
+    (" -m yt_dlp", ["-m", "yt_dlp"]),
+    (" --ytdlp", ["--ytdlp"]),
+)
+
+
+def ytdlp_argv(binary: str) -> list[str]:
+    """把 find_ytdlp 的返回值拆成 argv。
+
+    真实 exe 路径（尤其 C:/Program Files/...）必须原样保留；只有
+    "<python> -m yt_dlp" / "<python> --ytdlp" 这种模块启动串才拆成
+    [解释器路径, 模块标志]。解释器路径本身也可能带空格（例如装在
+    Program Files 下的 python.exe），不能交给 text.split() 按空格截断。
+
+    这里是唯一一份实现：下载链路与 youtube 都从它取 argv，别再各写一遍——
+    两份拷贝里只要有一份退化成 .split()，带空格的路径就会在那一侧静默炸掉。
+    """
+    text = str(binary or "").strip()
+    if not text:
+        return []
+    try:
+        if Path(text).is_file():
+            return [text]
+    except OSError:
+        pass
+    for suffix, tail in MODULE_LAUNCH_SUFFIXES:
+        if not text.endswith(suffix):
+            continue
+        head = text[: -len(suffix)].strip()
+        if len(head) >= 2 and head[0] == head[-1] and head[0] in {'"', "'"}:
+            head = head[1:-1].strip()
+        if head:
+            return [head, *tail]
+    return text.split()
 
 
 def find_bbdown(configured: str | Path | None = None) -> str:
@@ -535,6 +620,7 @@ def download(
     home: str | Path,
     quality: str = DEFAULT_QUALITY,
     yt_dlp_bin: str | None = None,
+    yt_dlp_path: str = "",
     cookie_file: str | Path | None = None,
     proxy: str = "",
     ffmpeg_dir: str | None = None,
@@ -555,6 +641,10 @@ def download(
 
     ``backend`` 两种：``ytdlp``（默认）与 ``bbdown``（兜底，P1-08）。兜底**只在调用方
     明确指定时**才走——不在这里做"失败了自动换一个"的静默切换。
+
+    ``yt_dlp_path`` 是配置里的 ``download.yt_dlp_path``（原始值，未展开）。留空则完全
+    沿用历史查找链；非空则交给 :func:`find_ytdlp`，**填错路径会让任务当场失败**，
+    而不是悄悄换用 PATH 上那个旧版本。
 
     取消时：杀进程树 → 删 ``.part`` → 抛 ``CANCELED``。**不会**删已经下完的文件。
     """
@@ -580,7 +670,17 @@ def download(
         )
     else:
         prefix: list[str] = []
-        binary = yt_dlp_bin or shutil.which("yt-dlp") or shutil.which("yt_dlp")
+        # 用户配了 download.yt_dlp_path 就以它为准，走 find_ytdlp 的严格解析：
+        # 那个路径不在文件系统上时它会抛 DEPENDENCY_MISSING，任务带着清晰原因失败。
+        # **只有非空时才调**——留空必须保持下面这条历史形态（打包态的 --ytdlp 分支
+        # 依赖 `not binary` 才进得去）。
+        configured_path = str(yt_dlp_path or "").strip()
+        binary = (
+            yt_dlp_bin
+            or (find_ytdlp(configured_path) if configured_path else None)
+            or shutil.which("yt-dlp")
+            or shutil.which("yt_dlp")
+        )
         if not binary:
             # 用模块方式跑，省得用户还要单独装 CLI
             if getattr(sys, "frozen", False):
@@ -589,7 +689,10 @@ def download(
                 prefix = [sys.executable, "--ytdlp"]
                 binary = prefix[0]
             elif _module_available("yt_dlp"):
-                binary = f"{sys.executable} -m yt_dlp"
+                # 与上面 --ytdlp 分支同构：前缀拆成列表，绝不拼一个带空格的字符串
+                # 再交给下游 .split() —— 解释器路径自己就可能带空格（Program Files）。
+                prefix = [sys.executable, "-m", "yt_dlp"]
+                binary = prefix[0]
             else:
                 raise WBError(
                     "DEPENDENCY_MISSING",
@@ -605,12 +708,13 @@ def download(
             ffmpeg_dir=ffmpeg_dir or ffmpeg_location(),
         )
         if prefix:
-            # 打包态：[exe, "--ytdlp"] + yt-dlp 自己的参数（不能按空格拆 sys.executable，
-            # 路径里一旦带空格就会拆坏）
-            argv = list(prefix) + cmd[1:]
+            # 模块启动串（打包态 --ytdlp / 开发态 -m yt_dlp）：前缀在解析阶段就拆好了，
+            # 直接接 yt-dlp 自己的参数。
+            argv = [*prefix, *cmd[1:]]
         else:
-            # "python -m yt_dlp" 这种带空格的二进制要拆开，否则 Popen 会去找名字里有空格的 exe
-            argv = cmd[0].split() + cmd[1:] if " " in cmd[0] else cmd
+            # 真实 exe 路径原样保留一截。**绝不按空格拆**：Program Files 下的路径会被
+            # 截成两段，Popen 直接找不到程序。拆法只有 ytdlp_argv 一份实现。
+            argv = [*ytdlp_argv(cmd[0]), *cmd[1:]]
 
     emit = on_event or (lambda _e: None)
     started = time.time()

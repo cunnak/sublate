@@ -382,6 +382,9 @@ class DownloadConfig:
     backend: str = "ytdlp"
     bbdown_path: str = ""
     bbdown_args: str = ""
+    # 自定义 yt-dlp 可执行文件路径。留空 = 沿用内置/PATH/模块探测。
+    # 填了就必须真存在，写错路径会抛 DEPENDENCY_MISSING 而不是静默回落。
+    yt_dlp_path: str = ""
 
 
 @dataclass
@@ -393,6 +396,9 @@ class TranscribeConfig:
     language: str = "auto"
     vad: bool = True
     word_timestamps: bool = True
+    # 模型下载源：mirror = 国内镜像（默认），official = 官方站。
+    # 显式设置 HF_ENDPOINT 环境变量时那个值优先，见 infra/models._hf_endpoint。
+    model_mirror: str = "mirror"
 
 
 @dataclass
@@ -407,6 +413,9 @@ class TranslateConfig:
 # 翻译枚举定义在配置层，core/translator.py 反过来从这里取用。
 TRANSLATE_TARGETS = ("auto", "zh", "en", "ja")
 BILINGUAL_MODES = ("original_top", "translated_top", "original_only", "translated_only")
+
+# 模型下载源。定义在配置层，infra/models.py 反过来从这里取用。
+MODEL_MIRRORS = ("mirror", "official")
 
 
 @dataclass
@@ -1436,6 +1445,17 @@ def validate(cfg: WorkbenchConfig) -> None:
     _range(cfg.download.concurrency, 1, 8, "download.concurrency")
     _enum(cfg.download.backend, ("ytdlp", "bbdown"), "download.backend")
     _enum(cfg.download.cookies_from, COOKIES_FROM_VALUES, "download.cookies_from")
+    # 归一成字符串：设置页可能提交 null，dataclass 默认值是 ""。
+    if cfg.download.yt_dlp_path is None:
+        cfg.download.yt_dlp_path = ""
+    elif not isinstance(cfg.download.yt_dlp_path, str):
+        raise WBError(
+            "VALIDATION",
+            "download.yt_dlp_path 只能是字符串路径或留空",
+            f"收到：{cfg.download.yt_dlp_path!r}",
+        )
+    else:
+        cfg.download.yt_dlp_path = cfg.download.yt_dlp_path.strip()
 
     _int_range(cfg.subtitle.concurrency, 1, 32, "subtitle.concurrency")
     _int_range(cfg.subtitle.cache_ttl_days, 1, 90, "subtitle.cache_ttl_days")
@@ -1454,6 +1474,7 @@ def validate(cfg: WorkbenchConfig) -> None:
         ("auto", "float16", "int8_float16", "int8", "float32"),
         "transcribe.compute_type",
     )
+    _enum(cfg.transcribe.model_mirror, MODEL_MIRRORS, "transcribe.model_mirror")
 
     _range(cfg.clip.highlight_min_seconds, 1, None, "clip.highlight_min_seconds")
     _range(cfg.clip.highlight_max_seconds, 1, None, "clip.highlight_max_seconds")

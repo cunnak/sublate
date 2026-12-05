@@ -11,7 +11,7 @@ import { MediaProtocol, parseMediaRoots, registerMediaScheme } from "./media-pro
 import { PopoutWindowManager, registerPopoutIpc } from "./popout-windows";
 import { isNonMacOSPlatform, isWindowsPlatform } from "./platform";
 import { PowerSaveController } from "./power-save";
-import { SidecarClient, resolveSidecarExecutable } from "./sidecar-client";
+import { SidecarClient, resolveBundledFfmpegDir, resolveSidecarExecutable } from "./sidecar-client";
 import { ShellIpcController, type ShellRunMode } from "./shell-ipc";
 import { runHold, runSmoke, type SmokeContext } from "./smoke-runner";
 
@@ -170,16 +170,31 @@ function resolveSidecarCommand(): { command: string; args: string[]; env: NodeJS
     defaultPython: DEFAULT_PYTHON,
   });
   const pythonExe = resolved.command;
+  // S1-A1：把内置 FFmpeg 的 bin 目录（打包态 resources/ffmpeg/bin）显式交给 sidecar，
+  // 两种启动模式都带；解析结果为空串时不写这个键，保持"没有内置 FFmpeg"的原语义。
+  const bundledFfmpegDir = resolveBundledFfmpegDir({
+    isPackaged: app.isPackaged,
+    resourcesPath: process.resourcesPath,
+    env: process.env,
+  });
+  if (bundledFfmpegDir) {
+    log("info", `bundled ffmpeg dir: ${bundledFfmpegDir}`);
+  }
+  const withFfmpegDir = (base: NodeJS.ProcessEnv): NodeJS.ProcessEnv => {
+    const env: NodeJS.ProcessEnv = { ...base };
+    if (bundledFfmpegDir) env.WB_BUNDLED_FFMPEG_DIR = bundledFfmpegDir;
+    return env;
+  };
   if (resolved.mode === "packaged-sidecar") {
     if (app.isPackaged && resolved.source === "packaged" && !fs.existsSync(pythonExe)) {
       throw new Error(`packaged sidecar not found: ${pythonExe}; set WB_SIDECAR_EXE or WB_PYTHON_EXE for development`);
     }
-    return { command: pythonExe, args: pipeArgs, env: { ...process.env }, mode: "packaged-sidecar" };
+    return { command: pythonExe, args: pipeArgs, env: withFfmpegDir(process.env), mode: "packaged-sidecar" };
   }
   return {
     command: pythonExe,
     args: ["-m", "video_workbench.desktop", ...pipeArgs],
-    env: { ...process.env, PYTHONIOENCODING: "utf-8" },
+    env: withFfmpegDir({ ...process.env, PYTHONIOENCODING: "utf-8" }),
     mode: "python",
   };
 }

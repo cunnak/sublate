@@ -22,9 +22,11 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import sys
 import time
 import traceback
+import types
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -167,16 +169,158 @@ def _write_probe(path: Path | None, reason: str) -> None:
         pass
 
 
-def load_audio(path: str) -> Any:
-    """读 16k 单声道 wav，返回 float32 numpy 数组。
+AV_STUB_MESSAGE = "PyAV 已移除，请通过内置 FFmpeg 规整音频后解码"
 
-    **为什么不直接把路径交给 faster-whisper。** 因为它内部用 PyAV 解码
-    （``av.open(..., metadata_errors="ignore")``），而 PyAV 17+ 删掉了这个参数：
-    faster-whisper 1.2.1 配 PyAV 19 会当场 ``TypeError``。而我们的音频本来就是
-    ffmpeg 规整过的 16k 单声道 PCM——用标准库 ``wave`` 读它是零依赖、零风险，
-    顺便省掉一次容器解析。
+# 模块属性访问白名单：解释器与 import 机制自己要读这些，其余一律按"PyAV 已移除"报错。
+_AV_STUB_DUNDERS = frozenset(
+    {
+        "__all__",
+        "__builtins__",
+        "__doc__",
+        "__file__",
+        "__loader__",
+        "__name__",
+        "__package__",
+        "__path__",
+        "__spec__",
+        "__wb_stub__",
+    }
+)
 
-    只有读不出来（比如外部塞了 flac/mp3）才退回让 faster-whisper 自己解。
+
+def _av_stub_getattr(name: str) -> Any:
+    """桩模块的属性兜底：任何子模块/类名都变成同一条可读错误。
+
+    只拦 ``open`` 是不够的——faster-whisper 的 ``decode_audio`` 会走
+    ``av.audio.resampler.AudioResampler``、``av.error.InvalidDataError``，
+    缺了这些名字现场就变成 ``AttributeError: module 'av' has no attribute 'audio'``，
+    用户看到的是一句和 PyAV 剥离毫无关系的话。
+    """
+    if name in _AV_STUB_DUNDERS:
+        raise AttributeError(name)
+    raise RuntimeError(AV_STUB_MESSAGE)
+
+
+def _av_stub_callable(name: str) -> Any:
+    """给桩模块造一个"调用就抛"的可调用属性（``av.open`` 这类）。"""
+
+    def _raiser(*_args: Any, **_kwargs: Any) -> Any:
+        raise RuntimeError(AV_STUB_MESSAGE)
+
+    _raiser.__name__ = name
+    return _raiser
+
+
+def ensure_av_stub() -> bool:
+    """确保 ``import av`` 不会炸；真没装 PyAV 时塞一个只会报错的轻量桩。
+
+    返回 True 表示这次插入了桩（原本不可用），False 表示真 av 已经在位。
+
+    **为什么需要桩。** 剥离 PyAV 之后 faster-whisper 仍然在模块顶层
+    ``import av``（它的 ``audio.py`` 无条件引用），不装 av 就 ``ImportError``，
+    整个 ASR 子进程起不来。但我们所有音频都已经由内置 FFmpeg 规整成 16k 单声道
+    PCM 再喂进来，那条 PyAV 解码腿根本走不到——缺的只是一个能 import 的名字。
+    """
+    if sys.modules.get("av") is not None:
+        return False
+    # 探测方式就是 kickoff 要求的「尝试 import av 并捕获异常」。别改成
+    # importlib.util.find_spec：那既偏离口径，又在 sys.modules["av"] 已被桩
+    # 污染时语义不同（桩的 __spec__ 是 None，find_spec 会抛 ValueError）。
+    # 这行 import 在 try 里、只为探测，不是依赖；无条件顶层 import 才是违规。
+    try:
+        import av  # noqa: F401  —— 探测 av 装没装
+    except (ModuleNotFoundError, ImportError):
+        stub = types.ModuleType("av")
+        stub.__wb_stub__ = True
+        stub.__getattr__ = _av_stub_getattr  # PEP 562：兜住所有子模块访问
+        stub.open = _av_stub_callable("open")
+        sys.modules["av"] = stub
+        return True
+    return False
+
+
+def _is_windows() -> bool:
+    """平台判定单独收一层：单测要能把它打桩成 False 验非 Windows 分支。"""
+    return sys.platform.startswith("win")
+
+
+def _ffmpeg_creationflags() -> int:
+    """FFmpeg 子进程的 creationflags：Windows 下低优先级 + 不弹黑框，其它平台 0。
+
+    仓库里其它 FFmpeg 子进程（``infra/ffmpeg.py``、``core/reframe.py`` 同族）
+    都走 ``low_priority_flags()``；这里漏传过一次，Windows 上解码非 16k WAV
+    会闪黑框并抢前台 CPU。
+    """
+    if not _is_windows():
+        return 0
+    try:
+        from ..infra.resources import low_priority_flags
+    except ImportError:  # pragma: no cover - 直接被当脚本执行时
+        from video_workbench.infra.resources import low_priority_flags
+
+    return int(low_priority_flags())
+
+
+def _normalize_with_ffmpeg(path: str, ffmpeg_dir: str | None) -> Any:
+    """用内置 FFmpeg 把任意音频转成 16k 单声道 s16le，直接读进内存。
+
+    **为什么不落临时文件。** 走 ``pipe:1`` 省掉一次写盘 + 一次读盘，
+    也免了清理残留文件的责任；实测 1 分钟音频的 stdout 只有约 1.9MB。
+    """
+    import numpy as np
+
+    # 绝对导入：本文件被当脚本直接跑时（__package__ 为空）相对导入解析不了，
+    # 而那时 sys.path 已经补上了仓库根。
+    from video_workbench.infra.ffmpeg import find_binary
+
+    binary = find_binary("ffmpeg", ffmpeg_dir)
+    if not binary:
+        raise RuntimeError(
+            "缺少 FFmpeg，无法解码这段音频"
+            f"（{Path(path).suffix or '未知格式'} 不是标准 16k 单声道 WAV）。"
+            "请安装 FFmpeg 或把它放进内置目录后重试"
+        )
+    argv = [
+        binary,
+        "-nostdin",
+        "-v",
+        "error",
+        "-i",
+        path,
+        "-vn",
+        "-ac",
+        "1",
+        "-ar",
+        "16000",
+        "-f",
+        "s16le",
+        "-acodec",
+        "pcm_s16le",
+        "pipe:1",
+    ]
+    try:
+        proc = subprocess.run(
+            argv, capture_output=True, check=False, creationflags=_ffmpeg_creationflags()
+        )
+    except OSError as exc:
+        raise RuntimeError(f"调用 FFmpeg 失败：{exc}") from exc
+    if proc.returncode != 0:
+        detail = (proc.stderr or b"").decode("utf-8", "replace").strip()
+        tail = detail.splitlines()[-1] if detail else f"退出码 {proc.returncode}"
+        raise RuntimeError(f"FFmpeg 解码音频失败：{tail}")
+    return np.frombuffer(proc.stdout, dtype=np.int16).astype(np.float32) / 32768.0
+
+
+def load_audio(path: str, *, ffmpeg_dir: str | None = None) -> Any:
+    """读音频，返回 float32 numpy 数组（16k 单声道）。
+
+    标准 16k 单声道 16-bit PCM WAV 走标准库 ``wave``——零依赖、零子进程，
+    也顺便省掉一次容器解析。其它形状（mp3/m4a/flac、44.1k、立体声 WAV）
+    交给内置 FFmpeg 规整后从 ``pipe:1`` 读回，**不再把裸路径返回给上游**：
+    faster-whisper 拿到路径就会走 PyAV 解码，而 PyAV 已经从发行版里剥离。
+
+    只有在「不是标准 WAV」且「找不到 FFmpeg」时才抛错——那时候确实没有
+    任何一条能解码的路。
     """
     import wave
 
@@ -188,12 +332,11 @@ def load_audio(path: str) -> Any:
             width = handle.getsampwidth()
             rate = handle.getframerate()
             frames = handle.readframes(handle.getnframes())
-        if width != 2 or channels != 1 or rate != 16000:
-            return path
-        samples = np.frombuffer(frames, dtype=np.int16).astype(np.float32) / 32768.0
-        return samples
-    except Exception:  # noqa: BLE001 —— 不是标准 wav 就交给上游解码
-        return path
+    except Exception:  # noqa: BLE001 —— 不是 wav 就走 FFmpeg
+        return _normalize_with_ffmpeg(path, ffmpeg_dir)
+    if width != 2 or channels != 1 or rate != 16000:
+        return _normalize_with_ffmpeg(path, ffmpeg_dir)
+    return np.frombuffer(frames, dtype=np.int16).astype(np.float32) / 32768.0
 
 
 def _new_model(model_cls: Any, model_path: str, device: str, compute_type: str) -> Any:
@@ -219,6 +362,9 @@ def transcribe(spec: dict[str, Any]) -> dict[str, Any]:
     models_root = str(spec.get("models_root") or "")
     # 必须在建模型之前：DLL 搜索路径只影响之后加载的库。
     _register_cuda_dirs(models_root)
+    # faster-whisper 在模块顶层无条件 ``import av``；发行版已剥离 PyAV，
+    # 先把桩塞好它才能 import 成功（解码腿由内置 FFmpeg 顶上）。
+    ensure_av_stub()
     from faster_whisper import WhisperModel
 
     audio = str(spec["audio"])
@@ -254,9 +400,11 @@ def transcribe(spec: dict[str, Any]) -> dict[str, Any]:
     emit({"event": "log", "message": f"加载模型 device={device} compute={compute}"})
 
     emit({"event": "progress", "progress": 0.02, "stage": "解码音频"})
-    audio_input = load_audio(audio)
-    if not isinstance(audio_input, str):
-        emit({"event": "log", "message": f"音频已载入内存 {len(audio_input) / 16000:.1f}s"})
+    # ffmpeg_dir 只有在真给了目录时才作为关键字传下去：空串等于"按默认顺序找"，
+    # 而 guardrails 那几条把 load_audio 换成了单参 lambda，无条件传关键字会把它们打红。
+    _ffmpeg_dir = str(spec.get("ffmpeg_dir") or "")
+    audio_input = load_audio(audio, ffmpeg_dir=_ffmpeg_dir) if _ffmpeg_dir else load_audio(audio)
+    emit({"event": "log", "message": f"音频已载入内存 {len(audio_input) / 16000:.1f}s"})
 
     def consume(use_vad: bool) -> tuple[list[dict[str, Any]], Any, int]:
         model = ensure(str(state["device"]), str(state["compute"]))

@@ -23,9 +23,11 @@ from typing import Any, Sequence
 from ..app.errors import WBError
 from .resources import (
     SOFTWARE_ENCODER,
+    SOFTWARE_ENCODER_ORDER,
     encoder_threads,
     encoder_video_args,
     hwenc_disabled,
+    is_hardware_encoder,
     low_priority_flags,
 )
 
@@ -55,14 +57,102 @@ class MediaInfo:
         return self.duration_ms / 1000.0
 
 
-def find_binary(name: str, prefer_dir: str | None = None) -> str | None:
-    """先找配置目录，再找 PATH。找不到返回 None（不要抛——调用方要能优雅降级）。"""
+#: 打包内置 FFmpeg 目录的环境变量名。Electron 主进程在启动 Sidecar 时注入，
+#: 值是 `resources/ffmpeg/bin` 这种"目录里躺着 ffmpeg.exe + ffprobe.exe"的路径。
+BUNDLED_FFMPEG_ENV = "WB_BUNDLED_FFMPEG_DIR"
+
+
+def _binary_in(directory: str | os.PathLike[str] | None, name: str) -> str | None:
+    """在 `directory` 里找 `name`（Windows 补 .exe）。目录不存在/没有这个文件就 None。"""
+    if not directory:
+        return None
     stem = f"{name}.exe" if _WIN else name
-    if prefer_dir:
-        candidate = Path(prefer_dir) / stem
+    try:
+        candidate = Path(directory) / stem
         if candidate.is_file():
             return str(candidate)
-    return shutil.which(name)
+    except OSError:
+        return None
+    return None
+
+
+def _names_the_binary(candidate: Path, name: str) -> bool:
+    """这个文件本身的文件名是不是就叫 `name`（忽略大小写，Windows 允许带 `.exe`）。
+
+    只用来回答"用户直指的那个 exe 就是我要找的那个吗"。**不是**大小写无关的路径比较：
+    `C:/tools/ffmpeg.exe` 对 `ffprobe` 必须答 False，否则 `ffprobe` 会被解析成 ffmpeg。
+    """
+    wanted = name.strip().lower()
+    try:
+        actual = candidate.name.lower()
+    except (OSError, ValueError):
+        return False
+    return actual in {wanted, f"{wanted}.exe"}
+
+
+def resolve_binary(
+    name: str, prefer_dir: str | os.PathLike[str] | None = None
+) -> tuple[str | None, str]:
+    """ffmpeg/ffprobe 的**唯一**解析真源，返回 `(路径, 来源)`。
+
+    来源四档，严格按优先级：
+
+    1. `"configured"` —— `prefer_dir`（用户显式配的 `storage.ffmpeg_dir`）。允许两种形状：
+       目录（里面有 `ffmpeg.exe`），或直接指向 exe 的完整路径。**目录存在但没有 exe 不算命中**，
+       必须继续往下走——否则"配了个空目录"会把内置/ PATH 里的那份永久遮住，
+       而界面上看起来一切正常。
+
+       直指 exe 那种形状**只有文件名与被找的 `name` 一致时才算命中**（忽略大小写，
+       Windows 允许带 `.exe`）：`resolve_binary("ffmpeg", "C:/tools/ffmpeg.exe")` 返回它，
+       而 `resolve_binary("ffprobe", "C:/tools/ffmpeg.exe")` **不返回它**——只把这个文件
+       当目录线索，去它的同级目录找 `ffprobe.exe`，找不到就继续走 bundled → path → missing。
+       否则 `FFmpeg(prefer_dir=...).ffprobe` 会拿到 ffmpeg.exe，`ffprobe -print_format json`
+       必炸，且报错看起来像"用户装的 ffprobe 坏了"。
+    2. `"bundled"` —— `WB_BUNDLED_FFMPEG_DIR`（安装包内置的 LGPL 构建）。
+    3. `"path"` —— `shutil.which`。
+    4. `"missing"` —— 都没有，路径为 None。
+
+    不抛异常：调用方要能优雅降级（`require()` 才负责翻成 DEPENDENCY_MISSING）。
+    """
+    if prefer_dir:
+        raw = str(prefer_dir)
+        direct: Path | None = None
+        try:
+            candidate = Path(raw)
+            if candidate.is_file():
+                direct = candidate
+        except OSError:
+            direct = None
+        if direct is not None:
+            if _names_the_binary(direct, name):
+                return str(direct), "configured"
+            # 它指向的是**别的**二进制（典型：`storage.ffmpeg_dir` 被配成
+            # `C:\tools\ffmpeg.exe`）。这时它只是一条"目录线索"：去它的同级目录找
+            # 本次要的那个名字。**绝不能把这个文件本身当成 `name` 返回** ——
+            # `FFmpeg(prefer_dir=...).ffprobe` 会拿到 ffmpeg.exe，`ffprobe -print_format
+            # json` 必炸，而且报错长得像"用户装的 ffprobe 坏了"。
+            found = _binary_in(direct.parent, name)
+            if found:
+                return found, "configured"
+        else:
+            found = _binary_in(raw, name)
+            if found:
+                return found, "configured"
+    found = _binary_in(os.environ.get(BUNDLED_FFMPEG_ENV, "").strip(), name)
+    if found:
+        return found, "bundled"
+    which = shutil.which(name)
+    if which:
+        return which, "path"
+    return None, "missing"
+
+
+def find_binary(name: str, prefer_dir: str | None = None) -> str | None:
+    """先找配置目录，再找内置目录，再找 PATH。找不到返回 None（不要抛）。
+
+    只是 `resolve_binary(...)[0]` 的薄壳：解析规则只有一份，别在这里复制第二份。
+    """
+    return resolve_binary(name, prefer_dir)[0]
 
 
 def _ratio(text: Any) -> float:
@@ -115,10 +205,25 @@ if _WIN:
         getattr(subprocess, "CREATE_NO_WINDOW", 0)
     )
 
-SOFTWARE_ENCODER_FALLBACK = "libx264"
+SOFTWARE_ENCODER_FALLBACK = SOFTWARE_ENCODER
 _PROBE_CANDIDATES: tuple[str, ...] = ("h264_nvenc", "h264_amf", "h264_qsv")
-_ENCODER_CACHE: dict[tuple[str, ...], str] = {}
+_ENCODER_CACHE: dict[tuple[str, ...], Any] = {}
 _ENCODER_LOCK = threading.Lock()
+
+#: 软编探测里各编码器**合法**的额外参数（实测自 LGPL 构建，见
+#: build/accept/phase2_s1/lgpl-ffmpeg-probe.json）。三条红线：
+#:
+#: - h264_mf / libopenh264 / mpeg4 的 `-crf`、`-preset` 是**静默忽略**（exit=0 但完全不生效，
+#:   ffmpeg 还会在 stderr 打 "has not been used for any stream"）⇒ 传了等于没传，必须换成 `-b:v`；
+#: - h264_mf 的 `-profile:v` 直接 exit=-22 ⇒ 严禁传；
+#: - libopenh264 的 `-profile:v baseline` 也是 exit=-22，只认 constrained_baseline / main / high。
+#:
+#: 探测只关心「能不能跑起来」，所以统一用三者都合法的 `-b:v`（探活档 1M，不是产品码率）。
+_PROBE_EXTRA_ARGS: dict[str, tuple[str, ...]] = {
+    "h264_mf": ("-b:v", "1M"),
+    "libopenh264": ("-b:v", "1M"),
+    "mpeg4": ("-b:v", "1M"),
+}
 
 
 def encoder_probe_command(ffmpeg_bin: str | Path, encoder: str) -> list[str]:
@@ -128,7 +233,11 @@ def encoder_probe_command(ffmpeg_bin: str | Path, encoder: str) -> list[str]:
     什么"，不是"这台机器上跑得起来"。带了 h264_nvenc 而没有 NVIDIA 驱动、或者驱动
     版本不对时，列表里照样有它，一跑就报 Cannot load nvcuda.dll。只有真编一小段才
     算证据，代价是 0.2s 一帧。
+
+    软编（h264_mf / libopenh264 / mpeg4）要补各自**合法**的参数，见 `_PROBE_EXTRA_ARGS`：
+    对它们传 `-crf`/`-preset` 不会报错，只会被静默忽略——那种"探测通过"是假的。
     """
+    extra = _PROBE_EXTRA_ARGS.get(str(encoder), ())
     return [
         str(ffmpeg_bin),
         "-hide_banner",
@@ -143,43 +252,84 @@ def encoder_probe_command(ffmpeg_bin: str | Path, encoder: str) -> list[str]:
         "yuv420p",
         "-c:v",
         str(encoder),
+        *extra,
         "-f",
         "null",
         "-",
     ]
 
 
+def _probe_encoder(ffmpeg_bin: str | Path, encoder: str) -> bool:
+    """真跑一次 0.2s 编码，`returncode == 0` 才算这个编码器在本机可用。
+
+    **任何异常都记成"不可用"**（含超时、起不来、被测试打断）：探测是"找能用哪个"，
+    不是"证明不能用哪个"。让它把异常抛出去，会让一次探测失败变成整条导出链失败，
+    而调用方本来就有兜底路径。
+    """
+    try:
+        done = subprocess.run(  # noqa: S603 —— 参数为列表，不经 shell
+            encoder_probe_command(ffmpeg_bin, encoder),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=10,
+            creationflags=_LOW_PRIORITY_FLAGS,
+            check=False,
+        )
+    except Exception:  # noqa: BLE001 —— 探测失败一律记成"这个编码器不可用"
+        return False
+    return done.returncode == 0
+
+
+def detect_software_encoder(ffmpeg_bin: str | Path) -> str:
+    """按 `SOFTWARE_ENCODER_ORDER` 逐个真机探测，返回第一个能用的软编。
+
+    纯 LGPL 构建上 `libx264` 不存在，探测失败会被跳过，落到 `h264_mf` / `libopenh264` /
+    `mpeg4`；用户自配完整 FFmpeg 时 `libx264` 第一顺位命中（画质最好）。全都不行时
+    返回 `SOFTWARE_ENCODER`——那是**最终兜底名**，不代表本机真能用它（调用方要报错就报错，
+    但至少命令里会写一个具体编码器名，而不是空串）。
+
+    缓存键带 `"software"` 后缀，与硬编探测分开：同一条 ffmpeg 路径下两套结论互不覆盖。
+    """
+    key = (str(ffmpeg_bin), "software")
+    with _ENCODER_LOCK:
+        cached = _ENCODER_CACHE.get(key)
+    if cached is not None:
+        return str(cached)
+    picked = SOFTWARE_ENCODER
+    for name in SOFTWARE_ENCODER_ORDER:
+        if _probe_encoder(ffmpeg_bin, name):
+            picked = name
+            break
+    with _ENCODER_LOCK:
+        _ENCODER_CACHE[key] = picked
+    return picked
+
+
 def detect_encoder(ffmpeg_bin: str | Path) -> str:
-    """按 nvenc → amf → qsv → libx264 的顺序探测，结果按 ffmpeg 路径缓存。
+    """硬编优先（nvenc → amf → qsv），全不行就交给软编探测链。
 
     缓存键是 (ffmpeg_bin,)：换一个 ffmpeg 二进制（打包版 vs 开发态）就是另一套能力，
     不能共用一份结论。探测只跑一次，后面的每段重编码都吃这个结论。
+
+    `WB_DISABLE_HWENC=1` 时**不探测硬件**，直接走软编探测链——注意仍然要探测软编：
+    纯 LGPL 构建里 `libx264` 不存在，硬写 `SOFTWARE_ENCODER` 会拼出一条必失败的命令。
     """
     if hwenc_disabled():
-        return SOFTWARE_ENCODER
+        return detect_software_encoder(ffmpeg_bin)
     key = (str(ffmpeg_bin),)
     with _ENCODER_LOCK:
         cached = _ENCODER_CACHE.get(key)
     if cached is not None:
-        return cached
-    picked = SOFTWARE_ENCODER_FALLBACK
+        return str(cached)
+    picked = ""
     for name in _PROBE_CANDIDATES:
-        try:
-            done = subprocess.run(  # noqa: S603 —— 参数为列表，不经 shell
-                encoder_probe_command(ffmpeg_bin, name),
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=10,
-                creationflags=_LOW_PRIORITY_FLAGS,
-                check=False,
-            )
-        except (OSError, subprocess.SubprocessError):
-            continue
-        if done.returncode == 0:
+        if _probe_encoder(ffmpeg_bin, name):
             picked = name
             break
+    if not picked:
+        picked = detect_software_encoder(ffmpeg_bin)
     with _ENCODER_LOCK:
         _ENCODER_CACHE[key] = picked
     return picked
@@ -212,6 +362,66 @@ def _is_timeout_error(exc: WBError) -> bool:
     return bool(getattr(exc, "timed_out", False))
 
 
+def _next_fallback_encoder(
+    active: str, attempted: Sequence[str], ffmpeg_bin: str | Path
+) -> str | None:
+    """给"这次编码失败了"挑下一个候选；没有可换的返回 None（调用方据此收手）。
+
+    两条规则：
+
+    1. 还在硬编 → 直接交给软编探测链（`detect_software_encoder`），不自己猜名字。
+       猜一个本机不存在的 libx264，只会多烧一次完整编码。
+    2. 已经在软编 → 沿 `SOFTWARE_ENCODER_ORDER` 里**本次没试过**的软编往后走一格。
+       全部试完返回 None —— 调用方抛一个带完整尝试记录的错误，不做无限重试。
+
+    判据一律用 `is_hardware_encoder` 的语义，不与任何字面量比。
+    """
+    if is_hardware_encoder(active):
+        picked = detect_software_encoder(ffmpeg_bin)
+        return picked if picked not in {str(item) for item in attempted} else None
+    tried = {str(item) for item in attempted}
+    # **只往表后面走，不回头。** 起点是 `active` 在表里的位置。
+    #
+    # 为什么必须"不回头"：探测链选中 `h264_mf` 的理由往往正是 `libx264` 在这份构建里
+    # 不存在（纯 LGPL 构建就是这样）。从表头重新扫一遍会把 `libx264` 当成"还没试过的
+    # 下一个"，白烧一次完整编码，然后必然再失败一次 —— 本函数开头那条"不自己猜名字"
+    # 的规则要防的正是这件事，只是它发生在第二格。
+    start = 0
+    for index, name in enumerate(SOFTWARE_ENCODER_ORDER):
+        if name == str(active):
+            start = index + 1
+            break
+    if start == 0:
+        # 名字不在表里（`h264_vaapi` 这类还没进表的硬编、或外部传进来的怪值）：
+        # 没有任何位置信息，但**表头也不是有依据的选择** —— 表头 `libx264` 在纯 LGPL
+        # 构建上根本不存在，从表头走等于白烧一次完整编码再失败一次，与上面那条
+        # "不自己猜名字"的规则同一个病。所以这里问探测链要一个真实可用的名字。
+        picked = detect_software_encoder(ffmpeg_bin)
+        return picked if picked not in tried else None
+    for name in SOFTWARE_ENCODER_ORDER[start:]:
+        if name not in tried:
+            return name
+    return None
+
+
+def _fallback_log_line(active: str, nxt: str, exc: WBError) -> str:
+    """降级日志：一句话说清"从哪个换到哪个、为什么换"。
+
+    两条文案分开写，因为两种降级对用户的含义完全不同：
+
+    - **硬编 → 软编**：硬编彻底不可用，用户会明显感到变慢，但片子还是好的；
+      文案保持「切限线程 CPU 重编码」，并**不点名**具体切到哪个软编 ——
+      纯 LGPL 构建上探测出来的名字（`h264_mf` 等）对用户没有解释力，
+      而写死一个本机可能不存在的名字反而误导排查。
+    - **软编 → 软编**：这不是"硬编坏了"，是这一发编码器初始化/运行失败，
+      换下一个。两个名字都写出来，否则用户看到的是一句含糊的"硬件编码失败"，
+      而实际根本没用到硬编 —— 归因全错。
+    """
+    if is_hardware_encoder(active):
+        return f"硬件编码失败，自动切限线程 CPU 重编码：{exc}"
+    return f"软件编码器 {active} 失败，改用 {nxt} 重编码：{exc}"
+
+
 class FFmpeg:
     """命令行封装。每个方法都只做一件事，方便单独替换/跳过。"""
 
@@ -228,6 +438,15 @@ class FFmpeg:
     @property
     def ffprobe(self) -> str | None:
         return find_binary("ffprobe", self.prefer_dir)
+
+    @property
+    def source(self) -> str:
+        """ffmpeg 是从哪儿来的：`configured` / `bundled` / `path` / `missing`。
+
+        给设置页和 `--check` 用：用户问"到底在用哪一份 ffmpeg"时，答案必须来自
+        同一次解析（`resolve_binary`），不能另写一份判断——两份判断迟早会不一致。
+        """
+        return resolve_binary("ffmpeg", self.prefer_dir)[1]
 
     @property
     def available(self) -> bool:
@@ -538,9 +757,19 @@ class FFmpeg:
         on_proc: Any = None,
         empty_message: str = "导出没有产生文件",
     ) -> Path:
-        """硬编优先 + 非超时/非取消错误回退到限线程 libx264 的共享执行器。"""
+        """硬编优先 + 非超时/非取消错误回退到软编的共享执行器。
+
+        降级判据是**语义**的（`is_hardware_encoder`），不是和某个字面量比：
+        纯 LGPL 构建上 `detect_encoder` 可能返回 `h264_mf`，若写成
+        `active == SOFTWARE_ENCODER`（即 "libx264"），`h264_mf` 失败时会被判成"还在硬编"
+        而去切一个本机根本不存在的 libx264 —— 白烧一次完整编码，归因还全错。
+
+        已经处在软编时再失败，就沿 `SOFTWARE_ENCODER_ORDER` 里**剩下的**软编各试一次；
+        全部试完仍失败则抛出带完整尝试记录的错误，不做无限重试。
+        """
         ffmpeg, _ = self.require()
         active = str(encoder) if encoder else detect_encoder(ffmpeg)
+        attempted: list[str] = [active]
         while True:
             decode_threads, encode_threads = encoder_threads(active)
             args = list(build_cmd(ffmpeg, active, decode_threads, encode_threads))
@@ -557,14 +786,26 @@ class FFmpeg:
                 self.run(args, **run_kwargs)
                 break
             except WBError as exc:
-                if exc.code == "CANCELED" or _is_timeout_error(exc) or active == SOFTWARE_ENCODER:
+                if exc.code == "CANCELED" or _is_timeout_error(exc):
+                    raise
+                nxt = _next_fallback_encoder(active, attempted, ffmpeg)
+                if nxt is None:
+                    if len(attempted) > 1:
+                        tried = ", ".join(attempted)
+                        raise WBError(
+                            "PROCESS_FAILED",
+                            f"所有编码器都失败（已试：{tried}）",
+                            exc.detail or exc.message,
+                            retryable=exc.retryable,
+                        ) from exc
                     raise
                 if on_log is not None:
                     try:
-                        on_log(f"硬件编码失败，自动切限线程 CPU 重编码：{exc}")
+                        on_log(_fallback_log_line(active, nxt, exc))
                     except Exception:  # noqa: BLE001 - 日志失败不影响导出
                         pass
-                active = SOFTWARE_ENCODER
+                attempted.append(nxt)
+                active = nxt
                 if on_progress is not None:
                     try:
                         on_progress(0)
@@ -811,17 +1052,13 @@ class FFmpeg:
             except Exception:
                 return
             payload = dict(step)
-            payload["fraction"] = round(
-                normalize_share * float(step.get("fraction") or 0.0), 4
-            )
+            payload["fraction"] = round(normalize_share * float(step.get("fraction") or 0.0), 4)
             try:
                 on_progress(payload)
             except Exception:
                 pass
 
-        def run_one(
-            args: list[str], ts_path: Path, done_ms: int, limit: float
-        ) -> None:
+        def run_one(args: list[str], ts_path: Path, done_ms: int, limit: float) -> None:
             proc = subprocess.Popen(  # noqa: S603 —— 参数为列表，不经 shell
                 args,
                 stdout=subprocess.PIPE,
@@ -845,9 +1082,7 @@ class FFmpeg:
                     tail.append(line.rstrip("\n"))
                     del tail[:-40]
 
-            reader = threading.Thread(
-                target=drain, name="wb-merge-seg-stderr", daemon=True
-            )
+            reader = threading.Thread(target=drain, name="wb-merge-seg-stderr", daemon=True)
             reader.start()
 
             deadline = time.monotonic() + max(1.0, float(limit))
@@ -920,9 +1155,7 @@ class FFmpeg:
                     duration_ms=int(info.duration_ms or 0),
                     crf=crf,
                 )
-                limit = merger_core.segment_timeout(
-                    float(info.duration_ms or 0) / 1000.0, timeout
-                )
+                limit = merger_core.segment_timeout(float(info.duration_ms or 0) / 1000.0, timeout)
                 run_one(args, ts_path, done_ms, limit)
                 ts_paths.append(ts_path)
                 done_ms += max(0, int(info.duration_ms or 0))
@@ -941,21 +1174,35 @@ class FFmpeg:
         )
 
         try:
-            try:
-                ts_paths = run_all(active)
-            except WBError as exc:
-                if exc.code == "CANCELED" or active == SOFTWARE_ENCODER_FALLBACK:
-                    raise
-                note(
-                    "硬件编码失败，自动切限线程 CPU 重编码"
-                    f"（{active} → {SOFTWARE_ENCODER_FALLBACK}）：{exc.message}"
-                )
-                for stale in work.glob("*.ts"):
-                    try:
-                        stale.unlink()
-                    except OSError:
-                        pass
-                ts_paths = run_all(SOFTWARE_ENCODER_FALLBACK)
+            # 降级判据同样是语义的：硬编失败 → 交给软编探测链；已在软编 → 沿
+            # SOFTWARE_ENCODER_ORDER 里没试过的往后走一格；全试完则抛带记录的错，
+            # 不做无限重试。
+            attempted: list[str] = [active]
+            while True:
+                try:
+                    ts_paths = run_all(active)
+                    break
+                except WBError as exc:
+                    if exc.code == "CANCELED" or _is_timeout_error(exc):
+                        raise
+                    nxt = _next_fallback_encoder(active, attempted, ffmpeg)
+                    if nxt is None:
+                        if len(attempted) > 1:
+                            raise WBError(
+                                "PROCESS_FAILED",
+                                f"所有编码器都失败（已试：{', '.join(attempted)}）",
+                                exc.detail or exc.message,
+                                retryable=exc.retryable,
+                            ) from exc
+                        raise
+                    note(_fallback_log_line(active, nxt, exc))
+                    for stale in work.glob("*.ts"):
+                        try:
+                            stale.unlink()
+                        except OSError:
+                            pass
+                    attempted.append(nxt)
+                    active = nxt
 
             listing = work / "segments.txt"
             # 每段真实时长要写进清单的 `duration` 行：concat demuxer 没有它时，输出容器的
@@ -976,9 +1223,7 @@ class FFmpeg:
                 on_proc=on_proc,
             )
             if not target.is_file() or target.stat().st_size <= 0:
-                raise WBError(
-                    "PROCESS_FAILED", "拼接成片失败", str(target), retryable=True
-                )
+                raise WBError("PROCESS_FAILED", "拼接成片失败", str(target), retryable=True)
             if on_progress:
                 try:
                     on_progress(
@@ -1010,6 +1255,7 @@ class FFmpeg:
                 pass
 
         return target
+
     def mux_subtitle(
         self,
         src: str | Path,

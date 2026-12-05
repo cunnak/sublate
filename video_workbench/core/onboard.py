@@ -27,10 +27,11 @@ LLM           key 没配就只有规则兜底文案，没有总结/翻译/切片
 from __future__ import annotations
 
 import os
-import shutil
 import sys
 from pathlib import Path
 from typing import Any
+
+from video_workbench.infra.ffmpeg import find_binary, resolve_binary
 
 # WebView2 Evergreen Runtime 的固定 GUID（微软官方文档里那个）
 WEBVIEW2_GUID = "{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
@@ -100,17 +101,31 @@ def _resolve_cfg_path(cfg: Any, prop_name: str, storage_attr: str) -> str:
 
 
 def ffmpeg_path(cfg: Any) -> str:
-    """FFmpeg 位置：配置里指了就用它，否则看 PATH。"""
-    configured = _resolve_cfg_path(cfg, "ffmpeg_dir", "ffmpeg_dir")
-    if configured:
-        for name in ("ffmpeg.exe", "ffmpeg"):
-            candidate = Path(configured) / name
-            if candidate.is_file():
-                return str(candidate)
-        if Path(configured).is_file():
-            return configured
-    found = shutil.which("ffmpeg")
+    """FFmpeg 位置：配置目录 → 内置目录 → PATH，找不到返回空串。
+
+    解析顺序只有一份，在 :func:`infra.ffmpeg.resolve_binary` 里。这里以前自己写了
+    一遍三段探测，于是「配置指了目录、但目录里没有 exe」时它会静默退回 PATH，
+    和下载侧看到的不是同一份答案。
+    """
+    found = find_binary("ffmpeg", _resolve_cfg_path(cfg, "ffmpeg_dir", "ffmpeg_dir"))
     return found or ""
+
+
+def ffmpeg_source(cfg: Any, resolved_path: str | None = None) -> str:
+    """FFmpeg 从哪来：``configured`` / ``bundled`` / ``path`` / ``missing``。
+
+    给 :func:`report` 用，单一真源仍是 :func:`infra.ffmpeg.resolve_binary`——
+    这里不再自己写一遍三档探测（那是同一个问题的第二份答案，迟早对不上）。
+
+    ``resolved_path`` 是调用方已经算出来的路径。``resolve_binary`` 只按名字查，
+    所以它报 missing 而调用方手上确实有路径时（测试把 :func:`ffmpeg_path` patch 掉了、
+    或配置给的绝对路径在别的盘符），仍按 ``configured`` 报——免得出现
+    「有路径但来源是 missing」这种自相矛盾。
+    """
+    _resolved, source = resolve_binary("ffmpeg", _resolve_cfg_path(cfg, "ffmpeg_dir", "ffmpeg_dir"))
+    if source != "missing":
+        return source
+    return "configured" if str(resolved_path or "").strip() else "missing"
 
 
 def model_state(cfg: Any) -> dict[str, Any]:
@@ -225,19 +240,22 @@ def report(*, cfg: Any, gateway: Any, command_line: str = "") -> dict[str, Any]:
     )
 
     ffmpeg = ffmpeg_path(cfg)
-    steps.append(
-        _step(
-            "ffmpeg",
-            "FFmpeg",
-            "ok" if ffmpeg else "missing",
-            ffmpeg or "PATH 里没有 ffmpeg，配置里也没指目录",
-            hint=""
-            if ffmpeg
-            else "下载解压后，在「设置 · 素材与缓存」里把目录指到 bin 文件夹。"
-            "我们不随包分发 FFmpeg（许可与体积），只调用你本机这一份。",
-            action=None if ffmpeg else {"kind": "url", "url": FFMPEG_URL, "label": "去下载"},
-        )
+    # source 是**附加键**（configured / bundled / path / missing）：界面可以据此说清
+    # 「用的是你自己指的那份」还是「用的是安装包内置那份」，而既有键一个都不动。
+    source = ffmpeg_source(cfg, ffmpeg) if ffmpeg else "missing"
+    ffmpeg_step = _step(
+        "ffmpeg",
+        "FFmpeg",
+        "ok" if ffmpeg else "missing",
+        ffmpeg or "PATH 里没有 ffmpeg，配置里也没指目录",
+        hint=""
+        if ffmpeg
+        else "下载解压后，在「设置 · 素材与缓存」里把目录指到 bin 文件夹。"
+        "我们不随包分发 FFmpeg（许可与体积），只调用你本机这一份。",
+        action=None if ffmpeg else {"kind": "url", "url": FFMPEG_URL, "label": "去下载"},
     )
+    ffmpeg_step["source"] = source
+    steps.append(ffmpeg_step)
 
     model = model_state(cfg)
     size_text = f"{model['bytes'] / (1024**3):.1f} GB" if model["bytes"] else "约 1.6 GB"
