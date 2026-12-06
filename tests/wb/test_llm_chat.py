@@ -11,8 +11,8 @@ from video_workbench.infra.llm import ChatClient
 
 def make(transport):
     return ChatClient(
-        base_url="http://127.0.0.1:3425/v1",
-        api_key="magpie",
+        base_url="http://127.0.0.1:8080/v1",
+        api_key="gateway",
         model="auto/hy4-preview",
         transport=transport,
     )
@@ -61,7 +61,7 @@ def test_segmented_content_joined() -> None:
 
 
 def test_empty_content_from_reasoning_model_is_an_error() -> None:
-    """magpie 的 auto/* 在 max_tokens 太小时：content=null、全给 reasoning_content。
+    """gateway 的 auto/* 在 max_tokens 太小时：content=null、全给 reasoning_content。
 
     以前这里返回空串，上层（总结、翻译）会把它当成功结果写进库里。
     """
@@ -122,8 +122,8 @@ def test_retries_server_error_then_succeeds() -> None:
 
 def build(**kwargs):
     defaults = {
-        "base_url": "http://127.0.0.1:3425/v1",
-        "api_key": "magpie",
+        "base_url": "http://127.0.0.1:8080/v1",
+        "api_key": "gateway",
         "model": "auto/hy4-preview",
         "sleep": lambda s: None,
     }

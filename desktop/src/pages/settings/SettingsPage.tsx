@@ -569,7 +569,7 @@ export function SettingsPage(): ReactNode {
           className="wb-input"
           data-testid="settings-download-proxy"
           value={pickString(downloadDraft, ["proxy"])}
-          placeholder="http://127.0.0.1:7897"
+          placeholder="http://127.0.0.1:8080"
           onChange={(event) => setDownloadDraft((current) => ({ ...current, proxy: event.target.value }))}
         />
       </PrefRow>

@@ -229,7 +229,7 @@ export function resolveRpcError(err: RpcErrorLike | null | undefined): string {
    （要求 0 error，保证所有 `t("...")` 键名受 `I18nKey` 校验）
 2. **颜色零硬编码门禁**（仓库根下）：
    ```powershell
-   C:\Users\b1596\Desktop\视频内容总结\.venv\Scripts\python.exe scripts/check_colors.py --root desktop/src
+   <VENV>\Scripts\python.exe scripts/check_colors.py --root desktop/src
    ```
    （要求返回 0）
 3. **跨平台路径与裸文案自检**（检查 `desktop/src/`）：

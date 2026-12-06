@@ -92,6 +92,7 @@ jobs:
             'desktop/e2e/phase2/scan_bare_cjk.py',
             'desktop/e2e/phase2/bare_cjk_baseline.txt',
             'desktop/resources-extra/videoworkbench-mcp.cmd',
+            'desktop/build/icon.ico',
             'desktop/e2e/m6/scan_preburial.py',
             'THIRD_PARTY_NOTICES.md',
             'SECURITY.md',

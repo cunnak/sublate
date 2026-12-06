@@ -180,7 +180,7 @@
 5. **界面三句文案改掉了**（详见下面「界面文案验收」）：开关的 help 换成实测站得住的那句，
    分区 hint 与 `max_frames` 的 help 各退回一句，不再和 help 重复讲同一件事。
 6. **判据**：`tests/wb/test_summary_frames.py` 13 条（本地腿 5 / 适配层 3 / 服务层 4 / 界面 1），控制组
-   `13 passed`。牙齿 8 个变体全部**有牙**（脚本 `C:/Users/b1596/AppData/Local/Temp/wb_teeth_t70.py`，
+   `13 passed`。牙齿 8 个变体全部**有牙**（脚本 `%TEMP%/wb_teeth_t70.py`，
    产物同目录 `wb_teeth_t70.json`；只在 Temp 副本里改坏，工作区零覆盖回写）：T1 run 不透帧、T2 refine 不透帧、
    T3 `_text_only` 退化、T4a/b/c 三条降级各自改成抛、T5 文案退回旧话、T6 清理删父目录。
    真模型调用 `calls=0`——全部走桩。
@@ -196,7 +196,7 @@
 
 用户放行「先跑真模型 1 次带帧调用」。靶子 `pj_326211ae800e`《【杠杆中国】原油宝，负的》、角色 `wengao`、
 模型钉成 `qoder-cn/qfmodel` —— 与库里那版**无帧基线**（`wb_summary` v1，同项目同角色同模型）同一家，
-这样两边输出才可比。脚本 `C:/Users/b1596/AppData/Local/Temp/wb_t70_clean.py`，产物同目录 `wb_t70_clean/`。
+这样两边输出才可比。脚本 `%TEMP%/wb_t70_clean.py`，产物同目录 `wb_t70_clean/`。
 
 - **只发了一发**：`bundle.body` 实测 3,511 字 ≤ `cfg.llm.max_input_chars` 24,000 ⇒ 预读腿一次没走，
   请求序列就是一条 `framed=true`。读数：`calls_delta=1`、prompt **12,967** / completion **2,708** / total **15,675** tokens、52.4s。
@@ -221,14 +221,14 @@
 - 无帧那一发：calls=1、prompt **5149**、completion 1534、61.8s；请求形状一条、user 是纯文本 4046 字、image_blocks=0。
 - 失败点逐字：`Expecting ',' delimiter: line 3 column 94 (char 141)` —— **无帧也坏 JSON**。带帧那次是 char 121，位置不同、同一类错（中文引述里嵌裸 ASCII 双引号）。
 - ⇒ 坏 JSON **不是画面帧导致的**，是 `qoder-cn/qfmodel` 这家端点在长 JSON 输出里不遵守 `response_format=json_object` 的转义。上一条里「关掉截帧就能躲过」这个假设**否证**，不许写进任何面向用户的文案。
-- 顺带把成本口径钉死，两边不能混报：**本机这家**测到 12 帧让 prompt 从 5149 涨到 12967（**+7818 ≈ 651 tokens/帧**）；`bili_scribe/core/frames.py` 文档里那句「12 帧 1,464 image_tokens、单帧 122」是 **magpie 端点的 image_tokens 计数**，不是同一把尺。报数必须写明是哪个端点、哪个口径。
+- 顺带把成本口径钉死，两边不能混报：**本机这家**测到 12 帧让 prompt 从 5149 涨到 12967（**+7818 ≈ 651 tokens/帧**）；`bili_scribe/core/frames.py` 文档里那句「12 帧 1,464 image_tokens、单帧 122」是 **gateway 端点的 image_tokens 计数**，不是同一把尺。报数必须写明是哪个端点、哪个口径。
 
 #### 路线②落地（不偏离 bs，只把文案改对）
 
 - 行为没动：默认档（对账档）仍然**不抢救**坏 JSON，一次请求就失败，与 bili-scribe 同形（`tests/wb/test_summary_parity.py` 那条钉形状的判据照旧绿）。
 - 文案改对一处：`video_workbench/core/summarizer.py` 的 `_strict_hint` 在「念开关」那句**之前**插一句实测事实 ——「这与画面帧无关：无帧同形对照实测同样失败，关掉「设置 → 采集 → 截帧」不解决。」插在前面是因为已有判据要求开关句必须在末尾（`test_default_tier_malformed_json_names_the_switch_and_keeps_the_old_prefix`）：最后一句永远回答「下一步动手的是什么」。
 - 新常驻判据：`tests/wb/test_summary_bad_json_copy.py` 五条（含两条端到端：有帧/无帧两条腿都必须带这句；还有一条形状锁 —— 文案里凡是提到「截帧」的那一句必须同时带「不解决」，拦的就是未来有人把它改回「关掉截帧试试」）。
-- 牙齿读数（`C:/Users/b1596/AppData/Local/Temp/wb_teeth_copy.py`，Temp 副本树）：控制组 `72 passed` rc=0；V1 撤掉那句 → 3 failed；V2 改成「关掉截帧就能躲过」→ 2 failed（点名的形状锁红）；V3 让宽松档也追加建议 → 1 failed（只红宽松档那条）。
+- 牙齿读数（`%TEMP%/wb_teeth_copy.py`，Temp 副本树）：控制组 `72 passed` rc=0；V1 撤掉那句 → 3 failed；V2 改成「关掉截帧就能躲过」→ 2 failed（点名的形状锁红）；V3 让宽松档也追加建议 → 1 failed（只红宽松档那条）。
 - 还没做的：给这条失败配**设置页里能点的**开关（现在只有环境变量，桌面用户够不着）。那是新债，不在路线②范围内。
 #### 带帧后的坏 JSON（P1，等拍板）
 
@@ -271,7 +271,7 @@
 - **一条附带读数，进「窄窗支持性」那条待定决策**：390×844 下 `label.field__label` 解析得到 6 个
   但**没有一个可见**——产品没有手机布局。这不是缺陷判据（窗口拖不到那么窄，task-72 已实测
   `MIN_SIZE` 会被 WebView2 强制），是「要不要做手机宽度」的输入。
-- **牙齿**（`C:/Users/b1596/AppData/Local/Temp/wb_teeth_frames_help.py`，只在 Temp 副本树里改坏，
+- **牙齿**（`%TEMP%/wb_teeth_frames_help.py`，只在 Temp 副本树里改坏，
   工作区零覆盖回写）：控制组 `rc=0` 全绿；T1 塞回「可明显提速」→ 源码那条 + 两条浏览器用例红；
   T2 塞回「省流量就把截帧关掉」→ hint 那条 + 源码那条红；T3 把 help 删空 → 「新那句必须还在」红。
   `ok=4 red=0`，产物同目录 `teeth.json`。T1/T3 那两条浏览器用例连带红是**同一事实的两面**

@@ -4,7 +4,7 @@
 > **执行者**：DeepSeek（由主控代理 `lead` 统筹；**必须开启智能体团队协作 / 多子代理并发分派模式执行**，无前序对话上下文亦可直接按本文逐 Wave 派工执行，**严禁 `lead` 单线程包办代码编写**）
 > **目标版本**：`0.3.15` → **`0.4.0`**（当前基线 commit：`85008ef`）
 > **权威决策依据**：`docs/decisions-subtitle-ai-v2.md`（D0–D10，已完成 5 档 `grill` 拷打）
-> **工程纪律依据**：`AGENTS.md`（字节锁、大文件局部 `edit`、`%TEMP%` 牙齿隔离、真实调用 ≤3 次预算闸）与 `DESIGN.md`（纯 token、双皮肤、`de-slop` 减法清单）。**本机解释器固定为 `C:/Users/b1596/Desktop/视频内容总结/.venv/Scripts/python.exe`（Python 3.14.0）；不得使用 `py -3.14`。**
+> **工程纪律依据**：`AGENTS.md`（字节锁、大文件局部 `edit`、`%TEMP%` 牙齿隔离、真实调用 ≤3 次预算闸）与 `DESIGN.md`（纯 token、双皮肤、`de-slop` 减法清单）。**本机解释器固定为 `<VENV>/Scripts/python.exe`（Python 3.14.0）；不得使用 `py -3.14`。**
 
 ---
 
@@ -12,7 +12,7 @@
 
 ### 1.1 问题背景与实测基线
 1. **现状瓶颈（来自本机 `~/.bili-scribe/bili-scribe.db` 与 `~/.video-workbench/workbench.json` 现读）**：
-   - 当前 `llm.tasks.refine` 与 `llm.tasks.translate` 指向 `magpie/trae-cn/deepseek-v4.1-flash-max`，`ChatClient.chat` 未透传任何关思考参数，且 `service.py` 将长总结的 `max_tokens=32768` 原样透传给字幕批处理。
+   - 当前 `llm.tasks.refine` 与 `llm.tasks.translate` 指向 `gateway/trae-cn/deepseek-v4.1-flash-max`，`ChatClient.chat` 未透传任何关思考参数，且 `service.py` 将长总结的 `max_tokens=32768` 原样透传给字幕批处理。
    - 真实任务 `job_c498923c3340`（3232 段 / 108 批）耗时 **2113.0s（35.2 分钟）**；`job_ec76af1480d0`（447 段 / 15 批）耗时 **1231.0s（20.5 分钟）** 且 **5/15 批**因思考模型过度润色触发 `check_batch` 长度校验失败（`s2 疑似扩写 72 → 159 字；s5 太长 509 字`）。
 2. **本机硬件与数据基底**：
    - GPU：`NVIDIA GeForce RTX 4060 Laptop GPU`（8188 MiB 总显存，日常桌面占 ~3.45 GiB 后空闲 ~4732 MiB）；4B Q4_K_M 可全放显存，7B–9B Q4_K_M 需清理显存并与 `faster-whisper` / `h264_nvenc` 互斥防 OOM。
@@ -31,7 +31,7 @@
 | **阶段 0** | `lead` | 仅暂存 `docs/decisions-subtitle-ai-v2.md`<br>`docs/plan-subtitle-ai-v2.md` | 检查基线干净度，将两份文档先 `git add` 防丢失 |
 | **阶段 1 · Wave 1A**（并发） | `agent-1a-config-llm` | `video_workbench/config.py`<br>`video_workbench/infra/llm.py`<br>`video_workbench/core/subtitle_concurrency.py`<br>`tests/wb/test_config.py`<br>`tests/wb/test_config_shared.py`<br>`tests/wb/test_llm_chat.py`<br>`tests/wb/test_llm_thinking_key_survives.py` | 服务商执行档位、`llm.tasks.split`、`SubtitleConfig` 新字段、`ChatClient` 关思考/400 降级/`reasoning_tokens`/空 key 放行、并发上限 32 |
 | **阶段 1 · Wave 1A**（并发） | `agent-1b-pool-cache-context` | `video_workbench/app/jobs.py`<br>`video_workbench/infra/subtitle_cache.py`（新建）<br>`video_workbench/core/subtitle_context.py`（新建）<br>`video_workbench/resources/prompts/subtitle_glossary.md`（新建）<br>`tests/wb/test_job_pool.py`<br>`tests/wb/test_subtitle_cache_context.py`（新建） | `JobManager.submit` 动态 `pool` 覆盖、批次级本地磁盘缓存（TTL/stats/clear）、前置全局专名提取（跨三阶段指纹共享） |
-| **检查点 D9** | `agent-d9-probe` | **仓库内零写入**（仅读写 `%TEMP%\wb-d9-*`） | 受控实测（≤3 次真实调用）：摸底 `magpie` 候选非思考模型 + 对比「标准翻译 vs 反思精译」真实 token 与译文 |
+| **检查点 D9** | `agent-d9-probe` | **仓库内零写入**（仅读写 `%TEMP%\wb-d9-*`） | 受控实测（≤3 次真实调用）：摸底 `gateway` 候选非思考模型 + 对比「标准翻译 vs 反思精译」真实 token 与译文 |
 | **阶段 2 · Wave 2A**（并发） | `agent-2a-split` | `video_workbench/core/subtitle_split.py`（新建）<br>`video_workbench/resources/prompts/subtitle_split.md`（新建）<br>`tests/wb/test_subtitle_split.py`（新建） | 词级多字 token 字符展开与回溯对齐、500 字静音块切分、`<br>` 反馈 Loop、规则降级、无 `words` 分流 |
 | **阶段 2 · Wave 2A**（并发） | `agent-2b-optimize-export` | `video_workbench/core/subtitle_llm.py`<br>`video_workbench/resources/prompts/subtitle_optimize.md`<br>`video_workbench/core/subtitles.py`<br>`tests/wb/test_subtitle_llm.py` | 1 对 1 纯纠错（去时间戳与去合并提示）、`SequenceMatcher` 相似度、反馈 Loop + 二分拆批、缓存、失败批重试、兼容旧 `kind="merge"`、导出层 `strip_trailing_punctuation()` |
 | **阶段 2 · Wave 2A**（并发） | `agent-2c-translate` | `video_workbench/core/translator.py`<br>`video_workbench/resources/prompts/translate.md`<br>`tests/wb/test_translator.py`<br>*(若 D9 拍板启用反思精译，另含 `video_workbench/resources/prompts/translate_reflect.md`)* | 接入共享专名上下文、单次补充背景、批次缓存、`reasoning_tokens` 统计与（若启用）`reflect` 模式 |
@@ -277,7 +277,7 @@
 ## 四、阶段 1 后受控实测检查点（D9，≤3 次真实调用）
 
 1. **预算预估（遵循 `AGENTS.md` 第六节）**：
-   - **调用 1（`magpie` 非思考模型摸底）**：从库里 `pj_0c24bce5cf5c` 抽 15 段字幕（~300 字），用新 `ChatClient` 对候选模型（如 `workbuddy/glm-5.3-flash`、`trae-cn/qwen3.8-flash-max`）发 1 次最小优化请求，读取 `usage_summary()`（耗时、`prompt_tokens`、`completion_tokens`、`reasoning_tokens`、`thinking_fallback`）。
+   - **调用 1（`gateway` 非思考模型摸底）**：从库里 `pj_0c24bce5cf5c` 抽 15 段字幕（~300 字），用新 `ChatClient` 对候选模型（如 `gateway/glm-5.3-flash`、`trae-cn/qwen3.8-flash-max`）发 1 次最小优化请求，读取 `usage_summary()`（耗时、`prompt_tokens`、`completion_tokens`、`reasoning_tokens`、`thinking_fallback`）。
    - **调用 2 & 3（标准翻译 vs 反思精译对照）**：同批 15 段字幕（中→英），跑 1 次标准翻译与 1 次反思精译原型，打印两边 `prompt_tokens`、`completion_tokens`、`reasoning_tokens`、耗时（秒）与逐行译文对照表。
 2. **产出落点**：探针脚本与 JSON 仅写 `%TEMP%\wb-d9-probe.py` 与 `%TEMP%\wb-d9-result.json`，绝不污染仓库。
 3. **停顿拍板**：向用户展示实测读数表，**等待用户拍板「反思精译做不做」后再进入阶段 2**。
@@ -405,7 +405,7 @@
 ```markdown
 ### 任务目标（Checkpoint D9 · agent-d9-probe）
 遵循 `AGENTS.md` 真实模型调用预算闸（**严格 ≤3 次真实模型调用**），在 `%TEMP%` 写入临时探针脚本实测两个关键决策数据：
-1. 本机 `magpie` 现配候选非思考模型（如 `workbuddy/glm-5.3-flash`、`trae-cn/qwen3.8-flash-max`）在 15 段真实字幕优化任务上的 `reasoning_tokens`、耗时与 JSON 合规率；
+1. 本机 `gateway` 现配候选非思考模型（如 `gateway/glm-5.3-flash`、`trae-cn/qwen3.8-flash-max`）在 15 段真实字幕优化任务上的 `reasoning_tokens`、耗时与 JSON 合规率；
 2. 同一批 15 段真实字幕（从 `~/.bili-scribe/bili-scribe.db` 的 `pj_0c24bce5cf5c` 抽取）跑「标准翻译 vs 反思精译」的真实 `prompt_tokens`、`completion_tokens`、`reasoning_tokens`、耗时与译文对比。
 
 ### 独占可写文件与硬红线
@@ -712,12 +712,12 @@
    .venv/Scripts/python.exe scripts/build_wb.py
    .venv/Scripts/python.exe scripts/accept_frozen_package.py
    ```
-3. 提交 `0.4.0` 版本号改动并推 GitHub 发 Release（注意代理 `http://127.0.0.1:7897`）：
+3. 提交 `0.4.0` 版本号改动并推 GitHub 发 Release（注意代理 `http://127.0.0.1:8080`）：
    ```powershell
    git commit -m "chore(release): 抬版本号 0.3.15 -> 0.4.0" -- video_workbench/__init__.py
    git log --oneline -1
-   $env:HTTP_PROXY="http://127.0.0.1:7897"
-   $env:HTTPS_PROXY="http://127.0.0.1:7897"
+   $env:HTTP_PROXY="http://127.0.0.1:8080"
+   $env:HTTPS_PROXY="http://127.0.0.1:8080"
    git tag -a v0.4.0 -m "v0.4.0: 字幕 AI 管线全面升级（执行档位、智能断句、纯纠错优化、共享专名与缓存）"
    git push origin main --tags
    gh release create v0.4.0 dist/VideoWorkbench-0.4.0.zip --title "v0.4.0 字幕 AI 管线全面升级" --notes "..."

@@ -219,7 +219,7 @@ def test_download_config_proxy_and_quality():
     cfg.download.proxy = "ftp://127.0.0.1:21"
     with pytest.raises(WBError):
         validate(cfg)
-    cfg.download.proxy = "http://127.0.0.1:7897"
+    cfg.download.proxy = "http://127.0.0.1:8080"
     validate(cfg)
 
 

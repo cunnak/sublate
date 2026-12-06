@@ -5,6 +5,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { spawn, type ChildProcess } from "node:child_process";
 
+import { resolveWindowIconPath } from "./app-icon";
 import { CleanFeedManager } from "./clean-feed";
 import { JobObjectKeeper } from "./job-object";
 import { MediaProtocol, parseMediaRoots, registerMediaScheme } from "./media-protocol";
@@ -21,7 +22,30 @@ import { runHold, runSmoke, type SmokeContext } from "./smoke-runner";
 registerMediaScheme();
 
 const APP_USER_MODEL_ID = "com.videoworkbench.desktop";
-const DEFAULT_PYTHON = "C:\\Users\\b1596\\Desktop\\\u89c6\u9891\u5185\u5bb9\u603b\u7ed3\\.venv\\Scripts\\python.exe";
+
+/**
+ * 开发态默认 Python 解释器（纯函数，只吃入参 + 一次 fs 探测）。
+ *
+ * 公开仓不能把某个人的本机绝对路径写进产品码，所以改成按仓库布局现探：
+ * 仓库根下的 `.venv`（Windows 是 `.venv/Scripts/python.exe`，POSIX 是
+ * `.venv/bin/python`）存在就用它，否则回退到 PATH 上的 `python`。
+ *
+ * 优先级链不受影响：WB_SIDECAR_EXE > WB_PYTHON_EXE > packaged > 本函数产出的
+ * dev-default（见 sidecar-client.ts 的 resolveSidecarExecutable）。repoRoot 为空
+ * 或探测失败一律回退 "python"，绝不抛异常 —— 启动编排不能因为找不到虚拟环境而中断。
+ */
+export function resolveDefaultDevPython(repoRoot: string): string {
+  const root = String(repoRoot ?? "").trim();
+  if (!root) return "python";
+  const candidate = isWindowsPlatform()
+    ? path.join(root, ".venv", "Scripts", "python.exe")
+    : path.join(root, ".venv", "bin", "python");
+  try {
+    return fs.existsSync(candidate) ? candidate : "python";
+  } catch {
+    return "python";
+  }
+}
 
 type RunMode = ShellRunMode;
 
@@ -167,7 +191,7 @@ function resolveSidecarCommand(): { command: string; args: string[]; env: NodeJS
   const resolved = resolveSidecarExecutable({
     isPackaged: app.isPackaged,
     resourcesPath: process.resourcesPath,
-    defaultPython: DEFAULT_PYTHON,
+    defaultPython: resolveDefaultDevPython(repoRoot),
   });
   const pythonExe = resolved.command;
   // S1-A1：把内置 FFmpeg 的 bin 目录（打包态 resources/ffmpeg/bin）显式交给 sidecar，
@@ -385,6 +409,14 @@ interface PackageProbeCheck {
 async function runPackageProbe(context: SmokeContext): Promise<number> {
   const startedAt = new Date().toISOString();
   const outPath = process.env.WB_PACKAGE_PROBE_OUT || path.join(os.tmpdir(), "wb-package-probe.json");
+  // 图标解析必须在建窗之前算出来，并且要单独记一条判据：打包态下
+  // <resources>/icon.ico 找不到时窗口照开、只是图标退回默认值，不报错，
+  // 那种"能启动但没图标"的包靠肉眼看安装包是查不出来的。
+  const probeIconPath = resolveWindowIconPath({
+    appRoot,
+    resourcesPath: process.resourcesPath,
+    isPackaged: app.isPackaged,
+  });
   const checks: PackageProbeCheck[] = [];
   const add = (name: string, ok: boolean, note?: string): void => {
     checks.push({ name, ok: Boolean(ok), note });
@@ -406,6 +438,7 @@ async function runPackageProbe(context: SmokeContext): Promise<number> {
   let win: BrowserWindow | null = null;
   try {
     add("app.isPackaged", app.isPackaged);
+    add("window icon resolved", Boolean(probeIconPath), probeIconPath ?? "(not found)");
     const indexHtml = path.join(appRoot, "dist", "index.html");
     add("renderer dist/index.html exists", fs.existsSync(indexHtml), indexHtml);
 
@@ -414,6 +447,9 @@ async function runPackageProbe(context: SmokeContext): Promise<number> {
       height: 760,
       show: false,
       title: "VideoWorkbench Package Probe",
+      // 探针窗口与主窗口共用同一份图标解析：打包态下 appRoot 在 app.asar 内，
+      // 只有 resources/icon.ico 真实存在，这一处正是「打包态找不找得到图标」的现场。
+      ...(probeIconPath ? { icon: probeIconPath } : {}),
       webPreferences: {
         preload: path.join(appRoot, "dist-electron", "electron", "preload.js"),
         contextIsolation: true,
@@ -744,8 +780,15 @@ async function boot(): Promise<void> {
       isPackaged: app.isPackaged,
       resourcesPath: process.resourcesPath,
       execPath: process.execPath,
-      defaultPython: DEFAULT_PYTHON,
+      defaultPython: resolveDefaultDevPython(repoRoot),
     }),
+    // 每次建窗现算，不缓存：dev 与打包态两种布局都走 app-icon.ts 一处解析。
+    getWindowIconPath: () =>
+      resolveWindowIconPath({
+        appRoot,
+        resourcesPath: process.resourcesPath,
+        isPackaged: app.isPackaged,
+      }),
   });
   powerSave = new PowerSaveController(powerSaveBlocker, () => shell?.jobTracker.hasHeavyActive() ?? false);
   shell.register();

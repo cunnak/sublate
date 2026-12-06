@@ -62,15 +62,15 @@ def _temp_config(tmp_path: Path) -> Path:
             id="deepseek",
             name="DeepSeek",
             protocol="openai",
-            base_url="http://127.0.0.1:3425/v1",
-            api_key="magpie",
+            base_url="http://127.0.0.1:8080/v1",
+            api_key="gateway",
             models=["deepseek-chat"],
             profile="cloud_standard",
         )
     ]
     base.llm.active_provider = "deepseek"
-    base.llm.base_url = "http://127.0.0.1:3425/v1"
-    base.llm.api_key = "magpie"
+    base.llm.base_url = "http://127.0.0.1:8080/v1"
+    base.llm.api_key = "gateway"
     base.llm.model = "deepseek-chat"
     target = tmp_path / "workbench.json"
     data = dataclasses.asdict(base)

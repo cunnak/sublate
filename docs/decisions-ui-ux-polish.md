@@ -5,7 +5,7 @@
 ## 1. 范围与协作节奏
 
 - **改造范围（Q1=C）**：按 **P0 → P1 → P2 → P3** 四个独立切片依次推进全站翻新。
-- **隔离开发（Q4=B / Q9）**：在独立 `git worktree`（`C:\Users\b1596\Desktop\videoworkbench（dsh）\wt-ui-ux-polish`，分支 `feat/ui-ux-polish`，基线 `d062a9e`）施工，不触碰主工作区 `repo/` 内既有在途的 4 个 pipeline 文件（`app.css` / `app.js` / `mock.js` / `newtask.js`）。
+- **隔离开发（Q4=B / Q9）**：在独立 `git worktree`（`<USER_HOME>\Desktop\videoworkbench\wt-ui-ux-polish`，分支 `feat/ui-ux-polish`，基线 `d062a9e`）施工，不触碰主工作区 `repo/` 内既有在途的 4 个 pipeline 文件（`app.css` / `app.js` / `mock.js` / `newtask.js`）。
 - **交付门禁**：每完成一个切片，必须通过 `scripts/check_colors.py`、`pytest` 回归、Playwright 双皮肤（`ark` + `exhibition`）双视口（1280×800 + 1100×720）真浏览器验证与截图自查，经用户确认后再 `git commit`。
 
 ## 2. 视觉与色板规范（Q2=B / Q5=C 方案 2）

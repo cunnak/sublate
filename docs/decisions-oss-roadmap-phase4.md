@@ -39,10 +39,10 @@
 - **结论与理由**：
   1. **修复产品码硬编码路径**：`desktop/electron/main.ts` 移除硬编码本机路径的 `DEFAULT_PYTHON`，改为按「`WB_PYTHON` 环境变量 → 仓库同级 `.venv/Scripts/python.exe` → PATH `python`」顺序动态解析（保持打包态优先走 `resources/sidecar/VideoWorkbenchSidecar.exe` 不变）。
   2. **清理示例、脚本、测试与文档中的个人与内部工具引用**：
-     - 全面脱敏 `config.wb.example.yaml`、`desktop/README.md`、`scripts/verify_cover_fix.py`、相关 `desktop/e2e/**`、`tests/wb/**`、`AGENTS.md` 以及全部 `docs/decisions-*.md`、`docs/plan-*.md`、`docs/roadmap/**`、`docs/reports/**` 中的本机用户名、绝对用户目录、`videoworkbench（dsh）` 目录名、`workbuddy`、`niugit` 与私有本机网关说明；
+     - 全面脱敏 `config.wb.example.yaml`、`desktop/README.md`、`scripts/verify_cover_fix.py`、相关 `desktop/e2e/**`、`tests/wb/**`、`AGENTS.md` 以及全部 `docs/decisions-*.md`、`docs/plan-*.md`、`docs/roadmap/**`、`docs/reports/**` 中的本机用户名、绝对用户目录、内部工作区目录名、内部工具发行串与私有本机网关说明；
      - 保留历史 `docs/decisions-*.md` 与 `docs/plan-*.md` 原路径不动（Q5 = 3B），保证源码中 9 处既有文档路径注释继续有效。
-  3. **旧 pywebview 壳 `magpie` 处置（Q5 = 2A）**：
-     - 文档、`config.wb.example.yaml` 与 `video_workbench/` 后端注释中清零 `magpie` / `workbuddy` 引用；
+  3. **旧 pywebview 壳的「接入本机网关」处置（Q5 = 2A）**：
+     - 文档、`config.wb.example.yaml` 与 `video_workbench/` 后端注释中清零内部网关名与内部工具名引用；
      - 不改动旧 pywebview 壳 `video_workbench/web/js/pages/settings.js`（旧壳仅作开发回退，不进入 Electron 发行包），避免对旧前端单测制造无收益回归风险。
 
 ### 1.3 新增机械防回流门禁：`scripts/scan_privacy.py`（Q6 = A）
@@ -51,7 +51,7 @@
   - 新增 `scripts/scan_privacy.py`（配套单元测试 `tests/wb/test_privacy_scanner.py`），基于 `git -c core.quotepath=false ls-files -z` 扫描全仓跟踪文本文件，阻断以下模式再次回流：
     - 开发者本机用户名与内部工作区目录名；
     - 非占位符的 Windows/macOS/Linux 个人绝对路径（允许明确占位符如 `<USER_HOME>`、`C:\Users\demo`、`C:\Users\example`、`C:\Users\me`、`C:\Users\x`）；
-    - 私有中转网关与内部工具标识（`workbuddy`、`niugit`、`127.0.0.1:7897` 等，按需精确豁免合法测试夹具）；
+    - 私有中转网关与内部工具标识（内部网关名、内部工具发行串、本机代理端口等，按需精确豁免合法测试夹具）；
     - 真实密钥前缀模式（显式放行带 `mock`/`LEAKTEST`/`SENTINEL`/`TOP-SECRET`/`NESTED-SECRET`/`abcdef`/`demo`/`example` 等测试哨兵字样）。
   - 接入新 PR CI（`.github/workflows/ci.yml`）与发布 CI（`.github/workflows/build-windows.yml`），输出机器可读判定行 `PRIVACY_VIOLATIONS=0 PASS`。
 

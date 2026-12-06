@@ -1,2 +1,0 @@
-BUILT_INDEX_CSP_CONNECT_SRC_NONE_MATCHES=1
-content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; media-src 'self' wb-media:; connect-src 'none'; font-src 'self' data:"

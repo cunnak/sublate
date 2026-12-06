@@ -164,7 +164,7 @@ def _opener_for(proxy: str, url: str) -> urllib.request.OpenerDirector:
 
     Windows 上 ``urllib`` 的两半是分裂的：``getproxies()`` 认 ``HTTP_PROXY`` 环境变量，
     而 ``proxy_bypass()`` 读的是 IE/注册表设置、**不认 ``NO_PROXY``**。于是
-    「发了 ``HTTP_PROXY=127.0.0.1:7897``、又写了 ``NO_PROXY=127.0.0.1``」这种最常见的配置，
+    「发了 ``HTTP_PROXY=127.0.0.1:8080``、又写了 ``NO_PROXY=127.0.0.1``」这种最常见的配置，
     发往本机网关的请求仍会被塞进代理，最后拿回一个 Cloudflare 403 ——
     报的是「CDN 判定你是机器人」，跟真实原因（请求根本没到本机）隔着一整条链路。
 
@@ -845,7 +845,7 @@ class ChatClient:
         if out:
             return out
 
-        # 空正文不能当成功返回。推理型模型（magpie 的 auto/*、deepseek-reasoner 等）
+        # 空正文不能当成功返回。推理型模型（gateway 的 auto/*、deepseek-reasoner 等）
         # 在 max_tokens 不够时会把预算全烧在 reasoning 上，content 给 null、
         # finish_reason 是 length——上层拿到空串只会以为「模型不想说话」。
         reasoning = message.get("reasoning_content") or message.get("reasoning") or ""

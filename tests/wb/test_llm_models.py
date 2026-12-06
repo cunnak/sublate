@@ -267,7 +267,7 @@ def test_rpc_llm_models_provider_is_forwarded(service, monkeypatch):
 def test_rpc_llm_models_unknown_provider_does_not_fall_back(service, monkeypatch):
     """指名一家不存在的服务商：不许悄悄改用别家。
 
-    以前这里会退回「生效卡」，于是用户盯着「本机 magpie」这张卡，收到的却是
+    以前这里会退回「生效卡」，于是用户盯着「本机 gateway」这张卡，收到的却是
     另一家（被 CDN 拦的）网关的报错——排障方向被带偏一整条链路。
     """
     from video_workbench.config import LlmProviderConfig
@@ -291,10 +291,10 @@ def test_rpc_llm_models_unknown_provider_does_not_fall_back(service, monkeypatch
     monkeypatch.setattr(
         "video_workbench.app.service.ChatClient.from_config", staticmethod(fake_from_config)
     )
-    out = service.dispatch("llm.models", {"provider": "magpie"})
+    out = service.dispatch("llm.models", {"provider": "gateway"})
     assert out["ok"] is False
     assert out["error"]["code"] == "LLM_NOT_CONFIGURED"
-    assert "magpie" in out["error"]["message"]
+    assert "gateway" in out["error"]["message"]
     assert called == [], "指名不存在的服务商时不该发出任何请求"
 
 
@@ -460,7 +460,7 @@ def test_loopback_request_ignores_env_proxy(monkeypatch):
 
     Windows 上 urllib 的两半是分裂的：``getproxies()`` 认 ``HTTP_PROXY``，
     而 ``proxy_bypass()`` 读 IE 注册表、**不认 ``NO_PROXY``**。于是「发了
-    ``HTTP_PROXY=127.0.0.1:7897`` 又写了 ``NO_PROXY=127.0.0.1``」这种最常见的配置，
+    ``HTTP_PROXY=127.0.0.1:8080`` 又写了 ``NO_PROXY=127.0.0.1``」这种最常见的配置，
     发往本机网关的请求仍被塞进代理，拿回一个 Cloudflare 403 ——报的是
     「CDN 判定你是机器人」，跟真实原因（请求根本没到本机）隔着一整条链路。
     """
@@ -535,9 +535,9 @@ def test_unsaved_base_url_overrides_active_card(tmp_path):
     cfg.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     service = WorkbenchService(config_path=cfg)
     try:
-        client = service._llm_client_for(base_url="http://127.0.0.1:3425/v1", api_key="magpie")
-        assert client.base_url == "http://127.0.0.1:3425/v1", client.base_url
-        assert client.api_key == "magpie"
+        client = service._llm_client_for(base_url="http://127.0.0.1:8080/v1", api_key="gateway")
+        assert client.base_url == "http://127.0.0.1:8080/v1", client.base_url
+        assert client.api_key == "gateway"
         # 磁盘配置不能被这次请求改脏
         assert service.cfg.llm.providers[0].base_url == "https://api.deepseek.com/v1"
     finally:

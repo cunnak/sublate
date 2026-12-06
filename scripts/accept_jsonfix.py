@@ -22,7 +22,7 @@ from video_workbench.config import WorkbenchConfig  # noqa: E402
 from video_workbench.core.summarizer import SummaryLLM  # noqa: E402
 from video_workbench.infra.llm import ChatClient  # noqa: E402
 
-BASE = "http://127.0.0.1:3425/v1"
+BASE = "http://127.0.0.1:8080/v1"
 KEY = "magpie"
 MODEL = "qoder-cn/qfmodel"
 

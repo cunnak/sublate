@@ -268,7 +268,7 @@ def test_the_scan_domain_switch_changes_the_file_not_the_verdict(monkeypatch, tm
 # 实测列宽 23 / 140 / 600。合同里写的「62 / 506 / 600」不是这三个数：62 是上一轮
 # t66 那档**真链路** NETWORK 那一列的长度，506 是那轮的**请求体**字符数，两个都不是
 # 这一列的宽度 —— 按实测报，不为凑合同改数。端到端读数与九张图见交付表，
-# 探针 `C:/Users/b1596/AppData/Local/Temp/wb_t68/t68_accept.py`。
+# 探针 `%TEMP%/wb_t68/t68_accept.py`。
 #
 # 扫描域只取提示条那一段（`_strip_body()`），因为 summary.js 别处有合法的
 # `title:`（字段提示、发布卡跳转）与 `slice(`（markdown 渲染、序号补零），
@@ -418,7 +418,7 @@ REAL_METHODS = [
 SVC_HOME = Path(tempfile.gettempdir()) / "wb_t68_strip_fixture"
 
 #: 端点 403 的响应体那一形，逐字抄自上一轮现场探针
-#: `C:/Users/b1596/AppData/Local/Temp/wb_narrow/t66_round7.py` 的 CF_BODY。
+#: `%TEMP%/wb_narrow/t66_round7.py` 的 CF_BODY。
 _CF_BODY = (
     '{"error":{"type":"invalid_request_error","message":'
     + _UNBREAKABLE_MID
@@ -464,7 +464,7 @@ def _write_cfg(home: Path, base_url: str) -> Path:
         "llm": {
             "api_key": "sk-SENTINEL-not-a-real-key",  # allow-secret-fixture
             "base_url": base_url,
-            "model": "workbuddy/deepseek-v4.1-flash",
+            "model": "gateway/deepseek-v4.1-flash",
             "role": "renhua",
             "max_tokens": 32768,
         },

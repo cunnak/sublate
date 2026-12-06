@@ -37,7 +37,7 @@ rc==0 才算被忽略；并把「已被跟踪」这条单独钉住（`.gitignore
   （`test_the_default_config_home_lives_outside_the_repo`）。
 
 历史一句：`.gitignore` 当初只挡了 config.yaml / .bak / .tmp，没挡 sidecar。
-2026-11 接入本机 magpie、第一次跑 `cfg.save()` 时，`workbench.json` 就这么带着
+2026-11 接入本机 gateway、第一次跑 `cfg.save()` 时，`workbench.json` 就这么带着
 aihubmix 那把 51 字符的 key 出现在 `git status` 的未跟踪列表里——下一次
 `git add -A` 就进公开仓库。
 

@@ -199,7 +199,7 @@
    - `renamePreset()` 成功后同步更新 `state.draft.name = data.style.name`，再 `loadList()` 重绘下拉框。
 4. **`AGENTS.md` 硬纪律**：
    - Python 一律用 `.venv/Scripts/python.exe`；中文输出先设 `PYTHONIOENCODING=utf-8`。
-   - 跑 `pytest tests/wb` 前把 Git for Windows 放 PATH 最前（`$env:PATH="C:\Program Files\Git\cmd;$env:PATH"`），否则 `test_git_no_normalization_on_locked_paths.py` 会因 niugit 报红。
+   - 跑 `pytest tests/wb` 前把 Git for Windows 放 PATH 最前（`$env:PATH="C:\Program Files\Git\cmd;$env:PATH"`），否则 `test_git_no_normalization_on_locked_paths.py` 会因那个 git 报红。
    - 改大文件禁止「read 全文 + write 整写」，只用局部替换；每笔改动后看 `git diff --numstat`。
    - `git commit` 必须 `-m "消息"` 在前、`-- <paths>` 在后（带显式 pathspec），提交后跑 `git log --oneline -1` 核验。
    - 汇报 `ruff` 结果必须附「命令原文 + 范围 + 剩余条数」三个数。
@@ -315,10 +315,10 @@
    git commit -m "chore(release): 抬版本号 0.3.5 -> 0.3.6" -- video_workbench/__init__.py
    git log --oneline -1
    ```
-4. 建 tag 与 GitHub Release（注意本机代理 `http://127.0.0.1:7897`）：
+4. 建 tag 与 GitHub Release（注意本机代理 `http://127.0.0.1:8080`）：
    ```powershell
-   $env:HTTP_PROXY="http://127.0.0.1:7897"
-   $env:HTTPS_PROXY="http://127.0.0.1:7897"
+   $env:HTTP_PROXY="http://127.0.0.1:8080"
+   $env:HTTPS_PROXY="http://127.0.0.1:8080"
    git tag -a v0.3.6 -m "v0.3.6: 字幕样式设置页重塑"
    git push origin main --tags
    gh release create v0.3.6 --title "v0.3.6 字幕样式页重塑" --notes "..."

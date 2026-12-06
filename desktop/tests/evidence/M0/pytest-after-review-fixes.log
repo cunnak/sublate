@@ -1,6 +1,0 @@
-Command (cwd repo):
-C:\Users\b1596\Desktop\视频内容总结\.venv\Scripts\python.exe -m pytest tests/wb -q
-
-Result (full suite, after M0 review remediation):
-2440 passed, 1 skipped in 888.01s (0:14:48)
-exit code: 0

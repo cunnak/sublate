@@ -26,7 +26,7 @@ Phase 4 决定第一次公开亮相的转化率：**先做 1–2 周小规模种
 ### 3.1 公开仓工程卫生、脱敏与自动化发版流水线
 - **涉及模块**：仓库根目录、`docs/`、`.github/workflows/`、`.github/ISSUE_TEMPLATE/`。
 - **目标动作**：
-  - **隐私与内部噪音清理**：扫描全仓清理个人本机绝对路径（如 `C:\Users\b1596\...`）、私有网关/账号引用；将内部多智能体施工流水账与阶段验收文档收归或拆离公开主分支，保持公开仓库清爽专业。
+  - **隐私与内部噪音清理**：扫描全仓清理个人本机绝对路径（如 `<USER_HOME>\...`）、私有网关/账号引用；将内部多智能体施工流水账与阶段验收文档收归或拆离公开主分支，保持公开仓库清爽专业。
   - **社区治理基建**：补齐 `CONTRIBUTING.md`、`SECURITY.md`、中英文 Bug / Feature Request Issue 模板（强制附系统版本、日志脱敏说明、所选模型与错误码，降低后续排查税）。
   - **GitHub Actions CI/CD**：配置自动化工作流——PR 自动跑测试与构建校验；推送 `v*.*.*` Tag 自动构建 Windows 安装器、生成 `SHA256SUMS.txt` 并发布 GitHub Release（严格不依赖不可复现的本机手动上传）。
 
@@ -97,5 +97,5 @@ Phase 4 决定第一次公开亮相的转化率：**先做 1–2 周小规模种
 3. docs/research/2026-12-01-videoworkbench-competitors.md
 4. README-VideoWorkbench.md 与仓库根目录现状
 
-读完后严格按照 `grill` 技能（C:\Users\b1596\.gemini\config\plugins\dsh-utility-skills\skills\grill\SKILL.md）与我拍板公开仓脱敏范围、GitHub Actions 发版方案、演示素材版权与种子内测组织方式，再制定执行清单。
+读完后严格按照 `grill` 技能（<SKILLS_DIR>/grill/SKILL.md）与我拍板公开仓脱敏范围、GitHub Actions 发版方案、演示素材版权与种子内测组织方式，再制定执行清单。
 ```

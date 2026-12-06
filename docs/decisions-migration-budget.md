@@ -29,7 +29,7 @@
 | 首启搬家是否发生 | 真桌面窗口（pid 47728，`VideoWorkbench` 1360×860，pywebview 桥 `desktop.py:142`）实测发生 |
 | 搬家产物 | `~/.video-workbench/config.yaml` 4502B + `workbench.json` 4186B（12:28） |
 | 旧家是否被写 | 未写（mtime 停在夹具生成的 12:27；真实旧家 sha `d4576e6cb0432a4c` / `0afac4091c905abc` 全程未变） |
-| 搬进新家的值 | `model: workbuddy/deepseek-v4.1-flash`、`max_tokens: 4096`、`role: standard` |
+| 搬进新家的值 | `model: gateway/deepseek-v4.1-flash`、`max_tokens: 4096`、`role: standard` |
 | 4096 下真实行为 | flash 也在思考；完整链路第 3 轮 `LLM_EMPTY`（抬到 16384 后成功，97.1s / 3 轮） |
 | 密钥是否泄漏 | 哨兵 `sk-LEAKTEST-Do-Never-Show-7C11` 在日志目录 `grep -r` 0 命中 |
 | 本机真实旧家是否有脏键 | **没有**：`foreign_keys = []`、`AppConfig.load` 不抛 ⇒ 这台机不会弹搬家提示（不误报） |
@@ -43,10 +43,10 @@
 ## 证据归档
 
 - 截图：`build/accept/wb_firstlaunch_desktop_real_library.png`
-- 首启日志副本：`C:/Users/b1596/AppData/Local/Temp/lead/evidence/wb_firstlaunch.log`
+- 首启日志副本：`%TEMP%/lead/evidence/wb_firstlaunch.log`
 - 相关任务：task-22（搬家）、task-23（搬家回归锁）、task-29（一次性提示，rev4）、task-30（提示用例）
 - 记忆系统归档**未成功**：`hindsight_ingest_document` 返回
-  `POST https://api.hindsight.vectorize.io/v1/default/banks/coding-agent%3A%3A视频内容总结/memories -> 401 {"detail":"Authentication failed: API key required"}`；
+  `POST https://api.hindsight.vectorize.io/v1/default/banks/coding-agent%3A%3Aworkbench/memories -> 401 {"detail":"Authentication failed: API key required"}`；
   本会话亦无 `cg` 写入工具（`ops_discover_tools` 只选中 `ops_write_file`）。故本文件是唯一归档载体，**没有节点 id 可给**。
 
 ## 后续变更（Phase 0 · S3）

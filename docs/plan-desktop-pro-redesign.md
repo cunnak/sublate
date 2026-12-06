@@ -10,18 +10,18 @@
 ## 执行环境硬口径（开工必设）
 
 1. **Python 与 ruff 解释器**：`repo/` 下无 `.venv`，全仓库统一使用：
-   - Python：`C:\Users\b1596\Desktop\视频内容总结\.venv\Scripts\python.exe`
-   - Ruff：`C:\Users\b1596\Desktop\视频内容总结\.venv\Scripts\ruff.exe`
+   - Python：`<VENV>\Scripts\python.exe`
+   - Ruff：`<VENV>\Scripts\ruff.exe`
    - 工作目录一律为 `repo/`（确保 `import video_workbench` 命中本仓库）。
 2. **Git / 编码 / 代理环境变量**（Windows PowerShell）：
    ```powershell
    $env:PYTHONIOENCODING = "utf-8"
    $env:PATH = "C:\Program Files\Git\cmd;$env:PATH"
-   $env:HTTP_PROXY = "http://127.0.0.1:7897"
-   $env:HTTPS_PROXY = "http://127.0.0.1:7897"
+   $env:HTTP_PROXY = "http://127.0.0.1:8080"
+   $env:HTTPS_PROXY = "http://127.0.0.1:8080"
    ```
 3. **Node / Electron 工具链**：桌面端工程位于 `repo/desktop/`，使用系统 `node` / `npm`。所有 Electron/Chromium 渲染端构建**纯本地打包**，严禁运行时请求任何外部 CDN。
-4. **Windows 长路径与防误删**：本仓库工作区绝对禁止清理 `C:\Users\b1596\.dsh\`。
+4. **Windows 长路径与防误删**：本仓库工作区绝对禁止清理 `<AGENT_STATE_DIR>\`。
 
 ---
 
@@ -360,7 +360,7 @@
 ### 5.2 `ds` 启动 `M0` 前的 5 项核对动作
 
 1. 核对工作区当前 `git status -sb` 干净，新建独立施工分支（如 `feat/desktop-pro-redesign`）。
-2. 确认 Python 与 ruff 可执行路径（`C:\Users\b1596\Desktop\视频内容总结\.venv\Scripts\python.exe`）及代理环境变量就位。
+2. 确认 Python 与 ruff 可执行路径（`<VENV>\Scripts\python.exe`）及代理环境变量就位。
 3. 下载并校验 `Geist`（SIL OFL）与小米官方 `MiSans`（记录官方出处与版本至 `THIRD_PARTY_NOTICES.md`）。
 4. 按 `M0` 角色表派发 `backend-sidecar-implementer` 与 `electron-shell-implementer`，先冻结 `desktop/shared/ipc-contract.ts`。
 5. 每过一个里程碑，交 `spec-and-quality-reviewer` 审查并汇报小村确认后再 `git commit`。

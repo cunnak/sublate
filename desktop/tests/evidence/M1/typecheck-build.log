@@ -1,6 +1,0 @@
-== M1-QA rerun after token fix ==
-command: npm run typecheck
-TYPECHECK_EXIT=0
-command: npm run build
-BUILD_EXIT=0
-outputs: dist/index.html 0.65 kB; dist/assets/index-RC7wCl1c.css 19.48 kB; dist/assets/index-BLAUgBnR.js 359.04 kB; 5 woff2 fonts

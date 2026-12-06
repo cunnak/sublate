@@ -192,12 +192,12 @@ def main() -> int:
             url="https://youtu.be/dQw4w9WgXcQ",
             home=tmp / "cmd",
             cookie_file=cookie,
-            proxy="http://127.0.0.1:7897",
+            proxy="http://127.0.0.1:8080",
         )
         joined = " ".join(cmd)
         check("--cookies 透传", "--cookies" in cmd and str(cookie) in cmd)
         check("无 --cookies-from-browser", "--cookies-from-browser" not in joined)
-        check("--proxy 透传", "--proxy" in cmd and "http://127.0.0.1:7897" in joined)
+        check("--proxy 透传", "--proxy" in cmd and "http://127.0.0.1:8080" in joined)
         check("quality 归一 best", normalize_quality("best") == "1080P")
         check("quality 归一 360P", normalize_quality("360P") == "480P")
         cfg = WorkbenchConfig()

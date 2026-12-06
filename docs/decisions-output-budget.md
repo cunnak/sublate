@@ -1,7 +1,7 @@
 # 决策记录：长素材输出预算（A + C），以及不做历史重写
 
 > 归档方式说明：本会话的 Hindsight 记忆写入仍然失败——
-> `POST https://api.hindsight.vectorize.io/v1/default/banks/coding-agent%3A%3A视频内容总结/memories -> 401 {"detail":"Authentication failed: API key required"}`
+> `POST https://api.hindsight.vectorize.io/v1/default/banks/coding-agent%3A%3Aworkbench/memories -> 401 {"detail":"Authentication failed: API key required"}`
 > 所以按纪律落成本文件，**没有记忆节点 id**。修好 key 后整篇 ingest 即可。
 
 ## 一、用户拍板原话
@@ -14,19 +14,19 @@
 
 **功能名**：长素材输出预算与配置指引修正（task-50 取证 → task-52/51 落地）
 
-**生效条件**：素材走分段预读（bundle > `max_input_chars=24000`）+ 角色 `passes=3`（renhua/wengao/…）+ 端点为 magpie/workbuddy 路由（思考 token 计入 `max_tokens`，`enable_thinking` 被忽略）。
+**生效条件**：素材走分段预读（bundle > `max_input_chars=24000`）+ 角色 `passes=3`（renhua/wengao/…）+ 端点走本机中转网关（思考 token 计入 `max_tokens`，`enable_thinking` 被忽略）。
 
 **子功能**
 1. A：`bili_scribe/config.py` 的 `LlmConfig.max_tokens` 默认 `4096` → `32768`；`config.wb.example.yaml`、`config.example.yaml` 模板同步。实配三份（`~/.video-workbench/`、`~/.bili-scribe/`、仓库根 `config.yaml`）**不动**。
 2. C：WB 侧 `render_yaml` 不再继承「这段推理不吃 max_tokens」这句已被实测推翻的指引；`bili_scribe/**` 的那两处注释**保持原样**（用户只授权了默认值那一行）。
 3. B 被否决：按轮分配预算要求适配器显式写 `max_tokens`，会主动破「与 bili_scribe 逐请求一致」——那正是本项目最初的主命令。
-4. D 不成立：`workbuddy/deepseek-v4.1-flash` 在长素材 16384 下同样死；`workbuddy/glm-5.3-flash` 16384 能过但预读方差大（第 3 段回 20320 字）、总 809s。默认模型写死等于绑端点。
+4. D 不成立：`gateway/deepseek-v4.1-flash` 在长素材 16384 下同样死；`gateway/glm-5.3-flash` 16384 能过但预读方差大（第 3 段回 20320 字）、总 809s。默认模型写死等于绑端点。
 
 **执行**（实测依据，命令原文在 task-50 的板面 output 与 `Temp/wb_t50_*.json`）
 - 三轮输入字符：generate 49504 / critique 50674 / **revise 55013**；三轮都不写 `max_tokens`，严格档 `_parity_max_tokens` 原样补配置值 ⇒ **每轮预算恒等于 `cfg.llm.max_tokens`**；`_json_budget` / `MIN_JSON_TOKENS=12288` 那套阶梯一次都没参与。
 - 16384 下失败点逐字：`finish_reason=length，思考用了 16384 tokens。把 max_tokens 调大，或换一个非推理模型，再试。`
 - 32768 下：11/11 全过，revise 回 4253 字，总 541s。
-- 端点不遵守 `enable_thinking`：同一小题三发 `reasoning_tokens` = auto 110 / off(发 false) **140** / on 106 ⇒ bs 的「空正文自动关思考重试」自愈腿在 magpie 上**空转**，同 payload 下 bs 也会走到 `bili_scribe/infra/llm.py:452 raise LlmError`。**所以这不是 WB/bs 一致性破口，不开那条修复单。**
+- 端点不遵守 `enable_thinking`：同一小题三发 `reasoning_tokens` = auto 110 / off(发 false) **140** / on 106 ⇒ bs 的「空正文自动关思考重试」自愈腿在 gateway 上**空转**，同 payload 下 bs 也会走到 `bili_scribe/infra/llm.py:452 raise LlmError`。**所以这不是 WB/bs 一致性破口，不开那条修复单。**
 
 **验证方式**
 - V1 三处默认值/模板现读都是 32768，且 `bili_scribe/config.py` 除那一行外无其他改动。

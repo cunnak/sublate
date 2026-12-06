@@ -87,5 +87,5 @@ VideoWorkbench 的 v1.0.0 已经发布并收集了一批真实社区反馈，现
 3. docs/decisions-desktop-pro-redesign.md
 4. video_workbench/app/sidecar.py、video_workbench/core/clipper.py、video_workbench/core/transcriber.py
 
-另外我会同步补充 v1.0.0 发布后的真实用户反馈与 GitHub Issues 数据。请你结合这些真实信号，严格按照 `grill` 技能（C:\Users\b1596\.gemini\config\plugins\dsh-utility-skills\skills\grill\SKILL.md）帮我裁剪本阶段真正值得做的子项并拍板方案。
+另外我会同步补充 v1.0.0 发布后的真实用户反馈与 GitHub Issues 数据。请你结合这些真实信号，严格按照 `grill` 技能（<SKILLS_DIR>/grill/SKILL.md）帮我裁剪本阶段真正值得做的子项并拍板方案。
 ```

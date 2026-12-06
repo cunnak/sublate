@@ -23,7 +23,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import * as path from "node:path";
 import * as fs from "node:fs";
 
-// 必须用 fileURLToPath：仓库路径里有全角括号（videoworkbench（dsh）），
+// 必须用 fileURLToPath：仓库路径里有全角括号（videoworkbench），
 // 手工解码 import.meta.url 的 pathname 会把 %EF%BC%88 留在字符串里 ⇒ 路径不存在。
 const here = path.dirname(fileURLToPath(import.meta.url));
 const desktop = path.resolve(here, "..", "..");

@@ -206,7 +206,7 @@ def test_redact_obj_walks_nested_config() -> None:
         "llm": {
             "api_key": "sk-live-1234567890",
             "model": "deepseek-chat",
-            "proxy": "http://127.0.0.1:7897",
+            "proxy": "http://127.0.0.1:8080",
         },
         "download": {"cookies_from": "bili_scribe"},
         "list": [{"token": "abc123456"}],

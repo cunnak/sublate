@@ -349,10 +349,8 @@ scripts/                # 验收脚本、截图、矩阵、色值检查（check_
 docs/                   # 用户手册、验收记录、截图
 ```
 
-### 本机网关（magpie）
+### 环回服务商
 
-设置页「模型」分区底部有「接入本机 magpie」：一键建卡并拉模型清单
-（`base_url=http://127.0.0.1:3425/v1`、`api_key=magpie`、`id=magpie`）。
 环回地址的服务商 id 统一是 `local`（不是 sha1），所以 `llm.tasks.*` 里可以写 `local/auto/hy4-preview`。
 
 模型 id 自带斜杠是允许的（`auto/hy4-preview`、`Qwen/Qwen3-VL-Plus`）：

@@ -90,7 +90,7 @@ D3 后端联合终验（36/36 在线全链 + 14:34 第三轮匿名代理实时�
 
 ## 6. D5｜全仓工程门禁（宿主机无沙箱终验全绿）
 
-> 数据源：DSH `qa-d` 初检（`build/accept/phase1_s4/d-gate-report.json`）+ 宿主机 AGY 无沙箱全量复跑（2026-12-05 14:33–14:36）。下表 `python` / `ruff` 指本机虚拟环境 `<USER_HOME>\Desktop\视频内容总结\.venv\Scripts\python.exe` / `ruff.exe`，命令均在仓库根执行。
+> 数据源：DSH `qa-d` 初检（`build/accept/phase1_s4/d-gate-report.json`）+ 宿主机 AGY 无沙箱全量复跑（2026-12-05 14:33–14:36）。下表 `python` / `ruff` 指本机虚拟环境 `<USER_HOME>\Desktop\<VENV_DIR>\.venv\Scripts\python.exe` / `ruff.exe`，命令均在仓库根执行。
 
 | # | 门禁项 | 命令（仓库根执行） | 宿主机实测读数 | 判定 |
 |---|---|---|---|---|
