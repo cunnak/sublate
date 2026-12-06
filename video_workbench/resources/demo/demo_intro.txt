@@ -1,0 +1,18 @@
+VideoWorkbench 内置示例素材 · demo_intro.mp4
+
+来源：本仓库自行生成，不含任何第三方素材，可随程序自由分发（与程序同许可）。
+
+画面：本仓库用 Pillow 绘制的 5 张 1280x720 纯色卡片（深色底 + 白色标题与要点），
+      没有任何外部图片、图标或字体子集；文字用系统自带的微软雅黑渲染，
+      不打包字体文件。
+语音：Windows SAPI5 系统语音「Microsoft Huihui Desktop」（zh-CN）合成，
+      文本为本仓库自写的一句流程介绍，不含他人文字作品。
+编码：FFmpeg（libx264 / yuv420p + AAC 96k 单声道），时长约 18 秒。
+
+用途：首次启动向导的「导入 → 转录 → 总结 → 导出」闭环演示。
+      它可以被用户随意删除，程序不依赖它运行。
+
+重新生成的办法（脚本不进仓库，只在 build/ 里一次性使用）：
+  1) PowerShell + System.Speech 合成 44.1kHz 单声道 WAV；
+  2) Pillow 画 5 张卡片；
+  3) ffmpeg concat 卡片 + WAV 编码成 H.264/AAC。

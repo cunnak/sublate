@@ -422,3 +422,81 @@ def test_ffmpeg_path_expands_env_dir(tmp_path, monkeypatch):
     exe.write_bytes(b"")
     cfg = FakeCfg(ffmpeg_dir="%WB_TEST_FFMPEG_ROOT%/bin")
     assert onboard.ffmpeg_path(cfg) == str(exe)
+
+
+# ============================================================ runtime（窗口外壳）
+#
+# 上面那 20 条守的是 runtime 不传（pywebview 老行为）。下面五条守的是新增的
+# runtime 分支：Electron 壳自带 Chromium，WebView2 那一项不能算阻塞，否则干净
+# 机器上向导会指着一个用不上的运行库把用户拦在门外。
+
+
+def _step_of(report, step_id):
+    return {step["id"]: step for step in report["steps"]}[step_id]
+
+
+def test_electron_runtime_does_not_block_on_a_missing_webview2(clean_env, monkeypatch):
+    """Electron 壳 + 没装 WebView2：那一项 skipped、不阻塞、ready 仍为真。
+
+    这是这条分支存在的全部理由。状态取 "skipped" 而不是 "ok"——没检测到就是
+    没检测到，别把「不需要」写成「已就绪」。
+    """
+    monkeypatch.setattr(onboard, "webview2_version", lambda: "")
+    report = onboard.report(
+        cfg=FakeCfg(api_key="sk-x"),
+        gateway=FakeGateway(logged_in=True, who="小村"),
+        runtime="electron",
+    )
+    step = _step_of(report, "webview2")
+    assert step["status"] in {"ok", "skipped"}
+    assert step["status"] == "skipped"
+    assert step["action"] is None
+    assert "webview2" not in report["blocking"]
+    assert "webview2" not in report["missing"]
+    assert report["ready"] is True
+    # 六步一个不少，顺序也不动
+    assert _ids(report) == ["webview2", "ffmpeg", "model", "cuda", "bili", "llm"]
+
+
+def test_electron_runtime_says_so_even_when_webview2_is_installed(clean_env):
+    """装没装 WebView2 都不影响 Electron 那一步的状态，detail 里顺带报本机版本。"""
+    report = onboard.report(
+        cfg=FakeCfg(api_key="sk-x"),
+        gateway=FakeGateway(logged_in=True),
+        runtime="electron",
+    )
+    step = _step_of(report, "webview2")
+    assert step["status"] == "skipped"
+    assert "120.0.2210.144" in step["detail"]
+    assert "webview2" not in report["blocking"]
+
+
+def test_empty_runtime_keeps_the_old_blocking_behaviour(clean_env, monkeypatch):
+    """runtime="" 是回归锁：与新增分支之前逐字等价——缺 WebView2 必须 blocking。"""
+    monkeypatch.setattr(onboard, "webview2_version", lambda: "")
+    report = onboard.report(cfg=FakeCfg(api_key="sk-x"), gateway=FakeGateway())
+    step = _step_of(report, "webview2")
+    assert step["status"] == "missing"
+    assert step["action"] is not None
+    assert "webview2" in report["missing"]
+    assert "webview2" in report["blocking"]
+    assert report["ready"] is False
+
+
+def test_pywebview_runtime_is_the_same_as_no_runtime(clean_env):
+    """显式传 "pywebview"（以及大小写/空白变体）必须与不传等价。"""
+    cfg = FakeCfg(api_key="sk-x")
+    base = onboard.report(cfg=cfg, gateway=FakeGateway())
+    for variant in ("pywebview", "PyWebView", "  pywebview  "):
+        other = onboard.report(cfg=cfg, gateway=FakeGateway(), runtime=variant)
+        assert other["steps"] == base["steps"], variant
+        assert other["blocking"] == base["blocking"], variant
+        assert other["ready"] == base["ready"], variant
+
+
+def test_report_carries_the_ffmpeg_source_and_the_step_agrees(clean_env):
+    """ffmpeg_source 四档枚举，且顶层与 steps[ffmpeg].source 同源。"""
+    report = onboard.report(cfg=FakeCfg(api_key="sk-x"), gateway=FakeGateway())
+    assert "ffmpeg_source" in report
+    assert report["ffmpeg_source"] in {"configured", "bundled", "path", "missing"}
+    assert _step_of(report, "ffmpeg")["source"] == report["ffmpeg_source"]

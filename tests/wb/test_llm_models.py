@@ -208,12 +208,20 @@ def test_rpc_llm_models_returns_list(service, monkeypatch):
     assert out["data"]["provider"] == "默认服务商"
 
 
-def test_rpc_llm_models_auth_error_is_llm_error(service, monkeypatch):
+def test_rpc_llm_models_auth_error_keeps_its_code(service, monkeypatch):
+    """401 必须原样透出 ``LLM_AUTH``，不许折成 ``LLM_ERROR``。
+
+    这条以前断的是 ``== "LLM_ERROR"``，钉的是「所有 LLM 失败在 IPC 上长得一样」。
+    首启向导的「测试连接」要按 401/404/超时/代理分别给话（``onboard.llm.err401`` 等五个键），
+    而 ``ChatError.code`` 早就是分好的（``_error_for`` 产出 LLM_AUTH/LLM_BAD_REQUEST/
+    LLM_TIMEOUT/NETWORK），只是 ``_llm_code`` 的 keep 集合把四个码又揉回了一句 ——
+    渲染层于是只能靠匹配中文措辞来猜，换个字就断。放开 keep 之后这条改成断真码。
+    """
     stub = StubModelsClient(error=ChatError("LLM_AUTH", "大模型鉴权失败", "bad key", 401))
     monkeypatch.setattr(service, "_llm_client", lambda task="": stub)
     out = service.dispatch("llm.models", {})
     assert out["ok"] is False
-    assert out["error"]["code"] == "LLM_ERROR"
+    assert out["error"]["code"] == "LLM_AUTH"
     assert "鉴权" in out["error"]["message"]
 
 

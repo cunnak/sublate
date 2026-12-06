@@ -19,15 +19,18 @@ import { useEffect, useState } from "react";
 
 import CleanFeed from "./CleanFeed";
 import Showcase from "./Showcase";
+import { OnboardPage } from "./pages/OnboardPage";
 import { RouteAbout } from "./pages/RouteAbout";
 import { SettingsPage } from "./pages/settings/SettingsPage";
 import { TitleBar } from "./components/TitleBar";
 import { t } from "./i18n";
 import { PopoutHost } from "./panels/PopoutHost";
+import { callRawRpc, hasDesktopBridge } from "./system/rpc";
+import { asRecord } from "./pages/business-shared";
 import { ActiveProjectProvider } from "./workspace/active-project";
 import { WorkbenchShell } from "./workspace/WorkbenchShell";
 
-export type AppRoute = "workbench" | "showcase" | "clean-feed" | "popout" | "settings" | "about";
+export type AppRoute = "workbench" | "showcase" | "clean-feed" | "popout" | "settings" | "about" | "onboard";
 
 export function readRoute(): AppRoute {
   const raw = window.location.hash.replace(/^#\/?/, "");
@@ -37,6 +40,7 @@ export function readRoute(): AppRoute {
   if (path === "popout") return "popout";
   if (path === "settings") return "settings";
   if (path === "about") return "about";
+  if (path === "onboard") return "onboard";
   return "workbench";
 }
 
@@ -51,6 +55,30 @@ export default function App() {
 
   useEffect(() => {
     document.documentElement.dataset.route = route;
+  }, [route]);
+
+  /**
+   * 首启自动进向导。
+   *
+   * 只在工作台路由上判断：陈列页（#/showcase）、纯净副窗、Popout 都是显式入口，
+   * 把人拽去向导等于把它们弄坏；smoke 的壳探针也是走 #/showcase 与裸 index.html。
+   * first_run 由后端给（app.onboard 的附加键，读 cfg.ui.onboarded 的反面），
+   * 走完或跳过向导都会把它写成 false，所以这里不需要另存标记。
+   */
+  useEffect(() => {
+    if (route !== "workbench" || !hasDesktopBridge()) return;
+    let cancelled = false;
+    void callRawRpc("app.onboard", { runtime: "electron" })
+      .then((raw) => {
+        if (cancelled) return;
+        if (asRecord(raw).first_run === true) window.location.hash = "#/onboard";
+      })
+      .catch(() => {
+        /* 体检读不到就不打扰，用户还能从设置页手动打开向导 */
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [route]);
 
   if (route === "clean-feed") {
@@ -89,6 +117,17 @@ export default function App() {
         <TitleBar context={t("about.title")} />
         <div className="app-shell__content">
           <RouteAbout />
+        </div>
+      </div>
+    );
+  }
+
+  if (route === "onboard") {
+    return (
+      <div className="app-shell">
+        <TitleBar context={t("onboard.wizard.title")} />
+        <div className="app-shell__content">
+          <OnboardPage />
         </div>
       </div>
     );

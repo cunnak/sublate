@@ -1037,6 +1037,10 @@
 .settings__head { display: flex; align-items: baseline; justify-content: space-between; gap: var(--gap-2); }
 .settings__title { margin: 0; font-size: var(--text-lg); font-weight: var(--weight-semibold); }
 .settings__saved { color: var(--ok); font-size: var(--text-xs); }
+/* 模型 Tab：服务商工具与语音模型管理两块共用组件之间的间距。
+   两块组件各自带 max-width: 720px，这里只负责纵向节奏，不再套一层卡片边框。 */
+.settings__stack { display: flex; flex-direction: column; gap: var(--gap-4); min-width: 0; }
+.settings__section { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 
 .styles__cards { display: flex; flex-direction: column; gap: var(--gap-2); max-width: 720px; }
 .styles__card--stack { align-items: flex-start; flex-direction: column; gap: var(--gap-2); }

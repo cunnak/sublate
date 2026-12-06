@@ -16,11 +16,13 @@
 from __future__ import annotations
 
 import json
+import os
 import threading
 import time
 import urllib.error
 import urllib.request
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable, Iterable, Mapping, Protocol
 from urllib.parse import urlsplit
 
@@ -97,6 +99,64 @@ def _is_local_url(url: str) -> bool:
         if a == 169 and b == 254:
             return True
     return False
+
+
+_LOOPBACK_HOSTS = {"localhost", "::1", "[::1]"}
+
+#: 探针只放行这两个 scheme。不是洁癖：``urllib.request`` 默认装配的 handler 里
+#: 就有 ``FileHandler``（``file://``）、``FTPHandler``（``ftp://``）、
+#: ``DataHandler``（``data:``），它们的 hostname 一样可以是 ``localhost`` /
+#: ``127.0.0.1``。只判 hostname 等于把 ``file://localhost/C:/Windows/win.ini``
+#: 放行 —— 探针当场变成一条读本地文件的通道，而它走 IPC 不走 fetch，
+#: 渲染层的 ``connect-src`` 管不到。
+_ALLOWED_PROBE_SCHEMES = frozenset({"http", "https"})
+
+
+def _is_loopback_url(url: str) -> bool:
+    """判断目标是不是**回环**地址（``localhost`` / ``127.0.0.0/8`` / ``::1``）。
+
+    为什么不能直接用 :func:`_is_local_url` —— 两个函数长得像，服务的是两件事，
+    **合并任何一边都会破另一边的真实用例**：
+
+    * :func:`_is_local_url` 回答的是「这个请求该不该走代理」，所以它必须把
+      10/8、172.16–31、192.168/16、169.254/16、``.local`` 都算进来：用户的内网
+      网关与 mDNS 主机就是这些地址，把它们塞进代理是实打实的故障（详见
+      :func:`_opener_for` 的说明）。它**故意**宽。
+    * 本函数回答的是「允不允许发这个请求」，服务的是 ``llm.local.probe`` 这道闸。
+      那里放行任何非回环地址都是 SSRF：``169.254.169.254`` 是云元数据端点，
+      ``192.168.x`` 是用户内网里的其它设备。渲染层的 CSP 挡不住这条 ——
+      它走 IPC 不走 fetch。所以这里**只认回环**，故意窄。
+
+    **scheme 也必须白名单**，不是只看 hostname：``urllib.request`` 默认就带
+    ``FileHandler`` / ``FTPHandler`` / ``DataHandler``，``file://localhost/C:/Windows/win.ini``
+    的 hostname 命中的就是回环。只判 hostname 会让这道闸从「探测本机模型服务」
+    退化成「读本机任意文件」—— 而它走 IPC 不走 fetch，渲染层的 CSP 管不到。
+    所以 ``scheme`` 只认 http / https，见 :data:`_ALLOWED_PROBE_SCHEMES`。
+
+    IPv4 四段要逐段落在 0..255：只判 ``isdigit()`` 时 ``127.999.0.1`` 的
+    ``int(parts[0]) == 127`` 照样成立，等于把闸开在一条根本不存在的地址上。
+
+    空串、非法 URL、缺 hostname 一律 False（不认识的输入不放行、也不抛）；
+    调用方要区分「空」与「非法」就自己先判空，:func:`_probe_one` 正是这么做的。
+    """
+    try:
+        parsed = urlsplit(url)
+        scheme = (parsed.scheme or "").strip().lower()
+        host = (parsed.hostname or "").strip().lower()
+    except ValueError:
+        return False
+    if scheme not in _ALLOWED_PROBE_SCHEMES:
+        return False
+    if not host:
+        return False
+    if host in _LOOPBACK_HOSTS:
+        return True
+    parts = host.split(".")
+    if len(parts) != 4 or not all(p.isdigit() for p in parts):
+        return False
+    if not all(0 <= int(p) <= 255 for p in parts):
+        return False
+    return int(parts[0]) == 127
 
 
 def _opener_for(proxy: str, url: str) -> urllib.request.OpenerDirector:
@@ -181,6 +241,169 @@ def normalize_models(payload: Any) -> list[dict[str, str]]:
         seen.add(mid)
         out.append({"id": mid, "owned_by": owner})
     return out
+
+
+# ------------------------------------------------------------ 本机模型探测（零 key）
+
+
+#: 本机两个常见「零配置」大模型服务的固定探测点。
+#:
+#: api_url 与 base_url **故意分开**：Ollama 的模型列表在 /api/tags，而它对外提供
+#: OpenAI 兼容接口的前缀是 /v1 —— 写成一个值必然有一条是错的。base_url 是前端拿去
+#: 直接建卡的地址，所以它必须是「能用 chat/completions 的那个」。
+LOCAL_PROBE_TARGETS: tuple[dict[str, str], ...] = (
+    {
+        "name": "Ollama",
+        "api_url": "http://127.0.0.1:11434/api/tags",
+        "base_url": "http://127.0.0.1:11434/v1",
+        "env": "WB_OLLAMA_PROBE_URL",
+    },
+    {
+        "name": "LM Studio",
+        "api_url": "http://127.0.0.1:1234/v1/models",
+        "base_url": "http://127.0.0.1:1234/v1",
+        "env": "WB_LMSTUDIO_PROBE_URL",
+    },
+)
+
+#: 单目标超时上限（秒）。本机回环「连不上」就是服务没开，等再久也不会自己变好；
+#: 而这一步挡在首次启动向导最前面，用户盯着一片空白等 1.6 秒会以为程序卡死。
+#:
+#: 取 0.6 而不是 0.8：urllib 的 timeout 只管 socket 层，实测「连一个没人监听的端口」
+#: 从进 getter 到抛出来还要多花 60ms 左右（本机实测 860ms / timeout=0.8）。留出这段
+#: 余量，才能保证「单目标实测 <= 0.8s」这条读数是真成立的。
+LOCAL_PROBE_TIMEOUT = 0.6
+
+
+def _blank_probe(target: Mapping[str, str]) -> dict[str, Any]:
+    """探测结果的**完整骨架**。字段一个都不许少：前端就是照这份直接建卡的。"""
+    return {
+        "name": str(target.get("name") or ""),
+        "base_url": str(target.get("base_url") or ""),
+        "protocol": "openai",
+        "available": False,
+        "reachable": False,
+        "latency_ms": 0,
+        "models": [],
+        "error": "",
+    }
+
+
+def _probe_reason(exc: BaseException) -> str:
+    """把探测失败翻成一句能直接显示给用户的话。
+
+    socket.timeout 在 3.10+ 就是 TimeoutError 的别名，所以这里不额外 import socket。
+    """
+    if isinstance(exc, TimeoutError):
+        return "连接超时，服务可能没有启动"
+    if isinstance(exc, urllib.error.URLError):
+        return f"连不上：{getattr(exc, 'reason', '') or exc}"
+    return f"探测失败：{type(exc).__name__}: {exc}"
+
+
+def _probe_one(
+    target: Mapping[str, str],
+    url: str,
+    *,
+    getter: Getter,
+    timeout: float = LOCAL_PROBE_TIMEOUT,
+) -> dict[str, Any]:
+    """探一个本机服务。**永不抛异常** —— 探不到就只是「这条产品线不存在」。
+
+    注入地址（形参或环境变量）同样要过 :func:`_is_loopback_url`：放行非回环地址等于
+    给向导装了一根能往外打的探针（SSRF），而这条路径的用户价值只有「本机那两个端口
+    开着没有」。这里**故意不用** :func:`_is_local_url` —— 它把 169.254.169.254
+    （云元数据）、192.168.x（用户内网设备）都算「本机」，那是给代理绕过的判据，
+    不是给「允不允许发请求」的判据。理由写在 :func:`_is_loopback_url` 的 docstring 里。
+    """
+    started = time.monotonic()
+    out = _blank_probe(target)
+    url = str(url or "").strip()
+
+    def _fail(message: str) -> dict[str, Any]:
+        out["latency_ms"] = int((time.monotonic() - started) * 1000)
+        out["error"] = message
+        return out
+
+    if not url:
+        return _fail("探测地址为空")
+    if not _is_loopback_url(url):
+        return _fail(f"只允许探测本机回环地址（127.0.0.1 / localhost），已拒绝：{url}")
+
+    try:
+        status, text = getter(url, {"Accept": "application/json"}, timeout)
+    except Exception as exc:  # noqa: BLE001 —— 连不上/超时/系统错误都只是「没开」
+        return _fail(_probe_reason(exc))
+
+    out["latency_ms"] = int((time.monotonic() - started) * 1000)
+    out["reachable"] = True
+    if not (200 <= status < 300):
+        out["error"] = f"HTTP {status}"
+        return out
+    try:
+        payload = json.loads(text or "null")
+    except ValueError:
+        out["error"] = "返回的不是 JSON"
+        return out
+    # normalize_models 归一出来的是 id / owned_by；建卡要的是 id / label，
+    # 这里只换键名不重算 —— 归一口径只有那一份。
+    models = [
+        {"id": str(item["id"]), "label": str(item["id"])}
+        for item in normalize_models(payload)
+        if item.get("id")
+    ]
+    out["models"] = models
+    out["available"] = bool(models)
+    if not models:
+        out["error"] = "服务在跑，但没有已下载的模型"
+    return out
+
+
+def probe_local_models(
+    ollama_url: str = "",
+    lmstudio_url: str = "",
+    *,
+    proxy: str = "",
+    timeout: float = LOCAL_PROBE_TIMEOUT,
+) -> dict[str, Any]:
+    """并发探本机 Ollama 与 LM Studio，**永不抛异常**。
+
+    地址优先级：显式形参 -> 环境变量 WB_OLLAMA_PROBE_URL / WB_LMSTUDIO_PROBE_URL ->
+    上面的固定值。后两级是给测试与 E2E 注入本地 mock 服务用的（真起一个 http server
+    比 mock 掉 getter 更能证明「这条链路真的会发请求」）。
+
+    为什么要并发：串行两个 0.8 秒上限加起来 1.6 秒，而这是首次启动向导最前面那一步。
+    并发之后总耗时约等于最慢的那一个。
+
+    返回 {"probed": [...], "count": N}，其中 count 是 **available 为真的目标数**
+    （「找到几套能用的本机模型」），不是 len(probed) —— 后者恒等于 2，没有信息量。
+    """
+    overrides = (ollama_url, lmstudio_url)
+    getter = _urllib_get(proxy)
+
+    urls: list[str] = []
+    for index, target in enumerate(LOCAL_PROBE_TARGETS):
+        injected = overrides[index] if index < len(overrides) else ""
+        text = str(injected or "").strip()
+        if not text:
+            text = str(os.environ.get(target["env"]) or "").strip()
+        urls.append(text or str(target["api_url"]))
+
+    probed: list[dict[str, Any]] = [_blank_probe(target) for target in LOCAL_PROBE_TARGETS]
+    with ThreadPoolExecutor(max_workers=len(LOCAL_PROBE_TARGETS)) as pool:
+        futures = [
+            (pool.submit(_probe_one, target, url, getter=getter, timeout=timeout), index)
+            for index, (target, url) in enumerate(zip(LOCAL_PROBE_TARGETS, urls))
+        ]
+        for future, index in futures:
+            try:
+                probed[index] = future.result()
+            except Exception as exc:  # noqa: BLE001 —— _probe_one 不该抛，这里只兜极端情况
+                blank = _blank_probe(LOCAL_PROBE_TARGETS[index])
+                blank["error"] = f"探测异常：{type(exc).__name__}: {exc}"
+                probed[index] = blank
+
+    return {"probed": probed, "count": sum(1 for item in probed if item.get("available"))}
 
 
 class _SupportsChat(Protocol):  # pragma: no cover - 仅用于类型说明

@@ -3,7 +3,7 @@
 覆盖四件事：
 
 1. 4 字节大端长度头的帧编解码（含 64 KiB 大帧与 32 MiB 超限拒绝）；
-2. 既有 146 条 RPC 一条不少，且核心方法仍在白名单里；
+2. 既有 150 条 RPC 一条不少，且核心方法仍在白名单里；
 3. 真子进程 + 真 Named Pipe 的 app.info 往返、ping/pong、app.shutdown 退出码 0；
 4. EventBus 的推送真的变成 evt 帧（app.skin.set 触发 app.skin）；
 5. 客户端空闲不发请求时，后台 EventBus 推送仍能在 200ms 内到达（overlapped 回归）。
@@ -120,13 +120,13 @@ def test_existing_rpc_table_is_not_reduced(service) -> None:
         for line in baseline_path.read_text(encoding="utf-8").splitlines()
         if line.strip() and not line.startswith("#")
     }
-    assert len(baseline) == 148, f"基线名单应为 148 条，实际 {len(baseline)} 条"
+    assert len(baseline) == 150, f"基线名单应为 150 条，实际 {len(baseline)} 条"
     names = set(service.router.names())
     missing = sorted(baseline - names)
     added = sorted(names - baseline)
     assert not missing, f"既有 RPC 被删：{missing}"
     assert not added, f"出现未登记的新 RPC：{added}"
-    assert len(names) == 148, f"RPC 总数应为 148，实际 {len(names)}"
+    assert len(names) == 150, f"RPC 总数应为 150，实际 {len(names)}"
 
 
 def test_main_dispatches_sidecar_before_opening_a_window(monkeypatch, tmp_path) -> None:

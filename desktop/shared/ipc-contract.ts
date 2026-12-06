@@ -362,6 +362,88 @@ export interface NleChannelInfo {
   };
 }
 
+/** 向导单步上的可点动作（Phase 2 S2 增量；与 `core/onboard.py` 的 `_step` 同源）。 */
+export interface OnboardStepAction {
+  kind: "url" | "rpc" | "route" | "note";
+  label: string;
+  url?: string;
+  method?: string;
+  params?: JsonObject;
+  route?: string;
+}
+
+/**
+ * 首次启动向导的一步。
+ *
+ * `status` 比三态多一个 `skipped`：Electron 壳自带 Chromium，WebView2 那一步
+ * 既不 ok 也不 missing——没检测到就是没检测到，别把「不需要」写成「已就绪」。
+ */
+export interface OnboardStep {
+  id: string;
+  title: string;
+  status: "ok" | "todo" | "missing" | "skipped";
+  detail: string;
+  hint: string;
+  action: OnboardStepAction | null;
+  secondary_action: OnboardStepAction | null;
+  /** 只有 ffmpeg 那一步有：用的是哪一份。 */
+  source?: "configured" | "bundled" | "path" | "missing";
+}
+
+/**
+ * `app.onboard` 的载荷（Phase 2 S2 增量；既有键一个没动，新键都是附加）。
+ *
+ * **边界**：这份形状是**后端 RPC 的返回值**，不是 `core.onboard.report()` 的返回值。
+ * `first_run` 由 `app/service.py` 的 `app_onboard` 在拿到 `core.onboard.report(...)`
+ * 之后再补（`not cfg.ui.onboarded`）——核心层不知道「用户看过向导没有」，它只体检。
+ * 所以 `core.onboard.report()` 返回的是**本接口去掉 `first_run`** 的形状；直接把它当
+ * `OnboardReport` 用会缺一个必填键，渲染层读 `report.first_run` 会拿到 `undefined`。
+ * 要拿完整载荷只能走 RPC（`rpc("app.onboard")`）。
+ */
+export interface OnboardReport {
+  steps: OnboardStep[];
+  ok_count: number;
+  total: number;
+  ready: boolean;
+  blocking: string[];
+  missing: string[];
+  done: boolean;
+  command_line: string;
+  first_run: boolean;
+  ffmpeg_source: "configured" | "bundled" | "path" | "missing";
+  model_mirror: string;
+  demo_available: boolean;
+  demo_path: string;
+  platform: string;
+}
+
+/** 本机模型服务里的一条模型（零 key 探测）。 */
+export interface LlmProbeModel {
+  id: string;
+  label: string;
+}
+
+/** 一家本机模型服务的探测结果（Ollama / LM Studio 同形）。 */
+export interface LlmProbeService {
+  name: string;
+  base_url: string;
+  protocol: "openai";
+  available: boolean;
+  reachable: boolean;
+  latency_ms: number;
+  models: LlmProbeModel[];
+  error: string;
+}
+
+/** 内置示例素材的导入结果；素材不在时报 `skipped_reason`，不抛。 */
+export interface DemoImportResult {
+  project_id: string;
+  name: string;
+  path: string;
+  imported: number;
+  skipped_reason: string;
+}
+
 /* --------------------------------------------------------------- RPC table */
 
 /** M0 methods actually implemented by the Python sidecar. */
@@ -842,6 +924,28 @@ export interface WbRpcMethodMap {
   "app.settings.put": { params: { values?: JsonObject }; result: JsonObject };
   "app.skin.set": { params: { skin: string }; result: JsonObject };
   "app.diagnostics": { params: { path?: string; log_lines?: number }; result: JsonObject };
+  /**
+   * Phase 2 S2：首次启动向导的体检载荷（纯只读：不改配置、不下载、不发请求）。
+   *
+   * `runtime` 由窗口外壳传：`"electron"` 时 WebView2 那一步取 `skipped`
+   * 且不算阻塞（Electron 自带 Chromium）；`""` 与 `"pywebview"` 逐字节等价于
+   * 老行为。判定只有一份，在 `core/onboard.py` 的 `report`。
+   */
+  "app.onboard": {
+    params?: { runtime?: "" | "pywebview" | "electron" };
+    result: OnboardReport;
+  };
+  /** 记下「看过了」；跳过一次也算看过，否则每次启动都弹窗。 */
+  "app.onboard.done": {
+    params?: { skipped?: boolean };
+    result: { onboarded: true; skipped: boolean };
+  };
+  /**
+   * 把内置示例素材导入素材库，返回那个项目的 id（首次启动向导用）。
+   *
+   * 素材不在就报 `skipped_reason`、**不抛**：示例素材是加分项不是可用前提。
+   */
+  "app.demo.import": { params: undefined; result: DemoImportResult };
   /** Phase 0：从旧目录只读导入（第 147 条 RPC；D2.2 1A：参数/结果精确形状）。 */
   "app.legacy_import.run": {
     params: { include_credential?: boolean };
@@ -852,6 +956,17 @@ export interface WbRpcMethodMap {
     };
   };
   "llm.models": { params: undefined; result: JsonObject };
+  /**
+   * Phase 2 S2：零 key 探测本机模型服务（Ollama / LM Studio 并发问一遍）。
+   *
+   * 渲染层不许直连 127.0.0.1（CSP `connect-src 'none'`），探测只能走这条。
+   * 不抛：连不上是本机常态，报 `reachable=false` + `error`。
+   * 注入的地址同样过回环校验，不是任意地址的 SSRF 跳板。
+   */
+  "llm.local.probe": {
+    params?: { ollama_url?: string; lmstudio_url?: string };
+    result: { probed: LlmProbeService[]; count: number };
+  };
   "llm.test": { params: undefined; result: JsonObject };
   /**
    * D17.3：`fs.pick` 已由 Electron 主进程接管（`dialog.showOpenDialog`）。

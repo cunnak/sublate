@@ -121,7 +121,12 @@ from video_workbench.infra.files import (
     reserve_output_pair,
     unique_path,
 )
-from video_workbench.infra.llm import ChatClient, ChatError, thinking_warning
+from video_workbench.infra.llm import (
+    ChatClient,
+    ChatError,
+    probe_local_models,
+    thinking_warning,
+)
 from video_workbench.infra.notecache import NoteCache
 from video_workbench.infra.subtitle_cache import SubtitleCache
 from video_workbench.infra.repo import Repo, RepoClosed, new_id
@@ -1002,9 +1007,25 @@ def _llm_code(exc: Exception) -> str:
 
     只折成 ``LLM_ERROR`` 会把「还没配」「被网关拦」「只出了思考」三种完全不同的
     处置方式揉成一句「模型调用失败」。未登记的码仍回落 ``LLM_ERROR``。
+
+    ``infra/llm.py`` 的 ``_error_for`` 早就按 HTTP 状态分好类了 —— 401 是
+    ``LLM_AUTH``、400/404/422 是 ``LLM_BAD_REQUEST``、超时是 ``LLM_TIMEOUT``、
+    连不上是 ``NETWORK``，这四个码在 ``app/errors.py`` 里都已在册且各有中文标签。
+    不放进 keep 等于把已经分好的类在出口处又揉回一句：界面拿不到码，就只能对
+    「key 填错了」和「模型名写错了」显示同一行字，用户没有任何下一步可走。
+    ``LLM_RATE_LIMIT`` / ``LLM_UPSTREAM`` / ``LLM_FAILED`` 等仍留在外面，
+    它们对用户的可行动性还没定，别顺手一起放开。
     """
     code = str(getattr(exc, "code", "") or "")
-    keep = {"LLM_NOT_CONFIGURED", "LLM_FORBIDDEN", "LLM_EMPTY"}
+    keep = {
+        "LLM_NOT_CONFIGURED",
+        "LLM_FORBIDDEN",
+        "LLM_EMPTY",
+        "LLM_AUTH",
+        "LLM_BAD_REQUEST",
+        "LLM_TIMEOUT",
+        "NETWORK",
+    }
     if code in keep and code in ERROR_CODES:
         return code
     return "LLM_ERROR"
@@ -1508,11 +1529,13 @@ class WorkbenchService:
         r.add("publish.regenerate", self.publish_regenerate, PublishRegenerateParams)
         r.add("llm.test", self.llm_test)
         r.add("llm.models", self.llm_models)
+        r.add("llm.local.probe", self.llm_local_probe)
         r.add("fs.reveal", self.fs_reveal, RevealParams)
         r.add("app.open_url", self.open_url, OpenUrlParams)
         r.add("app.diagnostics", self.app_diagnostics, DiagnosticsParams)
         r.add("app.onboard", self.app_onboard)
         r.add("app.onboard.done", self.app_onboard_done, OnboardDoneParams)
+        r.add("app.demo.import", self.app_demo_import)
         # 搬家一次性提示（task-29）：读 = 有没有该说的，dismiss = 说过了。
         # 注册写在这里，不动 app/rpc.py（那是 bili 的注册表）。
         r.add("app.migration_notice", self.app_migration_notice)
@@ -2068,6 +2091,7 @@ class WorkbenchService:
         _reject_dotted(values)
         restarted = self.cfg.apply(values)
         saved = self.cfg.save()
+        self._reload_ffmpeg_if_needed(values)
         # 先落盘再通知：通知里带着新皮肤，界面会立刻重绘；
         # 如果落盘失败，前面已经 raise，界面不会显示成"已保存"。
         self.events.emit_now(
@@ -2079,6 +2103,25 @@ class WorkbenchService:
         else:
             self.events.toast("设置已保存", "success")
         return {"settings": self.cfg.settings_view(), "saved": saved, "restart": restarted}
+
+    def _reload_ffmpeg_if_needed(self, values: dict[str, Any]) -> bool:
+        """改过 FFmpeg 目录就重建 ``self._ffmpeg``，并把两处编码器缓存清空。
+
+        为什么必须在保存后立刻做：``self._ffmpeg`` 是装配时按当时的
+        ``cfg.ffmpeg_dir`` 造好的，编码器探测结果（``_active_encoder`` /
+        ``_software_encoder``）也一起缓存在实例上。用户在设置页把目录指到另一份
+        FFmpeg 之后，若不重建，界面会一直显示「重开程序后生效」，而实际上
+        抽帧/合成会继续用旧那份二进制——那是两个不同版本的 FFmpeg 在跑同一份任务。
+
+        返回是否真的重建了（测试要能拿到布尔读数，不必去猜内部状态）。
+        """
+        storage = values.get("storage") if isinstance(values, dict) else None
+        if not isinstance(storage, dict) or "ffmpeg_dir" not in storage:
+            return False
+        self._ffmpeg = FFmpeg(prefer_dir=self.cfg.ffmpeg_dir)
+        self._active_encoder = ""
+        self._software_encoder = ""
+        return True
 
     def desktop_prefs_get(self) -> dict[str, Any]:
         """返回完整的桌面壳偏好对象（workbench.json -> desktop）。"""
@@ -3845,8 +3888,11 @@ class WorkbenchService:
         **不需要模型名**——用户点它的时候正是还不知道有哪些模型，所以这里
         只校验地址 + 密钥，不借 ``require()``。
 
-        ``LLM_NOT_CONFIGURED`` 原样透出（界面要显示「这家还没填地址/密钥」），
-        其余一律折成 ``LLM_ERROR`` + 原始文案（401 说密钥、网络说连不上）。
+        码由 ``_llm_code`` 决定：``LLM_NOT_CONFIGURED`` 原样透出（界面要显示
+        「这家还没填地址/密钥」），``LLM_AUTH`` / ``LLM_BAD_REQUEST`` /
+        ``LLM_TIMEOUT`` / ``NETWORK`` 这几个已经分类好的也原样透出，好让界面按
+        类型给不同的下一步（换密钥 / 改地址 / 等会儿再试），而不是一律「模型调用失败」。
+        其余折成 ``LLM_ERROR`` + 原始文案。文案本身不丢：401 说密钥、网络说连不上。
         """
         client = self._llm_client_for(provider, base_url, api_key)
         who = str(getattr(client, "provider_name", "") or "")
@@ -3860,6 +3906,26 @@ class WorkbenchService:
             "models": models,
             "count": len(models),
         }
+
+    def llm_local_probe(self, ollama_url: str = "", lmstudio_url: str = "") -> dict[str, Any]:
+        """本机模型探测：Ollama 与 LM Studio 同时问一遍（零 key）。
+
+        界面上的用法是首次启动向导 / 设置页里那张「本机模型」卡片：用户没填任何
+        地址密钥，程序自己去看这两家有没有在跑。语义与网络细节全在
+        ``infra.llm.probe_local_models``（并发、超时、回环校验都在那边，这里只做
+        编排）——两处各写一遍探测就是两套真相。
+
+        ``ollama_url`` / ``lmstudio_url`` 是给测试注入的假端点；不传就走默认
+        回环地址或 ``WB_OLLAMA_PROBE_URL`` / ``WB_LMSTUDIO_PROBE_URL``。
+        **注入值同样要过回环校验**：否则这个口就成了任意地址的 SSRF 跳板。
+
+        不抛：连不上是本机常态（用户根本没装），报 ``reachable=false`` + ``error``。
+        """
+        return probe_local_models(
+            ollama_url=str(ollama_url or ""),
+            lmstudio_url=str(lmstudio_url or ""),
+            proxy=str(self.cfg.download.proxy or ""),
+        )
 
     def _pending_optimize_summary(
         self, project_id: str, segments: list[dict[str, Any]]
@@ -10603,15 +10669,19 @@ class WorkbenchService:
 
     # ------------------------------------------------------ 首次启动向导
 
-    def app_onboard(self) -> dict[str, Any]:
+    def app_onboard(self, runtime: str = "") -> dict[str, Any]:
         """五件事体检 + 是不是第一次来。
 
         纯只读：不改配置、不下载、不发请求（登录态读的是本地 key 文件）。
+
+        ``runtime`` 由窗口外壳传（``"electron"`` / ``""``）。Electron 壳自带浏览器
+        内核，WebView2 那项不算阻塞——透传给 ``onboard_core.report``，判定只有一份。
         """
         report = onboard_core.report(
             cfg=self.cfg,
             gateway=self._gateway,
             command_line=Path(getattr(__import__("sys"), "executable", "")).name or "python",
+            runtime=str(runtime or ""),
         )
         report["first_run"] = not bool(self.cfg.ui.onboarded)
         return report
@@ -10621,6 +10691,72 @@ class WorkbenchService:
         self.cfg.apply({"ui": {"onboarded": True}})
         self.cfg.save()
         return {"onboarded": True, "skipped": bool(skipped)}
+
+    def app_demo_import(self) -> dict[str, Any]:
+        """把内置示例素材导入素材库，返回那个项目的 id（首次启动向导用）。
+
+        为什么要有它：干净机器上「导入 → 转录 → 总结 → 导出」这条闭环没有输入，
+        用户第一步就得自己找一个视频。这一段 15–20 秒带中文语音的短片让向导能在
+        三分钟里把闭环走完一次。
+
+        **不另写导入器**：拷一份到 ``media_root/demo/`` 之后原路交给
+        ``core.importer.import_videos``（与 ``import.local`` 同一个 owner）。库记录里
+        记的必须是用户自己那棵树下的那份——安装目录里的原件会被卸载/升级带走。
+
+        素材不在就报 ``skipped_reason``，**不抛**：示例素材是加分项，不是可用前提，
+        不能因为打包漏了一个文件就让向导整页报错。
+        """
+        asset = onboard_core.demo_path()
+        payload: dict[str, Any] = {
+            "project_id": "",
+            "name": "",
+            "path": str(asset),
+            "imported": 0,
+            "skipped_reason": "",
+        }
+        try:
+            present = asset.is_file() and asset.stat().st_size > 0
+        except OSError:
+            present = False
+        if not present:
+            payload["skipped_reason"] = f"内置示例素材不在：{asset}"
+            return payload
+        stage = Path(str(self.cfg.media_root)) / "demo"
+        target = stage / asset.name
+        try:
+            stage.mkdir(parents=True, exist_ok=True)
+            if not target.is_file() or target.stat().st_size != asset.stat().st_size:
+                shutil.copy2(asset, target)
+        except OSError as exc:
+            payload["skipped_reason"] = f"示例素材拷贝失败：{exc}"
+            return payload
+        try:
+            out = import_videos(
+                [str(target)],
+                media_root=self.cfg.media_root,
+                repo=self.repo,
+                prober=self._probe,
+                thumbs=self._thumb,
+                make_thumbs=True,
+                recursive=False,
+            )
+        except WBError as exc:
+            payload["skipped_reason"] = exc.message
+            return payload
+        imported = out.get("imported") or []
+        skipped = out.get("skipped") or []
+        failed = out.get("failed") or []
+        row = (imported or skipped or failed or [{}])[0]
+        path = str(row.get("path") or target)
+        payload["project_id"] = str(row.get("project_id") or "")
+        payload["path"] = path
+        payload["name"] = Path(path).stem
+        payload["imported"] = len(imported)
+        if not imported:
+            payload["skipped_reason"] = str(
+                row.get("reason") or row.get("message") or "没有导入任何文件"
+            )
+        return payload
 
     def app_migration_notice(self) -> dict[str, Any]:
         """搬家提示已随旧配置层退场：保留 RPC 只为旧前端兼容，恒返回空态。"""
