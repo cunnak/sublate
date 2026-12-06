@@ -13,12 +13,19 @@ missing）一旦被写乱，表现不是报错而是"界面上看起来正常、
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 
 import pytest
 
 from video_workbench.infra import ffmpeg as ffmpeg_mod
-from video_workbench.infra.ffmpeg import BUNDLED_FFMPEG_ENV, FFmpeg, find_binary, resolve_binary
+from video_workbench.infra.ffmpeg import (
+    BUNDLED_FFMPEG_ENV,
+    FFmpeg,
+    bundled_ffmpeg_dir,
+    find_binary,
+    resolve_binary,
+)
 
 
 def _exe_name(name: str) -> str:
@@ -298,3 +305,127 @@ def test_the_name_match_ignores_case_and_the_windows_exe_suffix(tmp_path: Path) 
 
     assert source == "configured"
     assert Path(found or "") == upper
+
+
+# ------------------------------------------------ 4. 冻结态内置 FFmpeg 自动发现
+
+
+def _fake_frozen_layout(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    binaries: tuple[str, ...] = ("ffmpeg", "ffprobe"),
+) -> Path:
+    """造出打包目录形状：`resources/sidecar/VideoWorkbenchSidecar.exe` + `resources/ffmpeg/bin`。
+
+    `bundled_ffmpeg_dir()` 里那条腿算的是 `Path(sys.executable).resolve().parents[1]`，
+    也就是 exe 的上两级（`sidecar` → `resources`）。所以夹具必须先造出真的 exe 路径层级，
+    再把 `sys.executable` 指过去——否则 `parents[1]` 会落在临时目录的更上层，
+    用例就变成在测"另一个目录里没有 ffmpeg"，恒绿恒红都看不出来。
+    """
+    exe = tmp_path / "resources" / "sidecar" / "VideoWorkbenchSidecar.exe"
+    exe.parent.mkdir(parents=True, exist_ok=True)
+    exe.write_bytes(b"fake-sidecar")
+    bundled = tmp_path / "resources" / "ffmpeg" / "bin"
+    for name in binaries:
+        _make_binary(bundled, name)
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "executable", str(exe))
+    return bundled
+
+
+def test_frozen_mode_finds_the_bundled_binaries_next_to_the_sidecar_exe(
+    tmp_path: Path, clean_lookup: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """冻结态、没人注入环境变量时，内置那一份必须被自动发现。
+
+    这条腿存在的理由：`VideoWorkbenchSidecar.exe --mcp` 会被 MCP 客户端**脱离 Electron
+    直接拉起**，那种启动方式没有任何人注入 `WB_BUNDLED_FFMPEG_DIR`。少了它，干净机器上
+    （PATH 里没有 ffmpeg）解析结果是 `missing`，而内置那一份明明就躺在 exe 旁边。
+
+    断言走真函数：`bundled_ffmpeg_dir()` 与 `resolve_binary()` 都直接调用，
+    不替换其中任何一个——否则就是自己证明自己。
+    """
+    bundled = _fake_frozen_layout(tmp_path, monkeypatch)
+
+    assert Path(bundled_ffmpeg_dir() or "").resolve() == bundled.resolve()
+
+    found, source = resolve_binary("ffmpeg")
+
+    assert source == "bundled"
+    assert Path(found or "").resolve() == (bundled / _exe_name("ffmpeg")).resolve()
+
+
+def test_frozen_mode_requires_both_binaries_before_calling_a_directory_bundled(
+    tmp_path: Path, clean_lookup: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """只有 `ffmpeg.exe`、没有 `ffprobe.exe` 的目录不算内置目录。
+
+    "两个 exe 都在"是刻意的严格判据：只有一半的目录多半是用户手放的残缺件，认了它会让
+    `probe()` 在下一步才炸，报错点离成因很远。这里同时断"不认"与"继续往下走"：
+    只断 `is None` 的话，把整条 frozen 腿删掉也能过。
+    """
+    _fake_frozen_layout(tmp_path, monkeypatch, binaries=("ffmpeg",))
+    monkeypatch.setattr(ffmpeg_mod.shutil, "which", lambda _name: "C:/from-path/ffmpeg.exe")
+
+    assert bundled_ffmpeg_dir() is None
+
+    found, source = resolve_binary("ffmpeg")
+
+    assert source == "path"
+    assert found == "C:/from-path/ffmpeg.exe"
+
+
+def test_the_frozen_lookup_stays_off_when_the_process_is_not_frozen(
+    tmp_path: Path, clean_lookup: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """开发态不许去 exe 旁边找：`sys.executable` 是 python.exe，上一级什么也没有。
+
+    夹具里**两个 exe 都造齐了**，只把 `sys.frozen` 翻成 False——这样红的成因只可能是
+    "没看 frozen 标志"，不是"文件不存在"。
+    """
+    _fake_frozen_layout(tmp_path, monkeypatch)
+    monkeypatch.setattr(sys, "frozen", False, raising=False)
+
+    assert bundled_ffmpeg_dir() is None
+    assert resolve_binary("ffmpeg") == (None, "missing")
+
+
+def test_the_injected_directory_wins_over_the_frozen_autodiscovery(
+    tmp_path: Path, clean_lookup: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`WB_BUNDLED_FFMPEG_DIR` 非空时必须压过自动探测，且**原样**返回（含去空白）。
+
+    优先级搞反的现场是"我明确指了目录却没用上"，而且只在打包态出现、开发态复现不了。
+    这里让注入目录与冻结态自动发现的目录**内容不同**（注入那份的 ffmpeg 是个哨兵文件），
+    这样"用了哪一份"在读数上分得开——两边都造同名文件的话，谁赢都看不出。
+    """
+    _fake_frozen_layout(tmp_path, monkeypatch)
+    injected = tmp_path / "injected"
+    sentinel = _make_binary(injected, "ffmpeg")
+    monkeypatch.setenv(BUNDLED_FFMPEG_ENV, "  " + str(injected) + "  ")
+
+    assert bundled_ffmpeg_dir() == str(injected)
+
+    found, source = resolve_binary("ffmpeg")
+
+    assert source == "bundled"
+    assert Path(found or "") == sentinel
+
+
+def test_the_configured_directory_still_outranks_the_frozen_autodiscovery(
+    tmp_path: Path, clean_lookup: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`storage.ffmpeg_dir` 的优先级不因这条新腿而变：配置 > 内置。
+
+    用户显式配了目录却拿到内置那份，是比"找不到"更难查的故障——界面显示正常，
+    跑起来用的是另一个版本。
+    """
+    _fake_frozen_layout(tmp_path, monkeypatch)
+    configured = tmp_path / "configured"
+    expected = _make_binary(configured, "ffmpeg")
+
+    found, source = resolve_binary("ffmpeg", str(configured))
+
+    assert source == "configured"
+    assert Path(found or "") == expected

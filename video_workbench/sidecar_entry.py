@@ -16,12 +16,14 @@ webview，`excludes=["webview"]` 就只剩一句空话：打包当场报
 | `--asr-worker <spec>` | ASR 子进程 | `core/transcriber.py` 的 `_worker_command()`（冻结态拼 `[sys.executable, "--asr-worker", spec]`） |
 | `--ytdlp <args…>` | 内置 yt-dlp 子进程 | `core/downloader.py` 的 `find_ytdlp()`（冻结态返回 `"<exe> --ytdlp"`） |
 | `--sidecar-pipe <PIPE> [--config PATH]` | Named Pipe JSON-RPC 服务端 | Electron 主进程 `desktop/electron/main.ts` |
+| `--mcp [--config PATH]` | MCP stdio JSON-RPC 服务端（双向 fd 0/1/2） | 任意 MCP 客户端 / `videoworkbench-mcp.cmd` |
 | `--check [--config PATH]` | 无窗口健康检查，输出含 `"ok": true` 的 JSON | `scripts/build_desktop_release.py` / CI |
 | `--roles [--config PATH]` | 离线打印角色名单与真源，落 `wb-roles.json` | 同上 |
 
 ## 三条必须守住的口径
 
-1. **`_bind_stdio()` 只给管道型子入口**（`--asr-worker` / `--ytdlp`）。它们的 stdout
+1. **`_bind_stdio()` 只给单向管道型子入口**（`--asr-worker` / `--ytdlp`），
+   **`_bind_mcp_stdio()` 给 `--mcp`**。前两者的 stdout
    是父进程逐行读的协议通道；一旦被 `_ensure_streams()` 接进 `video-workbench.log`，
    父进程的管道永远收不到进度行，现场表现是「下载结束但没找到产物」。
 2. **`_ensure_streams()` 只兜底其余入口**，且**不碰 `--sidecar-pipe`**：那条链路的
@@ -125,6 +127,45 @@ def _bind_stdio() -> None:
             )
         except OSError:
             stream = open(os.devnull, "w", encoding="utf-8")
+        setattr(sys, name, stream)
+
+
+def _bind_mcp_stdio() -> None:
+    """把 fd 0/1/2 三条腿都接到真句柄上，给 `--mcp` 用。
+
+    与 `_bind_stdio()` 的差别只有一处，但那一处是决定性的：**stdin 也要绑**。
+    MCP 的 `stdio` 传输是双向的，服务端要从 fd 0 读 JSON-RPC 行；`_bind_stdio()` 只管
+    写出去的那两个 fd，它治的是「父进程收不到进度行」，不管「服务端读不到请求」。
+
+    三个具体理由：
+
+    1. **冻结态 `console=False` 下 `sys.stdin` 是 `None`**。`sys.stdin.readline()` 当场
+       `AttributeError`，而 MCP 客户端只会看到「连上了但不回话」，排查方向全错。
+    2. **`closefd=False` 不能省**：`TextIOWrapper` 默认会在被 GC 时关掉底层 fd。服务端
+       退出那一刻关掉 fd 0，在某些启动器下会让父进程的写端收到一个假的 `EPIPE`。
+    3. **stdout 必须只跑 JSON 行**。所以这里给 fd 1 的编码/错误策略与 fd 2 一致，但
+       绝不把任何日志接进 stdout——`logging` 的 StreamHandler 默认就指 stdout，
+       `mcp_server` 侧必须显式给 `sys.stderr`，这条绑定只保证「有地方可写」。
+
+    `errors="replace"` 而不是 `"strict"`：非 UTF-8 字节宁可变成替换符让这一行 JSON
+    解析失败（客户端会报 -32700），也不要在读线程里抛 `UnicodeDecodeError` 把整个
+    服务端带走。
+    """
+    import io
+
+    for name, fd, mode in (("stdin", 0, "r"), ("stdout", 1, "w"), ("stderr", 2, "w")):
+        try:
+            stream = io.TextIOWrapper(
+                io.FileIO(fd, mode, closefd=False),
+                encoding="utf-8",
+                errors="replace",
+                line_buffering=True,
+            )
+        except OSError:
+            # fd 不可用（被父进程关掉）：stdin 给一个立刻 EOF 的空流，
+            # 让 `mcp_server` 走「stdin EOF → 优雅退出」那条正常回收路径，
+            # 而不是在 `sys.stdin is None` 上抛异常。
+            stream = open(os.devnull, mode, encoding="utf-8")
         setattr(sys, name, stream)
 
 
@@ -309,6 +350,24 @@ def _run_ytdlp(argv: list[str]) -> int:
     return int(ytdlp_main(argv) or 0)
 
 
+def _run_mcp(argv: list[str]) -> int:
+    """`--mcp [--config PATH]`：MCP stdio 服务端入口。
+
+    **延迟 import** 有两个理由，缺一不可：
+
+    1. 零依赖约束：`mcp_server` 是纯 stdlib 实现，但它会 import 服务层，
+       而 `--ytdlp` / `--asr-worker` 这两条热路径不该为它付任何启动成本。
+    2. 本文件是「零 webview / 零 bili_scribe.desktop」的入口壳，import 面越小越好；
+       `tests/wb/test_sidecar_entry.py` 的 AST 锁会把任何新增的顶层 import 摊开看。
+
+    `argv` 是**原样透传**（含 `--config`）：`argparse` 不在这里解析，因为 MCP 的
+    参数集合归 `mcp_server.main` 自己拥有——两边各解析一次，迟早出现「一边认、一边不认」。
+    """
+    from video_workbench import mcp_server
+
+    return int(mcp_server.main(argv) or 0)
+
+
 # ============================================================ 派发
 
 
@@ -329,6 +388,12 @@ def main(argv: list[str] | None = None) -> int:
     if raw and raw[0] == "--ytdlp":
         _bind_stdio()
         return _run_ytdlp(raw[1:])
+    # `--mcp` 与上面两条同族：**双向** stdio 协议入口，必须早于 `_ensure_streams()`
+    # （它会把 stdout 接进日志文件，JSON-RPC 应答就再也出不去）与 `argparse`
+    # （它不认识 `--mcp`，会直接 `SystemExit(2)`）。
+    if raw and raw[0] == "--mcp":
+        _bind_mcp_stdio()
+        return _run_mcp(raw[1:])
 
     # 剩下三种都不吃管道：`--check` / `--roles` 要 stdout，`--sidecar-pipe` 的输出
     # 语义属于 Named Pipe，一律不接管（接管只会制造第二个真相）。

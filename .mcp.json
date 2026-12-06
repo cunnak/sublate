@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "videoworkbench": {
+      "command": "python",
+      "args": ["-m", "video_workbench.mcp_server"],
+      "env": {
+        "PYTHONIOENCODING": "utf-8",
+        "PYTHONUNBUFFERED": "1"
+      }
+    }
+  }
+}

@@ -153,10 +153,14 @@ def calls(monkeypatch):
         "check": [],
         "roles": [],
         "pipe": [],
+        "mcp_bind": [],
+        "mcp": [],
     }
     monkeypatch.setattr(sidecar_entry, "_hide_console_children", lambda: seen["hide"].append(True))
     monkeypatch.setattr(sidecar_entry, "_bind_stdio", lambda: seen["bind"].append(True))
     monkeypatch.setattr(sidecar_entry, "_ensure_streams", lambda: seen["ensure"].append(True))
+    monkeypatch.setattr(sidecar_entry, "_bind_mcp_stdio", lambda: seen["mcp_bind"].append(True))
+    monkeypatch.setattr(sidecar_entry, "_run_mcp", lambda argv: (seen["mcp"].append(argv), 0)[1])
     monkeypatch.setattr(
         sidecar_entry, "_run_asr_worker", lambda argv: (seen["asr"].append(argv), 0)[1]
     )
@@ -221,6 +225,48 @@ def test_sidecar_pipe_takes_neither_stream_path(calls):
     assert calls["pipe"] == [("wb-rpc-1234-deadbeef", "C:/c.json")]
     assert calls["bind"] == [], "抢占 stdout 只会在排障时制造第二个真相"
     assert calls["ensure"] == [], "同上：日志接管同样会制造第二个真相"
+
+
+def test_mcp_binds_both_directions_and_keeps_its_own_argparse(calls):
+    """`--mcp` 必须早于 `_ensure_streams()`，且**两个方向**都要绑。
+
+    这条与上面三条是同一族，但它的失效现场最难查：把 stdout 接进日志文件之后，
+    JSON-RPC 应答一条都出不去，客户端看到的是「连上了、不发话、也不报错」；
+    而让 argparse 先解析的现场是 `unrecognized arguments: --mcp` 直接 rc=2 ——
+    两种都不会有任何产品日志，只能靠这条用例分辨。
+
+    断言 `mcp_bind`（不是 `bind`）是刻意的：`_bind_stdio()` 只绑写出的两个 fd，
+    少了 stdin 那条腿，服务端就从 fd 0 读不到任何请求。两者互换是静默的。
+    """
+    rc = sidecar_entry.main(["--mcp", "--config", "C:/tmp/workbench.json"])
+    assert rc == 0
+    assert calls["mcp_bind"] == [True], "MCP 的 stdio 是双向的，只绑写端等于读不到请求"
+    assert calls["mcp"] == [["--config", "C:/tmp/workbench.json"]], "argv 必须原样透传"
+    assert calls["ensure"] == [], "把 stdout 接进日志文件，JSON-RPC 应答就再也出不去"
+    assert calls["bind"] == [], "_bind_stdio() 不绑 stdin，不能拿它顶替"
+    assert calls["pipe"] == [] and calls["check"] == [] and calls["roles"] == []
+
+
+def test_mcp_without_config_still_dispatches(calls):
+    """`--config` 是可选的：配置由 `mcp_server` 自己按默认路径找。
+
+    这条防的是「把 --config 写成必需参数」——那样每个 MCP 客户端都得先知道
+    配置文件在哪，而默认路径本来就是产品自己的知识。
+    """
+    rc = sidecar_entry.main(["--mcp"])
+    assert rc == 0
+    assert calls["mcp"] == [[]]
+    assert calls["mcp_bind"] == [True]
+
+
+def test_the_mcp_dispatch_returns_whatever_the_server_returned(calls, monkeypatch):
+    """退出码必须**透传**，不能一律归一成 0。
+
+    现场：`mcp_server.main()` 因为参数错返回 2，而入口把它抹成 0 —— 客户端看到
+    「正常退出」，把一次启动失败当成「服务端主动下线」，于是自动重连、再失败，循环。
+    """
+    monkeypatch.setattr(sidecar_entry, "_run_mcp", lambda argv: 3)
+    assert sidecar_entry.main(["--mcp"]) == 3
 
 
 def test_no_arguments_prints_help_and_exits_two(calls, capsys):
