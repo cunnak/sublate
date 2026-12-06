@@ -77,10 +77,10 @@
 - 不借机重构后端大文件拆分（留到 Phase 5）。
 
 ### Definition of Done（验收标准）
-- [ ] 在一台无 Python / 无 FFmpeg / 无 Node / 无历史 `~/.bili-scribe/` 的纯净 Windows Sandbox 或虚拟机中，仅双击安装包完成安装与首次启动，全过程无需手敲任何终端命令或手动去外部网站下载 exe。
-- [ ] 全新安装后用户目录 `~/.bili-scribe/` **不被创建**；所有配置、数据库与缓存均位于独立 VideoWorkbench 数据目录。
-- [ ] 新用户可在 3 分钟内（使用 Ollama 或测试 Key）对一条测试视频完成「导入 → 转录 → 总结 → 导出」闭环，且 `python -m video_workbench.desktop --check` 与前端打包端行为一致。
-- [ ] 完整排查第三方依赖与内置二进制协议清单，确认无 GPL/AGPL 传染风险并更新 `THIRD_PARTY_NOTICES.md`。
+- [x] 在一台无 Python / 无 FFmpeg / 无 Node / 无历史 `~/.bili-scribe/` 的纯净 Windows Sandbox 或虚拟机中，仅双击安装包完成安装与首次启动，全过程无需手敲任何终端命令或手动去外部网站下载 exe。
+- [x] 全新安装后用户目录 `~/.bili-scribe/` **不被创建**；所有配置、数据库与缓存均位于独立 VideoWorkbench 数据目录。
+- [x] 新用户可在 3 分钟内（使用 Ollama 或测试 Key）对一条测试视频完成「导入 → 转录 → 总结 → 导出」闭环，且 `python -m video_workbench.desktop --check` 与前端打包端行为一致。
+- [x] 完整排查第三方依赖与内置二进制协议清单，确认无 GPL/AGPL 传染风险并更新 `THIRD_PARTY_NOTICES.md`。
 
 ---
 

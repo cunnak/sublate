@@ -1,0 +1,204 @@
+# -*- mode: python ; coding: utf-8 -*-
+"""专用零 GPL Sidecar 的打包定义（S3，PyInstaller one-folder）。
+
+## 与根目录 `video_workbench.spec` 的三处有意差异
+
+| | `video_workbench.spec`（旧的 pywebview 桌面版） | 本文件（S3 专用 Sidecar） |
+|---|---|---|
+| 入口 | `video_workbench/desktop.py`（顶层 `import webview`） | `video_workbench/sidecar_entry.py`（零 webview） |
+| 网页资源 | 打 `video_workbench/web`（本地 `file://` 加载） | **不打**：界面由 Electron 壳提供，Python 侧只跑 RPC |
+| 产物名 | `VideoWorkbench` | `VideoWorkbenchSidecar` |
+
+## 为什么必须换入口
+
+`desktop.py` 顶层 `import webview` 与 `from bili_scribe.desktop import …`。S3 的
+Sidecar 要排除 webview / pythonnet / clr_loader / WebView2Loader（Electron 自带
+Chromium，再背一份 WebView2 没有意义，而且那是零 GPL 面之外的东西）。入口若仍是
+`desktop.py`，`excludes` 就只剩一句空话——打包当场 `ModuleNotFoundError`。
+
+## 为什么 `web` 不打
+
+Electron 壳从 `desktop/src` 出界面，Python 侧没有任何地方读 `video_workbench/web`
+（那条路只属于 pywebview 版）。打进去等于白背几 MB，还会让人误以为 Sidecar 能单独
+当桌面程序跑。
+
+## 第二道硬过滤为什么必要
+
+`excludes` 只作用于「Python 模块」，拦不住 PyInstaller 的隐式 hook 与
+`collect_all()` 从 `.libs/` 里拖进来的二进制：CUDA 运行库（cublas/cudnn/…）由
+`models_root/cuda` 外部供给，绝不随包分发（否则 +500~700 MB）；`av`（PyAV 自带
+libx264/libx265，那是 GPL 侧的编解码器）与 `pythonnet`/`WebView2Loader` 同理。
+所以对 `a.binaries` 与 `a.datas` 各扫一遍文件名。
+
+构建：`scripts/build_desktop_release.py`（本文件不自己跑，也不该被手工调用）
+"""
+
+import os
+from pathlib import Path
+
+from PyInstaller.utils.hooks import collect_all, collect_submodules
+
+ROOT = Path(SPECPATH).resolve()  # noqa: F821  (PyInstaller 注入)
+PKG = ROOT / "video_workbench"
+ENTRY = PKG / "sidecar_entry.py"
+
+# ---------------------------------------------------------------- 数据文件
+# 只带 `resources`：提示词真源（6 份字节锁 txt + 10 份 md）、演示素材、图标、
+# 清单文件、导出模板。**不带 `web`** —— 见上面第三段。
+datas = [
+    (str(PKG / "resources"), "video_workbench/resources"),
+]
+
+binaries = []
+hiddenimports = [
+    # `--sidecar-pipe` 的入口是运行时才 import 的，静态分析看不到
+    "video_workbench.app.sidecar",
+    # `--check` 走 service，`--roles` 走 roles_payload：两条都在函数体内 import
+    "video_workbench.app.service",
+    "video_workbench.config",
+    # `--asr-worker` 同理
+    "video_workbench.workers.asr_worker",
+]
+
+# ASR 子进程与下载子进程要用的重依赖：装了就收，没装就别拦着构建（会打一条警告）
+_WANT = (
+    "faster_whisper",
+    "ctranslate2",
+    "onnxruntime",
+    "cv2",
+    "huggingface_hub",
+    "yt_dlp",
+)
+for _name in _WANT:
+    try:
+        __import__(_name)
+    except Exception:  # pragma: no cover - 打包机可能没装
+        print(f"[spec-sidecar] 跳过缺失依赖：{_name}")
+        continue
+    try:
+        _d, _b, _h = collect_all(_name)
+        datas += _d
+        binaries += _b
+        hiddenimports += _h
+    except Exception as _exc:  # pragma: no cover
+        print(f"[spec-sidecar] collect_all({_name}) 失败：{_exc}")
+        hiddenimports += collect_submodules(_name)
+
+# ---------------------------------------------------------------- 分析
+a = Analysis(  # noqa: F821
+    [str(ENTRY)],
+    pathex=[str(ROOT)],
+    binaries=binaries,
+    datas=datas,
+    hiddenimports=hiddenimports,
+    hookspath=[],
+    hooksconfig={},
+    runtime_hooks=[],
+    # `excludes` 只作用于 Python 模块，二进制另见下面的第二道过滤。
+    # 逐个点名而不是靠 `nvidia.*` 通配：`webview` 与 `pythonnet` 是**零 GPL 面的
+    # 硬要求**，名字被拼错或改名时必须当场看得见，不能被一条通配悄悄吞掉。
+    excludes=[
+        # 零 GPL / 零 .NET 面
+        "webview",
+        "pythonnet",
+        "clr_loader",
+        # 自带 libx264/libx265 的 GPL 侧编解码器（本程序不调 PyAV）
+        "av",
+        # 打包环境里不需要的东西
+        "pytest",
+        "tests",
+        "tkinter",
+        "matplotlib",
+        "IPython",
+        "notebook",
+        # CUDA 运行库由 models_root/cuda 外部供给
+        "nvidia",
+        "nvidia.cublas",
+        "nvidia.cudnn",
+    ],
+    noarchive=False,
+)
+
+# ---------------------------------------------------------------- 第二道硬过滤
+# 匹配用**子串**而不是前缀：CUDA 的 DLL 既有 `cublas64_12.dll` 也有
+# `nvidia/cublas/bin/cublas64_12.dll`，PyAV 的编解码器叫 `libx264-…-win64.dll`，
+# pythonnet 的宿主叫 `Python.Runtime.dll` —— 前缀匹配会漏掉后两种。
+_BANNED_SUBSTRINGS = (
+    # CUDA 运行库（+500~700 MB，且版本由用户机器决定）
+    "cublas",
+    "cudnn",
+    "cudart",
+    "nvrtc",
+    "cufft",
+    "cusparse",
+    "cusolver",
+    "curand",
+    "nvjitlink",
+    # GPL 侧编解码器（xvid 也是 GPL：libxvidcore）
+    "libx264",
+    "libx265",
+    "libxvid",
+    # 零 GPL / 零 .NET 面
+    "webview",
+    "pythonnet",
+    "clr_loader",
+    "python.runtime",
+    "webview2loader",
+    # PyAV 本体
+    os.sep + "av" + os.sep,
+    "av.libs",
+)
+
+
+def _banned(label: str) -> bool:
+    """这个条目是不是该被剔掉（label 是 `(dest, src, typecode)` 里的 `dest`）。
+
+    **LGPL 一律放行**：LGPL 与 GPL 是合法分界，BtbN 那份 ffmpeg 就是 LGPL 的。
+    这里的名字过滤只服务「别把 GPL 侧与 CUDA 背进包」，不该顺手把 LGPL 也切掉。
+    """
+    low = str(label).replace("/", os.sep).lower()
+    if "lgpl" in low:
+        return False
+    return any(needle in low for needle in _BANNED_SUBSTRINGS)
+
+
+def _filter(entries, what: str):
+    kept = []
+    for entry in entries:
+        label = entry[0]
+        if _banned(label):
+            print(f"[spec-sidecar] 剔除 {what}：{label}")
+            continue
+        kept.append(entry)
+    return kept
+
+
+a.binaries = _filter(a.binaries, "binary")  # noqa: F821
+a.datas = _filter(a.datas, "data")  # noqa: F821
+
+pyz = PYZ(a.pure)  # noqa: F821
+
+exe = EXE(  # noqa: F821
+    pyz,
+    a.scripts,
+    [],
+    exclude_binaries=True,
+    name="VideoWorkbenchSidecar",
+    debug=False,
+    bootloader_ignore_signals=False,
+    strip=False,
+    upx=False,
+    # Sidecar 由 Electron 主进程以子进程方式拉起，必须无控制台（否则每次启动
+    # 闪一个黑窗）；诊断信息进 `--check` 的 JSON 与 exe 旁的日志。
+    console=False,
+    icon=str(PKG / "resources" / "icon.ico"),
+    manifest=str(PKG / "resources" / "VideoWorkbench.manifest"),
+)
+coll = COLLECT(  # noqa: F821
+    exe,
+    a.binaries,
+    a.datas,
+    strip=False,
+    upx=False,
+    name="VideoWorkbenchSidecar",
+)

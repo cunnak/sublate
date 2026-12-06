@@ -4,9 +4,16 @@ dist-electron/
 release/
 # PyInstaller sidecar payload (build artifact assembled from dist/VideoWorkbench)
 sidecar/
+# LGPL FFmpeg 二进制（由 scripts/build_desktop_release.py 同步进来）
+ffmpeg/
 .smoke/
 *.tsbuildinfo
 npm-debug.log*
 # M4 纯函数自检的临时打包产物（scripts/verify-pure-logic.mjs）
 .m4-out/
 .m4-logic-entry.ts
+# 仓库根 .gitignore 有一条 build/，会把 desktop/build/**（installer.nsh、
+# strip-smoke-runner.cjs）一起吞掉，导致新写的护栏文件在 git status 里看不见。
+# 这里显式取反，只放开 desktop/build/。
+!build/
+!build/**

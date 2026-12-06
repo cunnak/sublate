@@ -380,12 +380,17 @@ class Resolver:
     """解析入口。持有网关，所以同一实例内的缓存能跨调用生效。"""
 
     def __init__(
-        self, gateway: BiliGateway, youtube_client: youtube_mod.YouTubeClient | None = None
+        self,
+        gateway: BiliGateway,
+        youtube_client: youtube_mod.YouTubeClient | None = None,
+        yt_dlp_path: str = "",
     ) -> None:
         self.gw = gateway
         # YouTube 探测需要 cookies/proxy；由 service 按当前配置注入。留空则用无凭据客户端
         # （单测会 monkeypatch YouTubeClient.probe，不会真联网）。
         self.youtube_client = youtube_client
+        # 没注入客户端时才用得上：自定义 yt-dlp 路径（download.yt_dlp_path）。
+        self.yt_dlp_path = str(yt_dlp_path or "")
 
     def resolve(self, raw: str) -> Resolution:
         text = _norm(raw)
@@ -429,7 +434,7 @@ class Resolver:
 
     def _resolve_youtube(self, text: str, raw: str) -> Resolution:
         """YouTube 分支：身份、字幕、章节全部来自 yt-dlp 的 --dump-single-json。"""
-        client = self.youtube_client or youtube_mod.YouTubeClient()
+        client = self.youtube_client or youtube_mod.YouTubeClient(yt_dlp_path=self.yt_dlp_path)
         try:
             data = client.resolve(text)
         except WBError:

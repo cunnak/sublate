@@ -22,6 +22,8 @@ import "dockview-react/dist/styles/dockview.css";
 import "./styles/dockview-theme.css";
 import "./styles/workspace.css";
 import "./styles/business-pages.css";
+// 首次启动向导与两个共享组件（LlmProviderToolkit / AsrModelManager）的样式。
+import "./styles/onboard.css";
 
 bootstrapSkin();
 bootstrapDesktopShell();

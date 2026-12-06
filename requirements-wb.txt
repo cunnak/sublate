@@ -8,3 +8,4 @@ yt-dlp>=2026.1            # 下载（真站解析/取流）
 numpy>=1.26               # 波形峰值、ASR 音频数组
 pillow>=10.0              # 封面合成
 pyinstaller==6.22.3       # 只在需要出 exe 时（钉死：PYZ 结构与 accept_frozen_package.py 的判据耦合）
+opencv-python-headless>=4.10  # 竖屏人脸追踪与 Sidecar 打包必需（本机实装 5.0.0.93；headless 版不拖 GUI 依赖）

@@ -1,5 +1,6 @@
 import * as net from "node:net";
 import * as crypto from "node:crypto";
+import * as fs from "node:fs";
 import * as path from "node:path";
 import { EventEmitter } from "node:events";
 
@@ -61,6 +62,43 @@ export function resolveSidecarExecutable(options: SidecarExecutableOptions): Sid
     };
   }
   return { command: options.defaultPython, mode: "python", source: "dev-default" };
+}
+
+/** 内置 FFmpeg 目录解析入参。全部由调用方注入，函数本身不读 process.*。 */
+export interface BundledFfmpegOptions {
+  isPackaged: boolean;
+  resourcesPath: string;
+  env?: NodeJS.ProcessEnv;
+}
+
+/**
+ * 解析内置 FFmpeg 的 bin 目录（打包态 `resourcesPath/ffmpeg/bin`）。优先级：
+ * 1) WB_BUNDLED_FFMPEG_DIR 已显式设置 → 原样保留（验收/开发注入永远压过内置布局）
+ * 2) 打包态且 resourcesPath/ffmpeg/bin 存在（含 ffmpeg.exe 或目录本身）→ 返回该目录。
+ *    候选**必须是目录**：bin 误落成一个普通文件时不算命中（否则会把文件路径当目录注入，
+ *    Python 侧 resolve_binary 找不到 exe，整条内置链路静默失效）
+ * 3) 其余（开发态，或打包态但没随包带上）→ 空串，表示"没有内置 FFmpeg 可用"
+ *
+ * 纯函数：只吃入参 + 两次 fs 探测，可被 e2e 直接 import 调用。
+ */
+export function resolveBundledFfmpegDir(options: BundledFfmpegOptions): string {
+  const env = options.env ?? process.env;
+  const explicit = String(env.WB_BUNDLED_FFMPEG_DIR ?? "").trim();
+  if (explicit) return explicit;
+  if (!options.isPackaged) return "";
+  const resourcesPath = String(options.resourcesPath ?? "").trim();
+  if (!resourcesPath) return "";
+  const candidate = path.join(resourcesPath, "ffmpeg", "bin");
+  try {
+    // 更强的证据优先：bin 里真有 ffmpeg.exe。
+    if (fs.existsSync(path.join(candidate, "ffmpeg.exe"))) return candidate;
+    // 退一步只看 bin 本身，但必须是目录 —— 普通文件不算命中。
+    if (fs.statSync(candidate).isDirectory()) return candidate;
+  } catch {
+    // statSync 对不存在的路径会抛，这里统一按"没有内置 FFmpeg"处理。
+    return "";
+  }
+  return "";
 }
 
 

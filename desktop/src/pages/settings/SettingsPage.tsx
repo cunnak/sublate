@@ -2,7 +2,7 @@
  * SettingsPage.tsx —— 设置页（M6-1）。
  * 外观／通知／快捷键／存储／模型／关于六块全部接真实 RPC；每行用 DESIGN.md 的 styles__card 结构。
  */
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import {
   ArrowLeft,
   Bell,
@@ -16,9 +16,12 @@ import {
   FolderOpen,
   Volume2,
   Save,
+  RotateCcw,
 } from "lucide-react";
 
 import { truncatePathMiddle } from "../../../shared/path-utils";
+import { AsrModelManager } from "../../components/AsrModelManager";
+import { LlmProviderToolkit } from "../../components/LlmProviderToolkit";
 import { Select } from "../../components/ui/Select";
 import { t, type I18nKey } from "../../i18n";
 import { resolveUnknownError } from "../../i18n/error-message";
@@ -32,7 +35,7 @@ import {
   type SoundMode,
 } from "../../system/desktop-prefs";
 import { SKIN_OPTIONS, type SkinChoice } from "../../theme/skin";
-import { asRecord, asRows, ErrorLine, PageFrame, pickNumber, pickString, useAsyncData, type Obj } from "../business-shared";
+import { asRecord, ErrorLine, PageFrame, pickNumber, pickString, useAsyncData, type Obj } from "../business-shared";
 import { AboutSection } from "./AboutSection";
 
 type TabId = "appearance" | "notify" | "keymap" | "storage" | "model" | "download" | "about";
@@ -118,7 +121,7 @@ export function SettingsPage(): ReactNode {
   const [legacyBusy, setLegacyBusy] = useState<boolean>(false);
   const [legacyIncludeCredential, setLegacyIncludeCredential] = useState<boolean>(false);
   const [legacyResult, setLegacyResult] = useState<Obj | null>(null);
-  const [downloadDraft, setDownloadDraft] = useState<Obj>({ quality: "1080P", proxy: "", youtube_cookies_file: "" });
+  const [downloadDraft, setDownloadDraft] = useState<Obj>({ quality: "1080P", proxy: "", youtube_cookies_file: "", yt_dlp_path: "" });
 
   const settingsState = useAsyncData(async () => asRecord(await callRawRpc("app.settings.get")), []);
   const prefsState = useAsyncData(async () => asRecord(await callRawRpc("app.desktop_prefs.get")), []);
@@ -130,6 +133,7 @@ export function SettingsPage(): ReactNode {
       quality: pickString(download, ["quality"]) || "1080P",
       proxy: pickString(download, ["proxy"]),
       youtube_cookies_file: pickString(download, ["youtube_cookies_file"]),
+      yt_dlp_path: pickString(download, ["yt_dlp_path"]),
     });
   }, [settingsState.data]);
 
@@ -162,13 +166,6 @@ export function SettingsPage(): ReactNode {
   const legacyImportedTableNames = legacyTableRows.filter((row) => row.count > 0);
   const legacyRowTotal = legacyTableRows.reduce((total, row) => total + row.count, 0);
   const legacyTableDetail = legacyImportedTableNames.map((row) => `${row.name} ${row.count}`).join(" · ");
-  const llm = asRecord(settings.llm);
-  const providers = useMemo(() => asRows(llm.providers), [llm.providers]);
-  const [providerDrafts, setProviderDrafts] = useState<Obj[]>([]);
-  useEffect(() => {
-    setProviderDrafts(providers.map((provider) => ({ ...provider })));
-  }, [providers.length]); // eslint-disable-line react-hooks/exhaustive-deps
-
   const notify = (text: string): void => {
     setError("");
     setMessage(text);
@@ -183,6 +180,18 @@ export function SettingsPage(): ReactNode {
     void callRawRpc("app.desktop_prefs.put", patch).then(() => notify(t("settings.saved"))).catch(fail);
   };
 
+  /**
+   * `app.settings.put` 返回的 `restart` 是「需要重启才生效的段名数组」。
+   * 空数组在 JS 里是 truthy，直接 `result.restart ? ...` 会把「改完即生效」
+   * 写成「重开程序后生效」——`storage.ffmpeg_dir` 就是这种（后端会热重建 FFmpeg）。
+   * 所以这里必须按长度判，不能按真假判。
+   */
+  const savedMessageFor = (result: Obj): string => {
+    const restart = result.restart;
+    const needsRestart = Array.isArray(restart) ? restart.length > 0 : Boolean(restart);
+    return needsRestart ? t("settings.savedRestart") : t("settings.saved");
+  };
+
   const pickDir = (key: string): void => {
     void (async () => {
       try {
@@ -192,7 +201,26 @@ export function SettingsPage(): ReactNode {
         const nextStorage = { ...storage, [key]: path };
         const result = asRecord(await callRawRpc("app.settings.put", { values: { storage: nextStorage } }));
         settingsState.reload();
-        notify(result.restart ? t("settings.savedRestart") : t("settings.saved"));
+        notify(savedMessageFor(result));
+      } catch (caught) {
+        fail(caught);
+      }
+    })();
+  };
+
+  /**
+   * 清除某一项 storage 路径：写空串 = 回到「用默认位置」。
+   * 后端 `storage.ffmpeg_dir` 留空时按默认顺序找 ffmpeg，并在保存后热重建 FFmpeg
+   * 实例（`service._reload_ffmpeg_if_needed`），所以 `restart` 是空数组 —— 不许
+   * 在这里写「重开程序后生效」。
+   */
+  const clearDir = (key: string): void => {
+    void (async () => {
+      try {
+        const nextStorage = { ...storage, [key]: "" };
+        const result = asRecord(await callRawRpc("app.settings.put", { values: { storage: nextStorage } }));
+        settingsState.reload();
+        notify(savedMessageFor(result));
       } catch (caught) {
         fail(caught);
       }
@@ -203,9 +231,9 @@ export function SettingsPage(): ReactNode {
     const next = { ...downloadDraft, ...patch };
     setDownloadDraft(next);
     void callRawRpc("app.settings.put", { values: { download: next } })
-      .then(() => {
+      .then((raw) => {
         settingsState.reload();
-        notify(t("settings.saved"));
+        notify(savedMessageFor(asRecord(raw)));
       })
       .catch(fail);
   };
@@ -216,6 +244,22 @@ export function SettingsPage(): ReactNode {
         const [path] = resolvePickedPaths(await callRawRpc("fs.pick", { kind: "file" }));
         if (!path) return;
         saveDownload({ youtube_cookies_file: path });
+      } catch (caught) {
+        fail(caught);
+      }
+    })();
+  };
+
+  /**
+   * yt-dlp 可执行文件路径：与 cookies.txt 同一条链路（fs.pick → app.settings.put），
+   * 只是这里选的是文件不是目录，所以走 `kind: "file"` + `resolvePickedPaths`。
+   */
+  const pickYtDlp = (): void => {
+    void (async () => {
+      try {
+        const [path] = resolvePickedPaths(await callRawRpc("fs.pick", { kind: "file" }));
+        if (!path) return;
+        saveDownload({ yt_dlp_path: path });
       } catch (caught) {
         fail(caught);
       }
@@ -237,25 +281,6 @@ export function SettingsPage(): ReactNode {
       })
       .catch(fail)
       .finally(() => setLegacyBusy(false));
-  };
-
-  const saveProvider = (index: number): void => {
-    const draft = providerDrafts[index];
-    if (!draft) return;
-    const next = providerDrafts.map((item, idx) => (idx === index ? draft : item));
-    void (async () => {
-      try {
-        const result = asRecord(await callRawRpc("app.settings.put", { values: { llm: { ...llm, providers: next } } }));
-        settingsState.reload();
-        notify(result.restart ? t("settings.savedRestart") : t("settings.saved"));
-      } catch (caught) {
-        fail(caught);
-      }
-    })();
-  };
-
-  const updateDraft = (index: number, key: string, value: unknown): void => {
-    setProviderDrafts((current) => current.map((item, idx) => (idx === index ? { ...item, [key]: value } : item)));
   };
 
   const previewSound = (): void => {
@@ -385,13 +410,24 @@ export function SettingsPage(): ReactNode {
 
   const renderStorage = (): ReactNode => (
     <div className="styles__cards" data-testid="settings-storage">
-      {STORAGE_ROWS.map((row) => (
-        <PrefRow key={row.key} title={t(row.titleKey)} hint={pickString(storage, [row.key]) ? truncatePathMiddle(pickString(storage, [row.key]), 64) : t("settings.storage.unset")}>
-          <button type="button" className="wb-button wb-button--secondary" onClick={() => pickDir(row.key)} data-testid={`settings-pick-${row.key}`}>
-            <FolderOpen size={14} /> {t("settings.storage.browse")}
-          </button>
-        </PrefRow>
-      ))}
+      {STORAGE_ROWS.map((row) => {
+        const value = pickString(storage, [row.key]);
+        return (
+          <PrefRow key={row.key} title={t(row.titleKey)} hint={value ? truncatePathMiddle(value, 64) : t("settings.storage.unset")}>
+            <span className="settings-actions">
+              <button type="button" className="wb-button wb-button--secondary" onClick={() => pickDir(row.key)} data-testid={`settings-pick-${row.key}`}>
+                <FolderOpen size={14} /> {t("settings.storage.browse")}
+              </button>
+              {/* 只有 ffmpeg_dir 有「清除」：留空会回落到安装包自带的那份，后端保存后热重建 FFmpeg，不需要重启。 */}
+              {row.key === "ffmpeg_dir" ? (
+                <button type="button" className="wb-button wb-button--secondary" onClick={() => clearDir(row.key)} data-testid="settings-clear-ffmpeg_dir">
+                  {t("settings.storage.ffmpegDir.clear")}
+                </button>
+              ) : null}
+            </span>
+          </PrefRow>
+        );
+      })}
       <PrefRow title={t("settings.storage.retention")} hint={t("settings.storage.retention.hint")}>
         <span className="wb-mono">
           {t("settings.storage.retention.value", {
@@ -499,6 +535,19 @@ export function SettingsPage(): ReactNode {
           </button>
         </span>
       </PrefRow>
+      <PrefRow
+        title={t("settings.download.ytdlp.title")}
+        hint={pickString(downloadDraft, ["yt_dlp_path"]) ? truncatePathMiddle(pickString(downloadDraft, ["yt_dlp_path"]), 64) : t("settings.storage.unset")}
+      >
+        <span className="settings-actions">
+          <button type="button" className="wb-button wb-button--secondary" onClick={pickYtDlp} data-testid="settings-download-ytdlp-pick">
+            <FolderOpen size={14} /> {t("settings.download.ytdlp.pick")}
+          </button>
+          <button type="button" className="wb-button wb-button--secondary" onClick={() => saveDownload({ yt_dlp_path: "" })} data-testid="settings-download-ytdlp-clear">
+            {t("settings.download.ytdlp.clear")}
+          </button>
+        </span>
+      </PrefRow>
       <div className="settings-actions">
         <button type="button" className="wb-button wb-button--primary" onClick={() => saveDownload({})} data-testid="settings-download-save">
           <Save size={14} /> {t("settings.download.save")}
@@ -507,24 +556,21 @@ export function SettingsPage(): ReactNode {
     </div>
   );
 
+  /**
+   * 模型 Tab：大模型服务商与语音模型两块都复用首启向导的同一套组件。
+   *
+   * 这里不再手搓服务商表单：那样会让 llm.providers 出现第二个写者，而探测四态、
+   * 厂商预设、llm.test 归因、llm.models 拉列表只有 LlmProviderToolkit 一份实现。
+   * 组件自己读 app.settings.get / 自己写回，本页只负责在它改完之后重读一次设置。
+   */
   const renderModel = (): ReactNode => (
-    <div className="styles__cards" data-testid="settings-model">
-      {providerDrafts.length === 0 ? <div className="wb-page__empty-inline">{t("settings.model.empty")}</div> : null}
-      {providerDrafts.map((provider, index) => (
-        <div className="settings-provider" key={pickString(provider, ["id"]) || String(index)}>
-          <div className="settings-provider__head">
-            <span className="settings-provider__name">{pickString(provider, ["name"]) || pickString(provider, ["id"])}</span>
-            <span className="wb-mono">{pickString(provider, ["protocol"])}</span>
-          </div>
-          <label className="wb-field"><span className="wb-field__label">{t("settings.model.baseUrl")}</span><input className="wb-input" value={pickString(provider, ["base_url"])} onChange={(event) => updateDraft(index, "base_url", event.target.value)} /></label>
-          <label className="wb-field"><span className="wb-field__label">{t("settings.model.apiKey")}</span><input className="wb-input" type="password" value={pickString(provider, ["api_key"])} onChange={(event) => updateDraft(index, "api_key", event.target.value)} /></label>
-          <label className="wb-field"><span className="wb-field__label">{t("settings.model.models")}</span><input className="wb-input" value={Array.isArray(provider.models) ? provider.models.map((model) => String(model)).join(", ") : ""} onChange={(event) => updateDraft(index, "models", event.target.value.split(",").map((item) => item.trim()).filter(Boolean))} /></label>
-          <label className="wb-field"><span className="wb-field__label">{t("settings.model.concurrency")}</span><input className="wb-input" type="number" min={1} max={16} value={pickNumber(provider, ["concurrency"]) ?? 1} onChange={(event) => updateDraft(index, "concurrency", Number(event.target.value))} /></label>
-          <div className="settings-actions">
-            <button type="button" className="wb-button wb-button--primary" onClick={() => saveProvider(index)} data-testid={`settings-provider-save-${index}`}><Save size={14} /> {t("settings.save")}</button>
-          </div>
-        </div>
-      ))}
+    <div className="settings__stack" data-testid="settings-model">
+      <LlmProviderToolkit mode="settings" onProvidersChanged={settingsState.reload} />
+      <div className="settings__section">
+        <span className="styles__card-title">{t("asr.manager.title")}</span>
+        <span className="styles__card-hint">{t("asr.manager.hint")}</span>
+      </div>
+      <AsrModelManager mode="settings" />
     </div>
   );
 

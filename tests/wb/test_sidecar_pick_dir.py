@@ -10,7 +10,7 @@ r"""`sidecar.register_picked_dir` 传输层控制命令的回归测试（D17.3�
    变成通过（登记前必须先红一次，否则用例测不到效果）；
 2. 相对路径、空路径、`\\?\` / `\\.\` 设备路径、非字符串与缺参一律被拒，且不进
    `service._picked_dirs`；
-3. 该命令**不在** `service.router` 里——RPC 基线仍然是 148 条。
+3. 该命令**不在** `service.router` 里——RPC 基线仍然是 150 条。
 
 真实 Named Pipe 那一条只在环境允许客户端连管道时才跑：某些沙箱（AppContainer 类）
 里 `CreateFileW` 连本进程刚建的实例会 ACCESS_DENIED，`test_sidecar_pipe.py` 的三条
@@ -128,10 +128,10 @@ def test_the_control_command_does_not_touch_the_rpc_baseline(service) -> None:
         for line in baseline_path.read_text(encoding="utf-8").splitlines()
         if line.strip() and not line.startswith("#")
     ]
-    assert len(baseline) == 148, f"基线名单应为 148 条，实际 {len(baseline)} 条"
+    assert len(baseline) == 150, f"基线名单应为 150 条，实际 {len(baseline)} 条"
 
     names = set(service.router.names())
-    assert len(names) == 148, f"RPC 总数应为 148，实际 {len(names)}"
+    assert len(names) == 150, f"RPC 总数应为 150，实际 {len(names)}"
     assert "sidecar.register_picked_dir" not in names, "传输层控制命令不许进 RPC 路由表"
     leaked = sorted(name for name in names if name.startswith("sidecar."))
     assert not leaked, f"路由表里出现了 sidecar.* 传输层命令：{leaked}"

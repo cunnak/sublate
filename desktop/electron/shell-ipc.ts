@@ -127,6 +127,12 @@ export function allowMediaPathsFromRpc(
     allowFileValue(media, payload.source_path);
     return;
   }
+  // 首次启动向导第 5 步「导入示例素材」直接拿这个 path 去 wb-media:// 出缩略图，
+  // 不放行的话现场是「导入了但预览不出来」的 403。
+  if (method === "app.demo.import") {
+    allowFileValue(media, payload.path);
+    return;
+  }
   if (method === "media.proxy.status") {
     allowFileValue(media, payload.proxy_path);
     allowFileValue(media, payload.source_path);

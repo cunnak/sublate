@@ -35,6 +35,40 @@ NVENC_CQ = 20
 AMF_QP = 20
 QSV_QUALITY = 20
 
+#: 软编探测候选表（detect_software_encoder() 按序真机探测，不是「这份构建里有什么」的清单）。
+#:
+#: **libx264 必须排第一**，理由是两个部署都要覆盖：
+#:
+#: - 用户自配本机完整 FFmpeg（storage.ffmpeg_dir 或 PATH 上有 libx264）时，它是画质最好的
+#:   软编，必须优先命中；
+#: - 内置纯 LGPL 构建里它不存在，探测会失败并被**跳过**——这正是探测链存在的意义，
+#:   不需要为了那份构建把它从表里删掉。随后依次回落 h264_mf → libopenh264 → mpeg4。
+#:
+#: 口径区分：build/accept/phase2_s1/lgpl-ffmpeg-probe.json 里的
+#: ["h264_mf","libopenh264","mpeg4"] 是「那份构建**存在**什么」的实测交集，不是本表。
+#: 把本表写成实测交集会永久砍掉「用户自配完整 FFmpeg」这条路径。
+SOFTWARE_ENCODER_ORDER: tuple[str, ...] = ("libx264", "h264_mf", "libopenh264", "mpeg4")
+
+#: 全部软编名的集合（成员判断用，不表达顺序）。
+SOFTWARE_ENCODERS = frozenset(SOFTWARE_ENCODER_ORDER)
+
+#: 码率式软编的导出档默认码率（8 Mbps）。1080p 高质量 H.264 的合理量级。
+#:
+#: 这是**导出档**默认；代理/预览档由调用方显式传更低值（bitrate_kbps=）。
+#: probe JSON 里的 -b:v 1M 只为探活，不是产品取值——1M 用在 1080p 导出上会明显糊。
+SOFTWARE_BITRATE_KBPS = 8000
+
+#: mpeg4 的默认质量档（-q:v，0..31，越小越好）。质量式与分辨率无关，比固定码率稳。
+#:
+#: **为什么是 10 而不是 3。** 1080p 合成源（`testsrc2=1920x1080:rate=30:duration=3`）
+#: 上实测 `-q:v` 扫描：q=2 → 26.06 Mbps、q=3 → 19.27 Mbps、q=5 → 12.57、q=8 → 10.64、
+#: q=10 → 9.60、q=12 → 7.27、q=15 → 6.22、q=20 → 3.49。q=3 产出的文件比 `h264_mf` 给
+#: 8 Mbps 的结果还大一倍——而 mpeg4 是三个软编里画质最差的那个。用最高码率去喂最差的
+#: 编码器，等于「画质最差、文件最大」两头都占。q=10 的 9.6 Mbps 与
+#: `SOFTWARE_BITRATE_KBPS = 8000` 同一个量级，三者对齐：h264_mf 10.2 / libopenh264 7.9
+#: / mpeg4 9.6 Mbps。
+SOFTWARE_MPEG4_QP = 10
+
 # CUDA 运行时 wheel：只解压 bin/*.dll，不把 CUDA 打进发布包。
 # 版本锁定理由：ctranslate2 4.8.4 声明 CUDA 12.4；cudnn 9 系与 ct2 自带
 # `cudnn64_9.dll` 命名一致，可被其加载。SHA-256 为 PyPI win_amd64 wheel 实测值。
@@ -138,14 +172,62 @@ def encoder_threads(encoder: str, *, cpu_count: int | None = None) -> tuple[int,
     return value, value
 
 
+def is_hardware_encoder(name: str) -> bool:
+    """是不是硬编。只认 nvenc / amf / qsv 三个。
+
+    **h264_mf 不算硬编**：它走 Windows MediaFoundation，底层可能是 GPU MFT，但那属于
+    「LGPL 合法、不依赖 libx264 的兜底」，不能宣传成「保证 CPU 编码」，也不能因此被
+    当成硬编去做「硬编失败就切 CPU」的降级判断（那样会变成切到另一个软编的死循环）。
+    """
+    return str(name or "").strip() in HARDWARE_ENCODERS
+
+
+def is_software_encoder(name: str) -> bool:
+    """是不是已知的软编名（`SOFTWARE_ENCODER_ORDER` 的成员）。"""
+    return str(name or "").strip() in SOFTWARE_ENCODERS
+
+
+def _bitrate_kbps(bitrate_kbps: int) -> int:
+    """码率式软编的取值：0/负数一律回落到导出档默认。"""
+    value = int(bitrate_kbps or 0)
+    return value if value > 0 else int(SOFTWARE_BITRATE_KBPS)
+
+
+def _mpeg4_qp(crf: int) -> int:
+    """mpeg4 是质量式（`-q:v 0..31`，越小越好），拿 crf 轻微映射过去。
+
+    crf 18（导出档）→ `SOFTWARE_MPEG4_QP`；crf 越大 q 越大（画质越差）。
+    映射只做线性近似并钳位到 0..31，不假装两个刻度等价——crf 与 q 不是同一个刻度，
+    这里只保证"往同一个方向动"，不保证数值可比。
+    """
+    delta = int(crf) - int(PRECISE_CRF)
+    return max(0, min(31, int(SOFTWARE_MPEG4_QP) + delta // 3))
+
+
 def encoder_video_args(
     encoder: str,
     *,
     crf: int = PRECISE_CRF,
     preset: str = PRECISE_PRESET,
     threads: int = 0,
+    bitrate_kbps: int = 0,
 ) -> list[str]:
-    """各编码器的 `-c:v ...` 参数（方案书 §3.1 逐字照抄，改之前先测）。"""
+    """各编码器的 `-c:v ...` 参数（方案书 §3.1 逐字照抄，改之前先测）。
+
+    四条硬编分支 + `libx264` 分支的参数契约**逐字不变**（既有单测钉着）。
+
+    三个「LGPL 合法软编」各有独立分支，参数来自实测（见
+    `build/accept/phase2_s1/lgpl-ffmpeg-probe.json`）：
+
+    - 一律**不带** `-crf` / `-preset`：对它们传这两样不会报错，只会被静默忽略
+      （ffmpeg 还会在 stderr 打 "has not been used for any stream"），拼上去等于假参数；
+    - `h264_mf` 连 `-profile:v` 都不能带（实测 exit=-22），用 `-b:v` + `-rate_control`；
+    - `libopenh264` 用 `-b:v` + `-profile:v main`（`baseline` 这个字符串 exit=-22）；
+    - `mpeg4` 用质量式 `-q:v`（与分辨率无关，比固定码率稳）。
+
+    `bitrate_kbps` 是**关键字参数**、默认 0 = 用导出档 `SOFTWARE_BITRATE_KBPS`；
+    代理/预览档由调用方显式传更低值。既有调用点全部不用改。
+    """
     name = str(encoder or SOFTWARE_ENCODER)
     if name == "h264_nvenc":
         return [
@@ -194,6 +276,49 @@ def encoder_video_args(
             "-pix_fmt",
             "yuv420p",
         ]
+    if name == "h264_mf":
+        # Windows MediaFoundation。`-crf`/`-preset`/`-profile:v` 三样全不合法（前者静默忽略，
+        # 后者 exit=-22），只有 `-b:v` / `-rate_control` / `-pix_fmt` 可用。
+        return [
+            "-c:v",
+            "h264_mf",
+            "-b:v",
+            f"{_bitrate_kbps(bitrate_kbps)}k",
+            "-rate_control",
+            "pc_vbr",
+            "-pix_fmt",
+            "yuv420p",
+        ]
+    if name == "libopenh264":
+        # 纯 LGPL 构建里唯一带 H.264 语义的软编。`-profile:v baseline` 这个**字符串**
+        # exit=-22（只认 constrained_baseline / main / high），这里用 main。
+        return [
+            "-c:v",
+            "libopenh264",
+            "-b:v",
+            f"{_bitrate_kbps(bitrate_kbps)}k",
+            "-profile:v",
+            "main",
+            "-pix_fmt",
+            "yuv420p",
+        ]
+    if name == "mpeg4":
+        # 质量式：`-q:v 0..31` 与分辨率无关，比固定码率更稳；`-threads` 它认。
+        args = [
+            "-c:v",
+            "mpeg4",
+            "-q:v",
+            str(_mpeg4_qp(crf)),
+            "-pix_fmt",
+            "yuv420p",
+        ]
+        if int(threads or 0) > 0:
+            args += ["-threads", str(int(threads))]
+        return args
+    if name not in {"libx264", ""}:
+        # 拼错的编码器名曾经会静默落到 libx264 分支——在纯 LGPL 构建上那条命令必失败，
+        # 而报错归因全指向 libx264，排查成本极高。现在直接暴露出来。
+        raise ValueError(f"未知编码器：{name!r}（已知：{sorted(SOFTWARE_ENCODERS)}）")
     args = [
         "-c:v",
         "libx264",
@@ -462,7 +587,14 @@ def hardware_summary(
     active = str(encoder or SOFTWARE_ENCODER)
     probe = dict(nvidia) if isinstance(nvidia, dict) else (cached_nvidia() or {})
     badge = encoder_badge(active)
-    available = [SOFTWARE_ENCODER] if badge == "cpu" else [active, SOFTWARE_ENCODER]
+    # 软编分支只列**实测出来**的那个编码器，不许凭常量补名字。
+    # 曾经写成 `[SOFTWARE_ENCODER] if badge == "cpu"`：纯 LGPL 构建上 active = "h264_mf"、
+    # badge = "cpu"，于是底栏向用户宣告「可用编码器：libx264」——而它在这份构建里根本
+    # 不存在。那是这条注释自己说的「错报比不报坏得多」。
+    #
+    # 硬编分支保持 `[active, SOFTWARE_ENCODER]` 不变：那里 SOFTWARE_ENCODER 是**真兜底**
+    # （硬编失败会切到它），且既有判据钉着这个形状。
+    available = [active] if badge == "cpu" else [active, SOFTWARE_ENCODER]
     disk = disk_usage(media_root) if media_root else None
     return {
         "encoder_active": badge,

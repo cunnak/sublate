@@ -71,7 +71,7 @@ def test_remove_reports_freed(tmp_path: Path):
 def test_download_can_be_canceled(tmp_path: Path, monkeypatch):
     release = threading.Event()
 
-    def never_finishes(repo, target, timeout):  # 卡住不产出
+    def never_finishes(repo, target, timeout, endpoint=None):  # 卡住不产出
         release.wait(2.0)
 
     monkeypatch.setattr(m, "_snapshot_download", never_finishes)
@@ -90,7 +90,7 @@ def test_download_can_be_canceled(tmp_path: Path, monkeypatch):
 
 
 def test_download_writes_and_reports(tmp_path: Path, monkeypatch):
-    def writes(repo, target, timeout):
+    def writes(repo, target, timeout, endpoint=None):
         target = Path(target)
         target.mkdir(parents=True, exist_ok=True)
         (target / "config.json").write_text("{}", encoding="utf-8")

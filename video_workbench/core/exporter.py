@@ -170,6 +170,7 @@ def build_args(
     decode_threads: int = 0,
     encode_threads: int = 0,
     force_software: bool = False,
+    software_encoder: str = SOFTWARE_ENCODER,
 ) -> list[str]:
     """拼导出命令。
 
@@ -196,10 +197,16 @@ def build_args(
         aspect = normalize_aspect(aspect)
     if subtitle_mode != "none" and not subtitle:
         raise ValueError("选了字幕处理却没给字幕文件")
-    # 一键软解降级（D9 §3）：force_software 为真时**无条件**走 libx264，不看硬编探测结论。
+    # 一键软解降级（D9 §3）：force_software 为真时**不看硬编探测结论**，直接换成软编。
     # 必须在这里收口——命令是本函数拼的，改调用方等于每个调用点都要记得改一次。
+    #
+    # 换成哪个软编由**调用方注入**（`software_encoder`），不在这里探测、也不写死
+    # `SOFTWARE_ENCODER`：纯 LGPL 构建里 libx264 根本不存在，写死等于拼出一条必失败
+    # 的命令（`-c:v libx264` + 被静默忽略的 `-crf`/`-preset`）。探测要起子进程，而
+    # 拼命令行不该有副作用——真实取值由 service 侧走 `detect_software_encoder` 拿到后传进来。
+    # 默认值仍是 `SOFTWARE_ENCODER`，所以不传的调用点行为逐字不变。
     if force_software:
-        encoder = SOFTWARE_ENCODER
+        encoder = software_encoder
 
     start = max(0, int(start_ms))
     span = max(1, int(end_ms) - start)
@@ -663,7 +670,12 @@ class ExportQueue:
         return str(item.get("error_code") or "").startswith("HWENC_")
 
     def retry_software(self, item_id: str = "", *, apply_all_pending: bool = False) -> int:
-        """把失败的硬编条目降级为 `libx264` 并重排到队尾；返回真正重排了几条。
+        """把失败的硬编条目标记为"下次换软编"并重排到队尾；返回真正重排了几条。
+
+        这里**只打 `force_software` 标记，不决定换成哪个软编**：条目上不存编码器名，
+        真正取名字的是执行侧（`build_args(..., software_encoder=<探测结果>)`）。
+        纯 LGPL 构建里根本没有 `libx264`，在队列里写死它等于把"一键降级"做成
+        "一键换成一条必失败的命令"。
 
         `DISK_FULL` / `UNSUPPORTED_FORMAT` / `FFMPEG_UNKNOWN` **不可软解**，
         单条模式返回 0 且不抛错——那不是错误，是"这条换 CPU 也没用"。

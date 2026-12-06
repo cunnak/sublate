@@ -119,11 +119,32 @@ def test_load_audio_reads_wav_into_float32(tmp_path):
     assert out.dtype.name == "float32" and out.shape[0] == 8000
 
 
-def test_load_audio_falls_back_to_path(tmp_path):
+def test_load_audio_never_hands_a_raw_path_back(tmp_path):
+    """非标准音频**不许**把裸路径交回上游。
+
+    旧约定是"解不了就把路径还给你"，faster-whisper 拿到路径会走 PyAV 解码；
+    PyAV 已从发行版剥离，那条路现在等于必崩在别人家的库里。新约定只有两种
+    结局：自己用内置 FFmpeg 规整成 float32 数组，或者当场抛一条能看懂的错。
+    """
     weird = tmp_path / "a.mp3"
     weird.write_bytes(b"not a wav")
-    assert W.load_audio(str(weird)) == str(weird)
-    assert W.load_audio(str(tmp_path / "missing.wav")).endswith("missing.wav")
+
+    # 这台机器有 ffmpeg 就走规整；没有就必须抛错。两种都行，唯独不许返回 str。
+    try:
+        out = W.load_audio(str(weird))
+    except RuntimeError as exc:
+        assert "FFmpeg" in str(exc)
+    else:
+        assert not isinstance(out, str)
+        assert out.dtype.name == "float32"
+
+    # 文件根本不存在时同理：FFmpeg 会失败，错误里带得上原因；绝不返回路径。
+    try:
+        out = W.load_audio(str(tmp_path / "missing.wav"))
+    except RuntimeError as exc:
+        assert "FFmpeg" in str(exc) or "解码" in str(exc)
+    else:
+        assert not isinstance(out, str)
 
 
 def test_plain_transcription_counts_words(tmp_path):

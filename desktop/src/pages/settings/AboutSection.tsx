@@ -3,7 +3,7 @@
  * 版本号取 app.info，许可与字体声明逐字保留；上游致谢只出现在这一块。
  */
 import type { ReactNode } from "react";
-import { ExternalLink, Heart } from "lucide-react";
+import { ExternalLink, Heart, RotateCcw } from "lucide-react";
 
 import { t } from "../../i18n";
 import { useAsyncData } from "../../pages/business-shared";
@@ -36,6 +36,17 @@ export function AboutSection(): ReactNode {
         </p>
       </section>
 
+      <section className="about__card" data-testid="about-third-party">
+        <h2 className="about__card-title">{t("about.thirdParty.title")}</h2>
+        <p className="about__text">{t("about.thirdParty.body")}</p>
+        <dl className="about__grid">
+          <dt>{t("about.thirdParty.ffmpeg")}</dt><dd>{t("about.thirdParty.ffmpegNote")}</dd>
+          <dt>{t("about.thirdParty.fonts")}</dt><dd>{t("about.thirdParty.fontsNote")}</dd>
+          <dt>{t("about.thirdParty.runtime")}</dt><dd>{t("about.thirdParty.runtimeNote")}</dd>
+        </dl>
+        <p className="about__text about__text--muted">{t("about.thirdParty.notices")}</p>
+      </section>
+
       <section className="about__card" data-testid="about-font">
         <h2 className="about__card-title">{t("about.font.title")}</h2>
         <p className="about__text about__text--verbatim" data-testid="about-font-statement">{t("about.font.statement")}</p>
@@ -45,6 +56,21 @@ export function AboutSection(): ReactNode {
         <h2 className="about__card-title"><Heart size={14} /> {t("about.thanks.title")}</h2>
         <p className="about__text">{t("about.thanks.body")}</p>
         <p className="about__text about__text--muted">{t("about.thanks.upstream")}</p>
+      </section>
+
+      <section className="about__card" data-testid="about-onboard">
+        <h2 className="about__card-title">{t("settings.reopenOnboard.title")}</h2>
+        <p className="about__text">{t("settings.reopenOnboard.hint")}</p>
+        <p className="about__links">
+          <button
+            type="button"
+            className="wb-button wb-button--secondary"
+            data-testid="settings-reopen-onboard"
+            onClick={() => { window.location.hash = "#/onboard"; }}
+          >
+            <RotateCcw size={14} /> {t("settings.reopenOnboard.button")}
+          </button>
+        </p>
       </section>
 
       <section className="about__card" data-testid="about-build">

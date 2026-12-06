@@ -1,6 +1,7 @@
 # Frozen M0 RPC baseline: every method that existed before the desktop redesign.
 # New methods must be registered in the Python router and appended here in the same change.
 app.bootstrap
+app.demo.import
 app.desktop_prefs.get
 app.desktop_prefs.put
 app.diagnostics
@@ -65,6 +66,7 @@ library.delete_many
 library.delete_preview
 library.get
 library.list
+llm.local.probe
 llm.models
 llm.test
 media.proxy.clear

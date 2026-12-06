@@ -41,6 +41,18 @@ PROXY_AUDIO_KBPS = 128
 PROXY_CRF = 24
 PROXY_PRESET = "veryfast"
 
+#: 代理档的目标码率，与导出档的 `SOFTWARE_BITRATE_KBPS`（8000）**故意分开**。
+#: 代理是给人快速预览的 720p 低码件，套导出档码率会让它比导出成片还费空间——
+#: 实测同一段 720p 代理：改造前 libx264 crf24 = 407 KB / 1.08 Mbps，
+#: 沿用 8000k 的 h264_mf = 1413 KB / 3.77 Mbps（3.5 倍）。
+#:
+#: 限制（别当成"已与改造前持平"）：`h264_mf` 的 `pc_vbr` 是峰值约束 VBR，
+#: 低码率段**不严格服从**目标值——要 1500k 实测出 2.02 Mbps、要 2500k 实测出
+#: 3.13 Mbps（3 秒高动态合成源容易过冲）。2000k 只是把代理拉回 2 Mbps 量级，
+#: 不等于 libx264 crf24 的 1.08 Mbps。只有需要显式码率的编码器吃这个值：
+#: libx264 走 crf、mpeg4 走 q:v，两者不受影响。
+PROXY_BITRATE_KBPS = 2000
+
 #: 硬编不可用时的兜底参数（§3.2 逐字：libx264 -preset veryfast -crf 24）。
 PROXY_SOFTWARE_ARGS = [
     "-c:v",
@@ -213,12 +225,27 @@ def _strip_pix_fmt(args: list[str]) -> list[str]:
     return out
 
 
-def proxy_encoder_args(encoder: str) -> list[str]:
-    """按编码器名给出 `-c:v ...` 那一段；未知/空一律按软编。"""
+def proxy_encoder_args(encoder: str, *, bitrate_kbps: int = 0) -> list[str]:
+    """按编码器名给出 `-c:v ...` 那一段；未知/空一律按软编。
+
+    `bitrate_kbps` 只对需要显式码率的编码器（`h264_mf` / `libopenh264`）生效，
+    不传就用代理档 `PROXY_BITRATE_KBPS`（不是导出档的 8000k）。libx264 走 crf、
+    mpeg4 走 q:v，由 `encoder_video_args` 内部分派，不受这个参数影响。
+
+    这里**故意**只把 `libx264`（以及空名）走 `PROXY_SOFTWARE_ARGS`：那张表是
+    libx264 的 `-preset veryfast -crf 24` 档，代理档位比导出档低一截，不能直接复用
+    `encoder_video_args("libx264")` 的导出参数。其余名字（硬编，以及 LGPL 构建里的
+    `h264_mf` / `libopenh264` / `mpeg4`）一律走 `encoder_video_args` 拿**各自的**
+    码控参数——`h264_mf` 要 `-b:v`、`mpeg4` 要 `-q:v`，套 libx264 的 `-crf` 表
+    会被 FFmpeg 静默忽略（exit=0、文件合法、画质掉到没人测过的默认值）。
+
+    ⇒ 别把它"统一"成 `is_software_encoder(name)` 全走 libx264 表：那会把 `h264_mf`
+    从 `-b:v` 打回 `-crf`，是纯 LGPL 构建上的假参数。
+    """
     name = str(encoder or "").strip()
     if not name or name == SOFTWARE_ENCODER:
         return list(PROXY_SOFTWARE_ARGS)
-    return _strip_pix_fmt(encoder_video_args(name))
+    return _strip_pix_fmt(encoder_video_args(name, bitrate_kbps=bitrate_kbps or PROXY_BITRATE_KBPS))
 
 
 def build_proxy_ffmpeg_args(
@@ -463,6 +490,7 @@ def run_proxy(
     dest: str | Path,
     ffmpeg_bin: str,
     encoder: str = SOFTWARE_ENCODER,
+    software_encoder: str = SOFTWARE_ENCODER,
     width: int = 0,
     height: int = 0,
     duration_ms: int = 0,
@@ -472,7 +500,11 @@ def run_proxy(
     on_proc: Callable[[Any], None] | None = None,
     timeout: float | None = None,
 ) -> dict[str, Any]:
-    """编码一份代理；硬编失败自动降级 `libx264` 重跑一次。
+    """编码一份代理；硬编失败自动降级到软编重跑一次。
+
+    降级目标由**调用方注入**（`software_encoder`，service 侧走 `detect_software_encoder`
+    拿），默认值仍是 `SOFTWARE_ENCODER` 所以旧调用点行为不变。这里**不**自己做探测：
+    本模块是纯命令拼装层，探测要起子进程、还会让单测真跑 ffmpeg。
 
     返回 `{encoder, fallback, diagnosis}`：`fallback` 为真说明这次是降级跑成的，
     `diagnosis` 是失败那次的归因（成功时为 None）。两条信息都要回给上层——只报
@@ -481,14 +513,15 @@ def run_proxy(
     target = Path(dest)
     target.parent.mkdir(parents=True, exist_ok=True)
     total_us = max(0, int(duration_ms or 0)) * 1000
-    active = str(encoder or SOFTWARE_ENCODER)
+    fallback_encoder = str(software_encoder or SOFTWARE_ENCODER)
+    active = str(encoder or fallback_encoder)
     diagnosis: ffmpeg_errors.FFmpegErrorDiagnosis | None = None
     fallback = False
     while True:
         args = build_proxy_ffmpeg_args(
             source,
             target,
-            encoder_args=proxy_encoder_args(active),
+            encoder_args=proxy_encoder_args(active, bitrate_kbps=PROXY_BITRATE_KBPS),
             width=width,
             height=height,
             ffmpeg_bin=ffmpeg_bin,
@@ -514,12 +547,12 @@ def run_proxy(
             diagnosis = found
             if (
                 found.can_retry_software
-                and active != SOFTWARE_ENCODER
+                and active != fallback_encoder
                 and not getattr(exc, "timed_out", False)
             ):
                 if on_log is not None:
                     on_log(f"硬件编码失败（{found.code}），改用 CPU 软解重跑：{found.human_reason}")
-                active = SOFTWARE_ENCODER
+                active = fallback_encoder
                 fallback = True
                 try:
                     target.unlink()

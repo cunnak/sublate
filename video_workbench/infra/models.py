@@ -167,14 +167,38 @@ Progress = Callable[[float, str], None]
 Cancel = Callable[[], bool]
 
 
-def _hf_endpoint() -> str:
-    """国内直连 huggingface.co 基本必失败，但**不覆盖**用户显式设置。"""
-    return os.environ.get("HF_ENDPOINT") or "https://hf-mirror.com"
+# 两个候选端点。放在模块级是为了让测试与设置页有同一个真源。
+HF_MIRROR_ENDPOINT = "https://hf-mirror.com"
+HF_OFFICIAL_ENDPOINT = "https://huggingface.co"
 
 
-def _snapshot_download(repo: str, target: Path, timeout: float | None) -> None:
+def _hf_endpoint(mirror: str = "mirror") -> str:
+    """解析本次下载该用的端点。
+
+    优先级：**显式 HF_ENDPOINT 环境变量 > 配置项**。用户手设的环境变量
+    永远赢——那是排障时最后的手段，配置不该覆盖它。
+
+    ``mirror`` 是默认值（国内直连 huggingface.co 基本必失败），
+    ``official`` 给有稳定代理的人用。
+    """
+    explicit = (os.environ.get("HF_ENDPOINT") or "").strip()
+    if explicit:
+        return explicit
+    if str(mirror or "").strip().lower() == "official":
+        return HF_OFFICIAL_ENDPOINT
+    return HF_MIRROR_ENDPOINT
+
+
+def _snapshot_download(
+    repo: str, target: Path, timeout: float | None, endpoint: str | None = None
+) -> None:
     from huggingface_hub import snapshot_download  # 延迟导入：没装时状态页还能用
 
+    kwargs: dict[str, Any] = {}
+    if endpoint:
+        # 显式传 endpoint：**不改全局 HF_ENDPOINT**。改环境变量会让同进程内
+        # mirror ↔ official 的切换失效（第二次读到的还是上一次写进去的值）。
+        kwargs["endpoint"] = endpoint
     snapshot_download(
         repo_id=repo,
         local_dir=str(target),
@@ -188,6 +212,7 @@ def _snapshot_download(repo: str, target: Path, timeout: float | None) -> None:
         max_workers=4,
         # 断点续传：huggingface_hub 默认就会绕过已完成的文件
         local_dir_use_symlinks=False,
+        **kwargs,
     )
 
 
@@ -199,6 +224,7 @@ def download(
     cancel: Cancel | None = None,
     poll_seconds: float = 0.5,
     timeout: float | None = None,
+    model_mirror: str = "mirror",
 ) -> dict[str, Any]:
     """下载一个模型。同步阻塞，调用方负责放到 worker 线程里。
 
@@ -219,15 +245,17 @@ def download(
             "cached": True,
         }
 
-    if os.environ.get("HF_ENDPOINT") is None:
-        os.environ["HF_ENDPOINT"] = _hf_endpoint()
+    # 端点在这里算一次，显式传给 snapshot_download。**不写 os.environ**：
+    # 那个写法会让同进程内后续切换 mirror ↔ official 失效（环境变量一旦被写上，
+    # _hf_endpoint 的 "显式设置优先" 分支就会读到我们刚写进去的值）。
+    endpoint = _hf_endpoint(model_mirror)
 
     error: list[BaseException] = []
     done = threading.Event()
 
     def work() -> None:
         try:
-            _snapshot_download(found.repo, target, timeout)
+            _snapshot_download(found.repo, target, timeout, endpoint)
         except BaseException as exc:  # noqa: BLE001 —— 线程里必须兜住，否则异常静默丢失
             error.append(exc)
         finally:
@@ -253,7 +281,8 @@ def download(
         raise WBError(
             "NETWORK",
             f"模型下载失败：{type(exc).__name__}",
-            f"{exc}\n可手动把模型放到：{target}\n或设置 HF_ENDPOINT 换镜像",
+            f"{exc}\n可手动把模型放到：{target}"
+            f"\n或把设置页的 transcribe.model_mirror 换成 official（当前端点：{endpoint}）",
         )
 
     if not _files_ok(target):

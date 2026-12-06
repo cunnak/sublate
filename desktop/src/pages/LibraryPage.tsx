@@ -102,6 +102,7 @@ export function LibraryPage(): ReactNode {
   const [checked, setChecked] = useState<Set<string>>(new Set());
   const [message, setMessage] = useState<string>("");
   const [error, setError] = useState<string>("");
+  const [demoImporting, setDemoImporting] = useState<boolean>(false);
   const keymap = useKeymap();
   const feedback = useMenuFeedback();
 
@@ -141,6 +142,41 @@ export function LibraryPage(): ReactNode {
       setError(resolveUnknownError(caught));
     }
   };
+
+  /**
+   * 空态里的「导入示例素材」：把内置短片导入素材库。
+   * 后端在素材缺失或导入失败时**不抛**，而是回一个非空 `skipped_reason`——
+   * 那不是成功，必须落到错误行上，不能静默当成「导入了 0 个」。
+   */
+  const importDemo = (): void => {
+    if (demoImporting) return;
+    setDemoImporting(true);
+    setError("");
+    setMessage("");
+    void (async () => {
+      try {
+        const result = asRecord(await callRawRpc("app.demo.import", {}));
+        const skipped = pickString(result, ["skipped_reason"]);
+        if (skipped) {
+          setError(skipped);
+          return;
+        }
+        const projectId = pickString(result, ["project_id"]);
+        if (projectId) setSelectedId(projectId);
+        setMessage(t("library.drop.imported", { count: pickNumber(result, ["imported"]) ?? 0 }));
+        listState.reload();
+        detailState.reload();
+        proxyState.reload();
+      } catch (caught) {
+        setError(resolveUnknownError(caught));
+      } finally {
+        setDemoImporting(false);
+      }
+    })();
+  };
+
+  /** 空态里「导入示例素材」只在库真的空着时出现，被搜索/筛选筛空时不该出现。 */
+  const libraryIsBlank = !query && stage === "all" && !includeArchived;
 
   const ids = useMemo(() => (checked.size ? Array.from(checked) : selectedId ? [selectedId] : []), [checked, selectedId]);
 
@@ -282,7 +318,26 @@ export function LibraryPage(): ReactNode {
       <div className="wb-library">
         <PageSection title={t("library.list.title")} hint={t("library.list.hint", { total: listState.data?.total ?? 0, count: rows.length, archived: listState.data?.archived ?? 0 })} testId="library-list-section">
           {listState.loading ? <div className="wb-page__empty-inline">{t("page.loading")}</div> : null}
-          {!listState.loading && rows.length === 0 ? <div className="wb-page__empty-inline" data-testid="library-empty">{t("library.list.empty")}</div> : null}
+          {!listState.loading && rows.length === 0 ? (
+            <div className="wb-page__empty-inline" data-testid="library-empty">
+              {t("library.list.empty")}
+              {/* 只有「库真的是空的」才提示例素材：被筛选筛成 0 条时提这个属于答非所问。 */}
+              {libraryIsBlank ? (
+                <>
+                  {" "}{t("library.empty.hint")}{" "}
+                  <button
+                    type="button"
+                    className="wb-button wb-button--secondary"
+                    onClick={importDemo}
+                    disabled={demoImporting}
+                    data-testid="library-import-demo"
+                  >
+                    {demoImporting ? t("library.empty.importing") : t("library.empty.importDemo")}
+                  </button>
+                </>
+              ) : null}
+            </div>
+          ) : null}
           {rows.length > 0 ? (
             <table className="wb-table wb-table--clickable" data-testid="library-table">
               <thead>

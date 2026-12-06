@@ -2,101 +2,118 @@
 
 一个人的视频流水线：**下载 → 转录 → 字幕 → 总结 → 切片 → 合并 → 发布**，全在一个桌面窗口里。
 
-> 仓库根目录的 `README.md` 属于上游 **bili-scribe**（同一仓库、共用登录态与数据库）。
-> 本文只讲 VideoWorkbench 这个桌面工作台。
+> 仓库根目录的 `README.md` 属于上游 **bili-scribe**。本文只讲 VideoWorkbench 这个桌面工作台。
+> Phase 0 之后两者**不共享任何运行时状态**：各有自己的配置、数据库、登录凭据与数据目录。
 
 ## 它和 bili-scribe 是什么关系
 
 | | bili-scribe | VideoWorkbench |
 |---|---|---|
-| 形态 | 命令行 + 本地 HTTP 服务 | `pywebview` 桌面窗口（不起 HTTP） |
-| 代码位置 | `bili_scribe/` | `video_workbench/` |
-| 数据库 | `~/.bili-scribe/bili-scribe.db` | **同一个库**，只写 `wb_*` 表；读它的 task/publish/summary_version 表 |
-| B 站登录 | `~/.bili-scribe/key.bin` | **复用**，不需要再登一次 |
-| 配置 | `~/.bili-scribe/config.yaml`（**只读**，WB 不再写它） | 自己的家 `~/.video-workbench/`：`config.yaml` 只写 bili-scribe 认识的六段、扩展设置全在同目录 `workbench.json`；首次启动若旧家还在，会被**逐字段原样**搬运一次到新家 |
+| 形态 | 命令行 + 本地 HTTP 服务 | Electron 桌面窗口（零 TCP 监听） |
+| 代码位置 | `bili_scribe/` | `video_workbench/` + `desktop/` |
+| 配置 | `~/.bili-scribe/config.yaml` | `~/.video-workbench/workbench.json`（单文件、唯一真源、顶层带 `schema_version`） |
+| 数据库 | `~/.bili-scribe/bili-scribe.db` | `~/.video-workbench/wb.db`（**独立库**，与上游无关） |
+| B 站登录凭据 | `~/.bili-scribe/key.bin` | `~/.video-workbench/key.bin`（**独立凭据**，需要自己登一次） |
+
+VideoWorkbench **绝不创建、绝不写入** `~/.bili-scribe/`。唯一的相关行为是：如果那台机器上
+**已经存在**旧家，首次启动会做一次**只读导入**——把旧配置里的值读出来、归一成
+`workbench.json` 的形状落进自己的家，读完就不再看第二眼。不写回、不改旧文件、不产生 `.bak`，
+导入记录留在配置的 `legacy_import` 段（`completed` / `imported_at` / `source_dir`）。
 
 原则：**不改 `bili_scribe/` 的任何业务代码**。需要的能力（下载、摘要、B 站客户端）按函数
 导入复用；新功能一律写在 `video_workbench/`。
 
 ## 装
 
+### 开发态（源码跑）
+
 ```bash
 python -m venv .venv
-. .venv/Scripts/activate          # Windows；Linux/macOS 用 .venv/bin/activate
-pip install -r requirements.txt        # 上游 bili-scribe 的依赖
-pip install -r requirements-wb.txt     # 工作台额外依赖（pywebview / faster-whisper / yt-dlp / pyinstaller …）
+. .venv/Scripts/activate                              # Windows；Linux/macOS 用 .venv/bin/activate
+pip install -r third_party/bili-scribe/requirements.txt   # 上游 bili-scribe 的依赖（子模块里的那份）
+pip install -r requirements-wb.txt                        # 工作台额外依赖（faster-whisper / yt-dlp / pyinstaller …）
+pip install -r requirements-dev.txt                       # 开发与验收工具（pytest-playwright / ruff）
 ```
 
-FFmpeg **不随包分发**：首次启动的「运行环境体检」会告诉你去哪儿下，也可以在设置页
-「下载 FFmpeg」自动落到 `%APPDATA%\VideoWorkbench\bin`。语音模型同理，用体检里的
-「开始下载」或 `transcribe.model.download` 拉（默认 `large-v3-turbo`，约 1.6 GB，
-走 `hf-mirror.com`）。
+Electron 桌面壳另需 Node 依赖：
+
+```bash
+cd desktop && npm ci
+```
+
+**Windows 发行包内置 LGPL FFmpeg**，开箱即用：`ffmpeg.exe` + `ffprobe.exe` 随安装包落在
+`resources\ffmpeg\bin\`，不需要自己另装。想换成本机那份也行——设置页「外部工具 → FFmpeg 路径」
+指向自己的 `ffmpeg.exe` 即可覆盖内置版本。内置的是 BtbN 的**零 GPL** 构建（不含 `libx264` /
+`libx265`），来源 URL、SHA256 与许可全文见 `THIRD_PARTY_NOTICES.md`。
+
+**语音模型仍按需下载**（那是 1 GB 级权重，装到用户目录更合适）：用体检里的「开始下载」或
+`transcribe.model.download` 拉，默认 `large-v3-turbo`，约 1.6 GB，走 `hf-mirror.com`。
 
 ## 起
 
 ```bash
 python -m video_workbench.desktop                 # 正常启动
 python -m video_workbench.desktop --check         # 只体检，打一行 JSON 就退出（给脚本用）
-python -m video_workbench.desktop --config D:\x\config.yaml   # 指定配置文件
+python -m video_workbench.desktop --config D:\x\workbench.json   # 指定配置文件（.json 直接读写；给 .yaml 只当只读导入源）
 ```
 
 窗口 1360×860（最小 1100×720）。左栏六项：新建任务 / 素材库 / 字幕 / 总结 / 切片台 / 合并 / 发布，
 底部「设置」；左栏可折叠成 56px 图标条，状态记在 `ui.rail_collapsed`。
 
-## 首次启动会体检五件事
+## 首次启动会体检六件事
 
 | 项 | 缺了会怎样 |
 |---|---|
-| WebView2 | 窗口起不来（Win11 自带；老系统需装） |
-| FFmpeg | 不能下载 / 转录 / 导出 / 合并 |
+| 窗口运行库（WebView2） | **Electron 版不需要**：壳自带 Chromium，体检里记 `skipped`。只在 pywebview 开发态才算阻塞（缺了是白窗） |
+| FFmpeg | 发行包内置 LGPL FFmpeg，开箱就是 `ok`（来源 `bundled`）。只有自己指了个空目录、又把包里那份删掉才会 `missing`，那时不能下载 / 转录 / 导出 / 合并 |
 | 语音模型 | 不能转录，其余照常 |
+| CUDA 转录 | 没 N 卡就是 `ok`（默认限线程 CPU）；有卡但 CUDA 环境不全才提示 |
 | B 站登录 | 不能下需要登录的画质，本地视频照常 |
 | 大模型 | 总结、字幕优化、翻译、文案、画面精析全退成规则兜底 |
 
 体检可以「先这样，进去试试」跳过，之后再从设置页「关于 → 运行环境体检」打开。
 跳过这件事记在 `ui.onboarded`，下次不再弹。
 
-## 配置（`~/.video-workbench/config.yaml` + `workbench.json`，或 `config.wb.example.yaml` 作模板）
+## 配置（`~/.video-workbench/workbench.json`，单文件）
 
-> 2026-11-04 起 WB 的配置**从 bili-scribe 的家里搬出去了**：以前两边共用 `~/.bili-scribe/config.yaml`，WB 往里面写 `role` / `max_tokens` 会连带改掉 bili-scribe 的行为。现在 WB 只读那一份（首次启动搬运一次），写只写自己的 `~/.video-workbench/`。**数据文件没搬**：库与 B 站凭据仍在 `~/.bili-scribe/`，那是刻意复用（已有项目与总结历史都在里面）。
+配置**只有一个文件、一个 owner**：`~/.video-workbench/workbench.json`，顶层带 `schema_version`。
+`save()` 只原子写这一个文件——**绝不生成 `config.yaml`，也绝不产生 `.bak`**。
 
-> **模板只认 `config.wb.example.yaml`。** 仓库根的 `config.example.yaml` 是 **bili-scribe 那份**（文件头逐字「# bili-scribe 配置示例」，`README.md:67` 那句 `copy config.example.yaml config.yaml` 是 bili-scribe 的装法），拿它当 VideoWorkbench 的模板会抄到一份已过期的 `llm` 段注释：里面写着「思考模型那段推理**不吃 `max_tokens`** ……实测设 4096 却跑了 5125 tokens」，而实测结果是——`finish_reason=length` 时**正文为空**、`reasoning_tokens` 正好等于 `max_tokens`，也就是**吃的**。WB 自己渲染配置那一段已经按实测改过（`video_workbench/config.py`，commit `695cd83`），那句错指引留在 bili-scribe 的模板文件里没被改，是因为它归 bili-scribe、本轮明确不许越界动 `bili_scribe/**`（用户 m06291）。**要修得在 bili-scribe 仓库自己那侧做**；在 WB 这边，绕开它就行。
+`config.wb.example.yaml` 是给人看的形状说明。想拿它起手可以 `--config config.wb.example.yaml`：
+YAML 只作**只读导入源**，落盘仍是同目录的 `workbench.json`。
 
-两个文件分工明确：
+> 别拿仓库根的 `config.example.yaml` 当 VideoWorkbench 模板 —— 那是 **bili-scribe 那份**
+> （文件头逐字「# bili-scribe 配置示例」）。它的 `llm` 段注释写着「思考模型那段推理**不吃
+> `max_tokens`** ……实测设 4096 却跑了 5125 tokens」，与实测相反：`finish_reason=length` 时
+> **正文为空**、`reasoning_tokens` 正好等于 `max_tokens`，也就是**吃的**。VideoWorkbench 自己渲染的
+> 那段已按实测改过；错的那句留在 bili-scribe 的模板里，因为那份文件归上游、不在本仓的改动范围。
 
-- `config.yaml`：只放 bili-scribe 也认的六段（`server` / `llm` / `collect` / `publish` / `storage` / `ui`），
-  形状由 bili-scribe 自己的模板渲染。搬新家之后往这里加键**不再会打挂对方**（它不读这份了），但仍然守这条：一份配置只留一个地方负责，而且这份文件保持可被 bili-scribe 读。
-- `workbench.json`：Workbench 的 11 段全量配置（服务商列表、任务模型、目录、切片参数、保留策略……）。
+13 段全量：`app` / `ui` / `desktop` / `server` / `llm` / `storage` / `collect` / `download` /
+`transcribe` / `subtitle` / `clip` / `publish` / `legacy_import`。
 
-读取顺序：`config.yaml` 与 `workbench.json` 合并 → 共享键以 yaml 为准 → 环境变量 → 默认值。
-新家不存在而旧家 (`~/.bili-scribe/config.yaml` / `workbench.json`) 还在 → 首次 `load()` **只读**搬一次过去：逐字段忠实（旧家那份就算写着已停用的 `standard`、4096 也照搬，修值是另一件事），`source_path` 指向新家并立刻落盘；旧家此后一个字节都不再被写（连 `.bak` 都不产生），本次迁移记在 `cfg.migrated_from` 上（一次性，第二次 load 为空）。
-老版本把扩展键写在 yaml 里的，首次 `load()` 会自动迁移（值搬到 sidecar，yaml 重写成合法形状）。
+### 从旧家只读导入（一次性）
 
-### 搬家之后 bili-scribe 打不开？那是旧家留下的键
+`workbench.json` 不存在时，`load()` 会依次探测 `~/.video-workbench/config.yaml` 与
+`~/.bili-scribe/config.yaml`（含同目录的 `workbench.json` / `workbench.llm.json` sidecar），
+**只读**合并 + `migrate_config`，然后一次性原子落盘成 `workbench.json`。此后旧家一个字节都不再被写，
+连 `.bak` 都不产生。本次导入的来源路径记在 `cfg.migrated_from`（`ClassVar`，只活在这一轮 load）；
+持久记录在配置的 `legacy_import` 段（`completed` / `imported_at` / `source_dir`）。
 
-搬家只把配置**复制**到新家，旧家 `~/.bili-scribe/config.yaml` 一个字节都不改（那是 bili-scribe 的文件，
-WB 没有权限制去动它）。但老版本的 WB 曾经往那份文件里写过 bili-scribe 不认识的东西——
-`llm.tasks`、`ui.onboarded`、整段 `download:` 等等。bili-scribe 的加载器对未知键是**报错**而不是忽略，
-所以这些键会让它直接起不来。搬家之前 WB 会顺手把它们重写干净，搬家之后不会了：**代价留给了旧家**。
+### 历史沿革：旧家为什么可能带着 Workbench 的键
 
-首次搬运时如果现读到这些键，WB 会：
+Phase 0 之前 Workbench 和 bili-scribe **共用** `~/.bili-scribe/config.yaml`，Workbench 往里写过
+bili-scribe 不认识的键（`llm.tasks`、`ui.onboarded`、整段 `download:` 等）。bili-scribe 的加载器对
+未知键是**报错**而不是忽略，所以那种旧文件会让它起不来。
 
-1. 把事实记进 sidecar 的 `ui.migration_notice`（新家 `config.yaml` 里查不到这个字段——它是扩展键）：
-   只有**键名**清单与两个路径，**绝不带值**（值里可能有 `api_key`）；
-2. 日志里同一件事留一行（同样只报键名）；
-3. 第一次打开界面弹一次窗，说清三件事：配置搬到新家了、旧家那份我没动、旧家里这几个键会让
-   bili-scribe 报「未知配置项」而起不来——**要清得你自己在 bili-scribe 那边删，WB 不会替你删**。
-   点「知道了」/ 按 ESC / 点遮罩都算看过一次，之后不再提示（标记存在 `ui.migration_notice.dismissed`，
-   熬得过后续任何一次保存）。
-
-自家机器如果早于这个功能搬完（新家已经有文件），那条提示不会凭空出现——下次读到旧家仍有未知键时
-才会记下来。想直接确认，看 `~/.video-workbench/workbench.json` 里的 `ui.migration_notice.keys`，
-照着那份名单删 `~/.bili-scribe/config.yaml` 里对应的行即可。
+Phase 0 之后 Workbench **一个字节都不写** `~/.bili-scribe/`，这条污染路径已经断了；如果你的机器上还留着
+早年的旧文件，想清理得自己在 bili-scribe 那边删 —— Workbench 不会替你删，也不会再往里写。
+`app.migration_notice` / `app.migration_notice.dismiss` 这两个 RPC 现在恒返回空态，只为旧前端兼容保留。
 
 | 段 | 关键项 |
 |---|---|
 | `app` | `language`（zh-CN）、`media_server`（auto/file/http） |
 | `ui` | `skin`（`ark` 暗 / `exhibition` 亮）、`rail_collapsed`、`onboarded` |
+| `desktop` | 桌面壳偏好（窗口尺寸、皮肤、快捷键方案、Dockview 布局、提示音）；`studio` 皮肤写盘时投影成 `ark`，因为 bili-scribe 只认 `ark` / `exhibition` |
 | `server` | 仅 `run.py` 调试用，桌面主路径不起 HTTP |
 | `llm` | `providers[]`（`id`/`name`/`protocol`/`base_url`/`api_key`/`models[]`）、`active_provider`、`base_url`/`api_key`/`model`（**当前服务商的镜像，别手改**）、`proxy`、`temperature`、`max_tokens`、`thinking`、`timeout_seconds`、`tasks.{summary,collection_overview,translate,clip_analyze,copy,refine,vision}`、`max_input_chars`、`chunk_size`、`chunk_overlap` |
 | `storage` | `db_path`、`media_root`、`cache_root`、`models_root`、`ffmpeg_dir`、`retention.{source,audio,frames,subtitle,export}` |
@@ -106,6 +123,7 @@ WB 没有权限制去动它）。但老版本的 WB 曾经往那份文件里写�
 | `subtitle` | `default_style`、`optimize`、`translate.{target,bilingual,glossary}` |
 | `clip` | `highlight_min/max`、`segment_min/max`、`candidate_count`、`snap_tolerance_ms`、`vertical_mode`、`follow_enhance`、`bgm_volume`、`bgm_duck`、`fade_ms` |
 | `publish` | `require_confirm`、`min_interval_seconds`、`max_comment_chars`、`disclose_ai`、`auto_comment`（`max_summary_chars` 已随摘要字段下线，只剩兼容位） |
+| `legacy_import` | `completed` / `imported_at` / `source_dir`（一次性只读导入的持久记录） |
 
 `llm.tasks.<任务>` 里既能写 `服务商/模型`（`kimi/moonshot-v1-8k`），也能只写模型名
 （`deepseek-reasoner`，谁的 `models` 里有它就用谁）；解析只有 `config.resolve_task_model` 一个入口。
@@ -171,7 +189,7 @@ UA 写 `python-urllib/3.x` 或写 `VideoWorkbench/0.1 …` 一律 403（`blocked
 
 ## Markdown / Obsidian 带图笔记包
 
-- **入口**：总结台每版总结的「导出笔记包」调用后端 `summary.export`（RPC 基线 148 条），不再用前端 Blob 直接下载。
+- **入口**：总结台每版总结的「导出笔记包」调用后端 `summary.export`（RPC 基线 150 条），不再用前端 Blob 直接下载。
 - **输出形态**：`format=folder` 生成 `<标题>.md` + `assets/`；`format=zip` 打包同结构，压缩包内统一 POSIX `/` 路径。
 - **截图规则**：默认 `max_frames=16`（RPC 上限 64），按 `summary.timeline` 的时间点抽帧，首尾必留，中间按时间跨度均匀抽稀；导出图宽 **1280px**、JPEG quality 85，文件名为 `frame_{idx:03d}_{mm}m{ss}s.jpg`。总结阶段给模型看的 480px 内存帧不受影响。
 - **Frontmatter**：固定 10 个键——`title`、`source_url`、`platform`、`author`、`duration`、`role`、`model`、`summary_version`、`exported_at`、`tags`。
@@ -232,8 +250,37 @@ pyinstaller video_workbench.spec --noconfirm
 # → dist/VideoWorkbench/VideoWorkbench.exe（one-folder）
 ```
 
-**不夹带** FFmpeg、字体、语音模型：那是几十 MB 到 2 GB 的外部资源，装到用户目录更合适。
+这是**旧的 pywebview 壳**，只用于开发态自检与历史回退：**不夹带** FFmpeg、字体、语音模型。
+对外发布走下面的 Electron 发行包——那份**内置 LGPL FFmpeg**，语音模型仍按需下载。
 `video_workbench.spec` 里 `_WANT` 显式列了 `yt_dlp`（动态导入，PyInstaller 扫不到）。
+
+### Electron 桌面发行包（NSIS 安装包 + 便携 ZIP）
+
+对外发布的桌面壳是 Electron 版（`desktop/`）。一条命令出全部发行物：
+
+```bash
+./.venv/Scripts/python.exe scripts/build_desktop_release.py
+# → desktop/release/ 下同时产出 NSIS 安装包 .exe、便携 .zip，以及 SHA256SUMS.txt
+```
+
+它内部依次做：前置检查 → 准备并校验 LGPL FFmpeg → 构建专用 Sidecar（PyInstaller，
+零 `webview` / 零 `av` / 零 GPL 二进制）→ `npm run package:release` → 零 GPL 全目录扫描 →
+体积报告。任何一步不合规直接失败，不会产出「看起来能用」的包。
+
+和旧壳的区别：**这个包内置 LGPL FFmpeg**（`resources/ffmpeg/bin/ffmpeg.exe` + `ffprobe.exe`，
+BtbN 零 GPL 构建），装完就能下载 / 转录 / 导出 / 合并，不用另装；**语音模型仍按需下载**。
+
+常用开关：
+
+| 开关 | 作用 |
+|---|---|
+| `--check` | 只跑前置条件与环境校验，几秒出结果，不执行重型构建 |
+| `--ffmpeg-dir <PATH>` | 复用本机已有的 LGPL FFmpeg 目录，省掉 170 MB 下载（仍校验 SHA256 与 LGPL 合规） |
+| `--skip-sidecar` | 复用已构建的 `desktop/sidecar/`（仍重跑完整性与零 GPL 校验） |
+| `--dir-only` | 只出 `win-unpacked/`，用于快速验证 |
+
+产物验收走 `scripts/accept_desktop_package.py`；加 `--no-build` 可直接验收已产出的
+`desktop/release/win-unpacked`，不必重新打包。
 
 ## 已知问题
 
@@ -245,22 +292,23 @@ pyinstaller video_workbench.spec --noconfirm
 | 人脸检测一直「按居中裁切」 | OpenCV 5 没有 Haar 了，改用 YuNet；下载要走代理（`llm.proxy`） |
 | 草稿在剪映里字幕样式不是自己设的 | 设计如此：**字幕样式不跟随草稿**，要样式就导出硬字幕；剪映草稿仅面向剪映 5.9.x / CapCut 国际版，剪映 6.0+ 草稿只读探测、不解密 |
 | 发布提示「这个视频已经发过笔记了」 | 60 秒节奏按**账号**算，换视频不算换账号 |
-| 数据库被占用 | bili-scribe 与工作台共用 SQLite；关掉另一个再来 |
+| 数据库被占用 | 工作台用自己的 `~/.video-workbench/wb.db`，与 bili-scribe **不共用**；只有同一个工作台被开了两个窗口才会撞，关掉多余那个再来 |
 | 大模型只说「内部错误」 | 多半是鉴权 / 限流；设置页「测试连接」会给出具体错误码 |
 
 ## 边界（有意不做）
 
 - 不做剪映 / 达芬奇的完整工程复刻；剪映草稿仅面向剪映 5.9.x / CapCut 国际版（剪映 6.0+ 草稿只读探测、不解密 / 不逆向 / 不破解）；专业剪辑走 FCPXML / OTIO / Premiere XML，字幕用伴生 `.srt`（0 点对齐），样式不跟随草稿；
 - 不自动发布：AI 产物一律是草稿，没有「关掉确认直接发」的开关；
-- 不托管模型与 FFmpeg，不分发字体；
+- 不托管**语音模型**（1 GB 级权重，按需下载到用户目录）；Windows 发行包内置 LGPL FFmpeg 属于随包分发，MiSans / Geist 字体已随包分发并在 `THIRD_PARTY_NOTICES.md` 与「设置 → 关于」中声明；
 - 前端没有 Node 构建链：原生 ES Modules + CSS 变量，第三方库放 `web/vendor/`。
 
 ## 目录
 
 ```text
 video_workbench/
-  desktop.py            # pywebview 外壳：窗口、js_api、--check
-  config.py             # 继承 bili_scribe 配置，扩展 download/transcribe/subtitle/clip/publish
+  desktop.py            # pywebview 开发态外壳：窗口、js_api、--check
+  sidecar_entry.py      # Sidecar 入口：Electron 壳用 Named Pipe 起的那一份（零 webview / 零 .NET 桥）
+  config.py             # 单文件 workbench.json 的装载、校验与原子回写（唯一真源）
   app/                  # service.py（RPC 总入口）、rpc.py、jobs.py、events.py、errors.py
   core/                 # resolver/downloader/transcriber/subtitles/summarizer/clipper/
                         # exporter/reframe/merger/publisher/styles/copywriter/cover/
@@ -270,8 +318,12 @@ video_workbench/
   resources/prompts/    # 提示词（总结、优化、翻译、切片、精析、选主体…）
   resources/export_templates/jianying/   # 剪映 5.9.0 草稿骨架（从真草稿剥出来的明文模板）
   web/                  # index.html、css/（tokens + 分页样式）、js/（router/pages/components）
+desktop/                # Electron 壳：主进程、预加载、React 渲染进程、electron-builder 配置
+  electron/             # 主进程、Named Pipe 客户端、job-object.ps1、smoke/
+  src/                  # React + TS 渲染进程（pages/ components/ styles/tokens.css）
+  e2e/                  # Playwright 端到端与静态扫描脚本（含 scan_bare_cjk.py、scan_preburial.py）
 tests/wb/               # pytest 与前端 jsdom 测试
-scripts/                # 验收脚本、截图、矩阵、色值检查
+scripts/                # 验收脚本、截图、矩阵、色值检查（check_colors.py、build_desktop_release.py）
 docs/                   # 用户手册、验收记录、截图
 ```
 

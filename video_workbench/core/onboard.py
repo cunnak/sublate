@@ -27,16 +27,53 @@ LLM           key 没配就只有规则兜底文案，没有总结/翻译/切片
 from __future__ import annotations
 
 import os
-import shutil
 import sys
 from pathlib import Path
 from typing import Any
+
+from video_workbench.infra.ffmpeg import find_binary, resolve_binary
 
 # WebView2 Evergreen Runtime 的固定 GUID（微软官方文档里那个）
 WEBVIEW2_GUID = "{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
 WEBVIEW2_URL = "https://developer.microsoft.com/microsoft-edge/webview2/"
 FFMPEG_URL = "https://www.gyan.dev/ffmpeg/builds/"
 STEP_IDS = ("webview2", "ffmpeg", "model", "cuda", "bili", "llm")
+
+#: 内置示例素材目录。形状与 ``core/prompt_source.py`` 的 ``PROMPT_DIR`` 一致：
+#: 包内固定位置 + 一个环境变量覆盖口（测试要在同一个进程里指向临时目录）。
+#:
+#: 为什么要有这段素材：干净机器上「导入 → 转录 → 总结 → 导出」这条闭环没有输入，
+#: 用户第一步就得自己找视频。这一段 15–20 秒、带真人中文语音的短片，让首次启动
+#: 向导能在 3 分钟里把闭环走完一次。
+DEMO_DIR_ENV = "WB_DEMO_DIR"
+DEMO_DIR = Path(__file__).resolve().parents[1] / "resources" / "demo"
+DEMO_VIDEO_NAME = "demo_intro.mp4"
+DEMO_NOTE_NAME = "demo_intro.txt"
+
+
+def demo_dir() -> Path:
+    """示例素材目录。每次现读环境变量——理由同 ``PROMPT_DIR``：测试要能来回切。"""
+    raw = str(os.environ.get(DEMO_DIR_ENV) or "").strip()
+    return Path(raw) if raw else DEMO_DIR
+
+
+def demo_path() -> Path:
+    """示例素材视频的绝对路径。**不判断存在性**——调用方要能区分「没配」与「配了但没文件」。"""
+    return demo_dir() / DEMO_VIDEO_NAME
+
+
+def demo_state() -> dict[str, Any]:
+    """示例素材在不在：``{"available": bool, "path": str}``。
+
+    ``path`` 恒返回（即使文件不在）：界面要能把它显示成「本该在这里」，
+    否则用户报「没有示例」时没人知道该去哪儿找。
+    """
+    target = demo_path()
+    try:
+        ok = target.is_file() and target.stat().st_size > 0
+    except OSError:
+        ok = False
+    return {"available": ok, "path": str(target)}
 
 
 # ============================================================ 单项体检
@@ -100,17 +137,31 @@ def _resolve_cfg_path(cfg: Any, prop_name: str, storage_attr: str) -> str:
 
 
 def ffmpeg_path(cfg: Any) -> str:
-    """FFmpeg 位置：配置里指了就用它，否则看 PATH。"""
-    configured = _resolve_cfg_path(cfg, "ffmpeg_dir", "ffmpeg_dir")
-    if configured:
-        for name in ("ffmpeg.exe", "ffmpeg"):
-            candidate = Path(configured) / name
-            if candidate.is_file():
-                return str(candidate)
-        if Path(configured).is_file():
-            return configured
-    found = shutil.which("ffmpeg")
+    """FFmpeg 位置：配置目录 → 内置目录 → PATH，找不到返回空串。
+
+    解析顺序只有一份，在 :func:`infra.ffmpeg.resolve_binary` 里。这里以前自己写了
+    一遍三段探测，于是「配置指了目录、但目录里没有 exe」时它会静默退回 PATH，
+    和下载侧看到的不是同一份答案。
+    """
+    found = find_binary("ffmpeg", _resolve_cfg_path(cfg, "ffmpeg_dir", "ffmpeg_dir"))
     return found or ""
+
+
+def ffmpeg_source(cfg: Any, resolved_path: str | None = None) -> str:
+    """FFmpeg 从哪来：``configured`` / ``bundled`` / ``path`` / ``missing``。
+
+    给 :func:`report` 用，单一真源仍是 :func:`infra.ffmpeg.resolve_binary`——
+    这里不再自己写一遍三档探测（那是同一个问题的第二份答案，迟早对不上）。
+
+    ``resolved_path`` 是调用方已经算出来的路径。``resolve_binary`` 只按名字查，
+    所以它报 missing 而调用方手上确实有路径时（测试把 :func:`ffmpeg_path` patch 掉了、
+    或配置给的绝对路径在别的盘符），仍按 ``configured`` 报——免得出现
+    「有路径但来源是 missing」这种自相矛盾。
+    """
+    _resolved, source = resolve_binary("ffmpeg", _resolve_cfg_path(cfg, "ffmpeg_dir", "ffmpeg_dir"))
+    if source != "missing":
+        return source
+    return "configured" if str(resolved_path or "").strip() else "missing"
 
 
 def model_state(cfg: Any) -> dict[str, Any]:
@@ -204,40 +255,62 @@ def cuda_state(cfg: Any) -> dict[str, Any]:
     return resources_mod.detect_nvidia_cuda(_resolve_cfg_path(cfg, "models_root", "models_root"))
 
 
-def report(*, cfg: Any, gateway: Any, command_line: str = "") -> dict[str, Any]:
+def report(*, cfg: Any, gateway: Any, command_line: str = "", runtime: str = "") -> dict[str, Any]:
     """六项检测 + 汇总。
 
     ``command_line`` 由调用方给（exe 还是 `python -m`），只用于界面显示——
     用户报障时一眼能看出他跑的是哪个。
+
+    ``runtime`` 是窗口外壳：``""``（不传，按 pywebview 老行为）或 ``"electron"``。
+    Electron 版自带 Chromium，**不依赖 WebView2**，所以那一项不能算阻塞——
+    否则干净机器上向导会指着一个用不上的运行库拦住用户。不传时逐字节等价于
+    旧行为（``tests/wb/test_onboard.py`` 那 20 条守着）。
     """
+    electron = str(runtime or "").strip().lower() == "electron"
     steps: list[dict[str, Any]] = []
 
     version = webview2_version()
-    steps.append(
-        _step(
-            "webview2",
-            "窗口运行库（WebView2）",
-            "ok" if version else "missing",
-            f"已装 WebView2 {version}" if version else "没找到 WebView2 运行库",
-            hint="" if version else "不装它窗口是白的。装完重启本程序即可，设置不用动。",
-            action=None if version else {"kind": "url", "url": WEBVIEW2_URL, "label": "去下载"},
+    if electron:
+        # Electron 壳自带 Chromium：没装 WebView2 也能正常开窗。状态取 "skipped"
+        # （不是 "ok"）——没检测到就是没检测到，别把「不需要」写成「已就绪」。
+        steps.append(
+            _step(
+                "webview2",
+                "窗口运行库（WebView2）",
+                "skipped",
+                f"Electron 壳自带浏览器内核，不需要 WebView2（本机已装 {version}）"
+                if version
+                else "Electron 壳自带浏览器内核，不需要 WebView2",
+                hint="",
+                action=None,
+            )
         )
-    )
+    else:
+        steps.append(
+            _step(
+                "webview2",
+                "窗口运行库（WebView2）",
+                "ok" if version else "missing",
+                f"已装 WebView2 {version}" if version else "没找到 WebView2 运行库",
+                hint="" if version else "不装它窗口是白的。装完重启本程序即可，设置不用动。",
+                action=None if version else {"kind": "url", "url": WEBVIEW2_URL, "label": "去下载"},
+            )
+        )
 
     ffmpeg = ffmpeg_path(cfg)
-    steps.append(
-        _step(
-            "ffmpeg",
-            "FFmpeg",
-            "ok" if ffmpeg else "missing",
-            ffmpeg or "PATH 里没有 ffmpeg，配置里也没指目录",
-            hint=""
-            if ffmpeg
-            else "下载解压后，在「设置 · 素材与缓存」里把目录指到 bin 文件夹。"
-            "我们不随包分发 FFmpeg（许可与体积），只调用你本机这一份。",
-            action=None if ffmpeg else {"kind": "url", "url": FFMPEG_URL, "label": "去下载"},
-        )
+    # source 是**附加键**（configured / bundled / path / missing）：界面可以据此说清
+    # 「用的是你自己指的那份」还是「用的是安装包内置那份」，而既有键一个都不动。
+    source = ffmpeg_source(cfg, ffmpeg) if ffmpeg else "missing"
+    ffmpeg_step = _step(
+        "ffmpeg",
+        "FFmpeg",
+        "ok" if ffmpeg else "missing",
+        ffmpeg or "PATH 里没有 ffmpeg，配置里也没指目录",
+        hint="" if ffmpeg else "下载解压后，在「设置 · 素材与缓存」里把目录指到 bin 文件夹。",
+        action=None if ffmpeg else {"kind": "url", "url": FFMPEG_URL, "label": "去下载"},
     )
+    ffmpeg_step["source"] = source
+    steps.append(ffmpeg_step)
 
     model = model_state(cfg)
     size_text = f"{model['bytes'] / (1024**3):.1f} GB" if model["bytes"] else "约 1.6 GB"
@@ -350,9 +423,11 @@ def report(*, cfg: Any, gateway: Any, command_line: str = "") -> dict[str, Any]:
     missing = [item["id"] for item in steps if item["status"] == "missing"]
     # "阻塞"只算"不解决就干不了活"的那几件：窗口起不来、抽不了帧、转不出字。
     # 没登录（还能本地导入）和没配 LLM（还有规则兜底）不阻塞，只提示。
+    # Electron 壳下 webview2 那一步不会是 missing（见上面那支），所以这里不必再分支。
     blocking = [step_id for step_id in ("webview2", "ffmpeg", "model") if step_id in missing]
     if not model["downloaded"] and "model" not in blocking:
         blocking.append("model")
+    demo = demo_state()
     return {
         "steps": steps,
         "ok_count": ok_count,
@@ -362,6 +437,13 @@ def report(*, cfg: Any, gateway: Any, command_line: str = "") -> dict[str, Any]:
         "missing": missing,
         "done": bool(getattr(getattr(cfg, "ui", None), "onboarded", False)),
         "command_line": command_line,
+        # 下面四个是**附加键**（A1 起）：既有键一个都不动，老前端读不读都行。
+        # ffmpeg_source 与 steps[ffmpeg].source 同源（同一个 :func:`ffmpeg_source`），
+        # 放在顶层是因为向导要在一屏里说清「用的是哪一份」而不必翻 steps。
+        "ffmpeg_source": source,
+        "model_mirror": str(getattr(getattr(cfg, "transcribe", None), "model_mirror", "") or ""),
+        "demo_available": bool(demo["available"]),
+        "demo_path": str(demo["path"]),
         "platform": f"{sys.platform} / python {sys.version.split()[0]}"
         + ("（打包版）" if getattr(sys, "frozen", False) else "（源码运行）"),
     }

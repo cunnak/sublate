@@ -177,6 +177,13 @@ def make_download_handler(
     proxy: str = "",
     download_settings: Callable[[], Any] | None = None,
     youtube_subtitle_fetcher: YouTubeSubtitleFetcher | None = None,
+    # 配置里的 download.yt_dlp_path（原始值，未展开）。留空 = 沿用历史查找链。
+    # 放最后是刻意的：前面全是关键字形参，插在中间会撞上按位置传参的调用方。
+    yt_dlp_path: str = "",
+    # 配置里的 FFmpeg 目录（storage.ffmpeg_dir，可传 getter 现读）。留空 = 不传
+    # --ffmpeg-location，交给 downloader 自己按 bundled → PATH 兜底。
+    # 同样放最后，理由同上。
+    ffmpeg_dir: str | Callable[[], str] = "",
 ) -> Callable[[JobContext, dict[str, Any]], dict[str, Any]]:
     """装配一个 handler。依赖全部在这里注入，测试时换成假的即可。"""
     media_root = str(media_root)
@@ -187,6 +194,16 @@ def make_download_handler(
         live_cfg = download_settings() if download_settings is not None else None
         live_cookies = str(getattr(live_cfg, "youtube_cookies_file", "") or "")
         live_proxy = str(getattr(live_cfg, "proxy", "") or "")
+        # 与 cookies/proxy 同构：每任务现读一次，不在构造 handler 时快照。
+        # 配置对象上**有**这个字段就以它为准——包括它被清成空串：设置页把路径删掉
+        # 必须真的回到自动探测，而不是被 `"" or 旧值` 悄悄钉在启动时那个路径上。
+        # 只有老配置对象上根本没有这个字段时，才回落到构造时注入的值。
+        if live_cfg is not None and hasattr(live_cfg, "yt_dlp_path"):
+            live_ytdlp = str(getattr(live_cfg, "yt_dlp_path", "") or "")
+        else:
+            live_ytdlp = yt_dlp_path
+        # FFmpeg 目录同理现读；可传 getter 是为了让设置页改完立刻生效。
+        raw_ffmpeg_dir = ffmpeg_dir() if callable(ffmpeg_dir) else str(ffmpeg_dir or "")
         item = payload.get("item") or {}
         platform = str(item.get("platform") or payload.get("platform") or "bilibili").lower()
         bvid = str(item.get("bvid") or payload.get("bvid") or "")
@@ -327,6 +344,23 @@ def make_download_handler(
                 eta=_eta_text(eta),
             )
 
+        # 传的是**配置里的原始值**（`yt_dlp_path`），不是已经解析好的 exe（`yt_dlp_bin`）。
+        # 这两个形参在 download() 里不是同义词：`yt_dlp_bin` 排在 or 链最前面，非空就
+        # 短路掉 find_ytdlp——那会把「填错路径」静默换成 PATH 上那个旧版本，还会跳过
+        # 环境变量与 ~ 展开。走 `yt_dlp_path` 才让填错的路径带着清晰原因失败。
+        # 只在非空时传：注入的 fake downloader 可能是显式签名，空串时保持调用形状
+        # 与加这个参数之前逐字一致（既有测试的 run(**kwargs) 都不受影响）。
+        extra: dict[str, Any] = {}
+        if live_ytdlp:
+            extra["yt_dlp_path"] = live_ytdlp
+        # FFmpeg 只在配置里真的指了目录时才传：空目录交给 downloader 自己按
+        # bundled → PATH 兜底，别用空串把它那条兜底链堵死。
+        if raw_ffmpeg_dir:
+            resolved_ffmpeg_dir = downloader_mod.ffmpeg_location(raw_ffmpeg_dir)
+            if resolved_ffmpeg_dir:
+                extra["ffmpeg_dir"] = resolved_ffmpeg_dir
+            else:
+                ctx.log(f"[ffmpeg] 配置的目录里没有 ffmpeg：{raw_ffmpeg_dir}，改用自动探测")
         try:
             result = run_download(
                 url=str(
@@ -348,6 +382,7 @@ def make_download_handler(
                 backend=use_backend,
                 bbdown_bin=bbdown_path,
                 bbdown_args=bbdown_args,
+                **extra,
             )
         except WBError as exc:
             _mark_failed(repo, project_id, "下载失败")
