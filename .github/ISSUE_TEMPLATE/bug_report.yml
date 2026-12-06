@@ -1,0 +1,99 @@
+name: Bug 报告 / Bug report
+description: 能复现的问题 —— 请填全版本、系统与复现步骤 / A reproducible problem; please include version, OS and steps
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢报 bug。**请先搜一遍已有 issue**，重复的会被关掉。
+        
+        > 安全漏洞**不要**贴在这里 —— 走 [私密漏洞报告](https://github.com/cunnak/videoworkbench/security/advisories/new)。
+        
+        Thanks for the report. **Search existing issues first.** For security problems use [private vulnerability reporting](https://github.com/cunnak/videoworkbench/security/advisories/new) instead.
+
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: 发生了什么 / What happened
+      description: 实际现象 + 你期望的现象 / What actually happened versus what you expected
+      placeholder: |
+        实际：点了「转录」，进度条走到 12% 就停在原地，日志里出现 ...
+        期望：转录跑完并生成字幕
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤 / Steps to reproduce
+      description: 从冷启动开始，一步一步写到问题出现 / Start from a cold launch and go step by step
+      placeholder: |
+        1. 启动应用
+        2. 新建任务，贴入 ...
+        3. 点 ...
+        4. 看到 ...
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: VideoWorkbench 版本 / Version
+      description: 见「设置 → 关于」/ See Settings - About
+      placeholder: "0.5.0"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: install
+    attributes:
+      label: 安装方式 / How it was installed
+      options:
+        - NSIS 安装包 / NSIS installer
+        - 便携 ZIP / Portable ZIP
+        - 从源码跑 / From source
+    validations:
+      required: true
+
+  - type: input
+    id: os
+    attributes:
+      label: 操作系统 / OS
+      description: 版本与内部版本号 / Version and build number
+      placeholder: "Windows 11 23H2 (22631.4169)"
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: 日志与报错 / Logs and errors
+      description: |
+        贴出相关日志、任务备注里的 `notes:`、或界面上的错误码。
+        **请先删掉 API Key、B 站 Cookie、真实账号名与本地绝对路径。**
+        
+        Paste relevant logs, `notes:` from the job record, or the error code shown in the UI.
+        **Remove API keys, Bilibili cookies, real account names and local absolute paths first.**
+      render: text
+    validations:
+      required: false
+
+  - type: textarea
+    id: extra
+    attributes:
+      label: 补充信息 / Anything else
+      description: 截图、你的配置里相关的那一段（已脱敏）、是否只在特定素材上出现 / Screenshots, the relevant de-identified config section, whether it only happens with certain media
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: 提交前确认 / Before submitting
+      options:
+        - label: 我已搜索过已有 issue / I searched existing issues
+          required: true
+        - label: 我删掉了日志里的密钥、Cookie 与真实账号信息 / I removed secrets, cookies and real account data from the logs
+          required: true
+

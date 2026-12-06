@@ -1,0 +1,17 @@
+# GitHub issue 模板路由配置
+#
+# 目的：在「新建 issue」页给用户几条明确出口，避免把安全漏洞、用法疑问
+# 都塞进 bug 报告。blank_issues_enabled=false 是为了让下面三条模板成为唯一入口 ——
+# 空 issue 没有复现步骤与版本信息，基本等于没法处理。
+
+blank_issues_enabled: false
+contact_links:
+  - name: 报告安全漏洞 / Report a security vulnerability
+    url: https://github.com/cunnak/videoworkbench/security/advisories/new
+    about: 请走私密渠道，不要开公开 issue。Do not open a public issue for security problems.
+  - name: 使用疑问与讨论 / Questions and discussions
+    url: https://github.com/cunnak/videoworkbench/discussions
+    about: 装不上、跑不起来、配置怎么填这类问题优先发这里。Setup and usage questions go here first.
+  - name: 完整文档 / Full documentation
+    url: https://github.com/cunnak/videoworkbench#documentation
+    about: 架构、开发环境、测试与打包命令都在文档里。Architecture, development setup, tests and packaging.

@@ -1,0 +1,306 @@
+# GitHub Actions —— 轻量 PR CI
+#
+# 触发：pull_request + push 到 main / feat/** + 手动 workflow_dispatch。
+# 重型发行包构建在 build-windows.yml，日常不跑。
+#
+# 设计约束（改动前先读）：
+#
+# 1. 只跑「本地能复现」的命令。每条命令都必须能在开发机上照抄执行且退出码为 0，
+#    否则 CI 会变成只能靠 push 试错的盲盒。
+#
+# 2. ruff check 必须带 --force-exclude，并且逐个 --extend-exclude 三个字节锁文件。
+#    理由（本地实测，不是猜的）：
+#      · ruff.toml 的 exclude 里有 `tests/w?`，它覆盖 tests/wb。
+#        不带 --force-exclude 时，显式传进命令行的路径会绕过 exclude，
+#        于是 tests/wb 被扫进来，冒出 E402（test_asr_guardrails.py、test_cuda_installer.py）。
+#      · video_workbench/core/summary/roles.py 与 summarizer.py 是逐字节锁定的 vendored
+#        副本，它们自带 F401 / F402（上游原样），不许为了让 lint 过而改一个字节。
+#      · infra/notecache.py 同理。
+#    这三条 --extend-exclude 与 --force-exclude 合起来才是「0 errors」的真实作用域。
+#    改动这条命令之前，先在本地实跑一遍并贴出读数。
+#
+# 3. pytest 依赖不在 requirements*.txt 里。requirements-dev.txt 只钉 ruff 与 playwright；
+#    third_party/bili-scribe/requirements.txt 是上游运行时依赖。所以 CI 显式
+#    `pip install pytest`，不写版本号 —— 版本真源只留一份，不在 workflow 里造第二份。
+#
+# 4. 跑测试前把 Git for Windows 的 cmd 目录前置到 PATH，并先断言 core.autocrlf=true。
+#    tests/wb/test_git_no_normalization_on_locked_paths.py 有一条钉着
+#    「core.autocrlf=true 与 * text=auto eol=lf 组合在场」的读数；
+#    换成不带 core.autocrlf 的 git 会正确地报红。红了要修 git 环境，不要改那条测试。
+#
+# 5. 装 Playwright Chromium：不装的话浏览器验收用例不是通过，而是被跳过 —— skip 不等于通过。
+#    多数文件用 pytest.importorskip 或 skipif 守着（缺包 skip），test_llm_thinking_key_survives.py
+#    在 fixture 里 try/except 后 pytest.skip；但 test_summary_retired_roles.py 是模块级
+#    import playwright，缺包会变成 collection error。所以这一条不能省。
+#
+# 6. 全量 pytest 是独占资源，CI 里只起一个进程，不矩阵并行。
+#    跑完断言 git status --porcelain 为空 —— 机械锁住「测试零脏工作区」。
+
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+      - "feat/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PYTHONIOENCODING: utf-8
+  PYTHONUTF8: "1"
+
+jobs:
+  static-and-frontend:
+    name: 静态门禁 + 前端构建
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: 检出（含 submodule）
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: 安装 Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+
+      - name: 安装 Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+
+      - name: 安装 ruff
+        run: |
+          $ErrorActionPreference = 'Stop'
+          python -m pip install --disable-pip-version-check --upgrade pip
+          python -m pip install --disable-pip-version-check ruff==0.17.3
+          ruff --version
+
+      - name: ruff check
+        run: |
+          $ErrorActionPreference = 'Stop'
+          ruff check --force-exclude `
+            --extend-exclude video_workbench/core/summary/roles.py `
+            --extend-exclude video_workbench/core/summary/summarizer.py `
+            --extend-exclude video_workbench/infra/notecache.py `
+            video_workbench scripts tests/wb
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host '::error::ruff check 有剩余问题。不要改 ruff.toml 的 exclude、也不要加 # noqa —— 那等于用格式闸改锁定面。'
+            exit $LASTEXITCODE
+          }
+          Write-Host '[ok] ruff check 0 errors'
+
+      - name: 隐私扫描（严格模式）
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $out = python scripts/scan_privacy.py --strict 2>&1 | Out-String
+          Write-Host $out
+          if ($LASTEXITCODE -ne 0) { Write-Host '::error::隐私扫描非 0 退出'; exit $LASTEXITCODE }
+          if ($out -notmatch 'PRIVACY_VIOLATIONS=0 PASS') {
+            Write-Host '::error::输出里没有 PRIVACY_VIOLATIONS=0 PASS，判据本身可能失效了'
+            exit 1
+          }
+          Write-Host '[ok] PRIVACY_VIOLATIONS=0 PASS'
+
+      - name: npm ci
+        working-directory: desktop
+        run: npm ci
+
+      - name: typecheck
+        working-directory: desktop
+        run: |
+          $ErrorActionPreference = 'Stop'
+          npm run typecheck
+          if ($LASTEXITCODE -ne 0) { Write-Host '::error::tsc 有类型错误'; exit $LASTEXITCODE }
+          Write-Host '[ok] typecheck'
+
+      - name: build
+        working-directory: desktop
+        run: |
+          $ErrorActionPreference = 'Stop'
+          npm run build
+          if ($LASTEXITCODE -ne 0) { Write-Host '::error::前端构建失败'; exit $LASTEXITCODE }
+          Write-Host '[ok] build'
+
+      - name: 静态守卫 —— 零裸中文（desktop/src）
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $out = python desktop/e2e/phase2/scan_bare_cjk.py --root desktop 2>&1 | Out-String
+          Write-Host $out
+          if ($LASTEXITCODE -ne 0) { Write-Host '::error::desktop/src 出现新的裸中文，文案要走 i18n 表'; exit $LASTEXITCODE }
+          if ($out -notmatch 'BARE_CJK_NEW=0') {
+            Write-Host '::error::输出里没有 BARE_CJK_NEW=0，判据本身可能失效了'
+            exit 1
+          }
+
+      - name: 静态守卫 —— 零裸中文（electron 主进程）
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $out = python desktop/e2e/phase2/scan_bare_cjk.py --root desktop --electron 2>&1 | Out-String
+          Write-Host $out
+          if ($LASTEXITCODE -ne 0) { Write-Host '::error::electron 主进程出现裸中文'; exit $LASTEXITCODE }
+          if ($out -notmatch 'ELECTRON_BARE_CJK_VERDICT=PASS') {
+            Write-Host '::error::输出里没有 ELECTRON_BARE_CJK_VERDICT=PASS，判据本身可能失效了'
+            exit 1
+          }
+
+      - name: 静态守卫 —— 预埋五面
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $out = python desktop/e2e/m6/scan_preburial.py --root desktop 2>&1 | Out-String
+          Write-Host $out
+          if ($LASTEXITCODE -ne 0) { Write-Host '::error::scan_preburial 命中'; exit $LASTEXITCODE }
+          if ($out -notmatch 'PREBURIAL_VERDICT PASS') {
+            Write-Host '::error::输出里没有 PREBURIAL_VERDICT PASS，判据本身可能失效了'
+            exit 1
+          }
+
+      - name: 静态守卫 —— 颜色零硬编码（desktop/src）
+        run: |
+          $ErrorActionPreference = 'Stop'
+          python scripts/check_colors.py --root desktop/src
+          if ($LASTEXITCODE -ne 0) { Write-Host '::error::desktop/src 出现硬编码颜色，只允许 tokens.css 写颜色'; exit $LASTEXITCODE }
+          Write-Host '[ok] desktop/src 无硬编码颜色'
+
+      - name: 静态守卫 —— 颜色零硬编码（desktop/electron）
+        run: |
+          $ErrorActionPreference = 'Stop'
+          python scripts/check_colors.py --root desktop/electron
+          if ($LASTEXITCODE -ne 0) { Write-Host '::error::desktop/electron 出现硬编码颜色'; exit $LASTEXITCODE }
+          Write-Host '[ok] desktop/electron 无硬编码颜色'
+
+  python-tests:
+    name: 后端回归
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: 检出（含 submodule）
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: 安装 Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+
+      - name: 前置检查 —— 本 workflow 引用的仓库路径逐条存在
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $required = @(
+            'requirements-dev.txt',
+            'requirements-wb.txt',
+            'third_party/bili-scribe/requirements.txt',
+            'scripts/scan_privacy.py',
+            'scripts/link_bili_scribe.py',
+            'tests/wb',
+            'video_workbench'
+          )
+          $missing = @($required | Where-Object { -not (Test-Path $_) })
+          if ($missing.Count -gt 0) {
+            Write-Host '::error::以下路径缺失，本 workflow 会静默失效，因此直接判红：'
+            $missing | ForEach-Object { Write-Host "  - $_" }
+            exit 1
+          }
+          Write-Host '[ok] 引用路径全部存在'
+
+      - name: 安装 Python 依赖
+        run: |
+          $ErrorActionPreference = 'Stop'
+          python -m pip install --disable-pip-version-check --upgrade pip
+          python -m pip install --disable-pip-version-check -r third_party/bili-scribe/requirements.txt
+          python -m pip install --disable-pip-version-check -r requirements-wb.txt
+          python -m pip install --disable-pip-version-check -r requirements-dev.txt
+          # pytest 不在这三份 requirements 里（requirements-dev.txt 只有 ruff 与 playwright）。
+          # 显式装，不写版本号：版本真源只留一份。
+          python -m pip install --disable-pip-version-check pytest
+          python -m pytest --version
+
+      - name: 挂上 bili_scribe
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # 只在全新 checkout 上跑：runner 上没有 bili_scribe/，脚本会建目录联接。
+          # 本机重跑时它读到既有联接会打 [x] 并 EXIT=2（脚本用 is_symlink 判，
+          # Windows junction 不是 symlink），那是有意的保护，不是本步骤坏了 ——
+          # 所以这条命令不要拿本地已挂好的工作区当复现环境。
+          python scripts/link_bili_scribe.py
+          if ($LASTEXITCODE -ne 0) { Write-Host '::error::link_bili_scribe.py 失败'; exit $LASTEXITCODE }
+          Write-Host '[ok] bili_scribe 已挂上'
+
+      - name: git 读数与 autocrlf 断言
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # 先把 Git for Windows 的 cmd 目录前置，并写进 GITHUB_PATH 让后续步骤继承 ——
+          # 否则 runner 上 PATH 里排第一的可能是另一个 git（发行串带自家后缀、系统级
+          # gitconfig 没有 core.autocrlf=true），这一步与下一步『pytest 全量』会读到两份
+          # 不同的 git，读数和测试就不同源了。
+          $gitCmd = Join-Path $env:ProgramFiles 'Git\cmd'
+          if (Test-Path $gitCmd) {
+            $env:PATH = "$gitCmd;$env:PATH"
+            Add-Content -Path $env:GITHUB_PATH -Value $gitCmd   # pwsh 7 默认 utf8 无 BOM，不会把 BOM 粘到路径开头
+            Write-Host "[ok] 已前置并导出 $gitCmd"
+          } else {
+            Write-Host "::warning::$gitCmd 不存在，沿用当前 PATH"
+          }
+          # 这两个读数就是 test_the_autocrlf_and_text_auto_combination_is_on_record 的判据来源。
+          # 打在测试之前，红了才能一眼看出是 git 环境变了还是产品坏了。
+          Write-Host "git version: $(git --version)"
+          Write-Host "git path: $((Get-Command git).Source)"
+          $sys = git config --system --get core.autocrlf
+          Write-Host "core.autocrlf (system) = $sys"
+          if ($sys -ne 'true') {
+            Write-Host '::error::runner 的 core.autocrlf 不是 true。tests/wb/test_git_no_normalization_on_locked_paths.py 会正确地报红 —— 先修 git 环境，不要去改那条测试。'
+            exit 1
+          }
+          Write-Host '[ok] 危险组合（core.autocrlf=true + * text=auto eol=lf）在场'
+
+      - name: 安装 Playwright Chromium
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # 不装的话浏览器验收用例不是通过，而是被跳过 —— skip 不等于通过。
+          # 多数文件缺包时 skip，但 test_summary_retired_roles.py 是模块级 import，缺包会直接 collection error。
+          python -m playwright install chromium
+          if ($LASTEXITCODE -ne 0) { Write-Host '::error::Playwright Chromium 安装失败'; exit $LASTEXITCODE }
+          Write-Host '[ok] chromium 已装'
+
+      - name: pytest 全量
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # Git for Windows 的 cmd 目录已由『git 读数与 autocrlf 断言』步写进 GITHUB_PATH
+          # （GITHUB_PATH 对之后所有步骤生效，中间那步 Playwright 安装不影响），这里不再前置第二遍：
+          # 两步读到同一份 git 才是这一步的意义。
+          Write-Host "git path: $((Get-Command git).Source)"
+          Write-Host "git version: $(git --version)"
+          python -m pytest tests/wb -q -p no:randomly
+          if ($LASTEXITCODE -ne 0) { Write-Host '::error::pytest 有失败项'; exit $LASTEXITCODE }
+
+      - name: 测试必须零脏工作区
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # 机械锁住「测试不往仓库里写东西」。历史上 UI 测试会覆盖 docs/screenshots/**，
+          # 每次全量跑完都多出一批二进制改动，混进 diff 让 review 白读。
+          $dirty = @(git status --porcelain)
+          if ($dirty.Count -gt 0) {
+            Write-Host '::error::跑完测试后工作区是脏的。有测试往仓库里写了文件（截图请落 tmp_path）：'
+            $dirty | ForEach-Object { Write-Host "  $_" }
+            exit 1
+          }
+          Write-Host '[ok] git status --porcelain 为空'
+

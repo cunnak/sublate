@@ -4,7 +4,7 @@
 > 修订日期：2026-12-03（Electron `M0–M6` + Post-M6 完成后实查校准，补录 `1A` / `2A` / `3A` 收口结论与 `prepareSmokeConfig` 实查修补）  
 > 协作模式：`grill` 两轮对齐（Q1–Q7 拍板）+ 换壳收官实查复核（`1A` / `2A` / `3A`）  
 > 前置基线：Electron 新壳 `M0–M6` 与 Post-M6 三批修复（含 D17.1 顶栏收口 6 阶段）已完成，待工作区现存 8 个 Post-M6 热修文件验收存档后即启动本阶段。  
-> 关联文档：[roadmap/00-overview.md](roadmap/00-overview.md) · [decisions-oss-roadmap-phase1.md](decisions-oss-roadmap-phase1.md) · [decisions-desktop-pro-redesign.md](decisions-desktop-pro-redesign.md) · [plan-desktop-pro-redesign.md](plan-desktop-pro-redesign.md) · [README-VideoWorkbench.md](../README-VideoWorkbench.md)
+> 关联文档：[roadmap/00-overview.md](roadmap/00-overview.md) · [decisions-oss-roadmap-phase1.md](decisions-oss-roadmap-phase1.md) · [decisions-desktop-pro-redesign.md](decisions-desktop-pro-redesign.md) · [plan-desktop-pro-redesign.md](plan-desktop-pro-redesign.md) · [README.md](../README.md)
 
 ---
 
@@ -19,7 +19,7 @@
    - 绝不修改 `bili_scribe/**` 与 6 份字节锁定提示词 `video_workbench/resources/prompts/*.txt`（以及 vendored 锁定的 `core/summary/{roles,summarizer}.py`、`infra/notecache.py`）。
    - 保持 MIT License、零 TCP 端口监听、渲染进程严格 CSP `connect-src 'none'`（仅允许 Named Pipe / `wb-media://`）。
 4. **对既有过渡期契约的升级（Supersedes）**：
-   - 正式升级并覆盖 [README-VideoWorkbench.md](../README-VideoWorkbench.md) 与 [decisions-desktop-pro-redesign.md](decisions-desktop-pro-redesign.md) D4.3 中「双写共享 `config.yaml` + `SKIN_KEYS` 投影 + 共用 `~/.bili-scribe/bili-scribe.db`」的旧壳过渡期边界。
+   - 正式升级并覆盖 [README.md](../README.md) 与 [decisions-desktop-pro-redesign.md](decisions-desktop-pro-redesign.md) D4.3 中「双写共享 `config.yaml` + `SKIN_KEYS` 投影 + 共用 `~/.bili-scribe/bili-scribe.db`」的旧壳过渡期边界。
    - **边界重新切分**：阶段 0 完整承接「**彻底去 `bili-scribe` 耦合 + 单文件 `workbench.json` + 独立 `wb.db`/`key.bin`**」；后续 `Phase 2` 不再重复做目录去耦合，而是聚焦 Windows 一键安装器、LGPL FFmpeg / 模型零卡顿引导、Ollama 零 Key 体验与纯净机冷启动实测。
 
 ---

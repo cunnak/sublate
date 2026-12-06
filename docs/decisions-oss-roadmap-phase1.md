@@ -4,7 +4,7 @@
 > 修订日期：2026-12-04（Phase 0 已于 `main` 收口 `9601554`，补充画质枚举统一、`PROXY_SCHEMES` 校验复用、`cookies_from` 隔离及 Phase 0 3 通道挂账测试）  
 > 协作模式：`grill` 两轮对齐（Q1–Q8 全部拍板，4 档深挖）+ 换壳与 Phase 0 收官后两轮实查校准  
 > 前置依赖：Electron 新壳 `M0–M6`（含 Post-M6 D17.1 6 阶段顶栏收口）与阶段 0（[decisions-oss-roadmap-phase0.md](decisions-oss-roadmap-phase0.md)，`9601554`）已全部完成，具备立即启动 Phase 1 条件  
-> 关联文档：[roadmap/00-overview.md](roadmap/00-overview.md) · [roadmap/phase-01-nle-and-knowledge-moat.md](roadmap/phase-01-nle-and-knowledge-moat.md) · [decisions-oss-roadmap-phase0.md](decisions-oss-roadmap-phase0.md) · [research/2026-12-01-videoworkbench-competitors.md](research/2026-12-01-videoworkbench-competitors.md) · [README-VideoWorkbench.md](../README-VideoWorkbench.md)
+> 关联文档：[roadmap/00-overview.md](roadmap/00-overview.md) · [roadmap/phase-01-nle-and-knowledge-moat.md](roadmap/phase-01-nle-and-knowledge-moat.md) · [decisions-oss-roadmap-phase0.md](decisions-oss-roadmap-phase0.md) · [research/2026-12-01-videoworkbench-competitors.md](research/2026-12-01-videoworkbench-competitors.md) · [README.md](../README.md)
 
 ---
 

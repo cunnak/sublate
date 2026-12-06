@@ -3,7 +3,7 @@
 - 日期：2026-12-01
 - 调研档位：`deep`
 - 时效窗口：2025–2026 一手资料为主（GitHub 数据拉取自 2026-12-01 实时 API）
-- 关联上下文：`VideoWorkbench`（本仓 `video_workbench/`，定位「一个人的本地桌面视频流水线：下载 → 转录 → 字幕 → 总结 → 切片 → 合并 → 发布」，MIT 协议，正从 `pywebview` 升级至 Electron + React 19 + TS + Dockview + Python Sidecar，见 [README-VideoWorkbench.md](../../README-VideoWorkbench.md) 与 [decisions-desktop-pro-redesign.md](../decisions-desktop-pro-redesign.md)）
+- 关联上下文：`VideoWorkbench`（本仓 `video_workbench/`，定位「一个人的本地桌面视频流水线：下载 → 转录 → 字幕 → 总结 → 切片 → 合并 → 发布」，MIT 协议，正从 `pywebview` 升级至 Electron + React 19 + TS + Dockview + Python Sidecar，见 [README.md](../../README.md) 与 [decisions-desktop-pro-redesign.md](../decisions-desktop-pro-redesign.md)）
 
 ## 顶层结论
 

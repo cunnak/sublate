@@ -2,13 +2,13 @@
 
 - 制定日期：2026-12-01
 - 战略目标：**GitHub 开源竞争与外部自然增长**
-- 启动前提：待 [Desktop Pro Redesign](file:///<USER_HOME>/Desktop/videoworkbench/repo/docs/plan-desktop-pro-redesign.md)（M0–M6）按产品体验标准打磨满意后再正式进入本路线图；不抢发半成品 `v1.0`。
+- 启动前提：待 [Desktop Pro Redesign](../plan-desktop-pro-redesign.md)（M0–M6）按产品体验标准打磨满意后再正式进入本路线图；不抢发半成品 `v1.0`。
 
 ---
 
 ## 一、差异化定位锚点（为什么陌生人要 Star 并留下）
 
-基于 [VideoWorkbench GitHub 与市场竞品深度调研](file:///<USER_HOME>/Desktop/videoworkbench/repo/docs/research/2026-12-01-videoworkbench-competitors.md)，「AI 长切短短视频工厂」在 GitHub（`AutoClip` 19.6k、`OpenShorts` 10.1k）和国内（`HotClip`）已是红海。VideoWorkbench 不应正面卷花字动效模板，而应锁死以下定位：
+基于 [VideoWorkbench GitHub 与市场竞品深度调研](../research/2026-12-01-videoworkbench-competitors.md)，「AI 长切短短视频工厂」在 GitHub（`AutoClip` 19.6k、`OpenShorts` 10.1k）和国内（`HotClip`）已是红海。VideoWorkbench 不应正面卷花字动效模板，而应锁死以下定位：
 
 > **Local-first AI Video Workbench for Deep Creators**  
 > 粘贴一条长视频 / B 站 / YouTube 链接或拖入本地录播，本地一次 ASR 转录，同时产出：**结构化图文笔记（带关键帧截图） + 精修双语字幕 + 可导入达芬奇 / Premiere / 剪映精修的粗剪时间轴**（MIT 协议、零订阅、BYOK/本地模型、素材不上传）。
@@ -72,4 +72,4 @@
 - 竞品调研依据：[docs/research/2026-12-01-videoworkbench-competitors.md](../research/2026-12-01-videoworkbench-competitors.md)
 - 新壳决策档案：[docs/decisions-desktop-pro-redesign.md](../decisions-desktop-pro-redesign.md)
 - 新壳施工任务书：[docs/plan-desktop-pro-redesign.md](../plan-desktop-pro-redesign.md)
-- 既有项目说明：[README-VideoWorkbench.md](../../README-VideoWorkbench.md)
+- 项目主页：[README.md](../../README.md) · [架构](../architecture.md) · [开发](../development.md)
