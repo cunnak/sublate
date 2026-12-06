@@ -62,6 +62,17 @@ DESKTOP_SKINS = SKIN_KEYS
 #: 界面语言白名单：设置页只提供这两项，apply/put 时后端再挡一次。
 APP_LANGUAGES = ("zh-CN", "en-US")
 
+#: 总结输出语言白名单。前两个是**解析指令**（跟界面 / 跟素材），后两个是确定值。
+#: 放在配置层是因为 validate() 要校验它，而 core 层反向依赖配置是允许的方向。
+SUMMARY_LANGUAGES = ("follow_ui", "source", "zh-CN", "en-US")
+
+#: 英文界面首启时的字幕语言偏好：英文在前，中文仍留在候选里（用户可能就在看中文视频）。
+DEFAULT_SUBTITLE_LANGS_EN = ("en", "en-US", "en-GB", "zh-CN", "zh-Hans")
+
+#: 首启语言探测的环境变量覆盖名。存在的理由只有一个：让测试与 CI 能确定性地
+#: 注入语言，而不必去改宿主机注册表或 mock ctypes。
+DEFAULT_LANGUAGE_ENV = "WB_DEFAULT_LANGUAGE"
+
 #: download.cookies_from 的浏览器名（yt-dlp --cookies-from-browser 支持的集合）。
 COOKIES_FROM_BROWSERS = (
     "brave",
@@ -117,6 +128,43 @@ def legacy_home() -> Path:
 def default_config_path() -> Path:
     """默认主配置路径（惰性求值，不落 import 期常量）。"""
     return default_home() / CONFIG_FILE_NAME
+
+
+def detect_os_language() -> str:
+    """探测宿主机界面语言，只返回 ``APP_LANGUAGES`` 里的两个值之一。
+
+    三层来源，越靠前越可信：
+
+    1. 环境变量 ``WB_DEFAULT_LANGUAGE``：存在的唯一目的是让测试与 CI 能确定性地
+       注入语言。按 `zh` 前缀判中文，其余一律英文。
+    2. Windows 的 ``GetUserDefaultUILanguage()``：它给的是主语言 ID，
+       低 10 位（``& 0x3FF``）为 ``0x04`` 就是中文（含 zh-Hans/zh-Hant/zh-TW）。
+       不用 ``GetUserDefaultLocaleName``：那个要预分配缓冲区再二次调用，而这里
+       只需要二分，成本不该花在编码细节上。
+    3. ``locale.getlocale()``：非 Windows 平台与 ctypes 不可用时的回落。
+
+    都拿不到就返回 ``"zh-CN"``：这个函数只在**首次启动**决定默认值，判错时用户
+    在设置页改一次即可；反过来把它默认成英文会让既有的中文用户开局就撞一脸英文。
+    """
+    override = (os.environ.get(DEFAULT_LANGUAGE_ENV) or "").strip()
+    if override:
+        return "zh-CN" if override.lower().startswith("zh") else "en-US"
+    try:
+        import ctypes
+
+        lang_id = int(ctypes.windll.kernel32.GetUserDefaultUILanguage())  # type: ignore[attr-defined]
+        return "zh-CN" if (lang_id & 0x3FF) == 0x04 else "en-US"
+    except Exception:  # noqa: BLE001 - 非 Windows / 无 ctypes 都走回落
+        pass
+    try:
+        import locale
+
+        name = str(locale.getlocale()[0] or "").strip()
+    except Exception:  # noqa: BLE001 - locale 探测失败不该拦住启动
+        name = ""
+    if name:
+        return "zh-CN" if name.lower().startswith("zh") else "en-US"
+    return "zh-CN"
 
 
 def legacy_config_path() -> Path:
@@ -251,6 +299,9 @@ class LlmConfig:
     extra_prompt: bool = False
     # 坏 JSON 抢救开关。默认关 = 严格档线上行为。
     rescue_json: bool = False
+    # 总结输出语言。follow_ui = 跟界面语言，source = 跟素材语言，
+    # zh-CN / en-US = 钉死。默认跟界面：英文界面的用户不该被喂中文总结。
+    summary_language: str = "follow_ui"
     tasks: LlmTasksConfig = field(default_factory=LlmTasksConfig)
     # 有些网关会按客户端指纹/UA 拦人。留空用内置默认 UA。
     user_agent: str = ""
@@ -953,6 +1004,18 @@ class WorkbenchConfig:
         elif app_has_language and desktop_has_language and cfg.app.language != cfg.desktop.language:
             # 两边都写过且值不同：app.language 是老字段，以 app 为准。
             cfg.desktop.language = cfg.app.language
+        # 纯净首次启动：目标 workbench.json 根本不存在，且没有从旧家搬来任何东西。
+        # 四个条件缺一不可——判据必须是「盘上真的什么都没有」，而不是「读到的值等于默认」。
+        # 只看 raw 是否为空不够：用户手写一份只含 schema_version 的文件也会读成空，
+        # 那种情况绝不能把语言覆盖掉（那是已有配置，用户没说过要换语言）。
+        if not target.exists() and migrated_from is None and not raw and not side:
+            initial_lang = detect_os_language()
+            cfg.app.language = initial_lang
+            cfg.desktop.language = initial_lang
+            if initial_lang == "en-US":
+                # 英文界面的人第一眼多半在看英文视频：把英文字幕排到候选最前面，
+                # 中文仍留在列表里（他可能就在看中文视频，只是界面用英文）。
+                cfg.collect.prefer_subtitle_lang = list(DEFAULT_SUBTITLE_LANGS_EN)
         # 服务商先归一，再谈环境变量：反过来会被 sync_providers 吃回文件里的密钥。
         cfg.sync_providers()
         # 一次性内存迁移：把既有自定义处理模式里的 merge.run 迁成 auto。
@@ -1379,6 +1442,7 @@ def validate(cfg: WorkbenchConfig) -> None:
     ):
         raise WBError("VALIDATION", "desktop.saved_layouts 必须是对象数组")
     _enum(cfg.llm.thinking, THINKING_MODES, "llm.thinking")
+    _enum(cfg.llm.summary_language, SUMMARY_LANGUAGES, "llm.summary_language")
 
     for head_name, head_val in (getattr(cfg.llm, "extra_headers", None) or {}).items():
         for what, text in (("头名", head_name), ("值", head_val)):

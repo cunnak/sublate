@@ -26,6 +26,7 @@ import {
   type SoundMode,
   type TaskbarState,
 } from "./job-activity";
+import { mt, normalizeMainLocale, setMainLocale, type MainLocale } from "./i18n";
 import type { MediaProtocol } from "./media-protocol";
 import {
   copyTextToClipboard,
@@ -33,7 +34,7 @@ import {
   revealInFileManager,
 } from "./platform";
 import type { PowerSaveController } from "./power-save";
-import type { SidecarClient } from "./sidecar-client";
+import { resolveSidecarExecutable, type SidecarClient } from "./sidecar-client";
 import {
   emptyTitleBarOverlay,
   NATIVE_WINDOW_CONTROLS_WIDTH,
@@ -44,6 +45,7 @@ import {
 import type {
   CleanFeedStatus,
   DisplayInfo,
+  McpConfigInfo,
   MockJobRequest,
   ShellNotificationRecord,
   ShellNotificationRequest,
@@ -53,6 +55,91 @@ import type {
 } from "../shared/ipc-contract";
 
 export type ShellRunMode = "app" | "smoke" | "hold";
+
+/** getMcpConfigInfo 需要的只读环境；由 main.ts 注入，测试可传最小假对象。 */
+export interface McpConfigOptions {
+  isPackaged: boolean;
+  resourcesPath: string;
+  execPath: string;
+  defaultPython: string;
+}
+
+/** 主进程语言要与后端保持一致：这些方法的结果/参数里带 language。 */
+const LOCALE_SYNC_METHODS = new Set([
+  "app.desktop_prefs.put",
+  "app.desktop_prefs.get",
+  "app.settings.put",
+  "app.settings.get",
+  "app.info",
+]);
+
+function asPlainObject(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === "object" ? (value as Record<string, unknown>) : null;
+}
+
+/**
+ * 读一层 language；再往 prefs / settings / app / desktop 里各探一层。
+ *
+ * 后端把偏好包了一层：app.settings.get / app.settings.put 的真实形状是
+ * `{ values: { app: { language } } }`，app.desktop_prefs.* 是 `{ desktop: { language } }`
+ * 或 `{ prefs: { language } }`。少探任何一条路径，主进程语言就会停在上一个值。
+ */
+function readLanguage(value: unknown): MainLocale | null {
+  const record = asPlainObject(value);
+  if (!record) return null;
+  const direct = normalizeMainLocale(record.language);
+  if (direct) return direct;
+  const values = asPlainObject(record.values);
+  const scopes = [
+    asPlainObject(record.prefs),
+    asPlainObject(record.settings),
+    asPlainObject(record.app),
+    asPlainObject(record.desktop),
+    asPlainObject(values?.app),
+    asPlainObject(values?.desktop),
+  ];
+  for (const scope of scopes) {
+    const found = normalizeMainLocale(scope?.language);
+    if (found) return found;
+  }
+  return null;
+}
+
+/** 跨 IPC 的结构化错误信封；preload 据此在渲染层重建一个真 Error。 */
+interface RpcErrorEnvelope {
+  name: string;
+  message: string;
+  code?: string;
+  detail?: unknown;
+  retryable?: boolean;
+  msg_code?: string;
+  msg_params?: Record<string, unknown>;
+}
+
+function describeRpcError(caught: unknown): RpcErrorEnvelope {
+  const source = caught instanceof Error ? caught : null;
+  const carrier = (source ?? caught) as
+    | {
+        code?: unknown;
+        detail?: unknown;
+        retryable?: unknown;
+        msg_code?: unknown;
+        msg_params?: unknown;
+      }
+    | null;
+  const envelope: RpcErrorEnvelope = {
+    name: source?.name ?? "Error",
+    message: source?.message ?? String(caught ?? "unknown error"),
+  };
+  if (typeof carrier?.code === "string") envelope.code = carrier.code;
+  if (carrier?.detail !== undefined) envelope.detail = carrier.detail;
+  if (typeof carrier?.retryable === "boolean") envelope.retryable = carrier.retryable;
+  if (typeof carrier?.msg_code === "string") envelope.msg_code = carrier.msg_code;
+  if (carrier?.msg_params && typeof carrier.msg_params === "object") {
+    envelope.msg_params = carrier.msg_params as Record<string, unknown>;
+  }
+  return envelope;
+}
 
 export interface ShellIpcHost {
   appRoot: string;
@@ -64,6 +151,8 @@ export interface ShellIpcHost {
   getPowerSave(): PowerSaveController | null;
   getCleanFeed(): CleanFeedManager | null;
   log(level: "info" | "warn" | "error", message: string): void;
+  /** S3-A：外部 MCP 接线信息需要的只读环境；缺省时按当前进程环境兜底。 */
+  getMcpConfigOptions?(): McpConfigOptions;
 }
 
 /** wb-media:// 白名单只需要这两个写入口，单测可以传最小假对象。 */
@@ -166,7 +255,10 @@ const PICK_AUDIO_EXTENSIONS = ["mp3", "wav", "flac", "m4a", "aac", "ogg", "opus"
 /** 字幕（`subtitle` 选材用）。 */
 const PICK_SUBTITLE_EXTENSIONS = ["srt", "ass", "ssa", "vtt"];
 
-const PICK_ALL_FILES_FILTER = { name: "全部文件", extensions: ["*"] };
+/** 「全部文件」档的名字必须在调用时取：主进程语言可在运行期被渲染层改掉。 */
+function allFilesFilter(): { name: string; extensions: string[] } {
+  return { name: mt("dialog.filter.all"), extensions: ["*"] };
+}
 
 /**
  * 内部方法闸：渲染进程不许直接调 sidecar 的退出/登记这类传输层命令。
@@ -190,21 +282,21 @@ export function buildOpenDialogOptions(kind?: string): Electron.OpenDialogOption
     return {
       properties: ["openFile", "multiSelections"],
       filters: [
-        { name: "视频 / 音频", extensions: PICK_VIDEO_AUDIO_EXTENSIONS },
-        PICK_ALL_FILES_FILTER,
+        { name: mt("dialog.filter.videoAudio"), extensions: PICK_VIDEO_AUDIO_EXTENSIONS },
+        allFilesFilter(),
       ],
     };
   }
   if (normalized === "audio") {
     return {
       properties: ["openFile"],
-      filters: [{ name: "音频", extensions: PICK_AUDIO_EXTENSIONS }, PICK_ALL_FILES_FILTER],
+      filters: [{ name: mt("dialog.filter.audio"), extensions: PICK_AUDIO_EXTENSIONS }, allFilesFilter()],
     };
   }
   if (normalized === "subtitle") {
     return {
       properties: ["openFile"],
-      filters: [{ name: "字幕", extensions: PICK_SUBTITLE_EXTENSIONS }, PICK_ALL_FILES_FILTER],
+      filters: [{ name: mt("dialog.filter.subtitle"), extensions: PICK_SUBTITLE_EXTENSIONS }, allFilesFilter()],
     };
   }
   if (normalized === "file") {
@@ -283,7 +375,7 @@ function listDisplays(): DisplayInfo[] {
   const primary = screen.getPrimaryDisplay();
   return screen.getAllDisplays().map((display: Display, index: number) => ({
     id: display.id,
-    label: display.label || `显示器 ${index + 1}`,
+    label: display.label || mt("display.fallback", { index: index + 1 }),
     primary: display.id === primary.id,
     scaleFactor: display.scaleFactor,
     rotation: display.rotation,
@@ -303,6 +395,8 @@ export class ShellIpcController {
   private readonly notificationHistory: ShellNotificationRecord[] = [];
   private readonly liveNotifications = new Set<Notification>();
   private notificationShownCount = 0;
+  /** app.info 的 config_path 缓存，供 getMcpConfigInfo 用；没读到就留空串。 */
+  private appInfoConfigPath = "";
 
   constructor(private readonly host: ShellIpcHost) {}
 
@@ -415,11 +509,14 @@ export class ShellIpcController {
     }
     if (shouldShowJobNotification(status, focused)) {
       const job = id ? this.jobTracker.get(id) : undefined;
-      const title = job?.title || job?.type || id || "任务";
+      const title = job?.title || job?.type || id || mt("notify.jobFallback");
       this.showNotification(
         {
-          title: status === "failed" ? "任务失败" : "任务完成",
-          body: `${title} ${status === "failed" ? "失败" : "已完成"}`,
+          title: status === "failed" ? mt("notify.jobFailed.title") : mt("notify.jobSucceeded.title"),
+          body:
+            status === "failed"
+              ? mt("notify.jobFailed.body", { title })
+              : mt("notify.jobSucceeded.body", { title }),
           ...(id ? { jobId: id } : {}),
           ...(job?.projectId ? { projectId: job.projectId } : {}),
           silent: true,
@@ -439,34 +536,26 @@ export class ShellIpcController {
   }
 
   register(): void {
+    // S3-A：RPC 改成「结构化信封」返回。Electron 的 IPC 序列化只保 message，
+    // 自定义属性全蒸发 ⇒ 渲染层拿不到 code/detail/retryable/msg_code/msg_params。
+    // 这里正常返回 { __wbRpcOk: true, value }、异常返回 { __wbRpcOk: false, error }，
+    // preload 负责解包并在渲染层重建一个带全部字段的真 Error。
     ipcMain.handle("wb:rpc", async (event, method: string, params?: unknown) => {
-      // D17.3：`app.shutdown` 与 `sidecar.*` 是传输层控制命令，只有主进程能发。
-      if (isInternalSidecarMethod(method)) {
-        throw new Error("forbidden internal sidecar method");
+      try {
+        return { __wbRpcOk: true, value: await this.dispatchRpc(event, method, params) };
+      } catch (error) {
+        return { __wbRpcOk: false, error: describeRpcError(error) };
       }
-      const sidecar = this.host.getSidecar();
-      if (!sidecar) throw new Error("sidecar is not started");
-      if (method === "fs.pick") {
-        // D17.3：对话框由 Electron 主进程弹，不再转发给 sidecar。选目录时把路径
-        // 经 `sidecar.register_picked_dir` 登记回 Python（`_picked_dirs`），
-        // 否则 `merge.start` 会拒掉工作区外的输出目录。
-        const win = BrowserWindow.fromWebContents(event.sender) ?? this.mainWindow;
-        return executeFsPick(params, {
-          showOpenDialog: (options) =>
-            win && !win.isDestroyed() ? dialog.showOpenDialog(win, options) : dialog.showOpenDialog(options),
-          registerPickedDir: async (picked: string) => {
-            await sidecar.request("sidecar.register_picked_dir", { path: picked });
-          },
-          allowFile: (picked: string) => {
-            this.host.getMedia()?.allowFile(picked);
-          },
-        });
-      }
-      const result = await sidecar.request(method, params);
-      allowMediaPathsFromRpc(this.host.getMedia(), method, result);
-      if (method === "app.desktop_prefs.put") void this.refreshDesktopPrefs();
-      return result;
     });
+
+    // S3-A：渲染层切语言时把主进程一起切过去（对话框 / Toast 文案同语言）。
+    ipcMain.handle("wb:shell:set-locale", (_event, locale: unknown) => {
+      const normalized = normalizeMainLocale(locale);
+      if (normalized) setMainLocale(normalized);
+    });
+
+    // S3-A：外部 MCP 客户端接线信息；只读探测，任何失败都降级为空串，不抛。
+    ipcMain.handle("wb:shell:get-mcp-config-info", () => this.buildMcpConfigInfo());
 
     ipcMain.handle("wb:shell:set-title-bar-theme", (event, input: unknown) => {
       const win = BrowserWindow.fromWebContents(event.sender) ?? this.mainWindow;
@@ -541,6 +630,130 @@ export class ShellIpcController {
       if (typeof text !== "string") return { ok: false };
       return copyTextToClipboard(text);
     });
+  }
+
+  private async dispatchRpc(
+    event: Electron.IpcMainInvokeEvent,
+    method: string,
+    params?: unknown,
+  ): Promise<unknown> {
+    // D17.3：`app.shutdown` 与 `sidecar.*` 是传输层控制命令，只有主进程能发。
+    if (isInternalSidecarMethod(method)) {
+      throw new Error("forbidden internal sidecar method");
+    }
+    const sidecar = this.host.getSidecar();
+    if (!sidecar) throw new Error("sidecar is not started");
+    if (method === "fs.pick") {
+      // D17.3：对话框由 Electron 主进程弹，不再转发给 sidecar。选目录时把路径
+      // 经 `sidecar.register_picked_dir` 登记回 Python（`_picked_dirs`），
+      // 否则 `merge.start` 会拒掉工作区外的输出目录。
+      const win = BrowserWindow.fromWebContents(event.sender) ?? this.mainWindow;
+      return executeFsPick(params, {
+        showOpenDialog: (options) =>
+          win && !win.isDestroyed() ? dialog.showOpenDialog(win, options) : dialog.showOpenDialog(options),
+        registerPickedDir: async (picked: string) => {
+          await sidecar.request("sidecar.register_picked_dir", { path: picked });
+        },
+        allowFile: (picked: string) => {
+          this.host.getMedia()?.allowFile(picked);
+        },
+      });
+    }
+    const result = await sidecar.request(method, params);
+    allowMediaPathsFromRpc(this.host.getMedia(), method, result);
+    if (method === "app.desktop_prefs.put") void this.refreshDesktopPrefs();
+    if (method === "app.info" && result && typeof result === "object") {
+      const configPath = (result as Record<string, unknown>).config_path;
+      if (typeof configPath === "string") this.appInfoConfigPath = configPath;
+    }
+    if (LOCALE_SYNC_METHODS.has(method)) {
+      const locale = readLanguage(result) ?? readLanguage(params);
+      if (locale) setMainLocale(locale);
+    }
+    return result;
+  }
+
+  /**
+   * 外部 MCP 客户端接线信息（只读）。
+   *
+   * 打包态优先找 `videoworkbench-mcp.cmd`（exe 同级 / resources 下），找不到才退到
+   * 内置 sidecar exe + `--mcp`；开发态走 resolveSidecarExecutable 的 Python 入口。
+   * 任何探测异常都降级成空串对象，绝不抛给渲染层。
+   */
+  private buildMcpConfigInfo(): McpConfigInfo {
+    const degraded: McpConfigInfo = {
+      command: "",
+      args: [],
+      mode: "python-module",
+      configPath: "",
+      shimPath: null,
+      sidecarExePath: null,
+    };
+    try {
+      const options = this.host.getMcpConfigOptions?.() ?? {
+        isPackaged: app.isPackaged,
+        resourcesPath: process.resourcesPath,
+        execPath: process.execPath,
+        defaultPython: "",
+      };
+      const configPath = this.appInfoConfigPath || "";
+      const sidecarExe = path.join(options.resourcesPath, "sidecar", "VideoWorkbenchSidecar.exe");
+      const sidecarExePath = fs.existsSync(sidecarExe) ? sidecarExe : null;
+      if (options.isPackaged) {
+        const shimName = "videoworkbench-mcp.cmd";
+        const candidates = [
+          path.join(path.dirname(options.execPath), shimName),
+          path.join(options.resourcesPath, shimName),
+        ];
+        for (const candidate of candidates) {
+          if (!fs.existsSync(candidate)) continue;
+          return {
+            command: candidate,
+            args: [],
+            mode: "cmd-shim",
+            configPath,
+            shimPath: candidate,
+            sidecarExePath,
+          };
+        }
+        return {
+          command: sidecarExe,
+          args: ["--mcp"],
+          mode: "packaged-sidecar",
+          configPath,
+          shimPath: null,
+          sidecarExePath,
+        };
+      }
+      const resolved = resolveSidecarExecutable({
+        isPackaged: options.isPackaged,
+        resourcesPath: options.resourcesPath,
+        defaultPython: options.defaultPython,
+      });
+      // 开发态也可能显式指向独立 sidecar（WB_SIDECAR_EXE / WB_PYTHON_EXE 指向 .exe）：
+      // 那时入口就是它自己，再加 "-m video_workbench.mcp_server" 会直接起不来。
+      if (resolved.mode === "packaged-sidecar") {
+        return {
+          command: resolved.command,
+          args: ["--mcp"],
+          mode: "packaged-sidecar",
+          configPath,
+          shimPath: null,
+          sidecarExePath,
+        };
+      }
+      return {
+        command: resolved.command,
+        args: ["-m", "video_workbench.mcp_server"],
+        mode: "python-module",
+        configPath,
+        shimPath: null,
+        sidecarExePath,
+      };
+    } catch (error) {
+      this.host.log("warn", `mcp config info unavailable: ${(error as Error).message}`);
+      return degraded;
+    }
   }
 
   dispose(): void {
@@ -654,8 +867,11 @@ export class ShellIpcController {
     if (shouldShowJobNotification(status, focused)) {
       this.showNotification(
         {
-          title: status === "failed" ? "任务失败" : "任务完成",
-          body: `Mock ${id} ${status === "failed" ? "失败" : "已完成"}`,
+          title: status === "failed" ? mt("notify.jobFailed.title") : mt("notify.jobSucceeded.title"),
+          body:
+            status === "failed"
+              ? mt("notify.mockFailed.body", { id })
+              : mt("notify.mockSucceeded.body", { id }),
           jobId: id,
           silent: true,
         },
@@ -696,7 +912,7 @@ export class ShellIpcController {
     broadcastEvent("app.notification-click", payload);
     broadcastEvent("app.toast", {
       level: "info",
-      message: "已定位到任务",
+      message: mt("notify.locatedJob"),
       jobId: payload.jobId,
       projectId: payload.projectId,
       focus: true,

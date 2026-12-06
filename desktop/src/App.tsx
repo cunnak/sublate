@@ -23,7 +23,7 @@ import { OnboardPage } from "./pages/OnboardPage";
 import { RouteAbout } from "./pages/RouteAbout";
 import { SettingsPage } from "./pages/settings/SettingsPage";
 import { TitleBar } from "./components/TitleBar";
-import { t } from "./i18n";
+import { t, useLocale } from "./i18n";
 import { PopoutHost } from "./panels/PopoutHost";
 import { callRawRpc, hasDesktopBridge } from "./system/rpc";
 import { asRecord } from "./pages/business-shared";
@@ -45,6 +45,11 @@ export function readRoute(): AppRoute {
 }
 
 export default function App() {
+  /**
+   * S3-C1：根组件订阅语言。setLocale 触发整棵 React 树重绘（t() 重新查表），
+   * 但**不换 key、不卸载子树** —— 播放器进度、输入框草稿、面板分割树都要原样留着。
+   */
+  useLocale();
   const [route, setRoute] = useState<AppRoute>(readRoute);
 
   useEffect(() => {

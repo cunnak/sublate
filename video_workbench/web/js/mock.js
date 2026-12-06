@@ -3194,6 +3194,8 @@
           // 不是我先前猜的布尔——类型现读自 `roles_payload()`，中性值按真实类型给。
           configured_unrecognized: "",
           configured_hint: "",
+          configured_hint_code: "",
+          configured_hint_params: {},
           // 附加提示词开关：真载荷里是布尔（读的是 cfg.llm.extra_prompt）。演示态一律 false，
           // 与上面 :38 那份 SETTINGS.llm.extra_prompt 默认值同向，不在这里发明第三种状态。
           extra_prompt: false,

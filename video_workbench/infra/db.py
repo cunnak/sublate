@@ -254,13 +254,31 @@ def now_iso() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
 
 
+#: 等锁时长（秒）。**为什么从 3 提到 5**：MCP 客户端会把同一个 `wb.db` 变成两个写者的
+#: 库——它拉起 Sidecar 时，用户桌面上那个 Electron 窗口通常还开着，两边各自跑任务、各自
+#: 写进度。SQLite 的写锁是整库级的，3 秒在"一次转录刚写完一批片段"这种现场不够用，
+#: 超时后 `database is locked` 会直接冒到用户面前，而他什么都没做错。5 秒覆盖得住一次
+#: 正常批次提交，又不会让真正卡死的场景变成无限等待。
+#: 两处引用同一个常量：`connect()` 的参数与下面那条 `PRAGMA busy_timeout`，
+#: 改一处就够，不会出现"参数是 5、pragma 还是 3000"这种自相矛盾的读数。
+_DB_TIMEOUT_S = 5.0
+
+
 def connect(db_path: str | Path) -> sqlite3.Connection:
-    """打开连接。``timeout=3`` 对应方案书的"等 3 秒再试一次"策略。"""
+    """打开连接。``timeout=5`` 对应方案书的"等一会儿再试一次"策略。"""
     path = Path(db_path)
     path.parent.mkdir(parents=True, exist_ok=True)
     # check_same_thread=False + DB_LOCK：跨线程共享同一个连接（见上方说明）。
-    conn = sqlite3.connect(str(path), timeout=3.0, isolation_level=None, check_same_thread=False)
+    conn = sqlite3.connect(
+        str(path), timeout=_DB_TIMEOUT_S, isolation_level=None, check_same_thread=False
+    )
     conn.row_factory = sqlite3.Row
+    # `timeout=` 与 `busy_timeout` 是**两条腿**，不是同一件事的两种写法：前者是
+    # `sqlite3.connect` 自己那层重试窗口，后者写进连接内部的 busy handler，凡是不经过
+    # 这次 `connect` 的写者（另一个进程）只认库文件里的那份。显式写一遍的另一个好处是
+    # "到底等多久"变成可读可测的读数（`PRAGMA busy_timeout` 能直接读回 5000），
+    # 而不是藏在一个 Python 关键字参数里、只能靠读源码才知道。
+    conn.execute(f"PRAGMA busy_timeout = {int(_DB_TIMEOUT_S * 1000)}")
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA foreign_keys=ON")
     # 桌面单进程场景下 NORMAL 足够：WAL 下只有断电才可能丢最后几条，

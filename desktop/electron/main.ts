@@ -21,7 +21,7 @@ import { runHold, runSmoke, type SmokeContext } from "./smoke-runner";
 registerMediaScheme();
 
 const APP_USER_MODEL_ID = "com.videoworkbench.desktop";
-const DEFAULT_PYTHON = "C:\\Users\\b1596\\Desktop\\视频内容总结\\.venv\\Scripts\\python.exe";
+const DEFAULT_PYTHON = "C:\\Users\\b1596\\Desktop\\\u89c6\u9891\u5185\u5bb9\u603b\u7ed3\\.venv\\Scripts\\python.exe";
 
 type RunMode = ShellRunMode;
 
@@ -407,7 +407,7 @@ async function runPackageProbe(context: SmokeContext): Promise<number> {
   try {
     add("app.isPackaged", app.isPackaged);
     const indexHtml = path.join(appRoot, "dist", "index.html");
-    add("renderer dist/index.html 存在", fs.existsSync(indexHtml), indexHtml);
+    add("renderer dist/index.html exists", fs.existsSync(indexHtml), indexHtml);
 
     win = new BrowserWindow({
       width: 1100,
@@ -471,7 +471,7 @@ async function runPackageProbe(context: SmokeContext): Promise<number> {
       restored: bridge.restored,
       final: bridge.final,
     };
-    add("app.info 往返", Boolean(bridge.info && bridge.info.name), String(bridge.info?.name ?? ""));
+    add("app.info roundtrip", Boolean(bridge.info && bridge.info.name), String(bridge.info?.name ?? ""));
     const beforeFlag = bridge.before.dev_tools_visible;
     const roundtrip =
       typeof beforeFlag === "boolean" &&
@@ -479,7 +479,7 @@ async function runPackageProbe(context: SmokeContext): Promise<number> {
       bridge.after.dev_tools_visible === !beforeFlag &&
       bridge.restored.dev_tools_visible === beforeFlag &&
       bridge.final.dev_tools_visible === beforeFlag;
-    add("app.desktop_prefs.get/put 往返", roundtrip, `before=${String(beforeFlag)}`);
+    add("app.desktop_prefs.get/put roundtrip", roundtrip, `before=${String(beforeFlag)}`);
 
     let videoPath = process.env.WB_SMOKE_VIDEO || "";
     if (!videoPath) {
@@ -491,7 +491,7 @@ async function runPackageProbe(context: SmokeContext): Promise<number> {
     const denied = await context.media.probeUnauthorized();
     report.media = { videoPath, range, unauthorized: denied };
     add("wb-media:// 206 Range", range.status === 206, JSON.stringify(range.headers));
-    add("wb-media:// 403 越权", denied.status === 403, String(denied.status));
+    add("wb-media:// 403 unauthorized", denied.status === 403, String(denied.status));
 
     /* ---------------------------------------------- 打包态 demo 端到端闭环
      * kickoff 第 130-135 行标了 ★ 的必测项，加第 145 行的 onboard 状态。
@@ -602,7 +602,7 @@ async function runPackageProbe(context: SmokeContext): Promise<number> {
     };
 
     add(
-      "app.demo.import 未跳过",
+      "app.demo.import not skipped",
       demoPayload.skipped_reason === "",
       `skipped_reason=${JSON.stringify(demoPayload.skipped_reason)}`,
     );
@@ -617,39 +617,39 @@ async function runPackageProbe(context: SmokeContext): Promise<number> {
       `name=${String(demoPayload.name)}`,
     );
     add(
-      "app.demo.import project_id 非空",
+      "app.demo.import project_id non-empty",
       Boolean(demoPayload.project_id),
       `project_id=${String(demoPayload.project_id)}`,
     );
     add(
-      "app.demo.import path 不在只读 resources/ 下",
+      "app.demo.import path outside read-only resources/",
       demoAbs.length > 0 && !insideResources,
       `path=${demoPath} insideResources=${insideResources}`,
     );
     add(
-      "app.demo.import path 落在隔离 media_root 下",
+      "app.demo.import path inside isolated media_root",
       insideMediaRoot,
       `path=${demoPath} media_root=${isolatedMediaRoot}`,
     );
     add(
-      "隔离 media_root 不在用户数据目录 ~/.video-workbench 下",
+      "isolated media_root outside user data dir ~/.video-workbench",
       isolatedMediaRoot.length > 0 && !mediaRootIsUserData,
       `media_root=${isolatedMediaRoot}`,
     );
     add(
-      "app.demo.import 落盘字节与源一致",
+      "app.demo.import written bytes match source",
       demoBytes > 0 && demoBytes === demoSourceBytes,
       `imported=${demoBytes} B source=${demoSourceBytes} B (${demoSource})`,
     );
     add(
-      "library.get 项目在册",
+      "library.get project registered",
       Boolean(libProject.id),
       `id=${String(libProject.id)}`,
     );
     // 资产分类字段叫 kind 不叫 role：wb_asset 表的列是 kind，importer 写的是
     // repo.asset_upsert(project_id, "source", ...) ⇒ 值是 "source"。
     add(
-      "library.get 含 source 资产",
+      "library.get has source asset",
       libAssets.some((asset) => asset.kind === "source"),
       `kinds=${JSON.stringify(libAssets.map((asset) => asset.kind))}`,
     );
@@ -660,7 +660,7 @@ async function runPackageProbe(context: SmokeContext): Promise<number> {
     // 所以不能把 imported===1 / skipped_reason==="" 套在第二次上（会假红），
     // 也不去断「已导入」这个中文文案（文案会漂，imported 归零是机械证据）。
     add(
-      "app.demo.import 幂等（project_id 相同且 imported 归零）",
+      "app.demo.import idempotent (same project_id, imported back to zero)",
       Boolean(demoBridge.again) &&
         demoBridge.again.project_id === demoPayload.project_id &&
         Boolean(demoBridge.again.project_id) &&
@@ -678,19 +678,19 @@ async function runPackageProbe(context: SmokeContext): Promise<number> {
       `demo_available=${String(onboardPayload.demo_available)} demo_path=${demoSource}`,
     );
     add(
-      "llm.local.probe 正常返回（结构合法）",
+      "llm.local.probe returned a well-formed object",
       demoBridge.llm !== null && typeof demoBridge.llm === "object",
       JSON.stringify(demoBridge.llm).slice(0, 200),
     );
     add(
-      "app.demo.import path 可被 wb-media:// 读取（206）",
+      "app.demo.import path readable via wb-media:// (206)",
       demoRange !== null && demoRange.status === 206,
       `status=${String(demoRange?.status)} source=${String(demoRange?.source)}`,
     );
   } catch (error) {
     const message = error instanceof Error ? error.stack || error.message : String(error);
     report.error = message;
-    add("probe 未抛异常", false, message);
+    add("probe did not throw", false, message);
   } finally {
     if (win && !win.isDestroyed()) win.destroy();
   }
@@ -740,6 +740,12 @@ async function boot(): Promise<void> {
     getPowerSave: () => powerSave,
     getCleanFeed: () => cleanFeed,
     log,
+    getMcpConfigOptions: () => ({
+      isPackaged: app.isPackaged,
+      resourcesPath: process.resourcesPath,
+      execPath: process.execPath,
+      defaultPython: DEFAULT_PYTHON,
+    }),
   });
   powerSave = new PowerSaveController(powerSaveBlocker, () => shell?.jobTracker.hasHeavyActive() ?? false);
   shell.register();

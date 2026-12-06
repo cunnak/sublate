@@ -36,6 +36,11 @@ export interface QueueItem {
   status: string;
   /** 后端 job type（中文标签见 JobsPanel.jobTypeKey）。 */
   type?: string;
+  /** 后端阶段原文（后端没给 *_code 时直接显示）。 */
+  stage?: string;
+  /** S2 阶段语义码：界面优先查字典，英文下不再漏后端中文阶段名。 */
+  stageCode?: string;
+  stageParams?: Record<string, string | number | boolean | null> | null;
   /** 终态耗时（毫秒）；运行中为空。 */
   durationMs?: number | null;
   errorCode?: string;

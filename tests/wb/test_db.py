@@ -100,6 +100,59 @@ def test_interrupted_jobs_become_failed(tmp_path: Path):
         conn.close()
 
 
+def test_the_connection_waits_long_enough_for_another_writer(tmp_path: Path):
+    """``busy_timeout`` 是"多人共用一份库"的第一条依赖，必须在**真实 connect()** 上量。
+
+    为什么盯它：桌面上至少有三个写者（主窗口、后台任务线程、打包出来的 sidecar），
+    各开各的连接。等待窗口一旦被调回 0/几百毫秒，一次正常提交撞上另一个写者就直接把
+    ``database is locked`` 抛到用户面前，而他什么都没做错。
+
+    这条锁的是**策略**（窗口不小于 5 秒），不是某一行 PRAGMA 的存在：
+    ``sqlite3.connect(timeout=5.0)`` 自己也会把 busy_timeout 设成 5000，
+    所以把 ``PRAGMA busy_timeout`` 那行删掉这里仍然绿。真正的行为牙在
+    ``_DB_TIMEOUT_S`` 上——把它调小，这条与下面那条一起红。
+    """
+    conn = wbdb.connect(tmp_path / "wb.sqlite")
+    try:
+        busy = conn.execute("PRAGMA busy_timeout").fetchone()[0]
+    finally:
+        conn.close()
+    assert busy >= 5000, f"busy_timeout 只有 {busy}ms：并发写者一撞就抛 database is locked"
+    assert busy == int(wbdb._DB_TIMEOUT_S * 1000), (
+        f"busy_timeout={busy} 与 _DB_TIMEOUT_S={wbdb._DB_TIMEOUT_S} 不同源："
+        "Python 层与 sqlite 内部会各用一套超时，日志里两种超时混着出现"
+    )
+
+
+def test_the_connection_keeps_wal_on(tmp_path: Path):
+    """``journal_mode=wal`` 是第二条依赖，而且这一条**有真牙**。
+
+    少了 WAL，写事务期间读会被挡在门外：进度条卡住不动、列表刷新不了，
+    而单测串行跑的时候一点都看不出来。
+
+    为什么这条能红而上面那条不能：SQLite 的默认 journal 模式是 ``delete``，
+    不是 wal。所以这里先量一次**同一路径上裸 connect 的默认值**当对照物，
+    再量产品连接——两半一起断，才能证明"是 ``connect()`` 把它变成 wal 的"，
+    而不是"这台机器上 sqlite 本来就是 wal"。
+    """
+    db_path = tmp_path / "wb.sqlite"
+    bare = sqlite3.connect(str(db_path))
+    try:
+        default_mode = str(bare.execute("PRAGMA journal_mode").fetchone()[0]).lower()
+    finally:
+        bare.close()
+    assert default_mode != "wal", (
+        f"裸 connect 已经是 {default_mode}：这条判据在这台机器上失去区分力，换个写法"
+    )
+
+    conn = wbdb.connect(db_path)
+    try:
+        journal = str(conn.execute("PRAGMA journal_mode").fetchone()[0]).lower()
+    finally:
+        conn.close()
+    assert journal == "wal", f"journal_mode 是 {journal}：写事务期间读会被挡住"
+
+
 def test_job_payload_survives_roundtrip(tmp_path: Path):
     conn = wbdb.open_and_migrate(tmp_path / "wb.sqlite")
     repo = Repo(conn)

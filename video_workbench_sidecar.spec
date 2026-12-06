@@ -58,6 +58,8 @@ hiddenimports = [
     "video_workbench.config",
     # `--asr-worker` 同理
     "video_workbench.workers.asr_worker",
+    # `--mcp` 只在 sidecar_entry._run_mcp() 的函数体内 import，静态分析看不到
+    "video_workbench.mcp_server",
 ]
 
 # ASR 子进程与下载子进程要用的重依赖：装了就收，没装就别拦着构建（会打一条警告）

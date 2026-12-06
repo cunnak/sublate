@@ -354,8 +354,8 @@ def _string_list(value: Any) -> list[str]:
     return []
 
 
-def _safe_alt(value: str) -> str:
-    return re.sub(r"[\[\]\r\n]+", " ", str(value or "")).strip()[:60] or "画面"
+def _safe_alt(value: str, fallback: str = "画面") -> str:
+    return re.sub(r"[\[\]\r\n]+", " ", str(value or "")).strip()[:60] or fallback
 
 
 def _safe_link_text(value: str) -> str:
@@ -375,6 +375,90 @@ def _duration_seconds(project: dict[str, Any], fallback: int = 0) -> int:
     return max(0, int(fallback or 0))
 
 
+#: 笔记 Markdown 的字面量。中文那一列逐字等于改动前写死的那几句（含全角「：」
+#: 与「——」）；英文列只在 ``en-US`` 时被读到，历史中文笔记一个字节都不变。
+_NOTE_MD: dict[str, dict[str, str]] = {
+    "zh-CN": {
+        "untitled": "未命名视频",
+        "summary": "## 摘要",
+        "timeline": "## 时间线",
+        "points": "## 要点",
+        "caution": "## 注意事项",
+        "comment": "## 弹幕观察",
+        "alt": "画面",
+        "footer_ver": "由 VideoWorkbench 导出 · 总结版本 v{version}",
+        "footer_plain": "由 VideoWorkbench 导出",
+    },
+    "en-US": {
+        "untitled": "Untitled Video",
+        "summary": "## Summary",
+        "timeline": "## Timeline",
+        "points": "## Key Points",
+        "caution": "## Caveats",
+        "comment": "## Danmaku Notes",
+        "alt": "Frame",
+        "footer_ver": "Exported by VideoWorkbench · Summary v{version}",
+        "footer_plain": "Exported by VideoWorkbench",
+    },
+}
+
+#: 合集 MOC 的字面量，切分方式与 ``_NOTE_MD`` 相同。
+_COLLECTION_MD: dict[str, dict[str, str]] = {
+    "zh-CN": {
+        "untitled": "未命名合集",
+        "conclusions": "## 核心结论",
+        "order": "## 推荐观看顺序",
+        "order_joiner": " —— ",
+        "overlap": "## 重复、分歧与缺口",
+        "overlap_line": "- **{kind}**：{text}",
+        "index": "## 分集索引",
+        "episode": "第 {index} 集",
+        "index_joiner": "：",
+        "footer_ver": "由 VideoWorkbench 导出 · 合集综述 v{version}",
+        "footer_plain": "由 VideoWorkbench 导出",
+    },
+    "en-US": {
+        "untitled": "Untitled Collection",
+        "conclusions": "## Core Conclusions",
+        "order": "## Recommended Watch Order",
+        "order_joiner": " — ",
+        "overlap": "## Overlaps, Divergences & Gaps",
+        "overlap_line": "- **{kind}**: {text}",
+        "index": "## Episode Index",
+        "episode": "Episode {index}",
+        "index_joiner": ": ",
+        "footer_ver": "Exported by VideoWorkbench · Collection Overview v{version}",
+        "footer_plain": "Exported by VideoWorkbench",
+    },
+}
+
+
+def resolve_note_language(language: str = "", *holders: Any) -> str:
+    """导出语言：显式 ``language`` > 总结行/正文里记的 ``output_language`` > ``zh-CN``。
+
+    ``holders`` 依次是 summary 行、content 这类字典（``summary.run`` 在英文时把
+    ``output_language`` 写进 ``content``）。历史中文总结没有这个键 ⇒ 仍然导出中文。
+    """
+    want = str(language or "").strip()
+    if want:
+        return "en-US" if want == "en-US" else "zh-CN"
+    for holder in holders:
+        if not isinstance(holder, dict):
+            continue
+        recorded = str(holder.get("output_language") or "").strip()
+        if recorded:
+            return "en-US" if recorded == "en-US" else "zh-CN"
+    return "zh-CN"
+
+
+def _note_labels(language: str) -> dict[str, str]:
+    return _NOTE_MD["en-US" if str(language or "").strip() == "en-US" else "zh-CN"]
+
+
+def _collection_labels(language: str) -> dict[str, str]:
+    return _COLLECTION_MD["en-US" if str(language or "").strip() == "en-US" else "zh-CN"]
+
+
 def build_note_markdown(
     *,
     project: dict[str, Any],
@@ -385,9 +469,12 @@ def build_note_markdown(
     exported_at: str = "",
     tags: list[str] | None = None,
     duration_sec: int = 0,
+    language: str = "",
 ) -> str:
     """生成单集笔记 Markdown 全文（不含图片文件本身）。"""
-    title = str(project.get("title") or "未命名视频").strip()
+    lang = resolve_note_language(language, row, content)
+    labels = _note_labels(lang)
+    title = str(project.get("title") or labels["untitled"]).strip()
     platform = resolve_platform(project)
     frontmatter = build_frontmatter(
         {
@@ -409,9 +496,9 @@ def build_note_markdown(
         lines += [f"> {one_line}", ""]
     summary_md = str(content.get("summary_md") or "").strip()
     if summary_md:
-        lines += ["## 摘要", "", summary_md, ""]
+        lines += [labels["summary"], "", summary_md, ""]
     if timeline:
-        lines += ["## 时间线", ""]
+        lines += [labels["timeline"], ""]
         for node in timeline:
             link = timecode_url(project, node.seconds)
             text = node.text or ""
@@ -424,24 +511,22 @@ def build_note_markdown(
             lines.append(bullet)
             filename = frames.get(node.index)
             if filename:
-                caption = _safe_alt(node.text or node.label)
+                caption = _safe_alt(node.text or node.label, labels["alt"])
                 lines.append(f"  ![{caption}](assets/{filename})")
         lines.append("")
     points = _string_list(content.get("key_points"))
     if points:
-        lines += ["## 要点", ""]
+        lines += [labels["points"], ""]
         lines += [f"- {point}" for point in points]
         lines.append("")
     caution = _node_text(content.get("caution"))
     if caution:
-        lines += ["## 注意事项", "", caution, ""]
+        lines += [labels["caution"], "", caution, ""]
     comment = _node_text(content.get("comment_short"))
     if comment:
-        lines += ["## 弹幕观察", "", comment, ""]
+        lines += [labels["comment"], "", comment, ""]
     version = int(row.get("version") or 0)
-    footer = (
-        f"由 VideoWorkbench 导出 · 总结版本 v{version}" if version else "由 VideoWorkbench 导出"
-    )
+    footer = labels["footer_ver"].format(version=version) if version else labels["footer_plain"]
     if row.get("model"):
         footer += f" · {row.get('model')}"
     lines += ["---", "", footer, ""]
@@ -455,10 +540,13 @@ def build_collection_markdown(
     children: list[dict[str, Any]],
     exported_at: str = "",
     tags: list[str] | None = None,
+    language: str = "",
 ) -> str:
     """生成合集综述 MOC：frontmatter + 总览正文 + 分集索引与链接。"""
-    title = str(collection.get("title") or "未命名合集").strip()
     content = dict(row.get("content") or {})
+    lang = resolve_note_language(language, row, content)
+    labels = _collection_labels(lang)
+    title = str(collection.get("title") or labels["untitled"]).strip()
     frontmatter = build_frontmatter(
         {
             "title": title,
@@ -479,45 +567,46 @@ def build_collection_markdown(
         lines += [f"> {theme}", ""]
     conclusions = _string_list(content.get("conclusions"))
     if conclusions:
-        lines += ["## 核心结论", ""]
+        lines += [labels["conclusions"], ""]
         lines += [f"- {item}" for item in conclusions]
         lines.append("")
     watch_order = content.get("watch_order") if isinstance(content.get("watch_order"), list) else []
     if watch_order:
-        lines += ["## 推荐观看顺序", ""]
+        lines += [labels["order"], ""]
         for index, item in enumerate(watch_order, start=1):
             if isinstance(item, dict):
                 item_title = _node_text(item.get("title"))
                 reason = _node_text(item.get("reason"))
             else:
                 item_title, reason = _node_text(item), ""
-            text = f"{item_title} —— {reason}" if reason else item_title
+            text = f"{item_title}{labels['order_joiner']}{reason}" if reason else item_title
             lines.append(f"{index}. {text}".rstrip())
         lines.append("")
     overlap = content.get("overlap") if isinstance(content.get("overlap"), list) else []
     if overlap:
-        lines += ["## 重复、分歧与缺口", ""]
+        lines += [labels["overlap"], ""]
         for item in overlap:
             if isinstance(item, dict):
                 kind = _node_text(item.get("kind"))
                 text = _node_text(item.get("text"))
-                lines.append(f"- **{kind}**：{text}" if kind else f"- {text}")
+                line = labels["overlap_line"].format(kind=kind, text=text)
+                lines.append(line if kind else f"- {text}")
             else:
                 lines.append(f"- {_node_text(item)}")
         lines.append("")
-    lines += ["## 分集索引", ""]
+    lines += [labels["index"], ""]
     for index, child in enumerate(children, start=1):
-        child_title = str(child.get("title") or child.get("name") or f"第 {index} 集").strip()
+        fallback = labels["episode"].format(index=index)
+        child_title = str(child.get("title") or child.get("name") or fallback).strip()
         url = str(child.get("url") or "").strip()
         one_line = _node_text(child.get("one_line"))
-        label = f"{child_title}：{one_line}" if one_line else child_title
-        label = _safe_link_text(label) or f"第 {index} 集"
+        joiner = labels["index_joiner"]
+        label = f"{child_title}{joiner}{one_line}" if one_line else child_title
+        label = _safe_link_text(label) or fallback
         lines.append(f"{index}. [{label}]({url})" if url else f"{index}. {label}")
     lines.append("")
     version = int(row.get("version") or 0)
-    footer = (
-        f"由 VideoWorkbench 导出 · 合集综述 v{version}" if version else "由 VideoWorkbench 导出"
-    )
+    footer = labels["footer_ver"].format(version=version) if version else labels["footer_plain"]
     lines += ["---", "", footer, ""]
     return "\n".join(lines).rstrip() + "\n"
 

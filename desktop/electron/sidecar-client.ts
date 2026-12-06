@@ -355,10 +355,16 @@ export class SidecarClient extends EventEmitter {
         code?: string;
         detail?: unknown;
         retryable?: boolean;
+        msg_code?: string;
+        msg_params?: Record<string, unknown>;
       };
       error.code = payload?.code;
       error.detail = payload?.detail;
       error.retryable = payload?.retryable;
+      // S3-A：细语义码与它的占位值一起挂上，shell-ipc 的 RPC 信封原样带过 IPC，
+      // 渲染层据此查 i18n 词条；旧后端没有这两个键时保持 undefined。
+      error.msg_code = payload?.msg_code;
+      error.msg_params = payload?.msg_params as Record<string, unknown> | undefined;
       pending.reject(error);
     }
   }

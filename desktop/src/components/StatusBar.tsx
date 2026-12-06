@@ -21,8 +21,9 @@ import { Cpu, HardDrive, MonitorCog } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import type { HardwareSummary, StageKey } from "../../shared/ipc-contract";
-import { t } from "../i18n";
+import { t, useLocale } from "../i18n";
 import { resolveUnknownError } from "../i18n/error-message";
+import { localizeJobStage, type JsonPrimitive } from "../i18n/semantics";
 import { Icon } from "../components/ui/Icon";
 import { Dialog } from "../components/ui/Dialog";
 import { callRpc, callRawRpc, hasDesktopBridge } from "../system/rpc";
@@ -43,6 +44,9 @@ interface JobEntry {
   title: string;
   status: string;
   stage: string;
+  /** S2 语义码：英文界面下阶段名走字典，不再漏后端中文。 */
+  stageCode: string;
+  stageParams: Record<string, JsonPrimitive> | null;
   progress: number;
   speed: string;
   eta: string;
@@ -108,11 +112,14 @@ export function toJobEntry(raw: unknown): JobEntry | null {
   const record = raw as Record<string, unknown>;
   const id = pickString(record, ["id", "job_id"]);
   if (!id) return null;
+  const rawParams = record.stage_params;
   return {
     id,
     title: pickString(record, ["title", "name", "kind", "type"]) || id,
     status: pickString(record, ["status", "state"]) || "queued",
     stage: pickString(record, ["stage", "step"]),
+    stageCode: pickString(record, ["stage_code"]),
+    stageParams: rawParams && typeof rawParams === "object" ? (rawParams as Record<string, JsonPrimitive>) : null,
     progress: Math.max(0, Math.min(1, pickNumber(record, ["progress", "percent"]))),
     speed: pickString(record, ["speed", "rate"]),
     eta: pickString(record, ["eta", "remaining"]),
@@ -237,6 +244,8 @@ export function StatusBar({ stage, modes }: StatusBarProps): ReactNode {
     [jobs],
   );
 
+  // 阶段文案由 localizeJobStage 内部 t() 现取：语言变了要重算。
+  const locale = useLocale();
   const summary = useMemo(() => {
     if (activeJobs.length === 0) return null;
     const total = activeJobs.reduce((sum, job) => sum + job.progress, 0);
@@ -244,12 +253,12 @@ export function StatusBar({ stage, modes }: StatusBarProps): ReactNode {
     const lead = activeJobs[0];
     return {
       count: activeJobs.length,
-      step: lead.stage || lead.title,
+      step: localizeJobStage(lead.stage, lead.stageCode, lead.stageParams) || lead.title,
       percent,
       speed: lead.speed,
       eta: lead.eta,
     };
-  }, [activeJobs]);
+  }, [activeJobs, locale]);
 
   const stageTitle = t(STAGES.find((item) => item.key === stage)?.titleKey ?? "app.name");
   const activeEncoder = hardware ? hardware.encoder_active : null;

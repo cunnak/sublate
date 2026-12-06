@@ -70,6 +70,7 @@ SIDECAR_DIST = PROJ / "build" / "sidecar-dist"
 SIDECAR_WORK = PROJ / "build" / "sidecar-work"
 DESKTOP_SIDECAR = DESKTOP / "sidecar"
 DESKTOP_FFMPEG = DESKTOP / "ffmpeg"
+DESKTOP_EXTRA = DESKTOP / "resources-extra"
 RELEASE_DIR = DESKTOP / "release"
 WIN_UNPACKED = RELEASE_DIR / "win-unpacked"
 ACCEPT_DIR = PROJ / "build" / "accept" / "phase2_s3"
@@ -88,6 +89,12 @@ DEMO_TXT = "demo_intro.txt"
 #: 用精确目录名而不是 `rglob("*av*")`：后者会把 `save`/`avatar` 这类合法名字一起算进来，
 #: 于是"被剔除的类别"这条判据变成靠运气。
 FORBIDDEN_INTERNAL_DIRS = ("av", "av.libs", "webview", "pythonnet")
+
+#: MCP 接入壳的文件名。它是 `desktop/resources-extra/` 里唯一被 `extraResources`
+#: 挂出去的文件，落点是 `<install>/resources/videoworkbench-mcp.cmd`——**必须与
+#: `resources/sidecar/` 同级**，因为脚本正文用 `%~dp0sidecar\VideoWorkbenchSidecar.exe`
+#: 定位 exe。名字只写这一处：preflight 查源件、accept 查随包副本，两处共用。
+MCP_CMD_NAME = "videoworkbench-mcp.cmd"
 
 #: 文件名 token（二进制扩展名）由 `gpl_scan.scan_for_gpl` 负责，这里不再写第二份。
 
@@ -270,6 +277,19 @@ def stage_preflight() -> list[str]:
         _fail(problems, f"缺示例素材：{demo}")
     else:
         _ok(f"示例素材在位：{DEMO_MP4} = {demo.stat().st_size:,} B")
+
+    # MCP 接入壳：源件在 desktop/resources-extra/，由 extraResources 挂到
+    # <install>/resources/videoworkbench-mcp.cmd。这里查的是**源件**，因为这一步
+    # 早于 electron-builder 起跑；随包副本由第 5 段验收按字节核对。
+    # 空文件也算缺：.cmd 被清空时 electron-builder 照样能打出一个 0 字节的壳，
+    # 装到用户机器上表现为"MCP 入口存在但一点就退"，比缺文件更难查。
+    mcp_cmd = DESKTOP_EXTRA / MCP_CMD_NAME
+    if not mcp_cmd.is_file():
+        _fail(problems, f"缺 MCP 接入壳：{mcp_cmd} —— 它在 extraResources 里，缺了安装版没有 MCP 入口")
+    elif mcp_cmd.stat().st_size <= 0:
+        _fail(problems, f"MCP 接入壳是空文件：{mcp_cmd}")
+    else:
+        _ok(f"MCP 接入壳在位：resources-extra/{MCP_CMD_NAME} = {mcp_cmd.stat().st_size:,} B")
 
     builder = DESKTOP / "node_modules" / ".bin" / "electron-builder.cmd"
     if not builder.is_file():
@@ -819,6 +839,31 @@ def stage_accept(dir_only: bool) -> list[str]:
         )
     else:
         _ok(f"locales 只剩中英两份（{sizes['locales']['bytes']:,} B）")
+
+    # MCP 接入壳必须真的被挂进包，而且与源件逐字节一致。
+    # 判的是 win-unpacked 里那一份，不是 desktop/resources-extra/ 的源件：
+    # 源件在不在是第 1 段 preflight 的事，这里要回答的是"装到用户机器上的是不是它"。
+    # 只比存在不比字节，会让"改了源件忘了重打"混过去 —— 那种包里的壳还指着旧路径，
+    # 用户拿到的 MCP 入口点了报找不到 exe。
+    src_cmd = DESKTOP_EXTRA / MCP_CMD_NAME
+    dst_cmd = WIN_UNPACKED / "resources" / MCP_CMD_NAME
+    if not dst_cmd.is_file():
+        _fail(
+            problems,
+            f"win-unpacked/resources 里没有 {MCP_CMD_NAME} —— extraResources 那一行没生效，"
+            "安装版不会有 MCP 入口",
+        )
+    elif not src_cmd.is_file():
+        _fail(problems, f"源件不在了，无法核对随包副本：{src_cmd}")
+    elif _sha256(src_cmd) != _sha256(dst_cmd):
+        _fail(
+            problems,
+            f"随包 {MCP_CMD_NAME} 与 desktop/resources-extra/ 那份字节不同 "
+            f"（包 {dst_cmd.stat().st_size:,} B / 源 {src_cmd.stat().st_size:,} B）—— "
+            "改了源件要重打 electron-builder",
+        )
+    else:
+        _ok(f"随包 MCP 接入壳与源件逐字节一致（{dst_cmd.stat().st_size:,} B）")
 
     sha_file = write_sha256sums()
     if sha_file is None:

@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Any
 
 from video_workbench.app.errors import WBError
-from video_workbench.core.summarizer import DEFAULT_ROLE, SummaryLLM
+from video_workbench.core.summarizer import DEFAULT_ROLE, SummaryLLM, resolve_summary_language
 from video_workbench.infra.llm import ChatClient
 
 #: 提示词文件。缺文件是打包错误，要立刻炸而不是悄悄少一段规矩。
@@ -82,41 +82,76 @@ def collection_items(children: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return items
 
 
-def format_items(items: list[dict[str, Any]], *, tight: bool = False) -> str:
+#: ``format_items`` / ``to_markdown`` 的字面量，按输出语言取。中文那一列逐字等于
+#: 改动前写死的那几句，英文列只在 ``en-US`` 时被读到——中文路径一个字节都不许动。
+_LABELS: dict[str, dict[str, str]] = {
+    "zh-CN": {
+        "untitled": "（无标题）",
+        "minutes": "（约 {n} 分钟）",
+        "one_line": "   一句话：",
+        "link": "   链接：",
+        "extra_head": "\n\n## 补充要求\n\n",
+        "untitled_collection": "（未命名合集）",
+    },
+    "en-US": {
+        "untitled": "(untitled)",
+        "minutes": " (about {n} min)",
+        "one_line": "   In one line: ",
+        "link": "   Link: ",
+        "extra_head": "\n\n## Additional requirements\n\n",
+        "untitled_collection": "(untitled collection)",
+    },
+}
+
+
+def _labels_for(language: str) -> dict[str, str]:
+    """空串/未知一律按中文——历史调用点没有语言这个概念，它们的行为不许变。"""
+    return _LABELS["en-US" if str(language or "").strip() == "en-US" else "zh-CN"]
+
+
+def format_items(items: list[dict[str, Any]], *, tight: bool = False, language: str = "") -> str:
     """子项 → prompt 里的列表文本。标题单独一行，方便模型照抄。"""
+    labels = _labels_for(language)
     lines: list[str] = []
     for index, item in enumerate(items, start=1):
-        head = f"{index}. {item.get('title') or '（无标题）'}"
+        head = f"{index}. {item.get('title') or labels['untitled']}"
         if item.get("minutes"):
-            head += f"（约 {item['minutes']} 分钟）"
+            head += labels["minutes"].format(n=item["minutes"])
         lines.append(head)
         if item.get("one_line"):
-            lines.append(f"   一句话：{item['one_line']}")
+            lines.append(f"{labels['one_line']}{item['one_line']}")
         for point in item.get("points") or []:
             lines.append(f"   - {_clip(point, 120 if tight else 200)}")
         if item.get("url"):
-            lines.append(f"   链接：{item['url']}")
+            lines.append(f"{labels['link']}{item['url']}")
     return "\n".join(lines)
 
 
 def build_prompt(
-    title: str, items: list[dict[str, Any]], *, template: str = "", extra: str = ""
+    title: str,
+    items: list[dict[str, Any]],
+    *,
+    template: str = "",
+    extra: str = "",
+    language: str = "",
 ) -> str:
     """填占位符。素材超长时自动退到"压缩模式"再填一次。"""
+    labels = _labels_for(language)
     body = template or load_prompt()
-    rendered = format_items(items)
+    rendered = format_items(items, language=language)
     if len(rendered) > MAX_CHARS:
         rendered = format_items(
             [dict(item, points=(item.get("points") or [])[:TIGHT_POINTS]) for item in items],
             tight=True,
+            language=language,
         )
     text = (
-        body.replace("$collection_title", title or "（未命名合集）")
+        body.replace("$collection_title", title or labels["untitled_collection"])
         .replace("$count", str(len(items)))
         .replace("$items", rendered)
     )
     if extra:
-        text += "\n\n## 补充要求\n\n" + extra
+        text += labels["extra_head"] + extra
     return text
 
 
@@ -263,6 +298,7 @@ def run(
     prompt_template: str = "",
     extra: str = "",
     cfg: Any = None,
+    summary_language: str = "",
 ) -> dict[str, Any]:
     """跑一次合集总览。返回 ``{content, usage, model, role, calls, notes, items}``。
 
@@ -277,6 +313,8 @@ def run(
             "CONFLICT",
             f"合集至少要有 {MIN_ITEMS} 集才能出总览",
             f"当前只有 {len(items)} 集",
+            msg_code="err.COLLECTION_MIN_ITEMS",
+            msg_params={"min": MIN_ITEMS, "count": len(items)},
         )
     missing = [item.get("title") or "" for item in items if not item.get("one_line")]
     if missing:
@@ -284,13 +322,22 @@ def run(
             "CONFLICT",
             f"有 {len(missing)} 集还没有总结，先给它们各出一版",
             "缺总结的：" + "、".join(missing[:5]),
+            msg_code="err.COLLECTION_MISSING_SUMMARIES",
+            msg_params={"count": len(missing)},
         )
 
     # 不传 cfg 时，这条路的补救预算恒等于那个写死的下限、与用户配置无关（task-57 的
     # helper 只在 cfg 在手时才生效）。产品码里不许再出现不传 cfg 的构造点——
     # 常驻锁见 tests/wb/test_summary_llm_cfg_wiring.py。
-    llm = SummaryLLM(client, model=model, cfg=cfg)
-    prompt = build_prompt(title, items, template=prompt_template, extra=extra)
+    #
+    # ``output_language`` 与单集总结同源（``resolve_summary_language``）：总览是给
+    # 同一份界面读的，语言跟着界面/来源走，不能单集英文、总览中文。合集这里没有
+    # 字幕段（输入是子项总结），所以只传 ``transcript_language`` 不传 ``segments``。
+    resolved_lang = resolve_summary_language(summary_language, cfg)
+    llm = SummaryLLM(client, model=model, cfg=cfg, output_language=resolved_lang)
+    prompt = build_prompt(
+        title, items, template=prompt_template, extra=extra, language=resolved_lang
+    )
     ctx.progress(0.2, f"读 {len(items)} 集总结")
     ctx.log(f"合并 {len(items)} 集，素材约 {len(prompt)} 字")
     reply = llm.chat(
@@ -312,6 +359,10 @@ def run(
     content["notes"] = notes + list(llm.notes)
     content["model"] = llm.model
     content["role"] = role or DEFAULT_ROLE
+    if resolved_lang == "en-US":
+        # 只在英文时记：落库的是 content，导出（``to_markdown``）与合集笔记都靠它
+        # 自己认出语言。中文那一路不加这个键，历史数据与既有断言一个字节都不变。
+        content["output_language"] = resolved_lang
     return {
         "content": content,
         "usage": {"calls": llm.calls},
@@ -320,50 +371,88 @@ def run(
         "calls": llm.calls,
         "notes": notes + list(llm.notes),
         "items": items,
+        **({"output_language": resolved_lang} if resolved_lang == "en-US" else {}),
     }
 
 
-def to_markdown(content: dict[str, Any]) -> str:
-    """总览 → 人读的 Markdown（与单集 ``summary.md`` 同一用途，写进合集目录）。"""
-    title = str(content.get("collection_title") or "合集总览")
+#: ``to_markdown`` 的字面量。中文那一列逐字等于改动前写死的那几句（含全角「：」
+#: 与「　」以外的空格、``——``、``（）``），英文列只在 ``en-US`` 时被读到。
+_OVERVIEW_MD: dict[str, dict[str, str]] = {
+    "zh-CN": {
+        "title": "合集总览",
+        "conclusions": "## 核心结论",
+        "order": "## 推荐观看顺序",
+        "order_joiner": " —— ",
+        "episodes": "## 分集",
+        "episode_joiner": "：",
+        "episode_tail": "（{url}）",
+        "overlap": "## 重复、分歧与缺口",
+        "kind": "提示",
+        "footer": "共 {n} 集 · 模型 {model} · 角色 {role}",
+        "disclaimer": "（本总览由 AI 依据各集总结生成，发布前请自己过一遍）",
+    },
+    "en-US": {
+        "title": "Collection Overview",
+        "conclusions": "## Core Conclusions",
+        "order": "## Recommended Watch Order",
+        "order_joiner": " — ",
+        "episodes": "## Episodes",
+        "episode_joiner": ": ",
+        "episode_tail": " ({url})",
+        "overlap": "## Overlaps, Divergences & Gaps",
+        "kind": "Note",
+        "footer": "{n} episodes · Model {model} · Role {role}",
+        "disclaimer": "(Generated by AI from the per-episode summaries — review before publishing)",
+    },
+}
+
+
+def to_markdown(content: dict[str, Any], *, language: str = "") -> str:
+    """总览 → 人读的 Markdown（与单集 ``summary.md`` 同一用途，写进合集目录）。
+
+    ``language`` 空着就看 ``content["output_language"]``（``run()`` 在英文时写进去的），
+    再空回退 ``zh-CN``——历史合集没有那个键，导出必须还是原来那份中文。
+    """
+    lang = str(language or content.get("output_language") or "zh-CN").strip()
+    labels = _OVERVIEW_MD["en-US" if lang == "en-US" else "zh-CN"]
+    title = str(content.get("collection_title") or labels["title"])
     lines = [f"# {title}", ""]
     theme = str(content.get("theme") or "").strip()
     if theme:
         lines += [f"> {theme}", ""]
     conclusions = [str(item) for item in (content.get("conclusions") or []) if str(item).strip()]
     if conclusions:
-        lines.append("## 核心结论")
+        lines.append(labels["conclusions"])
         lines += [f"- {item}" for item in conclusions]
         lines.append("")
     order = content.get("watch_order") or []
     if order:
-        lines.append("## 推荐观看顺序")
+        lines.append(labels["order"])
         for index, row in enumerate(order, start=1):
             reason = str(row.get("reason") or "").strip()
-            lines.append(f"{index}. {row.get('title', '')}" + (f" —— {reason}" if reason else ""))
+            joiner = labels["order_joiner"] + reason if reason else ""
+            lines.append(f"{index}. {row.get('title', '')}{joiner}")
         lines.append("")
     timeline = content.get("timeline") or []
     if timeline:
-        lines.append("## 分集")
+        lines.append(labels["episodes"])
         for row in timeline:
             one = str(row.get("one_line") or "").strip()
             url = str(row.get("url") or "").strip()
-            tail = f"（{url}）" if url else ""
-            lines.append(f"- **{row.get('title', '')}**：{one}{tail}")
+            tail = labels["episode_tail"].format(url=url) if url else ""
+            lines.append(f"- **{row.get('title', '')}**{labels['episode_joiner']}{one}{tail}")
         lines.append("")
     overlap = content.get("overlap") or []
     if overlap:
-        lines.append("## 重复、分歧与缺口")
+        lines.append(labels["overlap"])
         for row in overlap:
-            kind = str(row.get("kind") or "").strip() or "提示"
+            kind = str(row.get("kind") or "").strip() or labels["kind"]
             lines.append(f"- [{kind}] {row.get('text', '')}")
         lines.append("")
-    lines += [
-        "---",
-        "",
-        f"共 {content.get('item_count') or 0} 集 · 模型 {content.get('model') or '—'}"
-        f" · 角色 {content.get('role') or '—'}",
-        "",
-        "（本总览由 AI 依据各集总结生成，发布前请自己过一遍）",
-    ]
+    footer = labels["footer"].format(
+        n=content.get("item_count") or 0,
+        model=content.get("model") or "—",
+        role=content.get("role") or "—",
+    )
+    lines += ["---", "", footer, "", labels["disclaimer"]]
     return "\n".join(lines)

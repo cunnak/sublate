@@ -27,6 +27,7 @@ import { Check, Plus, RefreshCw, Save, Trash2, Zap } from "lucide-react";
 
 import { t, type I18nKey } from "../i18n";
 import { asRpcError, resolveUnknownError } from "../i18n/error-message";
+import { localizeProviderName } from "../i18n/semantics";
 import { callRawRpc, hasDesktopBridge } from "../system/rpc";
 import { asRecord, asRows, ErrorLine, pickNumber, pickString, type Obj } from "../pages/business-shared";
 import { Icon } from "./ui/Icon";
@@ -534,7 +535,7 @@ export function LlmProviderToolkit({ mode = "settings", onProvidersChanged }: Ll
           return (
             <div className="settings-provider" key={id || pickString(card, ["name"])} data-testid={"llm-provider-" + slug}>
               <div className="settings-provider__head">
-                <span className="settings-provider__name">{pickString(card, ["name"]) || id}</span>
+                <span className="settings-provider__name">{localizeProviderName(id, pickString(card, ["name"]))}</span>
                 <span className="wb-status-pill" data-tone={active ? "ok" : "muted"}>
                   {active ? t("llm.toolkit.enabled") : t("llm.toolkit.disabled")}
                 </span>

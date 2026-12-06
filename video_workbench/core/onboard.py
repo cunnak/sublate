@@ -236,7 +236,21 @@ def _step(
     hint: str = "",
     action: dict[str, Any] | None = None,
     secondary_action: dict[str, Any] | None = None,
+    detail_code: str = "",
+    detail_params: dict[str, Any] | None = None,
+    hint_code: str = "",
 ) -> dict[str, Any]:
+    """一步检测结果。
+
+    ``title`` / ``detail`` / ``hint`` 是**给今天的中文界面看的成品句**，一个字节都不许动
+    （``tests/wb/test_onboard.py`` 逐字比过它们）。``title_code`` / ``detail_code`` /
+    ``detail_params`` / ``hint_code`` 是 S2-B 追加的四个键：码是稳定标识，参数是那句
+    成品句里随环境变化的那几个值（版本号、路径、模型名、显卡名…）。前端认码就本地化，
+    不认就继续显示原文——两条路都成立，所以这里是**纯追加**，没有第二份文案真源。
+
+    ``title_code`` 由 ``step_id`` 现推（每步只有一个标题，没有分支）；``detail_code``
+    必须由调用方给，因为同一步的不同状态分支是不同的句子，推不出来。
+    """
     return {
         "id": step_id,
         "title": title,
@@ -245,6 +259,10 @@ def _step(
         "hint": hint,
         "action": action,
         "secondary_action": secondary_action,
+        "title_code": f"onboard.step.{step_id}.title",
+        "detail_code": detail_code,
+        "detail_params": dict(detail_params) if detail_params else {},
+        "hint_code": hint_code,
     }
 
 
@@ -283,6 +301,10 @@ def report(*, cfg: Any, gateway: Any, command_line: str = "", runtime: str = "")
                 else "Electron 壳自带浏览器内核，不需要 WebView2",
                 hint="",
                 action=None,
+                detail_code="onboard.step.webview2.detail.electron"
+                if version
+                else "onboard.step.webview2.detail.electron_unknown",
+                detail_params={"version": version} if version else {},
             )
         )
     else:
@@ -294,6 +316,11 @@ def report(*, cfg: Any, gateway: Any, command_line: str = "", runtime: str = "")
                 f"已装 WebView2 {version}" if version else "没找到 WebView2 运行库",
                 hint="" if version else "不装它窗口是白的。装完重启本程序即可，设置不用动。",
                 action=None if version else {"kind": "url", "url": WEBVIEW2_URL, "label": "去下载"},
+                detail_code="onboard.step.webview2.detail.installed"
+                if version
+                else "onboard.step.webview2.detail.missing",
+                detail_params={"version": version} if version else {},
+                hint_code="" if version else "onboard.step.webview2.hint.missing",
             )
         )
 
@@ -308,6 +335,13 @@ def report(*, cfg: Any, gateway: Any, command_line: str = "", runtime: str = "")
         ffmpeg or "PATH 里没有 ffmpeg，配置里也没指目录",
         hint="" if ffmpeg else "下载解压后，在「设置 · 素材与缓存」里把目录指到 bin 文件夹。",
         action=None if ffmpeg else {"kind": "url", "url": FFMPEG_URL, "label": "去下载"},
+        detail_code="onboard.step.ffmpeg.detail.found"
+        if ffmpeg
+        else "onboard.step.ffmpeg.detail.missing",
+        # detail 原文是**可执行文件路径**，所以 path 就是它，source 说明用的是哪一份
+        # （configured / bundled / path），与同一步上那个附加键 source 同源。
+        detail_params={"path": ffmpeg, "source": source} if ffmpeg else {},
+        hint_code="" if ffmpeg else "onboard.step.ffmpeg.hint.missing",
     )
     ffmpeg_step["source"] = source
     steps.append(ffmpeg_step)
@@ -323,6 +357,19 @@ def report(*, cfg: Any, gateway: Any, command_line: str = "", runtime: str = "")
             if model["downloaded"]
             else f"{model['name']} 还没下（{size_text}）",
             hint="" if model["downloaded"] else "下载在后台跑，可以先去别的页面。下完不用重启。",
+            detail_code="onboard.step.model.detail.ready"
+            if model["downloaded"]
+            else "onboard.step.model.detail.missing",
+            # size 是那句「约 1.6 GB」里的读数（字节数），没有字节时参数里就不给这个键——
+            # 前端按"有没有 size"决定要不要说大小，而不是拿 0 当"没大小"。
+            detail_params={"name": model["name"]}
+            if model["downloaded"]
+            else (
+                {"name": model["name"], "size": model["bytes"]}
+                if model["bytes"]
+                else {"name": model["name"]}
+            ),
+            hint_code="" if model["downloaded"] else "onboard.step.model.hint.missing",
             action=None
             if model["downloaded"]
             else {
@@ -338,27 +385,42 @@ def report(*, cfg: Any, gateway: Any, command_line: str = "", runtime: str = "")
     gpu_name = str(hw.get("gpu_name") or "").strip()
     transcribe_cfg = getattr(cfg, "transcribe", None)
     configured_device = str(getattr(transcribe_cfg, "device", "") or "").strip().lower()
+    # detail_code / detail_params 是**追加**键，与同一步的 cuda_detail 成品句一一对应：
+    # 四支状态四个码，不合并 —— 「已就绪」「没显卡」「CPU 模式」「可安装」是四件
+    # 不同的事，前端要用四句不同的话。
     if not hw["has_nvidia"]:
         cuda_status = "ok"
         cuda_detail = "未检测到 NVIDIA 显卡，已默认使用限线程 CPU 转录"
+        cuda_detail_code = "onboard.step.cuda.detail.no_nvidia"
+        cuda_detail_params: dict[str, Any] = {}
         cuda_hint = ""
+        cuda_hint_code = ""
         cuda_action = None
         cuda_secondary = None
     elif hw["cuda_ready"]:
         cuda_status = "ok"
         cuda_detail = f"已检测到 {gpu_name}，CUDA 转录已就绪"
+        cuda_detail_code = "onboard.step.cuda.detail.ready"
         if configured_device == "cpu":
             cuda_detail += "（当前配置为 CPU 模式，可随时在设置中开启）"
+            cuda_detail_code = "onboard.step.cuda.detail.ready_cpu_mode"
+        cuda_detail_params = {"gpu": gpu_name}
         cuda_hint = ""
+        cuda_hint_code = ""
         cuda_action = None
         cuda_secondary = None
     else:
         cuda_status = "todo"
         if configured_device == "cpu":
             cuda_detail = "当前使用 CPU 模式，如需加速可随时安装 CUDA"
+            cuda_detail_code = "onboard.step.cuda.detail.cpu_mode"
+            cuda_detail_params = {"gpu": gpu_name} if gpu_name else {}
         else:
             cuda_detail = f"已检测到 {gpu_name}，尚未安装 CUDA 运行库（约 500–700 MB）"
+            cuda_detail_code = "onboard.step.cuda.detail.installable"
+            cuda_detail_params = {"gpu": gpu_name}
         cuda_hint = "点一键安装后自动开启 CUDA 转录；也可跳过，直接使用限线程 CPU 转录。"
+        cuda_hint_code = "onboard.step.cuda.hint.installable"
         cuda_action = {
             "kind": "rpc",
             "method": "transcribe.cuda.install",
@@ -379,6 +441,9 @@ def report(*, cfg: Any, gateway: Any, command_line: str = "", runtime: str = "")
             hint=cuda_hint,
             action=cuda_action,
             secondary_action=cuda_secondary,
+            detail_code=cuda_detail_code,
+            detail_params=cuda_detail_params,
+            hint_code=cuda_hint_code,
         )
     )
 
@@ -395,6 +460,15 @@ def report(*, cfg: Any, gateway: Any, command_line: str = "", runtime: str = "")
             if bili["logged_in"]
             else "未检测到本机登录态；如曾使用旧版工具，可在设置 → 存储中从旧目录导入历史凭据。没登录也能用：把本地视频拖进素材库即可。",
             action=None if bili["logged_in"] else {"kind": "note", "label": "知道了"},
+            # who 是登录用户名，可能为空（有登录态但取不到名字）⇒ 那就不给这个键，
+            # 前端按"有没有 who"决定是说「已登录」还是「已登录：xxx」。
+            detail_code="onboard.step.bili.detail.logged_in"
+            if bili["logged_in"]
+            else "onboard.step.bili.detail.missing",
+            detail_params=({"who": str(bili["who"])} if bili["who"] else {})
+            if bili["logged_in"]
+            else {},
+            hint_code="" if bili["logged_in"] else "onboard.step.bili.hint.missing",
         )
     )
 
@@ -408,6 +482,11 @@ def report(*, cfg: Any, gateway: Any, command_line: str = "", runtime: str = "")
             hint=""
             if llm["configured"]
             else "不填也能用：总结/翻译/切片提示会退回规则兜底，只是质量差一截。",
+            detail_code="onboard.step.llm.detail.configured"
+            if llm["configured"]
+            else "onboard.step.llm.detail.missing",
+            detail_params={"model": str(llm["model"])} if llm["configured"] else {},
+            hint_code="" if llm["configured"] else "onboard.step.llm.hint.missing",
             action=None
             if llm["configured"]
             else {

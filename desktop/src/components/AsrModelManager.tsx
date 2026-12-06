@@ -18,8 +18,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Check, Download, Trash2, X } from "lucide-react";
 
-import { t } from "../i18n";
+import { t, useLocale } from "../i18n";
 import { resolveUnknownError } from "../i18n/error-message";
+import { localizeAsrModel } from "../i18n/semantics";
 import { callRawRpc, hasDesktopBridge } from "../system/rpc";
 import {
   asRecord,
@@ -263,12 +264,14 @@ export function AsrModelManager({ mode = "settings" }: AsrModelManagerProps): Re
     return picked.length ? picked : rows;
   }, [mode, rows]);
 
+  // 选项标签是 t() 的结果：语言一变就得重算，所以 locale 进依赖。
+  const locale = useLocale();
   const mirrorOptions = useMemo(
     () => [
       { value: "mirror", label: t("onboard.asr.mirrorHf") },
       { value: "official", label: t("onboard.asr.mirrorOfficial") },
     ],
-    [],
+    [locale],
   );
 
   const percent = Math.max(0, Math.min(100, Math.round(progress * 100)));
@@ -278,11 +281,13 @@ export function AsrModelManager({ mode = "settings" }: AsrModelManagerProps): Re
       <div className="styles__cards">
         {visible.map((row) => {
           const running = busyName === row.name && Boolean(jobId);
+          // label / note 后端给的是中文原文，走字典换当前语言；查不到才回退后端原文。
+          const localized = localizeAsrModel(row);
           return (
             <div className="styles__card styles__card--stack" key={row.name} data-testid={"asr-model-" + row.name}>
               <span className="styles__card-text">
-                <span className="styles__card-title">{row.label}</span>
-                {row.note ? <span className="styles__card-hint">{row.note}</span> : null}
+                <span className="styles__card-title">{localized.label}</span>
+                {localized.note ? <span className="styles__card-hint">{localized.note}</span> : null}
               </span>
               <span className="styles__card-control asr-manager__actions">
                 {currentModel === row.name ? (

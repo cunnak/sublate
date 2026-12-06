@@ -10,7 +10,7 @@ import { createPortal } from "react-dom";
 import { Ban, Pause, Play, RefreshCw, RotateCcw, XCircle } from "lucide-react";
 
 import type { JsonObject } from "../../shared/ipc-contract";
-import { t, type I18nKey } from "../i18n";
+import { t, useLocale, type I18nKey } from "../i18n";
 import { resolveRpcError, resolveUnknownError } from "../i18n/error-message";
 import { truncatePathMiddle } from "../../shared/path-utils";
 import { formatBytes } from "../components/StatusBar";
@@ -214,6 +214,8 @@ export function ExportQueuePanel(): ReactNode {
       .finally(() => setChangeBusy(false));
   }, [changeBusy, changePath, changeTarget, feedback, load]);
 
+  // 菜单项文案由 buildExportQueueMenu 内部 t() 现取：语言变了要重建。
+  const locale = useLocale();
   const menuFor = useMemo(
     () => (item: ExportQueueView) =>
       buildExportQueueMenu(item, {
@@ -227,7 +229,7 @@ export function ExportQueuePanel(): ReactNode {
         onCancel: (id) => control(id, "cancel"),
         onResult: feedback.report,
       }),
-    [control, feedback.report, items, retryItem, retrySoftware],
+    [control, feedback.report, items, locale, retryItem, retrySoftware],
   );
 
   const hasDone = items.some((item) => item.status === "done" || item.status === "canceled");

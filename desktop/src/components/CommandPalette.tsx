@@ -18,7 +18,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { Command, LayoutTemplate, Search, Settings2, CornerDownLeft, X } from "lucide-react";
 
 import type { StageKey, WorkspaceLayoutPreset } from "../../shared/ipc-contract";
-import { hasI18nKey, t, type I18nKey } from "../i18n";
+import { hasI18nKey, t, useLocale, type I18nKey } from "../i18n";
 import { Icon } from "./ui/Icon";
 import { bindingFor } from "../keymap/engine";
 import { KEYMAP_COMMANDS, SCOPE_LABEL_KEYS } from "../keymap/presets";
@@ -135,6 +135,8 @@ export function CommandPalette({
   const inputRef = useRef<HTMLInputElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
 
+  // 条目文案全部来自 t()：语言切换后必须重建，否则面板停在旧语言。
+  const locale = useLocale();
   const entries = useMemo<PaletteEntry[]>(() => {
     const list: PaletteEntry[] = [];
 
@@ -216,7 +218,7 @@ export function CommandPalette({
     });
 
     return list;
-  }, [activeProject, keymap.bindings, layouts, onCommand, onLayout, onOpenKeymap, onStage, onSummaryPublish]);
+  }, [activeProject, keymap.bindings, layouts, locale, onCommand, onLayout, onOpenKeymap, onStage, onSummaryPublish]);
 
   const filtered = useMemo(() => filterPaletteEntries(entries, query), [entries, query]);
 

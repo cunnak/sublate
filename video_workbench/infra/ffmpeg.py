@@ -14,6 +14,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import threading
 import time
 from dataclasses import dataclass
@@ -90,6 +91,47 @@ def _names_the_binary(candidate: Path, name: str) -> bool:
     return actual in {wanted, f"{wanted}.exe"}
 
 
+#: 冻结态内置 FFmpeg 相对 exe 的落点。打包目录形状是
+#: `resources/sidecar/VideoWorkbenchSidecar.exe`，所以 `parents[1]` 正好是
+#: `resources/`，内置那一份躺在 `resources/ffmpeg/bin`。
+_FROZEN_FFMPEG_PARTS = ("ffmpeg", "bin")
+
+
+def bundled_ffmpeg_dir() -> str | None:
+    """内置 FFmpeg 目录的**唯一**判据，找不到返回 `None`。
+
+    两条来源，严格按优先级：
+
+    1. `WB_BUNDLED_FFMPEG_DIR` 非空 —— 原样返回。Electron 主进程拉起 Sidecar 时注入它，
+       测试也靠它注入假目录；**它必须压过自动探测**，否则"我明确指了目录却没用上"会
+       变成一个只在打包态出现、开发态复现不了的谜。
+    2. `sys.frozen` 为真时，自动看 `Path(sys.executable).resolve().parents[1]/ffmpeg/bin`，
+       且**同时**存在 `ffmpeg.exe` 与 `ffprobe.exe` 才算命中。
+
+    第 2 条存在的理由：`VideoWorkbenchSidecar.exe --mcp` 会被 MCP 客户端**脱离 Electron
+    直接拉起**，那种启动方式没有任何人注入环境变量。少了这条腿，干净机器上（PATH 里
+    没有 ffmpeg）解析结果是 `missing`，而内置那一份明明就在 exe 旁边。
+
+    "两个 exe 都在"是刻意的严格判据：只有 `ffmpeg.exe` 的目录多半是用户手放的一半，
+    拿它当内置目录会让 `probe()` 在下一步才炸，报错点离成因很远。
+
+    不抛异常：`sys.executable` 形状异常（层级不够）时按未命中处理，调用方照常往下走。
+    """
+    configured = os.environ.get(BUNDLED_FFMPEG_ENV, "").strip()
+    if configured:
+        return configured
+    if not getattr(sys, "frozen", False):
+        return None
+    try:
+        base = Path(sys.executable).resolve().parents[1]
+    except (OSError, IndexError):
+        return None
+    candidate = base.joinpath(*_FROZEN_FFMPEG_PARTS)
+    if _binary_in(candidate, "ffmpeg") and _binary_in(candidate, "ffprobe"):
+        return str(candidate)
+    return None
+
+
 def resolve_binary(
     name: str, prefer_dir: str | os.PathLike[str] | None = None
 ) -> tuple[str | None, str]:
@@ -108,7 +150,10 @@ def resolve_binary(
        当目录线索，去它的同级目录找 `ffprobe.exe`，找不到就继续走 bundled → path → missing。
        否则 `FFmpeg(prefer_dir=...).ffprobe` 会拿到 ffmpeg.exe，`ffprobe -print_format json`
        必炸，且报错看起来像"用户装的 ffprobe 坏了"。
-    2. `"bundled"` —— `WB_BUNDLED_FFMPEG_DIR`（安装包内置的 LGPL 构建）。
+    2. `"bundled"` —— 内置的 LGPL 构建，判据收口在 `bundled_ffmpeg_dir()`：先是
+       `WB_BUNDLED_FFMPEG_DIR`（Electron 注入 / 测试注入），冻结态再自动看
+       `<exe 的上一级>/ffmpeg/bin`。**这里只调它一次，不另写一份判断**——
+       两份判断迟早会不一致，而"到底在用哪一份 ffmpeg"正是设置页要回答的问题。
     3. `"path"` —— `shutil.which`。
     4. `"missing"` —— 都没有，路径为 None。
 
@@ -138,7 +183,7 @@ def resolve_binary(
             found = _binary_in(raw, name)
             if found:
                 return found, "configured"
-    found = _binary_in(os.environ.get(BUNDLED_FFMPEG_ENV, "").strip(), name)
+    found = _binary_in(bundled_ffmpeg_dir(), name)
     if found:
         return found, "bundled"
     which = shutil.which(name)

@@ -17,7 +17,7 @@ import { buildLibraryMenu } from "../panels/library-menu";
 import { useMenuFeedback } from "../panels/use-menu-feedback";
 import { t } from "../i18n";
 import { resolveUnknownError } from "../i18n/error-message";
-import { ASSET_KIND_LABELS, type AssetKind } from "../i18n/zh-CN";
+import { localizeAssetKind } from "../i18n/semantics";
 import { callRawRpc } from "../system/rpc";
 import { useActiveProject } from "../workspace/active-project";
 import { asRecord, asRows, ErrorLine, formatBytes, formatSeconds, PageFrame, PageSection, PageToolbar, pickNumber, pickString, useAsyncData, type Obj } from "./business-shared";
@@ -63,11 +63,7 @@ function stageLabel(stage: string): string {
  * 纯函数导出，供 e2e unit-checks 直接断言。
  */
 export function assetKindLabel(kind: string | null | undefined): string {
-  const key = String(kind ?? "").trim();
-  if (key && Object.prototype.hasOwnProperty.call(ASSET_KIND_LABELS, key)) {
-    return ASSET_KIND_LABELS[key as AssetKind];
-  }
-  return ASSET_KIND_LABELS.unknown;
+  return localizeAssetKind(String(kind ?? ""));
 }
 
 function formatCreatedAt(value: string): string {

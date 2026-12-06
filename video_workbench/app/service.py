@@ -42,6 +42,7 @@ from video_workbench.app.jobs import (
 from video_workbench.app.rpc import Router
 from video_workbench.config import (
     QUALITY_VALUES,
+    SUMMARY_LANGUAGES,
     TRANSLATE_TARGETS,
     WorkbenchConfig,
     normalize_quality,
@@ -631,6 +632,12 @@ class SummaryStartParams(BaseModel):
     danmaku: list[str] = Field(default_factory=list)
     model: str = ""
     use_danmaku: bool | None = None
+    # 附加提示词开关（config.llm.extra_prompt 那一份）：None ＝ 跟随配置，
+    # False 是**明确的选择**，不能和"没传"混成一种状态。
+    extra_prompt: bool | None = None
+    # 这一版总结写哪种语言：空串 ＝ 按配置/界面走，非空必须落在 SUMMARY_LANGUAGES 里
+    # （在 summary_start 里挡，非法值不许进 jobs 队列——理由写在那一层）。
+    summary_language: str = ""
 
 
 class SummaryGetParams(BaseModel):
@@ -1079,11 +1086,22 @@ def roles_payload(cfg: WorkbenchConfig) -> dict[str, Any]:
     # 配置里那个值到底能不能直接用，也问同一个 owner（不建第二条判定链）：
     # 能用时两个字段都是空，界面就不显示任何东西。
     dirty, hint = summarizer.configured_role_issue(cfg.llm.role)
+    if not dirty:
+        hint_code = ""
+        hint_params: dict[str, Any] = {}
+    elif dirty in summarizer.RETIRED_ROLES:
+        hint_code = "summary.role.retired_fallback"
+        hint_params = {"configured": dirty, "fallback": picked_default}
+    else:
+        hint_code = "summary.role.unknown_fallback"
+        hint_params = {"configured": dirty, "fallback": picked_default}
     return {
         "roles": summarizer.roles_view(),
         "default": picked_default,
         "configured_unrecognized": dirty,
         "configured_hint": hint,
+        "configured_hint_code": hint_code,
+        "configured_hint_params": hint_params,
         # 退役名单：前端靠它把「这个角色被撤了」和「这个 key 我压根不认识」
         # 分成两句话（换角色 vs 改配置）。名单只有一个出处——权威层的
         # RETIRED_ROLES，界面不许自己写死 "standard"，否则下次退役就得改前端。
@@ -1449,7 +1467,11 @@ class WorkbenchService:
         r.add("subtitle.rollback", self.subtitle_rollback, IdParams)
         r.add("subtitle.translate", self.subtitle_translate, TranslateParams)
         r.add("subtitle.translation", self.subtitle_translation, TranslationParams)
-        r.add("subtitle.translation.apply", self.subtitle_translation_apply, ApplyTranslationParams)
+        r.add(
+            "subtitle.translation.apply",
+            self.subtitle_translation_apply,
+            ApplyTranslationParams,
+        )
         r.add("glossary.get", self.glossary_get)
         r.add("glossary.put", self.glossary_put, GlossaryPutParams)
         r.add("glossary.import_csv", self.glossary_import_csv, GlossaryCsvParams)
@@ -1652,7 +1674,7 @@ class WorkbenchService:
         """代理状态六字段（MediaProxyStatus 逐字）。"""
         pid = str(project_id or "").strip()
         if not pid:
-            raise WBError("VALIDATION", "缺少 project_id")
+            raise WBError("VALIDATION", "缺少 project_id", msg_code="err.MISSING_PROJECT_ID")
         payload = self._proxy.status(pid)
         if payload["status"] != "none":
             return payload
@@ -1678,9 +1700,15 @@ class WorkbenchService:
         """提交后台代理任务；重复调用幂等（building/ready 返回既有 job_id）。"""
         pid = str(project_id or "").strip()
         if not pid:
-            raise WBError("VALIDATION", "缺少 project_id")
+            raise WBError("VALIDATION", "缺少 project_id", msg_code="err.MISSING_PROJECT_ID")
         if self.repo.project_get(pid) is None:
-            raise WBError("NOT_FOUND", "项目不存在", pid)
+            raise WBError(
+                "NOT_FOUND",
+                "项目不存在",
+                pid,
+                msg_code="err.PROJECT_NOT_FOUND",
+                msg_params={"project_id": pid},
+            )
         current = self._proxy.status(pid)
         if current["status"] in {"queued", "building"}:
             return {"job_id": self._proxy.job_id(pid)}
@@ -1731,7 +1759,7 @@ class WorkbenchService:
         """清 `<cache_root>/proxies/` 下产物；绝不碰源文件。"""
         pid = str(project_id or "").strip()
         if not pid:
-            raise WBError("VALIDATION", "缺少 project_id")
+            raise WBError("VALIDATION", "缺少 project_id", msg_code="err.MISSING_PROJECT_ID")
         return self._proxy.clear(pid)
 
     def _proxy_job(self, ctx: JobContext, payload: dict[str, Any]) -> dict[str, Any]:
@@ -1742,7 +1770,9 @@ class WorkbenchService:
         codec = str(payload.get("codec") or "")
         if not source or not Path(source).is_file():
             self._proxy.mark_error(pid, reason="源视频文件不在了", codec=codec)
-            raise WBError("NOT_FOUND", "源视频文件不在了", source)
+            raise WBError(
+                "NOT_FOUND", "源视频文件不在了", source, msg_code="err.SOURCE_VIDEO_MISSING"
+            )
         if not str(dest):
             self._proxy.mark_error(pid, reason="代理输出路径为空", codec=codec)
             raise WBError("VALIDATION", "代理输出路径为空")
@@ -2328,14 +2358,14 @@ class WorkbenchService:
     def library_get(self, id: str) -> dict[str, Any]:
         project = self.repo.project_get(id)
         if not project:
-            raise WBError("NOT_FOUND", "项目不存在")
+            raise WBError("NOT_FOUND", "项目不存在", msg_code="err.PROJECT_NOT_FOUND")
         return {"project": self._decorate(project, with_assets=True)}
 
     def library_delete(self, id: str) -> dict[str, Any]:
         """只删记录，不删磁盘。删文件是不可逆操作，得走「打开目录」让用户自己动手。"""
         project = self.repo.project_get(id)
         if not project:
-            raise WBError("NOT_FOUND", "项目不存在")
+            raise WBError("NOT_FOUND", "项目不存在", msg_code="err.PROJECT_NOT_FOUND")
         self.repo.project_delete(id)
         self.events.emit_now("library.changed", {"id": id, "op": "delete"})
         return {"id": id, "removed": True}
@@ -3135,7 +3165,11 @@ class WorkbenchService:
     def download_resolve(self, url: str) -> dict[str, Any]:
         """解析链接，但**不建任务**：先让用户看清要下多少集再决定。"""
         if not str(url or "").strip():
-            raise WBError("VALIDATION", "请先粘贴视频链接（B站或 YouTube）")
+            raise WBError(
+                "VALIDATION",
+                "请先粘贴视频链接（B站或 YouTube）",
+                msg_code="err.DOWNLOAD_URL_REQUIRED",
+            )
         self._bind_youtube_client()
         return self._resolver.resolve(str(url).strip()).to_payload()
 
@@ -3169,7 +3203,12 @@ class WorkbenchService:
             quality = "1080P"
         backend = str(backend or "").strip().lower()
         if backend and backend not in BACKENDS:
-            raise WBError("VALIDATION", "下载后端只能是 ytdlp 或 bbdown", backend)
+            raise WBError(
+                "VALIDATION",
+                "下载后端只能是 ytdlp 或 bbdown",
+                backend,
+                msg_code="err.DOWNLOAD_BACKEND_INVALID",
+            )
         resolved_out_dir = (
             str(self._resolve_manual_out_dir(out_dir)) if str(out_dir or "").strip() else ""
         )
@@ -3185,7 +3224,9 @@ class WorkbenchService:
             collection_title = collection_title or res.collection_title
             page_count = max(1, len(res.items))
         if not rows:
-            raise WBError("BILI_ERROR", "这个链接里没有可下载的视频")
+            raise WBError(
+                "BILI_ERROR", "这个链接里没有可下载的视频", msg_code="err.DOWNLOAD_NO_ITEMS"
+            )
         # 父任务必须在子任务之前落库并推 job.created：反过来的话「全部」视图
         # 会先画出那张孤立的下载体卡片，几百毫秒后才被折叠栏吞掉——用户看到的是闪一下。
         # 只有调用方**明确**要跑处理模式时才解析步骤：不带 steps/mode_id 的下载
@@ -3261,7 +3302,12 @@ class WorkbenchService:
         """
         backend = str(backend or "").strip().lower()
         if backend and backend not in BACKENDS:
-            raise WBError("VALIDATION", "下载后端只能是 ytdlp 或 bbdown", backend)
+            raise WBError(
+                "VALIDATION",
+                "下载后端只能是 ytdlp 或 bbdown",
+                backend,
+                msg_code="err.DOWNLOAD_BACKEND_INVALID",
+            )
         job = self.jobs.get(id)
         result = job.get("result") or {}
         if isinstance(result, str):
@@ -3303,7 +3349,9 @@ class WorkbenchService:
         """本地导入。跑在 RPC 线程里：只建库记录，慢的是抽帧，失败也不影响入库。"""
         picked = [str(p) for p in (paths or []) if str(p).strip()]
         if not picked:
-            raise WBError("VALIDATION", "没有选择文件或文件夹")
+            raise WBError(
+                "VALIDATION", "没有选择文件或文件夹", msg_code="err.IMPORT_PATHS_REQUIRED"
+            )
         resolved_out_dir = (
             str(self._resolve_manual_out_dir(out_dir)) if str(out_dir or "").strip() else ""
         )
@@ -3360,7 +3408,7 @@ class WorkbenchService:
         """
         picked = paths if isinstance(paths, list) else []
         if not picked:
-            raise WBError("VALIDATION", "没有拖入任何路径")
+            raise WBError("VALIDATION", "没有拖入任何路径", msg_code="err.IMPORT_PATHS_REQUIRED")
         if len(picked) > MAX_DROP_PATHS:
             raise WBError(
                 "VALIDATION", f"一次最多 {MAX_DROP_PATHS} 条路径，请分批拖入", str(len(picked))
@@ -3372,7 +3420,7 @@ class WorkbenchService:
             if item.strip():
                 cleaned.append(item)
         if not cleaned:
-            raise WBError("VALIDATION", "没有拖入任何路径")
+            raise WBError("VALIDATION", "没有拖入任何路径", msg_code="err.IMPORT_PATHS_REQUIRED")
         return probe_drop_core(cleaned)
 
     def _pipeline_title_for(self, project_ids: list[str]) -> str:
@@ -3408,7 +3456,9 @@ class WorkbenchService:
         """
         ids = [str(p) for p in (project_ids or []) if str(p).strip()]
         if not ids:
-            raise WBError("VALIDATION", "请先选择要转录的项目")
+            raise WBError(
+                "VALIDATION", "请先选择要转录的项目", msg_code="err.TRANSCRIBE_SELECT_PROJECT"
+            )
         # 设备只认设置里的单键开关：请求里带的 auto/cuda 都按当前机器重新解析，
         # 避免换机器后老请求仍硬闯 CUDA（没装运行库时子进程会直接崩）。
         effective_device = resolve_transcribe_device(
@@ -3484,7 +3534,7 @@ class WorkbenchService:
 
     def transcribe_model_remove(self, name: str = "") -> dict[str, Any]:
         if not name:
-            raise WBError("VALIDATION", "请指定要删除的模型")
+            raise WBError("VALIDATION", "请指定要删除的模型", msg_code="err.MODEL_DELETE_REQUIRED")
         return models_mod.remove(self.cfg.models_root, name)
 
     # ----------------------------------------------- 转录硬件
@@ -3516,7 +3566,11 @@ class WorkbenchService:
         由 _cuda_install_job 清转录侧负缓存并把开关拨到 cuda。
         """
         if not cuda_install_supported():
-            raise WBError("UNSUPPORTED", "当前系统不支持一键安装 CUDA 运行库，请手动安装后重试。")
+            raise WBError(
+                "UNSUPPORTED",
+                "当前系统不支持一键安装 CUDA 运行库，请手动安装后重试。",
+                msg_code="err.CUDA_INSTALL_UNSUPPORTED",
+            )
         job = self.jobs.submit("cuda.install", None, {})
         return {"job": job}
 
@@ -3529,10 +3583,10 @@ class WorkbenchService:
         转录抽出的音频或代理还在，波形就不该整条消失。
         """
         if not project_id:
-            raise WBError("VALIDATION", "缺少 project_id")
+            raise WBError("VALIDATION", "缺少 project_id", msg_code="err.MISSING_PROJECT_ID")
         project = self.repo.project_get(project_id)
         if not project:
-            raise WBError("NOT_FOUND", "项目不存在")
+            raise WBError("NOT_FOUND", "项目不存在", msg_code="err.PROJECT_NOT_FOUND")
         root = Path(str(project.get("root_dir") or ""))
         assets = self.repo.asset_list(project_id)
         selected: dict[str, Any] = {}
@@ -3586,10 +3640,10 @@ class WorkbenchService:
     def subtitle_get(self, project_id: str = "") -> dict[str, Any]:
         """一次给全：段、质检、统计。编辑器首屏只发一个请求。"""
         if not project_id:
-            raise WBError("VALIDATION", "缺少 project_id")
+            raise WBError("VALIDATION", "缺少 project_id", msg_code="err.MISSING_PROJECT_ID")
         project = self.repo.project_get(project_id)
         if not project:
-            raise WBError("NOT_FOUND", "项目不存在")
+            raise WBError("NOT_FOUND", "项目不存在", msg_code="err.PROJECT_NOT_FOUND")
         row = self.repo.transcript_get(project_id) or {}
         segments = subtitles.normalize(row.get("segments") or [])
         translations: list[dict[str, str]] = []
@@ -3638,10 +3692,14 @@ class WorkbenchService:
         通道，服务端再校验一遍语义只会把用户的合法状态判成错。
         """
         if not project_id:
-            raise WBError("VALIDATION", "缺少 project_id")
+            raise WBError("VALIDATION", "缺少 project_id", msg_code="err.MISSING_PROJECT_ID")
         items = subtitles.normalize(segments or [])
         if not items:
-            raise WBError("VALIDATION", "字幕为空，保存会把已有字幕清掉")
+            raise WBError(
+                "VALIDATION",
+                "字幕为空，保存会把已有字幕清掉",
+                msg_code="err.SUBTITLE_EMPTY",
+            )
         self._store_subtitles(project_id, items)
         return {
             "project_id": project_id,
@@ -3666,10 +3724,12 @@ class WorkbenchService:
         ==================  ==========================================
         """
         if not project_id:
-            raise WBError("VALIDATION", "缺少 project_id")
+            raise WBError("VALIDATION", "缺少 project_id", msg_code="err.MISSING_PROJECT_ID")
         row = self.repo.transcript_get(project_id)
         if not row:
-            raise WBError("NOT_FOUND", "这条视频还没有字幕，先转录")
+            raise WBError(
+                "NOT_FOUND", "这条视频还没有字幕，先转录", msg_code="err.TRANSCRIPT_MISSING"
+            )
         current = subtitles.normalize(row.get("segments") or [])
 
         try:
@@ -4030,10 +4090,12 @@ class WorkbenchService:
     ) -> dict[str, Any]:
         """提交一次优化任务。``require()`` 放在提交前——没配好就别建一个注定失败的任务。"""
         if not project_id:
-            raise WBError("VALIDATION", "缺少 project_id")
+            raise WBError("VALIDATION", "缺少 project_id", msg_code="err.MISSING_PROJECT_ID")
         row = self.repo.transcript_get(project_id)
         if not row:
-            raise WBError("NOT_FOUND", "这条视频还没有字幕，先转录")
+            raise WBError(
+                "NOT_FOUND", "这条视频还没有字幕，先转录", msg_code="err.TRANSCRIPT_MISSING"
+            )
         client = self._llm_client("refine")
         if not client.configured:
             raise WBError(
@@ -4106,7 +4168,7 @@ class WorkbenchService:
         project_id = str(payload.get("project_id") or "")
         row = self.repo.transcript_get(project_id)
         if not row:
-            raise WBError("NOT_FOUND", "这条视频还没有字幕")
+            raise WBError("NOT_FOUND", "这条视频还没有字幕", msg_code="err.TRANSCRIPT_MISSING")
         items = subtitles.normalize(row.get("segments") or [])
         picked = [str(i) for i in (payload.get("segment_ids") or []) if str(i)]
         if picked:
@@ -4192,10 +4254,10 @@ class WorkbenchService:
     ) -> dict[str, Any]:
         """把（用户接受的）改动落库。落库前先存快照，随时能回滚。"""
         if not project_id:
-            raise WBError("VALIDATION", "缺少 project_id")
+            raise WBError("VALIDATION", "缺少 project_id", msg_code="err.MISSING_PROJECT_ID")
         row = self.repo.transcript_get(project_id)
         if not row:
-            raise WBError("NOT_FOUND", "这条视频还没有字幕")
+            raise WBError("NOT_FOUND", "这条视频还没有字幕", msg_code="err.TRANSCRIPT_MISSING")
         job: dict[str, Any] | None = None
         raw_changes = list(changes or [])
         if job_id:
@@ -4281,9 +4343,9 @@ class WorkbenchService:
     def subtitle_optimize_dismiss(self, project_id: str = "", job_id: str = "") -> dict[str, Any]:
         """把某个已完成优化任务标为已忽略，不再提示恢复应用。"""
         if not project_id:
-            raise WBError("VALIDATION", "缺少 project_id")
+            raise WBError("VALIDATION", "缺少 project_id", msg_code="err.MISSING_PROJECT_ID")
         if not job_id:
-            raise WBError("VALIDATION", "缺少 job_id")
+            raise WBError("VALIDATION", "缺少 job_id", msg_code="err.MISSING_JOB_ID")
         job = self.repo.job_get(job_id)
         if not job:
             raise WBError("NOT_FOUND", "找不到对应的优化任务")
@@ -4379,10 +4441,12 @@ class WorkbenchService:
     ) -> dict[str, Any]:
         """提交一次智能断句任务。只产出候选，落库要用户或编排器再调 apply。"""
         if not project_id:
-            raise WBError("VALIDATION", "缺少 project_id")
+            raise WBError("VALIDATION", "缺少 project_id", msg_code="err.MISSING_PROJECT_ID")
         row = self.repo.transcript_get(project_id)
         if not row:
-            raise WBError("NOT_FOUND", "这条视频还没有字幕，先转录")
+            raise WBError(
+                "NOT_FOUND", "这条视频还没有字幕，先转录", msg_code="err.TRANSCRIPT_MISSING"
+            )
         client = self._llm_client("split")
         if not client.configured:
             raise WBError(
@@ -4418,7 +4482,7 @@ class WorkbenchService:
         project_id = str(payload.get("project_id") or "")
         row = self.repo.transcript_get(project_id)
         if not row:
-            raise WBError("NOT_FOUND", "这条视频还没有字幕")
+            raise WBError("NOT_FOUND", "这条视频还没有字幕", msg_code="err.TRANSCRIPT_MISSING")
         items = subtitles.normalize(row.get("segments") or [])
         picked = [str(i) for i in (payload.get("segment_ids") or []) if str(i).strip()]
         if picked:
@@ -4483,7 +4547,7 @@ class WorkbenchService:
     ) -> dict[str, Any]:
         """把断句结果落库。``segments`` 缺省时从 ``job_id`` 的结果取；写前留一份快照可回滚。"""
         if not project_id:
-            raise WBError("VALIDATION", "缺少 project_id")
+            raise WBError("VALIDATION", "缺少 project_id", msg_code="err.MISSING_PROJECT_ID")
         job = None
         if job_id:
             job = self.repo.job_get(job_id)
@@ -4518,7 +4582,7 @@ class WorkbenchService:
             raise WBError("VALIDATION", "断句结果为空，未做改动")
         row = self.repo.transcript_get(project_id)
         if not row:
-            raise WBError("NOT_FOUND", "这条视频还没有字幕")
+            raise WBError("NOT_FOUND", "这条视频还没有字幕", msg_code="err.TRANSCRIPT_MISSING")
         current = subtitles.normalize(row.get("segments") or [])
         snapshot = self._write_snapshot(project_id, current, reason="subtitle.split")
         self._store_subtitles(project_id, new_items)
@@ -4544,9 +4608,9 @@ class WorkbenchService:
     def subtitle_split_dismiss(self, project_id: str = "", job_id: str = "") -> dict[str, Any]:
         """把某个已完成断句任务标为已忽略，不再提示恢复应用。"""
         if not project_id:
-            raise WBError("VALIDATION", "缺少 project_id")
+            raise WBError("VALIDATION", "缺少 project_id", msg_code="err.MISSING_PROJECT_ID")
         if not job_id:
-            raise WBError("VALIDATION", "缺少 job_id")
+            raise WBError("VALIDATION", "缺少 job_id", msg_code="err.MISSING_JOB_ID")
         job = self.repo.job_get(job_id)
         if not job:
             raise WBError("NOT_FOUND", "找不到对应的断句任务")
@@ -4605,7 +4669,7 @@ class WorkbenchService:
     def subtitle_rollback(self, id: str = "") -> dict[str, Any]:
         """回到上一次「应用」之前。只保留一层，够用且不会让人猜。"""
         if not id:
-            raise WBError("VALIDATION", "缺少 project_id")
+            raise WBError("VALIDATION", "缺少 project_id", msg_code="err.MISSING_PROJECT_ID")
         path = self._snapshot_path(id)
         if not path.is_file():
             raise WBError("NOT_FOUND", "没有找到可回滚的版本")
@@ -4645,10 +4709,12 @@ class WorkbenchService:
     ) -> dict[str, Any]:
         """提交一次翻译任务。目标语言与翻译模式在这里就定死，任务里不再猜。"""
         if not project_id:
-            raise WBError("VALIDATION", "缺少 project_id")
+            raise WBError("VALIDATION", "缺少 project_id", msg_code="err.MISSING_PROJECT_ID")
         row = self.repo.transcript_get(project_id)
         if not row:
-            raise WBError("NOT_FOUND", "这条视频还没有字幕，先转录")
+            raise WBError(
+                "NOT_FOUND", "这条视频还没有字幕，先转录", msg_code="err.TRANSCRIPT_MISSING"
+            )
         items = subtitles.normalize(row.get("segments") or [])
         if not items:
             raise WBError("VALIDATION", "字幕是空的，没什么可翻译")
@@ -4662,7 +4728,7 @@ class WorkbenchService:
         want = (target or self.cfg.subtitle.translate.target or "auto").strip().lower()
         if want not in TRANSLATE_TARGETS:
             raise WBError("VALIDATION", f"target 只能是 {' / '.join(TRANSLATE_TARGETS)}", want)
-        resolved = translator.resolve_target(want, items)
+        resolved = translator.resolve_target(want, items, ui_language=self.cfg.app.language)
         if resolved not in ("zh", "en", "ja"):
             raise WBError("VALIDATION", "目标语言只能是 zh / en / ja", resolved)
         translation_mode = (mode or "standard").strip().lower()
@@ -4714,7 +4780,7 @@ class WorkbenchService:
         project_id = str(payload.get("project_id") or "")
         row = self.repo.transcript_get(project_id)
         if not row:
-            raise WBError("NOT_FOUND", "这条视频还没有字幕")
+            raise WBError("NOT_FOUND", "这条视频还没有字幕", msg_code="err.TRANSCRIPT_MISSING")
         target = str(payload.get("target") or "")
         base = subtitles.normalize(row.get("segments") or [])
         # 底稿优先取已有草稿：重试几段时，其它段的译文必须还在（否则用户会看到
@@ -4803,7 +4869,7 @@ class WorkbenchService:
     def subtitle_translation(self, project_id: str = "", target: str = "") -> dict[str, Any]:
         """回读草稿（编辑器打开时恢复上次翻译结果）。"""
         if not project_id:
-            raise WBError("VALIDATION", "缺少 project_id")
+            raise WBError("VALIDATION", "缺少 project_id", msg_code="err.MISSING_PROJECT_ID")
         want = (target or self.cfg.subtitle.translate.target or "").strip().lower()
         if want in ("", "auto"):
             # auto 在这里不能留：草稿是按具体语言存的，取已存的那一份即可。
@@ -4838,7 +4904,7 @@ class WorkbenchService:
         ``overrides`` 是界面改过的译文，先合进草稿再落盘（草稿同步更新，重开还能看到）。
         """
         if not project_id:
-            raise WBError("VALIDATION", "缺少 project_id")
+            raise WBError("VALIDATION", "缺少 project_id", msg_code="err.MISSING_PROJECT_ID")
         want = (target or self.cfg.subtitle.translate.target or "").strip().lower()
         rows = [r for r in self.repo.subtitle_list(project_id) if r.get("kind") == "translation"]
         row = None
@@ -5048,7 +5114,7 @@ class WorkbenchService:
         strip_punctuation: bool = False,
     ) -> dict[str, Any]:
         if not project_id:
-            raise WBError("VALIDATION", "缺少 project_id")
+            raise WBError("VALIDATION", "缺少 project_id", msg_code="err.MISSING_PROJECT_ID")
         mode = str(mode or "none").strip().lower()
         if mode not in {"none", "soft", "hard"}:
             raise WBError("VALIDATION", f"不认识的导出方式：{mode}")
@@ -5062,7 +5128,7 @@ class WorkbenchService:
 
         project = self.repo.project_get(project_id)
         if not project:
-            raise WBError("NOT_FOUND", "项目不存在")
+            raise WBError("NOT_FOUND", "项目不存在", msg_code="err.PROJECT_NOT_FOUND")
         row = self.repo.transcript_get(project_id) or {}
         items = subtitles.normalize(row.get("segments") or [])
         if not items:
@@ -5333,7 +5399,7 @@ class WorkbenchService:
         """
         project = self.repo.project_get(project_id)
         if not project:
-            raise WBError("NOT_FOUND", "项目不存在")
+            raise WBError("NOT_FOUND", "项目不存在", msg_code="err.PROJECT_NOT_FOUND")
         root = Path(str(project.get("root_dir") or ""))
         row = self.repo.transcript_get(project_id) or {}
         json_path = root / "transcript.json"
@@ -5827,7 +5893,7 @@ class WorkbenchService:
         if preferred is not None and preferred.auto and not use_auto_subtitle:
             raise WBError(
                 "VALIDATION",
-                "手选的这条是自动字幕。默认走 Whisper；要直接复用自动字幕，"
+                "手选的这条是自动字幕。默认走 Whisper；要直接复用自动字幕，",
                 "请打开「复用自动字幕」开关后重试",
                 msg_code="err.YT_AUTO_ONLY",
             )
@@ -5841,7 +5907,7 @@ class WorkbenchService:
             if info.auto_only:
                 raise WBError(
                     "VALIDATION",
-                    "这个 YouTube 视频只有自动字幕。默认走 Whisper；要直接复用自动字幕，"
+                    "这个 YouTube 视频只有自动字幕。默认走 Whisper；要直接复用自动字幕，",
                     "请打开「复用自动字幕」开关后重试",
                     msg_code="err.YT_AUTO_ONLY",
                 )
@@ -6008,9 +6074,20 @@ class WorkbenchService:
         danmaku: list[str] | None = None,
         model: str = "",
         use_danmaku: bool | None = None,
+        extra_prompt: bool | None = None,
+        summary_language: str = "",
     ) -> dict[str, Any]:
         if not project_id:
-            raise WBError("VALIDATION", "缺少 project_id")
+            raise WBError("VALIDATION", "缺少 project_id", msg_code="err.MISSING_PROJECT_ID")
+        # 语言值在这里就挡，理由同 TranscribeStartParams._check_language：非法值一旦
+        # 进了 jobs 队列，用户看到的是一条 PROCESS_FAILED 的"假失败"，而不是一句
+        # "这个值不认识"。空串是合法输入（＝按配置/界面走），不在这里展开。
+        want_language = str(summary_language or "").strip()
+        if want_language and want_language not in SUMMARY_LANGUAGES:
+            raise WBError(
+                "VALIDATION",
+                f"summary_language 只能是 {SUMMARY_LANGUAGES} 之一，收到：{summary_language!r}",
+            )
         project = self.repo.project_get(project_id)
         if not project:
             raise WBError("NOT_FOUND", "找不到这个项目")
@@ -6044,6 +6121,11 @@ class WorkbenchService:
                 "role_notice": role_notice,
                 "danmaku": [str(item) for item in (danmaku or [])][:400],
                 "use_danmaku": use_danmaku,
+                # None 与 False 在 jobs 里是两种状态（见 SummaryStartParams 那段），
+                # 所以这里原样带过去，不在这里折成 bool。
+                "extra_prompt": extra_prompt,
+                # 空串＝任务里按配置/界面解析；非空已经在上面校验过了。
+                "summary_language": want_language,
                 "model": client.model,
                 "provider": provider_id,
             },
@@ -6064,16 +6146,20 @@ class WorkbenchService:
         """
         project_id = id
         if not project_id:
-            raise WBError("VALIDATION", "缺少项目 id")
+            raise WBError("VALIDATION", "缺少项目 id", msg_code="err.MISSING_PROJECT_ID")
         latest = self.repo.summary_latest(project_id)
         versions = self.repo.summary_list(project_id, limit=50)
         target = latest
         if summary_id:
             target = self.repo.summary_get(summary_id)
             if not target:
-                raise WBError("NOT_FOUND", "找不到这一版总结")
+                raise WBError("NOT_FOUND", "找不到这一版总结", msg_code="err.SUMMARY_NOT_FOUND")
             if str(target.get("project_id") or "") != project_id:
-                raise WBError("VALIDATION", "这一版总结不属于这个项目")
+                raise WBError(
+                    "VALIDATION",
+                    "这一版总结不属于这个项目",
+                    msg_code="err.SUMMARY_VERSION_MISMATCH",
+                )
         project = self.repo.project_get(project_id) or {}
         return {
             "found": bool(target),
@@ -6115,7 +6201,7 @@ class WorkbenchService:
 
     def summary_versions(self, id: str = "") -> dict[str, Any]:
         if not id:
-            raise WBError("VALIDATION", "缺少项目 id")
+            raise WBError("VALIDATION", "缺少项目 id", msg_code="err.MISSING_PROJECT_ID")
         rows = self.repo.summary_list(id, limit=100)
         return {"versions": _version_rows(rows)}
 
@@ -6128,23 +6214,31 @@ class WorkbenchService:
         model: str = "",
     ) -> dict[str, Any]:
         if not project_id:
-            raise WBError("VALIDATION", "缺少 project_id")
+            raise WBError("VALIDATION", "缺少 project_id", msg_code="err.MISSING_PROJECT_ID")
         demand = (requirement or "").strip()
         if len(demand) < 4:
-            raise WBError("VALIDATION", "说一下你想怎么改（至少几个字）")
+            raise WBError(
+                "VALIDATION",
+                "说一下你想怎么改（至少几个字）",
+                msg_code="err.SUMMARY_REFINE_PROMPT_REQUIRED",
+            )
         project = self.repo.project_get(project_id)
         if not project:
             raise WBError("NOT_FOUND", "找不到这个项目")
         row = self.repo.transcript_get(project_id)
         if not row or not (row.get("segments") or []):
-            raise WBError("CONFLICT", "这条视频还没有字幕，先转录")
+            raise WBError(
+                "CONFLICT", "这条视频还没有字幕，先转录", msg_code="err.TRANSCRIPT_REQUIRED"
+            )
         base = (
             self.repo.summary_get(summary_id)
             if summary_id
             else self.repo.summary_latest(project_id)
         )
         if not base:
-            raise WBError("CONFLICT", "还没有总结，先生成一版再改")
+            raise WBError(
+                "CONFLICT", "还没有总结，先生成一版再改", msg_code="err.SUMMARY_REQUIRED_FOR_REFINE"
+            )
         provider_id, model_name = self._pick_model(model, "summary")
         if not provider_id and not model_name:
             # 没指定就用这一版当初用的模型，别悄悄换成别的
@@ -6153,7 +6247,9 @@ class WorkbenchService:
                 model_name = previous
         client = self._llm_client_for(provider_id, task="summary", model=model_name)
         if not client.configured:
-            raise WBError("LLM_NOT_CONFIGURED", "还没有配置大模型")
+            raise WBError(
+                "LLM_NOT_CONFIGURED", "还没有配置大模型", msg_code="err.LLM_NOT_CONFIGURED"
+            )
         # 上一版存的 role 属于 fallback（那次不是用户此刻的选择）：退役就回落并留痕。
         picked, role_notice = summarizer.resolve_role(
             role, str(base.get("role") or "") or self.cfg.llm.role
@@ -6177,12 +6273,18 @@ class WorkbenchService:
     def summary_restore(self, project_id: str = "", summary_id: str = "") -> dict[str, Any]:
         """把旧版设为当前版：只移动当前指针，不新增版本，历史仍全部保留。"""
         if not project_id or not summary_id:
-            raise WBError("VALIDATION", "缺少 project_id 或 summary_id")
+            raise WBError(
+                "VALIDATION",
+                "缺少 project_id 或 summary_id",
+                msg_code="err.MISSING_PROJECT_ID",
+            )
         old = self.repo.summary_get(summary_id)
         if not old:
-            raise WBError("NOT_FOUND", "找不到这一版总结")
+            raise WBError("NOT_FOUND", "找不到这一版总结", msg_code="err.SUMMARY_NOT_FOUND")
         if str(old.get("project_id") or "") != project_id:
-            raise WBError("VALIDATION", "这一版不属于这个项目")
+            raise WBError(
+                "VALIDATION", "这一版不属于这个项目", msg_code="err.SUMMARY_VERSION_MISMATCH"
+            )
         self.repo.summary_set_current(project_id, str(old.get("id") or ""), "video")
         self._write_summary_files(project_id, old)
         return {"summary": old, "restored_from": old.get("version")}
@@ -6208,9 +6310,7 @@ class WorkbenchService:
         has_collection = bool(str(collection_id or "").strip())
         if has_project == has_collection:
             raise WBError(
-                "VALIDATION",
-                "单集导出与合集导出只能二选一",
-                msg_code="err.SUMMARY_EXPORT_TARGET",
+                "VALIDATION", "单集导出与合集导出只能二选一", msg_code="err.SUMMARY_EXPORT_TARGET"
             )
         if has_collection:
             return self._export_collection_notes(
@@ -6323,9 +6423,7 @@ class WorkbenchService:
                 )
             if str(row.get("project_id") or "") != str(project_id):
                 raise WBError(
-                    "VALIDATION",
-                    "这一版总结不属于这个项目",
-                    msg_code="err.SUMMARY_EXPORT_TARGET",
+                    "VALIDATION", "这一版总结不属于这个项目", msg_code="err.SUMMARY_EXPORT_TARGET"
                 )
         else:
             row = self.repo.summary_latest(str(project_id))
@@ -6486,9 +6584,7 @@ class WorkbenchService:
                 )
             if str(row.get("collection_id") or "") != resolved_id:
                 raise WBError(
-                    "VALIDATION",
-                    "这一版综述不属于这个合集",
-                    msg_code="err.SUMMARY_EXPORT_TARGET",
+                    "VALIDATION", "这一版综述不属于这个合集", msg_code="err.SUMMARY_EXPORT_TARGET"
                 )
         else:
             row = self.repo.collection_summary_latest(resolved_id)
@@ -6630,13 +6726,15 @@ class WorkbenchService:
     ) -> dict[str, Any]:
         title = (collection or "").strip()
         if not title:
-            raise WBError("VALIDATION", "缺少合集名")
+            raise WBError("VALIDATION", "缺少合集名", msg_code="err.COLLECTION_NAME_REQUIRED")
         children = self._collection_children(title)
         if len(children) < overview_core.MIN_ITEMS:
             raise WBError(
                 "CONFLICT",
                 f"合集至少要有 {overview_core.MIN_ITEMS} 集才能出总览",
                 f"「{title}」现在只有 {len(children)} 集",
+                msg_code="err.COLLECTION_MIN_ITEMS",
+                msg_params={"min": overview_core.MIN_ITEMS, "count": len(children)},
             )
         missing = [
             str((entry.get("project") or {}).get("title") or "")
@@ -6648,11 +6746,15 @@ class WorkbenchService:
                 "CONFLICT",
                 f"有 {len(missing)} 集还没有总结，先给它们各出一版",
                 "缺总结的：" + "、".join(missing[:5]),
+                msg_code="err.COLLECTION_MISSING_SUMMARIES",
+                msg_params={"count": len(missing)},
             )
         provider_id, model_name = self._pick_model(model, "collection_overview")
         client = self._llm_client_for(provider_id, task="collection_overview", model=model_name)
         if not client.configured:
-            raise WBError("LLM_NOT_CONFIGURED", "还没有配置大模型")
+            raise WBError(
+                "LLM_NOT_CONFIGURED", "还没有配置大模型", msg_code="err.LLM_NOT_CONFIGURED"
+            )
         picked, role_notice = summarizer.resolve_role(role, self.cfg.llm.role)
         # ``wb_job.project_id`` 有外键指向 ``wb_project``。合集的 ``col_xxx`` 不是项目，
         # 当 project_id 传进去会直接 FOREIGN KEY constraint failed —— 任务表就挂在这一步。
@@ -6682,7 +6784,7 @@ class WorkbenchService:
         """``id`` 可以是合集名，也可以是 ``col_xxx``。界面两种都有。"""
         key = (id or "").strip()
         if not key:
-            raise WBError("VALIDATION", "缺少合集名")
+            raise WBError("VALIDATION", "缺少合集名", msg_code="err.COLLECTION_NAME_REQUIRED")
         row = self.repo.collection_get(key)
         title = str((row or {}).get("title") or key)
         collection_id = str((row or {}).get("id") or self.repo.collection_id_for(title))
@@ -6712,14 +6814,21 @@ class WorkbenchService:
         title = str(payload.get("collection") or "").strip()
         children = self._collection_children(title)
         if len(children) < overview_core.MIN_ITEMS:
-            raise WBError("CONFLICT", f"合集至少要有 {overview_core.MIN_ITEMS} 集")
+            raise WBError(
+                "CONFLICT",
+                f"合集至少要有 {overview_core.MIN_ITEMS} 集",
+                msg_code="err.COLLECTION_MIN_ITEMS",
+                msg_params={"min": overview_core.MIN_ITEMS},
+            )
         client = self._llm_client_for(
             str(payload.get("provider") or ""),
             task="collection_overview",
             model=str(payload.get("model") or ""),
         )
         if not client.configured:
-            raise WBError("LLM_NOT_CONFIGURED", "还没有配置大模型")
+            raise WBError(
+                "LLM_NOT_CONFIGURED", "还没有配置大模型", msg_code="err.LLM_NOT_CONFIGURED"
+            )
         # job 重放读到的 role 是**已落库**的历史值，不是这次的选择 → 按合同算 fallback：
         # 退役就回落默认角色，并把原因写进任务日志（入口算出的说明随 payload 带过来）。
         role, notice = summarizer.resolve_role(
@@ -6818,7 +6927,11 @@ class WorkbenchService:
             else self.repo.summary_latest(project_id)
         )
         if not record:
-            raise WBError("CONFLICT", "这个项目还没有总结，先去「总结」页出一版")
+            raise WBError(
+                "CONFLICT",
+                "这个项目还没有总结，先去「总结」页出一版",
+                msg_code="err.PUBLISH_SUMMARY_REQUIRED",
+            )
         if record.get("project_id") != project_id:
             raise WBError("VALIDATION", "这版总结不属于当前项目")
         return record
@@ -6844,7 +6957,7 @@ class WorkbenchService:
     def _publish_project(self, project_id: str) -> dict[str, Any]:
         project = self.repo.project_get(project_id)
         if not project:
-            raise WBError("NOT_FOUND", "项目不存在")
+            raise WBError("NOT_FOUND", "项目不存在", msg_code="err.PROJECT_NOT_FOUND")
         return self._with_publish_video(project)
 
     def _publish_video_view(self, project: dict[str, Any]) -> dict[str, Any]:
@@ -7013,9 +7126,17 @@ class WorkbenchService:
                 try:
                     kind, value = self._identify_publish_video_token(raw_bv)
                 except WBError as exc:
-                    raise WBError("VALIDATION", "BV 号格式不对：应形如 BV1xx411c7mD") from exc
+                    raise WBError(
+                        "VALIDATION",
+                        "BV 号格式不对：应形如 BV1xx411c7mD",
+                        msg_code="err.PUBLISH_VIDEO_ID_INVALID",
+                    ) from exc
                 if kind != "bv":
-                    raise WBError("VALIDATION", "BV 号格式不对：应形如 BV1xx411c7mD")
+                    raise WBError(
+                        "VALIDATION",
+                        "BV 号格式不对：应形如 BV1xx411c7mD",
+                        msg_code="err.PUBLISH_VIDEO_ID_INVALID",
+                    )
                 bv = value
             if raw_av:
                 try:
@@ -7182,7 +7303,7 @@ class WorkbenchService:
     def publish_get(self, id: str = "", confirmed: bool = False) -> dict[str, Any]:
         row = self.repo.publish_get(id)
         if not row:
-            raise WBError("NOT_FOUND", "草稿不存在")
+            raise WBError("NOT_FOUND", "草稿不存在", msg_code="err.PUBLISH_DRAFT_NOT_FOUND")
         project = self._with_publish_video(
             self.repo.project_get(str(row.get("project_id", ""))) or {}
         )
@@ -7206,7 +7327,7 @@ class WorkbenchService:
         """
         row = self.repo.publish_get(id) if id else None
         if not row:
-            raise WBError("NOT_FOUND", "草稿不存在")
+            raise WBError("NOT_FOUND", "草稿不存在", msg_code="err.PUBLISH_DRAFT_NOT_FOUND")
         status = str(row.get("status") or "draft")
         if status in ("published", "withdrawn"):
             raise WBError(
@@ -7215,7 +7336,7 @@ class WorkbenchService:
             )
         removed = self.repo.publish_delete(id)
         if not removed:
-            raise WBError("NOT_FOUND", "草稿不存在")
+            raise WBError("NOT_FOUND", "草稿不存在", msg_code="err.PUBLISH_DRAFT_NOT_FOUND")
         self.events.emit_now("publish.updated", {"project_id": "", "status": "deleted"})
         return {"removed": removed}
 
@@ -7235,7 +7356,7 @@ class WorkbenchService:
     def _publish_publish_locked(self, id: str, confirmed: bool = False) -> dict[str, Any]:
         row = self.repo.publish_get(id)
         if not row:
-            raise WBError("NOT_FOUND", "草稿不存在")
+            raise WBError("NOT_FOUND", "草稿不存在", msg_code="err.PUBLISH_DRAFT_NOT_FOUND")
         status = str(row.get("status") or "draft")
         if status == "published":
             raise WBError(
@@ -7243,7 +7364,11 @@ class WorkbenchService:
                 f"这条已经发过了（note_id={row.get('note_id') or '未知'}）",
             )
         if not confirmed:
-            raise WBError("CONFLICT", "还没勾「我已阅读并确认」，这条不发布")
+            raise WBError(
+                "CONFLICT",
+                "还没勾「我已阅读并确认」，这条不发布",
+                msg_code="err.PUBLISH_ACK_REQUIRED",
+            )
 
         project = self._with_publish_video(
             self.repo.project_get(str(row.get("project_id", ""))) or {}
@@ -7259,6 +7384,7 @@ class WorkbenchService:
                 "CONFLICT",
                 f"门禁没过，先处理这几项：{reason}",
                 detail=json.dumps(gates, ensure_ascii=False),
+                msg_code="err.PUBLISH_GATE_BLOCKED",
             )
 
         # aid 缺了就地补：老草稿（2026-11-07 之前存的）这一列必然是空的，
@@ -7324,7 +7450,7 @@ class WorkbenchService:
         """撤回已发布的笔记（按 note_id 删）。"""
         row = self.repo.publish_get(id)
         if not row:
-            raise WBError("NOT_FOUND", "草稿不存在")
+            raise WBError("NOT_FOUND", "草稿不存在", msg_code="err.PUBLISH_DRAFT_NOT_FOUND")
         if str(row.get("status") or "") != "published":
             raise WBError("CONFLICT", "只有已发布的笔记才能撤回")
         if not row.get("note_id"):
@@ -7357,13 +7483,17 @@ class WorkbenchService:
         """
         row = self.repo.publish_get(id)
         if not row:
-            raise WBError("NOT_FOUND", "草稿不存在")
+            raise WBError("NOT_FOUND", "草稿不存在", msg_code="err.PUBLISH_DRAFT_NOT_FOUND")
         project = self._with_publish_video(
             self.repo.project_get(str(row.get("project_id", ""))) or {}
         )
         record = self.repo.summary_latest(str(row.get("project_id", "")))
         if not record:
-            raise WBError("CONFLICT", "这个项目还没有总结，重新生成也没有素材")
+            raise WBError(
+                "CONFLICT",
+                "这个项目还没有总结，重新生成也没有素材",
+                msg_code="err.PUBLISH_SUMMARY_REQUIRED",
+            )
         fresh = publisher_core.build_draft(
             project,
             record.get("content") or {},
@@ -7728,7 +7858,7 @@ class WorkbenchService:
     ) -> dict[str, Any]:
         current = self.repo.candidate_get(id)
         if not current:
-            raise WBError("NOT_FOUND", "找不到这个候选")
+            raise WBError("NOT_FOUND", "找不到这个候选", msg_code="err.CLIP_CANDIDATE_NOT_FOUND")
         duration = self._clip_duration(str(current["project_id"]))
         start = int(current["start_ms"] if start_ms is None else start_ms)
         end = int(current["end_ms"] if end_ms is None else end_ms)
@@ -7743,7 +7873,7 @@ class WorkbenchService:
             start = min(start, max(0, duration - 400))
             end = min(end, duration)
         if end - start < 400:
-            raise WBError("VALIDATION", "切片至少要 0.4 秒")
+            raise WBError("VALIDATION", "切片至少要 0.4 秒", msg_code="err.CLIP_TOO_SHORT")
         fields: dict[str, Any] = {}
         if (start, end) != (int(current["start_ms"]), int(current["end_ms"])):
             fields["start_ms"] = start
@@ -7788,7 +7918,7 @@ class WorkbenchService:
             start = min(start, max(0, duration - 400))
             end = min(end, duration)
         if end - start < 400:
-            raise WBError("VALIDATION", "切片至少要 0.4 秒")
+            raise WBError("VALIDATION", "切片至少要 0.4 秒", msg_code="err.CLIP_TOO_SHORT")
         row = self.repo.candidate_insert(
             project_id,
             kind=kind,
@@ -7805,7 +7935,7 @@ class WorkbenchService:
     def clip_delete(self, id: str = "") -> dict[str, Any]:
         current = self.repo.candidate_get(id)
         if not current:
-            raise WBError("NOT_FOUND", "找不到这个候选")
+            raise WBError("NOT_FOUND", "找不到这个候选", msg_code="err.CLIP_CANDIDATE_NOT_FOUND")
         self.repo.candidate_delete(id)
         self.events.emit_now(
             "clip.updated", {"project_id": current["project_id"], "reason": "delete"}
@@ -8136,9 +8266,11 @@ class WorkbenchService:
     ) -> dict[str, Any]:
         candidate = self.repo.candidate_get(candidate_id)
         if not candidate:
-            raise WBError("NOT_FOUND", "找不到这个候选")
+            raise WBError("NOT_FOUND", "找不到这个候选", msg_code="err.CLIP_CANDIDATE_NOT_FOUND")
         if project_id and str(candidate["project_id"]) != project_id:
-            raise WBError("VALIDATION", "候选不属于这个项目")
+            raise WBError(
+                "VALIDATION", "候选不属于这个项目", msg_code="err.CLIP_CANDIDATE_MISMATCH"
+            )
         payload = self._clip_export_plan(
             str(candidate["project_id"]),
             candidate,
@@ -8198,7 +8330,9 @@ class WorkbenchService:
             vertical_mode=vertical_mode,
         )
         if self._ffmpeg.ffmpeg is None:
-            raise WBError("DEPENDENCY_MISSING", "缺少 ffmpeg，导出需要它")
+            raise WBError(
+                "DEPENDENCY_MISSING", "缺少 ffmpeg，导出需要它", msg_code="err.FFMPEG_REQUIRED"
+            )
 
         # P6-03：BGM 必须是真文件；路径不存在直接报错，不要等 ffmpeg 跑到一半才炸
         audio_path = str(bgm or "").strip()
@@ -8532,7 +8666,12 @@ class WorkbenchService:
         start_ms = int(payload.get("start_ms") or 0)
         end_ms = int(payload.get("end_ms") or 0)
         if not Path(source).is_file():
-            raise WBError("NOT_FOUND", "源视频文件不在了", source)
+            raise WBError(
+                "NOT_FOUND",
+                "源视频文件不在了",
+                source,
+                msg_code="err.SOURCE_VIDEO_MISSING",
+            )
         expected = max(1, end_ms - start_ms)
         aspect = str(payload.get("aspect") or "16x9")
         vertical_mode = str(payload.get("vertical_mode") or "center")
@@ -8633,7 +8772,8 @@ class WorkbenchService:
             duration_ms=actual,
         )
         self.events.emit_now(
-            "clip.updated", {"project_id": payload.get("project_id"), "reason": "export"}
+            "clip.updated",
+            {"project_id": payload.get("project_id"), "reason": "export"},
         )
         return {
             "asset_id": asset.get("id") if isinstance(asset, dict) else "",
@@ -8773,7 +8913,11 @@ class WorkbenchService:
                     "capabilities": dict(caps["capabilities"]),
                 }
             )
-        return {"channels": channels, "apps": apps, "default_channel": nle.DEFAULT_CHANNEL}
+        return {
+            "channels": channels,
+            "apps": apps,
+            "default_channel": nle.DEFAULT_CHANNEL,
+        }
 
     def clip_deliver(
         self,
@@ -8792,7 +8936,11 @@ class WorkbenchService:
             )
         if candidate_ids is not None:
             if not candidate_ids:
-                raise WBError("VALIDATION", "至少选择一个片段")
+                raise WBError(
+                    "VALIDATION",
+                    "至少选择一个片段",
+                    msg_code="err.CLIP_SELECTION_EMPTY",
+                )
             raw_ids: list[str] = []
             for item in candidate_ids:
                 cid = str(item or "").strip()
@@ -8806,7 +8954,11 @@ class WorkbenchService:
         project_ids = {str(candidate.get("project_id") or "") for candidate in candidates}
         if project_id:
             if any(pid != project_id for pid in project_ids):
-                raise WBError("VALIDATION", "候选不属于这个项目")
+                raise WBError(
+                    "VALIDATION",
+                    "候选不属于这个项目",
+                    msg_code="err.CLIP_CANDIDATE_MISMATCH",
+                )
         elif len(project_ids) > 1:
             raise WBError("VALIDATION", "候选不属于同一项目")
         target = nle.check_channel(channel)
@@ -8945,7 +9097,12 @@ class WorkbenchService:
             raise WBError("CONFLICT", "这个项目还没有源视频，先下载或导入")
         source = str(sources[0]["path"])
         if not Path(source).is_file():
-            raise WBError("NOT_FOUND", "源视频文件不在了", source)
+            raise WBError(
+                "NOT_FOUND",
+                "源视频文件不在了",
+                source,
+                msg_code="err.SOURCE_VIDEO_MISSING",
+            )
 
         start_ms = int(candidate.get("start_ms") or 0)
         end_ms = int(candidate.get("end_ms") or 0)
@@ -9323,7 +9480,11 @@ class WorkbenchService:
         job = self.jobs.submit(
             "clip.focus",
             project_id,
-            {"project_id": project_id, "enhance": enhance, "subject": str(subject or "")},
+            {
+                "project_id": project_id,
+                "enhance": enhance,
+                "subject": str(subject or ""),
+            },
         )
         return {"job": job}
 
@@ -9669,14 +9830,16 @@ class WorkbenchService:
         row = self.repo.transcript_get(project_id)
         segments = (row or {}).get("segments") or []
         if not segments:
-            raise WBError("CONFLICT", "这条视频还没有字幕")
+            raise WBError("CONFLICT", "这条视频还没有字幕", msg_code="err.TRANSCRIPT_REQUIRED")
         client = self._llm_client_for(
             str(payload.get("provider") or ""),
             task="summary",
             model=str(payload.get("model") or ""),
         )
         if not client.configured:
-            raise WBError("LLM_NOT_CONFIGURED", "还没有配置大模型")
+            raise WBError(
+                "LLM_NOT_CONFIGURED", "还没有配置大模型", msg_code="err.LLM_NOT_CONFIGURED"
+            )
         # job 重放读到的 role 是**已落库**的历史值，不是这次的选择 → 按合同算 fallback：
         # 退役就回落默认角色，并把原因写进任务日志（入口算出的说明随 payload 带过来）。
         role, notice = summarizer.resolve_role(
@@ -9685,7 +9848,20 @@ class WorkbenchService:
         notice = str(payload.get("role_notice") or "") or notice
         if notice:
             ctx.log(notice)
+        # 语言只解析一次：日志、跑总结、落 md 三处必须说的是同一件事，各自再算一遍
+        # 就会出现"日志说英文、正文是中文"这种没法查的分歧。
+        resolved_lang = summarizer.resolve_summary_language(
+            str(payload.get("summary_language") or ""),
+            self.cfg,
+            transcript_language=str((row or {}).get("language") or ""),
+            segments=segments,
+        )
         ctx.log(f"用 {client.model} 生成总结（角色：{role}）")
+        if resolved_lang == "en-US":
+            ctx.log("总结语言：英文")
+        # extra_prompt 的 None/False 之别在 jobs payload 里保着，交给 summarizer 自己
+        # 按配置兜（见 core/summarizer.py 的 extra_prompt_on），这里不预折成 bool。
+        want_extra = payload.get("extra_prompt")
         # 画面帧是加分项：抽不出来就是 None，总结照跑（失败原因已经在 ctx.log 里）。
         # 放在分支之前，是因为 refine 也要重抽一次——理由见 summarizer.refine 的 docstring。
         frameset = self._summary_frameset(ctx, project_id)
@@ -9729,8 +9905,10 @@ class WorkbenchService:
                 model=client.model,
                 cache=self.notes,
                 task_key=project_id,
+                extra_prompt=want_extra,
                 frameset=frameset,
                 origin=origin,
+                summary_language=resolved_lang,
             )
         else:
             result = summarizer.run(
@@ -9744,11 +9922,18 @@ class WorkbenchService:
                 model=client.model,
                 cache=self.notes,
                 task_key=project_id,
+                extra_prompt=want_extra,
                 frameset=frameset,
                 origin=origin,
+                summary_language=resolved_lang,
             )
         ctx.check_cancel()
         content = dict(result["summary"])
+        # 语言记在这份 content 上，而不是记在副本返回的 summary 里（那是 parity 的逐键
+        # 对账对象，多一个键就不是同一个形状）。导出时 to_markdown / note_export 都从
+        # 这里取；历史行没有这个键 ⇒ 仍然按中文导出，逐字节不变。
+        if resolved_lang == "en-US":
+            content["output_language"] = "en-US"
         saved = self.repo.summary_insert(
             project_id,
             content=content,
@@ -9915,7 +10100,11 @@ class WorkbenchService:
         return {"clips": clips, "library": library, "total": len(clips) + len(library)}
 
     def merge_preflight(
-        self, paths: list[str] | None = None, width: int = 0, height: int = 0, fps: float = 0.0
+        self,
+        paths: list[str] | None = None,
+        width: int = 0,
+        height: int = 0,
+        fps: float = 0.0,
     ) -> dict[str, Any]:
         """预检 + 两种模式的估算 + 默认可写路径。
 
@@ -9923,7 +10112,7 @@ class WorkbenchService:
         """
         wanted = [str(p) for p in (paths or []) if str(p or "").strip()]
         if not wanted:
-            raise WBError("VALIDATION", "先往列表里加片段")
+            raise WBError("VALIDATION", "先往列表里加片段", msg_code="err.MERGE_LIST_EMPTY")
         result = merger.preflight(self._ffmpeg, wanted, width=width, height=height, fps=fps)
         usable = [i for i in result["items"] if i.get("ok")]
         out_dir = merger.default_output_dir(
@@ -9958,7 +10147,7 @@ class WorkbenchService:
         """
         wanted = [str(p) for p in (paths or []) if str(p or "").strip()]
         if not wanted:
-            raise WBError("VALIDATION", "先往列表里加片段")
+            raise WBError("VALIDATION", "先往列表里加片段", msg_code="err.MERGE_LIST_EMPTY")
         if mode not in ("auto", "quick", "precise"):
             raise WBError("VALIDATION", "拼接模式只能是 auto / quick / precise")
 
@@ -10369,7 +10558,11 @@ class WorkbenchService:
         mode_used = "precise" if (fallback_used or requested == "precise") else "quick"
         if merge_id:
             self.repo.merge_update(
-                merge_id, status="succeeded", error="", mode=mode_used, output_path=str(dest)
+                merge_id,
+                status="succeeded",
+                error="",
+                mode=mode_used,
+                output_path=str(dest),
             )
         self.events.emit_now("library.changed", {"reason": "merge"})
         ctx.progress(1.0, "完成")
@@ -10650,7 +10843,10 @@ class WorkbenchService:
                 ),
             ),
             ("依赖", chr(10).join(f"{key}: {value}" for key, value in deps.items())),
-            ("数据库", chr(10).join(f"{key}: {value}" for key, value in db_info.items())),
+            (
+                "数据库",
+                chr(10).join(f"{key}: {value}" for key, value in db_info.items()),
+            ),
             (
                 "目录",
                 chr(10).join(
@@ -10664,7 +10860,10 @@ class WorkbenchService:
             ),
             ("错误码表", errors),
             ("统计", chr(10).join(f"{key}: {value}" for key, value in counts.items())),
-            ("启动恢复", json.dumps(getattr(self, "recovery", {}), ensure_ascii=False, indent=2)),
+            (
+                "启动恢复",
+                json.dumps(getattr(self, "recovery", {}), ensure_ascii=False, indent=2),
+            ),
         ]
 
     # ------------------------------------------------------ 首次启动向导
@@ -10837,7 +11036,10 @@ class WorkbenchService:
 
     def fs_media(self) -> dict[str, Any]:
         """媒体根目录。页面要知道"打开媒体目录"开的是哪儿，而不是自己拼。"""
-        return {"path": self.cfg.media_root, "exists": os.path.isdir(self.cfg.media_root)}
+        return {
+            "path": self.cfg.media_root,
+            "exists": os.path.isdir(self.cfg.media_root),
+        }
 
     def fs_pick(self, kind: str = "dir") -> dict[str, Any]:
         """打开系统选择框。桌面层注入的 ``picker`` 才有实现。

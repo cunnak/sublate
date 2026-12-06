@@ -65,10 +65,10 @@ VideoWorkbench 的 `video_workbench/cli.py` 已经做到了全链路只走 RPC�
 - 不开 HTTP/SSE 远程网络版 MCP 服务（坚持本地 `stdio` 零端口原则）。
 
 ### Definition of Done（验收标准）
-- [ ] 使用真实 MCP 客户端（如 Claude Code / Cursor / MCP Inspector）通过 `stdio` 启动 `videoworkbench-mcp`，成功跑通「读取信息 → 传入视频 → 转录 → 总结 → 导出达芬奇 OTIO 与 Markdown 笔记」，确认零 TCP 端口监听。
-- [ ] 验证 MCP 工具列表中**不存在**任何绕过人工确认直发 B 站社区的接口。
-- [ ] 将桌面端切换为 `en-US`，遍历全部 7 个工作区、设置页、命令面板与常见错误弹窗，零未翻译中文残余、零文本溢出截断或布局错位。
-- [ ] 校验 `git diff` 确认 6 份 `video_workbench/resources/prompts/*.txt` 字节哈希零变动。
+- [x] 使用真实 MCP 客户端（如 Claude Code / Cursor / MCP Inspector）通过 `stdio` 启动 `videoworkbench-mcp`，成功跑通「读取信息 → 传入视频 → 转录 → 总结 → 导出达芬奇 OTIO 与 Markdown 笔记」，确认零 TCP 端口监听。（见 `docs/reports/2026-12-07-phase3-closure-report.md`：冻结态 `VideoWorkbenchSidecar.exe --mcp` 与 `resources/videoworkbench-mcp.cmd` 双腿 `stdio` 闭环 + 便携 ZIP 独立探针全绿，源码单测覆盖完整 `transcribe_video`/`summarize_video` 异步链。）
+- [x] 验证 MCP 工具列表中**不存在**任何绕过人工确认直发 B 站社区的接口。（固定 12 工具，0 `publish.*` 机械锁。）
+- [x] 将桌面端切换为 `en-US`，遍历全部 7 个工作区、设置页、命令面板与常见错误弹窗，零未翻译中文残余、零文本溢出截断或布局错位。（按 Post-M6 D17.1 及 `decisions-oss-roadmap-phase3.md` 校准为 6 工作区含 *Publish to Bilibili* 子视图；`1440×900` 与 `1100×760` 双视口实测均 `39/39 PASS`。）
+- [x] 校验 `git diff` 确认 6 份 `video_workbench/resources/prompts/*.txt` 字节哈希零变动。
 
 ---
 

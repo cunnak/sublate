@@ -96,12 +96,29 @@ def detect_source(segments: Iterable[dict[str, Any]]) -> str:
     return "en"
 
 
-def resolve_target(requested: str, segments: Iterable[dict[str, Any]]) -> str:
-    """``auto`` 的规则来自方案书：源为中文默认译成英文，其余默认译成中文。"""
+def resolve_target(
+    requested: str,
+    segments: Iterable[dict[str, Any]],
+    *,
+    ui_language: str = "zh-CN",
+) -> str:
+    """``auto`` 该译成什么语言。
+
+    显式的 zh / en / ja 原样返回——用户在下拉框里点过的东西不参与推断。
+
+    ``auto`` 的规则是「译成界面语言之外的那一边」，不是「一律译成中文」：
+
+    - 中文界面（默认）：源为中文就译成英文，其余译成中文。这是方案书原文，
+      也是既有的全部行为，一个字节都不改。
+    - 英文界面：源为英文就译成中文，其余（中文 / 日文 / 认不出）译成英文。
+      否则英文用户打开一个字幕已经是英文的视频，会得到「英文译成英文」。
+    """
     want = (requested or "auto").strip().lower()
     if want in ("zh", "en", "ja"):
         return want
     source = detect_source(segments)
+    if str(ui_language or "").strip().lower().startswith("en"):
+        return "zh" if source == "en" else "en"
     return "en" if source == "zh" else "zh"
 
 

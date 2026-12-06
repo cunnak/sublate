@@ -28,6 +28,7 @@ import { resolveUnknownError } from "../../i18n/error-message";
 import { callRawRpc } from "../../system/rpc";
 import { resolvePickedPaths } from "../../system/pick-result";
 import {
+  setLanguagePreference,
   setMicaEnabled,
   setSkinPreference,
   setSoundMode,
@@ -37,6 +38,7 @@ import {
 import { SKIN_OPTIONS, type SkinChoice } from "../../theme/skin";
 import { asRecord, ErrorLine, PageFrame, pickNumber, pickString, useAsyncData, type Obj } from "../business-shared";
 import { AboutSection } from "./AboutSection";
+import { McpIntegrationCard } from "./McpIntegrationCard";
 
 type TabId = "appearance" | "notify" | "keymap" | "storage" | "model" | "download" | "about";
 
@@ -65,6 +67,14 @@ const SOUND_OPTIONS: { value: SoundMode; labelKey: I18nKey }[] = [
   { value: "all", labelKey: "settings.sound.all" },
   { value: "background", labelKey: "settings.sound.background" },
   { value: "muted", labelKey: "settings.sound.muted" },
+];
+
+/** AI 总结输出语言（llm.summary_language）；取值与后端 SUMMARY_LANGUAGES 一一对应。 */
+const SUMMARY_LANGUAGE_OPTIONS: { value: string; labelKey: I18nKey }[] = [
+  { value: "follow_ui", labelKey: "settings.llm.summaryLanguage.follow_ui" },
+  { value: "source", labelKey: "settings.llm.summaryLanguage.source" },
+  { value: "zh-CN", labelKey: "settings.llm.summaryLanguage.zh-CN" },
+  { value: "en-US", labelKey: "settings.llm.summaryLanguage.en-US" },
 ];
 
 const REDUCED_MOTION_KEY = "wb.desktop.reduced-motion";
@@ -155,6 +165,17 @@ export function SettingsPage(): ReactNode {
 
   const settings = settingsState.data ?? {};
   const storage = asRecord(settings.storage);
+  const llm = asRecord(settings.llm);
+  const summaryLanguage = pickString(llm, ["summary_language"]) || "follow_ui";
+  /** 只提交 llm.summary_language 一格：后端 apply() 是深合并，不会冲掉 providers。 */
+  const saveSummaryLanguage = (next: string): void => {
+    void callRawRpc("app.settings.put", { values: { llm: { summary_language: next } } })
+      .then(() => {
+        settingsState.reload();
+        notify(t("settings.llm.summaryLanguage.saved"));
+      })
+      .catch(fail);
+  };
   const legacyInfo = asRecord(appInfoState.data?.legacy_import);
   const legacyAvailable = legacyInfo.available === true;
   const legacyCompleted = legacyInfo.completed === true;
@@ -303,6 +324,36 @@ export function SettingsPage(): ReactNode {
 
   const renderAppearance = (): ReactNode => (
     <div className="styles__cards" data-testid="settings-appearance">
+      <div className="styles__card styles__card--stack" data-testid="settings-language">
+        <span className="styles__card-text">
+          <span className="styles__card-title">{t("settings.language.title")}</span>
+          <span className="styles__card-hint">{t("settings.language.hint")}</span>
+        </span>
+        <div className="settings-sound" role="radiogroup" aria-label={t("settings.language.title")}>
+          <button
+            type="button"
+            role="radio"
+            aria-checked={prefs.language === "zh-CN"}
+            className="settings-choice"
+            data-active={prefs.language === "zh-CN" ? "true" : "false"}
+            data-testid="settings-language-zh"
+            onClick={() => setLanguagePreference("zh-CN")}
+          >
+            {t("settings.language.zhCN")}
+          </button>
+          <button
+            type="button"
+            role="radio"
+            aria-checked={prefs.language === "en-US"}
+            className="settings-choice"
+            data-active={prefs.language === "en-US" ? "true" : "false"}
+            data-testid="settings-language-en"
+            onClick={() => setLanguagePreference("en-US")}
+          >
+            {t("settings.language.enUS")}
+          </button>
+        </div>
+      </div>
       <div className="styles__card styles__card--stack">
         <span className="styles__card-text">
           <span className="styles__card-title">{t("settings.skin.title")}</span>
@@ -565,12 +616,24 @@ export function SettingsPage(): ReactNode {
    */
   const renderModel = (): ReactNode => (
     <div className="settings__stack" data-testid="settings-model">
+      <div className="styles__cards">
+        <PrefRow title={t("settings.llm.summaryLanguage.title")} hint={t("settings.llm.summaryLanguage.hint")}>
+          <Select
+            value={summaryLanguage}
+            onValueChange={saveSummaryLanguage}
+            options={SUMMARY_LANGUAGE_OPTIONS.map((item) => ({ value: item.value, label: t(item.labelKey) }))}
+            ariaLabel={t("settings.llm.summaryLanguage.title")}
+            triggerTestId="settings-summary-language"
+          />
+        </PrefRow>
+      </div>
       <LlmProviderToolkit mode="settings" onProvidersChanged={settingsState.reload} />
       <div className="settings__section">
         <span className="styles__card-title">{t("asr.manager.title")}</span>
         <span className="styles__card-hint">{t("asr.manager.hint")}</span>
       </div>
       <AsrModelManager mode="settings" />
+      <McpIntegrationCard />
     </div>
   );
 

@@ -19,7 +19,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import type { JsonObject, MediaProxyStatus } from "../../shared/ipc-contract";
-import { t, type I18nKey } from "../i18n";
+import { t, useLocale, type I18nKey } from "../i18n";
 import { resolveUnknownError } from "../i18n/error-message";
 import { Icon } from "../components/ui/Icon";
 import { ContextMenu } from "../components/ui/ContextMenu";
@@ -1227,6 +1227,8 @@ export function TimelinePanel({ boundaries = [] }: TimelinePanelProps): ReactNod
       ? Math.max(1.5, Math.min(100 - minimapLeft, ((visible * viewport.secondsPerPixel) / duration) * 100))
       : 100;
 
+  // 右键菜单文案由 buildTimelineMenu 内部 t() 现取：语言变了要重建。
+  const locale = useLocale();
   const menuGroups = useMemo(
     () =>
       buildTimelineMenu({
@@ -1259,6 +1261,7 @@ export function TimelinePanel({ boundaries = [] }: TimelinePanelProps): ReactNod
       exportSelectedClip,
       feedback.report,
       keymap.bindings,
+      locale,
       playhead,
       candidateSourcePath,
       selectedCandidateId,
