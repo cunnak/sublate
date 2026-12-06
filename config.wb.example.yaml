@@ -1,13 +1,17 @@
 # VideoWorkbench 配置
 #
-# 默认位置：~/.video-workbench/config.yaml（Workbench 自己的家）。
+# 默认位置：~/.video-workbench/workbench.json（单文件，Workbench 自己的家）。
+# 注意：**不是** config.yaml —— Phase 0 之后 Workbench 只认 workbench.json，
+# 也绝不生成、更新或回写 config.yaml（那份是上游 bili-scribe 的）。
 # 这份**不是** bili-scribe 的配置：两边互不影响，改这里不会动到 bili-scribe，
 # 反过来它也不会改到你的模型/角色设置。第一次启动时若旧家
 # (~/.bili-scribe/config.yaml + workbench.json) 还在，会被**只读**搬运一次到新家
 # —— 搬运逐字段忠实（不改任何值），旧家之后只读，连 .bak 都不再产生。
 #
-# 本文件由设置页面生成。手动修改同样生效；下次在页面上保存时整体覆盖，
-# 覆盖前会备份为 config.yaml.bak。
+# 本文件是**手工维护的参考模板**，程序不会生成它、也不会读它。
+# 真正的配置只有一个：~/.video-workbench/workbench.json（由设置页保存，原子写）。
+# 保存时**不产生 .bak**：config.py 只原子写单个 workbench.json，绝不生成或更新
+# config.yaml 与任何 .bak 文件。想备份请自己复制一份。
 #
 # 路径字段支持 ~ 与 %APPDATA% 这类环境变量，读入时统一展开为绝对路径。
 
@@ -63,8 +67,8 @@ llm:
   # 和总结要的 JSON 契约正面冲突，默认开着会拖垮产出——要不要吃它交给人。
   # 按请求生效（contextvar）：并发跑的两个任务一个开一个关时各自的提示词都正确，不用重启。
   # 拼接规则与缺文件的回落只有一个出处：core/prompt_source.py。
-  # 存盘位置：这个键 bili-scribe 不认识，所以它只落在同目录的 workbench.json 里，
-  # 共用的 config.yaml 不会被写进 WB 专有键（实测 render_yaml 不输出它）。
+  # 存盘位置：只落在 ~/.video-workbench/workbench.json 里。Phase 0 之后 Workbench
+  # 不再写 ~/.bili-scribe/ 下的任何文件，所以不存在「往共用 config.yaml 里写 WB 专有键」这回事。
   extra_prompt: false
   # 坏 JSON 抢救：**默认关**，等于今天的对账档行为（模型输出不是合法 JSON 就报错，
   # 不修复、不续写、不分两次要、不严格重问）。打开后只放行「修 JSON」那几步，

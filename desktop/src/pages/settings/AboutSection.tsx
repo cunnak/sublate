@@ -36,6 +36,17 @@ export function AboutSection(): ReactNode {
         </p>
       </section>
 
+      <section className="about__card" data-testid="about-third-party">
+        <h2 className="about__card-title">{t("about.thirdParty.title")}</h2>
+        <p className="about__text">{t("about.thirdParty.body")}</p>
+        <dl className="about__grid">
+          <dt>{t("about.thirdParty.ffmpeg")}</dt><dd>{t("about.thirdParty.ffmpegNote")}</dd>
+          <dt>{t("about.thirdParty.fonts")}</dt><dd>{t("about.thirdParty.fontsNote")}</dd>
+          <dt>{t("about.thirdParty.runtime")}</dt><dd>{t("about.thirdParty.runtimeNote")}</dd>
+        </dl>
+        <p className="about__text about__text--muted">{t("about.thirdParty.notices")}</p>
+      </section>
+
       <section className="about__card" data-testid="about-font">
         <h2 className="about__card-title">{t("about.font.title")}</h2>
         <p className="about__text about__text--verbatim" data-testid="about-font-statement">{t("about.font.statement")}</p>

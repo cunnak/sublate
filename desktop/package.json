@@ -14,30 +14,31 @@
     "dev": "vite",
     "smoke": "npm run build && node electron/run-electron.cjs . --smoke",
     "smoke:hold": "npm run build:electron && node electron/run-electron.cjs . --smoke-hold",
-    "package:dir": "npm run build && node -e \"const fs=require('fs');const p='dist-electron/electron/main.js';let s=fs.readFileSync(p,'utf8');const n='const smoke_runner_1 = require(' + JSON.stringify('./smoke-runner') + ');';if(!s.includes(n)){console.error('smoke-runner require not found');process.exit(1)}fs.writeFileSync(p,s.replace(n,'const smoke_runner_1 = {};'))\" && electron-builder --win --dir",
-    "package:nsis": "npm run build && node -e \"const fs=require('fs');const p='dist-electron/electron/main.js';let s=fs.readFileSync(p,'utf8');const n='const smoke_runner_1 = require(' + JSON.stringify('./smoke-runner') + ');';if(!s.includes(n)){console.error('smoke-runner require not found');process.exit(1)}fs.writeFileSync(p,s.replace(n,'const smoke_runner_1 = {};'))\" && electron-builder --win nsis",
+    "strip:smoke-runner": "node build/strip-smoke-runner.cjs",
+    "package:dir": "npm run build && npm run strip:smoke-runner && electron-builder --win --dir",
+    "package:nsis": "npm run build && npm run strip:smoke-runner && electron-builder --win nsis",
+    "package:release": "npm run build && npm run strip:smoke-runner && electron-builder --win nsis zip dir",
     "test:m2": "npm run build:electron && node electron/m2-selftest.cjs",
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
-  "dependencies": {
+  "dependencies": {},
+  "devDependencies": {
     "@radix-ui/react-context-menu": "^2.4.1",
     "@radix-ui/react-dialog": "^1.3.1",
     "@radix-ui/react-popover": "^1.3.1",
     "@radix-ui/react-select": "^2.4.1",
     "@radix-ui/react-toast": "^1.3.1",
     "@radix-ui/react-tooltip": "^1.4.1",
-    "dockview-react": "^8.11.0",
-    "lucide-react": "^1.84.0",
-    "react": "^19.3.1",
-    "react-dom": "^19.3.1"
-  },
-  "devDependencies": {
     "@types/node": "^26.6.11",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.3.0",
+    "dockview-react": "^8.11.0",
     "electron": "^45.5.0",
     "electron-builder": "^26.18.0",
+    "lucide-react": "^1.84.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
     "typescript": "^5.9.3",
     "vite": "^8.4.0"
   }

@@ -1,0 +1,338 @@
+# GitHub Actions —— Windows 发行包公开可追溯构建
+#
+# 触发：手动（workflow_dispatch）+ 打 tag（v*）。日常 PR 不跑，避免占满 runner。
+# 产物：NSIS 安装包 .exe、便携 .zip、SHA256SUMS.txt、体积报告。tag 触发时附到 Release。
+#
+# 设计约束（改动前先读）：
+# 1. 只调**唯一发布入口** scripts/build_desktop_release.py，不手拼 electron-builder 命令。
+#    手拼会让「app.asar 内 smoke-runner 0 命中」这条护栏悄悄失效（入口里那步替换是它的前提）。
+# 2. 每个被引用的仓库路径都在 preflight 里逐条 Test-Path；脚本被改名/搬走后 CI 当场红，
+#    而不是跑到一半 no-op。
+# 3. FFmpeg 只认锁定的 BtbN LGPL 构建：URL + ZIP/exe 双 SHA256 + 三面 LGPL 实测，任一不符即停。
+
+name: Build Windows Release
+
+on:
+  # 手动触发没有任何「复用旧 sidecar」开关：CI 必须每次真跑 PyInstaller。
+  # 理由：仓库里 checked-in 的 desktop/sidecar/ 是 S1 产物，里面没有 demo 素材（demo 是 S2
+  # 才加的），复用会让「打包态 demo 导入」这条门禁静默假绿。宁可每次多花 3 分钟。
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-windows-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  PYTHONIOENCODING: utf-8
+  PYTHONUTF8: "1"
+  FFMPEG_ZIP_NAME: ffmpeg-n9.1-10-g918444b930-win64-lgpl-9.1.zip
+  FFMPEG_DIR_NAME: ffmpeg-n9.1-10-g918444b930-win64-lgpl-9.1
+  FFMPEG_ZIP_URL: https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-12-04-12-45/ffmpeg-n9.1-10-g918444b930-win64-lgpl-9.1.zip
+  FFMPEG_ZIP_SHA256: 888152c46c2512167b1db36ba21a8cbcfcbec38e66a656d43b5b45aee810082f
+  FFMPEG_EXE_SHA256: 347f4d04c3741d8cc01b4c6b7d9881b2ac6fc9897d90f59c18a487df61da4233
+  FFPROBE_EXE_SHA256: 5010a84a6c51f9eaf44487de7d7292d8f3a4a81b56f6c3ebd4c0f097a01d68db
+
+jobs:
+  build:
+    name: 构建 NSIS + 便携 ZIP
+    runs-on: windows-latest
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: 记录本次 CI 起跑时刻
+        run: |
+          # 15a 要用它区分「构建压根没跑成」与「构建跑了但产物不对」。
+          # 这是本 job 的第一步，比任何构建产物都早，所以拿它当分界线是安全的。
+          $started = (Get-Date).ToUniversalTime().ToString('o')
+          "WB_CI_STARTED_AT=$started" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "[ok] CI 起跑时刻 = $started"
+
+      - name: 检出（含 submodule）
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 0
+
+      - name: 安装 Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+
+      - name: 安装 Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+
+      - name: 前置检查 —— 本 workflow 引用的仓库路径逐条存在
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $required = @(
+            'third_party/bili-scribe/requirements.txt',
+            'requirements-wb.txt',
+            'scripts/link_bili_scribe.py',
+            'scripts/build_desktop_release.py',
+            'scripts/accept_desktop_package.py',
+            'scripts/check_colors.py',
+            'scripts/gpl_scan.py',
+            'video_workbench_sidecar.spec',
+            'video_workbench/resources/demo/demo_intro.mp4',
+            'desktop/package.json',
+            'desktop/package-lock.json',
+            'desktop/electron-builder.yml',
+            'desktop/e2e/phase2/scan_bare_cjk.py',
+            'desktop/e2e/phase2/bare_cjk_baseline.txt',
+            'desktop/e2e/m6/scan_preburial.py',
+            'THIRD_PARTY_NOTICES.md',
+            'SECURITY.md',
+            'LICENSE'
+          )
+          $missing = @($required | Where-Object { -not (Test-Path $_) })
+          if ($missing.Count -gt 0) {
+            Write-Host '::error::以下路径缺失，本 workflow 会静默失效，因此直接判红：'
+            $missing | ForEach-Object { Write-Host "  - $_" }
+            exit 1
+          }
+          $prompts = @(Get-ChildItem 'video_workbench/resources/prompts' -Filter '*.txt' -File)
+          if ($prompts.Count -ne 6) {
+            Write-Host "::error::字节锁定提示词应为 6 份，实测 $($prompts.Count) 份"
+            exit 1
+          }
+          Write-Host "[ok] $($required.Count) 条路径 + 6 份提示词全部就位"
+
+      - name: 前置检查 —— 发布入口与验收开关的契约仍在
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $pkg = Get-Content 'desktop/package.json' -Raw
+          if ($pkg -notmatch 'package:release') {
+            Write-Host '::error::desktop/package.json 里没有 package:release —— 发布入口的最后一棒不见了'
+            exit 1
+          }
+          if (-not (Select-String -Path 'scripts/accept_desktop_package.py' -Pattern 'no-build' -SimpleMatch -Quiet)) {
+            Write-Host '::error::scripts/accept_desktop_package.py 不接受 --no-build，下一步会红'
+            exit 1
+          }
+          if (-not (Select-String -Path 'desktop/electron-builder.yml' -Pattern 'ffmpeg' -SimpleMatch -Quiet)) {
+            Write-Host '::error::desktop/electron-builder.yml 的 extraResources 里没有 ffmpeg —— 内置 FFmpeg 不会进包'
+            exit 1
+          }
+          Write-Host '[ok] package:release / --no-build / extraResources:ffmpeg 三处契约在场'
+
+      - name: 安装 Python 依赖
+        run: |
+          $ErrorActionPreference = 'Stop'
+          python -m pip install --upgrade pip
+          python -m pip install -r third_party/bili-scribe/requirements.txt
+          python -m pip install -r requirements-wb.txt
+          python -c "import PyInstaller, faster_whisper, yt_dlp; print('pyinstaller', PyInstaller.__version__)"
+
+      - name: 建立 bili_scribe 目录联接
+        run: |
+          $ErrorActionPreference = 'Stop'
+          python scripts/link_bili_scribe.py
+          python -c "import bili_scribe.config; print('bili_scribe import ok')"
+
+      - name: 安装 desktop 依赖
+        working-directory: desktop
+        run: npm ci
+
+      - name: 前端类型检查（快速门禁，先红在这里比红在打包末尾便宜）
+        working-directory: desktop
+        run: npm run typecheck
+
+      - name: 下载并校验锁定的 BtbN LGPL FFmpeg
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $cache = Join-Path $env:RUNNER_TEMP 'lgpl-ffmpeg'
+          New-Item -ItemType Directory -Force -Path $cache | Out-Null
+          $zip = Join-Path $cache $env:FFMPEG_ZIP_NAME
+          Invoke-WebRequest -Uri $env:FFMPEG_ZIP_URL -OutFile $zip -MaximumRetryCount 3 -RetryIntervalSec 5
+          $zipHash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+          if ($zipHash -ne $env:FFMPEG_ZIP_SHA256) {
+            Write-Host "::error::FFmpeg ZIP SHA256 不符：$zipHash"
+            exit 1
+          }
+          Write-Host "[ok] ZIP SHA256 = $zipHash"
+          Expand-Archive -Path $zip -DestinationPath $cache -Force
+          $bin = Join-Path $cache "$($env:FFMPEG_DIR_NAME)/bin"
+          if (-not (Test-Path $bin)) { Write-Host "::error::解压后找不到 bin：$bin"; exit 1 }
+          $ffExe = Join-Path $bin 'ffmpeg.exe'
+          $fpExe = Join-Path $bin 'ffprobe.exe'
+          $ffHash = (Get-FileHash $ffExe -Algorithm SHA256).Hash.ToLower()
+          $fpHash = (Get-FileHash $fpExe -Algorithm SHA256).Hash.ToLower()
+          if ($ffHash -ne $env:FFMPEG_EXE_SHA256) { Write-Host "::error::ffmpeg.exe SHA256 不符：$ffHash"; exit 1 }
+          if ($fpHash -ne $env:FFPROBE_EXE_SHA256) { Write-Host "::error::ffprobe.exe SHA256 不符：$fpHash"; exit 1 }
+          Write-Host "[ok] ffmpeg.exe = $ffHash"
+          Write-Host "[ok] ffprobe.exe = $fpHash"
+          "WB_FFMPEG_BIN=$bin" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      # 三面判据的唯一真源是 scripts/gpl_scan.py 的 probe_lgpl_ffmpeg()：
+      # -L 含 LGPL 许可正文 / -version 不含 --enable-gpl / -encoders 不含 x264·x265。
+      #
+      # 这里**不许**再自己写一份。原先本步把第三条写成
+      #   $encoders = (& $ff -encoders 2>&1 | Out-String)
+      #   if ($encoders -match 'libx264|libx265') { ... }
+      # 那是对整段输出做裸子串匹配 —— 而 BtbN 的 LGPL 构建恰好在末尾 configuration 行
+      # 逐字打印 --disable-libx264 --disable-libx265。实测该输出 16,604 字符、
+      # -match 返回 True：**越合规的包越被判红**，本步在 CI 上是 100% 假红。
+      # 编码器名单必须只解析表格的名字列再做集合交，那段解析只在 gpl_scan.py 里有一份。
+      - name: LGPL 合规实测（三面，任一不符即停）
+        run: |
+          $ErrorActionPreference = 'Stop'
+          python scripts/gpl_scan.py --root $env:WB_FFMPEG_BIN --ffmpeg-dir $env:WB_FFMPEG_BIN
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host "::error::LGPL 合规实测不过（gpl_scan.py 退出码 $LASTEXITCODE）"
+            exit 1
+          }
+
+      - name: 一键发行构建（唯一发布入口）
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Remove-Item Env:ELECTRON_RUN_AS_NODE -ErrorAction SilentlyContinue
+          # 不加 --skip-sidecar：sidecar 必须现构建（旧产物缺 demo 素材，复用＝门禁假绿）
+          Write-Host "[cmd] python scripts/build_desktop_release.py --ffmpeg-dir $env:WB_FFMPEG_BIN"
+          python scripts/build_desktop_release.py --ffmpeg-dir $env:WB_FFMPEG_BIN
+          if ($LASTEXITCODE -ne 0) { Write-Host "::error::build_desktop_release.py 退出码 $LASTEXITCODE"; exit $LASTEXITCODE }
+
+      - name: 打包产物验收（--no-build，含打包态 Demo 导入闭环）
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Remove-Item Env:ELECTRON_RUN_AS_NODE -ErrorAction SilentlyContinue
+          python scripts/accept_desktop_package.py --no-build
+          if ($LASTEXITCODE -ne 0) { Write-Host "::error::accept_desktop_package.py 退出码 $LASTEXITCODE"; exit $LASTEXITCODE }
+
+      - name: 静态扫描 —— 裸中文 / 预埋 / 硬编码色值
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # 走 baseline 棘轮模式，不用 --strict：desktop/src 里现有 96 条是 M2 时代的历史债
+          # （Showcase.tsx 48 / M2AcceptancePanel.tsx 43 / NleDeliveryPanel.tsx 4 / ProjectCapsule.tsx 1），
+          # --strict 是硬断言 0，CI 第一天就会红。这里要守的是「新代码不许新增」，即 BARE_CJK_NEW=0。
+          # 判据必须读那一行读数，不能只看退出码：棘轮模式历史债不减也会红，但红的原因不同。
+          $bare = (python desktop/e2e/phase2/scan_bare_cjk.py --root desktop 2>&1 | Out-String)
+          Write-Host $bare
+          if ($LASTEXITCODE -ne 0) { Write-Host '::error::scan_bare_cjk 棘轮判红（新增裸中文或历史债反涨）'; exit $LASTEXITCODE }
+          if ($bare -notmatch 'BARE_CJK_NEW=0') { Write-Host '::error::scan_bare_cjk 读数里没有 BARE_CJK_NEW=0'; exit 1 }
+          python desktop/e2e/m6/scan_preburial.py --root desktop
+          if ($LASTEXITCODE -ne 0) { Write-Host '::error::scan_preburial 有预埋命中'; exit $LASTEXITCODE }
+          python scripts/check_colors.py
+          if ($LASTEXITCODE -ne 0) { Write-Host '::error::check_colors 有硬编码颜色'; exit $LASTEXITCODE }
+          python scripts/check_colors.py --root desktop/src
+          if ($LASTEXITCODE -ne 0) { Write-Host '::error::check_colors(desktop/src) 有硬编码颜色'; exit $LASTEXITCODE }
+          python scripts/check_colors.py --root desktop/electron
+          if ($LASTEXITCODE -ne 0) { Write-Host '::error::check_colors(desktop/electron) 有硬编码颜色'; exit $LASTEXITCODE }
+
+      # 15a / 15b 分开写，是为了让红得准：
+      #   15a 失败 = 「构建压根没跑成 / 跑的是旧产物」（时间线问题）
+      #   15b 失败 = 「构建跑了，但产物内容不对」（内容问题）
+      # 合成一条的话，PyInstaller 报错会红在「没 demo」上，排查被误导。
+      - name: 15a Sidecar 必须是本次 CI 现构建的（时间线门禁）
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = 'desktop/sidecar/VideoWorkbenchSidecar.exe'
+          if (-not (Test-Path $exe)) {
+            Write-Host "::error::找不到 $exe —— 构建阶段没产出 sidecar（不是内容问题，先看上一两步）"
+            exit 1
+          }
+          # 为什么是 datetimeoffset 而不是 datetime：
+          #   datetimeoffset 带时区偏移，跨时区/跨文化比较不会漂；datetime 的 'o' 解析
+          #   依赖当前文化 —— 'o' 格式带 Z 后缀，[datetime]::Parse 在非 en-US 的 runner 上
+          #   会按本地文化解释，比较结果会漂。
+          # 这不是理论：本机验牙时 TEETH B（起跑设成 2000-01-01，该绿）第一版就是红的，
+          # 换成 datetimeoffset + InvariantCulture + RoundtripKind 之后才绿。
+          $inv = [System.Globalization.CultureInfo]::InvariantCulture
+          $styles = [System.Globalization.DateTimeStyles]::RoundtripKind
+          $started = [datetimeoffset]::Parse($env:WB_CI_STARTED_AT, $inv, $styles)
+          $mtime = [datetimeoffset]::new((Get-Item $exe).LastWriteTimeUtc)
+          $ageMin = [math]::Round(((Get-Date).ToUniversalTime() - $mtime.UtcDateTime).TotalMinutes, 1)
+          Write-Host "[info] CI 起跑 = $($started.ToString('o'))"
+          Write-Host "[info] sidecar mtime = $($mtime.ToString('o'))（$ageMin 分钟前）"
+          if ($mtime -lt $started) {
+            Write-Host '::error::sidecar mtime 早于本次 CI 起跑 —— 这是复用旧产物，不是现构建'
+            exit 1
+          }
+          Write-Host '[ok] sidecar 是本次 CI 现构建的（mtime 晚于 CI 起跑）'
+
+      - name: 15b Sidecar 内容门禁 —— demo 素材 / 6 份提示词 / 零 av-webview-pythonnet
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $sc = 'desktop/sidecar'
+          $demo = @(Get-ChildItem $sc -Recurse -Filter 'demo_intro*' -File)
+          if ($demo.Count -lt 1) {
+            Write-Host '::error::sidecar 里没有 demo_intro —— 构建跑了但漏了 demo 素材（S1 旧产物就是这个形状）'
+            exit 1
+          }
+          Write-Host "[ok] sidecar 含 demo 素材 $($demo.Count) 个：$($demo[0].Name) ($($demo[0].Length) B)"
+          $prompts = @(Get-ChildItem $sc -Recurse -Filter '*.txt' -File | Where-Object { $_.DirectoryName -match 'prompts' })
+          if ($prompts.Count -ne 6) { Write-Host "::error::sidecar 内提示词应为 6 份，实测 $($prompts.Count) 份"; exit 1 }
+          Write-Host '[ok] sidecar 含 6 份提示词'
+          $banned = @(Get-ChildItem $sc -Recurse -File | Where-Object { $_.Name -match '^(av|webview|pythonnet)(\.|$)' -or $_.FullName -match 'av\.libs|_internal[\\/]av[\\/]' })
+          if ($banned.Count -gt 0) { Write-Host "::error::sidecar 里混进了 av/webview/pythonnet：$($banned[0].FullName)"; exit 1 }
+          Write-Host '[ok] sidecar 零 av / 零 webview / 零 pythonnet'
+
+      - name: 收集产物清单
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Get-ChildItem 'desktop/release' -File | Select-Object Name, Length | Format-Table -AutoSize
+          $setup = @(Get-ChildItem 'desktop/release' -Filter '*Setup*.exe' -File)
+          $portable = @(Get-ChildItem 'desktop/release' -Filter '*portable*.zip' -File)
+          if ($setup.Count -ne 1) { Write-Host "::error::NSIS 安装包应为 1 个，实测 $($setup.Count) 个"; exit 1 }
+          if ($portable.Count -ne 1) { Write-Host "::error::便携 ZIP 应为 1 个，实测 $($portable.Count) 个"; exit 1 }
+          if (-not (Test-Path 'desktop/release/SHA256SUMS.txt')) { Write-Host '::error::缺 SHA256SUMS.txt'; exit 1 }
+          if (-not (Test-Path 'build/accept/phase2_s3/release-size-report.json')) { Write-Host '::error::缺 release-size-report.json'; exit 1 }
+          $mb = [math]::Round($setup[0].Length / 1MB, 1)
+          Write-Host "[ok] NSIS = $($setup[0].Name) ($mb MB)"
+          Write-Host "[ok] 便携 = $($portable[0].Name)"
+          if ($mb -gt 320) {
+            Write-Host "::warning::NSIS 体积 $mb MB 超过 320 MB 监控线，需在体积报告里给出分项拆解"
+          }
+
+      - name: 上传构建产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: VideoWorkbench-windows-x64
+          if-no-files-found: error
+          retention-days: 30
+          path: |
+            desktop/release/*Setup*.exe
+            desktop/release/*portable*.zip
+            desktop/release/SHA256SUMS.txt
+            build/accept/phase2_s3/release-size-report.json
+
+      # 证据类产物分开上传：S3-GATE-REPORT.md 是 Gate-Runner 在本机产出的，CI 里本来就没有；
+      # 混进上面那份会把「报告还没写」变成构建红，那是假红。这里缺了只 warn。
+      - name: 上传验收证据（可选）
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: VideoWorkbench-accept-evidence
+          if-no-files-found: warn
+          retention-days: 30
+          path: |
+            build/accept/phase2_s3/S3-GATE-REPORT.md
+            ${{ runner.temp }}/wb-desktop-accept.json
+
+      - name: 附加到 Release（仅 tag 触发）
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tag = '${{ github.ref_name }}'
+          $files = @(Get-ChildItem 'desktop/release' -File | Where-Object { $_.Name -match 'Setup.*\.exe$|portable.*\.zip$|^SHA256SUMS\.txt$' } | ForEach-Object { $_.FullName })
+          if ($files.Count -eq 0) { Write-Host '::error::没有可附加的产物'; exit 1 }
+          gh release view $tag --json tagName *> $null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create $tag @files --title "VideoWorkbench $tag" --notes "Windows x64 发行包（NSIS 安装包 + 便携 ZIP）。SHA256 见 SHA256SUMS.txt。"
+          } else {
+            gh release upload $tag @files --clobber
+          }
+          if ($LASTEXITCODE -ne 0) { Write-Host "::error::附加产物到 Release 失败"; exit $LASTEXITCODE }

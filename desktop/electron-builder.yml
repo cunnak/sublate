@@ -1,18 +1,50 @@
+# electron-builder 配置（Windows 三出：nsis 安装包 / zip 便携包 / dir 解包目录）
+#
+# 瘦身依据（都是现读读数，不是猜的）：
+#   - release/win-unpacked/locales 现有 55 个 .pak = 48.82 MB；只留 zh-CN + en-US 后约 1.19 MB。
+#   - app.asar 里 node_modules 占 41.50 MB / 5517 条，而 desktop/electron/ 下 15 个 .ts
+#     只 require electron 内置模块与 node:*，零第三方包；渲染层依赖已被 Vite 打进 dist/。
+#   - app.asar 里 assets/fonts 的 5 个 woff2 占 14.28 MB，而构建后的 CSS 引的是
+#     dist/assets/<name>-<hash>.woff2（Vite 带 hash 的副本），asar 里那份是纯重复。
 appId: com.videoworkbench.desktop
 productName: VideoWorkbench
+
 directories:
   output: release
+
+# 只保留中文/英文两份 locale。必须写真实存在的目录名（locales 里有 en-GB.pak 与
+# en-US.pak，Electron 的 fallback 到 en-US，所以留 en-US 不是 en）；
+# 若这里一个都匹配不上，ElectronFramework 会警告并整段跳过清理，等于没瘦身。
+electronLanguages:
+  - zh-CN
+  - en-US
+
+# 本项目无原生模块（见文件头），跳过 rebuild 省一轮编译。
+npmRebuild: false
+
 files:
   - dist/**
   - dist-electron/**
-  # 开发期 smoke 运行器只在 npm run smoke 用；生产包不携带。
+  # 开发期 smoke 运行器只在 npm run smoke / smoke:hold 用，生产包不携带。
+  # 第一道是 build/strip-smoke-runner.cjs 在构建期把 require 剥掉；这一行是第二道保险。
   - "!dist-electron/electron/smoke-runner.js"
   - electron/job-object.ps1
-  - assets/fonts/**
+  # 字体：woff2 由 Vite 带 hash 打进 dist/assets，asar 里不再重复携带；
+  # 但 assets/fonts/licenses/ 必须留 —— MiSans 的授权 PDF 与 Geist 的 OFL 文本
+  # 是 AGENTS.md 第七节不变量第 4 条要求的合规件，删了就是合规退化。
+  - assets/fonts/licenses/**
+  # 防御性一行：当前没有任何正向规则覆盖 assets/fonts/*.woff2，所以它现在是冗余的；
+  # 留着是为了将来有人把上面那行写回 assets/fonts/** 时，woff2 不会被悄悄带回来。
+  - "!assets/fonts/*.woff2"
+  # node_modules 整个不进包。第一道是 dependencies 已清空（只剩构建期依赖，全在
+  # devDependencies），第二道就是这一行 —— 与 smoke-runner 那条同一个思路。
+  - "!node_modules/**"
   - package.json
+
 asar: true
 asarUnpack:
   - electron/job-object.ps1
+
 extraResources:
   # 双轨：PyInstaller sidecar 由独立构建产出后放到 desktop/sidecar/，
   # 打包时整体挂到 resources/sidecar/（主进程 app.isPackaged 时优先解析）。
@@ -20,15 +52,43 @@ extraResources:
     to: sidecar
     filter:
       - "**/*"
+  # 零 GPL 的专用 FFmpeg（LGPL 构建，只有 ffmpeg.exe 与 ffprobe.exe 两个文件，
+  # 没有 ffplay）。由 scripts/build_desktop_release.py 同步进 desktop/ffmpeg/，
+  # 挂到 resources/ffmpeg/ —— sidecar-client.ts 的 resolveBundledFfmpegDir
+  # 解析的正是 <resources>/ffmpeg/bin。
+  - from: ffmpeg
+    to: ffmpeg
+    filter:
+      - "**/*"
   # 法务可见文件：从仓库根复制到 resources/，随安装包分发。
   - from: ../THIRD_PARTY_NOTICES.md
     to: THIRD_PARTY_NOTICES.md
   - from: ../LICENSE
     to: LICENSE
+  - from: ../SECURITY.md
+    to: SECURITY.md
+
 win:
   target:
+    # dir 必须留：打包态探针直接跑 release/win-unpacked/VideoWorkbench.exe。
     - nsis
+    # zip 是便携包（门禁3）。scheme.json 里 zip 不是独立定义（顶层写 zip: 会被
+    # additionalProperties:false 拒掉），所以名字只能走 win.artifactName；
+    # nsis 有自己的 nsis.artifactName，优先级更高，不受影响。
+    - zip
     - dir
+  artifactName: "VideoWorkbench-${version}-win-x64-portable.${ext}"
+
 nsis:
   oneClick: false
   allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  # 卸载不删 %APPDATA%\VideoWorkbench（Electron userData）。
+  # %USERPROFILE%\.video-workbench（配置 / 缓存 / 项目库）由 build/installer.nsh 的
+  # customUnInstall 显式声明保留。
+  deleteAppDataOnUninstall: false
+  artifactName: "VideoWorkbench-Setup-${version}-win-x64.${ext}"
+  # 进程占用护栏：VideoWorkbench.exe / VideoWorkbenchSidecar.exe 还在跑就拦下安装。
+  # 路径相对 buildResourcesDir（默认 desktop/build）。
+  include: build/installer.nsh

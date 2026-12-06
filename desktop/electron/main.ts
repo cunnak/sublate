@@ -492,6 +492,201 @@ async function runPackageProbe(context: SmokeContext): Promise<number> {
     report.media = { videoPath, range, unauthorized: denied };
     add("wb-media:// 206 Range", range.status === 206, JSON.stringify(range.headers));
     add("wb-media:// 403 越权", denied.status === 403, String(denied.status));
+
+    /* ---------------------------------------------- 打包态 demo 端到端闭环
+     * kickoff 第 130-135 行标了 ★ 的必测项，加第 145 行的 onboard 状态。
+     *
+     * 为什么单独一段、不并进上面 app.info/prefs 那一段：这组会真的写盘
+     * （拷素材到 media_root、生成缩略图），失败隔离在这里，不会把安全开关
+     * 那几条一起拖红——那种「一红全红」的读数分不清是哪一层坏了。
+     *
+     * 三个方法签名都现读过，不是猜的：
+     *   library.get   ← service.py  `r.add("library.get", self.library_get, IdParams)`
+     *                   `class IdParams: id: str` ⇒ 参数是 { id }，写 { project_id }
+     *                   会被 pydantic 挡掉直接抛；返回 { project: {...} }，资产在
+     *                   project.assets 里，不是顶层。
+     *   app.onboard   ← `def app_onboard(self, runtime: str = "")`，runtime 由窗口
+     *                   外壳传。Electron 壳自带浏览器内核，必须传 "electron"，
+     *                   否则 WebView2 那项被判成阻塞，结果与真实运行态不一致。
+     *   llm.local.probe ← 无参数模型，自己读配置。隔离配置下没有本地模型，
+     *                   所以只断「没抛、返回了对象」，不断 ok===true（会假红）。
+     *                   kickoff 原文也只要求「正常返回」。
+     */
+    const demoScript = [
+      "(async () => {",
+      "  const rpc = (m, p) => window.wbDesktop.rpc(m, p);",
+      "  const demo = await rpc('app.demo.import');",
+      "  const lib = await rpc('library.get', { id: demo.project_id });",
+      "  const again = await rpc('app.demo.import');",
+      "  const onboard = await rpc('app.onboard', { runtime: 'electron' });",
+      "  const llm = await rpc('llm.local.probe');",
+      "  return { demo, lib, again, onboard, llm };",
+      "})()",
+    ].join("\n");
+    const demoBridge = (await win.webContents.executeJavaScript(demoScript, true)) as {
+      demo: Record<string, unknown>;
+      lib: Record<string, unknown>;
+      again: Record<string, unknown>;
+      onboard: Record<string, unknown>;
+      llm: unknown;
+    };
+    const demoPayload = demoBridge.demo || {};
+    const libProject = ((demoBridge.lib || {}).project || {}) as Record<string, unknown>;
+    const libAssets = Array.isArray(libProject.assets)
+      ? (libProject.assets as Record<string, unknown>[])
+      : [];
+    const onboardPayload = demoBridge.onboard || {};
+    const demoPath = typeof demoPayload.path === "string" ? demoPayload.path : "";
+    const demoAbs = demoPath ? path.resolve(demoPath) : "";
+    const demoRange = demoAbs ? await context.media.probeRange(demoAbs, 0, 1023) : null;
+
+    // 隔离 media_root 的真实值：从本次探针那份临时配置里读出来写进报告。
+    // 这条 probe 会真写文件，报告里必须能看出它写在哪儿、有没有写到用户数据目录。
+    let isolatedMediaRoot = "";
+    try {
+      const cfgRaw = context.smokeConfigPath
+        ? fs.readFileSync(context.smokeConfigPath, "utf8")
+        : "";
+      const cfgParsed = cfgRaw
+        ? (JSON.parse(cfgRaw) as { storage?: { media_root?: string } })
+        : {};
+      isolatedMediaRoot = String(cfgParsed.storage?.media_root || "");
+    } catch {
+      isolatedMediaRoot = "";
+    }
+
+    // 「不在只读 resources/ 下」用路径关系判，不用子串判：
+    // 子串判会被「某个盘上名字带 resources 的目录」假红，也会被分隔符写法骗过。
+    const insideOf = (root: string, child: string): boolean => {
+      if (!root || !child) return false;
+      const rel = path.relative(path.resolve(root), path.resolve(child));
+      return rel.length > 0 && !rel.startsWith("..") && !path.isAbsolute(rel);
+    };
+    const insideResources = insideOf(process.resourcesPath, demoAbs);
+    const insideMediaRoot = insideOf(isolatedMediaRoot, demoAbs);
+    const mediaRootIsUserData = insideOf(path.join(os.homedir(), ".video-workbench"), isolatedMediaRoot);
+
+    let demoBytes = 0;
+    try {
+      demoBytes = demoAbs ? fs.statSync(demoAbs).size : 0;
+    } catch {
+      demoBytes = 0;
+    }
+    // 源文件字节：app.onboard 的 demo_path 就是 sidecar 里那份真源（frozen 包里
+    // 是 _internal/video_workbench/resources/demo/demo_intro.mp4），拿它当对照物，
+    // 不把 288752 这个数写死在这里——写死的话换素材就得改 probe。
+    const demoSource = typeof onboardPayload.demo_path === "string" ? onboardPayload.demo_path : "";
+    let demoSourceBytes = 0;
+    try {
+      demoSourceBytes = demoSource ? fs.statSync(demoSource).size : 0;
+    } catch {
+      demoSourceBytes = 0;
+    }
+
+    report.demo = {
+      payload: demoPayload,
+      library: libProject,
+      again: demoBridge.again,
+      onboard: onboardPayload,
+      llm: demoBridge.llm,
+      range: demoRange,
+      isolatedMediaRoot,
+      mediaRootIsUserData,
+      // 两个路径关系布尔也写进报告：验收脚本（accept_desktop_package.py）
+      // 从载荷再断一遍时要用，不必去 checks 数组里按名字捞。
+      insideResources,
+      insideMediaRoot,
+      demoBytes,
+      demoSource,
+      demoSourceBytes,
+    };
+
+    add(
+      "app.demo.import 未跳过",
+      demoPayload.skipped_reason === "",
+      `skipped_reason=${JSON.stringify(demoPayload.skipped_reason)}`,
+    );
+    add(
+      "app.demo.import imported===1",
+      demoPayload.imported === 1,
+      `imported=${String(demoPayload.imported)}`,
+    );
+    add(
+      "app.demo.import name===demo_intro",
+      demoPayload.name === "demo_intro",
+      `name=${String(demoPayload.name)}`,
+    );
+    add(
+      "app.demo.import project_id 非空",
+      Boolean(demoPayload.project_id),
+      `project_id=${String(demoPayload.project_id)}`,
+    );
+    add(
+      "app.demo.import path 不在只读 resources/ 下",
+      demoAbs.length > 0 && !insideResources,
+      `path=${demoPath} insideResources=${insideResources}`,
+    );
+    add(
+      "app.demo.import path 落在隔离 media_root 下",
+      insideMediaRoot,
+      `path=${demoPath} media_root=${isolatedMediaRoot}`,
+    );
+    add(
+      "隔离 media_root 不在用户数据目录 ~/.video-workbench 下",
+      isolatedMediaRoot.length > 0 && !mediaRootIsUserData,
+      `media_root=${isolatedMediaRoot}`,
+    );
+    add(
+      "app.demo.import 落盘字节与源一致",
+      demoBytes > 0 && demoBytes === demoSourceBytes,
+      `imported=${demoBytes} B source=${demoSourceBytes} B (${demoSource})`,
+    );
+    add(
+      "library.get 项目在册",
+      Boolean(libProject.id),
+      `id=${String(libProject.id)}`,
+    );
+    // 资产分类字段叫 kind 不叫 role：wb_asset 表的列是 kind，importer 写的是
+    // repo.asset_upsert(project_id, "source", ...) ⇒ 值是 "source"。
+    add(
+      "library.get 含 source 资产",
+      libAssets.some((asset) => asset.kind === "source"),
+      `kinds=${JSON.stringify(libAssets.map((asset) => asset.kind))}`,
+    );
+    // 幂等只断两件事：project_id 相同、imported 归零。
+    // 第二次调用时 imported 会变 0、skipped_reason 会变「已导入」——那是正确行为：
+    // importer.py 对同一路径走 skipped 分支（reason「已导入」，且带 project_id），
+    // service.py 的 row = (imported or skipped or failed)[0] 因此仍拿得到同一个 id。
+    // 所以不能把 imported===1 / skipped_reason==="" 套在第二次上（会假红），
+    // 也不去断「已导入」这个中文文案（文案会漂，imported 归零是机械证据）。
+    add(
+      "app.demo.import 幂等（project_id 相同且 imported 归零）",
+      Boolean(demoBridge.again) &&
+        demoBridge.again.project_id === demoPayload.project_id &&
+        Boolean(demoBridge.again.project_id) &&
+        demoBridge.again.imported === 0,
+      `first=${String(demoPayload.project_id)} again=${String(demoBridge.again?.project_id)} imported=${String(demoBridge.again?.imported)}`,
+    );
+    add(
+      "app.onboard ffmpeg_source==='bundled'",
+      onboardPayload.ffmpeg_source === "bundled",
+      `ffmpeg_source=${String(onboardPayload.ffmpeg_source)}`,
+    );
+    add(
+      "app.onboard demo_available===true",
+      onboardPayload.demo_available === true,
+      `demo_available=${String(onboardPayload.demo_available)} demo_path=${demoSource}`,
+    );
+    add(
+      "llm.local.probe 正常返回（结构合法）",
+      demoBridge.llm !== null && typeof demoBridge.llm === "object",
+      JSON.stringify(demoBridge.llm).slice(0, 200),
+    );
+    add(
+      "app.demo.import path 可被 wb-media:// 读取（206）",
+      demoRange !== null && demoRange.status === 206,
+      `status=${String(demoRange?.status)} source=${String(demoRange?.source)}`,
+    );
   } catch (error) {
     const message = error instanceof Error ? error.stack || error.message : String(error);
     report.error = message;
