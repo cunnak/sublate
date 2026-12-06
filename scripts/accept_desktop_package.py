@@ -465,6 +465,25 @@ def deep_gates(check, resources: Path, artifacts: dict) -> None:
         {"name": name, "ok": ok, "note": note} for name, ok, note in doc_rows
     ]
 
+    # (d4) MCP 接入壳：随包那一份必须与 desktop/resources-extra 的源**原始字节**一致。
+    #      壳用 %~dp0sidecar\ 找 exe，所以它必须和 sidecar 同级落在 resources/ 下；
+    #      改了源忘了重打，包里那份会停在上一版，「MCP 接入」在安装版里等于不存在。
+    #      比原始字节而不是文本：read_text() 会把 CRLF 折成 LF，行尾漂移会被洗绿。
+    mcp_src = DESKTOP / "resources-extra" / "videoworkbench-mcp.cmd"
+    mcp_dst = resources / "videoworkbench-mcp.cmd"
+    if not mcp_src.is_file():
+        check("随包 resources/videoworkbench-mcp.cmd 与源逐字节一致", False, f"缺源 {mcp_src}")
+    elif not mcp_dst.is_file():
+        check("随包 resources/videoworkbench-mcp.cmd 与源逐字节一致", False, f"随包缺 {mcp_dst}")
+    else:
+        src_bytes = mcp_src.read_bytes()
+        dst_bytes = mcp_dst.read_bytes()
+        check(
+            "随包 resources/videoworkbench-mcp.cmd 与源逐字节一致",
+            src_bytes == dst_bytes,
+            f"源 {len(src_bytes)} B / 包 {len(dst_bytes)} B",
+        )
+
     # (e) 随包 ffmpeg 必须是 LGPL 构建（三条真命令；判据在 gpl_scan.probe_lgpl_ffmpeg）。
     bundled_ffmpeg = resources / "ffmpeg" / "bin" / "ffmpeg.exe"
     if not bundled_ffmpeg.is_file():
@@ -606,6 +625,13 @@ def main(argv: list[str] | None = None) -> int:
     check(
         "extraResources 映射 SECURITY.md",
         "../SECURITY.md" in builder,
+    )
+    # MCP 接入壳：装到 <install>\resources\videoworkbench-mcp.cmd（与 sidecar 同级）。
+    mcp_shim_source = DESKTOP / "resources-extra" / "videoworkbench-mcp.cmd"
+    check(
+        "extraResources 映射 resources-extra/videoworkbench-mcp.cmd 且源文件在",
+        "resources-extra/videoworkbench-mcp.cmd" in builder and mcp_shim_source.is_file(),
+        str(mcp_shim_source),
     )
     check(
         "electronLanguages 只留 zh-CN / en-US",
@@ -1114,6 +1140,29 @@ def main(argv: list[str] | None = None) -> int:
             not pid_alive(sidecar_pid) and not pid_alive(helper_pid),
             f"sidecar={sidecar_pid} helper={helper_pid}",
         )
+
+    # ---------------------------------------------------------------- 冻结态 MCP
+    # S4 的交付物是「MCP 客户端能直接拉起装好的那一份」。两条腿（sidecar 直拉 / cmd 壳）
+    # 的判据只住在 scripts/probe_frozen_mcp.py，这里只做接线，不复制第二份。
+    sys.path.insert(0, str(REPO / "scripts"))
+    import probe_frozen_mcp
+
+    def ports_for(pids: set[int]) -> list[tuple[int, str]]:
+        """把本脚本的 listening_ports()（pid → 端口集合）翻成探针要的 (端口, pid) 列表。"""
+        rows: list[tuple[int, str]] = []
+        for pid, ports in listening_ports().items():
+            if int(pid) in pids:
+                rows.extend((int(port), str(pid)) for port in sorted(ports))
+        return rows
+
+    artifacts["frozen_mcp"] = probe_frozen_mcp.run_frozen_mcp_probe(
+        UNPACKED / "resources",
+        repo_root=REPO,
+        check=check,
+        listening_ports=ports_for,
+        process_tree=process_tree,
+        pid_alive=pid_alive,
+    )
     after = configs()
     changed = {
         path: {"before": before.get(path), "after": after.get(path)}

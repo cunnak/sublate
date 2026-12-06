@@ -67,6 +67,12 @@ extraResources:
     to: LICENSE
   - from: ../SECURITY.md
     to: SECURITY.md
+  # MCP 接入壳：装到 <install>\resources\videoworkbench-mcp.cmd。它用 %~dp0sidecar\
+  # 找 exe，而 sidecar 目录正好也落在 resources\ 下，所以这一份必须和 sidecar 同级。
+  # 少这一行，桌面壳的 buildMcpConfigInfo() 在打包态探测不到任何入口，
+  # 「MCP 接入」在安装版里等于不存在。
+  - from: resources-extra/videoworkbench-mcp.cmd
+    to: videoworkbench-mcp.cmd
 
 win:
   target:

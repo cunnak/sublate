@@ -91,6 +91,7 @@ jobs:
             'desktop/electron-builder.yml',
             'desktop/e2e/phase2/scan_bare_cjk.py',
             'desktop/e2e/phase2/bare_cjk_baseline.txt',
+            'desktop/resources-extra/videoworkbench-mcp.cmd',
             'desktop/e2e/m6/scan_preburial.py',
             'THIRD_PARTY_NOTICES.md',
             'SECURITY.md',
@@ -221,6 +222,13 @@ jobs:
           Write-Host $bare
           if ($LASTEXITCODE -ne 0) { Write-Host '::error::scan_bare_cjk 棘轮判红（新增裸中文或历史债反涨）'; exit $LASTEXITCODE }
           if ($bare -notmatch 'BARE_CJK_NEW=0') { Write-Host '::error::scan_bare_cjk 读数里没有 BARE_CJK_NEW=0'; exit 1 }
+          # 主进程（desktop/electron/**/*.ts）是硬零，不看 baseline。这条一直缺，等于
+          # 「零裸中文」只守了渲染层一半：主进程里新写一句中文没人拦。空扫描域 fail-closed，
+          # 所以判据必须读 VERDICT 那一行，不能只看退出码。
+          $electron = (python desktop/e2e/phase2/scan_bare_cjk.py --root desktop --electron 2>&1 | Out-String)
+          Write-Host $electron
+          if ($LASTEXITCODE -ne 0) { Write-Host '::error::scan_bare_cjk --electron 有裸中文'; exit $LASTEXITCODE }
+          if ($electron -notmatch 'ELECTRON_BARE_CJK_VERDICT=PASS') { Write-Host '::error::scan_bare_cjk --electron 读数里没有 VERDICT=PASS'; exit 1 }
           python desktop/e2e/m6/scan_preburial.py --root desktop
           if ($LASTEXITCODE -ne 0) { Write-Host '::error::scan_preburial 有预埋命中'; exit $LASTEXITCODE }
           python scripts/check_colors.py

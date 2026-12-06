@@ -111,11 +111,11 @@ Phase 0 之后 Workbench **一个字节都不写** `~/.bili-scribe/`，这条污
 
 | 段 | 关键项 |
 |---|---|
-| `app` | `language`（zh-CN）、`media_server`（auto/file/http） |
+| `app` | `language`（`zh-CN` / `en-US`；纯净首次启动按 OS 语言自动初选，桌面端设置页与向导支持实时热切换、零重启）、`media_server`（auto/file/http） |
 | `ui` | `skin`（`ark` 暗 / `exhibition` 亮）、`rail_collapsed`、`onboarded` |
 | `desktop` | 桌面壳偏好（窗口尺寸、皮肤、快捷键方案、Dockview 布局、提示音）；`studio` 皮肤写盘时投影成 `ark`，因为 bili-scribe 只认 `ark` / `exhibition` |
 | `server` | 仅 `run.py` 调试用，桌面主路径不起 HTTP |
-| `llm` | `providers[]`（`id`/`name`/`protocol`/`base_url`/`api_key`/`models[]`）、`active_provider`、`base_url`/`api_key`/`model`（**当前服务商的镜像，别手改**）、`proxy`、`temperature`、`max_tokens`、`thinking`、`timeout_seconds`、`tasks.{summary,collection_overview,translate,clip_analyze,copy,refine,vision}`、`max_input_chars`、`chunk_size`、`chunk_overlap` |
+| `llm` | `providers[]`（`id`/`name`/`protocol`/`base_url`/`api_key`/`models[]`）、`active_provider`、`base_url`/`api_key`/`model`（**当前服务商的镜像，别手改**）、`proxy`、`temperature`、`max_tokens`、`thinking`、`timeout_seconds`、`tasks.{summary,collection_overview,translate,clip_analyze,copy,refine,vision}`、`max_input_chars`、`chunk_size`、`chunk_overlap`、`summary_language`（`follow_ui` 跟随界面 / `source` 跟随素材原语言 / `zh-CN` / `en-US`） |
 | `storage` | `db_path`、`media_root`、`cache_root`、`models_root`、`ffmpeg_dir`、`retention.{source,audio,frames,subtitle,export}` |
 | `collect` | 采集开关（沿用上游） |
 | `download` | `quality`（规范值 `4K` / `1080P+` / `1080P` / `720P` / `480P`；旧值 `4k` / `1080p` / `720p` / `480p` / `best` / `360P` 读入时自动归一）、`codec`（h264/hevc/av1）、`proxy`（下载/解析代理，留空继承环境变量）、`youtube_cookies_file`（YouTube 专用 Netscape `cookies.txt`，与 B 站凭据隔离）、`concurrency`（1–8）、`cookies_from`（仅 B 站凭据来源）、`dir_template`、`backend`（`ytdlp`/`bbdown`）、`bbdown_path`、`bbdown_args` |
@@ -230,6 +230,28 @@ python -m video_workbench.cli merge a.mp4 b.mp4 -o 合并成片.mp4
 `--json` 让 stdout 只有一行 JSON（进度与日志走 stderr），写在子命令前后都行（`cli --json info`
 与 `cli info --json` 等价），`--timeout` 到点只是不再等。
 退出码：`0` 成功 / `1` 任务失败（可重试）/ `2` 参数或环境不对（重试没用）/ `3` 取消 / `130` 中断。
+
+## MCP 接入（AI Agent）
+
+MCP 客户端（Claude Desktop / Cursor / Codex 等）只会用 stdio 拉起子进程、逐行读写 JSON-RPC，所以面向 Agent 的入口是一条独立进程，三种拉法指向同一份实现：
+
+| 入口 | 用在哪 |
+|---|---|
+| `python -m video_workbench.mcp_server` | 开发态（源码跑）；仓库根 `.mcp.json` 里配的就是这一条 |
+| `<install>\resources\sidecar\VideoWorkbenchSidecar.exe --mcp` | 装好的桌面版，客户端直接指 exe |
+| `<install>\resources\videoworkbench-mcp.cmd` | 同上，多一层 cmd 壳（客户端只认 `.cmd` 时用），它用 `%~dp0sidecar\` 找 exe |
+
+给 Agent 看的用法说明在 `skills/videoworkbench/SKILL.md`（什么时候调哪个工具、参数怎么填）。
+
+对外暴露 12 个工作台工具：`get_workbench_info`、`list_projects`、`get_project`、`ingest_video`、`transcribe_video`、`summarize_video`、`extract_clips`、`export_subtitle`、`export_nle`、`export_markdown_note`、`get_job_status`、`cancel_job`。
+
+安全边界（改这条链路前先读 `video_workbench/mcp_server.py` 的文件头）：
+
+- 纯本地 stdio，**零 TCP 端口监听**：桌面壳那条「零端口、只走管道」的不变量在这条进程上同样成立；
+- **零 B 站直发写接口**：12 个工具里没有任何 `publish.*`，Agent 拿不到发布能力；
+- stdout 只准出现合法 JSON-RPC 行，日志一律走 stderr —— stdout 混进一行 print，客户端就会把整条连接判成协议错误；
+- 懒装配：`initialize` / `tools/list` / `ping` 不建库、不写盘，第一次真干活的调用才装配服务；
+- 客户端断开时通常只是关掉 stdin，所以 stdin EOF / KeyboardInterrupt / SIGTERM 三条路都会 cancel 本进程建过的 job 再 `service.close()`，不留僵着的 ffmpeg。
 
 ## 质量门（四条命令 + 一条矩阵）
 
