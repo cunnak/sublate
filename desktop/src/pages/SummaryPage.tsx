@@ -10,6 +10,7 @@ import { Select } from "../components/ui/Select";
 import { Toolbar } from "../components/ui/Toolbar";
 import { t } from "../i18n";
 import { resolveUnknownError } from "../i18n/error-message";
+import { localizeConfiguredRoleHint, localizeSummaryRole, type JsonPrimitive } from "../i18n/semantics";
 import { callRawRpc } from "../system/rpc";
 import { resolvePickedPaths } from "../system/pick-result";
 import { useActiveProject } from "../workspace/active-project";
@@ -36,6 +37,10 @@ type SummaryOptions = {
   models: Obj[];
   defaultModel: string;
   configured: boolean;
+  /** 配置里的角色被退役 / 写错时的回落提示（S2 语义码 + 参数 + 后端原文）。 */
+  configuredHint: string;
+  configuredHintCode: string;
+  configuredHintParams: Record<string, JsonPrimitive> | null;
 };
 
 type JobRef = {
@@ -75,12 +80,46 @@ async function loadSummaryOptions(): Promise<SummaryOptions> {
   ]);
   const roles = asRecord(rolesRaw);
   const models = asRecord(modelsRaw);
+  const hintParams = roles.configured_hint_params;
   return {
     roles: asRows(roles.roles),
     defaultRole: pickString(roles, ["default"]),
     models: asRows(models.items),
     defaultModel: pickString(models, ["default"]),
     configured: Boolean(models.configured),
+    configuredHint: pickString(roles, ["configured_hint"]),
+    configuredHintCode: pickString(roles, ["configured_hint_code"]),
+    configuredHintParams:
+      hintParams && typeof hintParams === "object" ? (hintParams as Record<string, JsonPrimitive>) : null,
+  };
+}
+
+/** 角色下拉选项：显示名优先走 summary.role.<key>.name，没有词条才用后端原文。 */
+function roleOptions(roles: Obj[]): { value: string; label: string }[] {
+  return roles.map((item) => {
+    const key = pickString(item, ["key"]);
+    const label = localizeSummaryRole({ key, name: pickString(item, ["name"]) }).name;
+    return { value: key, label: label || key };
+  });
+}
+
+/** 当前选中角色的标语 / 备注，加上「配置里的角色被退役或写错」的回落提示。 */
+function roleMetaFor(
+  options: SummaryOptions | null,
+  roleKey: string,
+): { tagline: string; note: string; hint: string } {
+  if (!options) return { tagline: "", note: "", hint: "" };
+  const row = options.roles.find((item) => pickString(item, ["key"]) === roleKey) ?? null;
+  const text = localizeSummaryRole({
+    key: roleKey,
+    name: row ? pickString(row, ["name"]) : "",
+    tagline: row ? pickString(row, ["tagline"]) : "",
+    note: row ? pickString(row, ["note"]) : "",
+  });
+  return {
+    tagline: text.tagline,
+    note: text.note,
+    hint: localizeConfiguredRoleHint(options.configuredHintCode, options.configuredHintParams, options.configuredHint),
   };
 }
 
@@ -238,8 +277,10 @@ function ProjectSummary({ activeJob, onJobStarted, onJobDone }: { activeJob: Job
 
   const roleName = (key: string): string => {
     const found = (optionsState.data?.roles ?? []).find((item) => pickString(item, ["key"]) === key);
-    return found ? pickString(found, ["name"]) || key : key || "—";
+    const label = localizeSummaryRole({ key, name: found ? pickString(found, ["name"]) : "" }).name;
+    return label || key || "—";
   };
+  const roleMeta = roleMetaFor(optionsState.data ?? null, effectiveRole);
 
   const run = async (task: () => Promise<string>): Promise<void> => {
     setError("");
@@ -352,7 +393,7 @@ function ProjectSummary({ activeJob, onJobStarted, onJobDone }: { activeJob: Job
           <Select
             value={effectiveRole}
             onValueChange={setRole}
-            options={(optionsState.data?.roles ?? []).map((item) => ({ value: pickString(item, ["key"]), label: pickString(item, ["name"]) || pickString(item, ["key"]) }))}
+            options={roleOptions(optionsState.data?.roles ?? [])}
             ariaLabel={t("summary.role")}
             triggerTestId="summary-role"
           />
@@ -397,6 +438,14 @@ function ProjectSummary({ activeJob, onJobStarted, onJobDone }: { activeJob: Job
           {error ? <ErrorLine message={error} /> : null}
           {optionsState.error ? <ErrorLine message={optionsState.error} /> : null}
           {!optionsState.loading && optionsState.data && !optionsState.data.configured ? <div className="wb-page__notice">{t("summary.noModel")}</div> : null}
+          {roleMeta.hint ? <div className="wb-page__notice" data-testid="summary-role-hint">{roleMeta.hint}</div> : null}
+          {roleMeta.tagline || roleMeta.note ? (
+            <div className="wb-page__notice" data-testid="summary-role-meta">
+              {roleMeta.tagline}
+              {roleMeta.tagline && roleMeta.note ? t("common.listSep") : null}
+              {roleMeta.note}
+            </div>
+          ) : null}
 
           <PageSection title={t("summary.danmaku.title")} testId="summary-danmaku-section">
             <div className="wb-danmaku-bar" data-testid="summary-danmaku-status" data-enabled={danmakuEnabled ? "true" : "false"} data-available={danmakuAvailable ? "true" : "false"}>
@@ -855,6 +904,7 @@ function LightSummary({ pendingDrop, onConsumePendingDrop, onJobStarted }: {
   const trackValue = track || pickString(trackOptions[0] ?? {}, ["lan"]) || pickString(trackOptions[0] ?? {}, ["language"]);
   const effectiveRole = role || optionsState.data?.defaultRole || "";
   const effectiveModel = model || optionsState.data?.defaultModel || "";
+  const lightRoleMeta = roleMetaFor(optionsState.data ?? null, effectiveRole);
   const canStart = !busy && (Boolean(prepared) || Boolean(url.trim()));
 
   const preparePayload = async (path?: string): Promise<Obj> => {
@@ -974,7 +1024,7 @@ function LightSummary({ pendingDrop, onConsumePendingDrop, onJobStarted }: {
                 <Select
                   value={effectiveRole}
                   onValueChange={setRole}
-                  options={(optionsState.data?.roles ?? []).map((item) => ({ value: pickString(item, ["key"]), label: pickString(item, ["name"]) || pickString(item, ["key"]) }))}
+                  options={roleOptions(optionsState.data?.roles ?? [])}
                   ariaLabel={t("summary.light.role")}
                   triggerTestId="summary-light-role"
                 />
@@ -1020,6 +1070,14 @@ function LightSummary({ pendingDrop, onConsumePendingDrop, onJobStarted }: {
 
           {message ? <div className="wb-page__notice" data-testid="summary-light-message">{message}</div> : null}
           {error ? <ErrorLine message={error} /> : null}
+          {lightRoleMeta.hint ? <div className="wb-page__notice" data-testid="summary-light-role-hint">{lightRoleMeta.hint}</div> : null}
+          {lightRoleMeta.tagline || lightRoleMeta.note ? (
+            <div className="wb-page__notice" data-testid="summary-light-role-meta">
+              {lightRoleMeta.tagline}
+              {lightRoleMeta.tagline && lightRoleMeta.note ? t("common.listSep") : null}
+              {lightRoleMeta.note}
+            </div>
+          ) : null}
 
           {probe ? (
             <PageSection title={t("summary.light.probe.title")} hint={pickString(probe, ["title"])} testId="summary-light-probe">

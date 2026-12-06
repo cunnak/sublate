@@ -14,7 +14,7 @@ import {
 } from "dockview-react";
 
 import type { StageKey } from "../../shared/ipc-contract";
-import { hasI18nKey, t, type I18nKey } from "../i18n";
+import { hasI18nKey, t, useLocale, type I18nKey } from "../i18n";
 import { NleDeliveryPanel } from "../panels/NleDeliveryPanel";
 import { LibraryListPanel } from "../panels/LibraryListPanel";
 import { SubtitleTablePanel } from "../panels/SubtitleTablePanel";
@@ -177,6 +177,21 @@ export function WorkspaceDock({
   onLayoutRef.current = onLayout;
   const latestRef = useRef(initialLayout);
   latestRef.current = initialLayout;
+
+  /**
+   * S3-C1：页签标题是 addPanel / fromJSON 时写进 Dockview 的字符串，语言切换后不会自己变。
+   * 这里按 params.titleKey 现取一次重刷；只改标题、不动分割树，播放器与面板状态原样保留。
+   */
+  const locale = useLocale();
+  useEffect(() => {
+    const api = apiRef.current;
+    if (!api) return;
+    for (const panel of api.panels) {
+      const params = (panel.params ?? {}) as StagePanelParams;
+      if (typeof params.titleKey !== "string" || !hasI18nKey(params.titleKey)) continue;
+      panel.api.setTitle(t(params.titleKey));
+    }
+  }, [locale]);
 
   const scheduleWrite = useCallback((api: DockviewApi): void => {
     if (timer.current !== null) window.clearTimeout(timer.current);

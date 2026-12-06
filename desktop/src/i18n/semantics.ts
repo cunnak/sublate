@@ -1,0 +1,200 @@
+/**
+ * semantics.ts —— S2 语义码消费层（S3-C1）。
+ * ---------------------------------------------------------------------------
+ * 后端在 S2 给向导步骤、任务阶段、总结角色、素材类型补了 *_code / *_params。
+ * 这里只做「有码走字典、没码回退后端原文」这一件事，五个纯函数，不发 RPC、
+ * 不碰 React 状态。
+ *
+ * 两条硬约束（写给下一个改这里的人）：
+ *   1. 认不出码时**回退后端原文**，不许把字面量 `{xxx}` 吐给用户；
+ *   2. 任何一条分支都不许返回空串 —— 字典命中但模板没填满时，先剥占位符，
+ *      剥完是空的就当没命中，退回原文。
+ */
+import { hasI18nKey, t, type I18nVars } from "./index";
+import { zhCN } from "./zh-CN";
+
+export type JsonPrimitive = string | number | boolean | null;
+
+/** 后端 `app.onboard` 的单步载荷（只声明本层会读的字段）。 */
+export interface OnboardStep {
+  id?: string | null;
+  title?: string | null;
+  title_code?: string | null;
+  title_params?: Record<string, JsonPrimitive> | null;
+  detail?: string | null;
+  detail_code?: string | null;
+  detail_params?: Record<string, JsonPrimitive> | null;
+  hint?: string | null;
+  hint_code?: string | null;
+  hint_params?: Record<string, JsonPrimitive> | null;
+}
+
+/** 模板里没被填上的占位符；渲染完必须清掉，不能让用户读到 `{name}`。 */
+const UNFILLED = /\{(\w+)\}/g;
+
+function toVars(raw?: Record<string, JsonPrimitive> | null): I18nVars | undefined {
+  if (!raw) return undefined;
+  const out: I18nVars = {};
+  for (const [key, value] of Object.entries(raw)) {
+    if (value === null || value === undefined) continue;
+    out[key] = typeof value === "boolean" ? String(value) : value;
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+
+/** 查字典并清掉没填上的占位符；空串一律当成「没命中」，返回 null。 */
+function render(code: string | null | undefined, vars?: I18nVars): string | null {
+  if (typeof code !== "string" || !code || !hasI18nKey(code)) return null;
+  const filled = t(code, vars).replace(UNFILLED, "").replace(/\s{2,}/g, " ").trim();
+  return filled || null;
+}
+
+function asText(value: unknown): string {
+  return typeof value === "string" ? value : "";
+}
+
+function isFiniteNumber(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value);
+}
+
+/** 字节数 → 人类可读体积（>= 1 GiB 用一位小数的 GB，否则整 MB）。 */
+function humanSize(bytes: number): string {
+  if (bytes >= 1024 ** 3) return (bytes / 1024 ** 3).toFixed(1) + " GB";
+  return Math.max(1, Math.round(bytes / 1024 ** 2)) + " MB";
+}
+
+/** 角色 key → 字典里的显示名；没有这个词条就原样把 key 交出去。 */
+function roleName(key: string): string {
+  return render(`summary.role.${key}.name`) ?? key;
+}
+
+/**
+ * 向导单步的标题 / 详情 / 提示。
+ *
+ * detail 有两处「同码不同参」的变体：
+ *   · `onboard.step.model.detail.missing` + detail_params.size → 带体积的那条；
+ *   · `onboard.step.bili.detail.logged_in` + detail_params.who → 带用户名的那条。
+ */
+export function localizeOnboardStep(step: OnboardStep): { title: string; detail: string; hint: string } {
+  const params = step.detail_params ?? null;
+  let detailCode = step.detail_code ?? null;
+  let detailVars = toVars(params);
+
+  if (detailCode === "onboard.step.model.detail.missing" && isFiniteNumber(params?.size) && params.size > 0) {
+    detailCode = "onboard.step.model.detail.missing_with_size";
+    detailVars = { ...(detailVars ?? {}), size: humanSize(params.size) };
+  } else if (detailCode === "onboard.step.bili.detail.logged_in" && asText(params?.who).trim()) {
+    detailCode = "onboard.step.bili.detail.logged_in_who";
+    detailVars = { ...(detailVars ?? {}), who: asText(params?.who).trim() };
+  }
+
+  return {
+    title: render(step.title_code, toVars(step.title_params)) ?? asText(step.title),
+    detail: render(detailCode, detailVars) ?? asText(step.detail),
+    hint: render(step.hint_code, toVars(step.hint_params)) ?? asText(step.hint),
+  };
+}
+
+/**
+ * 任务阶段文案。码认不出来就原样返回后端 stage（空 stage 返回空串）。
+ *
+ * 三个自带占位符的码（segment / step / canceled）不再重复拼数字；
+ * 其余的码按 done/total、percent、detail 追加，跟后端 `_stage_code` 的拆解一一对应。
+ */
+export function localizeJobStage(
+  stage?: string | null,
+  stageCode?: string | null,
+  stageParams?: Record<string, JsonPrimitive> | null,
+): string {
+  const fallback = typeof stage === "string" ? stage : "";
+  const code = typeof stageCode === "string" ? stageCode : "";
+  const base = render(code, toVars(stageParams));
+  if (!base) return fallback;
+
+  const params = stageParams ?? {};
+  let text = base;
+  if (code !== "job.stage.canceled" && isFiniteNumber(params.done) && isFiniteNumber(params.total)) {
+    text += ` ${params.done}/${params.total}`;
+  }
+  if (code !== "job.stage.segment" && code !== "job.stage.step" && isFiniteNumber(params.percent)) {
+    text += ` ${params.percent}%`;
+  }
+  const detail = asText(params.detail).trim();
+  if (detail) text += ` · ${detail}`;
+  return text;
+}
+
+/** 总结角色的一行：名称 / 标语 / 备注，全部优先走 summary.role.<key>.*。 */
+export function localizeSummaryRole(role: {
+  key?: string;
+  name?: string;
+  tagline?: string;
+  note?: string;
+}): { name: string; tagline: string; note: string } {
+  const key = asText(role.key);
+  return {
+    name: (key ? render(`summary.role.${key}.name`) : null) ?? asText(role.name),
+    tagline: (key ? render(`summary.role.${key}.tagline`) : null) ?? asText(role.tagline),
+    note: (key ? render(`summary.role.${key}.note`) : null) ?? asText(role.note),
+  };
+}
+
+/**
+ * 配置里的角色被退役 / 写错时的回落提示。
+ *
+ * params 里的 configured / fallback 是**角色 key**，渲染前各自本地化成显示名，
+ * 免得英文界面下出现一句「xueshu 已停用，已回落到 standard」。
+ */
+export function localizeConfiguredRoleHint(
+  code?: string | null,
+  params?: Record<string, JsonPrimitive> | null,
+  fallback?: string,
+): string {
+  const source = params ?? {};
+  const vars: I18nVars = {};
+  const configured = asText(source.configured);
+  const fallbackRole = asText(source.fallback);
+  if (configured) vars.configured = roleName(configured);
+  if (fallbackRole) vars.fallback = roleName(fallbackRole);
+  return render(code, Object.keys(vars).length ? vars : undefined) ?? (fallback ?? "");
+}
+
+/** 素材文件类型 → 界面文案；未知一律走 asset.kind.unknown。 */
+export function localizeAssetKind(kind: string): string {
+  const key = String(kind ?? "").trim();
+  return (key ? render(`asset.kind.${key}`) : null) ?? t("asset.kind.unknown");
+}
+
+/**
+ * 语音模型一行的显示名 / 备注。
+ *
+ * 列表由后端 infra/models.py 下发，label 与 note 是**后端中文原文**——直接显示会在
+ * 英文界面里漏中文。这里按 `asr.model.<name>.label` / `.note` 查字典，查不到才回退
+ * 后端原文（后端将来加新模型时不会把界面弄空）。
+ */
+export function localizeAsrModel(row: { name: string; label?: string; note?: string }): {
+  label: string;
+  note: string;
+} {
+  const name = asText(row.name).trim();
+  return {
+    label: (name ? render(`asr.model.${name}.label`) : null) ?? asText(row.label),
+    note: (name ? render(`asr.model.${name}.note`) : null) ?? asText(row.note),
+  };
+}
+
+/**
+ * 服务商卡片标题。
+ *
+ * 后端内置的那张默认卡 name 是中文原文；这里按「中文原名」或「id 为 default 且没给
+ * name」两种形状换成字典词条，用户自己建的名字原样显示。
+ * 判中文原名时读 zhCN 里的词条而不是在代码里裸写中文——裸中文会被零裸中文闸记进去。
+ */
+export function localizeProviderName(id: string, name?: string): string {
+  const raw = asText(name).trim();
+  const providerId = asText(id).trim();
+  if (raw === zhCN["llm.toolkit.defaultProviderName"] || (!raw && providerId === "default")) {
+    return t("llm.toolkit.defaultProviderName");
+  }
+  return raw || providerId;
+}

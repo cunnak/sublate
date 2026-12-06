@@ -172,6 +172,41 @@ def strip_comments(text: str) -> str:
     return "\n".join(out)
 
 
+#: --electron 扫描域的排除项（相对 --root）。i18n.ts 是主进程词条的家（中文真源）；
+#: smoke-runner.ts 与 smoke/ 是验收夹具，判据里留着可读的中文。
+ELECTRON_EXCLUDE_FILES = ("electron/i18n.ts", "electron/smoke-runner.ts")
+ELECTRON_EXCLUDE_DIRS = ("electron/smoke/",)
+
+
+def walk_electron(root: Path) -> list[Path]:
+    """<root>/electron/**/*.ts，扣掉 ELECTRON_EXCLUDE_*。目录不存在时返回空列表。"""
+    base = root / "electron"
+    out: list[Path] = []
+    if not base.is_dir():
+        return out
+    for path in base.rglob("*"):
+        if not path.is_file() or path.suffix.lower() != ".ts":
+            continue
+        rel = path.relative_to(root).as_posix()
+        if rel in ELECTRON_EXCLUDE_FILES:
+            continue
+        if any(rel.startswith(prefix) for prefix in ELECTRON_EXCLUDE_DIRS):
+            continue
+        out.append(path)
+    return sorted(out)
+
+
+def scan_electron_tree(root: Path) -> tuple[list[str], int]:
+    """返回 ([违规明细], 扫描文件数)。判据与 src 侧同一套（剥注释 + 正则片段放行）。"""
+    details: list[str] = []
+    files = walk_electron(root)
+    for path in files:
+        rel = path.relative_to(root).as_posix()
+        for lineno, snippet in scan_text(strip_comments(read(path))):
+            details.append(rel + ":" + str(lineno) + ": " + snippet)
+    return details, len(files)
+
+
 def walk(root: Path) -> list[Path]:
     src = root / "src"
     out: list[Path] = []
@@ -241,18 +276,43 @@ def render_baseline(per_file: dict[str, int]) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _run_electron(root: Path) -> int:
+    """--electron 分支：主进程零裸中文硬闸。空扫描域 fail-closed。"""
+    details, scanned = scan_electron_tree(root)
+    print("[bare-cjk:electron] root=" + str(root))
+    print("  files_scanned=" + str(scanned))
+    print("  excluded=" + str(list(ELECTRON_EXCLUDE_FILES) + list(ELECTRON_EXCLUDE_DIRS)))
+    print("  hits=" + str(len(details)))
+    for line in details[:200]:
+        print("    " + line)
+    if not scanned:
+        print("  PROBLEM: electron 扫描域为空（" + str(root / "electron") + " 下没有 .ts），拒绝判 PASS")
+        print("ELECTRON_BARE_CJK_VERDICT=FAIL")
+        return 1
+    print("ELECTRON_BARE_CJK_VERDICT=" + ("PASS" if not details else "FAIL"))
+    return 0 if not details else 1
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="零裸中文静态扫描（desktop/src）")
     parser.add_argument("--root", default="desktop", help="desktop 目录（默认 desktop）")
     parser.add_argument("--strict", action="store_true", help="硬断言 0，不看 baseline")
     parser.add_argument("--write-baseline", action="store_true", help="把当前分布写成 baseline")
     parser.add_argument("--baseline", default="", help="baseline 路径")
+    parser.add_argument(
+        "--electron",
+        action="store_true",
+        help="改扫 <root>/electron/**/*.ts（主进程），零裸中文硬断言，不看 baseline",
+    )
     args = parser.parse_args(argv)
 
     root = Path(args.root).resolve()
     baseline_path = (
         Path(args.baseline) if args.baseline else root / "e2e" / "phase2" / BASELINE_NAME
     )
+
+    if args.electron:
+        return _run_electron(root)
 
     per_file, details = scan_tree(root)
     total = sum(per_file.values())

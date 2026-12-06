@@ -11,6 +11,7 @@ import { BrowserWindow, ipcMain, screen, type Display } from "electron";
 import * as fs from "node:fs";
 import * as path from "node:path";
 
+import { mt } from "./i18n";
 import { clampBoundsToWorkArea, type WorkAreaLike } from "./platform/bounds";
 import { normalizeTitleBarTheme, TITLEBAR_HEIGHT } from "./titlebar-theme";
 import {
@@ -59,7 +60,7 @@ export function listDisplays(): DisplayInfo[] {
   const primary = screen.getPrimaryDisplay();
   return screen.getAllDisplays().map((display: Display, index: number) => ({
     id: display.id,
-    label: display.label || `显示器 ${index + 1}`,
+    label: display.label || mt("display.fallback", { index: index + 1 }),
     primary: display.id === primary.id,
     scaleFactor: display.scaleFactor,
     rotation: display.rotation,

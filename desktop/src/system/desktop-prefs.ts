@@ -5,6 +5,7 @@
 import { useSyncExternalStore } from "react";
 
 import type { DesktopPrefs } from "../../shared/ipc-contract";
+import { normalizeLocale, setLocale, type LocaleCode } from "../i18n";
 import { applySkin, isSkinChoice, readStoredSkin, type SkinChoice } from "../theme/skin";
 import { syncTitleBarTheme } from "../theme/titlebar-theme";
 import { callSilently } from "./shell-bridge";
@@ -15,10 +16,13 @@ export interface DesktopShellPrefs {
   skin: SkinChoice;
   micaEnabled: boolean;
   soundMode: SoundMode;
+  /** 界面语言：初值取本地存储，首帧就按它渲染；后端水合只在用户没手动改过时才覆盖。 */
+  language: LocaleCode;
 }
 
 const MICA_STORAGE_KEY = "wb.desktop.mica";
 const SOUND_STORAGE_KEY = "wb.desktop.sound";
+const LANGUAGE_STORAGE_KEY = "wb.desktop.language";
 
 function readStoredMica(): boolean {
   try {
@@ -42,13 +46,25 @@ function isSoundMode(value: unknown): value is SoundMode {
   return value === "all" || value === "background" || value === "muted";
 }
 
+function readStoredLanguage(): LocaleCode {
+  try {
+    const normalized = normalizeLocale(window.localStorage.getItem(LANGUAGE_STORAGE_KEY));
+    if (normalized) return normalized;
+  } catch {
+    /* 本地存储不可用时使用默认语言 */
+  }
+  return "zh-CN";
+}
+
 let state: DesktopShellPrefs = {
   skin: readStoredSkin(),
   micaEnabled: readStoredMica(),
   soundMode: readStoredSound(),
+  language: readStoredLanguage(),
 };
 
 let skinTouched = false;
+let languageTouched = false;
 const listeners = new Set<() => void>();
 
 function emit(): void {
@@ -80,9 +96,31 @@ export function useDesktopShellPrefs(): DesktopShellPrefs {
   return useSyncExternalStore(subscribeDesktopShellPrefs, getDesktopShellPrefs, getDesktopShellPrefs);
 }
 
-/** 首帧前应用 data-mica，避免浅色闪烁；皮肤由 bootstrapSkin 处理。 */
+/** 首帧前应用 data-mica 与界面语言，避免浅色闪烁与首帧语言跳变。 */
 export function bootstrapDesktopShell(): void {
   applyMicaAttribute(state.micaEnabled);
+  setLocale(state.language);
+}
+
+/**
+ * 切换界面语言：立即热切换（React 重绘 + <html lang> + 主进程），可选落盘。
+ *
+ * persist=true 时走 app.desktop_prefs.put；S2 后端会把它双向镜像到 app.language，
+ * 所以这里不需要再写一次 app.settings.put。
+ */
+export function setLanguagePreference(lang: LocaleCode, persist = true): void {
+  languageTouched = true;
+  state = { ...state, language: lang };
+  try {
+    window.localStorage.setItem(LANGUAGE_STORAGE_KEY, lang);
+  } catch {
+    /* 仅当前会话生效 */
+  }
+  setLocale(lang);
+  emit();
+  if (persist) {
+    callSilently(() => window.wbDesktop.rpc("app.desktop_prefs.put", { language: lang }));
+  }
 }
 
 export function setSkinPreference(skin: SkinChoice, persist = true): void {
@@ -128,18 +166,37 @@ export async function hydrateDesktopShellPrefs(): Promise<void> {
   applyMicaAttribute(state.micaEnabled);
   const bridge = window.wbDesktop;
   if (!bridge?.rpc) return;
+  /** desktop_prefs 已经给过合法语言时就不必再问一次 app.info（那发是冗余 RPC）。 */
+  let prefLanguage: LocaleCode | null = null;
   try {
     const prefs: DesktopPrefs = await bridge.rpc("app.desktop_prefs.get");
     const next: DesktopShellPrefs = { ...state };
     if (isSkinChoice(prefs.skin)) next.skin = prefs.skin;
     if (typeof prefs.mica_enabled === "boolean") next.micaEnabled = prefs.mica_enabled;
     if (isSoundMode(prefs.sound_mode)) next.soundMode = prefs.sound_mode;
+    prefLanguage = normalizeLocale(prefs.language);
+    if (prefLanguage) next.language = prefLanguage;
     state = next;
     applyMicaAttribute(state.micaEnabled);
     if (!skinTouched && isSkinChoice(prefs.skin)) applySkin(state.skin);
+    if (!languageTouched) setLocale(state.language);
     emit();
     syncTitleBarTheme();
   } catch {
     /* M2 sidecar 尚未注册 app.desktop_prefs.get 时使用本地回退 */
+  }
+
+  // 旧后端没有 desktop_prefs.language（或那次 RPC 直接失败）时才退到 app.info.language；
+  // 读不到就保持本地值。
+  if (languageTouched || prefLanguage) return;
+  try {
+    const info = (await bridge.rpc("app.info")) as { language?: unknown } | null;
+    const infoLanguage = normalizeLocale(info?.language);
+    if (!infoLanguage || infoLanguage === state.language) return;
+    state = { ...state, language: infoLanguage };
+    setLocale(state.language);
+    emit();
+  } catch {
+    /* app.info 读不到时保持本地语言 */
   }
 }

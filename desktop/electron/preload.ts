@@ -8,6 +8,7 @@ import type {
   CleanFeedSyncState,
   DisplayInfo,
   LayoutBridge,
+  McpConfigInfo,
   MockJobRequest,
   PopoutBridge,
   PopoutOpenOptions,
@@ -91,6 +92,11 @@ const shell: ShellBridge = {
       return "";
     }
   },
+  // S3-A：主进程 i18n 语言同步 + 外部 MCP 接线信息。
+  setLocale: async (locale: "zh-CN" | "en-US"): Promise<void> => {
+    await ipcRenderer.invoke("wb:shell:set-locale", locale);
+  },
+  getMcpConfigInfo: () => ipcRenderer.invoke("wb:shell:get-mcp-config-info") as Promise<McpConfigInfo>,
 };
 
 const cleanFeed: CleanFeedBridge = {
@@ -130,8 +136,49 @@ const layout: LayoutBridge = {
   getDisplays: () => ipcRenderer.invoke("wb:layout:displays") as Promise<DisplayInfo[]>,
 };
 
+/** 主进程 RPC 信封里的错误字段（wb:rpc 失败分支）。 */
+interface RpcErrorEnvelope {
+  name?: string;
+  message?: string;
+  code?: string;
+  detail?: unknown;
+  retryable?: boolean;
+  msg_code?: string;
+  msg_params?: Record<string, unknown>;
+}
+
+/**
+ * S3-A：解包主进程的结构化 RPC 信封。
+ *
+ * Electron 的 IPC 序列化只保 message，自定义属性一律蒸发；主进程因此改成
+ * 「正常 { __wbRpcOk: true, value } / 异常 { __wbRpcOk: false, error }」。
+ * 这里把失败分支重建成一个带 code/detail/retryable/msg_code/msg_params 的真 Error
+ * 再抛，渲染层的归因与 i18n 才有据可依。非信封返回（旧主进程 / 旧桩）原样透传。
+ */
+function unwrapRpcEnvelope(raw: unknown): unknown {
+  if (!raw || typeof raw !== "object" || !("__wbRpcOk" in raw)) return raw;
+  const envelope = raw as { __wbRpcOk: boolean; value?: unknown; error?: RpcErrorEnvelope };
+  if (envelope.__wbRpcOk) return envelope.value;
+  const detail = envelope.error ?? {};
+  const error = new Error(typeof detail.message === "string" ? detail.message : "sidecar rpc failed") as Error & {
+    code?: string;
+    detail?: unknown;
+    retryable?: boolean;
+    msg_code?: string;
+    msg_params?: Record<string, unknown>;
+  };
+  if (typeof detail.name === "string" && detail.name) error.name = detail.name;
+  if (typeof detail.code === "string") error.code = detail.code;
+  if (detail.detail !== undefined) error.detail = detail.detail;
+  if (typeof detail.retryable === "boolean") error.retryable = detail.retryable;
+  if (typeof detail.msg_code === "string") error.msg_code = detail.msg_code;
+  if (detail.msg_params && typeof detail.msg_params === "object") error.msg_params = detail.msg_params;
+  throw error;
+}
+
 const bridge = {
-  rpc: (method: string, params?: unknown): Promise<unknown> => ipcRenderer.invoke("wb:rpc", method, params),
+  rpc: async (method: string, params?: unknown): Promise<unknown> =>
+    unwrapRpcEnvelope(await ipcRenderer.invoke("wb:rpc", method, params)),
   onEvent: (listener: (event: WbRpcEvent) => void): (() => void) => listen("wb:event", listener),
   mediaUrl: (absPath: string): string => `wb-media://local?path=${encodeURIComponent(String(absPath))}`,
   shell,

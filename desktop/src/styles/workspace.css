@@ -389,6 +389,7 @@
   color: var(--muted);
   font-size: var(--text-xs);
   cursor: var(--cursor-pointer);
+  white-space: nowrap;
 }
 
 .wb-segmented__item:hover {

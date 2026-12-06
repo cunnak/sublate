@@ -45,6 +45,32 @@ const RPC_INVOKE_WRAPPER = /^Error invoking remote method '[^']*': Error: /;
 /** `WBError.__str__` 的码前缀 `[CODE] `。还原成 `code` 之后这半句在文案里就是噪音。 */
 const RPC_CODE_PREFIX = /^\[[A-Z][A-Z0-9_]{2,}\]\s*/;
 
+/** 主进程 RPC 信封（wb:rpc 失败分支）挂在 Error 上的结构化字段。 */
+interface StructuredRpcFields {
+  code?: string;
+  detail?: unknown;
+  retryable?: boolean;
+  msg_code?: string;
+  msg_params?: Record<string, unknown>;
+}
+
+/** 把已经挂在原错误上的结构化字段原样搬到重建后的 Error 上；没有就不写。 */
+function copyStructuredFields(from: unknown, to: Error & StructuredRpcFields): void {
+  if (!from || typeof from !== "object") return;
+  const carrier = from as {
+    detail?: unknown;
+    retryable?: unknown;
+    msg_code?: unknown;
+    msg_params?: unknown;
+  };
+  if (carrier.detail !== undefined) to.detail = carrier.detail;
+  if (typeof carrier.retryable === "boolean") to.retryable = carrier.retryable;
+  if (typeof carrier.msg_code === "string") to.msg_code = carrier.msg_code;
+  if (carrier.msg_params && typeof carrier.msg_params === "object") {
+    to.msg_params = carrier.msg_params as Record<string, unknown>;
+  }
+}
+
 /**
  * 把 IPC 边界丢掉的结构化错误码从消息串里还原出来（纯函数，可单测）。
  *
@@ -68,10 +94,13 @@ export function rehydrateRpcError(caught: unknown): unknown {
   // 码已经挂到 `code` 上了，文案里就只留后端真正说的那句：先剥 Electron 的壳，
   // 再剥 `[CODE] ` 前缀。剥空了（只有码没有正文）就退回原串，别给用户一个空错误。
   const stripped = message.replace(RPC_INVOKE_WRAPPER, "").replace(RPC_CODE_PREFIX, "").trim();
-  const restored = new Error(stripped || message);
+  const restored = new Error(stripped || message) as Error & StructuredRpcFields;
   if (source && source.name) restored.name = source.name;
   if (source && source.stack) restored.stack = source.stack;
-  (restored as Error & { code?: string }).code = matched[1];
+  restored.code = matched[1];
+  // S3-A：主进程结构化信封带来的字段不许被正则兜底洗掉——重建 Error 只换 message，
+  // detail / retryable / msg_code / msg_params 必须原样跟着走。
+  copyStructuredFields(carrier, restored);
   return restored;
 }
 

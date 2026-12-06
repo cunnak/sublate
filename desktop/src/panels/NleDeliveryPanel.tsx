@@ -254,7 +254,7 @@ export function NleDeliveryPanel({
     void callRawRpc("clip.deliver", params)
       .then((raw) => {
         const record = (raw ?? {}) as Record<string, unknown>;
-        const notes = Array.isArray(record.notes) ? record.notes.map((item) => String(item)).join("；") : "";
+        const notes = Array.isArray(record.notes) ? record.notes.map((item) => String(item)).join(t("common.listSep")) : "";
         setMessage(notes || t("nle.deliver.done"));
         onDelivered?.();
       })
@@ -338,7 +338,7 @@ export function NleDeliveryPanel({
         <div className="wb-nle__compat" data-testid="nle-jianying-compat" data-code={compatCode} data-status={compat.compat_status ?? "unknown"}>
           <Icon icon={AlertTriangle} size={14} />
           <span>
-            <span className="wb-nle__compat-title">{t("nle.compat.title")}：</span>
+            <span className="wb-nle__compat-title">{t("nle.compat.title")}{t("common.colon")}</span>
             {compatText}
           </span>
         </div>
@@ -349,7 +349,7 @@ export function NleDeliveryPanel({
             const enabled = selectedCompat.capabilities?.[key] === true;
             return (
               <li key={key} className="wb-nle__cap" data-capability={key} data-enabled={enabled ? "true" : "false"}>
-                {t(labelKey)}：{t(enabled ? "nle.cap.enabled" : "nle.cap.disabled")}
+                {t(labelKey)}{t("common.colon")}{t(enabled ? "nle.cap.enabled" : "nle.cap.disabled")}
               </li>
             );
           })}
@@ -381,7 +381,7 @@ export function NleDeliveryPanel({
       ) : (
         <p className="wb-nle__note">{t("nle.deliver.pickCandidate")}</p>
       )}
-      {error ? <p className="wb-nle__note">{t("nle.channel.error")}：{error}</p> : null}
+      {error ? <p className="wb-nle__note">{t("nle.channel.error")}{t("common.colon")}{error}</p> : null}
     </div>
   );
 }

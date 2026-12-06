@@ -23,8 +23,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ArrowLeft, ArrowRight, Check, Download, FolderOpen, RefreshCw, Rocket } from "lucide-react";
 
-import { t, type I18nKey } from "../i18n";
+import { t, useLocale, type I18nKey } from "../i18n";
 import { resolveUnknownError } from "../i18n/error-message";
+import { localizeOnboardStep, type JsonPrimitive } from "../i18n/semantics";
+import { setLanguagePreference } from "../system/desktop-prefs";
 import { callRawRpc, hasDesktopBridge } from "../system/rpc";
 import { resolvePickedPaths } from "../system/pick-result";
 import {
@@ -69,6 +71,29 @@ const STATUS_TONE: Record<string, "ok" | "warn" | "danger" | "muted"> = {
   missing: "danger",
   skipped: "muted",
 };
+
+function readStepParams(raw: unknown): Record<string, JsonPrimitive> | null {
+  return raw && typeof raw === "object" ? (raw as Record<string, JsonPrimitive>) : null;
+}
+
+/**
+ * 后端步骤 → 标题 / 详情 / 提示三行文案。
+ * S2 给了 *_code 就走字典（英文界面下不再漏后端中文），没给就回落原文。
+ */
+function stepText(step: Obj | null): { title: string; detail: string; hint: string } {
+  if (!step) return { title: "", detail: "", hint: "" };
+  return localizeOnboardStep({
+    title: pickString(step, ["title"]),
+    title_code: pickString(step, ["title_code"]),
+    title_params: readStepParams(step.title_params),
+    detail: pickString(step, ["detail"]),
+    detail_code: pickString(step, ["detail_code"]),
+    detail_params: readStepParams(step.detail_params),
+    hint: pickString(step, ["hint"]),
+    hint_code: pickString(step, ["hint_code"]),
+    hint_params: readStepParams(step.hint_params),
+  });
+}
 
 const STATUS_KEY: Record<string, I18nKey> = {
   ok: "onboard.status.ok",
@@ -319,14 +344,18 @@ export function OnboardPage(): ReactNode {
 
   const current = STEPS[Math.min(index, STEPS.length - 1)];
   const cudaPercent = Math.max(0, Math.min(100, Math.round(cudaProgress * 100)));
+  /** 顶栏一键切语言：当前中文时显示 English，当前英文时显示简体中文。 */
+  const locale = useLocale();
+  const nextLocale = locale === "zh-CN" ? "en-US" : "zh-CN";
 
   function renderStep1(): ReactNode {
     const step = stepById("ffmpeg");
     const source = pickString(report ?? {}, ["ffmpeg_source"]);
-    const path = source === "missing" ? "" : pickString(step ?? {}, ["detail"]);
+    const text = stepText(step);
+    const path = source === "missing" ? "" : text.detail;
     return (
       <>
-        <p className="onboard__lead">{t("onboard.ffmpeg.hint")}</p>
+        <p className="onboard__lead">{text.hint || t("onboard.ffmpeg.hint")}</p>
         <div className="onboard__fact" data-testid="onboard-ffmpeg-source">
           <span className="onboard__fact-text">{ffmpegSourceText(source)}</span>
           <StatusPill tone={STATUS_TONE[statusOf(step)]}>{t(STATUS_KEY[statusOf(step)])}</StatusPill>
@@ -381,7 +410,8 @@ export function OnboardPage(): ReactNode {
   function renderStep3(): ReactNode {
     const step = stepById("cuda");
     const status = statusOf(step);
-    const detail = pickString(step ?? {}, ["detail"]);
+    const text = stepText(step);
+    const detail = text.detail;
     const hasNvidia = hardware?.has_nvidia === true;
     const cudaReady = hardware?.cuda_ready === true;
     // 没有 NVIDIA 时后端已经把这一步判成 ok：那句话是「用 CPU 也能跑」，
@@ -389,7 +419,7 @@ export function OnboardPage(): ReactNode {
     const headline = !hasNvidia ? t("onboard.cuda.noNvidia") : cudaReady ? t("onboard.cuda.ready") : detail;
     return (
       <>
-        <p className="onboard__lead">{t("onboard.cuda.hint")}</p>
+        <p className="onboard__lead">{text.hint || t("onboard.cuda.hint")}</p>
         <div className="onboard__fact">
           <span className="onboard__fact-text">{headline}</span>
           <StatusPill tone={STATUS_TONE[status]}>{t(STATUS_KEY[status])}</StatusPill>
@@ -493,16 +523,27 @@ export function OnboardPage(): ReactNode {
           <h2 className="onboard__title">{t("onboard.wizard.title")}</h2>
           <span className="onboard__sub">{t("onboard.wizard.hint")}</span>
         </div>
-        <button
-          type="button"
-          className="wb-button wb-button--ghost"
-          onClick={() => void load()}
-          disabled={loading}
-          data-testid="onboard-retry"
-        >
-          <Icon icon={RefreshCw} size={14} />
-          {t("onboard.wizard.retry")}
-        </button>
+        <div className="onboard__actions">
+          <button
+            type="button"
+            className="wb-button wb-button--ghost"
+            onClick={() => setLanguagePreference(nextLocale)}
+            aria-label={t("onboard.lang.aria")}
+            data-testid="onboard-lang-toggle"
+          >
+            {locale === "zh-CN" ? t("settings.language.enUS") : t("settings.language.zhCN")}
+          </button>
+          <button
+            type="button"
+            className="wb-button wb-button--ghost"
+            onClick={() => void load()}
+            disabled={loading}
+            data-testid="onboard-retry"
+          >
+            <Icon icon={RefreshCw} size={14} />
+            {t("onboard.wizard.retry")}
+          </button>
+        </div>
       </div>
 
       {!bridge ? <div className="wb-page__notice">{t("onboard.wizard.runtimeElectron")}</div> : null}
@@ -551,7 +592,7 @@ export function OnboardPage(): ReactNode {
 
         <section className="onboard__body" data-testid="onboard-body" data-step={current.key}>
           <header className="onboard__body-head">
-            <h3 className="onboard__body-title">{t(current.titleKey)}</h3>
+            <h3 className="onboard__body-title">{stepText(stepById(current.stepId)).title || t(current.titleKey)}</h3>
           </header>
           <div className="onboard__body-main">
             {loading && !report ? <LoadingLine /> : renderBody()}

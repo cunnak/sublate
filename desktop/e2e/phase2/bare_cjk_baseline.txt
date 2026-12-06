@@ -3,5 +3,3 @@
 # 规矩：新文件不许进来；某个文件降到 0 必须从这里删掉（扫描器会红）。
 src/Showcase.tsx	48
 src/components/M2AcceptancePanel.tsx	43
-src/panels/NleDeliveryPanel.tsx	4
-src/workspace/ProjectCapsule.tsx	1

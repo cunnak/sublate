@@ -262,6 +262,10 @@ export interface WbJobSnapshot {
   kind?: string;
   target_title?: string;
   batch_total?: number;
+  /** S3-A additive：stage 的语义码（i18n 词条 key）；缺省 = 旧后端，渲染层回落 stage 原文。 */
+  stage_code?: string;
+  /** S3-A additive：stage_code 的占位值。 */
+  stage_params?: Record<string, JsonPrimitive>;
 }
 
 /** download.backends 的单个下载后端探测结果（downloader.*_info()）。 */
@@ -388,6 +392,14 @@ export interface OnboardStep {
   secondary_action: OnboardStepAction | null;
   /** 只有 ffmpeg 那一步有：用的是哪一份。 */
   source?: "configured" | "bundled" | "path" | "missing";
+  /** S3-A additive：标题的语义码（i18n 词条 key）；缺省 = 旧后端，渲染层回落 title 原文。 */
+  title_code?: string;
+  /** S3-A additive：详情文案的语义码。 */
+  detail_code?: string;
+  /** S3-A additive：detail_code 的占位值。 */
+  detail_params?: Record<string, JsonPrimitive>;
+  /** S3-A additive：提示文案的语义码。 */
+  hint_code?: string;
 }
 
 /**
@@ -681,6 +693,8 @@ export interface WbRpcMethodMap {
       /** D17.1：null/缺省跟随 collect.danmaku.enabled；false 显式关闭自动弹幕。 */
       use_danmaku?: boolean | null;
       model?: string;
+      /** S3-A additive：总结输出语言（"zh-CN" | "en-US"）；缺省由后端按配置决定。 */
+      summary_language?: string;
     };
     result: { job: WbJobSnapshot; role: string; model: string; provider: string; segments: number };
   };
@@ -738,6 +752,10 @@ export interface WbRpcMethodMap {
       default: string;
       configured_unrecognized: string;
       configured_hint: string;
+      /** S3-A additive：configured_hint 的语义码（i18n 词条 key）；缺省 = 旧后端。 */
+      configured_hint_code?: string;
+      /** S3-A additive：configured_hint_code 的占位值。 */
+      configured_hint_params?: Record<string, JsonPrimitive>;
       retired: string[];
       retired_labels: Array<{ key: string; display: string }>;
       extra_prompt: boolean;
@@ -1149,6 +1167,20 @@ export interface ShellWindowState {
   nativeTheme: { shouldUseDarkColors: boolean; themeSource: string };
 }
 
+/**
+ * S3-A additive：外部 MCP 客户端接线信息（wb:shell:get-mcp-config-info）。
+ *
+ * 主进程只做只读探测与拼装，不启动任何进程；任何探测失败都降级为空串，不抛。
+ */
+export interface McpConfigInfo {
+  command: string;
+  args: string[];
+  mode: "cmd-shim" | "packaged-sidecar" | "python-module";
+  configPath: string;
+  shimPath: string | null;
+  sidecarExePath: string | null;
+}
+
 export interface ShellBridge {
   platform: "win32" | "darwin" | "linux";
   versions: { electron: string; chrome: string; node: string };
@@ -1192,6 +1224,10 @@ export interface ShellBridge {
    * 入参缺失或不是 File 句柄时返回空串，不抛错。
    */
   getPathForFile?: (file: File) => string;
+  /** S3-A additive：把主进程 i18n 语言同步成渲染层选的那一个（wb:shell:set-locale）。 */
+  setLocale: (locale: "zh-CN" | "en-US") => Promise<void>;
+  /** S3-A additive：外部 MCP 客户端接线信息（wb:shell:get-mcp-config-info）。 */
+  getMcpConfigInfo: () => Promise<McpConfigInfo>;
 }
 
 export interface CleanFeedBridge {

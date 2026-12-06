@@ -505,7 +505,7 @@ export async function runSmoke(context: SmokeContext): Promise<{ exitCode: numbe
       ),
       appShellRendered: Boolean(
         appShell &&
-          appShell.backendText.includes("产品名称") &&
+          (appShell.backendText.includes("产品名称") || appShell.backendText.includes("Product")) &&
           appShell.backendText.includes("VideoWorkbench") &&
           appShell.backendText.includes("0.5.0"),
       ),

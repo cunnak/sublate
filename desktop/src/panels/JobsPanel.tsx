@@ -12,7 +12,8 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 
 import { t, type I18nKey } from "../i18n";
-import { resolveUnknownError } from "../i18n/error-message";
+import { resolveRpcError, resolveUnknownError } from "../i18n/error-message";
+import { localizeJobStage, type JsonPrimitive } from "../i18n/semantics";
 import { truncatePathMiddle } from "../../shared/path-utils";
 import { Icon } from "../components/ui/Icon";
 import { ContextMenu } from "../components/ui/ContextMenu";
@@ -66,11 +67,18 @@ export function toQueueItem(raw: unknown): QueueItem | null {
     }
   }
   const resultPath = pickResultPath(result);
+  const rawStageParams = record.stage_params;
   return {
     id,
     title: pickString(record, ["title", "name"]) || type || id,
     status: pickString(record, ["status", "state"]) || "queued",
     type: type || undefined,
+    stage: pickString(record, ["stage", "step"]) || undefined,
+    stageCode: pickString(record, ["stage_code"]) || undefined,
+    stageParams:
+      rawStageParams && typeof rawStageParams === "object"
+        ? (rawStageParams as Record<string, JsonPrimitive>)
+        : null,
     errorCode: pickString(record, ["error_code", "code"]) || undefined,
     errorMessage: pickString(record, ["error_message", "message"]) || undefined,
     outputPath: pickString(record, ["output_path", "output", "path"]) || resultPath || undefined,
@@ -252,8 +260,13 @@ export function JobsPanel(_props: JobsPanelProps): ReactNode {
                     </span>
                     <span className="wb-queue__text">
                       <span className="wb-queue__title">{item.type && item.title === item.type ? t(jobTypeKey(item.type)) : item.title}</span>
-                      {item.errorMessage ? (
-                        <span className="wb-queue__error">{item.errorMessage}</span>
+                      {item.stage || item.stageCode ? (
+                        <span className="wb-queue__stage wb-muted" data-testid="jobs-stage">
+                          {localizeJobStage(item.stage, item.stageCode, item.stageParams)}
+                        </span>
+                      ) : null}
+                      {item.errorMessage || item.errorCode ? (
+                        <span className="wb-queue__error">{resolveRpcError({ code: item.errorCode, message: item.errorMessage })}</span>
                       ) : item.outputPath ? (
                         <span className="wb-queue__path tnum">{truncatePathMiddle(item.outputPath, 48)}</span>
                       ) : null}

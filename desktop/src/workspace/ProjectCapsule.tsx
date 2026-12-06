@@ -75,7 +75,7 @@ export function ProjectCapsule(): ReactNode {
           ) : null}
           {error ? (
             <div className="wb-project__note wb-project__note--error" data-testid="wb-project-error">
-              {t("topbar.project.error")}：{error}
+              {t("topbar.project.error")}{t("common.colon")}{error}
             </div>
           ) : null}
           {!loading && !offline && !error && projects.length === 0 ? (

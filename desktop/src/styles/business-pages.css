@@ -1077,6 +1077,21 @@
 }
 .settings-choice[data-active="true"] { border-color: var(--ember); background-color: var(--active-wash); color: var(--text); }
 .settings-actions { display: flex; gap: var(--gap-2); }
+/* MCP 接入卡片的 JSON 预览：等宽、只读、可横向滚动，颜色全走语义令牌。 */
+.settings-mcp__code {
+  margin: 0;
+  padding: var(--gap-2);
+  max-width: 720px;
+  overflow-x: auto;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background-color: var(--panel-2);
+  color: var(--text-2);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  line-height: 1.5;
+  white-space: pre;
+}
 .settings-provider {
   display: flex;
   flex-direction: column;
