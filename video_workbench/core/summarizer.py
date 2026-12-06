@@ -26,11 +26,12 @@ import threading
 import time
 import uuid
 from dataclasses import dataclass
-from typing import Any, Callable
+from typing import Any, Callable, Iterable
 
 from bili_scribe.core.collector import Bundle
 from video_workbench.app.errors import WBError
-from video_workbench.core import prompt_source, summary_source
+from video_workbench.config import SUMMARY_LANGUAGES
+from video_workbench.core import prompt_source, summary_source, translator
 
 # 显示名一律**经这个模块属性现取**（下面 `role_label(...)` 的三个调用点都是），不用 import
 # 时绑进来的那个别名：别名在导入时就固定了函数对象，谁改了权威层的 `role_label`（或测试
@@ -243,6 +244,120 @@ def configured_role_issue(role_value: "str | None") -> tuple[str, str]:
     return "", ""
 
 
+# ------------------------------------------------------------------ 输出语言
+
+#: 英文输出协议。接在 system 末尾，**只改语言，不改 schema**。
+#:
+#: 为什么不另写一份英文提示词：方法论本体（反幻觉硬约束、三轮回、长素材预读）是
+#: 逐字节锁定的副本，另起一套英文提示词等于把它分叉成两份，从此每次上游改动都要
+#: 同步两次，而两份里必有一份先漂。所以英文走「同一份提示词 + 一段语言协议」。
+#:
+#: 三件事必须写死：① 键名不许翻译（翻了 JSON 解析全线崩）；② 不许降格成泛泛概括
+#: （否则英文用户拿到的是比中文用户浅的一版）；③ 专有名词保留原文（译名会让人认不出
+#: 说的是谁）。
+ENGLISH_OUTPUT_PROTOCOL = (
+    "OUTPUT LANGUAGE: English.\n"
+    "Write every natural-language value in the JSON you return in fluent, natural English: "
+    "the one-line summary, the markdown body, key points, timeline descriptions, cautions, "
+    "and the short comment. The critique and revision passes must also reason and write in "
+    "English.\n"
+    "Do NOT translate, rename or restructure any JSON key. The schema, the key names, the "
+    "nesting and the value types stay exactly as specified above — only the human-readable "
+    "strings change language.\n"
+    "Keep the methodology of your assigned role at full depth. This is not a request for a "
+    "shorter or shallower summary: the same evidence standards, the same skepticism, the same "
+    "level of detail, just written in English.\n"
+    "Keep proper nouns, product names, paper titles and technical terms in their original "
+    "form; do not invent translated names for them."
+)
+
+
+def _with_output_language(messages: Any, language: str) -> Any:
+    """把语言协议接在 system 消息末尾，返回**新的一份**消息列表。
+
+    三条约束：
+
+    1. 只做浅拷贝：调用方那份列表与里面的 dict 一个字段都不许动。上游把同一份
+       messages 既交给 chat 又自己留着做重试/对账，就地 append 会让第二次请求带两遍
+       协议，也会让「请求里到底有什么」不再可复现。
+    2. 找不到 system 就补一条在最前面：宁可多一条，也不能让英文协议悄悄丢掉。
+    3. 中文路径根本不进这个函数（调用点用 output_language != "zh-CN" 挡住），
+       所以 zh-CN 的请求逐字节不变。
+    """
+    protocol = ENGLISH_OUTPUT_PROTOCOL
+    rows = list(messages or [])
+    for index, row in enumerate(rows):
+        if not isinstance(row, dict) or row.get("role") != "system":
+            continue
+        patched = dict(row)
+        content = patched.get("content")
+        text = content if isinstance(content, str) else str(content or "")
+        patched["content"] = text + "\n\n" + protocol
+        rows[index] = patched
+        return rows
+    rows.insert(0, {"role": "system", "content": protocol})
+    return rows
+
+
+def _ui_language_of(cfg: Any) -> str:
+    """配置里的界面语言，归一到 en-US / zh-CN 两个值。
+
+    cfg 可能是 None，也可能是只带 llm 段的 SimpleNamespace（测试里大量这么造），
+    所以整条取法都用 getattr 兜住，缺哪一层就退到默认。
+    """
+    raw = str(getattr(getattr(cfg, "app", None), "language", "") or "").strip()
+    return "en-US" if raw.lower().startswith("en") else "zh-CN"
+
+
+def resolve_summary_language(
+    requested: str = "",
+    cfg: Any = None,
+    *,
+    transcript_language: str = "",
+    segments: Iterable[dict[str, Any]] | None = None,
+) -> str:
+    """这一版总结该用哪种语言写。只返回 zh-CN 或 en-US。
+
+    优先级：显式入参 > 配置 llm.summary_language > follow_ui。前两个是确定值，
+    后两个是**解析指令**：
+
+    - follow_ui：跟界面语言。英文界面的人不该被喂中文总结。
+    - source：跟素材语言。先看调用方给的字幕语言码，看不出来再按字幕正文粗判
+      （复用翻译层的 detect_source，判错也只影响默认值，用户能改）。仍判不出才
+      回退界面语言。
+
+    显式传了不在白名单里的值就抛 VALIDATION：静默回退会让「我明明选了英文」
+    变成一个查不出原因的谜。
+    """
+    want = str(requested or "").strip()
+    if want and want not in SUMMARY_LANGUAGES:
+        allowed = " / ".join(SUMMARY_LANGUAGES)
+        raise WBError("VALIDATION", f"summary_language 只能是 {allowed}，收到：{want!r}")
+    mode = want or str(getattr(getattr(cfg, "llm", None), "summary_language", "") or "").strip()
+    if mode not in SUMMARY_LANGUAGES:
+        mode = "follow_ui"
+    if mode == "zh-CN":
+        return "zh-CN"
+    if mode == "en-US":
+        return "en-US"
+    if mode == "source":
+        code = str(transcript_language or "").strip().lower()
+        if code.startswith("en"):
+            return "en-US"
+        if code.startswith("zh"):
+            return "zh-CN"
+        if segments is not None:
+            try:
+                source = translator.detect_source(segments)
+            except Exception:  # noqa: BLE001 - 判源语言失败不该让总结起不来
+                source = "other"
+            if source == "en":
+                return "en-US"
+            if source == "zh":
+                return "zh-CN"
+    return _ui_language_of(cfg)
+
+
 #: 进度映射。bili-scribe 的 stage 只有四个，界面上要说得清"现在在干什么"。
 #: 数值是**保守估计**：预读占大头的实测比例见 summarizer 的注释（约 38% 输入）。
 STAGE_TEXT = {
@@ -270,9 +385,20 @@ class SummaryLLM:
       靠 ``note`` 把重试、降级这类"发生过但没失败"的事情送到界面。
     """
 
-    def __init__(self, client: ChatClient, *, model: str = "", cfg: Any = None) -> None:
+    def __init__(
+        self,
+        client: ChatClient,
+        *,
+        model: str = "",
+        cfg: Any = None,
+        output_language: str = "zh-CN",
+    ) -> None:
         self.client = client
         self.model = model or client.model
+        # 这一版总结用哪种语言写。只认 zh-CN / en-US 两个值：解析指令
+        # （follow_ui / source）在 resolve_summary_language 里就该解完，到这里
+        # 还带着指令说明调用方漏了解析，那时按中文走——中文是改动前的唯一行为。
+        self.output_language = "en-US" if str(output_language or "").strip() == "en-US" else "zh-CN"
         self.cfg = _ModelCfg(model=self.model)
         # 配置对象只为对账模式服务（要把请求上限还原成 cfg.llm.max_tokens）；
         # 普通路径不看它，行为与改动前一致。
@@ -310,6 +436,10 @@ class SummaryLLM:
     ) -> str:
         sink = note or (lambda _message: None)
         self.calls += 1
+        # 英文输出：只换这次请求用的那份列表（浅拷贝），调用方手上那份一个字不动。
+        # zh-CN 连这一行都不进，所以中文路径的请求逐字节与改动前一致。
+        if self.output_language != "zh-CN":
+            messages = _with_output_language(messages, self.output_language)
         if _parity_strict():
             # 对账模式：一次调用只发一次请求——不修 JSON、不续写、不拆分、不重问，
             # 也不做「端点不认 response_format 就退回普通请求」那层兜底。
@@ -983,8 +1113,9 @@ def run(
     extra_prompt: "bool | None" = None,
     frameset: Any = None,
     origin: str = "asr",
+    summary_language: str = "",
 ) -> dict[str, Any]:
-    """跑一次总结。返回 ``{summary, usage, model, role, calls, notes, chars}``。
+    """跑一次总结。返回 ``{summary, usage, model, role, calls, notes, chars, output_language}``。
 
     ``origin`` 是素材来源（见 ``core/summary_source.py``），透传给 ``build_bundle``：
     它决定提示词里那句"素材类型／可信度"怎么写。默认 ``"asr"`` 与历史行为一致。
@@ -1001,11 +1132,17 @@ def run(
     副本把它接在最终归约那一次请求上（见 ``core/summary/summarizer.py` 里
     ``as_content_blocks(frameset)`` 那句，以及它上面那段"为什么只接归约"的注释）。
     这里不传就是老行为——一次请求都不带图，parity 的"逐请求一致"照旧成立。
+
+    ``summary_language`` 是这一版总结写哪种语言（见 ``resolve_summary_language``）：空串表示
+    「按配置/界面走」，解析出来的值写在外层返回字典的 ``output_language`` 上。**不写进
+    ``summary`` 里面**——那个 dict 是副本 ``Summary.to_dict()`` 的逐键对账对象（parity 拿它跟
+    bs 比），多一个键就不是同一个形状了。落库时由调用方决定要不要把它记进 content。
     """
     bundle = build_bundle(
         project, segments, danmaku=danmaku, platform_summary=platform_summary, origin=origin
     )
-    llm = SummaryLLM(client, model=model, cfg=cfg)
+    resolved_lang = resolve_summary_language(summary_language, cfg, segments=segments)
+    llm = SummaryLLM(client, model=model, cfg=cfg, output_language=resolved_lang)
     _attach_timeline(llm, project, segments)
     key, notice = resolve_role(role, getattr(cfg.llm, "role", ""))
     if notice:
@@ -1058,6 +1195,9 @@ def run(
         "calls": llm.calls,
         "notes": list(llm.notes),
         "chars": len(bundle.body),
+        # 外层新键：只在**真英文**时出现。中文路径的返回字典逐键与改动前一致，
+        # 这是 parity 与既有调用方都能安稳吃的形状（少一个键 = 老形状）。
+        **({"output_language": resolved_lang} if resolved_lang == "en-US" else {}),
     }
 
 
@@ -1078,6 +1218,7 @@ def refine(
     extra_prompt: "bool | None" = None,
     frameset: Any = None,
     origin: str = "asr",
+    summary_language: str = "",
 ) -> dict[str, Any]:
     """按用户的话改一版。素材**仍然带着**——只给上一版会像传话游戏一样越改越远。
 
@@ -1090,6 +1231,9 @@ def refine(
     信息（PPT、图表上的字）如果不重新给，修订版会悄悄丢掉它们——这条与 bs 的
     ``run_refine`` 里重新调 ``collect_frames`` 同一个理由。采集本身不在这里做
     （要 ffmpeg 与源视频路径，那两样在服务层），这里只负责把它透到副本。
+
+    ``summary_language`` 与 ``run()`` 同义：空串按配置/界面解析，解析结果写在外层
+    ``output_language`` 上，且只在真英文时出现。
     """
     demand = (requirement or "").strip()
     if len(demand) < 4:
@@ -1097,7 +1241,8 @@ def refine(
     if not previous:
         raise WBError("CONFLICT", "还没有上一版总结，先生成一次")
     bundle = build_bundle(project, segments, danmaku=danmaku, origin=origin)
-    llm = SummaryLLM(client, model=model, cfg=cfg)
+    resolved_lang = resolve_summary_language(summary_language, cfg, segments=segments)
+    llm = SummaryLLM(client, model=model, cfg=cfg, output_language=resolved_lang)
     _attach_timeline(llm, project, segments)
     key, notice = resolve_role(
         role, str(previous.get("role") or "") or getattr(cfg.llm, "role", "")
@@ -1158,6 +1303,7 @@ def refine(
         "notes": list(llm.notes),
         "chars": len(bundle.body),
         "requirement": demand,
+        **({"output_language": resolved_lang} if resolved_lang == "en-US" else {}),
     }
 
 
@@ -1180,16 +1326,52 @@ def prepare(
 # ------------------------------------------------------------------ 渲染
 
 
-_TIMELINE_HEAD = "## 时间线"
+#: ``to_markdown`` 的分节字面量，按输出语言取。**中文那一列逐字等于改动前写死的
+#: 那几句**——导出正文是出处，中文路径一个字节都不许动；英文列只在
+#: ``output_language == "en-US"`` 时才会被读到。
+#: 放在一张表里而不是散在各处 if：同一句话只有一个 owner，将来加第三种语言是加一列。
+_MD_LABELS: dict[str, dict[str, str]] = {
+    "zh-CN": {
+        "points": "## 要点",
+        "timeline": "## 时间线",
+        "caution": "## 注意",
+        "short": "## 评论用短版",
+        "role": "角色",
+        "model": "模型",
+        "chunks": "分段",
+        "revise": "本次改动",
+        "retired": "（已停用）",
+        "unknown": "（未知角色）",
+        "join": "　",
+    },
+    "en-US": {
+        "points": "## Key Points",
+        "timeline": "## Timeline",
+        "caution": "## Caveats",
+        "short": "## Short Comment",
+        "role": "Role",
+        "model": "Model",
+        "chunks": "Chunks",
+        "revise": "Revision note",
+        "retired": " (retired)",
+        "unknown": " (unknown role)",
+        "join": " · ",
+    },
+}
 
 
-def to_markdown(summary: dict[str, Any]) -> str:
+def to_markdown(summary: dict[str, Any], *, language: str = "") -> str:
     """↔ ``summary.md`` 落盘用的正文。
 
     为什么不直接存 ``summary_md`` 字段：一份总结里还有要点、时间线、注意事项、
     评论短版，只存中间那一段，别人拿到 md 会以为这就是全部。
+
+    ``language`` 空串时读这份总结自己记的 ``output_language``，再没有就按中文——
+    历史行里没有这个键，它们的导出必须与改动前逐字节一致。
     """
     data = summary or {}
+    lang = str(language or data.get("output_language") or "zh-CN").strip()
+    labels = _MD_LABELS["en-US" if lang == "en-US" else "zh-CN"]
     lines: list[str] = []
     one_line = str(data.get("one_line") or "").strip()
     if one_line:
@@ -1201,12 +1383,12 @@ def to_markdown(summary: dict[str, Any]) -> str:
         lines.append("")
     points = [str(item).strip() for item in (data.get("key_points") or []) if str(item).strip()]
     if points:
-        lines.append("## 要点")
+        lines.append(labels["points"])
         lines.extend(f"- {item}" for item in points)
         lines.append("")
     timeline = data.get("timeline") or []
     if timeline:
-        lines.append(_TIMELINE_HEAD)
+        lines.append(labels["timeline"])
         for item in timeline:
             when = str(item.get("t") or "").strip()
             what = str(item.get("text") or "").strip()
@@ -1215,12 +1397,12 @@ def to_markdown(summary: dict[str, Any]) -> str:
         lines.append("")
     caution = str(data.get("caution") or "").strip()
     if caution:
-        lines.append("## 注意")
+        lines.append(labels["caution"])
         lines.append(caution)
         lines.append("")
     short = str(data.get("comment_short") or "").strip()
     if short:
-        lines.append("## 评论用短版")
+        lines.append(labels["short"])
         lines.append(short)
         lines.append("")
     meta = []
@@ -1233,17 +1415,31 @@ def to_markdown(summary: dict[str, Any]) -> str:
         # 两种口径同时存在是有意的——别为消掉一个「（已停用）」字面量把出处改掉。
         shown = str(data["role"])
         if shown not in ROLE_KEYS:
-            shown += "（已停用）" if shown in RETIRED_ROLES else "（未知角色）"
-        meta.append(f"角色：{shown}")
+            shown += labels["retired"] if shown in RETIRED_ROLES else labels["unknown"]
+        meta.append(
+            f"{labels['role']}：{shown}" if lang == "zh-CN" else f"{labels['role']}: {shown}"
+        )
     if data.get("model"):
-        meta.append(f"模型：{data['model']}")
+        meta.append(
+            f"{labels['model']}：{data['model']}"
+            if lang == "zh-CN"
+            else f"{labels['model']}: {data['model']}"
+        )
     if data.get("chunks"):
-        meta.append(f"分段：{data['chunks']}")
+        meta.append(
+            f"{labels['chunks']}：{data['chunks']}"
+            if lang == "zh-CN"
+            else f"{labels['chunks']}: {data['chunks']}"
+        )
     if data.get("revise_note"):
-        meta.append(f"本次改动：{data['revise_note']}")
+        meta.append(
+            f"{labels['revise']}：{data['revise_note']}"
+            if lang == "zh-CN"
+            else f"{labels['revise']}: {data['revise_note']}"
+        )
     if meta:
         lines.append("---")
-        lines.append("　".join(meta))
+        lines.append(labels["join"].join(meta))
         lines.append("")
     return "\n".join(lines).strip() + "\n"
 

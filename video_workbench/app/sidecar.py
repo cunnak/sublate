@@ -538,6 +538,15 @@ def _error_payload(error: Mapping[str, Any]) -> dict[str, Any]:
     }
     if "retryable" in error:
         payload["retryable"] = bool(error["retryable"])
+    # 语义码是**追加**字段，与 WBError.to_payload() 同一套键名、同一套省略规则：
+    # 两个键各自独立判断，只有存在且非空才挂上去。都不给时这里仍然只返回
+    # code / message / detail（+ 有 retryable 时那一键）——那是既有用例逐字比过的形状。
+    msg_code = error.get("msg_code")
+    if isinstance(msg_code, str) and msg_code:
+        payload["msg_code"] = msg_code
+    msg_params = error.get("msg_params")
+    if isinstance(msg_params, Mapping) and msg_params:
+        payload["msg_params"] = dict(msg_params)
     return payload
 
 

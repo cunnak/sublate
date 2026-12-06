@@ -1222,19 +1222,37 @@ def test_summarize_video_extra_prompt_bool_and_serve_stdin_none(
     )
     assert bad["error"]["code"] == -32602
 
-    monkeypatch.setattr(
-        wire.server,
-        "rpc",
-        lambda method, params=None: {
+    seen: list[tuple[str, dict]] = []
+
+    def fake_rpc(method: str, params: dict | None = None):
+        seen.append((method, dict(params or {})))
+        return {
             "job": {"id": "job_sum_1", "status": "queued"},
             "role": "wengao",
             "model": "stub",
             "provider": "openai",
             "segments": 3,
-        },
+        }
+
+    monkeypatch.setattr(wire.server, "rpc", fake_rpc)
+    # 真转发：extra_prompt=False 与 summary_language="en-US" 必须原样出现在 summary.start
+    # 的入参里。reserved 那层回声已经撤掉，谁把它加回来这条会红（因为不再有那个键）。
+    body = wire.payload(
+        "summarize_video",
+        {"project_id": "pj_1", "extra_prompt": False, "summary_language": "en-US"},
     )
-    body = wire.payload("summarize_video", {"project_id": "pj_1", "extra_prompt": False})
-    assert body["reserved"] == {"extra_prompt": False}
+    assert "reserved" not in body
+    start = [p for m, p in seen if m == "summary.start"]
+    assert len(start) == 1
+    assert start[0]["extra_prompt"] is False
+    assert start[0]["summary_language"] == "en-US"
+
+    # 没传就不带键：summary.start 那边看到的是"没传"，不是 None 被折成 False。
+    seen.clear()
+    wire.payload("summarize_video", {"project_id": "pj_1"})
+    bare = [p for m, p in seen if m == "summary.start"][0]
+    assert "extra_prompt" not in bare
+    assert "summary_language" not in bare
 
     monkeypatch.setattr(sys, "stdin", None)
     assert mcp.serve(config_path=str(cfg_path), stdin=None, stdout=io.StringIO()) == 0

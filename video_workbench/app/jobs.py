@@ -18,6 +18,7 @@ from __future__ import annotations
 import contextlib
 import logging
 import os
+import re
 import shutil
 import threading
 import traceback
@@ -49,6 +50,198 @@ PIPELINE_JOB_TYPE = "pipeline.run"
 #: = 零 schema 迁移、零事件订阅（``job.finished`` 那条不算：后台跑完时页面可能没开着）。
 ERROR_DETAIL_JOINER = " —— "
 ERROR_MESSAGE_MAX_CHARS = 600
+
+#: 进度阶段文案 → 语义码。**这是这件事唯一的出处**。
+#:
+#: 为什么要这张表：stage 那一列存的是**中文成品句**（「第 3/6 段 42%」「下载中 12%」），
+#: 前端拿到只能原样显示，切不了语言。语义码是**追加**字段：stage 一个字都不改
+#: （既有界面与既有用例按原文比过它），前端认码就本地化、不认就继续显示原文。
+#:
+#: 三条口径：
+#: 1. 表里放的是**阶段名的字面量**，不是正则；带数字的那些（下载中 12%）在
+#:    _stage_code 里按前缀 + 后缀拆参数，拆不出来就整串当 job.stage.detail 的
+#:    detail 参数带走 —— 宁可让前端拿到原文，也不许在这里编一个错的码。
+#: 2. 命中顺序按**从具体到一般**：先整串精确命中，再试带数字的几种形状，最后才是
+#:    「阶段名 · 附加原文」。顺序错了不会报错，只会让前端少一段信息，所以顺序本身
+#:    是契约：第 3/6 段 42% 若先撞上比例式，就会丢掉百分比。
+#: 3. 认不出来就返回 ("", {}) —— 空码表示「这条没有语义码」，前端走原文兜底。
+#:    不许回落成某个通用码，那会让「码存在」这件事失去意义。
+_STAGE_CODES: dict[str, str] = {
+    # -- 下载 --------------------------------------------------------------
+    "准备目录": "job.stage.prepare_dir",
+    "写入元信息": "job.stage.write_meta",
+    "下载中": "job.stage.downloading",
+    "完成": "job.stage.done",
+    # -- 批量下载 ----------------------------------------------------------
+    "排队": "job.stage.queued",
+    # -- 转录 --------------------------------------------------------------
+    "准备音频": "job.stage.prepare_audio",
+    "检查缓存": "job.stage.check_cache",
+    "命中缓存": "job.stage.cache_hit",
+    "加载模型": "job.stage.load_model",
+    "转录中": "job.stage.transcribing",
+    "写入字幕": "job.stage.write_subtitle",
+    # -- 模型 / CUDA -------------------------------------------------------
+    "模型就绪": "job.stage.model_ready",
+    "下载 CUDA 运行库": "job.stage.cuda_downloading",
+    "CUDA 运行库就绪": "job.stage.cuda_ready",
+    # -- 字幕优化 / 翻译 ----------------------------------------------------
+    "断句中": "job.stage.split_sentences",
+    "优化中": "job.stage.optimizing",
+    "翻译中": "job.stage.translating",
+    # -- 导出 / 烧录 -------------------------------------------------------
+    "准备导出": "job.stage.prepare_export",
+    "开始导出": "job.stage.export_start",
+    "导出": "job.stage.exporting",
+    "烧录字幕": "job.stage.burn_subtitle",
+    "校验产物": "job.stage.verify_artifact",
+    # -- 代理 --------------------------------------------------------------
+    "校验代理": "job.stage.verify_proxy",
+    "代理就绪": "job.stage.proxy_ready",
+    # -- 总结 --------------------------------------------------------------
+    "准备素材": "job.stage.prepare_material",
+    "分段预读": "job.stage.preread",
+    "生成总结": "job.stage.generate",
+    "自我批判": "job.stage.critique",
+    "按批判修订": "job.stage.revise",
+    "整理总览": "job.stage.overview",
+    "抽画面帧": "job.stage.grab_frames",
+    # -- 合并 / 拼接 -------------------------------------------------------
+    "准备精确重编码": "job.stage.prepare_reencode",
+    "拼接中": "job.stage.concatenating",
+    "快速拼接失败，已切精确重编码": "job.stage.concat_fallback",
+    "重编码中": "job.stage.reencoding",
+    "校验成片": "job.stage.verify_output",
+    # -- 自动化父卡 --------------------------------------------------------
+    "待确认合并 · 点击展开处理": "job.stage.waiting_merge",
+    # -- 演示任务 ----------------------------------------------------------
+    "演示任务": "job.stage.demo",
+}
+
+#: 带「X/Y」计数的阶段前缀 → 码。参数名固定 done / total。
+_STAGE_RATIO_CODES: dict[str, str] = {
+    "排队": "job.stage.queued",
+    "下载中": "job.stage.downloading",
+    "完成": "job.stage.done",
+    "断句中": "job.stage.split_sentences",
+    "优化中": "job.stage.optimizing",
+    "翻译中": "job.stage.translating",
+}
+
+#: 带百分比的阶段前缀 → 码。参数名固定 percent。
+_STAGE_PERCENT_CODES: dict[str, str] = {
+    "下载中": "job.stage.downloading",
+    "演示任务": "job.stage.demo",
+}
+
+#: 「第 i/n 段 p%」（精确重编码的片段进度）。
+_STAGE_SEGMENT_CODE = "job.stage.segment"
+#: 「第 i/n 步 · label p%」（自动化父卡收起态摘要）。
+_STAGE_STEP_CODE = "job.stage.step"
+#: 「已取消（已完成 a/b 步）」。
+_STAGE_CANCELED_CODE = "job.stage.canceled"
+#: 「读 N 集总结」。
+_STAGE_READ_ITEMS_CODE = "job.stage.read_items"
+
+#: 比例 / 百分比 / 分段那几条的匹配式。写成模块级常量而不是每次现编译：
+#: _report 在长任务上每秒被调几十次，逐次 re.compile 是白扔 CPU。
+_RE_RATIO = re.compile(r"^(?P<head>[^ ]+) (?P<done>\d+)/(?P<total>\d+)$")
+_RE_PERCENT = re.compile(r"^(?P<head>[^ ]+) (?P<percent>\d+(?:\.\d+)?)%$")
+_RE_SEGMENT = re.compile(r"^第 (?P<index>\d+)/(?P<total>\d+) 段 (?P<percent>\d+)%$")
+_RE_STEP = re.compile(r"^第 (?P<index>\d+)/(?P<total>\d+) 步 · (?P<label>.*) (?P<percent>\d+)%$")
+_RE_CANCELED = re.compile(r"^已取消（已完成 (?P<done>\d+)/(?P<total>\d+) 步）$")
+_RE_READ_ITEMS = re.compile(r"^读 (?P<count>\d+) 集总结$")
+#: 「阶段名 · 附加原文」的分隔符。
+_STAGE_DETAIL_SEP = " · "
+
+
+def _stage_code(stage: str) -> tuple[str, dict[str, Any]]:
+    """把一条阶段文案翻成 (码, 参数)。认不出来返回 ("", {})。
+
+    拆解顺序是**从具体到一般**：先试整串精确命中，再试带数字的几种形状
+    （分段 / 步 / 取消 / 读集 / 比例 / 百分比），最后试「阶段名 · 附加原文」，
+    全落空就是空码。
+    """
+    exact = _STAGE_CODES.get(stage)
+    if exact is not None:
+        return exact, {}
+
+    matched = _RE_SEGMENT.match(stage)
+    if matched is not None:
+        return _STAGE_SEGMENT_CODE, {
+            "index": int(matched.group("index")),
+            "total": int(matched.group("total")),
+            "percent": int(matched.group("percent")),
+        }
+
+    matched = _RE_STEP.match(stage)
+    if matched is not None:
+        return _STAGE_STEP_CODE, {
+            "index": int(matched.group("index")),
+            "total": int(matched.group("total")),
+            "label": matched.group("label"),
+            "percent": int(matched.group("percent")),
+        }
+
+    matched = _RE_CANCELED.match(stage)
+    if matched is not None:
+        return _STAGE_CANCELED_CODE, {
+            "done": int(matched.group("done")),
+            "total": int(matched.group("total")),
+        }
+
+    matched = _RE_READ_ITEMS.match(stage)
+    if matched is not None:
+        return _STAGE_READ_ITEMS_CODE, {"count": int(matched.group("count"))}
+
+    matched = _RE_RATIO.match(stage)
+    if matched is not None:
+        code = _STAGE_RATIO_CODES.get(matched.group("head"))
+        if code is not None:
+            return code, {
+                "done": int(matched.group("done")),
+                "total": int(matched.group("total")),
+            }
+
+    matched = _RE_PERCENT.match(stage)
+    if matched is not None:
+        code = _STAGE_PERCENT_CODES.get(matched.group("head"))
+        if code is not None:
+            raw_pct = matched.group("percent")
+            pct: int | float = float(raw_pct) if "." in raw_pct else int(raw_pct)
+            return code, {"percent": pct}
+
+    # 「阶段名 · 附加原文」。保留前半段自己的语义码（head_code），再把附加预览放进
+    # detail 参数：这样前端既能把前半段（如 job.stage.transcribing）本地化，又能附带
+    # 原文预览，不会把阶段名本身丢掉。
+    if _STAGE_DETAIL_SEP in stage:
+        head, _, detail = stage.partition(_STAGE_DETAIL_SEP)
+        head_code, head_params = _stage_code(head)
+        if head_code:
+            params = dict(head_params)
+            params["detail"] = detail
+            return head_code, params
+
+    return "", {}
+
+
+def stage_semantics(stage: str | None) -> tuple[str, dict[str, Any]]:
+    """阶段文案 → (语义码, 参数)。**纯函数**：不读库、不看配置、不抛异常。
+
+    这是 S2-B 的唯一入口：JobContext.progress / JobManager._report 在调用方没显式
+    给码时走它，infra.repo 装饰 job.get / job.list 时也走它。三处共用一个纯函数，
+    才不会出现「事件里的码和库里的码不一样」这种查不出来的病。
+
+    stage 为空（None 或空串）→ ("", {})：没有阶段就没有语义码，这不是错误，
+    是「这一拍只更新了百分比」。
+    """
+    if not stage:
+        return "", {}
+    try:
+        return _stage_code(str(stage))
+    except (TypeError, ValueError):  # pragma: no cover - 纯函数不该抛，兜住脏输入
+        return "", {}
+
 
 #: 失败/取消收尾那一刻要不要往日志文件补一行「为什么」。
 #:
@@ -121,7 +314,11 @@ def exit_conflict_error() -> WBError:
     失败的调用标成「可重试」并真的去重试。退出竞态对用户是同一件事，所以
     ``submit()`` 与四个只读/管理入口共用这个码这句话。
     """
-    return WBError("CONFLICT", "程序正在退出，不再接受新任务")
+    return WBError(
+        "CONFLICT",
+        "程序正在退出，不再接受新任务",
+        msg_code="err.APP_SHUTTING_DOWN",
+    )
 
 
 class JobContext:
@@ -153,9 +350,25 @@ class JobContext:
         stage: str | None = None,
         speed: str | None = None,
         eta: str | None = None,
+        *,
+        stage_code: str | None = None,
+        stage_params: dict[str, Any] | None = None,
     ) -> None:
-        """``value`` 是 0–1 的比例。传 None 表示"只更新阶段文案"。"""
-        self._manager._report(self.job_id, value, stage, speed, eta)
+        """``value`` 是 0–1 的比例。传 None 表示"只更新阶段文案"。
+
+        ``stage_code`` / ``stage_params`` 是**追加**入参：不给就由
+        :func:`stage_semantics` 从 ``stage`` 现推，给就照用（handler 手里有比文案
+        更准的信息时走这条）。两种情况下 ``stage`` 原文都一个字不改。
+        """
+        self._manager._report(
+            self.job_id,
+            value,
+            stage,
+            speed,
+            eta,
+            stage_code=stage_code,
+            stage_params=stage_params,
+        )
 
     def log(self, line: str) -> None:
         self._manager._log(self.job_id, line)
@@ -590,8 +803,23 @@ class JobManager:
         stage: str | None,
         speed: str | None = None,
         eta: str | None = None,
+        *,
+        stage_code: str | None = None,
+        stage_params: dict[str, Any] | None = None,
     ) -> None:
         progress = None if value is None else max(0.0, min(1.0, float(value)))
+        # 语义码与阶段原文是两件事：原文照旧落 stage 那一列（界面按它显示），
+        # 码只**跟着事件走**，不写库 —— 库里的阶段列是既有契约，加一列要迁移，
+        # 而 job.get / job.list 那两条读路径由 repo 装饰时现推同一个纯函数，
+        # 两边算出来的码因此永远一致（这是"不写库"仍然正确的前提）。
+        code = stage_code
+        params = stage_params
+        if code is None and stage is not None:
+            code, derived = stage_semantics(stage)
+            if params is None:
+                params = derived
+        code = code or ""
+        params = dict(params) if params else {}
         fields: dict[str, Any] = {}
         if progress is not None:
             fields["progress"] = progress
@@ -613,6 +841,8 @@ class JobManager:
                 "progress": progress,
                 "speed": speed,
                 "eta": eta,
+                "stage_code": code,
+                "stage_params": params,
             },
             key=job_id,
         )

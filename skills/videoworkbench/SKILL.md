@@ -107,10 +107,14 @@ description: 通过 VideoWorkbench 的 MCP stdio 服务把一条视频跑完整�
   （会把帧图嵌进笔记，慢且费磁盘；只要文字就先显式关掉）。
 - **`export_nle` 的 `out_dir` / `with_subtitle` 是预留位**：接受、回显在
   `not_forwarded` 里，但这一版不转发。别以为设了就会生效。
-- **`summarize_video` 的 `extra_prompt` / `summary_language` 收下并回声在 `reserved`**，
-  后端当前不消费。注意 `extra_prompt` 是**布尔开关**（对应 `config.llm.extra_prompt`，
-  即"大概率管用"那套模板），不是自由文本：传字符串是参数错（`-32602`）。
-  显式传 `false` 也会回声（`reserved["extra_prompt"] is False`），别把"关掉"读成"没传"。
+- **`summarize_video` 的 `extra_prompt` / `summary_language` 真实生效**，不再只是回声。
+  `extra_prompt` 是**布尔开关**（对应 `config.llm.extra_prompt`，即"大概率管用"那套模板），
+  不是自由文本：传字符串是参数错（`-32602`）。显式传 `false` 是**明确的关掉**，会覆盖配置里
+  开着的那一项——别把"关掉"读成"没传"，不传才是跟配置走。
+  `summary_language` 取 `follow_ui` / `source` / `zh-CN` / `en-US`（空串＝跟配置），非法值
+  由 `summary.start` 抛 `VALIDATION`。**选定的语言会记在这一版总结上**，之后
+  `export_markdown_note` 导出的标题、小标题、时间轴、页脚都跟着它走；历史中文总结没有这个
+  记录，仍然按中文导出。
 - **`get_project` 与 `export_markdown_note` 不会把总结正文灌给你**：
   前者只给版本数与用量，后者落成文件。要看正文就读导出的文件。
 

@@ -36,6 +36,7 @@ import time
 from typing import Any, Callable
 
 from . import __version__
+from .config import SUMMARY_LANGUAGES
 
 #: MCP 服务名（客户端会把它显示在工具面板上）。
 SERVER_NAME = "videoworkbench-mcp"
@@ -608,15 +609,22 @@ def tool_transcribe_video(server: "_McpServer", args: dict[str, Any]) -> dict[st
 def tool_summarize_video(server: "_McpServer", args: dict[str, Any]) -> dict[str, Any]:
     """起总结任务。
 
-    extra_prompt / summary_language 现在不转发：summary.start 没有这两个形参，
-    硬塞会变成 VALIDATION。它们是给 S2 预留的口子，这一版原样回声在 reserved 里，
-    让调用方知道"收到了、还没接线"，而不是假装生效。
+    extra_prompt 与 summary_language 都真实转发：前者是 config.llm.extra_prompt 那个
+    布尔开关，False 是**明确的选择**，不能因为"假值"就当没传；后者非空时必须落在
+    SUMMARY_LANGUAGES 里，非法值由 summary.start 抛 VALIDATION（不在这里另判一遍，
+    免得两处白名单各自漂移）。
     """
     params: dict[str, Any] = {"project_id": str(args["project_id"])}
     for key in ("role", "model", "use_danmaku"):
         value = args.get(key)
         if value is not None:
             params[key] = value
+    # 这两个不能走上面那个 `is not None` 循环的反面：extra_prompt=False 必须原样送进去。
+    if args.get("extra_prompt") is not None:
+        params["extra_prompt"] = bool(args["extra_prompt"])
+    language = str(args.get("summary_language") or "").strip()
+    if language:
+        params["summary_language"] = language
     data = server.rpc("summary.start", params)
     job = data.get("job") or {}
     job_id = str(job.get("id") or "")
@@ -629,15 +637,6 @@ def tool_summarize_video(server: "_McpServer", args: dict[str, Any]) -> dict[str
         "segments": data.get("segments", 0),
         "next_action": job_next_action([job_id] if job_id else []),
     }
-    # extra_prompt 是布尔开关（config.llm.extra_prompt），False 是明确的选择；
-    # 用 args.get(k) 判断会把 False 当成"没传"，回执里就丢了用户显式关掉这件事。
-    reserved = {
-        k: args[k]
-        for k in ("extra_prompt", "summary_language")
-        if k in args and args[k] is not None
-    }
-    if reserved:
-        payload["reserved"] = reserved
     return payload
 
 
@@ -899,8 +898,9 @@ TOOLS: dict[str, dict[str, Any]] = {
     "summarize_video": {
         "description": (
             "Start the LLM summary for one transcribed project. Returns a job id. "
-            "extra_prompt and summary_language are accepted and echoed back under "
-            "'reserved', but the current backend does not consume them yet."
+            "extra_prompt overrides config.llm.extra_prompt for this request; "
+            "summary_language picks the output language (follow_ui / source / zh-CN / "
+            "en-US) and is remembered on the summary so later exports follow it."
         ),
         "inputSchema": _obj(
             {
@@ -910,7 +910,10 @@ TOOLS: dict[str, dict[str, Any]] = {
                 "use_danmaku": _bool("Feed danmaku into the prompt."),
                 # 这是 config.llm.extra_prompt 那个开关（大概率管用模板），不是自由文本。
                 "extra_prompt": _bool("Toggle the 大概率管用 extra-prompt template."),
-                "summary_language": _str("Reserved for S2: target summary language."),
+                # 空串也放进 enum：它等价于"没传"，客户端显式传空不该被判非法。
+                "summary_language": _enum(
+                    "Output language for this summary.", ("", *SUMMARY_LANGUAGES)
+                ),
                 "wait_seconds": _num(
                     "Poll the created job inline for up to this many seconds (0-120).",
                     0,

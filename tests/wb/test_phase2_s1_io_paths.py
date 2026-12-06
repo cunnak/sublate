@@ -197,6 +197,9 @@ def test_report_carries_the_ffmpeg_source_without_touching_old_keys(
     step = {s["id"]: s for s in report["steps"]}["ffmpeg"]
 
     assert step["source"] == "bundled"
+    # S2-B 追加了四个语义码键（title_code / detail_code / detail_params / hint_code）。
+    # 这里是**逐键相等**而不是"包含"：键集是这条用例真正守的东西——多一个键就要
+    # 有人来这里显式承认一次，少一个键也当场红。
     assert set(step) == {
         "id",
         "title",
@@ -206,6 +209,10 @@ def test_report_carries_the_ffmpeg_source_without_touching_old_keys(
         "action",
         "secondary_action",
         "source",
+        "title_code",
+        "detail_code",
+        "detail_params",
+        "hint_code",
     }
 
 

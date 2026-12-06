@@ -174,11 +174,34 @@ def _job_batch_total(row: dict[str, Any]) -> int:
     return len(items) if isinstance(items, list) else 0
 
 
+def _stage_semantics(stage: Any) -> tuple[str, dict[str, Any]]:
+    """阶段文案 → (语义码, 参数)。**延迟导入**，见下。
+
+    ``app/jobs.py`` 在模块级 ``from video_workbench.infra.repo import ...``，所以这里
+    不能在模块级反向 import 它（那是真环，``import video_workbench.app.jobs`` 会直接
+    ImportError）。而 ``stage_semantics`` 是纯函数、无状态，运行时取一次引用即可；
+    ``sys.modules`` 命中后这一步只是一次字典查找。
+
+    **不许在这里另写一份表**：码的唯一 owner 是 ``app.jobs.stage_semantics``，
+    抄第二份就会让「事件里的码」与「库里的码」某天悄悄分叉。
+    """
+    from video_workbench.app.jobs import stage_semantics
+
+    return stage_semantics(stage if isinstance(stage, str) else None)
+
+
 def _decorate_job(row: dict[str, Any], project_titles: dict[str, str]) -> dict[str, Any]:
     """给一条任务行补上给人看的字段。**不写库、不改 schema**。
 
     装饰只活在内存里的返回值上：库里 wb_job 一列都不加，取不到就整个键不出现。
     这样"任务列表能不能显示片名"永远由这一处决定，不依赖历史数据有没有回填。
+
+    ``stage_code`` / ``stage_params`` 也走这条路（S2-B）：阶段原文那一列是中文成品句，
+    前端要本地化就得有语义码；码由 :func:`video_workbench.app.jobs.stage_semantics`
+    从同一列的原文现推，**不落库**——所以事件里的码和这里的码必然一致，
+    也不会为了加一个派生字段去动 ``SCHEMA_VERSION``。
+    空码（认不出来的阶段、或本来就没有阶段）**不挂键**，与 ``target_title`` 同一口径：
+    挂空值会让「把这段装饰删掉」这件事在测试里永远验不红。
     """
     title = _job_target_title(row, project_titles)
     if title:
@@ -186,6 +209,10 @@ def _decorate_job(row: dict[str, Any], project_titles: dict[str, str]) -> dict[s
     total = _job_batch_total(row)
     if total:
         row["batch_total"] = total
+    code, params = _stage_semantics(row.get("stage"))
+    if code:
+        row["stage_code"] = code
+        row["stage_params"] = params
     return row
 
 
