@@ -315,6 +315,71 @@ def software_decode(ffmpeg_exe: Path, target: Path) -> subprocess.CompletedProce
     )
 
 
+# ================================================================ 防漂移纯函数
+# 下面两条判据抽成模块级纯函数（只吃 Path，不读全局 REPO/UNPACKED）的唯一理由：
+# tests/wb/test_sidecar_entry.py 要在 tmp_path 里直接调它们验绿验红。
+# 调用点仍在 deep_gates，两处不复制第二份实现。
+
+# 随包三份合规文档：改完根源件忘了重打 electron-builder 时，包里留的是上一版。
+COMPLIANCE_DOCS = ("THIRD_PARTY_NOTICES.md", "LICENSE", "SECURITY.md")
+
+
+def check_sidecar_cv2(sidecar_dir: Path) -> tuple[bool, str]:
+    """随包 sidecar 的 cv2 在位锁：`_internal/cv2` 在，且至少有一个 `.pyd`。
+
+    防的是 `video_workbench_sidecar.spec` 静默跳过缺失的 opencv-python-headless：
+    那时 sidecar 照样能起、`--check` 照样绿，只有竖屏人脸追踪在用户机器上崩。
+    干净 CI runner 上 `pip install -r requirements-wb.txt` 少装那一条就是这个形状。
+    """
+    cv2_dir = sidecar_dir / "_internal" / "cv2"
+    if not cv2_dir.is_dir():
+        return False, f"缺目录 {cv2_dir}"
+    pyds = sorted(p.name for p in cv2_dir.glob("*.pyd"))
+    if not pyds:
+        return False, f"{cv2_dir} 里没有 .pyd（目录是空壳，人脸追踪必崩）"
+    return True, f"{len(pyds)} 个 .pyd：{pyds[0]}"
+
+
+def check_compliance_docs_sync(repo_root: Path, resources_dir: Path) -> list[tuple[str, bool, str]]:
+    """随包三份合规文档必须与仓库根源件**原始字节**逐字一致。
+
+    为什么比 sha256 而不是比文本：`read_text()` 会把 CRLF 折成 LF，于是
+    ①只换了行尾的文件被算成「相同」（真漂移被洗绿），②内容一致但行尾不同的文件
+    被算成「不同」（假红）。两种都是假读数，所以这里一律 `open(p, "rb").read()`。
+
+    防的漂移形状：改完根 `THIRD_PARTY_NOTICES.md` 忘了重打，包里还是上一版；
+    用户装到机器上看到的第三方声明就不是 MIT 合规要求的那一份。
+    """
+    rows: list[tuple[str, bool, str]] = []
+    for name in COMPLIANCE_DOCS:
+        src = repo_root / name
+        dst = resources_dir / name
+        if not src.is_file():
+            rows.append((name, False, f"仓库根缺 {src}"))
+            continue
+        if not dst.is_file():
+            rows.append((name, False, f"随包缺 {dst}"))
+            continue
+        with src.open("rb") as fh:
+            src_bytes = fh.read()
+        with dst.open("rb") as fh:
+            dst_bytes = fh.read()
+        src_sha = hashlib.sha256(src_bytes).hexdigest()
+        dst_sha = hashlib.sha256(dst_bytes).hexdigest()
+        if src_sha != dst_sha:
+            rows.append(
+                (
+                    name,
+                    False,
+                    f"字节不一致：根 {len(src_bytes)} B / 包 {len(dst_bytes)} B"
+                    f"（sha {src_sha[:12]} vs {dst_sha[:12]}）—— 改了根源件没重打",
+                )
+            )
+            continue
+        rows.append((name, True, f"{len(src_bytes)} B 一致（sha {src_sha[:12]}）"))
+    return rows
+
+
 def deep_gates(check, resources: Path, artifacts: dict) -> None:
     """零 GPL / 瘦身 / 合规的深判据。
 
@@ -382,6 +447,23 @@ def deep_gates(check, resources: Path, artifacts: dict) -> None:
         not present,
         str(present),
     )
+
+    # (d2) 随包 sidecar 必须真的带着 cv2 的原生模块。判的是随包那一份，
+    #      不是构建中间目录 desktop/sidecar/：CI 从干净 runner 起跑时，
+    #      中间目录可能压根没被创建过（不存在 ≠ 通过）。
+    cv2_ok, cv2_note = check_sidecar_cv2(resources / "sidecar")
+    check("随包 resources/sidecar/_internal/cv2 含 .pyd", cv2_ok, cv2_note)
+    artifacts["sidecar_cv2"] = {"ok": cv2_ok, "note": cv2_note}
+
+    # (d3) 三份合规文档必须与仓库根源件原始字节一致。改了根 THIRD_PARTY_NOTICES.md
+    #      却忘了重打 electron-builder，包里就还是上一版 —— 用户装到机器上看到的
+    #      第三方声明不是当前那一份。这条在「未重打」时**天然红**，是设计。
+    doc_rows = check_compliance_docs_sync(REPO, resources)
+    for name, ok, note in doc_rows:
+        check(f"随包 resources/{name} 与仓库根逐字节一致", ok, note)
+    artifacts["compliance_docs"] = [
+        {"name": name, "ok": ok, "note": note} for name, ok, note in doc_rows
+    ]
 
     # (e) 随包 ffmpeg 必须是 LGPL 构建（三条真命令；判据在 gpl_scan.probe_lgpl_ffmpeg）。
     bundled_ffmpeg = resources / "ffmpeg" / "bin" / "ffmpeg.exe"

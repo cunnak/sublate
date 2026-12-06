@@ -133,7 +133,7 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -r third_party/bili-scribe/requirements.txt
           python -m pip install -r requirements-wb.txt
-          python -c "import PyInstaller, faster_whisper, yt_dlp; print('pyinstaller', PyInstaller.__version__)"
+          python -c "import PyInstaller, faster_whisper, yt_dlp, cv2; print('pyinstaller', PyInstaller.__version__, 'cv2', cv2.__version__)"
 
       - name: 建立 bili_scribe 目录联接
         run: |
@@ -277,6 +277,19 @@ jobs:
           $banned = @(Get-ChildItem $sc -Recurse -File | Where-Object { $_.Name -match '^(av|webview|pythonnet)(\.|$)' -or $_.FullName -match 'av\.libs|_internal[\\/]av[\\/]' })
           if ($banned.Count -gt 0) { Write-Host "::error::sidecar 里混进了 av/webview/pythonnet：$($banned[0].FullName)"; exit 1 }
           Write-Host '[ok] sidecar 零 av / 零 webview / 零 pythonnet'
+          # cv2 在位锁：opencv-python-headless 必须真被 spec 收进 sidecar 的 _internal/cv2（含 .pyd）。
+          # 干净 runner 上 pip 装不上或被 spec 跳过时这条会红；缺了它 sidecar 起不来人脸追踪。
+          $cv2dir = Join-Path $sc '_internal/cv2'
+          if (-not (Test-Path $cv2dir)) {
+            Write-Host "::error::sidecar 缺 $cv2dir —— opencv-python-headless 没被 video_workbench_sidecar.spec 收进包"
+            exit 1
+          }
+          $cv2pyd = @(Get-ChildItem $cv2dir -Filter '*.pyd' -File)
+          if ($cv2pyd.Count -lt 1) {
+            Write-Host "::error::$cv2dir 里没有 .pyd（实测 $($cv2pyd.Count) 个）—— cv2 是空壳目录，人脸追踪必崩"
+            exit 1
+          }
+          Write-Host "[ok] sidecar 含 cv2 原生模块 $($cv2pyd.Count) 个：$($cv2pyd[0].Name)"
 
       - name: 收集产物清单
         run: |

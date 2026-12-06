@@ -216,6 +216,9 @@ WB 没有 HTTP 服务模式：`run.py` 是 **bili-scribe** 的 uvicorn + webbrow
 4. **协议与字体合规**：全仓保持 MIT 协议，严禁引入 GPLv3/AGPL 依赖与禁分发字体；`MiSans` 不可改字形或单独拆包分发，且须保留 `THIRD_PARTY_NOTICES.md` 与「关于」页小米字体声明。
 5. **双轨回退基线**：`M0–M5` 期间不得破坏 `video_workbench/desktop.py` 默认 `pywebview` 入口、`video_workbench/web/` 与 `scripts/accept_frozen_package.py`；每个阶段必须独立可构建、可测试、可回退。
 
+> 历史决定（2026-12-06 记入）：`desktop/e2e/phase1/**` 已定调为 Phase 1 历史归档快照，保持冻结不动。
+> 活跃 Electron 回归以 `npm run smoke` 与 `desktop/e2e/phase2/**` 为准，不再把 `phase1/**` 当作活跃回归入口。
+
 | 规则 | 由什么拦住 |
 |---|---|
 | 副本与 bs 逐字节一致（除 import 段与 `__init__.py` 权威层） | `pytest tests/wb/test_summary_drift.py`（14 条） |

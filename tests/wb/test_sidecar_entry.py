@@ -374,6 +374,184 @@ _REPO_ROOT = Path(__file__).resolve().parents[2]
 _BUILD_RELEASE = _REPO_ROOT / "scripts" / "build_desktop_release.py"
 
 
+# ============================================================ cv2 与合规文档防漂移
+
+
+_ACCEPT_SCRIPT = _REPO_ROOT / "scripts" / "accept_desktop_package.py"
+_REQUIREMENTS = _REPO_ROOT / "requirements-wb.txt"
+_WORKFLOW = _REPO_ROOT / ".github" / "workflows" / "build-windows.yml"
+
+
+def _accept_module():
+    """按文件路径加载 `scripts/accept_desktop_package.py`，不走包导入。
+
+    `scripts/` 不是包（没有 `__init__.py`），而 `import scripts.accept_desktop_package`
+    在别的机器上会因为 `scripts` 与第三方同名包打架。按路径加载最稳，也顺手证明
+    这个文件能被单独 import（它顶层只做 `REPO = Path(__file__).parents[1]` 这类常量）。
+    """
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("wb_accept_desktop_package", _ACCEPT_SCRIPT)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+# ------------------------------------------------------------ 声明面：两条声明不许掉
+
+
+def test_the_requirements_declare_the_headless_opencv():
+    """`requirements-wb.txt` 必须声明 headless 版 opencv。
+
+    钉 `opencv-python-headless` 而不是 `opencv-python`：后者拖 `cv2` 的 GUI 依赖
+    （Qt/GTK），在无窗口的 sidecar 里装得进去但用不上，还把包撑大几十 MB。
+    """
+    lines = [
+        line.split("#", 1)[0].strip()
+        for line in _REQUIREMENTS.read_text(encoding="utf-8").splitlines()
+    ]
+    declared = [line for line in lines if line.lower().startswith("opencv-python-headless")]
+    assert declared, f"requirements-wb.txt 里没有 opencv-python-headless；实际：{lines}"
+    assert any(">=" in item or "==" in item for item in declared), (
+        f"声明没钉版本下限，等于随便装一个：{declared}"
+    )
+    assert not [line for line in lines if line.lower().startswith("opencv-python=")], (
+        "混进了带 GUI 的 opencv-python：它与 headless 版装同一个 import 名，会互相覆盖"
+    )
+
+
+def test_the_workflow_verifies_the_cv2_import_and_the_packaged_cv2_dir():
+    """CI 两处都必须提到 cv2：装依赖后的 import 校验 + sidecar 内容门禁。
+
+    少了第一处，干净 runner 上 pip 没装上 cv2 也能一路绿到打包末尾；
+    少了第二处，cv2 装上了但 spec 没把它收进包，sidecar 在用户机器上照样崩。
+    """
+    text = _WORKFLOW.read_text(encoding="utf-8")
+    assert "import PyInstaller, faster_whisper, yt_dlp, cv2" in text, (
+        "「安装 Python 依赖」那一步的 import 校验没带 cv2"
+    )
+    assert "cv2.__version__" in text, "import 校验没打印 cv2 版本，读数里看不出装的是哪一个"
+    assert "_internal/cv2" in text, "「15b Sidecar 内容门禁」没校验随包 cv2 目录"
+    assert "Filter '*.pyd'" in text, "sidecar 门禁没校验 cv2 目录里有 .pyd（空壳目录会漏过）"
+
+
+# ------------------------------------------------------------ 判据 A：cv2 在位锁
+
+
+def test_the_cv2_gate_passes_when_the_native_module_is_packaged(tmp_path):
+    """绿：`_internal/cv2` 在，且里面有 .pyd。"""
+    module = _accept_module()
+    cv2_dir = tmp_path / "sidecar" / "_internal" / "cv2"
+    cv2_dir.mkdir(parents=True)
+    (cv2_dir / "cv2.cp312-win_amd64.pyd").write_bytes(b"\x00fake-pyd")
+    ok, note = module.check_sidecar_cv2(tmp_path / "sidecar")
+    assert ok is True, note
+    assert "cv2.cp312-win_amd64.pyd" in note, f"说明里没点名那个 .pyd：{note}"
+
+
+def test_the_cv2_gate_fails_when_the_directory_is_missing(tmp_path):
+    """红一：连 `_internal/cv2` 都没有（spec 静默跳过 opencv 的形状）。"""
+    module = _accept_module()
+    (tmp_path / "sidecar" / "_internal").mkdir(parents=True)
+    ok, note = module.check_sidecar_cv2(tmp_path / "sidecar")
+    assert ok is False, "目录不存在却判通过 —— 这条判据没有牙"
+    assert "_internal" in note and "cv2" in note, f"说明没指出缺的是哪个目录：{note}"
+
+
+def test_the_cv2_gate_fails_when_the_directory_holds_no_pyd(tmp_path):
+    """红二：目录在，但里面没有 .pyd（只剩 `__init__.py` 的空壳）。
+
+    这个形状最容易被放过：`Path.exists()` 判目录在就算过，于是「装了但没收到原生模块」
+    被当成「装好了」。
+    """
+    module = _accept_module()
+    cv2_dir = tmp_path / "sidecar" / "_internal" / "cv2"
+    cv2_dir.mkdir(parents=True)
+    (cv2_dir / "__init__.py").write_text("", encoding="utf-8")
+    ok, note = module.check_sidecar_cv2(tmp_path / "sidecar")
+    assert ok is False, "空壳目录（无 .pyd）被判通过 —— 人脸追踪在用户机器上会崩"
+    assert ".pyd" in note, f"说明没提 .pyd：{note}"
+
+
+# ------------------------------------------------------------ 判据 B：合规文档字节同步
+
+
+def _make_docs(root: Path, payload: bytes) -> None:
+    """在 `root` 下写三份同名同内容的合规文档。"""
+    root.mkdir(parents=True, exist_ok=True)
+    for name in ("THIRD_PARTY_NOTICES.md", "LICENSE", "SECURITY.md"):
+        (root / name).write_bytes(payload)
+
+
+def test_the_compliance_gate_passes_when_all_three_are_byte_identical(tmp_path):
+    """绿：三份都与仓库根原始字节一致。"""
+    module = _accept_module()
+    repo_root = tmp_path / "repo"
+    resources = tmp_path / "resources"
+    payload = b"# notices\r\nline with CRLF\n"
+    _make_docs(repo_root, payload)
+    _make_docs(resources, payload)
+    rows = module.check_compliance_docs_sync(repo_root, resources)
+    assert [name for name, _ok, _note in rows] == [
+        "THIRD_PARTY_NOTICES.md",
+        "LICENSE",
+        "SECURITY.md",
+    ], f"顺序/名单不对：{rows}"
+    assert all(ok for _name, ok, _note in rows), rows
+    assert all("一致" in note for _name, _ok, note in rows), rows
+
+
+def test_the_compliance_gate_fails_on_a_single_byte_change(tmp_path):
+    """红一：只改 1 个字节，必须红，且红的那一行点出文件名。"""
+    module = _accept_module()
+    repo_root = tmp_path / "repo"
+    resources = tmp_path / "resources"
+    payload = b"# notices\nthird party licenses\n"
+    _make_docs(repo_root, payload)
+    _make_docs(resources, payload)
+    (resources / "THIRD_PARTY_NOTICES.md").write_bytes(b"# notices\nthird party licenseS\n")
+    rows = module.check_compliance_docs_sync(repo_root, resources)
+    failed = [(name, note) for name, ok, note in rows if not ok]
+    assert [name for name, _note in failed] == ["THIRD_PARTY_NOTICES.md"], (
+        f"只改了 THIRD_PARTY_NOTICES.md，红的不该是别的：{rows}"
+    )
+    assert "字节不一致" in failed[0][1], f"说明没说清是字节差异：{failed[0][1]}"
+
+
+def test_the_compliance_gate_fails_when_one_doc_is_missing(tmp_path):
+    """红二：随包缺 SECURITY.md（electron-builder 的 extraResources 掉了那一行）。"""
+    module = _accept_module()
+    repo_root = tmp_path / "repo"
+    resources = tmp_path / "resources"
+    payload = b"# doc\n"
+    _make_docs(repo_root, payload)
+    _make_docs(resources, payload)
+    (resources / "SECURITY.md").unlink()
+    rows = module.check_compliance_docs_sync(repo_root, resources)
+    failed = [(name, note) for name, ok, note in rows if not ok]
+    assert [name for name, _note in failed] == ["SECURITY.md"], f"实际红的：{rows}"
+    assert "缺" in failed[0][1], f"说明没指出是缺失：{failed[0][1]}"
+
+
+def test_the_compliance_gate_reads_raw_bytes_so_a_crlf_only_change_is_red(tmp_path):
+    """自证：CRLF 与 LF 的差别必须算「不一致」。
+
+    这条专门盯实现方式：判据若用 `read_text()`，Python 会把 `\r\n` 折成 `\n`，
+    于是「只换了行尾」的文件被算成相同 ⇒ 真漂移洗成假绿。写这条是为了让
+    将来有人把 `open(p, 'rb')` "简化" 成 `read_text()` 时当场红。
+    """
+    module = _accept_module()
+    repo_root = tmp_path / "repo"
+    resources = tmp_path / "resources"
+    _make_docs(repo_root, b"# doc\nline\n")
+    _make_docs(resources, b"# doc\r\nline\r\n")
+    rows = module.check_compliance_docs_sync(repo_root, resources)
+    assert all(not ok for _name, ok, _note in rows), (
+        f"只差行尾被判成一致 —— 判据在用 read_text() 归一化：{rows}"
+    )
+
+
 def test_the_locales_size_is_measured_where_electron_builder_actually_puts_it() -> None:
     """locales 的落点是 win-unpacked/locales，不是 win-unpacked/resources/locales。
 
