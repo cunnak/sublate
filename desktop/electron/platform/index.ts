@@ -24,3 +24,10 @@ export {
   revealInFileManager,
 } from "./fs-actions";
 export type { FsActionOk, FsActionResult } from "./fs-actions";
+
+export {
+  applyDynamicWindowIcon,
+  buildIcoFromNativeImage,
+  disposeDynamicWindowIcon,
+} from "./window-icon";
+export type { DynamicIconSyncOptions } from "./window-icon";

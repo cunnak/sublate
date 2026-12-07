@@ -8,7 +8,6 @@ import {
   BrowserWindow,
   dialog,
   ipcMain,
-  nativeImage,
   Notification,
   nativeTheme,
   screen,
@@ -30,7 +29,9 @@ import {
 import { mt, normalizeMainLocale, setMainLocale, type MainLocale } from "./i18n";
 import type { MediaProtocol } from "./media-protocol";
 import {
+  applyDynamicWindowIcon,
   copyTextToClipboard,
+  disposeDynamicWindowIcon,
   openWithSystemDefault,
   revealInFileManager,
 } from "./platform";
@@ -576,21 +577,10 @@ export class ShellIpcController {
     ipcMain.handle("wb:shell:set-window-icon", (event, pngDataUrl: unknown) => {
       const win = BrowserWindow.fromWebContents(event.sender) ?? this.mainWindow;
       if (!win || win.isDestroyed()) return { ok: false };
-      if (
-        typeof pngDataUrl !== "string" ||
-        !pngDataUrl.startsWith("data:image/png;base64,") ||
-        pngDataUrl.length > 262_144
-      ) {
-        return { ok: false };
-      }
-      try {
-        const image = nativeImage.createFromDataURL(pngDataUrl);
-        if (image.isEmpty()) return { ok: false };
-        win.setIcon(image);
-        return { ok: true };
-      } catch {
-        return { ok: false };
-      }
+      return applyDynamicWindowIcon(win, pngDataUrl, {
+        allowShortcutSync: app.isPackaged && this.host.getRunMode() === "app",
+        appUserModelId: "com.videoworkbench.desktop",
+      });
     });
 
     ipcMain.handle("wb:shell:set-taskbar-progress", (_event, progress: unknown, mode?: TaskbarProgressMode) => {
@@ -787,6 +777,7 @@ export class ShellIpcController {
   }
 
   dispose(): void {
+    disposeDynamicWindowIcon();
     for (const notification of this.liveNotifications) {
       try {
         notification.close();

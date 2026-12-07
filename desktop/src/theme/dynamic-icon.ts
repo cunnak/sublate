@@ -169,7 +169,7 @@ let lastSentIconUrl = "";
 export function syncDynamicWindowIcon(): void {
   const shell = getDesktopShell();
   if (!shell?.setWindowIcon) return;
-  const dataUrl = renderDynamicSublateIconDataUrl(128);
+  const dataUrl = renderDynamicSublateIconDataUrl(256);
   if (!dataUrl || dataUrl === lastSentIconUrl) return;
   lastSentIconUrl = dataUrl;
   try {
@@ -210,6 +210,12 @@ export function initDynamicWindowIcon(): () => void {
     } catch {
       /* ignore */
     }
+  }
+
+  if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+    const onLoad = (): void => scheduleSync();
+    window.addEventListener("load", onLoad, { once: true });
+    cleanups.push(() => window.removeEventListener("load", onLoad));
   }
 
   scheduleSync();
