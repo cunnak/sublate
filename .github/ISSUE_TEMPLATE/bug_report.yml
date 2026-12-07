@@ -41,7 +41,7 @@ body:
     attributes:
       label: VideoWorkbench 版本 / Version
       description: 见「设置 → 关于」/ See Settings - About
-      placeholder: "0.5.0"
+      placeholder: "1.0.0"
     validations:
       required: true
 

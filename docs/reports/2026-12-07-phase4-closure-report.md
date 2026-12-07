@@ -1,0 +1,97 @@
+# Phase 4 收口报告（S1–S3 · 公开仓脱敏、双语门面、图标接入与 `v1.0.0` 宿主机终验通过版）
+
+## 0. 报告头
+
+- 日期：2026-12-07
+- 阶段：Phase 4（S1–S3：工作树瘦身与全仓脱敏 + 防回流隐私门禁 + 桌面正式图标 + 双语根 `README` 与开发者文档拆分 + 社区治理模板 + 轻量 PR CI + `v1.0.0` 升版与全仓宿主机打包验收）
+- 仓库 / 分支：`repo` · `feat/oss-phase4`（基线 `main` @ `7c208f3`，切片提交 `0028e01` [S1]、`248f4f8` [S2] + S3 工作区改动待确认提交）
+- 依据：`docs/decisions-oss-roadmap-phase4.md`（Q1–Q7 全锁）、`docs/roadmap/phase-04-open-source-launch-and-seed-beta.md` §6、`docs/reports/2026-12-07-phase3-closure-report.md`
+- 报告状态：**宿主机全仓门禁全绿（待确认提交 S3 + 刷新 `gh` `workflow` 权限后执行远端 Actions 实跑与纯净 Win11 VM 终验）**。按 Q3/Q7（`decisions-oss-roadmap-phase4.md` D6）收缩范围，本阶段不产出 15s GIF / 实操视频、不做外部种子内测与社区投放，聚焦 `v1.0.0` 公开仓卫生与自用首发标准。
+- 脱敏口径：正文仅写仓库内相对路径与 `<USER_HOME>` / `<TEMP>` / `<APPDATA>`；零真实用户名、零盘符、零本地文件 URI 绝对路径。
+
+---
+
+## 1. Phase 4 D5 验收门禁汇总（按 `decisions-oss-roadmap-phase4.md` 口径）
+
+| # | D5 门禁要求 | 状态 | 实测证据 / 阻塞说明 |
+|---|---|---|---|
+| DoD-1 | **全仓零隐私泄漏与工作树瘦身**：`scan_privacy.py --strict` 零命中；移除 `desktop/tests/evidence/` 与 `docs/screenshots/`；跑完全量 `pytest` 后工作区零新增脏文件 | **PASS** | `python scripts/scan_privacy.py --strict` → `PRIVACY_FILES_SCANNED=697 PRIVACY_VIOLATIONS=0 PASS`（`EXIT=0`）；已删 92 份 evidence 日志与 195 张历史截图，4 条 UI 测试改为写 `tmp_path`；全量 `pytest tests/wb -q -p no:randomly`（3,202 passed, 3 skipped）跑完后 `git status --porcelain` 零未跟踪/零脏 PNG |
+| DoD-2 | **双语门面、治理文档与正式图标**：根 `README.md` / `README.zh-CN.md` / `CONTRIBUTING.md` / `SECURITY.md` / `THIRD_PARTY_NOTICES.md` / `LICENSE` + `.github/ISSUE_TEMPLATE/*` + `docs/architecture.md` / `docs/development.md` 齐备且零失效链接；`256×256` 多分辨率 `icon.ico` 接入安装包与 Electron 窗口 | **PASS** | `README-VideoWorkbench.md` 已拆分为 `docs/architecture.md` + `docs/development.md` 并移除旧文件；全仓 Markdown 零本地绝对文件 URI 死链；5 份 `.github/**/*.yml` 均过 `yaml.safe_load`；`desktop/build/icon.ico`（14,603 B，7 层 16–256 / 32bpp，与 `video_workbench/resources/icon.ico` 逐字节一致）已接入 `electron-builder.yml`（`win.icon` + 3× NSIS 图标 + `extraResources → resources/icon.ico`）与 `desktop/electron/app-icon.ts`，`accept_desktop_package.py --no-build` 新增 10 条图标判据全 PASS |
+| DoD-3 | **GitHub Actions 双工作流远端全绿**：`.github/workflows/ci.yml` 与 `.github/workflows/build-windows.yml` 在远端 `windows-latest` 实跑通过，并由 `v1.0.0` Tag 自动发布 Release | **BLOCKED（待权限刷新）** | 本地 `git push -u origin feat/oss-phase4` 被 GitHub 拒绝：`refusing to allow an OAuth App to create or update workflow '.github/workflows/build-windows.yml' without 'workflow' scope`（当前 `gh` token 仅含 `gist, read:org, repo`）。需人工交互运行 `gh auth refresh -h github.com -s workflow` 后推送触发远端 `ci.yml` 与 `build-windows.yml` 实跑（见 §5） |
+| DoD-4 | **纯净 Win11 虚拟机 `v1.0.0` 终验**：使用 GitHub Release 下载的 `v1.0.0` 安装包/便携 ZIP 在无 Python/Node/全局 FFmpeg 的纯净 Win11 VM 实测 | **DEFERRED（待 Tag 发版）** | 依赖 DoD-3 发布 `v1.0.0` Release 后从 GitHub Release 下载校验；宿主机已完成便携 ZIP 独立解压至 `<TEMP>` 的 `--package-probe` + 双腿 `probe_frozen_mcp.py` 闭环复测（全 PASS，见 §3–§4） |
+| DoD-5 | **全仓工程回归与不可变资产守卫**：`pytest` / `ruff` / `typecheck` / `build` / `smoke` / Phase 2–3 E2E / 全部静态守卫 / `gpl_scan` / `accept_desktop_package` 全绿；9 份字节锁资产 0 改动；`rpc_baseline == 150`、`SCHEMA_VERSION == 8` | **PASS** | 宿主机无沙箱全套门禁全部 `EXIT=0`（见 §4 完整实测表）；`bili_scribe/**`、6 份 `prompts/*.txt`、`roles.py`、`summarizer.py`、`notecache.py`、`ruff.toml` 均为 `0` 字节 diff；`VERSION=1.0.0`、`RPC_BASELINE_METHODS=150`、`SCHEMA_VERSION=8` |
+
+---
+
+## 2. 分切片交付清单（S1–S3）
+
+### S1（`0028e01`）：工作树瘦身 + 全仓脱敏清零 + 隐私扫描门禁 + 桌面正式图标
+- `desktop/electron/main.ts`：移除硬编码本机路径的 `DEFAULT_PYTHON`，改为纯函数 `resolveDefaultDevPython(repoRoot)` 按 `WB_PYTHON_EXE` / `WB_PYTHON` → 仓库同级 `.venv` → PATH 解析。
+- 工作树瘦身与测试副作用根治：删除 `desktop/tests/evidence/`（92 文件）与 `docs/screenshots/`（195 PNG）；4 条覆写截图的 UI 测试（`test_library_ia_ui.py`、`test_route_progress_and_onboard_ui.py`、`test_subtitle_export_ui.py`、`test_subtitle_optimize_ui.py`）改为写 `tmp_path`，同步更新 `AGENTS.md`。
+- 全仓隐私脱敏清零与机械防回流门禁：新增 `scripts/scan_privacy.py`（10 条规则、空扫描 fail-closed、`finditer` 同行多命中防哨兵掩盖、零自豁免）+ `tests/wb/test_privacy_scanner.py`（18 条测试全绿）。
+- 正式图标接入：新增 `desktop/build/icon.ico`（14,603 B）、`desktop/build/icon.png`（6,190 B）、`desktop/electron/app-icon.ts`；接入 `desktop/electron-builder.yml`、`desktop/electron/shell-ipc.ts`、`desktop/electron/main.ts`、`scripts/accept_desktop_package.py`（新增 10 项图标校验）与 `.github/workflows/build-windows.yml`。
+- 独立审查打回并修复 3 处隐患：`scripts/build_desktop_release.py` 移除硬编码 `PROXY` 改为环境变量驱动；`scripts/scan_privacy.py` 改 `search` → `finditer` 并补 2 条牙齿测试；`scripts/accept_desktop_package.py` 在打包探针环境剥离 `WB_PYTHON_EXE`/`WB_SIDECAR_EXE`。
+
+### S2（`248f4f8`）：双语根 README + 开发者文档拆分 + 社区治理模板 + 轻量 PR CI
+- 新增双语根门面 `README.md`（英）与 `README.zh-CN.md`（中），含 3 秒定位、流水线总览、诚实差异表、安装包 + SmartScreen 说明 + 源码上手（含必跑 `link_bili_scribe.py`）、MCP 接入 JSON 与 CLI 示例、零遥测/零 TCP 隐私边界、上游 `bili-scribe` 致谢。
+- 拆分原 `README-VideoWorkbench.md` 为 `docs/architecture.md` + `docs/development.md` 并移除旧文件，同步修复仓内所有失效链接与 3 处残留本地文件 URI 链接。
+- 新增 `CONTRIBUTING.md` 与 `.github/ISSUE_TEMPLATE/{config.yml,bug_report.yml,feature_request.yml}`；`.gitignore` 精确补 `!.github/ISSUE_TEMPLATE/config.yml`（`test_secret_paths_ignored.py` 7/7 绿）。
+- 新增轻量 PR CI `.github/workflows/ci.yml`（`static-and-frontend` + `python-tests` 双 job，含精确 `ruff check --force-exclude --extend-exclude ×3`、`scan_privacy.py --strict`、全部前端静态守卫、Git for Windows `core.autocrlf` 校验、Playwright Chromium 与全量 `pytest` 后零脏工作区断言）；`.github/workflows/build-windows.yml` 同步接入 `scan_privacy.py --strict`。
+
+### S3（当前工作区，待确认提交）：升版 `1.0.0` + 动态版本冒烟校验 + `v1.0.0` 发行构建与收口
+- 同步 7 处产品版本 `0.5.0 → 1.0.0`：`video_workbench/__init__.py`、`desktop/package.json`、`desktop/package-lock.json`（仅顶层与 `packages[""]` 两处）、`.github/ISSUE_TEMPLATE/bug_report.yml`、`desktop/electron/smoke/stub-sidecar.cjs`、`desktop/src/Showcase.tsx`。
+- `desktop/electron/smoke-runner.ts`：移除硬编码 `appShell.backendText.includes("0.5.0")`，改为校验 `infoForChecks.version` 与 `app.getVersion()` 同源且已在页面渲染（兼容真实 sidecar `1.0.0` 与 stub `1.0.0-stub`，实测真能抓版本漂移）。
+- 宿主机无沙箱完成 `v1.0.0` 全量打包构建与端到端复验，产出本收口报告并同步 `docs/roadmap/phase-04-open-source-launch-and-seed-beta.md` §6 DoD 状态。
+
+---
+
+## 3. `v1.0.0` 发行产物与体积实测账（宿主机无沙箱重打）
+
+| 产物 / 项 | 实测字节 / 大小 | SHA256 / 校验结论 |
+|---|---|---|
+| `win-unpacked` 主树 | 981.0 MB | `gpl_scan.py` 扫 3,794 文件零 GPL 命中；`locales` 仅剩 `en-US.pak` + `zh-CN.pak`（1.2 MB） |
+| `resources/app.asar` | 16,790,954 B（16.8 MB） | `smoke-runner.js` 已剔除、`node_modules` 0 命中、5 份 woff2 在位 |
+| `resources/sidecar` | 362.9 MB（1,882 文件） | `--check` `ok=true` (`version=1.0.0`, `rpc=150`)、`--ytdlp 2026.10.26`、`cv2.pyd` 在位、6 份提示词与 `demo_intro.mp4` 字节一致、0 GPL |
+| `resources/ffmpeg` | 276.6 MB（2 文件） | LGPL `ffmpeg.exe` + `ffprobe.exe` 三面探针全过，`WB_DISABLE_HWENC=1` 下 `h264_mf` 软编往返通过 |
+| `resources/icon.ico` | 14,603 B | 合法 ICO（魔数 `00000100`），与 `desktop/build/icon.ico` 逐字节一致 |
+| `resources/videoworkbench-mcp.cmd` | 473 B | 与源件逐字节一致 |
+| NSIS 安装包 (`VideoWorkbench-Setup-1.0.0-win-x64.exe`) | 325,174,678 B（310.1 MiB） | `3a61ac41188a8e5392692d3dbeff0d08f873a785f70d867c1d885572de144135` |
+| 便携 ZIP (`VideoWorkbench-1.0.0-win-x64-portable.zip`) | 411,566,269 B（392.5 MiB） | `76ea62710a1cbb95adb533fd987f6cb801de6305149c01c29acaaaea8fee6445`；独立解压 `<TEMP>` `--package-probe` + 双腿 `probe_frozen_mcp.py` 全 PASS（`version=1.0.0`） |
+
+---
+
+## 4. 全仓工程门禁总表（`v1.0.0` 宿主机无沙箱实测）
+
+| 编号 | 门禁项 | 命令原文 | 实测读数 | 结论 |
+|---|---|---|---|---|
+| G01 | 全量 Python 测试 | `python -m pytest tests/wb -q -p no:randomly`（单进程串行，前置 Git for Windows） | `3202 passed, 3 skipped in 1008.07s (0:16:48)`，`EXIT=0`；跑完工作区零脏 PNG | **PASS** |
+| G02 | Python Lint（CI 等价全作用域） | `ruff check --force-exclude --extend-exclude video_workbench/core/summary/roles.py --extend-exclude video_workbench/core/summary/summarizer.py --extend-exclude video_workbench/infra/notecache.py video_workbench scripts tests/wb` | `All checks passed!`，`EXIT=0` | **PASS** |
+| G03 | 隐私防回流门禁 | `python scripts/scan_privacy.py --strict` | `PRIVACY_FILES_SCANNED=697 PRIVACY_VIOLATIONS=0 PASS`，`EXIT=0` | **PASS** |
+| G04 | TypeScript 类型与构建 | `cd desktop && npm run typecheck && npm run build` | `videoworkbench-desktop@1.0.0`，`tsc --noEmit` 0 错，`vite built in 494ms` | **PASS** |
+| G05 | 前端静态守卫全套 | `scan_bare_cjk.py`（src / `--electron` / `selftest`）+ `scan_preburial.py` + `check_colors.py`（web / `desktop/src` / `desktop/electron`） | `BARE_CJK_NEW=0`（91/91）、electron `15 files / hits=0`、`PREBURIAL_VIOLATIONS=0`（1,374 keys）、3 处色值守卫 0 命中 | **PASS** |
+| G06 | 旧前端 jsdom 单测 | `node tests/wb/frontend_test.js` | `全部通过（157 项）`，`EXIT=0` | **PASS** |
+| G07 | Electron 冒烟（真 `1.0.0` sidecar） | `cd desktop && npm run smoke` | `version=1.0.0`，动态版本校验通过，零 TCP 监听，`EXIT=0` | **PASS** |
+| G08 | Phase 2 首启回归 E2E | `node desktop/e2e/phase2/s2-onboard-ui-checks.mjs` | `EXIT=0` | **PASS** |
+| G09 | Phase 3 双语 + MCP E2E（双视口） | `node desktop/e2e/phase3/s3-i18n-and-mcp-ui.mjs --viewport 1440x900` 与 `--viewport 1100x760` | 双视口均 `S3_E2E_OK=39 RED=0` (`PASS`) | **PASS** |
+| G10 | 发行打包 + GPL 扫描 | `python scripts/build_desktop_release.py`（新编 Sidecar 1.0.0 + `--skip-sidecar` 复跑打包）+ `python scripts/gpl_scan.py` | 3,794 文件零 GPL 命中，NSIS / ZIP / `SHA256SUMS.txt` 全产出，`EXIT=0` | **PASS** |
+| G11 | 打包态综合验收（含 10 项图标 + 双腿 MCP） | `python scripts/accept_desktop_package.py --no-build` | **`131/131 PASS`**（`VERDICT PASS`, `EXIT=0`），`version=1.0.0`，6 份真实配置 SHA256 不变、`~/.bili-scribe` 0 写入 | **PASS** |
+| G12 | 便携 ZIP 独立解压探针 | 解压 `VideoWorkbench-1.0.0-win-x64-portable.zip` 至 `<TEMP>` 跑 `--package-probe` + `probe_frozen_mcp.py` | `UNPACKED_ICON_EXISTS=True`，`--package-probe` PASS，`probe_frozen_mcp.py` 双腿 `VERDICT PASS`（`EXIT=0`） | **PASS** |
+| G13 | 不可变资产与契约冻结 | 核验 `git diff HEAD` 不可变面、`rpc_baseline.txt`、`SCHEMA_VERSION` | 9 份字节锁资产 + `ruff.toml` 均为 `0` 字节 diff；`RPC_BASELINE_METHODS=150`；`SCHEMA_VERSION=8` | **PASS** |
+
+---
+
+## 5. 已知阻塞、未覆盖边界与发版后续步骤
+
+1. **远端 GitHub Actions 预演未实跑（权限阻塞）**：
+   - 根因：本机 `gh` OAuth token 作用域为 `gist, read:org, repo`，缺少 `workflow` scope，GitHub 拒绝推送含 `.github/workflows/` 变动的分支。此外 `origin/main` 尚未包含 Phase 1–3 提交（`.github/workflows/` 在 `origin/main` 上为空）。
+   - 解除步骤（确认 S3 提交后执行）：
+     1. 交互刷新权限：`gh auth refresh -h github.com -s workflow`；
+     2. 推送 `feat/oss-phase4` 自动触发 `.github/workflows/ci.yml` 在 `windows-latest` 实跑；
+     3. 合入并推送 `main`（使 `build-windows.yml` 落地默认分支）后，通过 `gh workflow run build-windows.yml --ref main` 预演远端打包；
+     4. 确认双工作流在 `windows-latest` 全绿后，再打 `v1.0.0` Tag 触发正式 GitHub Release。
+2. **纯净 Win11 VirtualBox VM 终验**：
+   - 待上述 `v1.0.0` Release 产出后，直接从 GitHub Release 下载 `VideoWorkbench-Setup-1.0.0-win-x64.exe`、`VideoWorkbench-1.0.0-win-x64-portable.zip` 与 `SHA256SUMS.txt`，在纯净 Win11 VM 复测 SHA256、安装器与桌面图标、`en-US` 首启/热切换、冻结态 `videoworkbench-mcp.cmd` 独立 `stdio` 闭环、零 TCP 监听与零 `~/.bili-scribe/` 创建。
+3. **本机打包环境 ACL 记录**：
+   - 若工作树根被沙箱写入过可继承 `Low Mandatory Level`，PyInstaller 新建的 `desktop/sidecar` 会继承 Low IL 导致 `--check` 以 `0xC0000142` 退出；宿主机对 `build/cache/lgpl-ffmpeg`、`desktop/ffmpeg`、`desktop/sidecar`、`desktop/release` 恢复 Medium IL 后 `build_desktop_release.py` 全链路通过（GitHub `windows-latest` runner 无此沙箱 ACL，不受影响）。
+4. **显式顺延项（D6）**：
+   - 15s GIF、60–90s 实操视频、5–10 人外部种子内测、Wave 1–2 社区推广与 SignPath 代码签名申请均按 Q7 拍板顺延至 `v1.0.0` 个人充分自用稳定后启动。

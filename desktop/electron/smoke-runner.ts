@@ -507,7 +507,13 @@ export async function runSmoke(context: SmokeContext): Promise<{ exitCode: numbe
         appShell &&
           (appShell.backendText.includes("产品名称") || appShell.backendText.includes("Product")) &&
           appShell.backendText.includes("VideoWorkbench") &&
-          appShell.backendText.includes("0.5.0"),
+          // 不写死版本号：抬版本时这条不该跟着改。改判「后端报的版本与 Electron 自己
+          // 的 app.getVersion() 同源，且页面真的把它渲染出来了」。
+          // 兼容真实 sidecar（1.0.0）与 stub sidecar（1.0.0-stub）：两者都以
+          // app.getVersion() 为前缀；真漂移（页面渲染的是另一版）仍然会红。
+          typeof infoForChecks?.version === "string" &&
+          infoForChecks.version.startsWith(app.getVersion()) &&
+          appShell.backendText.includes(infoForChecks.version),
       ),
       m2ShellBridge: Boolean(
         m2Shell &&

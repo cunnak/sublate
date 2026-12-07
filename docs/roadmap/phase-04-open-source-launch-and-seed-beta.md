@@ -78,11 +78,11 @@ Phase 4 决定第一次公开亮相的转化率：**先做 1–2 周小规模种
 - 不在发版前夕临时加新大功能（功能冻结，只修内测暴露的稳定性/安装/引导缺陷）。
 - 不做付费墙或 SaaS 收费入口（保持纯粹 MIT 开源建立第一波信任）。
 
-### Definition of Done（验收标准）
-- [ ] 全仓搜索个人本机绝对路径与敏感调试配置为 0 命中。
-- [ ] GitHub Actions 自动完成测试 + 打包 + Tag 发布 Release 全流程，且从 Release 页面下载的安装包在干净机器实测可装可用。
-- [ ] 完成至少 5 名非开发者/陌生创作者的种子内测，清零阻断首启和导出的 P0 问题。
-- [ ] 根 `README.md` 与 `README.zh-CN.md`、15 秒 GIF、实操视频、Issue 模板全部上线，`v1.0.0` Tag 与 Release 正式对外可见。
+### Definition of Done（验收标准，按 `docs/decisions-oss-roadmap-phase4.md` D5/D6 口径校准）
+- [x] 全仓搜索个人本机绝对路径与敏感调试配置为 0 命中（`scripts/scan_privacy.py --strict` 输出 `PRIVACY_VIOLATIONS=0 PASS`，`desktop/tests/evidence/` 与 `docs/screenshots/` 清零，全量 `pytest` 后工作区零脏文件）。
+- [x] 根 `README.md` 与 `README.zh-CN.md`、`CONTRIBUTING.md`、`docs/architecture.md` / `docs/development.md`、中英 Issue 模板、正式应用图标（`desktop/build/icon.ico`）与 `v1.0.0` 宿主机全仓门禁（`pytest` 3,202 passed / `accept_desktop_package` 131/131 / 便携 ZIP 独立探针）全部通过；详见 [Phase 4 收口报告](../reports/2026-12-07-phase4-closure-report.md)。
+- [ ] GitHub Actions（`ci.yml` + `build-windows.yml`）远端 `windows-latest` 实跑全绿并由 `v1.0.0` Tag 发布 Release，且从 Release 页面下载的安装包在纯净 Win11 VM 实测可装可用（待用户交互执行 `gh auth refresh -h github.com -s workflow` 补齐 `workflow` 权限后推送并打 Tag）。
+- [ ] ~~完成至少 5 名非开发者/陌生创作者的种子内测，清零阻断首启和导出的 P0 问题；上线 15 秒 GIF 与实操视频并做社区推广~~（按 `decisions-oss-roadmap-phase4.md` D6 / Q7 显式顺延至 `v1.0.0` 个人自用稳定后另行启动）。
 
 ---
 
