@@ -26,7 +26,7 @@ Phase 4 决定第一次公开亮相的转化率：**先做 1–2 周小规模种
 ### 3.1 公开仓工程卫生、脱敏与自动化发版流水线
 - **涉及模块**：仓库根目录、`docs/`、`.github/workflows/`、`.github/ISSUE_TEMPLATE/`。
 - **目标动作**：
-  - **隐私与内部噪音清理**：扫描全仓清理个人本机绝对路径（如 `C:\Users\b1596\...`）、私有网关/账号引用；将内部多智能体施工流水账与阶段验收文档收归或拆离公开主分支，保持公开仓库清爽专业。
+  - **隐私与内部噪音清理**：扫描全仓清理个人本机绝对路径（如 `<USER_HOME>\...`）、私有网关/账号引用；将内部多智能体施工流水账与阶段验收文档收归或拆离公开主分支，保持公开仓库清爽专业。
   - **社区治理基建**：补齐 `CONTRIBUTING.md`、`SECURITY.md`、中英文 Bug / Feature Request Issue 模板（强制附系统版本、日志脱敏说明、所选模型与错误码，降低后续排查税）。
   - **GitHub Actions CI/CD**：配置自动化工作流——PR 自动跑测试与构建校验；推送 `v*.*.*` Tag 自动构建 Windows 安装器、生成 `SHA256SUMS.txt` 并发布 GitHub Release（严格不依赖不可复现的本机手动上传）。
 
@@ -78,11 +78,11 @@ Phase 4 决定第一次公开亮相的转化率：**先做 1–2 周小规模种
 - 不在发版前夕临时加新大功能（功能冻结，只修内测暴露的稳定性/安装/引导缺陷）。
 - 不做付费墙或 SaaS 收费入口（保持纯粹 MIT 开源建立第一波信任）。
 
-### Definition of Done（验收标准）
-- [ ] 全仓搜索个人本机绝对路径与敏感调试配置为 0 命中。
-- [ ] GitHub Actions 自动完成测试 + 打包 + Tag 发布 Release 全流程，且从 Release 页面下载的安装包在干净机器实测可装可用。
-- [ ] 完成至少 5 名非开发者/陌生创作者的种子内测，清零阻断首启和导出的 P0 问题。
-- [ ] 根 `README.md` 与 `README.zh-CN.md`、15 秒 GIF、实操视频、Issue 模板全部上线，`v1.0.0` Tag 与 Release 正式对外可见。
+### Definition of Done（验收标准，按 `docs/decisions-oss-roadmap-phase4.md` D5/D6 口径校准）
+- [x] 全仓搜索个人本机绝对路径与敏感调试配置为 0 命中（`scripts/scan_privacy.py --strict` 输出 `PRIVACY_VIOLATIONS=0 PASS`，`desktop/tests/evidence/` 与 `docs/screenshots/` 清零，全量 `pytest` 后工作区零脏文件）。
+- [x] 根 `README.md` 与 `README.zh-CN.md`、`CONTRIBUTING.md`、`docs/architecture.md` / `docs/development.md`、中英 Issue 模板、正式应用图标（`desktop/build/icon.ico`）与 `v1.0.0` 宿主机全仓门禁（`pytest` 3,202 passed / `accept_desktop_package` 131/131 / 便携 ZIP 独立探针）全部通过；详见 [Phase 4 收口报告](../reports/2026-12-07-phase4-closure-report.md)。
+- [ ] GitHub Actions（`ci.yml` + `build-windows.yml`）远端 `windows-latest` 实跑全绿并由 `v1.0.0` Tag 发布 Release，且从 Release 页面下载的安装包在纯净 Win11 VM 实测可装可用（待用户交互执行 `gh auth refresh -h github.com -s workflow` 补齐 `workflow` 权限后推送并打 Tag）。
+- [ ] ~~完成至少 5 名非开发者/陌生创作者的种子内测，清零阻断首启和导出的 P0 问题；上线 15 秒 GIF 与实操视频并做社区推广~~（按 `decisions-oss-roadmap-phase4.md` D6 / Q7 显式顺延至 `v1.0.0` 个人自用稳定后另行启动）。
 
 ---
 
@@ -97,5 +97,5 @@ Phase 4 决定第一次公开亮相的转化率：**先做 1–2 周小规模种
 3. docs/research/2026-12-01-videoworkbench-competitors.md
 4. README-VideoWorkbench.md 与仓库根目录现状
 
-读完后严格按照 `grill` 技能（C:\Users\b1596\.gemini\config\plugins\dsh-utility-skills\skills\grill\SKILL.md）与我拍板公开仓脱敏范围、GitHub Actions 发版方案、演示素材版权与种子内测组织方式，再制定执行清单。
+读完后严格按照 `grill` 技能（<SKILLS_DIR>/grill/SKILL.md）与我拍板公开仓脱敏范围、GitHub Actions 发版方案、演示素材版权与种子内测组织方式，再制定执行清单。
 ```

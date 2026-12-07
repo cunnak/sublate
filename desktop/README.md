@@ -18,7 +18,7 @@ npm run smoke:hold   # keeps a window/sidecar alive for orphan-process inspectio
 The Electron main process starts `video_workbench.desktop --sidecar-pipe <name>`. By default it uses the local development interpreter:
 
 ```text
-C:\Users\b1596\Desktop\视频内容总结\.venv\Scripts\python.exe
+<VENV>\Scripts\python.exe
 ```
 
 Override it with `WB_PYTHON_EXE` when running on another machine (for example `WB_PYTHON_EXE=C:\path\to\python.exe`). The packaged build must supply its own sidecar executable at M6; this development default is not a packaged deployment path.

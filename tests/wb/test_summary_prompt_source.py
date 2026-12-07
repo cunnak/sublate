@@ -61,7 +61,7 @@ V-1/V-3/V-4/V-5 要临时改产品文件（lead 的显式例外）：开工前�
 未提交改动的状态，checkout 会把他刚落地的东西抹掉（原合同的「git diff 前后一致」在这条
 任务上结构上不成立，rev3 已换成 sha 快照口径）。
 
-### 实测输出（脚本 `C:/Users/b1596/AppData/Local/Temp/teeth_task18_rev3.py`）
+### 实测输出（脚本 `%TEMP%/teeth_task18_rev3.py`）
 
 控制组（未改坏）`92 passed`；五条逐个改坏的红数：
 **V-1 红 3**（`…recorded_hashes` / `manifest…` / `…extra_prompt_is_absent_by_default`）、
@@ -133,7 +133,7 @@ PROMPT_FILES: tuple[tuple[str, int, str], ...] = (
 
 #: 用户桌面上的原始目录（`视频总结.txt` 尚未绑给任何角色，等拍去向）。
 #: 这个目录在不在、文件全不全**都不是产品缺陷**，所以只 skip，不判红。
-DESK_SOURCE = Path(r"C:\Users\b1596\Desktop\提示词")
+DESK_SOURCE = Path(r"<USER_HOME>\Desktop\提示词")
 
 #: 附加提示词的特征串（对抗性双角色的两个角色名与分隔标记）。默认关时都不许出现。
 EXTRA_MARKERS = ("奇美拉", "Guardian", "[lbk]")

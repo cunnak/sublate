@@ -627,12 +627,12 @@
 ### 阶段 4：`lead` 版本发布（仅在阶段 3 获用户明确验收确认后由 `lead` 执行）
 1. `lead` 读取 `video_workbench/__init__.py` 当前 `__version__`，将 patch 号 +1。
 2. 跑版本一致性测试：`.venv/Scripts/python.exe -m pytest tests/wb/test_version_owner.py -q`。
-3. 显式 pathspec 提交并打 tag、发 GitHub Release（注意本机代理 `http://127.0.0.1:7897`）：
+3. 显式 pathspec 提交并打 tag、发 GitHub Release（注意本机代理 `http://127.0.0.1:8080`）：
    ```powershell
    git commit -m "chore(release): 抬版本号 -> vX.Y.Z" -- video_workbench/__init__.py
    git log --oneline -1
-   $env:HTTP_PROXY="http://127.0.0.1:7897"
-   $env:HTTPS_PROXY="http://127.0.0.1:7897"
+   $env:HTTP_PROXY="http://127.0.0.1:8080"
+   $env:HTTPS_PROXY="http://127.0.0.1:8080"
    git tag -a vX.Y.Z -m "vX.Y.Z: 新建任务自定义处理模式与模块自由编排"
    git push origin main --tags
    gh release create vX.Y.Z --title "vX.Y.Z 新建任务自定义处理模式与模块自由编排" --notes "..."

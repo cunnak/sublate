@@ -1,2 +1,0 @@
-
-M2_POWER_SAVE_PROBE={"idle":{"active":false,"id":null,"reason":"idle"},"started":{"active":true,"id":0,"reason":"probe-heavy"},"startedAgain":{"active":true,"id":0,"reason":"probe-heavy"},"stopped":{"active":false,"id":null,"reason":"idle"},"nativeIsStartedAfterStart":true,"nativeIsStartedAfterStop":false,"nativeIsStartedAfterDispose":false}

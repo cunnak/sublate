@@ -27,7 +27,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import * as path from "node:path";
 import * as fs from "node:fs";
 
-// 必须用 fileURLToPath：仓库路径里有全角括号（videoworkbench（dsh））。
+// 必须用 fileURLToPath：仓库路径里有全角括号（videoworkbench）。
 const here = path.dirname(fileURLToPath(import.meta.url));
 const desktop = path.resolve(here, "..", "..");
 const repo = path.resolve(desktop, "..");

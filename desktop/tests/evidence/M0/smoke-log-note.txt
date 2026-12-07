@@ -1,2 +1,0 @@
-M0 smoke 原始 stdout/stderr 为空的原因：QA 用 Start-Process -RedirectStandardOutput/Error 启动 `npm run smoke`，Electron 主进程的日志写入 `.smoke/main.log`，结构化结果写入 `.smoke/smoke.json`；npm 批处理层没有向 stdout/stderr 输出内容。
-本目录的 smoke.json（6600 B）与 smoke.png（63614 B）才是本次 smoke 的实际证据；stdout/stderr 的 0 字节是重定向结果，不是命令未运行。

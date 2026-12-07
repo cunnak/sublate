@@ -73,8 +73,20 @@ extraResources:
   # 「MCP 接入」在安装版里等于不存在。
   - from: resources-extra/videoworkbench-mcp.cmd
     to: videoworkbench-mcp.cmd
+  # 运行期图标：打包后 appRoot 落在 app.asar 内，build/ 不进包（files 只列了
+  # dist / dist-electron 等），所以窗口图标必须另挂一份到 <resources>/icon.ico。
+  # electron/app-icon.ts 的 packaged 分支读的就是这个落点；dev 分支读
+  # desktop/build/icon.ico。两处同源，都是 256×256 那份正式图标。
+  - from: build/icon.ico
+    to: icon.ico
 
 win:
+  # 应用图标真源：desktop/build/icon.ico（7 层 16/24/32/48/64/128/256，全部 32bpp），
+  # 与 video_workbench/resources/icon.ico 逐字节相同；存在性与 ICO magic 由
+  # scripts/accept_desktop_package.py 断言。写法沿用下面的 include，与 buildResourcesDir
+  # （默认 desktop/build）无关：electron-builder 先试 <buildResourcesDir>/build/icon.ico（落空），
+  # 再回退 <projectDir>/build/icon.ico（命中），所以 dev 与 CI 都解析到同一份文件。
+  icon: build/icon.ico
   target:
     # dir 必须留：打包态探针直接跑 release/win-unpacked/VideoWorkbench.exe。
     - nsis
@@ -98,3 +110,9 @@ nsis:
   # 进程占用护栏：VideoWorkbench.exe / VideoWorkbenchSidecar.exe 还在跑就拦下安装。
   # 路径相对 buildResourcesDir（默认 desktop/build）。
   include: build/installer.nsh
+  # 安装包三处图标显式点名，不吃 electron-builder 的默认 installerIcon.ico 探测：
+  # 不写它们时 getResource(undefined, "installerIcon.ico") 在 build/ 下找不到同名文件，
+  # 安装向导与"应用和功能"里会退回 electron-builder 自带图标，而 exe 本身是产品图标。
+  installerIcon: build/icon.ico
+  uninstallerIcon: build/icon.ico
+  installerHeaderIcon: build/icon.ico

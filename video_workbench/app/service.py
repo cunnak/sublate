@@ -3813,7 +3813,7 @@ class WorkbenchService:
         api_key = (api_key or "").strip()
         if provider:
             # 指名了某一家的情形，**不许**静默退到「当前生效服务商」：
-            # 用户看着「本机 magpie」这张卡点「获取可用模型」，实际却打到了另一家的地址，
+            # 用户看着「本机 gateway」这张卡点「获取可用模型」，实际却打到了另一家的地址，
             # 报出来是「被 CDN 拦了」——排查方向全错。地址空就直接说这张卡缺地址。
             card = find_provider(self.cfg.llm, provider)
             if card is None:
@@ -3826,7 +3826,7 @@ class WorkbenchService:
                 raise WBError(
                     "LLM_NOT_CONFIGURED",
                     f"「{card.name or card.id}」还没填 API 地址",
-                    "填好地址和密钥再点；本机网关的地址形如 http://127.0.0.1:3425/v1",
+                    "填好地址和密钥再点；本机网关的地址形如 http://127.0.0.1:8080/v1",
                 )
             if not api_key and not (card.api_key or "").strip():
                 raise WBError(
@@ -3904,7 +3904,7 @@ class WorkbenchService:
                     {"role": "user", "content": "ping"},
                 ],
                 temperature=0.0,
-                # 推理型模型（magpie 的 auto/*、deepseek-reasoner）会先把预算花在思考上，
+                # 推理型模型（gateway 的 auto/*、deepseek-reasoner）会先把预算花在思考上，
                 # 给 8 个 token 的话正文必然是空的——「测试连接」会把好模型判成坏的。
                 max_tokens=512,
             )

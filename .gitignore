@@ -8,6 +8,12 @@ config.yaml.tmp*
 # 这条是 tests/wb/test_secret_paths_ignored.py 第一次跑就自己抓出来的。
 config.yml.bak*
 config.yml.tmp*
+# 例外：GitHub 的 issue 表单配置也叫 config.yml，它不是用户配置、不含任何密钥。
+# 第 2 行那条是「任何叫 config.yml 的文件都当敏感件」的兜底（拦 api_key 泄漏），
+# 没有目录限定，所以会把 .github/ISSUE_TEMPLATE/config.yml 一起吃掉。
+# 这里只放行这一个精确路径，不写通配、不改上面几条的作用面——
+# tests/wb/test_secret_paths_ignored.py 仍然要求仓根那份 config.yml 必须被忽略。
+!.github/ISSUE_TEMPLATE/config.yml
 # sidecar 存的是 **全量**配置：llm.providers 里每一家服务商的 api_key 都在里面
 # （video_workbench/config.py:68 的 EXT_NAME，save() 在 :807-810 整份 asdict 落盘）。
 # 它比 config.yaml 更敏感——config.yaml 只有当前那一家的一把 key。

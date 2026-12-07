@@ -83,5 +83,5 @@ VideoWorkbench 的 `video_workbench/cli.py` 已经做到了全链路只走 RPC�
 3. AGENTS.md（特别核对零 TCP 端口、MIT 协议与 prompts/*.txt 字节锁条款）
 4. video_workbench/cli.py 与 video_workbench/app/service.py
 
-读完后严格按照 `grill` 技能（C:\Users\b1596\.gemini\config\plugins\dsh-utility-skills\skills\grill\SKILL.md）与我逐项拍板 MCP 形态（uvx vs Sidecar 开关）、长任务轮询机制、英文 Prompt 隔离策略与双语 UI 细节，再制定实施计划。
+读完后严格按照 `grill` 技能（<SKILLS_DIR>/grill/SKILL.md）与我逐项拍板 MCP 形态（uvx vs Sidecar 开关）、长任务轮询机制、英文 Prompt 隔离策略与双语 UI 细节，再制定实施计划。
 ```

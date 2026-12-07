@@ -34,7 +34,7 @@ fs.mkdirSync(evidenceDir, { recursive: true });
 
 const electronExe = path.join(desktop, "node_modules", "electron", "dist", "electron.exe");
 const PYTHON_EXE =
-  process.env.WB_PYTHON_EXE || "C:\\Users\\b1596\\Desktop\\视频内容总结\\.venv\\Scripts\\python.exe";
+  process.env.WB_PYTHON_EXE || "<VENV>\\Scripts\\python.exe";
 
 const SKINS = ["studio", "ark", "exhibition"];
 const VIEWPORTS = [

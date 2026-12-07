@@ -157,7 +157,7 @@ PowerShell：
 `app.css` 是 **LF**（2378 行、0 个 CRLF），锚点别带 `\\r`；`.adv__body` 在 css 里出现 **2 次**
 （`.adv[open] .adv__summary` 那条规则不含它），所以还原旧写法必须**整两条规则一起换**才唯一命中。
 
-实测（`C:/Users/b1596/AppData/Local/Temp/t20_teeth.py`，2026-11-03 23:31）：控制组 13 passed；
+实测（`%TEMP%/t20_teeth.py`，2026-11-03 23:31）：控制组 13 passed；
 `t20_oldcss` → 红 `test_collapsed_group_is_really_hidden_not_just_painted`（N1）；
 `t20_maxh` → 红 `test_expanded_group_reaches_the_switch_and_the_line_by_scrolling`（N2）；
 `t20_nowrap` → 红 `test_expanded_group_keeps_the_source_line_inside_its_width`（N3）；

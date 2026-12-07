@@ -1,6 +1,0 @@
-COMMAND: ruff check video_workbench/app/service.py video_workbench/app/sidecar.py video_workbench/config.py tests/wb/test_config_desktop_prefs.py tests/wb/test_sidecar_pipe.py
-All checks passed!
-RUFF_CHECK_EXIT=0
-COMMAND: ruff format --check --diff video_workbench/app/service.py video_workbench/app/sidecar.py video_workbench/config.py tests/wb/test_config_desktop_prefs.py tests/wb/test_sidecar_pipe.py
-5 files already formatted
-RUFF_FORMAT_EXIT=0

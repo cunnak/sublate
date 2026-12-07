@@ -109,7 +109,7 @@ def test_unknown_keys_are_named_on_load_and_rejected_on_apply(cfg_path: Path):
     "patch, needle",
     [
         ({"ui": {"skin": "nope"}}, "ui.skin"),
-        ({"llm": {"proxy": "127.0.0.1:7897"}}, "llm.proxy"),
+        ({"llm": {"proxy": "127.0.0.1:8080"}}, "llm.proxy"),
         ({"download": {"concurrency": 99}}, "download.concurrency"),
         (
             {"clip": {"highlight_min_seconds": 90, "highlight_max_seconds": 20}},

@@ -6,7 +6,7 @@
 > 仓库作业规则：`AGENTS.md`（Python 解释器口径见下方「执行环境口径」、代码位置引用一律用符号名不写行号、大文件仅局部 `edit`、`%TEMP%` 牙齿隔离）
 >
 > **执行环境口径（D11，2026-11-29 用户拍板）**：`repo/` 下**没有** `.venv`（AGENTS.md 文档口径与实际不符，已登记为环境债）。全部 Python 与 ruff 命令固定使用
-> `C:\Users\b1596\Desktop\视频内容总结\.venv\Scripts\python.exe` 与同目录 `ruff.exe`，**工作目录一律 `repo/`**（保证 import 的是 `repo/video_workbench`）。本文件下文所有命令已按此口径写死；执行前先 `$env:PYTHONIOENCODING="utf-8"` 与 `$env:PATH="C:\Program Files\Git\cmd;$env:PATH"`。
+> `<VENV>\Scripts\python.exe` 与同目录 `ruff.exe`，**工作目录一律 `repo/`**（保证 import 的是 `repo/video_workbench`）。本文件下文所有命令已按此口径写死；执行前先 `$env:PYTHONIOENCODING="utf-8"` 与 `$env:PATH="C:\Program Files\Git\cmd;$env:PATH"`。
 > 界面规范依据：`DESIGN.md`（纯 `tokens.css` 变量、双皮肤 `ark` / `exhibition`、最小字号 12px、单层扁平、零 emoji / 零新增手绘 SVG、`de-slop` 清单）
 
 ---
@@ -324,11 +324,11 @@
    ```
    - **已处置（D10，2026-11-29 用户拍板）**：调研期实测的 18 张 `docs/screenshots/**` 已修改未提交文件，用户决定**还原不入库**，`lead` 已执行 `git checkout -- docs/screenshots/`。现读 `git status --porcelain` 只剩 `?? docs/decisions-pipeline-fold.md` 与 `?? docs/plan-pipeline-fold.md` 两行未跟踪文档，工作区已干净。⇒ 该闸门已通过，阶段 1 可起跑；后续任何阶段若再现脏面，仍须先确认归属。
 2. 确认执行环境（遵循 `AGENTS.md`）：
-   - 确认 `& "C:\\Users\\b1596\\Desktop\\视频内容总结\\.venv\\Scripts\\python.exe"` 与 `& "C:\\Users\\b1596\\Desktop\\视频内容总结\\.venv\\Scripts\\ruff.exe"` 可用；
+   - 确认 `& "<VENV>\\Scripts\\python.exe"` 与 `& "<VENV>\\Scripts\\ruff.exe"` 可用；
    - 跑 Shell 前设置 `$env:PYTHONIOENCODING="utf-8"` 与 `$env:PATH="C:\Program Files\Git\cmd;$env:PATH"`。
 3. 跑基线回归核查当前全绿：
    ```powershell
-   & "C:\\Users\\b1596\\Desktop\\视频内容总结\\.venv\\Scripts\\python.exe" -m pytest tests/wb/test_task_modes.py tests/wb/test_jobs.py tests/wb/test_web_tristate.py -q
+   & "<VENV>\\Scripts\\python.exe" -m pytest tests/wb/test_task_modes.py tests/wb/test_jobs.py tests/wb/test_web_tristate.py -q
    npm run test:wb
    ```
 
@@ -370,9 +370,9 @@
 5. `tests/wb/test_task_modes.py` & `tests/wb/test_jobs.py`：补齐全部新行为及边界单测。
 
 ### 必跑自检命令（返回时必须贴出完整命令与原始输出）
-- `$env:PYTHONIOENCODING="utf-8"; & "C:\\Users\\b1596\\Desktop\\视频内容总结\\.venv\\Scripts\\python.exe" -m pytest tests/wb/test_task_modes.py tests/wb/test_jobs.py -q`
-- `& "C:\\Users\\b1596\\Desktop\\视频内容总结\\.venv\\Scripts\\ruff.exe" check video_workbench/infra/repo.py video_workbench/app/jobs.py video_workbench/workers/batch_worker.py video_workbench/core/task_modes.py video_workbench/app/service.py tests/wb/test_task_modes.py tests/wb/test_jobs.py`
-- `& "C:\\Users\\b1596\\Desktop\\视频内容总结\\.venv\\Scripts\\ruff.exe" format --check --diff video_workbench/infra/repo.py video_workbench/app/jobs.py video_workbench/workers/batch_worker.py video_workbench/core/task_modes.py video_workbench/app/service.py tests/wb/test_task_modes.py tests/wb/test_jobs.py`
+- `$env:PYTHONIOENCODING="utf-8"; & "<VENV>\\Scripts\\python.exe" -m pytest tests/wb/test_task_modes.py tests/wb/test_jobs.py -q`
+- `& "<VENV>\\Scripts\\ruff.exe" check video_workbench/infra/repo.py video_workbench/app/jobs.py video_workbench/workers/batch_worker.py video_workbench/core/task_modes.py video_workbench/app/service.py tests/wb/test_task_modes.py tests/wb/test_jobs.py`
+- `& "<VENV>\\Scripts\\ruff.exe" format --check --diff video_workbench/infra/repo.py video_workbench/app/jobs.py video_workbench/workers/batch_worker.py video_workbench/core/task_modes.py video_workbench/app/service.py tests/wb/test_task_modes.py tests/wb/test_jobs.py`
 - `git diff --numstat`
 ```
 
@@ -421,8 +421,8 @@
 - `node -c video_workbench/web/js/app.js`
 - `node -c video_workbench/web/js/pages/newtask.js`
 - `node -c video_workbench/web/js/mock.js`
-- `$env:PYTHONIOENCODING="utf-8"; & "C:\\Users\\b1596\\Desktop\\视频内容总结\\.venv\\Scripts\\python.exe" scripts/check_colors.py`
-- `$env:PYTHONIOENCODING="utf-8"; & "C:\\Users\\b1596\\Desktop\\视频内容总结\\.venv\\Scripts\\python.exe" -m pytest tests/wb/test_web_tristate.py -q`
+- `$env:PYTHONIOENCODING="utf-8"; & "<VENV>\\Scripts\\python.exe" scripts/check_colors.py`
+- `$env:PYTHONIOENCODING="utf-8"; & "<VENV>\\Scripts\\python.exe" -m pytest tests/wb/test_web_tristate.py -q`
 - `git diff --numstat`
 ```
 
@@ -470,11 +470,11 @@
 
 ### 必跑自检命令（返回时必须贴出完整命令与原始输出）
 - `$env:PYTHONIOENCODING="utf-8"; $env:PATH="C:\Program Files\Git\cmd;$env:PATH"`
-- `& "C:\\Users\\b1596\\Desktop\\视频内容总结\\.venv\\Scripts\\python.exe" scripts/check_colors.py`
+- `& "<VENV>\\Scripts\\python.exe" scripts/check_colors.py`
 - `npm run test:wb`
-- `& "C:\\Users\\b1596\\Desktop\\视频内容总结\\.venv\\Scripts\\python.exe" -m pytest tests/wb -q`
-- `& "C:\\Users\\b1596\\Desktop\\视频内容总结\\.venv\\Scripts\\ruff.exe" check .`
-- `& "C:\\Users\\b1596\\Desktop\\视频内容总结\\.venv\\Scripts\\ruff.exe" format --check --diff .`
+- `& "<VENV>\\Scripts\\python.exe" -m pytest tests/wb -q`
+- `& "<VENV>\\Scripts\\ruff.exe" check .`
+- `& "<VENV>\\Scripts\\ruff.exe" format --check --diff .`
 ```
 
 #### 4.6 阶段 3 审查、`de-slop` 审图与确认闸门
@@ -491,14 +491,14 @@
 ### 阶段 4：`lead` 版本发布（仅在阶段 3 获用户验收确认后执行）
 
 1. 将 `video_workbench/__init__.py` 的 `__version__` 从 `"0.4.0"` 抬升为 `"0.4.1"`。
-2. 跑版本一致性校验：`& "C:\\Users\\b1596\\Desktop\\视频内容总结\\.venv\\Scripts\\python.exe" -m pytest tests/wb/test_version_owner.py -q`。
+2. 跑版本一致性校验：`& "<VENV>\\Scripts\\python.exe" -m pytest tests/wb/test_version_owner.py -q`。
 3. 如用户指示同步产出发布包，跑 `scripts/build_wb.py` + `scripts/accept_frozen_package.py` 验证冻结包。
-4. 显式提交并打 tag、推送 GitHub、创建 Release（注意代理 `http://127.0.0.1:7897`）：
+4. 显式提交并打 tag、推送 GitHub、创建 Release（注意代理 `http://127.0.0.1:8080`）：
    ```powershell
    git commit -m "chore(release): 抬版本号 0.4.0 -> 0.4.1" -- video_workbench/__init__.py
    git log --oneline -1
-   $env:HTTP_PROXY="http://127.0.0.1:7897"
-   $env:HTTPS_PROXY="http://127.0.0.1:7897"
+   $env:HTTP_PROXY="http://127.0.0.1:8080"
+   $env:HTTPS_PROXY="http://127.0.0.1:8080"
    git tag -a v0.4.1 -m "v0.4.1: 任务中心自动化任务折叠栏"
    git push origin main --tags
    gh release create v0.4.1 --title "v0.4.1 任务中心自动化任务折叠栏" --notes "..."

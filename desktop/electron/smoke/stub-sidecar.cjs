@@ -60,7 +60,7 @@ function handle(socket, message) {
   if (message.method === "app.info") {
     respond({
       name: "VideoWorkbench",
-      version: "0.5.0-stub",
+      version: "1.0.0-stub",
       config_path: configPath,
       db_path: path.join(mediaRoot, "workbench.db"),
       log_dir: path.join(mediaRoot, "logs"),

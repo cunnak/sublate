@@ -20,8 +20,18 @@ from test_settings_role_warning_ui import web_base_url as web_base_url  # noqa: 
 from video_workbench.app.service import WorkbenchService  # noqa: E402
 from video_workbench.config import WorkbenchConfig  # noqa: E402
 
-ROOT = Path(__file__).resolve().parents[2]
-SCREENSHOT_DIR = ROOT / "docs" / "screenshots" / "subtitle-export-ai-0.3.10"
+
+def _shots_dir(tmp_path: Path) -> Path:
+    """截图落点 = pytest 的 tmp_path，不再写进仓库工作区。
+
+    Phase 4 S1 之前这里指向 `docs/screenshots/subtitle-export-ai-0.3.10`，每跑一次本文件
+    就覆写仓库里那 5 张历史验收图。改成 tmp_path 之后截图照旧产出、照旧断言非空字节，
+    工作区保持干净（不再需要跑完 `git restore -- docs/screenshots`）。
+    """
+    target = tmp_path / "screenshots" / "subtitle-export-ai-0.3.10"
+    target.mkdir(parents=True, exist_ok=True)
+    return target
+
 
 REAL_METHODS = frozenset(
     {
@@ -100,7 +110,9 @@ def _temp_config(tmp_path: Path) -> Path:
     return target
 
 
-def _assert_clean_and_snap(page, errors: list[str], filename: str, *, skin: str) -> Path:
+def _assert_clean_and_snap(
+    page, errors: list[str], shot_dir: Path, filename: str, *, skin: str
+) -> Path:
     assert errors == [], f"页面存在控制台或运行报错：{errors}"
     assert page.evaluate("() => document.documentElement.dataset.skin") == skin
     overflow = page.evaluate(
@@ -109,9 +121,10 @@ def _assert_clean_and_snap(page, errors: list[str], filename: str, *, skin: str)
     assert overflow["sw"] <= overflow["cw"], (
         f"存在横向溢出：scrollWidth={overflow['sw']} > clientWidth={overflow['cw']}"
     )
-    SCREENSHOT_DIR.mkdir(parents=True, exist_ok=True)
-    dest = SCREENSHOT_DIR / filename
+    dest = shot_dir / filename
     page.screenshot(path=str(dest), full_page=False)
+    assert dest.is_file(), f"截图没有落盘：{dest}"
+    assert dest.stat().st_size > 0, f"截图是空文件：{dest}"
     return dest
 
 
@@ -248,10 +261,11 @@ def ui_page(browser, web_base_url, ui_world):  # noqa: F811 - 复用外部 pytes
         page.close()
 
 
-def test_settings_export_dir_persists_and_snapshots(ui_page):
+def test_settings_export_dir_persists_and_snapshots(ui_page, tmp_path):
     page, errors, world = ui_page
     svc = world["svc"]
     cfg_path = world["cfg_path"]
+    shots = _shots_dir(tmp_path)
     global_dir = world["tmp_path_factory"].mktemp("ui_global_export")
 
     svc.picker = lambda _kind: str(global_dir)
@@ -292,17 +306,20 @@ def test_settings_export_dir_persists_and_snapshots(ui_page):
 
     apply_skin(page, "ark")
     page.set_viewport_size({"width": 1440, "height": 960})
-    _assert_clean_and_snap(page, errors, "settings-storage-1440-ark.png", skin="ark")
+    _assert_clean_and_snap(page, errors, shots, "settings-storage-1440-ark.png", skin="ark")
 
     apply_skin(page, "exhibition")
     page.set_viewport_size({"width": 1100, "height": 720})
-    _assert_clean_and_snap(page, errors, "settings-storage-1100-exhibition.png", skin="exhibition")
+    _assert_clean_and_snap(
+        page, errors, shots, "settings-storage-1100-exhibition.png", skin="exhibition"
+    )
 
 
-def test_subtitles_export_panel_and_ai_flows_with_screenshots(ui_page, monkeypatch):
+def test_subtitles_export_panel_and_ai_flows_with_screenshots(ui_page, monkeypatch, tmp_path):
     page, errors, world = ui_page
     svc = world["svc"]
     project = world["project"]
+    shots = _shots_dir(tmp_path)
     picked_dir = world["tmp_path_factory"].mktemp("ui_picked_export")
 
     # 让 refine 客户端返回一个确定性的优化结果（只改 s1，保留 s2 的超长质检问题）
@@ -359,7 +376,7 @@ def test_subtitles_export_panel_and_ai_flows_with_screenshots(ui_page, monkeypat
     assert page.locator("#exp-outdir-reset").is_enabled()
     page.select_option("#exp-lang", "en")
 
-    _assert_clean_and_snap(page, errors, "subtitles-export-1440-ark.png", skin="ark")
+    _assert_clean_and_snap(page, errors, shots, "subtitles-export-1440-ark.png", skin="ark")
 
     # 只选 srt + mode=none 立即导出到 picked_dir
     fmt_boxes = page.locator(".exp-fmt")
@@ -383,7 +400,9 @@ def test_subtitles_export_panel_and_ai_flows_with_screenshots(ui_page, monkeypat
     # 切到 1100x720 exhibition 浅色截完成态导出面板
     apply_skin(page, "exhibition")
     page.set_viewport_size({"width": 1100, "height": 720})
-    _assert_clean_and_snap(page, errors, "subtitles-export-1100-exhibition.png", skin="exhibition")
+    _assert_clean_and_snap(
+        page, errors, shots, "subtitles-export-1100-exhibition.png", skin="exhibition"
+    )
 
     page.click("#exp-reveal")
     page.wait_for_timeout(300)
@@ -423,7 +442,7 @@ def test_subtitles_export_panel_and_ai_flows_with_screenshots(ui_page, monkeypat
     # 3) AI 翻译：预览态存在 #tr-retranslate，点开表单后 #tr-layout 预填全局默认版式
     page.locator(".sub-toolbar").get_by_role("button", name="AI 翻译").click()
     page.wait_for_selector("#tr-retranslate", timeout=8000)
-    _assert_clean_and_snap(page, errors, "subtitles-trans-preview-1440-ark.png", skin="ark")
+    _assert_clean_and_snap(page, errors, shots, "subtitles-trans-preview-1440-ark.png", skin="ark")
 
     page.click("#tr-retranslate")
     page.wait_for_selector("#tr-layout", timeout=5000)

@@ -153,6 +153,12 @@ export interface ShellIpcHost {
   log(level: "info" | "warn" | "error", message: string): void;
   /** S3-A：外部 MCP 接线信息需要的只读环境；缺省时按当前进程环境兜底。 */
   getMcpConfigOptions?(): McpConfigOptions;
+  /**
+   * Phase 4 S1：主窗口图标绝对路径（dev 读 desktop/build/icon.ico，打包态读
+   * resources/icon.ico）。缺省或返回 undefined 时不传 icon，系统用 Electron 默认图标
+   * —— 主进程不在这里判断平台布局，解析逻辑只住在 electron/app-icon.ts。
+   */
+  getWindowIconPath?(): string | undefined;
 }
 
 /** wb-media:// 白名单只需要这两个写入口，单测可以传最小假对象。 */
@@ -409,6 +415,7 @@ export class ShellIpcController {
   }
 
   createMainWindow(): BrowserWindow {
+    const iconPath = this.host.getWindowIconPath?.();
     const win = new BrowserWindow({
       width: 1280,
       height: 800,
@@ -416,6 +423,8 @@ export class ShellIpcController {
       minHeight: 600,
       show: false,
       title: "VideoWorkbench",
+      // undefined 时 Electron 忽略该键；有值才传，免得传空串被当成非法路径。
+      ...(iconPath ? { icon: iconPath } : {}),
       titleBarStyle: "hidden",
       titleBarOverlay: { height: TITLEBAR_HEIGHT },
       backgroundMaterial: "mica",

@@ -25,8 +25,18 @@ from video_workbench.app.service import WorkbenchService  # noqa: E402
 from video_workbench.app.service import summarizer as service_summarizer  # noqa: E402
 from video_workbench.infra import models as models_mod  # noqa: E402
 
-ROOT = Path(__file__).resolve().parents[2]
-SCREENSHOT_DIR = ROOT / "docs" / "screenshots" / "bugfix-progress-onboard"
+
+def _shots_dir(tmp_path: Path) -> Path:
+    """截图落点 = pytest 的 tmp_path，不再写进仓库工作区。
+
+    Phase 4 S1 之前这里指向 `docs/screenshots/bugfix-progress-onboard`，每跑一次本文件
+    就覆写仓库里那 4 张历史验收图。改成 tmp_path 之后截图照旧产出、照旧断言非空字节，
+    工作区保持干净（不再需要跑完 `git restore -- docs/screenshots`）。
+    """
+    target = tmp_path / "screenshots" / "bugfix-progress-onboard"
+    target.mkdir(parents=True, exist_ok=True)
+    return target
+
 
 REAL_METHODS = frozenset(
     {
@@ -131,7 +141,9 @@ def _mount_bridge(page, svc: WorkbenchService, errors: list[str], web_base: str)
     assert errors == []
 
 
-def _assert_clean_and_snap(page, errors: list[str], filename: str, *, skin: str) -> Path:
+def _assert_clean_and_snap(
+    page, errors: list[str], shot_dir: Path, filename: str, *, skin: str
+) -> Path:
     assert errors == [], f"页面存在控制台或运行报错：{errors}"
     assert page.evaluate("() => document.documentElement.dataset.skin") == skin
     overflow = page.evaluate(
@@ -140,9 +152,10 @@ def _assert_clean_and_snap(page, errors: list[str], filename: str, *, skin: str)
     assert overflow["sw"] <= overflow["cw"], (
         f"存在横向溢出：scrollWidth={overflow['sw']} > clientWidth={overflow['cw']}"
     )
-    SCREENSHOT_DIR.mkdir(parents=True, exist_ok=True)
-    dest = SCREENSHOT_DIR / filename
+    dest = shot_dir / filename
     page.screenshot(path=str(dest), full_page=False)
+    assert dest.is_file(), f"截图没有落盘：{dest}"
+    assert dest.stat().st_size > 0, f"截图是空文件：{dest}"
     return dest
 
 
@@ -276,16 +289,21 @@ def test_summary_route_switch_preserves_progress_with_real_backend(
                 timeout=8000,
             )
 
+            shots = _shots_dir(tmp_path)
             apply_skin(page, "ark")
             page.set_viewport_size({"width": 1440, "height": 960})
             _assert_clean_and_snap(
-                page, errors, "summary-progress-restored-1440-ark.png", skin="ark"
+                page, errors, shots, "summary-progress-restored-1440-ark.png", skin="ark"
             )
 
             apply_skin(page, "exhibition")
             page.set_viewport_size({"width": 1100, "height": 760})
             _assert_clean_and_snap(
-                page, errors, "summary-progress-restored-1100-exhibition.png", skin="exhibition"
+                page,
+                errors,
+                shots,
+                "summary-progress-restored-1100-exhibition.png",
+                skin="exhibition",
             )
 
             # 放行后台任务完成，确认最终能正常落版收尾
@@ -359,14 +377,21 @@ def test_onboard_model_ready_with_env_models_root_in_browser(
             assert "large-v3-turbo 已就绪" in detail_text
             assert model_row.locator("button").count() == 0, "已就绪的语音模型不应再出现下载按钮"
 
+            shots = _shots_dir(tmp_path)
             apply_skin(page, "ark")
             page.set_viewport_size({"width": 1440, "height": 960})
-            _assert_clean_and_snap(page, errors, "onboard-model-ready-1440-ark.png", skin="ark")
+            _assert_clean_and_snap(
+                page, errors, shots, "onboard-model-ready-1440-ark.png", skin="ark"
+            )
 
             apply_skin(page, "exhibition")
             page.set_viewport_size({"width": 1100, "height": 760})
             _assert_clean_and_snap(
-                page, errors, "onboard-model-ready-1100-exhibition.png", skin="exhibition"
+                page,
+                errors,
+                shots,
+                "onboard-model-ready-1100-exhibition.png",
+                skin="exhibition",
             )
             assert errors == [], f"控制台存在报错：{errors}"
         finally:

@@ -450,12 +450,12 @@ function isHiddenSingleBatch(job) {
 ### 阶段 4：`lead` 版本发布（仅在阶段 3 获用户明确验收确认后由 `lead` 执行）
 1. `lead` 读取 `video_workbench/__init__.py` 当前 `__version__`，将 patch 号 +1（例如当前为 `0.3.5` 则升为 `0.3.6`；若前序字幕样式单已升为 `0.3.6` 则升为 `0.3.7`）。
 2. 跑版本一致性测试：`pytest tests/wb/test_version_owner.py -q`。
-3. 显式 pathspec 提交并打 tag、发 GitHub Release（注意本机代理 `http://127.0.0.1:7897`）：
+3. 显式 pathspec 提交并打 tag、发 GitHub Release（注意本机代理 `http://127.0.0.1:8080`）：
    ```powershell
    git commit -m "chore(release): 抬版本号 -> vX.Y.Z" -- video_workbench/__init__.py
    git log --oneline -1
-   $env:HTTP_PROXY="http://127.0.0.1:7897"
-   $env:HTTPS_PROXY="http://127.0.0.1:7897"
+   $env:HTTP_PROXY="http://127.0.0.1:8080"
+   $env:HTTPS_PROXY="http://127.0.0.1:8080"
    git tag -a vX.Y.Z -m "vX.Y.Z: 任务列表分类与视频名称展示"
    git push origin main --tags
    gh release create vX.Y.Z --title "vX.Y.Z 任务列表分类与视频名称展示" --notes "..."

@@ -1,9 +1,0 @@
-
-> videoworkbench-desktop@0.5.0 test:m2
-> npm run build:electron && node electron/m2-selftest.cjs
-
-
-> videoworkbench-desktop@0.5.0 build:electron
-> tsc -p tsconfig.electron.json
-
-{"ok":true,"aggregate":{"empty":"none","single":"normal","multi":"normal","failed":"error","paused":"paused"},"heavy":{"pipelineRun":true,"subtitleTranslate":true,"pausedHeavy":false,"runningHeavy":true},"powerSave":{"starts":2,"stops":2,"active":false},"sound":{"canceled":false,"succeeded":true},"pipeline":{"title":"项目 A","type":"pipeline.run","projectId":"project-1"},"titleBar":{"height":64,"systemDark":"studio","systemLight":"exhibition","themeSource":{"studio":"dark","ark":"dark","exhibition":"light","system":"system"},"transparentWindow":"#0000"},"cleanFeed":{"moved":true,"kept":false}}

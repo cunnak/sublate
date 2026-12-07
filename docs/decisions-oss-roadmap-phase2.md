@@ -49,7 +49,7 @@
 
 ## D2｜内置 LGPL FFmpeg 与软编兜底探测链（Q1 = A）
 
-- **实查事实**：全仓 [resources.py](file:///c:/Users/b1596/Desktop/videoworkbench（dsh）/repo/video_workbench/infra/resources.py) 与 [ffmpeg.py](file:///c:/Users/b1596/Desktop/videoworkbench（dsh）/repo/video_workbench/infra/ffmpeg.py) 当前硬编码 `SOFTWARE_ENCODER = "libx264"`，但纯 LGPL 构建的 FFmpeg 不含 `libx264`（`x264` 为 GPL-2.0）。
+- **实查事实**：全仓 [resources.py](../video_workbench/infra/resources.py) 与 [ffmpeg.py](../video_workbench/infra/ffmpeg.py) 当前硬编码 `SOFTWARE_ENCODER = "libx264"`，但纯 LGPL 构建的 FFmpeg 不含 `libx264`（`x264` 为 GPL-2.0）。
 - **结论与理由**：
   1. **分发方式（Q1 = A）**：随安装包内置官方 **LGPL-only Windows x64 构建**（`ffmpeg.exe` + `ffprobe.exe` 放至 `resources/ffmpeg/bin/`，Electron 主进程启动 Sidecar 时注入环境变量 `WB_BUNDLED_FFMPEG_DIR`），实现真·断网/弱网开箱即用。
   2. **二进制解析优先级（单一真源 `infra/ffmpeg.py:find_binary`）**：

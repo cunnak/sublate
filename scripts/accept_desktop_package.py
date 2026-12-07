@@ -660,6 +660,59 @@ def main(argv: list[str] | None = None) -> int:
         and (DESKTOP / "build" / "installer.nsh").is_file(),
         str(DESKTOP / "build" / "installer.nsh"),
     )
+    # 应用图标（Phase 4 S1）：一份真源三处消费 —— 打包配置的 win/nsis 四键、
+    # extraResources 挂到 resources/icon.ico 供运行期读、以及 electron/app-icon.ts
+    # 的 dev/packaged 两分支。这里逐处核，不靠「记得配」。
+    icon_ico = DESKTOP / "build" / "icon.ico"
+    icon_png = DESKTOP / "build" / "icon.png"
+    ico_bytes = icon_ico.read_bytes() if icon_ico.is_file() else b""
+    check(
+        "desktop/build/icon.ico 存在且非空",
+        len(ico_bytes) > 0,
+        f"{len(ico_bytes)} B" if ico_bytes else str(icon_ico),
+    )
+    # ICO 文件头：reserved(2)=0 + type(2)=1。只认这 4 个字节，不猜扩展名。
+    check(
+        "desktop/build/icon.ico 是合法 ICO（魔数 \\x00\\x00\\x01\\x00）",
+        ico_bytes[:4] == b"\x00\x00\x01\x00",
+        ico_bytes[:4].hex() if ico_bytes else "ABSENT",
+    )
+    check(
+        "desktop/build/icon.png 存在（256×256 源图）",
+        icon_png.is_file() and icon_png.stat().st_size > 0,
+        f"{icon_png.stat().st_size} B" if icon_png.is_file() else str(icon_png),
+    )
+    check(
+        "win.icon: build/icon.ico",
+        re.search(r"^\s*icon:\s*build/icon\.ico\s*$", builder, re.MULTILINE) is not None,
+    )
+    for key in ("installerIcon", "uninstallerIcon", "installerHeaderIcon"):
+        check(
+            f"nsis.{key}: build/icon.ico",
+            re.search(r"^\s*" + key + r":\s*build/icon\.ico\s*$", builder, re.MULTILINE)
+            is not None,
+        )
+    check(
+        "extraResources 挂 build/icon.ico → resources/icon.ico（运行期窗口图标）",
+        re.search(r"^\s*-\s*from:\s*build/icon\.ico\s*$", builder, re.MULTILINE) is not None
+        and re.search(r"^\s*to:\s*icon\.ico\s*$", builder, re.MULTILINE) is not None,
+    )
+    # 打包态下 appRoot 在 app.asar 内，build/ 不进包，所以运行期只能读
+    # process.resourcesPath。这条断言钉住「真的那样解析」，防止有人把它改回 appRoot。
+    app_icon_source = (DESKTOP / "electron" / "app-icon.ts").read_text(encoding="utf-8")
+    check(
+        "electron/app-icon.ts 按 resourcesPath 解析打包态图标",
+        "resourcesPath" in app_icon_source and "build" in app_icon_source,
+        f"{len(app_icon_source)} 字符",
+    )
+    if UNPACKED.is_dir():
+        # 只在真打过包时核：--no-build 走纯静态检查，这一条按 skip 语义放过。
+        packaged_icon = UNPACKED / "resources" / "icon.ico"
+        check(
+            "release/win-unpacked/resources/icon.ico 已落盘",
+            packaged_icon.is_file() and packaged_icon.stat().st_size == len(ico_bytes),
+            f"{packaged_icon.stat().st_size} B" if packaged_icon.is_file() else "ABSENT",
+        )
     installer_source = (DESKTOP / "build" / "installer.nsh").read_text(encoding="utf-8")
     check(
         "installer.nsh 拦 VideoWorkbench.exe 与 sidecar 两个进程",
@@ -921,6 +974,11 @@ def main(argv: list[str] | None = None) -> int:
     if EXE.is_file():
         env = dict(os.environ)
         env.pop("ELECTRON_RUN_AS_NODE", None)
+        # 打包态必须验"包里自带的 sidecar"，不能被开发壳里的覆盖变量劫持：
+        # WB_SIDECAR_EXE / WB_PYTHON_EXE 一旦从父进程继承进来，exe 就会去连开发机的
+        # python 而不是随包的 resources/sidecar，读数变成 sidecarMode=python 的假红。
+        env.pop("WB_SIDECAR_EXE", None)
+        env.pop("WB_PYTHON_EXE", None)
         env.update(
             {
                 "PYTHONIOENCODING": "utf-8",

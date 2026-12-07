@@ -1,7 +1,7 @@
 """素材库信息架构（T4-3）真浏览器验收：真 service + 真 73 条库副本。
 
 跑法：
-    HOME=C:/Users/b1596 .venv/Scripts/python.exe -m pytest tests/wb/test_library_ia_ui.py -q
+    HOME=<USER_HOME> .venv/Scripts/python.exe -m pytest tests/wb/test_library_ia_ui.py -q
 
 夹具只读复制真实库到 Temp，不改用户库；页面走产品自己的 pywebview 桥形状
 （Playwright expose_binding），不 fetch、不放宽 CSP。
@@ -25,7 +25,29 @@ from playwright.sync_api import sync_playwright  # noqa: E402
 from video_workbench.app.service import WorkbenchService  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
-SHOTS = ROOT / "docs" / "screenshots" / "library-ia"
+
+
+def _shots_dir(tmp_path: Path) -> Path:
+    """截图落点 = pytest 的 tmp_path，不再写进仓库工作区。
+
+    Phase 4 S1 之前这里指向 `docs/screenshots/library-ia`，每跑一次本文件就覆写
+    仓库里那 6 张历史验收图，跑完全量 pytest 必须先 `git restore -- docs/screenshots`
+    才不脏。改成 tmp_path 之后截图照旧产出、照旧断言非空字节，工作区保持干净。
+    """
+    target = tmp_path / "screenshots" / "library-ia"
+    target.mkdir(parents=True, exist_ok=True)
+    return target
+
+
+def _snap(page, shot_dir: Path, filename: str, *, full_page: bool) -> Path:
+    """截一张图并断言真的落盘了非空字节（0 字节 = 截图没成，不许当通过）。"""
+    dest = shot_dir / filename
+    page.screenshot(path=str(dest), full_page=full_page)
+    assert dest.is_file(), f"截图没有落盘：{dest}"
+    assert dest.stat().st_size > 0, f"截图是空文件：{dest}"
+    return dest
+
+
 REAL_METHODS = [
     "library.list",
     "library.get",
@@ -102,8 +124,8 @@ def web_base_url():
     return (ROOT / "video_workbench" / "web").as_uri()
 
 
-def test_library_ia_real_browser_flow(browser, web_base_url, service):
-    SHOTS.mkdir(parents=True, exist_ok=True)
+def test_library_ia_real_browser_flow(browser, web_base_url, service, tmp_path):
+    shots = _shots_dir(tmp_path)
     page = browser.new_page(viewport={"width": 1440, "height": 960})
     errors = []
     page.on("pageerror", lambda exc: errors.append("pageerror: %s" % exc))
@@ -169,7 +191,7 @@ def test_library_ia_real_browser_flow(browser, web_base_url, service):
     assert str(collection_total) in all_chip.inner_text(), (
         "来源筛选后「全部」chip 的总数没有跟着收窄：%s" % all_chip.inner_text()
     )
-    page.screenshot(path=str(SHOTS / "01-tree-expanded.png"), full_page=True)
+    _snap(page, shots, "01-tree-expanded.png", full_page=True)
 
     # 1b) 来源内再点一个非零阶段 chip：数字必须来自该来源的 facets
     collection_facets = collection_data.get("facets") or []
@@ -183,7 +205,7 @@ def test_library_ia_real_browser_flow(browser, web_base_url, service):
     head = page.locator(".list__head").inner_text()
     want = "%d / %d" % (int(scoped_facet["count"]), int(scoped_facet["count"]))
     assert want in head, "来源内阶段筛选后的计数不对：期望 %s，实际 %s" % (want, head)
-    page.screenshot(path=str(SHOTS / "02-source-stage-filter.png"), full_page=True)
+    _snap(page, shots, "02-source-stage-filter.png", full_page=True)
     page.locator(".lib-chip", has_text="全部").first.click()
     page.wait_for_timeout(250)
 
@@ -217,7 +239,7 @@ def test_library_ia_real_browser_flow(browser, web_base_url, service):
     want = "%d / %d" % (expected, expected)
     assert want in head, "期望 %s，实际：%s" % (want, head)
     assert groups.count() == groups_before, "stage 过滤把左栏树裁掉了"
-    page.screenshot(path=str(SHOTS / "02-chips-summarized.png"), full_page=True)
+    _snap(page, shots, "02-chips-summarized.png", full_page=True)
 
     # 3) 排序：切回全部后按 B 站合集顺序
     page.locator(".lib-chip", has_text="全部").first.click()
@@ -225,7 +247,7 @@ def test_library_ia_real_browser_flow(browser, web_base_url, service):
     page.select_option(".lib-sort", "collection_index")
     page.wait_for_timeout(350)
     assert page.locator(".lib-sort").input_value() == "collection_index"
-    page.screenshot(path=str(SHOTS / "03-sort-collection-index.png"), full_page=True)
+    _snap(page, shots, "03-sort-collection-index.png", full_page=True)
 
     # 4) 多选：勾前三行，操作条出现「已选 3 项」
     boxes = page.locator(".lib-check__box[data-id]")
@@ -233,7 +255,7 @@ def test_library_ia_real_browser_flow(browser, web_base_url, service):
     for i in range(3):
         boxes.nth(i).check()
     assert "已选 3 项" in page.locator("#lib-bulkbar").inner_text()
-    page.screenshot(path=str(SHOTS / "04-multi-select.png"), full_page=True)
+    _snap(page, shots, "04-multi-select.png", full_page=True)
 
     # 5) 删除预览：必须显示 total 与未发布草稿数，取消后不删
     page.locator("#lib-bulk-remove").click()
@@ -241,7 +263,7 @@ def test_library_ia_real_browser_flow(browser, web_base_url, service):
     modal_text = page.locator(".modal__body").inner_text()
     assert "将移除 3 项" in modal_text, modal_text
     assert "未发布草稿" in modal_text, modal_text
-    page.screenshot(path=str(SHOTS / "05-delete-preview.png"), full_page=True)
+    _snap(page, shots, "05-delete-preview.png", full_page=True)
     page.locator(".modal .btn", has_text="取消").click()
 
     assert errors == [], "控制台有 error：%r" % errors

@@ -1,0 +1,78 @@
+name: 功能请求 / Feature request
+description: 想要的能力或改进 —— 请说清场景，不只说方案 / A capability you want; describe the situation, not only the solution
+title: "[Feature] "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        功能请求最有用的部分不是「加个按钮」，而是**你在做什么事、卡在哪一步**。
+        
+        The most useful part is not the button you want, but the task you are doing and where it breaks down.
+        
+        提之前请看一眼[路线图](https://github.com/cunnak/videoworkbench/tree/main/docs/roadmap)与[已知边界](https://github.com/cunnak/videoworkbench#readme) —— 有些方向是有意不做的。
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: 你在解决什么问题 / What problem are you solving
+      description: 描述真实场景与当前的绕路办法 / The real scenario and the workaround you use today
+      placeholder: |
+        我每周要处理 10 条长访谈，现在得手动 ...，一次大概花 20 分钟。
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 你希望它怎么工作 / How you would like it to work
+      description: 具体到你会在界面上点什么、期望看到什么 / Be concrete about what you would click and what you would expect to see
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: 你考虑过的替代方案 / Alternatives you considered
+      description: 包括别的工具、脚本、手动流程 / Other tools, scripts, manual flows
+    validations:
+      required: false
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: 相关区域 / Area
+      options:
+        - 采集与下载 / Capture and download
+        - 转录 / Transcription
+        - 字幕 / Subtitles
+        - 总结与笔记导出 / Summary and note export
+        - 切片与 NLE 交付 / Clips and NLE delivery
+        - 合并 / Merge
+        - 发布 / Publish
+        - MCP 与 Agent 接入 / MCP and agent integration
+        - 界面与交互 / UI and interaction
+        - 打包与安装 / Packaging and install
+        - 文档 / Documentation
+        - 其他 / Other
+    validations:
+      required: true
+
+  - type: textarea
+    id: extra
+    attributes:
+      label: 补充信息 / Anything else
+      description: 参考实现、竞品里的对应功能、你愿意自己提 PR 吗 / Reference implementations, how a competitor does it, whether you would send a PR
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: 提交前确认 / Before submitting
+      options:
+        - label: 我已搜索过已有 issue 与路线图 / I searched existing issues and the roadmap
+          required: true
+        - label: 我理解这个请求可能与项目「有意不做」的边界冲突 / I understand this may conflict with the project's deliberate non-goals
+          required: false
+

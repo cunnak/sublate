@@ -332,9 +332,9 @@ def test_validate_rejects_cards_that_would_hit_the_wrong_door(tmp_path):
 def test_validate_allows_model_ids_with_slashes(tmp_path):
     """模型 id 自带斜杠是常态，不是"写错了"。
 
-    magpie 的 ``auto/hy4-preview``、OpenRouter 的 ``anthropic/claude-3.5``、
+    gateway 的 ``auto/hy4-preview``、OpenRouter 的 ``anthropic/claude-3.5``、
     HF 的 ``Qwen/Qwen3-VL-Plus`` 都带斜杠。早先这里按"斜杠等于服务商前缀"一刀切
-    拦掉，结果真网关的模型根本存不下来（实测：接入 magpie 时首存就报 VALIDATION）。
+    拦掉，结果真网关的模型根本存不下来（实测：接入 gateway 时首存就报 VALIDATION）。
     前缀消歧交给 ``parse_model_spec``：只有前缀命中已知服务商 id 才当服务商用。
     """
     cfg = write_cfg(
@@ -343,7 +343,7 @@ def test_validate_allows_model_ids_with_slashes(tmp_path):
             "providers": [
                 {
                     "name": "本机网关",
-                    "base_url": "http://127.0.0.1:3425/v1",
+                    "base_url": "http://127.0.0.1:8080/v1",
                     "api_key": "k",
                     "models": ["auto/hy4-preview", "Qwen/Qwen3-VL-Plus"],
                 }

@@ -83,6 +83,7 @@ jobs:
             'scripts/build_desktop_release.py',
             'scripts/accept_desktop_package.py',
             'scripts/check_colors.py',
+            'scripts/scan_privacy.py',
             'scripts/gpl_scan.py',
             'video_workbench_sidecar.spec',
             'video_workbench/resources/demo/demo_intro.mp4',
@@ -92,6 +93,7 @@ jobs:
             'desktop/e2e/phase2/scan_bare_cjk.py',
             'desktop/e2e/phase2/bare_cjk_baseline.txt',
             'desktop/resources-extra/videoworkbench-mcp.cmd',
+            'desktop/build/icon.ico',
             'desktop/e2e/m6/scan_preburial.py',
             'THIRD_PARTY_NOTICES.md',
             'SECURITY.md',
@@ -237,6 +239,13 @@ jobs:
           if ($LASTEXITCODE -ne 0) { Write-Host '::error::check_colors(desktop/src) 有硬编码颜色'; exit $LASTEXITCODE }
           python scripts/check_colors.py --root desktop/electron
           if ($LASTEXITCODE -ne 0) { Write-Host '::error::check_colors(desktop/electron) 有硬编码颜色'; exit $LASTEXITCODE }
+          # 隐私扫描（严格模式）：守「仓库里不许出现真实域名 / 内网地址 / 真实凭据 / 个人绝对路径」。
+          # 判据必须读 PRIVACY_VIOLATIONS=0 PASS 那一行，不能只看退出码 —— 扫描面为空时脚本会 fail-closed，
+          # 但读数缺失本身也可能意味着判据失效了，所以两条都要断言。
+          $privacy = (python scripts/scan_privacy.py --strict 2>&1 | Out-String)
+          Write-Host $privacy
+          if ($LASTEXITCODE -ne 0) { Write-Host '::error::scan_privacy --strict 有命中'; exit $LASTEXITCODE }
+          if ($privacy -notmatch 'PRIVACY_VIOLATIONS=0 PASS') { Write-Host '::error::scan_privacy 读数里没有 PRIVACY_VIOLATIONS=0 PASS'; exit 1 }
 
       # 15a / 15b 分开写，是为了让红得准：
       #   15a 失败 = 「构建压根没跑成 / 跑的是旧产物」（时间线问题）

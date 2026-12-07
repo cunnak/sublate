@@ -1480,7 +1480,7 @@ def validate(cfg: WorkbenchConfig) -> None:
         if "://" not in cfg.llm.proxy or scheme not in PROXY_SCHEMES:
             raise WBError(
                 "VALIDATION",
-                f"llm.proxy 必须是带协议的完整地址（如 http://127.0.0.1:7897），"
+                f"llm.proxy 必须是带协议的完整地址（如 http://127.0.0.1:8080），"
                 f"收到：{cfg.llm.proxy!r}",
             )
 
@@ -1502,7 +1502,7 @@ def validate(cfg: WorkbenchConfig) -> None:
         if "://" not in cfg.download.proxy or scheme not in PROXY_SCHEMES:
             raise WBError(
                 "VALIDATION",
-                f"download.proxy 必须是带协议的完整地址（如 http://127.0.0.1:7897），"
+                f"download.proxy 必须是带协议的完整地址（如 http://127.0.0.1:8080），"
                 f"收到：{cfg.download.proxy!r}",
             )
     _enum(cfg.download.codec, ("h264", "hevc", "av1"), "download.codec")

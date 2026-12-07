@@ -153,7 +153,7 @@ def main() -> int:
         },
         "clip": {"follow_enhance": True},
         # 检测模型要下载（YuNet 232 KB / Haar 级联 900 KB），走本机代理才通
-        "llm": {"proxy": "http://127.0.0.1:7897"},
+        "llm": {"proxy": "http://127.0.0.1:8080"},
     }
     cfg_path = work / "config.yaml"
     import yaml

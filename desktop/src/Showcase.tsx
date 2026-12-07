@@ -6,7 +6,7 @@ import { M2AcceptancePanel } from "./components/M2AcceptancePanel";
 import { Dialog, Icon, Select, Toast, ToastProvider, ToastViewport, Toolbar, Tooltip } from "./components/ui";
 
 const PRODUCT_NAME = "VideoWorkbench";
-const PRODUCT_VERSION = "0.5.0";
+const PRODUCT_VERSION = "1.0.0";
 const MISANS_NOTICE =
   "本软件界面中文字体使用了小米 MiSans 字体，该字体归小米科技有限责任公司所有并遵循《MiSans 字体知识产权许可协议》，不适用本软件的 MIT 开源再授权。";
 

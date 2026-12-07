@@ -633,7 +633,7 @@ def ascii_model_path(model_file: str | Path, *, log=None) -> Path:
     """给 OpenCV 一个纯 ASCII 路径。
 
     OpenCV 5 的 dnn/ONNX 导入器在 Windows 上按字节打开文件，路径里带中文（很多人的
-    桌面目录就叫「视频内容总结」这种）会直接 `Can't read ONNX file` —— 文件明明在。
+    桌面目录、项目目录本身就是中文名）会直接 `Can't read ONNX file` —— 文件明明在。
     好在它认相对路径，于是把模型镜像到用户临时目录里的纯 ASCII 目录再喂给它。
     """
     path = Path(model_file)

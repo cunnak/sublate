@@ -18,7 +18,7 @@ const desktop = path.resolve(here, "..", "..");
 const repo = path.resolve(desktop, "..");
 const outRoot = path.join(repo, "build", "accept", "phase1_s2", "ui");
 const electronExe = path.join(desktop, "node_modules", "electron", "dist", "electron.exe");
-const PYTHON_EXE = process.env.WB_PYTHON_EXE || path.join(os.homedir(), "Desktop", "视频内容总结", ".venv", "Scripts", "python.exe");
+const PYTHON_EXE = process.env.WB_PYTHON_EXE || path.join(os.homedir(), "Desktop", "<VENV_DIR>", ".venv", "Scripts", "python.exe");
 const PROJECT_TITLE = "S2 总结导出夹具";
 const COLLECTION_TITLE = "S2 合集夹具";
 

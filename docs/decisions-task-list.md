@@ -23,7 +23,7 @@
 
 | 编号 | 议题 | 选择 | 结论与理由 |
 |---|---|---|---|
-| D9 | 本轮解释器与命令工作目录 | 固定外部 venv + 一律在 `repo/` 下执行 | 全部 Python / ruff 命令固定用 `C:\Users\b1596\Desktop\视频内容总结\.venv\Scripts\python.exe` 与同目录 `ruff.exe`。依据：`repo/build/video_workbench/Analysis-00.toc` 只记录该 venv 与 `…\Programs\Python\Python314` 两个解释器根；`dist/VideoWorkbench-0.3.5.zip` 全为 `cp314` 二进制。**所有命令必须在 `repo/` 工作目录下执行**，保证 import 的是 `repo/video_workbench` 而不是旧目录代码。`repo/.venv` 缺失记成环境债，不在发布窗口内补建。 |
+| D9 | 本轮解释器与命令工作目录 | 固定外部 venv + 一律在 `repo/` 下执行 | 全部 Python / ruff 命令固定用 `<VENV>\Scripts\python.exe` 与同目录 `ruff.exe`。依据：`repo/build/video_workbench/Analysis-00.toc` 只记录该 venv 与 `…\Programs\Python\Python314` 两个解释器根；`dist/VideoWorkbench-0.3.5.zip` 全为 `cp314` 二进制。**所有命令必须在 `repo/` 工作目录下执行**，保证 import 的是 `repo/video_workbench` 而不是旧目录代码。`repo/.venv` 缺失记成环境债，不在发布窗口内补建。 |
 | D10 | Release 资产范围 | v0.3.6 不补传，v0.3.7 直接重打 | v0.3.6 的 release 资产为空是既成事实，但 v0.3.7 已包含 v0.3.6 的全部改动，无需重复打包。阶段 5 直接重打 v0.3.7 的 PyInstaller 包并上传到 v0.3.7 Release，不等用户补 0.3.6。 |
 | D11 | zip 生成方式 | 方案 a：阶段 5 临时命令压缩 | 不改 `scripts/build_wb.py`，保持 Scope Fence 干净；产物 `dist/VideoWorkbench-0.3.7.zip`。压缩时保留 `VideoWorkbench` 目录结构——按 0.3.5 实测布局（zip 根为 `VideoWorkbench.exe` + `_internal/`，无外层包装目录），即压 `dist/VideoWorkbench/*` 的内容。 |
 | D12 | `video_workbench.spec` 被忽略 | 本单不改 `.gitignore`、不入库 | `.gitignore:36` 的 `*.spec` 不动，避免触碰 `sync_mirror` 的 `.gitignore` 门禁；构建直接读本机工作树现有 spec，在交付的「没验证到的 / 已知边界」里如实注明「干净 clone 复现不出发布包」。 |

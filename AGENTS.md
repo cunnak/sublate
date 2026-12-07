@@ -8,8 +8,8 @@
 - 中文探针/输出先 `export PYTHONIOENCODING=utf-8`，否则 GBK 控制台会乱码或抛 `UnicodeEncodeError`。
 - 计数类命令**不要接 `head`/`tail`**：管道会让中途退出的 `[exit code]` 变成 0，把失败洗成成功。
 - 全量回归：`.venv/Scripts/python.exe -m pytest tests/wb -q`（离线，约 85–95s）。
-- **`pytest tests/wb` 有写盘副作用：4 个 UI 测试每次运行都会重写 `docs/screenshots/**.png`，跑完必须还原。** 落点分别是 `test_library_ia_ui.py` 的 `SHOTS`、`test_route_progress_and_onboard_ui.py` / `test_subtitle_export_ui.py` / `test_subtitle_optimize_ui.py` 的 `SCREENSHOT_DIR`，写法都是 `page.screenshot(path=str(<目录>/<文件名>), full_page=True)` 直接覆盖仓库里的那一版。Playwright 重编码出来的 PNG 尺寸不变、字节不同（现读这四个目录 18 张的尺寸分布：`1440x960` 11 张、`1100x720` 3 张、`1100x760` 2 张、`1280x800` 2 张，色型一律 ct=2 即 RGB 8-bit）⇒ 每次跑完工作树里多出一批 `M docs/screenshots/**`，混进 diff 会让 review 白读一堆二进制块，也会让人误以为谁改了验收图。**收尾一律 `git restore -- docs/screenshots`**；交差前 `git status --porcelain` 里不许出现任何 `docs/screenshots/**` 行，出现了就还原，**不要 `git add`、不要「顺手一起提交」**，改动清单只列真改过的源码/测试。现读这四个目录的 png 数（`Get-ChildItem -Filter *.png`）：`library-ia` 6 / `bugfix-progress-onboard` 4 / `subtitle-export-ai-0.3.10` 5 / `subtitle-optimize-0.3.15` 3，`git ls-files docs/screenshots` = 195 张。
-- **`pytest tests/wb`（全量）是独占资源：同一时刻全机只允许 1 个 pytest 进程。** 实测 2026-12-05 有 4 个并发全量进程在 `test_summary_error_display.py` 上互相死锁，把一张卡拖了 50 分钟并堵死下游三张卡（进程 17:27 / 17:30 / 17:38 各起一个，`Get-CimInstance Win32_Process -Filter "Name='python.exe'"` 现读命令行确认）。规矩：单卡只跑自己的专项 + 直接相关的既有测试文件 + `ruff`；全量只在最后一张验收卡上单进程串行跑一次，跑完立刻 `git restore -- docs/screenshots`。要跑第二条 pytest，等第一条结束，不许并发。
+- **UI 截图落点已在 Phase 4 S1 迁到 `tmp_path`：4 个 UI 测试不再写 `docs/screenshots/**`。** 现状：`test_library_ia_ui.py` / `test_route_progress_and_onboard_ui.py` / `test_subtitle_export_ui.py` / `test_subtitle_optimize_ui.py` 各自用 `_shots_dir(tmp_path)` 建 `tmp_path/screenshots/<子目录>`，截图写完立刻断言文件存在且字节数 > 0，跑完由 pytest 自行回收。**历史**：S1 之前这四条直接 `page.screenshot(path=str(SHOTS/...))` 覆盖仓库里的 `docs/screenshots/**`（195 张；Playwright 重编码后尺寸不变、字节不同），每次全量跑完都多出一批 `M docs/screenshots/**`，混进 diff 让 review 白读二进制块，也让人误以为谁改了验收图，那时收尾必须 `git restore -- docs/screenshots`。**那条副作用已经不存在**：目录已随 S1 删除，`git ls-files docs/screenshots` 现读为 0，所以现在**不需要**也**不许**再执行 `git restore -- docs/screenshots`。**判据**：交差前 `git status --porcelain` 里出现任何 `docs/screenshots/**` 行，按「有人又往那儿写」处理，回去查是不是把 `_shots_dir(tmp_path)` 改回了仓库路径，**不要**用 `git restore` 掩盖。新增会写图的 UI 测试一律用 `tmp_path`。
+- **`pytest tests/wb`（全量）是独占资源：同一时刻全机只允许 1 个 pytest 进程。** 实测 2026-12-05 有 4 个并发全量进程在 `test_summary_error_display.py` 上互相死锁，把一张卡拖了 50 分钟并堵死下游三张卡（进程 17:27 / 17:30 / 17:38 各起一个，`Get-CimInstance Win32_Process -Filter "Name='python.exe'"` 现读命令行确认）。规矩：单卡只跑自己的专项 + 直接相关的既有测试文件 + `ruff`；全量只在最后一张验收卡上单进程串行跑一次。要跑第二条 pytest，等第一条结束，不许并发。（**Phase 4 S1 起跑完不需要再 `git restore -- docs/screenshots`**：截图落点已迁 `tmp_path`，见本节第一条。）
 
 ## 二、两套包，别当一回事
 
@@ -49,12 +49,12 @@ git archive HEAD | tar -x -C /tmp/xx       # ③ 模拟 clone，逐字节 cmp
 ```
 
 - **跑测试前把 Git for Windows 放到 PATH 最前**：`export PATH="/c/Program Files/Git/cmd:$PATH"`。
-  `ops_bash` 默认 PATH 里排第一的是 niux 自带的 `git`（`2.56.0.windows.4.niugit`），它的
+  某些工具壳默认 PATH 里排第一的是它自带的 `git`（发行串带自家后缀），它的
   system gitconfig 只有 `http.sslbackend=schannel`、**没有 `core.autocrlf=true`**；
   而 Git for Windows（`2.54.0.windows.1`）的系统级配置里有。`tests/wb/test_git_no_normalization_on_locked_paths.py`
   的 `test_the_autocrlf_and_text_auto_combination_is_on_record` 钉的就是「危险组合此刻在场」这条
-  读数，换到 niugit 下它会**正确地报红**（`AssertionError: core.autocrlf=未设置、存在 '* text=auto'=True`）。
-  实测：niugit 下该文件红 1 条；把 Git for Windows 前置后同一条命令 **38 passed in 3.76s**。
+  读数，换到那个 git 下它会**正确地报红**（`AssertionError: core.autocrlf=未设置、存在 '* text=auto'=True`）。
+  实测：那个 git 下该文件红 1 条；把 Git for Windows 前置后同一条命令 **38 passed in 3.76s**。
   判「这条红是不是产品坏了」之前，先跑 `git --version` 与 `git config --system --get core.autocrlf` 两个读数。
 - 规则范围与 `exclude` 全在仓库根 `ruff.toml`，**基线数记在那份文件的注释里**：装上当天下默认集 `Found 1272 errors`（567 fixable）、`format --diff` = `288 files would be reformatted, 68 already formatted`；按收窄面复跑 `video_workbench` = **28 条 check / 43 个文件待 format**、`tests/wb` = 204 条、`scripts` = 19 条。
 - **锁定面与参考侧本体在 `exclude` 里**（五份 vendored `.py` + 六份 txt + `bili_scribe`）：正常跑碰不到它们；**不许为了让某条规则过而去改 `exclude` 或加 `# noqa`** —— 那等于用格式闸改锁定面，会撞第三节的字节锁。
@@ -88,7 +88,7 @@ WB 没有 HTTP 服务模式：`run.py` 是 **bili-scribe** 的 uvicorn + webbrow
 
 - 走分段预读的长素材（`pj_0c24bce5cf5c` 4126 段 / 39938 字），**输入最大的不是 generate、也不是 critique，而是第三轮 revise**：副本 `core/summary/summarizer.py:597`，user 内容 = 素材正文 + 待评稿 + 批判意见，实测 **55013 字符**（critique 50674、generate 49504）。报「哪一轮最大」之前必须三轮都读过。
 - 三轮调用**都不写 `max_tokens`**；严格档（默认）下适配器 `_parity_max_tokens(None)` 只是**把配置值原样补上**，不抬不封 ⇒ **每一轮的输出预算恒等于 `cfg.llm.max_tokens`**。`_json_budget` / `MIN_JSON_TOKENS=12288` 那套阶梯只在 `max_tokens` 显式传入时生效，严格档实测 11 次调用 `max_tokens_arg` 全 None ⇒ **一次都没参与**。别拿它当"预算兜底"。
-- 因此 `max_tokens=16384` + 推理型模型（`workbuddy/deepseek-v4.1-flash` 等）在长素材上**必然**死在 revise：detail 逐字 `finish_reason=length，思考用了 16384 tokens`。实测两条对症解法（都不改产品码）：**抬到 32768**（同模型同素材 11/11 全过，总 541s）；或**换非推理模型**（`workbuddy/glm-5.3-flash` + 16384 也 11/11 全过，总 809s，预读方差大）。
+- 因此 `max_tokens=16384` + 推理型模型（`gateway/deepseek-v4.1-flash` 等）在长素材上**必然**死在 revise：detail 逐字 `finish_reason=length，思考用了 16384 tokens`。实测两条对症解法（都不改产品码）：**抬到 32768**（同模型同素材 11/11 全过，总 541s）；或**换非推理模型**（`gateway/glm-5.3-flash` + 16384 也 11/11 全过，总 809s，预读方差大）。
 - **`bili_scribe` 那条"空正文自动关思考重问"的自愈腿在这台机器上是空转**，别照搬进 WB 当修复：`_payload` 在 `thinking=="auto"` 时根本不发 `enable_thinking`（bs 配置默认就是 auto），所以它的第一次请求与 WB 严格档逐字同形；它多做的只有"带 `enable_thinking:false` 重问一次"。实测该端点**不遵守这个参数**——同一小题三发 `reasoning_tokens` = auto 110 / off(**false**) **140** / on 106，全都照样思考。⇒ 同 payload 下 bs 也会走到 `bili_scribe/infra/llm.py:452 raise LlmError`，只是换一句文案。**这不是"WB 与 bs 输出不一致"的破口，是端点能力**；判"两边行为不同"之前先用这种几秒的小请求把布尔问题答掉，别喂 10 分钟原 payload。
 - 端到端探针的零改动量法（副本是字节锁的，**别去加 print**）：进程内包一层 `video_workbench.core.summarizer.SummaryLLM.chat`，打印 `sum(len(str(m["content"])))`、`kw["max_tokens"]`、`_parity_strict()`，挂在 `ad.run(...)` 之前。现成脚本 `Temp/wb_t50_probe.py`，三份读数 `Temp/wb_t50_probe{,_mt32768,_flash}.json`。
 - **旧探针 `Temp/wb_real_e2e.py` 没有 try/except**，异常直接冒到 stderr ⇒ 从不落 JSON 产物，事后只能靠已被消费的 job 输出。**端到端脚本必须自己捕异常并把 `ChatError.detail` 写进产物**，否则失败证据活不过一轮。
@@ -199,7 +199,7 @@ WB 没有 HTTP 服务模式：`run.py` 是 **bili-scribe** 的 uvicorn + webbrow
   ⑥ **端点会吐不合法的 JSON，别把「解析失败」直接当「数据坏了」。** `json_mode=true` 发了 `response_format=json_object`，端点照样可以返回带裸引号的字符串；对账档（`WB_SUMMARY_PARITY_STRICT` 没设就是默认档）不抢救，所以用户看到的是报错，而 `video_workbench/infra/jsonfix.parse_json` 能在同一份 raw 上零成本还原全部键。报这类失败时必须同时给出「能不能抢救」的读数。
 - `roles` 载荷里 `retired`（裸 key，前端 `summary.js` 用 `indexOf`）与 `retired_labels`（`{key, display}`，CLI 用）**并存是有意差异，不许合并、不许前端改吃 `display`**。两字段必须**同序**——断言要写成 `list == list`，写成集合相等就白钉（两边各自 `sorted()`，同序本来只是巧合）。
 
-- **归因没跑同形对照之前，不许落成文案或修复。** 实录（task-70 坏 JSON）：带帧那一发失败在 char 121，我据此写成「大概是帧把输出带偏了，关掉截帧能躲过」，并准备把这句话写进产品报错；用户放行 1 次真调用跑无帧同形对照，**同样坏 JSON**（char 141）——锅在端点不遵守 `response_format=json_object` 的转义，跟帧无关。差别只是那一次我手里只有 n=1。⇒ 凡是「A 之后出现了 B」型判断，动手改文案/改行为之前先跑一次**只差 A** 的同形对照；跑不了真调用就跑离线孪生（`tests/wb/test_summary_bad_json_copy.py` 那条 parametrize 有帧/无帧就是干这个的）。顺带一条口径：token 成本必须写明**哪个端点、哪种计数**——本机实测 12 帧 +7818 prompt（≈651/帧），而 `bili_scribe/core/frames.py` 文档记的 122 image_tokens/帧是 magpie 端点的另一把尺，两个数不能混着报。
+- **归因没跑同形对照之前，不许落成文案或修复。** 实录（task-70 坏 JSON）：带帧那一发失败在 char 121，我据此写成「大概是帧把输出带偏了，关掉截帧能躲过」，并准备把这句话写进产品报错；用户放行 1 次真调用跑无帧同形对照，**同样坏 JSON**（char 141）——锅在端点不遵守 `response_format=json_object` 的转义，跟帧无关。差别只是那一次我手里只有 n=1。⇒ 凡是「A 之后出现了 B」型判断，动手改文案/改行为之前先跑一次**只差 A** 的同形对照；跑不了真调用就跑离线孪生（`tests/wb/test_summary_bad_json_copy.py` 那条 parametrize 有帧/无帧就是干这个的）。顺带一条口径：token 成本必须写明**哪个端点、哪种计数**——本机实测 12 帧 +7818 prompt（≈651/帧），而 `bili_scribe/core/frames.py` 文档记的 122 image_tokens/帧是本机网关端点的另一把尺，两个数不能混着报。
 - **界面/文案里凡是「关掉 X 就不出问题」这类否定式承诺，必须配一条形状锁。** 拦住的做法不是禁词，而是把句子形状钉死：提到「截帧」的那一句必须同时带「不解决」。这条比字面量禁令耐改——未来有人重写文案，只要还想把截帧说成办法，判据就红（`test_the_sentence_mentioning_the_frames_switch_denies_it`）。
 - **窗口探针只准测自己创建的窗。** 实录：`FindWindowW(None, title)` 抓到桌上一扇同名**最小化**残留窗（读数 `initial 160x28 @ (-32000,-32000)`），三条尺寸判据全红在别人的窗上，看着像产品坏了。正解：建窗前先快照同名 hwnd，建完只取「新出现 ∩ IsWindowVisible ∩ showCmd∉{0,2}」，并优先从 pywebview 对象拿句柄。另外**别在窗口的 UI 线程回调里 EnumWindows 全桌面**：实测把 pywebview 炸穿到 `maximum recursion depth exceeded`（`window.native.AccessibilityObject.Bounds.Empty` 一路刷），进程挂住不退还占着日志文件。
 - **牙齿/哨兵驱动起子进程时只覆盖需要的环境变量，别手写一份「干净 env」。** 实录：`env = {"PYTHONIOENCODING": ..., "PATH": ...}` 让四个变体**全部** `rc=3`、逐字 `OSError: [WinError 10106] 无法加载或初始化请求的服务提供程序`（`import _overlapped`），读数长得像「判据没牙」。正解 `env = dict(os.environ)` 再改一两个键；而 `rc ∉ (0,1)` 一律按「没跑起来」报，不许记成红或不红。

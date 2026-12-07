@@ -39,9 +39,9 @@ llm:
   temperature: 0.3
   max_tokens: 32768
   # 思考模型（Qwen3 系列、QwQ、带 -thinking 的型号等）先产出一大段推理再作答。
-  # 这段推理算不算进 max_tokens，因端点而异，判据看报错本身：本机 workbuddy/magpie
-  # 实测**算**——预算被打满时 finish_reason=length、正文返回空、usage 里 reasoning_tokens
-  # 正好等于 max_tokens。所以正文空先看 finish_reason 和思考 token 数，别无脑抬这个值。
+  # 这段推理算不算进 max_tokens，因端点而异，判据看报错本身：本机中转网关实测**算**——预算被
+  # 打满时 finish_reason=length、正文返回空、usage 里 reasoning_tokens 正好等于 max_tokens。
+  # 所以正文空先看 finish_reason 和思考 token 数，别无脑抬这个值。
   # auto=不发相关参数 / off=显式发 enable_thinking:false / on=显式发 true。
   # 别指望「空正文会自动关思考重试」：Workbench 这条路没有那条腿，而且这个端点连
   # enable_thinking:false 都不遵守（实测关掉仍烧 140 思考 tokens），关掉不是根治。
@@ -104,15 +104,15 @@ llm:
     vision: ""
 
 storage:
-  db_path: "C:\\Users\\b1596\\.bili-scribe\\bili-scribe.db"
+  db_path: "~/.video-workbench/wb.db"
   # 分段预读笔记的磁盘缓存（长素材第一次总结时逐段提炼，之后同一份素材直接复用，
   # 不再重跑那轮最贵的预读）。位置由 db_path 同级的 notes-cache/ 推导，不用单独配：
   # 写这一段只是告诉你它在存东西——以前这目录根本没人用。
   # 缓存坏了不影响正确性：读不出就按未命中重跑，写失败只记日志；随时可以整个删掉，
   # 下一次总结自己会把预读再跑一遍，产物一分不差（界面上走 summary.notes.clear，
   # 返回 {"removed": 条数}；现状走 summary.notes.stats）。
-  # 凭据加密密钥，与 bili-scribe 共用。
-  key_path: "C:\\Users\\b1596\\.bili-scribe\\key.bin"
+  # 凭据加密密钥。
+  key_path: "~/.video-workbench/key.bin"
   media_root: "%APPDATA%/VideoWorkbench/media"
   cache_root: "%APPDATA%/VideoWorkbench/cache"
   models_root: "%APPDATA%/VideoWorkbench/models"

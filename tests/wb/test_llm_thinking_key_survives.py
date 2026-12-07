@@ -3,7 +3,7 @@
 两半方向相反，任何一半退化都必须红：
 
 * **判据 6（界面上不该再有它）**：`video_workbench/web/js/pages/settings.js:90-93` 的注释
-  把理由写得很清楚 —— WB 这条路径上没有任何出网口读这个键，而 magpie 实测不透传
+  把理由写得很清楚 —— WB 这条路径上没有任何出网口读这个键，而 gateway 实测不透传
   `enable_thinking`（带与不带都烧满 reasoning tokens）。留着那个按钮等于给用户一个
   会说谎的旋钮：他以为选了「关」就不思考了。所以 task-26 把控件撤了。
 * **判据 7（文件里不许丢它）**：`bili_scribe/infra/llm.py` 真会按它发参数，
@@ -61,14 +61,15 @@ THINKING_LABEL = "深度思考"
 
 
 def _temp_config(tmp_path: Path) -> Path:
-    """把仓库 config.yaml 只读导入成 Temp 的**单文件 workbench.json**。
+    """把仓库 config.wb.example.yaml 只读导入成 Temp 的**单文件 workbench.json**。
 
-    旧 YAML 只在这里充当只读导入源；所有存储路径改到 tmp，绝不碰真实家目录。
+    旧 YAML 只在这里充当只读导入源；使用受 Git 跟踪的模板文件，绝不依赖本机未入库的
+    config.yaml，且所有存储路径改到 tmp，绝不碰真实家目录。
     """
     from video_workbench.config import WorkbenchConfig
 
     seed = tmp_path / "import.yaml"
-    seed.write_text((ROOT / "config.yaml").read_text(encoding="utf-8"), encoding="utf-8")
+    seed.write_text((ROOT / "config.wb.example.yaml").read_text(encoding="utf-8"), encoding="utf-8")
     cfg = WorkbenchConfig.load(seed)
     cfg.storage.db_path = str(tmp_path / "wb-e2e.db")
     cfg.storage.key_path = str(tmp_path / "wb-e2e.key")
@@ -119,7 +120,7 @@ def test_the_retired_thinking_control_is_not_in_the_field_table():
     paths = _llm_field_paths(_settings_source())
     assert THINKING_PATH not in paths, (
         f"「深度思考」控件回到设置页字段表里了（现有 {paths}）——"
-        "WB 的总结路径没有出网口读它，magpie 也不透传，这个旋钮只会说谎"
+        "WB 的总结路径没有出网口读它，gateway 也不透传，这个旋钮只会说谎"
     )
     assert "llm.temperature" in paths, (
         f"抠取规则失效：连 llm.temperature 都没读到（实得 {paths}），上一条断言因此空转"
@@ -193,7 +194,7 @@ def test_the_rendered_page_has_no_thinking_control(settings_page):
     assert labels, "设置页一个字段 label 都没读到：页面没渲染，下面的断言全是空转"
     assert THINKING_LABEL not in labels, (
         f"「{THINKING_LABEL}」回到设置页了（现有 {labels}）——"
-        "WB 的总结路径没有出网口读它，magpie 也不透传，这个旋钮只会说谎"
+        "WB 的总结路径没有出网口读它，gateway 也不透传，这个旋钮只会说谎"
     )
     assert "温度" in labels, f"正对照失效：连「温度」都没读到（实得 {labels}），上面那条因此不可信"
     payload = json.dumps(backend.call("app.settings.get"), ensure_ascii=False)

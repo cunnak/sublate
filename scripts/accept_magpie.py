@@ -38,7 +38,7 @@ def main() -> int:
                 "  skin: ark",
                 "  rail_collapsed: false",
                 "llm:",
-                "  base_url: http://127.0.0.1:3425/v1",
+                "  base_url: http://127.0.0.1:8080/v1",
                 "  api_key: magpie",
                 "  model: auto/hy4-preview",
                 "  temperature: 0.3",
@@ -79,7 +79,7 @@ def main() -> int:
         card = provs[0] if provs else None
         ok(
             "卡的地址是本机 magpie",
-            bool(card) and "127.0.0.1:3425" in card.base_url,
+            bool(card) and "127.0.0.1:8080" in card.base_url,
             getattr(card, "base_url", ""),
         )
         ok("本机地址的 id 是 local", bool(card) and card.id == "local", getattr(card, "id", ""))

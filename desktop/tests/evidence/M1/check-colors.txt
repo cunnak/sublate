@@ -1,4 +1,0 @@
-[check_colors] OK：C:\Users\b1596\Desktop\videoworkbench（dsh）\repo\desktop\src 没有硬编码颜色（tokens.css 除外）
-CHECK_COLORS_SRC_EXIT=0
-[check_colors] OK：C:\Users\b1596\Desktop\videoworkbench（dsh）\repo\desktop\electron 没有硬编码颜色（tokens.css 除外）
-CHECK_COLORS_ELECTRON_EXIT=0

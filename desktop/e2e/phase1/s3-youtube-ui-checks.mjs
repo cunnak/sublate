@@ -18,7 +18,7 @@ const desktop = path.resolve(here, "..", "..");
 const repo = path.resolve(desktop, "..");
 const outRoot = path.join(repo, "build", "accept", "phase1_s3", "ui");
 const electronExe = path.join(desktop, "node_modules", "electron", "dist", "electron.exe");
-const PYTHON_EXE = process.env.WB_PYTHON_EXE || path.join(os.homedir(), "Desktop", "视频内容总结", ".venv", "Scripts", "python.exe");
+const PYTHON_EXE = process.env.WB_PYTHON_EXE || path.join(os.homedir(), "Desktop", "<VENV_DIR>", ".venv", "Scripts", "python.exe");
 const PROJECT_TITLE = "S3 YouTube 边界夹具";
 const YT_ID = "dQw4w9WgXcQ";
 const checks = [];
@@ -237,7 +237,7 @@ async function main() {
     check("B", "下载与网络 Tab 含画质/代理/YouTube cookies 三组控件", downloadPanel.quality.includes("1080P") && downloadPanel.cookiesPick && downloadPanel.cookiesClear, downloadPanel);
     check("B", "YouTube cookies 区域明确表示未选择", downloadPanel.text.includes("未选择"), downloadPanel.text.slice(0, 200));
     await shot(page, "00-settings-download.png");
-    await page.fill('[data-testid="settings-download-proxy"]', "http://127.0.0.1:7897");
+    await page.fill('[data-testid="settings-download-proxy"]', "http://127.0.0.1:8080");
     await page.click('[data-testid="settings-download-save"]');
     await page.waitForSelector('[data-testid="settings-message"]', { state: "visible", timeout: 10000 });
     await delay(400);
@@ -247,7 +247,7 @@ async function main() {
       return raw && raw.settings ? raw.settings : raw;
     });
     const savedProxy = settingsObject && settingsObject.download ? settingsObject.download.proxy : "";
-    check("B", "代理保存到隔离配置并可回读", savedProxy === "http://127.0.0.1:7897", { message: savedMessage, proxy: savedProxy });
+    check("B", "代理保存到隔离配置并可回读", savedProxy === "http://127.0.0.1:8080", { message: savedMessage, proxy: savedProxy });
     await shot(page, "01-settings-saved.png");
     await page.click('[data-testid="settings-back"]');
     await page.waitForSelector('[data-testid="wb-workbench"]', { state: "visible", timeout: 20000 });

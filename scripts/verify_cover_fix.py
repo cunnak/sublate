@@ -12,9 +12,11 @@
 import io
 import sys
 import urllib.request
+from pathlib import Path
 
 sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", errors="replace")
-ROOT = r"C:\Users\b1596\Desktop\视频内容总结"
+# 仓库根（本文件在 scripts/ 下）。不写死任何本机绝对路径，换机器/换目录都能跑。
+ROOT = str(Path(__file__).resolve().parents[1])
 sys.path.insert(0, ROOT)
 
 from video_workbench.app.service import WorkbenchService
@@ -22,7 +24,7 @@ from video_workbench.core.resolver import normalize_cover
 
 URL = "https://www.bilibili.com/video/BV1xGxW6kEQZ/?vd_source=20f9b01ac1b31cd36420348795850256"
 
-svc = WorkbenchService(config_path=ROOT + r"\config.yaml", picker=None)
+svc = WorkbenchService(config_path=str(Path(ROOT) / "config.yaml"), picker=None)
 try:
     payload = svc.download_resolve(URL)
 finally:

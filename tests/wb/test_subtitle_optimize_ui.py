@@ -19,8 +19,18 @@ from test_settings_role_warning_ui import web_base_url as web_base_url  # noqa: 
 from video_workbench.app.service import WorkbenchService  # noqa: E402
 from video_workbench.core.subtitles import normalize  # noqa: E402
 
-ROOT = Path(__file__).resolve().parents[2]
-SCREENSHOT_DIR = ROOT / "docs" / "screenshots" / "subtitle-optimize-0.3.15"
+
+def _shots_dir(tmp_path: Path) -> Path:
+    """截图落点 = pytest 的 tmp_path，不再写进仓库工作区。
+
+    Phase 4 S1 之前这里指向 `docs/screenshots/subtitle-optimize-0.3.15`，每跑一次本文件
+    就覆写仓库里那 3 张历史验收图。改成 tmp_path 之后截图照旧产出、照旧断言非空字节，
+    工作区保持干净（不再需要跑完 `git restore -- docs/screenshots`）。
+    """
+    target = tmp_path / "screenshots" / "subtitle-optimize-0.3.15"
+    target.mkdir(parents=True, exist_ok=True)
+    return target
+
 
 REAL_METHODS = frozenset(
     {
@@ -110,7 +120,9 @@ def _temp_config(tmp_path: Path) -> Path:
     return target
 
 
-def _assert_clean_and_snap(page, errors: list[str], filename: str, *, skin: str) -> Path:
+def _assert_clean_and_snap(
+    page, errors: list[str], shot_dir: Path, filename: str, *, skin: str
+) -> Path:
     assert errors == [], f"页面存在控制台或运行报错：{errors}"
     assert page.evaluate("() => document.documentElement.dataset.skin") == skin
     overflow = page.evaluate(
@@ -119,9 +131,10 @@ def _assert_clean_and_snap(page, errors: list[str], filename: str, *, skin: str)
     assert overflow["sw"] <= overflow["cw"], (
         f"存在横向溢出：scrollWidth={overflow['sw']} > clientWidth={overflow['cw']}"
     )
-    SCREENSHOT_DIR.mkdir(parents=True, exist_ok=True)
-    dest = SCREENSHOT_DIR / filename
+    dest = shot_dir / filename
     page.screenshot(path=str(dest), full_page=False)
+    assert dest.is_file(), f"截图没有落盘：{dest}"
+    assert dest.stat().st_size > 0, f"截图是空文件：{dest}"
     return dest
 
 
@@ -265,7 +278,8 @@ def opt_page(browser, web_base_url, opt_world):  # noqa: F811 - 复用外部 pyt
         page.close()
 
 
-def test_real_ui_recover_paginate_apply_rollback_dismiss_and_auto_apply(opt_page):
+def test_real_ui_recover_paginate_apply_rollback_dismiss_and_auto_apply(opt_page, tmp_path):
+    shots = _shots_dir(tmp_path)
     page, errors, world = opt_page
     svc: WorkbenchService = world["svc"]
     cfg_path: Path = world["cfg_path"]
@@ -279,7 +293,7 @@ def test_real_ui_recover_paginate_apply_rollback_dismiss_and_auto_apply(opt_page
     page.evaluate("(pid) => window.WB.router.go('subtitles', {project: pid})", project["id"])
     page.wait_for_selector("#sub-opt-apply-all", timeout=10000)
     assert "250" in page.locator("#sub-opt-note").inner_text()
-    _assert_clean_and_snap(page, errors, "01-recover-summary-ark.png", skin="ark")
+    _assert_clean_and_snap(page, errors, shots, "01-recover-summary-ark.png", skin="ark")
 
     # 2) 展开明细：每页 100 行，切下一页（exhibition 1100x720）
     page.click("#sub-opt-details")
@@ -292,7 +306,9 @@ def test_real_ui_recover_paginate_apply_rollback_dismiss_and_auto_apply(opt_page
 
     apply_skin(page, "exhibition")
     page.set_viewport_size({"width": 1100, "height": 720})
-    _assert_clean_and_snap(page, errors, "02-paginated-preview-exhibition.png", skin="exhibition")
+    _assert_clean_and_snap(
+        page, errors, shots, "02-paginated-preview-exhibition.png", skin="exhibition"
+    )
 
     # 3) 收起明细 → 点「全部应用」→ 真实 DB 与 UI 同步更新，并写好回滚快照
     page.click("#sub-opt-collapse")
@@ -373,7 +389,7 @@ def test_real_ui_recover_paginate_apply_rollback_dismiss_and_auto_apply(opt_page
         "() => document.querySelector('.settings__bar button.btn--primary')?.disabled === true",
         timeout=8000,
     )
-    _assert_clean_and_snap(page, errors, "03-settings-auto-apply-ark.png", skin="ark")
+    _assert_clean_and_snap(page, errors, shots, "03-settings-auto-apply-ark.png", skin="ark")
     payload = json.loads(cfg_path.read_text(encoding="utf-8"))
     assert payload["schema_version"] == 1
     assert payload["subtitle"]["optimize_auto_apply"] is True

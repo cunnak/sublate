@@ -95,5 +95,5 @@
 3. README-VideoWorkbench.md、video_workbench.spec、desktop/package.json
 4. video_workbench/config.py、video_workbench/infra/db.py、video_workbench/core/onboard.py、video_workbench/core/cuda_installer.py
 
-读完后严格按照 `grill` 技能（C:\Users\b1596\.gemini\config\plugins\dsh-utility-skills\skills\grill\SKILL.md）与我逐项拍板 FFmpeg 合规策略、独立数据目录初始化、Sidecar 体积控制与旧壳清理边界，再制定实施计划。
+读完后严格按照 `grill` 技能（<SKILLS_DIR>/grill/SKILL.md）与我逐项拍板 FFmpeg 合规策略、独立数据目录初始化、Sidecar 体积控制与旧壳清理边界，再制定实施计划。
 ```

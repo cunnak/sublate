@@ -1093,7 +1093,7 @@ def run_a1(service: WorkbenchService, router: Any, ffmpeg: str, proxy: str) -> N
 def main() -> int:
     parser = argparse.ArgumentParser(description="Phase 1 S4 D5 joint final acceptance")
     parser.add_argument("--config", default=str(BASE / "workbench.json"))
-    parser.add_argument("--proxy", default=os.environ.get("HTTP_PROXY") or "http://127.0.0.1:7897")
+    parser.add_argument("--proxy", default=os.environ.get("HTTP_PROXY") or "http://127.0.0.1:8080")
     args = parser.parse_args()
 
     started_at = datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
@@ -1178,7 +1178,7 @@ def main() -> int:
         "details": DETAILS,
         "limitations": [
             "真实受限视频（bot_check / age_restricted / private）未实探；用 classify_failure 的离线回归字串验证 msg_code 映射。",
-            "YouTube 样本依赖本机代理 http://127.0.0.1:7897 与网络可达性；网络不可达时对应项会失败或跳过。",
+            "YouTube 样本依赖本机代理 http://127.0.0.1:8080 与网络可达性；网络不可达时对应项会失败或跳过。",
             "NLE bundle/jianying 的文件交付只校验产出存在与数量，不校验第三方软件实际导入画面。",
         ],
         "fatal": fatal,

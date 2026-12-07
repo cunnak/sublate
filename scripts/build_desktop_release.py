@@ -107,8 +107,6 @@ BASELINE = {
     "source": "S1 门禁报告（win-unpacked 846.1 MB / app.asar 73.0 MB / sidecar 415.9 MB）",
 }
 
-PROXY = "http://127.0.0.1:7897"
-
 
 # ============================================================ 小工具
 
@@ -285,7 +283,9 @@ def stage_preflight() -> list[str]:
     # 装到用户机器上表现为"MCP 入口存在但一点就退"，比缺文件更难查。
     mcp_cmd = DESKTOP_EXTRA / MCP_CMD_NAME
     if not mcp_cmd.is_file():
-        _fail(problems, f"缺 MCP 接入壳：{mcp_cmd} —— 它在 extraResources 里，缺了安装版没有 MCP 入口")
+        _fail(
+            problems, f"缺 MCP 接入壳：{mcp_cmd} —— 它在 extraResources 里，缺了安装版没有 MCP 入口"
+        )
     elif mcp_cmd.stat().st_size <= 0:
         _fail(problems, f"MCP 接入壳是空文件：{mcp_cmd}")
     else:
@@ -327,11 +327,16 @@ def _download_zip(probe: dict, problems: list[str]) -> Path | None:
         _ok(f"缓存里的 ZIP 已经对上 SHA256：{zip_path.name}")
     else:
         print(f"  下载 {url}")
-        # 只在这一个请求上挂代理：环境变量里的 HTTP_PROXY 会被 urllib 自动读，
-        # 但 CI 上没有那个变量，所以显式建一个 opener。
-        proxy = os.environ.get("HTTPS_PROXY") or os.environ.get("HTTP_PROXY") or PROXY
-        handler = urllib.request.ProxyHandler({"http": proxy, "https": proxy})
-        opener = urllib.request.build_opener(handler)
+        # 只有环境里真给了代理才挂代理：写死一个本机端口当兜底，在没有那个代理的
+        # 机器上（CI、别人电脑）会把本该直连的下载全打进一个没人在听的端口，
+        # 表现为"下载失败"。urllib 自己会读 HTTP_PROXY/HTTPS_PROXY，所以没设变量
+        # 时直接 build_opener() 走直连，不额外构造 ProxyHandler。
+        proxy = (os.environ.get("HTTPS_PROXY") or os.environ.get("HTTP_PROXY") or "").strip()
+        if proxy:
+            handler = urllib.request.ProxyHandler({"http": proxy, "https": proxy})
+            opener = urllib.request.build_opener(handler)
+        else:
+            opener = urllib.request.build_opener()
         try:
             with opener.open(url, timeout=300) as response, open(zip_path, "wb") as fh:
                 shutil.copyfileobj(response, fh)

@@ -60,8 +60,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--timeout", type=float, default=600.0)
     args = parser.parse_args(argv)
 
-    os.environ.setdefault("HTTP_PROXY", "http://127.0.0.1:7897")
-    os.environ.setdefault("HTTPS_PROXY", "http://127.0.0.1:7897")
+    os.environ.setdefault("HTTP_PROXY", "http://127.0.0.1:8080")
+    os.environ.setdefault("HTTPS_PROXY", "http://127.0.0.1:8080")
 
     from video_workbench.app.service import WorkbenchService
 

@@ -341,12 +341,12 @@ def test_focus_meta_keeps_cuts(tmp_path: Path):
 # ---------------------------------------------------------------- 模型路径镜像
 #
 # OpenCV 5 的 dnn 在 Windows 上按字节开文件，模型路径带中文会读不出来
-# （工作目录叫「视频内容总结」时必然踩到），所以 ascii_model_path 要把模型
+# （工作目录本身是中文名时必然踩到），所以 ascii_model_path 要把模型
 # 镜像到纯 ASCII 目录再喂给 OpenCV。
 
 
 def test_ascii_model_path_mirrors_non_ascii(tmp_path: Path):
-    nested = tmp_path / "视频内容总结" / "models"
+    nested = tmp_path / "中文模型" / "models"
     nested.mkdir(parents=True)
     model = nested / "yunet.onnx"
     model.write_bytes(b"onnx-bytes")

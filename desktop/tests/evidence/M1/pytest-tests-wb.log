@@ -1,8 +1,0 @@
-== M1 full pytest ==
-command: C:\Users\b1596\Desktop\视频内容总结\.venv\Scripts\python.exe -m pytest tests/wb -q
-cwd: C:\Users\b1596\Desktop\videoworkbench（dsh）\repo
-job id: pwsh-234d1b2b85b8462c
-job status: completed
-exit code: 0
-result: 2447 passed, 1 skipped in 952.86s (0:15:52)
-progress observed: 2%,5%,...100% (pytest -q progress dots; no failures)
