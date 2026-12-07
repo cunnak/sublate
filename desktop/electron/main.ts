@@ -225,7 +225,15 @@ function resolveSidecarCommand(): { command: string; args: string[]; env: NodeJS
 
 function prepareSmokeConfig(): void {
   if (runMode === "app" || smokeConfigPath) return;
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wb-smoke-config-"));
+  const rawDir = fs.mkdtempSync(path.join(os.tmpdir(), "wb-smoke-config-"));
+  let dir = rawDir;
+  try {
+    // Windows 用户名超过 8 字符时 os.tmpdir() 常返回 8.3 短路径（如 RUNNER~1），
+    // Python 侧 Path.resolve() 则返回长路径；统一转为规范长路径避免路径比较误判。
+    dir = fs.realpathSync.native(rawDir);
+  } catch {
+    dir = rawDir;
+  }
   const storageRoot = path.join(dir, "storage");
   const asPosix = (value: string): string => value.replace(/\\/g, "/");
   const config = {
@@ -593,9 +601,18 @@ async function runPackageProbe(context: SmokeContext): Promise<number> {
 
     // 「不在只读 resources/ 下」用路径关系判，不用子串判：
     // 子串判会被「某个盘上名字带 resources 的目录」假红，也会被分隔符写法骗过。
+    // 同时走 realpathSync.native 消除 Windows 8.3 短路径（RUNNER~1 vs runneradmin）差异。
+    const canonicalPath = (value: string): string => {
+      const resolved = path.resolve(value);
+      try {
+        return fs.realpathSync.native(resolved);
+      } catch {
+        return resolved;
+      }
+    };
     const insideOf = (root: string, child: string): boolean => {
       if (!root || !child) return false;
-      const rel = path.relative(path.resolve(root), path.resolve(child));
+      const rel = path.relative(canonicalPath(root), canonicalPath(child));
       return rel.length > 0 && !rel.startsWith("..") && !path.isAbsolute(rel);
     };
     const insideResources = insideOf(process.resourcesPath, demoAbs);
