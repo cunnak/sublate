@@ -82,6 +82,8 @@ const shell: ShellBridge = {
     ipcRenderer.invoke("wb:shell:open-path", absPath) as Promise<{ ok: boolean; error?: string }>,
   copyText: (text: string) =>
     ipcRenderer.invoke("wb:shell:copy-text", text) as Promise<{ ok: boolean }>,
+  readText: () =>
+    ipcRenderer.invoke("wb:shell:read-text") as Promise<{ ok: boolean; text: string }>,
   // 拖拽路径桥：webUtils 在 preload 内可用，路径提取无需往返主进程（不新增通道）。
   // 只取路径字符串，不把 Node fs/path 能力交给渲染层；入参不是 File 时返回空串、不抛。
   getPathForFile: (file: File) => {

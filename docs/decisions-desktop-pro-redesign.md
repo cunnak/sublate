@@ -641,3 +641,12 @@ export interface ExportQueueItem {
 6. **本地导入文案与多选**：`zh-CN.ts` 的 `capture.pick.dir` 由「选择输出目录」改为「选择本地目录」，并补多选提示键；新建采集的「选择本地文件」改为 `fs.pick {kind:"files"}`，一次多选多个视频/音频并按 `paths → path.split("|")` 的优先级去重追加（拆解逻辑抽到 `desktop/src/system/pick-result.ts` 的 `resolvePickedPaths`，三个页面共用）；合并导出 `pickFile()` 同样改 `files`、`pickOutDir()` 保持 `dir`；总结台轻量总结 `pickSubtitle()` 改 `subtitle`。
 7. **本批不做的事**：不重打 PyInstaller / `package:dir`（用户可能开着旧绿色版，打包由外部主控复核后统一处理）；不 `git add` / `git commit` / `git push`；不碰 `service.py` 的 RPC 路由表、不改 `check_colors` / CSP / Named Pipe 单连接模型。
 8. **验收门禁**：`tests/wb/test_sidecar_pipe.py` + 新增 `tests/wb/test_sidecar_pick_dir.py` + `test_merge_output_dir.py` 全绿且基线仍 146；`ruff check` / `ruff format --check` 现读零新增；`desktop` 的 `typecheck` / `build` / `test:m2` 全 EXIT=0；新增 `desktop/e2e/post-m6-hotfix/unit-checks.mjs` 覆盖 `isInternalSidecarMethod` / `buildOpenDialogOptions` 五种 kind / `executeFsPick` 三条分支 / `wb:global-drop` 分发链 / 三页与文案契约；既有的 `post-m6-b3`、`m4` 单测与 `check_colors.py`、`scan_preburial.py` 保持零命中。
+
+## D17.4｜输入框及选区渲染层右键编辑菜单（方案 B）与 `wb:shell:read-text` 增量（2026-12-08）
+
+> 触发：Electron 主进程未注册 `webContents` `context-menu`，且 `ContextMenu.tsx` 只包裹业务列表，导致所有 `<input>` / `<textarea>` 右键无复制/粘贴菜单。用户拍板采用方案 B（渲染层自绘，视觉与 `.wb-menu__content` 统一）。
+
+1. **Additive IPC 增量（`ShellBridge.readText`）**：在 `desktop/electron/platform/fs-actions.ts` 新增永不抛错的 `readTextFromClipboard()`，经 `wb:shell:read-text` 暴露为 `ShellBridge.readText?: () => Promise<{ ok: boolean; text: string }>`。`sandbox: true` 下渲染层不再触发浏览器剪贴板权限弹窗，旧 preload 缺失时静默降级至 `navigator.clipboard.readText()`。
+2. **全局渲染层编辑菜单（`GlobalEditContextMenu`）**：挂载于 `desktop/src/App.tsx` 顶层（覆盖工作台、设置、向导与 Popout 副窗），复用 `.wb-menu__content` / `.wb-menu__item` 样式与 `tokens.css` 语义变量（`z-index` 置于弹窗层之上并阻止冒泡到 Radix `DismissableLayer`）。
+   - 对可编辑文本控件（`<input>` 排除非文本类型、`<textarea>`、`[contenteditable]`）：在捕获阶段接管右键，提供 剪切 / 复制 / 粘贴 / 全选（`password` 禁剪切与复制，`readOnly` 禁剪切与粘贴），保持焦点与选区并同步更新 React 受控值与撤销栈。
+   - 对非可编辑区已选中文本且未被外层 Radix `ContextMenu` `preventDefault()` 拦截的场景：提供「复制」。

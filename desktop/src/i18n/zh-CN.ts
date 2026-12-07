@@ -374,6 +374,10 @@ export const zhCN = {
   "menu.copied": "已复制到剪贴板",
   "menu.timelineTitle": "时间轴",
   "menu.revealHint": "路径：{path}",
+  "menu.edit.cut": "剪切",
+  "menu.edit.copy": "复制",
+  "menu.edit.paste": "粘贴",
+  "menu.edit.selectAll": "全选",
 
   /* ============================================================ M4-5 拖拽直入 */
   "drop.overlay.title": "松手即可导入",

@@ -24,6 +24,7 @@ export * as subtitleMenu from "./src/panels/subtitle-menu.ts";
 export * as palette from "./src/components/CommandPalette.tsx";
 export * as libraryMenu from "./src/panels/library-menu.ts";
 export * as contextMenu from "./src/components/ui/ContextMenu.tsx";
+export * as editContextMenu from "./src/components/ui/edit-context-menu.ts";
 `;
 
 export async function bundlePureLogic() {

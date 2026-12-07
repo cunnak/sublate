@@ -24,6 +24,7 @@ import { RouteAbout } from "./pages/RouteAbout";
 import { SettingsPage } from "./pages/settings/SettingsPage";
 import { TitleBar } from "./components/TitleBar";
 import { LaunchSplash } from "./components/LaunchSplash";
+import { GlobalEditContextMenu } from "./components/ui/GlobalEditContextMenu";
 import { t, useLocale } from "./i18n";
 import { PopoutHost } from "./panels/PopoutHost";
 import { callRawRpc, hasDesktopBridge } from "./system/rpc";
@@ -87,65 +88,74 @@ export default function App() {
     };
   }, [route]);
 
-  if (route === "clean-feed") {
-    return <CleanFeed />;
-  }
+  const renderRouteView = () => {
+    if (route === "clean-feed") {
+      return <CleanFeed />;
+    }
 
-  if (route === "popout") {
-    return <PopoutHost />;
-  }
+    if (route === "popout") {
+      return <PopoutHost />;
+    }
 
-  if (route === "showcase") {
-    return (
-      <div className="app-shell">
-        <TitleBar />
-        <div className="app-shell__content">
-          <Showcase />
+    if (route === "showcase") {
+      return (
+        <div className="app-shell">
+          <TitleBar />
+          <div className="app-shell__content">
+            <Showcase />
+          </div>
         </div>
-      </div>
-    );
-  }
+      );
+    }
 
-  if (route === "settings") {
-    return (
-      <div className="app-shell">
-        <TitleBar context={t("settings.title")} />
-        <div className="app-shell__content">
-          <SettingsPage />
+    if (route === "settings") {
+      return (
+        <div className="app-shell">
+          <TitleBar context={t("settings.title")} />
+          <div className="app-shell__content">
+            <SettingsPage />
+          </div>
         </div>
-      </div>
-    );
-  }
+      );
+    }
 
-  if (route === "about") {
-    return (
-      <div className="app-shell">
-        <TitleBar context={t("about.title")} />
-        <div className="app-shell__content">
-          <RouteAbout />
+    if (route === "about") {
+      return (
+        <div className="app-shell">
+          <TitleBar context={t("about.title")} />
+          <div className="app-shell__content">
+            <RouteAbout />
+          </div>
         </div>
-      </div>
-    );
-  }
+      );
+    }
 
-  if (route === "onboard") {
+    if (route === "onboard") {
+      return (
+        <div className="app-shell">
+          <LaunchSplash />
+          <TitleBar context={t("onboard.wizard.title")} />
+          <div className="app-shell__content">
+            <OnboardPage />
+          </div>
+        </div>
+      );
+    }
+
+    // 只有工作台需要「当前激活项目」上下文；其余路由不包 provider，避免在
+    // 纯净副窗 / Popout / 陈列页里多跑一份 `library.list` 拉取与事件订阅。
     return (
-      <div className="app-shell">
+      <ActiveProjectProvider>
         <LaunchSplash />
-        <TitleBar context={t("onboard.wizard.title")} />
-        <div className="app-shell__content">
-          <OnboardPage />
-        </div>
-      </div>
+        <WorkbenchShell />
+      </ActiveProjectProvider>
     );
-  }
+  };
 
-  // 只有工作台需要「当前激活项目」上下文；其余路由不包 provider，避免在
-  // 纯净副窗 / Popout / 陈列页里多跑一份 `library.list` 拉取与事件订阅。
   return (
-    <ActiveProjectProvider>
-      <LaunchSplash />
-      <WorkbenchShell />
-    </ActiveProjectProvider>
+    <>
+      <GlobalEditContextMenu />
+      {renderRouteView()}
+    </>
   );
 }

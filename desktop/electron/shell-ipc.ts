@@ -33,6 +33,7 @@ import {
   copyTextToClipboard,
   disposeDynamicWindowIcon,
   openWithSystemDefault,
+  readTextFromClipboard,
   revealInFileManager,
 } from "./platform";
 import type { PowerSaveController } from "./power-save";
@@ -650,6 +651,7 @@ export class ShellIpcController {
       if (typeof text !== "string") return { ok: false };
       return copyTextToClipboard(text);
     });
+    ipcMain.handle("wb:shell:read-text", () => readTextFromClipboard());
   }
 
   private async dispatchRpc(

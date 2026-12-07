@@ -165,3 +165,16 @@
 .wb-menu-feedback[data-tone="muted"] {
   color: var(--muted);
 }
+
+/* 输入框/选区全局右键编辑菜单：置顶于模态弹窗之上，在 Radix Dialog 锁住 body 时仍可点击。 */
+.wb-edit-menu {
+  position: fixed;
+  z-index: calc(var(--z-toast) + 10);
+  pointer-events: auto;
+}
+
+.wb-edit-menu__item {
+  width: 100%;
+  border: none;
+  background: transparent;
+}

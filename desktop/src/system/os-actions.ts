@@ -41,6 +41,11 @@ export function hasCopyTextAction(): boolean {
   return typeof getDesktopShell()?.copyText === "function";
 }
 
+export function hasReadTextAction(): boolean {
+  if (!shellAvailable()) return false;
+  return typeof getDesktopShell()?.readText === "function";
+}
+
 function cleanPath(value: string): string {
   return String(value ?? "").trim();
 }
@@ -85,5 +90,18 @@ export async function copyTextToClipboard(text: string): Promise<OsActionResult>
     return result?.ok ? { status: "ok" } : { status: "failed", message: "clipboard" };
   } catch (caught) {
     return { status: "failed", message: caught instanceof Error ? caught.message : String(caught) };
+  }
+}
+
+/** 读剪贴板文本（D17.4：输入框右键粘贴用）。 */
+export async function readTextFromClipboard(): Promise<{ ok: boolean; text: string }> {
+  if (!shellAvailable()) return { ok: false, text: "" };
+  const action = getDesktopShell()?.readText;
+  if (!action) return { ok: false, text: "" };
+  try {
+    const result = await action();
+    return result?.ok ? { ok: true, text: String(result.text ?? "") } : { ok: false, text: "" };
+  } catch {
+    return { ok: false, text: "" };
   }
 }

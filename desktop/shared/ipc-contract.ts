@@ -1218,6 +1218,8 @@ export interface ShellBridge {
   openPath?: (absPath: string) => Promise<{ ok: boolean; error?: string }>;
   /** M4 / D14 §14.2：写剪贴板（wb:shell:copy-text），经 Electron clipboard.writeText。 */
   copyText?: (text: string) => Promise<{ ok: boolean }>;
+  /** D17.4：读剪贴板文本（wb:shell:read-text），经 Electron clipboard.readText。 */
+  readText?: () => Promise<{ ok: boolean; text: string }>;
   /**
    * M4 / D14 §14.2：拖拽路径桥。preload 内同步调 webUtils.getPathForFile(file)，
    * **不新增 IPC 通道**、只取本地绝对路径，不返回 Node fs/path 能力。

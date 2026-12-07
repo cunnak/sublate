@@ -379,6 +379,10 @@ export const enUSShell = {
   "menu.copied": "Copied to clipboard",
   "menu.timelineTitle": "Timeline",
   "menu.revealHint": "Path: {path}",
+  "menu.edit.cut": "Cut",
+  "menu.edit.copy": "Copy",
+  "menu.edit.paste": "Paste",
+  "menu.edit.selectAll": "Select All",
 
   /* ============================================================ M4-5 拖拽直入 */
   "drop.overlay.title": "Release to Import",

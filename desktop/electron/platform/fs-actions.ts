@@ -119,13 +119,23 @@ export async function openWithSystemDefault(absPath: string): Promise<FsActionRe
   }
 }
 
-/** 写剪贴板（D14 §14.2；不新增通道之外的能力，也不读剪贴板）。 */
+/** 写剪贴板（D14 §14.2）。 */
 export async function copyTextToClipboard(text: string): Promise<FsActionOk> {
   if (typeof text !== "string") return { ok: false };
   try {
-    clipboard.writeText(text);
+    await Promise.resolve(clipboard.writeText(text));
     return { ok: true };
   } catch {
     return { ok: false };
+  }
+}
+
+/** 读剪贴板文本（D17.4：供渲染层自绘输入框右键粘贴使用，永不抛错）。 */
+export async function readTextFromClipboard(): Promise<{ ok: boolean; text: string }> {
+  try {
+    const text = await Promise.resolve(clipboard.readText());
+    return { ok: true, text: typeof text === "string" ? text : "" };
+  } catch {
+    return { ok: false, text: "" };
   }
 }

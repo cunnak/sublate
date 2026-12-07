@@ -12,7 +12,7 @@ export {
 } from "./bounds";
 export type { ClampBoundsResult, RectBounds, WorkAreaLike } from "./bounds";
 
-/** M4：资源管理器定位 / 默认程序打开 / 剪贴板写入（D14 §14.2，永不抛错）。 */
+/** M4/D17.4：资源管理器定位 / 默认程序打开 / 剪贴板读写（D14 §14.2，永不抛错）。 */
 export {
   copyTextToClipboard,
   isAbsolutePathCandidate,
@@ -21,6 +21,7 @@ export {
   isNonWindowsPlatform,
   isWindowsPlatform,
   openWithSystemDefault,
+  readTextFromClipboard,
   revealInFileManager,
 } from "./fs-actions";
 export type { FsActionOk, FsActionResult } from "./fs-actions";

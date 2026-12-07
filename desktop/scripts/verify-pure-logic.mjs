@@ -30,6 +30,7 @@ const {
   palette,
   libraryMenu,
   contextMenu,
+  editContextMenu,
 } = mod;
 
 let passed = 0;
@@ -553,6 +554,95 @@ check("library-menu: 代理状态 ready → 菜单显示清理项", () => {
   const ids = items.filter((item) => item !== "separator").map((item) => item.id);
   assert.ok(ids.includes("library.proxyClear"), ids.join(","));
   assert.ok(!ids.includes("library.proxyCreate"));
+});
+
+/* ------------------------------------------------------- 17. 输入框右键菜单 */
+check("edit-context-menu: 识别文本类与非文本类 input", () => {
+  assert.equal(editContextMenu.isTextEditableInputType("text"), true);
+  assert.equal(editContextMenu.isTextEditableInputType("search"), true);
+  assert.equal(editContextMenu.isTextEditableInputType("password"), true);
+  assert.equal(editContextMenu.isTextEditableInputType("number"), true);
+  assert.equal(editContextMenu.isTextEditableInputType("checkbox"), false);
+  assert.equal(editContextMenu.isTextEditableInputType("radio"), false);
+  assert.equal(editContextMenu.isTextEditableInputType("range"), false);
+  assert.equal(editContextMenu.isTextEditableInputType("file"), false);
+});
+
+check("edit-context-menu: 可编辑框与密码框/只读框禁用状态正确", () => {
+  const normal = editContextMenu.buildEditMenuEntries({
+    kind: "editable",
+    disabled: false,
+    readOnly: false,
+    isPassword: false,
+    hasSelection: true,
+    hasValue: true,
+    canPasteClipboard: true,
+  });
+  const byId = Object.fromEntries(normal.filter((x) => x !== "separator").map((x) => [x.id, x]));
+  assert.equal(byId["edit.cut"].disabled, false);
+  assert.equal(byId["edit.copy"].disabled, false);
+  assert.equal(byId["edit.paste"].disabled, false);
+  assert.equal(byId["edit.selectAll"].disabled, false);
+
+  const pwd = editContextMenu.buildEditMenuEntries({
+    kind: "editable",
+    disabled: false,
+    readOnly: false,
+    isPassword: true,
+    hasSelection: true,
+    hasValue: true,
+    canPasteClipboard: true,
+  });
+  const pwdById = Object.fromEntries(pwd.filter((x) => x !== "separator").map((x) => [x.id, x]));
+  assert.equal(pwdById["edit.cut"].disabled, true);
+  assert.equal(pwdById["edit.copy"].disabled, true);
+  assert.equal(pwdById["edit.paste"].disabled, false);
+
+  const ro = editContextMenu.buildEditMenuEntries({
+    kind: "editable",
+    disabled: false,
+    readOnly: true,
+    isPassword: false,
+    hasSelection: true,
+    hasValue: true,
+    canPasteClipboard: true,
+  });
+  const roById = Object.fromEntries(ro.filter((x) => x !== "separator").map((x) => [x.id, x]));
+  assert.equal(roById["edit.cut"].disabled, true);
+  assert.equal(roById["edit.copy"].disabled, false);
+  assert.equal(roById["edit.paste"].disabled, true);
+});
+
+check("edit-context-menu: 选区菜单仅在有选区时返回复制", () => {
+  assert.equal(
+    editContextMenu.buildEditMenuEntries({
+      kind: "selection",
+      disabled: false,
+      readOnly: true,
+      isPassword: false,
+      hasSelection: false,
+      hasValue: false,
+      canPasteClipboard: false,
+    }).length,
+    0,
+  );
+  const sel = editContextMenu.buildEditMenuEntries({
+    kind: "selection",
+    disabled: false,
+    readOnly: true,
+    isPassword: false,
+    hasSelection: true,
+    hasValue: false,
+    canPasteClipboard: false,
+  });
+  assert.equal(sel.length, 1);
+  assert.equal(sel[0].id, "edit.copy");
+});
+
+check("edit-context-menu: 视口边界钳制不溢出", () => {
+  const pos = editContextMenu.clampMenuPosition(1260, 790, 210, 150, 1280, 800, 8);
+  assert.ok(pos.left >= 8 && pos.left + 210 <= 1272, JSON.stringify(pos));
+  assert.ok(pos.top >= 8 && pos.top + 150 <= 792, JSON.stringify(pos));
 });
 
 /* ------------------------------------------------------- 输出 */
