@@ -77,6 +77,21 @@ ACCEPT_DIR = PROJ / "build" / "accept" / "phase2_s3"
 PROBE_JSON = PROJ / "build" / "accept" / "phase2_s1" / "lgpl-ffmpeg-probe.json"
 CACHE_DIR = PROJ / "build" / "cache" / "lgpl-ffmpeg"
 
+#: 锁定的 BtbN LGPL FFmpeg 发行元数据（受 Git 跟踪的内置真源，与 THIRD_PARTY_NOTICES.md
+#: 及 .github/workflows/build-windows.yml 同步）。`build/` 在 .gitignore 中，干净检出或
+#: GitHub Actions 上不存在本地探针文件，因此不能把 PROBE_JSON 当作硬前置。
+LOCKED_FFMPEG_RELEASE: dict[str, str] = {
+    "asset_filename": "ffmpeg-n9.1-10-g918444b930-win64-lgpl-9.1.zip",
+    "download_url": (
+        "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/"
+        "autobuild-2026-12-04-12-45/"
+        "ffmpeg-n9.1-10-g918444b930-win64-lgpl-9.1.zip"
+    ),
+    "zip_sha256": "888152c46c2512167b1db36ba21a8cbcfcbec38e66a656d43b5b45aee810082f",
+    "ffmpeg_exe_sha256": "347f4d04c3741d8cc01b4c6b7d9881b2ac6fc9897d90f59c18a487df61da4233",
+    "ffprobe_exe_sha256": "5010a84a6c51f9eaf44487de7d7292d8f3a4a81b56f6c3ebd4c0f097a01d68db",
+}
+
 #: 六份提示词真源 txt 的**逐字**文件名（含全角冒号、末尾句号、`.txt` 前那个空格）。
 #: 名字的唯一出处是 `scripts/build_wb.py:PROMPT_TXT_NAMES`——这里**现读**它，
 #: 不抄第二份（抄一份就会在两处各自漂移）。
@@ -146,9 +161,9 @@ def _ok(message: str) -> None:
 
 
 def _read_probe() -> dict:
-    if not PROBE_JSON.is_file():
-        raise SystemExit(f"找不到 S1 的 LGPL FFmpeg 探针读数：{PROBE_JSON}")
-    return json.loads(PROBE_JSON.read_text(encoding="utf-8"))
+    if PROBE_JSON.is_file():
+        return json.loads(PROBE_JSON.read_text(encoding="utf-8"))
+    return {"release": dict(LOCKED_FFMPEG_RELEASE), "source": "builtin"}
 
 
 def _running_images(names: tuple[str, ...]) -> list[tuple[int, str]]:
@@ -297,13 +312,22 @@ def stage_preflight() -> list[str]:
     else:
         _ok("electron-builder 在位")
 
-    if not PROBE_JSON.is_file():
-        _fail(problems, f"缺 LGPL FFmpeg 探针读数：{PROBE_JSON}")
+    probe = _read_probe()
+    release = probe.get("release", {})
+    required_keys = (
+        "asset_filename",
+        "download_url",
+        "zip_sha256",
+        "ffmpeg_exe_sha256",
+        "ffprobe_exe_sha256",
+    )
+    missing_keys = [k for k in required_keys if not str(release.get(k) or "").strip()]
+    if missing_keys:
+        _fail(problems, f"LGPL FFmpeg 锁定元数据缺字段：{missing_keys}")
     else:
-        probe = _read_probe()
-        release = probe.get("release", {})
+        src_label = "本地探针" if PROBE_JSON.is_file() else "内置锁定元数据"
         _ok(
-            f"LGPL 探针读数在位：{release.get('asset_filename')} "
+            f"LGPL 锁定元数据在位（{src_label}）：{release.get('asset_filename')} "
             f"zip_sha256={str(release.get('zip_sha256'))[:12]}…"
         )
     return problems
