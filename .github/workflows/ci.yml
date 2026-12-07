@@ -280,6 +280,22 @@ jobs:
           if ($LASTEXITCODE -ne 0) { Write-Host '::error::Playwright Chromium 安装失败'; exit $LASTEXITCODE }
           Write-Host '[ok] chromium 已装'
 
+      - name: 安装 FFmpeg
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # windows-latest 默认不带 ffmpeg / ffprobe，缺少它们会导致字幕导出、NLE 与 MCP 回归失败或跳过。
+          choco install ffmpeg --no-progress -y
+          if ($LASTEXITCODE -ne 0) { Write-Host '::error::choco install ffmpeg 失败'; exit $LASTEXITCODE }
+          $chocoBin = 'C:\ProgramData\chocolatey\bin'
+          if (Test-Path $chocoBin) {
+            $env:PATH = "$chocoBin;$env:PATH"
+            Add-Content -Path $env:GITHUB_PATH -Value $chocoBin
+          }
+          ffmpeg -version | Select-Object -First 1
+          ffprobe -version | Select-Object -First 1
+          if ($LASTEXITCODE -ne 0) { Write-Host '::error::ffmpeg / ffprobe 不可用'; exit $LASTEXITCODE }
+          Write-Host '[ok] ffmpeg / ffprobe 已就绪'
+
       - name: pytest 全量
         run: |
           $ErrorActionPreference = 'Stop'

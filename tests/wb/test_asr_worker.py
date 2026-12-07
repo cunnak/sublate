@@ -171,7 +171,13 @@ def test_vad_off_never_retries(tmp_path):
     assert len(FakeModel.calls) == 1
 
 
-def test_cuda_failure_retries_on_cpu_and_is_remembered(tmp_path):
+def test_cuda_failure_retries_on_cpu_and_is_remembered(tmp_path, monkeypatch):
+    # 模拟本机探测到 1 张 CUDA 显卡，避免在无 GPU 的 CI 机器上直接跳过 CUDA 试探路径
+    monkeypatch.setitem(
+        sys.modules,
+        "ctranslate2",
+        types.SimpleNamespace(get_cuda_device_count=lambda: 1),
+    )
     FakeModel.fail_call = ("cuda",)
     result = W.transcribe(spec_for(tmp_path, device="auto", compute_type="auto"))
     assert "cpu_fallback" in result["notes"]
@@ -195,7 +201,13 @@ def test_explicit_cuda_ignores_the_memo(tmp_path):
     assert result["device"] == "cuda"
 
 
-def test_cuda_load_failure_retries_on_cpu(tmp_path):
+def test_cuda_load_failure_retries_on_cpu(tmp_path, monkeypatch):
+    # 同上：显式模拟探测到 CUDA 设备，使无 GPU 环境也能走通 GPU→CPU 加载回退
+    monkeypatch.setitem(
+        sys.modules,
+        "ctranslate2",
+        types.SimpleNamespace(get_cuda_device_count=lambda: 1),
+    )
     FakeModel.fail_on = ("cuda",)
     result = W.transcribe(spec_for(tmp_path, device="auto", compute_type="auto"))
     assert FakeModel.devices == ["cuda", "cpu"]

@@ -61,14 +61,15 @@ THINKING_LABEL = "深度思考"
 
 
 def _temp_config(tmp_path: Path) -> Path:
-    """把仓库 config.yaml 只读导入成 Temp 的**单文件 workbench.json**。
+    """把仓库 config.wb.example.yaml 只读导入成 Temp 的**单文件 workbench.json**。
 
-    旧 YAML 只在这里充当只读导入源；所有存储路径改到 tmp，绝不碰真实家目录。
+    旧 YAML 只在这里充当只读导入源；使用受 Git 跟踪的模板文件，绝不依赖本机未入库的
+    config.yaml，且所有存储路径改到 tmp，绝不碰真实家目录。
     """
     from video_workbench.config import WorkbenchConfig
 
     seed = tmp_path / "import.yaml"
-    seed.write_text((ROOT / "config.yaml").read_text(encoding="utf-8"), encoding="utf-8")
+    seed.write_text((ROOT / "config.wb.example.yaml").read_text(encoding="utf-8"), encoding="utf-8")
     cfg = WorkbenchConfig.load(seed)
     cfg.storage.db_path = str(tmp_path / "wb-e2e.db")
     cfg.storage.key_path = str(tmp_path / "wb-e2e.key")
