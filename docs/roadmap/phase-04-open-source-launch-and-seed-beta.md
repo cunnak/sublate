@@ -81,8 +81,8 @@ Phase 4 决定第一次公开亮相的转化率：**先做 1–2 周小规模种
 ### Definition of Done（验收标准，按 `docs/decisions-oss-roadmap-phase4.md` D5/D6 口径校准）
 - [x] 全仓搜索个人本机绝对路径与敏感调试配置为 0 命中（`scripts/scan_privacy.py --strict` 输出 `PRIVACY_VIOLATIONS=0 PASS`，`desktop/tests/evidence/` 与 `docs/screenshots/` 清零，全量 `pytest` 后工作区零脏文件）。
 - [x] 根 `README.md` 与 `README.zh-CN.md`、`CONTRIBUTING.md`、`docs/architecture.md` / `docs/development.md`、中英 Issue 模板、正式应用图标（`desktop/build/icon.ico`）与 `v1.0.0` 宿主机全仓门禁（`pytest` 3,202 passed / `accept_desktop_package` 131/131 / 便携 ZIP 独立探针）全部通过；详见 [Phase 4 收口报告](../reports/2026-12-07-phase4-closure-report.md)。
-- [x] GitHub Actions 双工作流（`ci.yml` Run `47753749785`/`47763254536` + `build-windows.yml` Run `47771119832`）已在远端 `windows-latest` 实跑全绿，正式打 `v1.0.0` Tag 触发自动构建与 GitHub Release 发布。
-- [ ] 从 GitHub Release `v1.0.0` 下载安装包与便携 ZIP 在纯净 Win11 虚拟机完成最终实机抽检（宿主机与托管 `windows-latest` 打包态验收均已全绿）。
+- [x] GitHub Actions 双工作流（`ci.yml` Run `47753749785`/`47763254536` + `build-windows.yml` 预演 Run `47771119832` 与 `v1.0.0` Tag 发版 Run `47781136368`）均在远端 `windows-latest` 实跑全绿，已自动发布 GitHub Release `v1.0.0`。
+- [x] 从 GitHub Release `v1.0.0` 下载真实安装包与便携 ZIP 在一次性纯净 Win11 虚拟机完成全链路终验（`SHA256SUMS.txt` 全匹配、NSIS `/S` + 图标实测、双 `--package-probe` 26/26 PASS、零 Python `videoworkbench-mcp.cmd` 导出 FCPXML 闭环、Session 1 `en-US` 首启 GUI 截屏与零 TCP/零 `~/.bili-scribe` 隔离，测完已销毁临时 VM；详见 [Phase 4 收口报告](../reports/2026-12-07-phase4-closure-report.md) §5.1）。
 - [ ] ~~完成至少 5 名非开发者/陌生创作者的种子内测，清零阻断首启和导出的 P0 问题；上线 15 秒 GIF 与实操视频并做社区推广~~（按 `decisions-oss-roadmap-phase4.md` D6 / Q7 显式顺延至 `v1.0.0` 个人自用稳定后另行启动）。
 
 ---
