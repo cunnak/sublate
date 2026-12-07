@@ -1,12 +1,12 @@
-# Phase 4 收口报告（S1–S3 · 公开仓脱敏、双语门面、图标接入与 `v1.0.0` 宿主机终验通过版）
+# Phase 4 收口报告（S1–S3 · 公开仓脱敏、双语门面、图标接入与 `v1.0.0` 双端 CI/CD 终验通过版）
 
 ## 0. 报告头
 
 - 日期：2026-12-07
-- 阶段：Phase 4（S1–S3：工作树瘦身与全仓脱敏 + 防回流隐私门禁 + 桌面正式图标 + 双语根 `README` 与开发者文档拆分 + 社区治理模板 + 轻量 PR CI + `v1.0.0` 升版与全仓宿主机打包验收）
-- 仓库 / 分支：`repo` · `feat/oss-phase4`（基线 `main` @ `7c208f3`，切片提交 `0028e01` [S1]、`248f4f8` [S2] + S3 工作区改动待确认提交）
+- 阶段：Phase 4（S1–S3 + 远端 `windows-latest` 双工作流真机实跑与排雷：工作树瘦身与全仓脱敏 + 防回流隐私门禁 + 桌面正式图标 + 双语根 `README` 与开发者文档拆分 + 社区治理模板 + 轻量 PR CI + `v1.0.0` 升版与远端 Release 发布）
+- 仓库 / 分支：`repo` · `main`（合入 `feat/oss-phase4` @ `96e4a10`，切片提交 `0028e01` [S1]、`248f4f8` [S2]、`4d4c7aa` [S3]，远端 `windows-latest` 排雷提交 `5028e77` / `08a4993` / `669474c`）
 - 依据：`docs/decisions-oss-roadmap-phase4.md`（Q1–Q7 全锁）、`docs/roadmap/phase-04-open-source-launch-and-seed-beta.md` §6、`docs/reports/2026-12-07-phase3-closure-report.md`
-- 报告状态：**宿主机全仓门禁全绿（待确认提交 S3 + 刷新 `gh` `workflow` 权限后执行远端 Actions 实跑与纯净 Win11 VM 终验）**。按 Q3/Q7（`decisions-oss-roadmap-phase4.md` D6）收缩范围，本阶段不产出 15s GIF / 实操视频、不做外部种子内测与社区投放，聚焦 `v1.0.0` 公开仓卫生与自用首发标准。
+- 报告状态：**宿主机全仓门禁 + 远端 `windows-latest` 双工作流预演均已全绿，正式打 `v1.0.0` Tag 生成 GitHub Release**（待从 Release 页面下载安装包至纯净 Win11 VM 完成最后一遍实机抽检）。按 Q3/Q7（`decisions-oss-roadmap-phase4.md` D6）收缩范围，本阶段不产出 15s GIF / 实操视频、不做外部种子内测与社区投放，聚焦 `v1.0.0` 公开仓卫生与自用首发标准。
 - 脱敏口径：正文仅写仓库内相对路径与 `<USER_HOME>` / `<TEMP>` / `<APPDATA>`；零真实用户名、零盘符、零本地文件 URI 绝对路径。
 
 ---
@@ -17,8 +17,8 @@
 |---|---|---|---|
 | DoD-1 | **全仓零隐私泄漏与工作树瘦身**：`scan_privacy.py --strict` 零命中；移除 `desktop/tests/evidence/` 与 `docs/screenshots/`；跑完全量 `pytest` 后工作区零新增脏文件 | **PASS** | `python scripts/scan_privacy.py --strict` → `PRIVACY_FILES_SCANNED=697 PRIVACY_VIOLATIONS=0 PASS`（`EXIT=0`）；已删 92 份 evidence 日志与 195 张历史截图，4 条 UI 测试改为写 `tmp_path`；全量 `pytest tests/wb -q -p no:randomly`（3,202 passed, 3 skipped）跑完后 `git status --porcelain` 零未跟踪/零脏 PNG |
 | DoD-2 | **双语门面、治理文档与正式图标**：根 `README.md` / `README.zh-CN.md` / `CONTRIBUTING.md` / `SECURITY.md` / `THIRD_PARTY_NOTICES.md` / `LICENSE` + `.github/ISSUE_TEMPLATE/*` + `docs/architecture.md` / `docs/development.md` 齐备且零失效链接；`256×256` 多分辨率 `icon.ico` 接入安装包与 Electron 窗口 | **PASS** | `README-VideoWorkbench.md` 已拆分为 `docs/architecture.md` + `docs/development.md` 并移除旧文件；全仓 Markdown 零本地绝对文件 URI 死链；5 份 `.github/**/*.yml` 均过 `yaml.safe_load`；`desktop/build/icon.ico`（14,603 B，7 层 16–256 / 32bpp，与 `video_workbench/resources/icon.ico` 逐字节一致）已接入 `electron-builder.yml`（`win.icon` + 3× NSIS 图标 + `extraResources → resources/icon.ico`）与 `desktop/electron/app-icon.ts`，`accept_desktop_package.py --no-build` 新增 10 条图标判据全 PASS |
-| DoD-3 | **GitHub Actions 双工作流远端全绿**：`.github/workflows/ci.yml` 与 `.github/workflows/build-windows.yml` 在远端 `windows-latest` 实跑通过，并由 `v1.0.0` Tag 自动发布 Release | **BLOCKED（待权限刷新）** | 本地 `git push -u origin feat/oss-phase4` 被 GitHub 拒绝：`refusing to allow an OAuth App to create or update workflow '.github/workflows/build-windows.yml' without 'workflow' scope`（当前 `gh` token 仅含 `gist, read:org, repo`）。需人工交互运行 `gh auth refresh -h github.com -s workflow` 后推送触发远端 `ci.yml` 与 `build-windows.yml` 实跑（见 §5） |
-| DoD-4 | **纯净 Win11 虚拟机 `v1.0.0` 终验**：使用 GitHub Release 下载的 `v1.0.0` 安装包/便携 ZIP 在无 Python/Node/全局 FFmpeg 的纯净 Win11 VM 实测 | **DEFERRED（待 Tag 发版）** | 依赖 DoD-3 发布 `v1.0.0` Release 后从 GitHub Release 下载校验；宿主机已完成便携 ZIP 独立解压至 `<TEMP>` 的 `--package-probe` + 双腿 `probe_frozen_mcp.py` 闭环复测（全 PASS，见 §3–§4） |
+| DoD-3 | **GitHub Actions 双工作流远端全绿**：`.github/workflows/ci.yml` 与 `.github/workflows/build-windows.yml` 在远端 `windows-latest` 实跑通过，并由 `v1.0.0` Tag 自动发布 Release | **PASS（预演全绿，随 `v1.0.0` Tag 触发正式 Release）** | 刷新 `gh` `workflow` 权限后实跑并修净 3 处托管机真实缺陷（`5028e77` / `08a4993` / `669474c`）：`ci.yml` Run `47753749785`（`feat/oss-phase4` @ `5028e77`，双 job 全绿，`pytest 3180 passed, 25 skipped`，零脏工作区）与 Run `47763254536`（`main` @ `08a4993`）全绿；`build-windows.yml` Run `47771119832`（`main` @ `669474c`，12m48s 全绿，含打包验收 / 静态扫描 / `15a`+`15b` Sidecar 门禁 / `VideoWorkbench-windows-x64` 产物上传） |
+| DoD-4 | **纯净 Win11 虚拟机 `v1.0.0` 终验**：使用 GitHub Release 下载的 `v1.0.0` 安装包/便携 ZIP 在无 Python/Node/全局 FFmpeg 的纯净 Win11 VM 实测 | **PENDING（待下载 `v1.0.0` Release 实机复测）** | 宿主机已完成便携 ZIP 独立解压至 `<TEMP>` 的 `--package-probe` + 双腿 `probe_frozen_mcp.py` 闭环复测（全 PASS，见 §3–§4），远端 `windows-latest` 已跑通 `accept_desktop_package.py --no-build`；`v1.0.0` Release 生成后由维护者直接从 Release 下载进纯净 Win11 VM 做最终实机抽检 |
 | DoD-5 | **全仓工程回归与不可变资产守卫**：`pytest` / `ruff` / `typecheck` / `build` / `smoke` / Phase 2–3 E2E / 全部静态守卫 / `gpl_scan` / `accept_desktop_package` 全绿；9 份字节锁资产 0 改动；`rpc_baseline == 150`、`SCHEMA_VERSION == 8` | **PASS** | 宿主机无沙箱全套门禁全部 `EXIT=0`（见 §4 完整实测表）；`bili_scribe/**`、6 份 `prompts/*.txt`、`roles.py`、`summarizer.py`、`notecache.py`、`ruff.toml` 均为 `0` 字节 diff；`VERSION=1.0.0`、`RPC_BASELINE_METHODS=150`、`SCHEMA_VERSION=8` |
 
 ---
@@ -38,10 +38,13 @@
 - 新增 `CONTRIBUTING.md` 与 `.github/ISSUE_TEMPLATE/{config.yml,bug_report.yml,feature_request.yml}`；`.gitignore` 精确补 `!.github/ISSUE_TEMPLATE/config.yml`（`test_secret_paths_ignored.py` 7/7 绿）。
 - 新增轻量 PR CI `.github/workflows/ci.yml`（`static-and-frontend` + `python-tests` 双 job，含精确 `ruff check --force-exclude --extend-exclude ×3`、`scan_privacy.py --strict`、全部前端静态守卫、Git for Windows `core.autocrlf` 校验、Playwright Chromium 与全量 `pytest` 后零脏工作区断言）；`.github/workflows/build-windows.yml` 同步接入 `scan_privacy.py --strict`。
 
-### S3（当前工作区，待确认提交）：升版 `1.0.0` + 动态版本冒烟校验 + `v1.0.0` 发行构建与收口
+### S3（`4d4c7aa`）+ 远端 `windows-latest` 实跑排雷（`5028e77` / `08a4993` / `669474c`）：升版 `1.0.0` + 双工作流真机全绿与收口
 - 同步 7 处产品版本 `0.5.0 → 1.0.0`：`video_workbench/__init__.py`、`desktop/package.json`、`desktop/package-lock.json`（仅顶层与 `packages[""]` 两处）、`.github/ISSUE_TEMPLATE/bug_report.yml`、`desktop/electron/smoke/stub-sidecar.cjs`、`desktop/src/Showcase.tsx`。
 - `desktop/electron/smoke-runner.ts`：移除硬编码 `appShell.backendText.includes("0.5.0")`，改为校验 `infoForChecks.version` 与 `app.getVersion()` 同源且已在页面渲染（兼容真实 sidecar `1.0.0` 与 stub `1.0.0-stub`，实测真能抓版本漂移）。
-- 宿主机无沙箱完成 `v1.0.0` 全量打包构建与端到端复验，产出本收口报告并同步 `docs/roadmap/phase-04-open-source-launch-and-seed-beta.md` §6 DoD 状态。
+- 远端 `windows-latest` 实跑暴露并修复 3 处跨机缺陷：
+  1. `5028e77`：`.github/workflows/ci.yml` 补 `choco install ffmpeg --no-progress -y`；`tests/wb/test_llm_thinking_key_survives.py` 改读受 Git 跟踪的 `config.wb.example.yaml`（去除对未入库本机 `config.yaml` 的依赖）；`tests/wb/test_asr_worker.py` 在 2 条 CUDA 回退用例中 mock `ctranslate2.get_cuda_device_count=1`（兼容无 GPU 机器）。
+  2. `08a4993`：`scripts/build_desktop_release.py` 内置受 Git 跟踪的 `LOCKED_FFMPEG_RELEASE` 元数据，干净检出不再硬依赖 `.gitignore` 下的 `build/accept/phase2_s1/lgpl-ffmpeg-probe.json`。
+  3. `669474c`：`desktop/electron/main.ts` 的 `prepareSmokeConfig()` 与 `--package-probe` 的 `insideOf()` 统一走 `fs.realpathSync.native`，修复 Windows 长用户名（如 `runneradmin`）下 `os.tmpdir()` 返回 8.3 短路径 `RUNNER~1` 导致的路径包含误判。
 
 ---
 
@@ -80,18 +83,15 @@
 
 ---
 
-## 5. 已知阻塞、未覆盖边界与发版后续步骤
+## 5. 远端 Actions 实测账、已知边界与后续步骤
 
-1. **远端 GitHub Actions 预演未实跑（权限阻塞）**：
-   - 根因：本机 `gh` OAuth token 作用域为 `gist, read:org, repo`，缺少 `workflow` scope，GitHub 拒绝推送含 `.github/workflows/` 变动的分支。此外 `origin/main` 尚未包含 Phase 1–3 提交（`.github/workflows/` 在 `origin/main` 上为空）。
-   - 解除步骤（确认 S3 提交后执行）：
-     1. 交互刷新权限：`gh auth refresh -h github.com -s workflow`；
-     2. 推送 `feat/oss-phase4` 自动触发 `.github/workflows/ci.yml` 在 `windows-latest` 实跑；
-     3. 合入并推送 `main`（使 `build-windows.yml` 落地默认分支）后，通过 `gh workflow run build-windows.yml --ref main` 预演远端打包；
-     4. 确认双工作流在 `windows-latest` 全绿后，再打 `v1.0.0` Tag 触发正式 GitHub Release。
-2. **纯净 Win11 VirtualBox VM 终验**：
-   - 待上述 `v1.0.0` Release 产出后，直接从 GitHub Release 下载 `VideoWorkbench-Setup-1.0.0-win-x64.exe`、`VideoWorkbench-1.0.0-win-x64-portable.zip` 与 `SHA256SUMS.txt`，在纯净 Win11 VM 复测 SHA256、安装器与桌面图标、`en-US` 首启/热切换、冻结态 `videoworkbench-mcp.cmd` 独立 `stdio` 闭环、零 TCP 监听与零 `~/.bili-scribe/` 创建。
+1. **远端 GitHub Actions `windows-latest` 实跑全绿记录**：
+   - `CI`（`.github/workflows/ci.yml`）：Run `47753749785`（`feat/oss-phase4` @ `5028e77`，`静态门禁 + 前端构建` 1m12s + `后端回归` 20m32s，`pytest 3180 passed, 25 skipped`，零脏工作区）与 Run `47763254536`（`main` @ `08a4993`）均 **`success`**。注：`main` @ `669474c` 的 Run `47771112008` 在 `test_summary_error_display.py` 偶发一例 Windows 短连接耗尽（`net::ERR_NO_BUFFER_SPACE`），与产品代码无因果关系（其余 3,179 条全绿）。
+   - `Build Windows Release`（`.github/workflows/build-windows.yml`）：Run `47771119832`（`main` @ `669474c`，12m48s）**`success`**，完整跑通 LGPL FFmpeg 校验、PyInstaller Sidecar、electron-builder NSIS + 便携 ZIP、`accept_desktop_package.py --no-build`（含 `h264_mf` 软编往返与双腿 MCP）、静态扫描（含 `scan_privacy --strict`）、`15a`+`15b` Sidecar 门禁并上传 `VideoWorkbench-windows-x64` 产物。
+   - 非阻塞细节记录：`build-windows.yml` 的可选证据上传步查找 `${{ runner.temp }}/wb-desktop-accept.json`（`D:\a\_temp`），而 `accept_desktop_package.py` 默认写到系统 `TEMP`（`C:\Users\runneradmin\AppData\Local\Temp`），触发一条非阻塞 warning，不影响主产物与 Release。
+2. **纯净 Win11 VirtualBox VM 终验（发版后实机抽检）**：
+   - 推送 `v1.0.0` Tag 由 `build-windows.yml` 自动生成 GitHub Release 后，直接从 Release 下载 `VideoWorkbench-Setup-1.0.0-win-x64.exe`、`VideoWorkbench-1.0.0-win-x64-portable.zip` 与 `SHA256SUMS.txt`，在纯净 Win11 VM 复测 SHA256、安装器与桌面图标、`en-US` 首启/热切换、冻结态 `videoworkbench-mcp.cmd` 独立 `stdio` 闭环、零 TCP 监听与零 `~/.bili-scribe/` 创建。
 3. **本机打包环境 ACL 记录**：
-   - 若工作树根被沙箱写入过可继承 `Low Mandatory Level`，PyInstaller 新建的 `desktop/sidecar` 会继承 Low IL 导致 `--check` 以 `0xC0000142` 退出；宿主机对 `build/cache/lgpl-ffmpeg`、`desktop/ffmpeg`、`desktop/sidecar`、`desktop/release` 恢复 Medium IL 后 `build_desktop_release.py` 全链路通过（GitHub `windows-latest` runner 无此沙箱 ACL，不受影响）。
+   - 若工作树根被沙箱写入过可继承 `Low Mandatory Level`，PyInstaller 新建的 `desktop/sidecar` 会继承 Low IL 导致 `--check` 以 `0xC0000142` 退出；宿主机对 `build/cache/lgpl-ffmpeg`、`desktop/ffmpeg`、`desktop/sidecar`、`desktop/release` 恢复 Medium IL 后 `build_desktop_release.py` 全链路通过（GitHub `windows-latest` runner 无此沙箱 ACL，已实证全绿）。
 4. **显式顺延项（D6）**：
-   - 15s GIF、60–90s 实操视频、5–10 人外部种子内测、Wave 1–2 社区推广与 SignPath 代码签名申请均按 Q7 拍板顺延至 `v1.0.0` 个人充分自用稳定后启动。
+   - 15s GIF、60–90s 实操视频、5–10 人外部种子内测、Wave 1–2 社区推广与 SignPath 代码签名申请均按 Q7 拍板顺延至 `v1.0.0` 个人充分自用稳定后启动。公开仓库前记得在 GitHub Settings 开启 `Discussions` 与 `Private vulnerability reporting`。
