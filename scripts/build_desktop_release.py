@@ -255,7 +255,7 @@ def stage_preflight() -> list[str]:
         DESKTOP_FFMPEG.resolve(),
         RELEASE_DIR.resolve(),
     )
-    running = _running_images(("VideoWorkbench.exe", "VideoWorkbenchSidecar.exe"))
+    running = _running_images(("Sublate.exe", "VideoWorkbench.exe", "VideoWorkbenchSidecar.exe"))
     blocking = [(pid, exe) for pid, exe in running if _under_any(Path(exe), write_set)]
     bystanders = [(pid, exe) for pid, exe in running if (pid, exe) not in blocking]
     if blocking:
@@ -727,7 +727,7 @@ def stage_electron(dir_only: bool) -> list[str]:
     if rc != 0:
         _fail(problems, f"npm run {script} 失败（rc={rc}）")
         return problems
-    if not (WIN_UNPACKED / "VideoWorkbench.exe").is_file():
+    if not (WIN_UNPACKED / "Sublate.exe").is_file():
         _fail(problems, f"没有 win-unpacked 产物：{WIN_UNPACKED}")
     else:
         _ok(f"win-unpacked 就绪：{WIN_UNPACKED}")
@@ -750,8 +750,8 @@ def _size_block() -> dict:
     asar = WIN_UNPACKED / "resources" / "app.asar"
     asar_bytes = asar.stat().st_size if asar.is_file() else 0
 
-    installers = sorted(RELEASE_DIR.glob("VideoWorkbench-Setup-*.exe"))
-    zips = sorted(RELEASE_DIR.glob("VideoWorkbench-*-portable.zip"))
+    installers = sorted(RELEASE_DIR.glob("Sublate-Setup-*.exe"))
+    zips = sorted(RELEASE_DIR.glob("Sublate-*-portable.zip"))
     nsis = installers[-1] if installers else None
     portable = zips[-1] if zips else None
 
@@ -808,8 +808,8 @@ def _delta(current: int, baseline: int) -> dict:
 def write_sha256sums() -> Path | None:
     """给发行产物写 `SHA256SUMS.txt`（NSIS + 便携 ZIP）。"""
     targets: list[Path] = []
-    targets += sorted(RELEASE_DIR.glob("VideoWorkbench-Setup-*.exe"))
-    targets += sorted(RELEASE_DIR.glob("VideoWorkbench-*-portable.zip"))
+    targets += sorted(RELEASE_DIR.glob("Sublate-Setup-*.exe"))
+    targets += sorted(RELEASE_DIR.glob("Sublate-*-portable.zip"))
     if not targets:
         return None
     lines = [f"{_sha256(path)}  {path.name}" for path in targets]

@@ -89,7 +89,10 @@ const hasSingleInstanceLock = singleInstanceRequired ? app.requestSingleInstance
 
 // 预埋 4：平台判断统一走 electron/platform 的语义函数（主进程业务层不写平台名）。
 if (isWindowsPlatform()) {
-  app.setAppUserModelId(APP_USER_MODEL_ID);
+  // 仅打包态绑定正式 AppUserModelID；未打包的 dev / smoke 走独立 .dev 后缀，
+  // 避免 Windows 在 Start Menu 中为 node_modules\electron.exe 登记正式 AUMID，
+  // 导致已安装的 Sublate 在任务栏被劫持显示 Electron 默认图标。
+  app.setAppUserModelId(app.isPackaged ? APP_USER_MODEL_ID : `${APP_USER_MODEL_ID}.dev`);
 }
 
 if (!hasSingleInstanceLock) {

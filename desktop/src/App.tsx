@@ -23,6 +23,7 @@ import { OnboardPage } from "./pages/OnboardPage";
 import { RouteAbout } from "./pages/RouteAbout";
 import { SettingsPage } from "./pages/settings/SettingsPage";
 import { TitleBar } from "./components/TitleBar";
+import { LaunchSplash } from "./components/LaunchSplash";
 import { t, useLocale } from "./i18n";
 import { PopoutHost } from "./panels/PopoutHost";
 import { callRawRpc, hasDesktopBridge } from "./system/rpc";
@@ -130,6 +131,7 @@ export default function App() {
   if (route === "onboard") {
     return (
       <div className="app-shell">
+        <LaunchSplash />
         <TitleBar context={t("onboard.wizard.title")} />
         <div className="app-shell__content">
           <OnboardPage />
@@ -142,6 +144,7 @@ export default function App() {
   // 纯净副窗 / Popout / 陈列页里多跑一份 `library.list` 拉取与事件订阅。
   return (
     <ActiveProjectProvider>
+      <LaunchSplash />
       <WorkbenchShell />
     </ActiveProjectProvider>
   );

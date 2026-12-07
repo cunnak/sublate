@@ -11,7 +11,7 @@
  */
 export const enUSShell = {
   /* ------------------------------------------------------------------ 应用 */
-  "app.name": "VideoWorkbench",
+  "app.name": "Sublate",
   "app.offline": "Backend disconnected — the UI is offline",
   "app.rootMissing": "Root node not found: check that index.html provides a #root container",
 
@@ -33,6 +33,19 @@ export const enUSShell = {
   "titlebar.context.default": "Design System Showcase",
   "theme.menu.label": "Theme",
   "theme.menu.trigger": "Switch theme, current: {skin}",
+  "theme.accent.title": "Accent Color",
+  "theme.accent.skinDefault": "Skin default",
+  "theme.accent.reset": "Reset",
+  "theme.accent.custom": "Custom palette",
+  "theme.accent.preset.studio": "Studio Steel",
+  "theme.accent.preset.crimson": "Constructivist Crimson",
+  "theme.accent.preset.ark": "Ark Acid",
+  "theme.accent.preset.ember": "Desert Ember",
+  "theme.accent.preset.olive": "Exhibition Olive",
+  "theme.accent.preset.indigo": "Moonlight Indigo",
+  "theme.accent.preset.teal": "Darkroom Teal",
+  "theme.accent.preset.silver": "Pure Silver",
+  "splash.skipHint": "Click or press Esc to skip",
   "toolbar.label": "Toolbar",
   "toolbar.more": "More Actions",
   "dialog.close": "Close",

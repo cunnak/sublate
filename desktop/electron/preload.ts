@@ -97,6 +97,8 @@ const shell: ShellBridge = {
     await ipcRenderer.invoke("wb:shell:set-locale", locale);
   },
   getMcpConfigInfo: () => ipcRenderer.invoke("wb:shell:get-mcp-config-info") as Promise<McpConfigInfo>,
+  setWindowIcon: (pngDataUrl: string) =>
+    ipcRenderer.invoke("wb:shell:set-window-icon", pngDataUrl) as Promise<{ ok: boolean }>,
 };
 
 const cleanFeed: CleanFeedBridge = {

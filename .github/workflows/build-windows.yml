@@ -361,7 +361,7 @@ jobs:
           if ($files.Count -eq 0) { Write-Host '::error::没有可附加的产物'; exit 1 }
           gh release view $tag --json tagName *> $null
           if ($LASTEXITCODE -ne 0) {
-            gh release create $tag @files --title "VideoWorkbench $tag" --notes "Windows x64 发行包（NSIS 安装包 + 便携 ZIP）。SHA256 见 SHA256SUMS.txt。"
+            gh release create $tag @files --title "Sublate $tag" --notes "Windows x64 发行包（NSIS 安装包 + 便携 ZIP）。SHA256 见 SHA256SUMS.txt。"
           } else {
             gh release upload $tag @files --clobber
           }

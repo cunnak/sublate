@@ -21,6 +21,7 @@ import {
 
 import { truncatePathMiddle } from "../../../shared/path-utils";
 import { AsrModelManager } from "../../components/AsrModelManager";
+import { LaunchSplash, readSplashEnabled, writeSplashEnabled } from "../../components/LaunchSplash";
 import { LlmProviderToolkit } from "../../components/LlmProviderToolkit";
 import { Select } from "../../components/ui/Select";
 import { t, type I18nKey } from "../../i18n";
@@ -35,6 +36,13 @@ import {
   useDesktopShellPrefs,
   type SoundMode,
 } from "../../system/desktop-prefs";
+import {
+  ACCENT_PRESETS,
+  readCssVarColorHex,
+  readEffectiveAccentHex,
+  setAccentPreference,
+  useAccentPreference,
+} from "../../theme/accent";
 import { SKIN_OPTIONS, type SkinChoice } from "../../theme/skin";
 import { asRecord, ErrorLine, PageFrame, pickNumber, pickString, useAsyncData, type Obj } from "../business-shared";
 import { AboutSection } from "./AboutSection";
@@ -122,10 +130,13 @@ function readReducedMotion(): boolean {
 
 export function SettingsPage(): ReactNode {
   const prefs = useDesktopShellPrefs();
+  const customAccent = useAccentPreference();
   const [tab, setTab] = useState<TabId>("appearance");
   const [devTools, setDevTools] = useState<boolean>(false);
   const [keymap, setKeymap] = useState<string>("premiere");
   const [reducedMotion, setReducedMotion] = useState<boolean>(() => readReducedMotion());
+  const [splashEnabled, setSplashEnabled] = useState<boolean>(() => readSplashEnabled());
+  const [previewSplash, setPreviewSplash] = useState<boolean>(false);
   const [message, setMessage] = useState<string>("");
   const [error, setError] = useState<string>("");
   const [legacyBusy, setLegacyBusy] = useState<boolean>(false);
@@ -380,6 +391,82 @@ export function SettingsPage(): ReactNode {
           })}
         </div>
       </div>
+      <div className="styles__card styles__card--stack" data-testid="settings-accent">
+        <span className="styles__card-text">
+          <span className="styles__card-title">{t("settings.accent.title")}</span>
+          <span className="styles__card-hint">{t("settings.accent.hint")}</span>
+        </span>
+        <div className="settings-accent">
+          <div className="settings-accent__swatches" role="group" aria-label={t("settings.accent.title")}>
+            {ACCENT_PRESETS.map((preset) => {
+              const presetHex = readCssVarColorHex(preset.cssVar);
+              const active = Boolean(customAccent && presetHex && customAccent === presetHex);
+              return (
+                <button
+                  key={preset.id}
+                  type="button"
+                  className="wb-accent-swatch"
+                  data-active={active ? "true" : "false"}
+                  data-testid={`settings-accent-${preset.id}`}
+                  aria-label={t(preset.labelKey)}
+                  title={t(preset.labelKey)}
+                  style={{ backgroundColor: `var(${preset.cssVar})` }}
+                  onClick={() => {
+                    const resolved = readCssVarColorHex(preset.cssVar);
+                    if (resolved) setAccentPreference(resolved);
+                  }}
+                />
+              );
+            })}
+          </div>
+          <label className="settings-accent__custom">
+            <input
+              type="color"
+              className="wb-accent-input"
+              data-testid="settings-accent-picker"
+              aria-label={t("theme.accent.custom")}
+              value={(customAccent ?? readEffectiveAccentHex()) || undefined}
+              onChange={(event) => setAccentPreference(event.target.value)}
+            />
+            <span className="wb-mono">{customAccent ?? readEffectiveAccentHex()}</span>
+          </label>
+          {customAccent ? (
+            <button
+              type="button"
+              className="wb-button wb-button--secondary"
+              data-testid="settings-accent-reset"
+              onClick={() => setAccentPreference(null)}
+            >
+              <RotateCcw size={13} /> {t("theme.accent.reset")}
+            </button>
+          ) : null}
+        </div>
+      </div>
+      <PrefRow title={t("settings.splash.title")} hint={t("settings.splash.hint")}>
+        <div className="settings-splash-controls">
+          <button
+            type="button"
+            className="wb-button wb-button--secondary"
+            data-testid="settings-splash-preview"
+            onClick={() => setPreviewSplash(true)}
+          >
+            {t("settings.splash.preview")}
+          </button>
+          <label className="wb-switch">
+            <input
+              type="checkbox"
+              data-testid="settings-splash"
+              checked={splashEnabled}
+              onChange={(event) => {
+                const next = event.target.checked;
+                setSplashEnabled(next);
+                writeSplashEnabled(next);
+              }}
+            />
+            <span className="wb-switch__track" aria-hidden="true"><span className="wb-switch__thumb" /></span>
+          </label>
+        </div>
+      </PrefRow>
       <PrefRow title={t("settings.mica.title")} hint={t("settings.mica.hint")}>
         <label className="wb-switch">
           <input type="checkbox" data-testid="settings-mica" checked={prefs.micaEnabled} onChange={(event) => setMicaEnabled(event.target.checked)} />
@@ -692,6 +779,7 @@ export function SettingsPage(): ReactNode {
           {settingsState.loading ? <div className="wb-page__empty-inline">{t("page.loading")}</div> : renderTab()}
         </section>
       </div>
+      {previewSplash ? <LaunchSplash forcePlay onDone={() => setPreviewSplash(false)} /> : null}
     </PageFrame>
   );
 }

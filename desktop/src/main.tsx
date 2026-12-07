@@ -5,6 +5,8 @@ import App from "./App";
 import { t } from "./i18n";
 import { bootstrapDesktopShell, hydrateDesktopShellPrefs } from "./system/desktop-prefs";
 import { initNotificationSounds } from "./system/sound";
+import { bootstrapAccent } from "./theme/accent";
+import { initDynamicWindowIcon } from "./theme/dynamic-icon";
 import { bootstrapSkin } from "./theme/skin";
 import { initTitleBarTheme } from "./theme/titlebar-theme";
 import "./styles/tokens.css";
@@ -24,10 +26,14 @@ import "./styles/workspace.css";
 import "./styles/business-pages.css";
 // 首次启动向导与两个共享组件（LlmProviderToolkit / AsrModelManager）的样式。
 import "./styles/onboard.css";
+// Sublate 矢量品牌标、调色板与构成主义片头启动动画样式。
+import "./styles/splash.css";
 
 bootstrapSkin();
+bootstrapAccent();
 bootstrapDesktopShell();
 initTitleBarTheme();
+initDynamicWindowIcon();
 initNotificationSounds();
 void hydrateDesktopShellPrefs();
 

@@ -4,12 +4,13 @@
  * 三大全局活面板三态宿主 + 状态条。
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { Clapperboard, Command as CommandIcon, Info, Keyboard, Settings } from "lucide-react";
+import { Command as CommandIcon, Info, Keyboard, Settings } from "lucide-react";
 
 import type { StageKey, WorkspaceLayoutPreset } from "../../shared/ipc-contract";
 import { t } from "../i18n";
 import { resolveUnknownError } from "../i18n/error-message";
 import { Icon } from "../components/ui/Icon";
+import { SublateMark } from "../components/SublateMark";
 import { ThemeMenu } from "../components/ThemeMenu";
 import { KeymapModal } from "../components/KeymapModal";
 import { CommandPalette, useCommandPaletteHotkey } from "../components/CommandPalette";
@@ -468,7 +469,7 @@ function WorkbenchShellChrome(): ReactNode {
     <div className="wb-workbench" data-testid="wb-workbench" data-stage={stage}>
       <header className="wb-topbar wb-shell-surface" data-testid="wb-topbar">
         <span className="wb-topbar__brand">
-          <Icon icon={Clapperboard} size={15} />
+          <SublateMark size={16} />
           <span>{t("app.name")}</span>
         </span>
         <span className="wb-topbar__divider" aria-hidden="true" />

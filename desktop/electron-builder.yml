@@ -7,7 +7,7 @@
 #   - app.asar 里 assets/fonts 的 5 个 woff2 占 14.28 MB，而构建后的 CSS 引的是
 #     dist/assets/<name>-<hash>.woff2（Vite 带 hash 的副本），asar 里那份是纯重复。
 appId: com.videoworkbench.desktop
-productName: VideoWorkbench
+productName: Sublate
 
 directories:
   output: release
@@ -95,7 +95,7 @@ win:
     # nsis 有自己的 nsis.artifactName，优先级更高，不受影响。
     - zip
     - dir
-  artifactName: "VideoWorkbench-${version}-win-x64-portable.${ext}"
+  artifactName: "Sublate-${version}-win-x64-portable.${ext}"
 
 nsis:
   oneClick: false
@@ -106,7 +106,7 @@ nsis:
   # %USERPROFILE%\.video-workbench（配置 / 缓存 / 项目库）由 build/installer.nsh 的
   # customUnInstall 显式声明保留。
   deleteAppDataOnUninstall: false
-  artifactName: "VideoWorkbench-Setup-${version}-win-x64.${ext}"
+  artifactName: "Sublate-Setup-${version}-win-x64.${ext}"
   # 进程占用护栏：VideoWorkbench.exe / VideoWorkbenchSidecar.exe 还在跑就拦下安装。
   # 路径相对 buildResourcesDir（默认 desktop/build）。
   include: build/installer.nsh

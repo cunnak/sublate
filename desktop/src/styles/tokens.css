@@ -115,6 +115,18 @@
   --clean-feed-fg: #FFFFFF;
   --clean-feed-subtitle-bg: rgba(0, 0, 0, 0.62);
   --clean-feed-safe: rgba(255, 255, 255, 0.72);
+
+  /* 自定义调色板自动对比度前景 + 8 组精选预设主色（全站唯一色值真源） */
+  --ink-dark: #0B0D10;
+  --ink-light: #FFFFFF;
+  --palette-studio: #5B9BD5;
+  --palette-crimson: #DC3E42;
+  --palette-ark: #CFE83E;
+  --palette-ember: #E68A3E;
+  --palette-olive: #485E00;
+  --palette-indigo: #6B8CFF;
+  --palette-teal: #35C4B5;
+  --palette-silver: #D4D8DF;
 }
 
 /* --------------------------------------------------------------- studio 皮肤 */

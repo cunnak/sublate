@@ -448,6 +448,13 @@ export const enUSPages = {
   "settings.skin.ark": "Ark",
   "settings.skin.exhibition": "Exhibition",
   "settings.skin.system": "Follow system",
+  "settings.accent.title": "Accent Color",
+  "settings.accent.hint":
+    "Customize the global accent color and dynamically tint both in-app marks and the taskbar icon; follows the active skin when reset.",
+  "settings.splash.title": "Launch Animation",
+  "settings.splash.hint":
+    "Play the constructivist film-slate intro on cold start (click or press Esc to skip; skipped when Reduce Motion is on).",
+  "settings.splash.preview": "Preview",
   "settings.mica.title": "Mica Material",
   "settings.mica.hint":
     "On Windows 11 the window background lets the system material show through; unsupported systems fall back to a flat color.",

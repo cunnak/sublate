@@ -1,8 +1,6 @@
-import { Clapperboard } from "lucide-react";
-
 import { t } from "../i18n";
+import { SublateMark } from "./SublateMark";
 import { ThemeMenu } from "./ThemeMenu";
-import { Icon } from "./ui/Icon";
 
 export interface TitleBarProps {
   /** 当前工作区 / 项目上下文。M2 阶段固定为设计系统陈列。 */
@@ -20,9 +18,9 @@ export function TitleBar({ context = t("titlebar.context.default") }: TitleBarPr
     <header className="wb-titlebar wb-shell-surface" data-testid="wb-titlebar">
       <div className="wb-titlebar__brand">
         <span className="wb-titlebar__mark">
-          <Icon icon={Clapperboard} size={15} />
+          <SublateMark size={15} />
         </span>
-        <span className="wb-titlebar__product">VideoWorkbench</span>
+        <span className="wb-titlebar__product">{t("app.name")}</span>
       </div>
       <span className="wb-titlebar__divider" aria-hidden="true" />
       <span className="wb-titlebar__context" data-testid="wb-titlebar-context">

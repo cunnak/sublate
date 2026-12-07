@@ -1,0 +1,440 @@
+/* ============================================================================
+ * splash.css —— Sublate 品牌标原语着色、调色板控件与构成主义片头启动动画
+ * ----------------------------------------------------------------------------
+ * 严守 check_colors.py 零硬编码色值约束：全部使用 tokens.css 语义变量与 color-mix()。
+ * ========================================================================= */
+
+/* ----------------------------------------------------------- SublateMark 矢量标 */
+.sublate-mark {
+  display: block;
+  flex-shrink: 0;
+}
+
+.sublate-mark--inline .sublate-mark__thesis {
+  fill: currentColor;
+  opacity: 0.56;
+}
+
+.sublate-mark--inline .sublate-mark__antithesis {
+  fill: currentColor;
+  opacity: 0.92;
+}
+
+.sublate-mark--inline .sublate-mark__synthesis {
+  fill: var(--accent);
+}
+
+.sublate-mark--tile .sublate-mark__tile-bg {
+  fill: var(--panel);
+  stroke: var(--line);
+  stroke-width: 3;
+}
+
+.sublate-mark--tile .sublate-mark__thesis {
+  fill: var(--muted);
+}
+
+.sublate-mark--tile .sublate-mark__antithesis {
+  fill: var(--text);
+  opacity: 0.9;
+}
+
+.sublate-mark--tile .sublate-mark__seam {
+  fill: var(--accent);
+  opacity: 0;
+}
+
+.sublate-mark--tile .sublate-mark__synthesis {
+  fill: var(--accent);
+}
+
+.sublate-mark--tile .sublate-mark__facet {
+  fill: var(--bg);
+  opacity: 0.28;
+}
+
+/* Sublate 辩证三元入场动效（正题左楔 + 反题右楔对撞 → 切缝闪现 → 合题棱尖拔升） */
+.sublate-mark--animated .sublate-mark__thesis {
+  animation: wb-sublate-thesis 500ms cubic-bezier(0.16, 1, 0.3, 1) 60ms both;
+}
+
+.sublate-mark--animated .sublate-mark__antithesis {
+  animation: wb-sublate-anti 500ms cubic-bezier(0.16, 1, 0.3, 1) 100ms both;
+}
+
+.sublate-mark--animated .sublate-mark__seam {
+  transform-origin: 128px 146px;
+  animation: wb-sublate-seam 460ms cubic-bezier(0.22, 1, 0.36, 1) 240ms both;
+}
+
+.sublate-mark--animated .sublate-mark__synthesis {
+  transform-origin: 128px 142px;
+  animation: wb-sublate-synth 540ms cubic-bezier(0.16, 1, 0.3, 1) 300ms both;
+}
+
+@keyframes wb-sublate-thesis {
+  0% {
+    opacity: 0;
+    transform: translateX(-40px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes wb-sublate-anti {
+  0% {
+    opacity: 0;
+    transform: translateX(40px);
+  }
+  100% {
+    opacity: 0.9;
+    transform: translateX(0);
+  }
+}
+
+@keyframes wb-sublate-seam {
+  0% {
+    opacity: 0;
+    transform: scaleX(0);
+  }
+  45% {
+    opacity: 0.9;
+    transform: scaleX(1);
+  }
+  100% {
+    opacity: 0;
+    transform: scaleX(1.15);
+  }
+}
+
+@keyframes wb-sublate-synth {
+  0% {
+    opacity: 0;
+    transform: translateY(42px) scale(0.68);
+  }
+  72% {
+    opacity: 1;
+    transform: translateY(-4px) scale(1.03);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+/* ----------------------------------------------------- 构成主义片头启动动画层 */
+.wb-splash {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  overflow: hidden;
+  user-select: none;
+  cursor: var(--cursor-pointer);
+  background-color: transparent;
+}
+
+.wb-splash__curtain {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 50%;
+  background-color: var(--bg);
+}
+
+.wb-splash__curtain--top {
+  top: 0;
+  border-bottom: 1px solid color-mix(in srgb, var(--accent) 28%, transparent);
+  animation: wb-splash-wipe-up 440ms cubic-bezier(0.76, 0, 0.24, 1) 1060ms forwards;
+}
+
+.wb-splash__curtain--bottom {
+  bottom: 0;
+  border-top: 1px solid color-mix(in srgb, var(--accent) 28%, transparent);
+  animation: wb-splash-wipe-down 440ms cubic-bezier(0.76, 0, 0.24, 1) 1060ms forwards;
+}
+
+.wb-splash__razor {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 50%;
+  height: 2px;
+  margin-top: -1px;
+  background-color: var(--accent);
+  transform-origin: left center;
+  animation: wb-splash-razor 360ms cubic-bezier(0.16, 1, 0.3, 1) 880ms both;
+}
+
+.wb-splash__slate {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  width: 100%;
+  height: 100%;
+  padding: var(--gap-6);
+  animation: wb-splash-content-out 220ms ease-out 980ms forwards;
+}
+
+.wb-splash__meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--gap-4);
+  font-size: var(--text-xs);
+  letter-spacing: 0.08em;
+  color: var(--muted);
+}
+
+.wb-splash__meta--foot {
+  opacity: 0.72;
+}
+
+.wb-splash__tc {
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+
+.wb-splash__center {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--gap-6);
+}
+
+.wb-splash__emblem {
+  flex-shrink: 0;
+}
+
+.wb-splash__lockup {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-2);
+}
+
+.wb-splash__wordmark {
+  font-size: 28px;
+  font-weight: var(--weight-semibold);
+  line-height: 1.1;
+  color: var(--text);
+  animation: wb-splash-wordmark 440ms cubic-bezier(0.16, 1, 0.3, 1) 360ms both;
+}
+
+.wb-splash__motto {
+  font-size: var(--text-xs);
+  letter-spacing: 0.16em;
+  color: var(--muted);
+  animation: wb-splash-motto 420ms cubic-bezier(0.16, 1, 0.3, 1) 460ms both;
+}
+
+@keyframes wb-splash-wordmark {
+  0% {
+    opacity: 0;
+    transform: translateY(8px);
+    letter-spacing: 0.24em;
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+    letter-spacing: 0.1em;
+  }
+}
+
+@keyframes wb-splash-motto {
+  0% {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes wb-splash-razor {
+  0% {
+    opacity: 0;
+    transform: scaleX(0);
+  }
+  45% {
+    opacity: 1;
+    transform: scaleX(1);
+  }
+  100% {
+    opacity: 0;
+    transform: scaleX(1);
+  }
+}
+
+@keyframes wb-splash-content-out {
+  0% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+}
+
+@keyframes wb-splash-wipe-up {
+  0% {
+    transform: translateY(0);
+  }
+  100% {
+    transform: translateY(-102%);
+  }
+}
+
+@keyframes wb-splash-wipe-down {
+  0% {
+    transform: translateY(0);
+  }
+  100% {
+    transform: translateY(102%);
+  }
+}
+
+/* ----------------------------------------------------- ThemeMenu / 设置页调色板 */
+.wb-theme-menu__divider {
+  height: 1px;
+  margin: var(--gap-2) 0;
+  background-color: var(--line);
+}
+
+.wb-theme-menu__palette {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-2);
+  padding: var(--gap-1) var(--gap-2) var(--gap-2);
+}
+
+.wb-theme-menu__palette-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--gap-2);
+}
+
+.wb-theme-menu__palette-title {
+  font-size: var(--text-xs);
+  font-weight: var(--weight-medium);
+  color: var(--muted);
+}
+
+.wb-theme-menu__palette-tag {
+  font-size: var(--text-xs);
+  color: var(--dim);
+}
+
+.wb-theme-menu__palette-reset {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--gap-1);
+  padding: 2px var(--gap-2);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background-color: var(--panel-2);
+  color: var(--text-2);
+  font-size: var(--text-xs);
+  cursor: var(--cursor-pointer);
+}
+
+.wb-theme-menu__palette-reset:hover {
+  background-color: var(--panel-3);
+  color: var(--text);
+}
+
+.wb-theme-menu__swatches,
+.settings-accent__swatches {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--gap-2);
+}
+
+.wb-accent-swatch {
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-pill);
+  cursor: var(--cursor-pointer);
+  transition: transform var(--motion-fast) var(--motion-ease);
+}
+
+.wb-accent-swatch:hover {
+  transform: scale(1.1);
+}
+
+.wb-accent-swatch[data-active="true"] {
+  outline: 2px solid var(--text);
+  outline-offset: 2px;
+  transform: scale(1.08);
+}
+
+.wb-theme-menu__picker {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-2);
+  padding: var(--gap-1) var(--gap-2);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background-color: var(--panel-2);
+  cursor: var(--cursor-pointer);
+}
+
+.wb-theme-menu__picker:hover {
+  background-color: var(--panel-3);
+}
+
+.wb-accent-input {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background-color: transparent;
+  cursor: var(--cursor-pointer);
+}
+
+.wb-theme-menu__picker-label {
+  flex: 1;
+  font-size: var(--text-xs);
+  color: var(--text-2);
+}
+
+.wb-theme-menu__picker-hex {
+  font-size: var(--text-xs);
+  color: var(--muted);
+}
+
+.settings-accent {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--gap-3);
+  width: 100%;
+}
+
+.settings-accent__custom {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--gap-2);
+  padding: var(--gap-1) var(--gap-2);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background-color: var(--panel);
+  font-size: var(--text-xs);
+  color: var(--text-2);
+  cursor: var(--cursor-pointer);
+}
+
+.settings-splash-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--gap-2);
+}

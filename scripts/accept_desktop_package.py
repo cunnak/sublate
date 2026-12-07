@@ -59,7 +59,7 @@ REPO = Path(__file__).resolve().parents[1]
 DESKTOP = REPO / "desktop"
 OUT = Path(tempfile.gettempdir()).resolve() / "wb-desktop-accept.json"
 UNPACKED = DESKTOP / "release" / "win-unpacked"
-EXE = UNPACKED / "VideoWorkbench.exe"
+EXE = UNPACKED / "Sublate.exe"
 
 # 六份真实用户配置/数据文件：验收前后必须逐字相同。顺序固定，报告里按这个顺序列出。
 # sha256() 对不存在的文件返回 "ABSENT"：旧文件可能从未建过，.video-workbench/config.yaml
@@ -74,7 +74,7 @@ CONFIG_FILES = (
 )
 
 EXPECTED_APP_ID = "com.videoworkbench.desktop"
-EXPECTED_PRODUCT = "VideoWorkbench"
+EXPECTED_PRODUCT = "Sublate"
 # 打包态探针必须走 resources/sidecar 内的真实 sidecar；不在这里注入 Python 覆盖。
 
 # 内置示例素材：packaged 态探针会真导入它，所以打包前它必须已经在冻结的 sidecar 里。

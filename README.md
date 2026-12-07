@@ -1,4 +1,4 @@
-# VideoWorkbench
+# Sublate *(formerly VideoWorkbench)*
 
 **English** | [简体中文](README.zh-CN.md)
 
@@ -9,7 +9,7 @@
 
 ## 3-Second Positioning
 
-**Local-first AI Video Workbench for Deep Creators**
+**Sublate (*Aufhebung*: negate, preserve, elevate) — Local-first AI Video Workbench for Deep Creators**
 
 One desktop window that takes a video from URL to a finished edit decision list. Download, transcribe, subtitle, summarize, cut, merge — then hand a real NLE project to DaVinci Resolve, Premiere Pro, or Final Cut, and an Obsidian-ready note package to your knowledge base. Everything runs on your machine: no account, no cloud upload, no telemetry, no TCP listener.
 

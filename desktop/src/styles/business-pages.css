@@ -1142,7 +1142,7 @@ html[data-motion="reduced"] * { animation-duration: 0.001ms !important; transiti
   border: 1px solid var(--line);
   border-radius: var(--radius-sm);
   background-color: var(--panel-2);
-  color: var(--ember);
+  color: var(--text);
   font-family: var(--font-mono);
   font-size: var(--text-md);
 }

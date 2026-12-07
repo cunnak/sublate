@@ -53,7 +53,7 @@
   border: 1px solid var(--line);
   border-radius: 4px;
   background-color: var(--panel-3);
-  color: var(--accent);
+  color: var(--text);
 }
 
 .wb-titlebar__product {

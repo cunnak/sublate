@@ -5,6 +5,7 @@
 import type { ReactNode } from "react";
 import { ExternalLink, Heart, RotateCcw } from "lucide-react";
 
+import { SublateMark } from "../../components/SublateMark";
 import { t } from "../../i18n";
 import { useAsyncData } from "../../pages/business-shared";
 import { callRawRpc } from "../../system/rpc";
@@ -13,12 +14,14 @@ import { asRecord, pickString } from "../../pages/business-shared";
 export function AboutSection(): ReactNode {
   const info = useAsyncData(async () => asRecord(await callRawRpc("app.info")), []);
   const version = pickString(info.data ?? {}, ["version"]) || "—";
-  const name = pickString(info.data ?? {}, ["name"]) || "VideoWorkbench";
+  const name = t("app.name");
 
   return (
     <div className="about" data-testid="about-section">
       <section className="about__hero">
-        <div className="about__mark" aria-hidden="true">VW</div>
+        <div className="about__mark" aria-hidden="true">
+          <SublateMark size={34} />
+        </div>
         <div>
           <h1 className="about__name">{name}</h1>
           <p className="about__version wb-mono">v{version}</p>

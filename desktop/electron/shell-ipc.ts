@@ -8,6 +8,7 @@ import {
   BrowserWindow,
   dialog,
   ipcMain,
+  nativeImage,
   Notification,
   nativeTheme,
   screen,
@@ -422,7 +423,7 @@ export class ShellIpcController {
       minWidth: 900,
       minHeight: 600,
       show: false,
-      title: "VideoWorkbench",
+      title: "Sublate",
       // undefined 时 Electron 忽略该键；有值才传，免得传空串被当成非法路径。
       ...(iconPath ? { icon: iconPath } : {}),
       titleBarStyle: "hidden",
@@ -570,6 +571,26 @@ export class ShellIpcController {
       const win = BrowserWindow.fromWebContents(event.sender) ?? this.mainWindow;
       if (!win || win.isDestroyed()) return { ok: false, error: "no-window" };
       return this.applyTitleBarTheme(win, input);
+    });
+
+    ipcMain.handle("wb:shell:set-window-icon", (event, pngDataUrl: unknown) => {
+      const win = BrowserWindow.fromWebContents(event.sender) ?? this.mainWindow;
+      if (!win || win.isDestroyed()) return { ok: false };
+      if (
+        typeof pngDataUrl !== "string" ||
+        !pngDataUrl.startsWith("data:image/png;base64,") ||
+        pngDataUrl.length > 262_144
+      ) {
+        return { ok: false };
+      }
+      try {
+        const image = nativeImage.createFromDataURL(pngDataUrl);
+        if (image.isEmpty()) return { ok: false };
+        win.setIcon(image);
+        return { ok: true };
+      } catch {
+        return { ok: false };
+      }
     });
 
     ipcMain.handle("wb:shell:set-taskbar-progress", (_event, progress: unknown, mode?: TaskbarProgressMode) => {

@@ -1228,6 +1228,8 @@ export interface ShellBridge {
   setLocale: (locale: "zh-CN" | "en-US") => Promise<void>;
   /** S3-A additive：外部 MCP 客户端接线信息（wb:shell:get-mcp-config-info）。 */
   getMcpConfigInfo: () => Promise<McpConfigInfo>;
+  /** 主题与调色板自适应运行期窗口/任务栏图标（wb:shell:set-window-icon，传 128px PNG DataURL）。 */
+  setWindowIcon?: (pngDataUrl: string) => Promise<{ ok: boolean }>;
 }
 
 export interface CleanFeedBridge {

@@ -32,8 +32,8 @@
 ; customInit 由 installer.nsi 的 .onInit 只 insert 一次，所以这里的具名标签安全。
 !macro customInit
   IfSilent wbSkipProcessCheck
-  !insertmacro WB_CHECK_PROCESS_NOT_RUNNING "${APP_EXECUTABLE_FILENAME}" "VideoWorkbench 正在运行。$\r$\n$\r$\n请先完全退出程序（含托盘图标），再重新运行安装程序。"
-  !insertmacro WB_CHECK_PROCESS_NOT_RUNNING "VideoWorkbenchSidecar.exe" "VideoWorkbench 的后台进程 VideoWorkbenchSidecar.exe 仍在运行。$\r$\n$\r$\n请在任务管理器中结束它，再重新运行安装程序。"
+  !insertmacro WB_CHECK_PROCESS_NOT_RUNNING "${APP_EXECUTABLE_FILENAME}" "Sublate 正在运行。$\r$\n$\r$\n请先完全退出程序（含托盘图标），再重新运行安装程序。"
+  !insertmacro WB_CHECK_PROCESS_NOT_RUNNING "VideoWorkbenchSidecar.exe" "Sublate 的后台进程 VideoWorkbenchSidecar.exe 仍在运行。$\r$\n$\r$\n请在任务管理器中结束它，再重新运行安装程序。"
   wbSkipProcessCheck:
 !macroend
 
@@ -49,7 +49,15 @@
   Quit
 !macroend
 
-; --- 2) 卸载：保留用户数据 --------------------------------------------------
+; --- 2) 安装后：清理旧品牌快捷方式并刷新图标缓存 ----------------------------
+; 旧版 VideoWorkbench.lnk 与 Sublate.lnk 共享同一 AppUserModelID（com.videoworkbench.desktop），
+; 若残留旧快捷方式，Windows 任务栏会沿用旧程序图标；安装完成后清理并通知 Shell 刷新。
+!macro customInstall
+  Delete "$SMPROGRAMS\VideoWorkbench.lnk"
+  System::Call 'shell32::SHChangeNotify(i 0x8000000, i 0, i 0, i 0)'
+!macroend
+
+; --- 3) 卸载：保留用户数据 --------------------------------------------------
 ; electron-builder 的 RMDir 只受 DELETE_APP_DATA_ON_UNINSTALL 控制，本仓库
 ; electron-builder.yml 里 deleteAppDataOnUninstall: false，那条腿本来就没开；
 ; 但它兜的是 %APPDATA%\VideoWorkbench（Electron userData），并不认识
