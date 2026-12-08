@@ -2,7 +2,6 @@
   <img src="docs/assets/sublate-mark.svg" alt="Sublate Logo" width="96" height="96" />
 
   <h1>Sublate</h1>
-  <p><em>Aufhebung — negate, preserve, elevate</em> &nbsp;·&nbsp; <em>formerly VideoWorkbench</em></p>
 
   <p>
     <strong>Local-first AI Video Workbench for Deep Creators.</strong><br/>

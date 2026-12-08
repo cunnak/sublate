@@ -1,8 +1,7 @@
 <div align="center">
   <img src="docs/assets/sublate-mark.svg" alt="Sublate Logo" width="96" height="96" />
 
-  <h1>Sublate · 扬弃</h1>
-  <p><em>Aufhebung — 否定冗余 · 保留精华 · 提炼升维</em> &nbsp;·&nbsp; <em>原 VideoWorkbench</em></p>
+  <h1>Sublate</h1>
 
   <p>
     <strong>为深度创作者打造的本地优先 AI 视频工作台。</strong><br/>
