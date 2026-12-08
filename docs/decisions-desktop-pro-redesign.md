@@ -650,3 +650,10 @@ export interface ExportQueueItem {
 2. **全局渲染层编辑菜单（`GlobalEditContextMenu`）**：挂载于 `desktop/src/App.tsx` 顶层（覆盖工作台、设置、向导与 Popout 副窗），复用 `.wb-menu__content` / `.wb-menu__item` 样式与 `tokens.css` 语义变量（`z-index` 置于弹窗层之上并阻止冒泡到 Radix `DismissableLayer`）。
    - 对可编辑文本控件（`<input>` 排除非文本类型、`<textarea>`、`[contenteditable]`）：在捕获阶段接管右键，提供 剪切 / 复制 / 粘贴 / 全选（`password` 禁剪切与复制，`readOnly` 禁剪切与粘贴），保持焦点与选区并同步更新 React 受控值与撤销栈。
    - 对非可编辑区已选中文本且未被外层 Radix `ContextMenu` `preventDefault()` 拦截的场景：提供「复制」。
+
+## D17.5｜Windows 快捷方式动态图标与 `SHChangeNotify` 刷新（2026-12-08）
+
+> 触发：从桌面快捷方式 `Desktop\Sublate.lnk` 启动打包版 Sublate 后，切色虽改写了 `.lnk` 磁盘字段，但 `ie4uinit.exe -show` 不向 Explorer 通知具体 `.lnk` 变更，且首次启动或未显示前不触发任务栏重建，导致任务栏图标不同步换色。
+
+1. **Shell 通知补全**：`desktop/electron/platform/window-icon.ts` 新增 `buildShellIconNotifyScript()`，在更新 `.lnk` 后通过隐藏 PowerShell 调用 Win32 `shell32.dll::SHChangeNotify` 依次发送 `SHCNE_UPDATEITEM`（所有更新的 `.lnk` 与新 `.ico`）与 `SHCNE_UPDATEDIR`（对应父目录，采用 `SHCNF_PATHW | SHCNF_FLUSH = 0x1005` 同步冲刷 Explorer 缓存）及 `SHCNE_ASSOCCHANGED`（`SHCNF_FLUSHNOWAIT = 0x2000`），保留 `ie4uinit.exe -show` 作辅助。
+2. **启动更新、可见性与连续切色兜底**：`candidateShortcutPaths()` 扩展覆盖 `%PUBLIC%\Desktop\Sublate.lnk` 与 `%ProgramData%\Microsoft\Windows\Start Menu\Programs\Sublate.lnk` 并按规范路径去重；`updateMatchingShortcuts()` 返回实际更新的 `.lnk` 列表，只要列表非空（即使在 `isFirstSync` 首帧）也触发 `bounceTaskbarButton`，并在 `setSkipTaskbar(false)` 还原后再次调用 `win.setIcon(icoPath)`；若窗口尚未 `show()` 则挂一次 `win.once("show")` 延后重建；新增 `commitGeneration` 代际守卫，防止快速「切底色 → 切强调色」时先发 Shell 通知晚归误删最新 `.ico` 或错乱还原任务栏。

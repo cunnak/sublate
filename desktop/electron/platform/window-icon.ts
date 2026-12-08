@@ -24,6 +24,7 @@ const ICO_SIZES = [16, 24, 32, 48, 64, 128, 256] as const;
 const MAX_ICON_DATA_URL_LENGTH = 393_216;
 const SHORTCUT_SYNC_DEBOUNCE_MS = 320;
 const TASKBAR_REENTER_DELAY_MS = 220;
+const SHELL_NOTIFY_SETTLE_MS = 140;
 const ICON_FILE_PREFIX = "sublate-";
 const ICON_FILE_EXT = ".ico";
 const SHORTCUT_FILE_NAME = "Sublate.lnk";
@@ -36,7 +37,11 @@ export interface DynamicIconSyncOptions {
 
 let pendingSyncTimer: ReturnType<typeof setTimeout> | null = null;
 let pendingTaskbarRestoreTimer: ReturnType<typeof setTimeout> | null = null;
+let pendingShellSettleTimer: ReturnType<typeof setTimeout> | null = null;
+let pendingShowCleanup: (() => void) | null = null;
 let taskbarSkippedWindow: BrowserWindow | null = null;
+let taskbarRestoreIconPath: string | null = null;
+let commitGeneration = 0;
 let lastAppliedHash = "";
 
 /** Pack multi-resolution PNG frames into a standard 32bpp Windows .ico buffer. */
@@ -85,16 +90,29 @@ function normalizeWinPath(candidate: string): string {
   return path.resolve(candidate).toLowerCase();
 }
 
-function candidateShortcutPaths(): string[] {
-  const results: string[] = [];
+function sameWindowsTarget(a: string, b: string): boolean {
+  if (normalizeWinPath(a) === normalizeWinPath(b)) return true;
   try {
-    results.push(path.join(app.getPath("desktop"), SHORTCUT_FILE_NAME));
+    return normalizeWinPath(fs.realpathSync.native(a)) === normalizeWinPath(fs.realpathSync.native(b));
+  } catch {
+    return false;
+  }
+}
+
+export function candidateShortcutPaths(): string[] {
+  const raw: string[] = [];
+  try {
+    raw.push(path.join(app.getPath("desktop"), SHORTCUT_FILE_NAME));
   } catch {
     /* ignore unavailable desktop path */
   }
+  const publicDir = process.env.PUBLIC?.trim();
+  if (publicDir) {
+    raw.push(path.join(publicDir, "Desktop", SHORTCUT_FILE_NAME));
+  }
   try {
     const appData = app.getPath("appData");
-    results.push(
+    raw.push(
       path.join(appData, "Microsoft", "Windows", "Start Menu", "Programs", SHORTCUT_FILE_NAME),
       path.join(
         appData,
@@ -109,20 +127,36 @@ function candidateShortcutPaths(): string[] {
   } catch {
     /* ignore unavailable appData path */
   }
-  return results;
+  const programData = process.env.ProgramData?.trim();
+  if (programData) {
+    raw.push(path.join(programData, "Microsoft", "Windows", "Start Menu", "Programs", SHORTCUT_FILE_NAME));
+  }
+  const seen = new Set<string>();
+  const deduped: string[] = [];
+  for (const candidate of raw) {
+    const key = normalizeWinPath(candidate);
+    if (!seen.has(key)) {
+      seen.add(key);
+      deduped.push(candidate);
+    }
+  }
+  return deduped;
 }
 
-function updateMatchingShortcuts(icoPath: string, appUserModelId: string): boolean {
-  const currentExe = normalizeWinPath(process.execPath);
-  let updatedAny = false;
+function updateMatchingShortcuts(icoPath: string, appUserModelId: string): string[] {
+  const updated: string[] = [];
   for (const lnkPath of candidateShortcutPaths()) {
     try {
       if (!fs.existsSync(lnkPath)) continue;
       const details = shell.readShortcutLink(lnkPath);
-      if (!details.target || normalizeWinPath(details.target) !== currentExe) {
+      if (!details.target || !sameWindowsTarget(details.target, process.execPath)) {
         continue;
       }
-      if (details.icon && normalizeWinPath(details.icon) === normalizeWinPath(icoPath)) {
+      if (
+        details.icon &&
+        normalizeWinPath(details.icon) === normalizeWinPath(icoPath) &&
+        (details.iconIndex ?? 0) === 0
+      ) {
         continue;
       }
       const ok = shell.writeShortcutLink(lnkPath, "update", {
@@ -135,12 +169,19 @@ function updateMatchingShortcuts(icoPath: string, appUserModelId: string): boole
         icon: icoPath,
         iconIndex: 0,
       });
-      if (ok) updatedAny = true;
+      if (ok) updated.push(lnkPath);
     } catch {
       /* best-effort per shortcut; never break window icon sync */
     }
   }
-  return updatedAny;
+  return updated;
+}
+
+function clearPendingShowBounce(): void {
+  if (pendingShowCleanup) {
+    pendingShowCleanup();
+    pendingShowCleanup = null;
+  }
 }
 
 function restoreTaskbarButton(): void {
@@ -149,10 +190,15 @@ function restoreTaskbarButton(): void {
     pendingTaskbarRestoreTimer = null;
   }
   const target = taskbarSkippedWindow;
+  const restoreIconPath = taskbarRestoreIconPath;
   taskbarSkippedWindow = null;
+  taskbarRestoreIconPath = null;
   if (target && !target.isDestroyed()) {
     try {
       target.setSkipTaskbar(false);
+      if (restoreIconPath && fs.existsSync(restoreIconPath)) {
+        target.setIcon(restoreIconPath);
+      }
     } catch {
       /* best-effort restore */
     }
@@ -164,12 +210,28 @@ function restoreTaskbarButton(): void {
  * live window and re-read the newly written .ico / shortcut icon without
  * closing or reloading the BrowserWindow.
  */
-function bounceTaskbarButton(win: BrowserWindow): void {
-  if (win.isDestroyed() || !win.isVisible() || win.isMinimized()) return;
+function bounceTaskbarButton(win: BrowserWindow, icoPath: string, expectedGeneration: number): void {
+  if (win.isDestroyed() || win.isMinimized() || expectedGeneration !== commitGeneration) return;
+  if (!win.isVisible()) {
+    clearPendingShowBounce();
+    const onShow = (): void => {
+      pendingShowCleanup = null;
+      bounceTaskbarButton(win, icoPath, expectedGeneration);
+    };
+    win.once("show", onShow);
+    pendingShowCleanup = () => {
+      if (!win.isDestroyed()) {
+        win.removeListener("show", onShow);
+      }
+    };
+    return;
+  }
+  clearPendingShowBounce();
   restoreTaskbarButton();
   try {
     win.setSkipTaskbar(true);
     taskbarSkippedWindow = win;
+    taskbarRestoreIconPath = icoPath;
     pendingTaskbarRestoreTimer = setTimeout(() => {
       restoreTaskbarButton();
     }, TASKBAR_REENTER_DELAY_MS);
@@ -178,15 +240,91 @@ function bounceTaskbarButton(win: BrowserWindow): void {
   }
 }
 
-function notifyWindowsShellIconRefresh(onDone?: () => void): void {
+/**
+ * Build PowerShell snippet calling Win32 SHChangeNotify so Explorer invalidates
+ * both the modified .lnk items/directories and its association icon cache.
+ */
+export function buildShellIconNotifyScript(shortcutPaths: readonly string[], icoPath: string): string {
+  const itemPaths = Array.from(new Set([...shortcutPaths, icoPath].filter((p) => Boolean(p && p.trim()))));
+  const dirPaths = Array.from(
+    new Set(shortcutPaths.filter((p) => Boolean(p && p.trim())).map((p) => path.dirname(p))),
+  );
+  const psString = (value: string): string => `'${value.replace(/'/g, "''")}'`;
+  const lines: string[] = [
+    "$ErrorActionPreference = 'SilentlyContinue'",
+    "Add-Type -TypeDefinition @'",
+    "using System;",
+    "using System.Runtime.InteropServices;",
+    "public static class WbShellNotify {",
+    "  [DllImport(\"shell32.dll\")]",
+    "  public static extern void SHChangeNotify(int wEventId, uint uFlags, IntPtr dwItem1, IntPtr dwItem2);",
+    "  public static void NotifyItem(string p) {",
+    "    if (string.IsNullOrEmpty(p)) return;",
+    "    IntPtr ptr = Marshal.StringToHGlobalUni(p);",
+    "    try { SHChangeNotify(0x00002000, 0x1005, ptr, IntPtr.Zero); } finally { Marshal.FreeHGlobal(ptr); }",
+    "  }",
+    "  public static void NotifyDir(string p) {",
+    "    if (string.IsNullOrEmpty(p)) return;",
+    "    IntPtr ptr = Marshal.StringToHGlobalUni(p);",
+    "    try { SHChangeNotify(0x00001000, 0x1005, ptr, IntPtr.Zero); } finally { Marshal.FreeHGlobal(ptr); }",
+    "  }",
+    "  public static void NotifyAssoc() {",
+    "    SHChangeNotify(0x08000000, 0x2000, IntPtr.Zero, IntPtr.Zero);",
+    "  }",
+    "}",
+    "'@",
+  ];
+  for (const item of itemPaths) {
+    lines.push(`[WbShellNotify]::NotifyItem(${psString(item)})`);
+  }
+  for (const dir of dirPaths) {
+    lines.push(`[WbShellNotify]::NotifyDir(${psString(dir)})`);
+  }
+  lines.push("[WbShellNotify]::NotifyAssoc()");
+  return lines.join("\n");
+}
+
+function notifyWindowsShellIconRefresh(
+  updatedShortcutPaths: readonly string[],
+  icoPath: string,
+  expectedGeneration: number,
+  onDone?: () => void,
+): void {
+  if (pendingShellSettleTimer) {
+    clearTimeout(pendingShellSettleTimer);
+    pendingShellSettleTimer = null;
+  }
+
+  let finished = false;
+  const complete = (): void => {
+    if (finished || expectedGeneration !== commitGeneration) return;
+    finished = true;
+    pendingShellSettleTimer = setTimeout(() => {
+      pendingShellSettleTimer = null;
+      if (expectedGeneration !== commitGeneration) return;
+      onDone?.();
+    }, SHELL_NOTIFY_SETTLE_MS);
+  };
+
+  try {
+    const script = buildShellIconNotifyScript(updatedShortcutPaths, icoPath);
+    const encoded = Buffer.from(script, "utf16le").toString("base64");
+    execFile(
+      "powershell.exe",
+      ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", encoded],
+      { windowsHide: true, timeout: 5000 },
+      () => complete(),
+    );
+  } catch {
+    complete();
+  }
+
   try {
     const systemRoot = process.env.SystemRoot || process.env.windir || "";
     const exe = systemRoot ? path.join(systemRoot, "System32", "ie4uinit.exe") : "ie4uinit.exe";
-    execFile(exe, ["-show"], { windowsHide: true, timeout: 4000 }, () => {
-      onDone?.();
-    });
+    execFile(exe, ["-show"], { windowsHide: true, timeout: 4000 }, () => undefined);
   } catch {
-    onDone?.();
+    /* best-effort legacy icon cache ping */
   }
 }
 
@@ -247,15 +385,18 @@ function commitWindowsThemeIcon(
     /* best-effort HWND relaunch icon resource update */
   }
 
-  const shortcutUpdated = updateMatchingShortcuts(icoPath, appUserModelId);
-  if (shortcutUpdated) {
-    notifyWindowsShellIconRefresh(() => {
-      if (bounceTaskbar) bounceTaskbarButton(win);
+  const generation = ++commitGeneration;
+  const updatedShortcuts = updateMatchingShortcuts(icoPath, appUserModelId);
+  const shouldBounce = bounceTaskbar || updatedShortcuts.length > 0;
+  if (updatedShortcuts.length > 0 || bounceTaskbar) {
+    notifyWindowsShellIconRefresh(updatedShortcuts, icoPath, generation, () => {
+      if (generation !== commitGeneration) return;
+      if (shouldBounce) bounceTaskbarButton(win, icoPath, generation);
+      pruneStaleThemeIcons(iconDir, fileName);
     });
-  } else if (bounceTaskbar) {
-    bounceTaskbarButton(win);
+  } else {
+    pruneStaleThemeIcons(iconDir, fileName);
   }
-  pruneStaleThemeIcons(iconDir, fileName);
 }
 
 /**
@@ -319,9 +460,15 @@ export function applyDynamicWindowIcon(
 }
 
 export function disposeDynamicWindowIcon(): void {
+  commitGeneration += 1;
   if (pendingSyncTimer) {
     clearTimeout(pendingSyncTimer);
     pendingSyncTimer = null;
   }
+  if (pendingShellSettleTimer) {
+    clearTimeout(pendingShellSettleTimer);
+    pendingShellSettleTimer = null;
+  }
+  clearPendingShowBounce();
   restoreTaskbarButton();
 }
