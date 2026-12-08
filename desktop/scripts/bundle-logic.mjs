@@ -25,6 +25,8 @@ export * as palette from "./src/components/CommandPalette.tsx";
 export * as libraryMenu from "./src/panels/library-menu.ts";
 export * as contextMenu from "./src/components/ui/ContextMenu.tsx";
 export * as editContextMenu from "./src/components/ui/edit-context-menu.ts";
+export * as i18n from "./src/i18n/index.ts";
+export * as semantics from "./src/i18n/semantics.ts";
 `;
 
 export async function bundlePureLogic() {

@@ -198,3 +198,30 @@ export function localizeProviderName(id: string, name?: string): string {
   }
   return raw || providerId;
 }
+
+/**
+ * 总结页自动弹幕状态提示。
+ *
+ * 后端 `_danmaku_status` 下发的 `note` 是中文原文，英文界面直接显示会漏中文。
+ * 按结构化字段 `source`（cache / local_xml / bilibili / none）、`count` 与 `enabled`
+ * 查字典渲染；未知 source 时回退后端原文或默认兜底文案。
+ */
+export function localizeDanmakuNote(status: {
+  source?: unknown;
+  count?: unknown;
+  enabled?: unknown;
+  note?: unknown;
+}): string {
+  const source = asText(status.source).trim();
+  const count = isFiniteNumber(status.count) ? Math.max(0, Math.trunc(status.count)) : 0;
+  const base = source ? render(`summary.danmaku.source.${source}`, { count }) : null;
+  if (base) {
+    const hasEnabled = Object.prototype.hasOwnProperty.call(status, "enabled") && status.enabled !== undefined;
+    if (hasEnabled && !status.enabled) {
+      return render("summary.danmaku.disabledPrefix", { detail: base }) ?? base;
+    }
+    return base;
+  }
+  const fallback = asText(status.note).trim();
+  return fallback || t("summary.danmaku.statusFallback");
+}

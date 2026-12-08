@@ -31,6 +31,8 @@ const {
   libraryMenu,
   contextMenu,
   editContextMenu,
+  i18n,
+  semantics,
 } = mod;
 
 let passed = 0;
@@ -643,6 +645,37 @@ check("edit-context-menu: 视口边界钳制不溢出", () => {
   const pos = editContextMenu.clampMenuPosition(1260, 790, 210, 150, 1280, 800, 8);
   assert.ok(pos.left >= 8 && pos.left + 210 <= 1272, JSON.stringify(pos));
   assert.ok(pos.top >= 8 && pos.top + 150 <= 792, JSON.stringify(pos));
+});
+
+/* ------------------------------------------------------- 15. 弹幕状态本地化 */
+check("semantics.localizeDanmakuNote: 英文界面不漏后端中文", () => {
+  const prev = i18n.getLocale();
+  try {
+    i18n.setLocale("en-US");
+    assert.equal(
+      semantics.localizeDanmakuNote({ source: "none", count: 0, enabled: true, note: "本地视频无 B 站弹幕" }),
+      "No Bilibili danmaku for this video",
+    );
+    assert.equal(
+      semantics.localizeDanmakuNote({ source: "cache", count: 42, enabled: true, note: "已缓存 42 条弹幕" }),
+      "42 danmaku cached",
+    );
+    assert.equal(
+      semantics.localizeDanmakuNote({ source: "bilibili", count: 0, enabled: false, note: "自动弹幕已关闭；生成时自动抓取 B 站弹幕" }),
+      "Auto danmaku disabled; Bilibili danmaku will be fetched automatically on generate",
+    );
+    i18n.setLocale("zh-CN");
+    assert.equal(
+      semantics.localizeDanmakuNote({ source: "none", count: 0, enabled: true, note: "本地视频无 B 站弹幕" }),
+      "本地视频无 B 站弹幕",
+    );
+    assert.equal(
+      semantics.localizeDanmakuNote({ source: "local_xml", count: 18, enabled: false }),
+      "自动弹幕已关闭；发现同目录弹幕文件，共 18 条，生成时自动使用",
+    );
+  } finally {
+    i18n.setLocale(prev);
+  }
 });
 
 /* ------------------------------------------------------- 输出 */

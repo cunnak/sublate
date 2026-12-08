@@ -10,7 +10,7 @@ import { Select } from "../components/ui/Select";
 import { Toolbar } from "../components/ui/Toolbar";
 import { t } from "../i18n";
 import { resolveUnknownError } from "../i18n/error-message";
-import { localizeConfiguredRoleHint, localizeSummaryRole, type JsonPrimitive } from "../i18n/semantics";
+import { localizeConfiguredRoleHint, localizeDanmakuNote, localizeSummaryRole, type JsonPrimitive } from "../i18n/semantics";
 import { callRawRpc } from "../system/rpc";
 import { resolvePickedPaths } from "../system/pick-result";
 import { useActiveProject } from "../workspace/active-project";
@@ -273,7 +273,7 @@ function ProjectSummary({ activeJob, onJobStarted, onJobDone }: { activeJob: Job
   const danmakuEnabled = danmakuOverride ?? (hasDanmakuEnabled ? Boolean(danmakuStatus.enabled) : true);
   const hasDanmakuStatus = Boolean(summaryData.danmaku) && typeof summaryData.danmaku === "object";
   const danmakuAvailable = hasDanmakuStatus ? Boolean(danmakuStatus.available) || Boolean(danmakuStatus.can_fetch) : true;
-  const danmakuNote = pickString(danmakuStatus, ["note"]) || t("summary.danmaku.statusFallback");
+  const danmakuNote = localizeDanmakuNote(danmakuStatus);
 
   const roleName = (key: string): string => {
     const found = (optionsState.data?.roles ?? []).find((item) => pickString(item, ["key"]) === key);
