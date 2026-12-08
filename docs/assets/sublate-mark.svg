@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-label="Sublate">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#222429"/>
+      <stop offset="100%" stop-color="#121316"/>
+    </linearGradient>
+    <linearGradient id="synth" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#82B8EB"/>
+      <stop offset="100%" stop-color="#5B9BD5"/>
+    </linearGradient>
+    <radialGradient id="halo" cx="50%" cy="46%" r="44%">
+      <stop offset="0%" stop-color="#5B9BD5" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#5B9BD5" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect x="6" y="6" width="244" height="244" rx="56" fill="url(#bg)" stroke="#FFFFFF" stroke-opacity="0.14" stroke-width="2"/>
+  <rect x="6" y="6" width="244" height="244" rx="56" fill="url(#halo)"/>
+  <path d="M44 198 L108 198 L124 152 L68 152 Z" fill="#8E96A4"/>
+  <path d="M148 198 L212 198 L188 152 L132 152 Z" fill="#ECEFF4" fill-opacity="0.92"/>
+  <rect x="56" y="145" width="144" height="4" rx="2" fill="#5B9BD5" fill-opacity="0.72"/>
+  <path d="M128 46 L192 142 L64 142 Z" fill="url(#synth)"/>
+  <polygon points="128,86 152,126 104,126" fill="#121316" fill-opacity="0.34"/>
+</svg>

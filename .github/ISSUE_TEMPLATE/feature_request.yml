@@ -10,7 +10,7 @@ body:
         
         The most useful part is not the button you want, but the task you are doing and where it breaks down.
         
-        提之前请看一眼[路线图](https://github.com/cunnak/videoworkbench/tree/main/docs/roadmap)与[已知边界](https://github.com/cunnak/videoworkbench#readme) —— 有些方向是有意不做的。
+        提之前请看一眼[路线图](https://github.com/cunnak/sublate/tree/main/docs/roadmap)与[已知边界](https://github.com/cunnak/sublate#readme) —— 有些方向是有意不做的。
 
   - type: textarea
     id: problem

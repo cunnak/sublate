@@ -7,11 +7,11 @@
 blank_issues_enabled: false
 contact_links:
   - name: 报告安全漏洞 / Report a security vulnerability
-    url: https://github.com/cunnak/videoworkbench/security/advisories/new
+    url: https://github.com/cunnak/sublate/security/advisories/new
     about: 请走私密渠道，不要开公开 issue。Do not open a public issue for security problems.
   - name: 使用疑问与讨论 / Questions and discussions
-    url: https://github.com/cunnak/videoworkbench/discussions
+    url: https://github.com/cunnak/sublate/discussions
     about: 装不上、跑不起来、配置怎么填这类问题优先发这里。Setup and usage questions go here first.
   - name: 完整文档 / Full documentation
-    url: https://github.com/cunnak/videoworkbench#documentation
+    url: https://github.com/cunnak/sublate#documentation
     about: 架构、开发环境、测试与打包命令都在文档里。Architecture, development setup, tests and packaging.

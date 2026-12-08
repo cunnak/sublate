@@ -1,6 +1,6 @@
 # 安全策略（Security Policy）
 
-VideoWorkbench 是一个**本地优先**的桌面视频工作台。所有素材、字幕、总结与配置都留在你自己的机器上。本文件说明：怎么报告安全问题、这个软件在网络上到底做了什么、以及怎么核对下载到的安装包没有被篡改。
+Sublate（原 VideoWorkbench）是一个**本地优先**的桌面视频工作台。所有素材、字幕、总结与配置都留在你自己的机器上。本文件说明：怎么报告安全问题、这个软件在网络上到底做了什么、以及怎么核对下载到的安装包没有被篡改。
 
 ---
 
@@ -44,7 +44,7 @@ VideoWorkbench 是一个**本地优先**的桌面视频工作台。所有素材�
 
 - 桌面壳**不监听任何 TCP / HTTP / WebSocket 端口**。不提供本地 HTTP 服务，也没有「localhost:xxxx 的调试接口」。
 - 前端与后端的唯一通道是 **Windows 命名管道（Named Pipe）**；渲染进程读媒体文件走白名单只读协议 `wb-media://`。
-- 你可以在 PowerShell 里自己验证：应用运行期间执行 `Get-NetTCPConnection -State Listen | Where-Object OwningProcess -in (Get-Process VideoWorkbench,VideoWorkbenchSidecar).Id`，结果应为空。
+- 你可以在 PowerShell 里自己验证：应用运行期间执行 `Get-NetTCPConnection -State Listen | Where-Object OwningProcess -in (Get-Process Sublate,VideoWorkbenchSidecar).Id`，结果应为空。
 
 ### 严格 CSP
 
@@ -68,8 +68,8 @@ VideoWorkbench 是一个**本地优先**的桌面视频工作台。所有素材�
 每个 Release 都附带一个 `SHA256SUMS.txt`，覆盖同一版本的所有发行文件：
 
 ```text
-<sha256>  VideoWorkbench-Setup-<version>-win-x64.exe
-<sha256>  VideoWorkbench-<version>-win-x64-portable.zip
+<sha256>  Sublate-Setup-<version>-win-x64.exe
+<sha256>  Sublate-<version>-win-x64-portable.zip
 ```
 
 ### Windows PowerShell 校验
@@ -79,8 +79,8 @@ VideoWorkbench 是一个**本地优先**的桌面视频工作台。所有素材�
 cd $env:USERPROFILE\Downloads
 
 # 2) 逐文件算哈希，和 SHA256SUMS.txt 里那一行比对
-Get-FileHash .\VideoWorkbench-Setup-<version>-win-x64.exe -Algorithm SHA256 | Format-List
-Get-FileHash .\VideoWorkbench-<version>-win-x64-portable.zip -Algorithm SHA256 | Format-List
+Get-FileHash .\Sublate-Setup-<version>-win-x64.exe -Algorithm SHA256 | Format-List
+Get-FileHash .\Sublate-<version>-win-x64-portable.zip -Algorithm SHA256 | Format-List
 ```
 
 更省事的写法（自动比对整份清单，全部匹配才打印 OK）：
@@ -102,13 +102,13 @@ if ($bad.Count -eq 0) { Write-Output "OK: 所有文件哈希与 SHA256SUMS.txt �
 
 ### 便携 ZIP 的额外校验
 
-便携包是绿色版，解压即用。校验完 ZIP 的哈希之后，解压到**一个独立目录**再运行 `VideoWorkbench.exe --package-probe`，正常应打印一份含 `"ok": true` 的 JSON —— 这能同时证明包是完整的、内置组件（Sidecar、LGPL FFmpeg）没缺。
+便携包是绿色版，解压即用。校验完 ZIP 的哈希之后，解压到**一个独立目录**再运行 `Sublate.exe --package-probe`，正常应打印一份含 `"ok": true` 的 JSON —— 这能同时证明包是完整的、内置组件（Sidecar、LGPL FFmpeg）没缺。
 
 ---
 
 ## 4. 关于 Windows SmartScreen 的提示
 
-第一次运行安装包或 `VideoWorkbench.exe` 时，Windows 可能弹出蓝色窗口：
+第一次运行安装包或 `Sublate.exe` 时，Windows 可能弹出蓝色窗口：
 
 > **Windows 已保护你的电脑** —— 应用不是常见的下载，可能不安全。
 

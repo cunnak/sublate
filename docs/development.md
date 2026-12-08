@@ -18,8 +18,8 @@
 ## 2. 装
 
 ```bash
-git clone --recurse-submodules https://github.com/cunnak/videoworkbench.git
-cd videoworkbench
+git clone --recurse-submodules https://github.com/cunnak/sublate.git
+cd sublate
 
 python -m venv .venv
 . .venv/Scripts/activate                                # Windows；Linux/macOS 用 .venv/bin/activate

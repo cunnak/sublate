@@ -88,7 +88,7 @@ If you need the source in another form, open an issue in this repository and it 
 
 ### Relinking / replacement
 
-FFmpeg here is a **separate executable invoked as a child process** by the Python sidecar; it is not linked into `VideoWorkbench.exe` or into any bundled DLL. It is therefore mere aggregation, and you may replace it freely:
+FFmpeg here is a **separate executable invoked as a child process** by the Python sidecar; it is not linked into `Sublate.exe` or into any bundled DLL. It is therefore mere aggregation, and you may replace it freely:
 
 - **In-app override:** 设置 → 外部工具 → FFmpeg 路径 lets you point at your own `ffmpeg.exe`; the bundled copy is then unused.
 - **On disk:** replace `resources/ffmpeg/bin/ffmpeg.exe` and `ffprobe.exe` in an installed copy or in the portable folder with your own build. Keep the file names — nothing else needs to change.
@@ -117,7 +117,7 @@ The desktop application runs its media/ASR/export work in a dedicated frozen Pyt
 | `PyYAML` | 6.0.3 | MIT | Configuration parsing |
 | `requests` | 2.34.2 | Apache-2.0 | HTTP client |
 | `tokenizers` | 0.23.3 | Apache-2.0 | Tokenization (transitive, via faster-whisper) |
-| `fastapi` | 0.162.0 | MIT | Legacy HTTP dependency of the upstream `bili-scribe` package, declared in `third_party/bili-scribe/requirements.txt` for its optional web/HTTP mode. **Not used by VideoWorkbench**: it is absent from `requirements-wb.txt` and is not present in the shipped `resources/sidecar/` tree. The VideoWorkbench sidecar speaks over a Windows Named Pipe and listens on no TCP port (see `SECURITY.md` §零 TCP 监听端口). |
+| `fastapi` | 0.162.0 | MIT | Legacy HTTP dependency of the upstream `bili-scribe` package, declared in `third_party/bili-scribe/requirements.txt` for its optional web/HTTP mode. **Not used by Sublate**: it is absent from `requirements-wb.txt` and is not present in the shipped `resources/sidecar/` tree. The Sublate sidecar (`VideoWorkbenchSidecar.exe`) speaks over a Windows Named Pipe and listens on no TCP port (see `SECURITY.md` §零 TCP 监听端口). |
 | `uvicorn` | 0.54.0 | BSD-3-Clause | Legacy ASGI-server dependency of the upstream `bili-scribe` package, declared in `third_party/bili-scribe/requirements.txt` for its optional web/HTTP mode. **Not used by VideoWorkbench**: it is absent from `requirements-wb.txt` and is not present in the shipped `resources/sidecar/` tree. The VideoWorkbench sidecar speaks over a Windows Named Pipe and listens on no TCP port (see `SECURITY.md` §零 TCP 监听端口). |
 | `cryptography` | 50.0.2 | Apache-2.0 OR BSD-3-Clause | Credential encryption at rest |
 | `qrcode` | 8.2 | BSD | Login QR rendering in the VideoWorkbench sidecar |

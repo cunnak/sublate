@@ -13,17 +13,17 @@ Thanks for considering a contribution. This is a small, single-maintainer projec
 | You have | Go to |
 |---|---|
 | A security vulnerability | **Do not open a public issue.** Follow [SECURITY.md](SECURITY.md) — use GitHub Private Vulnerability Reporting |
-| A bug with reproduction steps | [Bug report](https://github.com/cunnak/videoworkbench/issues/new?template=bug_report.yml) |
-| A feature idea | [Feature request](https://github.com/cunnak/videoworkbench/issues/new?template=feature_request.yml) |
-| A usage question | Open a discussion if Discussions is enabled, otherwise a feature-request-style issue is fine |
+| A bug with reproduction steps | [Bug report](https://github.com/cunnak/sublate/issues/new?template=bug_report.yml) |
+| A feature idea | [Feature request](https://github.com/cunnak/sublate/issues/new?template=feature_request.yml) |
+| A usage question | Open a thread in [Discussions](https://github.com/cunnak/sublate/discussions) |
 
 Search existing issues first. Duplicates get closed with a link.
 
 ### Set up
 
 ```bash
-git clone --recurse-submodules https://github.com/cunnak/videoworkbench.git
-cd videoworkbench
+git clone --recurse-submodules https://github.com/cunnak/sublate.git
+cd sublate
 python -m venv .venv
 . .venv/Scripts/activate
 pip install -r third_party/bili-scribe/requirements.txt
@@ -106,17 +106,17 @@ This is a single-maintainer project, so review latency is honest but not instant
 | 你手上是 | 去哪 |
 |---|---|
 | 安全漏洞 | **不要开公开 issue。** 按 [SECURITY.md](SECURITY.md) 走 GitHub 私密漏洞报告 |
-| 能复现的 bug | [Bug 报告](https://github.com/cunnak/videoworkbench/issues/new?template=bug_report.yml) |
-| 功能想法 | [功能请求](https://github.com/cunnak/videoworkbench/issues/new?template=feature_request.yml) |
-| 用法疑问 | 开了 Discussions 就发那里，没开就按功能请求的格式开 issue |
+| 能复现的 bug | [Bug 报告](https://github.com/cunnak/sublate/issues/new?template=bug_report.yml) |
+| 功能想法 | [功能请求](https://github.com/cunnak/sublate/issues/new?template=feature_request.yml) |
+| 用法疑问 | 发到 [Discussions](https://github.com/cunnak/sublate/discussions) |
 
 先搜一遍已有 issue。重复的会被关掉并附上原链接。
 
 ### 搭环境
 
 ```bash
-git clone --recurse-submodules https://github.com/cunnak/videoworkbench.git
-cd videoworkbench
+git clone --recurse-submodules https://github.com/cunnak/sublate.git
+cd sublate
 python -m venv .venv
 . .venv/Scripts/activate
 pip install -r third_party/bili-scribe/requirements.txt

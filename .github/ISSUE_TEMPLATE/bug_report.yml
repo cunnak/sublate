@@ -8,9 +8,9 @@ body:
       value: |
         感谢报 bug。**请先搜一遍已有 issue**，重复的会被关掉。
         
-        > 安全漏洞**不要**贴在这里 —— 走 [私密漏洞报告](https://github.com/cunnak/videoworkbench/security/advisories/new)。
+        > 安全漏洞**不要**贴在这里 —— 走 [私密漏洞报告](https://github.com/cunnak/sublate/security/advisories/new)。
         
-        Thanks for the report. **Search existing issues first.** For security problems use [private vulnerability reporting](https://github.com/cunnak/videoworkbench/security/advisories/new) instead.
+        Thanks for the report. **Search existing issues first.** For security problems use [private vulnerability reporting](https://github.com/cunnak/sublate/security/advisories/new) instead.
 
   - type: textarea
     id: what-happened
@@ -39,7 +39,7 @@ body:
   - type: input
     id: version
     attributes:
-      label: VideoWorkbench 版本 / Version
+      label: Sublate 版本 / Version
       description: 见「设置 → 关于」/ See Settings - About
       placeholder: "1.0.0"
     validations:
