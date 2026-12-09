@@ -20,6 +20,7 @@ import { useActiveProject } from "../workspace/active-project";
 import { DropZone } from "../components/DropZone";
 import { buildLibraryMenu, type LibraryMenuTarget } from "./library-menu";
 import { useMenuFeedback } from "./use-menu-feedback";
+import { TranscribeDialog, type TranscribeTarget } from "../pages/subtitle/TranscribeDialog";
 
 export interface LibraryListPanelProps {
   /** 打开某阶段（右键菜单的第一组动作）。 */
@@ -27,6 +28,8 @@ export interface LibraryListPanelProps {
   onArchive: (projectId: string, archived: boolean) => void;
   onDelete: (projectId: string) => void;
   onProxy: (projectId: string, action: "create" | "clear") => void;
+  /** 转录入口（#3）：工作台级前置动作，弹窗由本面板自己持有。 */
+  onTranscribe?: (projectId: string) => void;
 }
 
 export function LibraryListPanel({
@@ -34,11 +37,20 @@ export function LibraryListPanel({
   onArchive,
   onDelete,
   onProxy,
+  onTranscribe,
 }: LibraryListPanelProps): ReactNode {
   const { projects, project, loading, offline, error } = useActiveProject();
   const keymap = useKeymap();
   const feedback = useMenuFeedback();
   const [activeId, setActiveId] = useState<string>("");
+  /**
+   * 转录弹窗（#3 第二个入口的挂载点）。
+   *
+   * 弹窗由本面板自己持有：Dockview 的面板拿不到 React props，把弹窗状态提到外壳
+   * 就得经模块级注册表来回传，而它要的只是一份项目 id 清单。面板内部自足更稳。
+   */
+  const [transcribeTargets, setTranscribeTargets] = useState<TranscribeTarget[]>([]);
+  const [transcribeOpen, setTranscribeOpen] = useState<boolean>(false);
 
   const rows = useMemo<LibraryMenuTarget[]>(
     () =>
@@ -60,6 +72,13 @@ export function LibraryListPanel({
         onOpenStage: (stage, projectId) => onOpenStage(stage as "subtitle" | "summary" | "clip", projectId),
         onArchive,
         onDelete,
+        onTranscribe: (projectId) => {
+          const hit = rows.find((row) => row.id === projectId);
+          if (!hit) return;
+          onTranscribe?.(projectId);
+          setTranscribeTargets([{ id: hit.id, title: hit.title, hasTranscript: false }]);
+          setTranscribeOpen(true);
+        },
         onProxyCreate: (projectId) => onProxy(projectId, "create"),
         onProxyClear: (projectId) => onProxy(projectId, "clear"),
         onResult: feedback.report,
@@ -144,6 +163,19 @@ export function LibraryListPanel({
         </ul>
         {feedback.node}
       </DropZone>
+      <TranscribeDialog
+        open={transcribeOpen}
+        onOpenChange={setTranscribeOpen}
+        targets={transcribeTargets}
+        onStarted={(count, skipped) => {
+          feedback.reportText(
+            skipped > 0
+              ? t("transcribe.startedSkipped", { count, skipped })
+              : t("transcribe.started", { count }),
+            "ok",
+          );
+        }}
+      />
     </div>
   );
 }

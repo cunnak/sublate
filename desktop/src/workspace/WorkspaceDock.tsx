@@ -73,6 +73,7 @@ function StagePanelHost({ kind, stage }: { kind: "library" | "subtitle"; stage: 
         onArchive={(projectId, archived) => handlers.archiveLibrary(projectId, archived)}
         onDelete={(projectId) => handlers.deleteLibrary(projectId)}
         onProxy={(projectId, action) => handlers.proxy(projectId, action)}
+        onTranscribe={(projectId) => handlers.transcribeLibrary(projectId)}
       />
     );
   }
@@ -97,6 +98,7 @@ function getStagePanelHandlers(): StagePanelHandlers {
       archiveLibrary: () => undefined,
       deleteLibrary: () => undefined,
       proxy: () => undefined,
+      transcribeLibrary: () => undefined,
     }
   );
 }

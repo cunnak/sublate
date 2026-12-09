@@ -1,24 +1,60 @@
 /**
- * SubtitlePage.tsx —— 字幕台（M6-1）。
- * 行表编辑走 subtitle.save，语义编辑走 subtitle.op；优化/翻译/导出都落到真实任务。
+ * SubtitlePage.tsx —— 字幕台（M6-1 / Sublate Parity 批次 2 重做）。
+ * ---------------------------------------------------------------------------
+ * 三件事在这一版被拆开：
+ *   ① 行表编辑不再压字段 —— 段对象带着 raw 原样进出（subtitle-logic 的
+ *      toEditableSegment / serializeSegment），words / key 这些后端字段不会被
+ *      前端表格「顺手」丢掉；
+ *   ② 语义编辑（切 / 并 / 删 / 平移 / 替换）走 subtitle.op，断句改用播放头位置；
+ *   ③ 优化 / 翻译 / 断句都是「起任务 → 复核 → 应用」，各自有自己的复核面板。
  */
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { Languages, ListTree, RefreshCw, Save, Scissors, Sparkles, Trash2, Upload } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  Languages,
+  ListTree,
+  Mic,
+  RefreshCw,
+  Save,
+  Scissors,
+  Sparkles,
+  Trash2,
+} from "lucide-react";
 
 import { DropZone, type DropHandled } from "../components/DropZone";
+import { Icon } from "../components/ui/Icon";
 import { Select } from "../components/ui/Select";
 import { Toolbar } from "../components/ui/Toolbar";
-import { t } from "../i18n";
+import { t, type I18nKey } from "../i18n";
 import { resolveUnknownError } from "../i18n/error-message";
 import { callRawRpc } from "../system/rpc";
 import { recordSubtitleSnapshotCommand } from "../history/store";
+import { registerCommandRunner } from "../keymap/store";
 import { HistoryPanel } from "../panels/HistoryPanel";
 import { VideoPlayer, type VideoSeekRequest } from "../components/VideoPlayer";
 import { findActiveSubtitle } from "../components/video-player-logic";
 import { TimelinePanel } from "../panels/TimelinePanel";
 import { useActiveProject } from "../workspace/active-project";
 import { pathBasename } from "../../shared/path-utils";
-import { asRecord, asRows, ErrorLine, formatTime, PageFrame, PageSection, PageToolbar, pickNumber, pickString, useAsyncData, type Obj } from "./business-shared";
+import {
+  asRecord,
+  asRows,
+  ErrorLine,
+  formatTime,
+  PageFrame,
+  PageSection,
+  PageToolbar,
+  pickNumber,
+  pickString,
+  useAsyncData,
+  type Obj,
+} from "./business-shared";
+import {
+  parseSubtitleQc,
+  resolveMergePair,
+  resolveSplitAtMs,
+  serializeSegment,
+  toEditableSegment,
+} from "./subtitle-logic";
 import {
   applyIfLatestDrop,
   beginDropRequest,
@@ -29,70 +65,169 @@ import {
   shouldReloadAfterSubtitleDrop,
   subtitleDropTitle,
 } from "./subtitle-drop";
+import { TranscribeDialog } from "./subtitle/TranscribeDialog";
+import { FindReplaceBar } from "./subtitle/FindReplaceBar";
+import { SubtitleExportSection } from "./subtitle/SubtitleExportSection";
+import {
+  OPTIMIZE_AFTER_KEYS,
+  OptimizeReviewPanel,
+  readCount,
+  readReviewRows,
+  readWarnings,
+} from "./subtitle/OptimizeReviewPanel";
+import { TranslateReviewPanel, readTranslateRows } from "./subtitle/TranslateReviewPanel";
+import { SplitReviewPanel, readSplitOutcome, type SplitOutcome } from "./subtitle/SplitReviewPanel";
 
-interface Segment {
-  id: string;
-  startMs: number;
-  endMs: number;
-  text: string;
-}
+type EditableRow = ReturnType<typeof toEditableSegment>;
 
-function toSegment(raw: Obj, index: number): Segment {
-  return {
-    id: pickString(raw, ["id"]) || "seg_" + String(index),
-    startMs: pickNumber(raw, ["start_ms"]) ?? 0,
-    endMs: pickNumber(raw, ["end_ms"]) ?? 0,
-    text: pickString(raw, ["text"]),
-  };
-}
-
+/**
+ * target 与 layout 都必须是**后端枚举的字面量**，前端不许自造词。
+ *   target："" / "auto" 由源语言决定（service.subtitle_translate 的默认值就是 auto）；
+ *   layout：video_workbench/config.py 的 BILINGUAL_MODES，只有这四个，
+ *           早先这里写成 target_top / target_only 是自造词，后端一律按 VALIDATION 拒。
+ */
 const TARGETS = [
+  { value: "auto", labelKey: "subtitle.target.auto" },
   { value: "zh", labelKey: "subtitle.target.zh" },
   { value: "en", labelKey: "subtitle.target.en" },
   { value: "ja", labelKey: "subtitle.target.ja" },
 ] as const;
 
-const EXPORT_MODES = [
-  { value: "none", labelKey: "subtitle.export.mode.none" },
-  { value: "soft", labelKey: "subtitle.export.mode.soft" },
-  { value: "hard", labelKey: "subtitle.export.mode.hard" },
+const LAYOUTS = [
+  { value: "original_top", labelKey: "subtitle.layout.originalTop" },
+  { value: "translated_top", labelKey: "subtitle.layout.translatedTop" },
+  { value: "original_only", labelKey: "subtitle.layout.originalOnly" },
+  { value: "translated_only", labelKey: "subtitle.layout.translatedOnly" },
 ] as const;
+
+/**
+ * subtitle.translate 的 mode 只有两档（后端 subtitle_translate 的 mode 参数）：
+ * standard 直译、reflect 先理解再翻。写死成字面量，别让界面自造第三档。
+ */
+const TRANSLATE_MODES = [
+  { value: "standard", labelKey: "subtitle.translate.mode.standard" },
+  { value: "reflect", labelKey: "subtitle.translate.mode.reflect" },
+] as const;
+
+/** 任务终态：到这里就停止轮询。名字与后端 job 状态逐字对齐。 */
+const TERMINAL_JOB_STATUSES = new Set([
+  "succeeded",
+  "failed",
+  "canceled",
+  "cancelled",
+  "interrupted",
+  "skipped",
+]);
+
+const AUTOSAVE_DELAY_MS = 700;
+
+/**
+ * 行级操作 → 历史面板标题。键必须写死成字面量：t() 的入参是 I18nKey 联合类型，
+ * 拼字符串会让 tsc 认为它是任意 string 而报错。
+ */
+const OP_HISTORY_LABELS: Record<string, I18nKey> = {
+  update: "subtitle.history.insert",
+  split: "subtitle.history.split",
+  merge: "subtitle.history.merge",
+  shift: "subtitle.history.shift",
+  replace: "subtitle.history.replace",
+  delete: "subtitle.history.delete",
+  insert: "subtitle.history.insert",
+};
+
+const QC_LEVEL_KEYS = {
+  error: "subtitle.qc.level.error",
+  warn: "subtitle.qc.level.warn",
+  info: "subtitle.qc.level.info",
+} as const;
+
+/** 行投影：id 缺失时补一个稳定占位，其余字段一律交给纯逻辑层保留。 */
+function toRows(payload: unknown): EditableRow[] {
+  return asRows(payload).map((row, index) => {
+    const record = asRecord(row);
+    const id = pickString(record, ["id"]);
+    return toEditableSegment(id ? record : { ...record, id: "seg_" + String(index) });
+  });
+}
 
 export function SubtitlePage(): ReactNode {
   const { project, select, refresh } = useActiveProject();
   const projectId = project?.id ?? "";
-  const [segments, setSegments] = useState<Segment[]>([]);
+  const [segments, setSegments] = useState<EditableRow[]>([]);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [filter, setFilter] = useState<string>("");
   const [target, setTarget] = useState<string>("zh");
-  const [exportMode, setExportMode] = useState<string>("none");
-  const [formats, setFormats] = useState<Set<string>>(new Set(["srt", "ass", "vtt"]));
+  const [layout, setLayout] = useState<string>("original_top");
   const [shiftMs, setShiftMs] = useState<number>(0);
   const [message, setMessage] = useState<string>("");
   const [error, setError] = useState<string>("");
   const [currentMs, setCurrentMs] = useState<number>(0);
   const [seekRequest, setSeekRequest] = useState<VideoSeekRequest | null>(null);
+  const [busy, setBusy] = useState<boolean>(false);
+  const [dirty, setDirty] = useState<boolean>(false);
+  const [transcribeOpen, setTranscribeOpen] = useState<boolean>(false);
+  const [optimizeOutcome, setOptimizeOutcome] = useState<{
+    jobId: string;
+    rows: ReturnType<typeof readReviewRows>;
+    failed: number;
+    warnings: string[];
+    autoApplied: number;
+    mergedInto: number;
+  } | null>(null);
+  const [translateOutcome, setTranslateOutcome] = useState<{
+    rows: ReturnType<typeof readTranslateRows>;
+    target: string;
+    layout: string;
+  } | null>(null);
+  const [splitOutcome, setSplitOutcome] = useState<SplitOutcome | null>(null);
+  const [optimizeAutoApply, setOptimizeAutoApply] = useState<boolean>(false);
+  const [optimizeContext, setOptimizeContext] = useState<string>("");
+  const [translateMode, setTranslateMode] = useState<string>("standard");
+  const [translateContext, setTranslateContext] = useState<string>("");
+  /**
+   * subtitle.get 回的两个「上次没走完的复核」摘要。它们只是摘要条 ——
+   * 明细要点「载入明细」现去 job.get 取，别在首屏就拉两个大 job。
+   */
+  const [pendingOptimize, setPendingOptimize] = useState<Obj | null>(null);
+  const [pendingSplit, setPendingSplit] = useState<Obj | null>(null);
   const seekSeqRef = useRef(0);
+  const aliveRef = useRef(true);
   /**
    * 拖入字幕的请求代际号。连续拖两份时先发的慢请求可能后到，把新结果覆盖回旧值，
-   * 所以每次拖放先领票，写回前再核票（见 `subtitle-drop.ts`）。
+   * 所以每次拖放先领票，写回前再核票（见 subtitle-drop.ts）。
    */
   const dropSeqRef = useRef(0);
   /**
-   * 拖放那一帧捕到的 `projectId` 会过期：RPC 在飞期间 `ActiveProjectProvider` 可能刚
-   * 拉完 `library.list`（`""` → `"pj_1"`），或用户顶栏切了项目。闭包里比旧值会让
-   * `shouldReloadAfterSubtitleDrop` 误判成「不是当前项目」而跳过 reload。
+   * 拖放那一帧捕到的 projectId 会过期：RPC 在飞期间 ActiveProjectProvider 可能刚
+   * 拉完 library.list（空串 → pj_1），或用户顶栏切了项目。闭包里比旧值会让
+   * shouldReloadAfterSubtitleDrop 误判成「不是当前项目」而跳过 reload。
    * 所以判据一律现读 ref，不读闭包。
    */
   const projectIdRef = useRef(projectId);
   projectIdRef.current = projectId;
+  const segmentsRef = useRef<EditableRow[]>(segments);
+  segmentsRef.current = segments;
+  /**
+   * dirty 的 ref 副本。卸载 flush 的 effect 若把 dirty 放进依赖数组，
+   * save() 里 setDirty(false) 会让它「真 → 假」再触发一次，等于多存一遍。
+   * 判据现读 ref，依赖只留 projectId。
+   */
+  const dirtyRef = useRef(dirty);
+  dirtyRef.current = dirty;
 
   /**
-   * 卸载即作废在飞票号：切到别的阶段后 `import`/`prepare` 可能还在飞，返回时若票号
-   * 仍是最新，`applyIfLatestDrop` 会放行 —— 那会在已卸载的页面里 `select(...)`，
+   * 卸载即作废在飞票号：切到别的阶段后 import/prepare 可能还在飞，返回时若票号
+   * 仍是最新，applyIfLatestDrop 会放行 —— 那会在已卸载的页面里 select(...)，
    * 把用户当前正在看的全局激活项目劫持走。
    */
   useEffect(() => () => { dropSeqRef.current += 1; }, []);
+
+  useEffect(() => {
+    aliveRef.current = true;
+    return () => {
+      aliveRef.current = false;
+    };
+  }, []);
 
   const state = useAsyncData(async () => {
     if (!projectId) return null;
@@ -100,29 +235,126 @@ export function SubtitlePage(): ReactNode {
     return raw;
   }, [projectId]);
 
+  /**
+   * 导出区的语言标记只能选「原文 + 已有翻译轨道」。轨道来自 subtitle.get 的
+   * translations: [{language, status}]，这里只取语言码，状态与导出无关。
+   * 必须声明在 state 之后：useMemo 的回调在本次 render 里就跑，早声明会撞 TDZ。
+   */
+  const translationLangs = useMemo(() => {
+    const raw = asRows(asRecord(state.data).translations);
+    const seen = new Set<string>();
+    const list: string[] = [];
+    for (const item of raw) {
+      const code = pickString(asRecord(item), ["language", "lang"]).trim();
+      if (!code || seen.has(code)) continue;
+      seen.add(code);
+      list.push(code);
+    }
+    return list;
+  }, [state.data]);
+
   useEffect(() => {
     const raw = state.data;
     if (!raw) {
       setSegments([]);
+      setPendingOptimize(null);
+      setPendingSplit(null);
       return;
     }
-    setSegments(asRows(raw.segments).map(toSegment));
+    setSegments(toRows(raw.segments));
+    setDirty(false);
+    /**
+     * 上次没走完的复核要能捡回来：subtitle.get 会回 pending_optimize /
+     * pending_split 两份摘要，只在首屏还原成摘要条（点「载入明细」才去
+     * job.get 拉全量）。否则用户关了页面回来，模型已经白烧过一轮，
+     * 结果却只剩库里那几条没应用的改动。
+     */
+    const pendingOpt = asRecord(raw.pending_optimize);
+    setPendingOptimize(Object.keys(pendingOpt).length ? pendingOpt : null);
+    const pendingSp = asRecord(raw.pending_split);
+    setPendingSplit(Object.keys(pendingSp).length ? pendingSp : null);
   }, [state.data]);
+
+  /** 断句 / 优化 / 平移之后，撤销栈与行表要一起更新 —— 只认后端派发的那一个事件。 */
+  useEffect(() => {
+    const onChanged = (): void => {
+      state.reload();
+    };
+    window.addEventListener("wb:subtitle:changed", onChanged as EventListener);
+    return () => window.removeEventListener("wb:subtitle:changed", onChanged as EventListener);
+  }, [state]);
+
+  /**
+   * 转录任务结束后自动刷新字幕表。
+   * ---------------------------------------------------------------
+   * job.finished 是**桥事件**（main → preload 的 wb:event → onEvent），
+   * 不是 DOM CustomEvent：早先这里挂 window.addEventListener("job.finished")
+   * 永远收不到，转录跑完页面停在空表上。
+   * 判据按 bridge 的既有消费口径来（见 SummaryPage / JobsPanel）：
+   *   ① payload.job 存在就用它，否则退回扁平 payload（关停竞态时 job 可能是 {}）；
+   *   ② 只认 type === "transcribe"；
+   *   ③ 终态才刷新，running/queued 不刷。
+   */
+  useEffect(() => {
+    const bridge = window.wbDesktop;
+    if (!bridge?.onEvent) return undefined;
+    const off = bridge.onEvent((event) => {
+      if (String(event.name) !== "job.finished") return;
+      const payload = asRecord(event.payload);
+      const nested = asRecord(payload.job);
+      const job = Object.keys(nested).length ? nested : payload;
+      if (pickString(job, ["type"]) !== "transcribe") return;
+      const status = pickString(job, ["status"]).toLowerCase();
+      if (status && !TERMINAL_JOB_STATUSES.has(status)) return;
+      state.reload();
+      refresh();
+    });
+    return () => {
+      if (typeof off === "function") off();
+    };
+    // state.reload / refresh 每次渲染都是新引用，放进依赖会把订阅反复拆装。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [projectId]);
+
+  /**
+   * library.changed 同理走桥事件；后端在 rollback / 优化应用等路径上只发它。
+   * 只认自己这个 project，别人的库变化不该刷新本页。
+   */
+  useEffect(() => {
+    const bridge = window.wbDesktop;
+    if (!bridge?.onEvent) return undefined;
+    const off = bridge.onEvent((event) => {
+      if (String(event.name) !== "library.changed") return;
+      const payload = asRecord(event.payload);
+      const changed = pickString(payload, ["project_id", "projectId"]);
+      if (changed && projectId && changed !== projectId) return;
+      state.reload();
+    });
+    return () => {
+      if (typeof off === "function") off();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [projectId]);
 
   const visible = useMemo(() => {
     const needle = filter.trim().toLowerCase();
-    return segments.filter((segment) => !needle || segment.text.toLowerCase().includes(needle));
+    return segments
+      .map((segment, fullIndex) => ({ segment, fullIndex }))
+      .filter((item) => !needle || item.segment.text.toLowerCase().includes(needle));
   }, [segments, filter]);
 
   const stats = asRecord(state.data?.stats);
-  const qc = asRecord(state.data?.qc);
+  const issues = useMemo(() => parseSubtitleQc(state.data?.qc), [state.data]);
   const sourcePath = pickString(asRecord(state.data), ["source_path"]);
   const durationMs =
     pickNumber(asRecord(state.data), ["duration_ms"]) ??
     Math.round((project?.durationSec ?? 0) * 1000);
-  const activeSegment = useMemo(() => findActiveSubtitle(segments, currentMs), [segments, currentMs]);
+  const activeSegment = useMemo(
+    () => findActiveSubtitle(segments, currentMs),
+    [segments, currentMs],
+  );
 
-  const seekToSegment = (segment: Segment): void => {
+  const seekToSegment = (segment: { startMs: number }): void => {
     seekSeqRef.current += 1;
     setSeekRequest({ ms: segment.startMs, seq: seekSeqRef.current });
   };
@@ -138,14 +370,29 @@ export function SubtitlePage(): ReactNode {
     }
   };
 
+  /** 轮询到终态；超时不算成功，返回空对象由调用方按「没有结果」处理。 */
+  const waitJob = useCallback(async (jobId: string): Promise<Obj> => {
+    if (!jobId) return {};
+    for (let attempt = 0; attempt < 240; attempt += 1) {
+      if (!aliveRef.current) return {};
+      const raw = asRecord(await callRawRpc("job.get", { id: jobId }));
+      const status = pickString(raw, ["status"]).toLowerCase();
+      if (TERMINAL_JOB_STATUSES.has(status)) {
+        const result = asRecord(raw.result);
+        return Object.keys(result).length ? result : raw;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+    }
+    return {};
+  }, []);
+
   const save = (): void => {
     void run(async () => {
       const before = asRows(asRecord(state.data).segments).map((row) => ({ ...row }));
-      const after = segments.map((segment) => ({ id: segment.id, start_ms: segment.startMs, end_ms: segment.endMs, text: segment.text }));
-      const raw = asRecord(await callRawRpc("subtitle.save", {
-        project_id: projectId,
-        segments: after,
-      }));
+      const after = segments.map(serializeSegment);
+      const raw = asRecord(
+        await callRawRpc("subtitle.save", { project_id: projectId, segments: after }),
+      );
       recordSubtitleSnapshotCommand({
         projectId,
         label: t("subtitle.save"),
@@ -153,67 +400,463 @@ export function SubtitlePage(): ReactNode {
         before,
         after,
       });
+      setDirty(false);
       return t("subtitle.save.done", { count: pickNumber(raw, ["count"]) ?? segments.length });
     });
   };
 
+  /**
+   * 自动保存：只在有未落盘编辑时跑，且不写历史命令 —— 每敲一个字一条撤销记录
+   * 会把历史面板灌满，用户真正想撤销的那次编辑反而找不到。
+   */
+  useEffect(() => {
+    if (!dirty || !projectId) return undefined;
+    const timer = setTimeout(() => {
+      const payload = segmentsRef.current.map(serializeSegment);
+      void callRawRpc("subtitle.save", { project_id: projectId, segments: payload })
+        .then(() => {
+          if (aliveRef.current) setDirty(false);
+        })
+        .catch(() => undefined);
+    }, AUTOSAVE_DELAY_MS);
+    return () => clearTimeout(timer);
+  }, [dirty, segments, projectId]);
+
+  /**
+   * 切项目 / 卸载前把没落盘的编辑冲掉，别让用户以为改过了。
+   * 依赖数组只能有 projectId：把 dirty 放进来时，save() 的 setDirty(false)
+   * 会让它「真 → 假」再触发一次清理，等于每次手动保存都多存一遍。
+   */
+  useEffect(() => {
+    return () => {
+      if (!dirtyRef.current) return;
+      const payload = segmentsRef.current.map(serializeSegment);
+      void callRawRpc("subtitle.save", { project_id: projectIdRef.current, segments: payload })
+        .catch(() => undefined);
+    };
+  }, [projectId]);
+
+  /**
+   * 行级操作（split / merge / delete / shift / update / insert / replace）统一入口。
+   * ---------------------------------------------------------------
+   * 后端 subtitle.op 回的是**操作后的完整段表**，不是增量，所以撤销快照只能由
+   * 调用方自己拍：before 取操作前的原始段，after 取返回值里的 segments。
+   * 早先这里既没拍 before 也没记历史，切/并/删在 HistoryPanel 里一条都不出现，
+   * 用户按 Ctrl+Z 只能撤到「上一次手动保存」，看起来像撤销坏了。
+   */
   const op = (name: string, extra: Obj): void => {
     void run(async () => {
-      await callRawRpc("subtitle.op", { project_id: projectId, op: name, ...extra });
+      const before = segments.map(serializeSegment);
+      const raw = asRecord(
+        await callRawRpc("subtitle.op", { project_id: projectId, op: name, ...extra }),
+      );
+      const afterRaw = asRows(raw.segments);
+      const after = afterRaw.length ? afterRaw.map((row) => ({ ...row })) : null;
+      if (after) {
+        recordSubtitleSnapshotCommand({
+          projectId,
+          label: t(OP_HISTORY_LABELS[name] ?? "subtitle.op.done"),
+          summary: t("subtitle.history.summary", { before: before.length, after: after.length }),
+          before,
+          after,
+        });
+      }
       return t("subtitle.op.done");
     });
   };
 
-  const optimize = (): void => {
+  const mergeAt = (fullIndex: number): void => {
+    // 合并必须按「整表下标」算相邻：可见列表过滤过，用可见下标会并错行。
+    const pair = resolveMergePair(segments, fullIndex);
+    if (!pair.ok) {
+      setError(t("subtitle.merge.outOfRange"));
+      return;
+    }
+    op("merge", { segment_ids: [pair.first.id, pair.second.id] });
+  };
+
+  const splitAtPlayhead = (segment: EditableRow): void => {
+    // 切点取播放头（夹在段内），不取段中点 —— 用户是按着耳朵找气口的。
+    const at = resolveSplitAtMs(segment.startMs, segment.endMs, currentMs, 80);
+    op("split", { segment_id: segment.id, at_ms: at });
+  };
+
+  /**
+   * #9 字幕台快捷键（D7 焦点隔离）。
+   * -----------------------------------------------------------------
+   * 不在本页挂 keydown：Keymap 引擎已经在 window 的 capture 阶段分发过一次，
+   * 页面再挂一份就会同一次按键处理两遍（M4 的 Ctrl+Shift+P 就是这么坏的）。
+   * 这里只做「命令 ID → 动作」的映射，焦点隔离由引擎的 isFocusIsolated 负责：
+   * 输入框聚焦时裸键 Space/S/M 被挡，带 Ctrl 的 Ctrl+S / Ctrl+F 照常通过。
+   *
+   * 用 ref 保存最新实现，避免把 segments/selected 挂进 keymap store 的模块级
+   * 注册表（那会让注册表持有整页状态）。
+   */
+  const subtitleCommandRef = useRef<(commandId: string) => boolean>(() => false);
+  subtitleCommandRef.current = (commandId: string): boolean => {
+    const indexOf = (id: string): number => segments.findIndex((item) => item.id === id);
+    /** 当前要操作的段：单选优先，否则用播放头所在段。 */
+    const focused = (): EditableRow | null => {
+      if (selected.size === 1) {
+        const only = Array.from(selected)[0];
+        return segments.find((item) => item.id === only) ?? null;
+      }
+      return activeSegment ?? null;
+    };
+    if (commandId === "subtitle.save") {
+      save();
+      return true;
+    }
+    if (commandId === "subtitle.findReplace") {
+      // 焦点隔离会放行 Ctrl+F，但不会替我们把焦点送进输入框；这里只做聚焦。
+      const node = document.querySelector<HTMLInputElement>('[data-testid="subtitle-find-pattern"]');
+      node?.focus();
+      node?.select();
+      return true;
+    }
+    if (commandId === "subtitle.splitAtPlayhead") {
+      const target = focused();
+      if (!target) return true;
+      splitAtPlayhead(target);
+      return true;
+    }
+    if (commandId === "subtitle.mergeSelected") {
+      if (selected.size >= 2) {
+        op("merge", { segment_ids: Array.from(selected) });
+        return true;
+      }
+      const target = focused();
+      const at = target ? indexOf(target.id) : -1;
+      if (at >= 0) mergeAt(at);
+      return true;
+    }
+    if (commandId === "subtitle.selectPrev" || commandId === "subtitle.selectNext") {
+      const step = commandId === "subtitle.selectPrev" ? -1 : 1;
+      const target = focused();
+      const at = target ? indexOf(target.id) : -1;
+      // 没有当前段时：下一句从第一段起，上一句从最后一段起。
+      const next =
+        at < 0
+          ? step > 0
+            ? segments[0]
+            : segments[segments.length - 1]
+          : segments[Math.min(segments.length - 1, Math.max(0, at + step))];
+      if (!next) return true;
+      setSelected(new Set([next.id]));
+      seekToSegment(next);
+      return true;
+    }
+    return false;
+  };
+
+  useEffect(() => registerCommandRunner((commandId) => {
+    subtitleCommandRef.current(commandId);
+  }), []);
+
+  const startOptimize = (retryJobId?: string): void => {
     void run(async () => {
-      const raw = asRecord(await callRawRpc("subtitle.optimize", {
-        project_id: projectId,
-        batch_size: 0,
-        segment_ids: Array.from(selected),
-        auto_apply: false,
-      }));
-      const job = asRecord(asRecord(raw).job);
-      return t("subtitle.optimize.started", { id: pickString(job, ["id"]) });
+      setBusy(true);
+      try {
+        const payload: Obj = {
+          project_id: projectId,
+          batch_size: 0,
+          segment_ids: Array.from(selected),
+          auto_apply: optimizeAutoApply,
+        };
+        if (optimizeContext.trim()) payload.extra_context = optimizeContext.trim();
+        // retry_job_id 是后端认的「只重跑失败批」入口：带上它就不再按 segment_ids 全量重跑。
+        // 必须显式判字符串：这个函数也挂在 Toolbar.onSelect 上，那里传进来的是事件对象，
+        // 直接用真值判断会把事件对象当 retry_job_id 发给后端。
+        if (typeof retryJobId === "string" && retryJobId.trim()) payload.retry_job_id = retryJobId.trim();
+        const raw = asRecord(await callRawRpc("subtitle.optimize", payload));
+        const jobId = pickString(asRecord(raw.job), ["id"]);
+        const result = await waitJob(jobId);
+        setOptimizeOutcome({
+          jobId,
+          rows: readReviewRows(result.changes, OPTIMIZE_AFTER_KEYS),
+          failed: readCount(result, ["failed"]),
+          warnings: readWarnings(result),
+          autoApplied: readCount(result, ["auto_applied"]),
+          mergedInto: readCount(result, ["merged_into"]),
+        });
+        return t("subtitle.optimize.started", { id: jobId });
+      } finally {
+        setBusy(false);
+      }
     });
   };
 
-  const translate = (): void => {
+  const applyOptimize = (acceptedIds: string[], skipStale: boolean): void => {
+    if (!optimizeOutcome) return;
     void run(async () => {
-      const raw = asRecord(await callRawRpc("subtitle.translate", {
-        project_id: projectId,
-        target,
-        layout: "original_top",
-        batch_size: 0,
-        segment_ids: Array.from(selected),
-      }));
-      const job = asRecord(asRecord(raw).job);
-      return t("subtitle.translate.started", { id: pickString(job, ["id"]) });
+      setBusy(true);
+      try {
+        const raw = asRecord(
+          await callRawRpc("subtitle.optimize.apply", {
+            project_id: projectId,
+            job_id: optimizeOutcome.jobId,
+            accepted_ids: acceptedIds,
+            skip_stale: skipStale,
+          }),
+        );
+        setOptimizeOutcome(null);
+        // 后端返回的计数键是 applied（subtitle_optimize_apply 逐字返回），不是 count。
+        return t("subtitle.optimize.applied", {
+          count: pickNumber(raw, ["applied", "count"]) ?? acceptedIds.length,
+        });
+      } finally {
+        setBusy(false);
+      }
     });
   };
 
-  const exportSubtitle = (): void => {
+  const dismissOptimize = (): void => {
+    if (!optimizeOutcome) return;
     void run(async () => {
-      const raw = asRecord(await callRawRpc("subtitle.export", {
+      await callRawRpc("subtitle.optimize.dismiss", {
         project_id: projectId,
-        formats: Array.from(formats),
-        mode: exportMode,
-        height: 0,
-      }));
-      const job = asRecord(asRecord(raw).job);
-      return job && Object.keys(job).length ? t("subtitle.export.started", { id: pickString(job, ["id"]) }) : t("subtitle.export.done");
+        job_id: optimizeOutcome.jobId,
+      });
+      setOptimizeOutcome(null);
+      return t("subtitle.review.dismissed");
+    });
+  };
+
+  /**
+   * 打开翻译复核。先探草稿，别一上来就烧一遍模型：
+   * subtitle.translation 回 { found, segments }，有草稿就直接进复核面板
+   * （面板自己带「重新翻译」按钮）。这是 P0-2 的另一半 —— 早先只能从头跑。
+   */
+  const loadTranslationDraft = (chosenTarget: string): void => {
+    void run(async () => {
+      setBusy(true);
+      try {
+        const raw = asRecord(
+          await callRawRpc("subtitle.translation", { project_id: projectId, target: chosenTarget }),
+        );
+        const rows = readTranslateRows(raw);
+        if (rows.length) {
+          setTranslateOutcome({ rows, target: chosenTarget, layout });
+          return t("subtitle.translate.draft", { count: rows.length });
+        }
+        return t("subtitle.translate.noDraft");
+      } finally {
+        setBusy(false);
+      }
+    });
+  };
+
+  const startTranslate = (): void => {
+    void run(async () => {
+      setBusy(true);
+      try {
+        const payload: Obj = {
+          project_id: projectId,
+          target,
+          layout,
+          batch_size: 0,
+          segment_ids: Array.from(selected),
+          mode: translateMode,
+        };
+        if (translateContext.trim()) payload.extra_context = translateContext.trim();
+        const raw = asRecord(await callRawRpc("subtitle.translate", payload));
+        const jobId = pickString(asRecord(raw.job), ["id"]);
+        await waitJob(jobId);
+        // 任务结果本身不带逐行译文，权威副本在 subtitle.translation 里。
+        const rows = readTranslateRows(
+          await callRawRpc("subtitle.translation", { project_id: projectId, target }),
+        );
+        setTranslateOutcome({ rows, target, layout });
+        return t("subtitle.translate.started", { id: jobId });
+      } finally {
+        setBusy(false);
+      }
+    });
+  };
+
+  const applyTranslate = (
+    acceptedIds: string[],
+    overrides: Record<string, string>,
+    chosenLayout: string,
+  ): void => {
+    void run(async () => {
+      setBusy(true);
+      try {
+        const raw = asRecord(
+          await callRawRpc("subtitle.translation.apply", {
+            project_id: projectId,
+            target,
+            layout: chosenLayout,
+            accepted_ids: acceptedIds,
+            overrides,
+          }),
+        );
+        setTranslateOutcome(null);
+        // subtitle_translation_apply 返回的计数键是 translated。
+        return t("subtitle.translate.applied", {
+          count: pickNumber(raw, ["translated", "count"]) ?? acceptedIds.length,
+        });
+      } finally {
+        setBusy(false);
+      }
+    });
+  };
+
+  const startSplit = (allowNoWords?: string): void => {
+    void run(async () => {
+      setBusy(true);
+      try {
+        const payload: Obj = {
+          project_id: projectId,
+          segment_ids: Array.from(selected),
+        };
+        if (allowNoWords) payload.allow_no_words = allowNoWords;
+        const raw = asRecord(await callRawRpc("subtitle.split", payload));
+        const jobId = pickString(asRecord(raw.job), ["id"]);
+        const result = await waitJob(jobId);
+        setSplitOutcome(readSplitOutcome({ ...result, job_id: jobId || pickString(result, ["job_id"]) }));
+        return t("subtitle.split.started", { id: jobId });
+      } finally {
+        setBusy(false);
+      }
+    });
+  };
+
+  const applySplit = (acceptedIds: string[]): void => {
+    if (!splitOutcome) return;
+    void run(async () => {
+      setBusy(true);
+      try {
+        const raw = asRecord(
+          // 后端 subtitle_split_apply 只要 segments 非空就用它，**不读 job_id 里的时间码**。
+          // 早先这里发的是 {segment_id, text} —— 没有 start_ms / end_ms —— 时间轴被整体清零。
+          // 有 job_id 就必须让后端自己从任务结果里取完整段（含时间码与 words）。
+          await callRawRpc("subtitle.split.apply", {
+            project_id: projectId,
+            job_id: splitOutcome.jobId,
+            accepted_ids: acceptedIds,
+          }),
+        );
+        setSplitOutcome(null);
+        return t("subtitle.split.applied", {
+          count: pickNumber(raw, ["applied", "count"]) ?? acceptedIds.length,
+        });
+      } finally {
+        setBusy(false);
+      }
+    });
+  };
+
+  const dismissSplit = (): void => {
+    if (!splitOutcome) return;
+    void run(async () => {
+      await callRawRpc("subtitle.split.dismiss", {
+        project_id: projectId,
+        job_id: splitOutcome.jobId,
+      });
+      setSplitOutcome(null);
+      return t("subtitle.review.dismissed");
+    });
+  };
+
+  /**
+   * 「载入明细」：首屏只拿摘要条，这里才去 job.get 拉全量结果。
+   * 明细的键名与 startOptimize 里的一致（changes / failed / auto_applied / merged_into），
+   * 因为两者读的是同一份 _pending_optimize_summary 背后的 job.result。
+   */
+  const loadOptimizeJob = (jobId: string): void => {
+    void run(async () => {
+      setBusy(true);
+      try {
+        const raw = asRecord(await callRawRpc("job.get", { id: jobId }));
+        const result = asRecord(raw.result);
+        const payload = Object.keys(result).length ? result : raw;
+        setOptimizeOutcome({
+          jobId,
+          rows: readReviewRows(payload.changes, OPTIMIZE_AFTER_KEYS),
+          failed: readCount(payload, ["failed"]),
+          warnings: readWarnings(payload),
+          autoApplied: readCount(payload, ["auto_applied"]),
+          mergedInto: readCount(payload, ["merged_into"]),
+        });
+        return t("subtitle.pending.loaded");
+      } finally {
+        setBusy(false);
+      }
+    });
+  };
+
+  /** 摘要条上的「全部应用」= 空 accepted_ids（后端语义就是全收）。 */
+  const applyPendingOptimize = (jobId: string): void => {
+    void run(async () => {
+      setBusy(true);
+      try {
+        const raw = asRecord(
+          await callRawRpc("subtitle.optimize.apply", {
+            project_id: projectId,
+            job_id: jobId,
+            accepted_ids: [],
+            skip_stale: true,
+          }),
+        );
+        setPendingOptimize(null);
+        return t("subtitle.optimize.applied", { count: pickNumber(raw, ["applied", "count"]) ?? 0 });
+      } finally {
+        setBusy(false);
+      }
+    });
+  };
+
+  const loadSplitJob = (jobId: string): void => {
+    void run(async () => {
+      setBusy(true);
+      try {
+        const raw = asRecord(await callRawRpc("job.get", { id: jobId }));
+        const result = asRecord(raw.result);
+        const payload = Object.keys(result).length ? result : raw;
+        setSplitOutcome(readSplitOutcome({ ...payload, job_id: jobId }));
+        return t("subtitle.pending.loaded");
+      } finally {
+        setBusy(false);
+      }
+    });
+  };
+
+  /** 丢弃一份没走完的复核：两个 dismiss RPC 的参数形状一致，按 kind 分派。 */
+  const discardPending = (kind: "optimize" | "split", jobId: string): void => {
+    void run(async () => {
+      await callRawRpc(kind === "optimize" ? "subtitle.optimize.dismiss" : "subtitle.split.dismiss", {
+        project_id: projectId,
+        job_id: jobId,
+      });
+      if (kind === "optimize") setPendingOptimize(null);
+      else setPendingSplit(null);
+      return t("subtitle.review.dismissed");
+    });
+  };
+
+  /**
+   * 回滚上一次应用的快照。
+   * ---------------------------------------------------------------
+   * subtitle.rollback 的唯一参数叫 id，但它要的是 **projectId**，不是 jobId、
+   * 也不是什么 opId（后端 subtitle_rollback(id) 拿 id 去 project 表里找项目，
+   * 传 jobId 必然 NOT_FOUND「没有找到可回滚的版本」）。参数名与语义不一致，
+   * 所以这里显式把 projectId 塞进去，注释留档免得下一个人再踩。
+   */
+  const rollback = (): void => {
+    if (!projectId) return;
+    void run(async () => {
+      await callRawRpc("subtitle.rollback", { id: projectId });
+      return t("subtitle.rollback.done");
     });
   };
 
   /**
    * 整窗拖入的一份字幕文件（D17.3 热修补）。
    *
-   * 路径全部来自 `fs.probe_drop`（前端不判扩展名），所以这里只认 `accepted` 里的
-   * `path`。没有可用路径时**什么都不做**：不发 RPC、不切项目、不清当前字幕表——
+   * 路径全部来自 fs.probe_drop（前端不判扩展名），所以这里只认 accepted 里的
+   * path。没有可用路径时什么都不做：不发 RPC、不切项目、不清当前字幕表 ——
    * 拖错一个文件不该把用户手上的字幕清空。
-   *
-   * 后端零改动：`summary.light.prepare({ path })` 的文件分支会读盘、切段、落项目。
-   * 它的失败（`segments_from_srt` 不认这个格式、文件读不了）原样变成页面上一条
-   * 可读错误，不把用户从当前项目弹走。
    */
   const onSubtitleDrop = (handled: DropHandled): void => {
     const dropped = droppedSubtitlePaths(handled);
@@ -224,8 +867,8 @@ export function SubtitlePage(): ReactNode {
     // 必须把「只处理了第一份」写进提示，否则整窗层那句「已导入 N 个文件」会让人
     // 以为另外几份也进了字幕台。
     const droppedTotal = dropped.length;
-    // 后端 title 可能为空：那时用本次拖入首条文件自己的名字兜底（`pathBasename` 走
-    // `shared/path-utils.ts`，不手切分隔符——预埋 3）。
+    // 后端 title 可能为空：那时用本次拖入首条文件自己的名字兜底（pathBasename 走
+    // shared/path-utils.ts，不手切分隔符 —— 预埋 3）。
     const droppedName =
       String(handled?.filtered?.accepted?.find((file) => String(file?.name ?? "").trim())?.name ?? "").trim() ||
       pathBasename(path);
@@ -251,7 +894,7 @@ export function SubtitlePage(): ReactNode {
           // 现读 ref：闭包里的 projectId 是拖放那一帧的，可能在 RPC 在飞期间已经变了
           if (shouldReloadAfterSubtitleDrop(value.projectId, projectIdRef.current)) state.reload();
           setError("");
-          // 标题兜底用拖入文件自己的名字（后端 title 为空时），不借用 `clip.untitled`
+          // 标题兜底用拖入文件自己的名字（后端 title 为空时），不借用 clip.untitled
           const title = subtitleDropTitle(value, droppedName) || t("subtitle.drop.untitled");
           setMessage(
             droppedTotal > 1
@@ -275,10 +918,20 @@ export function SubtitlePage(): ReactNode {
           <div className="wb-page__empty-inline" data-testid="subtitle-empty">{t("page.noProject")}</div>
           {message ? <div className="wb-page__notice" data-testid="subtitle-message">{message}</div> : null}
           {error ? <ErrorLine message={error} /> : null}
+          <div className="wb-subtitle-hint">{t("subtitle.empty.hint")}</div>
         </PageFrame>
       </DropZone>
     );
   }
+
+  const allChecked = selected.size > 0 && selected.size === segments.length;
+  const transcribeTargets = [
+    {
+      id: projectId,
+      title: project?.title ?? "",
+      hasTranscript: segments.length > 0,
+    },
+  ];
 
   return (
     <DropZone stage="subtitle" onFiles={onSubtitleDrop} testId="subtitle-dropzone">
@@ -291,12 +944,13 @@ export function SubtitlePage(): ReactNode {
         <span className="wb-page__spacer" />
         <Toolbar
           label={t("subtitle.toolbar.label")}
-          primary={{ id: "save", label: t("subtitle.save"), icon: Save, onSelect: save, testId: "subtitle-save" }}
+          primary={{ id: "save", label: t("subtitle.save"), icon: Save, onSelect: save, testId: "subtitle-save", disabled: busy }}
           secondary={[
-            { id: "optimize", label: t("subtitle.optimize"), icon: Sparkles, onSelect: optimize, testId: "subtitle-optimize" },
-            { id: "translate", label: t("subtitle.translate"), icon: Languages, onSelect: translate, testId: "subtitle-translate" },
-            { id: "export", label: t("subtitle.export"), icon: Upload, onSelect: exportSubtitle, testId: "subtitle-export" },
-            { id: "refresh", label: t("subtitle.refresh"), icon: RefreshCw, onSelect: state.reload, testId: "subtitle-refresh" },
+            { id: "transcribe", label: t("subtitle.transcribe"), icon: Mic, onSelect: () => setTranscribeOpen(true), testId: "subtitle-transcribe", disabled: busy },
+            { id: "optimize", label: t("subtitle.optimize"), icon: Sparkles, onSelect: () => startOptimize(), testId: "subtitle-optimize", disabled: busy },
+            { id: "translate", label: t("subtitle.translate"), icon: Languages, onSelect: startTranslate, testId: "subtitle-translate", disabled: busy },
+            { id: "split", label: t("subtitle.split.smart"), icon: Scissors, onSelect: () => startSplit(), testId: "subtitle-split-smart", disabled: busy },
+            { id: "refresh", label: t("subtitle.refresh"), icon: RefreshCw, onSelect: state.reload, testId: "subtitle-refresh", disabled: busy },
           ]}
         />
       </PageToolbar>
@@ -311,34 +965,196 @@ export function SubtitlePage(): ReactNode {
           <Select value={target} onValueChange={setTarget} options={TARGETS.map((item) => ({ value: item.value, label: t(item.labelKey) }))} ariaLabel={t("subtitle.target")} triggerTestId="subtitle-target" />
         </label>
         <label className="wb-field wb-field--inline">
-          <span className="wb-field__label">{t("subtitle.export.mode")}</span>
-          <Select value={exportMode} onValueChange={setExportMode} options={EXPORT_MODES.map((item) => ({ value: item.value, label: t(item.labelKey) }))} ariaLabel={t("subtitle.export.mode")} triggerTestId="subtitle-export-mode" />
+          <span className="wb-field__label">{t("subtitle.layout")}</span>
+          <Select value={layout} onValueChange={setLayout} options={LAYOUTS.map((item) => ({ value: item.value, label: t(item.labelKey) }))} ariaLabel={t("subtitle.layout")} triggerTestId="subtitle-layout" />
         </label>
-        <div className="wb-check-group">
-          {["srt", "ass", "vtt"].map((format) => (
-            <label key={format} className="wb-check">
-              <input
-                type="checkbox"
-                checked={formats.has(format)}
-                onChange={(event) => setFormats((current) => {
-                  const next = new Set(current);
-                  if (event.target.checked) next.add(format);
-                  else next.delete(format);
-                  return next;
-                })}
-              />
-              <span>{format.toUpperCase()}</span>
-            </label>
-          ))}
-        </div>
-        <label className="wb-field">
+        <label className="wb-field wb-field--inline">
           <span className="wb-field__label">{t("subtitle.shift")}</span>
           <div className="wb-inline">
-            <input className="wb-input wb-input--num" type="number" value={shiftMs} step={100} onChange={(event) => setShiftMs(Number(event.target.value))} />
-            <button type="button" className="wb-button wb-button--secondary" onClick={() => op("shift", { offset_ms: shiftMs, segment_ids: Array.from(selected) })}>{t("subtitle.shift.apply")}</button>
+            <input className="wb-input wb-input--num" type="number" value={shiftMs} step={100} onChange={(event) => setShiftMs(Number(event.target.value))} data-testid="subtitle-shift-input" />
+            <button type="button" className="wb-button wb-button--secondary" onClick={() => op("shift", { offset_ms: shiftMs, segment_ids: Array.from(selected) })} data-testid="subtitle-shift-apply">{t("subtitle.shift.apply")}</button>
           </div>
         </label>
+        <label className="wb-field wb-field--inline">
+          <span className="wb-field__label">{t("subtitle.translate.mode")}</span>
+          <Select
+            value={translateMode}
+            onValueChange={setTranslateMode}
+            options={TRANSLATE_MODES.map((item) => ({ value: item.value, label: t(item.labelKey) }))}
+            ariaLabel={t("subtitle.translate.mode")}
+            triggerTestId="subtitle-translate-mode"
+          />
+        </label>
+        <label className="wb-field wb-field--inline wb-field--grow">
+          <span className="wb-field__label">{t("subtitle.translate.extraContext")}</span>
+          <input
+            className="wb-input"
+            value={translateContext}
+            placeholder={t("subtitle.translate.extraContext.placeholder")}
+            onChange={(event) => setTranslateContext(event.target.value)}
+            data-testid="subtitle-translate-context"
+          />
+        </label>
+        <label className="wb-field wb-field--inline wb-field--grow">
+          <span className="wb-field__label">{t("subtitle.optimize.extraContext")}</span>
+          <input
+            className="wb-input"
+            value={optimizeContext}
+            placeholder={t("subtitle.optimize.extraContext.placeholder")}
+            onChange={(event) => setOptimizeContext(event.target.value)}
+            data-testid="subtitle-optimize-context"
+          />
+        </label>
+        {/* 框在左、字在右：与下方查找条里的 wb-check 统一，别让复选框跑到文字后面。 */}
+        <label className="wb-check wb-check--inline">
+          <input
+            type="checkbox"
+            checked={optimizeAutoApply}
+            onChange={(event) => setOptimizeAutoApply(event.target.checked)}
+            data-testid="subtitle-optimize-auto"
+          />
+          <span>{t("subtitle.optimize.autoApply")}</span>
+        </label>
+        <button
+          type="button"
+          className="wb-button wb-button--secondary"
+          onClick={rollback}
+          disabled={busy}
+          data-testid="subtitle-rollback"
+        >{t("subtitle.rollback")}</button>
+        <button
+          type="button"
+          className="wb-button wb-button--secondary"
+          onClick={() => loadTranslationDraft(target)}
+          disabled={busy}
+          data-testid="subtitle-translate-draft"
+        >{t("subtitle.translate.loadDraft")}</button>
       </div>
+
+      {pendingOptimize || pendingSplit ? (
+        <div className="wb-pending" data-testid="subtitle-pending">
+          {pendingOptimize ? (
+            <div className="wb-pending__row" data-testid="subtitle-pending-optimize">
+              <span className="wb-pending__label">
+                {t("subtitle.pending.optimize", {
+                  count: pickNumber(pendingOptimize, ["changed", "applicable"]) ?? 0,
+                  failed: pickNumber(pendingOptimize, ["failed", "failed_count"]) ?? 0,
+                })}
+              </span>
+              <button
+                type="button"
+                className="wb-button wb-button--ghost"
+                disabled={busy}
+                onClick={() => {
+                  const jobId = pickString(pendingOptimize, ["job_id"]);
+                  if (jobId) loadOptimizeJob(jobId);
+                }}
+                data-testid="subtitle-pending-optimize-load"
+              >{t("subtitle.pending.load")}</button>
+              <button
+                type="button"
+                className="wb-button wb-button--ghost"
+                disabled={busy}
+                onClick={() => {
+                  const jobId = pickString(pendingOptimize, ["job_id"]);
+                  if (jobId) applyPendingOptimize(jobId);
+                }}
+                data-testid="subtitle-pending-optimize-apply"
+              >{t("subtitle.pending.applyAll")}</button>
+              <button
+                type="button"
+                className="wb-button wb-button--ghost"
+                disabled={busy}
+                onClick={() => {
+                  const jobId = pickString(pendingOptimize, ["job_id"]);
+                  if (jobId) discardPending("optimize", jobId);
+                }}
+                data-testid="subtitle-pending-optimize-dismiss"
+              >{t("subtitle.pending.dismiss")}</button>
+            </div>
+          ) : null}
+          {pendingSplit ? (
+            <div className="wb-pending__row" data-testid="subtitle-pending-split">
+              <span className="wb-pending__label">
+                {t("subtitle.pending.split", {
+                  before: pickNumber(pendingSplit, ["before_count"]) ?? 0,
+                  after: pickNumber(pendingSplit, ["after_count"]) ?? 0,
+                })}
+              </span>
+              <button
+                type="button"
+                className="wb-button wb-button--ghost"
+                disabled={busy}
+                onClick={() => {
+                  const jobId = pickString(pendingSplit, ["job_id"]);
+                  if (jobId) loadSplitJob(jobId);
+                }}
+                data-testid="subtitle-pending-split-load"
+              >{t("subtitle.pending.load")}</button>
+              <button
+                type="button"
+                className="wb-button wb-button--ghost"
+                disabled={busy}
+                onClick={() => {
+                  const jobId = pickString(pendingSplit, ["job_id"]);
+                  if (jobId) discardPending("split", jobId);
+                }}
+                data-testid="subtitle-pending-split-dismiss"
+              >{t("subtitle.pending.dismiss")}</button>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+
+      <FindReplaceBar
+        projectId={projectId}
+        selectedIds={Array.from(selected)}
+        beforeSegments={segments.map(serializeSegment)}
+        disabled={busy}
+        onApplied={(hits) => {
+          setMessage(t("subtitle.find.done", { count: hits }));
+          state.reload();
+        }}
+        onError={setError}
+      />
+
+      {splitOutcome ? (
+        <SplitReviewPanel
+          outcome={splitOutcome}
+          busy={busy}
+          onApply={applySplit}
+          onRetryEstimated={() => startSplit("estimate")}
+          onDismiss={dismissSplit}
+          onUndo={rollback}
+        />
+      ) : null}
+
+      {optimizeOutcome ? (
+        <OptimizeReviewPanel
+          rows={optimizeOutcome.rows}
+          jobId={optimizeOutcome.jobId}
+          failed={optimizeOutcome.failed}
+          warnings={optimizeOutcome.warnings}
+          autoApplied={optimizeOutcome.autoApplied}
+          mergedInto={optimizeOutcome.mergedInto}
+          busy={busy}
+          onApply={applyOptimize}
+          onDismiss={dismissOptimize}
+          onRollback={rollback}
+          onRetryFailed={(jobId) => startOptimize(jobId)}
+        />
+      ) : null}
+
+      {translateOutcome ? (
+        <TranslateReviewPanel
+          rows={translateOutcome.rows}
+          target={translateOutcome.target}
+          layout={translateOutcome.layout}
+          busy={busy}
+          onApply={applyTranslate}
+          onCollapse={() => setTranslateOutcome(null)}
+        />
+      ) : null}
 
       <div className="wb-subtitle-workspace">
         <PageSection title={t("subtitle.preview.title")} hint={t("subtitle.preview.hint")} testId="subtitle-preview-section">
@@ -355,12 +1171,25 @@ export function SubtitlePage(): ReactNode {
 
         <PageSection title={t("subtitle.table.title")} hint={t("subtitle.table.hint", { count: visible.length })} testId="subtitle-table-section">
         {state.loading ? <div className="wb-page__empty-inline">{t("page.loading")}</div> : null}
-        {!state.loading && segments.length === 0 ? <div className="wb-page__empty-inline" data-testid="subtitle-no-transcript">{t("subtitle.table.empty")}</div> : null}
+        {!state.loading && segments.length === 0 ? (
+          <div className="wb-page__empty-inline" data-testid="subtitle-no-transcript">
+            <span>{t("subtitle.table.empty")}</span>
+            <button
+              type="button"
+              className="wb-button wb-button--primary"
+              onClick={() => setTranscribeOpen(true)}
+              data-testid="subtitle-transcribe-empty"
+            >
+              <Icon icon={Mic} size={15} />
+              <span>{t("subtitle.transcribe")}</span>
+            </button>
+          </div>
+        ) : null}
         {segments.length > 0 ? (
           <table className="wb-table wb-table--subtitle" data-testid="subtitle-table">
             <thead>
               <tr>
-                <th className="wb-table__check"><input type="checkbox" aria-label={t("subtitle.selectAll")} checked={selected.size > 0 && selected.size === segments.length} onChange={(event) => setSelected(event.target.checked ? new Set(segments.map((segment) => segment.id)) : new Set())} /></th>
+                <th className="wb-table__check"><input type="checkbox" aria-label={t("subtitle.selectAll")} checked={allChecked} onChange={(event) => setSelected(event.target.checked ? new Set(segments.map((segment) => segment.id)) : new Set())} /></th>
                 <th>#</th>
                 <th>{t("subtitle.col.time")}</th>
                 <th>{t("subtitle.col.text")}</th>
@@ -368,21 +1197,23 @@ export function SubtitlePage(): ReactNode {
               </tr>
             </thead>
             <tbody>
-              {visible.map((segment, index) => (
+              {visible.map((item) => {
+                const segment = item.segment;
+                return (
                 <tr
                   key={segment.id}
                   className="wb-subtitle-row"
                   data-segment-id={segment.id}
                   data-active={activeSegment?.id === segment.id ? "true" : undefined}
                   onClick={(event) => {
-                    const target = event.target as HTMLElement;
-                    if (target.closest("button, a, select, textarea")) return;
-                    if (target instanceof HTMLInputElement && target.type === "checkbox") return;
+                    const node = event.target as HTMLElement;
+                    if (node.closest("button, a, select, textarea")) return;
+                    if (node instanceof HTMLInputElement && node.type === "checkbox") return;
                     seekToSegment(segment);
                   }}
                 >
                   <td className="wb-table__check"><input type="checkbox" aria-label={segment.id} checked={selected.has(segment.id)} onChange={(event) => setSelected((current) => { const next = new Set(current); if (event.target.checked) next.add(segment.id); else next.delete(segment.id); return next; })} /></td>
-                  <td className="wb-mono">{index + 1}</td>
+                  <td className="wb-mono">{item.fullIndex + 1}</td>
                   <td className="wb-mono wb-nowrap">
                     <button
                       type="button"
@@ -400,21 +1231,67 @@ export function SubtitlePage(): ReactNode {
                     <input
                       className="wb-input wb-input--block"
                       value={segment.text}
-                      onChange={(event) => setSegments((current) => current.map((item) => item.id === segment.id ? { ...item, text: event.target.value } : item))}
+                      onChange={(event) => {
+                        const value = event.target.value;
+                        setSegments((current) =>
+                          current.map((row) => (row.id === segment.id ? { ...row, text: value } : row)),
+                        );
+                        setDirty(true);
+                      }}
                     />
                   </td>
                   <td className="wb-nowrap">
-                    <button type="button" className="wb-icon-btn" aria-label={t("subtitle.split")} title={t("subtitle.split")} onClick={() => op("split", { segment_id: segment.id, at_ms: Math.round((segment.startMs + segment.endMs) / 2) })}><Scissors size={13} /></button>
-                    <button type="button" className="wb-icon-btn" aria-label={t("subtitle.merge")} title={t("subtitle.merge")} onClick={() => op("merge", { segment_ids: [segment.id, segments[Math.min(index + 1, segments.length - 1)]?.id] })}><ListTree size={13} /></button>
-                    <button type="button" className="wb-icon-btn" aria-label={t("subtitle.delete")} title={t("subtitle.delete")} onClick={() => op("delete", { segment_ids: [segment.id] })}><Trash2 size={13} /></button>
+                    <button type="button" className="wb-icon-btn" aria-label={t("subtitle.split")} title={t("subtitle.split")} onClick={() => splitAtPlayhead(segment)} data-testid={"subtitle-row-split-" + segment.id}><Scissors size={13} /></button>
+                    <button type="button" className="wb-icon-btn" aria-label={t("subtitle.merge")} title={t("subtitle.merge")} disabled={item.fullIndex >= segments.length - 1} onClick={() => mergeAt(item.fullIndex)} data-testid={"subtitle-row-merge-" + segment.id}><ListTree size={13} /></button>
+                    <button type="button" className="wb-icon-btn" aria-label={t("subtitle.delete")} title={t("subtitle.delete")} onClick={() => op("delete", { segment_ids: [segment.id] })} data-testid={"subtitle-row-delete-" + segment.id}><Trash2 size={13} /></button>
                   </td>
                 </tr>
-              ))}
+                );
+              })}
             </tbody>
           </table>
         ) : null}
         </PageSection>
       </div>
+
+      <PageSection title={t("subtitle.export.title")} hint={t("subtitle.export.hint")} testId="subtitle-export-section">
+        <SubtitleExportSection
+          projectId={projectId}
+          disabled={busy}
+          onNotice={setMessage}
+          translations={translationLangs}
+        />
+      </PageSection>
+
+      <PageSection title={t("subtitle.qc.title")} hint={t("subtitle.qc.hint")} testId="subtitle-qc-section">
+        <div className="wb-subtitle-qc" data-testid="subtitle-qc">
+          <span>{t("subtitle.qc.count", { count: issues.length })}</span>
+          {issues.length === 0 ? <span className="wb-page__meta">{t("subtitle.qc.clean")}</span> : null}
+          <ul className="wb-subtitle-qc__list">
+            {issues.map((issue) => (
+              <li key={issue.kind + issue.message} className="wb-subtitle-qc__item" data-level={issue.level}>
+                <span className="wb-status-pill" data-tone={issue.level === "error" ? "danger" : issue.level === "warn" ? "warn" : "muted"}>
+                  {t(QC_LEVEL_KEYS[issue.level])}
+                </span>
+                <span>{issue.message}</span>
+                {issue.segmentIds.length ? (
+                  <button
+                    type="button"
+                    className="wb-button wb-button--ghost"
+                    onClick={() => {
+                      const hit = segments.find((row) => row.id === issue.segmentIds[0]);
+                      if (hit) seekToSegment(hit);
+                    }}
+                    data-testid={"subtitle-qc-jump-" + issue.kind}
+                  >
+                    {t("subtitle.qc.jump")}
+                  </button>
+                ) : null}
+              </li>
+            ))}
+          </ul>
+        </div>
+      </PageSection>
 
       <PageSection title={t("subtitle.timeline.title")} hint={t("subtitle.timeline.hint")} testId="subtitle-timeline-section">
         <TimelinePanel boundaries={segments.map((segment) => segment.startMs / 1000)} />
@@ -424,10 +1301,18 @@ export function SubtitlePage(): ReactNode {
         <HistoryPanel />
       </PageSection>
 
-      <div className="wb-subtitle-qc" data-testid="subtitle-qc">
-        <span>{t("subtitle.qc.title")}</span>
-        <span className="wb-mono">{t("subtitle.qc.score", { score: pickNumber(qc, ["score", "total"]) ?? "—" })}</span>
-      </div>
+      <TranscribeDialog
+        open={transcribeOpen}
+        onOpenChange={setTranscribeOpen}
+        targets={transcribeTargets}
+        onStarted={(count, skipped) => {
+          setMessage(
+            skipped > 0
+              ? t("transcribe.startedSkipped", { count, skipped })
+              : t("transcribe.started", { count }),
+          );
+        }}
+      />
     </PageFrame>
     </DropZone>
   );

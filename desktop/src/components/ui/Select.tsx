@@ -4,6 +4,8 @@ import { Check, ChevronDown, ChevronUp } from "lucide-react";
 import { t } from "../../i18n";
 import { Icon } from "./Icon";
 
+const EMPTY_SENTINEL = "__wb_select_empty__";
+
 export interface SelectOption {
   value: string;
   label: string;
@@ -29,6 +31,10 @@ export interface SelectProps {
 /**
  * Radix Select 封装：替代原生下拉控件，支持键盘导航与类型筛选。
  * 选项悬停/高亮使用 --panel-3 表面，并强制语义 cursor:pointer（见 controls.css）。
+ *
+ * 空串哨兵：Radix 明令禁止 <Select.Item value="">，但业务上「跟随全局 / 自动检测 /
+ * 原文 / 默认样式」都必须用空串当值。所以空串只在本组件边界内换成私有哨兵，
+ * 对外（value / defaultValue / onValueChange）永远是业务空串。
  */
 export function Select({
   value,
@@ -45,11 +51,21 @@ export function Select({
   className,
   contentClassName,
 }: SelectProps) {
+  const hasEmptyOption = options.some((option) => option.value === "");
+  /** 根节点只在「确有空串选项」时编码，避免给无空串选项的下拉塞进幽灵哨兵。 */
+  const encodeRoot = (raw: string | undefined): string | undefined =>
+    raw === "" && hasEmptyOption ? EMPTY_SENTINEL : raw;
+  const encodeItem = (raw: string): string => (raw === "" ? EMPTY_SENTINEL : raw);
+
   return (
     <SelectPrimitive.Root
-      value={value}
-      defaultValue={defaultValue}
-      onValueChange={onValueChange}
+      value={encodeRoot(value)}
+      defaultValue={encodeRoot(defaultValue)}
+      onValueChange={
+        onValueChange
+          ? (next: string) => onValueChange(next === EMPTY_SENTINEL ? "" : next)
+          : undefined
+      }
       disabled={disabled}
       name={name}
     >
@@ -78,8 +94,8 @@ export function Select({
           <SelectPrimitive.Viewport className="wb-select__viewport">
             {options.map((option) => (
               <SelectPrimitive.Item
-                key={option.value}
-                value={option.value}
+                key={encodeItem(option.value)}
+                value={encodeItem(option.value)}
                 disabled={option.disabled}
                 className="wb-select__item"
               >

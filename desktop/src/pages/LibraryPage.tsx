@@ -3,13 +3,14 @@
  * 列表、详情、批量归档/删除、代理预览都走真实 library.* / media.proxy.* RPC。
  */
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { Archive, ArchiveRestore, FolderOpen, RefreshCw, Trash2, Wand2 } from "lucide-react";
+import { Archive, ArchiveRestore, FolderOpen, Mic, RefreshCw, Trash2, Wand2 } from "lucide-react";
 
 import { truncatePathMiddle } from "../../shared/path-utils";
 
 import { DropZone, type DropHandled } from "../components/DropZone";
 import { Select } from "../components/ui/Select";
 import { ContextMenu } from "../components/ui/ContextMenu";
+import { Icon } from "../components/ui/Icon";
 import { Toolbar } from "../components/ui/Toolbar";
 import { useKeymap } from "../keymap/store";
 import { ParamsPanel } from "../panels/ParamsPanel";
@@ -21,6 +22,10 @@ import { localizeAssetKind } from "../i18n/semantics";
 import { callRawRpc } from "../system/rpc";
 import { useActiveProject } from "../workspace/active-project";
 import { asRecord, asRows, ErrorLine, formatBytes, formatSeconds, PageFrame, PageSection, PageToolbar, pickNumber, pickString, useAsyncData, type Obj } from "./business-shared";
+import { TranscribeDialog, type TranscribeTarget } from "./subtitle/TranscribeDialog";
+
+/** job.finished 的终态集合；非终态（queued/running）不触发刷新。 */
+const TERMINAL_JOB_STATUSES = new Set(["done", "succeeded", "success", "failed", "error", "cancelled", "canceled", "stopped"]);
 
 const STAGE_OPTIONS = [
   { value: "all", labelKey: "library.stage.all" },
@@ -99,6 +104,12 @@ export function LibraryPage(): ReactNode {
   const [message, setMessage] = useState<string>("");
   const [error, setError] = useState<string>("");
   const [demoImporting, setDemoImporting] = useState<boolean>(false);
+  /**
+   * 转录弹窗的目标集合。批量按钮把勾选的行折进来，单条入口（详情页 / 右键菜单）
+   * 只放一行 —— 弹窗自己不再判断「该转谁」，它只认这一份清单。
+   */
+  const [transcribeTargets, setTranscribeTargets] = useState<TranscribeTarget[]>([]);
+  const [transcribeOpen, setTranscribeOpen] = useState<boolean>(false);
   const keymap = useKeymap();
   const feedback = useMenuFeedback();
 
@@ -122,6 +133,37 @@ export function LibraryPage(): ReactNode {
   useEffect(() => {
     if (!selectedId && project?.id) setSelectedId(project.id);
   }, [project?.id, selectedId]);
+
+  /**
+   * 转写完成后自动刷新列表（#3 双入口转写闭环）。
+   * ---------------------------------------------------------------
+   * job.finished 不是 DOM CustomEvent，而是 sidecar bridge 事件，走
+   * window.wbDesktop.onEvent；在 window 上 addEventListener("job.finished")
+   * 永远收不到（SubtitlePage 早先就是这么写的，转写跑完页面一动不动）。
+   * 载荷有两种形状：扁平 { id, status, ... } 与嵌套 { job: { id, type, ... } }，
+   * 关闭竞态下 job 还可能是 {}，所以两个都读、缺键就跳过。
+   */
+  useEffect(() => {
+    const bridge = window.wbDesktop;
+    if (!bridge?.onEvent) return undefined;
+    const off = bridge.onEvent((event) => {
+      if (String(event?.name ?? "") !== "job.finished") return;
+      const payload = asRecord(asRecord(event).payload);
+      const job = asRecord(payload.job);
+      const status = (pickString(job, ["status"]) || pickString(payload, ["status"])).toLowerCase();
+      if (status && !TERMINAL_JOB_STATUSES.has(status)) return;
+      const type = pickString(job, ["type"]) || pickString(payload, ["type"]);
+      if (type !== "transcribe") return;
+      listState.reload();
+      detailState.reload();
+      proxyState.reload();
+    });
+    return () => {
+      if (typeof off === "function") off();
+    };
+    // 只按挂载订阅一次：reload 句柄每次渲染都是新函数，挂进依赖会反复解绑重绑。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const rows = listState.data?.rows ?? [];
   const detail = detailState.data;
@@ -208,6 +250,18 @@ export function LibraryPage(): ReactNode {
 
   const proxy = (action: "ensure" | "clear"): void => proxyFor(action, selectedId);
 
+  /** 打开转录弹窗前先算好目标：勾选优先，否则当前详情那一条。 */
+  const openTranscribe = (projectIds?: string[]): void => {
+    const wanted = projectIds && projectIds.length ? projectIds : ids;
+    const targets = wanted
+      .map((id) => rows.find((row) => row.id === id))
+      .filter((row): row is LibraryRow => Boolean(row))
+      .map((row) => ({ id: row.id, title: row.title, hasTranscript: row.hasTranscript }));
+    if (!targets.length) return;
+    setTranscribeTargets(targets);
+    setTranscribeOpen(true);
+  };
+
   const openStage = (target: "subtitle" | "summary" | "clip"): void => {
     if (!selectedId) return;
     select(selectedId);
@@ -256,6 +310,7 @@ export function LibraryPage(): ReactNode {
             return t("library.delete.done", { count: total });
           });
         },
+        onTranscribe: (projectId) => openTranscribe([projectId]),
         onProxyCreate: (projectId) => proxyFor("ensure", projectId),
         onProxyClear: (projectId) => proxyFor("clear", projectId),
         onResult: feedback.report,
@@ -298,6 +353,7 @@ export function LibraryPage(): ReactNode {
           label={t("library.toolbar.label")}
           primary={{ id: "refresh", label: t("library.refresh"), icon: RefreshCw, onSelect: listState.reload, testId: "library-refresh" }}
           secondary={[
+            { id: "transcribe", label: t("library.transcribe"), icon: Mic, onSelect: () => openTranscribe(), disabled: !ids.length, testId: "library-transcribe" },
             { id: "archive", label: t("library.archive"), icon: Archive, onSelect: () => archive(true), disabled: !ids.length, testId: "library-archive" },
             { id: "unarchive", label: t("library.unarchive"), icon: ArchiveRestore, onSelect: () => archive(false), disabled: !ids.length, testId: "library-unarchive" },
             { id: "proxy", label: t("library.proxy"), icon: Wand2, onSelect: () => proxy("ensure"), disabled: !selectedId, testId: "library-proxy" },
@@ -389,16 +445,30 @@ export function LibraryPage(): ReactNode {
         <PageSection title={t("library.detail.title")} hint={selectedId ? undefined : t("library.detail.empty")} testId="library-detail-section">
           {!selectedId ? <div className="wb-page__empty-inline">{t("library.detail.pick")}</div> : null}
           {detailState.loading ? <div className="wb-page__empty-inline">{t("page.loading")}</div> : null}
-          {detail ? <LibraryDetail detail={detail} proxy={proxyState.data} onOpenStage={openStage} onSetActive={() => { if (selectedId) { select(selectedId); setMessage(t("library.setActive.done")); } }} /> : null}
+          {detail ? <LibraryDetail detail={detail} proxy={proxyState.data} onOpenStage={openStage} onTranscribe={() => openTranscribe([selectedId])} onSetActive={() => { if (selectedId) { select(selectedId); setMessage(t("library.setActive.done")); } }} /> : null}
           <div className="wb-detail__params"><ParamsPanel /></div>
         </PageSection>
       </div>
+
+      <TranscribeDialog
+        open={transcribeOpen}
+        onOpenChange={setTranscribeOpen}
+        targets={transcribeTargets}
+        onStarted={(count, skipped) => {
+          setMessage(
+            skipped > 0
+              ? t("transcribe.startedSkipped", { count, skipped })
+              : t("transcribe.started", { count }),
+          );
+          listState.reload();
+        }}
+      />
       </PageFrame>
     </DropZone>
   );
 }
 
-function LibraryDetail({ detail, proxy, onOpenStage, onSetActive }: { detail: Obj; proxy: Obj | null; onOpenStage: (stage: "subtitle" | "summary" | "clip") => void; onSetActive: () => void }): ReactNode {
+function LibraryDetail({ detail, proxy, onOpenStage, onTranscribe, onSetActive }: { detail: Obj; proxy: Obj | null; onOpenStage: (stage: "subtitle" | "summary" | "clip") => void; onTranscribe: () => void; onSetActive: () => void }): ReactNode {
   const assets = asRows(detail.assets);
   const transcript = asRecord(detail.transcript);
   const proxyData: Obj = proxy ?? {};
@@ -417,6 +487,10 @@ function LibraryDetail({ detail, proxy, onOpenStage, onSetActive }: { detail: Ob
       </dl>
       <div className="wb-detail__actions">
         <button type="button" className="wb-button wb-button--secondary" onClick={onSetActive} data-testid="library-set-active">{t("library.setActive")}</button>
+        <button type="button" className="wb-button wb-button--primary" onClick={onTranscribe} data-testid="library-transcribe-detail">
+          <Icon icon={Mic} size={15} />
+          <span>{t("library.transcribe")}</span>
+        </button>
         <button type="button" className="wb-button wb-button--secondary" onClick={() => onOpenStage("subtitle")}>{t("library.open.subtitle")}</button>
         <button type="button" className="wb-button wb-button--secondary" onClick={() => onOpenStage("summary")}>{t("library.open.summary")}</button>
         <button type="button" className="wb-button wb-button--secondary" onClick={() => onOpenStage("clip")}>{t("library.open.clip")}</button>

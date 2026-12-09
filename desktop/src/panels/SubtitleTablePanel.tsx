@@ -28,6 +28,7 @@ import {
 import { useMenuFeedback } from "./use-menu-feedback";
 import { recordSubtitleSnapshotCommand } from "../history/store";
 import { publishSubtitleDraft } from "../recovery/draft-registry";
+import { asRecord, pickString } from "../pages/business-shared";
 
 /** 后端字幕段的一个可渲染形状（subtitle.get 的 segments）。 */
 interface RawSegment {
@@ -224,27 +225,30 @@ export function SubtitleTablePanel(): ReactNode {
     );
   };
 
+  /**
+   * 优化 = 一个任务，不是一个段一个任务。
+   *
+   * 旧写法按段并发打 subtitle.optimize，参数名还是 seg_id —— 后端只认
+   * segment_ids（数组），于是每个请求都被当成「优化全部」，N 个段就起 N 个全量任务。
+   * 现在一次提交：segment_ids 数组，auto_apply=false（复核在字幕台做，
+   * 这个面板不替用户拍板）。
+   */
   const onOptimize = (ids: string[]): void => {
     if (!projectId || !ids.length) return;
-    const beforeRows = rows;
-    const beforeRaw = rawRef.current.map((row) => ({ ...row }));
-    void Promise.allSettled(ids.map((id) => callRawRpc("subtitle.optimize", { project_id: projectId, seg_id: id })))
-      .then(async (results) => {
-        const failed = results.filter((item) => item.status === "rejected").length;
-        if (failed) {
-          const first = results.find((item) => item.status === "rejected") as PromiseRejectedResult | undefined;
-          feedback.reportText(resolveUnknownError(first?.reason), "danger");
-        }
-        const afterRows = await load();
-        if (loadFailedRef.current || rowsEqual(beforeRows, afterRows)) return;
-        const afterRaw = rawRef.current.map((row) => ({ ...row }));
-        recordSubtitleSnapshotCommand({
-          projectId,
-          label: t("subtitle.history.optimize"),
-          summary: t("subtitle.history.summary", { before: beforeRaw.length, after: afterRaw.length }),
-          before: beforeRaw,
-          after: afterRaw,
-        });
+    void callRawRpc("subtitle.optimize", {
+      project_id: projectId,
+      segment_ids: ids,
+      batch_size: 0,
+      auto_apply: false,
+    })
+      .then((raw) => {
+        const jobId = pickString(asRecord(raw), ["job_id"]) || pickString(asRecord(asRecord(raw).job), ["id"]);
+        feedback.reportText(
+          jobId
+            ? t("subtitle.optimize.started", { id: jobId })
+            : t("subtitle.optimize.submitted", { count: ids.length }),
+          "ok",
+        );
       })
       .catch((caught: unknown) => feedback.reportText(resolveUnknownError(caught), "danger"));
   };

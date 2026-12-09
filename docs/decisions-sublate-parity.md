@@ -81,3 +81,26 @@
    - `download.backends`, `download.retry_failed`, `app.settings.get`（采集页同步 `download.quality` 默认画质）
    - `download.start`（透传 `mode_id`, `steps`, `out_dir`）, `import.local`（透传 `mode_id`, `steps`, `out_dir`）
    - `job.list`, `job.cancel`, `job.retry`, `job.demo.submit`（真实 RPC，不再本地伪造 demo 对象）
+
+---
+
+## 批次 2 施工冻结：纯类型 IPC 契约增量（同步记入 `decisions-desktop-pro-redesign.md` D19）
+
+> 日期：2026-12-09。适用范围：批次 2（#3 语音转录双入口、#5 保存防丢 `words/key`、#6 AI 优化与翻译审核闭环、#8 智能断句与回滚、#9 字幕导出高级参数 + 显性 Bug 清零 + 编辑体验）。
+> **方案 A（已拍板）：零 Python 后端改动、零新增 RPC 方法、零修改 `desktop/electron/**`**。关于 `transcriber.py` 两条既有边界（全局语言固定时传 `""` 沿用全局；同 `(model, language, vad, word_timestamps)` 重转录命中缓存），前端转录弹窗明示「跟随全局设置」与缓存提示，不改后端。
+
+1. **`WbRpcMethodMap` 纯类型增补（3 条，后端均已注册）**：
+   - `transcribe.languages`: `params: undefined`, `result: TranscribeLanguagesResult`（`common`, `all`, `current`, `count`）
+   - `subtitle.reveal_export`: `params: { path: string }`, `result: { path: string }`
+   - `style.list`: `params: undefined`, `result: StyleListResult`（`items`, `active_id`, `default_id`；供字幕台导出选择 `style_id`，全量 11 条 `style.*` 样式编辑归批次 4 #10）
+2. **结构化类型细化（向后兼容 `JsonObject`）**：
+   - `SubtitleSegmentPayload`：保留 `id`, `start_ms`, `end_ms`, `text`, `words?`, `key?` 及 `[k: string]: JsonValue | undefined` 透传；
+   - `SubtitleQcIssue`（`kind`, `level`, `segment_ids`, `message`）、`SubtitleStats`、`SubtitlePendingOptimize`、`SubtitlePendingSplit`、`SubtitleTranslationEntry`、`SubtitleExportResult`、`TranscribeModelsResult`。
+   - 特别锁定后端真实参数名：`subtitle.rollback` 参数为 `{ id: string }`（非 `project_id`）；`subtitle.optimize` 局部优化参数为 `segment_ids: string[]`（修复 `SubtitleTablePanel.tsx` 的错参 `seg_id`）；`subtitle.export` 同步模式（`mode === "none"`）不返回 `job`。
+3. **批次 2 RPC 消费清零锁名单（19 条，验收必须全部在 `desktop/src/**` 调用点 > 0 且覆盖业务闭环断言）**：
+   - `transcribe.start`, `transcribe.models`, `transcribe.languages`
+   - `subtitle.get`, `subtitle.save`, `subtitle.op`
+   - `subtitle.optimize`, `subtitle.optimize.apply`, `subtitle.optimize.dismiss`, `subtitle.rollback`
+   - `subtitle.translate`, `subtitle.translation`, `subtitle.translation.apply`
+   - `subtitle.split`, `subtitle.split.apply`, `subtitle.split.dismiss`
+   - `subtitle.export`, `subtitle.reveal_export`, `style.list`

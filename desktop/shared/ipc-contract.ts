@@ -880,7 +880,13 @@ export interface WbRpcMethodMap {
     result: { jobs: WbJobSnapshot[]; count: number; skipped: Array<{ project_id: string; reason: string }> };
   };
   "transcribe.models": { params: undefined; result: JsonObject };
+  // 双入口转录：可用语言清单（后端 transcribe_languages()，无入参）。
+  "transcribe.languages": { params: undefined; result: JsonObject };
   "transcribe.hardware": { params: undefined; result: JsonObject };
+  // 字幕台闭环：导出后在系统文件管理器里定位产物（后端校验路径是否在已授权导出目录内）。
+  "subtitle.reveal_export": { params: { path: string }; result: JsonObject };
+  // 字幕台闭环：样式清单（后端 style_list()，无入参）。
+  "style.list": { params: undefined; result: JsonObject };
 
   // ---- 总结台（双模式）
   "summary.models": { params: undefined; result: JsonObject };

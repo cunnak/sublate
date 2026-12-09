@@ -22,6 +22,7 @@ import {
   Copy,
   Film,
   FolderOpen,
+  Mic,
   NotebookPen,
   Play,
   Scissors,
@@ -64,6 +65,12 @@ export interface LibraryMenuDeps {
   onDelete: (projectId: string) => void;
   onProxyCreate: (projectId: string) => void;
   onProxyClear: (projectId: string) => void;
+  /**
+   * 转录（#3 双入口之一）。
+   * 可选：素材库面板之外的挂载点（比如还没接转录的旧宿主）不传就没有这一项，
+   * 而不是给一个点了没反应的菜单行。
+   */
+  onTranscribe?: (projectId: string) => void;
   onResult: (result: OsActionResult, successText?: string) => void;
   /** 当前方案映射，用于给「打开字幕工作区」等项配角标。 */
   bindings: PresetBindings;
@@ -84,7 +91,18 @@ export function buildLibraryMenu(
   const revealPath = target.sourcePath || target.rootPath;
   const proxyReady = target.proxyState === "ready" || target.proxyState === "building";
 
-  const items: ContextMenuEntry[] = [
+  const items: ContextMenuEntry[] = [];
+  // 转录项只在宿主真的接了回调时出现：菜单里不该有点了没反应的行。
+  const transcribe = deps.onTranscribe;
+  if (transcribe) {
+    items.push({
+      id: "library.transcribe",
+      label: t("menu.library.transcribe"),
+      icon: Mic,
+      onSelect: () => transcribe(target.id),
+    });
+  }
+  items.push(
     {
       id: "library.openSubtitle",
       label: t("menu.library.openSubtitle"),
@@ -104,7 +122,7 @@ export function buildLibraryMenu(
       onSelect: () => deps.onOpenStage("clip", target.id),
     },
     "separator",
-  ];
+  );
 
   // OS 三件套：桥不在时整项不出现，而不是留一个永远灰着的项。
   if (hasPath && hasRevealAction()) {

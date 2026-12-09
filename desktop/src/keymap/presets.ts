@@ -121,6 +121,25 @@ export const KEYMAP_COMMANDS: KeymapCommand[] = [
   { id: "timeline.fitAll", labelKey: "keymap.cmd.timeline.fitAll", scope: "timeline", runnable: true },
   { id: "timeline.toggleSnap", labelKey: "keymap.cmd.timeline.toggleSnap", scope: "timeline", runnable: true },
 
+  /*
+   * 字幕台命令（Sublate Parity B2 · #9 D7 焦点隔离）。
+   *
+   * 为什么放在这里而不是 SubtitlePage 自己挂 keydown：Keymap 引擎已经实现了
+   * D7 的焦点隔离（keys.ts 的 isFocusIsolated / isAllowedWhileTyping），
+   * 输入框聚焦时裸键自动被挡、带 Ctrl/Alt/Meta 的照常通过。
+   * 页面再挂一份监听就会两边各处理一次 —— M4 的 Ctrl+Shift+P 就是这么坏的。
+   *
+   * scope 是 subtitle：S 与 timeline.toggleSnap 的 S 属于不同作用域，
+   * 按本文件第三条约束（冲突只在同 scope 内报）合法并存；而字幕台的
+   * scopesForStage 把 subtitle 排在 timeline 之前，所以真按 S 时先命中这里。
+   */
+  { id: "subtitle.save", labelKey: "keymap.cmd.subtitle.save", scope: "subtitle", runnable: true },
+  { id: "subtitle.findReplace", labelKey: "keymap.cmd.subtitle.findReplace", scope: "subtitle", runnable: true },
+  { id: "subtitle.splitAtPlayhead", labelKey: "keymap.cmd.subtitle.splitAtPlayhead", scope: "subtitle", runnable: true },
+  { id: "subtitle.mergeSelected", labelKey: "keymap.cmd.subtitle.mergeSelected", scope: "subtitle", runnable: true },
+  { id: "subtitle.selectPrev", labelKey: "keymap.cmd.subtitle.selectPrev", scope: "subtitle", runnable: true },
+  { id: "subtitle.selectNext", labelKey: "keymap.cmd.subtitle.selectNext", scope: "subtitle", runnable: true },
+
   { id: "history.undo", labelKey: "keymap.cmd.history.undo", scope: "global", runnable: true },
   { id: "history.redo", labelKey: "keymap.cmd.history.redo", scope: "global", runnable: true },
   { id: "global.commandPalette", labelKey: "keymap.cmd.global.commandPalette", scope: "global", runnable: true },
@@ -169,6 +188,12 @@ export const PRESET_BINDINGS: Record<PresetId, PresetBindings> = {
     "timeline.zoomOut": "-",
     "timeline.fitAll": "Shift+Z",
     "timeline.toggleSnap": "S",
+    "subtitle.save": "Ctrl+S",
+    "subtitle.findReplace": "Ctrl+F",
+    "subtitle.splitAtPlayhead": "S",
+    "subtitle.mergeSelected": "M",
+    "subtitle.selectPrev": "Alt+ArrowUp",
+    "subtitle.selectNext": "Alt+ArrowDown",
     "history.undo": "Ctrl+Z",
     "history.redo": "Ctrl+Shift+Z",
     "global.commandPalette": "Ctrl+Shift+P",
@@ -202,6 +227,12 @@ export const PRESET_BINDINGS: Record<PresetId, PresetBindings> = {
     "timeline.fitAll": "Shift+Z",
     // Resolve 的磁吸开关是 N（PR 是 S）。
     "timeline.toggleSnap": "N",
+    "subtitle.save": "Ctrl+S",
+    "subtitle.findReplace": "Ctrl+F",
+    "subtitle.splitAtPlayhead": "S",
+    "subtitle.mergeSelected": "M",
+    "subtitle.selectPrev": "Alt+ArrowUp",
+    "subtitle.selectNext": "Alt+ArrowDown",
     "history.undo": "Ctrl+Z",
     "history.redo": "Ctrl+Shift+Z",
     "global.commandPalette": "Ctrl+Shift+P",
@@ -232,6 +263,12 @@ export const PRESET_BINDINGS: Record<PresetId, PresetBindings> = {
     "edit.splitAtPlayhead": "Ctrl+B",
     "edit.razorToolToggle": "B",
     "edit.rippleDelete": "Delete",
+    "subtitle.save": "Ctrl+S",
+    "subtitle.findReplace": "Ctrl+F",
+    "subtitle.splitAtPlayhead": "S",
+    "subtitle.mergeSelected": "M",
+    "subtitle.selectPrev": "Alt+ArrowUp",
+    "subtitle.selectNext": "Alt+ArrowDown",
     "timeline.zoomIn": "Ctrl+=",
     "timeline.zoomOut": "Ctrl+-",
     "timeline.fitAll": "Shift+Z",

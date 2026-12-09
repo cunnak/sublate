@@ -666,3 +666,12 @@ export interface ExportQueueItem {
 
 1. **只增 TS 类型，不动后端与传输层**：补齐后端已注册的 8 条既有 RPC（`task_mode.list/select/save/delete/pending_merges/confirm_merge/cancel_merge`、`download.retry_failed`），兼容扩展 `job.retry` 的 `pipeline.run` 续跑返回类型；补齐 sidecar/主进程已透传的 4 条 `WbEventMap` 事件类型（`job.finished`、`task_mode.progress`、`task_mode.waiting_merge`、`task_mode.pending_merges`）。
 2. **不变量不变**：`tests/wb/rpc_baseline.txt` 零改动；`video_workbench/**` 与 `desktop/electron/**` 本批零改动；CSP `connect-src 'none'`、零 TCP 端口与四窗口安全开关保持原值。
+
+---
+
+## D19｜Sublate Parity 批次 2 纯类型 IPC 契约增量（2026-12-09）
+
+> 触发：`desktop/shared/ipc-contract.ts` 要求 additive 增量须先在本文档留痕；上游决策真源见 `docs/decisions-sublate-parity.md`（#3 / #5 / #6 / #8 / #9，已确认方案 A 零 Python 后端改动）。
+
+1. **只增 TS 类型，不动后端与传输层**：补齐后端已注册的 3 条既有 RPC（`transcribe.languages`、`subtitle.reveal_export`、`style.list`），细化字幕段扩展字段（保留 `words`、`key` 及任意未知字段）、`qc: SubtitleQcIssue[]`、`stats: SubtitleStats`、`pending_optimize` / `pending_split`、`SubtitleExportResult`、`TranscribeModelsResult` / `TranscribeLanguagesResult` 等结构化返回类型（兼容既有 `JsonObject` 消费）。
+2. **不变量不变**：`tests/wb/rpc_baseline.txt` 零改动；`video_workbench/**`、`bili_scribe/**` 与 `desktop/electron/**` 本批零改动；既有 `SubtitlePage.tsx` 的 E2E 静态/布局门禁（42/58 双栏、`td:nth-child(4) input`、双 `<DropZone stage="subtitle">` 与 `onSubtitleDrop`）全部保持不破坏。

@@ -804,17 +804,57 @@
 /* ------------------------------------------------------------------ 字幕台 */
 .wb-subtitle-options {
   display: flex;
-  align-items: flex-end;
+  align-items: center;
   flex: 0 0 auto;
   flex-wrap: wrap;
-  gap: var(--gap-3);
-  padding: 10px 12px;
+  gap: var(--gap-2) var(--gap-3);
+  padding: 8px 12px;
   border: 1px solid var(--line);
   border-radius: var(--radius-sm);
   background-color: var(--panel);
 }
 .wb-subtitle-options .wb-field { flex: 0 0 auto; min-width: 0; }
+.wb-subtitle-options .wb-field__label { flex: 0 0 auto; white-space: nowrap; }
+/* 长文本输入（额外上下文）要占满剩余宽度，否则挤成一条缝。 */
+.wb-subtitle-options .wb-field--grow { flex: 1 1 200px; }
+.wb-subtitle-options .wb-field--grow .wb-input { flex: 1 1 auto; width: auto; min-width: 120px; }
+/* 行内复选框：框在左、字在右，和查找条里的 wb-check 对齐同一基线。 */
+.wb-subtitle-options .wb-check--inline { flex: 0 0 auto; align-items: center; }
+/* .wb-check input 默认有 2px 上边距（那是给多行说明用的），单行这里要归零才对得上基线。 */
+.wb-subtitle-options .wb-check--inline input { margin-top: 0; }
 .wb-check-group { display: flex; align-items: center; flex-wrap: wrap; gap: var(--gap-3); }
+/* 行内复选框：与 wb-field__label 同一基线，不撑高整行。 */
+.wb-checkbox {
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: var(--cursor-pointer);
+}
+.wb-checkbox:disabled { cursor: var(--cursor-not-allowed); opacity: 0.55; }
+
+/* ------------------------------------------------- 字幕台待审任务摘要条 */
+.wb-pending {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-2);
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background-color: var(--panel-2);
+}
+.wb-pending__row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--gap-2);
+}
+.wb-pending__label {
+  flex: 1 1 220px;
+  min-width: 0;
+  color: var(--text-2);
+  font-size: var(--text-xs);
+}
 .wb-subtitle-qc {
   display: flex;
   align-items: center;
@@ -1535,3 +1575,125 @@ html[data-motion="reduced"] * { animation-duration: 0.001ms !important; transiti
   .settings__nav { border-right: 0; border-bottom: 1px solid var(--line); }
   .settings-skins { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
+/* =========================================================================
+   Sublate Parity 批次 2：字幕台复核 / 转录弹窗 / 导出区 / 查找条
+   ---------------------------------------------------------------------
+   新类一律只在这里追加，颜色只取 tokens.css 的语义变量。
+   ========================================================================= */
+
+/* ---------- 转录弹窗 ---------- */
+.wb-transcribe-body { display: flex; flex-direction: column; gap: var(--gap-3); }
+.wb-transcribe-scope { display: flex; align-items: center; gap: var(--gap-2); color: var(--muted); font-size: var(--text-xs); }
+.wb-transcribe-warn {
+  padding: var(--gap-2) var(--gap-3);
+  border: 1px solid var(--ember);
+  border-radius: var(--radius-sm);
+  background-color: var(--panel-2);
+  color: var(--text);
+  font-size: var(--text-xs);
+  line-height: 1.6;
+}
+
+/* ---------- 查找 / 替换条 ---------- */
+.wb-find-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--gap-2);
+  padding: var(--gap-2) var(--gap-3);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background-color: var(--panel-2);
+}
+/* 全局 .wb-input 是 width:100%，在查找条里会把查找/替换/三个复选框/替换按钮挤成三行。
+   这里改回按内容伸展、只剩一个下限，整条压回一行，给下方字幕表腾出高度。 */
+.wb-find-bar .wb-input {
+  flex: 1 1 140px;
+  width: auto;
+  min-width: 120px;
+}
+
+/* ---------- 复核面板（优化 / 翻译 / 断句共用） ---------- */
+.wb-review {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-2);
+  padding: var(--gap-3);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background-color: var(--panel);
+}
+.wb-review__head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--gap-2); }
+.wb-review__title { color: var(--text); font-size: var(--text-sm); font-weight: var(--weight-semibold); }
+.wb-review__warnings,
+.wb-review__samples,
+.wb-review__notice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--gap-2);
+  margin: 0;
+  padding: var(--gap-2) var(--gap-3);
+  border-left: 2px solid var(--ember);
+  background-color: var(--panel-2);
+  color: var(--text);
+  font-size: var(--text-xs);
+  line-height: 1.6;
+  list-style: none;
+}
+.wb-review__rows { display: flex; flex-direction: column; gap: var(--gap-1); margin: 0; padding: 0; list-style: none; }
+.wb-review__row {
+  display: grid;
+  grid-template-columns: minmax(0, 200px) minmax(0, 1fr);
+  gap: var(--gap-2);
+  align-items: start;
+  padding: var(--gap-2);
+  border-bottom: 1px solid var(--line);
+}
+.wb-review__id { color: var(--muted); font-size: var(--text-xs); }
+.wb-review__text { display: flex; flex-direction: column; gap: var(--gap-1); min-width: 0; }
+.wb-review__before { color: var(--muted); font-size: var(--text-xs); text-decoration: line-through; }
+.wb-review__after { color: var(--text); font-size: var(--text-sm); }
+.wb-review__foot { display: flex; flex-wrap: wrap; align-items: center; gap: var(--gap-2); }
+
+/* ---------- 导出区 ---------- */
+.wb-export { display: flex; flex-direction: column; gap: var(--gap-2); }
+.wb-export__row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--gap-2); }
+.wb-export__label { flex: 0 0 auto; min-width: 96px; color: var(--muted); font-size: var(--text-xs); }
+.wb-export__problems,
+.wb-export__files {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-1);
+  margin: 0;
+  padding: var(--gap-2) var(--gap-3);
+  border-left: 2px solid var(--danger);
+  background-color: var(--panel-2);
+  color: var(--text);
+  font-size: var(--text-xs);
+  line-height: 1.6;
+  list-style: none;
+}
+.wb-export__files { border-left-color: var(--ok); }
+.wb-export__actions { display: flex; flex-wrap: wrap; gap: var(--gap-2); }
+
+/* ---------- 字幕台空态提示与质检清单 ---------- */
+.wb-subtitle-hint { color: var(--muted); font-size: var(--text-xs); line-height: 1.6; }
+.wb-subtitle-qc { display: flex; flex-direction: column; gap: var(--gap-2); }
+.wb-subtitle-qc__list { display: flex; flex-direction: column; gap: var(--gap-1); margin: 0; padding: 0; list-style: none; }
+.wb-subtitle-qc__item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--gap-2);
+  padding: var(--gap-1) 0;
+  border-bottom: 1px solid var(--line);
+  color: var(--text);
+  font-size: var(--text-xs);
+  line-height: 1.6;
+}
+
+@media (max-width: 900px) {
+  .wb-review__row { grid-template-columns: minmax(0, 1fr); }
+}
+

@@ -222,6 +222,11 @@ function WorkbenchShellChrome(): ReactNode {
         proxy: () => {
           setMessage(null);
         },
+        // 转录入口（#3）：右键菜单先要把目标项目切成当前项目，弹窗本身在面板里。
+        transcribeLibrary: (projectId) => {
+          activeProjectRef.current.select(projectId);
+          setMessage(null);
+        },
       }),
     [openStageFromMenu],
   );
