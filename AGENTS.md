@@ -215,6 +215,7 @@ WB 没有 HTTP 服务模式：`run.py` 是 **bili-scribe** 的 uvicorn + webbrow
 3. **配置投影隔离**：`studio` / `system` 皮肤名、快捷键方案、Dockview 多屏布局、提示音设置一律写 `workbench.json`；回写共享 `config.yaml` 时必须把 `studio` 投影为 `ark`（`bili_scribe` 仅认 `ark | exhibition`），绝不写未知键。
 4. **协议与字体合规**：全仓保持 MIT 协议，严禁引入 GPLv3/AGPL 依赖与禁分发字体；`MiSans` 不可改字形或单独拆包分发，且须保留 `THIRD_PARTY_NOTICES.md` 与「关于」页小米字体声明。
 5. **双轨回退基线**：`M0–M5` 期间不得破坏 `video_workbench/desktop.py` 默认 `pywebview` 入口、`video_workbench/web/` 与 `scripts/accept_frozen_package.py`；每个阶段必须独立可构建、可测试、可回退。
+6. **测试必跑业务闭环（2026-12-09 记入）**：所有桌面端/前后端功能验收禁止停留在「页面渲染、截图无错、`typecheck` 通过、零 console error」的壳层检查；每个功能必须有端到端业务闭环断言（用户交互 → 真实 RPC/参数校验 → 后端状态/文件落盘 → 前端回显与二次读取一致），并核验声明的契约/UI 控件确有消费而非空壳。
 
 > 历史决定（2026-12-06 记入）：`desktop/e2e/phase1/**` 已定调为 Phase 1 历史归档快照，保持冻结不动。
 > 活跃 Electron 回归以 `npm run smoke` 与 `desktop/e2e/phase2/**` 为准，不再把 `phase1/**` 当作活跃回归入口。
