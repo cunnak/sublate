@@ -2,21 +2,59 @@
  * CapturePage.tsx —— 新建采集（M6-1）。
  * 两条真实入口：链接解析 / 本地选目录或拖入，最终都落到 sidecar 的任务队列。
  */
-import { useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Download, FolderOpen, Link2, ListPlus, RefreshCw, Trash2 } from "lucide-react";
 
-import type { StageKey } from "../../shared/ipc-contract";
-import { truncatePathMiddle } from "../../shared/path-utils";
+import type {
+  DownloadBackendsResult,
+  PendingMergeItem,
+  StageKey,
+  TaskModeListResult,
+  TaskModeMode,
+  TaskModeModule,
+  TaskModeRole,
+  TaskModeStep,
+  WbJobSnapshot,
+} from "../../shared/ipc-contract";
+import { pathBasename, truncatePathMiddle } from "../../shared/path-utils";
 import { DropZone, type DropHandled } from "../components/DropZone";
+import { Icon } from "../components/ui/Icon";
 import { Select } from "../components/ui/Select";
 import { Toolbar } from "../components/ui/Toolbar";
 import { t } from "../i18n";
 import { resolveUnknownError } from "../i18n/error-message";
-import { callRawRpc } from "../system/rpc";
+import { callRawRpc, callRpc, hasDesktopBridge } from "../system/rpc";
 import { resolvePickedPaths } from "../system/pick-result";
 import { asRecord, asRows, ErrorLine, formatBytes, formatMs, PageFrame, PageSection, PageToolbar, pickNumber, pickString, type Obj } from "./business-shared";
+import {
+  consumePendingFocusMergeId,
+  indexModules,
+  MERGE_MODULE,
+  normalizeQuality,
+  pickPendingMerge,
+  QUALITY_VALUES,
+  segmentLabel,
+  toMergeSegments,
+  type MergePreflightPayload,
+  type MergeSegmentView,
+} from "./capture-logic";
+import { CaptureModeBar, CaptureOutDirBar } from "./capture/CaptureModeBar";
+import { ModeConfigDialog } from "./capture/ModeConfigDialog";
+import { PendingMergeSection } from "./capture/PendingMergeSection";
+import { RecentDownloadsSection } from "./capture/RecentDownloadsSection";
 
-const QUALITY_OPTIONS = ["4K", "1080P+", "1080P", "720P", "480P"];
+/** 画质下拉选项：顺序即 `capture-logic.QUALITY_VALUES`（从高到低，1080P 居中）。 */
+const QUALITY_OPTIONS: readonly string[] = QUALITY_VALUES;
+
+/** 跨页「去确认合并」的自定义事件名（任务中心派发，本页接收）。 */
+const FOCUS_EVENT = "wb:capture-focus-pending";
+/** 待合并区高亮时长：与旧版 `focusMergeCard` 的 1600ms 一致。 */
+const FOCUS_FLASH_MS = 1600;
+/** 预检防抖：与旧版 `refreshMergePreflight` 的 200ms 一致。 */
+const PREFLIGHT_DEBOUNCE_MS = 200;
+/** 任务心跳会连着推一串，合并成一次重读。 */
+const RECENT_RELOAD_DEBOUNCE_MS = 400;
+const DOWNLOAD_BATCH_TYPE = "download.batch";
 
 type CaptureTab = "link" | "local";
 
@@ -57,6 +95,38 @@ function toResolvedVideos(value: Obj): ResolvedVideo[] {
   });
 }
 
+/** 步骤深拷贝：改参数与排序时不能就地改后端给的载荷。 */
+function cloneSteps(rows: readonly TaskModeStep[] | null | undefined): TaskModeStep[] {
+  return (rows ?? []).map((step) => ({
+    module: String(step?.module ?? ""),
+    params: { ...(step?.params ?? {}) },
+  }));
+}
+
+/** `job.list` 里最近 4 条下载批次（与旧版 `loadRecent` 同一口径）。 */
+function pickDownloadBatches(jobs: unknown): WbJobSnapshot[] {
+  const rows = Array.isArray(jobs) ? jobs : [];
+  return rows
+    .filter(
+      (job): job is WbJobSnapshot =>
+        Boolean(job) &&
+        typeof job === "object" &&
+        String((job as { type?: unknown }).type ?? "") === DOWNLOAD_BATCH_TYPE,
+    )
+    .slice(0, 4);
+}
+
+/** 待确认队列 upsert：事件通道来的那一条不能把其它记录挤掉。 */
+function upsertPending(rows: PendingMergeItem[], item: PendingMergeItem): PendingMergeItem[] {
+  const id = String(item?.id ?? "");
+  if (!id) return rows;
+  const at = rows.findIndex((row) => String(row?.id ?? "") === id);
+  if (at < 0) return [item, ...rows];
+  const next = rows.slice();
+  next[at] = { ...rows[at], ...item };
+  return next;
+}
+
 export function CapturePage(): ReactNode {
   const [tab, setTab] = useState<CaptureTab>("link");
   const [url, setUrl] = useState<string>("");
@@ -73,7 +143,77 @@ export function CapturePage(): ReactNode {
   const [probe, setProbe] = useState<Obj | null>(null);
   const [recursive, setRecursive] = useState<boolean>(true);
 
+  /* 处理模式：模块目录、角色、步骤全部来自 task_mode.list，这里不抄第二份模块表。 */
+  const [modes, setModes] = useState<TaskModeMode[]>([]);
+  const [modules, setModules] = useState<TaskModeModule[]>([]);
+  const [roles, setRoles] = useState<TaskModeRole[]>([]);
+  const [modeId, setModeId] = useState<string>("");
+  const [steps, setSteps] = useState<TaskModeStep[]>([]);
+  const [modeDirty, setModeDirty] = useState<boolean>(false);
+  const [modesLoading, setModesLoading] = useState<boolean>(true);
+  const [modeError, setModeError] = useState<string>("");
+  const [editorOpen, setEditorOpen] = useState<boolean>(false);
+  /** 模式配置器弹窗内的操作结果（保存/另存为/删除）——必须显示在弹窗里，见 runInDialog。 */
+  const [dialogFeedback, setDialogFeedback] = useState<{ tone: "ok" | "danger"; text: string } | null>(null);
+
+  /* 输出目录：只影响本次任务，非空才透传给后端。 */
+  const [outDir, setOutDir] = useState<string>("");
+
+  /* 待合并片段清单：只存 path + 展示名，真正的合并由后端做。 */
+  const [pendingMerges, setPendingMerges] = useState<PendingMergeItem[]>([]);
+  const [mergePendingId, setMergePendingId] = useState<string>("");
+  const [mergeSegments, setMergeSegments] = useState<MergeSegmentView[]>([]);
+  const [mergeTitle, setMergeTitle] = useState<string>("");
+  const [mergeMode, setMergeMode] = useState<string>("auto");
+  const [preflight, setPreflight] = useState<MergePreflightPayload | null>(null);
+  const [preflightBusy, setPreflightBusy] = useState<boolean>(false);
+  const [preflightError, setPreflightError] = useState<string>("");
+  const preflightReqId = useRef<number>(0);
+
+  /* 跨页「去确认合并」聚焦：id 来自事件通道或模块级 slot（两路都要）。 */
+  const [focusPendingId, setFocusPendingId] = useState<string>("");
+  /**
+   * 聚焦请求序号：**每次**收到请求都自增，哪怕 pendingId 与上次相同。
+   * 只按 id 判等时，「同一条待合并项点第二次」会被当成重复而静默跳过
+   * （用户切页回来再点，界面毫无反应）。滚动/高亮一律由 id + seq 共同决定。
+   */
+  const [focusSeq, setFocusSeq] = useState<number>(0);
+  const [mergeHighlighted, setMergeHighlighted] = useState<boolean>(false);
+  const mergeSectionRef = useRef<HTMLDivElement | null>(null);
+  const focusAdoptedRef = useRef<string>("");
+  const focusScrolledRef = useRef<string>("");
+  const highlightTimer = useRef<number | null>(null);
+  const pendingMergesRef = useRef<PendingMergeItem[]>([]);
+  pendingMergesRef.current = pendingMerges;
+
+  /* 最近下载批次（#19）。 */
+  const [recentRows, setRecentRows] = useState<WbJobSnapshot[]>([]);
+  const [backends, setBackends] = useState<DownloadBackendsResult | null>(null);
+  const [recentLoading, setRecentLoading] = useState<boolean>(true);
+  const [recentBusyId, setRecentBusyId] = useState<string>("");
+  const recentTimer = useRef<number | null>(null);
+
   const videos = useMemo(() => (resolved ? toResolvedVideos(resolved) : []), [resolved]);
+  const moduleIndex = useMemo(() => indexModules(modules), [modules]);
+  const moduleLabel = (id: string): string => moduleIndex[id]?.label || id;
+  const currentMode = useMemo(
+    () => modes.find((item) => String(item?.id ?? "") === modeId) ?? null,
+    [modes, modeId],
+  );
+  const mergeFirst = steps.length > 0 && String(steps[0]?.module ?? "") === MERGE_MODULE;
+  const mergeVisible = mergeFirst || pendingMerges.length > 0 || mergeSegments.length > 0;
+
+  /**
+   * 步骤改动的唯一入口：顺带把「合并片段」那一步的 `mode` 参数同步给待合并区——
+   * 两处是同一个值，配置器里改了下拉，待合并区的预检必须跟着按新模式判。
+   */
+  const handleStepsChange = (next: TaskModeStep[], dirty: boolean): void => {
+    setSteps(next);
+    setModeDirty(dirty);
+    const first = next[0];
+    const raw = first && String(first.module ?? "") === MERGE_MODULE ? first.params?.mode : undefined;
+    if (typeof raw === "string" && raw) setMergeMode(raw);
+  };
 
   const run = async (task: () => Promise<string>): Promise<void> => {
     setBusy(true);
@@ -110,14 +250,22 @@ export function CapturePage(): ReactNode {
         .filter((item) => selected.has(item.key))
         .map((item) => ({ ...item.raw, bvid: item.bvid, title: item.title, part_title: item.partTitle, duration_ms: item.durationMs, page: item.page }));
       const payload = asRecord(resolved);
-      const raw = await callRawRpc("download.start", {
+      const params: Record<string, unknown> = {
         url: url.trim(),
         quality,
         items,
         up_name: pickString(payload, ["up_name"]),
         collection_title: pickString(payload, ["collection_title"]),
         use_auto_subtitle: useAutoSubtitle,
-      });
+      };
+      // 只有用户真的排了后续模块才传 mode_id/steps：空 steps 还带 mode_id 会让后端
+      // 回落到「当前模式默认步骤」，等于偷偷替用户勾了一整条流水线。
+      if (steps.length) {
+        params.mode_id = modeId;
+        params.steps = cloneSteps(steps);
+      }
+      if (outDir) params.out_dir = outDir;
+      const raw = await callRawRpc("download.start", params);
       const job = asRecord(asRecord(raw).job);
       return t("capture.enqueue.done", { id: pickString(job, ["id"]) });
     });
@@ -143,9 +291,37 @@ export function CapturePage(): ReactNode {
 
   const importLocal = (): void => {
     void run(async () => {
-      const raw = await callRawRpc("import.local", { paths, recursive });
-      const job = asRecord(asRecord(raw).job);
-      return t("capture.enqueue.done", { id: pickString(job, ["id"]) });
+      if (!paths.length) return t("capture.pick.canceled");
+      // 第一步是「合并片段」时，本地文件只是待合并素材：先进清单等用户确认顺序与
+      // 标题，再一起交给 confirm_merge——直接 import.local 会绕过手动确认节点。
+      if (mergeFirst) {
+        const added = addMergePaths(paths);
+        setPaths([]);
+        return added ? t("capture.merge.importHeld", { count: added }) : t("capture.merge.empty");
+      }
+      const params: Record<string, unknown> = { paths, recursive };
+      if (steps.length) {
+        params.mode_id = modeId;
+        params.steps = cloneSteps(steps);
+      }
+      if (outDir) params.out_dir = outDir;
+      const raw = await callRawRpc("import.local", params);
+      // `import.local` 是**同步导入**（service.import_local → core.importer.import_paths），
+      // 返回 { imported, skipped, failed, total, pipeline? }，**没有顶层 job 字段**。
+      // 以前按 `raw.job.id` 取，恒为空串，用户只看到「已加入队列：」后面什么都没有。
+      const result = asRecord(raw);
+      const imported = asRows(result.imported).length;
+      const skipped = asRows(result.skipped).length;
+      const failed = asRows(result.failed).length;
+      const pipeline = asRecord(result.pipeline);
+      const pipelineId = pickString(pipeline, ["pipeline_id"]);
+      const started = pipeline.started === true;
+      setPaths([]);
+      if (started && pipelineId) {
+        return t("capture.import.doneWithPipeline", { imported, skipped, failed, id: pipelineId });
+      }
+      if (failed > 0) return t("capture.import.doneWithFailed", { imported, skipped, failed });
+      return t("capture.import.done", { imported, skipped });
     });
   };
 
@@ -156,6 +332,486 @@ export function CapturePage(): ReactNode {
     setTab("local");
     setError("");
     setMessage(added.length > 1 ? t("capture.pick.multi", { count: added.length }) : added[0]);
+  };
+
+  /* ------------------------------------------------------------ 模式载荷 */
+
+  const applyModePayload = (payload: TaskModeListResult | null | undefined, fallbackId = ""): void => {
+    const data = payload ?? null;
+    const nextModes = Array.isArray(data?.modes) ? data.modes : [];
+    const nextModules = Array.isArray(data?.modules) ? data.modules : [];
+    const nextRoles = Array.isArray(data?.roles) ? data.roles : [];
+    const wanted = String(data?.active_id || fallbackId || "");
+    const mode = nextModes.find((item) => String(item?.id ?? "") === wanted) ?? nextModes[0] ?? null;
+    setModes(nextModes);
+    setModules(nextModules);
+    setRoles(nextRoles);
+    setModeId(mode ? String(mode.id ?? "") : "");
+    handleStepsChange(cloneSteps(mode?.steps ?? []), false);
+    setModeError("");
+    setModesLoading(false);
+  };
+
+  /* ------------------------------------------------------------ 待合并队列 */
+
+  const adoptPending = (target: PendingMergeItem): void => {
+    const id = String(target?.id ?? "");
+    if (!id) return;
+    setMergePendingId(id);
+    setMergeSegments(toMergeSegments(target));
+    setMergeMode(target.mode ? String(target.mode) : "auto");
+    // 标题必须一起回填：后端待合并项自带 title，不回填等于让用户重打一遍，
+    // 而且确认时会把空标题写回去，覆盖掉后端记着的那一个。
+    setMergeTitle(target.title ? String(target.title) : "");
+    if (target.out_dir) setOutDir((current) => current || String(target.out_dir ?? ""));
+  };
+
+  /** 队列整份刷新：优先认聚焦 id，没命中退到第一条（旧版 `applyPending` 的行为）。 */
+  const applyPending = (items: PendingMergeItem[]): void => {
+    const rows = Array.isArray(items) ? items : [];
+    setPendingMerges(rows);
+    if (!rows.length) return;
+    const target = pickPendingMerge(rows, focusPendingId);
+    if (!target) return;
+    if (String(target.id ?? "") === mergePendingId) return;
+    adoptPending(target);
+  };
+  const applyPendingRef = useRef(applyPending);
+  applyPendingRef.current = applyPending;
+
+  /* ---------------------------------------------------------- 最近下载批次 */
+
+  const refreshRecent = async (probeBackends: boolean): Promise<void> => {
+    if (!hasDesktopBridge()) {
+      setRecentLoading(false);
+      return;
+    }
+    try {
+      setRecentRows(pickDownloadBatches(await callRpc("job.list")));
+    } catch {
+      /* 保留上一批读数：把「读取失败」画成「没有记录」是更坏的结果 */
+    }
+    if (probeBackends) {
+      try {
+        setBackends(await callRpc("download.backends"));
+      } catch {
+        /* 保持旧值：按钮是否出现只影响兜底入口，不该因此报错 */
+      }
+    }
+    setRecentLoading(false);
+  };
+  const refreshRecentRef = useRef(refreshRecent);
+  refreshRecentRef.current = refreshRecent;
+
+  const scheduleRecentReload = (): void => {
+    if (recentTimer.current !== null) window.clearTimeout(recentTimer.current);
+    recentTimer.current = window.setTimeout(() => {
+      recentTimer.current = null;
+      void refreshRecentRef.current(false);
+    }, RECENT_RELOAD_DEBOUNCE_MS);
+  };
+
+  const retryFailed = (jobId: string, backend: string): void => {
+    setRecentBusyId(jobId);
+    void callRpc("download.retry_failed", { id: jobId, backend })
+      .then((raw) => {
+        const started = asRecord(raw.job);
+        const id = pickString(started, ["id"]);
+        const key =
+          backend === "bbdown"
+            ? id
+              ? "capture.recent.retryBbdownDoneWithId"
+              : "capture.recent.retryBbdownDone"
+            : id
+              ? "capture.recent.retryDoneWithId"
+              : "capture.recent.retryDone";
+        setError("");
+        setMessage(id ? t(key, { id }) : t(key));
+        return refreshRecent(false);
+      })
+      .catch((caught: unknown) => setError(resolveUnknownError(caught)))
+      .finally(() => setRecentBusyId(""));
+  };
+
+  /* ------------------------------------------------------ 挂载并发读取（A） */
+
+  const loadAll = async (): Promise<void> => {
+    if (!hasDesktopBridge()) {
+      setModesLoading(false);
+      setRecentLoading(false);
+      return;
+    }
+    setModesLoading(true);
+    const [list, pending, settings, backendInfo, jobs] = await Promise.all([
+      callRpc("task_mode.list").catch(() => null),
+      callRpc("task_mode.pending_merges").catch(() => null),
+      callRawRpc("app.settings.get").catch(() => null),
+      callRpc("download.backends").catch(() => null),
+      callRpc("job.list").catch(() => [] as WbJobSnapshot[]),
+    ]);
+    if (list) {
+      applyModePayload(list);
+    } else {
+      setModes([]);
+      setModules([]);
+      setRoles([]);
+      handleStepsChange([], false);
+      setModeError(t("capture.mode.loadFailed"));
+      setModesLoading(false);
+    }
+    applyPendingRef.current(pending ? pending.items ?? pending.pending ?? [] : []);
+    // 默认画质（#19）：设置页可能给的是历史别名（best / 360p / 小写），一律归一。
+    const settingsRecord = asRecord(settings);
+    const download = asRecord(asRecord(settingsRecord.values).download ?? settingsRecord.download);
+    const rawQuality = pickString(download, ["quality"]);
+    if (rawQuality) setQuality(normalizeQuality(rawQuality));
+    setBackends(backendInfo);
+    setRecentRows(pickDownloadBatches(jobs));
+    setRecentLoading(false);
+  };
+
+  useEffect(() => {
+    void loadAll();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  /* ------------------------------------------- 跨页「去确认合并」聚焦（G） */
+
+  // 通道②：挂载时同步消费模块级 slot（读一次即清空）。
+  // 从非 capture 阶段点「去确认合并」时本页还没挂载，纯事件会漏接。
+  useEffect(() => {
+    const id = consumePendingFocusMergeId();
+    if (id) {
+      setFocusPendingId(id);
+      setFocusSeq((current) => current + 1);
+    }
+  }, []);
+
+  // 通道①：任务中心在 drawer 已开、本页已挂载时直接派事件。
+  useEffect(() => {
+    const onFocus = (event: Event): void => {
+      const detail = (event as CustomEvent<{ pendingId?: string }>).detail;
+      const id = String(detail?.pendingId ?? "");
+      if (!id) return;
+      setFocusPendingId(id);
+      setFocusSeq((current) => current + 1);
+    };
+    window.addEventListener(FOCUS_EVENT, onFocus as EventListener);
+    return () => window.removeEventListener(FOCUS_EVENT, onFocus as EventListener);
+  }, []);
+
+  useEffect(() => {
+    const bridge = window.wbDesktop;
+    if (!bridge?.onEvent) return undefined;
+    const off = bridge.onEvent((event) => {
+      const name = String(event.name);
+      if (name === "task_mode.pending_merges") {
+        const payload = asRecord(event.payload);
+        applyPendingRef.current((Array.isArray(payload.items) ? payload.items : []) as PendingMergeItem[]);
+        return;
+      }
+      if (name === "task_mode.waiting_merge") {
+        const payload = asRecord(event.payload);
+        const pending = payload.pending as PendingMergeItem | undefined;
+        if (!pending || typeof pending !== "object") return;
+        // 事件里那条只剔掉了 post_steps，先就地 upsert 让界面立刻有反应，再整份重读。
+        applyPendingRef.current(upsertPending(pendingMergesRef.current, pending));
+        void callRpc("task_mode.pending_merges")
+          .then((rows) => applyPendingRef.current(rows.items ?? rows.pending ?? []))
+          .catch(() => undefined);
+        return;
+      }
+      if (name === "job.created" || name === "job.updated" || name === "job.finished") {
+        scheduleRecentReload();
+      }
+    });
+    return () => {
+      if (typeof off === "function") off();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // 取到 pendingId 后：把那条记录认领进清单（命中不了就退到第一条）。
+  useEffect(() => {
+    if (!focusPendingId) return;
+    if (focusAdoptedRef.current === focusPendingId) return;
+    const target = pickPendingMerge(pendingMerges, focusPendingId);
+    if (!target) return;
+    focusAdoptedRef.current = focusPendingId;
+    adoptPending(target);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focusPendingId, pendingMerges]);
+
+  // 停在本阶段 + 滚动到待合并区 + 短暂高亮。
+  // 依赖 `focusSeq`（每次收到聚焦请求自增）而不是 `focusPendingId`：
+  // 用户点完一次「去确认合并」→ 切去别页 → 再点**同一条** pendingId 时，id 没变，
+  // 只靠 id 判等会让第二次完全没反应。序号变了就重跑一次滚动与高亮。
+  useEffect(() => {
+    if (!focusPendingId) return;
+    if (window.location.hash && !window.location.hash.startsWith("#/capture")) {
+      window.location.hash = "#/capture";
+    }
+    const node = mergeSectionRef.current;
+    if (!node) return;
+    const token = focusPendingId + "#" + String(focusSeq);
+    if (focusScrolledRef.current === token) return;
+    focusScrolledRef.current = token;
+    try {
+      node.scrollIntoView({ behavior: "smooth", block: "center" });
+    } catch {
+      node.scrollIntoView();
+    }
+    try {
+      node.focus({ preventScroll: true });
+    } catch {
+      /* 容器不可聚焦时只留高亮 */
+    }
+    setMergeHighlighted(true);
+    if (highlightTimer.current !== null) window.clearTimeout(highlightTimer.current);
+    highlightTimer.current = window.setTimeout(() => {
+      highlightTimer.current = null;
+      setMergeHighlighted(false);
+    }, FOCUS_FLASH_MS);
+  }, [focusPendingId, focusSeq, mergeVisible, pendingMerges]);
+
+  useEffect(
+    () => () => {
+      if (highlightTimer.current !== null) window.clearTimeout(highlightTimer.current);
+      if (recentTimer.current !== null) window.clearTimeout(recentTimer.current);
+    },
+    [],
+  );
+
+  /* ------------------------------------------------ 合并预检（防抖 + 序号） */
+
+  useEffect(() => {
+    if (mergeSegments.length < 2) {
+      // 片段不足两段：作废在途请求，结论由 evaluateMergePreflight 当场阻断。
+      preflightReqId.current += 1;
+      setPreflight(null);
+      setPreflightBusy(false);
+      setPreflightError("");
+      return undefined;
+    }
+    if (!hasDesktopBridge()) return undefined;
+    const reqId = ++preflightReqId.current;
+    setPreflightBusy(true);
+    setPreflightError("");
+    const wanted = mergeSegments.map((segment) => segment.path);
+    const timer = window.setTimeout(() => {
+      void callRpc("merge.preflight", { paths: wanted })
+        .then((raw) => {
+          if (reqId !== preflightReqId.current) return;
+          setPreflightBusy(false);
+          setPreflightError("");
+          setPreflight(asRecord(raw) as unknown as MergePreflightPayload);
+        })
+        .catch((caught: unknown) => {
+          if (reqId !== preflightReqId.current) return;
+          setPreflightBusy(false);
+          setPreflight(null);
+          setPreflightError(resolveUnknownError(caught) || t("capture.merge.preflight.failed"));
+        });
+    }, PREFLIGHT_DEBOUNCE_MS);
+    return () => window.clearTimeout(timer);
+  }, [mergeSegments]);
+
+  /* ------------------------------------------------------------ 待合并操作 */
+
+  const addMergePaths = (candidates: readonly string[]): number => {
+    const seen = new Set(mergeSegments.map((segment) => segment.path));
+    const next = mergeSegments.slice();
+    let added = 0;
+    for (const raw of candidates) {
+      const clean = String(raw ?? "").trim();
+      if (!clean || seen.has(clean)) continue;
+      seen.add(clean);
+      // 片段名统一走 segmentLabel（三键兜底）；本地文件没有 name，用 basename 填。
+      next.push({
+        path: clean,
+        label: segmentLabel({ path: clean, name: pathBasename(clean), project_id: "" }),
+        projectId: "",
+      });
+      added += 1;
+    }
+    if (added) setMergeSegments(next);
+    return added;
+  };
+
+  const moveMergeSegment = (index: number, dir: number): void => {
+    const target = index + dir;
+    if (target < 0 || target >= mergeSegments.length) return;
+    const next = mergeSegments.slice();
+    const tmp = next[index];
+    next[index] = next[target];
+    next[target] = tmp;
+    setMergeSegments(next);
+  };
+
+  const removeMergeSegment = (index: number): void => {
+    setMergeSegments(mergeSegments.filter((_, at) => at !== index));
+  };
+
+  const addLocalSegments = (): void => {
+    void run(async () => {
+      const raw = await callRpc("fs.pick", { kind: "files" });
+      const picked = resolvePickedPaths(raw);
+      if (!picked.length) return t("capture.pick.canceled");
+      const added = addMergePaths(picked);
+      return added ? t("capture.merge.added", { count: added }) : t("capture.merge.empty");
+    });
+  };
+
+  const handleMergeModeChange = (value: string): void => {
+    setMergeMode(value);
+    if (!mergeFirst) return;
+    const next = steps.map((step, at) =>
+      at === 0 ? { ...step, params: { ...(step.params ?? {}), mode: value } } : step,
+    );
+    handleStepsChange(next, true);
+  };
+
+  const clearMergeState = (): void => {
+    preflightReqId.current += 1;
+    setMergeSegments([]);
+    setMergeTitle("");
+    setMergePendingId("");
+    setPreflight(null);
+    setPreflightBusy(false);
+    setPreflightError("");
+    setFocusPendingId("");
+    focusAdoptedRef.current = "";
+    focusScrolledRef.current = "";
+    setMergeHighlighted(false);
+  };
+
+  const confirmMerge = (): void => {
+    void run(async () => {
+      if (mergeSegments.length < 2) return t("capture.merge.empty");
+      const mergeIndex = steps.findIndex((step) => String(step?.module ?? "") === MERGE_MODULE);
+      const post = mergeIndex >= 0 ? steps.slice(mergeIndex + 1) : [];
+      const params: { pending_id: string; paths: string[]; mode: string; title: string; post_steps?: TaskModeStep[]; out_dir?: string } = {
+        pending_id: mergePendingId || "",
+        paths: mergeSegments.map((segment) => segment.path),
+        mode: mergeMode || "auto",
+        title: mergeTitle || "",
+      };
+      if (!mergePendingId || post.length) params.post_steps = cloneSteps(post);
+      if (outDir) params.out_dir = outDir;
+      const raw = await callRpc("task_mode.confirm_merge", params);
+      const job = asRecord(raw.job);
+      // 只清「本次确认的那一条」，不能整份清空：队列里可能还排着别的待确认项。
+      // 清完立刻重拉一次对账，剩下那条由 applyPending 正常接续（认聚焦 id，否则取第一条）。
+      const confirmedId = mergePendingId;
+      clearMergeState();
+      setPendingMerges((current) => current.filter((item) => String(item.id ?? "") !== confirmedId));
+      try {
+        const next = await callRpc("task_mode.pending_merges");
+        applyPendingRef.current(next?.items ?? next?.pending ?? []);
+      } catch {
+        /* 对账失败不影响本次确认已经成功这件事；下一次事件/聚焦会再拉 */
+      }
+      return t("capture.merge.confirmDone", { id: pickString(job, ["id"]) });
+    });
+  };
+
+  const cancelMerge = (): void => {
+    void run(async () => {
+      const pendingId = mergePendingId;
+      clearMergeState();
+      if (!pendingId) return t("capture.merge.cancelDone");
+      const raw = await callRpc("task_mode.cancel_merge", { pending_id: pendingId });
+      applyPendingRef.current(raw.items ?? raw.pending ?? []);
+      return t("capture.merge.cancelDone");
+    });
+  };
+
+  /* -------------------------------------------------------------- 模式操作 */
+
+  const selectMode = (id: string): void => {
+    void run(async () => {
+      const payload = await callRpc("task_mode.select", { mode_id: id });
+      applyModePayload(payload, id);
+      return "";
+    });
+  };
+
+  /**
+   * 弹窗内操作（保存 / 另存为 / 删除）专用的执行器。
+   *
+   * 与 `run()` 的差别只有一处：结果**同时**写进弹窗自己的反馈条。
+   * 弹窗是模态的、盖住整页，只写页面级 `error`/`message` 用户完全看不见
+   * （点了保存、后端拒了，屏幕毫无动静，关掉弹窗才发现背后有红字）。
+   */
+  const runInDialog = (task: () => Promise<string>): void => {
+    setBusy(true);
+    setDialogFeedback(null);
+    void task()
+      .then((text) => {
+        if (text) setDialogFeedback({ tone: "ok", text });
+      })
+      .catch((caught: unknown) => {
+        const text = resolveUnknownError(caught);
+        setDialogFeedback({ tone: "danger", text });
+        setError(text);
+      })
+      .finally(() => setBusy(false));
+  };
+
+  const saveMode = (id: string, name: string): void => {
+    runInDialog(async () => {
+      const payload = await callRpc("task_mode.save", { id, name, steps: cloneSteps(steps) });
+      applyModePayload(payload, id);
+      return t("capture.mode.saved", { name: String(payload.mode?.name ?? name ?? "") });
+    });
+  };
+
+  const saveAsMode = (name: string): void => {
+    if (!steps.length) return;
+    saveMode("", name);
+  };
+
+  const deleteMode = (): void => {
+    const mode = currentMode;
+    if (!mode || mode.builtin) return;
+    runInDialog(async () => {
+      const payload = await callRpc("task_mode.delete", { id: String(mode.id ?? "") });
+      applyModePayload(payload);
+      setEditorOpen(false);
+      return t("capture.mode.deleted", { name: String(mode.name ?? mode.id ?? "") });
+    });
+  };
+
+  const resetMode = (): void => {
+    if (!currentMode) return;
+    handleStepsChange(cloneSteps(currentMode.steps ?? []), false);
+    setMessage(t("capture.mode.resetDone", { name: String(currentMode.name ?? "") }));
+  };
+
+  const modeSummary = (): string => {
+    if (!steps.length) return t("capture.mode.summary.empty");
+    const parts = steps.map((step, index) => {
+      const id = String(step.module ?? "");
+      return index + 1 + ". " + moduleLabel(id) + (id === MERGE_MODULE ? t("capture.mode.manualTag") : "");
+    });
+    return t("capture.mode.summary.order", { steps: parts.join(" -> ") });
+  };
+
+  /* ------------------------------------------------------------ 输出目录 */
+
+  const pickOutDir = (): void => {
+    void run(async () => {
+      const raw = await callRpc("fs.pick", { kind: "dir" });
+      const picked = resolvePickedPaths(raw);
+      if (!picked.length) return t("capture.pick.canceled");
+      setOutDir(picked[0]);
+      return t("capture.outDir.picked");
+    });
+  };
+
+  const resetOutDir = (): void => {
+    setOutDir("");
+    setMessage(t("capture.outDir.cleared"));
   };
 
   const probeRows = asRows(asRecord(probe).files);
@@ -196,6 +852,43 @@ export function CapturePage(): ReactNode {
         {message ? <div className="wb-page__notice" data-testid="capture-message">{message}</div> : null}
         {error ? <ErrorLine message={error} /> : null}
 
+        {/* 处理模式 / 输出目录 / 待合并区是两条入口共用的：切 Tab 不丢状态。 */}
+        <CaptureModeBar
+          modes={modes}
+          modeId={modeId}
+          modesLoading={modesLoading}
+          modeError={modeError}
+          modeDirty={modeDirty}
+          summary={modeSummary()}
+          onSelectMode={selectMode}
+          onConfigure={() => setEditorOpen(true)}
+          onReload={() => void loadAll()}
+        />
+
+        <CaptureOutDirBar outDir={outDir} busy={busy} onPick={pickOutDir} onReset={resetOutDir} />
+
+        <PendingMergeSection
+          visible={mergeVisible}
+          segments={mergeSegments}
+          mode={mergeMode}
+          title={mergeTitle}
+          preflight={preflight}
+          preflightBusy={preflightBusy}
+          preflightError={preflightError}
+          busy={busy}
+          hasPendingId={Boolean(mergePendingId)}
+          focusPendingId={focusPendingId}
+          highlighted={mergeHighlighted}
+          sectionRef={mergeSectionRef}
+          onAddLocal={addLocalSegments}
+          onMove={moveMergeSegment}
+          onRemove={removeMergeSegment}
+          onModeChange={handleMergeModeChange}
+          onTitleChange={setMergeTitle}
+          onConfirm={confirmMerge}
+          onCancel={cancelMerge}
+        />
+
         {tab === "link" ? (
           <>
             <PageSection title={t("capture.link.title")} hint={t("capture.link.hint")} testId="capture-link-section">
@@ -215,7 +908,8 @@ export function CapturePage(): ReactNode {
                 </label>
                 <label className="wb-capture-link__quality">
                   <span className="wb-field__label">{t("capture.quality")}</span>
-                  <Select value={quality} onValueChange={setQuality} options={QUALITY_OPTIONS.map((value) => ({ value, label: value }))} ariaLabel={t("capture.quality")} />
+                  <Select value={quality} onValueChange={setQuality} options={QUALITY_OPTIONS.map((value) => ({ value, label: value }))} ariaLabel={t("capture.quality")} triggerTestId="capture-quality" />
+                  <span className="wb-field__hint">{t("capture.quality.hint")}</span>
                 </label>
               </div>
             </PageSection>
@@ -317,6 +1011,34 @@ export function CapturePage(): ReactNode {
             </PageSection>
           </>
         )}
+
+        <RecentDownloadsSection
+          rows={recentRows}
+          backends={backends}
+          loading={recentLoading}
+          busyId={recentBusyId}
+          onRetry={retryFailed}
+          onRefresh={() => void refreshRecent(true)}
+        />
+
+        <ModeConfigDialog
+          open={editorOpen}
+          onOpenChange={setEditorOpen}
+          steps={steps}
+          modules={modules}
+          roles={roles}
+          currentMode={currentMode}
+          dirty={modeDirty}
+          busy={busy}
+          onStepsChange={handleStepsChange}
+          onSave={saveMode}
+          onSaveAs={saveAsMode}
+          onDelete={deleteMode}
+          onReset={resetMode}
+          feedback={dialogFeedback}
+          onFeedbackClear={() => setDialogFeedback(null)}
+          onNotice={(text) => setMessage(text)}
+        />
       </PageFrame>
     </DropZone>
   );

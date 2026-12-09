@@ -456,6 +456,156 @@ export interface DemoImportResult {
   skipped_reason: string;
 }
 
+/* ---------------------- D18 批次 1：task_mode 流水线契约（纯类型，零后端改动） */
+
+/**
+ * 模块参数规格。真源是后端 `video_workbench/core/task_modes.py` 的 `MODULE_SPECS`，
+ * 由 `modules_view()` 原样透出——**这里不抄第二份模块表**，界面只渲染后端给的形状。
+ *
+ * - `kind: "select"`：固定选项表，`options` 一定有值（`_select()` 产出）；
+ * - `kind: "role"`：总结角色，`options` 一定没有值（后端只给 `kind:"role"`），
+ *   选项必须由调用方拿 `task_mode.list` 的 `roles` 现填，见 `capture-logic.resolveParamOptions`。
+ */
+export interface TaskModeModuleParam {
+  kind: "select" | "role";
+  /** 参数的默认值；缺省表示该参数没有默认值（不是空串）。 */
+  default?: JsonPrimitive;
+  /** `kind==="select"` 的选项表。`kind==="role"` 时后端不产出这个键。 */
+  options?: Array<{ value: string; label: string }>;
+  /** 参数的中文标题（后端 `MODULE_SPECS` 里逐字写着）。 */
+  label: string;
+}
+
+/** 模块目录的一条（`task_modes.modules_view()` 的逐字段投影）。 */
+export interface TaskModeModule {
+  /** 模块 id，例如 `merge.run` / `transcribe` / `summary.run`。 */
+  module: string;
+  label: string;
+  desc: string;
+  /** 硬前置模块 id 列表；顺序即插入顺序，**不许在前端重排或推断**。 */
+  requires: string[];
+  /** `true` 表示这一步要用户手动确认（当前只有 `merge.run`）。 */
+  manual: boolean;
+  params: Record<string, TaskModeModuleParam>;
+  /** `default_params(module)` 的结果：只含有默认值的键。 */
+  default_params: Record<string, JsonPrimitive>;
+}
+
+/** 一个处理步骤。`params` 已由后端 `normalize_steps` 补齐默认值。 */
+export interface TaskModeStep {
+  module: string;
+  params: Record<string, JsonPrimitive>;
+}
+
+/** 处理模式（内置 5 个 + 用户自定义）。 */
+export interface TaskModeMode {
+  id: string;
+  name: string;
+  desc: string;
+  steps: TaskModeStep[];
+  /** 内置模式不可覆盖、不可删除（后端 `builtin_mode()` 拦截）。 */
+  builtin: boolean;
+}
+
+/**
+ * `task_mode.save` 落盘后回传的那条记录。
+ *
+ * **不是 `TaskModeMode`**：后端 `task_mode_save` 写进 `cfg.app.task_modes` 的记录只有
+ * `{id, name, steps}` 三个键（`desc` 与 `builtin` 由 `all_modes()` 在读出时补），
+ * 所以这里照实际形状声明。要拿带 `desc`/`builtin` 的完整模式，去 `modes` 数组里按
+ * `mode.id` 找——那是唯一有完整形状的地方。
+ */
+export interface SavedTaskMode {
+  id: string;
+  name: string;
+  steps: TaskModeStep[];
+}
+
+/**
+ * `task_mode.list` 的 `roles` 一条（后端 `summarizer.roles_view()`）。
+ *
+ * 只有公开角色，**不含退役行**：退役角色的中文名在 `summary.roles` 的
+ * `retired_labels` 里单独产，两个载荷的语义不同，别在这里补一个 `display`。
+ */
+export interface TaskModeRole {
+  key: string;
+  name: string;
+  tagline: string;
+  passes: number;
+  prompt_source: JsonValue;
+  prompt_bytes: number;
+  prompt_sha8: string;
+}
+
+/** `task_mode.list` / `select` 的完整载荷。 */
+export interface TaskModeListResult {
+  modes: TaskModeMode[];
+  /** 当前选中的模式 id（`cfg.app.active_task_mode`）。 */
+  active_id: string;
+  /** 模块目录，顺序即后端 `MODULE_ORDER`。 */
+  modules: TaskModeModule[];
+  roles: TaskModeRole[];
+}
+
+/** 待合并片段（`_register_pending` 里的 `segments` 一条）。 */
+export interface PendingMergeSegment {
+  path: string;
+  name: string;
+  project_id: string;
+}
+
+/**
+ * 待确认合并队列的一条。
+ *
+ * `post_steps` **只在 `pending_merges` 载荷里出现**：`task_mode.waiting_merge`
+ * 事件走 `_public_pending()`，那里逐字把 `post_steps` 剔掉了。所以这个键是可选的，
+ * 消费方不得假设事件里一定有它。
+ */
+export interface PendingMergeItem {
+  id: string;
+  title: string;
+  /** `auto` / `quick` / `precise`。 */
+  mode: string;
+  out_dir: string;
+  segments: PendingMergeSegment[];
+  /** 所属流水线；`_register_pending` 在流水线上下文里才写。 */
+  pipeline_id?: string;
+  post_steps?: TaskModeStep[];
+  mode_id: string;
+  collection_title: string;
+  /** `%Y-%m-%dT%H:%M:%S` 本地时间字符串（后端 `time.strftime`，不是 ISO 8601 带时区）。 */
+  created_at: string;
+}
+
+/**
+ * `task_mode.pending_merges` 的载荷。
+ *
+ * `items` 与 `pending` 是**同一批对象的两个名字**（后端 `pending_merges()` 里
+ * `"pending": items`），保留两个键只为兼容既有消费方；新增代码只读 `items`。
+ */
+export interface PendingMergesResult {
+  items: PendingMergeItem[];
+  pending: PendingMergeItem[];
+  count: number;
+}
+
+/**
+ * `job.retry` 命中父任务 `pipeline.run` 时的续跑摘要（后端 `resume_pipeline()`）。
+ *
+ * 子任务重试仍返回 `WbJobSnapshot`，所以 `job.retry` 的结果是这两者的联合。
+ */
+export interface PipelineResumeSummary {
+  pipeline_id: string;
+  /** 被续跑的那条父任务 id。 */
+  resumed_from: string;
+  /** 仍然存活、会继续跑的项目 id。 */
+  projects: string[];
+  /** 项目或源视频已删除、本次只跳过自己那几组的项目 id。 */
+  skipped: string[];
+  /** 产物仍在、被直接继承（不重跑）的步骤。 */
+  inherited: Array<{ project_id: string; module: string }>;
+}
+
 /* --------------------------------------------------------------- RPC table */
 
 /** M0 methods actually implemented by the Python sidecar. */
@@ -553,10 +703,60 @@ export interface WbRpcMethodMap {
     };
     result: JsonObject;
   };
+
+  /* D18 批次 1（#2 新建采集 / #19 下载批次重试）：8 条后端已注册的既有 RPC。
+   * 纯类型增补——不新增通道、不改 sidecar、不改 service.py。 */
+  "task_mode.list": { params: undefined; result: TaskModeListResult };
+  "task_mode.select": { params: { mode_id: string }; result: TaskModeListResult };
+  /** `id` 为空 = 新建；非空 = 覆盖那条自定义模式（内置模式会被后端 `CONFLICT` 拦下）。 */
+  "task_mode.save": {
+    params: { id?: string; name?: string; steps?: TaskModeStep[] | null };
+    result: TaskModeListResult & { mode: SavedTaskMode };
+  };
+  "task_mode.delete": { params: { id: string }; result: TaskModeListResult & { deleted: string } };
+  "task_mode.pending_merges": { params: undefined; result: PendingMergesResult };
+  /**
+   * 用户点「确认合并」。
+   *
+   * 两种入口：`pending_id` 命中队列；或者「合并片段」是模式第一步、前端还没有队列
+   * 记录时直接给 `paths` + `post_steps`。两条路都要求至少两段素材。
+   */
+  "task_mode.confirm_merge": {
+    params: {
+      pending_id?: string;
+      paths?: string[];
+      mode?: string;
+      title?: string;
+      post_steps?: TaskModeStep[] | null;
+      out_dir?: string;
+    };
+    result: { pending_id: string; job: WbJobSnapshot; started: boolean; pipeline_id?: string };
+  };
+  "task_mode.cancel_merge": {
+    params: { pending_id: string };
+    result: PendingMergesResult & { canceled: string };
+  };
+  /**
+   * 只重跑失败项（`service.download_retry_failed`）。
+   *
+   * 失败项从父任务 `result.items` 里捞，已成功的不重下。`backend` 留空 = 跟随原批次；
+   * `"bbdown"` 是手动兜底入口，**不会**因为 yt-dlp 失败就自动切。
+   */
+  "download.retry_failed": {
+    params: { id: string; backend?: string };
+    result: { job: WbJobSnapshot; count: number };
+  };
   "job.list": { params: undefined; result: WbJobSnapshot[] };
   "job.get": { params: { id: string }; result: WbJobSnapshot };
   "job.cancel": { params: { id: string }; result: WbJobSnapshot };
-  "job.retry": { params: { id: string }; result: WbJobSnapshot };
+  /**
+   * D18 批次 1：父任务 `pipeline.run` 走「续跑」、子任务走「重试 + 回挂」。
+   *
+   * 两条路的结果形状不同：子任务返回新的 `WbJobSnapshot`；父任务返回
+   * `PipelineResumeSummary`（`resume_pipeline()` 的返回）。消费方必须按
+   * `pipeline_id` 是否存在来分支，不能当快照读。
+   */
+  "job.retry": { params: { id: string }; result: WbJobSnapshot | PipelineResumeSummary };
   "job.demo.submit": { params: { seconds?: number }; result: WbJobSnapshot };
 
   // ---- 素材库
@@ -1028,6 +1228,42 @@ export interface WbEventMap {
   "media.proxy.status": MediaProxyStatus;
   /** M5 additive（D15 §15.2）：导出队列任何状态变更后的完整队列快照。 */
   "export.queue.updated": ExportQueueItem[];
+
+  /* D18 批次 1（#17 任务中心）：4 条 sidecar 与主进程均已无过滤透传的事件。
+   * 与既有 `job.created` / `job.updated` 并存——`job.updated` 是扁平心跳，
+   * `job.finished` 是终态跃迁（`jobs.py` 的 `emit_now`，不节流）。 */
+  /**
+   * 任务收尾（`JobManager` 的终态跃迁）。
+   *
+   * `job` 是收尾后重新读回来的那一行快照；库已关闭时它可能是空对象
+   * （`jobs.py` 里退出竞态那条），所以消费方必须容忍 `job` 缺键。
+   */
+  "job.finished": {
+    id: string;
+    status: string;
+    stage?: string | null;
+    progress?: number;
+    result?: JsonValue;
+    error?: JsonObject | null;
+    error_code?: string | null;
+    error_message?: string | null;
+    job?: WbJobSnapshot;
+  };
+  /** 流水线单步进度（`PipelineCoordinator._progress`），`index` 从 1 起、`total` 是本项目步数。 */
+  "task_mode.progress": {
+    project_id: string;
+    mode_id: string;
+    module: string;
+    label: string;
+    index: number;
+    total: number;
+    status: string;
+    message: string;
+  };
+  /** 流水线停在「等用户确认合并」：`pending` 已剔掉 `post_steps`（`_public_pending`）。 */
+  "task_mode.waiting_merge": { pending: PendingMergeItem };
+  /** 待合并队列整份快照（新增/确认/取消后各推一次）。 */
+  "task_mode.pending_merges": PendingMergesResult;
 }
 
 export type WbEventName = keyof WbEventMap;

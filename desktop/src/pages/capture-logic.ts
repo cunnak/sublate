@@ -1,0 +1,679 @@
+/**
+ * capture-logic.ts —— 新建采集页的纯逻辑层（Sublate Parity 批次 1 · #2 / #19）。
+ * ---------------------------------------------------------------------------
+ * 后端零改动。这里的每一条判据都在 `video_workbench/web/js/pages/newtask.js` 与
+ * `video_workbench/core/task_modes.py` 里有对应实现，**逐条对齐而不是重新发明**：
+ *
+ *   - `normalizeQuality` ↔ `config.normalize_quality`（`_QUALITY_ALIASES` 表）；
+ *   - `canMoveStep` / `addStep` / `removeStep` ↔ `newtask.js` 的
+ *     `canMoveStep` / `addModule` / `removeStep` 与 `task_modes.validate_steps`；
+ *   - `resolveParamOptions` ↔ `newtask.js:paintModeEditor` 里 `kind==="role"` 那条分支；
+ *   - `segmentLabel` ↔ `newtask.js:applyPending` 的 `seg.title || seg.path`；
+ *   - `evaluateMergePreflight` ↔ `newtask.js:evaluateMergePreflight`。
+ *
+ * 为什么单独一个文件：这些是「拖拽排序会不会把依赖打乱」「预检该不该拦住提交」这类
+ * 判断，混在组件里只能靠点界面验。抽成纯函数后可以对着数据直接断言。
+ *
+ * **本文件不含任何界面文案、不含颜色、不 import React、不发 RPC。** 返回的都是
+ * 语义键（`tone` / `blocked` / `reason`），文案由页面按 i18n 字典渲染。
+ */
+import type {
+  PendingMergeItem,
+  PendingMergeSegment,
+  TaskModeModule,
+  TaskModeModuleParam,
+  TaskModeRole,
+  TaskModeStep,
+} from "../../shared/ipc-contract";
+
+/* ------------------------------------------------------------------ 画质 */
+
+/**
+ * 画质规范值（后端 `config.QUALITY_VALUES` 的同一份集合，顺序即下拉顺序）。
+ *
+ * 顺序有讲究：从高到低，默认值 `1080P` 落在中间——这不是字母序，别重排。
+ */
+export const QUALITY_VALUES = ["4K", "1080P+", "1080P", "720P", "480P"] as const;
+export type QualityValue = (typeof QUALITY_VALUES)[number];
+export const DEFAULT_QUALITY: QualityValue = "1080P";
+
+/**
+ * 后端 `_QUALITY_ALIASES`：历史/小写写法 → 规范值。
+ *
+ * 除了任务书点名的五条，还抄了后端那两条历史别名（`best` / `360p`）——它们是
+ * 老配置文件里真实存在的值，漏掉会让老用户的开机画质被静默改成 1080P。
+ */
+const QUALITY_ALIASES: Readonly<Record<string, QualityValue>> = {
+  "4k": "4K",
+  "1080p+": "1080P+",
+  "1080p": "1080P",
+  "720p": "720P",
+  "480p": "480P",
+  best: "1080P",
+  "360p": "480P",
+};
+
+/**
+ * 任意来源的画质值 → 规范值（大小写不敏感，认不出回落 `1080P`，**不抛**）。
+ *
+ * 先比规范值本身（后端也是这个顺序：`if text in QUALITY_VALUES: return text`），
+ * 这样 `"1080P+"` 这种已经正确的值不会被小写化再查表绕一圈。
+ */
+export function normalizeQuality(raw: unknown): QualityValue {
+  const text = String(raw ?? "").trim();
+  if ((QUALITY_VALUES as readonly string[]).includes(text)) return text as QualityValue;
+  return QUALITY_ALIASES[text.toLowerCase()] ?? DEFAULT_QUALITY;
+}
+
+/* -------------------------------------------------------------- 模块目录 */
+
+/** 把后端 `modules` 数组收敛成 `module id → 模块定义` 的查表。 */
+export function indexModules(modules: readonly TaskModeModule[]): Record<string, TaskModeModule> {
+  const out: Record<string, TaskModeModule> = {};
+  for (const module of modules ?? []) {
+    if (!module || typeof module.module !== "string" || !module.module) continue;
+    out[module.module] = module;
+  }
+  return out;
+}
+
+function requiresOf(index: Record<string, TaskModeModule>, module: string): string[] {
+  const meta = index[module];
+  return Array.isArray(meta?.requires) ? meta.requires : [];
+}
+
+/** `merge.run` 是唯一的手动确认节点，也是插入锚点（后端 `anchor` 同理）。 */
+export const MERGE_MODULE = "merge.run";
+
+/* ------------------------------------------------------------ 步骤排序 */
+
+/**
+ * 能不能把第 `index` 步往 `dir` 方向挪一位（`dir` 只认 -1 / +1）。
+ *
+ * 口径与 `newtask.js:canMoveStep` 逐字一致——**只挡一步相邻交换**：
+ *   - 上移（-1）：正在移动的模块不能依赖被越过的那个模块；
+ *   - 下移（+1）：被越过的模块不能依赖正在移动的模块。
+ *
+ * 越界（挪出列表）直接 false。注意这里**不看更远的依赖**：要挪两步就点两次，
+ * 每一次都按这条判据过——那样才和后端 `validate_steps` 的逐步校验对得上。
+ */
+export function canMoveStep(
+  steps: readonly TaskModeStep[],
+  index: number,
+  dir: number,
+  modules: readonly TaskModeModule[],
+): boolean {
+  if (!Array.isArray(steps) || index < 0 || index >= steps.length) return false;
+  if (dir !== -1 && dir !== 1) return false;
+  const target = index + dir;
+  if (target < 0 || target >= steps.length) return false;
+  const index2 = indexModules(modules);
+  const moving = String(steps[index]?.module ?? "");
+  const other = String(steps[target]?.module ?? "");
+  if (dir < 0) return !requiresOf(index2, moving).includes(other);
+  return !requiresOf(index2, other).includes(moving);
+}
+
+/** 交换第 `index` 与 `index+dir` 两步；不可移动时原样返回**同一个引用**（便于调用方判等）。 */
+export function moveStep(
+  steps: readonly TaskModeStep[],
+  index: number,
+  dir: number,
+  modules: readonly TaskModeModule[],
+): TaskModeStep[] {
+  if (!canMoveStep(steps, index, dir, modules)) return steps as TaskModeStep[];
+  const next = steps.slice();
+  const target = index + dir;
+  const tmp = next[index];
+  next[index] = next[target];
+  next[target] = tmp;
+  return next;
+}
+
+/** 同名模块只留第一次出现的那条；空 module id 直接丢掉（后端也会拒）。 */
+function dedupeSteps(steps: readonly TaskModeStep[]): TaskModeStep[] {
+  const out: TaskModeStep[] = [];
+  const seen = new Set<string>();
+  for (const step of steps) {
+    const id = String(step?.module ?? "");
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    out.push(step);
+  }
+  return out;
+}
+
+/**
+ * 加一个模块：返回新步骤列表与「顺手补齐的前置模块」（供页面提示用）。
+ *
+ * 三条与后端/旧版对齐的规矩：
+ *   1. `merge.run` **必须置顶**（`steps.unshift`）——合并产出的是另一条视频，
+ *      之前的转录/总结对它不算数，所以它前面不能有别的东西；
+ *   2. 其它模块插在**最后一个 `merge.run` 之后**（`anchorIndex`），
+ *      保证合并之前的模块不会出现在新视频的处理链里；
+ *   3. 缺失的前置按**依赖递归顺序**补齐，插在锚点后、目标模块前。
+ *
+ * 已经存在同名模块时原样返回（后端 `ensure_prerequisites` 也是这个语义），
+ * 此时 `auto_added` 为空数组。
+ */
+export function addStep(
+  steps: readonly TaskModeStep[],
+  moduleId: string,
+  modules: readonly TaskModeModule[],
+): { steps: TaskModeStep[]; auto_added: string[] } {
+  const current = Array.isArray(steps) ? steps.slice() : [];
+  const index = indexModules(modules);
+  if (!moduleId || !index[moduleId]) return { steps: current, auto_added: [] };
+  if (current.some((step) => String(step?.module ?? "") === moduleId)) {
+    return { steps: current, auto_added: [] };
+  }
+  if (moduleId === MERGE_MODULE) {
+    // 置顶的同时也去重：脏列表（同模块出现两次）若原样带走，后端 `validate_steps`
+    // 会在保存时以「模块不能重复」拒收。
+    return {
+      steps: [{ module: MERGE_MODULE, params: defaultParamsFor(index, MERGE_MODULE) }, ...dedupeSteps(current)],
+      auto_added: [],
+    };
+  }
+
+  // ① 先去重。后端 `validate_steps` 对同名模块直接拒（「模块「X」不能重复」），
+  //    所以任何输入都先收成「每个模块只留第一次出现的那条」——否则一次规整
+  //    就会把脏列表原样吐回去，用户保存时才被后端打脸。
+  const deduped = dedupeSteps(current);
+
+  // ② 把已存在的 merge.run 规整到首位（本函数 docstring 第 1 条就是「必须置顶」，
+  //    内置模式 `merge_full` 也是这个顺序）。这是与后端 `ensure_prerequisites`
+  //    唯一的有意差别，也是「产出不被后端拒收」的前提：
+  //    后端按「最后一个 merge.run 的下一位」取锚点，却用**整张列表**判依赖是否已存在，
+  //    于是 `[transcribe, merge.run]` 上加 `summary.run` 会得到
+  //    `[transcribe, merge.run, summary.run]` —— 合并前那次 transcribe 对新视频
+  //    不算数（`validate_steps` 在 merge.run 处把 done 重置成 `{"merge.run"}`），
+  //    当场拒收。规整后锚点恒为 1，`present` 只数合并之后那一段。
+  const mergeAt = deduped.findIndex((step) => String(step?.module ?? "") === MERGE_MODULE);
+  const normalized =
+    mergeAt > 0
+      ? [deduped[mergeAt], ...deduped.filter((_, at) => at !== mergeAt)]
+      : deduped;
+  const anchor = mergeAt >= 0 ? 1 : 0;
+
+  // ③ 锚点之后已有的模块才算「已在」：合并前那条时间轴上的转录/总结对新视频无效。
+  const present = new Set(
+    normalized.slice(anchor).map((step) => String(step?.module ?? "")),
+  );
+  const ordered: string[] = [];
+  const walk = (id: string): void => {
+    for (const dep of requiresOf(index, id)) {
+      walk(dep);
+      if (!present.has(dep) && !ordered.includes(dep)) ordered.push(dep);
+    }
+  };
+  walk(moduleId);
+
+  // 插入点不能只是 anchor：已经存在的依赖可能排在 anchor 之后。
+  // 例：`[transcribe]` 里加 `publish.note`，缺的只有 `summary.run`，但
+  // `summary.run` 依赖的 `transcribe` 在 index 0 —— 插在 anchor(0) 就会得到
+  // `[summary.run, transcribe, ...]`，后端 `validate_steps` 当场拒保存。
+  // 所以取「anchor」与「所有现存依赖闭包的最后一位 + 1」的较大值。
+  const closure = new Set<string>();
+  const collect = (id: string): void => {
+    for (const dep of requiresOf(index, id)) {
+      if (closure.has(dep)) continue;
+      closure.add(dep);
+      collect(dep);
+    }
+  };
+  collect(moduleId);
+  for (const dep of ordered) collect(dep);
+  let insertAt = anchor;
+  normalized.forEach((step, at) => {
+    if (closure.has(String(step?.module ?? "")) && at + 1 > insertAt) insertAt = at + 1;
+  });
+
+  const next = normalized.slice();
+  for (const dep of ordered) {
+    next.splice(insertAt, 0, { module: dep, params: defaultParamsFor(index, dep) });
+    insertAt += 1;
+  }
+  next.push({ module: moduleId, params: defaultParamsFor(index, moduleId) });
+  return { steps: next, auto_added: ordered };
+}
+
+/** 模块的默认参数（后端 `default_params()`：只保留带 `default` 的键）。 */
+export function defaultParamsFor(
+  index: Record<string, TaskModeModule>,
+  moduleId: string,
+): Record<string, TaskModeStep["params"][string]> {
+  const spec = index[moduleId];
+  const out: Record<string, TaskModeStep["params"][string]> = {};
+  const defaults = spec?.default_params;
+  if (defaults && typeof defaults === "object") {
+    for (const key of Object.keys(defaults)) out[key] = defaults[key];
+  }
+  return out;
+}
+
+/**
+ * 删一步，并**级联删掉依赖它的下游步骤**（`newtask.js:removeStep` 的 while 收敛）。
+ *
+ * 为什么必须级联：留着「总结」却没有「转录」，后端 `validate_steps` 会直接拒保存，
+ * 用户只看到一句「需要先执行语音转录」，却不知道是自己刚删的那一步。
+ * 级联删掉虽然多删了几个，但结果一定是个合法模式。
+ *
+ * 返回 `removed` 是按删除顺序排列的模块 id（第一个就是用户点的那一步），
+ * 页面据此提示「已同步移除下游模块」。
+ */
+export function removeStep(
+  steps: readonly TaskModeStep[],
+  index: number,
+  modules: readonly TaskModeModule[],
+): { steps: TaskModeStep[]; removed: string[] } {
+  const current = Array.isArray(steps) ? steps.slice() : [];
+  const removedStep = current[index];
+  if (!removedStep) return { steps: current, removed: [] };
+  const index2 = indexModules(modules);
+  const gone: string[] = [String(removedStep.module ?? "")];
+  let keep = current.filter((_, at) => at !== index);
+  let changed = true;
+  while (changed) {
+    changed = false;
+    keep = keep.filter((step) => {
+      const missing = requiresOf(index2, String(step?.module ?? "")).filter((dep) => gone.includes(dep));
+      if (!missing.length) return true;
+      gone.push(String(step.module));
+      changed = true;
+      return false;
+    });
+  }
+  return { steps: keep, removed: gone };
+}
+
+/* ------------------------------------------------------------ 参数选项 */
+
+/**
+ * 一个下拉项。
+ *
+ * `value === ""` 表示「跟随设置」——这是后端的语义（空串 = 走全局配置），
+ * 不是前端的占位技巧。
+ *
+ * 标签有两个来源，**这个纯逻辑层不写界面文案**：
+ *   - `label`：后端 `MODULE_SPECS` / `roles_view()` 给的字面标签（已经是要显示的中文）；
+ *   - `labelKey`：后端没给标签时（角色首项、三态兜底）填的 i18n 词条 key，
+ *     由页面用 `t(labelKey)` 渲染。两者恰有一个非空。
+ */
+export interface ParamOption {
+  value: string;
+  label: string;
+  labelKey?: string;
+}
+
+/** 「无词级时间戳时」的三态取值（后端 `subtitle.split` 的 `allow_no_words`）。 */
+export const ALLOW_NO_WORDS_VALUES = ["", "skip", "estimate"] as const;
+
+/** 角色下拉的「跟随设置默认」项：后端模块目录里没有它，前端也不该写死中文。 */
+const ROLE_FOLLOW_OPTION: ParamOption = { value: "", label: "", labelKey: "capture.role.follow" };
+
+/** 三态兜底时每档对应的 i18n 词条 key（后端已给选项时不会用到）。 */
+const ALLOW_NO_WORDS_KEYS: Readonly<Record<string, string>> = {
+  "": "capture.allowNoWords.follow",
+  skip: "capture.allowNoWords.skip",
+  estimate: "capture.allowNoWords.estimate",
+};
+
+/**
+ * 本模块要求 i18n 字典提供、但**后端载荷里没有**的词条 key。
+ *
+ * 为什么把它导出来：纯逻辑层不许写界面文案，可这四档标签确实没有后端来源
+ * （后端 `MODULE_SPECS` 只给 `kind:"role"` 不给选项；三态兜底是给老后端的）。
+ * 把它做成导出常量，界面侧 `import` 后照着补齐字典，就不会出现「谁记得住有
+ * 哪几个 key」的漂移。缺词条时 `t()` 会返回 undefined，那是显式红，不是静默空串。
+ */
+export const CAPTURE_LOGIC_I18N_KEYS = [
+  "capture.role.follow",
+  "capture.allowNoWords.follow",
+  "capture.allowNoWords.skip",
+  "capture.allowNoWords.estimate",
+] as const;
+
+/**
+ * 某模块某参数的候选项。
+ *
+ * - `kind === "role"`：用 `task_mode.list` 的 `roles` 现填，**首项是「跟随设置」**（`""`）。
+ *   后端模块目录只给 `kind:"role"` 不给 `options`，照 `options` 渲染会得到一个空下拉；
+ * - 其余（`kind === "select"`）：原样用后端的 `options`，不重排、不改写；
+ * - `subtitle.split` 的 `allow_no_words` 额外兜一层三态：后端已有选项时按后端走
+ *   （旧版 `newtask.js` 还会把标签改写成更短的说法，新版直接吃后端的），
+ *   没有时补 `'' / skip / estimate` 三档词条 key。
+ *
+ * 认不出的参数返回空数组（页面据此不渲染下拉，而不是渲染一个假的）。
+ */
+export function resolveParamOptions(
+  module: string,
+  paramKey: string,
+  spec: TaskModeModuleParam | undefined,
+  roles: readonly TaskModeRole[],
+): ParamOption[] {
+  if (!spec) return [];
+  if (spec.kind === "role") {
+    const options: ParamOption[] = [{ ...ROLE_FOLLOW_OPTION }];
+    for (const role of roles ?? []) {
+      const key = String(role?.key ?? "");
+      if (!key) continue;
+      options.push({ value: key, label: String(role?.name ?? "") || key });
+    }
+    return options;
+  }
+  const fromSpec: ParamOption[] = (spec.options ?? []).map((option) => ({
+    value: String(option?.value ?? ""),
+    label: String(option?.label ?? "") || String(option?.value ?? ""),
+  }));
+  if (fromSpec.length) return fromSpec;
+  if (module === "subtitle.split" && paramKey === "allow_no_words") {
+    return ALLOW_NO_WORDS_VALUES.map((value) => ({
+      value,
+      label: "",
+      labelKey: ALLOW_NO_WORDS_KEYS[value],
+    }));
+  }
+  return [];
+}
+
+/**
+ * 一个步骤参数的当前值（`newtask.js:stepParam` 的等价物）。
+ *
+ * 取不到时回落参数的 `default`，再回落空串——**不是 `undefined`**，
+ * 因为受控 `<select>` 的 value 不能是 undefined。
+ */
+export function stepParamValue(
+  step: TaskModeStep | undefined,
+  paramKey: string,
+  spec: TaskModeModuleParam | undefined,
+): string {
+  const raw = step?.params ? step.params[paramKey] : undefined;
+  if (raw !== undefined && raw !== null) return String(raw);
+  const fallback = spec?.default;
+  if (fallback !== undefined && fallback !== null) return String(fallback);
+  return "";
+}
+
+/* ------------------------------------------------------------ 待合并片段 */
+
+/** 待合并片段的展示形状（页面只关心这三样）。 */
+export interface MergeSegmentView {
+  path: string;
+  label: string;
+  projectId: string;
+}
+
+/**
+ * 片段的显示名：`name || title || path` 三键兜底。
+ *
+ * 为什么要三个键：后端 `_register_pending` 写的是 `name`，而历史待合并记录
+ * 与手工拼的队列项里有 `title`，事件通道里的 `_public_pending` 又原样透传。
+ * 只认一个键时，另外两种来源的片段会显示成空标题（列表里一片空白）。
+ */
+export function segmentLabel(seg: PendingMergeSegment | Record<string, unknown> | null | undefined): string {
+  if (!seg || typeof seg !== "object") return "";
+  const record = seg as Record<string, unknown>;
+  for (const key of ["name", "title", "path"]) {
+    const value = record[key];
+    if (typeof value === "string" && value.trim()) return value;
+  }
+  return "";
+}
+
+/** 待合并队列一条 → 页面用的片段视图（丢掉空路径；后端也只认有 path 的）。 */
+export function toMergeSegments(pending: PendingMergeItem | null | undefined): MergeSegmentView[] {
+  const rows = Array.isArray(pending?.segments) ? pending.segments : [];
+  const out: MergeSegmentView[] = [];
+  for (const seg of rows) {
+    const path = String(seg?.path ?? "").trim();
+    if (!path) continue;
+    out.push({ path, label: segmentLabel(seg), projectId: String(seg?.project_id ?? "") });
+  }
+  return out;
+}
+
+/* -------------------------------------------------------------- 预检判定 */
+
+/** `merge.preflight` 返回的一条差异（`merger.differences`）。 */
+export interface PreflightDifference {
+  field: string;
+  label: string;
+  values: Array<{ name: string; value: string }>;
+}
+
+/** `merger.estimate(result, mode)` 的返回。 */
+export interface PreflightEstimate {
+  mode: string;
+  size_bytes: number;
+  size_text: string;
+  seconds: number;
+  seconds_text: string;
+}
+
+/**
+ * `merge.preflight` 的载荷子集（`service.merge_preflight` 的返回）。
+ *
+ * 全部字段可选：预检失败、载荷来自事件、或后端是老版本时都可能缺键，
+ * 判定函数必须能在缺键下给出结论而不是崩。
+ */
+export interface MergePreflightPayload {
+  items?: Array<Record<string, unknown>>;
+  count?: number;
+  missing?: Array<{ path: string; name: string }>;
+  broken?: Array<{ path: string; name: string; error?: string }>;
+  total_ms?: number;
+  total_text?: string;
+  total_bytes?: number;
+  total_bytes_text?: string;
+  consistent?: boolean;
+  can_quick?: boolean;
+  differences?: PreflightDifference[];
+  target?: Record<string, unknown>;
+  warnings?: string[];
+  estimate?: { quick?: PreflightEstimate; precise?: PreflightEstimate };
+  output?: { dir?: string; name?: string };
+}
+
+/** 预检结论的语义类型（**不是文案**，页面按它查字典）。 */
+export type MergePreflightTone = "pending" | "ok" | "warn";
+
+/**
+ * 预检该不该拦住「确认合并」。
+ *
+ * 逐条对齐 `newtask.js:evaluateMergePreflight`：
+ *   - 片段不足两段 → 阻断（后端 `confirm_merge` 同样抛 `VALIDATION`）；
+ *   - 有缺失/读不出视频流 → 阻断，**且对所有模式都阻断**（`block_reason` 里
+ *     missing/broken 在 quick/precise 两支之前就返回）；
+ *   - `quick` 模式下规格不一致 → 阻断（后端 `merge.start` 会直接 `CONFLICT`）；
+ *   - `auto` / `precise` → 放行（auto 会自己降级到精确重编码）。
+ *
+ * 正在检测（`busy`）与检测报错**不阻断**：那是「还不知道」，不是「不行」——
+ * 拦在这里等于让用户在等待期间点不动按钮，而报错时又没有任何可做的事。
+ */
+export interface MergePreflightVerdict {
+  blocked: boolean;
+  tone: MergePreflightTone;
+  /** 阻断原因的语义码；`""` 表示不阻断。 */
+  reason: "" | "tooFew" | "badFiles" | "quickMismatch";
+  /** 缺失 + 读不出的总条数（`badFiles` 时的数字来源）。 */
+  badCount: number;
+  /** 差异字段的中文标签列表（来自后端 `differences[].label`，不是前端拼的）。 */
+  differenceLabels: string[];
+  /** 实际会用的模式：`auto` 按 `can_quick` 解析成 `quick` / `precise`。 */
+  resolvedMode: "quick" | "precise";
+  /** 该模式下的体积/耗时估算；拿不到就是 `null`。 */
+  estimate: PreflightEstimate | null;
+}
+
+/**
+ * 按当前模式判预检结论。
+ *
+ * `mode` 三值：`auto` / `quick` / `precise`（认不出的值按 `auto` 处理——后端
+ * `merge_start` 也接受这三种，别的值它自己会抛）。
+ *
+ * `segmentCount` 显式传入而不是从 payload 推：用户刚拖进来的路径还没进预检时，
+ * payload 可能整份是 `null`，而「两段以下」这条必须当场生效。
+ */
+export function evaluateMergePreflight(
+  payload: MergePreflightPayload | null | undefined,
+  options: { mode?: string; segmentCount?: number; busy?: boolean; error?: string } = {},
+): MergePreflightVerdict {
+  const segmentCount = Number.isFinite(options.segmentCount) ? Number(options.segmentCount) : 0;
+  const rawMode = String(options.mode ?? "auto");
+  const mode = rawMode === "quick" || rawMode === "precise" ? rawMode : "auto";
+  const empty: MergePreflightVerdict = {
+    blocked: true,
+    tone: "pending",
+    reason: "tooFew",
+    badCount: 0,
+    differenceLabels: [],
+    resolvedMode: "precise",
+    estimate: null,
+  };
+  if (segmentCount < 2) return empty;
+
+  const pf = payload && typeof payload === "object" ? payload : null;
+  if (options.busy === true) {
+    // 检测中：手上那份结果可能已经过期，先把 tone 压回 pending，但仍不阻断。
+    return {
+      blocked: false,
+      tone: "pending",
+      reason: "",
+      badCount: 0,
+      differenceLabels: [],
+      resolvedMode: mode === "quick" ? "quick" : "precise",
+      estimate: null,
+    };
+  }
+  if (!pf) {
+    // 没有预检结果（还没请求 / 请求失败）：不阻断，但也没有估算。
+    return {
+      blocked: false,
+      tone: options.error ? "warn" : "pending",
+      reason: "",
+      badCount: 0,
+      differenceLabels: [],
+      resolvedMode: mode === "quick" ? "quick" : "precise",
+      estimate: null,
+    };
+  }
+
+  const missing = Array.isArray(pf.missing) ? pf.missing.length : 0;
+  const broken = Array.isArray(pf.broken) ? pf.broken.length : 0;
+  const badCount = missing + broken;
+  const differences = Array.isArray(pf.differences) ? pf.differences : [];
+  const differenceLabels = differences.map((row) => String(row?.label ?? "")).filter(Boolean);
+  const canQuick = pf.can_quick === true;
+  const resolvedMode: "quick" | "precise" = mode === "auto" ? (canQuick ? "quick" : "precise") : mode;
+  const estimate = pf.estimate?.[resolvedMode] ?? null;
+
+  if (badCount > 0) {
+    return { blocked: true, tone: "warn", reason: "badFiles", badCount, differenceLabels, resolvedMode, estimate };
+  }
+  if (mode === "quick" && !canQuick) {
+    return {
+      blocked: true,
+      tone: "warn",
+      reason: "quickMismatch",
+      badCount: 0,
+      differenceLabels,
+      resolvedMode,
+      estimate,
+    };
+  }
+  return {
+    blocked: false,
+    tone: differences.length ? "warn" : "ok",
+    reason: "",
+    badCount: 0,
+    differenceLabels,
+    resolvedMode,
+    estimate,
+  };
+}
+
+/* ------------------------------------------- 跨阶段「去确认合并」聚焦兜底 */
+
+/**
+ * 待合并聚焦 slot（模块级，**无 window、无 React 依赖**）。
+ *
+ * 为什么需要它：任务中心的「去确认合并」要先关抽屉、再切到采集阶段，而
+ * `CapturePage` 是切过去之后才挂载的。路由参数在这一跳上会漏——抽屉关闭与阶段
+ * 切换是两次独立的状态变更，谁先谁后取决于 React 的批处理时机。
+ *
+ * 做法：任务中心把 pending id 塞进这个 slot，采集页挂载时**读一次即清空**。
+ * 只读一次是刻意的——否则用户之后每次切回采集页都会重新聚焦到那条旧记录。
+ */
+let pendingFocusMergeId = "";
+
+/** 记下要聚焦的待合并项 id（空串等于清空）。 */
+export function setPendingFocusMergeId(id: string): void {
+  pendingFocusMergeId = String(id ?? "");
+}
+
+/**
+ * 取走待聚焦的 pending id，**读一次即清空**。
+ *
+ * 返回 `""` 表示没有待聚焦项。清空与读取在同一步完成，两次调用不会拿到同一个 id。
+ */
+export function consumePendingFocusMergeId(): string {
+  const value = pendingFocusMergeId;
+  pendingFocusMergeId = "";
+  return value;
+}
+
+/**
+ * 从整份待合并队列里挑出要聚焦的那一条。
+ *
+ * 优先命中 `focusId`；没命中（记录已被确认/取消）就退到队列第一条——那正是
+ * `newtask.js:applyPending` 的行为，用户点「去确认合并」时最可能想处理的就是它。
+ * 空队列返回 `null`。
+ */
+export function pickPendingMerge(
+  items: readonly PendingMergeItem[],
+  focusId: string,
+): PendingMergeItem | null {
+  const rows = Array.isArray(items) ? items : [];
+  if (!rows.length) return null;
+  const wanted = String(focusId ?? "");
+  if (wanted) {
+    const hit = rows.find((item) => String(item?.id ?? "") === wanted);
+    if (hit) return hit;
+  }
+  return rows[0] ?? null;
+}
+
+/* ------------------------------------------------------- 下载批次重试 */
+
+/**
+ * 一批下载里还没成功的条目（`batch_worker.failed_items` 的同口径）。
+ *
+ * `status !== "succeeded"` 就算失败——后端就是这么判的（`row.get("status") != "succeeded"`）。
+ * 返回条数供页面决定按钮文案与是否可用；**不在这里决定要不要换后端**：
+ * `backend="bbdown"` 是用户手动点出来的兜底，不是自动降级。
+ */
+export function failedItemsOf(result: unknown): Array<{ bvid: string; title: string; page: number }> {
+  const record = result && typeof result === "object" && !Array.isArray(result) ? (result as Record<string, unknown>) : {};
+  const rows = Array.isArray(record.items) ? record.items : [];
+  const out: Array<{ bvid: string; title: string; page: number }> = [];
+  for (const row of rows) {
+    if (!row || typeof row !== "object") continue;
+    const item = row as Record<string, unknown>;
+    if (String(item.status ?? "") === "succeeded") continue;
+    out.push({
+      bvid: String(item.bvid ?? ""),
+      title: String(item.title ?? ""),
+      page: Number(item.page ?? 1) || 1,
+    });
+  }
+  return out;
+}
+
+/** `download.backends` 载荷里某个后端是否可用（页面据此决定是否给 BBDown 重试按钮）。 */
+export function backendReady(backends: unknown, name: string): boolean {
+  const record = backends && typeof backends === "object" ? (backends as Record<string, unknown>) : {};
+  const entry = record[name];
+  if (!entry || typeof entry !== "object") return false;
+  return (entry as Record<string, unknown>).found === true;
+}

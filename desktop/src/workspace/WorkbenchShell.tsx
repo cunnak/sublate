@@ -32,6 +32,7 @@ import { StageWorkspace, type SummaryMode, type SummaryProjectView } from "./Sta
 import { STAGES, STAGE_KEYS, readStageFromHash, readStageRoute } from "./stages";
 import { registerStagePanelHandlers } from "./WorkspaceDock";
 import { archiveLibraryItem } from "../panels/library-menu";
+import { setPendingFocusMergeId } from "../pages/capture-logic";
 import { callRawRpc } from "../system/rpc";
 import {
   DEFAULT_FLOAT_BOUNDS,
@@ -250,6 +251,29 @@ function WorkbenchShellChrome(): ReactNode {
     };
     window.addEventListener("hashchange", onHash);
     return () => window.removeEventListener("hashchange", onHash);
+  }, []);
+
+  /**
+   * 「去确认合并」最小桥接（Sublate Parity 批次 1 · #17 / D 条）。
+   *
+   * 任务中心派 `wb:capture-focus-pending` 时，采集页可能还没挂载。这里做两件事：
+   *   ① 把 `event.detail.pendingId` 写进模块级 slot —— 采集页挂载时
+   *      `consumePendingFocusMergeId()` 才有东西可读；
+   *   ② 把阶段切到 `capture`，让采集页真的挂载起来。
+   *
+   * **只写 slot + 切阶段**：滚动、高亮、认领待合并项都由采集页自己处理，这里不重复。
+   * 以前只做了 ② 而漏了 ①：任务中心自己写 slot 时看不出问题，但任何**跨阶段**的
+   * 外部派发（真窗 E2E 就是这样派的）挂载后读到空串，`data-focus-pending` 与高亮
+   * 一个都不亮——D5 实测 `focusAttr: null` 就是这个洞。
+   */
+  useEffect(() => {
+    const onFocusPending = (event: Event): void => {
+      const pendingId = String((event as CustomEvent<{ pendingId?: string }>).detail?.pendingId ?? "");
+      if (pendingId) setPendingFocusMergeId(pendingId);
+      changeStageRef.current("capture");
+    };
+    window.addEventListener("wb:capture-focus-pending", onFocusPending as EventListener);
+    return () => window.removeEventListener("wb:capture-focus-pending", onFocusPending as EventListener);
   }, []);
 
   const applyPreset = useCallback((preset: WorkspaceLayoutPreset): void => {

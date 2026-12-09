@@ -1,0 +1,153 @@
+/**
+ * RecentDownloadsSection.tsx —— 最近下载批次与失败项重试（Sublate Parity 批次 1 · #19）。
+ * ---------------------------------------------------------------------------
+ * 真源是 `video_workbench/web/js/pages/newtask.js` 的 `recentCard` / `paintRecent`：
+ * 取 `job.list` 里 `type === "download.batch"` 的最近 4 条，统计每批的失败项，
+ * 给「重试失败项（N）」与（装了 BBDown 时的）「用 BBDown 重试」两个出口。
+ *
+ * 失败项口径走 `capture-logic.failedItemsOf`（`status !== "succeeded"` 即失败，
+ * 与后端 `failed_items()` 同一把尺）；BBDown 是否可用走 `backendReady`。
+ * **换后端是用户手动点的兜底，页面不会因为 yt-dlp 失败就自动切。**
+ */
+import { type ReactNode } from "react";
+import { RefreshCw, RotateCcw, Wrench } from "lucide-react";
+
+import type { DownloadBackendsResult, WbJobSnapshot } from "../../../shared/ipc-contract";
+import { Icon } from "../../components/ui/Icon";
+import { LoadingLine, PageSection } from "../business-shared";
+import { t, type I18nKey } from "../../i18n";
+import { backendReady, failedItemsOf } from "../capture-logic";
+
+/** 批次状态 → 徽章词条与色调（后端枚举是英文，界面不许直接显示）。 */
+const STATUS_MAP: Readonly<Record<string, { key: I18nKey; tone: "ok" | "warn" | "danger" | "muted" }>> = {
+  queued: { key: "capture.recent.status.queued", tone: "muted" },
+  running: { key: "capture.recent.status.running", tone: "warn" },
+  succeeded: { key: "capture.recent.status.succeeded", tone: "ok" },
+  failed: { key: "capture.recent.status.failed", tone: "danger" },
+  canceled: { key: "capture.recent.status.canceled", tone: "muted" },
+};
+
+/**
+ * `result` 可能是对象，也可能是老任务留下的 JSON 串——不解析的话失败项恒为 0，
+ * 用户会看到「批次完整结束」而实际上有一批失败。
+ */
+function resultOf(job: WbJobSnapshot): unknown {
+  const raw = (job as { result?: unknown }).result;
+  if (typeof raw === "string") {
+    try {
+      return JSON.parse(raw);
+    } catch {
+      return null;
+    }
+  }
+  return raw;
+}
+
+export interface RecentDownloadsSectionProps {
+  rows: WbJobSnapshot[];
+  backends: DownloadBackendsResult | null;
+  loading: boolean;
+  /** 正在重试的批次 id（按钮置灰用）。 */
+  busyId: string;
+  onRetry: (jobId: string, backend: string) => void;
+  onRefresh: () => void;
+}
+
+export function RecentDownloadsSection({
+  rows,
+  backends,
+  loading,
+  busyId,
+  onRetry,
+  onRefresh,
+}: RecentDownloadsSectionProps): ReactNode {
+  const bbdownReady = backendReady(backends, "bbdown");
+  const anyFailed = rows.some((job) => failedItemsOf(resultOf(job)).length > 0);
+
+  return (
+    <PageSection
+      title={t("capture.recent.title")}
+      hint={t("capture.recent.hint")}
+      testId="capture-recent-section"
+      actions={
+        <button
+          type="button"
+          className="wb-button wb-button--ghost"
+          data-testid="capture-recent-refresh"
+          onClick={onRefresh}
+        >
+          <Icon icon={RefreshCw} size={14} />
+          <span>{t("capture.recent.refresh")}</span>
+        </button>
+      }
+    >
+      {loading && rows.length === 0 ? <LoadingLine label={t("capture.recent.loading")} /> : null}
+      {!loading && rows.length === 0 ? (
+        <div className="wb-page__empty-inline" data-testid="capture-recent-empty">
+          {t("capture.recent.empty")}
+        </div>
+      ) : null}
+
+      {rows.map((job) => {
+        const failed = failedItemsOf(resultOf(job));
+        const status = String(job.status ?? "");
+        const badge = STATUS_MAP[status] ?? { key: "capture.recent.status.unknown" as I18nKey, tone: "muted" as const };
+        const batchTitle = String(job.target_title ?? "").trim() || String(job.id ?? "");
+        const busy = busyId === String(job.id ?? "");
+        const titles = failed
+          .slice(0, 2)
+          .map((row) => row.title || row.bvid)
+          .join(t("common.enumSep"));
+        return (
+          <div key={job.id} className="wb-capture-recent__row" data-testid={"capture-recent-row-" + job.id}>
+            <div className="wb-capture-recent__text">
+              <span className="wb-capture-recent__id" title={batchTitle + " (" + job.id + ")"}>
+                {batchTitle}
+              </span>
+              <span className="wb-status-pill" data-tone={badge.tone}>
+                {t(badge.key)}
+              </span>
+              <span className="wb-capture-recent__note wb-muted">
+                {failed.length
+                  ? t("capture.recent.failed", { count: failed.length, titles })
+                  : t("capture.recent.complete")}
+              </span>
+            </div>
+            <div className="wb-capture-recent__actions">
+              {failed.length ? (
+                <button
+                  type="button"
+                  className="wb-button wb-button--ghost"
+                  data-testid={"capture-recent-retry-" + job.id}
+                  disabled={busy}
+                  onClick={() => onRetry(job.id, "")}
+                >
+                  <Icon icon={RotateCcw} size={14} />
+                  <span>{t("capture.recent.retry", { count: failed.length })}</span>
+                </button>
+              ) : null}
+              {failed.length && bbdownReady ? (
+                <button
+                  type="button"
+                  className="wb-button wb-button--secondary"
+                  data-testid={"capture-recent-bbdown-" + job.id}
+                  disabled={busy}
+                  onClick={() => onRetry(job.id, "bbdown")}
+                >
+                  <Icon icon={Wrench} size={14} />
+                  <span>{t("capture.recent.retryBbdown")}</span>
+                </button>
+              ) : null}
+            </div>
+          </div>
+        );
+      })}
+
+      {anyFailed && !bbdownReady ? (
+        <div className="wb-page__notice" data-testid="capture-recent-no-bbdown">
+          {t("capture.recent.noBbdown")}
+        </div>
+      ) : null}
+    </PageSection>
+  );
+}

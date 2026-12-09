@@ -52,3 +52,32 @@
 - **批次 4（字幕样式 + 设置页全量）**：#10 字幕样式管理与双模式预览（设置页 Tab + 字幕台项目覆写入口）+ #11 设置页 6 组配置全量补齐（术语表、字幕并发与缓存、ASR CUDA/设备/VAD、LLM 高级与任务分派、下载后端、诊断日志与可编辑项）。
 - **批次 5（总结台 + 发布全量）**：#12 总结台吞错修复 + 5 小节结构化渲染 + 合集总览历史与 `role/model` + 差异说明 + 切页重接 + #13 发布面板 4 操作与防 Delta JSON 回显。
 - **批次 6（切片台全量 + 占位清零 + 打包发布）**：#15 切片批量导出/历史/NLE 打开目录与微调 + #16 竖屏主体追踪/BGM/封面/文案 + #20 接实 3 个 `placeholder` 面板 + 全量离线回归/真窗验收/打包发布。
+
+---
+
+## 批次 1 施工冻结：纯类型 IPC 契约增量（同步记入 `decisions-desktop-pro-redesign.md` D18）
+
+> 日期：2026-12-09。适用范围：批次 1（#2 新建采集、#19 默认画质与下载批次重试、#17 任务中心）。
+> **零后端改动、零新增 RPC 方法、零修改 `desktop/electron/**`**：以下全部为后端 `video_workbench/app/service.py` 与 `events.py`/`task_modes.py` 已真实注册/发射的通道，仅补齐 `desktop/shared/ipc-contract.ts` 的 TypeScript 类型层。
+
+1. **`WbRpcMethodMap` 纯类型增补（8 条，后端均已注册）**：
+   - `task_mode.list`: `params: undefined`, `result: TaskModeListResult`（`modes`, `active_id`, `modules`, `roles`）
+   - `task_mode.select`: `params: { mode_id: string }`, `result: TaskModeListResult`
+   - `task_mode.save`: `params: { id?: string; name?: string; steps?: TaskModeStep[] | null }`, `result: TaskModeListResult & { mode: { id: string; name: string; steps: TaskModeStep[] } }`
+   - `task_mode.delete`: `params: { id: string }`, `result: TaskModeListResult & { deleted: string }`
+   - `task_mode.pending_merges`: `params: undefined`, `result: PendingMergesResult`（`items`, `pending`, `count`）
+   - `task_mode.confirm_merge`: `params: { pending_id?: string; paths?: string[]; mode?: string; title?: string; post_steps?: TaskModeStep[] | null; out_dir?: string }`, `result: { pending_id: string; job: WbJobSnapshot; started: boolean; pipeline_id?: string }`
+   - `task_mode.cancel_merge`: `params: { pending_id: string }`, `result: PendingMergesResult & { canceled: string }`
+   - `download.retry_failed`: `params: { id: string; backend?: string }`, `result: { job: WbJobSnapshot; count: number }`
+   - 修正 `job.retry` 返回类型兼容：`WbJobSnapshot | { pipeline_id: string; resumed_from: string; projects: string[]; skipped: string[]; inherited: Array<{ project_id: string; module: string }> }`（父任务 `pipeline.run` 续跑返回摘要对象，子任务返回 `WbJobSnapshot`）。
+2. **`WbEventMap` 纯类型增补（4 条，sidecar 与 Electron 主进程均已无过滤透传）**：
+   - `job.finished`: `{ id: string; status: string; stage?: string | null; progress?: number; result?: JsonValue; error?: JsonObject | null; error_code?: string | null; error_message?: string | null; job?: WbJobSnapshot }`
+   - `task_mode.progress`: `{ project_id: string; mode_id: string; module: string; label: string; index: number; total: number; status: string; message: string }`
+   - `task_mode.waiting_merge`: `{ pending: PendingMergeItem }`
+   - `task_mode.pending_merges`: `PendingMergesResult`
+3. **批次 1 RPC 消费清零锁名单（验收必须全部 > 0 调用且有端到端业务闭环断言）**：
+   - `task_mode.list`, `task_mode.select`, `task_mode.save`, `task_mode.delete`, `task_mode.pending_merges`, `task_mode.confirm_merge`, `task_mode.cancel_merge`
+   - `merge.preflight`（采集页待合并区实时预检）
+   - `download.backends`, `download.retry_failed`, `app.settings.get`（采集页同步 `download.quality` 默认画质）
+   - `download.start`（透传 `mode_id`, `steps`, `out_dir`）, `import.local`（透传 `mode_id`, `steps`, `out_dir`）
+   - `job.list`, `job.cancel`, `job.retry`, `job.demo.submit`（真实 RPC，不再本地伪造 demo 对象）

@@ -657,3 +657,12 @@ export interface ExportQueueItem {
 
 1. **Shell 通知补全**：`desktop/electron/platform/window-icon.ts` 新增 `buildShellIconNotifyScript()`，在更新 `.lnk` 后通过隐藏 PowerShell 调用 Win32 `shell32.dll::SHChangeNotify` 依次发送 `SHCNE_UPDATEITEM`（所有更新的 `.lnk` 与新 `.ico`）与 `SHCNE_UPDATEDIR`（对应父目录，采用 `SHCNF_PATHW | SHCNF_FLUSH = 0x1005` 同步冲刷 Explorer 缓存）及 `SHCNE_ASSOCCHANGED`（`SHCNF_FLUSHNOWAIT = 0x2000`），保留 `ie4uinit.exe -show` 作辅助。
 2. **启动更新、可见性与连续切色兜底**：`candidateShortcutPaths()` 扩展覆盖 `%PUBLIC%\Desktop\Sublate.lnk` 与 `%ProgramData%\Microsoft\Windows\Start Menu\Programs\Sublate.lnk` 并按规范路径去重；`updateMatchingShortcuts()` 返回实际更新的 `.lnk` 列表，只要列表非空（即使在 `isFirstSync` 首帧）也触发 `bounceTaskbarButton`，并在 `setSkipTaskbar(false)` 还原后再次调用 `win.setIcon(icoPath)`；若窗口尚未 `show()` 则挂一次 `win.once("show")` 延后重建；新增 `commitGeneration` 代际守卫，防止快速「切底色 → 切强调色」时先发 Shell 通知晚归误删最新 `.ico` 或错乱还原任务栏。
+
+---
+
+## D18｜Sublate Parity 批次 1 纯类型 IPC 契约增量（2026-12-09）
+
+> 触发：`desktop/shared/ipc-contract.ts` 要求 additive 增量须先在本文档留痕；上游决策真源见 `docs/decisions-sublate-parity.md`（#2 / #17 / #19）。
+
+1. **只增 TS 类型，不动后端与传输层**：补齐后端已注册的 8 条既有 RPC（`task_mode.list/select/save/delete/pending_merges/confirm_merge/cancel_merge`、`download.retry_failed`），兼容扩展 `job.retry` 的 `pipeline.run` 续跑返回类型；补齐 sidecar/主进程已透传的 4 条 `WbEventMap` 事件类型（`job.finished`、`task_mode.progress`、`task_mode.waiting_merge`、`task_mode.pending_merges`）。
+2. **不变量不变**：`tests/wb/rpc_baseline.txt` 零改动；`video_workbench/**` 与 `desktop/electron/**` 本批零改动；CSP `connect-src 'none'`、零 TCP 端口与四窗口安全开关保持原值。
