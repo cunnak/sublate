@@ -11,6 +11,8 @@ export interface ToolbarAction {
   icon?: LucideIcon;
   onSelect?: () => void;
   testId?: string;
+  /** 悬停提示：动作被禁用时说明原因，或补充该动作的副作用。 */
+  title?: string;
   disabled?: boolean;
   danger?: boolean;
 }
@@ -38,6 +40,7 @@ function ActionButton({ action, variant }: { action: ToolbarAction; variant: "pr
       className={actionClass(variant)}
       data-testid={action.testId}
       disabled={action.disabled}
+      title={action.title}
       onClick={action.onSelect}
     >
       {action.icon ? <Icon icon={action.icon} size={15} /> : null}

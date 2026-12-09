@@ -1,23 +1,29 @@
 /**
  * LibraryListPanel.tsx —— 素材库列表（M4-4 第 1 类上下文的真实挂载点）。
  * ---------------------------------------------------------------------------
- * M3 阶段这一格是 placeholder；M4 把它换成一个**真有内容的列表**：数据来自既有的
- * `library.list`（`useActiveProject`，已经在活动项目上下文里跑过），每一行挂
- * `ContextMenu`（素材库条目菜单）。这样右键菜单不是挂在空壳上，而是可点可用。
+ * 这一格不是只读列表：它自己就是一个投放目标（DropZone 带 onFiles →
+ * import.local），行上有真实归档态与源视频路径，右键菜单走 library-menu.ts。
  *
- * 列表只做「列出来 + 右键」，完整业务页见阶段工作区——这是任务书
- * M4 的边界，越界会把 M6 的工作提前吞掉。
+ * 契约：
+ *  - 事件只走 window.wbDesktop?.onEvent（活动项目上下文已订阅 library.changed）；
+ *  - archived 只认 archived_at（rowFlags），不读后端从不给的老 archived 键；
+ *  - sourcePath 必须是真正的源视频路径，不是 root_dir —— 菜单的
+ *    「用默认播放器打开」会把它交给系统，给目录就是打开资源管理器。
  */
 import { useMemo, useState, type ReactNode } from "react";
 import { AlertTriangle, FolderOpen, Library } from "lucide-react";
 
 import { t } from "../i18n";
+import { resolveUnknownError } from "../i18n/error-message";
 import { truncatePathMiddle } from "../../shared/path-utils";
 import { Icon } from "../components/ui/Icon";
 import { ContextMenu } from "../components/ui/ContextMenu";
 import { useKeymap } from "../keymap/store";
 import { useActiveProject } from "../workspace/active-project";
-import { DropZone } from "../components/DropZone";
+import { DropZone, type DropHandled } from "../components/DropZone";
+import { callRawRpc } from "../system/rpc";
+import { summarizeImportResult } from "../pages/library-logic";
+import { tKey } from "../pages/business-shared";
 import { buildLibraryMenu, type LibraryMenuTarget } from "./library-menu";
 import { useMenuFeedback } from "./use-menu-feedback";
 import { TranscribeDialog, type TranscribeTarget } from "../pages/subtitle/TranscribeDialog";
@@ -39,10 +45,11 @@ export function LibraryListPanel({
   onProxy,
   onTranscribe,
 }: LibraryListPanelProps): ReactNode {
-  const { projects, project, loading, offline, error } = useActiveProject();
+  const { projects, project, loading, offline, error, refresh } = useActiveProject();
   const keymap = useKeymap();
   const feedback = useMenuFeedback();
   const [activeId, setActiveId] = useState<string>("");
+  const [importing, setImporting] = useState<boolean>(false);
   /**
    * 转录弹窗（#3 第二个入口的挂载点）。
    *
@@ -59,8 +66,9 @@ export function LibraryListPanel({
         title: item.title,
         // 素材库条目的落盘根就是项目 root（active-project 已按 root_dir 投影）。
         rootPath: item.path,
-        sourcePath: item.path,
-        archived: false,
+        // 源视频是另一条路径：只有它存在时菜单才给「用默认播放器打开」。
+        sourcePath: item.sourcePath,
+        archived: item.archived,
       })),
     [projects],
   );
@@ -76,7 +84,10 @@ export function LibraryListPanel({
           const hit = rows.find((row) => row.id === projectId);
           if (!hit) return;
           onTranscribe?.(projectId);
-          setTranscribeTargets([{ id: hit.id, title: hit.title, hasTranscript: false }]);
+          const source = projects.find((item) => item.id === projectId);
+          setTranscribeTargets([
+            { id: hit.id, title: hit.title, hasTranscript: Boolean(source?.hasTranscript) },
+          ]);
           setTranscribeOpen(true);
         },
         onProxyCreate: (projectId) => onProxy(projectId, "create"),
@@ -86,6 +97,22 @@ export function LibraryListPanel({
       },
       keymap.rows,
     );
+
+  /** 面板内投放：直接 import.local，计数走 summarizeImportResult（三类分开报）。 */
+  const acceptDroppedMedia = (handled: DropHandled): void => {
+    const paths = handled.filtered.accepted.map((file) => file.path).filter(Boolean);
+    if (!paths.length) return;
+    if (importing) return;
+    setImporting(true);
+    void callRawRpc("import.local", { paths, recursive: true })
+      .then((raw) => {
+        const summary = summarizeImportResult(raw);
+        feedback.reportText(tKey(summary.text, summary.params), summary.failed > 0 ? "danger" : "ok");
+        refresh();
+      })
+      .catch((caught: unknown) => feedback.reportText(resolveUnknownError(caught), "danger"))
+      .finally(() => setImporting(false));
+  };
 
   if (loading) {
     return (
@@ -114,20 +141,19 @@ export function LibraryListPanel({
 
   if (!rows.length) {
     return (
-      <div className="wb-panel" data-panel="library.list">
-        <div className="wb-panel__body">
-          <div className="wb-empty" data-testid="library-empty">
-            <span className="wb-empty__title">{t("topbar.project.empty")}</span>
-            <span className="wb-empty__hint">{t("drop.stageHint.library")}</span>
-          </div>
+      <DropZone stage="library" className="wb-panel__body wb-library" onFiles={acceptDroppedMedia}>
+        <div className="wb-empty" data-testid="library-empty">
+          <span className="wb-empty__title">{t("topbar.project.empty")}</span>
+          <span className="wb-empty__hint">{t("drop.stageHint.library")}</span>
         </div>
-      </div>
+        {feedback.node}
+      </DropZone>
     );
   }
 
   return (
     <div className="wb-panel" data-panel="library.list">
-      <DropZone stage="library" className="wb-panel__body wb-library">
+      <DropZone stage="library" className="wb-panel__body wb-library" onFiles={acceptDroppedMedia}>
         <ul className="wb-library__list" data-testid="library-list">
           {rows.map((row) => {
             const active = row.id === project?.id;
@@ -137,6 +163,8 @@ export function LibraryListPanel({
                   <div
                     className="wb-library__row"
                     data-library-id={row.id}
+                    data-testid={"library-row-" + row.id}
+                    data-archived={row.archived ? "true" : undefined}
                     data-active={active ? "true" : undefined}
                     onDoubleClick={() => onOpenStage("subtitle", row.id)}
                     role="button"
@@ -155,6 +183,11 @@ export function LibraryListPanel({
                       <span className="wb-library__title">{row.title}</span>
                       <span className="wb-library__path tnum">{truncatePathMiddle(row.rootPath, 56)}</span>
                     </span>
+                    {row.archived ? (
+                      <span className="wb-status-pill" data-tone="muted">
+                        {t("library.archive")}
+                      </span>
+                    ) : null}
                   </div>
                 </ContextMenu>
               </li>

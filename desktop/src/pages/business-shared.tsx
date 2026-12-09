@@ -5,7 +5,7 @@
  */
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 
-import { t, type I18nKey } from "../i18n";
+import { hasI18nKey, t, type I18nKey } from "../i18n";
 import { resolveUnknownError } from "../i18n/error-message";
 import { Icon } from "../components/ui/Icon";
 import { Loader2 } from "lucide-react";
@@ -35,6 +35,15 @@ export function pickNumber(source: Obj, keys: string[]): number | null {
     if (typeof value === "string" && value.trim() && Number.isFinite(Number(value))) return Number(value);
   }
   return null;
+}
+
+/**
+ * 动态 i18n key 的兜底解析：纯逻辑层（merge-logic / library-logic）只吐 key，
+ * 渲染层在这里统一解析。key 不在字典里就原样露出，便于抓漏翻，
+ * 也避免 `t()` 的 I18nKey 类型把它拦在编译期。
+ */
+export function tKey(key: string, params?: Record<string, string | number>): string {
+  return hasI18nKey(key) ? t(key, params) : key;
 }
 
 export function formatBytes(bytes: number | null): string {

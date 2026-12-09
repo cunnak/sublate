@@ -225,3 +225,35 @@ export function localizeDanmakuNote(status: {
   const fallback = asText(status.note).trim();
   return fallback || t("summary.danmaku.statusFallback");
 }
+
+/**
+ * 素材库阶段名（#4：`new` / `subtitle` 全阶段汉化）。
+ *
+ * 后端 `core/stages.py` 的 `STAGE_LABELS` 与 `library.list` 的 facets 标签都是
+ * **中文原文**，英文界面直接显示会漏中文。这里按 key 查 `library.stage.<key>`，
+ * 查不到才回退后端原文（后端将来加阶段时界面不会空，只是短暂漏中文）。
+ *
+ * 空 key 走 `library.stage.unknown`，与后端 `_MISSING_LABEL` 的语义对齐。
+ */
+export function localizeStageLabel(key?: unknown, fallback?: unknown): string {
+  const name = asText(key).trim();
+  if (!name) return t("library.stage.unknown");
+  return render(`library.stage.${name}`) ?? (asText(fallback).trim() || name);
+}
+
+/**
+ * 素材库阶段计数 chips 的一行（facet）。
+ *
+ * 后端 facets 是 `{ key, label, count }`，label 为中文原文；这里只把 label 换成
+ * 字典词条，key 与 count 原样透出，便于前端按 key 派发筛选。
+ */
+export function localizeStageFacet(facet: {
+  key?: unknown;
+  label?: unknown;
+  count?: unknown;
+}): { key: string; label: string; count: number } {
+  const key = asText(facet.key).trim();
+  const count = isFiniteNumber(facet.count) ? Math.max(0, Math.trunc(facet.count)) : 0;
+  return { key, label: localizeStageLabel(key, facet.label), count };
+}
+

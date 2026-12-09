@@ -1,16 +1,20 @@
 /**
- * LibraryPage.tsx —— 素材库（M6-1）。
- * 列表、详情、批量归档/删除、代理预览都走真实 library.* / media.proxy.* RPC。
+ * LibraryPage.tsx —— 素材库（Sublate Parity 批次 3 / #4 #18）。
+ * ---------------------------------------------------------------------------
+ * 契约（改这个文件时别破坏）：
+ *  1. 所有事件只走 `window.wbDesktop?.onEvent`（library.changed / job.finished /
+ *     media.proxy.status）。window.addEventListener 收不到 sidecar 事件。
+ *  2. 阶段/排序/分组/分页的取值全部来自 library-logic.ts 的真值表，
+ *     页面里不许再出现 "all" / "title_asc" 这类后端不存在的值。
+ *  3. library-table 列序是 e2e 判据的一部分：第 5 格=大小、第 6 格=创建时间。
+ *  4. 缩略图需要主进程授权 media_root —— 挂载时先发一次 app.info，
+ *     拿不到桥或图片加载失败一律回落图标，零破图。
  */
-import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { Archive, ArchiveRestore, FolderOpen, Mic, RefreshCw, Trash2, Wand2 } from "lucide-react";
-
-import { truncatePathMiddle } from "../../shared/path-utils";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { Archive, ArchiveRestore, FolderOpen, Mic, RefreshCw, Trash2, Upload, Wand2 } from "lucide-react";
 
 import { DropZone, type DropHandled } from "../components/DropZone";
 import { Select } from "../components/ui/Select";
-import { ContextMenu } from "../components/ui/ContextMenu";
-import { Icon } from "../components/ui/Icon";
 import { Toolbar } from "../components/ui/Toolbar";
 import { useKeymap } from "../keymap/store";
 import { ParamsPanel } from "../panels/ParamsPanel";
@@ -18,106 +22,114 @@ import { buildLibraryMenu } from "../panels/library-menu";
 import { useMenuFeedback } from "../panels/use-menu-feedback";
 import { t } from "../i18n";
 import { resolveUnknownError } from "../i18n/error-message";
-import { localizeAssetKind } from "../i18n/semantics";
-import { callRawRpc } from "../system/rpc";
+import { callRawRpc, hasDesktopBridge } from "../system/rpc";
+import { resolvePickedPaths } from "../system/pick-result";
 import { useActiveProject } from "../workspace/active-project";
-import { asRecord, asRows, ErrorLine, formatBytes, formatSeconds, PageFrame, PageSection, PageToolbar, pickNumber, pickString, useAsyncData, type Obj } from "./business-shared";
+import {
+  asRecord,
+  asRows,
+  ErrorLine,
+  PageFrame,
+  PageSection,
+  PageToolbar,
+  pickNumber,
+  pickString,
+  tKey,
+  useAsyncData,
+  type Obj,
+} from "./business-shared";
+import {
+  DEFAULT_PAGE_LIMIT,
+  DEFAULT_SORT,
+  normalizeSort,
+  normalizeSourceFilter,
+  PAGE_LIMITS,
+  PROXY_TOOLTIP,
+  proxyLabel,
+  SORT_OPTIONS,
+  stageLabel,
+  stageOptions,
+  summarizeImportResult,
+  type SourceGroup,
+} from "./library-logic";
+import { FacetsBar, GroupTree, Pager, type FacetChip } from "./library/FacetsBar";
+import { DetailPanel } from "./library/DetailPanel";
+import { ListTable } from "./library/ListTable";
+import { toRow, type LibraryRow } from "./library/types";
 import { TranscribeDialog, type TranscribeTarget } from "./subtitle/TranscribeDialog";
 
+export { assetKindLabel } from "./library/asset-kind";
+
 /** job.finished 的终态集合；非终态（queued/running）不触发刷新。 */
-const TERMINAL_JOB_STATUSES = new Set(["done", "succeeded", "success", "failed", "error", "cancelled", "canceled", "stopped"]);
+const TERMINAL_JOB_STATUSES = new Set([
+  "done",
+  "succeeded",
+  "success",
+  "failed",
+  "error",
+  "cancelled",
+  "canceled",
+  "stopped",
+]);
 
-const STAGE_OPTIONS = [
-  { value: "all", labelKey: "library.stage.all" },
-  { value: "downloaded", labelKey: "library.stage.downloaded" },
-  { value: "transcribed", labelKey: "library.stage.transcribed" },
-  { value: "summarized", labelKey: "library.stage.summarized" },
-  { value: "clipped", labelKey: "library.stage.clipped" },
-  { value: "merged", labelKey: "library.stage.merged" },
-  { value: "published", labelKey: "library.stage.published" },
-] as const;
-
-const SORT_OPTIONS = [
-  { value: "created_desc", labelKey: "library.sort.createdDesc" },
-  { value: "created_asc", labelKey: "library.sort.createdAsc" },
-  { value: "title_asc", labelKey: "library.sort.titleAsc" },
-  { value: "duration_desc", labelKey: "library.sort.durationDesc" },
-] as const;
-
-interface LibraryRow {
-  id: string;
-  title: string;
-  upName: string;
-  stage: string;
-  durationSec: number | null;
-  bytes: number | null;
-  rootDir: string;
-  sourcePath: string;
-  archived: boolean;
-  hasTranscript: boolean;
-  createdAt: string;
-}
-
-function stageLabel(stage: string): string {
-  const item = STAGE_OPTIONS.find((option) => option.value === stage);
-  return item ? t(item.labelKey) : stage || "—";
-}
-
-/**
- * 素材文件类型 → 中文。未知/空值统一回落「未知」，详情页不再透出裸英文 kind。
- * 纯函数导出，供 e2e unit-checks 直接断言。
- */
-export function assetKindLabel(kind: string | null | undefined): string {
-  return localizeAssetKind(String(kind ?? ""));
-}
-
-function formatCreatedAt(value: string): string {
-  if (!value) return "—";
-  const parsed = Date.parse(value);
-  return Number.isFinite(parsed) ? new Date(parsed).toLocaleDateString("zh-CN") : value;
-}
-
-function toRow(raw: Obj): LibraryRow {
-  return {
-    id: pickString(raw, ["id", "project_id"]),
-    title: pickString(raw, ["title", "name"]),
-    upName: pickString(raw, ["up_name"]),
-    stage: pickString(raw, ["stage"]),
-    durationSec: pickNumber(raw, ["duration_sec", "duration"]),
-    bytes: pickNumber(raw, ["bytes"]),
-    rootDir: pickString(raw, ["root_dir", "path"]),
-    sourcePath: pickString(raw, ["source_path"]),
-    archived: Boolean(raw.archived),
-    hasTranscript: Boolean(raw.has_transcript),
-    createdAt: pickString(raw, ["created_at"]),
-  };
+/** 后端 facets → 计数胶囊。形状是 [{key,label,count}]，label 可能是 i18n key。 */
+function toFacets(raw: unknown): FacetChip[] {
+  return asRows(raw)
+    .map((item) => ({
+      key: pickString(item, ["key", "stage"]),
+      label: pickString(item, ["label"]),
+      count: pickNumber(item, ["count"]) ?? 0,
+    }))
+    .filter((chip) => chip.key.length > 0);
 }
 
 export function LibraryPage(): ReactNode {
   const { project, select } = useActiveProject();
   const [query, setQuery] = useState<string>("");
-  const [stage, setStage] = useState<string>("all");
-  const [sort, setSort] = useState<string>("created_desc");
+  const [stage, setStage] = useState<string>("");
+  const [sort, setSort] = useState<string>(DEFAULT_SORT);
   const [includeArchived, setIncludeArchived] = useState<boolean>(false);
+  const [group, setGroup] = useState<"" | SourceGroup>("");
+  const [collection, setCollection] = useState<string>("");
+  const [missingOnly, setMissingOnly] = useState<boolean>(false);
+  const [limit, setLimit] = useState<number>(DEFAULT_PAGE_LIMIT);
+  const [offset, setOffset] = useState<number>(0);
   const [selectedId, setSelectedId] = useState<string>(project?.id ?? "");
   const [checked, setChecked] = useState<Set<string>>(new Set());
   const [message, setMessage] = useState<string>("");
   const [error, setError] = useState<string>("");
   const [demoImporting, setDemoImporting] = useState<boolean>(false);
-  /**
-   * 转录弹窗的目标集合。批量按钮把勾选的行折进来，单条入口（详情页 / 右键菜单）
-   * 只放一行 —— 弹窗自己不再判断「该转谁」，它只认这一份清单。
-   */
   const [transcribeTargets, setTranscribeTargets] = useState<TranscribeTarget[]>([]);
   const [transcribeOpen, setTranscribeOpen] = useState<boolean>(false);
+  /** app.info 已回、media_root 已进主进程白名单；false 时缩略图走图标占位。 */
+  const [mediaReady, setMediaReady] = useState<boolean>(false);
   const keymap = useKeymap();
   const feedback = useMenuFeedback();
 
+  /** 合集与来源分组互斥（后端两个都给会报错），规则只有一处定义。 */
+  const sourceFilter = useMemo(() => normalizeSourceFilter({ collection, group }), [collection, group]);
+
   const listState = useAsyncData(async () => {
-    const raw = asRecord(await callRawRpc("library.list", { query, limit: 100, offset: 0, stage: stage === "all" ? "" : stage, sort, include_archived: includeArchived }));
+    const raw = asRecord(
+      await callRawRpc("library.list", {
+        query,
+        limit,
+        offset,
+        stage,
+        sort: normalizeSort(sort),
+        include_archived: includeArchived,
+        collection: sourceFilter.collection,
+        group: sourceFilter.group,
+      }),
+    );
     const rows = asRows(raw.items).map(toRow).filter((row) => row.id);
-    return { rows, total: pickNumber(raw, ["total"]) ?? rows.length, archived: pickNumber(raw, ["archived_total"]) ?? 0 };
-  }, [query, stage, sort, includeArchived]);
+    return {
+      rows,
+      total: pickNumber(raw, ["total"]) ?? rows.length,
+      archived: pickNumber(raw, ["archived_total"]) ?? 0,
+      facets: toFacets(raw.facets),
+    };
+  }, [query, stage, sort, includeArchived, limit, offset, sourceFilter.collection, sourceFilter.group]);
 
   const detailState = useAsyncData(async () => {
     if (!selectedId) return null;
@@ -135,20 +147,53 @@ export function LibraryPage(): ReactNode {
   }, [project?.id, selectedId]);
 
   /**
-   * 转写完成后自动刷新列表（#3 双入口转写闭环）。
-   * ---------------------------------------------------------------
-   * job.finished 不是 DOM CustomEvent，而是 sidecar bridge 事件，走
-   * window.wbDesktop.onEvent；在 window 上 addEventListener("job.finished")
-   * 永远收不到（SubtitlePage 早先就是这么写的，转写跑完页面一动不动）。
-   * 载荷有两种形状：扁平 { id, status, ... } 与嵌套 { job: { id, type, ... } }，
-   * 关闭竞态下 job 还可能是 {}，所以两个都读、缺键就跳过。
+   * 缩略图授权：主进程只对白名单 RPC 的返回路径放行 media_root。
+   * 挂载时先发一次 app.info，`wb-media://` 才认得素材根下的图。
+   *
+   * 这里必须 gate 渲染，不能只发不管：library.list 与 app.info 是并发的，前者先回时
+   * `MediaProtocol.roots` 还没登记 media_root，此时挂 <img> 必吃 403（真窗实测唯一红项）。
+   * 因此 mediaReady 只在 app.info 落定后置 true，失败则永远保持 false 走图标占位。
    */
   useEffect(() => {
-    const bridge = window.wbDesktop;
-    if (!bridge?.onEvent) return undefined;
-    const off = bridge.onEvent((event) => {
-      if (String(event?.name ?? "") !== "job.finished") return;
-      const payload = asRecord(asRecord(event).payload);
+    if (!hasDesktopBridge()) return;
+    let alive = true;
+    void callRawRpc("app.info")
+      .then(() => {
+        if (alive) setMediaReady(true);
+      })
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  /** 筛选/排序/分组/每页条数任一变化都必须回到第一页，否则会停在空页上。 */
+  useEffect(() => {
+    setOffset(0);
+  }, [query, stage, sort, includeArchived, group, collection, missingOnly, limit]);
+
+  /**
+   * 三个事件源都走桥：
+   *  - library.changed：素材库有增删改（含合并产出），刷新列表与详情；
+   *  - job.finished：只认 transcribe，转写完刷新；
+   *  - media.proxy.status：代理生成进度，只刷新代理状态。
+   */
+  useEffect(() => {
+    if (!hasDesktopBridge() || typeof window.wbDesktop.onEvent !== "function") return;
+    return window.wbDesktop.onEvent((event) => {
+      const name = String(event?.name ?? "");
+      const payload = asRecord((event as unknown as Obj).payload);
+      if (name === "library.changed") {
+        listState.reload();
+        detailState.reload();
+        return;
+      }
+      if (name === "media.proxy.status") {
+        proxyState.reload();
+        listState.reload();
+        return;
+      }
+      if (name !== "job.finished") return;
       const job = asRecord(payload.job);
       const status = (pickString(job, ["status"]) || pickString(payload, ["status"])).toLowerCase();
       if (status && !TERMINAL_JOB_STATUSES.has(status)) return;
@@ -158,15 +203,19 @@ export function LibraryPage(): ReactNode {
       detailState.reload();
       proxyState.reload();
     });
-    return () => {
-      if (typeof off === "function") off();
-    };
     // 只按挂载订阅一次：reload 句柄每次渲染都是新函数，挂进依赖会反复解绑重绑。
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const rows = listState.data?.rows ?? [];
   const detail = detailState.data;
+  const total = listState.data?.total ?? 0;
+
+  /** 「仅看缺失文件」是纯前端过滤：后端没有这个参数，别假装有。 */
+  const visibleRows = useMemo(
+    () => (missingOnly ? rows.filter((row) => row.missing.length > 0) : rows),
+    [rows, missingOnly],
+  );
 
   const run = async (task: () => Promise<string>): Promise<void> => {
     setError("");
@@ -213,10 +262,13 @@ export function LibraryPage(): ReactNode {
     })();
   };
 
-  /** 空态里「导入示例素材」只在库真的空着时出现，被搜索/筛选筛空时不该出现。 */
-  const libraryIsBlank = !query && stage === "all" && !includeArchived;
+  /** 「导入示例素材」只在库真的空着时出现，被搜索/筛选筛空时不该出现。 */
+  const libraryIsBlank = !query && !stage && !includeArchived && !group && !collection && !missingOnly;
 
-  const ids = useMemo(() => (checked.size ? Array.from(checked) : selectedId ? [selectedId] : []), [checked, selectedId]);
+  const ids = useMemo(
+    () => (checked.size ? Array.from(checked) : selectedId ? [selectedId] : []),
+    [checked, selectedId],
+  );
 
   const archive = (archived: boolean): void => {
     if (!ids.length) return;
@@ -230,12 +282,12 @@ export function LibraryPage(): ReactNode {
     if (!ids.length) return;
     void run(async () => {
       const preview = asRecord(await callRawRpc("library.delete_preview", { ids }));
-      const total = pickNumber(preview, ["total"]) ?? ids.length;
-      if (!window.confirm(t("library.delete.confirm", { count: total }))) return t("library.delete.canceled");
-      await callRawRpc("library.delete_many", { ids, expect_total: total });
+      const count = pickNumber(preview, ["total"]) ?? ids.length;
+      if (!window.confirm(t("library.delete.confirm", { count }))) return t("library.delete.canceled");
+      await callRawRpc("library.delete_many", { ids, expect_total: count });
       setChecked(new Set());
       setSelectedId("");
-      return t("library.delete.done", { count: total });
+      return t("library.delete.done", { count });
     });
   };
 
@@ -248,9 +300,39 @@ export function LibraryPage(): ReactNode {
     });
   };
 
-  const proxy = (action: "ensure" | "clear"): void => proxyFor(action, selectedId);
+  /**
+   * 当前选中项有没有代理：决定按钮文案是「生成」还是「清理」。
+   * 不能按「对象非空」判断 —— 后端 status_payload 永远回满 6 个键
+   * （无代理时 status="none"、proxy_path=""），那样没代理的项目也会显示
+   * 「清理预览代理」，点下去还会真的去调 media.proxy.clear。
+   * 只认两个实据：status 已经 ready，或 proxy_path 有值。
+   */
+  const proxyStatus = pickString(proxyState.data ?? {}, ["status"]);
+  const selectedHasProxy =
+    proxyStatus === "ready" || pickString(proxyState.data ?? {}, ["proxy_path"]).length > 0;
+  const proxyLabelKey = proxyLabel(selectedHasProxy);
 
-  /** 打开转录弹窗前先算好目标：勾选优先，否则当前详情那一条。 */
+  /** 导入本地素材：先 fs.pick 选文件，再 import.local；计数走 summarizeImportResult。 */
+  const importLocal = (): void => {
+    void run(async () => {
+      const picked = resolvePickedPaths(await callRawRpc("fs.pick", { kind: "files" }));
+      if (!picked.length) return t("library.pick.canceled");
+      const summary = summarizeImportResult(await callRawRpc("import.local", { paths: picked, recursive: true }));
+      return tKey(summary.text, summary.params);
+    });
+  };
+
+  /** 打开媒体目录：fs.media 不收参数，返回的 path 才交给 fs.reveal。 */
+  const openMediaDir = (): void => {
+    void run(async () => {
+      const raw = asRecord(await callRawRpc("fs.media"));
+      const path = pickString(raw, ["path"]);
+      if (!path) return t("library.pick.canceled");
+      await callRawRpc("fs.reveal", { path });
+      return path;
+    });
+  };
+
   const openTranscribe = (projectIds?: string[]): void => {
     const wanted = projectIds && projectIds.length ? projectIds : ids;
     const targets = wanted
@@ -278,234 +360,272 @@ export function LibraryPage(): ReactNode {
     const paths = handled.filtered.accepted.map((file) => file.path).filter(Boolean);
     if (!paths.length) return;
     void run(async () => {
-      const raw = asRecord(await callRawRpc("import.local", { paths, recursive: true }));
-      return t("library.drop.imported", { count: asRows(raw.imported).length });
+      const summary = summarizeImportResult(await callRawRpc("import.local", { paths, recursive: true }));
+      return tKey(summary.text, summary.params);
     });
   };
 
-  const menuFor = (row: LibraryRow) =>
-    buildLibraryMenu(
-      {
-        id: row.id,
-        title: row.title,
-        rootPath: row.rootDir,
-        sourcePath: row.sourcePath,
-        archived: row.archived,
-      },
-      {
-        onOpenStage: openStageFor,
-        onArchive: (projectId, archived) => {
-          void run(async () => {
-            await callRawRpc("library.archive", { ids: [projectId], archived });
-            return t(archived ? "library.archive.done" : "library.unarchive.done", { count: 1 });
-          });
+  const menuFor = useCallback(
+    (row: LibraryRow) =>
+      buildLibraryMenu(
+        {
+          id: row.id,
+          title: row.title,
+          rootPath: row.rootDir,
+          sourcePath: row.sourcePath,
+          archived: row.archived,
         },
-        onDelete: (projectId) => {
-          void run(async () => {
-            const preview = asRecord(await callRawRpc("library.delete_preview", { ids: [projectId] }));
-            const total = pickNumber(preview, ["total"]) ?? 1;
-            if (!window.confirm(t("library.delete.confirm", { count: total }))) return t("library.delete.canceled");
-            await callRawRpc("library.delete_many", { ids: [projectId], expect_total: total });
-            setSelectedId("");
-            return t("library.delete.done", { count: total });
-          });
+        {
+          onOpenStage: openStageFor,
+          onArchive: (projectId, archived) => {
+            void run(async () => {
+              await callRawRpc("library.archive", { ids: [projectId], archived });
+              return t(archived ? "library.archive.done" : "library.unarchive.done", { count: 1 });
+            });
+          },
+          onDelete: (projectId) => {
+            void run(async () => {
+              const preview = asRecord(await callRawRpc("library.delete_preview", { ids: [projectId] }));
+              const count = pickNumber(preview, ["total"]) ?? 1;
+              if (!window.confirm(t("library.delete.confirm", { count }))) return t("library.delete.canceled");
+              await callRawRpc("library.delete_many", { ids: [projectId], expect_total: count });
+              setSelectedId("");
+              return t("library.delete.done", { count });
+            });
+          },
+          onTranscribe: (projectId) => openTranscribe([projectId]),
+          onProxyCreate: (projectId) => proxyFor("ensure", projectId),
+          onProxyClear: (projectId) => proxyFor("clear", projectId),
+          onResult: feedback.report,
+          bindings: keymap.bindings,
         },
-        onTranscribe: (projectId) => openTranscribe([projectId]),
-        onProxyCreate: (projectId) => proxyFor("ensure", projectId),
-        onProxyClear: (projectId) => proxyFor("clear", projectId),
-        onResult: feedback.report,
-        bindings: keymap.bindings,
-      },
-      keymap.rows,
-    );
+        keymap.rows,
+      ),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [keymap.bindings, keymap.rows, rows, feedback.report],
+  );
 
   return (
     <DropZone stage="library" onFiles={acceptDroppedMedia} testId="library-dropzone">
       <PageFrame testId="library-page" className="wb-page--library">
-      <PageToolbar>
-        <input
-          className="wb-input wb-input--search"
-          data-testid="library-search"
-          value={query}
-          placeholder={t("library.search.placeholder")}
-          onChange={(event) => setQuery(event.target.value)}
-        />
-        <Select
-          value={stage}
-          onValueChange={setStage}
-          options={STAGE_OPTIONS.map((item) => ({ value: item.value, label: t(item.labelKey) }))}
-          ariaLabel={t("library.stage.label")}
-          triggerTestId="library-stage"
-        />
-        <Select
-          value={sort}
-          onValueChange={setSort}
-          options={SORT_OPTIONS.map((item) => ({ value: item.value, label: t(item.labelKey) }))}
-          ariaLabel={t("library.sort.label")}
-          triggerTestId="library-sort"
-        />
-        <label className="wb-check">
-          <input type="checkbox" checked={includeArchived} onChange={(event) => setIncludeArchived(event.target.checked)} data-testid="library-include-archived" />
-          <span>{t("library.includeArchived")}</span>
-        </label>
-        <span className="wb-page__spacer" />
-        <Toolbar
-          label={t("library.toolbar.label")}
-          primary={{ id: "refresh", label: t("library.refresh"), icon: RefreshCw, onSelect: listState.reload, testId: "library-refresh" }}
-          secondary={[
-            { id: "transcribe", label: t("library.transcribe"), icon: Mic, onSelect: () => openTranscribe(), disabled: !ids.length, testId: "library-transcribe" },
-            { id: "archive", label: t("library.archive"), icon: Archive, onSelect: () => archive(true), disabled: !ids.length, testId: "library-archive" },
-            { id: "unarchive", label: t("library.unarchive"), icon: ArchiveRestore, onSelect: () => archive(false), disabled: !ids.length, testId: "library-unarchive" },
-            { id: "proxy", label: t("library.proxy"), icon: Wand2, onSelect: () => proxy("ensure"), disabled: !selectedId, testId: "library-proxy" },
-            { id: "proxy-clear", label: t("library.proxy.clear"), icon: Wand2, onSelect: () => proxy("clear"), disabled: !selectedId, testId: "library-proxy-clear" },
-            { id: "delete", label: t("library.delete"), icon: Trash2, onSelect: remove, disabled: !ids.length, danger: true, testId: "library-delete" },
-          ]}
-        />
-      </PageToolbar>
+        <PageToolbar>
+          <input
+            className="wb-input wb-input--search"
+            data-testid="library-search"
+            value={query}
+            placeholder={t("library.search.placeholder")}
+            onChange={(event) => setQuery(event.target.value)}
+          />
+          <Select
+            value={stage}
+            onValueChange={setStage}
+            options={[{ value: "", label: t("library.stage.all") }, ...stageOptions().map((item) => ({
+              value: item.value,
+              label: tKey(item.label),
+            }))]}
+            ariaLabel={t("library.stage.label")}
+            triggerTestId="library-stage"
+          />
+          <Select
+            value={sort}
+            onValueChange={setSort}
+            options={SORT_OPTIONS.map((item) => ({ value: item.value, label: tKey(item.label) }))}
+            ariaLabel={t("library.sort.label")}
+            triggerTestId="library-sort"
+          />
+          <label className="wb-check">
+            <input
+              type="checkbox"
+              checked={includeArchived}
+              onChange={(event) => setIncludeArchived(event.target.checked)}
+              data-testid="library-include-archived"
+            />
+            <span>{t("library.includeArchived")}</span>
+          </label>
+          <span className="wb-page__spacer" />
+          <Toolbar
+            label={t("library.toolbar.label")}
+            primary={{
+              id: "refresh",
+              label: t("library.refresh"),
+              icon: RefreshCw,
+              onSelect: listState.reload,
+              testId: "library-refresh",
+            }}
+            secondary={[
+              {
+                id: "import",
+                label: t("library.import.local"),
+                icon: Upload,
+                onSelect: importLocal,
+                testId: "library-import-local",
+              },
+              {
+                id: "media",
+                label: t("library.open.media"),
+                icon: FolderOpen,
+                onSelect: openMediaDir,
+                testId: "library-open-media",
+              },
+              {
+                id: "transcribe",
+                label: t("library.transcribe"),
+                icon: Mic,
+                onSelect: () => openTranscribe(),
+                disabled: !ids.length,
+                testId: "library-transcribe",
+              },
+              {
+                id: "archive",
+                label: t("library.archive"),
+                icon: Archive,
+                onSelect: () => archive(true),
+                disabled: !ids.length,
+                testId: "library-archive",
+              },
+              {
+                id: "unarchive",
+                label: t("library.unarchive"),
+                icon: ArchiveRestore,
+                onSelect: () => archive(false),
+                disabled: !ids.length,
+                testId: "library-unarchive",
+              },
+              {
+                id: "proxy",
+                label: tKey(proxyLabelKey),
+                icon: Wand2,
+                title: t(PROXY_TOOLTIP),
+                onSelect: () => proxyFor(selectedHasProxy ? "clear" : "ensure", selectedId),
+                disabled: !selectedId,
+                testId: "library-proxy",
+              },
+              {
+                id: "delete",
+                label: t("library.delete"),
+                icon: Trash2,
+                onSelect: remove,
+                disabled: !ids.length,
+                danger: true,
+                testId: "library-delete",
+              },
+            ]}
+          />
+        </PageToolbar>
 
-      {message ? <div className="wb-page__notice" data-testid="library-message">{message}</div> : null}
-      {error ? <ErrorLine message={error} /> : null}
-      {listState.error ? <ErrorLine message={listState.error} /> : null}
+        {message ? (
+          <div className="wb-page__notice" data-testid="library-message">
+            {message}
+          </div>
+        ) : null}
+        {error ? <ErrorLine message={error} /> : null}
+        {listState.error ? <ErrorLine message={listState.error} /> : null}
 
-      <div className="wb-library">
-        <PageSection title={t("library.list.title")} hint={t("library.list.hint", { total: listState.data?.total ?? 0, count: rows.length, archived: listState.data?.archived ?? 0 })} testId="library-list-section">
-          {listState.loading ? <div className="wb-page__empty-inline">{t("page.loading")}</div> : null}
-          {!listState.loading && rows.length === 0 ? (
-            <div className="wb-page__empty-inline" data-testid="library-empty">
-              {t("library.list.empty")}
-              {/* 只有「库真的是空的」才提示例素材：被筛选筛成 0 条时提这个属于答非所问。 */}
-              {libraryIsBlank ? (
-                <>
-                  {" "}{t("library.empty.hint")}{" "}
-                  <button
-                    type="button"
-                    className="wb-button wb-button--secondary"
-                    onClick={importDemo}
-                    disabled={demoImporting}
-                    data-testid="library-import-demo"
-                  >
-                    {demoImporting ? t("library.empty.importing") : t("library.empty.importDemo")}
-                  </button>
-                </>
-              ) : null}
+        <div className="wb-library">
+          <PageSection
+            title={t("library.list.title")}
+            hint={t("library.list.hint", { total, count: visibleRows.length })}
+            testId="library-list-section"
+          >
+            <FacetsBar facets={listState.data?.facets ?? []} stage={stage} onStage={setStage} />
+            <GroupTree
+              rows={rows}
+              group={group}
+              /* 合集与来源分组互斥：normalizeSourceFilter 里合集优先，只清自己这一半的话
+                 选了合集再点分组，collection 清不掉 ⇒ 两个节点同时高亮而列表不动，看着像卡死。 */
+              onGroup={(next) => {
+                setCollection("");
+                setGroup(next);
+              }}
+              collection={collection}
+              onCollection={(next) => {
+                setGroup("");
+                setCollection(next);
+              }}
+              missingOnly={missingOnly}
+              onMissingOnly={setMissingOnly}
+            />
+            {listState.loading ? <div className="wb-page__empty-inline">{t("page.loading")}</div> : null}
+            {!listState.loading && visibleRows.length === 0 ? (
+              <div className="wb-page__empty-inline" data-testid="library-empty">
+                {t("library.list.empty")}
+                {libraryIsBlank ? (
+                  <>
+                    {" "}
+                    {t("library.empty.hint")}{" "}
+                    <button
+                      type="button"
+                      className="wb-button wb-button--secondary"
+                      onClick={importDemo}
+                      disabled={demoImporting}
+                      data-testid="library-import-demo"
+                    >
+                      {demoImporting ? t("library.empty.importing") : t("library.empty.importDemo")}
+                    </button>
+                  </>
+                ) : null}
+              </div>
+            ) : null}
+            {visibleRows.length > 0 ? (
+              <ListTable
+                rows={visibleRows}
+                selectedId={selectedId}
+                checked={checked}
+                mediaReady={mediaReady}
+                onSelect={setSelectedId}
+                onChecked={setChecked}
+                menuFor={menuFor}
+              />
+            ) : null}
+            <Pager
+              total={total}
+              limit={limit}
+              offset={offset}
+              onOffset={setOffset}
+              onLimit={setLimit}
+              limits={PAGE_LIMITS}
+            />
+            {feedback.node}
+          </PageSection>
+
+          <PageSection
+            title={t("library.detail.title")}
+            hint={selectedId ? undefined : t("library.detail.empty")}
+            testId="library-detail-section"
+          >
+            {!selectedId ? <div className="wb-page__empty-inline">{t("library.detail.pick")}</div> : null}
+            {detailState.loading ? <div className="wb-page__empty-inline">{t("page.loading")}</div> : null}
+            {detail ? (
+              <DetailPanel
+                detail={detail}
+                proxy={proxyState.data}
+                onOpenStage={openStage}
+                onTranscribe={() => openTranscribe([selectedId])}
+                onSetActive={() => {
+                  if (!selectedId) return;
+                  select(selectedId);
+                  setMessage(t("library.setActive.done"));
+                }}
+              />
+            ) : null}
+            <div className="wb-detail__params">
+              <ParamsPanel />
             </div>
-          ) : null}
-          {rows.length > 0 ? (
-            <table className="wb-table wb-table--clickable" data-testid="library-table">
-              <thead>
-                <tr>
-                  <th className="wb-table__check">
-                    <input
-                      type="checkbox"
-                      aria-label={t("library.selectAll")}
-                      checked={checked.size > 0 && checked.size === rows.length}
-                      onChange={(event) => setChecked(event.target.checked ? new Set(rows.map((row) => row.id)) : new Set())}
-                    />
-                  </th>
-                  <th>{t("library.col.title")}</th>
-                  <th>{t("library.col.stage")}</th>
-                  <th>{t("library.col.duration")}</th>
-                  <th>{t("library.col.size")}</th>
-                  <th>{t("library.col.created")}</th>
-                </tr>
-              </thead>
-              <tbody>
-                {rows.map((row) => (
-                  <ContextMenu key={row.id} items={menuFor(row)} asChild contentTestId="library-context-menu" maxWidth={320}>
-                    <tr data-selected={selectedId === row.id ? "true" : undefined} onClick={() => setSelectedId(row.id)}>
-                    <td className="wb-table__check" onClick={(event) => event.stopPropagation()}>
-                      <input
-                        type="checkbox"
-                        aria-label={row.title}
-                        checked={checked.has(row.id)}
-                        onChange={(event) => {
-                          setChecked((current) => {
-                            const next = new Set(current);
-                            if (event.target.checked) next.add(row.id);
-                            else next.delete(row.id);
-                            return next;
-                          });
-                        }}
-                      />
-                    </td>
-                    <td title={row.title}>{row.title}<span className="wb-table__sub">{row.upName ? " · " + row.upName : ""}</span></td>
-                    <td><span className="wb-status-pill" data-tone={row.stage === "published" ? "ok" : "muted"}>{stageLabel(row.stage)}</span></td>
-                    <td className="wb-mono">{formatSeconds(row.durationSec)}</td>
-                    <td className="wb-mono">{formatBytes(row.bytes)}</td>
-                    <td className="wb-mono">{formatCreatedAt(row.createdAt)}</td>
-                    </tr>
-                  </ContextMenu>
-                ))}
-              </tbody>
-            </table>
-          ) : null}
-          {feedback.node}
-        </PageSection>
+          </PageSection>
+        </div>
 
-        <PageSection title={t("library.detail.title")} hint={selectedId ? undefined : t("library.detail.empty")} testId="library-detail-section">
-          {!selectedId ? <div className="wb-page__empty-inline">{t("library.detail.pick")}</div> : null}
-          {detailState.loading ? <div className="wb-page__empty-inline">{t("page.loading")}</div> : null}
-          {detail ? <LibraryDetail detail={detail} proxy={proxyState.data} onOpenStage={openStage} onTranscribe={() => openTranscribe([selectedId])} onSetActive={() => { if (selectedId) { select(selectedId); setMessage(t("library.setActive.done")); } }} /> : null}
-          <div className="wb-detail__params"><ParamsPanel /></div>
-        </PageSection>
-      </div>
-
-      <TranscribeDialog
-        open={transcribeOpen}
-        onOpenChange={setTranscribeOpen}
-        targets={transcribeTargets}
-        onStarted={(count, skipped) => {
-          setMessage(
-            skipped > 0
-              ? t("transcribe.startedSkipped", { count, skipped })
-              : t("transcribe.started", { count }),
-          );
-          listState.reload();
-        }}
-      />
+        <TranscribeDialog
+          open={transcribeOpen}
+          onOpenChange={setTranscribeOpen}
+          targets={transcribeTargets}
+          onStarted={(count, skipped) => {
+            setMessage(
+              skipped > 0 ? t("transcribe.startedSkipped", { count, skipped }) : t("transcribe.started", { count }),
+            );
+            listState.reload();
+          }}
+        />
       </PageFrame>
     </DropZone>
-  );
-}
-
-function LibraryDetail({ detail, proxy, onOpenStage, onTranscribe, onSetActive }: { detail: Obj; proxy: Obj | null; onOpenStage: (stage: "subtitle" | "summary" | "clip") => void; onTranscribe: () => void; onSetActive: () => void }): ReactNode {
-  const assets = asRows(detail.assets);
-  const transcript = asRecord(detail.transcript);
-  const proxyData: Obj = proxy ?? {};
-  const proxyStatus = pickString(proxyData, ["status"]) || "none";
-  return (
-    <div className="wb-detail" data-testid="library-detail">
-      <div className="wb-detail__title">{pickString(detail, ["title"]) || "—"}</div>
-      <dl className="wb-detail__grid">
-        <dt>{t("library.detail.id")}</dt><dd className="wb-mono">{pickString(detail, ["id"])}</dd>
-        <dt>{t("library.detail.up")}</dt><dd>{pickString(detail, ["up_name"]) || "—"}</dd>
-        <dt>{t("library.detail.stage")}</dt><dd>{stageLabel(pickString(detail, ["stage"]))}</dd>
-        <dt>{t("library.detail.duration")}</dt><dd className="wb-mono">{formatSeconds(pickNumber(detail, ["duration_sec"]))}</dd>
-        <dt>{t("library.detail.path")}</dt><dd className="wb-mono" title={pickString(detail, ["root_dir", "path"])}>{pickString(detail, ["root_dir", "path"]) ? truncatePathMiddle(pickString(detail, ["root_dir", "path"]), 72) : "—"}</dd>
-        <dt>{t("library.detail.transcript")}</dt><dd>{transcript && Object.keys(transcript).length > 0 ? t("library.detail.transcriptSegments", { count: pickNumber(transcript, ["segments"]) ?? 0, language: pickString(transcript, ["language"]) || "—" }) : t("library.detail.noTranscript")}</dd>
-        <dt>{t("library.proxy.statusLabel")}</dt><dd data-testid="library-proxy-status">{t("library.proxy.state." + proxyStatus as "library.proxy.state.none")}{pickNumber(proxyData, ["progress"]) ? " · " + String(pickNumber(proxyData, ["progress"])) + "%" : ""}</dd>
-      </dl>
-      <div className="wb-detail__actions">
-        <button type="button" className="wb-button wb-button--secondary" onClick={onSetActive} data-testid="library-set-active">{t("library.setActive")}</button>
-        <button type="button" className="wb-button wb-button--primary" onClick={onTranscribe} data-testid="library-transcribe-detail">
-          <Icon icon={Mic} size={15} />
-          <span>{t("library.transcribe")}</span>
-        </button>
-        <button type="button" className="wb-button wb-button--secondary" onClick={() => onOpenStage("subtitle")}>{t("library.open.subtitle")}</button>
-        <button type="button" className="wb-button wb-button--secondary" onClick={() => onOpenStage("summary")}>{t("library.open.summary")}</button>
-        <button type="button" className="wb-button wb-button--secondary" onClick={() => onOpenStage("clip")}>{t("library.open.clip")}</button>
-      </div>
-      <div className="wb-detail__subtitle">{t("library.detail.assets", { count: assets.length })}</div>
-      <ul className="wb-asset-list">
-        {assets.map((asset, index) => (
-          <li key={pickString(asset, ["id"]) || String(index)} className="wb-asset-list__item wb-asset-list__item--kind">
-            <span className="wb-status-pill wb-asset-kind-pill" data-tone="muted" data-testid="library-asset-kind">{assetKindLabel(pickString(asset, ["kind"]))}</span>
-            <span className="wb-mono" title={pickString(asset, ["path"])}>{pickString(asset, ["path"]) ? truncatePathMiddle(pickString(asset, ["path"]), 64) : "—"}</span>
-            <span className="wb-mono">{formatBytes(pickNumber(asset, ["bytes"]))}</span>
-          </li>
-        ))}
-        {assets.length === 0 ? <li className="wb-page__empty-inline">{t("library.detail.noAssets")}</li> : null}
-      </ul>
-    </div>
   );
 }

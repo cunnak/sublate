@@ -104,3 +104,25 @@
    - `subtitle.translate`, `subtitle.translation`, `subtitle.translation.apply`
    - `subtitle.split`, `subtitle.split.apply`, `subtitle.split.dismiss`
    - `subtitle.export`, `subtitle.reveal_export`, `style.list`
+
+---
+
+## 批次 3 施工冻结：纯类型 IPC 契约增量与方案 A1（同步记入 `decisions-desktop-pro-redesign.md` D20）
+
+> 日期：2026-12-09。适用范围：批次 3（#1 合并页删假字幕/编码壳、#7 删必败导出队列与陈旧 `mergeOutput`、#14 合并页打开成片目录/历史/差异详情/进度、#4 预览代理文案与 tooltip + `new`/`subtitle` 全阶段汉化、#18 素材库 2+5 项 Bug 清零 + 分页/事件自动刷新/工具栏导入与打开媒体目录/阶段计数 Chips/分组树/缩略图/缺失标红 + 侧边面板右键对齐）。
+> **方案 A1（已拍板）：零 Python 后端改动、零新增 RPC 方法、零修改 `desktop/electron/**`**。仅在 `desktop/index.html` 的 CSP `img-src` 补 `wb-media:`，并由 `LibraryPage` 挂载时调一次既有 `app.info` 触发 `media_root` 白名单放行。
+
+1. **`WbRpcMethodMap` 纯类型增补（3 条，后端均已注册）**：
+   - `merge.reveal_output`: `params: { merge_id?: string }`, `result: { path: string }`（只认 `merge_id`，不传路径）
+   - `fs.media`: `params: undefined`, `result: { path: string; exists?: boolean }`
+   - `fs.reveal`: `params: { path: string }`, `result: { path: string }`
+2. **关键契约与既有 Bug 锁定（严禁重踩）**：
+   - `merge.start` 的 `out_dir`：未通过 `fs.pick({ kind: "dir" })` 手选目录时必须传 `out_dir: ""`（由后端自动建 `<parent>/merge`），严禁把 `preflight.output.dir` 回填后原样传给 `merge.start`（触发后端 `_resolve_manual_out_dir` 校验失败）。
+   - `library.list` 排序枚举只允许后端真实 `SORTS`（`created_desc` / `created_asc` / `collection_index` / `title`），禁止再发 `title_asc` / `duration_desc`。
+   - 归档状态只认 `Boolean(raw.archived_at)`（后端无 `archived` 布尔字段）；全阶段枚举对齐 `stages.py` 8 阶段（含 `new: 待转录`、`subtitle: 有字幕`）。
+   - 拖放/工具栏导入完整展示 `imported` / `skipped` / `failed` 三类计数，不再把重复文件误报为「已导入 0 个素材」。
+   - 既有静态防线保留：`MergePage.tsx` 保留 `callRawRpc("fs.pick", { kind: "files" })`、`callRawRpc("fs.pick", { kind: "dir" })`、`merge-size-pair` / `merge-width` / `merge-height`；`LibraryPage.tsx` 保留 `export function assetKindLabel`、`library-table` 5/6 列宽、空态 `library-empty` / `library-import-demo`、`library-transcribe-detail`。
+3. **批次 3 RPC 消费清零锁名单（16 条，验收必须全部在 `desktop/src/**` 调用点 > 0 且覆盖业务闭环断言）**：
+   - 合并导出（5 条）：`merge.sources`, `merge.preflight`, `merge.start`, `merge.list`, `merge.reveal_output`
+   - 素材库与代理（8 条）：`library.list`, `library.get`, `library.archive`, `library.delete_preview`, `library.delete_many`, `media.proxy.status`, `media.proxy.ensure`, `media.proxy.clear`
+   - 导入、目录与白名单（3 条）：`import.local`, `fs.media`, `fs.reveal`（配合 `fs.pick` 与 `app.info`）

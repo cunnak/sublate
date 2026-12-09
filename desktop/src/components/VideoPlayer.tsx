@@ -14,6 +14,7 @@ import { Pause, Play, RotateCcw, RotateCw, Volume2, VolumeX, Wand2 } from "lucid
 import type { MediaProxyStatus } from "../../shared/ipc-contract";
 import { Select } from "./ui/Select";
 import { t, type I18nKey } from "../i18n";
+import { PROXY_TOOLTIP } from "../pages/library-logic";
 import { resolveUnknownError } from "../i18n/error-message";
 import { callRawRpc, callRpc, hasDesktopBridge } from "../system/rpc";
 import {
@@ -446,7 +447,13 @@ export function VideoPlayer({
             </button>
           ) : null}
           {media.canGenerateProxy ? (
-            <button type="button" className="wb-button wb-button--secondary" data-testid="wb-player-generate-proxy" onClick={ensureProxy}>
+            <button
+              type="button"
+              className="wb-button wb-button--secondary"
+              data-testid="wb-player-generate-proxy"
+              title={t(PROXY_TOOLTIP)}
+              onClick={ensureProxy}
+            >
               {t("player.proxy.ensure")}
             </button>
           ) : null}

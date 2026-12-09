@@ -675,3 +675,13 @@ export interface ExportQueueItem {
 
 1. **只增 TS 类型，不动后端与传输层**：补齐后端已注册的 3 条既有 RPC（`transcribe.languages`、`subtitle.reveal_export`、`style.list`），细化字幕段扩展字段（保留 `words`、`key` 及任意未知字段）、`qc: SubtitleQcIssue[]`、`stats: SubtitleStats`、`pending_optimize` / `pending_split`、`SubtitleExportResult`、`TranscribeModelsResult` / `TranscribeLanguagesResult` 等结构化返回类型（兼容既有 `JsonObject` 消费）。
 2. **不变量不变**：`tests/wb/rpc_baseline.txt` 零改动；`video_workbench/**`、`bili_scribe/**` 与 `desktop/electron/**` 本批零改动；既有 `SubtitlePage.tsx` 的 E2E 静态/布局门禁（42/58 双栏、`td:nth-child(4) input`、双 `<DropZone stage="subtitle">` 与 `onSubtitleDrop`）全部保持不破坏。
+
+---
+
+## D20｜Sublate Parity 批次 3 纯类型 IPC 契约增量与缩略图 CSP 放行（A1，2026-12-09）
+
+> 触发：`desktop/shared/ipc-contract.ts` 要求 additive 增量须先留痕；上游决策真源见 `docs/decisions-sublate-parity.md`（#1 / #4 / #7 / #14 / #18，已确认方案 A1：零 Python 后端改动、零修改 `desktop/electron/**`）。
+
+1. **纯类型 RPC 增补（3 条，后端均已注册）**：`merge.reveal_output`（`params: { merge_id?: string }`、`result: { path: string }`）、`fs.media`（`params: undefined`、`result: { path: string; exists?: boolean }`）、`fs.reveal`（`params: { path: string }`、`result: { path: string }`）。
+2. **缩略图 CSP 最小放行（方案 A1）**：`desktop/index.html` 的 `Content-Security-Policy` 仅在 `img-src` 补入白名单只读协议 `wb-media:`（`img-src 'self' data: https: wb-media:;`），`connect-src 'none'`、零 TCP 端口与四窗口安全开关保持原值；`LibraryPage` 挂载时调用一次既有 `app.info`，经既有 `shell-ipc.ts:201-210` 自动放行 `media_root` / `cache_root`，零修改 `desktop/electron/**` 且不触碰 `post-m6-b3` 对 `library.list` 白名单空操作的锁。
+3. **不变量不变**：`tests/wb/rpc_baseline.txt`、`video_workbench/**`、`bili_scribe/**`、`desktop/electron/**` 本批零改动；移除假控件 `#1`/`#7` 不破坏任何既有 E2E 守卫。

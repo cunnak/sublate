@@ -25,6 +25,17 @@ export interface ActiveProject {
   width: number | null;
   height: number | null;
   path: string;
+  /** 只认 archived_at：老代码读的 archived 键后端从来不给，永远是 false。 */
+  archived: boolean;
+  hasTranscript: boolean;
+  stage: string;
+  /** 源视频绝对路径（可能为空：只有字幕、还没下载视频的项目）。 */
+  sourcePath: string;
+  /** 缩略图绝对路径与是否可用（走 wb-media:// 协议渲染）。 */
+  thumb: string;
+  hasThumb: boolean;
+  /** 磁盘上已不在的素材文件。 */
+  missing: string[];
 }
 
 export interface ActiveProjectState {
@@ -105,7 +116,25 @@ export function toActiveProject(raw: unknown): ActiveProject | null {
     "video_duration",
     "seconds",
   ]);
-  return { id, title, durationSec, width, height, path };
+  const thumb = pickString(record, ["thumb", "thumb_path", "cover"]);
+  const missing = Array.isArray(record.missing)
+    ? record.missing.map((item) => (typeof item === "string" ? item.trim() : "")).filter((item) => item.length > 0)
+    : [];
+  return {
+    id,
+    title,
+    durationSec,
+    width,
+    height,
+    path,
+    archived: pickString(record, ["archived_at"]).length > 0,
+    hasTranscript: Boolean(record.has_transcript),
+    stage: pickString(record, ["stage"]),
+    sourcePath: pickString(record, ["source_path"]),
+    thumb,
+    hasThumb: Boolean(record.has_thumb && thumb),
+    missing,
+  };
 }
 
 export function formatDuration(seconds: number | null): string {

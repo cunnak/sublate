@@ -1115,6 +1115,8 @@ export interface WbRpcMethodMap {
     result: JsonObject;
   };
   "merge.list": { params: undefined; result: JsonObject };
+  /** 打开合并成片所在目录；后端 merge_reveal_output(merge_id)。 */
+  "merge.reveal_output": { params: { merge_id?: string }; result: { path: string } };
 
   // ---- 发布
   "publish.resolve_video": { params: { video?: string }; result: JsonObject };
@@ -1201,6 +1203,14 @@ export interface WbRpcMethodMap {
    * 取消或无选择时 `{ path: "", paths: [] }`。旧调用点只读 `path` 即可。
    */
   "fs.pick": { params: { kind?: string }; result: { path: string; paths?: string[] } };
+  /**
+   * 素材库封面/缩略图的只读取址：主进程把本地文件映射成白名单只读
+   * `wb-media://` 地址（CSP 的 `img-src` 已放行该协议）。
+   * `exists` 为 false 时前端必须走占位图，不得当成功。
+   */
+  "fs.media": { params: undefined; result: { path: string; exists?: boolean } };
+  /** 在系统文件管理器中定位一个已存在的路径（素材库"在文件夹中显示"）。 */
+  "fs.reveal": { params: { path: string }; result: { path: string } };
 }
 
 export type WbRpcMethod = keyof WbRpcMethodMap;

@@ -34,6 +34,7 @@ import { registerStagePanelHandlers } from "./WorkspaceDock";
 import { archiveLibraryItem } from "../panels/library-menu";
 import { setPendingFocusMergeId } from "../pages/capture-logic";
 import { callRawRpc } from "../system/rpc";
+import { asRecord, pickNumber } from "../pages/business-shared";
 import {
   DEFAULT_FLOAT_BOUNDS,
   DEFAULT_LAYOUT_ID,
@@ -214,13 +215,41 @@ function WorkbenchShellChrome(): ReactNode {
               setMessage(resolveUnknownError(caught));
             });
         },
-        deleteLibrary: () => {
-          // 两步确认在 M6 接全（`delete_preview` + `delete_many` 数量对账），
-          // 本轮不做半截删除，只提示。
-          setMessage(t("menu.library.delete.pending"));
+        /**
+         * 删除：两步确认必须走完 —— 先 `library.delete_preview` 拿真实条数，
+         * 用户确认后再把同一个数当 `expect_total` 交给 `library.delete_many`。
+         * 数量对不上后端会拒绝，这正是我们要的牙：中间被人加了一条就不会误删。
+         */
+        deleteLibrary: (projectId) => {
+          void (async () => {
+            try {
+              const preview = asRecord(await callRawRpc("library.delete_preview", { ids: [projectId] }));
+              const count = pickNumber(preview, ["total"]) ?? 1;
+              if (!window.confirm(t("library.delete.confirm", { count }))) return;
+              await callRawRpc("library.delete_many", { ids: [projectId], expect_total: count });
+              activeProjectRef.current.refresh();
+              setMessage(t("library.delete.done", { count }));
+            } catch (caught) {
+              setMessage(resolveUnknownError(caught));
+            }
+          })();
         },
-        proxy: () => {
-          setMessage(null);
+        /** 代理：有就清、没有就建，读一次 media.proxy.status 决定方向。 */
+        proxy: (projectId, action) => {
+          void (async () => {
+            try {
+              if (action === "clear") {
+                await callRawRpc("media.proxy.clear", { project_id: projectId });
+                setMessage(t("library.proxy.cleared"));
+              } else {
+                await callRawRpc("media.proxy.ensure", { project_id: projectId, force: false });
+                setMessage(t("library.proxy.done"));
+              }
+              activeProjectRef.current.refresh();
+            } catch (caught) {
+              setMessage(resolveUnknownError(caught));
+            }
+          })();
         },
         // 转录入口（#3）：右键菜单先要把目标项目切成当前项目，弹窗本身在面板里。
         transcribeLibrary: (projectId) => {
