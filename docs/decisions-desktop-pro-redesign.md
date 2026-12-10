@@ -685,3 +685,23 @@ export interface ExportQueueItem {
 1. **纯类型 RPC 增补（3 条，后端均已注册）**：`merge.reveal_output`（`params: { merge_id?: string }`、`result: { path: string }`）、`fs.media`（`params: undefined`、`result: { path: string; exists?: boolean }`）、`fs.reveal`（`params: { path: string }`、`result: { path: string }`）。
 2. **缩略图 CSP 最小放行（方案 A1）**：`desktop/index.html` 的 `Content-Security-Policy` 仅在 `img-src` 补入白名单只读协议 `wb-media:`（`img-src 'self' data: https: wb-media:;`），`connect-src 'none'`、零 TCP 端口与四窗口安全开关保持原值；`LibraryPage` 挂载时调用一次既有 `app.info`，经既有 `shell-ipc.ts:201-210` 自动放行 `media_root` / `cache_root`，零修改 `desktop/electron/**` 且不触碰 `post-m6-b3` 对 `library.list` 白名单空操作的锁。
 3. **不变量不变**：`tests/wb/rpc_baseline.txt`、`video_workbench/**`、`bili_scribe/**`、`desktop/electron/**` 本批零改动；移除假控件 `#1`/`#7` 不破坏任何既有 E2E 守卫。
+
+---
+
+## D21｜Sublate Parity 批次 4 纯类型 IPC 契约增量与设置页 9 Tab 方案（1A + 2A，2026-12-09）
+
+> 触发：`desktop/shared/ipc-contract.ts` 要求 additive 增量须先留痕；上游决策真源见 `docs/decisions-sublate-parity.md`（#10 字幕样式 + #11 设置页 6 组全量对齐，已确认方案 1A + 2A：零 Python 后端改动、零修改 `desktop/electron/**`、零修改 `desktop/index.html`）。
+
+1. **纯类型 RPC 增补（23 条既有后端 RPC + 3 条签名对齐）**：
+   - 字幕样式（10 新增 + 修正 `style.list` 为列表返回）：`style.get`、`style.save`、`style.delete`、`style.import`、`style.export`、`style.fonts`、`style.render`、`style.effective.get`、`style.effective.put`、`style.effective.reset`。
+   - 术语表与缓存（6 条）：`glossary.get`、`glossary.put`、`glossary.import_csv`、`glossary.export_csv`、`subtitle.cache.stats`、`subtitle.cache.clear`。
+   - 笔记缓存与提示词（2 条）：`summary.notes.clear`、`summary.prompt.list`。
+   - ASR 模型与 CUDA（3 条）：`transcribe.model.download`、`transcribe.model.remove`、`transcribe.cuda.install`。
+   - LLM 本机探测与日志（2 条 + 放宽 `llm.models`/`llm.test` 可选对象入参）：`llm.local.probe`、`app.log_tail`。
+2. **设置页 7 → 9 Tab 方案（2A）与双入口**：
+   - 顶栏严格保持 D17 的 6 阶段不变（绝不新增第 7 个顶栏 Tab）；设置页左侧导航在既有 7 个 `settings-tab-*` 基础上新增 `settings-tab-styles`（「字幕样式」，支持 `#/settings?tab=styles` 直达）与 `settings-tab-subtitle`（「字幕与术语」），并就地补齐 `model`、`download`、`storage`、`about` 四组既有 Tab（低频高级项默认折叠）。
+   - 字幕台导出区（`SubtitleExportSection.tsx`）接入同一套字幕样式编辑器的项目级覆写弹窗（`style.effective.get/put/reset` + `style.render({ project_id, time_ms })`）。
+3. **关键防线与不变量不变**：
+   - `style.render` 生成的 PNG 通过 `wb-media://` 展示，渲染前强制完成 `app.info`（`mediaReady` 门禁）确保 `media_root` 已登记；后端 `service.py:2820` `_style_preview_frame` 按 `kind == "video"` 过滤导致 `real_frame` 回落纯色底图的问题延至批次 6 重打 sidecar 前统一收口（1A），前端照常透传 `project_id/time_ms` 并按 `real_frame` 诚实提示。
+   - `scripts/check_colors.py` 零违规：色板预设与预览默认背景只写入 `desktop/src/styles/tokens.css`（`--sub-swatch-*` / `--sub-preview-*`），TS/TSX 严禁任何 `#HEX`/`rgb()`/`rgba()` 字面量。
+   - 严格保护 `SettingsPage.tsx` 的既有静态正则守卫（`check-legacy-import-card.mjs`、`s3-youtube-unit-checks.mjs`、全仓零 `--cookies-from-browser`、零裸中文）与全部既有 `settings-*` testid；`tests/wb/rpc_baseline.txt`、`video_workbench/**`、`bili_scribe/**`、`desktop/electron/**`、`desktop/index.html` 本批零改动。

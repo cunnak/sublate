@@ -11,8 +11,9 @@
  * 前端只是收集输入，规则与参数形状各只有一个 owner。
  */
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
-import { FolderOpen, Upload } from "lucide-react";
+import { FolderOpen, Palette, Upload } from "lucide-react";
 
+import { Dialog } from "../../components/ui/Dialog";
 import { Icon } from "../../components/ui/Icon";
 import { Select } from "../../components/ui/Select";
 import { t, type I18nKey } from "../../i18n";
@@ -20,6 +21,7 @@ import { resolveUnknownError } from "../../i18n/error-message";
 import { callRawRpc } from "../../system/rpc";
 import { resolvePickedPaths } from "../../system/pick-result";
 import { asRecord, asRows, ErrorLine, pickString } from "../business-shared";
+import { StylesEditor } from "../settings/styles";
 import {
   buildExportParams,
   EXPORT_FORMATS,
@@ -27,6 +29,10 @@ import {
   validateExportRequest,
 } from "../subtitle-logic";
 
+/**
+ * 宽松取用：样式覆盖那四个键由成员 C 统一落字典（i18n 只有一个写者）。
+ * 键名先在这里写死、字典后补，避免两边同时改 zh-CN.ts。
+ */
 /** 语义键 → 文案键。写成静态表，键名拼错在编译期就红。 */
 const PROBLEM_KEYS: Record<string, I18nKey> = {
   "formats.empty": "subtitle.export.problem.formatsEmpty",
@@ -62,6 +68,12 @@ export interface SubtitleExportSectionProps {
    * 变体，导出文件名与 ass 头都会跟着歪。
    */
   translations?: string[];
+  /**
+   * 播放头位置（毫秒）。只给「项目样式覆盖」弹窗里的**精确预览**用：
+   * 传了就抽这个时刻的真实帧 + 真实字幕，不传就退回色块背景 + 示例文本。
+   * 这里不自己算时间——时间轴归字幕页，导出区只负责把它递给样式编辑器。
+   */
+  currentMs?: number;
 }
 
 /** subtitle.export 的两种成功形状：{job:{id}} 或 {files:[...]}。 */
@@ -81,6 +93,7 @@ export function SubtitleExportSection({
   disabled = false,
   onNotice,
   translations = [],
+  currentMs,
 }: SubtitleExportSectionProps): ReactNode {
   const [formats, setFormats] = useState<string[]>(["srt"]);
   const [mode, setMode] = useState<string>("none");
@@ -270,6 +283,30 @@ export function SubtitleExportSection({
             triggerTestId="subtitle-export-style"
           />
         ) : null}
+      </div>
+
+      {/*
+        项目样式覆盖：入口放在导出区而不是另开一个页面，因为"这个项目的字幕
+        长什么样"与"这次导出用哪个样式"是同一件事的两面。弹窗里复用设置页
+        那份编辑器（同一个 StylesEditor），差别只在 projectId 非空 + 带上
+        播放头位置，精确预览就会抽真实帧与真实字幕。
+      */}
+      <div className="wb-export__row">
+        <span className="wb-export__label">{t("subtitle.export.styleOverride")}</span>
+        <Dialog
+          trigger={
+            <button type="button" className="wb-button wb-button--secondary" disabled={disabled || !projectId}>
+              <Icon icon={Palette} size={15} />
+              <span>{t("subtitle.export.styleOverride.open")}</span>
+            </button>
+          }
+          title={t("subtitle.export.styleOverride.title")}
+          description={t("subtitle.export.styleOverride.hint")}
+          triggerTestId="subtitle-style-override-open"
+          contentTestId="subtitle-style-override-dialog"
+        >
+          <StylesEditor projectId={projectId} currentMs={currentMs} onNotice={onNotice} embedded />
+        </Dialog>
       </div>
 
       <div className="wb-export__row">

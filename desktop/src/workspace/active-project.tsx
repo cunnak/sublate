@@ -161,6 +161,8 @@ export function ActiveProjectProvider({ children }: { children: ReactNode }): Re
   const [offline, setOffline] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
   const mounted = useRef(true);
+  const projectsRef = useRef<ActiveProject[]>([]);
+  projectsRef.current = projects;
 
   const load = useCallback(async (): Promise<void> => {
     if (!hasDesktopBridge()) {
@@ -206,10 +208,18 @@ export function ActiveProjectProvider({ children }: { children: ReactNode }): Re
     };
   }, [load]);
 
-  const select = useCallback((id: string): void => {
-    setActiveId(id);
-    storeId(id);
-  }, []);
+  const select = useCallback(
+    (id: string): void => {
+      setActiveId(id);
+      storeId(id);
+      // 新导入的项目若未触发 library.changed 事件，本地 projects 列表里还没有它；
+      // 立刻重拉一次，避免切到字幕台/总结台时 project 仍停在 null。
+      if (id && !projectsRef.current.some((item) => item.id === id)) {
+        void load();
+      }
+    },
+    [load],
+  );
 
   const refresh = useCallback((): void => {
     setLoading(true);

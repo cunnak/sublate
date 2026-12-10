@@ -6,21 +6,23 @@ import { useEffect, useState, type ReactNode } from "react";
 import {
   ArrowLeft,
   Bell,
+  Captions,
   Database,
   Download,
   Keyboard,
+  Paintbrush,
   Palette,
   Plug,
   Sparkles,
   Info,
   FolderOpen,
+  FolderSearch,
   Volume2,
   Save,
   RotateCcw,
 } from "lucide-react";
 
 import { truncatePathMiddle } from "../../../shared/path-utils";
-import { AsrModelManager } from "../../components/AsrModelManager";
 import { LaunchSplash, readSplashEnabled, writeSplashEnabled } from "../../components/LaunchSplash";
 import { LlmProviderToolkit } from "../../components/LlmProviderToolkit";
 import { Select } from "../../components/ui/Select";
@@ -46,19 +48,68 @@ import {
 import { SKIN_OPTIONS, type SkinChoice } from "../../theme/skin";
 import { asRecord, ErrorLine, PageFrame, pickNumber, pickString, useAsyncData, type Obj } from "../business-shared";
 import { AboutSection } from "./AboutSection";
+import { AsrSettingsSection } from "./AsrSettingsSection";
+import { DiagnosticsLogsSection } from "./DiagnosticsLogsSection";
+import { DownloadAdvancedSection } from "./DownloadAdvancedSection";
+import { LlmAdvancedSection } from "./LlmAdvancedSection";
 import { McpIntegrationCard } from "./McpIntegrationCard";
+import { StorageRetentionSection } from "./StorageRetentionSection";
+import { SubtitleSettingsSection } from "./SubtitleSettingsSection";
+import { SubtitleStyleSection } from "./styles";
 
-type TabId = "appearance" | "notify" | "keymap" | "storage" | "model" | "download" | "about";
+/**
+ * 动态键入口：键名在运行时拼出来（下拉选项、字段表、标签元数据），
+ * 编译期校验不到。静态键一律直接用 t()；只有拼接键走这里。
+ * 它不是第二套 i18n，也不能被静态键借用。
+ */
+function tKey(key: string, vars?: Record<string, string | number>): string {
+  return t(key as I18nKey, vars);
+}
 
-const TABS: { id: TabId; labelKey: I18nKey; icon: typeof Palette }[] = [
+
+/**
+ * 临时逃生舱：批次 4 新增的键（settings.tab.styles / settings.tab.subtitle）由 i18n
+ * 单写者统一补进字典。I18nKey 是闭合字面量联合，键没落地之前 t() 会硬报 TS2345，
+ * 所以先经 t() 取文案。字典补齐后把 tr 换回 t 即可，别把它当长期架构。
+ */
+type TabId = "appearance" | "notify" | "keymap" | "storage" | "model" | "download" | "styles" | "subtitle" | "about";
+
+const TAB_IDS: TabId[] = ["appearance", "notify", "keymap", "storage", "model", "download", "styles", "subtitle", "about"];
+
+/**
+ * 批次 4 的 Tab 表（1A：7 → 9）。
+ *
+ * labelKey 故意放宽成 string：settings.tab.styles / settings.tab.subtitle 这两个键
+ * 由 i18n 单写者补进字典，本文件先经 t() 取文案，不能因为字典还没跟上就编译不过。
+ * 字典补齐之后把 tr 换回 t 即可（见 i18n 交付单的落地说明）。
+ */
+const TABS: { id: TabId; labelKey: string; icon: typeof Palette }[] = [
   { id: "appearance", labelKey: "settings.tab.appearance", icon: Palette },
   { id: "notify", labelKey: "settings.tab.notify", icon: Bell },
   { id: "keymap", labelKey: "settings.tab.keymap", icon: Keyboard },
   { id: "storage", labelKey: "settings.tab.storage", icon: Database },
   { id: "model", labelKey: "settings.tab.model", icon: Sparkles },
   { id: "download", labelKey: "settings.tab.download", icon: Download },
+  { id: "styles", labelKey: "settings.tab.styles", icon: Paintbrush },
+  { id: "subtitle", labelKey: "settings.tab.subtitle", icon: Captions },
   { id: "about", labelKey: "settings.tab.about", icon: Info },
 ];
+
+/**
+ * 深链入口：#/settings?tab=<id> 进设置页直接落在指定 Tab，认不出的值一律回落
+ * appearance，不抛错。页内跳转（字幕设置组的「跳到样式页」）走 setTab，不靠改 hash
+ * —— 本函数只在挂载时读一次。
+ */
+function readInitialTab(): TabId {
+  try {
+    const raw = window.location.hash.replace(/^#\/?/, "");
+    const query = raw.split("?")[1] ?? "";
+    const wanted = new URLSearchParams(query).get("tab");
+    return TAB_IDS.find((id) => id === wanted) ?? "appearance";
+  } catch {
+    return "appearance";
+  }
+}
 
 const KEYMAP_OPTIONS = ["premiere", "resolve", "capcut"];
 const QUALITY_OPTIONS = ["4K", "1080P+", "1080P", "720P", "480P"];
@@ -131,7 +182,7 @@ function readReducedMotion(): boolean {
 export function SettingsPage(): ReactNode {
   const prefs = useDesktopShellPrefs();
   const customAccent = useAccentPreference();
-  const [tab, setTab] = useState<TabId>("appearance");
+  const [tab, setTab] = useState<TabId>(() => readInitialTab());
   const [devTools, setDevTools] = useState<boolean>(false);
   const [keymap, setKeymap] = useState<string>("premiere");
   const [reducedMotion, setReducedMotion] = useState<boolean>(() => readReducedMotion());
@@ -143,6 +194,7 @@ export function SettingsPage(): ReactNode {
   const [legacyIncludeCredential, setLegacyIncludeCredential] = useState<boolean>(false);
   const [legacyResult, setLegacyResult] = useState<Obj | null>(null);
   const [downloadDraft, setDownloadDraft] = useState<Obj>({ quality: "1080P", proxy: "", youtube_cookies_file: "", yt_dlp_path: "" });
+  const [providersVersion, setProvidersVersion] = useState<number>(0);
 
   const settingsState = useAsyncData(async () => asRecord(await callRawRpc("app.settings.get")), []);
   const prefsState = useAsyncData(async () => asRecord(await callRawRpc("app.desktop_prefs.get")), []);
@@ -238,6 +290,15 @@ export function SettingsPage(): ReactNode {
         fail(caught);
       }
     })();
+  };
+
+  /**
+   * 在资源管理器里打开某一项 storage 路径。用户设完目录最想做的就是去看一眼里面
+   * 有什么；让他自己从「我的电脑」一级级点进去等于白设。
+   */
+  const revealDir = (path: string): void => {
+    if (!path) return;
+    void callRawRpc("fs.reveal", { path }).catch(fail);
   };
 
   /**
@@ -556,6 +617,13 @@ export function SettingsPage(): ReactNode {
               <button type="button" className="wb-button wb-button--secondary" onClick={() => pickDir(row.key)} data-testid={`settings-pick-${row.key}`}>
                 <FolderOpen size={14} /> {t("settings.storage.browse")}
               </button>
+              {/* 路径非空时给一个「打开目录」：用户设完目录最想做的事是去看一眼里面有什么，
+                  让他自己去资源管理器里一级级点进去等于白设。空路径不渲染，避免点开一个不存在的目录。 */}
+              {value ? (
+                <button type="button" className="wb-button wb-button--secondary" onClick={() => revealDir(value)} data-testid={`settings-reveal-${row.key}`}>
+                  <FolderSearch size={14} /> {t("settings.storage.reveal")}
+                </button>
+              ) : null}
               {/* 只有 ffmpeg_dir 有「清除」：留空会回落到安装包自带的那份，后端保存后热重建 FFmpeg，不需要重启。 */}
               {row.key === "ffmpeg_dir" ? (
                 <button type="button" className="wb-button wb-button--secondary" onClick={() => clearDir(row.key)} data-testid="settings-clear-ffmpeg_dir">
@@ -634,6 +702,8 @@ export function SettingsPage(): ReactNode {
           ) : null}
         </div>
       ) : null}
+      {/* 组 6：保留天数（上面那行只读摘要就是它的读数）。 */}
+      <StorageRetentionSection onSaved={settingsState.reload} />
     </div>
   );
 
@@ -691,6 +761,8 @@ export function SettingsPage(): ReactNode {
           <Save size={14} /> {t("settings.download.save")}
         </button>
       </div>
+      {/* 组 5：后端探测、目录模板、cookies 来源、bbdown 路径这些低频项收在下面。 */}
+      <DownloadAdvancedSection />
     </div>
   );
 
@@ -714,12 +786,17 @@ export function SettingsPage(): ReactNode {
           />
         </PrefRow>
       </div>
-      <LlmProviderToolkit mode="settings" onProvidersChanged={settingsState.reload} />
-      <div className="settings__section">
-        <span className="styles__card-title">{t("asr.manager.title")}</span>
-        <span className="styles__card-hint">{t("asr.manager.hint")}</span>
-      </div>
-      <AsrModelManager mode="settings" />
+      <LlmProviderToolkit
+        mode="settings"
+        onProvidersChanged={() => {
+          settingsState.reload();
+          setProvidersVersion((version) => version + 1);
+        }}
+      />
+      {/* 组 3（ASR 参数 + 模型管理）与组 4（大模型高级参数）都挂模型 Tab：
+          这两块和上面的服务商卡片同属「模型」，单开 Tab 只会把 9 项撑成 11 项。 */}
+      <AsrSettingsSection />
+      <LlmAdvancedSection refreshKey={providersVersion} />
       <McpIntegrationCard />
     </div>
   );
@@ -732,7 +809,17 @@ export function SettingsPage(): ReactNode {
       case "storage": return renderStorage();
       case "model": return renderModel();
       case "download": return renderDownload();
-      case "about": return <AboutSection />;
+      // 样式 Tab 由 SubtitleStyleSection 自己管 style.effective.get/put 与 400ms 防抖，
+      // 这里不再包一层 state，否则同一份配置会出现两个写者。
+      case "styles": return <SubtitleStyleSection />;
+      case "subtitle": return <SubtitleSettingsSection onGotoStyles={() => setTab("styles")} />;
+      case "about":
+        return (
+          <>
+            <AboutSection />
+            <DiagnosticsLogsSection />
+          </>
+        );
     }
   };
 
@@ -759,7 +846,7 @@ export function SettingsPage(): ReactNode {
               const Icon = item.icon;
               return (
                 <button key={item.id} type="button" className="settings__tab" data-active={tab === item.id ? "true" : "false"} onClick={() => setTab(item.id)} data-testid={`settings-tab-${item.id}`}>
-                  <Icon size={15} /> {t(item.labelKey)}
+                  <Icon size={15} /> {tKey(item.labelKey)}
                 </button>
               );
             })}
@@ -771,7 +858,7 @@ export function SettingsPage(): ReactNode {
         </aside>
         <section className="settings__body">
           <header className="settings__head">
-            <h1 className="settings__title">{t(TABS.find((item) => item.id === tab)?.labelKey ?? "settings.title")}</h1>
+            <h1 className="settings__title">{tKey(TABS.find((item) => item.id === tab)?.labelKey ?? "settings.title")}</h1>
             {message ? <span className="settings__saved" data-testid="settings-message">{message}</span> : null}
           </header>
           {error ? <ErrorLine message={error} /> : null}

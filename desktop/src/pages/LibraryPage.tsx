@@ -84,7 +84,7 @@ function toFacets(raw: unknown): FacetChip[] {
 }
 
 export function LibraryPage(): ReactNode {
-  const { project, select } = useActiveProject();
+  const { project, select, refresh: refreshActiveProject } = useActiveProject();
   const [query, setQuery] = useState<string>("");
   const [stage, setStage] = useState<string>("");
   const [sort, setSort] = useState<string>(DEFAULT_SORT);
@@ -249,7 +249,12 @@ export function LibraryPage(): ReactNode {
           return;
         }
         const projectId = pickString(result, ["project_id"]);
-        if (projectId) setSelectedId(projectId);
+        if (projectId) {
+          setSelectedId(projectId);
+          select(projectId);
+        } else {
+          refreshActiveProject();
+        }
         setMessage(t("library.drop.imported", { count: pickNumber(result, ["imported"]) ?? 0 }));
         listState.reload();
         detailState.reload();

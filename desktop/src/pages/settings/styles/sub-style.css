@@ -1,0 +1,334 @@
+/**
+ * sub-style.css —— 字幕样式编辑器（#10）的版式。
+ * ---------------------------------------------------------------------------
+ * 只写布局与间距，**一个色值都不写**：颜色全部来自 styles/tokens.css 的语义变量
+ * （--panel / --line / --text / --muted / --accent / --sub-preview-*）。
+ * scripts/check_colors.py 只放行 tokens.css，这里出现任何 #RRGGBB / rgb() 都是错的。
+ *
+ * 为什么这些类不塞进 business-pages.css：那个文件是七大业务页共用的，
+ * 样式编辑器有自己的两栏版式（表单 + 预览），混进去会让人以为它是通用组件。
+ */
+
+/* 设置页 Tab 的外壳：只负责一句作用域说明 + 编辑器本体。 */
+.sub-style-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-3);
+  min-width: 0;
+}
+
+.sub-style-section__hint {
+  margin: 0;
+  font-size: var(--text-xs);
+  color: var(--muted);
+  line-height: 1.6;
+}
+
+.sub-style {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-3);
+  min-width: 0;
+  container-type: inline-size;
+}
+
+/* 嵌在弹窗里时不要再套一层内边距，对话框自己有。 */
+.sub-style--embedded {
+  gap: var(--gap-2);
+}
+
+/* 项目级样式覆盖弹窗：默认 .wb-dialog__content 仅 420px 宽，放不下两栏样式编辑器。 */
+.wb-dialog__content[data-testid="subtitle-style-override-dialog"] {
+  width: min(980px, calc(100vw - 48px));
+}
+
+/* ------------------------------------------------------------------ 顶栏 */
+
+.sub-style__bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--gap-2);
+  padding-bottom: var(--gap-2);
+  border-bottom: 1px solid var(--line);
+}
+
+.sub-style__bar-main {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-2);
+  min-width: 0;
+}
+
+.sub-style__bar-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--gap-1);
+}
+
+.sub-style__save-state {
+  font-size: var(--text-xs);
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+/* --------------------------------------------------------------- 内联输入 */
+
+.sub-style__inline {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--gap-2);
+  padding: var(--gap-2) var(--gap-3);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background-color: var(--panel-2);
+}
+
+.sub-style__inline-label {
+  font-size: var(--text-sm);
+  color: var(--text);
+}
+
+.sub-style__text-input {
+  min-width: 160px;
+}
+
+/* --------------------------------------------------------------- 问题清单 */
+
+.sub-style__problems,
+.sub-style__warnings {
+  margin: 0;
+  padding-left: var(--gap-4);
+  font-size: var(--text-xs);
+  line-height: 1.6;
+}
+
+.sub-style__problems {
+  color: var(--danger);
+}
+
+.sub-style__warnings {
+  color: var(--muted);
+}
+
+/* --------------------------------------------------------------- 两栏 */
+
+.sub-style__cols {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(240px, 340px);
+  gap: var(--gap-4);
+  align-items: start;
+}
+
+/* 窄容器（弹窗 / 分屏）时预览掉到表单下面，不然两边都挤成一条线。 */
+@media (max-width: 1100px) {
+  .sub-style__cols {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@container (max-width: 780px) {
+  .sub-style__cols {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.sub-style__form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-3);
+  min-width: 0;
+}
+
+/* --------------------------------------------------------------- 分组 */
+
+.sub-style__group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-2);
+  padding: var(--gap-3);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background-color: var(--panel-2);
+}
+
+.sub-style__group-title {
+  margin: 0;
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--text);
+}
+
+.sub-style__group-hint {
+  margin: 0;
+  font-size: var(--text-xs);
+  color: var(--muted);
+  line-height: 1.5;
+}
+
+.sub-style__group-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-1);
+}
+
+.sub-style__subgroup {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-1);
+  padding-top: var(--gap-2);
+  border-top: 1px dashed var(--line);
+}
+
+.sub-style__subgroup-title {
+  margin: 0;
+  font-size: var(--text-xs);
+  font-weight: 600;
+  color: var(--text-2);
+}
+
+.sub-style__subgroup-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-1);
+}
+
+/* --------------------------------------------------------------- 折叠 */
+
+.sub-style__details {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-2);
+}
+
+.sub-style__details-summary {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-2);
+  padding: var(--gap-1) 0;
+  border: 0;
+  background: none;
+  color: var(--text-2);
+  font-size: var(--text-xs);
+  text-align: left;
+  cursor: var(--cursor-pointer);
+}
+
+.sub-style__details-count {
+  padding: 0 var(--gap-1);
+  border-radius: var(--radius-sm);
+  background-color: var(--panel-3);
+  color: var(--muted);
+  font-size: var(--text-xs);
+}
+
+.sub-style__details-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-2);
+}
+
+/* --------------------------------------------------------------- 行 */
+
+.sub-style__row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--gap-3);
+  padding: var(--gap-1) 0;
+  min-height: 28px;
+}
+
+.sub-style__row[data-invalid="true"] .sub-style__row-label {
+  color: var(--danger);
+}
+
+.sub-style__row-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.sub-style__row-label {
+  font-size: var(--text-sm);
+  color: var(--text);
+}
+
+.sub-style__row-hint {
+  font-size: var(--text-xs);
+  color: var(--muted);
+  line-height: 1.5;
+}
+
+.sub-style__row-control {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--gap-2);
+  flex-shrink: 0;
+}
+
+/* --------------------------------------------------------------- 色块 */
+
+/*
+ * 尺寸走 tokens 里的 --sub-swatch-*：色块在表单里出现十几次，
+ * 每处各写一遍宽高就会出现"有的 26 有的 28"。
+ */
+.sub-style__color {
+  width: var(--sub-swatch-size);
+  height: var(--sub-swatch-size);
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--sub-swatch-radius);
+  background: none;
+  cursor: var(--cursor-pointer);
+}
+
+.sub-style__color-text {
+  font-size: var(--text-xs);
+  color: var(--muted);
+  min-width: 64px;
+}
+
+/* --------------------------------------------------------------- 预览 */
+
+.sub-style__preview {
+  position: sticky;
+  top: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-2);
+  min-width: 0;
+}
+
+.sub-style__preview-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--gap-1) var(--gap-2);
+}
+
+.sub-style__preview-title {
+  font-size: var(--text-sm);
+  color: var(--text);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+/*
+ * 画布与精确预览共用同一组尺寸上限：两者并排出现，宽度不一致会让人
+ * 以为"精确预览把画面切了一刀"。
+ */
+.sub-style__canvas,
+.sub-style__render {
+  display: block;
+  width: auto;
+  max-width: var(--sub-preview-max-w);
+  max-height: var(--sub-preview-max-h);
+  border-radius: var(--sub-preview-radius);
+  border: 1px solid var(--line);
+}

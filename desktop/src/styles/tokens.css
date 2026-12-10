@@ -127,6 +127,24 @@
   --palette-indigo: #6B8CFF;
   --palette-teal: #35C4B5;
   --palette-silver: #D4D8DF;
+
+  /*
+   * 字幕样式编辑器（#10）：色块与预览画布的尺寸 / 底色契约。
+   *
+   * 预览画布模拟的是**成片画面**，不是壳的一部分，所以这组不随皮肤变：
+   * 换成 exhibition（浅色皮肤）时用户仍在判断「黑底白字会不会糊」，
+   * 画布跟着变白就失去了判断意义。色值只准写在这里（check_colors.py 的唯一真源）。
+   */
+  --sub-swatch-size: 28px;
+  --sub-swatch-radius: var(--radius-sm);
+  --sub-swatch-gap: var(--gap-1);
+  --sub-preview-max-w: 100%;
+  --sub-preview-max-h: 360px;
+  --sub-preview-radius: var(--radius);
+  --sub-preview-backdrop-dark: #101114;
+  --sub-preview-backdrop-light: #F2F2F0;
+  --sub-preview-backdrop-image-a: #1B1D22;
+  --sub-preview-backdrop-image-b: #2A2F38;
 }
 
 /* --------------------------------------------------------------- studio 皮肤 */

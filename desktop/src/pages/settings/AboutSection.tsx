@@ -1,6 +1,6 @@
 /**
  * AboutSection.tsx —— 关于页（M6-1）。
- * 版本号取 app.info，许可与字体声明逐字保留；上游致谢只出现在这一块。
+ * 版本号取 app.info，许可与字体声明逐字保留。
  */
 import type { ReactNode } from "react";
 import { ExternalLink, Heart, RotateCcw } from "lucide-react";
@@ -58,7 +58,6 @@ export function AboutSection(): ReactNode {
       <section className="about__card" data-testid="about-thanks">
         <h2 className="about__card-title"><Heart size={14} /> {t("about.thanks.title")}</h2>
         <p className="about__text">{t("about.thanks.body")}</p>
-        <p className="about__text about__text--muted">{t("about.thanks.upstream")}</p>
       </section>
 
       <section className="about__card" data-testid="about-onboard">

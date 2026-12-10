@@ -126,3 +126,30 @@
    - 合并导出（5 条）：`merge.sources`, `merge.preflight`, `merge.start`, `merge.list`, `merge.reveal_output`
    - 素材库与代理（8 条）：`library.list`, `library.get`, `library.archive`, `library.delete_preview`, `library.delete_many`, `media.proxy.status`, `media.proxy.ensure`, `media.proxy.clear`
    - 导入、目录与白名单（3 条）：`import.local`, `fs.media`, `fs.reveal`（配合 `fs.pick` 与 `app.info`）
+
+---
+
+## 批次 4 施工冻结：纯类型 IPC 契约增量与方案 1A + 2A（同步记入 `decisions-desktop-pro-redesign.md` D21）
+
+> 日期：2026-12-09。适用范围：批次 4（#10 字幕样式完整管理与双模式预览：设置页「字幕样式」Tab + 字幕台项目级覆写弹窗；#11 设置页 6 组配置全量补齐：术语表、字幕并发/缓存与笔记缓存、ASR 硬件 CUDA/设备/精度/VAD/模型管理、LLM 供应商全字段与本机探测/高级参数/默认角色与提示词清单/8 项按任务分派、下载后端探测/编码/并发/目录模板/高级项、存储路径与保留天数可编辑 + 诊断包与最近日志查看复制）。
+> **方案 1A + 2A（已拍板）**：零 Python 后端改动、零新增 RPC 方法、零修改 `desktop/electron/**`、零修改 `desktop/index.html`；设置页从 7 Tab 扩至 9 Tab（新增 `settings-tab-styles` 与 `settings-tab-subtitle`），D17 顶栏 6 阶段严格不动。
+
+1. **`WbRpcMethodMap` 纯类型增补（23 条既有后端 RPC + 3 条签名修正）**：
+   - 字幕样式（10 条 + 修正 `style.list` 返回项数组与完整 `StyleV2` 结构）：`style.get`, `style.save`, `style.delete`, `style.import`, `style.export`, `style.fonts`, `style.render`, `style.effective.get`, `style.effective.put`, `style.effective.reset`。
+   - 术语表与缓存（6 条）：`glossary.get`, `glossary.put`, `glossary.import_csv`, `glossary.export_csv`, `subtitle.cache.stats`, `subtitle.cache.clear`。
+   - 笔记缓存与提示词（2 条）：`summary.notes.clear`, `summary.prompt.list`。
+   - ASR 模型与 CUDA（3 条）：`transcribe.model.download`, `transcribe.model.remove`, `transcribe.cuda.install`。
+   - LLM 与日志（2 条 + 放宽 `llm.models`/`llm.test` 可选入参对象）：`llm.local.probe`, `app.log_tail`。
+2. **关键契约、守卫与防踩坑锁定**：
+   - **色彩禁令（`check_colors.py`）**：`.ts/.tsx` 严禁出现 `#HEX`/`rgb()`/`rgba()`/`hsl()` 字面量；色板预设与预览底色只定义在 `desktop/src/styles/tokens.css`（`--sub-swatch-*`/`--sub-preview-*`），代码层复用 `desktop/src/theme/accent.ts` 动态解析。
+   - **零原生 `<select>`（D5）**：全部下拉选择统一用 `SelectField` / Radix `Select`。
+   - **`wb-media://` 首帧门禁**：展示 `style.render` PNG 前必须确认 `app.info` 已返回（`mediaReady`），防止首帧 403。
+   - **导出路径安全与「打开样式目录」修坑**：`style.export`、`glossary.export_csv`、`app.diagnostics` 传 `path: ""` 落默认 `<media_root>` 路径后再 `fs.reveal`；打开样式目录传 `media_root/styles` 或 `style.file`（严禁照抄旧版 `fs.reveal({ path: "" })`）。
+   - **安全补丁与字段对齐**：`app.settings.put` 一律发最小局部嵌套补丁，绝不覆丢 `providers[].api_key`；下载画质只用后端规范大写 `4K/1080P+/1080P/720P/480P`；`compute_type` 补齐 `float32`；不暴露后端未消费的 `llm.thinking`；全仓零 `--cookies-from-browser` 字面量。
+   - **静态正则锚点保活**：`SettingsPage.tsx` 原地保留旧版导入卡片与 YouTube 下载保存源码锚点（零裸中文），新增模块拆分至 `desktop/src/pages/settings/` 子文件；既有 7 个 `settings-tab-*` 与全部 `settings-*` testid 原样保留。
+   - **隔离测试铁律**：E2E 隔离 `workbench.json` 必须显式重定位 `storage.media_root` 与 `storage.models_root` 至临时目录，禁止污染真实 `%APPDATA%\VideoWorkbench\media\`。
+3. **批次 4 RPC 消费清零锁名单（35 条，验收必须全部在 `desktop/src/**` 调用点 > 0 且覆盖真实业务闭环断言）**：
+   - #10 字幕样式（11 条）：`style.list`, `style.get`, `style.save`, `style.delete`, `style.import`, `style.export`, `style.fonts`, `style.render`, `style.effective.get`, `style.effective.put`, `style.effective.reset`
+   - #11 术语表与缓存（8 条）：`glossary.get`, `glossary.put`, `glossary.import_csv`, `glossary.export_csv`, `subtitle.cache.stats`, `subtitle.cache.clear`, `summary.notes.stats`, `summary.notes.clear`
+   - #11 ASR 与 LLM（10 条）：`transcribe.hardware`, `transcribe.cuda.install`, `transcribe.models`, `transcribe.model.download`, `transcribe.model.remove`, `llm.models`, `llm.test`, `llm.local.probe`, `summary.roles`, `summary.prompt.list`
+   - #11 下载、设置、诊断与日志（6 条）：`download.backends`, `app.settings.get`, `app.settings.put`, `app.diagnostics`, `app.log_tail`, `fs.reveal`（配合 `app.info` 与 `fs.pick`）

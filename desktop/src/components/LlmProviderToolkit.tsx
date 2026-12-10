@@ -33,6 +33,23 @@ import { asRecord, asRows, ErrorLine, pickNumber, pickString, type Obj } from ".
 import { Icon } from "./ui/Icon";
 import { Select } from "./ui/Select";
 
+/**
+ * 动态键入口：键名在运行时拼出来（下拉选项、字段表、标签元数据），
+ * 编译期校验不到。静态键一律直接用 t()；只有拼接键走这里。
+ * 它不是第二套 i18n，也不能被静态键借用。
+ */
+function tKey(key: string, vars?: Record<string, string | number>): string {
+  return t(key as I18nKey, vars);
+}
+
+
+/**
+ * 本轮新加的词条还没进 i18n 字典（字典的唯一写者是 i18n-css-qa），
+ * 所以这里用「字符串 → I18nKey」的窄口子调用，语义与 SettingsPage 里
+ * t(("settings.llm.summaryLanguage." + value) as I18nKey) 完全一致：
+ * 键在字典里就出译文，不在就原样返回键名，不会退回成别的语言。
+ * 字典补齐后把这个函数删掉、调用点换回 t() 即可。
+ */
 export interface LlmProviderToolkitProps {
   /** 向导里默认展开「添加服务商」；设置页默认收起。 */
   mode?: "onboard" | "settings";
@@ -130,6 +147,10 @@ function probeState(service: Obj): ProbeState {
   return (pickNumber(service, ["latency_ms"]) ?? 0) > 0 ? "offline" : "rejected";
 }
 
+/** 执行档与请求协议的取值来自 config.PROVIDER_PROFILES / THINKING_PROTOCOLS，逐字对齐。 */
+const PROFILE_VALUES = ["cloud_standard", "cloud_high", "local"];
+const THINKING_PROTOCOL_VALUES = ["auto", "enable_thinking", "chat_template", "reasoning_effort", "reasoning_budget"];
+
 function modelsOf(card: Obj): string[] {
   return Array.isArray(card.models) ? card.models.map((item) => String(item)) : [];
 }
@@ -150,6 +171,14 @@ export function LlmProviderToolkit({ mode = "settings", onProvidersChanged }: Ll
   const [error, setError] = useState<string>("");
   const [notice, setNotice] = useState<string>("");
   const [showAdd, setShowAdd] = useState<boolean>(mode === "onboard");
+  /** 每张卡「进阶」折叠区的开合；键是 provider id，不是全局一个开关。 */
+  const [showAdvanced, setShowAdvanced] = useState<Record<string, boolean>>({});
+  /**
+   * 连接测试的**完整**结果（不只是延迟）。llm.test 会回报 reasoning_tokens 与
+   * thinking_warning —— 推理型模型把输出预算全花在思考上时正文是空的，只显示
+   * 「连通 1.2s」等于把最要紧的那句藏了。
+   */
+  const [testDetail, setTestDetail] = useState<Record<string, Obj>>({});
   const mounted = useRef<boolean>(true);
 
   const load = useCallback(async (): Promise<void> => {
@@ -408,6 +437,7 @@ export function LlmProviderToolkit({ mode = "settings", onProvidersChanged }: Ll
           }),
         );
         const latency = pickNumber(result, ["latency_ms"]) ?? 0;
+        if (mounted.current) setTestDetail((current) => ({ ...current, [id]: result }));
         setNotice(t("llm.toolkit.tested", { latency }));
       } catch (caught) {
         setError(testErrorText(caught));
@@ -532,6 +562,10 @@ export function LlmProviderToolkit({ mode = "settings", onProvidersChanged }: Ll
           const active = id === activeId;
           const current = (active && activeModel) || models[0] || "";
           const slug = slugOf(id);
+          /** 连通性测试的警告文案：`thinking_warning` 是对象，取它的 `message`。 */
+          const detail = testDetail[id];
+          const testWarning =
+            pickString(asRecord(detail?.thinking_warning), ["message"]) || pickString(detail ?? {}, ["warning"]);
           return (
             <div className="settings-provider" key={id || pickString(card, ["name"])} data-testid={"llm-provider-" + slug}>
               <div className="settings-provider__head">
@@ -581,6 +615,175 @@ export function LlmProviderToolkit({ mode = "settings", onProvidersChanged }: Ll
                   />
                 </span>
               </div>
+              {/*
+                进阶：执行档 / 关思考协议 / 并发 / 两档批大小 / JSON 模式 / 本地显卡。
+                这些键属于 LlmProviderConfig，之前只有后端默认值、界面上没有任何入口，
+                等于「配置存在但改不了」。默认收起，避免每张卡一屏全是数字。
+              */}
+              <div className="styles__card-text">
+                <span className="styles__card-hint">
+                  {t("llm.toolkit.advanced.summary", {
+                    profile: tKey("llm.toolkit.profile." + (pickString(card, ["profile"]) || "cloud_standard")),
+                    protocol: pickString(card, ["thinking_protocol"]) || "auto",
+                  })}
+                </span>
+              </div>
+              <div className="settings-actions">
+                <button
+                  type="button"
+                  className="wb-button wb-button--ghost"
+                  aria-expanded={showAdvanced[id] === true}
+                  onClick={() => setShowAdvanced((current) => ({ ...current, [id]: current[id] !== true }))}
+                  data-testid={"llm-provider-advanced-" + slug}
+                >
+                  {showAdvanced[id] === true ? t("llm.toolkit.advanced.hide") : t("llm.toolkit.advanced.show")}
+                </button>
+              </div>
+              {showAdvanced[id] === true ? (
+                <>
+                  <div className="wb-field">
+                    <span className="wb-field__label">{t("llm.toolkit.profile.title")}</span>
+                    <span className="wb-field__control">
+                      <Select
+                        value={pickString(card, ["profile"]) || "cloud_standard"}
+                        onValueChange={(value) => void patchCard(id, { profile: value })}
+                        options={PROFILE_VALUES.map((value) => ({
+                          value,
+                          label: tKey("llm.toolkit.profile." + value),
+                        }))}
+                        ariaLabel={t("llm.toolkit.profile.title")}
+                        triggerTestId={"llm-profile-" + slug}
+                      />
+                    </span>
+                    <span className="wb-field__hint">{t("llm.toolkit.profile.hint")}</span>
+                  </div>
+                  <div className="wb-field">
+                    <span className="wb-field__label">{t("llm.toolkit.thinkingProtocol.title")}</span>
+                    <span className="wb-field__control">
+                      <Select
+                        value={pickString(card, ["thinking_protocol"]) || "auto"}
+                        onValueChange={(value) => void patchCard(id, { thinking_protocol: value })}
+                        options={THINKING_PROTOCOL_VALUES.map((value) => ({ value, label: value }))}
+                        ariaLabel={t("llm.toolkit.thinkingProtocol.title")}
+                        triggerTestId={"llm-thinking-protocol-" + slug}
+                      />
+                    </span>
+                    <span className="wb-field__hint">{t("llm.toolkit.thinkingProtocol.hint")}</span>
+                  </div>
+                  <div className="wb-field">
+                    <span className="wb-field__label">{t("llm.toolkit.localGpu.title")}</span>
+                    <span className="wb-field__control">
+                      <Select
+                        value={card.local_gpu === true ? "true" : card.local_gpu === false ? "false" : "auto"}
+                        onValueChange={(value) => void patchCard(id, { local_gpu: value === "auto" ? null : value === "true" })}
+                        options={[
+                          { value: "auto", label: t("llm.toolkit.localGpu.auto") },
+                          { value: "true", label: t("llm.toolkit.localGpu.yes") },
+                          { value: "false", label: t("llm.toolkit.localGpu.no") },
+                        ]}
+                        ariaLabel={t("llm.toolkit.localGpu.title")}
+                        triggerTestId={"llm-local-gpu-" + slug}
+                      />
+                    </span>
+                    <span className="wb-field__hint">{t("llm.toolkit.localGpu.hint")}</span>
+                  </div>
+                  <label className="wb-field wb-field--inline">
+                    <span className="wb-field__label">{t("llm.toolkit.concurrency.title")}</span>
+                    <span className="wb-field__control">
+                      <input
+                        className="wb-input wb-input--num"
+                        type="number"
+                        min={0}
+                        max={32}
+                        step={1}
+                        value={pickNumber(card, ["concurrency"]) ?? 0}
+                        onChange={(event) => {
+                          const next = Number(event.target.value);
+                          if (!Number.isFinite(next)) return;
+                          void patchCard(id, { concurrency: Math.max(0, Math.min(32, Math.round(next))) });
+                        }}
+                        data-testid={"llm-concurrency-" + slug}
+                      />
+                    </span>
+                    <span className="wb-field__hint">{t("llm.toolkit.concurrency.hint")}</span>
+                  </label>
+                  <label className="wb-field wb-field--inline">
+                    <span className="wb-field__label">{t("llm.toolkit.optimizeBatch.title")}</span>
+                    <span className="wb-field__control">
+                      <input
+                        className="wb-input wb-input--num"
+                        type="number"
+                        min={0}
+                        max={80}
+                        step={1}
+                        value={pickNumber(card, ["optimize_batch_size"]) ?? 0}
+                        onChange={(event) => {
+                          const next = Number(event.target.value);
+                          if (!Number.isFinite(next)) return;
+                          void patchCard(id, { optimize_batch_size: Math.max(0, Math.min(80, Math.round(next))) });
+                        }}
+                        data-testid={"llm-optimize-batch-" + slug}
+                      />
+                    </span>
+                    <span className="wb-field__hint">{t("llm.toolkit.optimizeBatch.hint")}</span>
+                  </label>
+                  <label className="wb-field wb-field--inline">
+                    <span className="wb-field__label">{t("llm.toolkit.translateBatch.title")}</span>
+                    <span className="wb-field__control">
+                      <input
+                        className="wb-input wb-input--num"
+                        type="number"
+                        min={0}
+                        max={50}
+                        step={1}
+                        value={pickNumber(card, ["translate_batch_size"]) ?? 0}
+                        onChange={(event) => {
+                          const next = Number(event.target.value);
+                          if (!Number.isFinite(next)) return;
+                          void patchCard(id, { translate_batch_size: Math.max(0, Math.min(50, Math.round(next))) });
+                        }}
+                        data-testid={"llm-translate-batch-" + slug}
+                      />
+                    </span>
+                    <span className="wb-field__hint">{t("llm.toolkit.translateBatch.hint")}</span>
+                  </label>
+                  <label className="wb-switch" aria-label={t("llm.toolkit.jsonMode.title")}>
+                    <input
+                      type="checkbox"
+                      data-testid={"llm-json-mode-" + slug}
+                      checked={card.json_mode === true}
+                      onChange={(event) => void patchCard(id, { json_mode: event.target.checked })}
+                    />
+                    <span className="wb-switch__track" aria-hidden="true"><span className="wb-switch__thumb" /></span>
+                    <span className="styles__card-hint">{t("llm.toolkit.jsonMode.title")}</span>
+                  </label>
+                </>
+              ) : null}
+
+              {/*
+                `thinking_warning` 是**对象**（`{code, message, ...}`）不是字符串：
+                早先 `pickString(testDetail[id], ["thinking_warning"])` 拿到的是对象，
+                被当成非空字符串塞进 React 子节点，运行期直接抛「Objects are not valid as a
+                React child」；而且这个提示永远不会因为「其实没警告」而消失。
+                这里显式取 `message`，退一步读老的扁平 `warning` 字符串。
+              */}
+              {testDetail[id] ? (
+                <div className="styles__card-text" data-testid={"llm-test-detail-" + slug}>
+                  <span className="styles__card-hint">
+                    {t("llm.toolkit.testDetail", {
+                      latency: pickNumber(testDetail[id], ["latency_ms"]) ?? 0,
+                      reasoning: pickNumber(testDetail[id], ["reasoning_tokens"]) ?? 0,
+                      model: pickString(testDetail[id], ["model"]) || "—",
+                    })}
+                  </span>
+                  {testWarning ? (
+                    <span className="styles__card-hint" data-testid={"llm-test-warning-" + slug}>
+                      {testWarning}
+                    </span>
+                  ) : null}
+                </div>
+              ) : null}
+
               <div className="settings-actions">
                 <button
                   type="button"

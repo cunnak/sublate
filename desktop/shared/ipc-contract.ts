@@ -606,6 +606,303 @@ export interface PipelineResumeSummary {
   inherited: Array<{ project_id: string; module: string }>;
 }
 
+/* ------------------------------------------------- 字幕样式 v2（P3-07 全量） */
+
+/**
+ * 一个 face（主字幕 / 副字幕）的完整字段集。
+ *
+ * 与 `video_workbench/core/styles.py` 的 `_face()` 逐字段对齐：那里的
+ * `FACE_BOOL_KEYS` / `FACE_HEX_KEYS` / `FACE_FLOAT_KEYS` / `FACE_INT_KEYS`
+ * 四张分族表就是这里的键集，多一个少一个都算契约漂移。
+ *
+ * **单位是 1080P 参考画布下的像素**（横屏 1920×1080 / 竖屏 1080×1920），
+ * 不是导出高度下的像素——导出时由后端按目标高度换算，界面只按参考画布显示。
+ */
+export interface StyleFaceV2 {
+  font: string;
+  size: number;
+  spacing: number;
+  color: string;
+  opacity: number;
+  outline_color: string;
+  outline_opacity: number;
+  outline_width: number;
+  bold: boolean;
+  italic: boolean;
+  underline: boolean;
+  strikeout: boolean;
+  scale_x: number;
+  scale_y: number;
+  angle: number;
+  blur: number;
+  /** ASS numpad 编号 1–9。 */
+  alignment: number;
+  margin_l: number;
+  margin_r: number;
+  margin_v: number;
+  /** 只能是 1（描边+阴影）或 3（实心框）。 */
+  border_style: number;
+  background_color: string;
+  background_opacity: number;
+  shadow_color: string;
+  shadow_opacity: number;
+  shadow_distance: number;
+}
+
+/** 圆角背景条（`mode === "rounded"` 时生效），对齐 `styles.py` 的 `_rounded()`。 */
+export interface StyleRoundedV2 {
+  font: string;
+  size: number;
+  text_color: string;
+  bg_color: string;
+  bg_alpha: number;
+  corner_radius: number;
+  padding_h: number;
+  padding_v: number;
+  margin_bottom: number;
+  line_spacing: number;
+  letter_spacing: number;
+  primary_box: boolean;
+  secondary_box: boolean;
+}
+
+/** 预览示意参数（`_preview()`）。三者都只影响预览，不影响成片。 */
+export interface StylePreviewV2 {
+  text_length: "short" | "medium" | "long";
+  orientation: "landscape" | "portrait";
+  background: "dark" | "light" | "image";
+}
+
+/** 一份完整字幕样式（schema v2）。`styles_core.normalize()` 的输出形状。 */
+export interface StyleV2 {
+  schema_version: number;
+  id: string;
+  name: string;
+  mode: "ass" | "rounded";
+  layout: "original_top" | "translated_top" | "original_only" | "translated_only";
+  /** 主副字幕之间的垂直间距（参考画布像素）。 */
+  vertical_gap: number;
+  /** 由哪个内置预设派生；空串表示没有来源预设。 */
+  base_preset_id: string;
+  primary: StyleFaceV2;
+  secondary: StyleFaceV2;
+  rounded: StyleRoundedV2;
+  preview: StylePreviewV2;
+}
+
+/** `style.save` / `style.render` 的局部补丁：字段可缺，face 也可只给一部分键。 */
+export interface StylePatchV2 {
+  schema_version?: number;
+  id?: string;
+  name?: string;
+  mode?: string;
+  layout?: string;
+  vertical_gap?: number;
+  base_preset_id?: string;
+  primary?: Partial<StyleFaceV2>;
+  secondary?: Partial<StyleFaceV2>;
+  rounded?: Partial<StyleRoundedV2>;
+  preview?: Partial<StylePreviewV2>;
+}
+
+/**
+ * `style.list` 的一行。
+ *
+ * 后端 `style_list()` 返回的是**数组**（不是 `{items}` 信封），每行除摘要字段
+ * 外还带完整 `config`——设置页的样式编辑器要能直接打开它，不再回查一次
+ * `style.get`。摘要字段（`size`/`font`）取自 `config.primary`，是给列表
+ * 快速渲染用的冗余投影。
+ */
+export interface StyleSummaryRow {
+  id: string;
+  name: string;
+  mode: string;
+  layout: string;
+  builtin: boolean;
+  size: number;
+  font: string;
+  config: StyleV2;
+}
+
+/** 预览画布尺寸（1280×720 / 720×1280），不是参考画布。 */
+export interface StyleCanvas {
+  width: number;
+  height: number;
+}
+
+/** `style.fonts`：系统已装字体家族（只读注册表，不扫描字体文件）。 */
+export interface StyleFontsResult {
+  fonts: string[];
+  count: number;
+  /** 读不到字体列表时的说明；正常为空串。 */
+  note: string;
+}
+
+/** `style.effective.get` 里的「实际会用的字体」：缺字体时说明退到了哪个后备。 */
+export interface StyleActualFonts {
+  fonts: Record<string, string>;
+  missing: string[];
+  fallback: string;
+  note: string;
+}
+
+/** `style.get` / `style.save` 的共同外壳。 */
+export interface StyleDetailResult {
+  style: StyleV2;
+  builtin: boolean;
+  /** 软告警（例如圆角条过宽）；硬错误走 RPC 错误信封。 */
+  warnings: string[];
+  /** 这份样式对应的 `styles/{id}.json` 路径（可用于 `fs.reveal`）。 */
+  file: string;
+  canvas: StyleCanvas;
+}
+
+/** `style.save` 的结果：多一个 `renamed`（重名自动加序号）与落库行投影。 */
+export interface StyleSaveResult extends StyleDetailResult {
+  renamed: boolean;
+  row: { id: string | null; name: string | null; mode: string | null };
+}
+
+/** `style.render`：真渲染一张 PNG 预览（有项目时抽真实帧 + 真实字幕）。 */
+export interface StyleRenderResult {
+  path: string;
+  width: number;
+  height: number;
+  style_id: string;
+  warnings: string[];
+  /** 中间产物 ASS 路径。 */
+  ass: string;
+  bytes: number;
+  /** 抽到的真实帧路径；空串表示退回色块背景。 */
+  frame: string;
+  real_frame: boolean;
+  /** 退回示例文本 / 色块时的说明。 */
+  note: string;
+}
+
+/** `style.effective.*` 的作用域：显式 style_id / 项目覆盖 / 全局。 */
+export type StyleScope = "style_id" | "project" | "global";
+
+/**
+ * 有效样式（`style.effective.get`）。
+ *
+ * `canvas` 与 `reference` 是两个不同的东西：前者是预览示意图尺寸
+ * （1280×720），后者是字号的实际基准（1920×1080）。只给 canvas 会让人以为
+ * 「72 号」是按 1280 宽算的，换到成片上对不上。
+ */
+export interface StyleEffectiveResult {
+  config: StyleV2;
+  scope: StyleScope;
+  inherited: boolean;
+  base_preset_id: string;
+  revision: string;
+  global_revision: string;
+  warnings: string[];
+  actual_fonts: StyleActualFonts;
+  canvas: StyleCanvas;
+  reference: StyleCanvas;
+}
+
+/** `style.effective.put`：返回**保存后**的作用域（不是保存前解析到的那个）。 */
+export interface StyleEffectivePutResult {
+  config: StyleV2;
+  scope: StyleScope;
+  inherited: boolean;
+  previous_scope: StyleScope;
+  revision: string;
+  warnings: string[];
+  saved: boolean;
+}
+
+/** `style.effective.reset`：恢复继承后的有效样式。 */
+export interface StyleEffectiveResetResult {
+  config: StyleV2;
+  scope: StyleScope;
+  inherited: boolean;
+  revision: string;
+  warnings: string[];
+  reset: boolean;
+}
+
+/* ------------------------------------------------- 术语表 / 缓存 / 提示词 */
+
+/** `glossary.get`：原始行 + 解析后的配对，界面两处都要用。 */
+export interface GlossaryResult {
+  /** `"原文=译文"` 原始行，与配置里存的一字不差。 */
+  entries: string[];
+  pairs: Array<{ source: string; target: string }>;
+  target: string;
+  bilingual: boolean;
+  layout: string;
+}
+
+/** `config.save()` 的回执（`glossary.put` 等落盘接口共用）。 */
+export interface WbConfigSaveResult {
+  path: string;
+  ext: null;
+  backup: null;
+  bytes: number;
+  schema_version: number;
+}
+
+/** `glossary.put` / `glossary.import_csv`：整表替换后的结果。 */
+export interface GlossaryPutResult {
+  entries: string[];
+  count: number;
+  saved: WbConfigSaveResult;
+}
+
+/** `subtitle.cache.stats`：字幕 AI 缓存占用。 */
+export interface SubtitleCacheStatsResult {
+  root: string;
+  files: number;
+  bytes: number;
+  /** 已过期（下次启动会被清）的条目数。 */
+  expired: number;
+}
+
+/** `subtitle.cache.clear`：清空字幕 AI 缓存。 */
+export interface SubtitleCacheClearResult {
+  root: string;
+  removed: number;
+  freed_bytes: number;
+}
+
+/** `summary.prompt.list` 的一行：包内一个提示词 txt 的真源信息。 */
+export interface SummaryPromptRow {
+  name: string;
+  bytes: number;
+  sha256: string;
+  /** 被哪个角色绑走；空串表示躺在目录里没接进任何角色。 */
+  bound_role: string;
+  is_extra: boolean;
+  in_map: boolean;
+}
+
+/* ------------------------------------------------------- LLM / 日志细形 */
+
+/** `llm.models` 的一项（`normalize_models()` 的归一口径）。 */
+export interface LlmModelEntry {
+  id: string;
+  owned_by: string;
+}
+
+/** `llm.test` 里结构化思考告警：只在「要求关思考却仍在思考」时非 null。 */
+export interface LlmThinkingWarning {
+  code: string;
+  reasoning_tokens: number;
+  message: string;
+}
+
+/** `app.log_tail` 的日志文件清单项（`log.list_logs()`）。 */
+export interface LogFileEntry {
+  name: string;
+  path: string;
+  bytes: number;
+  /** epoch 秒。 */
+  mtime: number;
+}
+
 /* --------------------------------------------------------------- RPC table */
 
 /** M0 methods actually implemented by the Python sidecar. */
@@ -880,13 +1177,103 @@ export interface WbRpcMethodMap {
     result: { jobs: WbJobSnapshot[]; count: number; skipped: Array<{ project_id: string; reason: string }> };
   };
   "transcribe.models": { params: undefined; result: JsonObject };
+  /**
+   * 起一条模型下载任务（`model.download`）。已下载时 `downloaded=true` 且 `job=null`；
+   * `name` 留空跟随 `transcribe.model`。1.6GB 量级，只能走任务队列轮询进度。
+   */
+  "transcribe.model.download": {
+    params?: { name?: string };
+    result: { job: WbJobSnapshot | null; downloaded: boolean; name: string };
+  };
+  /** 删本地模型。`name` 必填（留空报 VALIDATION）。 */
+  "transcribe.model.remove": {
+    params?: { name?: string };
+    result: { name: string; removed: boolean; bytes_freed: number };
+  };
+  /**
+   * 一键装 CUDA 运行库（cublas/cudnn，500–700MB）到 `models_root/cuda`。
+   *
+   * 不在 RPC 里同步装：起任务队列，装完由任务收尾把转录侧负缓存清掉并拨到 cuda。
+   * 非 Windows/不支持时后端报 UNSUPPORTED。
+   */
+  "transcribe.cuda.install": { params: undefined; result: { job: WbJobSnapshot } };
   // 双入口转录：可用语言清单（后端 transcribe_languages()，无入参）。
   "transcribe.languages": { params: undefined; result: JsonObject };
   "transcribe.hardware": { params: undefined; result: JsonObject };
   // 字幕台闭环：导出后在系统文件管理器里定位产物（后端校验路径是否在已授权导出目录内）。
   "subtitle.reveal_export": { params: { path: string }; result: JsonObject };
-  // 字幕台闭环：样式清单（后端 style_list()，无入参）。
-  "style.list": { params: undefined; result: JsonObject };
+  /** 术语表：原始行 + 解析后的配对（设置页「术语表」卡片）。 */
+  "glossary.get": { params: undefined; result: GlossaryResult };
+  /**
+   * 整表替换术语表并落盘。
+   *
+   * 非法行（不是「原文=译文」）在这里就被挡掉并整批拒收——不要静默少一条，
+   * 那会让用户以为翻译时术语没生效是模型的问题。
+   */
+  "glossary.put": { params?: { entries?: string[] }; result: GlossaryPutResult };
+  /** 从 CSV 导入。表头可有可无，只认「第一列=原文，第二列=译文」；`merge` 按原文键合并。 */
+  "glossary.import_csv": {
+    params?: { path?: string; merge?: boolean };
+    result: GlossaryPutResult;
+  };
+  /** 导出术语表 CSV；`path` 留空落到 `<media_root>/glossary.csv`。 */
+  "glossary.export_csv": { params?: { path?: string }; result: { path: string; count: number } };
+  /** 字幕 AI 缓存占用（条目数 / 字节 / 过期数）。 */
+  "subtitle.cache.stats": { params: undefined; result: SubtitleCacheStatsResult };
+  /** 清空字幕 AI 缓存，返回删掉的条目数与释放字节数。 */
+  "subtitle.cache.clear": { params: undefined; result: SubtitleCacheClearResult };
+  // 字幕台闭环 + 设置页「字幕样式」Tab：样式清单（后端 style_list()，无入参）。
+  // **返回的是数组**，不是 { items } 信封；每行带完整 StyleV2 config。
+  "style.list": { params: undefined; result: StyleSummaryRow[] };
+  /** 单份样式（含内置预设回退）：`id` 留空走 `subtitle.default_style`。 */
+  "style.get": { params?: { id?: string }; result: StyleDetailResult };
+  /**
+   * 新建或整份覆盖保存一份样式。
+   *
+   * 三处一起写（内存 config / `wb_style` 行 / `styles/{id}.json`）——少一处
+   * 就会出现「列表里有、导出后换机器丢了」或反之。内置样式不可改（后端 CONFLICT），
+   * 要先复制一份。重名会自动加「 2」「 3」序号，`renamed` 说明这次改了名。
+   */
+  "style.save": {
+    params?: { id?: string; name?: string; config?: StylePatchV2 };
+    result: StyleSaveResult;
+  };
+  /** 删除一份样式（库行 + json 文件）。内置样式由后端拒绝。 */
+  "style.delete": { params?: { id?: string }; result: { id: string | null; removed: true } };
+  /** 从 JSON 文件导入；永远生成新 id（不覆盖同名样式）。 */
+  "style.import": { params?: { id?: string; path?: string }; result: StyleSaveResult };
+  /** 导出到 `path`；留空落到 `<media_root>/styles/{id}.json`。给了路径必须落在媒体/缓存目录内。 */
+  "style.export": {
+    params?: { id?: string; path?: string };
+    result: { path: string; bytes: number; builtin: boolean; style: StyleV2 };
+  };
+  /** 系统已装字体家族（只读注册表，不扫描字体文件）。 */
+  "style.fonts": { params: undefined; result: StyleFontsResult };
+  /**
+   * 真渲染一张 PNG 预览（ffmpeg + ASS）。
+   *
+   * 有 `project_id` 时抽该时刻真实帧、用该时刻真实字幕文本；抽不出来退回色块
+   * 背景 + 示例文本，并在 `note` 里说清楚——「预览」不该被素材缺失卡死。
+   * `time_ms` 为 -1 表示不带时刻（取最近一条字幕、第 0 秒的帧）。
+   * 返回的 `path` 是本地文件路径，界面要用 `fs.media` 转 `wb-media://` 才能显示。
+   */
+  "style.render": {
+    params?: { id?: string; config?: StylePatchV2; text?: string; project_id?: string; time_ms?: number };
+    result: StyleRenderResult;
+  };
+  /** 当前作用域的有效样式。**只读**：查看项目不会创建覆盖。 */
+  "style.effective.get": { params?: { project_id?: string }; result: StyleEffectiveResult };
+  /**
+   * 保存当前作用域：`project_id` 空 = 全局（写 `subtitle.default_style_config`），
+   * 非空 = 项目覆盖。`revision` 是乐观锁，与当前指纹不符时报 CONFLICT。
+   * 无效配置**不落盘**，上一份有效配置原样保留。
+   */
+  "style.effective.put": {
+    params?: { project_id?: string; config?: StylePatchV2; base_preset_id?: string; revision?: string };
+    result: StyleEffectivePutResult;
+  };
+  /** 恢复继承：项目清空覆盖回全局，全局清掉工作配置回内置 default。 */
+  "style.effective.reset": { params?: { project_id?: string }; result: StyleEffectiveResetResult };
 
   // ---- 总结台（双模式）
   "summary.models": { params: undefined; result: JsonObject };
@@ -973,6 +1360,10 @@ export interface WbRpcMethodMap {
     result: JsonObject;
   };
   "summary.notes.stats": { params: undefined; result: JsonObject };
+  /** 清空预读缓存（只删磁盘那一层，内存里那份预读结果不动）。 */
+  "summary.notes.clear": { params: undefined; result: { removed: number } };
+  /** 包内 6 个提示词 txt 的清单：字节数、sha256、被谁绑走、是不是附加。 */
+  "summary.prompt.list": { params: undefined; result: { prompts: SummaryPromptRow[] } };
 
   // ---- 合集综述
   "collection.list": {
@@ -1151,6 +1542,22 @@ export interface WbRpcMethodMap {
   "app.skin.set": { params: { skin: string }; result: JsonObject };
   "app.diagnostics": { params: { path?: string; log_lines?: number }; result: JsonObject };
   /**
+   * 最近若干行日志（已脱敏）。设置页「最近日志」的查看与复制用它。
+   *
+   * `lines` 会被后端夹到 1–2000（默认 200）。返回的 `text` 是脱敏后的整段，
+   * `files` 是日志目录里的文件清单（新的在前）。
+   */
+  "app.log_tail": {
+    params?: { lines?: number };
+    result: {
+      file: string;
+      dir: string;
+      lines: number;
+      text: string;
+      files: LogFileEntry[];
+    };
+  };
+  /**
    * Phase 2 S2：首次启动向导的体检载荷（纯只读：不改配置、不下载、不发请求）。
    *
    * `runtime` 由窗口外壳传：`"electron"` 时 WebView2 那一步取 `skipped`
@@ -1181,7 +1588,17 @@ export interface WbRpcMethodMap {
       source_dir: string;
     };
   };
-  "llm.models": { params: undefined; result: JsonObject };
+  /**
+   * 「获取可用模型」：问这家密钥能用哪些模型。
+   *
+   * 和 `llm.test` 一样指名某张服务商卡；区别是**不需要模型名**——用户点它的时候
+   * 正是还不知道有哪些模型。只校验地址 + 密钥，不走 `require()`。
+   * 参数放宽成可选对象是为了兼容旧的无参调用（旧调用跟随当前生效服务商）。
+   */
+  "llm.models": {
+    params?: { provider?: string; base_url?: string; api_key?: string };
+    result: { provider: string; base_url: string; models: LlmModelEntry[]; count: number };
+  };
   /**
    * Phase 2 S2：零 key 探测本机模型服务（Ollama / LM Studio 并发问一遍）。
    *
@@ -1193,7 +1610,34 @@ export interface WbRpcMethodMap {
     params?: { ollama_url?: string; lmstudio_url?: string };
     result: { probed: LlmProbeService[]; count: number };
   };
-  "llm.test": { params: undefined; result: JsonObject };
+  /**
+   * 设置页的「测试连接」。失败必须说清是没配还是连不上（`LLM_NOT_CONFIGURED` /
+   * `LLM_AUTH` / `NETWORK` / `LLM_TIMEOUT` 分类原样透出）。
+   *
+   * `provider` 指名某张服务商卡；留空用当前生效那家。打的是这家自己的地址与密钥，
+   * 不借当前生效服务商的配置——否则「新加的一家没填 key」会被误测成能通过。
+   * 参数放宽成可选对象是为了兼容旧的无参调用。
+   *
+   * 推理型模型即使正文回了 OK，也可能把预算全烧在思考上：`reasoning_tokens` /
+   * `thinking_protocol` / `thinking_warning` 三个读数就是那个现场证据。
+   */
+  "llm.test": {
+    params?: { provider?: string; model?: string; base_url?: string; api_key?: string };
+    result: {
+      ok: true;
+      model: string;
+      base_url: string;
+      provider: string;
+      latency_ms: number;
+      /** 回复正文前 40 字。 */
+      reply: string;
+      reasoning_tokens: number;
+      thinking_protocol: string;
+      thinking_fallback: boolean;
+      thinking_warning: LlmThinkingWarning | null;
+      warning: string;
+    };
+  };
   /**
    * D17.3：`fs.pick` 已由 Electron 主进程接管（`dialog.showOpenDialog`）。
    *

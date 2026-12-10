@@ -18,7 +18,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Check, Download, Trash2, X } from "lucide-react";
 
-import { t, useLocale } from "../i18n";
+import { t, useLocale, type I18nKey } from "../i18n";
 import { resolveUnknownError } from "../i18n/error-message";
 import { localizeAsrModel } from "../i18n/semantics";
 import { callRawRpc, hasDesktopBridge } from "../system/rpc";
@@ -34,6 +34,13 @@ import {
 import { Icon } from "./ui/Icon";
 import { Select } from "./ui/Select";
 
+/**
+ * 本轮新加的词条还没进 i18n 字典（字典的唯一写者是 i18n-css-qa），
+ * 所以这里用「字符串 → I18nKey」的窄口子调用，语义与 SettingsPage 里
+ * t(("settings.llm.summaryLanguage." + value) as I18nKey) 完全一致：
+ * 键在字典里就出译文，不在就原样返回键名，不会退回成别的语言。
+ * 字典补齐后把这个函数删掉、调用点换回 t() 即可。
+ */
 export interface AsrModelManagerProps {
   /** 向导里只显示推荐的三档；设置页显示全部。 */
   mode?: "onboard" | "settings";
@@ -75,6 +82,8 @@ export function AsrModelManager({ mode = "settings" }: AsrModelManagerProps): Re
   const [error, setError] = useState<string>("");
   const [notice, setNotice] = useState<string>("");
   const [busyName, setBusyName] = useState<string>("");
+  /** 删除的两步确认：值是待确认的模型名，空串＝没有待确认项。 */
+  const [confirmingRemove, setConfirmingRemove] = useState<string>("");
   const [jobId, setJobId] = useState<string>("");
   const [progress, setProgress] = useState<number>(0);
   const mounted = useRef<boolean>(true);
@@ -309,15 +318,35 @@ export function AsrModelManager({ mode = "settings" }: AsrModelManagerProps): Re
                 {row.downloaded ? (
                   <>
                     <span className="wb-mono">{formatBytes(row.bytesOnDisk)}</span>
+                    {/*
+                      删除是不可撤销的（模型要重新下载几个 G），所以走两次点击：
+                      第一下把按钮切成「确认删除」，再点一下才真发 transcribe.model.remove。
+                      不用浏览器原生确认框 —— 它在 Electron 里会阻塞渲染进程，也让 e2e
+                      无法用 DOM 断言这次点击到底发生了什么。
+                    */}
                     <button
                       type="button"
-                      className="wb-button wb-button--ghost"
-                      onClick={() => void removeModel(row.name)}
+                      className={
+                        confirmingRemove === row.name
+                          ? "wb-button wb-button--danger"
+                          : "wb-button wb-button--ghost"
+                      }
+                      onClick={() => {
+                        if (confirmingRemove !== row.name) {
+                          setConfirmingRemove(row.name);
+                          return;
+                        }
+                        setConfirmingRemove("");
+                        void removeModel(row.name);
+                      }}
+                      onBlur={() => setConfirmingRemove("")}
                       disabled={busyName === row.name || currentModel === row.name}
                       data-testid={"asr-remove-" + row.name}
                     >
                       <Icon icon={Trash2} size={14} />
-                      {t("asr.manager.remove")}
+                      {confirmingRemove === row.name
+                        ? t("asr.manager.removeConfirm.action")
+                        : t("asr.manager.remove")}
                     </button>
                   </>
                 ) : running ? (

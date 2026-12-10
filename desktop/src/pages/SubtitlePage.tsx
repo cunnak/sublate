@@ -1260,6 +1260,7 @@ export function SubtitlePage(): ReactNode {
           disabled={busy}
           onNotice={setMessage}
           translations={translationLangs}
+          currentMs={currentMs}
         />
       </PageSection>
 
