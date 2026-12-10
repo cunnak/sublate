@@ -1,22 +1,31 @@
 /**
  * PublishPage.tsx —— 发布（M6-1 / D17.1 并入总结台）。
  * ---------------------------------------------------------------------------
- * 原独立发布台已并入总结台：这里把完整发布能力（稿件标题/正文编辑、发布摘要、
- * 三道门禁检查清单、确认发布、保存草稿、草稿列表与历史发布记录）收敛为可嵌入的
- * `SummaryPublishPanel`，由 `SummaryPage` 的「总结草稿 / 发布到 B 站」二级切换
- * 直接消费，并自动带入当前项目与正在查看的 `summary_id`。
+ * 原独立发布台已并入总结台：这里把完整发布能力（稿件标题/正文编辑、发布前门禁、
+ * 二次确认、保存草稿、草稿列表与历史发布记录）收敛为可嵌入的 `SummaryPublishPanel`，
+ * 由 `SummaryPage` 的「总结草稿 / 发布到 B 站」二级切换直接消费。
+ *
+ * 批次 5（#13）落地：
+ *   - 顶上那块读空字段的 tags / description / cover / parts 假概览撤掉，换成后端真实状态；
+ *   - `extractPlainText` 保证老草稿的 Quill Delta JSON 绝不整串吐进编辑框；
+ *   - 补齐 resolve_video / regenerate / delete / withdraw 四个后端操作与复制纯文本。
  *
  * `PublishPage` 仅作为旧路由/旧调用的薄壳保留；顶栏已不再提供独立发布 Tab。
  */
-import { useEffect, useState, type ReactNode } from "react";
-import { RefreshCw, Save, Send, Undo2 } from "lucide-react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { RefreshCw, Save, Send } from "lucide-react";
 
 import { Toolbar } from "../components/ui/Toolbar";
 import { t } from "../i18n";
 import { resolveUnknownError } from "../i18n/error-message";
+import { copyTextToClipboard } from "../system/os-actions";
 import { callRawRpc } from "../system/rpc";
 import { useActiveProject } from "../workspace/active-project";
 import { asRecord, asRows, ErrorLine, PageFrame, PageSection, PageToolbar, pickNumber, pickString, useAsyncData, type Obj } from "./business-shared";
+import { PublishConfirmDialog } from "./publish/confirm-dialog";
+import { PublishCount, PublishOverview, PublishStatusBar } from "./publish/overview";
+import { countBodyChars, countCodePoints, extractPlainText } from "./publish/plain-text";
+import { BODY_MAX_CHARS, TITLE_MAX_FALLBACK } from "./publish/types";
 
 interface Gate {
   id: string;
@@ -43,7 +52,7 @@ function gateStatusLabel(status: string): string {
   if (status === "ok") return t("publish.gate.ok");
   if (status === "blocked") return t("publish.gate.blocked");
   if (status === "todo") return t("publish.gate.todo");
-  return status || "—";
+  return status || "-";
 }
 
 function recordStatusLabel(status: string): string {
@@ -51,14 +60,33 @@ function recordStatusLabel(status: string): string {
   if (status === "withdrawn") return t("publish.status.withdrawn");
   if (status === "failed") return t("publish.status.failed");
   if (status === "draft") return t("publish.status.draft");
-  return status || "—";
+  return status || "-";
+}
+
+/** 已撤回是「这条记录曾经发出去、现在撤了」，不是出错：走 muted，不占 danger。 */
+function recordTone(status: string): "ok" | "warn" | "danger" | "muted" {
+  if (status === "published") return "ok";
+  if (status === "withdrawn") return "muted";
+  if (status === "failed") return "danger";
+  return "warn";
+}
+
+function draftTone(status: string): "ok" | "warn" | "danger" | "muted" {
+  if (status === "published") return "ok";
+  if (status === "failed") return "danger";
+  return "warn";
 }
 
 /**
  * 后端 publish.note 的 content 字段是 Quill Delta JSON（旧网页富文本编辑器的产物）。
  * 桌面版正文是纯 textarea；直接把纯文本交给后端，plain_text() 会解析失败并报「正文不能为空」。
- * 这里只在提交前包一层最小 Delta（一个 insert op），保留换行，不动用户的纯文本编辑体验。
+ * 这里只在提交前包一层最小 Delta（一个 insert op），保留换行。
  */
+/** 后端存的正文是 Quill Delta JSON 字符串；拿不到就当没有。 */
+function readDelta(source: Obj): string {
+  return typeof source.content === "string" ? source.content : "";
+}
+
 function textToDelta(text: string): string {
   const value = text.replace(/\r\n/g, "\n");
   if (!value.trim()) return "";
@@ -76,8 +104,8 @@ export interface SummaryPublishPanelProps {
 
 /**
  * 可嵌入的发布面板：不含页面骨架（PageFrame），可在总结台内直接渲染。
- * 所有 data-testid（publish-title/content/gates/confirm/submit/save/drafts/records）
- * 与原独立发布页保持一致，便于既有 QA 与自动化继续定位。
+ * 所有既有 data-testid（publish-title/content/gates/confirm/submit/save/drafts/records）
+ * 保持不变，便于既有 QA 与自动化继续定位。
  */
 export function SummaryPublishPanel({ projectId = "", summaryId = "", emptyMessage }: SummaryPublishPanelProps): ReactNode {
   const [draftId, setDraftId] = useState<string>("");
@@ -88,6 +116,28 @@ export function SummaryPublishPanel({ projectId = "", summaryId = "", emptyMessa
   const [error, setError] = useState<string>("");
   const [bindValue, setBindValue] = useState<string>("");
   const [binding, setBinding] = useState<boolean>(false);
+  const [dirty, setDirty] = useState<boolean>(false);
+  const [sanitized, setSanitized] = useState<boolean>(false);
+  const [draftStatus, setDraftStatus] = useState<string>("draft");
+  const [noteId, setNoteId] = useState<string>("");
+  const [gatesView, setGatesView] = useState<{ ready: boolean; gates: Gate[] } | null>(null);
+  const [videoViewState, setVideoViewState] = useState<Obj | null>(null);
+  const [resolved, setResolved] = useState<Obj | null>(null);
+  const [resolveError, setResolveError] = useState<string>("");
+  const [publishing, setPublishing] = useState<boolean>(false);
+  const [publishOpen, setPublishOpen] = useState<boolean>(false);
+  const [deleteOpen, setDeleteOpen] = useState<boolean>(false);
+  const [withdrawOpen, setWithdrawOpen] = useState<boolean>(false);
+  const [withdrawTarget, setWithdrawTarget] = useState<string>("");
+  const initKey = useRef<string>("");
+  /**
+   * 正文有两副形态：后端存的是 Quill Delta JSON（带标题 / 粗体 / 列表），编辑框里是纯文本。
+   * 用户没动正文时提交原始 Delta；一旦动过就退回纯文本包装——否则「只改个标题」会把
+   * 富文本结构整份拍扁。
+   */
+  const rawDeltaRef = useRef<{ plain: string; delta: string }>({ plain: "", delta: "" });
+  /** 保存 / 绑定 / 撤回之后 draftId 不变，用它逼一次 publish.get 重取门禁与视频视图。 */
+  const [draftNonce, setDraftNonce] = useState<number>(0);
 
   const previewState = useAsyncData(async () => {
     if (!projectId) return null;
@@ -100,31 +150,102 @@ export function SummaryPublishPanel({ projectId = "", summaryId = "", emptyMessa
   }, [projectId]);
 
   const recordsState = useAsyncData(async () => {
-    return asRecord(await callRawRpc("publish.records", { limit: 20 }));
+    return asRecord(await callRawRpc("publish.records", { limit: 50 }));
   }, []);
 
   const preview = previewState.data;
-  const gates = toGates(asRecord(preview?.gates));
-  const videoView = asRecord(preview?.video);
-  const isYoutubeSource = pickString(videoView, ["platform"]) === "youtube";
-  const boundBvid = pickString(videoView, ["bvid"]);
 
   useEffect(() => {
     setDraftId("");
     setTitle("");
     setContent("");
     setConfirmed(false);
+    setDirty(false);
+    setSanitized(false);
+    setDraftStatus("draft");
+    setNoteId("");
+    setGatesView(null);
+    setVideoViewState(null);
+    setResolved(null);
+    setResolveError("");
+    initKey.current = "";
+    rawDeltaRef.current = { plain: "", delta: "" };
   }, [projectId, summaryId]);
 
+  /**
+   * 首次装载：preview 里已经带着落库的草稿（note）时，以**已保存那份**为准，
+   * 不拿新鲜预览的 title / content_text 覆盖——否则用户上次手改的正文一打开就被冲掉。
+   */
   useEffect(() => {
     if (!preview) return;
-    if (!draftId) {
+    const key = projectId + "|" + summaryId;
+    if (initKey.current === key) return;
+    initKey.current = key;
+    const note = asRecord(preview.note);
+    const id = pickString(note, ["id"]);
+    if (id) {
+      setDraftId(id);
+      setTitle(pickString(note, ["title"]));
+      const extracted = extractPlainText(note);
+      setContent(extracted.text);
+      setSanitized(extracted.sanitized);
+      rawDeltaRef.current = { plain: extracted.text, delta: readDelta(note) };
+      setDraftStatus(pickString(note, ["status"]) || "draft");
+      setNoteId(pickString(note, ["note_id"]));
+    } else {
+      const extracted = extractPlainText(preview);
       setTitle(pickString(preview, ["title"]));
-      setContent(pickString(preview, ["content_text"]));
-      const noteId = pickString(asRecord(preview.note), ["id"]);
-      if (noteId) setDraftId(noteId);
+      setContent(extracted.text);
+      rawDeltaRef.current = { plain: extracted.text, delta: readDelta(preview) };
+      setSanitized(extracted.sanitized);
+      setDraftStatus("draft");
+      setNoteId("");
     }
-  }, [preview, draftId]);
+    setConfirmed(false);
+    setDirty(false);
+  }, [preview, projectId, summaryId]);
+
+  /** 选中某份草稿 / 勾选确认后，重取**这份草稿自己**的门禁与视频视图。 */
+  useEffect(() => {
+    if (!draftId) {
+      setGatesView(null);
+      setVideoViewState(null);
+      return undefined;
+    }
+    let cancelled = false;
+    void (async () => {
+      try {
+        const raw = asRecord(await callRawRpc("publish.get", { id: draftId, confirmed }));
+        if (cancelled) return;
+        setGatesView(toGates(asRecord(raw.gates)));
+        setVideoViewState(asRecord(raw.video));
+        const note = asRecord(raw.note);
+        setDraftStatus(pickString(note, ["status"]) || "draft");
+        setNoteId(pickString(note, ["note_id"]));
+      } catch {
+        /* 门禁刷新失败时保留上一份，错误走 run() 通道 */
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [draftId, confirmed, draftNonce]);
+
+  /** 后端自己改了稿件（发布 / 撤回 / 别的窗口保存）时自动刷新两份列表。 */
+  useEffect(() => {
+    const bridge = window.wbDesktop;
+    if (!bridge?.onEvent) return undefined;
+    const off = bridge.onEvent((event) => {
+      if (String(event.name) !== "publish.updated") return;
+      setMessage(t("publish.updated"));
+      draftsState.reload();
+      recordsState.reload();
+    });
+    return () => {
+      if (typeof off === "function") off();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [draftsState.reload, recordsState.reload]);
 
   const run = async (task: () => Promise<string>): Promise<void> => {
     setError("");
@@ -134,6 +255,7 @@ export function SummaryPublishPanel({ projectId = "", summaryId = "", emptyMessa
       previewState.reload();
       draftsState.reload();
       recordsState.reload();
+      setDraftNonce((value) => value + 1);
     } catch (caught) {
       setError(resolveUnknownError(caught));
     }
@@ -141,16 +263,21 @@ export function SummaryPublishPanel({ projectId = "", summaryId = "", emptyMessa
 
   const saveDraft = (): void => {
     void run(async () => {
+      const contentPayload = content === rawDeltaRef.current.plain && rawDeltaRef.current.delta
+        ? rawDeltaRef.current.delta
+        : textToDelta(content);
       const raw = asRecord(await callRawRpc("publish.note", {
         project_id: projectId,
         note_pk: draftId,
         summary_id: summaryId || undefined,
         title,
-        content: textToDelta(content),
+        content: contentPayload,
       }));
       const note = asRecord(raw.note);
       const id = pickString(note, ["id"]);
       if (id) setDraftId(id);
+      rawDeltaRef.current = { plain: content, delta: readDelta(note) || contentPayload };
+      setDirty(false);
       return t("publish.save.done");
     });
   };
@@ -160,36 +287,152 @@ export function SummaryPublishPanel({ projectId = "", summaryId = "", emptyMessa
     if (!video || binding) return;
     setBinding(true);
     void run(async () => {
-      await callRawRpc("publish.note", {
+      const contentPayload = content === rawDeltaRef.current.plain && rawDeltaRef.current.delta
+        ? rawDeltaRef.current.delta
+        : textToDelta(content);
+      const raw = asRecord(await callRawRpc("publish.note", {
         project_id: projectId,
         note_pk: draftId,
         summary_id: summaryId || undefined,
         title,
-        content: textToDelta(content),
+        content: contentPayload,
         video,
-      });
+      }));
+      const note = asRecord(raw.note);
+      const id = pickString(note, ["id"]);
+      if (id) setDraftId(id);
+      rawDeltaRef.current = { plain: content, delta: readDelta(note) || contentPayload };
       setBindValue("");
+      setResolved(null);
+      setDirty(false);
       return t("publish.binding.done");
     }).finally(() => setBinding(false));
   };
 
-  const publish = (): void => {
+  /** 只读核验：不写库、不覆盖草稿标题，用户看清解析结果再决定要不要真绑。 */
+  const resolveVideo = (): void => {
+    const video = bindValue.trim();
+    if (!video) return;
+    setResolveError("");
+    void (async () => {
+      try {
+        const raw = asRecord(await callRawRpc("publish.resolve_video", { video }));
+        setResolved(raw);
+        setMessage(t("publish.resolveVideo.done", { bvid: pickString(raw, ["bvid"]) || "-" }));
+      } catch (caught) {
+        setResolved(null);
+        setResolveError(resolveUnknownError(caught));
+      }
+    })();
+  };
+
+  const copyBody = (): void => {
+    void (async () => {
+      const result = await copyTextToClipboard(content);
+      if (result.status === "ok") {
+        setError("");
+        setMessage(t("publish.copy.done"));
+        return;
+      }
+      setMessage("");
+      setError(t("publish.copy.failed"));
+    })();
+  };
+
+  const regenerate = (part: "all" | "title"): void => {
     if (!draftId) return;
     void run(async () => {
-      await callRawRpc("publish.publish", { id: draftId, confirmed: true });
-      return t("publish.publish.done");
+      const raw = asRecord(await callRawRpc("publish.regenerate", { id: draftId, part }));
+      const draft = asRecord(raw.draft);
+      setTitle(pickString(draft, ["title"]));
+      if (part === "all") {
+        const extracted = extractPlainText(draft);
+        setContent(extracted.text);
+        setSanitized(extracted.sanitized);
+        rawDeltaRef.current = { plain: extracted.text, delta: readDelta(draft) };
+      }
+      setConfirmed(false);
+      setDirty(true);
+      return t("publish.regenerate.done");
     });
   };
 
-  const selectDraft = (id: string): void => {
-    setDraftId(id);
+  const removeDraft = (): void => {
+    if (!draftId) return;
     void run(async () => {
-      const raw = asRecord(await callRawRpc("publish.get", { id, confirmed }));
+      await callRawRpc("publish.delete", { id: draftId });
+      setDeleteOpen(false);
+      setDraftId("");
+      setTitle("");
+      setContent("");
+      setConfirmed(false);
+      setDirty(false);
+      setSanitized(false);
+      setNoteId("");
+      initKey.current = "";
+      rawDeltaRef.current = { plain: "", delta: "" };
+      return t("publish.delete.done");
+    });
+  };
+
+  const requestWithdraw = (id: string): void => {
+    if (!id) return;
+    setWithdrawTarget(id);
+    setWithdrawOpen(true);
+  };
+
+  const confirmWithdraw = (): void => {
+    if (!withdrawTarget) return;
+    void run(async () => {
+      await callRawRpc("publish.withdraw", { id: withdrawTarget });
+      setWithdrawOpen(false);
+      setWithdrawTarget("");
+      return t("publish.withdraw.done");
+    });
+  };
+
+  const requestPublish = (): void => {
+    if (!draftId || dirty || publishing) return;
+    setPublishOpen(true);
+  };
+
+  const confirmPublish = (): void => {
+    if (!draftId || publishing) return;
+    setPublishing(true);
+    void run(async () => {
+      await callRawRpc("publish.publish", { id: draftId, confirmed: true });
+      setPublishOpen(false);
+      return t("publish.publish.done");
+    }).finally(() => setPublishing(false));
+  };
+
+  const selectDraft = (id: string): void => {
+    if (!id) return;
+    setDraftId(id);
+    setConfirmed(false);
+    void run(async () => {
+      const raw = asRecord(await callRawRpc("publish.get", { id, confirmed: false }));
       const note = asRecord(raw.note);
       setTitle(pickString(note, ["title"]));
-      setContent(pickString(note, ["content_text", "content"]));
+      const extracted = extractPlainText(note);
+      setContent(extracted.text);
+      setSanitized(extracted.sanitized);
+      rawDeltaRef.current = { plain: extracted.text, delta: readDelta(note) };
+      setDirty(false);
+      setBindValue("");
       return t("publish.load.done");
     });
+  };
+
+  const openVideo = (url: string): void => {
+    if (!url) return;
+    void (async () => {
+      try {
+        await callRawRpc("app.open_url", { url });
+      } catch (caught) {
+        setError(resolveUnknownError(caught));
+      }
+    })();
   };
 
   if (!projectId) {
@@ -200,29 +443,43 @@ export function SummaryPublishPanel({ projectId = "", summaryId = "", emptyMessa
     );
   }
 
+  const gates = gatesView ?? toGates(asRecord(preview?.gates));
+  const videoView = videoViewState ?? asRecord(preview?.video);
+  const isYoutubeSource = pickString(videoView, ["platform"]) === "youtube";
+  const boundBvid = pickString(videoView, ["bvid"]);
+  const boundAid = pickString(videoView, ["aid"]);
+  const limits = asRecord(preview?.limits);
+  const titleMax = pickNumber(limits, ["title"]) ?? TITLE_MAX_FALLBACK;
+  const titleCount = countCodePoints(title);
+  const bodyCount = countBodyChars(content);
+  const summaryVersion = pickNumber(preview ?? {}, ["version"]) ?? 0;
   const drafts = asRows(draftsState.data?.notes);
   const records = asRows(recordsState.data?.records);
   const counts = asRecord(recordsState.data?.counts);
-  const limits = asRecord(preview?.limits);
-  const titleMax = pickNumber(limits, ["title"]) ?? 80;
-  const tags = Array.isArray(preview?.tags) ? (preview?.tags as unknown[]).map((tag) => String(tag)).filter(Boolean) : [];
-  const parts = asRows(preview?.parts);
-  const cover = asRecord(preview?.cover);
-  const summaryMeta = {
-    tags: tags.length ? tags.join(" / ") : "—",
-    desc: pickString(preview ?? {}, ["summary", "description"]) || "—",
-    cover: pickString(cover, ["path", "name"]) || pickString(preview ?? {}, ["cover"]) || "—",
-    parts: parts.length || (pickNumber(asRecord(preview?.video), ["parts", "page_count"]) ?? 0) || 1,
-  };
+  const canPublish = Boolean(draftId) && confirmed && gates.ready && !dirty && !publishing;
+  const canDelete = Boolean(draftId) && (draftStatus === "draft" || draftStatus === "failed");
+  const canWithdraw = draftStatus === "published" && noteId.length > 0;
 
   return (
     <div className="wb-publish-panel" data-testid="summary-publish-panel" data-project-id={projectId} data-summary-id={summaryId}>
       <PageToolbar>
-        <span className="wb-page__meta" data-testid="publish-meta">{t("publish.meta", { title: title.length, max: titleMax, chars: content.length })}</span>
+        <span className="wb-page__meta" data-testid="publish-meta">
+          <PublishCount label={t("publish.title.count", { count: titleCount, max: titleMax })} over={titleCount > titleMax} testId="publish-title-count" />
+          <span aria-hidden="true">·</span>
+          <PublishCount label={t("publish.content.count", { count: bodyCount }) + " / " + BODY_MAX_CHARS} over={bodyCount > BODY_MAX_CHARS} testId="publish-content-count" />
+        </span>
         <span className="wb-page__spacer" />
         <Toolbar
           label={t("publish.toolbar.label")}
-          primary={{ id: "publish", label: t("publish.publish"), icon: Send, onSelect: publish, disabled: !draftId || !confirmed || !gates.ready, testId: "publish-submit" }}
+          primary={{
+            id: "publish",
+            label: t("publish.publish"),
+            icon: Send,
+            onSelect: requestPublish,
+            disabled: !canPublish,
+            title: dirty ? t("publish.draft.dirtyBlock") : undefined,
+            testId: "publish-submit",
+          }}
           secondary={[
             { id: "save", label: t("publish.save"), icon: Save, onSelect: saveDraft, testId: "publish-save" },
             { id: "refresh", label: t("publish.refresh"), icon: RefreshCw, onSelect: previewState.reload, testId: "publish-refresh" },
@@ -230,9 +487,13 @@ export function SummaryPublishPanel({ projectId = "", summaryId = "", emptyMessa
         />
       </PageToolbar>
 
+      <PublishStatusBar statusText={recordStatusLabel(draftStatus)} tone={draftTone(draftStatus)} dirty={dirty} />
+      <PublishOverview bvid={boundBvid} aid={boundAid} summaryVersion={summaryVersion} />
+
       {message ? <div className="wb-page__notice" data-testid="publish-message">{message}</div> : null}
       {error ? <ErrorLine message={error} /> : null}
       {previewState.error ? <ErrorLine message={previewState.error} /> : null}
+      {dirty ? <div className="wb-page__notice">{t("publish.draft.dirtyBlock")}</div> : null}
       {isYoutubeSource ? (
         <div className="wb-page__notice" data-testid="publish-youtube-boundary" data-tone="warn">
           <strong>{t("publish.youtube.title")}</strong> {t("publish.youtube.boundary")}
@@ -241,26 +502,49 @@ export function SummaryPublishPanel({ projectId = "", summaryId = "", emptyMessa
 
       <div className="wb-publish-grid">
         <PageSection title={t("publish.editor.title")} hint={t("publish.editor.hint")} testId="publish-editor-section">
-          <div className="wb-publish-summary" data-testid="publish-summary">
-            <span className="wb-field__label">{t("publish.summary.title")}</span>
-            <dl className="wb-detail__grid">
-              <dt>{t("publish.summary.tags")}</dt><dd>{summaryMeta.tags}</dd>
-              <dt>{t("publish.summary.desc")}</dt><dd>{summaryMeta.desc}</dd>
-              <dt>{t("publish.summary.cover")}</dt><dd className="wb-mono">{summaryMeta.cover}</dd>
-              <dt>{t("publish.summary.parts")}</dt><dd>{t("publish.summary.partsValue", { count: summaryMeta.parts })}</dd>
-            </dl>
-          </div>
-          <label className="wb-field"><span className="wb-field__label">{t("publish.field.title")}</span><input className="wb-input" data-testid="publish-title" value={title} maxLength={titleMax} onChange={(event) => setTitle(event.target.value)} /></label>
+          <label className="wb-field">
+            <span className="wb-field__label">{t("publish.field.title")}</span>
+            <input className="wb-input" data-testid="publish-title" value={title} onChange={(event) => { setTitle(event.target.value); setDirty(true); }} />
+          </label>
           <label className="wb-field">
             <span className="wb-field__label">{t("publish.binding.label")}</span>
             <div className="wb-inline">
-              <input className="wb-input" data-testid="publish-bind-input" value={bindValue} placeholder={t("publish.binding.placeholder")} onChange={(event) => setBindValue(event.target.value)} />
+              <input
+                className="wb-input"
+                data-testid="publish-bind-input"
+                value={bindValue}
+                placeholder={t("publish.binding.placeholder")}
+                onChange={(event) => setBindValue(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key !== "Enter") return;
+                  event.preventDefault();
+                  resolveVideo();
+                }}
+              />
+              <button type="button" className="wb-button wb-button--secondary" data-testid="publish-resolve-video" onClick={resolveVideo} disabled={!bindValue.trim()}>{t("publish.resolveVideo")}</button>
               <button type="button" className="wb-button wb-button--secondary" data-testid="publish-bind" onClick={bindVideo} disabled={!bindValue.trim() || binding}>{t("publish.binding.action")}</button>
             </div>
             {boundBvid ? <span className="wb-page__meta" data-testid="publish-bound">{t("publish.binding.current", { bvid: boundBvid })}</span> : null}
+            {resolved ? (
+              <span className="wb-page__meta">
+                {pickString(resolved, ["bvid"])} / av{pickString(resolved, ["aid"])} / {pickString(resolved, ["title"])} / {pickString(resolved, ["up_name"])}
+              </span>
+            ) : null}
+            {resolveError ? <ErrorLine message={resolveError} /> : null}
           </label>
-          <label className="wb-field"><span className="wb-field__label">{t("publish.field.content")}</span><textarea className="wb-textarea" data-testid="publish-content" rows={12} value={content} onChange={(event) => setContent(event.target.value)} /></label>
-          <div className="wb-page__meta">{t("publish.editor.count", { chars: content.length })}</div>
+          <label className="wb-field">
+            <span className="wb-field__label">{t("publish.field.content")}</span>
+            <textarea className="wb-textarea" data-testid="publish-content" rows={12} value={content} onChange={(event) => { setContent(event.target.value); setDirty(true); }} />
+          </label>
+          <div className="wb-page__meta">{t("publish.note.plainText")}</div>
+          {sanitized ? <div className="wb-page__notice" data-testid="publish-note-sanitized">{t("publish.note.sanitized")}</div> : null}
+          <div className="wb-publish-actions">
+            <button type="button" className="wb-button wb-button--secondary wb-publish-copy" data-testid="publish-copy" onClick={copyBody} disabled={!content.trim()}>{t("publish.copy")}</button>
+            <button type="button" className="wb-button wb-button--secondary" data-testid="publish-regenerate" onClick={() => regenerate("all")} disabled={!draftId}>{t("publish.regenerate")}</button>
+            <button type="button" className="wb-button wb-button--secondary" data-testid="publish-regenerate-title" onClick={() => regenerate("title")} disabled={!draftId}>{t("publish.regenerate.title")}</button>
+            <button type="button" className="wb-button wb-button--secondary" data-testid="publish-delete" onClick={() => setDeleteOpen(true)} disabled={!canDelete}>{t("publish.delete")}</button>
+            <button type="button" className="wb-button wb-button--secondary" data-testid="publish-withdraw" onClick={() => requestWithdraw(draftId)} disabled={!canWithdraw}>{t("publish.withdraw")}</button>
+          </div>
         </PageSection>
 
         <PageSection title={t("publish.checklist.title")} hint={gates.ready ? t("publish.checklist.ready") : t("publish.checklist.todo")} testId="publish-checklist-section">
@@ -308,21 +592,77 @@ export function SummaryPublishPanel({ projectId = "", summaryId = "", emptyMessa
 
         <PageSection title={t("publish.records.title")} hint={t("publish.records.hint", { published: pickNumber(counts, ["published"]) ?? 0, failed: pickNumber(counts, ["failed"]) ?? 0 })} testId="publish-records-section">
           <table className="wb-table" data-testid="publish-records">
-            <thead><tr><th>{t("publish.col.title")}</th><th>{t("publish.col.status")}</th><th>{t("publish.col.time")}</th></tr></thead>
+            <thead>
+              <tr>
+                <th>{t("publish.col.title")}</th>
+                <th>{t("publish.col.note")}</th>
+                <th>{t("publish.col.status")}</th>
+                <th>{t("publish.col.time")}</th>
+                <th />
+              </tr>
+            </thead>
             <tbody>
-              {records.map((record, index) => (
-                <tr key={pickString(record, ["id"]) || String(index)}>
-                  <td>{pickString(record, ["title"]) || "—"}</td>
-                  <td><span className="wb-status-pill" data-tone={pickString(record, ["status"]) === "published" ? "ok" : "danger"}>{recordStatusLabel(pickString(record, ["status"]))}</span></td>
-                  <td className="wb-mono">{pickString(record, ["published_at", "created_at"]) || "—"}</td>
-                </tr>
-              ))}
-              {records.length === 0 ? <tr><td colSpan={3} className="wb-page__empty-inline">{t("publish.records.empty")}</td></tr> : null}
+              {records.map((record, index) => {
+                const id = pickString(record, ["id"]);
+                const status = pickString(record, ["status"]);
+                const rowNoteId = pickString(record, ["note_id"]);
+                const url = pickString(record, ["url"]);
+                const failure = pickString(record, ["error"]);
+                const stamp = pickString(record, ["withdrawn_at"]) || pickString(record, ["published_at"]) || pickString(record, ["created_at"]);
+                return (
+                  <tr key={id || String(index)}>
+                    <td>
+                      {pickString(record, ["title"]) || "-"}
+                      {failure ? <div className="wb-page__meta">{failure}</div> : null}
+                    </td>
+                    <td className="wb-mono">{rowNoteId || "-"}</td>
+                    <td><span className="wb-status-pill" data-tone={recordTone(status)}>{recordStatusLabel(status)}</span></td>
+                    <td className="wb-mono">{stamp || "-"}</td>
+                    <td>
+                      <div className="wb-publish-actions">
+                        <button type="button" className="wb-button wb-button--ghost" onClick={() => openVideo(url)} disabled={!url}>{t("publish.records.openVideo")}</button>
+                        <button type="button" className="wb-button wb-button--ghost" onClick={() => selectDraft(id)} disabled={!id}>{t("publish.records.detail")}</button>
+                        <button type="button" className="wb-button wb-button--ghost" data-testid="publish-withdraw-row" onClick={() => requestWithdraw(id)} disabled={status !== "published" || !rowNoteId}>{t("publish.withdraw")}</button>
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
+              {records.length === 0 ? <tr><td colSpan={5} className="wb-page__empty-inline">{t("publish.records.empty")}</td></tr> : null}
             </tbody>
           </table>
-          <div className="wb-page__meta"><Undo2 size={12} /> {t("publish.records.withdrawHint")}</div>
+          <div className="wb-page__meta">{t("publish.records.withdrawHint")}</div>
         </PageSection>
       </div>
+
+      <PublishConfirmDialog
+        open={publishOpen}
+        onOpenChange={setPublishOpen}
+        title={t("publish.publish")}
+        body={t("publish.confirm")}
+        confirmLabel={t("publish.publish")}
+        onConfirm={confirmPublish}
+        busy={publishing}
+        contentTestId="publish-publish-confirm"
+      />
+      <PublishConfirmDialog
+        open={deleteOpen}
+        onOpenChange={setDeleteOpen}
+        title={t("publish.delete")}
+        body={t("publish.delete.confirm")}
+        confirmLabel={t("publish.delete")}
+        onConfirm={removeDraft}
+        contentTestId="publish-delete-confirm"
+      />
+      <PublishConfirmDialog
+        open={withdrawOpen}
+        onOpenChange={setWithdrawOpen}
+        title={t("publish.withdraw")}
+        body={t("publish.withdraw.confirm")}
+        confirmLabel={t("publish.withdraw")}
+        onConfirm={confirmWithdraw}
+        contentTestId="publish-withdraw-confirm"
+      />
     </div>
   );
 }

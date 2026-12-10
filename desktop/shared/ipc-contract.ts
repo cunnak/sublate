@@ -1285,6 +1285,11 @@ export interface WbRpcMethodMap {
       danmaku?: string[];
       /** D17.1：null/缺省跟随 collect.danmaku.enabled；false 显式关闭自动弹幕。 */
       use_danmaku?: boolean | null;
+      /**
+       * 附加提示词开关，对应 service.py 的 SummaryStartParams.extra_prompt（service.py:637）。
+       * None/缺省 ＝ 跟随 config.llm.extra_prompt；false 是"明确不用"，与"没传"不是一种状态。
+       */
+      extra_prompt?: boolean | null;
       model?: string;
       /** S3-A additive：总结输出语言（"zh-CN" | "en-US"）；缺省由后端按配置决定。 */
       summary_language?: string;
@@ -1532,14 +1537,26 @@ export interface WbRpcMethodMap {
   "publish.list": { params: { project_id?: string }; result: JsonObject };
   "publish.get": { params: { id: string; confirmed?: boolean }; result: JsonObject };
   "publish.publish": { params: { id: string; confirmed?: boolean }; result: JsonObject };
+  /** 与 service.py 的 PublishRecordsParams（service.py:731，limit 默认 50）一致。 */
   "publish.records": { params: { limit?: number }; result: JsonObject };
+  /** 与 service.py 的 PublishRegenerateParams（service.py:687，part 默认 "all"｜"summary"｜"title"）一致。 */
   "publish.regenerate": { params: { id: string; part?: string }; result: JsonObject };
   "publish.delete": { params: { id: string }; result: JsonObject };
+  /**
+   * 撤回已发布笔记，对应 service.py 的 PublishWithdrawParams（service.py:727，只有 id）。
+   * 分发注册见 service.py:1549。
+   */
+  "publish.withdraw": { params: { id: string }; result: JsonObject };
 
   // ---- 设置 / 系统
   "app.settings.get": { params: undefined; result: JsonObject };
   "app.settings.put": { params: { values?: JsonObject }; result: JsonObject };
   "app.skin.set": { params: { skin: string }; result: JsonObject };
+  /**
+   * 用系统默认浏览器打开外链，对应 service.py 的 OpenUrlParams（service.py:314，只有 url）。
+   * 分发注册见 service.py:1556；发布台与总结台的引用链接都走它。
+   */
+  "app.open_url": { params: { url: string }; result: JsonObject };
   "app.diagnostics": { params: { path?: string; log_lines?: number }; result: JsonObject };
   /**
    * 最近若干行日志（已脱敏）。设置页「最近日志」的查看与复制用它。

@@ -705,3 +705,19 @@ export interface ExportQueueItem {
    - `style.render` 生成的 PNG 通过 `wb-media://` 展示，渲染前强制完成 `app.info`（`mediaReady` 门禁）确保 `media_root` 已登记；后端 `service.py:2820` `_style_preview_frame` 按 `kind == "video"` 过滤导致 `real_frame` 回落纯色底图的问题延至批次 6 重打 sidecar 前统一收口（1A），前端照常透传 `project_id/time_ms` 并按 `real_frame` 诚实提示。
    - `scripts/check_colors.py` 零违规：色板预设与预览默认背景只写入 `desktop/src/styles/tokens.css`（`--sub-swatch-*` / `--sub-preview-*`），TS/TSX 严禁任何 `#HEX`/`rgb()`/`rgba()` 字面量。
    - 严格保护 `SettingsPage.tsx` 的既有静态正则守卫（`check-legacy-import-card.mjs`、`s3-youtube-unit-checks.mjs`、全仓零 `--cookies-from-browser`、零裸中文）与全部既有 `settings-*` testid；`tests/wb/rpc_baseline.txt`、`video_workbench/**`、`bili_scribe/**`、`desktop/electron/**`、`desktop/index.html` 本批零改动。
+
+---
+
+## D22｜Sublate Parity 批次 5 纯类型 IPC 契约增量与总结/发布对齐方案（1A + 2A，2026-12-10）
+
+> 触发：`desktop/shared/ipc-contract.ts` 要求 additive 增量须先留痕；上游决策真源见 `docs/decisions-sublate-parity.md`（#12 总结台 + #13 发布台，已确认方案 1A + 2A：零 Python 后端改动、零修改 `desktop/electron/**`、零修改 `desktop/index.html`）。
+
+1. **纯类型 RPC 增补（2 条既有后端 RPC + 1 个可选参数）**：
+   - 新增 `publish.withdraw`（`params: { id: string }`，`result: JsonObject`）、`app.open_url`（`params: { url: string }`，`result: { url: string }`），均已在 `video_workbench/app/service.py:1549,1556` 注册。
+   - `summary.start` 入参补可选 `extra_prompt?: boolean | null`。
+2. **后端 Pydantic 参数缺 `model` 边界（1A）**：
+   - `SummaryRefineParams`（`service.py:650-656`）与 `CollectionOverviewParams`（`service.py:766-775`）遗漏声明 `model: str = ""`，导致 `Router.dispatch` 校验时丢弃该字段；与批次 4 登记的 `service.py:2820` 一并延至批次 6 重打 `VideoWorkbenchSidecar.exe` 前统一收口。本批前端完整实现「跟随设置（`""`）+ 模型选择」并按契约透传 `model`（`summary.start` 立即生效）。
+3. **发布台状态概览替换假字段（2A）与既有防线**：
+   - 移除 `PublishPage.tsx` 顶部读空字段的假 `tags/description/cover/parts` 块，改为展示真实后端状态概览（草稿状态、绑定视频 BV/av、来源总结版本与标题/正文码点字数上限）。
+   - 严格守住既有静态与运行期防线：`SummaryPage.tsx` 零 `<textarea`、保留单 `<DropZone stage="summary">` 与 `LightSummary` 拖放辅助函数位置、保留 `CollectionSummary` 的 `String(event.name) !== "job.finished"` 锚点与 `SummaryMarkdown` 的 `data-testid="summary-content"`（零 `dangerouslySetInnerHTML`、零第三方 Markdown 库）、全仓零 `[...A-Za-z...]` 正则、零硬编码色、零原生 `<select>`、全量双语零裸中文。
+   - `tests/wb/rpc_baseline.txt`、`video_workbench/**`、`bili_scribe/**`、`desktop/electron/**`、`desktop/index.html`、`desktop/e2e/m6/scan_preburial.py` 本批零改动；`summary.outline` 占位面板按既定蓝图留归批次 6 #20。

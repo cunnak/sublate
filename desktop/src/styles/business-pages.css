@@ -2011,4 +2011,250 @@ html[data-motion="reduced"] * { animation-duration: 0.001ms !important; transiti
   .wb-merge-list__head { column-gap: 4px; }
 }
 
+/* ============================================================================
+ * 批次 5 · #12 总结台 / #13 发布台 新增结构（36 个类，与 parity-b5/shared-contract.json 逐名对应）
+ * ----------------------------------------------------------------------------
+ * 只用 tokens.css 的变量：色值、字号、间距、圆角、动效一律走语义 Token，
+ * 本段不出现任何 #RGB / rgb() / hsl() 字面量（scripts/check_colors.py 守卫）。
+ * ========================================================================= */
 
+/* ------------------------------------------- 总结台 · 结构化视图 */
+.wb-summary-structured {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-4);
+  min-width: 0;
+}
+.wb-summary-structured__section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-1);
+  min-width: 0;
+}
+.wb-summary-structured__title {
+  margin: 0;
+  color: var(--text);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-semibold);
+  line-height: 1.35;
+}
+.wb-summary-structured__body {
+  color: var(--text-2);
+  font-size: var(--text-md);
+  line-height: 1.65;
+  min-width: 0;
+}
+.wb-summary-structured__body > :last-child { margin-bottom: 0; }
+
+/* ------------------------------------------- 总结台 · 版本对比 */
+.wb-summary-diff {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background-color: var(--panel-2);
+  overflow: hidden;
+}
+.wb-summary-diff__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--gap-2);
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--line);
+  color: var(--muted);
+  font-size: var(--text-xs);
+}
+.wb-summary-diff__row {
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr);
+  align-items: start;
+  gap: var(--gap-2);
+  padding: 4px 10px;
+  font-size: var(--text-sm);
+  line-height: 1.55;
+}
+.wb-summary-diff__row--added { background-color: var(--active-wash); }
+.wb-summary-diff__row--removed { background-color: var(--hover-wash); color: var(--muted); }
+.wb-summary-diff__row--changed { background-color: var(--panel-3); }
+.wb-summary-diff__gutter {
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  text-align: center;
+  user-select: none;
+}
+
+/* ------------------------------------------- 总结台 · 任务阶段条 */
+.wb-summary-jobbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: var(--gap-2);
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background-color: var(--panel-2);
+  font-size: var(--text-xs);
+}
+.wb-summary-jobbar__stage {
+  flex: 1 1 200px;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-2);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wb-summary-jobbar__actions { display: flex; flex: 0 0 auto; gap: var(--gap-2); }
+
+/* ------------------------------------------- 总结台 · 合集总览 */
+.wb-collection-overview {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-2);
+  min-width: 0;
+}
+.wb-collection-overview__meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--gap-3);
+  color: var(--muted);
+  font-size: var(--text-xs);
+}
+.wb-collection-overview__body {
+  max-width: 76ch;
+  min-width: 0;
+  color: var(--text-2);
+  font-size: var(--text-md);
+  line-height: 1.7;
+}
+.wb-collection-overview__overlap {
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background-color: var(--hover-wash);
+  color: var(--muted);
+  font-size: var(--text-xs);
+  line-height: 1.55;
+}
+
+/* ------------------------------------------- 总结台 · 导出与角色徽标 */
+.wb-export-reveal {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--gap-2);
+  font-size: var(--text-xs);
+  color: var(--muted);
+}
+.wb-role-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--gap-1);
+  padding: 1px 6px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-pill);
+  color: var(--text-2);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-medium);
+  line-height: 1.6;
+  white-space: nowrap;
+}
+.wb-role-badge--retired {
+  border-style: dashed;
+  color: var(--muted);
+  font-weight: var(--weight-regular);
+}
+
+/* ------------------------------------------- 发布台 · 状态条与概览 */
+.wb-publish-statusbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: var(--gap-2);
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background-color: var(--panel-2);
+  font-size: var(--text-xs);
+}
+.wb-publish-statusbar__dirty { color: var(--ember); font-weight: var(--weight-medium); }
+.wb-publish-statusbar__actions { display: flex; flex: 0 0 auto; gap: var(--gap-2); }
+.wb-publish-overview {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+}
+.wb-publish-overview__row {
+  display: grid;
+  grid-template-columns: 96px minmax(0, 1fr);
+  gap: var(--gap-2);
+  align-items: baseline;
+}
+.wb-publish-overview__label { color: var(--muted); font-size: var(--text-xs); }
+.wb-publish-overview__value {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-2);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ------------------------------------------- 发布台 · 字数与动作 */
+.wb-publish-count {
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+}
+.wb-publish-count--over { color: var(--danger); font-weight: var(--weight-semibold); }
+.wb-publish-copy { display: inline-flex; align-items: center; gap: var(--gap-1); }
+.wb-publish-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--gap-2);
+}
+
+/* ------------------------------------------- 发布台 · 二次确认 */
+.wb-publish-confirm {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-2);
+  max-width: 420px;
+  min-width: 0;
+}
+.wb-publish-confirm__title {
+  margin: 0;
+  color: var(--text);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-semibold);
+  line-height: 1.4;
+}
+.wb-publish-confirm__body {
+  color: var(--text-2);
+  font-size: var(--text-sm);
+  line-height: 1.6;
+}
+.wb-publish-confirm__actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--gap-2);
+}
+
+/* 发布台卡片与记录表防横向溢出：窄视口下由卡片体承接表格横向滚动，不顶破页面骨架。 */
+.wb-publish-grid > .wb-page__section { min-width: 0; }
+.wb-page--summary .wb-publish-panel .wb-page__section-body {
+  overflow-x: auto;
+  min-width: 0;
+}
+@media (max-width: 1279px) {
+  .wb-publish-grid { grid-template-columns: minmax(0, 1fr); }
+}

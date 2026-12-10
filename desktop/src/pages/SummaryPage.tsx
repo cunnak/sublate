@@ -16,9 +16,14 @@ import { resolvePickedPaths } from "../system/pick-result";
 import { useActiveProject } from "../workspace/active-project";
 import { useSummaryMode } from "../workspace/summary-mode";
 import { asRecord, asRows, ErrorLine, formatMs, PageFrame, PageSection, PageToolbar, pickNumber, pickString, useAsyncData, type Obj } from "./business-shared";
-import { SummaryMarkdown } from "./SummaryMarkdown";
 import { SummaryPublishPanel } from "./PublishPage";
 import { SummaryUsageCard } from "./SummaryUsageCard";
+import { SummaryDiffPanel } from "./summary/diff";
+import { isRetiredRole, modelLabel, ratioText, retiredRoleLabel, rolePasses, safeRows, toChangedFields } from "./summary/format";
+import { SummaryJobBar } from "./summary/jobbar";
+import { ExportReveal } from "./summary/reveal";
+import { RoleBadge } from "./summary/role-badge";
+import { collectionSections, SummaryStructuredView, videoSections } from "./summary/structured";
 import {
   applyIfLatest,
   beginLightRequest,
@@ -41,6 +46,9 @@ type SummaryOptions = {
   configuredHint: string;
   configuredHintCode: string;
   configuredHintParams: Record<string, JsonPrimitive> | null;
+  /** 已下线角色 key（前端只用 indexOf 判归属，不吃 retired_labels 的 display）。 */
+  retired: string[];
+  retiredLabels: Obj[];
 };
 
 type JobRef = {
@@ -91,6 +99,8 @@ async function loadSummaryOptions(): Promise<SummaryOptions> {
     configuredHintCode: pickString(roles, ["configured_hint_code"]),
     configuredHintParams:
       hintParams && typeof hintParams === "object" ? (hintParams as Record<string, JsonPrimitive>) : null,
+    retired: Array.isArray(roles.retired) ? roles.retired.filter((item): item is string => typeof item === "string") : [],
+    retiredLabels: asRows(roles.retired_labels),
   };
 }
 
@@ -99,8 +109,23 @@ function roleOptions(roles: Obj[]): { value: string; label: string }[] {
   return roles.map((item) => {
     const key = pickString(item, ["key"]);
     const label = localizeSummaryRole({ key, name: pickString(item, ["name"]) }).name;
-    return { value: key, label: label || key };
+    const base = label || key;
+    return { value: key, label: rolePasses(item) >= 3 ? base + " · " + t("summary.role.threePass") : base };
   });
+}
+
+/** 「跟随设置」哨兵：选中它时给后端发空串，让后端用自己的默认模型。 */
+const FOLLOW_MODEL = "__follow__";
+
+/** 模型下拉：第一位永远是「跟随设置」，其余显示 provider_name · model。 */
+function modelOptions(options: SummaryOptions | null): { value: string; label: string }[] {
+  const rows: { value: string; label: string }[] = [{ value: FOLLOW_MODEL, label: t("summary.model.follow") }];
+  for (const item of options?.models ?? []) {
+    const spec = pickString(item, ["spec"]);
+    const label = modelLabel(item);
+    rows.push({ value: spec || label, label: label || spec });
+  }
+  return rows;
 }
 
 /** 当前选中角色的标语 / 备注，加上「配置里的角色被退役或写错」的回落提示。 */
@@ -178,6 +203,8 @@ function ProjectSummary({ activeJob, onJobStarted, onJobDone }: { activeJob: Job
   const [exportMaxFrames, setExportMaxFrames] = useState(16);
   const [exportDir, setExportDir] = useState("");
   const [exportBusy, setExportBusy] = useState(false);
+  const [jobStage, setJobStage] = useState<string>("");
+  const [reattachNonce, setReattachNonce] = useState<number>(0);
 
   const optionsState = useAsyncData(loadSummaryOptions, []);
 
@@ -213,6 +240,8 @@ function ProjectSummary({ activeJob, onJobStarted, onJobDone }: { activeJob: Job
           if (!cancelled) {
             if (status === "failed") {
               setError(pickString(raw, ["error_message"]) || t("summary.job.failed"));
+            } else if (status === "canceled" || status === "cancelled") {
+              setError(pickString(raw, ["error_message"]) || t("summary.job.canceled"));
             } else {
               setMessage(t("summary.job.done"));
             }
@@ -236,6 +265,52 @@ function ProjectSummary({ activeJob, onJobStarted, onJobDone }: { activeJob: Job
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeJob, projectId, summaryState.reload, onJobDone]);
 
+  /**
+   * 挂载 / 切项目 / 点「重新连接」时把后端还在跑的那个 summary.run 领回来。
+   * 只认本项目的任务，别的项目的任务既不接管也不清掉。
+   */
+  useEffect(() => {
+    if (!projectId) return undefined;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const raw = await callRawRpc("job.list");
+        const list = Array.isArray(raw) ? (raw as unknown[]) : asRows(asRecord(raw).jobs);
+        const running = list.map((item) => asRecord(item)).find((item) => {
+          if (pickString(item, ["type"]) !== "summary.run") return false;
+          if (TERMINAL_JOB_STATUSES.has(pickString(item, ["status"]).toLowerCase())) return false;
+          const pid = pickString(item, ["project_id"]) || pickString(asRecord(item.payload), ["project_id"]);
+          return pid === projectId;
+        });
+        if (!running || cancelled) return;
+        const id = pickString(running, ["id"]);
+        if (id) onJobStarted({ id, projectId });
+      } catch {
+        /* 重连失败不影响已经提交的任务 */
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [projectId, reattachNonce, onJobStarted]);
+
+  /** 任务运行中把后端推的阶段名显示出来，不再让用户盯着一条不动的进度。 */
+  useEffect(() => {
+    const bridge = window.wbDesktop;
+    if (!bridge?.onEvent) return undefined;
+    const off = bridge.onEvent((event) => {
+      if (String(event.name) !== "job.updated") return;
+      const finished = asRecord(asRecord(event.payload).job);
+      if (pickString(finished, ["type"]) !== "summary.run") return;
+      if (pickString(finished, ["id"]) !== activeJob?.id) return;
+      setJobStage(pickString(finished, ["stage"]) || pickString(finished, ["stage_code"]));
+    });
+    return () => {
+      if (typeof off === "function") off();
+    };
+  }, [activeJob]);
+
   useEffect(() => {
     const bridge = window.wbDesktop;
     if (!bridge?.onEvent) return undefined;
@@ -243,19 +318,34 @@ function ProjectSummary({ activeJob, onJobStarted, onJobDone }: { activeJob: Job
       const name = String(event.name);
       if (name !== "job.finished") return;
       const payload = asRecord(event.payload);
-      const job = asRecord(payload.job);
-      if (pickString(job, ["type"]) !== "summary.run") return;
+      const finished = asRecord(payload.job);
+      if (pickString(finished, ["type"]) !== "summary.run") return;
+      const finishedId = pickString(finished, ["id"]);
+      const finishedProject = pickString(finished, ["project_id"]) || pickString(asRecord(finished.payload), ["project_id"]);
+      const matchesActive = finishedId.length > 0 && finishedId === activeJob?.id;
+      const matchesProject = finishedProject.length > 0 && finishedProject === projectId;
+      if (!matchesActive && !matchesProject) return;
+      const status = pickString(finished, ["status"]).toLowerCase();
+      if (status === "failed" || status === "canceled" || status === "cancelled") {
+        setMessage("");
+        setError(pickString(finished, ["error_message"]) || t("summary.job.failed"));
+      } else {
+        setError("");
+        setMessage(t("summary.job.done"));
+      }
       summaryState.reload();
-      onJobDone();
+      if (matchesActive) onJobDone();
     });
     return () => {
       if (typeof off === "function") off();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [projectId, summaryState.reload, onJobDone]);
+  }, [activeJob, projectId, summaryState.reload, onJobDone]);
 
   const effectiveRole = role || optionsState.data?.defaultRole || "";
-  const effectiveModel = model || optionsState.data?.defaultModel || "";
+  const modelChoice = model || FOLLOW_MODEL;
+  const effectiveModel = model === FOLLOW_MODEL ? "" : model || optionsState.data?.defaultModel || "";
+  const jobRunning = Boolean(activeJob) && activeJob?.projectId === projectId;
   const summaryData = asRecord(summaryState.data);
   const viewSummary = asRecord(summaryData.summary);
   const content = pickString(viewSummary, ["content_md", "markdown"]) || pickString(asRecord(viewSummary.content), ["summary_md", "markdown"]);
@@ -268,6 +358,19 @@ function ProjectSummary({ activeJob, onJobStarted, onJobDone }: { activeJob: Job
   const viewVersionNumber = pickNumber(viewSummary, ["version"]);
   const isHistorical = Boolean(selectedSummaryId) && selectedSummaryId !== currentSummaryId;
 
+  /** 对比面板要「当前版」全文；summary.get 一次只给一版，这里按需再取一次。 */
+  const currentTextState = useAsyncData(async () => {
+    if (!projectId || !isHistorical || !currentSummaryId) return "";
+    const raw = asRecord(await callRawRpc("summary.get", { id: projectId, summary_id: currentSummaryId }));
+    const row = asRecord(raw.summary);
+    return pickString(row, ["content_md", "markdown"]) || pickString(asRecord(row.content), ["summary_md", "markdown"]);
+  }, [projectId, isHistorical, currentSummaryId]);
+
+  const reconnectJob = (): void => {
+    setReattachNonce((value) => value + 1);
+    setMessage(t("summary.job.reconnected"));
+  };
+
   const danmakuStatus = asRecord(summaryData.danmaku);
   const hasDanmakuEnabled = Object.prototype.hasOwnProperty.call(danmakuStatus, "enabled");
   const danmakuEnabled = danmakuOverride ?? (hasDanmakuEnabled ? Boolean(danmakuStatus.enabled) : true);
@@ -278,8 +381,11 @@ function ProjectSummary({ activeJob, onJobStarted, onJobDone }: { activeJob: Job
   const roleName = (key: string): string => {
     const found = (optionsState.data?.roles ?? []).find((item) => pickString(item, ["key"]) === key);
     const label = localizeSummaryRole({ key, name: found ? pickString(found, ["name"]) : "" }).name;
-    return label || key || "—";
+    return label || retiredRoleLabel(optionsState.data?.retiredLabels ?? [], key) || key || "—";
   };
+  const roleRetired = (key: string): boolean => isRetiredRole(optionsState.data?.retired ?? [], key);
+  const roleUnknown = (key: string): boolean =>
+    key.length > 0 && !roleRetired(key) && !(optionsState.data?.roles ?? []).some((item) => pickString(item, ["key"]) === key);
   const roleMeta = roleMetaFor(optionsState.data ?? null, effectiveRole);
 
   const run = async (task: () => Promise<string>): Promise<void> => {
@@ -294,6 +400,7 @@ function ProjectSummary({ activeJob, onJobStarted, onJobDone }: { activeJob: Job
   };
 
   const start = (): void => {
+    if (jobRunning) return;
     void run(async () => {
       const raw = asRecord(await callRawRpc("summary.start", {
         project_id: projectId,
@@ -351,6 +458,7 @@ function ProjectSummary({ activeJob, onJobStarted, onJobDone }: { activeJob: Job
   };
 
   const refineNow = (): void => {
+    if (jobRunning) return;
     void run(async () => {
       const params: Obj = {
         project_id: projectId,
@@ -363,6 +471,7 @@ function ProjectSummary({ activeJob, onJobStarted, onJobDone }: { activeJob: Job
       const job = asRecord(raw.job);
       const jobId = pickString(job, ["id"]);
       if (jobId) onJobStarted({ id: jobId, projectId });
+      setRefine("");
       return t("summary.refine.started", { id: jobId });
     });
   };
@@ -398,16 +507,16 @@ function ProjectSummary({ activeJob, onJobStarted, onJobDone }: { activeJob: Job
             triggerTestId="summary-role"
           />
           <Select
-            value={effectiveModel}
+            value={modelChoice}
             onValueChange={setModel}
-            options={(optionsState.data?.models ?? []).map((item) => { const spec = pickString(item, ["spec"]); return { value: spec, label: spec || pickString(item, ["model"]) }; })}
+            options={modelOptions(optionsState.data)}
             ariaLabel={t("summary.model")}
             triggerTestId="summary-model"
           />
           <span className="wb-page__spacer" />
           <Toolbar
             label={t("summary.toolbar.label")}
-            primary={{ id: "generate", label: t("summary.generate"), icon: Sparkles, onSelect: start, testId: "summary-generate" }}
+            primary={{ id: "generate", label: t("summary.generate"), icon: Sparkles, onSelect: start, disabled: jobRunning, testId: "summary-generate" }}
             secondary={[{ id: "refresh", label: t("summary.refresh"), icon: RefreshCw, onSelect: summaryState.reload, testId: "summary-refresh" }]}
           />
         </PageToolbar>
@@ -531,9 +640,19 @@ function ProjectSummary({ activeJob, onJobStarted, onJobDone }: { activeJob: Job
                   </span>
                 </div>
               ) : null}
+              {jobRunning ? <SummaryJobBar stage={jobStage} onReconnect={reconnectJob} /> : null}
               {summaryState.loading ? <div className="wb-page__empty-inline">{t("page.loading")}</div> : null}
               {!summaryState.loading && !content ? <div className="wb-page__empty-inline" data-testid="summary-no-content">{t("summary.editor.empty")}</div> : null}
-              {content ? <SummaryMarkdown text={content} /> : null}
+              {content ? <SummaryStructuredView sections={videoSections({ ...viewSummary, ...asRecord(viewSummary.content) })} markdown={content} /> : null}
+              {isHistorical ? (
+                <SummaryDiffPanel
+                  fromVersion={viewVersionNumber ?? 1}
+                  toVersion={currentVersionNumber ?? 1}
+                  fromText={content}
+                  toText={currentTextState.data ?? ""}
+                />
+              ) : null}
+              <ExportReveal rootDir={project?.path ?? ""} />
             </PageSection>
 
             <div className="wb-summary-side">
@@ -545,6 +664,13 @@ function ProjectSummary({ activeJob, onJobStarted, onJobDone }: { activeJob: Job
                     const isCurrent = id === currentSummaryId;
                     const isViewing = id === viewingSummaryId;
                     const oneLine = pickString(version, ["one_line"]);
+                    const rowRole = pickString(version, ["role"]);
+                    const rowModel = modelLabel(version);
+                    const rowCreated = pickString(version, ["created_at"]);
+                    const rowRestored = pickNumber(version, ["restored_version"]);
+                    const rowNote = pickString(version, ["revise_note"]);
+                    const changed = toChangedFields(version.changed_fields);
+                    const retired = roleRetired(rowRole);
                     return (
                       <li key={id}>
                         <button
@@ -558,11 +684,31 @@ function ProjectSummary({ activeJob, onJobStarted, onJobDone }: { activeJob: Job
                           onClick={() => selectVersion(id)}
                         >
                           <span className="wb-version-list__main">
-                            <span className="wb-version-list__title">v{versionNumber} · {roleName(pickString(version, ["role"]))}</span>
+                            <span className="wb-version-list__title">
+                              v{versionNumber} · {roleUnknown(rowRole) ? t("summary.unknownRole", { role: rowRole }) : roleName(rowRole)}
+                              <RoleBadge label="" retired={retired} />
+                            </span>
                             <span className="wb-version-list__meta">{pickNumber(version, ["chars"]) ?? 0} {t("summary.chars")}</span>
                           </span>
                           {isCurrent ? <span className="wb-version-list__badge">{t("summary.versions.current")}</span> : null}
                           {oneLine ? <span className="wb-version-list__sub">{oneLine}</span> : null}
+                          {rowModel ? <span className="wb-version-list__sub">{rowModel}</span> : null}
+                          {rowCreated ? <span className="wb-version-list__sub">{rowCreated}</span> : null}
+                          {rowRestored !== null && rowRestored > 0 ? <span className="wb-version-list__sub">{t("summary.history.restoredFrom", { version: rowRestored })}</span> : null}
+                          {rowNote ? <span className="wb-version-list__sub">{rowNote}</span> : null}
+                          {retired ? <span className="wb-version-list__sub">{t("summary.retired.hint")}</span> : null}
+                          {changed === null ? null : changed.length === 0 ? (
+                            <span className="wb-version-list__sub">{t("summary.versions.identical")}</span>
+                          ) : (
+                            <span className="wb-version-list__sub">
+                              {changed.map((field, index) => {
+                                const label = pickString(field, ["label"]) || pickString(field, ["field"]);
+                                const detail = pickString(field, ["detail"]) || pickString(field, ["example"]);
+                                const ratio = ratioText(typeof field.ratio === "number" ? field.ratio : null);
+                                return <span key={String(index)}>{index > 0 ? " · " : ""}{label}{detail ? " · " + detail : ""}{ratio ? " " + ratio : ""}</span>;
+                              })}
+                            </span>
+                          )}
                         </button>
                       </li>
                     );
@@ -577,7 +723,7 @@ function ProjectSummary({ activeJob, onJobStarted, onJobDone }: { activeJob: Job
           <PageSection title={t("summary.refine.title")} hint={t("summary.refine.hint")} testId="summary-refine-section">
             <div className="wb-summary-refine">
               <input className="wb-input" value={refine} placeholder={t("summary.refine.placeholder")} onChange={(event) => setRefine(event.target.value)} data-testid="summary-refine-input" />
-              <button type="button" className="wb-button wb-button--secondary" onClick={refineNow} disabled={refine.trim().length < 4} data-testid="summary-refine-button">{t("summary.refine.button")}</button>
+              <button type="button" className="wb-button wb-button--secondary" onClick={refineNow} disabled={jobRunning || refine.trim().length < 4} data-testid="summary-refine-button">{t("summary.refine.button")}</button>
             </div>
           </PageSection>
         </>
@@ -594,6 +740,13 @@ function CollectionSummary(): ReactNode {
   const [error, setError] = useState<string>("");
   const [busy, setBusy] = useState(false);
   const [job, setJob] = useState<{ id: string } | null>(null);
+  const [role, setRole] = useState<string>("");
+  const [model, setModel] = useState<string>("");
+  const [extra, setExtra] = useState<string>("");
+  const [viewVersion, setViewVersion] = useState<number | null>(null);
+  const [reattachNonce, setReattachNonce] = useState<number>(0);
+
+  const optionsState = useAsyncData(loadSummaryOptions, []);
 
   const listState = useAsyncData(async () => {
     const raw = asRecord(await callRawRpc("collection.list"));
@@ -610,10 +763,15 @@ function CollectionSummary(): ReactNode {
     if (!selectedTitle || !exists) setSelectedTitle(pickString(rows[0], ["title"]));
   }, [listState.data, selectedTitle]);
 
+  const rows = listState.data ?? [];
+  const current = rows.find((row) => pickString(row, ["title"]) === selectedTitle);
+  const selectedCollectionId = pickString(current ?? {}, ["collection_id"]);
+
   const detailState = useAsyncData(async () => {
-    if (!selectedTitle) return null;
-    return asRecord(await callRawRpc("summary.collection.get", { id: selectedTitle }));
-  }, [selectedTitle]);
+    const targetId = selectedCollectionId || selectedTitle;
+    if (!targetId) return null;
+    return asRecord(await callRawRpc("summary.collection.get", { id: targetId }));
+  }, [selectedCollectionId, selectedTitle]);
 
   useEffect(() => {
     if (!job) return undefined;
@@ -634,6 +792,7 @@ function CollectionSummary(): ReactNode {
         if (TERMINAL_JOB_STATUSES.has(status)) {
           if (!cancelled) {
             if (status === "failed") setError(pickString(raw, ["error_message"]) || t("summary.collection.failed"));
+            else if (status === "canceled" || status === "cancelled") setError(pickString(raw, ["error_message"]) || t("summary.job.canceled"));
             else setMessage(t("summary.collection.done"));
             detailState.reload();
             listState.reload();
@@ -654,39 +813,80 @@ function CollectionSummary(): ReactNode {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [job, detailState.reload, listState.reload]);
 
+  /** 挂载 / 切合集 / 点「重新连接」时把后端还在跑的 summary.collection 领回来。 */
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      try {
+        const raw = await callRawRpc("job.list");
+        const list = Array.isArray(raw) ? (raw as unknown[]) : asRows(asRecord(raw).jobs);
+        const running = list.map((item) => asRecord(item)).find((item) => {
+          if (pickString(item, ["type"]) !== "summary.collection") return false;
+          if (TERMINAL_JOB_STATUSES.has(pickString(item, ["status"]).toLowerCase())) return false;
+          const title = pickString(asRecord(item.payload), ["collection"]);
+          return !selectedTitle || !title || title === selectedTitle;
+        });
+        if (!running || cancelled) return;
+        const id = pickString(running, ["id"]);
+        if (id) setJob({ id });
+      } catch {
+        /* 重连失败不影响已经提交的任务 */
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedTitle, reattachNonce]);
+
   useEffect(() => {
     const bridge = window.wbDesktop;
     if (!bridge?.onEvent) return undefined;
     const off = bridge.onEvent((event) => {
       if (String(event.name) !== "job.finished") return;
       const payload = asRecord(event.payload);
-      const job = asRecord(payload.job);
-      if (pickString(job, ["type"]) !== "summary.collection") return;
-      detailState.reload();
-      listState.reload();
-      if (pickString(job, ["status"]).toLowerCase() === "failed") {
+      const finished = asRecord(payload.job);
+      if (pickString(finished, ["type"]) !== "summary.collection") return;
+      const finishedId = pickString(finished, ["id"]);
+      const finishedCollection = pickString(asRecord(finished.payload), ["collection"]);
+      const matchesActive = finishedId.length > 0 && finishedId === job?.id;
+      const matchesSelected = finishedCollection.length > 0 && finishedCollection === selectedTitle;
+      if (!matchesActive && !matchesSelected) return;
+      const status = pickString(finished, ["status"]).toLowerCase();
+      if (status === "failed" || status === "canceled" || status === "cancelled") {
         setMessage("");
-        setError(pickString(job, ["error_message"]) || t("summary.collection.failed"));
+        setError(pickString(finished, ["error_message"]) || t("summary.collection.failed"));
       } else {
         setError("");
         setMessage(t("summary.collection.done"));
       }
-      setJob(null);
+      detailState.reload();
+      listState.reload();
+      if (matchesActive) setJob(null);
     });
     return () => {
       if (typeof off === "function") off();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [detailState.reload, listState.reload]);
+  }, [job, selectedTitle, detailState.reload, listState.reload]);
 
-  const rows = listState.data ?? [];
-  const current = rows.find((row) => pickString(row, ["title"]) === selectedTitle);
   const detail = asRecord(detailState.data);
   const collection = asRecord(detail.collection);
   const overview = asRecord(detail.overview);
   const overviewContent = pickString(overview, ["content_md", "markdown"]) || pickString(asRecord(overview.content), ["summary_md", "markdown"]);
   const children = asRows(detail.children);
   const summarized = children.filter((child) => Boolean(child.has_summary)).length;
+  const overviewVersions = asRows(detail.versions);
+  const overviewRow = viewVersion === null ? null : overviewVersions.find((row) => pickNumber(row, ["version"]) === viewVersion) ?? null;
+  const overviewBody = asRecord(overview.content);
+  const overlapRows = safeRows(overviewBody.overlap, ["kind"], ["text"]);
+  const effectiveRole = role || optionsState.data?.defaultRole || "";
+  const modelChoice = model || FOLLOW_MODEL;
+  const effectiveModel = model === FOLLOW_MODEL ? "" : model || optionsState.data?.defaultModel || "";
+  const collectionRole = pickString(overviewRow ?? overview, ["role"]);
+  const collectionModel = modelLabel(overviewRow ?? overview);
+  const collectionExtra = pickString(overview, ["extra"]) || extra;
+  const rootDir = pickString(collection, ["root_dir"]);
 
   const generate = (): void => {
     if (!selectedTitle) return;
@@ -694,7 +894,13 @@ function CollectionSummary(): ReactNode {
     setMessage("");
     void (async () => {
       try {
-        const raw = asRecord(await callRawRpc("summary.collection.overview", { collection: selectedTitle }));
+        // 1A：前端仍把 model 一并发出；后端 Pydantic 收口推迟到批次 6，这里不替它兜底。
+        const raw = asRecord(await callRawRpc("summary.collection.overview", {
+          collection: selectedTitle,
+          role: effectiveRole || undefined,
+          model: effectiveModel || undefined,
+          extra: extra.trim() || undefined,
+        }));
         const jobId = pickString(asRecord(raw.job), ["id"]);
         if (jobId) setJob({ id: jobId });
         setMessage(t("summary.collection.started", { id: jobId }));
@@ -760,12 +966,33 @@ function CollectionSummary(): ReactNode {
           ariaLabel={t("summary.collection.select")}
           triggerTestId="summary-collection-select"
         />
+        <Select
+          value={effectiveRole}
+          onValueChange={setRole}
+          options={roleOptions(optionsState.data?.roles ?? [])}
+          ariaLabel={t("summary.collection.overview.role")}
+          triggerTestId="summary-collection-role"
+        />
+        <Select
+          value={modelChoice}
+          onValueChange={setModel}
+          options={modelOptions(optionsState.data)}
+          ariaLabel={t("summary.collection.overview.model")}
+          triggerTestId="summary-collection-model"
+        />
+        <input
+          className="wb-input"
+          value={extra}
+          placeholder={t("summary.collection.overview.extra")}
+          onChange={(event) => setExtra(event.target.value)}
+          data-testid="summary-collection-extra"
+        />
         <span className="wb-page__hint" data-testid="summary-collection-status">
           {t("summary.collection.progress", { summarized, total: children.length || (pickNumber(current ?? {}, ["items"]) ?? 0) })}
         </span>
         <span className="wb-page__spacer" />
         <button type="button" className="wb-button wb-button--primary" onClick={generate} disabled={Boolean(job)} data-testid="summary-collection-generate">{t("summary.collection.generate")}</button>
-        <button type="button" className="wb-button wb-button--secondary" onClick={() => { detailState.reload(); listState.reload(); }} data-testid="summary-collection-refresh">{t("summary.refresh")}</button>
+        <button type="button" className="wb-button wb-button--secondary" onClick={() => { detailState.reload(); listState.reload(); setReattachNonce((value) => value + 1); }} data-testid="summary-collection-refresh">{t("summary.refresh")}</button>
       </PageToolbar>
 
       {message ? <div className="wb-page__notice" data-testid="summary-collection-message">{message}</div> : null}
@@ -820,7 +1047,60 @@ function CollectionSummary(): ReactNode {
       >
         {detailState.loading ? <div className="wb-page__empty-inline">{t("page.loading")}</div> : null}
         {!detailState.loading && !overviewContent ? <div className="wb-page__empty-inline" data-testid="summary-collection-no-overview">{t("summary.collection.overview.empty")}</div> : null}
-        {overviewContent ? <SummaryMarkdown text={overviewContent} /> : null}
+        {overviewContent ? (
+          <div className="wb-collection-overview">
+            <div className="wb-collection-overview__meta" data-testid="summary-collection-overview-meta">
+              <span>{t("summary.collection.overview.role")} · {collectionRole || "-"}</span>
+              <span>{t("summary.collection.overview.model")} · {collectionModel || "-"}</span>
+              <span>{t("summary.collection.overview.extra")} · {collectionExtra || "-"}</span>
+            </div>
+            {overlapRows.length > 0 ? (
+              <div className="wb-collection-overview__overlap" data-testid="summary-collection-overview-overlap">
+                {t("summary.collection.overview.overlap", { count: overlapRows.length })}
+                <ul>
+                  {overlapRows.map((row) => (
+                    <li key={row.key}>{row.title}{row.detail ? " · " + row.detail : ""}</li>
+                  ))}
+                </ul>
+              </div>
+            ) : null}
+            <div className="wb-collection-overview__body">
+              {overviewRow ? (
+                <>
+                  <p>{pickString(overviewRow, ["theme"]) || pickString(overviewRow, ["one_line"])}</p>
+                  {pickString(overviewRow, ["revise_note"]) ? <div className="wb-page__meta">{pickString(overviewRow, ["revise_note"])}</div> : null}
+                </>
+              ) : (
+                <SummaryStructuredView sections={collectionSections(overviewBody)} markdown={overviewContent} />
+              )}
+            </div>
+          </div>
+        ) : null}
+        <ExportReveal rootDir={rootDir} />
+        <div data-testid="summary-collection-versions">
+          <div className="wb-page__meta">{t("summary.collection.versions", { count: overviewVersions.length })}</div>
+          <ul className="wb-version-list">
+            {overviewVersions.map((row) => {
+              const number = pickNumber(row, ["version"]) ?? 1;
+              return (
+                <li key={String(number)}>
+                  <button
+                    type="button"
+                    className="wb-version-list__item"
+                    data-viewing={viewVersion === number ? "true" : "false"}
+                    onClick={() => setViewVersion(viewVersion === number ? null : number)}
+                  >
+                    <span className="wb-version-list__main">
+                      <span className="wb-version-list__title">v{number} · {pickString(row, ["role"]) || "-"}</span>
+                      <span className="wb-version-list__meta">{pickNumber(row, ["chars"]) ?? 0} {t("summary.chars")}</span>
+                    </span>
+                    {pickString(row, ["one_line"]) ? <span className="wb-version-list__sub">{pickString(row, ["one_line"])}</span> : null}
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        </div>
       </PageSection>
     </PageFrame>
   );
@@ -903,7 +1183,8 @@ function LightSummary({ pendingDrop, onConsumePendingDrop, onJobStarted }: {
   }
   const trackValue = track || pickString(trackOptions[0] ?? {}, ["lan"]) || pickString(trackOptions[0] ?? {}, ["language"]);
   const effectiveRole = role || optionsState.data?.defaultRole || "";
-  const effectiveModel = model || optionsState.data?.defaultModel || "";
+  const modelChoice = model || FOLLOW_MODEL;
+  const effectiveModel = model === FOLLOW_MODEL ? "" : model || optionsState.data?.defaultModel || "";
   const lightRoleMeta = roleMetaFor(optionsState.data ?? null, effectiveRole);
   const canStart = !busy && (Boolean(prepared) || Boolean(url.trim()));
 
@@ -1032,9 +1313,9 @@ function LightSummary({ pendingDrop, onConsumePendingDrop, onJobStarted }: {
               <label className="wb-light-param">
                 <span className="wb-field__label">{t("summary.light.model")}</span>
                 <Select
-                  value={effectiveModel}
+                  value={modelChoice}
                   onValueChange={setModel}
-                  options={(optionsState.data?.models ?? []).map((item) => { const spec = pickString(item, ["spec"]); return { value: spec, label: spec || pickString(item, ["model"]) }; })}
+                  options={modelOptions(optionsState.data)}
                   ariaLabel={t("summary.light.model")}
                   triggerTestId="summary-light-model"
                 />

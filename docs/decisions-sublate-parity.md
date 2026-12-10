@@ -153,3 +153,25 @@
    - #11 术语表与缓存（8 条）：`glossary.get`, `glossary.put`, `glossary.import_csv`, `glossary.export_csv`, `subtitle.cache.stats`, `subtitle.cache.clear`, `summary.notes.stats`, `summary.notes.clear`
    - #11 ASR 与 LLM（10 条）：`transcribe.hardware`, `transcribe.cuda.install`, `transcribe.models`, `transcribe.model.download`, `transcribe.model.remove`, `llm.models`, `llm.test`, `llm.local.probe`, `summary.roles`, `summary.prompt.list`
    - #11 下载、设置、诊断与日志（6 条）：`download.backends`, `app.settings.get`, `app.settings.put`, `app.diagnostics`, `app.log_tail`, `fs.reveal`（配合 `app.info` 与 `fs.pick`）
+
+---
+
+## 批次 5 施工冻结：纯类型 IPC 契约增量与方案 1A + 2A（同步记入 `decisions-desktop-pro-redesign.md` D22）
+
+> 日期：2026-12-10。适用范围：批次 5（#12 总结台 4 项 Bug 清零 + 5 小节结构化渲染 + 版本差异说明/已停用角色标注 + 合集总览 `role/model/extra`/版本历史/结构化渲染 + 切页任务重接与进度 + `fs.reveal`；#13 发布台 6 项 Bug 清零 + 4 核心接口 `resolve_video/regenerate/delete/withdraw` + 复制纯文本 + 安全提取 Delta 文本 + 记录行动作与 `publish.updated` 同步）。
+> **方案 1A + 2A（已拍板）**：零 Python 后端改动、零新增 RPC 方法、零修改 `desktop/electron/**`、零修改 `desktop/index.html`；`SummaryRefineParams` / `CollectionOverviewParams` 漏声明 `model: str = ""` 与 `service.py:2820` 一并延至批次 6 重打 sidecar 前统一收口；`PublishPage.tsx` 移除顶部 4 个假元数据字段并替换为真实草稿状态概览条；`summary.outline` 占位面板留归批次 6 #20。
+
+1. **`WbRpcMethodMap` 纯类型增补（2 条既有后端 RPC + 1 个可选参数）**：
+   - `publish.withdraw`: `params: { id: string }`, `result: JsonObject`
+   - `app.open_url`: `params: { url: string }`, `result: { url: string }`
+   - `summary.start`: 补 `extra_prompt?: boolean | null`
+2. **关键契约、守卫与防踩坑锁定**：
+   - **任务事件与切页重接**：`job.finished` 必须按 `job.id` / `project_id`（视频）或 `payload.collection`（合集）精准过滤，并显式处理 `status === "failed"` / `"canceled"` 的 `error_message`（禁止静默吞错）；挂载与切换对象时调 `job.list` 重接运行中 `summary.run` / `summary.collection` 任务，订阅 `job.updated` 显示阶段进度；任务运行中禁用生成与打磨按钮防重入。
+   - **模型下拉「跟随设置」**：Radix `Select` 禁止空串 `value`，使用哨兵值（如 `"__follow__"`）映射 `model: ""` 发送给后端；角色下拉带 `passes >= 3`（三轮）提示，版本列表区分已停用角色（`summary.roles.retired`）与未知角色。
+   - **合集总览对象数组安全格式化**：`overview.content.watch_order` 为 `{ title, reason, url?, bvid? }[]`、`overlap` 为 `{ kind, text }[]`，必须兼容对象与字符串，严禁渲染出 `[object Object]`。
+   - **发布台防脏发布与防 Delta JSON 泄漏**：统一 `extractPlainText(note)` 优先取 `content_text`，否则安全解析 Delta JSON ops（绝不把原始 `[{"insert":...}]` 吐进编辑框）；首次加载已有 `preview.note` 时保留已保存草稿不覆写；切换草稿或重新生成后重置 `confirmed` 并刷新该草稿自身 `publish.get` 返回的 `gates` / `video`；存在未保存脏改动时拦截发布；发布 / 删除 / 撤回均走 Radix `Dialog` 二次确认与防连点锁；标题按 `Array.from(title).length` 计码点且取消静默 `maxLength` 截断，正文显示去空白字数与 20,000 字符上限。
+   - **既有静态与 E2E 守卫锚点保活**：`SummaryPage.tsx` 零 `<textarea`、保留单 `<DropZone stage="summary">` 与 `LightSummary` 拖放函数原位、保留 `CollectionSummary` 的 `String(event.name) !== "job.finished"` 锚点；`SummaryMarkdown.tsx` 保留 `data-testid="summary-content"` 且零 `dangerouslySetInnerHTML`/第三方库；`PublishPage.tsx` 保留既有 `publish-*`（含 `publish-bind` 直接绑定）锚点；新增拆分模块落 `desktop/src/pages/summary/` 与 `desktop/src/pages/publish/`；全仓零 `[...A-Za-z...]` 正则（过 `scan_preburial.py`）、零硬编码色（过 `check_colors.py`）、零原生 `<select>`、全量双语零裸中文。
+3. **批次 5 RPC 消费清零锁名单（26 条，验收必须全部在 `desktop/src/**` 调用点 > 0 且覆盖真实业务闭环断言）**：
+   - #12 总结与合集（12 条）：`summary.models`, `summary.roles`, `summary.start`, `summary.get`, `summary.refine`, `summary.restore`, `summary.export`, `summary.light.probe`, `summary.light.prepare`, `collection.list`, `summary.collection.overview`, `summary.collection.get`
+   - #13 发布全量（10 条）：`publish.resolve_video`, `publish.preview`, `publish.note`, `publish.list`, `publish.get`, `publish.delete`, `publish.publish`, `publish.withdraw`, `publish.records`, `publish.regenerate`
+   - 联动与外链（4 条）：`job.list`, `job.get`, `fs.reveal`, `app.open_url`
