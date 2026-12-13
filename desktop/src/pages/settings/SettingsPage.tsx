@@ -20,6 +20,7 @@ import {
   Volume2,
   Save,
   RotateCcw,
+  Scissors,
 } from "lucide-react";
 
 import { truncatePathMiddle } from "../../../shared/path-utils";
@@ -48,6 +49,7 @@ import {
 import { SKIN_OPTIONS, type SkinChoice } from "../../theme/skin";
 import { asRecord, ErrorLine, PageFrame, pickNumber, pickString, useAsyncData, type Obj } from "../business-shared";
 import { AboutSection } from "./AboutSection";
+import { ClipSettingsSection } from "./ClipSettingsSection";
 import { AsrSettingsSection } from "./AsrSettingsSection";
 import { DiagnosticsLogsSection } from "./DiagnosticsLogsSection";
 import { DownloadAdvancedSection } from "./DownloadAdvancedSection";
@@ -72,9 +74,9 @@ function tKey(key: string, vars?: Record<string, string | number>): string {
  * 单写者统一补进字典。I18nKey 是闭合字面量联合，键没落地之前 t() 会硬报 TS2345，
  * 所以先经 t() 取文案。字典补齐后把 tr 换回 t 即可，别把它当长期架构。
  */
-type TabId = "appearance" | "notify" | "keymap" | "storage" | "model" | "download" | "styles" | "subtitle" | "about";
+type TabId = "appearance" | "notify" | "keymap" | "storage" | "model" | "download" | "styles" | "subtitle" | "clip" | "about";
 
-const TAB_IDS: TabId[] = ["appearance", "notify", "keymap", "storage", "model", "download", "styles", "subtitle", "about"];
+const TAB_IDS: TabId[] = ["appearance", "notify", "keymap", "storage", "model", "download", "styles", "subtitle", "clip", "about"];
 
 /**
  * 批次 4 的 Tab 表（1A：7 → 9）。
@@ -92,6 +94,7 @@ const TABS: { id: TabId; labelKey: string; icon: typeof Palette }[] = [
   { id: "download", labelKey: "settings.tab.download", icon: Download },
   { id: "styles", labelKey: "settings.tab.styles", icon: Paintbrush },
   { id: "subtitle", labelKey: "settings.tab.subtitle", icon: Captions },
+  { id: "clip", labelKey: "settings.tab.clip", icon: Scissors },
   { id: "about", labelKey: "settings.tab.about", icon: Info },
 ];
 
@@ -813,6 +816,7 @@ export function SettingsPage(): ReactNode {
       // 这里不再包一层 state，否则同一份配置会出现两个写者。
       case "styles": return <SubtitleStyleSection />;
       case "subtitle": return <SubtitleSettingsSection onGotoStyles={() => setTab("styles")} />;
+      case "clip": return <ClipSettingsSection />;
       case "about":
         return (
           <>

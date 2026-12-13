@@ -10,14 +10,30 @@
  */
 import type { I18nKey } from "../../i18n";
 import { asRecord, asRows, pickNumber, pickString, type Obj } from "../business-shared";
+import {
+  effectiveDurationMs,
+  fromRpcDroppedRanges,
+  fromRpcRanges,
+  originalDurationMs,
+  reconcileDropped,
+  savedRatio,
+  type ClipRange,
+  type DroppedRange,
+} from "../../timeline/multi-range";
 
-/** 候选自带的备注：来源、是否贴句边界、有没有被人工微调过。 */
+/** 候选自带的备注：来源、是否贴句边界、有没有被人工微调过、去水档位与被剔除的段。 */
 export interface ClipNotes {
   origin: string;
   boundary: boolean;
   editedMs: number;
   rawStartMs: number | null;
   rawEndMs: number | null;
+  /** 去水档位（"" | "light" | "standard" | "aggressive"）；没去水过就是空串。 */
+  compactLevel: string;
+  /** 去水前的原始区间（后端 clip.compact.restore 就按它回写）。 */
+  originalRanges: ClipRange[];
+  /** 被剔除的水段；已按当前 ranges 对过账，落在保留段里的不再出现。 */
+  droppedRanges: DroppedRange[];
 }
 
 /** 候选自带的发布文案（封面信息藏在 copy.cover 里）。 */
@@ -41,6 +57,20 @@ export interface ClipCandidate {
   reason: string;
   notes: ClipNotes;
   copy: ClipCopy;
+  /** highlight 挂靠的章节 id；顶层候选为 null。 */
+  parentId: string | null;
+  /** 多段有效区间（v9）。单段候选也一定有一行。 */
+  ranges: ClipRange[];
+  /** 有效时长 = 各子段之和；去水之后比 endMs - startMs 短。 */
+  effectiveMs: number;
+  /** 子段数 > 1。导出必须走 precise，后端 VALIDATION 门禁会拦 fast。 */
+  isMultiRange: boolean;
+  /** 后端按 notes.original_ranges 与当前 ranges 的坐标差算出来的「已去水」。 */
+  compacted: boolean;
+  /** 原始（未去水）时长；没去水过时等于 effectiveMs。 */
+  originalMs: number;
+  /** 已省比例（0–1）。 */
+  savedRatio: number;
 }
 
 /** reframe.safe_area() 的形状：1080x1920 画布上的像素。 */
@@ -138,11 +168,25 @@ export function toClipCandidate(raw: Obj, index: number): ClipCandidate {
   const copy = asRecord(raw.copy);
   const cover = asRecord(copy.cover);
   const ordinal = String(index + 1);
+  const startMs = pickNumber(raw, ["start_ms", "startMs"]) ?? 0;
+  const endMs = pickNumber(raw, ["end_ms", "endMs"]) ?? 0;
+  // ranges 缺字段时回退成单段 [start, end]；后端 _candidate_row 本来就这么兜底，
+  // 这里再兜一次是为了兼容「老后端 / 坏行」不抛。
+  const parsed = fromRpcRanges(raw.ranges);
+  const ranges = parsed.length > 0 ? parsed : [{ startMs, endMs }];
+  const droppedRanges = reconcileDropped(ranges, fromRpcDroppedRanges(notes.dropped_ranges));
+  const originalRanges = fromRpcRanges(notes.original_ranges);
+  const effectiveMs = effectiveDurationMs(ranges);
+  const originalMs =
+    originalRanges.length > 0
+      ? effectiveDurationMs(originalRanges)
+      : originalDurationMs(ranges, droppedRanges);
+  const parentId = pickString(raw, ["parent_id"]);
   return {
     id: pickString(raw, ["id"]) || "candidate-" + ordinal,
     title: pickString(raw, ["title", "name"]) || "clip " + ordinal,
-    startMs: pickNumber(raw, ["start_ms", "startMs"]) ?? 0,
-    endMs: pickNumber(raw, ["end_ms", "endMs"]) ?? 0,
+    startMs,
+    endMs,
     score: pickNumber(raw, ["score"]),
     status: pickString(raw, ["status"]) || "draft",
     kind: pickString(raw, ["kind"]) || "highlight",
@@ -153,6 +197,9 @@ export function toClipCandidate(raw: Obj, index: number): ClipCandidate {
       editedMs: pickNumber(notes, ["edited_ms"]) ?? 0,
       rawStartMs: pickNumber(notes, ["raw_start_ms"]),
       rawEndMs: pickNumber(notes, ["raw_end_ms"]),
+      compactLevel: pickString(notes, ["compact_level"]),
+      originalRanges,
+      droppedRanges,
     },
     copy: {
       title: pickString(copy, ["title"]),
@@ -162,7 +209,59 @@ export function toClipCandidate(raw: Obj, index: number): ClipCandidate {
       coverAtMs: pickNumber(cover, ["at_ms"]) ?? -1,
       coverSource: pickString(cover, ["source"]),
     },
+    parentId: parentId || null,
+    ranges,
+    effectiveMs,
+    isMultiRange: ranges.length > 1,
+    compacted: toBoolean(raw.compacted, droppedRanges.length > 0),
+    originalMs,
+    savedRatio: savedRatio(effectiveMs, originalMs),
   };
+}
+
+/** 章节树的一个顶层节点：一章 + 挂在它下面的高光。 */
+export interface ClipChapterNode {
+  chapter: ClipCandidate;
+  children: ClipCandidate[];
+}
+
+/**
+ * 分组成章节树。
+ *
+ * 顶层 = 全部 segment（章节，含 origin="topic_compile" 的专题聚合片）+ 没有 parent_id
+ * 的独立 highlight；parent_id 指向某个 segment 的 highlight 缩进挂在该章下面。
+ * 父章节不存在的 parent_id 一律提到顶层——宁可少一层缩进，也不要把一条高光藏起来。
+ */
+export function buildChapterTree(candidates: readonly ClipCandidate[]): ClipChapterNode[] {
+  const chapterIds = new Set(
+    candidates.filter((item) => item.kind === "segment").map((item) => item.id),
+  );
+  const childrenByParent = new Map<string, ClipCandidate[]>();
+  const tops: ClipCandidate[] = [];
+  for (const item of candidates) {
+    if (item.kind !== "segment" && item.parentId && chapterIds.has(item.parentId)) {
+      const list = childrenByParent.get(item.parentId);
+      if (list) list.push(item);
+      else childrenByParent.set(item.parentId, [item]);
+      continue;
+    }
+    tops.push(item);
+  }
+  return tops.map((chapter) => ({ chapter, children: childrenByParent.get(chapter.id) ?? [] }));
+}
+
+/** 来源徽章：AI / 主题聚合 / 规则兜底。 */
+export function candidateOriginKey(candidate: ClipCandidate): "ai" | "topic" | "rule" {
+  const origin = candidate.notes.origin;
+  if (origin === "topic_compile") return "topic";
+  if (origin === "rule") return "rule";
+  return "ai";
+}
+
+/** 多段（或已去水）候选导出必须走精确重编码：fast 会因关键帧偏移漏出已删内容。 */
+export function requiresPreciseExport(candidate: ClipCandidate | null): boolean {
+  if (!candidate) return false;
+  return candidate.isMultiRange || candidate.ranges.length !== 1;
 }
 
 export function toClipFocusPoints(value: unknown): ClipFocusPoint[] {
@@ -327,7 +426,7 @@ export function formatDurationSeconds(ms: number): string {
   return seconds.toFixed(1);
 }
 
-const TAG_SEPARATORS = " ,;，；、\t\n\r";
+const TAG_SEPARATORS = " ,;\uFF0C\uFF1B\u3001\t\n\r";
 
 /**
  * 标签输入框 -> string[]。故意不用正则：全局扫描禁 [A-Za-z] 字符类，

@@ -1,0 +1,217 @@
+/* clip-longform.css —— 长录播 B+C（Batch 5）：章节树 / 子段清单 / 分析弹层 / 主题聚合。
+   颜色、间距、字号、圆角、指针一律走 tokens.css 语义变量；无渐变、无发光、无 backdrop-filter。 */
+
+/* ------------------------------------------------------------ 分析弹层 */
+.wb-clip-popover {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-2);
+  width: 260px;
+}
+.wb-clip-popover__row {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-1);
+  min-width: 0;
+}
+.wb-clip-popover__row--check {
+  flex-direction: row;
+  align-items: center;
+  gap: var(--gap-2);
+}
+.wb-clip-popover__label {
+  color: var(--muted);
+  font-size: var(--text-xs);
+}
+.wb-clip-popover__hint {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--text-xs);
+}
+.wb-clip-popover__actions {
+  display: flex;
+  justify-content: flex-end;
+}
+
+/* ------------------------------------------------------- 主题聚合章节清单 */
+.wb-clip-topic-chapters {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-1);
+  max-height: 180px;
+  margin: 0;
+  padding: 0;
+  overflow: auto;
+  list-style: none;
+}
+.wb-clip-topic-chapters__item {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-2);
+  min-width: 0;
+}
+
+/* ----------------------------------------------------------------- 章节树 */
+.wb-chapter-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-2);
+  margin: 0;
+  padding: 0;
+  overflow: auto;
+  list-style: none;
+}
+.wb-chapter {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-1);
+  min-width: 0;
+  padding: var(--gap-2);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background-color: var(--panel);
+}
+.wb-chapter[data-selected="true"] {
+  border-color: var(--accent);
+  background-color: var(--active-wash);
+}
+.wb-chapter__head {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-2);
+  min-width: 0;
+}
+/* 标题按钮沿用 .wb-candidate 这个类名，老的 e2e 选择器仍能命中；这里把它的栅格版式压平。 */
+.wb-chapter-list .wb-chapter__title.wb-candidate {
+  display: block;
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background-color: transparent;
+  color: var(--text);
+  font-size: var(--text-sm);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wb-chapter-list .wb-chapter__title.wb-candidate:hover,
+.wb-chapter-list .wb-chapter__title.wb-candidate[data-selected="true"] {
+  background-color: transparent;
+  color: var(--accent);
+}
+.wb-chapter__meta {
+  color: var(--muted);
+  font-size: var(--text-xs);
+}
+.wb-chapter__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--gap-1);
+}
+.wb-chapter__action {
+  padding: 2px 6px;
+  font-size: var(--text-xs);
+}
+.wb-chapter__toggle {
+  align-self: flex-start;
+  padding: 2px 6px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-pill);
+  background-color: transparent;
+  color: var(--muted);
+  font-size: var(--text-xs);
+  cursor: var(--cursor-pointer);
+}
+.wb-chapter__toggle:hover {
+  background-color: var(--hover-wash);
+}
+.wb-chapter__children {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  margin: 0;
+  padding: 0 0 0 var(--gap-3);
+  border-left: 1px solid var(--line);
+  list-style: none;
+}
+.wb-chapter__child {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-2);
+  min-width: 0;
+  padding: 2px 4px;
+}
+.wb-chapter__child[data-selected="true"] {
+  background-color: var(--active-wash);
+}
+
+/* --------------------------------------------------------------- 子段清单 */
+.wb-subranges {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-2);
+  min-width: 0;
+}
+.wb-subranges__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--gap-2);
+  min-width: 0;
+}
+.wb-subranges__title {
+  font-size: var(--text-sm);
+}
+.wb-subranges__summary {
+  color: var(--muted);
+  font-size: var(--text-xs);
+}
+.wb-subranges__list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.wb-subranges__row {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-2);
+  min-width: 0;
+}
+.wb-subranges__row[data-active="true"] {
+  background-color: var(--active-wash);
+}
+.wb-subranges__row[data-kind="drop"] {
+  color: var(--muted);
+}
+.wb-subranges__jump {
+  display: flex;
+  flex: 1 1 auto;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--gap-2);
+  min-width: 0;
+  padding: 4px 6px;
+  border: 0;
+  background-color: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: var(--cursor-pointer);
+}
+.wb-subranges__jump:hover {
+  background-color: var(--hover-wash);
+}
+.wb-subranges__time,
+.wb-subranges__label,
+.wb-subranges__reason {
+  color: var(--muted);
+  font-size: var(--text-xs);
+}
+.wb-subranges__action {
+  flex: 0 0 auto;
+  padding: 2px 6px;
+  font-size: var(--text-xs);
+}

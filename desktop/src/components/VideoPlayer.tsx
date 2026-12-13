@@ -22,6 +22,8 @@ import {
   clampPlaybackRate,
   extractLibrarySourcePath,
   formatPlayerTimecode,
+  resolveMultiRangeAdvance,
+  resolveMultiRangeProgress,
   resolvePlaybackDuration,
   resolvePlaybackMedia,
   shouldStopAtSegmentEnd,
@@ -62,6 +64,17 @@ export interface VideoPlayerProps {
   subtitleText?: string;
   /** 试看片段（切片台候选 / 字幕区间）；null 表示不显示区间。 */
   segmentRange?: VideoSegmentRange | null;
+  /**
+   * 多段试看（长录播 Batch 5）：给了就在「去水版」下按「段内播、段尾跳下一段」播放。
+   * 缺省 / 空数组时行为与改动前逐字一致。
+   */
+  segmentRanges?: VideoSegmentRange[] | null;
+  /** 当前激活子段下标（上层持有，便于与时间轴 / 子段清单联动）。 */
+  activeRangeIndex?: number;
+  onActiveRangeChange?: (index: number) => void;
+  /** 试看模式：compacted = 按子段跳播；original = 整章连续播。 */
+  playbackMode?: "compacted" | "original";
+  onPlaybackModeChange?: (mode: "compacted" | "original") => void;
   /** 播放时间回调（毫秒）。 */
   onTimeUpdate?: (ms: number) => void;
   /** 竖屏安全区参考线：占容器高度的比例（0–1）；null / 缺省表示不画。 */
@@ -77,6 +90,11 @@ export function VideoPlayer({
   seekRequest = null,
   subtitleText = "",
   segmentRange = null,
+  segmentRanges = null,
+  activeRangeIndex = 0,
+  onActiveRangeChange,
+  playbackMode = "compacted",
+  onPlaybackModeChange,
   onTimeUpdate,
   safeArea = null,
   testId = "wb-video-player",
@@ -232,6 +250,63 @@ export function VideoPlayer({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [seekSeq]);
 
+  /* ---------------------------------------------------------- 多段跳播（Batch 5） */
+
+  /** 去水版才按子段跳；原章模式下即使给了 segmentRanges 也按整章连续播。 */
+  const multiRanges = useMemo<VideoSegmentRange[] | null>(() => {
+    if (playbackMode !== "compacted") return null;
+    const list = segmentRanges ?? null;
+    // 单段候选没有「跳播」这回事：给一段就是普通试看，别让 rAF 白转、开关白露。
+    if (!list || list.length <= 1) return null;
+    return list.filter((item) => Number.isFinite(item.startMs) && Number.isFinite(item.endMs) && item.endMs > item.startMs);
+  }, [segmentRanges, playbackMode]);
+
+  const multiRangesRef = useRef<VideoSegmentRange[] | null>(null);
+  multiRangesRef.current = multiRanges && multiRanges.length > 0 ? multiRanges : null;
+  const [liveIndex, setLiveIndex] = useState<number>(activeRangeIndex);
+  const liveIndexRef = useRef<number>(activeRangeIndex);
+  liveIndexRef.current = liveIndex;
+  const onActiveRangeChangeRef = useRef<VideoPlayerProps["onActiveRangeChange"]>(onActiveRangeChange);
+  onActiveRangeChangeRef.current = onActiveRangeChange;
+
+  /* 上层换了下标（点子段清单 / 时间轴）才覆盖内部推进出来的下标，避免互相打架。 */
+  useEffect(() => {
+    setLiveIndex(activeRangeIndex);
+  }, [activeRangeIndex]);
+
+  /**
+   * rAF 盯 currentTime：原生 timeupdate 只有约 4Hz，20ms 的段尾容差会漏，
+   * 所以多段试看必须自己按帧看。播到段尾就跳到下一段起点，最后一段停。
+   */
+  useEffect(() => {
+    // 暂停时不空转：没有多段可跳、或播放器没在播，就别起 rAF。
+    if (!playing || !multiRanges || multiRanges.length <= 1) return;
+    let raf = 0;
+    const tick = (): void => {
+      const video = videoRef.current;
+      const ranges = multiRangesRef.current;
+      if (video && ranges && ranges.length > 0 && !video.paused && !video.seeking) {
+        const advance = resolveMultiRangeAdvance(ranges, liveIndexRef.current, video.currentTime * 1000);
+        if (advance.seekMs !== null) {
+          liveIndexRef.current = advance.nextIndex;
+          setLiveIndex(advance.nextIndex);
+          onActiveRangeChangeRef.current?.(advance.nextIndex);
+          emitTime(advance.seekMs);
+          try {
+            video.currentTime = advance.seekMs / 1000;
+          } catch {
+            /* 个别容器在快速连跳时会拒一次，下一帧再试 */
+          }
+        } else if (advance.stop) {
+          video.pause();
+        }
+      }
+      raf = window.requestAnimationFrame(tick);
+    };
+    raf = window.requestAnimationFrame(tick);
+    return () => { window.cancelAnimationFrame(raf); };
+  }, [multiRanges, emitTime, playing]);
+
   /* ------------------------------------------------- 时间轴双向同步（收） */
 
   useEffect(() => {
@@ -276,6 +351,8 @@ export function VideoPlayer({
     if (!video) return;
     const ms = video.currentTime * 1000;
     emitTime(ms);
+    // 多段试看期间由 rAF 接管段尾判定，这里只保留单段试看的旧行为。
+    if (multiRangesRef.current && multiRangesRef.current.length > 0) return;
     if (previewingRef.current && shouldStopAtSegmentEnd(ms, segmentRange)) {
       previewingRef.current = false;
       video.pause();
@@ -303,6 +380,13 @@ export function VideoPlayer({
   };
 
   const previewSegment = (): void => {
+    const multi = multiRangesRef.current;
+    if (multi && multi.length > 0) {
+      const index = Math.max(0, Math.min(multi.length - 1, liveIndexRef.current));
+      previewingRef.current = true;
+      seekTo(multi[index].startMs, { autoplay: true });
+      return;
+    }
     if (!segmentRange || segmentRange.endMs <= segmentRange.startMs) return;
     previewingRef.current = true;
     seekTo(segmentRange.startMs, { autoplay: true });
@@ -384,6 +468,16 @@ export function VideoPlayer({
       : media.activeKind === "source"
         ? "player.source.badge.source"
         : "player.source.badge.none";
+  const multiProgress = useMemo(
+    () =>
+      multiRanges && multiRanges.length > 0
+        ? resolveMultiRangeProgress(multiRanges, liveIndex, currentMs)
+        : null,
+    [multiRanges, liveIndex, currentMs],
+  );
+  /** 超过 30 分钟的长片在代理未就绪时提示：多段跳播每次都要重新缓冲。 */
+  const longFormProxyHint = totalMs > 1_800_000 && media.canGenerateProxy;
+  const showModeToggle = Boolean(segmentRanges && segmentRanges.length > 1);
 
   /* ------------------------------------------------------------- 项目切换 */
 
@@ -435,10 +529,47 @@ export function VideoPlayer({
               })}
             </span>
           ) : null}
+          {multiProgress ? (
+            <span className="wb-player__badge" data-tone="accent" data-testid="wb-player-multi-progress">
+              {t("player.segment.progress", {
+                elapsed: formatPlayerTimecode(multiProgress.elapsedMs),
+                total: formatPlayerTimecode(multiProgress.totalMs),
+                index: multiProgress.index,
+                count: multiProgress.count,
+              })}
+            </span>
+          ) : null}
+          {longFormProxyHint ? (
+            <span className="wb-player__badge" data-tone="warn" data-testid="wb-player-proxy-hint">
+              {t("player.segment.proxyHint")}
+            </span>
+          ) : null}
           {notice ? <span className="wb-player__notice" role="status">{notice}</span> : null}
           {actionError ? <span className="wb-player__notice" data-tone="danger" role="alert">{actionError}</span> : null}
         </div>
         <div className="wb-player__head-actions">
+          {showModeToggle ? (
+            <div className="wb-player__modes" role="group" aria-label={t("player.segment.mode")}>
+              <button
+                type="button"
+                className="wb-button wb-button--ghost"
+                data-testid="wb-player-mode-compacted"
+                aria-pressed={playbackMode === "compacted"}
+                onClick={() => onPlaybackModeChange?.("compacted")}
+              >
+                {t("player.segment.compacted")}
+              </button>
+              <button
+                type="button"
+                className="wb-button wb-button--ghost"
+                data-testid="wb-player-mode-original"
+                aria-pressed={playbackMode === "original"}
+                onClick={() => onPlaybackModeChange?.("original")}
+              >
+                {t("player.segment.original")}
+              </button>
+            </div>
+          ) : null}
           {media.canSwitchSource && media.activeKind === "proxy" ? (
             <button type="button" className="wb-button wb-button--secondary" data-testid="wb-player-switch-source" onClick={() => setPreferProxy(false)}>
               {t("player.switch.source")}
@@ -576,13 +707,27 @@ export function VideoPlayer({
           <div className="wb-player__seek-track">
             <div className="wb-player__seek-fill" style={{ width: progressPercent + "%" }} />
           </div>
-          {segmentRange && rangeWidth > 0 ? (
-            <div
-              className="wb-player__seek-range"
-              data-testid="wb-player-seek-range"
-              style={{ left: rangeLeft + "%", width: rangeWidth + "%" }}
-            />
-          ) : null}
+          {multiRanges && multiRanges.length > 0 && totalMs > 0
+            ? multiRanges.map((item, index) => {
+                const left = (Math.max(0, item.startMs) / totalMs) * 100;
+                const width = Math.max(0, ((Math.min(totalMs, item.endMs) - Math.max(0, item.startMs)) / totalMs) * 100);
+                return (
+                  <div
+                    key={"range-" + String(index)}
+                    className="wb-player__seek-range"
+                    data-testid="wb-player-seek-range"
+                    data-active={index === liveIndex ? "true" : "false"}
+                    style={{ left: left + "%", width: width + "%" }}
+                  />
+                );
+              })
+            : segmentRange && rangeWidth > 0 ? (
+              <div
+                className="wb-player__seek-range"
+                data-testid="wb-player-seek-range"
+                style={{ left: rangeLeft + "%", width: rangeWidth + "%" }}
+              />
+            ) : null}
           <div className="wb-player__seek-thumb" style={{ left: progressPercent + "%" }} />
         </div>
         {segmentRange && segmentRange.endMs > segmentRange.startMs ? (

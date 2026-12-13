@@ -1408,17 +1408,42 @@ export interface WbRpcMethodMap {
   "summary.collection.get": { params: { id: string }; result: JsonObject };
 
   // ---- 切片台
+  /**
+   * 长录播 B+C 改造（Batch 1-4 已落地）后的完整参数面。
+   *
+   * 与 service.py 的 ClipAnalyzeParams 逐字对齐：
+   *   - mode："" | "auto" | "single" | "chunked"，空串等同 auto；
+   *   - stage："chapters"（只分章）| "full"（分章 + 章内高光）；
+   *   - compact 只在 stage="full" 时可用（后端会报 VALIDATION，不是静默吞掉）；
+   *   - compact_level："" | "light" | "standard" | "aggressive"，空串回退配置。
+   * count 放宽成 number | null：null = 走配置 clip.candidate_count。
+   */
   "clip.analyze": {
     params: {
       project_id?: string;
       kinds?: string[];
-      count?: number;
+      count?: number | null;
       refine?: boolean | null;
       require_summary?: boolean;
+      mode?: "" | "auto" | "single" | "chunked";
+      stage?: "chapters" | "full";
+      compact?: boolean;
+      compact_level?: "" | "light" | "standard" | "aggressive";
     };
     result: { job: WbJobSnapshot };
   };
+  /**
+   * 读一个项目的全部候选。每个候选除既有字段外还带：
+   *   parent_id（highlight 挂靠的章节）、ranges（多段有效区间）、
+   *   effective_ms / is_multi_range / compacted，
+   * 以及 notes 里的 origin / compact_level / original_ranges / dropped_ranges。
+   */
   "clip.candidates": { params: { id: string }; result: JsonObject };
+  /**
+   * 改候选。ranges 是多段的权威坐标：给了就以它为准，后端会自动用外包络回写
+   * start_ms / end_ms，并且不再接受单独的 start/end 覆盖。
+   * parent_id：不传 / null 不改；"" 清空；非空须指向同项目的 segment。
+   */
   "clip.update": {
     params: {
       id?: string;
@@ -1428,8 +1453,45 @@ export interface WbRpcMethodMap {
       score?: number | null;
       status?: string;
       align?: string;
+      ranges?: Array<{ start_ms: number; end_ms: number; label?: string; reason?: string }> | null;
+      parent_id?: string | null;
     };
     result: JsonObject;
+  };
+  /** 对一条 segment 章节抽高光（异步任务 clip.highlights）。 */
+  "clip.highlights": {
+    params: { candidate_id: string; count?: number; refine?: boolean | null };
+    result: { job: WbJobSnapshot };
+  };
+  /** 单章去水重组（异步任务 clip.compact）；level 空串回退配置 clip.compact_level。 */
+  "clip.compact": {
+    params: {
+      candidate_id: string;
+      level?: "" | "light" | "standard" | "aggressive";
+      min_keep_ms?: number | null;
+      min_cut_gap_ms?: number | null;
+    };
+    result: { job: WbJobSnapshot };
+  };
+  /** 还原整章未去水（同步）：按 notes.original_ranges 回写并清掉去水备注。 */
+  "clip.compact.restore": {
+    params: { candidate_id: string };
+    result: { candidate: JsonObject };
+  };
+  /** 按主题全片聚合一条新的多段 segment（异步任务 clip.topic.compile）。 */
+  "clip.topic.compile": {
+    params: {
+      project_id: string;
+      topic: string;
+      max_duration_sec?: number;
+      chapter_ids?: string[] | null;
+    };
+    result: { job: WbJobSnapshot };
+  };
+  /** 单条候选的视觉精析（异步任务 clip.refine）。 */
+  "clip.refine": {
+    params: { candidate_id: string };
+    result: { job: WbJobSnapshot };
   };
   "clip.create": {
     params: {

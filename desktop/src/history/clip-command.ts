@@ -8,6 +8,7 @@
  * 不保存候选的完整数据库行；真正的写回仍由 TimelinePanel 的 undo/redo
  * 回调调用 clip.update / clip.create / clip.delete。
  */
+import type { ClipRange } from "../timeline/multi-range";
 import type { UndoableCommand } from "./stack";
 
 export interface ClipCandidateState {
@@ -17,6 +18,11 @@ export interface ClipCandidateState {
   title: string;
   kind: string;
   status: string;
+  /**
+   * 多段子段（长录播 Batch 5）。单段候选就是一段；旧调用方不传时保持 undefined，
+   * 这样 TimelinePanel 那条既有链路的快照形状不受影响。
+   */
+  ranges?: ClipRange[];
 }
 
 export interface ClipSliceSnapshot {
@@ -41,7 +47,11 @@ export interface ClipSliceCommandOptions {
 let clipSliceSeq = 0;
 
 function cloneCandidate(candidate: ClipCandidateState): ClipCandidateState {
-  return { ...candidate };
+  // ranges 必须深拷贝：撤销栈里存的是「当时那一份」，共享引用会被后续拖拽改写。
+  return {
+    ...candidate,
+    ranges: candidate.ranges ? candidate.ranges.map((row) => ({ ...row })) : undefined,
+  };
 }
 
 function cloneSnapshot(snapshot: ClipSliceSnapshot): ClipSliceSnapshot {

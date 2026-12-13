@@ -62,6 +62,15 @@ import {
   type TimelineViewport,
   type ViewportBounds,
 } from "../timeline/viewport-math";
+import {
+  MIN_RANGE_MS,
+  isInsideRange,
+  moveRangeEdge,
+  removeRangeAt,
+  splitRangeAt,
+  type ClipRange,
+  type DroppedRange,
+} from "../timeline/multi-range";
 import { buildTimelineMenu, snapToNearestBoundary } from "./timeline-menu";
 import { useMenuFeedback } from "./use-menu-feedback";
 import { Magnet, Maximize2, Scissors, X } from "lucide-react";
@@ -119,6 +128,19 @@ const TICK_STEPS: number[] = [
 export interface TimelinePanelProps {
   /** 该项目的句边界（秒），用于"吸附当前句边界"与磁吸。 */
   boundaries?: number[];
+  /**
+   * 多段保留子段（长录播 Batch 5）。**缺省时本面板行为与改动前逐字一致**：
+   * 不画子段带、不出把手、不出切开 / 删除按钮。
+   */
+  ranges?: readonly ClipRange[];
+  /** 已被去水剔除的水段：画成低透明度灰斜纹，悬停给剔除理由。 */
+  droppedRanges?: readonly DroppedRange[];
+  /** 当前激活子段下标（缺省 0）。 */
+  activeRangeIndex?: number;
+  /** 点中某个子段：交给上层切换激活段并跳播。 */
+  onSelectRange?: (index: number, startMs: number) => void;
+  /** 拖把手 / 切开 / 删除产出的新 ranges：交给上层落 clip.update 并进撤销栈。 */
+  onRangesChange?: (next: ClipRange[]) => void;
 }
 
 /** 刻度尺文案：小时级带小时，否则 mm:ss。 */
@@ -191,7 +213,14 @@ function candidateJobIdOf(raw: unknown): string {
   return String(row.job?.id ?? "");
 }
 
-export function TimelinePanel({ boundaries = [] }: TimelinePanelProps): ReactNode {
+export function TimelinePanel({
+  boundaries = [],
+  ranges,
+  droppedRanges,
+  activeRangeIndex = 0,
+  onSelectRange,
+  onRangesChange,
+}: TimelinePanelProps): ReactNode {
   const { project } = useActiveProject();
   const keymap = useKeymap();
   const feedback = useMenuFeedback();
@@ -221,6 +250,10 @@ export function TimelinePanel({ boundaries = [] }: TimelinePanelProps): ReactNod
   const [peaks, setPeaks] = useState<number[]>([]);
   const [editingTimecode, setEditingTimecode] = useState<boolean>(false);
   const [timecodeDraft, setTimecodeDraft] = useState<string>("");
+  /** 拖把手期间的本地草稿；松手才交给上层落库，避免每一帧都发 RPC。 */
+  const [draftRanges, setDraftRanges] = useState<ClipRange[] | null>(null);
+  const draftRangesRef = useRef<ClipRange[] | null>(null);
+  const rangeDragRef = useRef<{ index: number; edge: "start" | "end" } | null>(null);
 
   const stageRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -237,6 +270,36 @@ export function TimelinePanel({ boundaries = [] }: TimelinePanelProps): ReactNod
   );
   const boundsRef = useRef<ViewportBounds>(bounds);
   boundsRef.current = bounds;
+
+  /* ------------------------------------------------- 多段子段（Batch 5 接线） */
+
+  const rangesKey = useMemo(
+    () => (ranges ?? []).map((item) => String(item.startMs) + "-" + String(item.endMs)).join(","),
+    [ranges],
+  );
+  /** 上层换了 ranges（落库回来 / 换了候选）就丢掉本地草稿，否则会把旧拖拽结果盖回去。 */
+  useEffect(() => {
+    setDraftRanges(null);
+    draftRangesRef.current = null;
+    rangeDragRef.current = null;
+  }, [rangesKey]);
+
+  const shownRanges = useMemo<ClipRange[]>(
+    () => draftRanges ?? (ranges ? ranges.map((item) => ({ ...item })) : []),
+    [draftRanges, ranges],
+  );
+  const shownDropped = useMemo<DroppedRange[]>(
+    () => (droppedRanges ? droppedRanges.map((item) => ({ ...item })) : []),
+    [droppedRanges],
+  );
+  const activeIndex = shownRanges.length > 0
+    ? Math.max(0, Math.min(shownRanges.length - 1, activeRangeIndex))
+    : 0;
+  const activeRange = shownRanges.length > 0 ? shownRanges[activeIndex] : null;
+  const playheadMs = Math.round(playhead * 1000);
+  const canSplitRange = isInsideRange(activeRange, playheadMs, MIN_RANGE_MS);
+  const canDeleteRange = shownRanges.length > 1;
+  const rangeEditing = Boolean(ranges && ranges.length > 0 && onRangesChange);
 
   /* ------------------------------------------------- 主画布尺寸与 DPR 重算 */
 
@@ -976,6 +1039,73 @@ export function TimelinePanel({ boundaries = [] }: TimelinePanelProps): ReactNod
     return () => node.removeEventListener("wheel", onWheel);
   }, []);
 
+  /* ------------------------------------------------- 多段子段交互（Batch 5） */
+
+  const onRangeHandleDown = (
+    event: React.PointerEvent<HTMLSpanElement>,
+    edge: "start" | "end",
+  ): void => {
+    if (event.button !== 0 || !rangeEditing) return;
+    event.stopPropagation();
+    rangeDragRef.current = { index: activeIndex, edge };
+    try {
+      event.currentTarget.setPointerCapture(event.pointerId);
+    } catch {
+      /* 极少数环境拿不到 capture，退化成不跟随 */
+    }
+  };
+
+  const onRangeHandleMove = (event: React.PointerEvent<HTMLSpanElement>): void => {
+    const drag = rangeDragRef.current;
+    const node = stageRef.current;
+    if (!drag || !node || !ranges) return;
+    event.stopPropagation();
+    const rect = node.getBoundingClientRect();
+    const offset = Math.max(0, Math.min(rect.width, event.clientX - rect.left));
+    const nextMs = Math.round(clampTime(snapTime(xToTime(viewport, offset))) * 1000);
+    // moveRangeEdge 返回 null 表示「夹完没变化」或「不合法」：保持上一份草稿，不清空。
+    const next = moveRangeEdge(ranges, drag.index, drag.edge, nextMs, Math.round(duration * 1000));
+    if (!next) return;
+    draftRangesRef.current = next;
+    setDraftRanges(next);
+  };
+
+  const onRangeHandleUp = (event: React.PointerEvent<HTMLSpanElement>): void => {
+    const drag = rangeDragRef.current;
+    rangeDragRef.current = null;
+    try {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    } catch {
+      /* 指针已经释放 */
+    }
+    if (!drag) return;
+    const next = draftRangesRef.current;
+    if (!next) return;
+    draftRangesRef.current = null;
+    setDraftRanges(null);
+    onRangesChange?.(next);
+  };
+
+  const splitActiveRange = useCallback((): void => {
+    if (!rangeEditing) return;
+    const next = splitRangeAt(shownRanges, activeIndex, Math.round(playheadRef.current * 1000), MIN_RANGE_MS);
+    if (!next) {
+      feedback.reportText(t("clip.subranges.splitHint"), "danger");
+      return;
+    }
+    onRangesChange?.(next);
+  }, [activeIndex, feedback, onRangesChange, rangeEditing, shownRanges]);
+
+  const deleteActiveRange = useCallback((): void => {
+    if (!rangeEditing) return;
+    const next = removeRangeAt(shownRanges, activeIndex);
+    if (!next) {
+      feedback.reportText(t("clip.subranges.deleteHint"), "danger");
+      return;
+    }
+    onRangesChange?.(next);
+  }, [activeIndex, feedback, onRangesChange, rangeEditing, shownRanges]);
+
   /* ------------------------------------------------------- 主画布指针交互 */
 
   const onStagePointerDown = (event: React.PointerEvent<HTMLDivElement>): void => {
@@ -1178,6 +1308,46 @@ export function TimelinePanel({ boundaries = [] }: TimelinePanelProps): ReactNod
       }
     }
 
+    // 多段子段带（Batch 5）：激活段用强调色，其余保留段用淡强调色。
+    if (shownRanges.length > 0) {
+      for (let index = 0; index < shownRanges.length; index += 1) {
+        const row = shownRanges[index];
+        const left = Math.max(0, Math.min(width, timeToX(viewport, row.startMs / 1000)));
+        const right = Math.max(0, Math.min(width, timeToX(viewport, row.endMs / 1000)));
+        if (right <= left) continue;
+        const isActive = index === activeIndex;
+        context.globalAlpha = isActive ? 0.85 : 0.32;
+        context.fillStyle = isActive ? accent : wash;
+        context.fillRect(left, RANGE_TOP, right - left, RANGE_HEIGHT);
+        context.globalAlpha = 1;
+        context.strokeStyle = accent;
+        context.lineWidth = isActive ? 2 : 1;
+        context.strokeRect(Math.round(left) + 0.5, RANGE_TOP + 0.5, Math.max(1, right - left - 1), RANGE_HEIGHT - 1);
+        context.lineWidth = 1;
+      }
+    }
+
+    // 已剔除水段：低透明度灰底 + 斜纹，悬停理由交给 DOM 覆盖层的 title。
+    if (shownDropped.length > 0) {
+      for (const row of shownDropped) {
+        const left = Math.max(0, Math.min(width, timeToX(viewport, row.startMs / 1000)));
+        const right = Math.max(0, Math.min(width, timeToX(viewport, row.endMs / 1000)));
+        if (right <= left) continue;
+        context.globalAlpha = 0.16;
+        context.fillStyle = muted;
+        context.fillRect(left, RANGE_TOP, right - left, RANGE_HEIGHT);
+        context.globalAlpha = 0.4;
+        context.strokeStyle = muted;
+        context.beginPath();
+        for (let x = left; x < right; x += 6) {
+          context.moveTo(x, RANGE_TOP + RANGE_HEIGHT);
+          context.lineTo(Math.min(right, x + 6), RANGE_TOP);
+        }
+        context.stroke();
+        context.globalAlpha = 1;
+      }
+    }
+
     // 播放头（红/强调线，与 DOM 游标同坐标）
     const playheadX = Math.round(timeToX(viewport, playhead)) + 0.5;
     if (playheadX >= 0 && playheadX <= width) {
@@ -1191,6 +1361,7 @@ export function TimelinePanel({ boundaries = [] }: TimelinePanelProps): ReactNod
     context.lineWidth = 1;
     context.globalAlpha = 1;
   }, [
+    activeIndex,
     bounds,
     dpr,
     duration,
@@ -1198,6 +1369,8 @@ export function TimelinePanel({ boundaries = [] }: TimelinePanelProps): ReactNod
     outPoint,
     peaks,
     playhead,
+    shownDropped,
+    shownRanges,
     skinTick,
     stageWidth,
     viewport,
@@ -1325,6 +1498,30 @@ export function TimelinePanel({ boundaries = [] }: TimelinePanelProps): ReactNod
               <Icon icon={X} size={12} />
             </button>
           ) : null}
+          {rangeEditing ? (
+            <>
+              <button
+                type="button"
+                className="wb-button wb-button--ghost wb-timeline__range-btn"
+                data-testid="timeline-range-split"
+                disabled={!canSplitRange}
+                title={t("clip.subranges.splitHint")}
+                onClick={splitActiveRange}
+              >
+                {t("clip.subranges.split")}
+              </button>
+              <button
+                type="button"
+                className="wb-button wb-button--ghost wb-timeline__range-btn"
+                data-testid="timeline-range-delete"
+                disabled={!canDeleteRange}
+                title={t("clip.subranges.deleteHint")}
+                onClick={deleteActiveRange}
+              >
+                {t("clip.subranges.delete")}
+              </button>
+            </>
+          ) : null}
           <span className="wb-timeline__spacer" />
           <span className="wb-timeline__shuttle tnum" data-testid="timeline-shuttle">
             {shuttle === 0 ? t("timeline.shuttle.stop") : t("timeline.shuttle.rate", { rate: shuttle })}
@@ -1451,6 +1648,70 @@ export function TimelinePanel({ boundaries = [] }: TimelinePanelProps): ReactNod
               data-testid="timeline-playhead-line"
               style={{ left: Math.round(timeToX(viewport, playhead)) + "px" }}
             />
+            {stageWidth > 0
+              ? shownRanges.map((row, index) => {
+                  const left = timeToX(viewport, row.startMs / 1000);
+                  const right = timeToX(viewport, row.endMs / 1000);
+                  if (right <= 0 || left >= stageWidth) return null;
+                  return (
+                    <span
+                      key={"keep-" + String(index)}
+                      className="wb-timeline__range"
+                      data-testid="timeline-range"
+                      data-active={index === activeIndex ? "true" : "false"}
+                      title={row.label || t("clip.subranges.keep")}
+                      style={{
+                        left: left + "px",
+                        top: RANGE_TOP + "px",
+                        width: Math.max(1, right - left) + "px",
+                        height: RANGE_HEIGHT + "px",
+                      }}
+                      onClick={() => onSelectRange?.(index, row.startMs)}
+                      onPointerDown={(event) => event.stopPropagation()}
+                    />
+                  );
+                })
+              : null}
+            {stageWidth > 0
+              ? shownDropped.map((row, index) => {
+                  const left = timeToX(viewport, row.startMs / 1000);
+                  const right = timeToX(viewport, row.endMs / 1000);
+                  if (right <= 0 || left >= stageWidth) return null;
+                  return (
+                    <span
+                      key={"drop-" + String(index)}
+                      className="wb-timeline__drop"
+                      data-testid="timeline-drop"
+                      title={row.reason ? t("clip.subranges.reason", { reason: row.reason }) : t("clip.subranges.drop")}
+                      style={{
+                        left: left + "px",
+                        top: RANGE_TOP + "px",
+                        width: Math.max(1, right - left) + "px",
+                        height: RANGE_HEIGHT + "px",
+                      }}
+                    />
+                  );
+                })
+              : null}
+            {rangeEditing && activeRange && stageWidth > 0
+              ? (["start", "end"] as const).map((edge) => {
+                  const x = timeToX(viewport, (edge === "start" ? activeRange.startMs : activeRange.endMs) / 1000);
+                  return (
+                    <span
+                      key={edge}
+                      className="wb-timeline__range-handle"
+                      data-edge={edge}
+                      data-testid={"timeline-range-handle-" + edge}
+                      title={t("clip.subranges.handle")}
+                      style={{ left: x + "px", top: RANGE_TOP + "px", height: RANGE_HEIGHT + "px" }}
+                      onPointerDown={(event) => onRangeHandleDown(event, edge)}
+                      onPointerMove={onRangeHandleMove}
+                      onPointerUp={onRangeHandleUp}
+                      onPointerCancel={onRangeHandleUp}
+                    />
+                  );
+                })
+              : null}
             {waveform === "none" && peaks.length === 0 ? (
               <span className="wb-timeline__wave-hint">{t("timeline.waveform.empty")}</span>
             ) : null}

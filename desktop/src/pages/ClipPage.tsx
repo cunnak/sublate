@@ -3,12 +3,12 @@
  * 候选生成、时间微调、单段导出与 NLE 交付都走真实 clip.* / nle.info RPC。
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { Film, RefreshCw, Sparkles, Wand2 } from "lucide-react";
+import { Film, RefreshCw, Wand2 } from "lucide-react";
 
 import { DropZone, type DropHandled } from "../components/DropZone";
+import { Icon } from "../components/ui/Icon";
 import { Select } from "../components/ui/Select";
 import { ScrubbyNumberInput } from "../components/ui/ScrubbyNumberInput";
-import { Toolbar } from "../components/ui/Toolbar";
 import { t } from "../i18n";
 import { resolveUnknownError } from "../i18n/error-message";
 import { callRawRpc } from "../system/rpc";
@@ -32,11 +32,9 @@ import { ClipVerticalSection } from "./clip/VerticalFocusSection";
 import { ClipBgmControls } from "./clip/BgmControls";
 import { ClipCoverSection, ClipCopySection } from "./clip/CoverCopySection";
 import {
-  candidateKindKey,
-  candidateStatusKey,
-  candidateStatusTone,
-  formatDurationSeconds,
+  buildChapterTree,
   isCandidateLocked,
+  requiresPreciseExport,
   safeAreaRatios,
   toClipExportRows,
   toClipFocusState,
@@ -46,6 +44,32 @@ import {
   type ClipFocusState,
   type ClipPayload,
 } from "./clip/clip-logic";
+import { AnalyzePopover } from "./clip/AnalyzePopover";
+import { TopicCompileDialog } from "./clip/TopicCompileDialog";
+import { ChapterTreeList } from "./clip/ChapterTreeList";
+import { SubRangesPanel } from "./clip/SubRangesPanel";
+import {
+  commitRanges,
+  restoreCompact,
+  submitAnalyze,
+  submitCompact,
+  submitHighlights,
+  submitRefine,
+  submitTopicCompile,
+  type AnalyzeRequest,
+  type CompactLevel,
+} from "./clip/clip-longform-actions";
+import {
+  cloneRanges,
+  rangesEqual,
+  reconcileDropped,
+  removeRangeAt,
+  restoreDroppedAt,
+  type ClipRange,
+} from "../timeline/multi-range";
+import { recordClipSliceCommand, redoHistory } from "../history/store";
+import type { ClipCandidateState, ClipSliceSnapshot } from "../history/clip-command";
+import "../styles/clip-longform.css";
 
 const EXPORT_MODES = [
   { value: "precise", labelKey: "clip.mode.precise" },
@@ -68,7 +92,18 @@ type Candidate = ClipCandidate;
 const STYLE_DEFAULT = "__default__";
 
 /** 切片台要接管轮询的任务类型（job.list / job.get / job.finished 三处共用一份）。 */
-const WATCHED_JOB_TYPES = ["clip.analyze", "clip.export", "clip.focus", "clip.copy", "clip.deliver"];
+const WATCHED_JOB_TYPES = [
+  "clip.analyze",
+  "clip.export",
+  "clip.focus",
+  "clip.copy",
+  "clip.deliver",
+  // 长录播 B+C：单章去水 / 挑高光 / 主题聚合 / 视觉精析
+  "clip.highlights",
+  "clip.compact",
+  "clip.topic.compile",
+  "clip.refine",
+];
 
 const EMPTY_FOCUS: ClipFocusState = {
   focus: [],
@@ -141,7 +176,7 @@ export function ClipPage(): ReactNode {
     setStartMs(selected.startMs);
     setEndMs(selected.endMs);
     setTitle(selected.title);
-  }, [selected?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [selected?.id, selected?.startMs, selected?.endMs, selected?.title]);
 
   useEffect(() => {
     if (!selectedId) return;
@@ -188,6 +223,9 @@ export function ClipPage(): ReactNode {
   const [exportsLoading, setExportsLoading] = useState<boolean>(false);
   const [watchedJobs, setWatchedJobs] = useState<Array<{ id: string; type: string }>>([]);
   const [focusState, setFocusState] = useState<ClipFocusState>(EMPTY_FOCUS);
+  /** 多段编辑：当前激活子段下标与试看模式（去水版 / 原章）。 */
+  const [activeRangeIndex, setActiveRangeIndex] = useState<number>(0);
+  const [playbackMode, setPlaybackMode] = useState<"compacted" | "original">("compacted");
 
   const reloadCandidates = useCallback((): void => { state.reload(); }, [state.reload]);
   const reloadExports = useCallback((): void => { setExportsTick((value) => value + 1); }, []);
@@ -209,6 +247,55 @@ export function ClipPage(): ReactNode {
   const analyzing = watchedJobs.some((job) => job.type === "clip.analyze");
   const focusAnalyzing = watchedJobs.some((job) => job.type === "clip.focus");
   const locked = isCandidateLocked(selected);
+
+  /* ------------------------------------------------ 长录播 B+C 派生数据（Batch 5） */
+
+  const chapterTree = useMemo(() => buildChapterTree(candidates), [candidates]);
+  /** 主题聚合可点名的章节（后端只认 segment）。 */
+  const chapterOptions = useMemo(
+    () => candidates.filter((item) => item.kind === "segment"),
+    [candidates],
+  );
+  const ranges = useMemo<ClipRange[]>(() => (selected ? selected.ranges : []), [selected]);
+  /** 水段必须对当前 ranges 对账：手动改过 ranges 之后后端那份 dropped_ranges 会变旧。 */
+  const droppedRanges = useMemo(
+    () => reconcileDropped(ranges, selected?.notes.droppedRanges ?? [], durationMs),
+    [ranges, selected, durationMs],
+  );
+  /** 多段候选（单选或批量勾选里任一条）强制走精确重编码。 */
+  const preciseLocked = useMemo(
+    () =>
+      (selected ? requiresPreciseExport(selected) : false)
+      || candidates.some((item) => checkedIds.includes(item.id) && requiresPreciseExport(item)),
+    [selected, candidates, checkedIds],
+  );
+
+  useEffect(() => {
+    setActiveRangeIndex(0);
+  }, [selected?.id]);
+
+  useEffect(() => {
+    if (preciseLocked && mode !== "precise") setMode("precise");
+  }, [preciseLocked, mode]);
+
+  /**
+   * keymap 默认只绑了 Ctrl+Z / Ctrl+Shift+Z；多段编辑之后用户会按 Ctrl+Y 重做，
+   * 这里补一条监听，落到同一个 redoHistory()。
+   */
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent): void => {
+      // 输入框里的 Ctrl+Y 是「粘贴/重做」之外的用户动作，不能被全局重做劫持。
+      const target = event.target as HTMLElement | null;
+      const tag = target?.tagName ?? "";
+      if (tag === "INPUT" || tag === "TEXTAREA" || target?.isContentEditable) return;
+      if (!(event.ctrlKey || event.metaKey) || event.shiftKey || event.altKey) return;
+      if (event.key.toLowerCase() !== "y") return;
+      event.preventDefault();
+      void redoHistory();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
   const safeAreaProp = aspect === "9x16" && safeAreaOn ? safeAreaRatios(payload.safeArea) : null;
 
   /**
@@ -402,14 +489,127 @@ export function ClipPage(): ReactNode {
     }
   };
 
-  const analyze = (): void => {
+  /* ---------------------------------------- 长录播 B+C 动作（Batch 5） */
+
+  const startAnalyze = (request: Omit<AnalyzeRequest, "projectId">): void => {
     void run(async () => {
-      const raw = asRecord(await callRawRpc("clip.analyze", { project_id: projectId, kinds: ["highlight", "segment"], count: 8 }));
-      const job = asRecord(asRecord(raw).job);
-      const jobId = pickString(job, ["id"]);
+      const jobId = await submitAnalyze({ ...request, projectId });
       watchJob(jobId, "clip.analyze");
       return t("clip.analyze.started", { id: jobId });
     });
+  };
+
+  const startCompact = (candidateId: string, level: CompactLevel): void => {
+    void run(async () => {
+      const jobId = await submitCompact(candidateId, level);
+      watchJob(jobId, "clip.compact");
+      return t("clip.compact.started", { id: jobId });
+    });
+  };
+
+  const startHighlights = (candidateId: string): void => {
+    void run(async () => {
+      const jobId = await submitHighlights(candidateId, 5);
+      watchJob(jobId, "clip.highlights");
+      return t("clip.highlights.started", { id: jobId });
+    });
+  };
+
+  const startRefine = (candidateId: string): void => {
+    void run(async () => {
+      const jobId = await submitRefine(candidateId);
+      watchJob(jobId, "clip.refine");
+      return t("clip.refine.started", { id: jobId });
+    });
+  };
+
+  const startTopicCompile = (topic: string, maxDurationSec: number, chapterIds: string[] | null): void => {
+    void run(async () => {
+      const jobId = await submitTopicCompile(projectId, topic, maxDurationSec, chapterIds);
+      watchJob(jobId, "clip.topic.compile");
+      return t("clip.topic.started", { id: jobId });
+    });
+  };
+
+  const restoreChapter = (candidateId: string): void => {
+    void run(async () => {
+      await restoreCompact(candidateId);
+      return t("clip.compact.restore.done");
+    });
+  };
+
+  const snapshotOf = (
+    list: readonly Candidate[],
+    selectedCandidateId: string | null,
+  ): ClipSliceSnapshot => ({
+    projectId,
+    candidates: list.map((item): ClipCandidateState => ({
+      id: item.id,
+      startMs: item.startMs,
+      endMs: item.endMs,
+      title: item.title,
+      kind: item.kind,
+      status: item.status,
+      ranges: cloneRanges(item.ranges),
+    })),
+    selectedCandidateId,
+  });
+
+  /**
+   * 多段子段写回：真的落 clip.update（不是只改界面），并进 clip-command 撤销栈。
+   * undo / redo 各自重新发一次 clip.update，保证「撤销」后库里也是当时那一份。
+   */
+  const commitCandidateRanges = (next: ClipRange[]): void => {
+    // 锁定态候选一律不许改子段：后端 clip.update 会照写，界面不能当后门。
+    if (!selected || locked) return;
+    const before = cloneRanges(selected.ranges);
+    if (rangesEqual(before, next)) return;
+    const candidateId = selected.id;
+    const beforeSnapshot = snapshotOf(candidates, selected.id);
+    const afterSnapshot = snapshotOf(
+      candidates.map((item) => (item.id === candidateId ? { ...item, ranges: cloneRanges(next) } : item)),
+      selected.id,
+    );
+    void run(async () => {
+      await commitRanges(candidateId, next);
+      recordClipSliceCommand({
+        before: beforeSnapshot,
+        after: afterSnapshot,
+        label: t("clip.subranges.done"),
+        apply: () => { state.reload(); },
+        undo: async () => {
+          await commitRanges(candidateId, before);
+          state.reload();
+        },
+        redo: async () => {
+          await commitRanges(candidateId, next);
+          state.reload();
+        },
+      });
+      setActiveRangeIndex((value) => Math.max(0, Math.min(Math.max(0, next.length - 1), value)));
+      return t("clip.subranges.done");
+    });
+  };
+
+  const selectRange = (index: number, startMs: number): void => {
+    if (index >= 0) setActiveRangeIndex(index);
+    seekSeqRef.current += 1;
+    setSeekRequest({ ms: Math.max(0, startMs), seq: seekSeqRef.current });
+  };
+
+  const removeRange = (index: number): void => {
+    const next = removeRangeAt(ranges, index);
+    if (!next) {
+      setError(t("clip.subranges.deleteHint"));
+      return;
+    }
+    commitCandidateRanges(next);
+  };
+
+  const restoreDropped = (droppedIndex: number): void => {
+    const next = restoreDroppedAt(ranges, droppedRanges, droppedIndex, durationMs);
+    if (!next) return;
+    commitCandidateRanges(next);
   };
 
   const create = (): void => {
@@ -427,13 +627,16 @@ export function ClipPage(): ReactNode {
     });
   };
 
+  /** 多段候选只走精确重编码：即便状态还没被 effect 同步过来，这里也再兜一次。 */
+  const exportMode = preciseLocked ? "precise" : mode;
+
   const exportClip = (): void => {
     if (!selected) return;
     void run(async () => {
       const raw = asRecord(await callRawRpc("clip.export", {
         project_id: projectId,
         candidate_id: selected.id,
-        mode,
+        mode: exportMode,
         subtitle_mode: subtitleMode,
         aspect,
         vertical_mode: verticalMode,
@@ -462,7 +665,7 @@ export function ClipPage(): ReactNode {
       const raw = asRecord(await callRawRpc("clip.export.batch", {
         project_id: projectId,
         candidate_ids: checkedIds,
-        mode,
+        mode: exportMode,
         subtitle_mode: subtitleMode,
         aspect,
         vertical_mode: verticalMode,
@@ -614,16 +817,29 @@ export function ClipPage(): ReactNode {
       <PageToolbar>
         <span className="wb-page__meta" data-testid="clip-meta">{t("clip.meta", { count: candidates.length, duration: formatTime(durationMs) })}</span>
         <span className="wb-page__spacer" />
-        <Toolbar
-          label={t("clip.toolbar.label")}
-          primary={{ id: "analyze", label: t("clip.analyze"), icon: Sparkles, onSelect: analyze, testId: "clip-analyze", disabled: analyzing }}
-          secondary={[
-            { id: "create", label: t("clip.create"), icon: Film, onSelect: create, testId: "clip-create" },
-            { id: "save", label: t("clip.update"), icon: Wand2, onSelect: saveTimes, disabled: !selected || locked, testId: "clip-save" },
-            { id: "export", label: t("clip.export"), icon: Film, onSelect: exportClip, disabled: !selected, testId: "clip-export" },
-            { id: "refresh", label: t("clip.refresh"), icon: RefreshCw, onSelect: state.reload, testId: "clip-refresh" },
-          ]}
-        />
+        <div className="wb-toolbar" role="toolbar" aria-label={t("clip.toolbar.label")}>
+          <AnalyzePopover disabled={analyzing} onSubmit={startAnalyze} />
+          <TopicCompileDialog chapters={chapterOptions} onSubmit={startTopicCompile} />
+          <div className="wb-toolbar__group">
+            <button type="button" className="wb-button wb-button--secondary" data-testid="clip-create" onClick={create}>
+              <Icon icon={Film} size={15} />
+              <span>{t("clip.create")}</span>
+            </button>
+            <button type="button" className="wb-button wb-button--secondary" data-testid="clip-save" disabled={!selected || locked} onClick={saveTimes}>
+              <Icon icon={Wand2} size={15} />
+              <span>{t("clip.update")}</span>
+            </button>
+            <button type="button" className="wb-button wb-button--secondary" data-testid="clip-export" disabled={!selected} onClick={exportClip}>
+              <Icon icon={Film} size={15} />
+              <span>{t("clip.export")}</span>
+            </button>
+            <button type="button" className="wb-button wb-button--secondary" data-testid="clip-refresh" onClick={state.reload}>
+              <Icon icon={RefreshCw} size={15} />
+              <span>{t("clip.refresh")}</span>
+            </button>
+          </div>
+          <span className="wb-toolbar__spacer" />
+        </div>
       </PageToolbar>
 
       {message ? <div className="wb-page__notice" data-testid="clip-message">{message}</div> : null}
@@ -643,6 +859,11 @@ export function ClipPage(): ReactNode {
             durationMs={durationMs}
             seekRequest={seekRequest}
             segmentRange={endMs > startMs ? { startMs, endMs, label: title || selected?.title || "" } : null}
+            segmentRanges={ranges.length > 1 ? ranges : null}
+            activeRangeIndex={activeRangeIndex}
+            onActiveRangeChange={setActiveRangeIndex}
+            playbackMode={playbackMode}
+            onPlaybackModeChange={setPlaybackMode}
             onTimeUpdate={setCurrentMs}
             safeArea={safeAreaProp}
             testId="clip-video"
@@ -651,7 +872,6 @@ export function ClipPage(): ReactNode {
         <div className="wb-clip-side">
         <PageSection title={t("clip.list.title")} hint={t("clip.list.hint")} testId="clip-list-section">
           {state.loading ? <div className="wb-page__empty-inline">{t("page.loading")}</div> : null}
-          {!state.loading && candidates.length === 0 ? <div className="wb-page__empty-inline" data-testid="clip-no-candidates">{t("clip.list.empty")}</div> : null}
           <div className="wb-clip-select" data-testid="clip-multi-select-bar">
             <span className="wb-clip-select__count" data-testid="clip-multi-select-count">
               {t("clip.multi.count", { count: checkedIds.length })}
@@ -714,52 +934,17 @@ export function ClipPage(): ReactNode {
               {t("clip.batch.skipExported")}
             </label>
           </div>
-          <ul className="wb-candidate-list" data-testid="clip-candidates">
-            {candidates.map((candidate) => {
-              const checked = checkedIds.includes(candidate.id);
-              return (
-                <li key={candidate.id} className="wb-candidate-row" data-checked={checked ? "true" : "false"}>
-                  <input
-                    type="checkbox"
-                    className="wb-candidate-checkbox"
-                    data-testid="clip-candidate-checkbox"
-                    data-candidate-id={candidate.id}
-                    aria-label={t("clip.candidate.select", { title: candidate.title })}
-                    checked={checked}
-                    onChange={() => toggleChecked(candidate.id)}
-                  />
-                  <button type="button" className="wb-candidate" data-selected={selected?.id === candidate.id ? "true" : undefined} onClick={() => selectCandidate(candidate)}>
-                    <span className="wb-candidate__title">{candidate.title}</span>
-                    <span className="wb-candidate__meta wb-mono">{formatTime(candidate.startMs)} → {formatTime(candidate.endMs)}</span>
-                    <span className="wb-candidate__score wb-mono">{candidate.score === null ? "—" : String(candidate.score)}</span>
-                    <span className="wb-clip-badges">
-                      <span className="wb-clip-badge" data-tone={candidateStatusTone(candidate.status)}>
-                        {t(candidateStatusKey(candidate.status))}
-                      </span>
-                      <span className="wb-clip-badge" data-tone="muted">{t(candidateKindKey(candidate.kind))}</span>
-                      <span className="wb-clip-badge" data-tone="muted">
-                        {t("clip.row.duration", { seconds: formatDurationSeconds(candidate.endMs - candidate.startMs) })}
-                      </span>
-                      {candidate.notes.origin === "rule" ? (
-                        <span className="wb-clip-badge" data-tone="warn">{t("clip.notes.originRule")}</span>
-                      ) : null}
-                      {candidate.notes.boundary ? (
-                        <span className="wb-clip-badge" data-tone="muted">{t("clip.notes.boundary")}</span>
-                      ) : null}
-                      {candidate.notes.editedMs > 0 && candidate.notes.rawStartMs !== null && candidate.notes.rawEndMs !== null ? (
-                        <span className="wb-clip-badge" data-tone="warn">
-                          {t("clip.notes.edited", {
-                            start: formatTime(candidate.notes.rawStartMs),
-                            end: formatTime(candidate.notes.rawEndMs),
-                          })}
-                        </span>
-                      ) : null}
-                    </span>
-                  </button>
-                </li>
-              );
-            })}
-          </ul>
+          <ChapterTreeList
+            nodes={chapterTree}
+            selectedId={selected?.id ?? ""}
+            checkedIds={checkedIds}
+            onSelect={selectCandidate}
+            onToggleChecked={toggleChecked}
+            onCompact={startCompact}
+            onRestore={restoreChapter}
+            onHighlights={startHighlights}
+            onRefine={startRefine}
+          />
         </PageSection>
 
         <PageSection title={t("clip.editor.title")} hint={selected ? selected.id : t("clip.editor.empty")} testId="clip-editor-section">
@@ -784,6 +969,20 @@ export function ClipPage(): ReactNode {
                 <button type="button" className="wb-button wb-button--ghost" data-testid="clip-frame-end-prev" disabled={locked} onClick={() => nudge("end", -1)}>{t("clip.frame.prev")}</button>
                 <button type="button" className="wb-button wb-button--ghost" data-testid="clip-frame-end-next" disabled={locked} onClick={() => nudge("end", 1)}>{t("clip.frame.next")}</button>
               </div>
+              {ranges.length > 1 || droppedRanges.length > 0 || Boolean(selected?.compacted) ? (
+                <SubRangesPanel
+                  ranges={ranges}
+                  droppedRanges={droppedRanges}
+                  activeRangeIndex={activeRangeIndex}
+                  durationMs={durationMs}
+                  locked={locked}
+                  canRestoreAll={Boolean(selected?.compacted)}
+                  onSelectRange={selectRange}
+                  onRemoveRange={removeRange}
+                  onRestoreDropped={restoreDropped}
+                  onRestoreAll={() => { if (selected) restoreChapter(selected.id); }}
+                />
+              ) : null}
               <div className="wb-clip-actions">
                 <button type="button" className="wb-button wb-button--secondary" data-testid="clip-seek-start" onClick={seekToStart}>{t("clip.seek.start")}</button>
                 <label className="wb-clip-row">
@@ -793,7 +992,8 @@ export function ClipPage(): ReactNode {
               </div>
               {locked ? <p className="wb-clip-hint" data-testid="clip-locked-hint">{t("clip.locked.hint")}</p> : null}
               <div className="wb-clip-options">
-                <label className="wb-field wb-field--inline"><span className="wb-field__label">{t("clip.field.mode")}</span><Select value={mode} onValueChange={setMode} options={EXPORT_MODES.map((item) => ({ value: item.value, label: t(item.labelKey) }))} ariaLabel={t("clip.field.mode")} triggerTestId="clip-mode" /></label>
+                <label className="wb-field wb-field--inline"><span className="wb-field__label">{t("clip.field.mode")}</span><Select value={mode} onValueChange={setMode} options={EXPORT_MODES.map((item) => ({ value: item.value, label: t(item.labelKey), disabled: preciseLocked && item.value === "fast" }))} ariaLabel={t("clip.field.mode")} triggerTestId="clip-mode" /></label>
+                {preciseLocked ? <p className="wb-clip-hint" data-testid="clip-mode-multi-hint">{t("clip.export.multiRangeLocked")}</p> : null}
                 <label className="wb-field wb-field--inline"><span className="wb-field__label">{t("clip.field.aspect")}</span><Select value={aspect} onValueChange={setAspect} options={ASPECTS.map((item) => ({ value: item.value, label: t(item.labelKey) }))} ariaLabel={t("clip.field.aspect")} triggerTestId="clip-aspect" /></label>
                 <label className="wb-field wb-field--inline"><span className="wb-field__label">{t("clip.field.subtitle")}</span><Select value={subtitleMode} onValueChange={setSubtitleMode} options={SUBTITLE_MODES.map((item) => ({ value: item.value, label: t(item.labelKey) }))} ariaLabel={t("clip.field.subtitle")} triggerTestId="clip-subtitle" /></label>
                 {subtitleMode === "hard" ? (
@@ -818,7 +1018,14 @@ export function ClipPage(): ReactNode {
       </div>
 
       <PageSection className="wb-clip-timeline" title={t("clip.timeline.title")} hint={t("clip.timeline.hint")} testId="clip-timeline-section">
-        <TimelinePanel boundaries={boundaries} />
+        <TimelinePanel
+          boundaries={boundaries}
+          ranges={ranges}
+          droppedRanges={droppedRanges}
+          activeRangeIndex={activeRangeIndex}
+          onSelectRange={selectRange}
+          onRangesChange={locked ? undefined : commitCandidateRanges}
+        />
       </PageSection>
 
       <PageSection title={t("clip.nle.title")} hint={t("clip.nle.hint")} testId="clip-nle-section">

@@ -197,3 +197,107 @@ export function resolvePlaybackDuration(videoDurationMs: number, fallbackDuratio
   if (Number.isFinite(fallbackDurationMs) && fallbackDurationMs > 0) return Math.round(fallbackDurationMs);
   return 0;
 }
+
+/* ------------------------------------------------- 多段跳播（长录播 Batch 5） */
+
+/** 多段试看的最小结构：与 ClipRange 同形，但不引入 timeline 层的类型。 */
+export interface PlaybackRange {
+  startMs: number;
+  endMs: number;
+}
+
+export interface MultiRangeAdvance {
+  /** 推进后的激活下标；没有下一段时保持当前下标。 */
+  nextIndex: number;
+  /** 需要跳到的毫秒；null = 不用跳。 */
+  seekMs: number | null;
+  /** 最后一段播完（或整段越界）时为 true，播放器据此暂停。 */
+  stop: boolean;
+}
+
+export interface MultiRangeProgress {
+  /** 已播的有效时长（不含被剔除的水段）。 */
+  elapsedMs: number;
+  /** 有效总时长。 */
+  totalMs: number;
+  /** 第几段（从 1 起）。 */
+  index: number;
+  /** 一共几段。 */
+  count: number;
+}
+
+function rangeLength(range: PlaybackRange): number {
+  const start = Number(range.startMs);
+  const end = Number(range.endMs);
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return 0;
+  return end - start;
+}
+
+/**
+ * 多段试看的推进判定。
+ * 播放头到达当前段末尾（容差 20ms）就跳到下一段起点；最后一段播完直接停。
+ * 播放头落在所有子段之后（越界）同样按「播完」处理，避免停在片尾空转。
+ */
+export function resolveMultiRangeAdvance(
+  ranges: readonly PlaybackRange[],
+  activeIndex: number,
+  currentMs: number,
+  toleranceMs = 20,
+): MultiRangeAdvance {
+  if (!Array.isArray(ranges) || ranges.length === 0) {
+    return { nextIndex: activeIndex, seekMs: null, stop: false };
+  }
+  const index = Number.isInteger(activeIndex) && activeIndex >= 0 && activeIndex < ranges.length ? activeIndex : 0;
+  const active = ranges[index];
+  const start = Number(active.startMs);
+  const end = Number(active.endMs);
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) {
+    return { nextIndex: index, seekMs: null, stop: true };
+  }
+  const tolerance = Math.max(0, toleranceMs);
+  const last = ranges[ranges.length - 1];
+  const lastEnd = Number(last.endMs);
+  // 越界（比最后一段的终点还晚）一律按播完处理。
+  if (Number.isFinite(lastEnd) && currentMs > lastEnd + tolerance) {
+    return { nextIndex: index, seekMs: null, stop: true };
+  }
+  if (currentMs < end - tolerance) {
+    return { nextIndex: index, seekMs: null, stop: false };
+  }
+  if (index + 1 < ranges.length) {
+    const next = ranges[index + 1];
+    const nextStart = Number(next.startMs);
+    if (Number.isFinite(nextStart)) {
+      return { nextIndex: index + 1, seekMs: Math.max(0, nextStart), stop: false };
+    }
+  }
+  return { nextIndex: index, seekMs: null, stop: true };
+}
+
+/** 有效进度：把当前段之前的整段时长加总，再加上当前段内已播部分。 */
+export function resolveMultiRangeProgress(
+  ranges: readonly PlaybackRange[],
+  activeIndex: number,
+  currentMs: number,
+): MultiRangeProgress {
+  const list = Array.isArray(ranges) ? ranges : [];
+  const count = list.length;
+  if (count === 0) return { elapsedMs: 0, totalMs: 0, index: 0, count: 0 };
+  const index = Number.isInteger(activeIndex) && activeIndex >= 0 && activeIndex < count ? activeIndex : 0;
+  let totalMs = 0;
+  let elapsedMs = 0;
+  for (let i = 0; i < count; i += 1) {
+    const length = rangeLength(list[i]);
+    totalMs += length;
+    if (i < index) elapsedMs += length;
+  }
+  const active = list[index];
+  const start = Number(active.startMs);
+  const end = Number(active.endMs);
+  if (Number.isFinite(start) && Number.isFinite(end) && end > start) {
+    const inside = Math.max(0, Math.min(end - start, currentMs - start));
+    elapsedMs += inside;
+  }
+  return { elapsedMs: Math.round(elapsedMs), totalMs: Math.round(totalMs), index: index + 1, count };
+}
+

@@ -276,3 +276,56 @@
   padding: 0 8px;
   font-size: var(--text-xs);
 }
+
+/* --------------------------------- 多段子段覆盖层（长录播 B+C · Batch 5）
+   画布只画色块；这里补三样 DOM：可点的子段条、带剔除理由 title 的水段条、激活段的拖拽把手。
+   位置由 TimelinePanel 按 timeToX() 算好后内联，这里只管外观与层级。 */
+.wb-timeline__range {
+  position: absolute;
+  z-index: 2;
+  background-color: transparent;
+  cursor: var(--cursor-pointer);
+}
+.wb-timeline__drop {
+  position: absolute;
+  z-index: 1;
+  background-color: transparent;
+  cursor: var(--cursor-default);
+}
+.wb-timeline__range-handle {
+  position: absolute;
+  z-index: 3;
+  width: 6px;
+  margin-left: -3px;
+  border-radius: var(--radius-pill);
+  background-color: var(--accent);
+  cursor: var(--cursor-ew-resize);
+  touch-action: none;
+}
+.wb-timeline__range-handle:hover {
+  background-color: var(--accent-hover);
+}
+.wb-timeline__range-btn {
+  padding: 2px 6px;
+  font-size: var(--text-xs);
+}
+
+/* ------------------------- 播放器：去水版 / 原章 切换 + 激活子段高亮（Batch 5 修补）
+   只用 tokens.css 语义变量；无渐变、无发光、无毛玻璃。 */
+.wb-player__modes {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--gap-1);
+}
+
+.wb-player__modes button[aria-pressed="true"] {
+  background-color: var(--active-wash);
+  color: var(--accent);
+}
+
+.wb-player__seek-range[data-active="true"] {
+  background-color: var(--accent);
+  border-right-color: var(--accent);
+  border-left-color: var(--accent);
+}
+
