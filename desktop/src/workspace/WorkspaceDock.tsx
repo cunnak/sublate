@@ -20,6 +20,9 @@ import { LibraryListPanel } from "../panels/LibraryListPanel";
 import { SubtitleTablePanel } from "../panels/SubtitleTablePanel";
 import { TimelinePanel } from "../panels/TimelinePanel";
 import { ParamsPanel } from "../panels/ParamsPanel";
+import { CaptureSourcesPanel } from "../panels/CaptureSourcesPanel";
+import { CaptureQueuePanel } from "../panels/CaptureQueuePanel";
+import { SummaryOutlinePanel } from "../panels/SummaryOutlinePanel";
 import { findStage } from "./stages";
 import type { StagePanelHandlers } from "./stage-panel-handlers";
 
@@ -46,6 +49,21 @@ function StagePanelView(props: IDockviewPanelProps): ReactNode {
   if (params.kind === "subtitle") return <StagePanelHost kind="subtitle" stage={stage} />;
   if (params.kind === "timeline") return <TimelinePanel />;
   if (params.kind === "params") return <ParamsPanel />;
+
+  /*
+   * #20：三个真实面板按 kind 与 api.id 双重分发。
+   * 只看 kind 的话，老用户持久化布局里残留的 kind:"placeholder" + id:"capture.sources"
+   * 永远停在空态；加上 api.id 这条腿，那批旧布局会自动升级成真面板。
+   */
+  if (params.kind === "capture-sources" || props.api.id === "capture.sources") {
+    return <CaptureSourcesPanel panelId={props.api.id} />;
+  }
+  if (params.kind === "capture-queue" || props.api.id === "capture.queue") {
+    return <CaptureQueuePanel panelId={props.api.id} />;
+  }
+  if (params.kind === "summary-outline" || props.api.id === "summary.outline") {
+    return <SummaryOutlinePanel panelId={props.api.id} />;
+  }
 
   return (
     <div className="wb-panel" data-dock-panel={props.api.id}>

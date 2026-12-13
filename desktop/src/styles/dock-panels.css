@@ -1,0 +1,66 @@
+/* ------------------------------------------------------------------ 工作台真实面板（#20）
+ * 采集源 / 解析队列 / 结构大纲三个面板的样式。
+ * 颜色只走 tokens.css 的语义变量，零硬编码色值。
+ * ------------------------------------------------------------------ */
+
+.wb-dock-panel { display: flex; flex-direction: column; gap: var(--gap-2); min-width: 0; }
+
+.wb-dock-panel__group { display: flex; flex-direction: column; gap: var(--gap-1); min-width: 0; }
+
+.wb-dock-panel__group-title { color: var(--text-2); font-size: var(--text-xs); font-weight: var(--weight-medium); }
+
+.wb-dock-panel__row { display: flex; align-items: center; flex-wrap: wrap; gap: var(--gap-2); min-width: 0; }
+
+.wb-dock-panel__label { color: var(--text-2); font-size: var(--text-xs); }
+
+.wb-dock-panel__note { color: var(--muted); font-size: var(--text-xs); }
+
+.wb-dock-panel__error { color: var(--danger); font-size: var(--text-xs); }
+
+.wb-dock-panel__list { display: flex; flex-direction: column; gap: var(--gap-1); margin: 0; padding: 0; list-style: none; }
+
+.wb-dock-panel__item {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-2);
+  width: 100%;
+  padding: var(--gap-1) var(--gap-2);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background-color: var(--panel-2);
+  color: var(--text);
+  text-align: left;
+}
+
+.wb-dock-panel__item[data-active="true"] { border-color: var(--accent); background-color: var(--active-wash); }
+
+.wb-dock-panel__item-main { display: flex; flex-direction: column; gap: var(--gap-0); min-width: 0; flex: 1; }
+
+.wb-dock-panel__item-title {
+  color: var(--text);
+  font-size: var(--text-sm);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wb-dock-panel__item-detail {
+  color: var(--muted);
+  font-size: var(--text-xs);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wb-dock-panel__actions { display: flex; align-items: center; gap: var(--gap-1); flex-shrink: 0; }
+
+.wb-dock-panel__preview {
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background-color: var(--panel-3);
+  padding: var(--gap-2);
+  color: var(--text-2);
+  font-size: var(--text-sm);
+  white-space: pre-wrap;
+  word-break: break-word;
+}

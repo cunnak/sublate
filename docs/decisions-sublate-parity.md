@@ -175,3 +175,31 @@
    - #12 总结与合集（12 条）：`summary.models`, `summary.roles`, `summary.start`, `summary.get`, `summary.refine`, `summary.restore`, `summary.export`, `summary.light.probe`, `summary.light.prepare`, `collection.list`, `summary.collection.overview`, `summary.collection.get`
    - #13 发布全量（10 条）：`publish.resolve_video`, `publish.preview`, `publish.note`, `publish.list`, `publish.get`, `publish.delete`, `publish.publish`, `publish.withdraw`, `publish.records`, `publish.regenerate`
    - 联动与外链（4 条）：`job.list`, `job.get`, `fs.reveal`, `app.open_url`
+
+---
+
+## 批次 6 施工冻结：纯类型 IPC 契约增量、后端 3 处收口与打包验收方案（1A + 2A + 3A，同步记入 `decisions-desktop-pro-redesign.md` D23）
+
+> 日期：2026-12-13。适用范围：批次 6（#15 切片台批量导出/分组历史/NLE 轮询与打开目录/候选状态与逐帧微调；#16 竖屏主体追踪/BGM 与闪避/封面/文案四件套；#20 接实 `capture.sources` / `capture.queue` / `summary.outline` 三个 `placeholder` 面板；1A 后端 3 处确定 Bug 收口与官方重编侧车；3A 本地全量打包与验包）。
+> **方案 1A + 2A + 3A（已拍板）**：仅修 `video_workbench/app/service.py` 3 处明确 Bug（零新增 RPC 方法，`rpc_baseline.txt` 保持 150 条），零修改 `bili_scribe/**`、`desktop/electron/**`、`desktop/index.html`、`desktop/e2e/m6/scan_preburial.py`；`NleDeliveryPanel` 保持 `place_in_app: false` 并补作业轮询/路径/`fs.reveal`；本地完成 `build_desktop_release.py` 与 `accept_desktop_package.py --no-build` 验收，不 push、不发 Release。
+
+1. **`WbRpcMethodMap` 纯类型增补（9 条既有后端 #16 `clip.*` RPC）**：
+   - `clip.focus`: `params: { project_id?: string }`，`result: JsonObject`
+   - `clip.focus.save`: `params: { project_id?: string; focus?: Array<{ t_ms: number; x: number; manual?: boolean }>; clear?: boolean }`，`result: JsonObject`
+   - `clip.focus.analyze`: `params: { project_id?: string; enhance?: boolean | null; subject?: string }`，`result: { job: WbJobSnapshot }`
+   - `clip.focus.subject`: `params: { project_id?: string; subject?: string }`，`result: JsonObject`
+   - `clip.copy`: `params: { candidate_id: string; regenerate?: boolean }`，`result: JsonObject`
+   - `clip.copy.save`: `params: { candidate_id: string; title?: string; description?: string; tags?: string[] }`，`result: JsonObject`
+   - `clip.cover`: `params: { candidate_id: string; at_ms?: number }`，`result: JsonObject`
+   - `clip.cover.frames`: `params: { candidate_id: string; count?: number }`，`result: JsonObject`
+   - `clip.cover.upload`: `params: { candidate_id: string; path: string }`，`result: JsonObject`
+2. **关键契约、守卫与防踩坑锁定**：
+   - **切片页静态守卫保活**：`ClipPage.tsx` 严格保留 `deliverCandidateIds` 声明、`toggleChecked` 不含 `setSelectedId`、双 `stage="clip"` 与 `onClipDrop` 切片结构、`VideoPlayer` / `wb-clip-top` / `wb-clip-timeline` / `clip-candidates` 锚点；新增模块拆分至 `desktop/src/pages/clip/` 子目录，严禁把 `ClipPage.tsx` 写成巨石。
+   - **NLE 守卫保活（2A）**：`NleDeliveryPanel.tsx` 严守 `s1-nle-unit-checks.mjs` 与 `scan_preburial.py` P5（保持 5 渠道顺序、`place_in_app: false`、`channel: selected`、多选 `if (isMulti)` 分支与全部导出符号），补齐 `job.get`/`job.finished` 轮询、`result.path`、`result.notes` 与 `fs.reveal`。
+   - **文件选取与 `wb-media://` 首帧门禁**：BGM 选歌走 `fs.pick({ kind: "audio" })`，封面上传走 `fs.pick({ kind: "file" })`（严禁传 `kind: "image"`）；渲染 `clip.cover` / `clip.cover.frames` 缩略图前完成 `app.info`（`mediaReady` 门禁）确保 `media_root`/`cache_root` 已白名单放行。
+   - **#20 面板接实与旧布局兼容**：移除 `STAGES` 中 3 个 `kind: "placeholder"`，但保留 `workspace.panel.empty.*` 字典兜底；`WorkspaceDock.tsx` 按 `params.kind` 与 `props.api.id` 双重分发并保留 `data-dock-panel={props.api.id}`，确保老用户持久化布局无缝升级。
+   - **全仓红线**：零 `[...A-Za-z...]` 正则、零硬编码颜色、零原生 `<select>`、零 `window.confirm`/`window.prompt`（候选删除用 Radix `Dialog`）、全量双语零裸中文、所有 `pages/**/*.tsx` 的 `className` 均在 `styles/**/*.css` 有定义。
+3. **批次 6 RPC 消费清零锁名单（25 条，验收必须全部在 `desktop/src/**` 调用点 > 0 且覆盖真实业务闭环断言）**：
+   - #15 切片基础与 NLE（10 条）：`clip.analyze`, `clip.candidates`, `clip.create`, `clip.update`, `clip.delete`, `clip.export`, `clip.export.batch`, `clip.exports`, `clip.deliver`, `nle.info`
+   - #16 成片四件套（9 条）：`clip.focus`, `clip.focus.save`, `clip.focus.analyze`, `clip.focus.subject`, `clip.copy`, `clip.copy.save`, `clip.cover`, `clip.cover.frames`, `clip.cover.upload`
+   - 联动与 #20（6 条）：`style.list`, `fs.pick`, `fs.reveal`, `job.get`, `job.list`, `job.retry`（配合 `app.info`、`summary.get`、`download.resolve`、`download.start`、`task_mode.*`）

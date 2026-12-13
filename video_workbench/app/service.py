@@ -654,6 +654,7 @@ class SummaryRefineParams(BaseModel):
     requirement: str = ""
     role: str = ""
     summary_id: str = ""
+    model: str = ""
 
 
 class SummaryRestoreParams(BaseModel):
@@ -773,6 +774,7 @@ class CollectionOverviewParams(BaseModel):
     collection: str = ""
     role: str = ""
     extra: str = ""
+    model: str = ""
 
 
 class ClipAnalyzeParams(BaseModel):
@@ -2817,7 +2819,7 @@ class WorkbenchService:
     def _style_preview_frame(self, project_id: str, time_ms: int) -> str:
         """抽一张真实帧当预览底图。抽不出来就返回空串（调用方退色块）。"""
         try:
-            assets = [a for a in self.repo.asset_list(project_id) if a.get("kind") == "video"]
+            assets = [a for a in self.repo.asset_list(project_id) if a.get("kind") == "source"]
         except Exception:  # noqa: BLE001 —— 预览不该因为读库失败整块挂掉
             return ""
         if not assets:

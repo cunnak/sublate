@@ -27,14 +27,26 @@ export interface StagePanelDef {
   titleKey: I18nKey;
   /**
    * 面板内容种类：
-   *   - `placeholder`：M3 式空态；
+   *   - `placeholder`：M3 式空态（类型保留给旧代码与持久化布局，STAGES 里已清零）；
    *   - `nle`：NLE 交付通道；
    *   - `library`：素材库列表（M4 右键菜单 → `LibraryListPanel`）；
    *   - `subtitle`：字幕逐行（M4 多选 + 右键菜单 → `SubtitleTablePanel`）；
    *   - `timeline`：时间轴播放头（M4 右键菜单 → `TimelinePanel`）；
-   *   - `params`：参数区（M4 Scrubby 数值控件 → `ParamsPanel`）。
+   *   - `params`：参数区（M4 Scrubby 数值控件 → `ParamsPanel`）；
+   *   - `capture-sources`：采集源（#20 → `CaptureSourcesPanel`）；
+   *   - `capture-queue`：解析队列（#20 → `CaptureQueuePanel`）；
+   *   - `summary-outline`：结构大纲（#20 → `SummaryOutlinePanel`）。
    */
-  kind: "placeholder" | "nle" | "library" | "subtitle" | "timeline" | "params";
+  kind:
+    | "placeholder"
+    | "nle"
+    | "library"
+    | "subtitle"
+    | "timeline"
+    | "params"
+    | "capture-sources"
+    | "capture-queue"
+    | "summary-outline";
 }
 
 export interface StageDef {
@@ -50,8 +62,8 @@ export const STAGES: StageDef[] = [
     titleKey: "stage.capture.title",
     icon: Clapperboard,
     panels: [
-      { id: "capture.sources", titleKey: "workspace.panel.capture.sources", kind: "placeholder" },
-      { id: "capture.queue", titleKey: "workspace.panel.capture.queue", kind: "placeholder" },
+      { id: "capture.sources", titleKey: "workspace.panel.capture.sources", kind: "capture-sources" },
+      { id: "capture.queue", titleKey: "workspace.panel.capture.queue", kind: "capture-queue" },
     ],
   },
   {
@@ -78,7 +90,7 @@ export const STAGES: StageDef[] = [
     icon: NotebookPen,
     panels: [
       { id: "summary.editor", titleKey: "workspace.panel.summary.editor", kind: "params" },
-      { id: "summary.outline", titleKey: "workspace.panel.summary.outline", kind: "placeholder" },
+      { id: "summary.outline", titleKey: "workspace.panel.summary.outline", kind: "summary-outline" },
     ],
   },
   {

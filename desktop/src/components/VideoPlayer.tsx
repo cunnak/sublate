@@ -64,6 +64,8 @@ export interface VideoPlayerProps {
   segmentRange?: VideoSegmentRange | null;
   /** 播放时间回调（毫秒）。 */
   onTimeUpdate?: (ms: number) => void;
+  /** 竖屏安全区参考线：占容器高度的比例（0–1）；null / 缺省表示不画。 */
+  safeArea?: { top: number; bottom: number } | null;
   testId?: string;
   className?: string;
 }
@@ -76,6 +78,7 @@ export function VideoPlayer({
   subtitleText = "",
   segmentRange = null,
   onTimeUpdate,
+  safeArea = null,
   testId = "wb-video-player",
   className,
 }: VideoPlayerProps): ReactNode {
@@ -481,6 +484,22 @@ export function VideoPlayer({
           onEnded={() => setPlaying(false)}
           onError={handleMediaError}
         />
+        {safeArea ? (
+          <>
+            <div
+              className="wb-player__safe-area"
+              data-edge="top"
+              data-testid="wb-player-safe-top"
+              style={{ height: String(Math.round(safeArea.top * 1000) / 10) + "%" }}
+            />
+            <div
+              className="wb-player__safe-area"
+              data-edge="bottom"
+              data-testid="wb-player-safe-bottom"
+              style={{ height: String(Math.round(safeArea.bottom * 1000) / 10) + "%" }}
+            />
+          </>
+        ) : null}
         {activeLine ? (
           <div className="wb-player__subtitle" data-testid="wb-video-subtitle-overlay">
             <span>{activeLine}</span>

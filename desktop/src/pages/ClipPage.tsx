@@ -2,7 +2,7 @@
  * ClipPage.tsx —— 切片台（M6-1）。
  * 候选生成、时间微调、单段导出与 NLE 交付都走真实 clip.* / nle.info RPC。
  */
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Film, RefreshCw, Sparkles, Wand2 } from "lucide-react";
 
 import { DropZone, type DropHandled } from "../components/DropZone";
@@ -26,6 +26,26 @@ import {
   readClipImportOutcome,
   shouldReloadAfterClipDrop,
 } from "./clip-drop";
+import { DeleteClipDialog } from "./clip/DeleteClipDialog";
+import { ClipExportQueue } from "./clip/ExportQueueSection";
+import { ClipVerticalSection } from "./clip/VerticalFocusSection";
+import { ClipBgmControls } from "./clip/BgmControls";
+import { ClipCoverSection, ClipCopySection } from "./clip/CoverCopySection";
+import {
+  candidateKindKey,
+  candidateStatusKey,
+  candidateStatusTone,
+  formatDurationSeconds,
+  isCandidateLocked,
+  safeAreaRatios,
+  toClipExportRows,
+  toClipFocusState,
+  toClipPayload,
+  type ClipCandidate,
+  type ClipExportRow,
+  type ClipFocusState,
+  type ClipPayload,
+} from "./clip/clip-logic";
 
 const EXPORT_MODES = [
   { value: "precise", labelKey: "clip.mode.precise" },
@@ -42,27 +62,23 @@ const SUBTITLE_MODES = [
   { value: "hard", labelKey: "clip.subtitle.hard" },
 ] as const;
 
-interface Candidate {
-  id: string;
-  title: string;
-  startMs: number;
-  endMs: number;
-  score: number | null;
-  status: string;
-  kind: string;
-}
+type Candidate = ClipCandidate;
 
-function toCandidate(raw: Obj, index: number): Candidate {
-  return {
-    id: pickString(raw, ["id"]) || "cand_" + String(index),
-    title: pickString(raw, ["title"]) || t("clip.untitled"),
-    startMs: pickNumber(raw, ["start_ms"]) ?? 0,
-    endMs: pickNumber(raw, ["end_ms"]) ?? 0,
-    score: pickNumber(raw, ["score"]),
-    status: pickString(raw, ["status"]) || "draft",
-    kind: pickString(raw, ["kind"]),
-  };
-}
+/** 硬字幕样式下拉的第一项：跟随默认，提交给后端时折成空串。 */
+const STYLE_DEFAULT = "__default__";
+
+/** 切片台要接管轮询的任务类型（job.list / job.get / job.finished 三处共用一份）。 */
+const WATCHED_JOB_TYPES = ["clip.analyze", "clip.export", "clip.focus", "clip.copy", "clip.deliver"];
+
+const EMPTY_FOCUS: ClipFocusState = {
+  focus: [],
+  detector: "",
+  subject: "",
+  subjects: [],
+  cuts: 0,
+  enhance: true,
+  notes: [],
+};
 
 export function ClipPage(): ReactNode {
   const { project, select, refresh } = useActiveProject();
@@ -107,7 +123,8 @@ export function ClipPage(): ReactNode {
     return asRecord(await callRawRpc("clip.candidates", { id: projectId }));
   }, [projectId]);
 
-  const candidates = useMemo(() => asRows(state.data?.candidates).map(toCandidate), [state.data]);
+  const payload: ClipPayload = useMemo(() => toClipPayload(asRecord(state.data)), [state.data]);
+  const candidates = payload.candidates;
   const selected = candidates.find((candidate) => candidate.id === selectedId) ?? candidates[0] ?? null;
 
   /** 候选列表刷新后，已消失的 id 不留在勾选清单里。 */
@@ -147,14 +164,218 @@ export function ClipPage(): ReactNode {
     return () => window.removeEventListener("wb:timeline-range", onTimelineRange);
   }, []);
 
-  const durationMs = pickNumber(asRecord(state.data), ["duration_ms"]) ?? 0;
-  const sourcePath = pickString(asRecord(state.data), ["source_path"]);
-  const boundaries = useMemo(() => candidates.map((candidate) => candidate.startMs / 1000), [candidates]);
+  const durationMs = payload.durationMs;
+  const sourcePath = payload.sourcePath;
+  const boundaries = payload.boundaries;
+
+  /* ---------------------------------------------------------- 批次 6 新增状态 */
+  const [verticalMode, setVerticalMode] = useState<string>("center");
+  const [cropX, setCropX] = useState<number>(0.5);
+  const [safeAreaOn, setSafeAreaOn] = useState<boolean>(false);
+  const [preroll, setPreroll] = useState<boolean>(true);
+  const [styleId, setStyleId] = useState<string>(STYLE_DEFAULT);
+  const [styleOptions, setStyleOptions] = useState<Array<{ value: string; label: string }>>([]);
+  const [skipExported, setSkipExported] = useState<boolean>(false);
+  const [bgm, setBgm] = useState<string>("");
+  const [bgmVolume, setBgmVolume] = useState<number>(25);
+  const [bgmDuck, setBgmDuck] = useState<boolean>(true);
+  const [fadeMs, setFadeMs] = useState<number>(200);
+  const [currentMs, setCurrentMs] = useState<number>(0);
+  const [deleteOpen, setDeleteOpen] = useState<boolean>(false);
+  const [mediaReady, setMediaReady] = useState<boolean>(false);
+  const [exportsTick, setExportsTick] = useState<number>(0);
+  const [exportRows, setExportRows] = useState<ClipExportRow[]>([]);
+  const [exportsLoading, setExportsLoading] = useState<boolean>(false);
+  const [watchedJobs, setWatchedJobs] = useState<Array<{ id: string; type: string }>>([]);
+  const [focusState, setFocusState] = useState<ClipFocusState>(EMPTY_FOCUS);
+
+  const reloadCandidates = useCallback((): void => { state.reload(); }, [state.reload]);
+  const reloadExports = useCallback((): void => { setExportsTick((value) => value + 1); }, []);
+  const watchJob = useCallback((id: string, type: string): void => {
+    if (!id) return;
+    setWatchedJobs((prev) => (prev.some((job) => job.id === id) ? prev : [...prev, { id, type }]));
+  }, []);
+
+  const reloadFocus = useCallback(async (): Promise<void> => {
+    if (!projectIdRef.current) return;
+    try {
+      const raw = asRecord(await callRawRpc("clip.focus", { project_id: projectIdRef.current }));
+      setFocusState(toClipFocusState(raw));
+    } catch {
+      // 轨迹读不到就保持上一份：一次读取失败不该把界面上的轨迹清空。
+    }
+  }, []);
+
+  const analyzing = watchedJobs.some((job) => job.type === "clip.analyze");
+  const focusAnalyzing = watchedJobs.some((job) => job.type === "clip.focus");
+  const locked = isCandidateLocked(selected);
+  const safeAreaProp = aspect === "9x16" && safeAreaOn ? safeAreaRatios(payload.safeArea) : null;
+
+  /**
+   * 任务终态统一处理。failed / canceled 的 error_message 必须摆到界面上——
+   * 之前只 reload，用户看到的是「列表没变」，失败原因被静默吞掉。
+   */
+  const onJobSettled = useCallback((jobId: string, jobType: string, status: string, errorMessage: string): void => {
+    if (status === "failed") setError(t("clip.job.failed", { message: errorMessage || "—" }));
+    else if (status === "canceled") setError(t("clip.job.canceled", { id: jobId }));
+    reloadCandidates();
+    reloadExports();
+    if (jobType === "clip.focus") void reloadFocus();
+  }, [reloadCandidates, reloadExports, reloadFocus]);
+
+  /**
+   * app.info 只调一次。media_root 在载荷里是嵌在 storage 下的，主进程只要 app.info
+   * 返回就已经放行媒体根目录，所以这里「调用成功」即可拼 wb-media 地址画封面——
+   * 与 LibraryPage / SubtitleExportSection 同一口径，不去猜顶层键名。
+   */
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      try {
+        await callRawRpc("app.info", {});
+        if (!cancelled) setMediaReady(true);
+      } catch {
+        if (!cancelled) setMediaReady(false);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      try {
+        const raw = await callRawRpc("style.list", {});
+        const record = asRecord(raw);
+        // 后端真实形状是 { items, active_id, default_id }；styles 与顶层数组只作旧后端兜底。
+        const rows = Array.isArray(raw)
+          ? asRows(raw)
+          : asRows(record.items).length > 0 ? asRows(record.items) : asRows(record.styles);
+        if (cancelled) return;
+        setStyleOptions([
+          { value: STYLE_DEFAULT, label: t("clip.style.default") },
+          ...rows
+            .map((row) => ({
+              value: pickString(row, ["id"]),
+              label: pickString(row, ["name"]) || pickString(row, ["id"]),
+            }))
+            .filter((item) => Boolean(item.value)),
+        ]);
+      } catch {
+        if (!cancelled) setStyleOptions([{ value: STYLE_DEFAULT, label: t("clip.style.default") }]);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, []);
+
+  /**
+   * 挂载 / 切项目都要把已落盘的 focus.json 读回来：之前只有事件与保存后才会重拉，
+   * 已有轨迹在首次进入时一片空白。变量名故意不叫 projectId，避免撞上「空态早退」判据。
+   */
+  useEffect(() => {
+    const hasProject = Boolean(projectId);
+    if (!hasProject) { setFocusState(EMPTY_FOCUS); return; }
+    void reloadFocus();
+  }, [projectId, reloadFocus]);
+
+  useEffect(() => {
+    if (!projectId) return;
+    let cancelled = false;
+    setExportsLoading(true);
+    void callRawRpc("clip.exports", { project_id: projectId })
+      .then((raw) => { if (!cancelled) setExportRows(toClipExportRows(asRecord(raw).exports)); })
+      .catch(() => { if (!cancelled) setExportRows([]); })
+      .finally(() => { if (!cancelled) setExportsLoading(false); });
+    return () => { cancelled = true; };
+  }, [projectId, exportsTick]);
+
+  /* 挂载 / 切项目：接管这个项目里还在飞的切片任务。 */
+  useEffect(() => {
+    if (!projectId) return;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const raw = await callRawRpc("job.list", {});
+        const rows = Array.isArray(raw) ? asRows(raw) : asRows(asRecord(raw).jobs);
+        const active = rows
+          .map((row) => ({
+            id: pickString(row, ["id"]),
+            type: pickString(row, ["type"]),
+            status: pickString(row, ["status"]),
+            project: pickString(row, ["project_id"]),
+          }))
+          .filter((row) => (
+            Boolean(row.id)
+            && WATCHED_JOB_TYPES.indexOf(row.type) >= 0
+            && (row.status === "queued" || row.status === "running")
+            && (!row.project || row.project === projectId)
+          ));
+        if (!cancelled) setWatchedJobs(active.map((row) => ({ id: row.id, type: row.type })));
+      } catch {
+        // 列表拉不到就靠 job.finished 事件兜底，不弹错。
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [projectId]);
+
+  /* 轮询兜底：job.finished 丢包时也能收口。 */
+  useEffect(() => {
+    if (watchedJobs.length === 0) return;
+    let cancelled = false;
+    const timer = window.setInterval(() => {
+      void (async () => {
+        for (const job of watchedJobs) {
+          if (cancelled) return;
+          try {
+            const raw = asRecord(await callRawRpc("job.get", { id: job.id }));
+            const status = pickString(raw, ["status"]);
+            if (status !== "succeeded" && status !== "failed" && status !== "canceled") continue;
+            setWatchedJobs((prev) => prev.filter((item) => item.id !== job.id));
+            onJobSettled(job.id, job.type, status, pickString(raw, ["error_message"]));
+          } catch {
+            // 单次轮询失败不弹错：下一拍再试，job.finished 事件也会兜底。
+          }
+        }
+      })();
+    }, 1500);
+    return () => { cancelled = true; window.clearInterval(timer); };
+  }, [watchedJobs, onJobSettled]);
+
+  /* 事件驱动同步：clip.updated / job.finished 都直接刷新，不等用户手动点。 */
+  useEffect(() => {
+    const bridge = window.wbDesktop;
+    if (!bridge || typeof bridge.onEvent !== "function") return;
+    const off = bridge.onEvent((event) => {
+      if (event.name === "clip.updated") {
+        const updated = asRecord(event.payload);
+        const updatedProject = pickString(updated, ["project_id"]);
+        if (updatedProject && updatedProject !== projectIdRef.current) return;
+        reloadCandidates();
+        reloadExports();
+        void reloadFocus();
+        return;
+      }
+      if (event.name !== "job.finished") return;
+      const finished = asRecord(event.payload);
+      const jobRow = asRecord(finished.job);
+      const jobType = pickString(jobRow, ["type"]);
+      const jobProject = pickString(jobRow, ["project_id"]);
+      const jobId = pickString(finished, ["id"]) || pickString(jobRow, ["id"]);
+      if (jobProject && jobProject !== projectIdRef.current) return;
+      if (WATCHED_JOB_TYPES.indexOf(jobType) < 0) return;
+      setWatchedJobs((prev) => prev.filter((item) => item.id !== jobId));
+      onJobSettled(jobId, jobType, pickString(finished, ["status"]), pickString(finished, ["error_message"]));
+    });
+    return () => { off(); };
+  }, [reloadCandidates, reloadExports, reloadFocus, onJobSettled]);
 
   const selectCandidate = (candidate: Candidate): void => {
     setSelectedId(candidate.id);
     seekSeqRef.current += 1;
-    setSeekRequest({ ms: candidate.startMs, seq: seekSeqRef.current });
+    setSeekRequest({
+      ms: preroll ? Math.max(0, candidate.startMs - 3000) : candidate.startMs,
+      seq: seekSeqRef.current,
+    });
   };
 
   const toggleChecked = (candidateId: string): void => {
@@ -185,7 +406,9 @@ export function ClipPage(): ReactNode {
     void run(async () => {
       const raw = asRecord(await callRawRpc("clip.analyze", { project_id: projectId, kinds: ["highlight", "segment"], count: 8 }));
       const job = asRecord(asRecord(raw).job);
-      return t("clip.analyze.started", { id: pickString(job, ["id"]) });
+      const jobId = pickString(job, ["id"]);
+      watchJob(jobId, "clip.analyze");
+      return t("clip.analyze.started", { id: jobId });
     });
   };
 
@@ -213,10 +436,104 @@ export function ClipPage(): ReactNode {
         mode,
         subtitle_mode: subtitleMode,
         aspect,
+        vertical_mode: verticalMode,
+        crop_x: cropX,
+        style_id: styleId === STYLE_DEFAULT ? "" : styleId,
+        bgm,
+        bgm_volume: bgmVolume / 100,
+        bgm_duck: bgmDuck,
+        fade_ms: fadeMs,
       }));
       const job = asRecord(asRecord(raw).job);
-      return t("clip.export.started", { id: pickString(job, ["id"]) });
+      const jobId = pickString(job, ["id"]);
+      watchJob(jobId, "clip.export");
+      reloadExports();
+      return t("clip.export.started", { id: jobId });
     });
+  };
+
+  /** 批量导出：勾选清单就是提交清单；skip_exported 让后端自己跳同规格的旧成片。 */
+  const batchExport = (): void => {
+    if (checkedIds.length === 0) {
+      setError(t("clip.batch.empty"));
+      return;
+    }
+    void run(async () => {
+      const raw = asRecord(await callRawRpc("clip.export.batch", {
+        project_id: projectId,
+        candidate_ids: checkedIds,
+        mode,
+        subtitle_mode: subtitleMode,
+        aspect,
+        vertical_mode: verticalMode,
+        crop_x: cropX,
+        style_id: styleId === STYLE_DEFAULT ? "" : styleId,
+        skip_exported: skipExported,
+        bgm,
+        bgm_volume: bgmVolume / 100,
+        bgm_duck: bgmDuck,
+        fade_ms: fadeMs,
+      }));
+      const jobs = asRows(raw.jobs);
+      for (const job of jobs) {
+        watchJob(pickString(job, ["job_id"]), "clip.export");
+      }
+      const submitted = pickNumber(raw, ["submitted"]) ?? jobs.length;
+      const skipped = asRows(raw.skipped).length;
+      reloadExports();
+      const base = t("clip.batch.submitted", { count: submitted });
+      return skipped > 0 ? base + " " + t("clip.batch.skipped", { count: skipped }) : base;
+    });
+  };
+
+  /** 锁定 / 解锁：锁住之后时间与帧微调都停掉，避免误拖。 */
+  const toggleLock = (): void => {
+    if (!selected) return;
+    const wasLocked = isCandidateLocked(selected);
+    void run(async () => {
+      await callRawRpc("clip.update", { id: selected.id, status: wasLocked ? "draft" : "locked" });
+      return wasLocked ? t("clip.unlock.done") : t("clip.lock.done");
+    });
+  };
+
+  const confirmDelete = (): void => {
+    if (!selected) return;
+    const id = selected.id;
+    void run(async () => {
+      await callRawRpc("clip.delete", { id });
+      setDeleteOpen(false);
+      setCheckedIds((prev) => prev.filter((item) => item !== id));
+      setSelectedId("");
+      return t("clip.delete.done", { id });
+    });
+  };
+
+  /** 按帧微调：步长用后端给的 frame_ms（探不到就 40ms），切点由后端再对齐一次。 */
+  const nudge = (edge: "start" | "end", direction: number): void => {
+    if (!selected || isCandidateLocked(selected)) return;
+    const step = payload.frameMs * direction;
+    const nextStart = edge === "start" ? Math.max(0, startMs + step) : startMs;
+    const nextEnd = edge === "end" ? Math.max(0, endMs + step) : endMs;
+    if (edge === "start") setStartMs(nextStart);
+    else setEndMs(nextEnd);
+    void run(async () => {
+      await callRawRpc("clip.update", {
+        id: selected.id,
+        start_ms: nextStart,
+        end_ms: nextEnd,
+        align: "frame",
+      });
+      seekSeqRef.current += 1;
+      setSeekRequest({ ms: edge === "start" ? nextStart : nextEnd, seq: seekSeqRef.current });
+      return t("clip.update.done");
+    });
+  };
+
+  /** 定位起点：预卷只影响预览落点，绝不改候选的 start_ms。 */
+  const seekToStart = (): void => {
+    const base = Math.max(0, startMs);
+    seekSeqRef.current += 1;
+    setSeekRequest({ ms: preroll ? Math.max(0, base - 3000) : base, seq: seekSeqRef.current });
   };
 
   /**
@@ -299,10 +616,10 @@ export function ClipPage(): ReactNode {
         <span className="wb-page__spacer" />
         <Toolbar
           label={t("clip.toolbar.label")}
-          primary={{ id: "analyze", label: t("clip.analyze"), icon: Sparkles, onSelect: analyze, testId: "clip-analyze" }}
+          primary={{ id: "analyze", label: t("clip.analyze"), icon: Sparkles, onSelect: analyze, testId: "clip-analyze", disabled: analyzing }}
           secondary={[
             { id: "create", label: t("clip.create"), icon: Film, onSelect: create, testId: "clip-create" },
-            { id: "save", label: t("clip.update"), icon: Wand2, onSelect: saveTimes, disabled: !selected, testId: "clip-save" },
+            { id: "save", label: t("clip.update"), icon: Wand2, onSelect: saveTimes, disabled: !selected || locked, testId: "clip-save" },
             { id: "export", label: t("clip.export"), icon: Film, onSelect: exportClip, disabled: !selected, testId: "clip-export" },
             { id: "refresh", label: t("clip.refresh"), icon: RefreshCw, onSelect: state.reload, testId: "clip-refresh" },
           ]}
@@ -312,6 +629,11 @@ export function ClipPage(): ReactNode {
       {message ? <div className="wb-page__notice" data-testid="clip-message">{message}</div> : null}
       {error ? <ErrorLine message={error} /> : null}
       {state.error ? <ErrorLine message={state.error} /> : null}
+      {watchedJobs.length > 0 ? (
+        <div className="wb-page__notice" data-testid="clip-jobs">
+          {t("clip.job.running", { count: watchedJobs.length })}
+        </div>
+      ) : null}
 
       <div className="wb-clip-top">
         <PageSection title={t("workspace.panel.clip.player")} hint={t("clip.preview.hint")} testId="clip-preview-section">
@@ -321,6 +643,8 @@ export function ClipPage(): ReactNode {
             durationMs={durationMs}
             seekRequest={seekRequest}
             segmentRange={endMs > startMs ? { startMs, endMs, label: title || selected?.title || "" } : null}
+            onTimeUpdate={setCurrentMs}
+            safeArea={safeAreaProp}
             testId="clip-video"
           />
         </PageSection>
@@ -371,6 +695,24 @@ export function ClipPage(): ReactNode {
                 {t("nle.order.selection")}
               </button>
             </div>
+            <button
+              type="button"
+              className="wb-button wb-button--ghost wb-clip-select__button"
+              data-testid="clip-batch-export"
+              disabled={checkedIds.length === 0}
+              onClick={batchExport}
+            >
+              {t("clip.batch.export", { count: checkedIds.length })}
+            </button>
+            <label className="wb-clip-select__label">
+              <input
+                type="checkbox"
+                data-testid="clip-batch-skip"
+                checked={skipExported}
+                onChange={(event) => setSkipExported(event.target.checked)}
+              />
+              {t("clip.batch.skipExported")}
+            </label>
           </div>
           <ul className="wb-candidate-list" data-testid="clip-candidates">
             {candidates.map((candidate) => {
@@ -390,6 +732,29 @@ export function ClipPage(): ReactNode {
                     <span className="wb-candidate__title">{candidate.title}</span>
                     <span className="wb-candidate__meta wb-mono">{formatTime(candidate.startMs)} → {formatTime(candidate.endMs)}</span>
                     <span className="wb-candidate__score wb-mono">{candidate.score === null ? "—" : String(candidate.score)}</span>
+                    <span className="wb-clip-badges">
+                      <span className="wb-clip-badge" data-tone={candidateStatusTone(candidate.status)}>
+                        {t(candidateStatusKey(candidate.status))}
+                      </span>
+                      <span className="wb-clip-badge" data-tone="muted">{t(candidateKindKey(candidate.kind))}</span>
+                      <span className="wb-clip-badge" data-tone="muted">
+                        {t("clip.row.duration", { seconds: formatDurationSeconds(candidate.endMs - candidate.startMs) })}
+                      </span>
+                      {candidate.notes.origin === "rule" ? (
+                        <span className="wb-clip-badge" data-tone="warn">{t("clip.notes.originRule")}</span>
+                      ) : null}
+                      {candidate.notes.boundary ? (
+                        <span className="wb-clip-badge" data-tone="muted">{t("clip.notes.boundary")}</span>
+                      ) : null}
+                      {candidate.notes.editedMs > 0 && candidate.notes.rawStartMs !== null && candidate.notes.rawEndMs !== null ? (
+                        <span className="wb-clip-badge" data-tone="warn">
+                          {t("clip.notes.edited", {
+                            start: formatTime(candidate.notes.rawStartMs),
+                            end: formatTime(candidate.notes.rawEndMs),
+                          })}
+                        </span>
+                      ) : null}
+                    </span>
                   </button>
                 </li>
               );
@@ -405,13 +770,46 @@ export function ClipPage(): ReactNode {
                 <input className="wb-input" value={title} onChange={(event) => setTitle(event.target.value)} />
               </label>
               <div className="wb-clip-times">
-                <ScrubbyNumberInput label={t("clip.field.start")} value={startMs} defaultValue={0} min={0} max={Math.max(0, durationMs)} step={10} unit="ms" onChange={setStartMs} testId="clip-start" />
-                <ScrubbyNumberInput label={t("clip.field.end")} value={endMs} defaultValue={0} min={0} max={Math.max(0, durationMs)} step={10} unit="ms" onChange={setEndMs} testId="clip-end" />
+                <ScrubbyNumberInput label={t("clip.field.start")} value={startMs} defaultValue={0} min={0} max={Math.max(0, durationMs)} step={10} unit="ms" onChange={setStartMs} disabled={locked} testId="clip-start" />
+                <ScrubbyNumberInput label={t("clip.field.end")} value={endMs} defaultValue={0} min={0} max={Math.max(0, durationMs)} step={10} unit="ms" onChange={setEndMs} disabled={locked} testId="clip-end" />
               </div>
+              <p className="wb-clip-hint">{t("clip.frame.hint", { ms: payload.frameMs, fps: payload.fps })}</p>
+              <div className="wb-clip-frame-row">
+                <span className="wb-field__label">{t("clip.field.start")}</span>
+                <button type="button" className="wb-button wb-button--ghost" data-testid="clip-frame-start-prev" disabled={locked} onClick={() => nudge("start", -1)}>{t("clip.frame.prev")}</button>
+                <button type="button" className="wb-button wb-button--ghost" data-testid="clip-frame-start-next" disabled={locked} onClick={() => nudge("start", 1)}>{t("clip.frame.next")}</button>
+              </div>
+              <div className="wb-clip-frame-row">
+                <span className="wb-field__label">{t("clip.field.end")}</span>
+                <button type="button" className="wb-button wb-button--ghost" data-testid="clip-frame-end-prev" disabled={locked} onClick={() => nudge("end", -1)}>{t("clip.frame.prev")}</button>
+                <button type="button" className="wb-button wb-button--ghost" data-testid="clip-frame-end-next" disabled={locked} onClick={() => nudge("end", 1)}>{t("clip.frame.next")}</button>
+              </div>
+              <div className="wb-clip-actions">
+                <button type="button" className="wb-button wb-button--secondary" data-testid="clip-seek-start" onClick={seekToStart}>{t("clip.seek.start")}</button>
+                <label className="wb-clip-row">
+                  <input type="checkbox" data-testid="clip-preroll" checked={preroll} onChange={(event) => setPreroll(event.target.checked)} />
+                  <span>{t("clip.preroll")}</span>
+                </label>
+              </div>
+              {locked ? <p className="wb-clip-hint" data-testid="clip-locked-hint">{t("clip.locked.hint")}</p> : null}
               <div className="wb-clip-options">
                 <label className="wb-field wb-field--inline"><span className="wb-field__label">{t("clip.field.mode")}</span><Select value={mode} onValueChange={setMode} options={EXPORT_MODES.map((item) => ({ value: item.value, label: t(item.labelKey) }))} ariaLabel={t("clip.field.mode")} triggerTestId="clip-mode" /></label>
                 <label className="wb-field wb-field--inline"><span className="wb-field__label">{t("clip.field.aspect")}</span><Select value={aspect} onValueChange={setAspect} options={ASPECTS.map((item) => ({ value: item.value, label: t(item.labelKey) }))} ariaLabel={t("clip.field.aspect")} triggerTestId="clip-aspect" /></label>
                 <label className="wb-field wb-field--inline"><span className="wb-field__label">{t("clip.field.subtitle")}</span><Select value={subtitleMode} onValueChange={setSubtitleMode} options={SUBTITLE_MODES.map((item) => ({ value: item.value, label: t(item.labelKey) }))} ariaLabel={t("clip.field.subtitle")} triggerTestId="clip-subtitle" /></label>
+                {subtitleMode === "hard" ? (
+                  <label className="wb-field wb-field--inline">
+                    <span className="wb-field__label">{t("clip.style.label")}</span>
+                    <Select value={styleId} onValueChange={setStyleId} options={styleOptions} ariaLabel={t("clip.style.label")} triggerTestId="clip-style" />
+                  </label>
+                ) : null}
+              </div>
+              <div className="wb-clip-actions">
+                <button type="button" className="wb-button wb-button--secondary" data-testid="clip-lock" onClick={toggleLock}>
+                  {locked ? t("clip.unlock") : t("clip.lock")}
+                </button>
+                <button type="button" className="wb-button wb-button--danger" data-testid="clip-delete" onClick={() => setDeleteOpen(true)}>
+                  {t("clip.delete")}
+                </button>
               </div>
             </div>
           )}
@@ -426,6 +824,67 @@ export function ClipPage(): ReactNode {
       <PageSection title={t("clip.nle.title")} hint={t("clip.nle.hint")} testId="clip-nle-section">
         <NleDeliveryPanel projectId={projectId} candidateId={selected?.id ?? ""} candidateIds={deliverCandidateIds} orderMode={orderMode} />
       </PageSection>
+
+      {aspect === "9x16" ? (
+        <ClipVerticalSection
+          projectId={projectId}
+          verticalMode={verticalMode}
+          onVerticalModeChange={setVerticalMode}
+          cropX={cropX}
+          onCropXChange={setCropX}
+          safeAreaOn={safeAreaOn}
+          onSafeAreaChange={setSafeAreaOn}
+          currentMs={currentMs}
+          focusState={focusState}
+          analyzing={focusAnalyzing}
+          onJobSubmitted={(jobId) => watchJob(jobId, "clip.focus")}
+          onFocusChanged={() => { void reloadFocus(); }}
+          onMessage={setMessage}
+          onError={setError}
+        />
+      ) : null}
+
+      <ClipBgmControls
+        bgm={bgm}
+        onBgmChange={setBgm}
+        volume={bgmVolume}
+        onVolumeChange={setBgmVolume}
+        duck={bgmDuck}
+        onDuckChange={setBgmDuck}
+        fadeMs={fadeMs}
+        onFadeChange={setFadeMs}
+        onError={setError}
+      />
+
+      {selected ? (
+        <div className="wb-clip-advanced">
+          <ClipCoverSection
+            candidateId={selected.id}
+            coverPath={selected.copy.coverPath}
+            mediaReady={mediaReady}
+            onChanged={reloadCandidates}
+            onMessage={setMessage}
+            onError={setError}
+          />
+          <ClipCopySection
+            candidateId={selected.id}
+            copy={selected.copy}
+            onJobSubmitted={(jobId) => watchJob(jobId, "clip.copy")}
+            onChanged={reloadCandidates}
+            onMessage={setMessage}
+            onError={setError}
+          />
+        </div>
+      ) : null}
+
+      <ClipExportQueue rows={exportRows} loading={exportsLoading} onChanged={reloadExports} />
+
+      <DeleteClipDialog
+        open={deleteOpen}
+        onOpenChange={setDeleteOpen}
+        title={selected?.title ?? ""}
+        onConfirm={confirmDelete}
+      />
     </PageFrame>
     </DropZone>
   );

@@ -8,7 +8,7 @@
  * 样式表也在这里 import 一次：组件用到哪，CSS 就跟到哪，不依赖 main.tsx
  * 的全局清单去记它（少一处“忘了加一行”的可能）。
  */
-import "./sub-style.css";
+import "../../../styles/sub-style.css";
 
 export { StylesEditor, type StylesEditorProps } from "./StylesEditor";
 export { SubtitleStyleSection } from "./SubtitleStyleSection";

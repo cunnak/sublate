@@ -1491,6 +1491,52 @@ export interface WbRpcMethodMap {
     };
     result: JsonObject;
   };
+  "clip.focus": { params: { project_id?: string }; result: JsonObject };
+  "clip.focus.save": {
+    params: {
+      project_id?: string;
+      focus?: Array<{ t_ms: number; x: number; manual?: boolean }>;
+      clear?: boolean;
+    };
+    result: JsonObject;
+  };
+  "clip.focus.analyze": {
+    params: {
+      project_id?: string;
+      enhance?: boolean | null;
+      subject?: string;
+    };
+    result: { job: WbJobSnapshot };
+  };
+  "clip.focus.subject": {
+    params: { project_id?: string; subject?: string };
+    result: JsonObject;
+  };
+  "clip.copy": {
+    params: { candidate_id: string; regenerate?: boolean };
+    result: JsonObject;
+  };
+  "clip.copy.save": {
+    params: {
+      candidate_id: string;
+      title?: string;
+      description?: string;
+      tags?: string[];
+    };
+    result: JsonObject;
+  };
+  "clip.cover": {
+    params: { candidate_id: string; at_ms?: number };
+    result: JsonObject;
+  };
+  "clip.cover.frames": {
+    params: { candidate_id: string; count?: number };
+    result: JsonObject;
+  };
+  "clip.cover.upload": {
+    params: { candidate_id: string; path: string };
+    result: JsonObject;
+  };
 
   // ---- 合并导出
   "merge.sources": { params: { project_id?: string; query?: string }; result: JsonObject };

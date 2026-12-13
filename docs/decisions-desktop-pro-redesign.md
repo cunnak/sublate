@@ -721,3 +721,24 @@ export interface ExportQueueItem {
    - 移除 `PublishPage.tsx` 顶部读空字段的假 `tags/description/cover/parts` 块，改为展示真实后端状态概览（草稿状态、绑定视频 BV/av、来源总结版本与标题/正文码点字数上限）。
    - 严格守住既有静态与运行期防线：`SummaryPage.tsx` 零 `<textarea`、保留单 `<DropZone stage="summary">` 与 `LightSummary` 拖放辅助函数位置、保留 `CollectionSummary` 的 `String(event.name) !== "job.finished"` 锚点与 `SummaryMarkdown` 的 `data-testid="summary-content"`（零 `dangerouslySetInnerHTML`、零第三方 Markdown 库）、全仓零 `[...A-Za-z...]` 正则、零硬编码色、零原生 `<select>`、全量双语零裸中文。
    - `tests/wb/rpc_baseline.txt`、`video_workbench/**`、`bili_scribe/**`、`desktop/electron/**`、`desktop/index.html`、`desktop/e2e/m6/scan_preburial.py` 本批零改动；`summary.outline` 占位面板按既定蓝图留归批次 6 #20。
+
+---
+
+## D23｜Sublate Parity 批次 6 契约增量、后端 3 处收口与打包验收方案（1A + 2A + 3A，2026-12-13）
+
+> 触发：`desktop/shared/ipc-contract.ts` 要求 additive 增量须先留痕；上游决策真源见 `docs/decisions-sublate-parity.md`（#15 切片台基础补齐 + #16 切片台高级成片四件套 + #20 清零 3 个 `placeholder` 面板 + 3 处挂起后端修复与官方打包验收，已确认方案 `1A + 2A + 3A`）。
+
+1. **纯类型 RPC 增补（9 条既有后端 #16 `clip.*` RPC，零新增后端方法、`rpc_baseline.txt` 保持 150 条）**：
+   - 竖屏主体追踪（4 条）：`clip.focus`、`clip.focus.save`、`clip.focus.analyze`、`clip.focus.subject`。
+   - 短视频文案（2 条）：`clip.copy`、`clip.copy.save`。
+   - 短视频封面（3 条）：`clip.cover`、`clip.cover.frames`、`clip.cover.upload`。
+2. **3 处挂起后端修复收口（1A）**：
+   - `video_workbench/app/service.py:650-656` `SummaryRefineParams` 补 `model: str = ""`。
+   - `video_workbench/app/service.py:766-775` `CollectionOverviewParams` 补 `model: str = ""`。
+   - `video_workbench/app/service.py:2820` `_style_preview_frame` 将 `kind == "video"` 修正为 `kind == "source"`（与全库视频源资产口径一致，恢复字幕样式真实视频帧预览）。
+3. **NLE 剪映兼容防线（2A）与 #20 占位面板清零**：
+   - `NleDeliveryPanel.tsx` 维持 `place_in_app: false`（严守 `s1-nle-unit-checks.mjs:320` 与剪映 v5 兼容防线），补齐 `clip.deliver` 异步作业轮询（`job.get`/`job.finished`）、展示最终落盘 `result.path` / `result.notes` 与「打开目录」`fs.reveal`。
+   - `stages.ts` 3 个 `placeholder` 面板（`capture.sources`、`capture.queue`、`summary.outline`）全部接实，且 `WorkspaceDock.tsx` 按 `params.kind` 与 `props.api.id` 双重匹配兼容旧持久化布局；`STAGES` 严格保留 6 阶段与既有声明格式。
+4. **守卫红线与本地打包验收（3A）**：
+   - `desktop/electron/**`、`desktop/index.html`、`bili_scribe/**`、`tests/wb/rpc_baseline.txt`、`desktop/e2e/m6/scan_preburial.py` 零改动；严格保活 `s1-nle-unit-checks.mjs`、`post-m6-hotfix/unit-checks.mjs`、`post-m6-b3/unit-checks.mjs`、`check_css_classes.mjs`、`check_colors.py`、`scan_preburial.py`。
+   - 使用官方环境 `scripts/build_desktop_release.py`（重编 `desktop/sidecar/VideoWorkbenchSidecar.exe` + 同步 LGPL FFmpeg + 生成安装包）与 `scripts/accept_desktop_package.py --no-build` 跑通本地全量打包验收，仅本地存档，不 push、不建 tag/Release。

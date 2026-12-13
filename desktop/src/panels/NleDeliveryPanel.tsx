@@ -7,7 +7,7 @@
  * 单通道可选字段 tier / compat_status / compat_code / note_code / note_params /
  * capabilities —— 有就展示，没有就按旧后端口径回落。
  */
-import { useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { AlertTriangle, Check, Send } from "lucide-react";
 
 import type { NleChannelInfo } from "../../shared/ipc-contract";
@@ -72,6 +72,15 @@ export function channelLabelKey(key: string): I18nKey | undefined {
 
 function asString(value: unknown): string | undefined {
   return typeof value === "string" && value.trim() ? value : undefined;
+}
+
+function asRecordLoose(value: unknown): Record<string, unknown> {
+  return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
+}
+
+function readText(source: Record<string, unknown>, key: string): string {
+  const value = source[key];
+  return typeof value === "string" && value.trim() ? value : "";
 }
 
 function asNoteParams(value: unknown): NleChannelInfo["note_params"] | undefined {
@@ -189,6 +198,9 @@ export function NleDeliveryPanel({
   const [delivering, setDelivering] = useState<boolean>(false);
   const [selected, setSelected] = useState<string>("fcpxml");
   const [defaultChannel, setDefaultChannel] = useState<string>("fcpxml");
+  const [deliverJobId, setDeliverJobId] = useState<string>("");
+  const [deliverPath, setDeliverPath] = useState<string>("");
+  const [deliverNotes, setDeliverNotes] = useState<string[]>([]);
 
   useEffect(() => {
     let alive = true;
@@ -226,6 +238,65 @@ export function NleDeliveryPanel({
     };
   }, []);
 
+  /** 交付任务终态统一收口：成功给路径与说明，失败/取消必须把 error_message 摆出来。 */
+  const settleDeliver = useCallback((status: string, record: Record<string, unknown>): void => {
+    setDeliverJobId("");
+    setDelivering(false);
+    if (status === "failed") {
+      setError(t("nle.deliver.failed", { message: readText(record, "error_message") || "—" }));
+      return;
+    }
+    if (status === "canceled") {
+      setError(t("nle.deliver.canceled"));
+      return;
+    }
+    const result = asRecordLoose(record.result);
+    const notes = Array.isArray(result.notes) ? result.notes : Array.isArray(record.notes) ? record.notes : [];
+    setDeliverPath(readText(result, "path") || readText(record, "path"));
+    setDeliverNotes(notes.map((item) => String(item)));
+    setMessage(t("nle.deliver.done"));
+    onDelivered?.();
+  }, [onDelivered]);
+
+  /* 轮询兜底：job.finished 事件丢包时也能收口。 */
+  useEffect(() => {
+    if (!deliverJobId) return;
+    let alive = true;
+    const timer = window.setInterval(() => {
+      void callRawRpc("job.get", { id: deliverJobId })
+        .then((raw) => {
+          if (!alive) return;
+          const record = asRecordLoose(raw);
+          const status = readText(record, "status");
+          if (status !== "succeeded" && status !== "failed" && status !== "canceled") return;
+          settleDeliver(status, record);
+        })
+        .catch(() => {
+          // 单次轮询失败不弹错：下一拍再试，job.finished 事件也会兜底。
+        });
+    }, 1500);
+    return () => {
+      alive = false;
+      window.clearInterval(timer);
+    };
+  }, [deliverJobId, settleDeliver]);
+
+  /* 事件快路径：只认这个面板自己提交的那个 clip.deliver 任务。 */
+  useEffect(() => {
+    const bridge = window.wbDesktop;
+    if (!bridge || typeof bridge.onEvent !== "function") return;
+    const off = bridge.onEvent((event) => {
+      if (event.name !== "job.finished") return;
+      const payload = asRecordLoose(event.payload);
+      const job = asRecordLoose(payload.job);
+      if (readText(job, "type") !== "clip.deliver") return;
+      const finishedId = readText(payload, "id") || readText(job, "id");
+      if (!deliverJobId || finishedId !== deliverJobId) return;
+      settleDeliver(readText(payload, "status") || readText(job, "status"), payload);
+    });
+    return () => { off(); };
+  }, [deliverJobId, settleDeliver]);
+
   /** candidateIds 由 ClipPage 唯一持有；面板只派生，不维护第二份已选列表。 */
   const selectedCandidateIds = (candidateIds ?? []).filter(
     (id): id is string => typeof id === "string" && Boolean(id.trim()),
@@ -233,12 +304,14 @@ export function NleDeliveryPanel({
   const isMulti = selectedCandidateIds.length > 1;
 
   const deliver = (): void => {
-    if (!projectId) return;
+    if (!projectId || delivering) return;
     const ids = selectedCandidateIds.length ? selectedCandidateIds : candidateId ? [candidateId] : [];
     if (!ids.length) return;
     setDelivering(true);
     setError(null);
     setMessage("");
+    setDeliverPath("");
+    setDeliverNotes([]);
     const params: Record<string, unknown> = {
       project_id: projectId,
       channel: selected,
@@ -253,13 +326,26 @@ export function NleDeliveryPanel({
     }
     void callRawRpc("clip.deliver", params)
       .then((raw) => {
-        const record = (raw ?? {}) as Record<string, unknown>;
-        const notes = Array.isArray(record.notes) ? record.notes.map((item) => String(item)).join(t("common.listSep")) : "";
-        setMessage(notes || t("nle.deliver.done"));
-        onDelivered?.();
+        const record = asRecordLoose(raw);
+        const id = readText(asRecordLoose(record.job), "id") || readText(record, "job_id");
+        if (id) {
+          setDeliverJobId(id);
+          setMessage(t("nle.deliver.running"));
+          return;
+        }
+        settleDeliver("succeeded", record);
       })
-      .catch((caught: unknown) => setError(resolveUnknownError(caught)))
-      .finally(() => setDelivering(false));
+      .catch((caught: unknown) => {
+        setDelivering(false);
+        setError(resolveUnknownError(caught));
+      });
+  };
+
+  const revealDeliverPath = (): void => {
+    if (!deliverPath) return;
+    void callRawRpc("fs.reveal", { path: deliverPath }).catch((caught: unknown) => {
+      setError(resolveUnknownError(caught));
+    });
   };
 
   if (loading) {
@@ -377,6 +463,19 @@ export function NleDeliveryPanel({
             <Send size={14} /> {t("nle.deliver")}
           </button>
           {message ? <span className="wb-nle__note" data-testid="nle-message">{message}</span> : null}
+          {deliverPath ? (
+            <span className="wb-nle__note" data-testid="nle-deliver-path">{t("nle.deliver.path", { path: deliverPath })}</span>
+          ) : null}
+          {deliverNotes.length > 0 ? (
+            <span className="wb-nle__note" data-testid="nle-deliver-notes">
+              {t("nle.deliver.notes")}{t("common.colon")}{deliverNotes.join(t("common.listSep"))}
+            </span>
+          ) : null}
+          {deliverPath ? (
+            <button type="button" className="wb-button wb-button--ghost" data-testid="nle-reveal" onClick={revealDeliverPath}>
+              {t("nle.deliver.reveal")}
+            </button>
+          ) : null}
         </div>
       ) : (
         <p className="wb-nle__note">{t("nle.deliver.pickCandidate")}</p>

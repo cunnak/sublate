@@ -144,6 +144,19 @@
   overflow-wrap: anywhere;
 }
 
+/* 竖屏安全区参考线（#16）：只在切片台把 safeArea 传进来时渲染，颜色只走 Token。 */
+.wb-player__safe-area {
+  position: absolute;
+  left: 0;
+  right: 0;
+  border: 0 dashed var(--clean-feed-safe);
+  background-color: color-mix(in srgb, var(--clean-feed-safe) 18%, transparent);
+  pointer-events: none;
+}
+
+.wb-player__safe-area[data-edge="top"] { top: 0; border-bottom-width: 1px; }
+.wb-player__safe-area[data-edge="bottom"] { bottom: 0; border-top-width: 1px; }
+
 .wb-player__transport {
   display: flex;
   align-items: center;
