@@ -7655,7 +7655,7 @@ class WorkbenchService:
         self,
         project_id: str = "",
         kinds: list[str] | None = None,
-        count: int = 12,
+        count: int | None = None,
         refine: bool | None = None,
         require_summary: bool = False,
     ) -> dict[str, Any]:
@@ -7665,19 +7665,58 @@ class WorkbenchService:
         if not self.repo.transcript_get(project_id):
             raise WBError("CONFLICT", "这个项目还没有字幕，先转录再挑切片")
         wanted = [kind for kind in (kinds or list(clipper.RANGES)) if kind in clipper.RANGES]
+        # count 为空/未显式指定/历史传 0 时采用配置 candidate_count；正数显式传参仍然覆盖它。
+        if count is not None and int(count) > 0:
+            resolved_count = int(count)
+        else:
+            resolved_count = int(self.cfg.clip.candidate_count)
         job = self.jobs.submit(
             "clip.analyze",
             project_id,
             {
                 "project_id": project_id,
                 "kinds": wanted or list(clipper.RANGES),
-                "count": max(1, min(24, int(count or 12))),
+                "count": max(1, min(100, resolved_count)),
                 # False 表示"这次不要精析"；None 表示"按配置来"
                 "refine": refine,
                 "require_summary": bool(require_summary),
             },
         )
         return {"job": job}
+
+    def _clip_heat_buckets(
+        self, ctx: JobContext, project: dict[str, Any]
+    ) -> tuple[dict[int, int], list[str]]:
+        """加载 5 秒弹幕热度桶；缓存缺失且项目是 B 站时按需拉一次在线弹幕补缓存。
+
+        返回 (buckets, notes)。任何拉取异常都只记日志、绝不阻断选片——热度是加分项，
+        不是前置条件；失败原因除了进日志，也通过 notes 并入任务结果，供界面展示。
+        """
+        notes: list[str] = []
+        root = str(project.get("root_dir") or "")
+        buckets, _total = danmaku_core.load_heat_buckets(root)
+        if buckets:
+            return buckets, notes
+        try:
+            cid = int(project.get("cid") or 0)
+        except (TypeError, ValueError):
+            cid = 0
+        if not cid or not bool(getattr(self.cfg.collect.danmaku, "enabled", False)):
+            return buckets, notes
+        try:
+            client = self._gateway.client()
+            raw = client.get_bytes(danmaku_core.DANMAKU_XML_URL, {"oid": cid})
+            parsed = danmaku_core.parse_bytes(raw)
+            if not parsed:
+                return buckets, notes
+            payload = self._danmaku_payload(parsed, project)
+            self._store_danmaku_cache(ctx, root, payload)
+            buckets, _total = danmaku_core.load_heat_buckets(root)
+        except Exception as exc:  # noqa: BLE001 - 弹幕只是加分项，抓不到就继续
+            msg = f"弹幕热度拉取失败，已仅用字幕继续：{exc}"
+            ctx.log(msg)
+            notes.append(msg)
+        return buckets, notes
 
     def _analyze_job(self, ctx: JobContext, payload: dict[str, Any]) -> dict[str, Any]:
         project_id = str(payload.get("project_id") or "")
@@ -7695,6 +7734,22 @@ class WorkbenchService:
         if summary_context:
             ctx.log("已加载最新内容总结大纲作为切片挑选依据")
         duration_ms = self._clip_duration(project_id)
+        # 把 ClipConfig 的时长/吸附配置真正接进生成链路（此前是空转的默认值）。
+        ranges_limits = {
+            "highlight": (
+                int(self.cfg.clip.highlight_min_seconds) * 1000,
+                int(self.cfg.clip.highlight_max_seconds) * 1000,
+            ),
+            "segment": (
+                int(self.cfg.clip.segment_min_seconds) * 1000,
+                int(self.cfg.clip.segment_max_seconds) * 1000,
+            ),
+        }
+        tolerance_ms = int(self.cfg.clip.snap_tolerance_ms)
+        # 弹幕热度真源：优先用 danmaku.json 的 5 秒桶；老缓存/缺缓存时按需补一次。
+        heat_map, heat_notes = self._clip_heat_buckets(ctx, project)
+        if heat_map:
+            ctx.log(f"载入弹幕热度桶 {len(heat_map)} 个（用于候选热度加成）")
         client, model = self._clip_client()
         ctx.log("开始挑候选")
         out = clipper.generate(
@@ -7706,6 +7761,9 @@ class WorkbenchService:
             model=model,
             summary_context=summary_context,
             on_progress=ctx.log,
+            tolerance_ms=tolerance_ms,
+            ranges_limits=ranges_limits,
+            precomputed_heat=heat_map,
         )
         if ctx.should_cancel():
             ctx.check_cancel()
@@ -7748,7 +7806,8 @@ class WorkbenchService:
             audio_used = packed["audio"]
             extra.extend(packed["notes"])
             ctx.log(f"画面精析：改了 {refined} 条（失败 {packed['failed']} 条）")
-        notes = extra + list(out["notes"])
+        # 热度拉取失败说明排在最前，避免被候选阶段的大量吸附说明挤出 [:12] 截断。
+        notes = heat_notes + extra + list(out["notes"])
 
         # 旧的 AI 候选让位，`locked` 与手动的保留（P3-04：改过的不能被重跑冲掉）
         cleared = self.repo.candidate_clear(project_id)

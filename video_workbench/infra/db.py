@@ -22,7 +22,7 @@ from pathlib import Path
 
 from video_workbench.app.errors import WBError
 
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 
 # 一个连接要在三类线程间共享：WebView 的 RPC 回调线程、后台任务线程、
 # 事件推送线程。sqlite3 的连接对象本身不是线程安全的，所以**所有 SQL 都过这把锁**。
@@ -359,6 +359,18 @@ _V8_COLUMNS = {
     "wb_project": {"platform": "TEXT", "external_id": "TEXT", "source_url": "TEXT"},
 }
 
+# v9：切片台「观点章节 + 多段去水」。
+# parent_id 让 highlight 挂靠所属 segment（顶级 segment 或独立 highlight 为 NULL）；
+# ranges_json 存多段有效保留区间 [{"start_ms","end_ms","label","reason"}]，单段候选为空时
+# 由 repo._candidate_row 回退成 [{"start_ms": start_ms, "end_ms": end_ms}]。
+# 两列都是"可空 + 运行期归一化"：老库补列后既有行读出来天然就是单段。
+_V9_COLUMNS = {
+    "wb_candidate": {
+        "parent_id": "TEXT",
+        "ranges_json": "TEXT",
+    },
+}
+
 # 所有补列桶，**按版本顺序**排。加版本时必须往这里补一个桶（哪怕空 dict）——
 # 下面的检查是"忘了写迁移"的牙：schema_version 涨了但没登记桶，import 直接失败。
 _ALL_COLUMN_BUCKETS = (
@@ -369,6 +381,7 @@ _ALL_COLUMN_BUCKETS = (
     _V6_COLUMNS,
     _V7_COLUMNS,
     _V8_COLUMNS,
+    _V9_COLUMNS,
 )
 
 
@@ -475,6 +488,12 @@ def migrate(conn: sqlite3.Connection, db_path: str | Path | None = None) -> dict
     # 整个迁移连备份都白做。
     conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_wb_project_external ON wb_project(platform, external_id)"
+    )
+    # v9 索引必须**再等补列之后**建：v8 老库的 wb_candidate 还没有 parent_id，
+    # 把这条写进 _DDL 会在 executescript 阶段直接报 "no such column: parent_id"，
+    # 整个迁移连备份都白做。
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_wb_candidate_parent ON wb_candidate(project_id, parent_id)"
     )
 
     stamp = now_iso()

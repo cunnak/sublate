@@ -17,6 +17,7 @@ import uuid
 from typing import Any, Iterable, Sequence
 
 from video_workbench.app.errors import WBError
+from video_workbench.core.clip_ranges import effective_duration_ms, normalize_ranges
 from video_workbench.infra.db import DB_LOCK, now_iso
 
 
@@ -46,10 +47,35 @@ def _loads(value: Any) -> Any:
         return value
 
 
+def _ranges_coords(ranges: Sequence[Any]) -> list[tuple[int, int]]:
+    return [(int(row["start_ms"]), int(row["end_ms"])) for row in ranges]
+
+
 def _candidate_row(row: dict[str, Any]) -> dict[str, Any]:
     row["tags"] = _loads(row.pop("tags_json", None)) or []
     row["notes"] = _loads(row.pop("notes_json", None)) or {}
     row["copy"] = _loads(row.pop("copy_json", None)) or {}
+
+    # v9：多段有效区间。ranges_json 空/坏/非列表/无有效段时一律回退到单段
+    # [start_ms, end_ms]，保证老库既有行与只写单段的外部调用读出来形状一致。
+    row["parent_id"] = row.get("parent_id") or None
+    raw_ranges = _loads(row.pop("ranges_json", None))
+    fallback = [{"start_ms": _as_int(row.get("start_ms")), "end_ms": _as_int(row.get("end_ms"))}]
+    ranges = normalize_ranges(raw_ranges) if isinstance(raw_ranges, list) else []
+    row["ranges"] = ranges or fallback
+    row["effective_ms"] = effective_duration_ms(row["ranges"])
+    row["is_multi_range"] = len(row["ranges"]) > 1
+
+    notes = row.get("notes") or {}
+    compacted = False
+    if isinstance(notes, dict):
+        original_ranges = notes.get("original_ranges")
+        if isinstance(original_ranges, list) and original_ranges:
+            origin_norm = normalize_ranges(original_ranges)
+            compacted = bool(origin_norm) and _ranges_coords(origin_norm) != _ranges_coords(
+                row["ranges"]
+            )
+    row["compacted"] = compacted
     return row
 
 
@@ -1492,12 +1518,23 @@ class Repo:
         status: str = "draft",
         notes: Any = None,
         copy: Any = None,
+        parent_id: str | None = None,
+        ranges: Sequence[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         candidate_id = new_id("cand")
+        ranges_json = None
+        # 传入有效 ranges 时：先规整，再用外包络回写 start_ms/end_ms，并落 ranges_json。
+        if ranges is not None:
+            norm = normalize_ranges(ranges)
+            if norm:
+                start_ms = norm[0]["start_ms"]
+                end_ms = norm[-1]["end_ms"]
+                ranges_json = _dumps(norm)
         self._exec(
             "INSERT INTO wb_candidate (id, project_id, kind, start_ms, end_ms, score, title,"
-            " reason, quote, tags_json, source, status, notes_json, copy_json, created_at)"
-            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            " reason, quote, tags_json, source, status, notes_json, copy_json, parent_id,"
+            " ranges_json, created_at)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (
                 candidate_id,
                 project_id,
@@ -1513,6 +1550,8 @@ class Repo:
                 status,
                 _dumps(notes),
                 _dumps(copy) if copy else None,
+                parent_id,
+                ranges_json,
                 now_iso(),
             ),
         )
@@ -1553,12 +1592,37 @@ class Repo:
             "notes",
             "tags",
             "copy",
+            "ranges",
+            "parent_id",
         }
         target = {key: value for key, value in fields.items() if key in allowed}
         if not target:
             return self.candidate_get(candidate_id) or {}
         sets: list[str] = []
         params: list[Any] = []
+        current = self.candidate_get(candidate_id) or {}
+
+        if "ranges" in target:
+            norm = normalize_ranges(target.pop("ranges") or [])
+            if not norm:
+                raise WBError(
+                    "VALIDATION",
+                    "ranges 不能为空：每段必须 end_ms > start_ms 且按时间升序",
+                )
+            # 多段是权威坐标：显式给 ranges 时不再接受单独的 start/end 覆盖外包络
+            target.pop("start_ms", None)
+            target.pop("end_ms", None)
+            sets.append("ranges_json=?")
+            params.append(_dumps(norm))
+            sets.append("start_ms=?")
+            params.append(norm[0]["start_ms"])
+            sets.append("end_ms=?")
+            params.append(norm[-1]["end_ms"])
+
+        if "parent_id" in target:
+            sets.append("parent_id=?")
+            params.append(target.pop("parent_id"))
+
         for key, value in target.items():
             if key == "notes":
                 sets.append("notes_json=?")
@@ -1567,12 +1631,28 @@ class Repo:
                 sets.append("tags_json=?")
                 params.append(_dumps(list(value or [])) or "[]")
             elif key == "copy":
-                # 列名是 copy_json；直接拼 key 会变成 `copy=?`，SQL 报 no such column
+                # 列名是 copy_json；直接拼 key 会变成 copy=?，SQL 报 no such column
                 sets.append("copy_json=?")
                 params.append(_dumps(dict(value or {})) or "{}")
             else:
                 sets.append(f"{key}=?")
                 params.append(value)
+
+        # 一致性：只改 start_ms/end_ms 而未显式给 ranges 时，若原候选是单段，
+        # 必须把 ranges_json 一起刷新；否则 _candidate_row 会读出过期的旧区间。
+        if "ranges" not in fields and ("start_ms" in target or "end_ms" in target):
+            cur_ranges = current.get("ranges") or []
+            if len(cur_ranges) <= 1:
+                new_start = target.get("start_ms", current.get("start_ms"))
+                new_end = target.get("end_ms", current.get("end_ms"))
+                if new_start is not None and new_end is not None and int(new_end) > int(new_start):
+                    norm_single = normalize_ranges(
+                        [{"start_ms": int(new_start), "end_ms": int(new_end)}]
+                    )
+                    if norm_single:
+                        sets.append("ranges_json=?")
+                        params.append(_dumps(norm_single))
+
         params.append(candidate_id)
         self._exec(f"UPDATE wb_candidate SET {', '.join(sets)} WHERE id=?", params)
         return self.candidate_get(candidate_id) or {}
@@ -1581,16 +1661,54 @@ class Repo:
         cursor = self._exec("DELETE FROM wb_candidate WHERE id=?", (candidate_id,))
         return cursor.rowcount > 0
 
-    def candidate_clear(self, project_id: str, *, keep_locked: bool = True) -> int:
-        """重新分析前清掉旧的 AI 候选。
+    def candidate_clear(
+        self,
+        project_id: str,
+        *,
+        keep_locked: bool = True,
+        kinds: Sequence[str] | None = None,
+        parent_id: str | None = None,
+        exclude_origins: Sequence[str] | None = None,
+    ) -> int:
+        """重新分析前清掉旧的 AI 候选，可按作用域精确过滤。
 
         `status='locked'` 与 `source='manual'` 的保留——用户花时间改过的东西
         不能因为"再分析一次"就消失（P3-04 的验收就是这么要求的）。
+
+        作用域参数：
+        - `kinds`：只清这些 kind（单章重挑高光用 `["highlight"]`）；
+        - `parent_id`：只清挂在该章节下的候选；
+        - `exclude_origins`：比对 `notes.origin`，origin 命中的候选不删
+          （全片重分章时保留 `topic_compile` 之类的增量产物）。
         """
-        sql = "DELETE FROM wb_candidate WHERE project_id=? AND source='ai'"
+        where = "project_id=? AND source='ai'"
+        params: list[Any] = [project_id]
         if keep_locked:
-            sql += " AND status!='locked'"
-        cursor = self._exec(sql, (project_id,))
+            where += " AND status!='locked'"
+        if kinds:
+            marks = ",".join("?" for _ in kinds)
+            where += f" AND kind IN ({marks})"
+            params.extend(str(kind) for kind in kinds)
+        if parent_id is not None:
+            where += " AND parent_id=?"
+            params.append(parent_id)
+
+        if exclude_origins:
+            excluded = {str(origin) for origin in exclude_origins}
+            rows = self._all(f"SELECT id, notes_json FROM wb_candidate WHERE {where}", params)
+            ids: list[str] = []
+            for row in rows:
+                notes = _loads(row.get("notes_json")) or {}
+                origin = str(notes.get("origin") or "") if isinstance(notes, dict) else ""
+                if origin not in excluded:
+                    ids.append(str(row["id"]))
+            if not ids:
+                return 0
+            marks = ",".join("?" for _ in ids)
+            cursor = self._exec(f"DELETE FROM wb_candidate WHERE id IN ({marks})", ids)
+            return cursor.rowcount
+
+        cursor = self._exec(f"DELETE FROM wb_candidate WHERE {where}", params)
         return cursor.rowcount
 
     # ------------------------------------------------------------- 合并

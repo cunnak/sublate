@@ -45,6 +45,8 @@ DANMAKU_XML_URL = "https://api.bilibili.com/x/v1/dm/list.so"
 CACHE_FILENAME = "danmaku.json"
 #: 单次附给总结的弹幕硬上限：提示词里这是佐料，400 条已经足够覆盖情绪与节奏。
 MAX_ITEMS_CAP = 400
+#: 弹幕热度直方图的桶宽（毫秒）：5 秒一桶，既能定位"哪一段热闹"，体积又只有几 KB。
+BUCKET_MS = 5_000
 
 _DANMAKU_XML_PATTERN = re.compile(r'<d p="([^"]*)"[^>]*>(.*?)</d>', re.DOTALL)
 _TAG_PATTERN = re.compile(r"<[^>]+>")
@@ -153,6 +155,7 @@ def build_payload(
             break
         items.append(f"[{_stamp(seconds)}] {text}")
         sampled_used += 1
+    buckets_5s = build_heat_buckets(parsed, bucket_ms=BUCKET_MS)
     return {
         "cid": _as_int(cid, 0),
         "bvid": str(bvid or ""),
@@ -161,7 +164,32 @@ def build_payload(
         "hot": hot_used,
         "sampled": sampled_used,
         "items": items,
+        "buckets_5s": buckets_5s,
+        "has_timeline": bool(buckets_5s),
     }
+
+
+def build_heat_buckets(
+    parsed: Sequence[tuple[float, str]], *, bucket_ms: int = BUCKET_MS
+) -> dict[str, int]:
+    """弹幕 → 5 秒时间桶直方图（键为桶起点毫秒字符串，值为该桶全量条数）。
+
+    与 clipper.heat_buckets 的区别：这里直接吃解析后的 (秒, 正文) 列表，键用字符串
+    （落 JSON 后仍是 "0" / "5000" 这种稳定形状），供总结台与切片台共用同一份热度真源。
+    """
+    span = max(1_000, int(bucket_ms or BUCKET_MS))
+    buckets: dict[str, int] = {}
+    for seconds, _text in parsed or []:
+        try:
+            ms = int(float(seconds) * 1000)
+        except (TypeError, ValueError):
+            continue
+        if ms < 0:
+            continue
+        slot = (ms // span) * span
+        key = str(slot)
+        buckets[key] = buckets.get(key, 0) + 1
+    return buckets
 
 
 def cache_path(project_root: str | os.PathLike[str]) -> Path:
@@ -241,6 +269,81 @@ def read_local_xml(project_root: str | os.PathLike[str]) -> list[tuple[float, st
         return parse_bytes(path.read_bytes())
     except OSError:
         return []
+
+
+def _read_cache_raw(project_root: str | os.PathLike[str]) -> dict[str, Any] | None:
+    """读原始缓存 dict（不像 read_cache 那样要求 items 非空）。
+
+    热度桶可能存在于一份只有 total/buckets 的缓存里；这里只关心文件在不在、
+    是不是合法 dict，把"items 是否为空"的判断留给 read_cache。
+    """
+    if not str(project_root or "").strip():
+        return None
+    path = cache_path(project_root)
+    if not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _buckets_from_cache(data: dict[str, Any]) -> dict[int, int] | None:
+    """把缓存里的 buckets_5s 转成 {int: int}；键缺失/非映射返回 None（区别于空桶 {}）。"""
+    raw = data.get("buckets_5s")
+    if not isinstance(raw, dict):
+        return None
+    buckets: dict[int, int] = {}
+    for key, value in raw.items():
+        count = _as_int(value, 0)
+        if count <= 0:
+            continue
+        buckets[_as_int(key, 0)] = count
+    return buckets
+
+
+def load_heat_buckets(
+    project_root: str | os.PathLike[str], *, bucket_ms: int = BUCKET_MS
+) -> tuple[dict[int, int], int]:
+    """加载 5 秒弹幕热度桶。返回 (buckets, total)。
+
+    优先读 danmaku.json 的 buckets_5s；老缓存缺这个键时静默回退读项目目录下本地 .xml
+    现算并补写回 danmaku.json（保留既有字段）；两者都没有则返回 ({}, 0)。任何写盘异常
+    都不外抛——热度是加分项，拿不到不该阻断选片。
+    """
+    root = str(project_root or "").strip()
+    if not root:
+        return {}, 0
+
+    data = _read_cache_raw(root)
+    total = _as_int(data.get("total"), 0) if data is not None else 0
+    if data is not None:
+        cached = _buckets_from_cache(data)
+        # 非空桶直接用；空桶且 has_timeline 非真时也要落到本地 .xml 重算，别直接返回空。
+        if cached is not None and (cached or bool(data.get("has_timeline"))):
+            return cached, total
+
+    parsed = read_local_xml(root)
+    if not parsed:
+        return {}, total
+    buckets_5s = build_heat_buckets(parsed, bucket_ms=bucket_ms)
+    if data is not None:
+        # 老缓存：保留既有字段，只补 buckets_5s / has_timeline。
+        data["buckets_5s"] = buckets_5s
+        data["has_timeline"] = bool(buckets_5s)
+        backfilled = data
+        total = _as_int(data.get("total"), len(parsed))
+    else:
+        backfilled = build_payload(parsed)
+        backfilled["buckets_5s"] = buckets_5s
+        backfilled["has_timeline"] = bool(buckets_5s)
+        total = len(parsed)
+    try:
+        write_cache(root, backfilled)
+    except OSError:
+        pass
+    return {int(key): int(count) for key, count in buckets_5s.items()}, total
 
 
 def summarize_counts(items: Iterable[str]) -> int:

@@ -87,9 +87,26 @@ def lines_text(segments: Sequence[dict[str, Any]], *, limit: int = 600) -> str:
     return "\n".join(out)
 
 
-def describe_kinds(kinds: Sequence[str]) -> str:
-    names = [KIND_NAMES[k] for k in kinds if k in KIND_NAMES]
-    return "、".join(names) if names else "高光短切片"
+def describe_kinds(
+    kinds: Sequence[str], *, ranges_limits: dict[str, tuple[int, int]] | None = None
+) -> str:
+    """把类型名拼成人话；传了 ranges_limits 时把用户自定义的秒数区间一并带上。
+
+    这样 LLM 提示词能真实感知 ClipConfig 里配的时长范围（例如「高光短切片（20–45秒）」），
+    而不是永远按内置默认值想象。未传 ranges_limits 时保持既有纯名字格式，向后兼容。
+    """
+    parts: list[str] = []
+    for kind in kinds:
+        name = KIND_NAMES.get(kind)
+        if not name:
+            continue
+        low_high = (ranges_limits or {}).get(kind)
+        if low_high is not None:
+            low, high = low_high
+            parts.append(f"{name}（{int(low) // 1000}–{int(high) // 1000}秒）")
+        else:
+            parts.append(name)
+    return "、".join(parts) if parts else "高光短切片"
 
 
 # ---------------------------------------------------------------------- 热度
@@ -146,15 +163,21 @@ def heat_ratio(
 
 
 def danmaku_note(danmaku: Sequence[Any], buckets: dict[int, int], *, limit: int = 12) -> str:
-    """给模型看的弹幕摘要。**只说有什么，不说"这里好看"。**"""
+    """给模型看的弹幕摘要。**只说有什么，不说"这里好看"。**
+
+    即便调用方只拿到热度桶、没有弹幕正文（danmaku 空但 buckets 非空），也要把热度峰值
+    时间点报出来——这几句是"热点在哪"的唯一线索，误报"没有弹幕"会白白浪费它。
+    """
     rows = list(danmaku or [])
-    if not rows:
-        return "（没有弹幕）"
     if not buckets:
+        if not rows:
+            return "（没有弹幕）"
         return f"（有 {len(rows)} 条弹幕但没有时间轴，无法定位热度；不要据此加分）"
     top = sorted(buckets.items(), key=lambda kv: (-kv[1], kv[0]))[:limit]
     spots = "、".join(f"{stamp(slot)} 附近 {count} 条" for slot, count in top)
-    return f"共 {len(rows)} 条弹幕，最集中的位置：{spots}"
+    if rows:
+        return f"共 {len(rows)} 条弹幕，最集中的位置：{spots}"
+    return f"弹幕热度最集中的位置：{spots}"
 
 
 # ---------------------------------------------------------------------- 解析
@@ -214,6 +237,7 @@ def normalize(
     kinds: Sequence[str] = ("highlight", "segment"),
     count: int = DEFAULT_COUNT,
     heat: dict[int, int] | None = None,
+    ranges_limits: dict[str, tuple[int, int]] | None = None,
 ) -> dict[str, Any]:
     """把模型给的原始候选收拾成能存库的形状。
 
@@ -223,6 +247,7 @@ def normalize(
     返回 ``{"candidates": [...], "dropped": [{"reason": ..., "item": ...}], "notes": [...]}``。
     """
     wanted = [k for k in kinds if k in RANGES] or list(RANGES)
+    limits = ranges_limits or RANGES
     total = max(0, int(duration_ms or 0))
     notes: list[str] = []
     dropped: list[dict[str, Any]] = []
@@ -247,7 +272,7 @@ def normalize(
             dropped.append({"reason": "结束不晚于开始", "item": item})
             continue
 
-        low, high = RANGES[kind]
+        low, high = limits.get(kind, RANGES[kind])
         span = end - start
         trimmed = False
         if span < low:
@@ -331,11 +356,12 @@ def rule_candidates(
     count: int = DEFAULT_COUNT,
     heat: dict[int, int] | None = None,
     window_ms: int = RULE_WINDOW_MS,
+    ranges_limits: dict[str, tuple[int, int]] | None = None,
 ) -> list[dict[str, Any]]:
     """模型不可用时的规则候选。
 
     高光：按弹幕峰值切 ``window_ms`` 窗口；没有弹幕就沿时间轴均匀取。
-    长段：从第一个句子开始，每 4 分钟切一章（章节本来就不该由"热度"决定）。
+    长段：按章节长度区间（默认 4 分钟）切章（章节本来就不该由"热度"决定）。
 
     这里明确**不评价内容好不好**，所以标题写死成"第 N 段"——假装有标题
     会让用户以为这套兜底也理解了内容。
@@ -344,21 +370,24 @@ def rule_candidates(
     total = max(int(duration_ms or 0), int(rows[-1].get("end_ms") or 0) if rows else 0)
     out: list[dict[str, Any]] = []
     wanted = [k for k in kinds if k in RANGES] or ["highlight"]
+    limits = ranges_limits or RANGES
 
     if "highlight" in wanted and total > 0:
+        h_low, h_high = limits.get("highlight", RANGES["highlight"])
+        win = max(h_low, min(h_high, window_ms))
         starts: list[int] = []
         if heat:
             peak = max(heat.values()) or 1
             hot = [slot for slot, n in heat.items() if n >= max(2, peak * 0.6)]
             starts = sorted(hot)
         if not starts:
-            step = max(window_ms, total // max(1, count))
-            starts = list(range(0, max(1, total - window_ms + 1), step))[:count]
+            step = max(win, total // max(1, count))
+            starts = list(range(0, max(1, total - win + 1), step))[:count]
         for index, raw in enumerate(starts[:count], start=1):
-            end = min(total, raw + window_ms)
-            if end - raw < RANGES["highlight"][0]:
-                raw = max(0, end - window_ms)
-                end = min(total, raw + window_ms)
+            end = min(total, raw + win)
+            if end - raw < h_low:
+                raw = max(0, end - win)
+                end = min(total, raw + win)
             if end <= raw:
                 continue
             out.append(
@@ -378,7 +407,10 @@ def rule_candidates(
             )
 
     if "segment" in wanted and total > 0:
-        chapter = 240_000
+        s_low, s_high = limits.get("segment", RANGES["segment"])
+        chapter = max(s_low, min(s_high, 240_000))
+        if chapter <= 0:
+            chapter = s_high or 240_000
         pieces = max(1, min(PER_KIND_MAX, (total + chapter - 1) // chapter))
         size = total // pieces
         for index in range(pieces):
@@ -409,11 +441,18 @@ def _refine_packed(
     *,
     snap: bool,
     tolerance_ms: int,
+    ranges_limits: dict[str, tuple[int, int]] | None = None,
 ) -> dict[str, Any]:
     """normalize 之后再走一遍吸附/去重，并把两份 notes 合成一份（去重保序）。"""
     if not snap:
         return packed
-    out = refine(packed["candidates"], rows, duration_ms=total, tolerance_ms=tolerance_ms)
+    out = refine(
+        packed["candidates"],
+        rows,
+        duration_ms=total,
+        tolerance_ms=tolerance_ms,
+        ranges_limits=ranges_limits,
+    )
     notes = list(dict.fromkeys(list(packed["notes"]) + list(out["notes"])))
     return {
         "candidates": out["candidates"],
@@ -474,6 +513,8 @@ def generate(
     retries: int = 1,
     snap: bool = True,
     tolerance_ms: int = SNAP_TOLERANCE_MS,
+    ranges_limits: dict[str, tuple[int, int]] | None = None,
+    precomputed_heat: dict[int, int] | None = None,
 ) -> dict[str, Any]:
     """跑一次候选生成：LLM 优先，失败退回规则。
 
@@ -485,7 +526,12 @@ def generate(
         raise WBError("CONFLICT", "这个项目还没有字幕，先转录再挑切片")
     total = int(duration_ms or 0) or max(int(seg.get("end_ms") or 0) for seg in rows)
     wanted = [k for k in kinds if k in RANGES] or list(RANGES)
-    buckets = heat_buckets(danmaku or [])
+    # 调用方可以传现成的热度桶（来自 danmaku.load_heat_buckets 的全量分布），
+    # 优先级高于从 danmaku 正文现算——后者只有正文、没有时间轴时算不出任何热度。
+    if precomputed_heat is not None:
+        buckets = dict(precomputed_heat)
+    else:
+        buckets = heat_buckets(danmaku or [])
     notes: list[str] = []
     if danmaku and not buckets:
         notes.append("弹幕没有时间轴，热度没有计入")
@@ -493,7 +539,7 @@ def generate(
     template = prompt_template if prompt_template is not None else load_prompt()
     prompt = (
         template.replace("$duration", f"{total // 1000} 秒（{stamp(total)}）")
-        .replace("$kinds", describe_kinds(wanted))
+        .replace("$kinds", describe_kinds(wanted, ranges_limits=ranges_limits))
         .replace("$count", str(max(1, int(count))))
         .replace("$lines", lines_text(rows))
         .replace("$danmaku", danmaku_note(danmaku or [], buckets))
@@ -536,11 +582,19 @@ def generate(
             notes.append(exc.message)
             continue
         packed = _refine_packed(
-            normalize(raw, duration_ms=total, kinds=wanted, count=count, heat=buckets),
+            normalize(
+                raw,
+                duration_ms=total,
+                kinds=wanted,
+                count=count,
+                heat=buckets,
+                ranges_limits=ranges_limits,
+            ),
             rows,
             total,
             snap=snap,
             tolerance_ms=tolerance_ms,
+            ranges_limits=ranges_limits,
         )
         if not packed["candidates"]:
             last_error = WBError("LLM_BAD_RESPONSE", "模型给的候选都被校验掉了")
@@ -559,17 +613,32 @@ def generate(
             "heat_buckets": len(buckets),
         }
 
-    fallback = rule_candidates(rows, duration_ms=total, kinds=wanted, count=count, heat=buckets)
+    fallback = rule_candidates(
+        rows,
+        duration_ms=total,
+        kinds=wanted,
+        count=count,
+        heat=buckets,
+        ranges_limits=ranges_limits,
+    )
     if not fallback:
         detail = last_error.message if isinstance(last_error, WBError) else str(last_error or "")
         raise WBError("LLM_BAD_RESPONSE", "模型没给出可用候选，规则兜底也切不出来", detail)
     notes.append("已改用规则候选：位置可用，但标题和分数没有内容含义")
     packed = _refine_packed(
-        normalize(fallback, duration_ms=total, kinds=wanted, count=count, heat=buckets),
+        normalize(
+            fallback,
+            duration_ms=total,
+            kinds=wanted,
+            count=count,
+            heat=buckets,
+            ranges_limits=ranges_limits,
+        ),
         rows,
         total,
         snap=snap,
         tolerance_ms=tolerance_ms,
+        ranges_limits=ranges_limits,
     )
     return {
         "candidates": packed["candidates"],
@@ -709,9 +778,13 @@ def snap_window(
 
 
 def _clamp_span(
-    start: int, end: int, low: int, high: int, duration_ms: int
+    start: int,
+    end: int,
+    low: int,
+    high: int,
+    duration_ms: int,
 ) -> tuple[int, int, list[str]]:
-    """吸附后可能变短/变长，再按类型区间夹一次。"""
+    """吸附后可能变短/变长，再按类型区间夹一次（low/high 由调用方解析后传入）。"""
     notes: list[str] = []
     total = max(0, int(duration_ms or 0))
     start = max(0, start)
@@ -779,6 +852,7 @@ def refine(
     duration_ms: int = 0,
     tolerance_ms: int = SNAP_TOLERANCE_MS,
     overlap_ratio: float = OVERLAP_RATIO,
+    ranges_limits: dict[str, tuple[int, int]] | None = None,
 ) -> dict[str, Any]:
     """P3-02 整条流水线：剪静音 → 吸边界 → 夹区间 → 去重。
 
@@ -792,7 +866,7 @@ def refine(
 
     for row in candidates or []:
         kind = str(row.get("kind") or "")
-        low, high = RANGES.get(kind, (0, 0))
+        low, high = (ranges_limits or RANGES).get(kind, (0, 0))
         raw_start = int(row.get("start_ms") or 0)
         raw_end = int(row.get("end_ms") or raw_start)
         item = dict(row)

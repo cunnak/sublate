@@ -491,9 +491,20 @@ class ClipConfig:
     highlight_min_seconds: int = 15
     highlight_max_seconds: int = 90
     segment_min_seconds: int = 120
-    segment_max_seconds: int = 480
+    # 放宽默认软上限至 30 分钟：分块分章模式不再硬截尾，仅做异常兜底。
+    segment_max_seconds: int = 1800
     candidate_count: int = 12
     snap_tolerance_ms: int = 2000
+    # --- B + C 新增（方案书 §2.2）---
+    analyze_mode: str = "auto"  # "auto" | "single" | "chunked"
+    chunk_minutes: int = 15  # 分块分章每块时长
+    chunk_overlap_seconds: int = 90  # 相邻分块重叠区，防跨块观点被撕裂
+    compact_level: str = "light"  # 去水默认档位："light" | "standard" | "aggressive"
+    compact_min_keep_seconds: int = 15  # 防鬼畜护栏：最小保留子段时长
+    compact_min_cut_gap_seconds: int = 4  # 防鬼畜护栏：切除空隙小于该值则合并
+    compact_max_ranges: int = 10  # 单章最大拆分段数上限
+    seam_crossfade_ms: int = 50  # 多段直出音频接缝微交叉淡化
+    # --- 既有导出/竖屏/音频字段不变 ---
     vertical_mode: str = "center"
     follow_enhance: bool = True
     bgm_volume: float = 0.25
@@ -1558,6 +1569,25 @@ def validate(cfg: WorkbenchConfig) -> None:
         )
     _range(cfg.clip.candidate_count, 1, 100, "clip.candidate_count")
     _range(cfg.clip.snap_tolerance_ms, 0, 10000, "clip.snap_tolerance_ms")
+    # ---- B + C 新增字段校验（方案书 §2.2）----
+    _enum(cfg.clip.analyze_mode, ("auto", "single", "chunked"), "clip.analyze_mode")
+    _int_range(cfg.clip.chunk_minutes, 5, 60, "clip.chunk_minutes")
+    _int_range(cfg.clip.chunk_overlap_seconds, 0, 600, "clip.chunk_overlap_seconds")
+    if cfg.clip.chunk_overlap_seconds >= cfg.clip.chunk_minutes * 60:
+        raise WBError(
+            "VALIDATION",
+            "clip.chunk_overlap_seconds 必须小于 clip.chunk_minutes × 60",
+            f"{cfg.clip.chunk_overlap_seconds} >= {cfg.clip.chunk_minutes * 60}",
+        )
+    _enum(
+        cfg.clip.compact_level,
+        ("light", "standard", "aggressive"),
+        "clip.compact_level",
+    )
+    _int_range(cfg.clip.compact_min_keep_seconds, 1, 300, "clip.compact_min_keep_seconds")
+    _int_range(cfg.clip.compact_min_cut_gap_seconds, 0, 60, "clip.compact_min_cut_gap_seconds")
+    _int_range(cfg.clip.compact_max_ranges, 1, 50, "clip.compact_max_ranges")
+    _int_range(cfg.clip.seam_crossfade_ms, 0, 300, "clip.seam_crossfade_ms")
     _enum(cfg.clip.vertical_mode, ("center", "blur", "follow"), "clip.vertical_mode")
     if not isinstance(cfg.clip.follow_enhance, bool):
         raise WBError("VALIDATION", "clip.follow_enhance 只能是 true/false")
