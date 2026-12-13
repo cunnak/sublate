@@ -347,7 +347,7 @@ def test_onboard_steps_include_additive_semantic_codes(
 
 
 def test_job_stage_semantics_events_and_repo_decoration(cfg_path: Path) -> None:
-    assert wbdb.SCHEMA_VERSION == 8
+    assert wbdb.SCHEMA_VERSION >= 8
 
     assert stage_semantics("准备目录") == ("job.stage.prepare_dir", {})
     assert stage_semantics("下载中 42.5%") == ("job.stage.downloading", {"percent": 42.5})

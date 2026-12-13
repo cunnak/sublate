@@ -30,4 +30,4 @@
 
 1. **多段候选的下游统一消费 `ranges`**：文案生成（`clip.copy`）、硬/软字幕导出（`_clip_style_ass` / SRT）、视觉精析（`clip_refine`）、封面候选抽帧（`clip.cover.frames`）一律只读有效保留子段 `ranges`，跳过被剔除的“水段”，导出字幕按拼接后的新时间轴连续重映射。
 2. **批量导出幂等指纹防误跳过**：`_export_signature` 纳入 `ranges_hash`，任何子段增删/边界调整后批量导出不会误命中旧成片缓存。
-3. **弹幕热度真源修复**：[danmaku.py](file:///c:/Users/b1596/Desktop/videoworkbench（dsh）/repo/video_workbench/core/danmaku.py) 缓存层新增 5 秒时间桶直方图（`buckets_5s`），彻底修复当前 400 条抽样纯文本丢失时间分布的问题。
+3. **弹幕热度真源修复**：[danmaku.py](../video_workbench/core/danmaku.py) 缓存层新增 5 秒时间桶直方图（`buckets_5s`），彻底修复当前 400 条抽样纯文本丢失时间分布的问题。

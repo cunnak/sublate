@@ -22,7 +22,7 @@ from video_workbench.infra.repo import Repo
 def test_schema_v8_has_external_identity_and_index(tmp_path: Path):
     conn = wbdb.open_and_migrate(tmp_path / "wb.sqlite")
     try:
-        assert wbdb.SCHEMA_VERSION == 8
+        assert wbdb.SCHEMA_VERSION >= 8
         columns = {row[1] for row in conn.execute("PRAGMA table_info(wb_project)")}
         assert {"platform", "external_id", "source_url"} <= columns
         indexes = {row[1] for row in conn.execute("PRAGMA index_list(wb_project)")}

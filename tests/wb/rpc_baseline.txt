@@ -20,6 +20,8 @@ app.skin.set
 audio.peaks
 clip.analyze
 clip.candidates
+clip.compact
+clip.compact.restore
 clip.copy
 clip.copy.save
 clip.cover
@@ -35,6 +37,9 @@ clip.focus
 clip.focus.analyze
 clip.focus.save
 clip.focus.subject
+clip.highlights
+clip.refine
+clip.topic.compile
 clip.update
 collection.list
 download.backends

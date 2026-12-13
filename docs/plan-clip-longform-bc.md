@@ -116,7 +116,7 @@ class ClipConfig:
 ### 3.1 双模式路由与全片分章（Stage B1 + B2）
 
 1. **模式判定**：
-   - `mode == "single"`：走既有 [clipper.py](file:///c:/Users/b1596/Desktop/videoworkbench（dsh）/repo/video_workbench/core/clipper.py) 轻量单次模式，但改为接收 `ClipConfig` 全部参数 + 真实 `heat_buckets`；若字幕 ≤ 600 行则全量送入，> 600 行时提示用户可切换分块模式。
+   - `mode == "single"`：走既有 [clipper.py](../video_workbench/core/clipper.py) 轻量单次模式，但改为接收 `ClipConfig` 全部参数 + 真实 `heat_buckets`；若字幕 ≤ 600 行则全量送入，> 600 行时提示用户可切换分块模式。
    - `mode == "chunked"`（或 `auto` 且「总时长 > 20 分钟 或 字幕 > 600 行」）：走 `clip_longform.analyze_chapters`。
 2. **时间滑窗分块（彻底消灭隔行抽样）**：
    - 按 `chunk_minutes`（默认 15 分钟）切块，前后相邻块带 `chunk_overlap_seconds`（默认 90 秒）重叠区；块内**保留 100% 完整字幕句子**（再按单块字符安全上限如 18,000 字符自适应拆细分块，防止极高语速爆上下文）。
