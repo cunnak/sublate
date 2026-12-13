@@ -8800,11 +8800,15 @@ class WorkbenchService:
         segments = list(transcript.get("segments") or [])
         start = int(candidate.get("start_ms") or 0)
         end = int(candidate.get("end_ms") or 0)
-        inside = [
-            seg
-            for seg in segments
-            if int(seg.get("end_ms") or 0) > start and int(seg.get("start_ms") or 0) < end
-        ]
+        ranges = clip_ranges.normalize_ranges(candidate.get("ranges") or [])
+        if len(ranges) > 1:
+            inside = clip_ranges.filter_segments_for_ranges(segments, ranges)
+        else:
+            inside = [
+                seg
+                for seg in segments
+                if int(seg.get("end_ms") or 0) > start and int(seg.get("start_ms") or 0) < end
+            ]
         return inside or segments
 
     def _source_file(self, project_id: str) -> str:
@@ -8817,6 +8821,25 @@ class WorkbenchService:
         """同一份读法，但没源视频时返回空串（流水线里用来判断"能不能往下走"）。"""
         sources = [a for a in self.repo.asset_list(project_id) if a.get("kind") == "source"]
         return str(sources[0]["path"]) if sources else ""
+
+    def _multirange_seam_ms(self, source: str, ranges: list[dict[str, Any]]) -> int:
+        """多段导出实际可用的音频接缝长度；无音轨必须为 0，避免视频被多剪。"""
+        if len(ranges) <= 1:
+            return 0
+        configured = max(0, int(self.cfg.clip.seam_crossfade_ms or 0))
+        if configured <= 0:
+            return 0
+        has_audio = True
+        try:
+            probe = getattr(self._ffmpeg, "probe", None)
+            if callable(probe):
+                has_audio = bool(getattr(probe(source), "has_audio", True))
+        except Exception:  # noqa: BLE001 - probe 不可用时按有音轨处理，保持旧口径
+            has_audio = True
+        if not has_audio:
+            return 0
+        min_subrange_ms = min(max(1, int(row["end_ms"]) - int(row["start_ms"])) for row in ranges)
+        return max(0, min(configured, min_subrange_ms // 3))
 
     def clip_copy(self, candidate_id: str = "", regenerate: bool = False) -> dict[str, Any]:
         candidate = self._candidate_or_404(candidate_id)
@@ -9018,6 +9041,7 @@ class WorkbenchService:
             raise WBError("CONFLICT", "这个项目还没有源视频，先下载或导入再导出")
         root = Path(str(project["root_dir"]))
         out_dir = root / "export"
+        out_dir.mkdir(parents=True, exist_ok=True)
         suffix = exporter.mode_suffix(mode, subtitle_mode)
         if aspect == "9x16":
             # 竖屏要看得出是哪种出法：居中/模糊/跟随三选一，事后从文件名能认出来
@@ -9039,7 +9063,15 @@ class WorkbenchService:
         }
 
     def _clip_style_ass(
-        self, project_id: str, style_id: str, *, height: int = 0, start_ms: int = 0, end_ms: int = 0
+        self,
+        project_id: str,
+        style_id: str,
+        *,
+        height: int = 0,
+        start_ms: int = 0,
+        end_ms: int = 0,
+        ranges: list[dict[str, Any]] | None = None,
+        crossfade_ms: int = 0,
     ) -> str:
         """按指定样式把当前字幕重写成一份 ASS，返回路径。
 
@@ -9068,7 +9100,15 @@ class WorkbenchService:
                     want = 0
             want = want or styles_core.REF_HEIGHT["landscape"]
         shift_ms = int(start_ms or 0)
-        if shift_ms > 0:
+        norm_ranges = clip_ranges.normalize_ranges(ranges or [])
+        multi_range = len(norm_ranges) > 1
+        if multi_range:
+            items = clip_ranges.remap_segments_for_ranges(
+                items, norm_ranges, crossfade_ms=int(crossfade_ms or 0)
+            )
+            if not items:
+                raise WBError("CONFLICT", "多段切片范围内没有字幕，换切点或去掉烧字幕")
+        elif shift_ms > 0:
             items = subtitles.window(items, shift_ms, int(end_ms or 0))
             if not items:
                 raise WBError("CONFLICT", "这个切片的时间窗内没有字幕，换切点或去掉烧字幕")
@@ -9076,12 +9116,18 @@ class WorkbenchService:
         style, _scope = self.effective_style(project_id=project_id, style_id=style_id)
         style, _warnings = styles_core.validate(style)
         body = subtitles.format_ass(items, style=style, height=want)
-        # 用毫秒而不是秒：两条切片起点只差半秒也会生成不同文件，不会互相覆盖
-        name = (
-            f"subtitle.{style['id']}.ass"
-            if not shift_ms
-            else f"subtitle.{style['id']}@{shift_ms}ms.ass"
-        )
+        # 用毫秒/区间哈希而不是秒：不同切片或不同子段组合互不覆盖
+        if multi_range:
+            name = (
+                f"subtitle.{style['id']}@{clip_ranges.ranges_hash(norm_ranges)}"
+                f"_{int(crossfade_ms or 0)}ms.ass"
+            )
+        else:
+            name = (
+                f"subtitle.{style['id']}.ass"
+                if not shift_ms
+                else f"subtitle.{style['id']}@{shift_ms}ms.ass"
+            )
         target = Path(str(project["root_dir"])) / "export" / name
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(body, encoding="utf-8")
@@ -9159,6 +9205,20 @@ class WorkbenchService:
             raise WBError("VALIDATION", str(exc)) from exc
         if vertical_mode not in reframe.VERTICAL_MODES:
             raise WBError("VALIDATION", "竖屏模式只能是 center / blur / follow")
+        ranges = clip_ranges.normalize_ranges(
+            candidate.get("ranges")
+            or [
+                {
+                    "start_ms": int(candidate["start_ms"]),
+                    "end_ms": int(candidate["end_ms"]),
+                }
+            ]
+        )
+        if not ranges:
+            raise WBError("VALIDATION", "候选没有有效的导出区间")
+        multi_range = len(ranges) > 1
+        if multi_range and mode == "fast":
+            raise WBError("VALIDATION", "多段拼接导出仅支持精确重编码模式")
         planned = self._clip_export_inputs(
             project_id,
             candidate,
@@ -9179,7 +9239,9 @@ class WorkbenchService:
             if not candidate_path.is_file():
                 raise WBError("NOT_FOUND", "找不到这个背景音乐文件", audio_path)
             audio_path = str(candidate_path.resolve())
-        span_ms = max(1, int(candidate["end_ms"]) - int(candidate["start_ms"]))
+        effective_ms = max(1, clip_ranges.effective_duration_ms(ranges))
+        ranges_hash = clip_ranges.ranges_hash(ranges)
+        seam_crossfade_ms = self._multirange_seam_ms(str(planned["source"]), ranges)
 
         # 有效样式只解析一次：硬字幕用它现生成 ASS，payload 里存快照 + 指纹。
         # 快照是「这个任务按哪一版样式烧的」的唯一凭据——之后再改样式，
@@ -9201,14 +9263,38 @@ class WorkbenchService:
                         height=1920 if aspect == "9x16" else 0,
                         start_ms=int(candidate["start_ms"]),
                         end_ms=int(candidate["end_ms"]),
+                        ranges=ranges if multi_range else None,
+                        crossfade_ms=seam_crossfade_ms,
                     )
                 except WBError:
+                    if multi_range:
+                        raise
                     picks = [
                         a for a in subs if str(a.get("path", "")).lower().endswith((".ass", ".ssa"))
                     ] or subs
                     subtitle = str(picks[0]["path"]) if picks else ""
                 if not subtitle:
                     raise WBError("CONFLICT", "这个项目还没有字幕，先转录或导出字幕再烧录")
+            elif multi_range:
+                # 多段软字幕必须基于转录句按累计拼接时长重映射，不能直接拿源片全片 SRT
+                items = clip_ranges.remap_segments_for_ranges(
+                    subtitles.normalize(
+                        list((self.repo.transcript_get(project_id) or {}).get("segments") or [])
+                    ),
+                    ranges,
+                    crossfade_ms=seam_crossfade_ms,
+                )
+                if not items:
+                    raise WBError("CONFLICT", "多段切片范围内没有字幕，先转录或去掉软字幕")
+                project = self.repo.project_get(project_id) or {}
+                target = (
+                    Path(str(project.get("root_dir") or ""))
+                    / "export"
+                    / f"subtitle@{ranges_hash}_{seam_crossfade_ms}ms.srt"
+                )
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(format_srt(items), encoding="utf-8")
+                subtitle = str(target)
             else:
                 # 软字幕优先 SRT（mov_text 不认 ASS 样式）
                 picks = [a for a in subs if str(a.get("path", "")).lower().endswith(".srt")]
@@ -9244,6 +9330,12 @@ class WorkbenchService:
             "output": planned["output"],
             "start_ms": int(candidate["start_ms"]),
             "end_ms": int(candidate["end_ms"]),
+            "ranges": [
+                {"start_ms": int(row["start_ms"]), "end_ms": int(row["end_ms"])} for row in ranges
+            ],
+            "ranges_hash": ranges_hash,
+            "effective_ms": effective_ms,
+            "seam_crossfade_ms": seam_crossfade_ms,
             "mode": mode,
             "subtitle": subtitle,
             "subtitle_mode": subtitle_mode,
@@ -9259,7 +9351,7 @@ class WorkbenchService:
             ),
             "bgm_duck": bool(self.cfg.clip.bgm_duck if bgm_duck is None else bgm_duck),
             "fade_ms": audio_mix.clamp_fade_ms(
-                span_ms, fade_ms if fade_ms >= 0 else self.cfg.clip.fade_ms
+                effective_ms, fade_ms if fade_ms >= 0 else self.cfg.clip.fade_ms
             ),
         }
         if batch_id:
@@ -9285,6 +9377,9 @@ class WorkbenchService:
             # 换了样式就是另一版片子：不把 style_hash 算进去，改了字号再点导出
             # 会被 skip_exported 当成"已经导过"，用户拿到的还是旧样式那一条。
             str(body.get("style_hash") or ""),
+            # 多段子区间增删或边界调整后必须重导，不能被旧成片缓存误命中
+            str(body.get("ranges_hash") or ""),
+            str(int(body.get("seam_crossfade_ms") or 0)),
         )
 
     def _export_estimate(self, project_id: str, candidates: list[dict[str, Any]]) -> int:
@@ -9304,7 +9399,19 @@ class WorkbenchService:
             total = 0
         if size <= 0 or total <= 0:
             return 0
-        span = sum(max(0, int(c["end_ms"]) - int(c["start_ms"])) for c in candidates)
+        spans = []
+        for candidate in candidates:
+            ranges = clip_ranges.normalize_ranges(
+                candidate.get("ranges")
+                or [
+                    {
+                        "start_ms": int(candidate.get("start_ms") or 0),
+                        "end_ms": int(candidate.get("end_ms") or 0),
+                    }
+                ]
+            )
+            spans.append(clip_ranges.effective_duration_ms(ranges))
+        span = sum(spans)
         return int(size * span / total * 1.2) + 1_000_000
 
     def clip_export_batch(
@@ -9368,6 +9475,19 @@ class WorkbenchService:
             if str(bgm or "").strip():
                 bgm_sig = str(Path(str(bgm).strip()).expanduser().resolve())
             # 与 _export_signature 逐字段同源：少写一个字段，这条就永远匹配不上
+            plan_ranges = clip_ranges.normalize_ranges(
+                candidate.get("ranges")
+                or [
+                    {
+                        "start_ms": int(candidate["start_ms"]),
+                        "end_ms": int(candidate["end_ms"]),
+                    }
+                ]
+            )
+            plan_effective = max(1, clip_ranges.effective_duration_ms(plan_ranges))
+            plan_seam = self._multirange_seam_ms(
+                self._source_file_or_empty(project_id), plan_ranges
+            )
             sig = (
                 candidate_id,
                 mode,
@@ -9377,11 +9497,13 @@ class WorkbenchService:
                 bgm_sig,
                 str(
                     audio_mix.clamp_fade_ms(
-                        max(1, int(candidate["end_ms"]) - int(candidate["start_ms"])),
+                        plan_effective,
                         self.cfg.clip.fade_ms if fade_ms < 0 else fade_ms,
                     )
                 ),
                 self._style_digest(project_id, style_id)[1],
+                clip_ranges.ranges_hash(plan_ranges),
+                str(plan_seam),
             )
             if skip_exported and sig in done:
                 skipped.append({"candidate_id": candidate_id, "reason": "这条已经导出过（同参数）"})
@@ -9496,6 +9618,166 @@ class WorkbenchService:
             )
         return {"exports": out}
 
+    @staticmethod
+    def _focus_window(
+        focus: list[dict[str, Any]], cuts: list[int], start_ms: int, end_ms: int
+    ) -> tuple[list[dict[str, Any]], list[int]]:
+        """把全片 focus 轨迹裁到子段并平移到 0 起点；切点也一并平移。"""
+        points: list[dict[str, Any]] = []
+        before: dict[str, Any] | None = None
+        for point in focus:
+            try:
+                at = int(point.get("t_ms") or 0)
+            except (TypeError, ValueError):
+                continue
+            if at < start_ms:
+                before = point
+            elif at < end_ms:
+                points.append({"t_ms": at - start_ms, "x": point.get("x")})
+        if points and int(points[0].get("t_ms") or 0) > 0:
+            anchor = before or points[0]
+            points.insert(0, {"t_ms": 0, "x": anchor.get("x")})
+        elif not points and before is not None:
+            points.append({"t_ms": 0, "x": before.get("x")})
+        shifted_cuts = [int(cut) - start_ms for cut in cuts if start_ms < int(cut) < end_ms]
+        return points, shifted_cuts
+
+    def _run_multirange_export(
+        self,
+        ctx: JobContext,
+        payload: dict[str, Any],
+        *,
+        ranges: list[dict[str, Any]],
+        source: str,
+        output: str,
+        aspect: str,
+        vertical_mode: str,
+        crop_x: float,
+        subtitle_mode: str,
+        seam_ms: int,
+        focus: list[dict[str, Any]],
+        focus_cuts: list[int],
+        src_crop: dict[str, int] | None,
+    ) -> int:
+        """Step A 逐段规范化 + Step B 拼接，临时目录无论成败都清干净。"""
+        tmp_dir = Path(self.cfg.cache_root) / "tmp" / ctx.job_id
+        tmp_dir.mkdir(parents=True, exist_ok=True)
+        applied_seam = 0
+        try:
+            info = self._ffmpeg.probe(source)
+            fps = float(info.fps or 0.0) or 30.0
+            has_audio = bool(info.has_audio)
+            applied_seam = seam_ms if (has_audio and seam_ms > 0 and len(ranges) > 1) else 0
+            segment_paths: list[str] = []
+            segment_durations: list[int] = []
+            total = len(ranges)
+            for index, row in enumerate(ranges):
+                ctx.check_cancel()
+                seg_start = int(row["start_ms"])
+                seg_end = int(row["end_ms"])
+                span = max(1, seg_end - seg_start)
+                seg_path = tmp_dir / f"seg_{index:02d}.mp4"
+                seg_focus, seg_cuts = (
+                    self._focus_window(focus, focus_cuts, seg_start, seg_end)
+                    if vertical_mode == "follow"
+                    else ([], [])
+                )
+                progress = _make_ffmpeg_progress(
+                    ctx,
+                    total_ms=span,
+                    start=0.10 + 0.55 * index / total,
+                    end=0.10 + 0.55 * (index + 1) / total,
+                )
+
+                def build_segment(
+                    ffmpeg_bin: str,
+                    active: str,
+                    decode_threads: int,
+                    encode_threads: int,
+                    *,
+                    _start: int = seg_start,
+                    _end: int = seg_end,
+                    _dest: Path = seg_path,
+                    _focus: list[dict[str, Any]] = seg_focus,
+                    _cuts: list[int] = seg_cuts,
+                ) -> list[str]:
+                    return exporter.build_multirange_segment_args(
+                        ffmpeg_bin,
+                        src=source,
+                        dest=str(_dest),
+                        start_ms=_start,
+                        end_ms=_end,
+                        aspect=aspect,
+                        vertical_mode=vertical_mode,
+                        crop_x=crop_x,
+                        focus=_focus,
+                        src_crop=src_crop,
+                        focus_cuts=_cuts,
+                        fps=fps,
+                        has_audio=has_audio,
+                        encoder=active,
+                        decode_threads=decode_threads,
+                        encode_threads=encode_threads,
+                    )
+
+                self._ffmpeg._run_with_fallback(
+                    build_segment,
+                    output=seg_path,
+                    encoder=self._encoder_name(),
+                    timeout=media_timeout(span / 1000.0),
+                    on_log=ctx.log,
+                    on_progress=progress,
+                    **ctx.guard_kwargs(),
+                )
+                ctx.check_cancel()
+                got = self._ffmpeg.probe(seg_path)
+                segment_paths.append(str(seg_path))
+                segment_durations.append(max(1, int(got.duration_ms or span)))
+                ctx.progress(
+                    0.10 + 0.55 * (index + 1) / total,
+                    stage=f"第 {index + 1}/{total} 段",
+                )
+
+            expected = max(1, sum(segment_durations) - (total - 1) * applied_seam)
+            ctx.log(f"拼接 {total} 段（接缝 {applied_seam} ms）")
+
+            def build_concat(
+                ffmpeg_bin: str,
+                active: str,
+                decode_threads: int,
+                encode_threads: int,
+            ) -> list[str]:
+                return exporter.build_multirange_concat_args(
+                    ffmpeg_bin,
+                    seg_paths=segment_paths,
+                    seg_durations_ms=segment_durations,
+                    dest=output,
+                    seam_crossfade_ms=applied_seam,
+                    has_audio=has_audio,
+                    subtitle=str(payload.get("subtitle") or ""),
+                    subtitle_mode=subtitle_mode,
+                    bgm=str(payload.get("bgm") or ""),
+                    bgm_volume=float(payload.get("bgm_volume") or audio_mix.BGM_VOLUME),
+                    bgm_duck=bool(payload.get("bgm_duck", True)),
+                    fade_ms=int(payload.get("fade_ms") or 0),
+                    encoder=active,
+                    decode_threads=decode_threads,
+                    encode_threads=encode_threads,
+                )
+
+            self._ffmpeg._run_with_fallback(
+                build_concat,
+                output=Path(output),
+                encoder=self._encoder_name(),
+                timeout=media_timeout(expected / 1000.0),
+                on_log=ctx.log,
+                on_progress=_make_ffmpeg_progress(ctx, total_ms=expected, start=0.68, end=0.94),
+                **ctx.guard_kwargs(),
+            )
+        finally:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+        return applied_seam
+
     def _clip_export_job(self, ctx: JobContext, payload: dict[str, Any]) -> dict[str, Any]:
         mode = str(payload.get("mode") or "precise")
         subtitle_mode = str(payload.get("subtitle_mode") or "none")
@@ -9510,12 +9792,24 @@ class WorkbenchService:
                 source,
                 msg_code="err.SOURCE_VIDEO_MISSING",
             )
-        expected = max(1, end_ms - start_ms)
+        ranges = clip_ranges.normalize_ranges(
+            payload.get("ranges") or [{"start_ms": start_ms, "end_ms": end_ms}]
+        )
+        multi_range = len(ranges) > 1
+        effective_ms = max(
+            1, int(payload.get("effective_ms") or clip_ranges.effective_duration_ms(ranges))
+        )
+        seam_ms = int(payload.get("seam_crossfade_ms") or 0) if multi_range else 0
+        expected = max(
+            1, effective_ms - (len(ranges) - 1) * seam_ms if multi_range else effective_ms
+        )
         aspect = str(payload.get("aspect") or "16x9")
         vertical_mode = str(payload.get("vertical_mode") or "center")
         crop_x = reframe.clamp_x(payload.get("crop_x"))
         ctx.progress(0.1)
         line = "精确重编码" if mode == "precise" else "快速切（关键帧对齐）"
+        if multi_range:
+            line = f"多段拼接 {len(ranges)} 段，" + line
         line += (
             "，烧字幕"
             if subtitle_mode == "hard"
@@ -9559,31 +9853,50 @@ class WorkbenchService:
                     vertical_mode = "center"
 
         on_progress = _make_ffmpeg_progress(ctx, total_ms=expected, start=0.10, end=0.85)
+        applied_seam = 0
         try:
-            self._ffmpeg.export_clip(
-                source,
-                output,
-                start_ms=start_ms,
-                end_ms=end_ms,
-                mode=mode,
-                subtitle=str(payload.get("subtitle") or ""),
-                subtitle_mode=subtitle_mode,
-                aspect=aspect,
-                vertical_mode=vertical_mode,
-                crop_x=crop_x,
-                focus=focus,
-                duration_ms=expected,
-                src_crop=src_crop,
-                focus_cuts=focus_cuts,
-                bgm=str(payload.get("bgm") or ""),
-                bgm_volume=float(payload.get("bgm_volume") or audio_mix.BGM_VOLUME),
-                bgm_duck=bool(payload.get("bgm_duck", True)),
-                fade_ms=int(payload.get("fade_ms") or 0),
-                encoder=self._encoder_name(),
-                on_progress=on_progress,
-                on_log=ctx.log,
-                **ctx.guard_kwargs(),
-            )
+            if multi_range:
+                applied_seam = self._run_multirange_export(
+                    ctx,
+                    payload,
+                    ranges=ranges,
+                    source=source,
+                    output=output,
+                    aspect=aspect,
+                    vertical_mode=vertical_mode,
+                    crop_x=crop_x,
+                    subtitle_mode=subtitle_mode,
+                    seam_ms=seam_ms,
+                    focus=focus,
+                    focus_cuts=focus_cuts,
+                    src_crop=src_crop,
+                )
+                expected = max(1, effective_ms - (len(ranges) - 1) * applied_seam)
+            else:
+                self._ffmpeg.export_clip(
+                    source,
+                    output,
+                    start_ms=start_ms,
+                    end_ms=end_ms,
+                    mode=mode,
+                    subtitle=str(payload.get("subtitle") or ""),
+                    subtitle_mode=subtitle_mode,
+                    aspect=aspect,
+                    vertical_mode=vertical_mode,
+                    crop_x=crop_x,
+                    focus=focus,
+                    duration_ms=expected,
+                    src_crop=src_crop,
+                    focus_cuts=focus_cuts,
+                    bgm=str(payload.get("bgm") or ""),
+                    bgm_volume=float(payload.get("bgm_volume") or audio_mix.BGM_VOLUME),
+                    bgm_duck=bool(payload.get("bgm_duck", True)),
+                    fade_ms=int(payload.get("fade_ms") or 0),
+                    encoder=self._encoder_name(),
+                    on_progress=on_progress,
+                    on_log=ctx.log,
+                    **ctx.guard_kwargs(),
+                )
         except WBError:
             # 被杀掉的 ffmpeg 会留下一个"半截 mp4"：播放器打不开、体积还不小，
             # 用户会以为导出成功了。取消/失败一律删掉，别让他去猜。
@@ -9627,6 +9940,9 @@ class WorkbenchService:
             "aspect": aspect,
             "vertical_mode": vertical_mode,
             "crop_x": crop_x,
+            "ranges_count": len(ranges),
+            "effective_ms": effective_ms,
+            "seam_crossfade_ms": applied_seam,
             "src_crop": src_crop,
             # 跟随退居中时 vertical_mode 已经改成 center，这里把"实际用了几个人脸点"写出来，
             # 队列与验收脚本才分得清"真跟随"和"没轨迹退回居中"
@@ -9944,10 +10260,19 @@ class WorkbenchService:
 
         start_ms = int(candidate.get("start_ms") or 0)
         end_ms = int(candidate.get("end_ms") or 0)
-        span = sum(
-            max(1, int(item.get("end_ms") or 0) - int(item.get("start_ms") or 0))
-            for item in candidates
-        )
+
+        def item_ranges(item: dict[str, Any]) -> list[dict[str, Any]]:
+            return clip_ranges.normalize_ranges(
+                item.get("ranges")
+                or [
+                    {
+                        "start_ms": int(item.get("start_ms") or 0),
+                        "end_ms": int(item.get("end_ms") or 0),
+                    }
+                ]
+            )
+
+        span = sum(clip_ranges.effective_duration_ms(item_ranges(item)) for item in candidates)
         project_title = str(project.get("title") or "项目")
         first_title = str(candidate.get("title") or "切片")
         if len(candidates) == 1:
@@ -9963,14 +10288,20 @@ class WorkbenchService:
         duration_ms = int(getattr(info, "duration_ms", 0) or 0)
         fps = float(getattr(info, "fps", 0) or 0) or 30.0
         has_audio = bool(getattr(info, "has_audio", True))
-        clips = [
-            {
-                "name": str(item.get("title") or ""),
-                "start_ms": int(item.get("start_ms") or 0),
-                "end_ms": int(item.get("end_ms") or 0),
-            }
-            for item in candidates
-        ]
+        clips: list[dict[str, Any]] = []
+        for item in candidates:
+            title = str(item.get("title") or "")
+            ranges = item_ranges(item)
+            total = len(ranges)
+            for index, row in enumerate(ranges):
+                name_for_clip = title if total == 1 else f"{title} ({index + 1}/{total})"
+                clips.append(
+                    {
+                        "name": name_for_clip,
+                        "start_ms": int(row["start_ms"]),
+                        "end_ms": int(row["end_ms"]),
+                    }
+                )
         notes: list[str] = []
         result: dict[str, Any] = {
             "channel": channel,
@@ -9978,7 +10309,7 @@ class WorkbenchService:
             "candidate_id": str(candidate.get("id") or ""),
             "candidate_ids": [str(item.get("id") or "") for item in candidates],
             "order_mode": str(payload.get("order_mode") or "timeline"),
-            "clip_count": len(candidates),
+            "clip_count": len(clips),
             "start_ms": start_ms,
             "end_ms": end_ms,
             "subtitle_style_followed": False,
@@ -9994,7 +10325,8 @@ class WorkbenchService:
                 root if placed else Path(str(project.get("root_dir") or "")) / "export" / "jianying"
             )
             folder = unique_path(Path(str(base)) / name)
-            subtitles = self._candidate_segments(candidate)
+            transcript = self.repo.transcript_get(project_id) or {}
+            subtitles = list(transcript.get("segments") or [])
             content = nle.jianying_document(
                 content_tpl,
                 name=folder.name,
@@ -10006,6 +10338,7 @@ class WorkbenchService:
                 end_ms=end_ms,
                 fps=fps,
                 subtitles=subtitles,
+                clips=clips,
             )
             ctx.progress(0.5)
             meta = nle.jianying_meta(

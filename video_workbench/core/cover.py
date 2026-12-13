@@ -14,6 +14,7 @@ from typing import Any, Sequence
 
 from ..app.errors import WBError
 from ..infra.files import sanitize_name, unique_path
+from . import clip_ranges
 
 DEFAULT_OFFSET_MS = 1000
 COVER_WIDTH = 1280
@@ -50,6 +51,58 @@ def clamp_at(start_ms: int, end_ms: int, at_ms: int) -> int:
     return max(start, min(int(at_ms or 0), end - 1))
 
 
+def clamp_to_ranges(ranges: Sequence[Any], at_ms: int) -> int:
+    """把任意时间点夹进最近的保留子段内；多段封面绝不允许落到删掉的水段。"""
+    rows = clip_ranges.normalize_ranges(ranges)
+    if not rows:
+        return max(0, int(at_ms or 0))
+    at = max(0, int(at_ms or 0))
+    for row in rows:
+        start, end = int(row["start_ms"]), int(row["end_ms"])
+        if start <= at < end:
+            return at
+    before = [row for row in rows if int(row["end_ms"]) <= at]
+    if before:
+        return max(int(before[-1]["start_ms"]), int(before[-1]["end_ms"]) - 1)
+    return min(int(rows[0]["end_ms"]) - 1, max(int(rows[0]["start_ms"]), at))
+
+
+def sample_points_for_ranges(ranges: Sequence[Any], count: int) -> list[int]:
+    """按有效总时长均匀取 count 个点，再映射回各保留子段的原片坐标。
+
+    单段时与旧公式完全一致：在区间内侧按 (i+1)/(count+1) 取点。多段时把各段
+    首尾相接当成一条虚拟时间轴，绝不抽到被删掉的水段里。
+    """
+    rows = clip_ranges.normalize_ranges(ranges)
+    total = max(1, int(count or 1))
+    if not rows:
+        return []
+    if len(rows) == 1:
+        start = int(rows[0]["start_ms"])
+        end = max(start + 1, int(rows[0]["end_ms"]))
+        span = max(1, end - start)
+        picks: list[int] = []
+        for index in range(total):
+            ratio = (index + 1) / (total + 1)
+            picks.append(clamp_at(start, end, start + int(span * ratio)))
+        return picks
+    lengths = [max(1, int(row["end_ms"]) - int(row["start_ms"])) for row in rows]
+    virtual_total = sum(lengths)
+    picks = []
+    for index in range(total):
+        position = virtual_total * (index + 1) / (total + 1)
+        cursor = 0.0
+        for row, length in zip(rows, lengths):
+            if position <= cursor + length or row is rows[-1]:
+                local = int(position - cursor)
+                start = int(row["start_ms"])
+                at = start + max(0, min(local, length - 1))
+                picks.append(clamp_at(start, int(row["end_ms"]), at))
+                break
+            cursor += length
+    return picks
+
+
 def is_image(path: str | Path) -> bool:
     return Path(path).suffix.lower() in IMAGE_SUFFIXES
 
@@ -84,7 +137,14 @@ def grab_frame(
     """
     start = int(candidate.get("start_ms") or 0)
     end = int(candidate.get("end_ms") or 0)
-    at = default_at(start, end) if at_ms is None else clamp_at(start, end, at_ms)
+    ranges = clip_ranges.normalize_ranges(candidate.get("ranges") or [])
+    if len(ranges) > 1:
+        if at_ms is None:
+            at = default_at(int(ranges[0]["start_ms"]), int(ranges[0]["end_ms"]))
+        else:
+            at = clamp_to_ranges(ranges, at_ms)
+    else:
+        at = default_at(start, end) if at_ms is None else clamp_at(start, end, at_ms)
     dest = cover_path(root, str(candidate.get("id") or "cover"))
     ffmpeg.thumbnail(source, dest, at=at / 1000.0, width=COVER_WIDTH, quality=COVER_QUALITY)
     if not dest.is_file() or dest.stat().st_size <= 0:
@@ -99,15 +159,15 @@ def frames_for(
 
     这是「换帧」最省事的做法——不用拖时间轴，直接看图挑。
     """
-    start = int(candidate.get("start_ms") or 0)
-    end = int(candidate.get("end_ms") or 0)
-    span = max(1, end - start)
-    total = max(1, int(count))
-    picks: list[int] = []
-    for index in range(total):
-        # 均匀落在区间内侧，避开首尾各 5%
-        ratio = (index + 1) / (total + 1)
-        picks.append(clamp_at(start, end, start + int(span * ratio)))
+    ranges = clip_ranges.normalize_ranges(candidate.get("ranges") or [])
+    if not ranges:
+        ranges = [
+            {
+                "start_ms": int(candidate.get("start_ms") or 0),
+                "end_ms": int(candidate.get("end_ms") or 0),
+            }
+        ]
+    picks = sample_points_for_ranges(ranges, max(1, int(count)))
     out: list[dict[str, Any]] = []
     base = cover_dir(root) / "frames"
     for index, at in enumerate(picks):

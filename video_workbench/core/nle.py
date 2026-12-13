@@ -32,7 +32,7 @@ import uuid
 import xml.etree.ElementTree as ET
 from fractions import Fraction
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Iterable, Sequence
 
 from ..app.errors import WBError
 from ..infra.files import atomic_write_text, ensure_free_space, sanitize_name, unique_path
@@ -458,7 +458,12 @@ def _video_material(
 
 
 def _video_segment(
-    *, material_id: str, source_start_ms: int, span_ms: int, extra_refs: list[str]
+    *,
+    material_id: str,
+    source_start_ms: int,
+    span_ms: int,
+    extra_refs: list[str],
+    target_start_ms: int = 0,
 ) -> dict[str, Any]:
     return {
         "enable_adjust": True,
@@ -475,7 +480,7 @@ def _video_segment(
         "visible": True,
         "id": new_id(),
         "material_id": material_id,
-        "target_timerange": {"start": 0, "duration": us(span_ms)},
+        "target_timerange": {"start": us(target_start_ms), "duration": us(span_ms)},
         "common_keyframes": [],
         "keyframe_refs": [],
         "source_timerange": {"start": us(source_start_ms), "duration": us(span_ms)},
@@ -543,23 +548,29 @@ def jianying_document(
     source_duration_ms: int,
     width: int,
     height: int,
-    start_ms: int,
-    end_ms: int,
+    start_ms: int = 0,
+    end_ms: int = 0,
     fps: float = 30.0,
     subtitles: Iterable[dict[str, Any]] | None = None,
     bgm_path: str = "",
+    clips: Sequence[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """按骨架拼出一份剪映草稿（`draft_content.json` 的内容）。
 
     只做这一段切片：素材指向源文件、`source_timerange` 卡在 `start_ms`，
     所以打开就是已经剪好的那一段，不用再自己掐头去尾。
     """
-    span = max(1, int(end_ms) - int(start_ms))
+    clip_rows = (
+        _export_clips(list(clips))
+        if clips
+        else [{"name": "", "start_ms": int(start_ms), "end_ms": int(end_ms)}]
+    )
+    total_span = sum(max(1, row["end_ms"] - row["start_ms"]) for row in clip_rows)
     doc = copy.deepcopy(template)
     doc["id"] = draft_uid()
     doc["name"] = str(name)
     doc["fps"] = float(fps or 30.0)
-    doc["duration"] = us(span)
+    doc["duration"] = us(total_span)
     doc["canvas_config"] = {
         "width": int(width or 1920),
         "height": int(height or 1080),
@@ -576,9 +587,23 @@ def jianying_document(
         name=Path(str(video_path)).name,
         width=width,
         height=height,
-        duration_ms=max(int(source_duration_ms), span),
+        duration_ms=max(int(source_duration_ms), total_span),
     )
     materials["videos"] = [video]
+    video_segments: list[dict[str, Any]] = []
+    target_start = 0
+    for row in clip_rows:
+        span = max(1, row["end_ms"] - row["start_ms"])
+        video_segments.append(
+            _video_segment(
+                material_id=video["id"],
+                source_start_ms=int(row["start_ms"]),
+                span_ms=span,
+                extra_refs=[speed_id],
+                target_start_ms=target_start,
+            )
+        )
+        target_start += span
     doc["tracks"] = [
         {
             "attribute": 0,
@@ -586,14 +611,7 @@ def jianying_document(
             "id": new_id(),
             "is_default_name": True,
             "name": "",
-            "segments": [
-                _video_segment(
-                    material_id=video["id"],
-                    source_start_ms=int(start_ms),
-                    span_ms=span,
-                    extra_refs=[speed_id],
-                )
-            ],
+            "segments": video_segments,
             "type": "video",
         }
     ]
@@ -606,7 +624,7 @@ def jianying_document(
                 "category_id": "",
                 "category_name": "local",
                 "check_flag": 1,
-                "duration": us(span),
+                "duration": us(total_span),
                 "id": audio_id,
                 "local_material_id": "",
                 "music_id": "",
@@ -631,7 +649,7 @@ def jianying_document(
                     _text_segment(
                         material_id=audio_id,
                         start_ms=0,
-                        span_ms=span,
+                        span_ms=total_span,
                         track_render_index=0,
                     )
                 ],
@@ -639,14 +657,29 @@ def jianying_document(
             }
         )
 
-    rows = [s for s in (subtitles or []) if str(s.get("text") or "").strip()]
-    if rows:
+    raw_subs = [s for s in (subtitles or []) if str(s.get("text") or "").strip()]
+    if clips:
+        subtitle_rows = remap_subtitles_for_clips(raw_subs, clip_rows)
+    else:
+        subtitle_rows = []
+        first_start = int(clip_rows[0]["start_ms"])
+        first_span = max(1, clip_rows[0]["end_ms"] - first_start)
+        for row in raw_subs:
+            start = max(0, int(row.get("start_ms") or 0) - first_start)
+            end = min(first_span, int(row.get("end_ms") or 0) - first_start)
+            if end - start < 100:
+                continue
+            item = dict(row)
+            item["start_ms"] = start
+            item["end_ms"] = end
+            subtitle_rows.append(item)
+    if subtitle_rows:
         texts: list[dict[str, Any]] = []
         segments: list[dict[str, Any]] = []
-        for row in rows:
+        for row in subtitle_rows:
             body = str(row.get("text") or "").strip()
-            start = max(0, int(row.get("start_ms") or 0) - int(start_ms))
-            end = min(span, int(row.get("end_ms") or 0) - int(start_ms))
+            start = max(0, int(row.get("start_ms") or 0))
+            end = max(start + 1, int(row.get("end_ms") or 0))
             if end - start < 100:
                 continue
             material_id = new_id()

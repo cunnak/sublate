@@ -16,7 +16,7 @@ from __future__ import annotations
 import threading
 import uuid
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Sequence
 
 from ..infra.files import disk_usage, sanitize_name
 from ..infra.resources import SOFTWARE_ENCODER, encoder_video_args
@@ -347,6 +347,217 @@ def build_args(
                 args += ["-c:s", "mov_text", "-metadata:s:s:0", "language=chi"]
 
     args += ["-movflags", "+faststart", dest]
+    return args
+
+
+def build_multirange_segment_args(
+    ffmpeg_bin: str,
+    *,
+    src: str,
+    dest: str,
+    start_ms: int,
+    end_ms: int,
+    aspect: str = "16x9",
+    vertical_mode: str = "center",
+    crop_x: float = 0.5,
+    focus: list[dict[str, Any]] | None = None,
+    src_crop: dict[str, int] | None = None,
+    focus_cuts: list[int] | None = None,
+    fps: float = 30.0,
+    has_audio: bool = True,
+    encoder: str = SOFTWARE_ENCODER,
+    decode_threads: int = 0,
+    encode_threads: int = 0,
+    force_software: bool = False,
+    software_encoder: str = SOFTWARE_ENCODER,
+) -> list[str]:
+    """Step A 的单子段命令：只做裁切、画幅与规格统一，不烧字幕/不混 BGM/不淡出。
+
+    多段拼接时每一段先产出一份同尺寸、同帧率、同像素格式、同音频规格的 MP4，
+    这样 Step B 的 concat 不会因为时基或采样率不同而花屏、漂移。画幅与 reframe
+    仍复用既有 build_args，本函数只在末尾补规格参数。
+    """
+    span = max(1, int(end_ms) - int(start_ms))
+    args = build_args(
+        ffmpeg_bin,
+        src=src,
+        dest=dest,
+        start_ms=start_ms,
+        end_ms=end_ms,
+        mode="precise",
+        subtitle="",
+        subtitle_mode="none",
+        aspect=aspect,
+        vertical_mode=vertical_mode,
+        crop_x=crop_x,
+        focus=focus or [],
+        duration_ms=span,
+        src_crop=src_crop,
+        focus_cuts=list(focus_cuts or ()),
+        bgm="",
+        fade_ms=0,
+        source_audio=bool(has_audio),
+        encoder=encoder,
+        decode_threads=decode_threads,
+        encode_threads=encode_threads,
+        force_software=force_software,
+        software_encoder=software_encoder,
+    )
+    # build_args 已带 -pix_fmt yuv420p；这里补帧率与立体声，且必须插在 dest 前。
+    extra = ["-r", f"{max(1.0, float(fps or 30.0)):.6f}"]
+    if has_audio:
+        extra += ["-ac", "2"]
+    return args[:-1] + extra + args[-1:]
+
+
+def build_multirange_concat_args(
+    ffmpeg_bin: str,
+    *,
+    seg_paths: Sequence[str],
+    seg_durations_ms: Sequence[int],
+    dest: str,
+    seam_crossfade_ms: int = 0,
+    has_audio: bool = True,
+    subtitle: str = "",
+    subtitle_mode: str = "none",
+    bgm: str = "",
+    bgm_volume: float = 0.25,
+    bgm_duck: bool = True,
+    fade_ms: int = 0,
+    encoder: str = SOFTWARE_ENCODER,
+    crf: int = CRF,
+    preset: str = PRESET,
+    decode_threads: int = 0,
+    encode_threads: int = 0,
+    force_software: bool = False,
+    software_encoder: str = SOFTWARE_ENCODER,
+) -> list[str]:
+    """Step B：拼接 N 个已规范化的子段，音画严格等长。
+
+    关键在接缝：音频用 acrossfade 时每接缝会吃掉 d 毫秒，视频必须在每条接缝
+    的左右各修剪 d/2，否则每过一段就多出 d 毫秒的渐进漂移。字幕文件由上层按
+    同样的累计偏移重映射，这里只负责在成片总时间轴上烧/挂。
+    """
+    paths = [str(item) for item in seg_paths]
+    durations = [max(1, int(item)) for item in seg_durations_ms]
+    if not paths:
+        raise ValueError("多段拼接至少需要 1 个子段")
+    if len(paths) != len(durations):
+        raise ValueError("子段路径与时长数量不一致")
+    if subtitle_mode not in SUBTITLE_MODES:
+        raise ValueError(f"未知字幕处理：{subtitle_mode}")
+    if subtitle_mode != "none" and not subtitle:
+        raise ValueError("选了字幕处理却没给字幕文件")
+    if force_software:
+        encoder = software_encoder
+
+    seam = max(0, int(seam_crossfade_ms or 0))
+    use_seam = bool(has_audio and seam > 0 and len(paths) > 1)
+    total_ms = sum(durations) - (len(paths) - 1) * seam if use_seam else sum(durations)
+    total_ms = max(1, total_ms)
+
+    args = [ffmpeg_bin, "-hide_banner", "-loglevel", "error", "-y"]
+    if int(decode_threads or 0) > 0:
+        args += ["-threads", str(int(decode_threads))]
+    for path in paths:
+        args += ["-i", path]
+    bgm_index = len(paths)
+    if bgm:
+        args += ["-stream_loop", "-1", "-i", str(bgm)]
+    subtitle_index = len(paths) + (1 if bgm else 0)
+    if subtitle_mode == "soft":
+        args += ["-i", str(subtitle)]
+
+    from . import audio_mix
+
+    chains: list[str] = []
+    video_label = "[vcat]"
+    audio_label = ""
+
+    if use_seam:
+        fade_s = seam / 1000.0
+        for index, duration in enumerate(durations):
+            start = fade_s / 2.0 if index > 0 else 0.0
+            end = duration / 1000.0 - (fade_s / 2.0 if index < len(paths) - 1 else 0.0)
+            if end <= start:
+                start, end = 0.0, duration / 1000.0
+            chains.append(
+                f"[{index}:v]trim=start={start:.6f}:end={end:.6f},setpts=PTS-STARTPTS[v{index}]"
+            )
+        chains.append(
+            "".join(f"[v{index}]" for index in range(len(paths)))
+            + f"concat=n={len(paths)}:v=1:a=0[vcat]"
+        )
+        for index in range(len(paths)):
+            chains.append(f"[{index}:a]asetpts=PTS-STARTPTS[a{index}]")
+        previous = "[a0]"
+        for index in range(1, len(paths)):
+            out = "[acat]" if index == len(paths) - 1 else f"[acf{index}]"
+            chains.append(f"{previous}[a{index}]acrossfade=d={fade_s:.3f}:c1=tri:c2=tri{out}")
+            previous = out
+        audio_label = "[acat]"
+    elif has_audio:
+        joined = "".join(f"[{index}:v][{index}:a]" for index in range(len(paths)))
+        chains.append(f"{joined}concat=n={len(paths)}:v=1:a=1[vcat][acat]")
+        audio_label = "[acat]"
+    else:
+        chains.append(
+            "".join(f"[{index}:v]" for index in range(len(paths)))
+            + f"concat=n={len(paths)}:v=1:a=0[vcat]"
+        )
+
+    vfade = audio_mix.fade_filters(total_ms, fade_ms, audio=False)
+    if vfade:
+        chains.append(f"{video_label}{','.join(vfade)}[vfaded]")
+        video_label = "[vfaded]"
+
+    if bgm:
+        volume = audio_mix.clamp_volume(bgm_volume)
+        chains.append(
+            f"[{bgm_index}:a]atrim=duration={total_ms / 1000.0:.3f},"
+            f"asetpts=PTS-STARTPTS,volume={volume:.4f}[abgm]"
+        )
+        if has_audio and audio_label:
+            if bgm_duck:
+                chains.append(f"{audio_label}asplit=2[amain][akey]")
+                chains.append(f"[abgm][akey]sidechaincompress={audio_mix.duck_filters()}[abgmduck]")
+                chains.append(
+                    "[amain][abgmduck]amix=inputs=2:duration=first:dropout_transition=0"
+                    ":normalize=0[amixed]"
+                )
+            else:
+                chains.append(
+                    f"{audio_label}[abgm]amix=inputs=2:duration=first:dropout_transition=0"
+                    ":normalize=0[amixed]"
+                )
+            audio_label = "[amixed]"
+        else:
+            audio_label = "[abgm]"
+
+    afade = audio_mix.fade_filters(total_ms, fade_ms, audio=True)
+    if afade and audio_label:
+        chains.append(f"{audio_label}{','.join(afade)}[aout]")
+        audio_label = "[aout]"
+
+    if subtitle_mode == "hard":
+        from ..infra.ffmpeg import subtitle_filter
+
+        chains.append(f"{video_label}{subtitle_filter(subtitle)}[vout]")
+        video_label = "[vout]"
+
+    args += ["-map", video_label]
+    if audio_label:
+        args += ["-map", audio_label]
+    if subtitle_mode == "soft":
+        args += ["-map", f"{subtitle_index}:0"]
+
+    args += ["-filter_complex", ";".join(chains)]
+    args += encoder_video_args(encoder, crf=crf, preset=preset, threads=encode_threads)
+    if audio_label:
+        args += ["-c:a", "aac", "-b:a", f"{AUDIO_KBPS}k", "-ar", str(SAMPLE_RATE), "-ac", "2"]
+    if subtitle_mode == "soft":
+        args += ["-c:s", "mov_text", "-metadata:s:s:0", "language=chi"]
+    args += ["-movflags", "+faststart", str(dest)]
     return args
 
 
