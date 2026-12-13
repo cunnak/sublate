@@ -4,9 +4,9 @@
 所有落库/发事件/读配置都在 app/service.py，所有切点数学都在 clip_ranges /
 clipper——这里不直接碰数据库、文件系统或外部网络配置。
 
-设计留白（Batch 3 才填）：章内三档去水 C1（compact）与自定义主题聚合 C2
-（topic_compile）会作为独立函数追加在本文件；B1/B2/B3 的公共结构（分块、归并、
-候选字典形状、热度与吸附）刻意抽成可复用的私有函数，扩 C 档时不需要改分章逻辑。
+Batch 3 起追加 C1 章内三档去水（compact_chapter）与 C2 自定义主题全片聚合
+（compile_topic）；B1/B2/B3 的公共结构（分块、归并、候选字典形状、热度与吸附）
+刻意抽成可复用的私有函数，扩 C 档不需要改分章逻辑。
 """
 
 from __future__ import annotations
@@ -592,12 +592,26 @@ def analyze_chapters(
                 )
             ]
             if reduced:
-                # Reduce 已给出跨块归并结果，按其时间顺序落库即可；
-                # 不要再拿 chunk_index=0 的 reduced 空跑一遍 premerge。
-                final_chapters = sorted(
-                    reduced,
-                    key=lambda d: (int(d.get("start_ms") or 0), int(d.get("end_ms") or 0)),
+                reduced_cover = sum(
+                    max(0, int(d.get("end_ms") or 0) - int(d.get("start_ms") or 0)) for d in reduced
                 )
+                premerged_cover = sum(
+                    max(0, int(d.get("end_ms") or 0) - int(d.get("start_ms") or 0))
+                    for d in premerged
+                )
+                if premerged_cover > 0 and reduced_cover < premerged_cover * 0.5:
+                    notes.append(
+                        "归并结果覆盖率仅 "
+                        f"{reduced_cover / premerged_cover:.0%}（< 50%），疑似漏掉半片，"
+                        "已回退规则预合并结果"
+                    )
+                else:
+                    # Reduce 已给出跨块归并结果，按其时间顺序落库即可；
+                    # 不要再拿 chunk_index=0 的 reduced 空跑一遍 premerge。
+                    final_chapters = sorted(
+                        reduced,
+                        key=lambda d: (int(d.get("start_ms") or 0), int(d.get("end_ms") or 0)),
+                    )
             else:
                 notes.append("归并模型没给出有效章节，已用规则预合并结果")
         except WBError as exc:
@@ -833,3 +847,674 @@ def extract_chapter_highlights(
             tolerance_ms=tolerance_ms,
         )
     return highlights
+
+
+# --------------------------------------------------------------------- C1 三档去水
+
+COMPACT_LEVELS = ("light", "standard", "aggressive")
+
+_COMPACT_GUIDE = {
+    "light": (
+        "只删明显长时间冷场、设备调试、纯念感谢、与本章主旨完全无关的弹幕闲聊插叙；"
+        "保留正常思考停顿、举例铺垫与过渡句，优先口播流畅自然。"
+    ),
+    "standard": (
+        "在 light 基础上进一步剔除明显重复啰嗦、绕圈子铺垫与低信息量口水段；"
+        "仍保留必要的例子与承上启下。"
+    ),
+    "aggressive": "只保留核心论点、关键论据/案例与结论收束，最大化信息密度。",
+}
+
+_PROMPTS_DIR = Path(__file__).resolve().parent.parent / "resources" / "prompts"
+
+
+def _load_prompt_file(name: str) -> str:
+    path = _PROMPTS_DIR / name
+    try:
+        return path.read_text(encoding="utf-8")
+    except OSError as exc:  # pragma: no cover - 装机缺文件才会触发
+        raise WBError("DEPENDENCY_MISSING", f"缺少提示词文件：{name}") from exc
+
+
+def _range_total(ranges: Sequence[dict[str, Any]]) -> int:
+    return sum(max(0, int(r.get("end_ms") or 0) - int(r.get("start_ms") or 0)) for r in ranges)
+
+
+def _subtract_ranges(
+    base: Sequence[dict[str, Any]], cut: Sequence[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """集合补集：base − cut。输入按 clip_ranges.normalize_ranges 规整后返回升序不重叠段。"""
+    norm_base = clip_ranges.normalize_ranges(base)
+    norm_cut = clip_ranges.normalize_ranges(cut)
+    pieces: list[dict[str, Any]] = []
+    for row in norm_base:
+        start = int(row["start_ms"])
+        end = int(row["end_ms"])
+        remain: list[tuple[int, int]] = [(start, end)]
+        for drop in norm_cut:
+            cut_start = int(drop["start_ms"])
+            cut_end = int(drop["end_ms"])
+            nxt: list[tuple[int, int]] = []
+            for left, right in remain:
+                if cut_end <= left or cut_start >= right:
+                    nxt.append((left, right))
+                    continue
+                if cut_start > left:
+                    nxt.append((left, min(cut_start, right)))
+                if cut_end < right:
+                    nxt.append((max(cut_end, left), right))
+            remain = nxt
+        pieces.extend({"start_ms": left, "end_ms": right} for left, right in remain)
+    return clip_ranges.normalize_ranges(pieces)
+
+
+def _parse_json_payload(raw: str, key: str, *, allow_strings: bool = False) -> list[Any]:
+    text = str(raw or "").strip()
+    if not text:
+        raise WBError("LLM_BAD_RESPONSE", "模型没有返回内容")
+    fenced = _FENCE.search(text)
+    if fenced:
+        text = fenced.group(1).strip()
+    if not text.startswith(("{", "[")):
+        start = min([i for i in (text.find("{"), text.find("[")) if i >= 0], default=-1)
+        if start < 0:
+            raise WBError("LLM_BAD_RESPONSE", "模型返回里找不到 JSON")
+        text = text[start:]
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError:
+        data = parse_json(text)
+        if data is None:
+            raise WBError("LLM_BAD_RESPONSE", "模型返回的 JSON 解析失败") from None
+    rows = data.get(key) if isinstance(data, dict) else data
+    if not isinstance(rows, list):
+        raise WBError("LLM_BAD_RESPONSE", f"模型返回里没有 {key} 数组")
+    return [
+        item for item in rows if isinstance(item, dict) or (allow_strings and isinstance(item, str))
+    ]
+
+
+def _merge_texts(left: str, right: str) -> str:
+    parts: list[str] = []
+    for text in (left, right):
+        text = str(text or "").strip()
+        if text and text not in parts:
+            parts.append(text)
+    return " / ".join(parts)
+
+
+def _normalize_drops(drops: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+    """去水段专用规整：升序、严格重叠合并、保留 category 与 reason。
+
+    clip_ranges.normalize_ranges 只认 start/end/label/reason，会把 category
+    静默洗掉；水段分类是界面展示的硬信息，不能走那条通用函数。
+    """
+    rows: list[dict[str, Any]] = []
+    for drop in drops or []:
+        try:
+            start = int(drop.get("start_ms") or 0)
+            end = int(drop.get("end_ms") or 0)
+        except (TypeError, ValueError):
+            continue
+        if end <= start:
+            continue
+        rows.append(
+            {
+                "start_ms": max(0, start),
+                "end_ms": max(0, end),
+                "category": str(drop.get("category") or "").strip()[:20],
+                "reason": str(drop.get("reason") or "").strip()[:200],
+            }
+        )
+    rows.sort(key=lambda row: (int(row["start_ms"]), int(row["end_ms"])))
+    merged: list[dict[str, Any]] = []
+    for row in rows:
+        if merged and int(row["start_ms"]) < int(merged[-1]["end_ms"]):
+            last = merged[-1]
+            last["end_ms"] = max(int(last["end_ms"]), int(row["end_ms"]))
+            last["category"] = _merge_texts(last["category"], row["category"])
+            last["reason"] = _merge_texts(last["reason"], row["reason"])
+            continue
+        merged.append(row)
+    return merged
+
+
+def _parse_drop_ranges(raw: str) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    for item in _parse_json_payload(raw, "drop_ranges"):
+        try:
+            start = int(float(item.get("start_ms", item.get("start_hint_ms"))))
+            end = int(float(item.get("end_ms", item.get("end_hint_ms"))))
+        except (TypeError, ValueError):
+            continue
+        if end <= start:
+            continue
+        out.append(
+            {
+                "start_ms": start,
+                "end_ms": end,
+                "category": str(item.get("category") or "").strip()[:20],
+                "reason": str(item.get("reason") or "").strip()[:200],
+            }
+        )
+    return _normalize_drops(out)
+
+
+def _clamp_drops_to_base(
+    drops: Sequence[dict[str, Any]], base: Sequence[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    for drop in drops:
+        for row in base:
+            left = max(int(drop["start_ms"]), int(row["start_ms"]))
+            right = min(int(drop["end_ms"]), int(row["end_ms"]))
+            if right - left < 1000:
+                continue
+            out.append(
+                {
+                    "start_ms": left,
+                    "end_ms": right,
+                    "category": drop.get("category") or "",
+                    "reason": drop.get("reason") or "",
+                }
+            )
+    return _normalize_drops(out)
+
+
+def _compact_prompt(
+    template: str,
+    chapter: dict[str, Any],
+    *,
+    chunk: dict[str, Any],
+    total_chunks: int,
+    level: str,
+    heat: dict[int, int],
+) -> str:
+    window = (
+        f"第 {chunk['chunk_index'] + 1}/{total_chunks} 块，"
+        f"[{clipper.stamp(int(chunk['start_ms']))}–{clipper.stamp(int(chunk['end_ms']))}]"
+    )
+    thesis = ""
+    notes_obj = chapter.get("notes")
+    if isinstance(notes_obj, dict):
+        thesis = str(notes_obj.get("thesis") or "")
+    thesis = thesis or str(chapter.get("reason") or "")
+    return (
+        template.replace("$chapter_title", str(chapter.get("title") or ""))
+        .replace("$chapter_thesis", thesis)
+        .replace("$chapter_window", window)
+        .replace("$level", level)
+        .replace("$level_guide", _COMPACT_GUIDE[level])
+        .replace("$lines", _format_lines(chunk["segments"]))
+        .replace("$danmaku", clipper.danmaku_note([], heat))
+    )
+
+
+def compact_chapter(
+    chapter: dict[str, Any],
+    segments: Sequence[dict[str, Any]],
+    *,
+    client: Any,
+    duration_ms: int = 0,
+    level: str = "light",
+    min_keep_ms: int = 15_000,
+    min_cut_gap_ms: int = 4_000,
+    max_ranges: int = 10,
+    tolerance_ms: int = 2_000,
+    chunk_minutes: int = 15,
+    overlap_seconds: int = 90,
+    max_chunk_chars: int = 18_000,
+    precomputed_heat: dict[int, int] | None = None,
+    model: str = "",
+    retries: int = 1,
+    on_progress: Callable[[str], None] | None = None,
+    should_cancel: Callable[[], bool] | None = None,
+) -> dict[str, Any]:
+    """章内三档去水：模型报 drop_ranges，代码做补集 + 确定性护栏。"""
+    if level not in COMPACT_LEVELS:
+        raise WBError("VALIDATION", f"compact level 只能是 {'/'.join(COMPACT_LEVELS)}")
+    if should_cancel and should_cancel():
+        raise WBError("CANCELED", "任务已取消")
+    notes: list[str] = []
+    notes_obj = chapter.get("notes")
+    original_note = notes_obj.get("original_ranges") if isinstance(notes_obj, dict) else None
+    if isinstance(original_note, list) and original_note:
+        base_ranges = clip_ranges.normalize_ranges(original_note)
+    else:
+        base_ranges = _chapter_ranges(chapter)
+    if not base_ranges:
+        return {
+            "ranges": [],
+            "original_ranges": [],
+            "dropped_ranges": [],
+            "level": level,
+            "saved_ms": 0,
+            "saved_ratio": 0.0,
+            "notes": ["该章没有有效时间范围，无法去水"],
+            "source": "fallback",
+        }
+    scoped = clip_ranges.filter_segments_for_ranges(segments, base_ranges)
+    total = int(duration_ms or 0) or max(int(r["end_ms"]) for r in base_ranges)
+    envelope_start = min(int(r["start_ms"]) for r in base_ranges)
+    envelope_end = max(int(r["end_ms"]) for r in base_ranges)
+    heat = {
+        int(slot): int(cnt)
+        for slot, cnt in dict(precomputed_heat or {}).items()
+        if envelope_start <= int(slot) < envelope_end
+    }
+    template = _load_prompt_file("clip_compact.md")
+    span = envelope_end - envelope_start
+    if span > 25 * 60 * 1000 or _chunk_chars(scoped) > int(max_chunk_chars):
+        chunks = build_time_chunks(
+            scoped,
+            duration_ms=total,
+            chunk_minutes=chunk_minutes,
+            overlap_seconds=overlap_seconds,
+            max_chunk_chars=max_chunk_chars,
+        )
+    else:
+        chunks = [
+            {
+                "chunk_index": 0,
+                "start_ms": envelope_start,
+                "end_ms": envelope_end,
+                "segments": list(scoped),
+                "chars": _chunk_chars(scoped),
+            }
+        ]
+    if not scoped or not chunks:
+        return {
+            "ranges": base_ranges,
+            "original_ranges": base_ranges,
+            "dropped_ranges": [],
+            "level": level,
+            "saved_ms": 0,
+            "saved_ratio": 0.0,
+            "notes": ["本章有效区间内没有字幕，保留原章"],
+            "source": "fallback",
+        }
+    raw_drops: list[dict[str, Any]] = []
+    success = 0
+    for chunk in chunks:
+        if should_cancel and should_cancel():
+            raise WBError("CANCELED", "任务已取消")
+        if on_progress:
+            on_progress(f"去水第 {chunk['chunk_index'] + 1}/{len(chunks)} 块")
+        prompt = _compact_prompt(
+            template,
+            chapter,
+            chunk=chunk,
+            total_chunks=len(chunks),
+            level=level,
+            heat=heat,
+        )
+        try:
+            text = _ask(
+                client,
+                prompt,
+                retries=retries,
+                on_progress=on_progress,
+                label=f"去水第 {chunk['chunk_index'] + 1} 块",
+            )
+            parsed = _parse_drop_ranges(text)
+        except WBError as exc:
+            if exc.code == "CANCELED":
+                raise
+            notes.append(f"第 {chunk['chunk_index'] + 1} 块去水失败，已跳过：{exc.message}")
+            continue
+        success += 1
+        raw_drops.extend(parsed)
+    drops = _clamp_drops_to_base(raw_drops, base_ranges)
+    source = "llm" if success else "fallback"
+    if not success:
+        notes.append("所有分块去水都失败，保守保留整章（不删除任何内容）")
+        return {
+            "ranges": base_ranges,
+            "original_ranges": base_ranges,
+            "dropped_ranges": [],
+            "level": level,
+            "saved_ms": 0,
+            "saved_ratio": 0.0,
+            "notes": notes,
+            "source": "fallback",
+        }
+    keep_raw = _subtract_ranges(base_ranges, drops)
+    if not keep_raw:
+        notes.append("模型试图切掉整章，已安全回退保留原章")
+        keep_raw = list(base_ranges)
+    final_ranges = clip_ranges.snap_ranges(
+        keep_raw,
+        scoped,
+        duration_ms=total,
+        tolerance_ms=tolerance_ms,
+        min_keep_ms=min_keep_ms,
+        min_cut_gap_ms=min_cut_gap_ms,
+        max_ranges=max_ranges,
+    )
+    if not final_ranges:
+        notes.append("去水护栏把保留段压空了，已回退保留原章")
+        final_ranges = list(base_ranges)
+    effective_dropped: list[dict[str, Any]] = []
+    for gap in _subtract_ranges(base_ranges, final_ranges):
+        best = None
+        best_overlap = 0
+        for drop in drops:
+            overlap = max(
+                0,
+                min(int(gap["end_ms"]), int(drop["end_ms"]))
+                - max(int(gap["start_ms"]), int(drop["start_ms"])),
+            )
+            if overlap > best_overlap:
+                best = drop
+                best_overlap = overlap
+        effective_dropped.append(
+            {
+                "start_ms": int(gap["start_ms"]),
+                "end_ms": int(gap["end_ms"]),
+                "category": (best or {}).get("category") or "护栏合并",
+                "reason": (best or {}).get("reason") or "由最小保留/最小切除间隔护栏合并",
+            }
+        )
+    saved_ms = max(0, _range_total(base_ranges) - _range_total(final_ranges))
+    return {
+        "ranges": final_ranges,
+        "original_ranges": base_ranges,
+        "dropped_ranges": effective_dropped,
+        "level": level,
+        "saved_ms": saved_ms,
+        "saved_ratio": round(saved_ms / max(1, _range_total(base_ranges)), 4),
+        "notes": notes,
+        "source": source,
+    }
+
+
+# --------------------------------------------------------------------- C2 主题聚合
+
+
+def _parse_topic_ids(raw: str) -> list[str]:
+    out: list[str] = []
+    for item in _parse_json_payload(raw, "chapter_ids", allow_strings=True):
+        if isinstance(item, str):
+            if item.strip():
+                out.append(item.strip())
+        elif item.get("id"):
+            out.append(str(item["id"]).strip())
+    return out
+
+
+def _parse_topic_segments(raw: str) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    for item in _parse_json_payload(raw, "segments"):
+        try:
+            start = int(float(item.get("start_hint_ms", item.get("start_ms"))))
+            end = int(float(item.get("end_hint_ms", item.get("end_ms"))))
+            relevance = int(float(item.get("relevance") or 0))
+        except (TypeError, ValueError):
+            continue
+        if end <= start:
+            continue
+        out.append(
+            {
+                "start_ms": start,
+                "end_ms": end,
+                "relevance": max(0, min(100, relevance)),
+                "label": str(item.get("label") or "").strip()[:80],
+                "reason": str(item.get("reason") or "").strip()[:200],
+            }
+        )
+    return out
+
+
+def _merge_scored(spans: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+    ordered = sorted(spans, key=lambda s: (int(s["start_ms"]), int(s["end_ms"])))
+    merged: list[dict[str, Any]] = []
+    for span in ordered:
+        if merged and int(span["start_ms"]) < int(merged[-1]["end_ms"]):
+            last = merged[-1]
+            better = span if int(span["relevance"]) > int(last["relevance"]) else last
+            last["end_ms"] = max(int(last["end_ms"]), int(span["end_ms"]))
+            last["relevance"] = max(int(last["relevance"]), int(span["relevance"]))
+            last["label"] = better.get("label") or last.get("label") or ""
+            last["reason"] = better.get("reason") or last.get("reason") or ""
+            continue
+        merged.append(dict(span))
+    return merged
+
+
+def _topic_chunks_for_ranges(
+    ranges: Sequence[dict[str, Any]],
+    segments: Sequence[dict[str, Any]],
+    total: int,
+    chunk_minutes: int,
+    overlap_seconds: int,
+    max_chunk_chars: int,
+) -> list[dict[str, Any]]:
+    scoped = clip_ranges.filter_segments_for_ranges(segments, ranges)
+    if not scoped:
+        return []
+    return build_time_chunks(
+        scoped,
+        duration_ms=total,
+        chunk_minutes=chunk_minutes,
+        overlap_seconds=overlap_seconds,
+        max_chunk_chars=max_chunk_chars,
+    )
+
+
+def _heat_bonus_for_ranges(heat_all: dict[int, int], ranges: Sequence[dict[str, Any]]) -> int:
+    """按各保留子段的有效时长加权算热度加分，避免用横跨全片的外包络虚高。"""
+    total = 0
+    weighted = 0.0
+    for row in ranges or []:
+        start = int(row["start_ms"])
+        end = int(row["end_ms"])
+        dur = max(0, end - start)
+        if dur <= 0:
+            continue
+        total += dur
+        weighted += clipper.heat_ratio(heat_all, start, end) * dur
+    if total <= 0:
+        return 0
+    return int(round((weighted / total) * clipper.HEAT_BONUS_MAX))
+
+
+def compile_topic(
+    topic: str,
+    segments: Sequence[dict[str, Any]],
+    *,
+    client: Any,
+    duration_ms: int = 0,
+    chapters: Sequence[dict[str, Any]] | None = None,
+    chapter_ids: Sequence[str] | None = None,
+    max_duration_sec: int = 600,
+    chunk_minutes: int = 15,
+    overlap_seconds: int = 90,
+    max_chunk_chars: int = 18_000,
+    min_keep_ms: int = 15_000,
+    min_cut_gap_ms: int = 4_000,
+    max_ranges: int = 10,
+    tolerance_ms: int = 2_000,
+    precomputed_heat: dict[int, int] | None = None,
+    model: str = "",
+    retries: int = 1,
+    on_progress: Callable[[str], None] | None = None,
+    should_cancel: Callable[[], bool] | None = None,
+) -> dict[str, Any]:
+    """按自定义主题做全片两段检索（章节粗召回 + 块内 EXTRACT）并返回一条多段 segment 载荷。"""
+    clean_topic = str(topic or "").strip()
+    if not clean_topic:
+        raise WBError("VALIDATION", "topic 不能为空")
+    if int(max_duration_sec) < 15:
+        raise WBError("VALIDATION", "max_duration_sec 不能小于 15 秒")
+    if should_cancel and should_cancel():
+        raise WBError("CANCELED", "任务已取消")
+    rows = [seg for seg in segments or [] if _text_of(seg)]
+    total = int(duration_ms or 0) or max((int(s.get("end_ms") or 0) for s in rows), default=0)
+    if not rows or total <= 0:
+        raise WBError("NOT_FOUND", f"未在字幕中找到与主题「{clean_topic}」相关的片段")
+    notes: list[str] = []
+    chapter_list = [c for c in chapters or [] if c.get("id")]
+    chapter_by_id = {str(c.get("id")): c for c in chapter_list}
+    selected: list[dict[str, Any]] = []
+    recalled_ids: list[str] = []
+    if chapter_ids:
+        for cid in chapter_ids:
+            chapter = chapter_by_id.get(str(cid))
+            if chapter:
+                selected.append(chapter)
+        if not selected:
+            raise WBError("VALIDATION", "chapter_ids 全部无效，找不到对应章节")
+        recalled_ids = [str(c.get("id")) for c in selected]
+    elif len(chapter_list) >= 2:
+        recall_tpl = _load_prompt_file("clip_topic_compile.md").split("<!-- EXTRACT -->", 1)[0]
+        recall_tpl = recall_tpl.replace("<!-- RECALL -->", "", 1).strip()
+        summaries = [
+            {
+                "id": str(c.get("id")),
+                "title": str(c.get("title") or ""),
+                "thesis": str((c.get("notes") or {}).get("thesis") or c.get("reason") or ""),
+                "start_ms": int(c.get("start_ms") or 0),
+                "end_ms": int(c.get("end_ms") or 0),
+            }
+            for c in chapter_list
+        ]
+        prompt = recall_tpl.replace("$topic", clean_topic).replace(
+            "$chapters", json.dumps(summaries, ensure_ascii=False, indent=2)
+        )
+        try:
+            text = _ask(client, prompt, retries=retries, on_progress=on_progress, label="主题召回")
+            recalled_ids = _parse_topic_ids(text)
+            for cid in recalled_ids:
+                chapter = chapter_by_id.get(str(cid))
+                if chapter:
+                    selected.append(chapter)
+            if not selected:
+                notes.append("章节粗召回为空，回退扫描全片章节")
+        except WBError as exc:
+            if exc.code == "CANCELED":
+                raise
+            notes.append(f"章节粗召回失败，回退扫描全片章节：{exc.message}")
+    else:
+        notes.append("没有可用章节树，扫描全片时间块")
+    if selected:
+        selected_ranges = clip_ranges.normalize_ranges(
+            [r for c in selected for r in _chapter_ranges(c)]
+        )
+        recalled_ids = [str(c.get("id")) for c in selected]
+    else:
+        selected_ranges = [{"start_ms": 0, "end_ms": total}]
+        recalled_ids = []
+    chunks = _topic_chunks_for_ranges(
+        selected_ranges, rows, total, chunk_minutes, overlap_seconds, max_chunk_chars
+    )
+    if not chunks:
+        raise WBError("NOT_FOUND", f"未在字幕中找到与主题「{clean_topic}」相关的片段")
+    extract_tpl = _load_prompt_file("clip_topic_compile.md").split("<!-- EXTRACT -->", 1)[1].strip()
+    heat_all = {int(k): int(v) for k, v in dict(precomputed_heat or {}).items()}
+    scored: list[dict[str, Any]] = []
+    any_llm = False
+    for chunk in chunks:
+        if should_cancel and should_cancel():
+            raise WBError("CANCELED", "任务已取消")
+        if on_progress:
+            on_progress(f"主题抽取第 {chunk['chunk_index'] + 1}/{len(chunks)} 块")
+        window = (
+            f"第 {chunk['chunk_index'] + 1}/{len(chunks)} 块，"
+            f"[{clipper.stamp(int(chunk['start_ms']))}–{clipper.stamp(int(chunk['end_ms']))}]"
+        )
+        heat = {
+            slot: cnt
+            for slot, cnt in heat_all.items()
+            if int(chunk["start_ms"]) <= slot < int(chunk["end_ms"])
+        }
+        prompt = (
+            extract_tpl.replace("$topic", clean_topic)
+            .replace("$chunk_window", window)
+            .replace("$lines", _format_lines(chunk["segments"]))
+            .replace("$danmaku", clipper.danmaku_note([], heat))
+        )
+        try:
+            text = _ask(
+                client,
+                prompt,
+                retries=retries,
+                on_progress=on_progress,
+                label=f"主题抽取第 {chunk['chunk_index'] + 1} 块",
+            )
+            found = _parse_topic_segments(text)
+        except WBError as exc:
+            if exc.code == "CANCELED":
+                raise
+            notes.append(f"第 {chunk['chunk_index'] + 1} 块主题抽取失败，已跳过：{exc.message}")
+            continue
+        any_llm = True
+        for item in found:
+            for row in selected_ranges:
+                left = max(int(item["start_ms"]), int(row["start_ms"]), int(chunk["start_ms"]))
+                right = min(int(item["end_ms"]), int(row["end_ms"]), int(chunk["end_ms"]))
+                if right - left < 1000:
+                    continue
+                scored.append(
+                    {
+                        "start_ms": left,
+                        "end_ms": right,
+                        "relevance": int(item["relevance"]),
+                        "label": item.get("label") or "",
+                        "reason": item.get("reason") or "",
+                    }
+                )
+    if not scored:
+        raise WBError("NOT_FOUND", f"未在字幕中找到与主题「{clean_topic}」相关的片段")
+    merged = _merge_scored(scored)
+    cap = max(1, int(max_duration_sec)) * 1000
+    while _range_total(merged) > cap and len(merged) > 1:
+        lowest = min(range(len(merged)), key=lambda i: int(merged[i]["relevance"]))
+        merged.pop(lowest)
+    merged = sorted(merged, key=lambda s: int(s["start_ms"]))
+    final_ranges = clip_ranges.snap_ranges(
+        [
+            {
+                "start_ms": int(s["start_ms"]),
+                "end_ms": int(s["end_ms"]),
+                "label": str(s.get("label") or ""),
+                "reason": str(s.get("reason") or ""),
+            }
+            for s in merged
+        ],
+        rows,
+        duration_ms=total,
+        tolerance_ms=tolerance_ms,
+        min_keep_ms=min_keep_ms,
+        min_cut_gap_ms=min_cut_gap_ms,
+        max_ranges=max_ranges,
+    )
+    if not final_ranges:
+        raise WBError("NOT_FOUND", f"未在字幕中找到与主题「{clean_topic}」相关的片段")
+    relevance_values = [int(s["relevance"]) for s in merged] or [0]
+    base_score = int(round(sum(relevance_values) / len(relevance_values)))
+    envelope_start = min(int(r["start_ms"]) for r in final_ranges)
+    envelope_end = max(int(r["end_ms"]) for r in final_ranges)
+    heat_bonus = _heat_bonus_for_ranges(heat_all, final_ranges)
+    score = max(0, min(100, base_score + heat_bonus))
+    label_text = next((s.get("label") for s in merged if s.get("label")), "")
+    return {
+        "kind": "segment",
+        "title": (
+            f"主题：{clean_topic}" if not label_text else f"主题：{clean_topic}（{label_text}）"
+        )[:80],
+        "reason": f"按主题「{clean_topic}」全片检索聚合",
+        "quote": "",
+        "score": max(0, min(100, score)),
+        "heat_bonus": heat_bonus,
+        "tags": [clean_topic[:20]],
+        "ranges": final_ranges,
+        "start_ms": envelope_start,
+        "end_ms": envelope_end,
+        "notes": {
+            "origin": "topic_compile",
+            "topic": clean_topic,
+            "max_duration_sec": int(max_duration_sec),
+            "recalled_chapters": recalled_ids,
+        },
+        "source": "llm" if any_llm else "fallback",
+    }

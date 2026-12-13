@@ -32,12 +32,15 @@ from pathlib import Path
 from typing import Any, Callable, Sequence
 
 from video_workbench.app.errors import WBError
+from video_workbench.core import clip_ranges
 from video_workbench.infra.jsonfix import parse_json
 
 PROMPT_PATH = Path(__file__).resolve().parent.parent / "resources" / "prompts" / "clip_refine.md"
 
 #: 每个候选抽几帧。3 帧（头/中/尾）是性价比拐点：再多，模型也只是在看同一张幻灯片。
 FRAME_COUNT = 3
+#: 多段候选总帧数上限：超过 6 段时沿列表均匀挑 6 段各取中点，绝不抽到被删水段。
+MAX_MULTI_RANGE_FRAMES = 6
 #: 抽帧宽度。vision 模型通常会把长边压到 768 以内，给 480 足够认画面类型。
 FRAME_WIDTH = 480
 #: ffmpeg `-q:v`，2 最好 31 最差。6 大概是"能看清是 PPT 还是人"的档位。
@@ -85,6 +88,30 @@ def frame_offsets(start_ms: int, end_ms: int, count: int = FRAME_COUNT) -> list[
     return [int(start + (end - start) * (i + 1) / (n + 1)) for i in range(n)]
 
 
+def frame_offsets_for_ranges(
+    ranges: Sequence[dict[str, Any]],
+    *,
+    count: int = FRAME_COUNT,
+    max_frames: int = MAX_MULTI_RANGE_FRAMES,
+) -> list[int]:
+    """多段候选抽帧：每段取中点；段数超过 max_frames 时均匀挑段。
+
+    单段（len <= 1）等价于 frame_offsets，保证既有单段精析零回归。
+    """
+    rows = [r for r in ranges or [] if int(r.get("end_ms") or 0) > int(r.get("start_ms") or 0)]
+    if len(rows) <= 1:
+        if not rows:
+            return []
+        row = rows[0]
+        return frame_offsets(int(row["start_ms"]), int(row["end_ms"]), count)
+    limit = max(1, int(max_frames))
+    picked = rows
+    if len(rows) > limit:
+        picked = [rows[int(round(i * (len(rows) - 1) / (limit - 1)))] for i in range(limit)]
+    offsets = [int((int(r["start_ms"]) + int(r["end_ms"])) // 2) for r in picked]
+    return offsets[:limit]
+
+
 def _strip_fence(text: str) -> str:
     raw = (text or "").strip()
     if raw.startswith("```"):
@@ -114,12 +141,21 @@ def extract_frames(
     out_dir: str | Path,
     stem: str,
     count: int = FRAME_COUNT,
+    ranges: Sequence[dict[str, Any]] | None = None,
 ) -> list[Path]:
-    """按窗口抽帧。抽不到就返回已抽到的部分（不抛），由调用方决定要不要继续。"""
+    """按窗口抽帧。多段候选按每子段中点抽（绝不落入被删水段）。"""
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
     paths: list[Path] = []
-    for index, at_ms in enumerate(frame_offsets(start_ms, end_ms, count)):
+    multi_ranges = [
+        r for r in (ranges or []) if int(r.get("end_ms") or 0) > int(r.get("start_ms") or 0)
+    ]
+    offsets = (
+        frame_offsets_for_ranges(multi_ranges, count=count)
+        if len(multi_ranges) > 1
+        else frame_offsets(start_ms, end_ms, count)
+    )
+    for index, at_ms in enumerate(offsets):
         dest = out / f"{stem}_{index}.jpg"
         try:
             ffmpeg.thumbnail(
@@ -239,16 +275,29 @@ def audio_features(wav_path: str | Path) -> dict[str, float]:
 
 
 def window_text(
-    segments: Sequence[dict[str, Any]], start_ms: int, end_ms: int, *, limit: int = 24
+    segments: Sequence[dict[str, Any]],
+    start_ms: int,
+    end_ms: int,
+    *,
+    limit: int = 24,
+    ranges: Sequence[dict[str, Any]] | None = None,
 ) -> str:
-    """窗口内的字幕原文。冲突时以"和窗口有重叠"为准，不完全包含的也带进来。"""
-    picked: list[dict[str, Any]] = []
-    for seg in segments or []:
-        start = int(seg.get("start_ms") or 0)
-        end = int(seg.get("end_ms") or 0)
-        if end <= start_ms or start >= end_ms:
-            continue
-        picked.append(seg)
+    """窗口内的字幕原文。多段候选只取保留子段，严格跳过被删水段。"""
+    multi_ranges = [
+        r for r in (ranges or []) if int(r.get("end_ms") or 0) > int(r.get("start_ms") or 0)
+    ]
+    if len(multi_ranges) > 1:
+        picked: list[dict[str, Any]] = [
+            dict(seg) for seg in clip_ranges.filter_segments_for_ranges(segments, multi_ranges)
+        ]
+    else:
+        picked = []
+        for seg in segments or []:
+            start = int(seg.get("start_ms") or 0)
+            end = int(seg.get("end_ms") or 0)
+            if end <= start_ms or start >= end_ms:
+                continue
+            picked.append(seg)
     if not picked:
         return "（这一段没有字幕）"
     lines = []
@@ -266,8 +315,18 @@ def item_block(
 ) -> str:
     start = int(candidate.get("start_ms") or 0)
     end = int(candidate.get("end_ms") or 0)
+    ranges = candidate.get("ranges") or []
+    multi_ranges = [r for r in ranges if int(r.get("end_ms") or 0) > int(r.get("start_ms") or 0)]
+    if len(multi_ranges) > 1:
+        span = (
+            f"时间范围：共 {len(multi_ranges)} 段，有效 "
+            f"{clip_ranges.effective_duration_ms(multi_ranges) / 1000.0:.1f} 秒"
+            f"（{stamp(start)} – {stamp(end)}）"
+        )
+    else:
+        span = f"时间范围：{stamp(start)} – {stamp(end)}（{(end - start) / 1000.0:.1f} 秒）"
     lines = [
-        f"时间范围：{stamp(start)} – {stamp(end)}（{(end - start) / 1000.0:.1f} 秒）",
+        span,
         f"类型：{candidate.get('kind') or 'highlight'}",
         f"当前分数：{candidate.get('score')}",
         f"当前标题：{candidate.get('title') or '（无）'}",
@@ -279,7 +338,7 @@ def item_block(
             )
         )
     lines.append("字幕原文：")
-    lines.append(window_text(segments, start, end))
+    lines.append(window_text(segments, start, end, ranges=multi_ranges))
     return "\n".join(lines)
 
 
@@ -468,11 +527,26 @@ def refine_candidates(
             end_ms=end,
             out_dir=root,
             stem=stem,
+            ranges=item.get("ranges"),
         )
         images = [url for url in (data_url(path) for path in frames) if url]
         audio: dict[str, float] = {}
+        audio_start, audio_end = start, end
+        multi_ranges = [
+            r
+            for r in (item.get("ranges") or [])
+            if int(r.get("end_ms") or 0) > int(r.get("start_ms") or 0)
+        ]
+        if len(multi_ranges) > 1:
+            longest = max(multi_ranges, key=lambda r: int(r["end_ms"]) - int(r["start_ms"]))
+            audio_start = int(longest["start_ms"])
+            audio_end = int(longest["end_ms"])
         wav = extract_audio_snippet(
-            ffmpeg, source_path, root / f"{stem}.wav", start_ms=start, end_ms=end
+            ffmpeg,
+            source_path,
+            root / f"{stem}.wav",
+            start_ms=audio_start,
+            end_ms=audio_end,
         )
         if wav is not None:
             audio = audio_features(wav)

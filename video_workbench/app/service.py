@@ -792,12 +792,38 @@ class ClipAnalyzeParams(BaseModel):
     mode: str = ""
     #: "chapters"（只分章）| "full"（分章 + 章内高光）。
     stage: str = "full"
+    #: 一键全片分析时是否顺带做章内三档去水（仅 stage="full" 生效）。
+    compact: bool = False
+    #: "" | "light" | "standard" | "aggressive"；空串回退配置 clip.compact_level。
+    compact_level: str = ""
 
 
 class ClipHighlightsParams(BaseModel):
     candidate_id: str = ""
     count: int = 3
     refine: bool | None = None
+
+
+class ClipCompactParams(BaseModel):
+    candidate_id: str = ""
+    level: str = ""
+    min_keep_ms: int | None = None
+    min_cut_gap_ms: int | None = None
+
+
+class ClipCompactRestoreParams(BaseModel):
+    candidate_id: str = ""
+
+
+class ClipTopicCompileParams(BaseModel):
+    project_id: str = ""
+    topic: str = ""
+    max_duration_sec: int = 600
+    chapter_ids: list[str] | None = None
+
+
+class ClipRefineParams(BaseModel):
+    candidate_id: str = ""
 
 
 class ClipUpdateParams(BaseModel):
@@ -1283,6 +1309,9 @@ class WorkbenchService:
             # 生成候选是纯网络等待，和总结同池（3 路），再多会一起被限流。
             "clip.analyze": 3,
             "clip.highlights": 3,
+            "clip.compact": 3,
+            "clip.topic.compile": 3,
+            "clip.refine": 3,
             "merge": 1,
             "publish": 1,
             "dev.demo": 1,
@@ -1380,6 +1409,9 @@ class WorkbenchService:
         self.jobs.register("summary.collection", self._collection_job, limit=1)
         self.jobs.register("clip.analyze", self._analyze_job, limit=3)
         self.jobs.register("clip.highlights", self._highlights_job, limit=3)
+        self.jobs.register("clip.compact", self._compact_job, limit=3)
+        self.jobs.register("clip.topic.compile", self._topic_job, limit=3)
+        self.jobs.register("clip.refine", self._refine_job, limit=3)
         # 切片导出：精确模式是重编码，两个并行已经能把 CPU 吃满；快速模式几乎瞬间。
         self.jobs.register("clip.export", self._clip_export_job, limit=1, pool="heavy")
         # 人脸检测要解码抽帧，同时开两条只会互相拖慢
@@ -1529,6 +1561,10 @@ class WorkbenchService:
         r.add("summary.collection.get", self.summary_collection_get, IdParams)
         r.add("clip.analyze", self.clip_analyze, ClipAnalyzeParams)
         r.add("clip.highlights", self.clip_highlights, ClipHighlightsParams)
+        r.add("clip.compact", self.clip_compact, ClipCompactParams)
+        r.add("clip.compact.restore", self.clip_compact_restore, ClipCompactRestoreParams)
+        r.add("clip.topic.compile", self.clip_topic_compile, ClipTopicCompileParams)
+        r.add("clip.refine", self.clip_refine, ClipRefineParams)
         r.add("clip.candidates", self.clip_candidates, IdParams)
         r.add("clip.update", self.clip_update, ClipUpdateParams)
         r.add("clip.create", self.clip_create, ClipCreateParams)
@@ -7680,6 +7716,8 @@ class WorkbenchService:
         require_summary: bool = False,
         mode: str = "",
         stage: str = "full",
+        compact: bool = False,
+        compact_level: str = "",
     ) -> dict[str, Any]:
         project = self.repo.project_get(project_id)
         if not project:
@@ -7690,6 +7728,11 @@ class WorkbenchService:
             raise WBError("VALIDATION", "mode 只能是 auto / single / chunked")
         if str(stage or "") not in ("chapters", "full"):
             raise WBError("VALIDATION", "stage 只能是 chapters / full")
+        if str(compact_level or "") not in ("", "light", "standard", "aggressive"):
+            raise WBError("VALIDATION", "compact_level 只能是 light / standard / aggressive")
+        if compact and str(stage or "full") != "full":
+            # 只分章阶段不做去水；显式组合也不该静默吞掉，给前端明确报错。
+            raise WBError("VALIDATION", "compact 只在 stage=full 时可用")
         wanted = [kind for kind in (kinds or list(clipper.RANGES)) if kind in clipper.RANGES]
         # count 为空/未显式指定/历史传 0 时采用配置 candidate_count；正数显式传参仍然覆盖它。
         if count is not None and int(count) > 0:
@@ -7708,6 +7751,8 @@ class WorkbenchService:
                 "require_summary": bool(require_summary),
                 "mode": str(mode or ""),
                 "stage": str(stage or "full"),
+                "compact": bool(compact),
+                "compact_level": str(compact_level or ""),
             },
         )
         return {"job": job}
@@ -7801,6 +7846,8 @@ class WorkbenchService:
                 client,
                 model,
                 refine=payload.get("refine"),
+                compact=bool(payload.get("compact")),
+                compact_level=str(payload.get("compact_level") or ""),
             )
         wanted_kinds = (
             ["segment"]
@@ -7932,6 +7979,7 @@ class WorkbenchService:
         segments: list[dict[str, Any]],
         *,
         flag: bool | None = None,
+        manual: bool = False,
     ) -> tuple[list[str], int, str, int]:
         """按决策 #8 的边界做视觉精析：只送 highlight 与 <=180s 的短 segment。
 
@@ -7951,7 +7999,7 @@ class WorkbenchService:
         long_rows = [
             row for row in rows if row.get("kind") != "highlight" and effective(row) > 180_000
         ]
-        if long_rows:
+        if long_rows and not manual:
             notes.append(
                 f"{len(long_rows)} 个长章节（>180 秒）默认跳过画面精析，需要时可对单条手动精析"
             )
@@ -7962,9 +8010,13 @@ class WorkbenchService:
         if flag is None and not want:
             notes.append("没配 vision 模型，跳过画面精析（分数只按字幕与弹幕热度算）")
             return notes, 0, "", 0
-        subset = [
-            row for row in rows if row.get("kind") == "highlight" or effective(row) <= 180_000
-        ]
+        subset = (
+            [row for row in rows if row.get("id")]
+            if manual
+            else [
+                row for row in rows if row.get("kind") == "highlight" or effective(row) <= 180_000
+            ]
+        )
         if not subset:
             return notes, 0, "", 0
         client_v, vision_model = self._vision_client()
@@ -8111,6 +8163,8 @@ class WorkbenchService:
         model: str,
         *,
         refine: bool | None = None,
+        compact: bool = False,
+        compact_level: str = "",
     ) -> dict[str, Any]:
         out = clip_longform.analyze_chapters(
             segments,
@@ -8152,6 +8206,50 @@ class WorkbenchService:
                 "vision_model": "",
                 "audio_analyzed": 0,
             }
+        compacted_count = 0
+        if compact:
+            level = str(compact_level or self.cfg.clip.compact_level)
+            if level not in ("light", "standard", "aggressive"):
+                raise WBError("VALIDATION", "compact_level 只能是 light / standard / aggressive")
+            refreshed: list[dict[str, Any]] = []
+            for chapter_row in created:
+                packed = clip_longform.compact_chapter(
+                    chapter_row,
+                    segments,
+                    client=client,
+                    duration_ms=duration_ms,
+                    level=level,
+                    min_keep_ms=int(self.cfg.clip.compact_min_keep_seconds) * 1000,
+                    min_cut_gap_ms=int(self.cfg.clip.compact_min_cut_gap_seconds) * 1000,
+                    max_ranges=int(self.cfg.clip.compact_max_ranges),
+                    tolerance_ms=tolerance_ms,
+                    chunk_minutes=int(self.cfg.clip.chunk_minutes),
+                    overlap_seconds=int(self.cfg.clip.chunk_overlap_seconds),
+                    precomputed_heat=heat_map,
+                    model=model,
+                    retries=1,
+                    on_progress=ctx.log,
+                    should_cancel=ctx.should_cancel,
+                )
+                merged_notes = dict(chapter_row.get("notes") or {})
+                merged_notes["original_ranges"] = packed["original_ranges"]
+                merged_notes["dropped_ranges"] = packed["dropped_ranges"]
+                merged_notes["compact_level"] = level
+                updated = self.repo.candidate_update(
+                    chapter_row["id"],
+                    ranges=packed["ranges"],
+                    start_ms=packed["ranges"][0]["start_ms"]
+                    if packed["ranges"]
+                    else chapter_row["start_ms"],
+                    end_ms=packed["ranges"][-1]["end_ms"]
+                    if packed["ranges"]
+                    else chapter_row["end_ms"],
+                    notes=merged_notes,
+                )
+                refreshed.append(updated or chapter_row)
+                notes.extend(packed["notes"])
+                compacted_count += 1
+            created = refreshed
         highlight_rows: list[dict[str, Any]] = []
         for chapter_row in created:
             chapter = {
@@ -8197,6 +8295,7 @@ class WorkbenchService:
             "cleared": cleared,
             "chapters": len(created),
             "highlights": len(created_highlights),
+            "compacted": compacted_count,
             "chunk_count": out["chunk_count"],
             "source": out["source"],
             "dropped": out["dropped"],
@@ -8205,6 +8304,255 @@ class WorkbenchService:
             "refined": refined,
             "vision_model": vision_model,
             "audio_analyzed": audio_used,
+        }
+
+    # ------------------------------------------------------ C1 去水 / C2 主题 / 手动精析
+
+    def clip_compact(
+        self,
+        candidate_id: str = "",
+        level: str = "",
+        min_keep_ms: int | None = None,
+        min_cut_gap_ms: int | None = None,
+    ) -> dict[str, Any]:
+        target = self.repo.candidate_get(candidate_id)
+        if not target:
+            raise WBError("NOT_FOUND", "找不到这个候选")
+        if str(target.get("kind")) != "segment":
+            raise WBError("VALIDATION", "只能对 segment 章节做去水")
+        if not self.repo.transcript_get(str(target["project_id"])):
+            raise WBError("CONFLICT", "这个项目还没有字幕，先转录再挑切片")
+        resolved = str(level or self.cfg.clip.compact_level)
+        if resolved not in ("light", "standard", "aggressive"):
+            raise WBError("VALIDATION", "level 只能是 light / standard / aggressive")
+        job = self.jobs.submit(
+            "clip.compact",
+            str(target["project_id"]),
+            {
+                "candidate_id": candidate_id,
+                "level": resolved,
+                "min_keep_ms": int(
+                    min_keep_ms
+                    if min_keep_ms is not None
+                    else int(self.cfg.clip.compact_min_keep_seconds) * 1000
+                ),
+                "min_cut_gap_ms": int(
+                    min_cut_gap_ms
+                    if min_cut_gap_ms is not None
+                    else int(self.cfg.clip.compact_min_cut_gap_seconds) * 1000
+                ),
+            },
+        )
+        return {"job": job}
+
+    def _compact_job(self, ctx: JobContext, payload: dict[str, Any]) -> dict[str, Any]:
+        candidate_id = str(payload.get("candidate_id") or "")
+        target = self.repo.candidate_get(candidate_id)
+        if not target:
+            raise WBError("NOT_FOUND", "找不到这个候选")
+        project_id = str(target["project_id"])
+        project = self.repo.project_get(project_id)
+        if not project:
+            raise WBError("NOT_FOUND", "找不到这个项目")
+        transcript = self.repo.transcript_get(project_id) or {}
+        segments = list(transcript.get("segments") or [])
+        if not segments:
+            raise WBError("CONFLICT", "这个项目还没有字幕，先转录再挑切片")
+        client, model = self._clip_client()
+        heat_map, heat_notes = self._clip_heat_buckets(ctx, project)
+        level = str(payload.get("level") or self.cfg.clip.compact_level)
+        packed = clip_longform.compact_chapter(
+            target,
+            segments,
+            client=client,
+            duration_ms=self._clip_duration(project_id),
+            level=level,
+            min_keep_ms=int(payload["min_keep_ms"])
+            if payload.get("min_keep_ms") is not None
+            else 15_000,
+            min_cut_gap_ms=int(payload["min_cut_gap_ms"])
+            if payload.get("min_cut_gap_ms") is not None
+            else 4_000,
+            max_ranges=int(self.cfg.clip.compact_max_ranges),
+            tolerance_ms=int(self.cfg.clip.snap_tolerance_ms),
+            chunk_minutes=int(self.cfg.clip.chunk_minutes),
+            overlap_seconds=int(self.cfg.clip.chunk_overlap_seconds),
+            precomputed_heat=heat_map,
+            model=model,
+            retries=1,
+            on_progress=ctx.log,
+            should_cancel=ctx.should_cancel,
+        )
+        notes = dict(target.get("notes") or {})
+        notes["original_ranges"] = packed["original_ranges"]
+        notes["dropped_ranges"] = packed["dropped_ranges"]
+        notes["compact_level"] = level
+        updated = self.repo.candidate_update(
+            candidate_id,
+            ranges=packed["ranges"],
+            start_ms=packed["ranges"][0]["start_ms"] if packed["ranges"] else target["start_ms"],
+            end_ms=packed["ranges"][-1]["end_ms"] if packed["ranges"] else target["end_ms"],
+            notes=notes,
+        )
+        self.events.emit_now("clip.updated", {"project_id": project_id, "reason": "compact"})
+        return {
+            "candidate": updated,
+            "level": level,
+            "saved_ms": packed["saved_ms"],
+            "saved_ratio": packed["saved_ratio"],
+            "source": packed["source"],
+            "notes": heat_notes + list(packed["notes"]),
+        }
+
+    def clip_compact_restore(self, candidate_id: str = "") -> dict[str, Any]:
+        target = self.repo.candidate_get(candidate_id)
+        if not target:
+            raise WBError("NOT_FOUND", "找不到这个候选")
+        notes = dict(target.get("notes") or {})
+        original = notes.get("original_ranges")
+        if not isinstance(original, list) or not original:
+            return {"candidate": target}
+        ranges = clip_ranges.normalize_ranges(original)
+        notes.pop("original_ranges", None)
+        notes.pop("dropped_ranges", None)
+        notes.pop("compact_level", None)
+        updated = self.repo.candidate_update(
+            candidate_id,
+            ranges=ranges,
+            start_ms=ranges[0]["start_ms"] if ranges else target["start_ms"],
+            end_ms=ranges[-1]["end_ms"] if ranges else target["end_ms"],
+            notes=notes,
+        )
+        self.events.emit_now(
+            "clip.updated", {"project_id": str(target["project_id"]), "reason": "restore"}
+        )
+        return {"candidate": updated}
+
+    def clip_topic_compile(
+        self,
+        project_id: str = "",
+        topic: str = "",
+        max_duration_sec: int = 600,
+        chapter_ids: list[str] | None = None,
+    ) -> dict[str, Any]:
+        project = self.repo.project_get(project_id)
+        if not project:
+            raise WBError("NOT_FOUND", "找不到这个项目")
+        if not self.repo.transcript_get(project_id):
+            raise WBError("CONFLICT", "这个项目还没有字幕，先转录再挑切片")
+        if not str(topic or "").strip():
+            raise WBError("VALIDATION", "topic 不能为空")
+        if int(max_duration_sec) < 15:
+            raise WBError("VALIDATION", "max_duration_sec 至少 15 秒")
+        job = self.jobs.submit(
+            "clip.topic.compile",
+            project_id,
+            {
+                "project_id": project_id,
+                "topic": str(topic).strip(),
+                "max_duration_sec": int(max_duration_sec),
+                "chapter_ids": list(chapter_ids or []),
+            },
+        )
+        return {"job": job}
+
+    def _topic_job(self, ctx: JobContext, payload: dict[str, Any]) -> dict[str, Any]:
+        project_id = str(payload.get("project_id") or "")
+        project = self.repo.project_get(project_id)
+        if not project:
+            raise WBError("NOT_FOUND", "找不到这个项目")
+        transcript = self.repo.transcript_get(project_id) or {}
+        segments = list(transcript.get("segments") or [])
+        if not segments:
+            raise WBError("CONFLICT", "这个项目还没有字幕，先转录再挑切片")
+        client, model = self._clip_client()
+        heat_map, _heat_notes = self._clip_heat_buckets(ctx, project)
+        all_chapters = [
+            c for c in self.repo.candidate_list(project_id) if c.get("kind") == "segment"
+        ]
+        # 默认不允许把上一次主题聚合产出的专题片当章节再次套娃；显式 chapter_ids
+        # 是用户点名，保留全量以便按 ID 查找。
+        if payload.get("chapter_ids"):
+            chapters = all_chapters
+        else:
+            chapters = [
+                c
+                for c in all_chapters
+                if str((c.get("notes") or {}).get("origin") or "") != "topic_compile"
+            ]
+        packed = clip_longform.compile_topic(
+            str(payload.get("topic") or ""),
+            segments,
+            client=client,
+            duration_ms=self._clip_duration(project_id),
+            chapters=chapters,
+            chapter_ids=list(payload.get("chapter_ids") or []) or None,
+            max_duration_sec=int(payload.get("max_duration_sec") or 600),
+            chunk_minutes=int(self.cfg.clip.chunk_minutes),
+            overlap_seconds=int(self.cfg.clip.chunk_overlap_seconds),
+            min_keep_ms=int(self.cfg.clip.compact_min_keep_seconds) * 1000,
+            min_cut_gap_ms=int(self.cfg.clip.compact_min_cut_gap_seconds) * 1000,
+            max_ranges=int(self.cfg.clip.compact_max_ranges),
+            tolerance_ms=int(self.cfg.clip.snap_tolerance_ms),
+            precomputed_heat=heat_map,
+            model=model,
+            retries=1,
+            on_progress=ctx.log,
+            should_cancel=ctx.should_cancel,
+        )
+        notes = dict(packed.get("notes") or {})
+        notes["heat_bonus"] = int(packed.get("heat_bonus") or 0)
+        inserted = self.repo.candidate_insert(
+            project_id,
+            kind="segment",
+            start_ms=int(packed["start_ms"]),
+            end_ms=int(packed["end_ms"]),
+            score=int(packed.get("score") or 0),
+            title=str(packed.get("title") or ""),
+            reason=str(packed.get("reason") or ""),
+            quote=str(packed.get("quote") or ""),
+            tags=list(packed.get("tags") or []),
+            source="ai",
+            notes=notes,
+            ranges=packed["ranges"],
+        )
+        self.events.emit_now("clip.updated", {"project_id": project_id, "reason": "topic_compile"})
+        return {"candidate": inserted, "source": packed.get("source")}
+
+    def clip_refine(self, candidate_id: str = "") -> dict[str, Any]:
+        target = self.repo.candidate_get(candidate_id)
+        if not target:
+            raise WBError("NOT_FOUND", "找不到这个候选")
+        if not str(getattr(self.cfg.llm.tasks, "vision", "") or "").strip():
+            raise WBError("LLM_NOT_CONFIGURED", "还没有配置 vision 模型，无法做画面精析")
+        job = self.jobs.submit(
+            "clip.refine",
+            str(target["project_id"]),
+            {"candidate_id": candidate_id},
+        )
+        return {"job": job}
+
+    def _refine_job(self, ctx: JobContext, payload: dict[str, Any]) -> dict[str, Any]:
+        candidate_id = str(payload.get("candidate_id") or "")
+        target = self.repo.candidate_get(candidate_id)
+        if not target:
+            raise WBError("NOT_FOUND", "找不到这个候选")
+        project_id = str(target["project_id"])
+        transcript = self.repo.transcript_get(project_id) or {}
+        segments = list(transcript.get("segments") or [])
+        if not segments:
+            raise WBError("CONFLICT", "这个项目还没有字幕，先转录再挑切片")
+        ok, refined, vision_model, audio_used = self._refine_rows_with_vision(
+            ctx, project_id, [target], segments, flag=True, manual=True
+        )
+        updated = self.repo.candidate_get(candidate_id) or target
+        self.events.emit_now("clip.updated", {"project_id": project_id, "reason": "refine"})
+        return {
+            "candidate": updated,
+            "refined": refined,
+            "vision_model": vision_model,
+            "audio_analyzed": audio_used,
+            "notes": list(ok),
         }
 
     def clip_candidates(self, id: str = "") -> dict[str, Any]:
