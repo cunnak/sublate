@@ -54,7 +54,9 @@ from video_workbench.config import (
 )
 from video_workbench.core import (
     audio_mix,
+    clip_longform,
     clip_refine,
+    clip_ranges,
     clipper,
     copywriter,
     danmaku as danmaku_core,
@@ -780,11 +782,22 @@ class CollectionOverviewParams(BaseModel):
 class ClipAnalyzeParams(BaseModel):
     project_id: str = ""
     kinds: list[str] = []
-    count: int = 12
-    #: P6-01：要不要走画面精析。``None`` = 看配置（配了 vision 模型就开）。
+    #: None = 未指定，回退配置 clip.candidate_count；正数才显式覆盖。
+    count: int | None = None
+    #: P6-01：要不要走画面精析。None = 看配置（配了 vision 模型就开）。
     refine: bool | None = None
     #: 处理模式流水线调用时为 True：库里没有内容总结就硬性阻断，不许裸挑。
     require_summary: bool = False
+    #: "" | "auto" | "single" | "chunked"；空串等同 auto。
+    mode: str = ""
+    #: "chapters"（只分章）| "full"（分章 + 章内高光）。
+    stage: str = "full"
+
+
+class ClipHighlightsParams(BaseModel):
+    candidate_id: str = ""
+    count: int = 3
+    refine: bool | None = None
 
 
 class ClipUpdateParams(BaseModel):
@@ -796,6 +809,10 @@ class ClipUpdateParams(BaseModel):
     status: str = ""
     # P3-04：对齐到帧栅格。留空=用户写的毫秒原样存（手动精确编辑的场景）
     align: str = ""
+    # 多段子区间；给了就以它为准（自动同步外包络 start_ms/end_ms）。
+    ranges: list[dict[str, Any]] | None = None
+    # 挂靠章节：不传/None 不改；"" 清空为 None；非空须指向同项目的 segment。
+    parent_id: str | None = None
 
 
 class ClipCopyParams(BaseModel):
@@ -1265,6 +1282,7 @@ class WorkbenchService:
             "summary.collection": 1,
             # 生成候选是纯网络等待，和总结同池（3 路），再多会一起被限流。
             "clip.analyze": 3,
+            "clip.highlights": 3,
             "merge": 1,
             "publish": 1,
             "dev.demo": 1,
@@ -1361,6 +1379,7 @@ class WorkbenchService:
         self.jobs.register("summary.run", self._summary_job, limit=3)
         self.jobs.register("summary.collection", self._collection_job, limit=1)
         self.jobs.register("clip.analyze", self._analyze_job, limit=3)
+        self.jobs.register("clip.highlights", self._highlights_job, limit=3)
         # 切片导出：精确模式是重编码，两个并行已经能把 CPU 吃满；快速模式几乎瞬间。
         self.jobs.register("clip.export", self._clip_export_job, limit=1, pool="heavy")
         # 人脸检测要解码抽帧，同时开两条只会互相拖慢
@@ -1509,6 +1528,7 @@ class WorkbenchService:
         )
         r.add("summary.collection.get", self.summary_collection_get, IdParams)
         r.add("clip.analyze", self.clip_analyze, ClipAnalyzeParams)
+        r.add("clip.highlights", self.clip_highlights, ClipHighlightsParams)
         r.add("clip.candidates", self.clip_candidates, IdParams)
         r.add("clip.update", self.clip_update, ClipUpdateParams)
         r.add("clip.create", self.clip_create, ClipCreateParams)
@@ -7658,12 +7678,18 @@ class WorkbenchService:
         count: int | None = None,
         refine: bool | None = None,
         require_summary: bool = False,
+        mode: str = "",
+        stage: str = "full",
     ) -> dict[str, Any]:
         project = self.repo.project_get(project_id)
         if not project:
             raise WBError("NOT_FOUND", "找不到这个项目")
         if not self.repo.transcript_get(project_id):
             raise WBError("CONFLICT", "这个项目还没有字幕，先转录再挑切片")
+        if str(mode or "") not in ("", "auto", "single", "chunked"):
+            raise WBError("VALIDATION", "mode 只能是 auto / single / chunked")
+        if str(stage or "") not in ("chapters", "full"):
+            raise WBError("VALIDATION", "stage 只能是 chapters / full")
         wanted = [kind for kind in (kinds or list(clipper.RANGES)) if kind in clipper.RANGES]
         # count 为空/未显式指定/历史传 0 时采用配置 candidate_count；正数显式传参仍然覆盖它。
         if count is not None and int(count) > 0:
@@ -7680,6 +7706,8 @@ class WorkbenchService:
                 # False 表示"这次不要精析"；None 表示"按配置来"
                 "refine": refine,
                 "require_summary": bool(require_summary),
+                "mode": str(mode or ""),
+                "stage": str(stage or "full"),
             },
         )
         return {"job": job}
@@ -7750,13 +7778,51 @@ class WorkbenchService:
         heat_map, heat_notes = self._clip_heat_buckets(ctx, project)
         if heat_map:
             ctx.log(f"载入弹幕热度桶 {len(heat_map)} 个（用于候选热度加成）")
+        actual_mode = clip_longform.resolve_analyze_mode(
+            segments,
+            duration_ms,
+            requested_mode=str(payload.get("mode") or ""),
+            config_mode=str(self.cfg.clip.analyze_mode),
+        )
+        stage = str(payload.get("stage") or "full")
+        if actual_mode == "chunked":
+            client, model = self._clip_client()
+            return self._analyze_chunked_job(
+                ctx,
+                project_id,
+                segments,
+                duration_ms,
+                summary_context,
+                heat_map,
+                heat_notes,
+                ranges_limits,
+                tolerance_ms,
+                stage,
+                client,
+                model,
+                refine=payload.get("refine"),
+            )
+        wanted_kinds = (
+            ["segment"]
+            if stage == "chapters"
+            else list(payload.get("kinds") or list(clipper.RANGES))
+        )
+        if stage == "chapters":
+            ctx.log("本次只做分章，只要 segment 章节")
+        extra: list[str] = []
+        if len([seg for seg in segments if str(seg.get("text", "")).strip()]) > (
+            clip_longform.LONGFORM_SEGMENT_COUNT
+        ):
+            over_note = "字幕超过 600 句，建议切换长片分块模式（mode=chunked）"
+            ctx.log(over_note)
+            extra.append(over_note)
         client, model = self._clip_client()
         ctx.log("开始挑候选")
         out = clipper.generate(
             segments,
             client=client,
             duration_ms=duration_ms,
-            kinds=list(payload.get("kinds") or list(clipper.RANGES)),
+            kinds=wanted_kinds,
             count=int(payload.get("count") or 12),
             model=model,
             summary_context=summary_context,
@@ -7768,59 +7834,372 @@ class WorkbenchService:
         if ctx.should_cancel():
             ctx.check_cancel()
 
-        # P6-01 画面精析：只改分数/标题/理由，不动起止时间（见 clip_refine 模块说明）。
-        # 开关优先级：payload.refine（用户这次点的） > 配置里有没有 vision 模型。
-        # 精析自己的 notes 放最前面：候选阶段的吸附/补长说明常常有七八条，
-        # 「为什么没精析」要是排在它们后面，界面里就被截掉了。
-        extra: list[str] = []
-        refined = 0
-        audio_used = 0
-        vision_model = ""
-        flag = payload.get("refine")
-        want_vision = bool(str(getattr(self.cfg.llm.tasks, "vision", "") or "").strip())
-        if flag is None:
-            flag = want_vision
-            if not want_vision:
-                # 静默跳过会让人以为"精析跑过了但没改动"，必须在 notes 里留一句
-                extra.append("没配 vision 模型，跳过画面精析（分数只按字幕与弹幕热度算）")
-        elif not flag:
-            extra.append("按本次请求跳过了画面精析")
-        if flag:
-            client_v, vision_model = self._vision_client()
-            source = next(
-                (a for a in self.repo.asset_list(project_id) if a.get("kind") == "source"), {}
-            )
-            packed = clip_refine.refine_candidates(
-                out["candidates"],
-                client=client_v,
-                segments=segments,
-                ffmpeg=getattr(self, "_ffmpeg", None),
-                source_path=str(source.get("path") or ""),
-                work_dir=Path(self.cfg.cache_root) / "tmp" / ctx.job_id,
-                model=vision_model,
-                on_progress=ctx.log,
-                should_cancel=ctx.should_cancel,
-            )
-            out["candidates"] = packed["candidates"]
-            refined = packed["refined"]
-            audio_used = packed["audio"]
-            extra.extend(packed["notes"])
-            ctx.log(f"画面精析：改了 {refined} 条（失败 {packed['failed']} 条）")
-        # 热度拉取失败说明排在最前，避免被候选阶段的大量吸附说明挤出 [:12] 截断。
-        notes = heat_notes + extra + list(out["notes"])
-
-        # 旧的 AI 候选让位，`locked` 与手动的保留（P3-04：改过的不能被重跑冲掉）
-        cleared = self.repo.candidate_clear(project_id)
+        # 旧的 AI 候选让位，locked / 手动 / topic_compile 专题片保留（P3-04）。
+        # 先落库再按候选 id 做视觉精析：与 chunked 走同一个 _refine_rows_with_vision，
+        # 决策 #8 的边界（只精析 highlight 与 <=180s 的短 segment）由它统一执行，
+        # 避免 single/chunked 两套行为漂移。
+        cleared = self.repo.candidate_clear(project_id, exclude_origins=["topic_compile"])
         rows = clipper.to_rows(out["candidates"], source="ai", origin=str(out["source"]))
         created = [self.repo.candidate_insert(project_id, **row) for row in rows]
+        v_notes, refined, vision_model, audio_used = self._refine_rows_with_vision(
+            ctx, project_id, created, segments, flag=payload.get("refine")
+        )
+        # 热度拉取失败说明排在最前，避免被候选阶段的大量吸附说明挤出 [:12] 截断。
+        notes = heat_notes + extra + v_notes + list(out["notes"])
         ctx.log(f"清掉旧候选 {cleared} 条，写入 {len(created)} 条")
-        self.events.emit_now("clip.updated", {"project_id": project_id, "reason": "analyze"})
+        reason = "chapters" if stage == "chapters" else "analyze"
+        self.events.emit_now("clip.updated", {"project_id": project_id, "reason": reason})
         return {
             "project_id": project_id,
+            "mode": actual_mode,
+            "stage": stage,
             "added": len(created),
             "cleared": cleared,
             "source": out["source"],
             "dropped": len(out["dropped"]),
+            "notes": notes[:12],
+            "model": out.get("model") or model,
+            "refined": refined,
+            "vision_model": vision_model,
+            "audio_analyzed": audio_used,
+        }
+
+    # ------------------------------------------------------ 长片分块分章 / 章内高光
+
+    @staticmethod
+    def _chapter_rows(candidates: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        rows: list[dict[str, Any]] = []
+        for item in candidates or []:
+            start = int(item.get("start_ms") or 0)
+            end = int(item.get("end_ms") or start)
+            rows.append(
+                {
+                    "kind": "segment",
+                    "start_ms": start,
+                    "end_ms": end,
+                    "score": int(item.get("score") or 0),
+                    "title": str(item.get("title") or "").strip()[:80],
+                    "reason": str(item.get("reason") or "").strip()[:300],
+                    "quote": str(item.get("quote") or "").strip(),
+                    "tags": list(item.get("tags") or []),
+                    "source": "ai",
+                    "notes": dict(item.get("notes") or {}),
+                    "ranges": item.get("ranges") or [{"start_ms": start, "end_ms": end}],
+                }
+            )
+        return rows
+
+    @staticmethod
+    def _highlight_row(parent_id: str, item: dict[str, Any]) -> dict[str, Any]:
+        start = int(item.get("start_ms") or 0)
+        end = int(item.get("end_ms") or start)
+        return {
+            "kind": "highlight",
+            "start_ms": start,
+            "end_ms": end,
+            "score": int(item.get("score") or 0),
+            "title": str(item.get("title") or "").strip()[:80],
+            "reason": str(item.get("reason") or "").strip()[:200],
+            "quote": str(item.get("quote") or "").strip(),
+            "tags": list(item.get("tags") or []),
+            "source": "ai",
+            "notes": {
+                "origin": str(item.get("origin") or "llm"),
+                "parent_id": parent_id,
+                "thesis": str(item.get("reason") or "").strip()[:300],
+            },
+            "parent_id": parent_id,
+            "ranges": item.get("ranges") or [{"start_ms": start, "end_ms": end}],
+        }
+
+    def _ranges_limits(self) -> dict[str, tuple[int, int]]:
+        return {
+            "highlight": (
+                int(self.cfg.clip.highlight_min_seconds) * 1000,
+                int(self.cfg.clip.highlight_max_seconds) * 1000,
+            ),
+            "segment": (
+                int(self.cfg.clip.segment_min_seconds) * 1000,
+                int(self.cfg.clip.segment_max_seconds) * 1000,
+            ),
+        }
+
+    def _refine_rows_with_vision(
+        self,
+        ctx: JobContext,
+        project_id: str,
+        rows: list[dict[str, Any]],
+        segments: list[dict[str, Any]],
+        *,
+        flag: bool | None = None,
+    ) -> tuple[list[str], int, str, int]:
+        """按决策 #8 的边界做视觉精析：只送 highlight 与 <=180s 的短 segment。
+
+        长 segment 默认跳过（在 notes 说明）；返回 (notes, refined, vision_model, audio)。
+        精析结果按候选 id 回写到库（refine_candidates 会重排，不能按位置对）。
+        """
+        notes: list[str] = []
+        if not rows:
+            return notes, 0, "", 0
+
+        def effective(row: dict[str, Any]) -> int:
+            ranges = row.get("ranges") or [
+                {"start_ms": row.get("start_ms") or 0, "end_ms": row.get("end_ms") or 0}
+            ]
+            return clip_ranges.effective_duration_ms(ranges)
+
+        long_rows = [
+            row for row in rows if row.get("kind") != "highlight" and effective(row) > 180_000
+        ]
+        if long_rows:
+            notes.append(
+                f"{len(long_rows)} 个长章节（>180 秒）默认跳过画面精析，需要时可对单条手动精析"
+            )
+        want = bool(str(getattr(self.cfg.llm.tasks, "vision", "") or "").strip())
+        if flag is False:
+            notes.append("按本次请求跳过了画面精析")
+            return notes, 0, "", 0
+        if flag is None and not want:
+            notes.append("没配 vision 模型，跳过画面精析（分数只按字幕与弹幕热度算）")
+            return notes, 0, "", 0
+        subset = [
+            row for row in rows if row.get("kind") == "highlight" or effective(row) <= 180_000
+        ]
+        if not subset:
+            return notes, 0, "", 0
+        client_v, vision_model = self._vision_client()
+        source = next(
+            (a for a in self.repo.asset_list(project_id) if a.get("kind") == "source"), {}
+        )
+        packed = clip_refine.refine_candidates(
+            subset,
+            client=client_v,
+            segments=segments,
+            ffmpeg=getattr(self, "_ffmpeg", None),
+            source_path=str(source.get("path") or ""),
+            work_dir=Path(self.cfg.cache_root) / "tmp" / ctx.job_id,
+            model=vision_model,
+            on_progress=ctx.log,
+            should_cancel=ctx.should_cancel,
+        )
+        notes.extend(packed["notes"])
+        original = {str(row["id"]): row for row in subset if row.get("id")}
+        for new in packed["candidates"]:
+            row = original.get(str(new.get("id")))
+            if not row:
+                continue
+            patch: dict[str, Any] = {}
+            if int(new.get("score") or 0) != int(row.get("score") or 0):
+                patch["score"] = int(new.get("score") or 0)
+            if new.get("title") and str(new["title"]) != str(row.get("title") or ""):
+                patch["title"] = str(new["title"])[:80]
+            if new.get("reason") and str(new["reason"]) != str(row.get("reason") or ""):
+                patch["reason"] = str(new["reason"])[:200]
+            if patch:
+                try:
+                    self.repo.candidate_update(str(new["id"]), **patch)
+                except WBError:
+                    pass
+        return notes, int(packed["refined"]), vision_model, int(packed["audio"])
+
+    def clip_highlights(
+        self, candidate_id: str = "", count: int = 3, refine: bool | None = None
+    ) -> dict[str, Any]:
+        target = self.repo.candidate_get(candidate_id)
+        if not target:
+            raise WBError("NOT_FOUND", "找不到这个章节")
+        if str(target.get("kind")) != "segment":
+            raise WBError("VALIDATION", "只能对 segment 章节抽高光")
+        if not self.repo.transcript_get(str(target["project_id"])):
+            raise WBError("CONFLICT", "这个项目还没有字幕，先转录再挑切片")
+        job = self.jobs.submit(
+            "clip.highlights",
+            str(target["project_id"]),
+            {
+                "candidate_id": candidate_id,
+                "count": max(1, min(10, int(count))),
+                "refine": refine,
+            },
+        )
+        return {"job": job}
+
+    def _highlights_job(self, ctx: JobContext, payload: dict[str, Any]) -> dict[str, Any]:
+        candidate_id = str(payload.get("candidate_id") or "")
+        target = self.repo.candidate_get(candidate_id)
+        if not target:
+            raise WBError("NOT_FOUND", "找不到这个章节")
+        if str(target.get("kind")) != "segment":
+            raise WBError("VALIDATION", "只能对 segment 章节抽高光")
+        project_id = str(target["project_id"])
+        project = self.repo.project_get(project_id)
+        if not project:
+            raise WBError("NOT_FOUND", "找不到这个项目")
+        transcript = self.repo.transcript_get(project_id)
+        segments = list((transcript or {}).get("segments") or [])
+        if not segments:
+            raise WBError("CONFLICT", "这个项目还没有字幕，先转录再挑切片")
+        duration_ms = self._clip_duration(project_id)
+        ranges_limits = self._ranges_limits()
+        tolerance_ms = int(self.cfg.clip.snap_tolerance_ms)
+        heat_map, heat_notes = self._clip_heat_buckets(ctx, project)
+        client, model = self._clip_client()
+        chapter = {
+            "id": target["id"],
+            "start_ms": target["start_ms"],
+            "end_ms": target["end_ms"],
+            "ranges": target.get("ranges")
+            or [{"start_ms": target["start_ms"], "end_ms": target["end_ms"]}],
+            "title": target.get("title") or "",
+            "reason": target.get("reason") or "",
+            "notes": target.get("notes") or {},
+        }
+        found = clip_longform.extract_chapter_highlights(
+            chapter,
+            segments,
+            client=client,
+            duration_ms=duration_ms,
+            count=int(payload.get("count") or 3),
+            ranges_limits=ranges_limits,
+            tolerance_ms=tolerance_ms,
+            precomputed_heat=heat_map,
+            model=model,
+            retries=1,
+            on_progress=ctx.log,
+            should_cancel=ctx.should_cancel,
+        )
+        # 只清该章下未锁定的 AI 高光；绝不碰其他章节、locked 与 manual。
+        cleared = self.repo.candidate_clear(
+            project_id,
+            kinds=["highlight"],
+            parent_id=candidate_id,
+            exclude_origins=["topic_compile"],
+        )
+        rows = [self._highlight_row(candidate_id, item) for item in found]
+        created = [self.repo.candidate_insert(project_id, **row) for row in rows]
+        flag = payload.get("refine")
+        v_notes, refined, vision_model, audio_used = self._refine_rows_with_vision(
+            ctx, project_id, created, segments, flag=flag
+        )
+        self.events.emit_now(
+            "clip.updated",
+            {"project_id": project_id, "reason": "highlights", "candidate_id": candidate_id},
+        )
+        return {
+            "project_id": project_id,
+            "candidate_id": candidate_id,
+            "added": len(created),
+            "cleared": cleared,
+            "notes": (heat_notes + v_notes)[:12],
+            "refined": refined,
+            "vision_model": vision_model,
+            "audio_analyzed": audio_used,
+        }
+
+    def _analyze_chunked_job(
+        self,
+        ctx: JobContext,
+        project_id: str,
+        segments: list[dict[str, Any]],
+        duration_ms: int,
+        summary_context: str,
+        heat_map: dict[int, int],
+        heat_notes: list[str],
+        ranges_limits: dict[str, tuple[int, int]],
+        tolerance_ms: int,
+        stage: str,
+        client: Any,
+        model: str,
+        *,
+        refine: bool | None = None,
+    ) -> dict[str, Any]:
+        out = clip_longform.analyze_chapters(
+            segments,
+            client=client,
+            duration_ms=duration_ms,
+            chunk_minutes=int(self.cfg.clip.chunk_minutes),
+            overlap_seconds=int(self.cfg.clip.chunk_overlap_seconds),
+            concurrency=3,
+            tolerance_ms=tolerance_ms,
+            min_chapter_ms=int(self.cfg.clip.segment_min_seconds) * 1000,
+            precomputed_heat=heat_map,
+            summary_context=summary_context,
+            model=model,
+            retries=1,
+            on_progress=ctx.log,
+            should_cancel=ctx.should_cancel,
+        )
+        cleared = self.repo.candidate_clear(project_id, exclude_origins=["topic_compile"])
+        rows = self._chapter_rows(out["candidates"])
+        created = [self.repo.candidate_insert(project_id, **row) for row in rows]
+        notes = heat_notes + list(out["notes"])
+        ctx.log(f"分块分章 {out['chunk_count']} 块 → {len(created)} 章，清掉旧候选 {cleared} 条")
+        if stage == "chapters":
+            self.events.emit_now("clip.updated", {"project_id": project_id, "reason": "chapters"})
+            return {
+                "project_id": project_id,
+                "mode": "chunked",
+                "stage": "chapters",
+                "added": len(created),
+                "cleared": cleared,
+                "chapters": len(created),
+                "highlights": 0,
+                "chunk_count": out["chunk_count"],
+                "source": out["source"],
+                "dropped": out["dropped"],
+                "notes": notes[:12],
+                "model": out.get("model") or model,
+                "refined": 0,
+                "vision_model": "",
+                "audio_analyzed": 0,
+            }
+        highlight_rows: list[dict[str, Any]] = []
+        for chapter_row in created:
+            chapter = {
+                "id": chapter_row["id"],
+                "start_ms": chapter_row["start_ms"],
+                "end_ms": chapter_row["end_ms"],
+                "ranges": chapter_row.get("ranges")
+                or [{"start_ms": chapter_row["start_ms"], "end_ms": chapter_row["end_ms"]}],
+                "title": chapter_row["title"],
+                "reason": chapter_row.get("reason") or "",
+                "notes": chapter_row.get("notes") or {},
+            }
+            found = clip_longform.extract_chapter_highlights(
+                chapter,
+                segments,
+                client=client,
+                duration_ms=duration_ms,
+                count=3,
+                ranges_limits=ranges_limits,
+                tolerance_ms=tolerance_ms,
+                precomputed_heat=heat_map,
+                model=model,
+                retries=1,
+                on_progress=ctx.log,
+                should_cancel=ctx.should_cancel,
+            )
+            for item in found:
+                highlight_rows.append(self._highlight_row(chapter_row["id"], item))
+        created_highlights = [
+            self.repo.candidate_insert(project_id, **row) for row in highlight_rows
+        ]
+        all_rows = created + created_highlights
+        v_notes, refined, vision_model, audio_used = self._refine_rows_with_vision(
+            ctx, project_id, all_rows, segments, flag=refine
+        )
+        notes = notes + v_notes
+        self.events.emit_now("clip.updated", {"project_id": project_id, "reason": "analyze"})
+        return {
+            "project_id": project_id,
+            "mode": "chunked",
+            "stage": "full",
+            "added": len(created) + len(created_highlights),
+            "cleared": cleared,
+            "chapters": len(created),
+            "highlights": len(created_highlights),
+            "chunk_count": out["chunk_count"],
+            "source": out["source"],
+            "dropped": out["dropped"],
             "notes": notes[:12],
             "model": out.get("model") or model,
             "refined": refined,
@@ -7851,6 +8230,12 @@ class WorkbenchService:
             "frame_ms": frame_ms,
             "fps": round(1000.0 / frame_ms, 3) if frame_ms else 0.0,
             "has_transcript": bool(segments),
+            "danmaku_buckets_count": len(
+                danmaku_core.load_heat_buckets(str(project.get("root_dir") or ""))[0]
+            ),
+            "recommended_mode": clip_longform.recommend_analyze_mode(
+                segments, self._clip_duration(id)
+            ),
             "boundaries": edges,
             # 前端要拿这个路径喂 <video>；没有源文件就返回空，界面提示"先把片子下下来"
             "source_path": str(source.get("path") or ""),
@@ -7916,32 +8301,62 @@ class WorkbenchService:
         score: int | None = None,
         status: str = "",
         align: str = "",
+        ranges: list[dict[str, Any]] | None = None,
+        parent_id: str | None = None,
     ) -> dict[str, Any]:
         current = self.repo.candidate_get(id)
         if not current:
             raise WBError("NOT_FOUND", "找不到这个候选", msg_code="err.CLIP_CANDIDATE_NOT_FOUND")
         duration = self._clip_duration(str(current["project_id"]))
-        start = int(current["start_ms"] if start_ms is None else start_ms)
-        end = int(current["end_ms"] if end_ms is None else end_ms)
-        if align:
-            if align != "frame":
-                raise WBError("VALIDATION", "align 只支持 frame")
-            frame_ms = self._clip_frame_ms(str(current["project_id"]))
-            start = self._snap_frame(start, frame_ms)
-            end = self._snap_frame(end, frame_ms)
-        start = max(0, start)
-        if duration:
-            start = min(start, max(0, duration - 400))
-            end = min(end, duration)
-        if end - start < 400:
-            raise WBError("VALIDATION", "切片至少要 0.4 秒", msg_code="err.CLIP_TOO_SHORT")
+        if align and align != "frame":
+            raise WBError("VALIDATION", "align 只支持 frame")
         fields: dict[str, Any] = {}
-        if (start, end) != (int(current["start_ms"]), int(current["end_ms"])):
-            fields["start_ms"] = start
-            fields["end_ms"] = end
+        if ranges is not None:
+            # 多段是权威坐标：规整 → 夹取 [0,duration] → 可选帧对齐 → 再规整 → 校验有效时长。
+            norm = clip_ranges.normalize_ranges(ranges, duration_ms=duration)
+            if not norm:
+                raise WBError(
+                    "VALIDATION", "ranges 不能为空：每段必须 end_ms > start_ms 且按时间升序"
+                )
+            if align == "frame":
+                frame_ms = self._clip_frame_ms(str(current["project_id"]))
+                norm = clip_ranges.normalize_ranges(
+                    [
+                        {
+                            "start_ms": self._snap_frame(int(row["start_ms"]), frame_ms),
+                            "end_ms": self._snap_frame(int(row["end_ms"]), frame_ms),
+                            "label": row.get("label", ""),
+                            "reason": row.get("reason", ""),
+                        }
+                        for row in norm
+                    ],
+                    duration_ms=duration,
+                )
+            if clip_ranges.effective_duration_ms(norm) < 400:
+                raise WBError("VALIDATION", "切片至少要 0.4 秒", msg_code="err.CLIP_TOO_SHORT")
+            fields["ranges"] = norm
             notes = dict(current.get("notes") or {})
             notes["edited_ms"] = True
             fields["notes"] = notes
+        else:
+            start = int(current["start_ms"] if start_ms is None else start_ms)
+            end = int(current["end_ms"] if end_ms is None else end_ms)
+            if align == "frame":
+                frame_ms = self._clip_frame_ms(str(current["project_id"]))
+                start = self._snap_frame(start, frame_ms)
+                end = self._snap_frame(end, frame_ms)
+            start = max(0, start)
+            if duration:
+                start = min(start, max(0, duration - 400))
+                end = min(end, duration)
+            if end - start < 400:
+                raise WBError("VALIDATION", "切片至少要 0.4 秒", msg_code="err.CLIP_TOO_SHORT")
+            if (start, end) != (int(current["start_ms"]), int(current["end_ms"])):
+                fields["start_ms"] = start
+                fields["end_ms"] = end
+                notes = dict(current.get("notes") or {})
+                notes["edited_ms"] = True
+                fields["notes"] = notes
         if title is not None:
             fields["title"] = str(title).strip()[:80]
         if score is not None:
@@ -7950,6 +8365,20 @@ class WorkbenchService:
             if status not in ("draft", "locked", "rejected"):
                 raise WBError("VALIDATION", "状态只能是 draft / locked / rejected")
             fields["status"] = status
+        if parent_id is not None:
+            if parent_id == "":
+                fields["parent_id"] = None
+            else:
+                parent = self.repo.candidate_get(parent_id)
+                if (
+                    not parent
+                    or str(parent.get("project_id")) != str(current["project_id"])
+                    or str(parent.get("kind")) != "segment"
+                ):
+                    raise WBError("VALIDATION", "parent_id 必须指向同项目存在的 segment 章节")
+                if parent_id == id:
+                    raise WBError("VALIDATION", "parent_id 不能指向自身")
+                fields["parent_id"] = parent_id
         row = self.repo.candidate_update(id, **fields) if fields else current
         self.events.emit_now("clip.updated", {"project_id": row["project_id"], "reason": "update"})
         return {"candidate": row}

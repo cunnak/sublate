@@ -113,6 +113,7 @@ _PROJECT_TITLE_JOB_TYPES: frozenset[str] = frozenset(
         "subtitle.translate",
         "summary.run",
         "clip.analyze",
+        "clip.highlights",
         "clip.focus",
         "clip.copy",
         "clip.export",
