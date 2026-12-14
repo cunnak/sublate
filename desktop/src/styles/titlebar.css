@@ -24,6 +24,22 @@
   overflow: hidden;
 }
 
+/* 设置/关于/首启页及未开启 Mica 时强制不透明实底，避免半透明透底造成标题栏对比度崩坏（三套皮肤均 ≥ 4.5:1） */
+:root:not([data-mica="on"]) .wb-titlebar.wb-shell-surface,
+:root[data-route="settings"] .wb-titlebar.wb-shell-surface,
+:root[data-route="about"] .wb-titlebar.wb-shell-surface,
+:root[data-route="onboard"] .wb-titlebar.wb-shell-surface {
+  background-color: var(--bg);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+:root[data-route="settings"] .app-shell,
+:root[data-route="about"] .app-shell,
+:root[data-route="onboard"] .app-shell {
+  background-color: var(--bg);
+}
+
 /* 交互元素一律 no-drag，否则 Radix 菜单与按钮收不到点击 */
 .wb-titlebar button,
 .wb-titlebar a,

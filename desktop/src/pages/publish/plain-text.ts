@@ -68,7 +68,7 @@ export function countCodePoints(text: string): number {
   return Array.from(text).length;
 }
 
-/** 正文去空白后的字数，与 publisher_core.count_chars 同口径。 */
+/** 正文含换行与空白的 Unicode 码点数，与后端门禁 publisher.body_char_count / B 站 cont_len 同口径。 */
 export function countBodyChars(text: string): number {
-  return Array.from(text.replace(/\s+/g, "")).length;
+  return Array.from(text.replace(/\r\n/g, "\n")).length;
 }

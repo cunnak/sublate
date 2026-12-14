@@ -285,6 +285,7 @@ export function TranscribeDialog({
               type="button"
               className="wb-icon-btn wb-dialog__close"
               aria-label={t("transcribe.cancel")}
+              title={t("transcribe.cancel")}
             >
               <Icon icon={X} size={16} />
             </button>

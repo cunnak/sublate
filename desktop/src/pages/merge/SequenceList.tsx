@@ -7,7 +7,7 @@
 import { ArrowDown, ArrowUp, Eraser, Trash2 } from "lucide-react";
 import type { ReactNode } from "react";
 
-import { truncatePathMiddle } from "../../../shared/path-utils";
+import { pathBasename, truncatePathMiddle } from "../../../shared/path-utils";
 import { t } from "../../i18n";
 import type { PreflightItem } from "./types";
 import { specText } from "./types";
@@ -36,7 +36,10 @@ export function SequenceList({ paths, specs, onMove, onRemove }: SequenceListPro
           >
             <span className="wb-mono wb-merge-list__index">{index + 1}</span>
             <span className="wb-merge-list__path" title={path}>
-              {truncatePathMiddle(path, 64)}
+              <span className="wb-merge-list__name" data-testid="merge-row-name">
+                {spec?.name || pathBasename(path) || path}
+              </span>
+              <span className="wb-merge-list__dir wb-mono">{truncatePathMiddle(path, 56)}</span>
             </span>
             <span className="wb-merge-list__meta">{specText(spec)}</span>
             {spec && !spec.ok && spec.reason ? (

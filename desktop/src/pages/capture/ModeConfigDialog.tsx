@@ -406,6 +406,7 @@ export function ModeConfigDialog({
               type="button"
               className="wb-icon-button wb-dialog__close"
               aria-label={t("dialog.close.label")}
+              title={t("dialog.close.label")}
             >
               <Icon icon={X} size={16} />
             </button>

@@ -383,7 +383,7 @@
 }
 
 .wb-segmented__item {
-  height: 22px;
+  height: 26px;
   padding-inline: var(--gap-2);
   border-radius: var(--radius-sm);
   color: var(--muted);
@@ -449,8 +449,8 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 22px;
-  height: 22px;
+  width: 26px;
+  height: 26px;
   border-radius: var(--radius-sm);
   color: var(--muted);
   cursor: var(--cursor-pointer);
@@ -520,7 +520,7 @@
 }
 
 .wb-panel-dock__recall-btn {
-  height: 22px;
+  height: 26px;
   padding-inline: var(--gap-2);
   border: 1px solid var(--line);
   border-radius: var(--radius-sm);

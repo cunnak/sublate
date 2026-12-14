@@ -961,13 +961,13 @@ export function ClipPage(): ReactNode {
               <p className="wb-clip-hint">{t("clip.frame.hint", { ms: payload.frameMs, fps: payload.fps })}</p>
               <div className="wb-clip-frame-row">
                 <span className="wb-field__label">{t("clip.field.start")}</span>
-                <button type="button" className="wb-button wb-button--ghost" data-testid="clip-frame-start-prev" disabled={locked} onClick={() => nudge("start", -1)}>{t("clip.frame.prev")}</button>
-                <button type="button" className="wb-button wb-button--ghost" data-testid="clip-frame-start-next" disabled={locked} onClick={() => nudge("start", 1)}>{t("clip.frame.next")}</button>
+                <button type="button" className="wb-button wb-button--secondary" data-testid="clip-frame-start-prev" disabled={locked} onClick={() => nudge("start", -1)}>{t("clip.frame.prev")}</button>
+                <button type="button" className="wb-button wb-button--secondary" data-testid="clip-frame-start-next" disabled={locked} onClick={() => nudge("start", 1)}>{t("clip.frame.next")}</button>
               </div>
               <div className="wb-clip-frame-row">
                 <span className="wb-field__label">{t("clip.field.end")}</span>
-                <button type="button" className="wb-button wb-button--ghost" data-testid="clip-frame-end-prev" disabled={locked} onClick={() => nudge("end", -1)}>{t("clip.frame.prev")}</button>
-                <button type="button" className="wb-button wb-button--ghost" data-testid="clip-frame-end-next" disabled={locked} onClick={() => nudge("end", 1)}>{t("clip.frame.next")}</button>
+                <button type="button" className="wb-button wb-button--secondary" data-testid="clip-frame-end-prev" disabled={locked} onClick={() => nudge("end", -1)}>{t("clip.frame.prev")}</button>
+                <button type="button" className="wb-button wb-button--secondary" data-testid="clip-frame-end-next" disabled={locked} onClick={() => nudge("end", 1)}>{t("clip.frame.next")}</button>
               </div>
               {ranges.length > 1 || droppedRanges.length > 0 || Boolean(selected?.compacted) ? (
                 <SubRangesPanel

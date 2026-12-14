@@ -61,7 +61,7 @@ export function Toast({
         </div>
       </div>
       <ToastPrimitive.Close asChild>
-        <button type="button" className="wb-icon-button wb-toast__close" aria-label={t("toast.close.label")}>
+        <button type="button" className="wb-icon-button wb-toast__close" aria-label={t("toast.close.label")} title={t("toast.close.label")}>
           <Icon icon={X} size={14} />
         </button>
       </ToastPrimitive.Close>

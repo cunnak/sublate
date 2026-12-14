@@ -450,7 +450,7 @@ export function SummaryPublishPanel({ projectId = "", summaryId = "", emptyMessa
   const boundAid = pickString(videoView, ["aid"]);
   const limits = asRecord(preview?.limits);
   const titleMax = pickNumber(limits, ["title"]) ?? TITLE_MAX_FALLBACK;
-  const titleCount = countCodePoints(title);
+  const titleCount = countCodePoints(title.trim());
   const bodyCount = countBodyChars(content);
   const summaryVersion = pickNumber(preview ?? {}, ["version"]) ?? 0;
   const drafts = asRows(draftsState.data?.notes);

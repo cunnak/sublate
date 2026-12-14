@@ -979,7 +979,7 @@ export function CapturePage(): ReactNode {
                   {paths.map((path) => (
                     <li key={path} className="wb-path-list__item">
                       <span className="wb-mono" title={path}>{truncatePathMiddle(path, 72)}</span>
-                      <button type="button" className="wb-icon-btn" aria-label={t("capture.remove")} onClick={() => setPaths((current) => current.filter((item) => item !== path))}>
+                      <button type="button" className="wb-icon-btn" aria-label={t("capture.remove")} title={t("capture.remove")} onClick={() => setPaths((current) => current.filter((item) => item !== path))}>
                         <Trash2 size={13} />
                       </button>
                     </li>

@@ -386,6 +386,20 @@ export function JobsPanel(_props: JobsPanelProps): ReactNode {
     const special = badge.state === "waiting_merge" || badge.state === "partial_ok";
     const running = item.status === "running" || item.status === "queued";
     const title = String(row.target_title ?? "").trim() || t(jobKindKey(kind)) || item.id;
+    const errorText =
+      item.errorMessage || item.errorCode
+        ? resolveRpcError({ code: item.errorCode, message: item.errorMessage })
+        : "";
+    const durationText = item.durationMs ? formatJobDuration(item.durationMs) : t("jobs.durationUnknown");
+    const summaryText = item.outputPath
+      ? t("jobs.summary", {
+          duration: durationText,
+          artifact: truncatePathMiddle(item.outputPath, 36),
+        })
+      : t("jobs.summaryNoArtifact", { duration: durationText });
+    const summaryTitle = item.outputPath
+      ? t("jobs.summary", { duration: durationText, artifact: item.outputPath })
+      : summaryText;
     return (
       <li key={item.id}>
         <ContextMenu items={menuFor(item)} contentTestId="jobs-context-menu" maxWidth={320}>
@@ -405,10 +419,10 @@ export function JobsPanel(_props: JobsPanelProps): ReactNode {
                   {localizeJobStage(item.stage, item.stageCode, item.stageParams)}
                 </span>
               ) : null}
-              {item.errorMessage || item.errorCode ? (
-                <span className="wb-queue__error">{resolveRpcError({ code: item.errorCode, message: item.errorMessage })}</span>
+              {errorText ? (
+                <span className="wb-queue__error" title={errorText}>{errorText}</span>
               ) : item.outputPath ? (
-                <span className="wb-queue__path tnum">{truncatePathMiddle(item.outputPath, 48)}</span>
+                <span className="wb-queue__path tnum" title={item.outputPath}>{truncatePathMiddle(item.outputPath, 48)}</span>
               ) : null}
               {/* 活跃普通任务也要看得见进度：事件推进度时只有文字徽章变化太钝，
                   用户盯着一行「运行中」十几分钟分不清是在动还是卡住。 */}
@@ -426,11 +440,8 @@ export function JobsPanel(_props: JobsPanelProps): ReactNode {
                 </span>
               ) : null}
               {["done", "completed", "success", "succeeded", "failed", "canceled"].includes(item.status) ? (
-                <span className="wb-job-summary" data-testid="jobs-terminal-summary">
-                  {t("jobs.summary", {
-                    duration: item.durationMs ? formatJobDuration(item.durationMs) : t("jobs.durationUnknown"),
-                    artifact: item.outputPath ? truncatePathMiddle(item.outputPath, 36) : t("jobs.noArtifact"),
-                  })}
+                <span className="wb-job-summary" data-testid="jobs-terminal-summary" title={summaryTitle}>
+                  {summaryText}
                 </span>
               ) : null}
             </span>

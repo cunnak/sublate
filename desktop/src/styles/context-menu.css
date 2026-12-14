@@ -15,7 +15,7 @@
 }
 
 .wb-menu__content {
-  z-index: var(--z-popover);
+  z-index: var(--z-floating-menu);
   min-width: 208px;
   max-width: 360px;
   padding: var(--gap-1);

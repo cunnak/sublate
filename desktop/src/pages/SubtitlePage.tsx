@@ -10,6 +10,8 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
+  ChevronDown,
+  ChevronRight,
   Languages,
   ListTree,
   Mic,
@@ -165,6 +167,7 @@ export function SubtitlePage(): ReactNode {
   const [seekRequest, setSeekRequest] = useState<VideoSeekRequest | null>(null);
   const [busy, setBusy] = useState<boolean>(false);
   const [dirty, setDirty] = useState<boolean>(false);
+  const [qcExpanded, setQcExpanded] = useState<boolean>(false);
   const [transcribeOpen, setTranscribeOpen] = useState<boolean>(false);
   const [optimizeOutcome, setOptimizeOutcome] = useState<{
     jobId: string;
@@ -1264,33 +1267,59 @@ export function SubtitlePage(): ReactNode {
         />
       </PageSection>
 
-      <PageSection title={t("subtitle.qc.title")} hint={t("subtitle.qc.hint")} testId="subtitle-qc-section">
-        <div className="wb-subtitle-qc" data-testid="subtitle-qc">
-          <span>{t("subtitle.qc.count", { count: issues.length })}</span>
-          {issues.length === 0 ? <span className="wb-page__meta">{t("subtitle.qc.clean")}</span> : null}
-          <ul className="wb-subtitle-qc__list">
-            {issues.map((issue) => (
-              <li key={issue.kind + issue.message} className="wb-subtitle-qc__item" data-level={issue.level}>
-                <span className="wb-status-pill" data-tone={issue.level === "error" ? "danger" : issue.level === "warn" ? "warn" : "muted"}>
-                  {t(QC_LEVEL_KEYS[issue.level])}
-                </span>
-                <span>{issue.message}</span>
-                {issue.segmentIds.length ? (
-                  <button
-                    type="button"
-                    className="wb-button wb-button--ghost"
-                    onClick={() => {
-                      const hit = segments.find((row) => row.id === issue.segmentIds[0]);
-                      if (hit) seekToSegment(hit);
-                    }}
-                    data-testid={"subtitle-qc-jump-" + issue.kind}
-                  >
-                    {t("subtitle.qc.jump")}
-                  </button>
-                ) : null}
-              </li>
-            ))}
-          </ul>
+      <PageSection
+        title={t("subtitle.qc.title")}
+        hint={t("subtitle.qc.hint")}
+        actions={
+          <span className="wb-status-pill" data-tone={issues.length > 0 ? "warn" : "ok"} data-testid="subtitle-qc-badge">
+            {t("subtitle.qc.count", { count: issues.length })}
+          </span>
+        }
+        testId="subtitle-qc-section"
+      >
+        <div className="wb-subtitle-qc" data-testid="subtitle-qc" data-expanded={qcExpanded ? "true" : "false"}>
+          <button
+            type="button"
+            className="wb-subtitle-qc__toggle"
+            data-testid="subtitle-qc-toggle"
+            aria-expanded={qcExpanded}
+            disabled={issues.length === 0}
+            title={qcExpanded ? t("subtitle.qc.collapse") : t("subtitle.qc.expand")}
+            onClick={() => setQcExpanded((current) => !current)}
+          >
+            {issues.length > 0 ? <Icon icon={qcExpanded ? ChevronDown : ChevronRight} size={14} /> : null}
+            <span>{t("subtitle.qc.count", { count: issues.length })}</span>
+            {issues.length === 0 ? <span className="wb-page__meta">{t("subtitle.qc.clean")}</span> : null}
+          </button>
+          {qcExpanded && issues.length > 0 ? (
+            <ul className="wb-subtitle-qc__list">
+              {issues.map((issue, index) => (
+                <li
+                  key={issue.kind + ":" + issue.segmentIds.join(",") + ":" + index}
+                  className="wb-subtitle-qc__item"
+                  data-level={issue.level}
+                >
+                  <span className="wb-status-pill" data-tone={issue.level === "error" ? "danger" : issue.level === "warn" ? "warn" : "muted"}>
+                    {t(QC_LEVEL_KEYS[issue.level])}
+                  </span>
+                  <span className="wb-subtitle-qc__msg">{issue.message}</span>
+                  {issue.segmentIds.length ? (
+                    <button
+                      type="button"
+                      className="wb-button wb-button--ghost wb-subtitle-qc__jump"
+                      onClick={() => {
+                        const hit = segments.find((row) => row.id === issue.segmentIds[0]);
+                        if (hit) seekToSegment(hit);
+                      }}
+                      data-testid={"subtitle-qc-jump-" + issue.kind}
+                    >
+                      {t("subtitle.qc.jump")}
+                    </button>
+                  ) : null}
+                </li>
+              ))}
+            </ul>
+          ) : null}
         </div>
       </PageSection>
 

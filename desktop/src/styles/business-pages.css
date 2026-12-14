@@ -337,7 +337,11 @@
 .wb-page--subtitle > .wb-page__toolbar,
 .wb-page--subtitle > .wb-page__notice,
 .wb-page--subtitle > .wb-page__error,
-.wb-page--subtitle > .wb-page__section {
+.wb-page--subtitle > .wb-page__section,
+.wb-page--subtitle > .wb-subtitle-options,
+.wb-page--subtitle > .wb-find-bar,
+.wb-page--subtitle > .wb-pending,
+.wb-page--subtitle > .wb-review {
   width: 100%;
   max-width: 1120px;
   margin-inline: auto;
@@ -366,6 +370,15 @@
  * 纵向交还给外层滚动，横向留给宽表（解析结果的表格可能比卡片宽）。
  */
 .wb-page--capture .wb-page__section > .wb-page__section-body {
+  overflow-y: visible;
+  overflow-x: auto;
+}
+
+/* 合并页与采集页同为纵滚列布局：预检卡与历史卡不得被 flex 压扁裁断。 */
+.wb-page--merge > .wb-page__section {
+  flex: 0 0 auto;
+}
+.wb-page--merge > .wb-page__section > .wb-page__section-body {
   overflow-y: visible;
   overflow-x: auto;
 }
@@ -624,13 +637,12 @@
 .wb-jobs__actions {
   display: inline-flex;
   align-items: center;
-  flex: 0 1 auto;
-  flex-wrap: wrap;
+  flex: 0 0 auto;
   justify-content: flex-end;
   gap: var(--gap-1);
-  min-width: 0;
+  white-space: nowrap;
 }
-.wb-jobs__actions .wb-button { height: 22px; padding-inline: 6px; font-size: var(--text-xs); }
+.wb-jobs__actions .wb-button { height: 26px; padding-inline: 8px; font-size: var(--text-xs); }
 .wb-jobs__type {
   flex: 0 0 auto;
   padding: 0 6px;
@@ -658,7 +670,7 @@
   gap: var(--gap-2);
   min-width: 0;
 }
-.wb-jobs-pipe__controls .wb-button { height: 22px; padding-inline: 6px; font-size: var(--text-xs); }
+.wb-jobs-pipe__controls .wb-button { height: 26px; padding-inline: 8px; font-size: var(--text-xs); }
 .wb-jobs-pipe__drawer {
   display: flex;
   flex-direction: column;
@@ -704,7 +716,7 @@
   gap: var(--gap-2);
   min-width: 0;
 }
-.wb-jobs-pipe__step-row .wb-button { height: 22px; padding-inline: 6px; font-size: var(--text-xs); }
+.wb-jobs-pipe__step-row .wb-button { height: 26px; padding-inline: 8px; font-size: var(--text-xs); }
 .wb-jobs-pipe__step-name {
   flex: 1 1 auto;
   min-width: 0;
@@ -863,11 +875,11 @@
 }
 .wb-subtitle-qc {
   display: flex;
-  align-items: center;
+  flex-direction: column;
+  align-items: stretch;
   flex: 0 0 auto;
-  flex-wrap: wrap;
   gap: var(--gap-2);
-  padding: 7px 12px;
+  padding: 8px 12px;
   border: 1px solid var(--line);
   border-radius: var(--radius-sm);
   background-color: var(--panel-2);
@@ -1297,7 +1309,8 @@
 .wb-clip-badge[data-tone="warn"] { border-color: var(--ember); color: var(--ember); }
 .wb-clip-hint { margin: 0; color: var(--muted); font-size: var(--text-xs); line-height: 1.6; }
 .wb-clip-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--gap-2); }
-.wb-clip-frame-row { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--gap-2); }
+.wb-clip-frame-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--gap-2); }
+.wb-clip-frame-row .wb-button { height: 28px; min-width: 56px; padding-inline: 10px; font-size: var(--text-xs); }
 .wb-clip-advanced {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
@@ -1383,7 +1396,26 @@
 }
 .wb-merge-list { display: flex; flex-direction: column; gap: 1px; margin: 0; padding: 0; list-style: none; }
 .wb-merge-list__index { color: var(--muted); }
-.wb-merge-list__path { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-xs); }
+.wb-merge-list__path {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+  font-size: var(--text-xs);
+}
+.wb-merge-list__name {
+  color: var(--text);
+  font-weight: var(--weight-medium);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wb-merge-list__dir {
+  color: var(--dim);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .wb-merge-options { display: flex; align-items: flex-end; flex-wrap: wrap; gap: var(--gap-3); }
 .wb-merge-output { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); gap: var(--gap-3); }
 .wb-source-group { display: flex; flex-direction: column; min-height: 0; gap: 4px; }
@@ -1467,7 +1499,13 @@
 .wb-nle__caps { display: flex; flex-wrap: wrap; gap: 4px; margin: 0; padding: 0; list-style: none; }
 .wb-nle__cap { padding: 1px 8px; border: 1px solid var(--line); border-radius: var(--radius-pill); color: var(--muted); font-size: var(--text-xs); }
 .wb-nle__deliver { display: flex; align-items: center; gap: var(--gap-2); padding-top: var(--gap-1); }
-.wb-job-summary { color: var(--muted); font-size: var(--text-xs); }
+.wb-job-summary {
+  color: var(--muted);
+  font-size: var(--text-xs);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .wb-job-dev { margin-left: auto; color: var(--muted); }
 
 /* ------------------------------------------------------------------ 设置 */
@@ -1783,11 +1821,35 @@ html[data-motion="reduced"] * { animation-duration: 0.001ms !important; transiti
 
 /* ---------- 字幕台空态提示与质检清单 ---------- */
 .wb-subtitle-hint { color: var(--muted); font-size: var(--text-xs); line-height: 1.6; }
-.wb-subtitle-qc { display: flex; flex-direction: column; gap: var(--gap-2); }
-.wb-subtitle-qc__list { display: flex; flex-direction: column; gap: var(--gap-1); margin: 0; padding: 0; list-style: none; }
+.wb-subtitle-qc__toggle {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-2);
+  width: 100%;
+  min-height: 26px;
+  padding: 0;
+  border: 0;
+  background-color: transparent;
+  color: var(--text);
+  font-size: var(--text-xs);
+  text-align: left;
+  cursor: var(--cursor-pointer);
+}
+.wb-subtitle-qc__toggle:disabled { cursor: var(--cursor-default); }
+.wb-subtitle-qc__list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-1);
+  max-height: 240px;
+  overflow-y: auto;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border-top: 1px solid var(--line);
+  padding-top: var(--gap-1);
+}
 .wb-subtitle-qc__item {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
   gap: var(--gap-2);
   padding: var(--gap-1) 0;
@@ -1795,6 +1857,19 @@ html[data-motion="reduced"] * { animation-duration: 0.001ms !important; transiti
   color: var(--text);
   font-size: var(--text-xs);
   line-height: 1.6;
+  text-align: left;
+}
+.wb-subtitle-qc__msg {
+  flex: 1 1 auto;
+  min-width: 0;
+  text-align: left;
+}
+.wb-subtitle-qc__jump {
+  flex: 0 0 auto;
+  margin-left: auto;
+  height: 26px;
+  padding-inline: 8px;
+  font-size: var(--text-xs);
 }
 
 @media (max-width: 900px) {

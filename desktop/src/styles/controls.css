@@ -83,8 +83,8 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 24px;
-  height: 24px;
+  width: 26px;
+  height: 26px;
   border-radius: var(--radius-sm);
   color: var(--text-2);
   cursor: var(--cursor-pointer);
@@ -162,7 +162,7 @@
 }
 
 .wb-select__content {
-  z-index: var(--z-popover);
+  z-index: var(--z-floating-menu);
   min-width: var(--radix-select-trigger-width);
   max-height: var(--radix-select-content-available-height);
   overflow: hidden;
@@ -299,7 +299,7 @@
 
 /* ------------------------------------------------------------- Radix Popover */
 .wb-popover__content {
-  z-index: var(--z-popover);
+  z-index: var(--z-floating-menu);
   min-width: 200px;
   padding: var(--gap-1);
   border: 1px solid var(--line);

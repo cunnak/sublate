@@ -272,7 +272,7 @@
 
 .wb-timeline__wave-retry.wb-button {
   flex: 0 0 auto;
-  height: 22px;
+  height: 26px;
   padding: 0 8px;
   font-size: var(--text-xs);
 }

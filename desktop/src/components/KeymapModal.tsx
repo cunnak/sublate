@@ -314,7 +314,7 @@ export function KeymapModal({ open, onOpenChange }: KeymapModalProps): ReactNode
           </div>
 
           <DialogPrimitive.Close asChild>
-            <button type="button" className="wb-icon-button wb-dialog__close" aria-label={t("keymap.modal.close")}>
+            <button type="button" className="wb-icon-button wb-dialog__close" aria-label={t("keymap.modal.close")} title={t("keymap.modal.close")}>
               <Icon icon={X} size={16} />
             </button>
           </DialogPrimitive.Close>

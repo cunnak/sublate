@@ -1028,7 +1028,7 @@ export const enUSPages = {
   "capture.modeDialog.stepsEmpty":
     "No follow-up module is enabled (download or import the source video only). Add modules below.",
   "capture.modeDialog.poolTitle": "Click to add a module",
-  "capture.modeDialog.add": "+ {label}",
+  "capture.modeDialog.add": "{label}",
   "capture.modeDialog.up": "Move Up",
   "capture.modeDialog.down": "Move Down",
   "capture.modeDialog.remove": "Remove",
@@ -1297,6 +1297,8 @@ export const enUSPages = {
   "subtitle.qc.level.warn": "Warning",
   "subtitle.qc.level.info": "Info",
   "subtitle.qc.jump": "Locate",
+  "subtitle.qc.expand": "Expand QC issues",
+  "subtitle.qc.collapse": "Collapse QC issues",
   "transcribe.title": "Transcribe subtitles",
   "transcribe.desc": "One job per project; leave model and language empty to follow global settings.",
   "transcribe.scope": "{count} project(s) this run",

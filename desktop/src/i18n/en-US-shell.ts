@@ -228,6 +228,7 @@ export const enUSShell = {
   "jobs.placeholder": "No jobs in this category yet.",
   "jobs.demo": "Demo Job",
   "jobs.summary": "{duration} · artifact {artifact}",
+  "jobs.summaryNoArtifact": "{duration} · No artifact",
   "jobs.durationUnknown": "Unknown",
   "jobs.duration.seconds": "{seconds}s",
   "jobs.duration.minutes": "{minutes}m {seconds}s",
