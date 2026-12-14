@@ -12,14 +12,17 @@ Batch 3 起追加 C1 章内三档去水（compact_chapter）与 C2 自定义主�
 from __future__ import annotations
 
 import json
+import logging
 import re
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Callable, Sequence
 
 from video_workbench.app.errors import WBError
 from video_workbench.core import clip_ranges, clipper
+from video_workbench.core.subtitle_concurrency import RateLimitSignal, run_batches_concurrently
 from video_workbench.infra.jsonfix import parse_json
+
+logger = logging.getLogger(__name__)
 
 #: 超过这个时长（20 分钟）或字幕条数超过 600，就建议走分块分章。
 LONGFORM_DURATION_MS = 20 * 60 * 1000
@@ -264,6 +267,8 @@ def _draft(
         "continues_to_next": bool(item.get("continues_to_next")),
         "score": max(0, min(100, int(item.get("score") or 0))),
         "origin": origin,
+        # 决策 #3：MAP 只产语义小节，大章由 REDUCE 聚类 + 程序硬算包络。
+        "tier": "section",
     }
 
 
@@ -274,7 +279,21 @@ def _ask(
     retries: int,
     on_progress: Callable[[str], None] | None,
     label: str,
+    propagate_rate_limit: bool = False,
 ) -> str:
+    """单次模型调用（带重试）。
+
+    ``propagate_rate_limit`` 是**调用点契约**，不是全局策略：传 True 表示 429 在**第一次**
+    就变成 ``RateLimitSignal`` 冒出去，不再原地空转重试。只有自带 ``except
+    RateLimitSignal`` 的调用点才许传 True，否则就是未捕获异常炸任务。
+
+    现状分两类：① 调度器 worker（MAP / 并发去水 / 并发高光）传 True，信号交给
+    ``run_batches_concurrently`` 做全局冷却 + 降并发后重派；② REDUCE / 主题召回 /
+    主题抽取自己就地降级（退单层小节、回退全片扫描、跳过该块），也传 True ——
+    那里的 429 重试没人接盘，原地重试只是白等两次再降级。单章去水（``_compact_job``）
+    必须保持 False：``compact_chapter`` 的 ``propagate`` 由调用方决定，单章路径传 True
+    会把信号一直冒到任务外。
+    """
     system = "你是严谨的视频剪辑编导。只输出 JSON，不解释。"
     messages = [{"role": "system", "content": system}, {"role": "user", "content": prompt}]
     last: Exception | None = None
@@ -287,6 +306,10 @@ def _ask(
             except TypeError:
                 reply = client.chat(messages)
         except Exception as exc:  # noqa: BLE001 - 网络/鉴权统一走重试
+            # 429 只在调度器 worker 内冒出去（那里有冷却 + 降并发 + 重派）；
+            # 非调度器调用点保持普通重试，绝不让 RateLimitSignal 裸漏出任务。
+            if propagate_rate_limit and str(getattr(exc, "code", "") or "") == "LLM_RATE_LIMIT":
+                raise RateLimitSignal(exc) from exc
             last = exc
             continue
         text = reply if isinstance(reply, str) else str(getattr(reply, "text", "") or "")
@@ -326,6 +349,7 @@ def _rule_chunk_chapters(chunk: dict[str, Any], min_chapter_ms: int) -> list[dic
                 "continues_to_next": False,
                 "score": 50,
                 "origin": "rule",
+                "tier": "section",
             }
         )
         cursor = end
@@ -333,6 +357,114 @@ def _rule_chunk_chapters(chunk: dict[str, Any], min_chapter_ms: int) -> list[dic
 
 
 # ------------------------------------------------------------------ B2 跨块归并
+
+#: 决策 #5：大章粒度期望。数字是「期望时长」，只进提示词做导向，**不是硬上限**。
+CHAPTER_GRANULARITY = ("compact", "long", "natural")
+
+_GRANULARITY_GUIDE: dict[str, str] = {
+    "compact": "15–30 分钟（按分论点切，宁可多几个大章）",
+    "long": "30–60 分钟（按完整专题切，允许一个专题占满大半片）",
+    "natural": "仅按主题自然起止，不限时长（10 分钟到 60 分钟以上都正常）",
+}
+
+
+def granularity_guide(chapter_granularity: str = "natural") -> str:
+    """把粒度枚举翻成给模型看的一句话；未知值按 natural 处理，不在这里抛错。"""
+    key = str(chapter_granularity or "natural").strip()
+    if key not in _GRANULARITY_GUIDE:
+        key = "natural"
+    return _GRANULARITY_GUIDE[key]
+
+
+def _group_sections(
+    sections: Sequence[dict[str, Any]],
+    groups: Sequence[dict[str, Any]],
+    *,
+    fallback_title: str = "全片",
+) -> list[dict[str, Any]]:
+    """把 REDUCE 给出的 section_ids 聚类落成「大章」，起止由子小节包络硬算。
+
+    三条硬约束（决策 #7）：
+    1. **坐标只从子小节来**：大章的 start_ms / end_ms 一律取子小节 min/max，
+       LLM 即使自己编了起止也不采信。
+    2. **孤儿安全归属**：REDUCE 漏掉的小节按时间顺序补进它前面最近的大章
+       （没有前驱就并进第一组），绝不让任何一节凭空消失。
+    3. **重复编号只认第一次**：同一 section_id 出现在多个大章里时保留首个归属。
+    """
+    count = len(sections)
+    if count <= 0:
+        return []
+    owners: dict[int, int] = {}
+    normalized: list[dict[str, Any]] = []
+    for group in groups or []:
+        ids: list[int] = []
+        raw_ids = group.get("section_ids")
+        for raw in raw_ids if isinstance(raw_ids, list) else []:
+            try:
+                index = int(raw)
+            except (TypeError, ValueError):
+                continue
+            if 0 <= index < count and index not in owners:
+                owners[index] = len(normalized)
+                ids.append(index)
+        if not ids:
+            continue
+        normalized.append({"group": group, "ids": ids})
+    if not normalized:
+        return []
+
+    # 孤儿补齐：按时间序找每个未归属小节，塞进它前面最近一个已归属小节的组。
+    order = sorted(range(count), key=lambda i: (int(sections[i]["start_ms"]), i))
+    last_ids = normalized[0]["ids"]
+    for index in order:
+        if index in owners:
+            last_ids = normalized[owners[index]]["ids"]
+            continue
+        owners[index] = owners[last_ids[0]]
+        last_ids.append(index)
+
+    out: list[dict[str, Any]] = []
+    for entry in normalized:
+        members = [sections[i] for i in entry["ids"]]
+        if not members:
+            continue
+        start = min(int(m["start_ms"]) for m in members)
+        end = max(int(m["end_ms"]) for m in members)
+        if end <= start:
+            continue
+        group = entry["group"]
+        tags: list[str] = []
+        for item in members:
+            for tag in item.get("tags") or []:
+                text = str(tag)[:20]
+                if text and text not in tags:
+                    tags.append(text)
+        score = int(group.get("score") or 0)
+        if not score:
+            score = max((int(m.get("score") or 0) for m in members), default=0)
+        origins = {str(m.get("origin") or "llm") for m in members}
+        out.append(
+            {
+                "start_ms": start,
+                "end_ms": end,
+                "title": str(group.get("title") or fallback_title).strip()[:80] or fallback_title,
+                "thesis": str(group.get("thesis") or "").strip()[:300],
+                "tags": tags[:6],
+                "score": max(0, min(100, score)),
+                "continues_from_prev": False,
+                "continues_to_next": False,
+                "origin": "llm" if "llm" in origins else "rule",
+                "tier": "chapter",
+                "sections": members,
+            }
+        )
+    out.sort(key=lambda d: (int(d["start_ms"]), int(d["end_ms"])))
+    # 给成员小节打上归属键：_finalize_chapters 会重建字典，靠这个键把父子重新连起来。
+    for key, chapter in enumerate(out):
+        chapter["chapter_key"] = key
+        for member in chapter["sections"]:
+            member["chapter_key"] = key
+    return out
 
 
 def premerge_chunk_chapters(
@@ -378,6 +510,53 @@ def premerge_chunk_chapters(
 # -------------------------------------------------------------------- B1/B2 主流程
 
 
+def _realign_chapters(
+    chapters: Sequence[dict[str, Any]],
+    candidates: Sequence[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """把大章起止重算成「吸附后小节」的时间包络，并挂上小节序号。
+
+    ``_finalize_chapters`` 会逐章吸附切点，所以聚类时算出的包络会与落库坐标错位。
+    这里按 ``notes.chapter_key`` 把吸附后的小节重新分组，用它们的 min/max 覆写大章
+    起止；归属键在吸附后可能一个小节都不剩（整组被丢弃）——那种大章直接丢掉，
+    绝不留一个没有子节点、坐标靠猜的空壳大章。
+
+    返回的大章带 ``section_indexes``（吸附后小节在 candidates 里的下标），由 service
+    按落库顺序映射成真实 id。
+    """
+    if not chapters:
+        return []
+    buckets: dict[int, list[int]] = {}
+    for index, candidate in enumerate(candidates):
+        notes = candidate.get("notes")
+        if not isinstance(notes, dict):
+            continue
+        key = notes.get("chapter_key")
+        if key is None:
+            continue
+        buckets.setdefault(int(key), []).append(index)
+    out: list[dict[str, Any]] = []
+    for chapter in chapters:
+        key = chapter.get("chapter_key")
+        indexes = buckets.get(int(key), []) if key is not None else []
+        if not indexes:
+            continue
+        members = [candidates[i] for i in indexes]
+        start = min(int(m["start_ms"]) for m in members)
+        end = max(int(m["end_ms"]) for m in members)
+        if end <= start:
+            continue
+        item = dict(chapter)
+        item.pop("sections", None)
+        item["start_ms"] = start
+        item["end_ms"] = end
+        item["section_indexes"] = indexes
+        item["tier"] = "chapter"
+        out.append(item)
+    out.sort(key=lambda d: (int(d["start_ms"]), int(d["end_ms"])))
+    return out
+
+
 def _finalize_chapters(
     chapters: Sequence[dict[str, Any]],
     rows: Sequence[dict[str, Any]],
@@ -415,6 +594,18 @@ def _finalize_chapters(
         heat_bonus = int(round(clipper.heat_ratio(heat, start, end) * clipper.HEAT_BONUS_MAX))
         base_score = int(chapter.get("score") or 0)
         score = max(0, min(100, base_score + heat_bonus))
+        notes: dict[str, Any] = {
+            "origin": str(chapter.get("origin") or "llm"),
+            "thesis": str(chapter.get("thesis") or "").strip()[:300],
+            "chunk_count": chunk_count,
+            "mode": "chunked",
+            "base_score": base_score,
+            "heat_bonus": heat_bonus,
+            "tier": "section",
+        }
+        # 归属键只在小节来自 REDUCE 聚类时才有；单层结构不写这个键。
+        if chapter.get("chapter_key") is not None:
+            notes["chapter_key"] = int(chapter["chapter_key"])
         out.append(
             {
                 "kind": "segment",
@@ -428,14 +619,7 @@ def _finalize_chapters(
                 "score": score,
                 "base_score": base_score,
                 "heat_bonus": heat_bonus,
-                "notes": {
-                    "origin": str(chapter.get("origin") or "llm"),
-                    "thesis": str(chapter.get("thesis") or "").strip()[:300],
-                    "chunk_count": chunk_count,
-                    "mode": "chunked",
-                    "base_score": base_score,
-                    "heat_bonus": heat_bonus,
-                },
+                "notes": notes,
             }
         )
     return out, dropped
@@ -454,12 +638,19 @@ def analyze_chapters(
     min_chapter_ms: int = 120_000,
     precomputed_heat: dict[int, int] | None = None,
     summary_context: str = "",
+    chapter_granularity: str = "natural",
     model: str = "",
     retries: int = 1,
     on_progress: Callable[[str], None] | None = None,
+    on_ratio: Callable[[float, str], None] | None = None,
     should_cancel: Callable[[], bool] | None = None,
 ) -> dict[str, Any]:
-    """B1 分块 Map + B2 跨块 Reduce，产出全片 segment 候选。"""
+    """B1 分块 Map 产语义小节 + B2 跨块 Reduce 聚类大章（决策 #7）。
+
+    返回 ``{"candidates": [小节...], "chapters": [大章...], ...}``：小节是扁平权威
+    坐标，大章只带 ``sections`` 子节点列表且起止由子小节包络硬算。``on_ratio`` 收
+    ``(本函数内的 0–1 比例, 阶段文案)``，由调用方映射进任务总进度窗口（决策 #8）。
+    """
     rows = [seg for seg in segments or [] if _text_of(seg)]
     if not rows:
         raise WBError("CONFLICT", "这个项目还没有字幕，先转录再挑切片")
@@ -476,6 +667,13 @@ def analyze_chapters(
     map_tpl, reduce_tpl = _load_templates()
     summary = str(summary_context or "").strip()
     notes: list[str] = []
+
+    def _emit_ratio(value: float, stage: str) -> None:
+        if on_ratio is not None:
+            on_ratio(max(0.0, min(1.0, float(value))), stage)
+
+    # 决策 #8 的「仅树」权重：准备 0–5% / MAP 5–85% / REDUCE 85–95% / 收尾 100%。
+    _emit_ratio(0.05, "准备分块")
 
     def map_one(chunk: dict[str, Any]) -> tuple[int, list[dict[str, Any]], bool, list[str]]:
         if should_cancel and should_cancel():
@@ -500,6 +698,7 @@ def analyze_chapters(
                 retries=retries,
                 on_progress=on_progress,
                 label=f"分章第 {chunk['chunk_index'] + 1} 块",
+                propagate_rate_limit=True,
             )
             parsed = _parse_chapters(text)
             drafts = [
@@ -518,6 +717,9 @@ def analyze_chapters(
             if not drafts:
                 raise WBError("LLM_BAD_RESPONSE", "分章结果为空")
             return chunk["chunk_index"], drafts, True, local_notes
+        except RateLimitSignal:
+            # 429 必须冒到调度器：在那里做全局冷却 + 降并发后重派，不能就地兜底成规则章。
+            raise
         except WBError as exc:
             if exc.code == "CANCELED":
                 raise
@@ -533,14 +735,39 @@ def analyze_chapters(
             local_notes,
         )
 
-    results: list[tuple[int, list[dict[str, Any]], bool, list[str]]] = []
-    workers = min(max(1, int(concurrency)), 3, max(1, len(chunks)))
-    with ThreadPoolExecutor(max_workers=workers) as pool:
-        futures = [pool.submit(map_one, chunk) for chunk in chunks]
-        for future in futures:
-            if should_cancel and should_cancel():
-                raise WBError("CANCELED", "任务已取消")
-            results.append(future.result())
+    # 决策 #4/#8：分块走共享调度器，拿到 429 全局冷却 + 自适应降并发 + 取消即停派发。
+    # 并发上限由调用方传 cfg.clip.concurrency（1–32），这里不再私自压到 3。
+    map_done = {"n": 0}
+
+    def _map_progress(done: int, total_blocks: int) -> None:
+        map_done["n"] = done
+        ratio = 0.05 + 0.80 * (done / max(1, total_blocks))
+        _emit_ratio(ratio, f"分章 {done}/{total_blocks}")
+        if on_progress is not None:
+            on_progress(f"分章 {done}/{total_blocks}")
+
+    def _map_exhausted(chunk: dict[str, Any], error: Any) -> tuple[int, list, bool, list[str]]:
+        """决策 #8：单块 429 重试耗尽只跳过该块，其余块照常归并落库并写进 notes。"""
+        index = int(chunk["chunk_index"])
+        note = f"第 {index + 1} 块经 429 退避重试仍失败，已跳过：{error}"
+        logger.warning(note)
+        if on_progress is not None:
+            on_progress(note)
+        return index, [], False, [note]
+
+    results, map_canceled = run_batches_concurrently(
+        list(chunks),
+        map_one,
+        concurrency=max(1, int(concurrency)),
+        cancel=should_cancel,
+        on_progress=_map_progress,
+        on_log=on_progress,
+        on_rate_limit_exhausted=_map_exhausted,
+    )
+    if map_canceled or (should_cancel and should_cancel()):
+        raise WBError("CANCELED", "任务已取消")
+    # 调度器保序返回，但分块结果本身要按 chunk_index 排（异常兜底可能乱序）。
+    results = [item for item in results if item is not None]
     results.sort(key=lambda item: item[0])
     drafts: list[dict[str, Any]] = []
     any_llm = False
@@ -552,10 +779,21 @@ def analyze_chapters(
     chunk_ms = max(60_000, int(chunk_minutes) * 60_000)
     overlap_ms = min(max(0, int(overlap_seconds) * 1000), chunk_ms // 2)
     premerged = premerge_chunk_chapters(drafts, overlap_ms=overlap_ms)
-    final_chapters = premerged
+    final_sections = premerged
+    chapters: list[dict[str, Any]] = []
+    _emit_ratio(0.85, "跨块归并")
     if len(chunks) > 1 and len(drafts) >= 2 and any_llm:
+        # REDUCE 只做聚类：喂的是小节摘要 + 0 开始编号，要回来的是 section_ids。
+        # 必须用 final_sections（预合并后的副本）当聚类对象，不能再用 drafts：
+        # _group_sections 会把 chapter_key 打在传进去的 dict 上，而
+        # premerge_chunk_chapters 返回的是 dict 副本 —— 拿 drafts 聚类，归属键
+        # 就落在没人再读的对象上，_finalize_chapters 会认不出任何大章。
+        ordered = sorted(
+            final_sections, key=lambda d: (int(d.get("start_ms") or 0), int(d.get("end_ms") or 0))
+        )
         payload = [
             {
+                "index": index,
                 "start_hint_ms": d["start_ms"],
                 "end_hint_ms": d["end_ms"],
                 "title": d["title"],
@@ -566,61 +804,49 @@ def analyze_chapters(
                 "continues_to_next": d["continues_to_next"],
                 "chunk_index": d.get("chunk_index"),
             }
-            for d in drafts
+            for index, d in enumerate(ordered)
         ]
         reduce_prompt = (
             reduce_tpl.replace("$duration", f"{total // 1000} 秒（{clipper.stamp(total)}）")
-            .replace("$drafts", json.dumps(payload, ensure_ascii=False, indent=2))
+            .replace("$granularity", granularity_guide(chapter_granularity))
+            .replace("$sections", json.dumps(payload, ensure_ascii=False, indent=2))
             .replace("$summary", summary or "（无）")
         )
         try:
             text = _ask(
-                client, reduce_prompt, retries=retries, on_progress=on_progress, label="全片归并"
+                client,
+                reduce_prompt,
+                retries=retries,
+                on_progress=on_progress,
+                label="全片归并",
+                # 下面有 except RateLimitSignal 就地降级：不传 True 这条分支是死代码，
+                # 429 会先被 _ask 空转两次重试再退化成 WBError。
+                propagate_rate_limit=True,
             )
-            parsed = _parse_chapters(text)
-            reduced = [
-                d
-                for item in parsed
-                if (
-                    d := _draft(
-                        item,
-                        chunk_index=0,
-                        window_start=0,
-                        window_end=total,
-                        origin="llm",
-                    )
-                )
+            groups = [
+                item for item in _parse_chapters(text) if isinstance(item.get("section_ids"), list)
             ]
-            if reduced:
-                reduced_cover = sum(
-                    max(0, int(d.get("end_ms") or 0) - int(d.get("start_ms") or 0)) for d in reduced
-                )
-                premerged_cover = sum(
-                    max(0, int(d.get("end_ms") or 0) - int(d.get("start_ms") or 0))
-                    for d in premerged
-                )
-                if premerged_cover > 0 and reduced_cover < premerged_cover * 0.5:
-                    notes.append(
-                        "归并结果覆盖率仅 "
-                        f"{reduced_cover / premerged_cover:.0%}（< 50%），疑似漏掉半片，"
-                        "已回退规则预合并结果"
-                    )
-                else:
-                    # Reduce 已给出跨块归并结果，按其时间顺序落库即可；
-                    # 不要再拿 chunk_index=0 的 reduced 空跑一遍 premerge。
-                    final_chapters = sorted(
-                        reduced,
-                        key=lambda d: (int(d.get("start_ms") or 0), int(d.get("end_ms") or 0)),
-                    )
+            grouped = _group_sections(ordered, groups)
+            if grouped:
+                # 只校验「小节有没有被丢掉」：坐标由程序硬算，不再比覆盖率。
+                covered = {id(m) for chapter in grouped for m in chapter["sections"]}
+                missing = [d for d in ordered if id(d) not in covered]
+                if missing:
+                    notes.append(f"归并漏掉 {len(missing)} 个小节，已按时间顺序并入相邻大章")
+                chapters = grouped
             else:
-                notes.append("归并模型没给出有效章节，已用规则预合并结果")
+                notes.append("归并模型没给出可用聚类，已退化为单层小节结构")
+        except RateLimitSignal as exc:
+            # REDUCE 不在调度器里，裸抛会把整条任务炸掉；降级为单层小节结构。
+            notes.append(f"归并模型限流失败，已退化为单层小节结构：{exc.error}")
         except WBError as exc:
             if exc.code == "CANCELED":
                 raise
-            notes.append(f"归并模型失败，已用规则预合并结果：{exc.message}")
+            notes.append(f"归并模型失败，已退化为单层小节结构：{exc.message}")
 
+    _emit_ratio(0.95, "吸附切点")
     candidates, dropped = _finalize_chapters(
-        final_chapters,
+        final_sections,
         rows,
         total=total,
         heat=heat,
@@ -629,8 +855,12 @@ def analyze_chapters(
     )
     if not candidates:
         raise WBError("LLM_BAD_RESPONSE", "分块分章没有产出任何有效章节")
+    # 大章的起止必须跟着**吸附后**的小节走，否则父子坐标会在吸附处错位。
+    chapters = _realign_chapters(chapters, candidates)
+    _emit_ratio(1.0, "分章完成")
     return {
         "candidates": candidates,
+        "chapters": chapters,
         "dropped": dropped,
         "notes": notes,
         "source": "llm" if any_llm else "rule",
@@ -781,9 +1011,20 @@ def extract_chapter_highlights(
     model: str = "",
     retries: int = 1,
     on_progress: Callable[[str], None] | None = None,
+    on_ratio: Callable[[float, str], None] | None = None,
     should_cancel: Callable[[], bool] | None = None,
+    propagate_rate_limit: bool = False,
 ) -> list[dict[str, Any]]:
-    """只喂本章有效区间内的字幕 + title/thesis + 本章热度，抽 1–4 条高光。"""
+    """只喂本章有效区间内的字幕 + title/thesis + 本章热度，抽 1–4 条高光。
+
+    on_ratio 收 (本函数内的 0–1 比例, 阶段文案)；单章只有一次模型调用，所以只有
+    起止两点。批级真实分母由并发调度器的 on_progress 提供，两者不混用。
+
+    ``propagate_rate_limit`` 只在并发高光 worker 里传 True（429 → RateLimitSignal
+    交给调度器）；单章 ``_highlights_job`` 保持 False，走规则兜底。
+    """
+    if on_ratio:
+        on_ratio(0.0, "章内高光")
     if should_cancel and should_cancel():
         raise WBError("CANCELED", "任务已取消")
     chapter_ranges = _chapter_ranges(chapter)
@@ -819,6 +1060,7 @@ def extract_chapter_highlights(
         tolerance_ms=tolerance_ms,
         ranges_limits=ranges_limits,
         precomputed_heat=heat,
+        propagate_rate_limit=propagate_rate_limit,
     )
     highlights: list[dict[str, Any]] = []
     for item in out.get("candidates") or []:
@@ -846,6 +1088,8 @@ def extract_chapter_highlights(
             ranges_limits=ranges_limits,
             tolerance_ms=tolerance_ms,
         )
+    if on_ratio:
+        on_ratio(1.0, "章内高光")
     return highlights
 
 
@@ -1068,9 +1312,21 @@ def compact_chapter(
     model: str = "",
     retries: int = 1,
     on_progress: Callable[[str], None] | None = None,
+    on_ratio: Callable[[float, str], None] | None = None,
     should_cancel: Callable[[], bool] | None = None,
+    propagate_rate_limit: bool = False,
 ) -> dict[str, Any]:
-    """章内三档去水：模型报 drop_ranges，代码做补集 + 确定性护栏。"""
+    """章内三档去水：模型报 drop_ranges，代码做补集 + 确定性护栏。
+
+    on_ratio 收 (本函数内的 0–1 比例, 阶段文案)；分块循环按真实分母上报，
+    调用方把它映射进任务总进度窗口（决策 #8：进度必须来自真实分母）。
+
+    ``propagate_rate_limit`` 只在并发去水 worker 里传 True：那时 429 会变成
+    ``RateLimitSignal`` 交给调度器冷却重派；单章 ``_compact_job`` 保持 False，
+    429 走本函数自己的「跳过该块、保守保留整章」路径，不裸漏到任务外。
+    """
+    emit = on_ratio or (lambda _ratio, _stage: None)
+    emit(0.0, "章内去水")
     if level not in COMPACT_LEVELS:
         raise WBError("VALIDATION", f"compact level 只能是 {'/'.join(COMPACT_LEVELS)}")
     if should_cancel and should_cancel():
@@ -1138,6 +1394,7 @@ def compact_chapter(
     for chunk in chunks:
         if should_cancel and should_cancel():
             raise WBError("CANCELED", "任务已取消")
+        emit(int(chunk["chunk_index"]) / max(1, len(chunks)), "章内去水")
         if on_progress:
             on_progress(f"去水第 {chunk['chunk_index'] + 1}/{len(chunks)} 块")
         prompt = _compact_prompt(
@@ -1155,8 +1412,16 @@ def compact_chapter(
                 retries=retries,
                 on_progress=on_progress,
                 label=f"去水第 {chunk['chunk_index'] + 1} 块",
+                propagate_rate_limit=propagate_rate_limit,
             )
             parsed = _parse_drop_ranges(text)
+        except RateLimitSignal as exc:
+            if propagate_rate_limit:
+                raise
+            # 非调度器调用点（单章 _compact_job）不该看到它；真看到了也只跳过这一块，
+            # 绝不让未捕获的 RateLimitSignal 把整条任务炸掉。
+            notes.append(f"第 {chunk['chunk_index'] + 1} 块去水触发限流，已跳过：{exc.error}")
+            continue
         except WBError as exc:
             if exc.code == "CANCELED":
                 raise
@@ -1164,6 +1429,7 @@ def compact_chapter(
             continue
         success += 1
         raw_drops.extend(parsed)
+    emit(0.9, "章内去水")
     drops = _clamp_drops_to_base(raw_drops, base_ranges)
     source = "llm" if success else "fallback"
     if not success:
@@ -1338,9 +1604,15 @@ def compile_topic(
     model: str = "",
     retries: int = 1,
     on_progress: Callable[[str], None] | None = None,
+    on_ratio: Callable[[float, str], None] | None = None,
     should_cancel: Callable[[], bool] | None = None,
 ) -> dict[str, Any]:
-    """按自定义主题做全片两段检索（章节粗召回 + 块内 EXTRACT）并返回一条多段 segment 载荷。"""
+    """按自定义主题做全片两段检索（章节粗召回 + 块内 EXTRACT）并返回一条多段 segment 载荷。
+
+    on_ratio 收 (本函数内的 0–1 比例, 阶段文案)；块内抽取按真实分母上报，
+    调用方把它映射进任务总进度窗口（决策 #8：进度必须来自真实分母）。
+    """
+    emit = on_ratio or (lambda _ratio, _stage: None)
     clean_topic = str(topic or "").strip()
     if not clean_topic:
         raise WBError("VALIDATION", "topic 不能为空")
@@ -1382,7 +1654,15 @@ def compile_topic(
             "$chapters", json.dumps(summaries, ensure_ascii=False, indent=2)
         )
         try:
-            text = _ask(client, prompt, retries=retries, on_progress=on_progress, label="主题召回")
+            text = _ask(
+                client,
+                prompt,
+                retries=retries,
+                on_progress=on_progress,
+                label="主题召回",
+                # 同 REDUCE：下面有 except RateLimitSignal，不传 True 那条分支永远进不去。
+                propagate_rate_limit=True,
+            )
             recalled_ids = _parse_topic_ids(text)
             for cid in recalled_ids:
                 chapter = chapter_by_id.get(str(cid))
@@ -1390,6 +1670,9 @@ def compile_topic(
                     selected.append(chapter)
             if not selected:
                 notes.append("章节粗召回为空，回退扫描全片章节")
+        except RateLimitSignal as exc:
+            # compile_topic 永远不在调度器里跑：这里绝不能裸抛。
+            notes.append(f"章节粗召回触发限流，回退扫描全片章节：{exc.error}")
         except WBError as exc:
             if exc.code == "CANCELED":
                 raise
@@ -1416,6 +1699,7 @@ def compile_topic(
     for chunk in chunks:
         if should_cancel and should_cancel():
             raise WBError("CANCELED", "任务已取消")
+        emit(int(chunk["chunk_index"]) / max(1, len(chunks)), "主题抽取")
         if on_progress:
             on_progress(f"主题抽取第 {chunk['chunk_index'] + 1}/{len(chunks)} 块")
         window = (
@@ -1440,8 +1724,13 @@ def compile_topic(
                 retries=retries,
                 on_progress=on_progress,
                 label=f"主题抽取第 {chunk['chunk_index'] + 1} 块",
+                # 同 RECALL：下面有 except RateLimitSignal 跳过该块，必须让它真的冒出来。
+                propagate_rate_limit=True,
             )
             found = _parse_topic_segments(text)
+        except RateLimitSignal as exc:
+            notes.append(f"第 {chunk['chunk_index'] + 1} 块主题抽取触发限流，已跳过：{exc.error}")
+            continue
         except WBError as exc:
             if exc.code == "CANCELED":
                 raise
@@ -1515,6 +1804,10 @@ def compile_topic(
             "topic": clean_topic,
             "max_duration_sec": int(max_duration_sec),
             "recalled_chapters": recalled_ids,
+            # 降级说明必须跟着产物走：召回/抽取被限流跳过时，用户要看得到
+            # 「这一段是保守结果」，否则静默降级会被读成「模型说没有相关内容」。
+            "llm_notes": list(notes),
         },
+        "llm_notes": list(notes),
         "source": "llm" if any_llm else "fallback",
     }

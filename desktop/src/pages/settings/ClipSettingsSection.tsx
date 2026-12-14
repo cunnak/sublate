@@ -35,6 +35,7 @@ function Row({ title, hint, children }: { title: string; hint?: string; children
 
 const ANALYZE_MODES = ["auto", "chunked", "single"];
 const COMPACT_LEVELS = ["light", "standard", "aggressive"];
+const CHAPTER_GRANULARITIES = ["compact", "long", "natural"];
 
 export function ClipSettingsSection(): ReactNode {
   const settingsState = useAsyncData(async () => asRecord(await callRawRpc("app.settings.get")), []);
@@ -66,6 +67,8 @@ export function ClipSettingsSection(): ReactNode {
   const minCutGap = pickNumber(clip, ["compact_min_cut_gap_seconds"]) ?? 4;
   const maxRanges = pickNumber(clip, ["compact_max_ranges"]) ?? 10;
   const seamCrossfade = pickNumber(clip, ["seam_crossfade_ms"]) ?? 50;
+  const concurrency = pickNumber(clip, ["concurrency"]) ?? 6;
+  const granularity = pickString(clip, ["chapter_granularity"]) || "natural";
 
   return (
     <div className="settings__stack" data-testid="settings-clip">
@@ -80,6 +83,18 @@ export function ClipSettingsSection(): ReactNode {
             options={ANALYZE_MODES.map((value) => ({ value, label: tKey("settings.clip.mode." + value) }))}
             ariaLabel={t("settings.clip.mode.title")}
             triggerTestId="settings-clip-mode"
+          />
+        </Row>
+        <Row title={t("settings.clip.concurrency.title")} hint={t("settings.clip.concurrency.hint")}>
+          <DraftNumberInput testId="settings-clip-concurrency" value={concurrency} min={1} max={32} onCommit={(next) => patchClip({ concurrency: next })} />
+        </Row>
+        <Row title={t("settings.clip.chapterGranularity.title")} hint={t("settings.clip.chapterGranularity.hint")}>
+          <Select
+            value={granularity}
+            onValueChange={(value) => patchClip({ chapter_granularity: value })}
+            options={CHAPTER_GRANULARITIES.map((value) => ({ value, label: tKey("settings.clip.chapterGranularity." + value) }))}
+            ariaLabel={t("settings.clip.chapterGranularity.title")}
+            triggerTestId="settings-clip-chapter-granularity"
           />
         </Row>
         <Row title={t("settings.clip.chunkMinutes.title")} hint={t("settings.clip.chunkMinutes.hint")}>

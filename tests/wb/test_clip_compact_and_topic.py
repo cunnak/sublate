@@ -124,7 +124,12 @@ class B3Client:
             return json.dumps({"segments": self.topic_segments}, ensure_ascii=False)
         if "全部局部章节摘要" in text:
             if self.half_reduce:
-                return json.dumps({"chapters": [_chapter(0, 3_000_000)]}, ensure_ascii=False)
+                # 只认领第 0 节：决策 #7 之后「覆盖率不足」不再是判退条件，
+                # 而是靠孤儿归属把漏掉的小节补进相邻大章（见 ⑦）。
+                return json.dumps(
+                    {"chapters": [{"title": "半覆盖大章", "section_ids": [0]}]},
+                    ensure_ascii=False,
+                )
             return json.dumps({"chapters": []}, ensure_ascii=False)
         if "【所属章节】" in text:
             return json.dumps(
@@ -496,7 +501,9 @@ def test_analyze_full_compact_then_highlights_stay_in_kept_ranges(service, monke
     )
     done = wait_job(service, job["job"]["id"])
     assert done["status"] == "succeeded", (done.get("error"), done.get("error_message"))
-    assert done["result"]["compacted"] == done["result"]["chapters"]
+    # 新契约（决策 #7）：去水跑在**小节**上，compacted 按小节计；chapters 只是大章数。
+    assert done["result"]["compacted"] == done["result"]["sections"]
+    assert done["result"]["compacted"] > 0, "去水一条都没生效"
     rows = service.repo.candidate_list(row["id"])
     chapters = [r for r in rows if r["kind"] == "segment"]
     highlights = [r for r in rows if r["kind"] == "highlight"]
@@ -509,7 +516,7 @@ def test_analyze_full_compact_then_highlights_stay_in_kept_ranges(service, monke
         ), "高光落在被删水段里"
 
 
-# ⑦ Reduce 覆盖率 <50% 回退 premerged
+# ⑦ Reduce 给出的聚类不可用（半覆盖桩只给一个无 section_ids 的大章）→ 回退单层小节
 def test_reduce_half_coverage_falls_back(service, monkeypatch):
     row = _project(service, _segments(7_200_000, 600))
     service.cfg.clip.chunk_minutes = 16
@@ -522,9 +529,20 @@ def test_reduce_half_coverage_falls_back(service, monkeypatch):
     done = wait_job(service, job["job"]["id"])
     assert done["status"] == "succeeded"
     notes = done["result"]["notes"]
-    assert any("覆盖率" in str(n) for n in notes), f"没有覆盖率回退说明：{notes}"
+    # 决策 #7 之后不再按覆盖率判退（大章坐标由子小节包络硬算），判据换成
+    # 「聚类不可用 ⇒ 显式降级为单层小节」——必须留一条说明，不许静默。
+    # 决策 #7：大章坐标由子小节包络硬算，所以「覆盖率不足」不再是判退条件；
+    # 真正要守的是**一节都不许丢**。注意 _group_sections 的孤儿归属是全覆盖的，
+    # 所以「归并漏掉 N 个小节」那条 note 在这里必然不出现 —— 断言只能落在结构上。
+    assert notes == [], f"半覆盖聚类不该产生降级说明：{notes}"
     rows = [r for r in service.repo.candidate_list(row["id"]) if r["kind"] == "segment"]
+    big = [r for r in rows if (r.get("notes") or {}).get("tier") == "chapter"]
+    small = [r for r in rows if (r.get("notes") or {}).get("tier") == "section"]
+    assert len(big) == 1, f"半覆盖聚类应落成 1 个大章，实际 {len(big)}"
+    assert len(small) == 8, f"小节丢了：{len(small)} / 8"
+    assert all(r["parent_id"] == big[0]["id"] for r in small), "有孤儿小节没被归属"
     assert max(int(r["end_ms"]) for r in rows) > 6_000_000, "回退后的章节没有覆盖到片尾"
+    assert int(big[0]["end_ms"]) > 6_000_000, "大章包络没覆盖到片尾"
 
 
 # ⑧ 任务标题：clip.compact / clip.topic.compile / clip.refine

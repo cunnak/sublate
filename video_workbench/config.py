@@ -504,6 +504,9 @@ class ClipConfig:
     compact_min_cut_gap_seconds: int = 4  # 防鬼畜护栏：切除空隙小于该值则合并
     compact_max_ranges: int = 10  # 单章最大拆分段数上限
     seam_crossfade_ms: int = 50  # 多段直出音频接缝微交叉淡化
+    # --- v2 新增（决策 #4 / #5）---
+    concurrency: int = 6  # 分章/去水/高光的 LLM 并发度，1–32
+    chapter_granularity: str = "natural"  # 大章聚类粒度："compact" | "long" | "natural"
     # --- 既有导出/竖屏/音频字段不变 ---
     vertical_mode: str = "center"
     follow_enhance: bool = True
@@ -1560,8 +1563,9 @@ def validate(cfg: WorkbenchConfig) -> None:
             f"{cfg.clip.highlight_min_seconds} > {cfg.clip.highlight_max_seconds}",
         )
     _range(cfg.clip.segment_min_seconds, 1, None, "clip.segment_min_seconds")
-    _range(cfg.clip.segment_max_seconds, 1, None, "clip.segment_max_seconds")
-    if cfg.clip.segment_min_seconds > cfg.clip.segment_max_seconds:
+    # 0 是合法值，语义是「不限时长」：大章由子小节时间包络硬算，不再硬截尾。
+    _range(cfg.clip.segment_max_seconds, 0, None, "clip.segment_max_seconds")
+    if cfg.clip.segment_max_seconds and cfg.clip.segment_min_seconds > cfg.clip.segment_max_seconds:
         raise WBError(
             "VALIDATION",
             "clip.segment_min_seconds 不能大于 clip.segment_max_seconds",
@@ -1588,6 +1592,12 @@ def validate(cfg: WorkbenchConfig) -> None:
     _int_range(cfg.clip.compact_min_cut_gap_seconds, 0, 60, "clip.compact_min_cut_gap_seconds")
     _int_range(cfg.clip.compact_max_ranges, 1, 50, "clip.compact_max_ranges")
     _int_range(cfg.clip.seam_crossfade_ms, 0, 300, "clip.seam_crossfade_ms")
+    _int_range(cfg.clip.concurrency, 1, 32, "clip.concurrency")
+    _enum(
+        cfg.clip.chapter_granularity,
+        ("compact", "long", "natural"),
+        "clip.chapter_granularity",
+    )
     _enum(cfg.clip.vertical_mode, ("center", "blur", "follow"), "clip.vertical_mode")
     if not isinstance(cfg.clip.follow_enhance, bool):
         raise WBError("VALIDATION", "clip.follow_enhance 只能是 true/false")

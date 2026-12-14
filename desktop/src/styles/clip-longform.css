@@ -52,6 +52,23 @@
 }
 
 /* ----------------------------------------------------------------- 章节树 */
+.wb-chapter-tree {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-2);
+  min-width: 0;
+}
+.wb-chapter-merge {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--gap-2);
+  min-width: 0;
+}
+.wb-chapter-merge__hint {
+  color: var(--muted);
+  font-size: var(--text-xs);
+}
 .wb-chapter-list {
   display: flex;
   flex-direction: column;
@@ -104,6 +121,27 @@
   color: var(--muted);
   font-size: var(--text-xs);
 }
+.wb-chapter__score {
+  margin-inline-start: var(--gap-2);
+}
+.wb-chapter__count {
+  margin-inline-start: var(--gap-2);
+}
+.wb-chapter__summary {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--text-xs);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* 层级主次：大章加粗、小节常规、高光退一档颜色；缩进由嵌套的 children 容器给出。 */
+.wb-chapter[data-tier="chapter"] > .wb-chapter__head .wb-chapter__title.wb-candidate {
+  font-weight: 600;
+}
+.wb-chapter[data-tier="highlight"] > .wb-chapter__head .wb-chapter__title.wb-candidate {
+  color: var(--text-2);
+}
 .wb-chapter__actions {
   display: flex;
   flex-wrap: wrap;
@@ -114,14 +152,24 @@
   font-size: var(--text-xs);
 }
 .wb-chapter__toggle {
-  align-self: flex-start;
-  padding: 2px 6px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-pill);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
   background-color: transparent;
   color: var(--muted);
   font-size: var(--text-xs);
   cursor: var(--cursor-pointer);
+}
+.wb-chapter__toggle--leaf {
+  width: 22px;
+  min-width: 22px;
+  pointer-events: none;
 }
 .wb-chapter__toggle:hover {
   background-color: var(--hover-wash);
@@ -135,14 +183,13 @@
   border-left: 1px solid var(--line);
   list-style: none;
 }
-.wb-chapter__child {
-  display: flex;
-  align-items: center;
-  gap: var(--gap-2);
-  min-width: 0;
-  padding: 2px 4px;
+/* 嵌套层不再套卡片：靠缩进与左线表达层级，避免三层卡片叠出视觉噪音。 */
+.wb-chapter__children .wb-chapter {
+  padding: var(--gap-1) var(--gap-2);
+  border: 0;
+  background-color: transparent;
 }
-.wb-chapter__child[data-selected="true"] {
+.wb-chapter__children .wb-chapter[data-selected="true"] {
   background-color: var(--active-wash);
 }
 

@@ -89,6 +89,7 @@ from video_workbench.core import recovery as recovery_core
 from video_workbench.core import resolver as resolver_mod
 from video_workbench.core import styles as styles_core
 from video_workbench.core import summary_source as summary_source_mod
+from video_workbench.core import subtitle_concurrency as subtitle_concurrency_mod
 from video_workbench.core import task_modes as task_modes_mod
 from video_workbench.core import youtube as youtube_core
 from video_workbench.core.bili import default_gateway
@@ -206,6 +207,33 @@ MAX_DROP_PATHS = 5000
 #
 # 每个模型只声明"这一个接口需要的字段"。用 BaseModel 而不是手工 if：
 # 手工判断会漏掉类型（`limit: "abc"` 会一路传到 SQL 参数里）。
+
+
+class _ProgressWindow:
+    """把一个子阶段的 0–1 比例映射进任务总进度的 [lo, hi] 窗口。
+
+    决策 #8 要求「真实分母」：每个阶段自己知道做完了几块，由它把 done/total 交给
+    这里换算成总进度。单调非降是硬要求（任务条只许往前走），所以内部记住最大值，
+    任何一次回退都被吃掉；到达 1.0 才写 hi，避免浮点抖动把 100% 提前写出去。
+    """
+
+    __slots__ = ("_ctx", "_lo", "_hi", "_top")
+
+    def __init__(self, ctx: JobContext, lo: float, hi: float) -> None:
+        self._ctx = ctx
+        self._lo = max(0.0, min(1.0, float(lo)))
+        self._hi = max(self._lo, min(1.0, float(hi)))
+        self._top = -1.0
+
+    def report(self, ratio: float, stage: str = "") -> None:
+        value = max(0.0, min(1.0, float(ratio)))
+        value = self._lo + (self._hi - self._lo) * value
+        if value <= self._top:
+            if stage:
+                self._ctx.progress(None, stage)
+            return
+        self._top = value
+        self._ctx.progress(value, stage or None)
 
 
 class EmptyParams(BaseModel):
@@ -796,6 +824,16 @@ class ClipAnalyzeParams(BaseModel):
     compact: bool = False
     #: "" | "light" | "standard" | "aggressive"；空串回退配置 clip.compact_level。
     compact_level: str = ""
+    #: "" | "compact" | "long" | "natural"；空串回退配置 clip.chapter_granularity。
+    chapter_granularity: str = ""
+
+
+class ClipChapterMergeParams(BaseModel):
+    project_id: str = ""
+    #: 要合并的小节 id 列表，至少 2 条、同项目、都是 segment。
+    section_ids: list[str] = []
+    #: 留空时按首末小节标题自动生成。
+    title: str = ""
 
 
 class ClipHighlightsParams(BaseModel):
@@ -824,6 +862,12 @@ class ClipTopicCompileParams(BaseModel):
 
 class ClipRefineParams(BaseModel):
     candidate_id: str = ""
+
+
+class ClipDeleteParams(BaseModel):
+    id: str = ""
+    #: False（默认）只删当前节点、直接子上浮；True 级联删未锁定后代，锁定子节点保留上浮。
+    cascade: bool = False
 
 
 class ClipUpdateParams(BaseModel):
@@ -1566,9 +1610,10 @@ class WorkbenchService:
         r.add("clip.topic.compile", self.clip_topic_compile, ClipTopicCompileParams)
         r.add("clip.refine", self.clip_refine, ClipRefineParams)
         r.add("clip.candidates", self.clip_candidates, IdParams)
+        r.add("clip.chapter.merge", self.clip_chapter_merge, ClipChapterMergeParams)
         r.add("clip.update", self.clip_update, ClipUpdateParams)
         r.add("clip.create", self.clip_create, ClipCreateParams)
-        r.add("clip.delete", self.clip_delete, IdParams)
+        r.add("clip.delete", self.clip_delete, ClipDeleteParams)
         r.add("clip.export", self.clip_export, ClipExportParams)
         r.add("clip.export.batch", self.clip_export_batch, ClipExportBatchParams)
         r.add("clip.exports", self.clip_exports, ClipExportsParams)
@@ -7718,6 +7763,7 @@ class WorkbenchService:
         stage: str = "full",
         compact: bool = False,
         compact_level: str = "",
+        chapter_granularity: str = "",
     ) -> dict[str, Any]:
         project = self.repo.project_get(project_id)
         if not project:
@@ -7730,6 +7776,11 @@ class WorkbenchService:
             raise WBError("VALIDATION", "stage 只能是 chapters / full")
         if str(compact_level or "") not in ("", "light", "standard", "aggressive"):
             raise WBError("VALIDATION", "compact_level 只能是 light / standard / aggressive")
+        if str(chapter_granularity or "") not in ("", *clip_longform.CHAPTER_GRANULARITY):
+            raise WBError(
+                "VALIDATION",
+                "chapter_granularity 只能是 compact / long / natural",
+            )
         if compact and str(stage or "full") != "full":
             # 只分章阶段不做去水；显式组合也不该静默吞掉，给前端明确报错。
             raise WBError("VALIDATION", "compact 只在 stage=full 时可用")
@@ -7753,6 +7804,7 @@ class WorkbenchService:
                 "stage": str(stage or "full"),
                 "compact": bool(compact),
                 "compact_level": str(compact_level or ""),
+                "chapter_granularity": str(chapter_granularity or ""),
             },
         )
         return {"job": job}
@@ -7808,16 +7860,8 @@ class WorkbenchService:
             ctx.log("已加载最新内容总结大纲作为切片挑选依据")
         duration_ms = self._clip_duration(project_id)
         # 把 ClipConfig 的时长/吸附配置真正接进生成链路（此前是空转的默认值）。
-        ranges_limits = {
-            "highlight": (
-                int(self.cfg.clip.highlight_min_seconds) * 1000,
-                int(self.cfg.clip.highlight_max_seconds) * 1000,
-            ),
-            "segment": (
-                int(self.cfg.clip.segment_min_seconds) * 1000,
-                int(self.cfg.clip.segment_max_seconds) * 1000,
-            ),
-        }
+        # 单一 owner 是 _ranges_limits：segment_max_seconds=0 的「不限」语义只在那里解释一次。
+        ranges_limits = self._ranges_limits()
         tolerance_ms = int(self.cfg.clip.snap_tolerance_ms)
         # 弹幕热度真源：优先用 danmaku.json 的 5 秒桶；老缓存/缺缓存时按需补一次。
         heat_map, heat_notes = self._clip_heat_buckets(ctx, project)
@@ -7848,6 +7892,7 @@ class WorkbenchService:
                 refine=payload.get("refine"),
                 compact=bool(payload.get("compact")),
                 compact_level=str(payload.get("compact_level") or ""),
+                chapter_granularity=str(payload.get("chapter_granularity") or ""),
             )
         wanted_kinds = (
             ["segment"]
@@ -7865,6 +7910,8 @@ class WorkbenchService:
             extra.append(over_note)
         client, model = self._clip_client()
         ctx.log("开始挑候选")
+        single_window = _ProgressWindow(ctx, 0.0, 0.6)
+        single_window.report(0.0, "挑候选")
         out = clipper.generate(
             segments,
             client=client,
@@ -7880,6 +7927,7 @@ class WorkbenchService:
         )
         if ctx.should_cancel():
             ctx.check_cancel()
+        single_window.report(1.0, "挑候选")
 
         # 旧的 AI 候选让位，locked / 手动 / topic_compile 专题片保留（P3-04）。
         # 先落库再按候选 id 做视觉精析：与 chunked 走同一个 _refine_rows_with_vision，
@@ -7889,7 +7937,12 @@ class WorkbenchService:
         rows = clipper.to_rows(out["candidates"], source="ai", origin=str(out["source"]))
         created = [self.repo.candidate_insert(project_id, **row) for row in rows]
         v_notes, refined, vision_model, audio_used = self._refine_rows_with_vision(
-            ctx, project_id, created, segments, flag=payload.get("refine")
+            ctx,
+            project_id,
+            created,
+            segments,
+            flag=payload.get("refine"),
+            window=_ProgressWindow(ctx, 0.6, 1.0),
         )
         # 热度拉取失败说明排在最前，避免被候选阶段的大量吸附说明挤出 [:12] 截断。
         notes = heat_notes + extra + v_notes + list(out["notes"])
@@ -7960,6 +8013,18 @@ class WorkbenchService:
         }
 
     def _ranges_limits(self) -> dict[str, tuple[int, int]]:
+        """切片时长区间。
+
+        segment_max_seconds == 0 是合法配置，语义为「不限」，必须原样传 0 出去：
+        clipper 侧（normalize / _clamp_span / rule_candidates / describe_kinds）统一按
+        ``high <= 0`` 跳过截断，大章再由子小节的时间包络硬算（决策 #7）。这里**不许**
+        回落到 clipper.RANGES 的 480 秒——那会把用户显式声明的「不限」偷偷改写成 8 分钟硬上限。
+        """
+        raw_max = int(self.cfg.clip.segment_max_seconds)
+        # 0 = 不限上限，必须原样返回 0（clipper 侧 high<=0 一律跳过截断）。
+        # 这里绝不能回落到 clipper.RANGES["segment"][1]（480 秒）——那等于把
+        # 用户显式声明的「不限」偷偷改写成 8 分钟硬上限。
+        segment_high = raw_max * 1000 if raw_max > 0 else 0
         return {
             "highlight": (
                 int(self.cfg.clip.highlight_min_seconds) * 1000,
@@ -7967,7 +8032,7 @@ class WorkbenchService:
             ),
             "segment": (
                 int(self.cfg.clip.segment_min_seconds) * 1000,
-                int(self.cfg.clip.segment_max_seconds) * 1000,
+                segment_high,
             ),
         }
 
@@ -7980,6 +8045,7 @@ class WorkbenchService:
         *,
         flag: bool | None = None,
         manual: bool = False,
+        window: "_ProgressWindow | None" = None,
     ) -> tuple[list[str], int, str, int]:
         """按决策 #8 的边界做视觉精析：只送 highlight 与 <=180s 的短 segment。
 
@@ -8023,6 +8089,8 @@ class WorkbenchService:
         source = next(
             (a for a in self.repo.asset_list(project_id) if a.get("kind") == "source"), {}
         )
+        if window is not None:
+            window.report(0.0, "画面精析")
         packed = clip_refine.refine_candidates(
             subset,
             client=client_v,
@@ -8034,6 +8102,8 @@ class WorkbenchService:
             on_progress=ctx.log,
             should_cancel=ctx.should_cancel,
         )
+        if window is not None:
+            window.report(1.0, "画面精析")
         notes.extend(packed["notes"])
         original = {str(row["id"]): row for row in subset if row.get("id")}
         for new in packed["candidates"]:
@@ -8105,6 +8175,7 @@ class WorkbenchService:
             "reason": target.get("reason") or "",
             "notes": target.get("notes") or {},
         }
+        hl_window = _ProgressWindow(ctx, 0.0, 0.7)
         found = clip_longform.extract_chapter_highlights(
             chapter,
             segments,
@@ -8117,8 +8188,10 @@ class WorkbenchService:
             model=model,
             retries=1,
             on_progress=ctx.log,
+            on_ratio=hl_window.report,
             should_cancel=ctx.should_cancel,
         )
+        hl_window.report(1.0, "章内高光")
         # 只清该章下未锁定的 AI 高光；绝不碰其他章节、locked 与 manual。
         cleared = self.repo.candidate_clear(
             project_id,
@@ -8130,7 +8203,12 @@ class WorkbenchService:
         created = [self.repo.candidate_insert(project_id, **row) for row in rows]
         flag = payload.get("refine")
         v_notes, refined, vision_model, audio_used = self._refine_rows_with_vision(
-            ctx, project_id, created, segments, flag=flag
+            ctx,
+            project_id,
+            created,
+            segments,
+            flag=flag,
+            window=_ProgressWindow(ctx, 0.7, 1.0),
         )
         self.events.emit_now(
             "clip.updated",
@@ -8146,6 +8224,218 @@ class WorkbenchService:
             "vision_model": vision_model,
             "audio_analyzed": audio_used,
         }
+
+    @staticmethod
+    def _row_label(row: dict[str, Any]) -> str:
+        """告警文案里的章节名：内存行还没落库，没有 id 时退回临时键。"""
+        return str(row.get("title") or row.get("id") or row.get("_key") or "该章")
+
+    @staticmethod
+    def _insert_row(row: dict[str, Any]) -> dict[str, Any]:
+        """落库前剥掉内存专用键（_key 只给并发 worker 的告警文案用）。"""
+        return {key: value for key, value in row.items() if not key.startswith("_")}
+
+    @staticmethod
+    def _recompute_chapter_envelopes(
+        chapters: list[dict[str, Any]] | None,
+        sections: list[dict[str, Any]],
+    ) -> list[dict[str, Any]]:
+        """大章包络按当前小节坐标重算（决策 #7：坐标只从子小节来）。
+
+        去水会改小节的 start/end，所以落库前必须重算一次，否则大章还包着去水前的
+        旧区间；同时把 section_indexes 收成有效下标。
+        """
+        out: list[dict[str, Any]] = []
+        for chapter in chapters or []:
+            indexes = [
+                int(index)
+                for index in (chapter.get("section_indexes") or [])
+                if 0 <= int(index) < len(sections)
+            ]
+            if not indexes:
+                continue
+            start = min(int(sections[index].get("start_ms") or 0) for index in indexes)
+            end = max(int(sections[index].get("end_ms") or 0) for index in indexes)
+            if end <= start:
+                continue
+            patched = dict(chapter)
+            patched["start_ms"] = start
+            patched["end_ms"] = end
+            patched["section_indexes"] = indexes
+            out.append(patched)
+        return out
+
+    def _chapter_rows_from_clusters(
+        self,
+        project_id: str,
+        chapters: list[dict[str, Any]] | None,
+        created_sections: list[dict[str, Any]],
+    ) -> list[dict[str, Any]]:
+        """把 REDUCE 聚出的大章落成 tier="chapter" 的 segment，并回挂小节的 parent_id。
+
+        大章坐标来自 clip_longform._realign_chapters 的硬算包络（吸附后小节的 min/max），
+        这里只做「下标 → 真实 id」的映射与两次落库，不重新算时间。父子 ranges 各自
+        独立（决策 #6）：改大章不会动小节，反之亦然。
+        """
+        out: list[dict[str, Any]] = []
+        for chapter in chapters or []:
+            indexes = [
+                int(i)
+                for i in (chapter.get("section_indexes") or [])
+                if 0 <= int(i) < len(created_sections)
+            ]
+            if not indexes:
+                continue
+            start = int(chapter.get("start_ms") or 0)
+            end = int(chapter.get("end_ms") or start)
+            if end <= start:
+                continue
+            notes = {
+                "origin": str(chapter.get("origin") or "llm"),
+                "tier": "chapter",
+                "thesis": str(chapter.get("thesis") or "").strip()[:300],
+                "mode": "chunked",
+                "section_ids": [str(created_sections[i]["id"]) for i in indexes],
+            }
+            row = self.repo.candidate_insert(
+                project_id,
+                kind="segment",
+                start_ms=start,
+                end_ms=end,
+                score=int(chapter.get("score") or 0),
+                title=str(chapter.get("title") or "大章").strip()[:80],
+                reason=str(chapter.get("thesis") or "").strip()[:300],
+                tags=list(chapter.get("tags") or []),
+                source="ai",
+                notes=notes,
+                ranges=[{"start_ms": start, "end_ms": end}],
+            )
+            for index in indexes:
+                section = created_sections[index]
+                section_notes = dict(section.get("notes") or {})
+                section_notes["tier"] = "section"
+                section_notes.pop("chapter_key", None)
+                self.repo.candidate_update(
+                    str(section["id"]), parent_id=str(row["id"]), notes=section_notes
+                )
+            out.append(row)
+        return out
+
+    def _compact_one(
+        self,
+        ctx: JobContext,
+        row: dict[str, Any],
+        segments: list[dict[str, Any]],
+        *,
+        client: Any,
+        duration_ms: int,
+        level: str,
+        tolerance_ms: int,
+        heat_map: dict[int, int],
+        model: str,
+        on_ratio: Any = None,
+    ) -> dict[str, Any] | None:
+        """单章去水（并发 worker）。失败只跳过该章，绝不让整片作废（决策 #8）。"""
+        try:
+            return clip_longform.compact_chapter(
+                row,
+                segments,
+                client=client,
+                duration_ms=duration_ms,
+                level=level,
+                min_keep_ms=int(self.cfg.clip.compact_min_keep_seconds) * 1000,
+                min_cut_gap_ms=int(self.cfg.clip.compact_min_cut_gap_seconds) * 1000,
+                max_ranges=int(self.cfg.clip.compact_max_ranges),
+                tolerance_ms=tolerance_ms,
+                chunk_minutes=int(self.cfg.clip.chunk_minutes),
+                overlap_seconds=int(self.cfg.clip.chunk_overlap_seconds),
+                precomputed_heat=heat_map,
+                model=model,
+                retries=1,
+                on_progress=ctx.log,
+                on_ratio=on_ratio,
+                should_cancel=ctx.should_cancel,
+                # 本函数是调度器 worker：429 必须冒到 run_batches_concurrently，
+                # 否则限流退避与降并发整条链路失效（下面 except 里显式放行）。
+                propagate_rate_limit=True,
+            )
+        except subtitle_concurrency_mod.RateLimitSignal:
+            raise
+        except WBError as exc:
+            if exc.code == "CANCELED":
+                raise
+            return {
+                "skipped": True,
+                "note": f"「{self._row_label(row)}」去水失败，已保留原区间：{exc.message}",
+            }
+        except Exception as exc:  # noqa: BLE001 - 单章失败不许作废整片
+            return {
+                "skipped": True,
+                "note": f"「{self._row_label(row)}」去水失败，已保留原区间：{exc}",
+            }
+
+    def _highlights_one(
+        self,
+        ctx: JobContext,
+        row: dict[str, Any],
+        segments: list[dict[str, Any]],
+        *,
+        client: Any,
+        duration_ms: int,
+        ranges_limits: dict[str, tuple[int, int]],
+        tolerance_ms: int,
+        heat_map: dict[int, int],
+        model: str,
+        on_ratio: Any = None,
+    ) -> list[dict[str, Any]]:
+        """单章抽高光（并发 worker）。章内已有规则兜底，这里只兜「连兜底都炸」。"""
+        chapter = {
+            # 内存行还没有真实 id：用临时键占位，落库后再按 created 的真实 id 回挂。
+            "id": row.get("id") or row.get("_key") or "",
+            "start_ms": row["start_ms"],
+            "end_ms": row["end_ms"],
+            "ranges": row.get("ranges") or [{"start_ms": row["start_ms"], "end_ms": row["end_ms"]}],
+            "title": row.get("title") or "",
+            "reason": row.get("reason") or "",
+            "notes": row.get("notes") or {},
+        }
+        try:
+            return clip_longform.extract_chapter_highlights(
+                chapter,
+                segments,
+                client=client,
+                duration_ms=duration_ms,
+                count=3,
+                ranges_limits=ranges_limits,
+                tolerance_ms=tolerance_ms,
+                precomputed_heat=heat_map,
+                model=model,
+                retries=1,
+                on_progress=ctx.log,
+                on_ratio=on_ratio,
+                should_cancel=ctx.should_cancel,
+                # 同 _compact_one：调度器 worker 内必须让 429 冒出去。
+                propagate_rate_limit=True,
+            )
+        except subtitle_concurrency_mod.RateLimitSignal:
+            raise
+        except WBError as exc:
+            if exc.code == "CANCELED":
+                raise
+            ctx.log(f"「{self._row_label(row)}」抽高光失败，已跳过：{exc.message}")
+            return []
+        except Exception as exc:  # noqa: BLE001 - 单章失败不许作废整片
+            ctx.log(f"「{self._row_label(row)}」抽高光失败，已跳过：{exc}")
+            return []
+
+    def _log_highlight_exhausted(
+        self, ctx: JobContext, row: dict[str, Any], error: Any
+    ) -> list[dict[str, Any]]:
+        """并发高光的 429 重试耗尽：记 warning + 任务日志，返回空结果，不炸整片。"""
+        note = f"「{self._row_label(row)}」抽高光限流耗尽，已跳过：{error}"
+        self.logger.warning(note)
+        ctx.log(note)
+        return []
 
     def _analyze_chunked_job(
         self,
@@ -8165,37 +8455,57 @@ class WorkbenchService:
         refine: bool | None = None,
         compact: bool = False,
         compact_level: str = "",
+        chapter_granularity: str = "",
     ) -> dict[str, Any]:
+        # 决策 #8 的进度权重：仅树 = 树 0–95% + 落库 95–100%；
+        # 一键全片 = 树 0–45% + 去水 45–70% + 高光 70–90% + 精析 90–100%。
+        tree_top = 0.95 if stage == "chapters" else 0.45
+        window = _ProgressWindow(ctx, 0.0, tree_top)
         out = clip_longform.analyze_chapters(
             segments,
             client=client,
             duration_ms=duration_ms,
             chunk_minutes=int(self.cfg.clip.chunk_minutes),
             overlap_seconds=int(self.cfg.clip.chunk_overlap_seconds),
-            concurrency=3,
+            concurrency=int(self.cfg.clip.concurrency),
             tolerance_ms=tolerance_ms,
             min_chapter_ms=int(self.cfg.clip.segment_min_seconds) * 1000,
             precomputed_heat=heat_map,
             summary_context=summary_context,
+            chapter_granularity=str(chapter_granularity or self.cfg.clip.chapter_granularity),
             model=model,
             retries=1,
             on_progress=ctx.log,
+            on_ratio=window.report,
             should_cancel=ctx.should_cancel,
         )
-        cleared = self.repo.candidate_clear(project_id, exclude_origins=["topic_compile"])
-        rows = self._chapter_rows(out["candidates"])
-        created = [self.repo.candidate_insert(project_id, **row) for row in rows]
         notes = heat_notes + list(out["notes"])
-        ctx.log(f"分块分章 {out['chunk_count']} 块 → {len(created)} 章，清掉旧候选 {cleared} 条")
         if stage == "chapters":
+            # 决策 #8：落库前最后一道取消闸。取消 = 零覆写，旧候选一条都不许动。
+            ctx.check_cancel()
+            cleared = self.repo.candidate_clear(project_id, exclude_origins=["topic_compile"])
+            rows = self._chapter_rows(out["candidates"])
+            created = [
+                self.repo.candidate_insert(project_id, **self._insert_row(row)) for row in rows
+            ]
+            chapters_created = self._chapter_rows_from_clusters(
+                project_id, out.get("chapters"), created
+            )
+            window.report(1.0, "写入章节树")
+            ctx.progress(1.0, "写入章节树完成")
+            ctx.log(
+                f"分块分章 {out['chunk_count']} 块 → {len(created)} 小节 / "
+                f"{len(chapters_created)} 大章，清掉旧候选 {cleared} 条"
+            )
             self.events.emit_now("clip.updated", {"project_id": project_id, "reason": "chapters"})
             return {
                 "project_id": project_id,
                 "mode": "chunked",
                 "stage": "chapters",
-                "added": len(created),
+                "added": len(created) + len(chapters_created),
                 "cleared": cleared,
-                "chapters": len(created),
+                "sections": len(created),
+                "chapters": len(chapters_created),
                 "highlights": 0,
                 "chunk_count": out["chunk_count"],
                 "source": out["source"],
@@ -8206,84 +8516,126 @@ class WorkbenchService:
                 "vision_model": "",
                 "audio_analyzed": 0,
             }
+        # 决策 #8 的零覆写：stage=full 时 MAP / REDUCE / 去水 / 高光全部只在**内存**里跑，
+        # 一步都不碰库；任何一步取消都让旧候选原封不动。落库集中在最后一次性完成。
+        sections: list[dict[str, Any]] = [
+            self._insert_row(row) for row in self._chapter_rows(out["candidates"])
+        ]
+        for index, row in enumerate(sections):
+            row["_key"] = f"sec{index}"
         compacted_count = 0
         if compact:
             level = str(compact_level or self.cfg.clip.compact_level)
-            if level not in ("light", "standard", "aggressive"):
-                raise WBError("VALIDATION", "compact_level 只能是 light / standard / aggressive")
-            refreshed: list[dict[str, Any]] = []
-            for chapter_row in created:
-                packed = clip_longform.compact_chapter(
-                    chapter_row,
+            if level not in clip_longform.COMPACT_LEVELS:
+                raise WBError(
+                    "VALIDATION",
+                    "compact_level 只能是 " + " / ".join(clip_longform.COMPACT_LEVELS),
+                )
+            compact_window = _ProgressWindow(ctx, 0.45, 0.70)
+            packed_all, compact_canceled = subtitle_concurrency_mod.run_batches_concurrently(
+                list(sections),
+                lambda row: self._compact_one(
+                    ctx,
+                    row,
                     segments,
                     client=client,
                     duration_ms=duration_ms,
                     level=level,
-                    min_keep_ms=int(self.cfg.clip.compact_min_keep_seconds) * 1000,
-                    min_cut_gap_ms=int(self.cfg.clip.compact_min_cut_gap_seconds) * 1000,
-                    max_ranges=int(self.cfg.clip.compact_max_ranges),
                     tolerance_ms=tolerance_ms,
-                    chunk_minutes=int(self.cfg.clip.chunk_minutes),
-                    overlap_seconds=int(self.cfg.clip.chunk_overlap_seconds),
-                    precomputed_heat=heat_map,
+                    heat_map=heat_map,
                     model=model,
-                    retries=1,
-                    on_progress=ctx.log,
-                    should_cancel=ctx.should_cancel,
-                )
-                merged_notes = dict(chapter_row.get("notes") or {})
+                ),
+                concurrency=int(self.cfg.clip.concurrency),
+                cancel=ctx.should_cancel,
+                on_progress=lambda done, total: compact_window.report(
+                    done / max(1, total), f"去水 {done}/{total}"
+                ),
+                on_log=ctx.log,
+                on_rate_limit_exhausted=lambda row, err: {
+                    "skipped": True,
+                    "note": f"「{self._row_label(row)}」去水限流耗尽，已保留原区间：{err}",
+                },
+            )
+            if compact_canceled or ctx.should_cancel():
+                ctx.check_cancel()
+            for row, packed in zip(sections, packed_all, strict=False):
+                if not packed:
+                    continue
+                if packed.get("skipped"):
+                    notes.append(str(packed.get("note") or "一章去水失败，已保留原区间"))
+                    continue
+                merged_notes = dict(row.get("notes") or {})
                 merged_notes["original_ranges"] = packed["original_ranges"]
                 merged_notes["dropped_ranges"] = packed["dropped_ranges"]
                 merged_notes["compact_level"] = level
-                updated = self.repo.candidate_update(
-                    chapter_row["id"],
-                    ranges=packed["ranges"],
-                    start_ms=packed["ranges"][0]["start_ms"]
-                    if packed["ranges"]
-                    else chapter_row["start_ms"],
-                    end_ms=packed["ranges"][-1]["end_ms"]
-                    if packed["ranges"]
-                    else chapter_row["end_ms"],
-                    notes=merged_notes,
+                row["ranges"] = packed["ranges"]
+                row["start_ms"] = (
+                    packed["ranges"][0]["start_ms"] if packed["ranges"] else row["start_ms"]
                 )
-                refreshed.append(updated or chapter_row)
+                row["end_ms"] = (
+                    packed["ranges"][-1]["end_ms"] if packed["ranges"] else row["end_ms"]
+                )
+                row["notes"] = merged_notes
                 notes.extend(packed["notes"])
                 compacted_count += 1
-            created = refreshed
-        highlight_rows: list[dict[str, Any]] = []
-        for chapter_row in created:
-            chapter = {
-                "id": chapter_row["id"],
-                "start_ms": chapter_row["start_ms"],
-                "end_ms": chapter_row["end_ms"],
-                "ranges": chapter_row.get("ranges")
-                or [{"start_ms": chapter_row["start_ms"], "end_ms": chapter_row["end_ms"]}],
-                "title": chapter_row["title"],
-                "reason": chapter_row.get("reason") or "",
-                "notes": chapter_row.get("notes") or {},
-            }
-            found = clip_longform.extract_chapter_highlights(
-                chapter,
+        highlight_window = _ProgressWindow(ctx, 0.70, 0.90)
+        found_all, hi_canceled = subtitle_concurrency_mod.run_batches_concurrently(
+            list(sections),
+            lambda row: self._highlights_one(
+                ctx,
+                row,
                 segments,
                 client=client,
                 duration_ms=duration_ms,
-                count=3,
                 ranges_limits=ranges_limits,
                 tolerance_ms=tolerance_ms,
-                precomputed_heat=heat_map,
+                heat_map=heat_map,
                 model=model,
-                retries=1,
-                on_progress=ctx.log,
-                should_cancel=ctx.should_cancel,
-            )
-            for item in found:
-                highlight_rows.append(self._highlight_row(chapter_row["id"], item))
-        created_highlights = [
-            self.repo.candidate_insert(project_id, **row) for row in highlight_rows
+            ),
+            concurrency=int(self.cfg.clip.concurrency),
+            cancel=ctx.should_cancel,
+            on_progress=lambda done, total: highlight_window.report(
+                done / max(1, total), f"高光 {done}/{total}"
+            ),
+            on_log=ctx.log,
+            on_rate_limit_exhausted=lambda row, err: self._log_highlight_exhausted(ctx, row, err),
+        )
+        if hi_canceled or ctx.should_cancel():
+            ctx.check_cancel()
+        # 高光暂存在小节的内存行上：落库时要换成真实的 section id，不能提前拼。
+        pending_highlights: list[tuple[dict[str, Any], dict[str, Any]]] = []
+        for chapter_row, found in zip(sections, found_all, strict=False):
+            for item in found or []:
+                pending_highlights.append((chapter_row, item))
+        # 去水改了小节的 start/end，大章包络必须按**当前**小节重算一次再落库。
+        chapters = self._recompute_chapter_envelopes(out.get("chapters"), sections)
+        # 决策 #8：到这里为止数据库一个字节都没动。最后一道取消闸之后才允许写。
+        ctx.check_cancel()
+        cleared = self.repo.candidate_clear(project_id, exclude_origins=["topic_compile"])
+        created = [
+            self.repo.candidate_insert(project_id, **self._insert_row(row)) for row in sections
         ]
+        chapters_created = self._chapter_rows_from_clusters(project_id, chapters, created)
+        by_key = {str(row.get("_key")): made for row, made in zip(sections, created, strict=False)}
+        highlight_rows: list[dict[str, Any]] = []
+        for chapter_row, item in pending_highlights:
+            parent = by_key.get(str(chapter_row.get("_key")))
+            if parent is None:
+                continue
+            highlight_rows.append(self._highlight_row(str(parent["id"]), item))
+        created_highlights = [
+            self.repo.candidate_insert(project_id, **self._insert_row(row))
+            for row in highlight_rows
+        ]
+        ctx.log(
+            f"分块分章 {out['chunk_count']} 块 → {len(created)} 小节 / "
+            f"{len(chapters_created)} 大章 / {len(created_highlights)} 高光，"
+            f"清掉旧候选 {cleared} 条"
+        )
         all_rows = created + created_highlights
+        refine_window = _ProgressWindow(ctx, 0.90, 1.0)
         v_notes, refined, vision_model, audio_used = self._refine_rows_with_vision(
-            ctx, project_id, all_rows, segments, flag=refine
+            ctx, project_id, all_rows, segments, flag=refine, window=refine_window
         )
         notes = notes + v_notes
         self.events.emit_now("clip.updated", {"project_id": project_id, "reason": "analyze"})
@@ -8291,9 +8643,10 @@ class WorkbenchService:
             "project_id": project_id,
             "mode": "chunked",
             "stage": "full",
-            "added": len(created) + len(created_highlights),
+            "added": len(created) + len(chapters_created) + len(created_highlights),
             "cleared": cleared,
-            "chapters": len(created),
+            "sections": len(created),
+            "chapters": len(chapters_created),
             "highlights": len(created_highlights),
             "compacted": compacted_count,
             "chunk_count": out["chunk_count"],
@@ -8361,6 +8714,7 @@ class WorkbenchService:
         client, model = self._clip_client()
         heat_map, heat_notes = self._clip_heat_buckets(ctx, project)
         level = str(payload.get("level") or self.cfg.clip.compact_level)
+        pack_window = _ProgressWindow(ctx, 0.0, 0.85)
         packed = clip_longform.compact_chapter(
             target,
             segments,
@@ -8381,8 +8735,10 @@ class WorkbenchService:
             model=model,
             retries=1,
             on_progress=ctx.log,
+            on_ratio=pack_window.report,
             should_cancel=ctx.should_cancel,
         )
+        pack_window.report(1.0, "章内去水")
         notes = dict(target.get("notes") or {})
         notes["original_ranges"] = packed["original_ranges"]
         notes["dropped_ranges"] = packed["dropped_ranges"]
@@ -8480,6 +8836,7 @@ class WorkbenchService:
                 for c in all_chapters
                 if str((c.get("notes") or {}).get("origin") or "") != "topic_compile"
             ]
+        topic_window = _ProgressWindow(ctx, 0.0, 0.9)
         packed = clip_longform.compile_topic(
             str(payload.get("topic") or ""),
             segments,
@@ -8498,8 +8855,10 @@ class WorkbenchService:
             model=model,
             retries=1,
             on_progress=ctx.log,
+            on_ratio=topic_window.report,
             should_cancel=ctx.should_cancel,
         )
+        topic_window.report(1.0, "主题成片")
         notes = dict(packed.get("notes") or {})
         notes["heat_bonus"] = int(packed.get("heat_bonus") or 0)
         inserted = self.repo.candidate_insert(
@@ -8517,7 +8876,12 @@ class WorkbenchService:
             ranges=packed["ranges"],
         )
         self.events.emit_now("clip.updated", {"project_id": project_id, "reason": "topic_compile"})
-        return {"candidate": inserted, "source": packed.get("source")}
+        # 限流/召回降级必须能被人看见：任务结果带 notes，同 _analyze_chunked_job 的口径。
+        return {
+            "candidate": inserted,
+            "source": packed.get("source"),
+            "notes": list(packed.get("llm_notes") or []),
+        }
 
     def clip_refine(self, candidate_id: str = "") -> dict[str, Any]:
         target = self.repo.candidate_get(candidate_id)
@@ -8770,15 +9134,164 @@ class WorkbenchService:
         self.events.emit_now("clip.updated", {"project_id": project_id, "reason": "create"})
         return {"candidate": row}
 
-    def clip_delete(self, id: str = "") -> dict[str, Any]:
+    def clip_delete(self, id: str = "", cascade: bool = False) -> dict[str, Any]:
+        """删候选。
+
+        决策 #6：删大章给两种语义。``cascade=False``（默认）只删当前节点，直接子节点
+        ``parent_id`` 置 None 上浮；``cascade=True`` 级联删未锁定的后代，**已锁定的
+        子节点保留并上浮**——锁就是「别动我」的意思，级联也不许越过它。
+        两种模式都返回 ``deleted`` 计数与 ``skipped``（因锁定而保留）计数。
+        """
         current = self.repo.candidate_get(id)
         if not current:
             raise WBError("NOT_FOUND", "找不到这个候选", msg_code="err.CLIP_CANDIDATE_NOT_FOUND")
-        self.repo.candidate_delete(id)
-        self.events.emit_now(
-            "clip.updated", {"project_id": current["project_id"], "reason": "delete"}
+        project_id = str(current["project_id"])
+        deleted_ids: list[str] = [id]
+        skipped_ids: list[str] = []
+        if cascade:
+            # 逐层下探：每一层都把「已锁定」的节点留在原地并断开与待删父节点的挂靠。
+            # visited 防环（脏数据里出现 A→B→A 时不能无限转）。
+            visited: set[str] = {id}
+            frontier = [str(child["id"]) for child in self._clip_children(project_id, id)]
+            while frontier:
+                next_frontier: list[str] = []
+                for child_id in frontier:
+                    if child_id in visited:
+                        continue
+                    visited.add(child_id)
+                    node = self.repo.candidate_get(child_id)
+                    if not node:
+                        continue
+                    if str(node.get("status") or "") == "locked":
+                        skipped_ids.append(child_id)
+                        continue
+                    deleted_ids.append(child_id)
+                    next_frontier.extend(
+                        str(grand["id"]) for grand in self._clip_children(project_id, child_id)
+                    )
+                frontier = next_frontier
+        # 先断开存活节点的挂靠，再删节点：顺序反了会留下指向已删 id 的 parent_id。
+        # 必须覆盖**整棵树**里所有 parent_id 落在 deleted_ids 上的存活节点，不能只看
+        # 直接子节点——三级树里「大章 → 小节（被删）→ 高光（locked）」的孙节点
+        # 从来不是大章的直接子节点，只看 children 会把它指向已删的小节。
+        deleted_set = set(deleted_ids)
+        for row in self.repo.candidate_list(project_id):
+            row_id = str(row.get("id"))
+            if row_id in deleted_set:
+                continue
+            if str(row.get("parent_id") or "") in deleted_set:
+                self.repo.candidate_update(row_id, parent_id=None)
+        for candidate_id in deleted_ids:
+            self.repo.candidate_delete(candidate_id)
+        self.events.emit_now("clip.updated", {"project_id": project_id, "reason": "delete"})
+        return {
+            "deleted": id,
+            "deleted_count": len(deleted_ids),
+            "skipped": skipped_ids,
+            "skipped_count": len(skipped_ids),
+            "cascade": bool(cascade),
+        }
+
+    def _clip_children(self, project_id: str, parent_id: str) -> list[dict[str, Any]]:
+        return [
+            row
+            for row in self.repo.candidate_list(project_id)
+            if str(row.get("parent_id") or "") == str(parent_id)
+        ]
+
+    def clip_chapter_merge(
+        self,
+        project_id: str = "",
+        section_ids: list[str] | None = None,
+        title: str = "",
+    ) -> dict[str, Any]:
+        """把多个小节合并成一个大章（决策 #6 的手工合章）。
+
+        约束：至少 2 条、同项目、全部是 ``segment``、不许重复 id、不许把某条的祖先
+        也一起并进来（会成环）。新大章 ``parent_id=None``、``notes.tier="chapter"``，
+        起止取被并小节的 min/max，然后把它们的 ``parent_id`` 指向新大章并标
+        ``notes.tier="section"``。父子 ``ranges`` 各自独立，这里不改任何小节自己的区间。
+        """
+        project = self.repo.project_get(project_id)
+        if not project:
+            raise WBError("NOT_FOUND", "找不到这个项目")
+        wanted: list[str] = []
+        for raw in section_ids or []:
+            text = str(raw or "").strip()
+            if text and text not in wanted:
+                wanted.append(text)
+        if len(wanted) < 2:
+            raise WBError("VALIDATION", "合章至少要选 2 个小节")
+        rows: list[dict[str, Any]] = []
+        for section_id in wanted:
+            row = self.repo.candidate_get(section_id)
+            if not row:
+                raise WBError("NOT_FOUND", f"找不到小节 {section_id}")
+            if str(row.get("project_id")) != str(project_id):
+                raise WBError("VALIDATION", "只能合并同一个项目里的小节")
+            if str(row.get("kind")) != "segment":
+                raise WBError("VALIDATION", "只有 segment 小节可以合并成大章")
+            rows.append(row)
+        chosen = {str(row["id"]) for row in rows}
+        for row in rows:
+            # 祖先环检查：被并节点不能是另一个被并节点的父/祖父……
+            seen: set[str] = set()
+            cursor = str(row.get("parent_id") or "")
+            while cursor:
+                if cursor in chosen:
+                    raise WBError("VALIDATION", "不能把某条小节的上级节点一起合并进来")
+                if cursor in seen:
+                    break
+                seen.add(cursor)
+                parent = self.repo.candidate_get(cursor)
+                cursor = str((parent or {}).get("parent_id") or "")
+        rows.sort(key=lambda r: (int(r.get("start_ms") or 0), int(r.get("end_ms") or 0)))
+        start = min(int(row.get("start_ms") or 0) for row in rows)
+        end = max(int(row.get("end_ms") or start) for row in rows)
+        if end <= start:
+            raise WBError("VALIDATION", "这些小节的区间没有有效时长")
+        merged_title = str(title or "").strip()[:80]
+        if not merged_title:
+            first = str(rows[0].get("title") or "").strip()
+            last = str(rows[-1].get("title") or "").strip()
+            merged_title = (
+                f"{first or '小节'} 等 {len(rows)} 节" if not last else f"{first} → {last}"
+            )
+            merged_title = merged_title[:80]
+        scores = [int(row.get("score") or 0) for row in rows]
+        chapter = self.repo.candidate_insert(
+            project_id,
+            kind="segment",
+            start_ms=start,
+            end_ms=end,
+            score=max(scores) if scores else 0,
+            title=merged_title,
+            reason=f"手工合并 {len(rows)} 个小节",
+            source="manual",
+            notes={
+                "origin": "manual",
+                "tier": "chapter",
+                "mode": "manual_merge",
+                "section_ids": [str(row["id"]) for row in rows],
+            },
+            ranges=[{"start_ms": start, "end_ms": end}],
         )
-        return {"deleted": id}
+        updated: list[dict[str, Any]] = []
+        for row in rows:
+            notes = dict(row.get("notes") or {})
+            notes["tier"] = "section"
+            notes.pop("chapter_key", None)
+            fresh = self.repo.candidate_update(
+                str(row["id"]), parent_id=str(chapter["id"]), notes=notes
+            )
+            updated.append(fresh or row)
+        self.events.emit_now("clip.updated", {"project_id": project_id, "reason": "chapter_merge"})
+        return {
+            "candidate": chapter,
+            "chapter": chapter,
+            "merged": len(updated),
+            "sections": updated,
+        }
 
     # ------------------------------------------------------------ 切片导出
 

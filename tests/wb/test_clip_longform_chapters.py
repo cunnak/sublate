@@ -413,24 +413,32 @@ def test_reduce_llm_success_lands_merged_chapter(service, monkeypatch):
     row = _project(service, _segments(7_200_000, 600))
     service.cfg.clip.chunk_minutes = 16
     service.cfg.clip.chunk_overlap_seconds = 0
+    # 新契约：REDUCE 只给聚类（section_ids），大章起止由程序按子小节包络硬算，
+    # 所以这里故意连 start_hint_ms/end_hint_ms 都不给 —— 给了也不该被采信。
     merged_chapter = {
-        "start_hint_ms": 0,
-        "end_hint_ms": 7_200_000,
         "title": "归并后的整片长章",
         "thesis": "Redu 归并的整片论点",
         "tags": ["归并"],
         "score": 82,
+        "section_ids": list(range(8)),
     }
     client = ChapterClient(reduce_merge=merged_chapter)
     monkeypatch.setattr(service, "_clip_client", lambda: (client, "stub"))
     job = call(
         service, "clip.analyze", {"project_id": row["id"], "mode": "chunked", "stage": "chapters"}
     )
-    assert wait_job(service, job["job"]["id"])["status"] == "succeeded"
+    done = wait_job(service, job["job"]["id"])
+    assert done["status"] == "succeeded", (done.get("error"), done.get("error_message"))
     segs = [r for r in service.repo.candidate_list(row["id"]) if r["kind"] == "segment"]
-    assert len(segs) == 1, f"Reduce 成功却落成 {len(segs)} 章：{[(r['title']) for r in segs]}"
-    assert segs[0]["title"] == "归并后的整片长章"
-    assert int(segs[0]["start_ms"]) == 0 and int(segs[0]["end_ms"]) == 7_200_000
+    big = [r for r in segs if (r.get("notes") or {}).get("tier") == "chapter"]
+    small = [r for r in segs if (r.get("notes") or {}).get("tier") == "section"]
+    assert len(big) == 1, f"Reduce 成功却落成 {len(big)} 个大章：{[(r['title']) for r in big]}"
+    assert len(small) == 8, f"小节应全部保留，实际 {len(small)} 节"
+    assert big[0]["title"] == "归并后的整片长章"
+    # 包络硬算：即便桩一个起止都没给，也必须覆盖到整片首尾。
+    assert int(big[0]["start_ms"]) == 0 and int(big[0]["end_ms"]) == 7_200_000
+    assert all(r["parent_id"] == big[0]["id"] for r in small), "小节没回挂到大章"
+    assert done["result"]["chapters"] == 1 and done["result"]["sections"] == 8
 
 
 # ⑪ 非首章 LLM 连续失败：章内规则兜底必须产出落在章内、带 parent_id 的高光
@@ -484,4 +492,4 @@ def test_chunked_full_refine_false_never_calls_vision_and_added_sums(service, mo
     assert done["status"] == "succeeded", (done.get("error"), done.get("error_message"))
     assert scored["calls"] == 0, "refine=False 仍然调用了 refine_candidates"
     result = done["result"]
-    assert result["added"] == result["chapters"] + result["highlights"]
+    assert result["added"] == result["sections"] + result["chapters"] + result["highlights"]

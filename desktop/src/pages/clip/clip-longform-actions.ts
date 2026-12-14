@@ -26,9 +26,13 @@ export type AnalyzeStage = "chapters" | "full";
 /** 去水档位（后端 compact_level；空串回退配置）。 */
 export type CompactLevel = "light" | "standard" | "aggressive";
 
+/** 期望大章粒度（后端 chapter_granularity；空串回退配置）。 */
+export type ChapterGranularity = "compact" | "long" | "natural";
+
 export const ANALYZE_MODES: readonly AnalyzeMode[] = ["auto", "chunked", "single"];
 export const ANALYZE_STAGES: readonly AnalyzeStage[] = ["chapters", "full"];
 export const COMPACT_LEVELS: readonly CompactLevel[] = ["light", "standard", "aggressive"];
+export const CHAPTER_GRANULARITIES: readonly ChapterGranularity[] = ["compact", "long", "natural"];
 
 export interface AnalyzeRequest {
   projectId: string;
@@ -37,6 +41,8 @@ export interface AnalyzeRequest {
   /** 只在 stage === "full" 时可开；后端对 chapters + compact 会直接报 VALIDATION。 */
   compact: boolean;
   compactLevel: CompactLevel;
+  /** 期望大章粒度；不填（undefined）= 不发这个键，由后端走配置 clip.chapter_granularity。 */
+  chapterGranularity?: ChapterGranularity | "";
   /** 不填（undefined）= 走后端配置 clip.candidate_count。 */
   count?: number;
   kinds?: string[];
@@ -60,7 +66,34 @@ export function buildAnalyzeParams(request: AnalyzeRequest): WbRpcParams<"clip.a
     params.count = Math.round(request.count);
   }
   if (request.refine !== undefined) params.refine = request.refine;
+  if (request.chapterGranularity !== undefined) {
+    params.chapter_granularity = request.chapterGranularity;
+  }
   return params;
+}
+
+/**
+ * 拼 clip.chapter.merge 的参数：至少 2 条同项目 segment 小节；
+ * title 留空时不发这个键，由后端自动命名。
+ */
+export function buildChapterMergeParams(
+  projectId: string,
+  sectionIds: readonly string[],
+  title?: string,
+): WbRpcParams<"clip.chapter.merge"> {
+  const params: WbRpcParams<"clip.chapter.merge"> = { section_ids: sectionIds.slice() };
+  if (projectId) params.project_id = projectId;
+  const cleanTitle = (title ?? "").trim();
+  if (cleanTitle) params.title = cleanTitle;
+  return params;
+}
+
+/** 拼 clip.delete 的参数；cascade=false 只删当前节点（子节点上浮），true 级联删未锁定后代。 */
+export function buildDeleteCandidateParams(
+  id: string,
+  cascade: boolean,
+): WbRpcParams<"clip.delete"> {
+  return { id, cascade };
 }
 
 /** 拼 clip.compact 的参数；level 留空时后端回退配置 clip.compact_level。 */
@@ -158,6 +191,23 @@ export async function submitHighlights(
 export async function submitRefine(candidateId: string): Promise<string> {
   const result = await callRpc("clip.refine", { candidate_id: candidateId });
   return readJobId(result);
+}
+
+/** 手工合章（同步 RPC）：把 ≥ 2 条小节合并成一个大章，返回后端原文。 */
+export async function submitChapterMerge(
+  projectId: string,
+  sectionIds: readonly string[],
+  title?: string,
+): Promise<WbRpcResult<"clip.chapter.merge">> {
+  return callRpc("clip.chapter.merge", buildChapterMergeParams(projectId, sectionIds, title));
+}
+
+/** 删候选（同步 RPC）：cascade 决定子节点是上浮还是一起删。 */
+export async function submitDeleteCandidate(
+  id: string,
+  cascade: boolean,
+): Promise<WbRpcResult<"clip.delete">> {
+  return callRpc("clip.delete", buildDeleteCandidateParams(id, cascade));
 }
 
 export async function submitTopicCompile(

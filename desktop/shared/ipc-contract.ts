@@ -1416,6 +1416,9 @@ export interface WbRpcMethodMap {
    *   - stage："chapters"（只分章）| "full"（分章 + 章内高光）；
    *   - compact 只在 stage="full" 时可用（后端会报 VALIDATION，不是静默吞掉）；
    *   - compact_level："" | "light" | "standard" | "aggressive"，空串回退配置。
+   *   - chapter_granularity："" | "compact" | "long" | "natural"，大章聚类粒度，
+   *     空串回退配置 clip.chapter_granularity；只影响 REDUCE 的聚类导向，
+   *     大章起止永远由子小节时间包络硬算，模型给的起止不采信。
    * count 放宽成 number | null：null = 走配置 clip.candidate_count。
    */
   "clip.analyze": {
@@ -1429,6 +1432,7 @@ export interface WbRpcMethodMap {
       stage?: "chapters" | "full";
       compact?: boolean;
       compact_level?: "" | "light" | "standard" | "aggressive";
+      chapter_granularity?: "" | "compact" | "long" | "natural";
     };
     result: { job: WbJobSnapshot };
   };
@@ -1439,6 +1443,16 @@ export interface WbRpcMethodMap {
    * 以及 notes 里的 origin / compact_level / original_ranges / dropped_ranges。
    */
   "clip.candidates": { params: { id: string }; result: JsonObject };
+  /**
+   * 手工合章：把 2 条以上同项目 segment 小节合并成一个大章（决策 #6）。
+   * 新大章 parent_id=null、notes.tier="chapter"，起止取被并小节的 min/max；
+   * 被并小节 parent_id 指向新大章并标 notes.tier="section"。
+   * 返回里的 candidate / chapter 是同一份新大章快照，merged 是成功挂靠的节数。
+   */
+  "clip.chapter.merge": {
+    params: { project_id?: string; section_ids?: string[]; title?: string };
+    result: JsonObject;
+  };
   /**
    * 改候选。ranges 是多段的权威坐标：给了就以它为准，后端会自动用外包络回写
    * start_ms / end_ms，并且不再接受单独的 start/end 覆盖。
@@ -1504,7 +1518,13 @@ export interface WbRpcMethodMap {
     };
     result: JsonObject;
   };
-  "clip.delete": { params: { id: string }; result: JsonObject };
+  /**
+   * 删候选。cascade=false（默认）只删当前节点，直接子节点 parent_id 置 null 上浮；
+   * cascade=true 级联删未锁定后代，已锁定的子节点保留并上浮（锁优先于级联）。
+   * 返回 deleted（被删节点 id）/ deleted_count / skipped（因锁定保留的 id 列表）/
+   * skipped_count / cascade。
+   */
+  "clip.delete": { params: { id: string; cascade?: boolean }; result: JsonObject };
   "clip.export": {
     params: {
       project_id?: string;

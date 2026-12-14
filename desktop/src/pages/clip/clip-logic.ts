@@ -28,6 +28,10 @@ export interface ClipNotes {
   editedMs: number;
   rawStartMs: number | null;
   rawEndMs: number | null;
+  /** 三级树层级："chapter"（大章）| "section"（小节）| ""（旧数据 / 短片扁平 segment）。 */
+  tier: "chapter" | "section" | "";
+  /** 章节论点摘要；可能为空，界面回退 reason。 */
+  thesis: string;
   /** 去水档位（"" | "light" | "standard" | "aggressive"）；没去水过就是空串。 */
   compactLevel: string;
   /** 去水前的原始区间（后端 clip.compact.restore 就按它回写）。 */
@@ -182,6 +186,9 @@ export function toClipCandidate(raw: Obj, index: number): ClipCandidate {
       ? effectiveDurationMs(originalRanges)
       : originalDurationMs(ranges, droppedRanges);
   const parentId = pickString(raw, ["parent_id"]);
+  const rawTier = pickString(notes, ["tier"]);
+  const tier: "chapter" | "section" | "" =
+    rawTier === "chapter" || rawTier === "section" ? rawTier : "";
   return {
     id: pickString(raw, ["id"]) || "candidate-" + ordinal,
     title: pickString(raw, ["title", "name"]) || "clip " + ordinal,
@@ -197,6 +204,8 @@ export function toClipCandidate(raw: Obj, index: number): ClipCandidate {
       editedMs: pickNumber(notes, ["edited_ms"]) ?? 0,
       rawStartMs: pickNumber(notes, ["raw_start_ms"]),
       rawEndMs: pickNumber(notes, ["raw_end_ms"]),
+      tier,
+      thesis: pickString(notes, ["thesis"]),
       compactLevel: pickString(notes, ["compact_level"]),
       originalRanges,
       droppedRanges,
@@ -219,35 +228,193 @@ export function toClipCandidate(raw: Obj, index: number): ClipCandidate {
   };
 }
 
-/** 章节树的一个顶层节点：一章 + 挂在它下面的高光。 */
-export interface ClipChapterNode {
-  chapter: ClipCandidate;
-  children: ClipCandidate[];
+/** 三级树的节点角色：大章 / 小节 / 高光。 */
+export type ClipChapterTier = "chapter" | "section" | "highlight";
+
+/** notes.tier 的安全解析：只认 "chapter" / "section"，其它（含旧数据空串）回空串。 */
+export function candidateTier(candidate: ClipCandidate): "chapter" | "section" | "" {
+  const tier = candidate.notes.tier;
+  return tier === "chapter" || tier === "section" ? tier : "";
 }
 
 /**
- * 分组成章节树。
+ * 节点在树里的角色：highlight 永远是高光；segment 按 notes.tier 分大章 / 小节。
+ * 旧数据与短片扁平 segment（notes.tier 为空）一律算小节——不伪造大章层。
+ */
+export function chapterNodeTier(candidate: ClipCandidate): ClipChapterTier {
+  if (candidate.kind !== "segment") return "highlight";
+  return candidateTier(candidate) === "chapter" ? "chapter" : "section";
+}
+
+/**
+ * 章节树的一个节点（大章 → 小节 → 高光 递归）。
  *
- * 顶层 = 全部 segment（章节，含 origin="topic_compile" 的专题聚合片）+ 没有 parent_id
- * 的独立 highlight；parent_id 指向某个 segment 的 highlight 缩进挂在该章下面。
- * 父章节不存在的 parent_id 一律提到顶层——宁可少一层缩进，也不要把一条高光藏起来。
+ * `candidate` 是节点自己；`chapter` 是与它同值的兼容别名，老调用方读
+ * `node.chapter.id` 不会红。`children` 现在是递归节点数组（旧形状是候选数组）。
+ */
+export interface ClipChapterNode {
+  candidate: ClipCandidate;
+  /** 与 candidate 同值，只为兼容旧调用方；新代码请读 candidate。 */
+  chapter: ClipCandidate;
+  tier: ClipChapterTier;
+  children: ClipChapterNode[];
+}
+
+/**
+ * 分组成三级章节树（大章 segment → 小节 segment → 高光 highlight）。
+ *
+ * 规则：
+ *   - 父节点必须存在且 kind === "segment"；父不存在、父是 highlight、自环一律上浮到顶层；
+ *   - 父链撞回自己（环）时整条边作废、本节点上浮——绝不死循环，也绝不丢节点；
+ *   - 短片扁平数据（没有 segment → segment 嵌套）自然呈现两层，不造空套娃层。
+ * 每个候选恰好出现在一处（顶层或某个父节点的 children），不会重复也不会消失。
  */
 export function buildChapterTree(candidates: readonly ClipCandidate[]): ClipChapterNode[] {
-  const chapterIds = new Set(
-    candidates.filter((item) => item.kind === "segment").map((item) => item.id),
-  );
+  const byId = new Map<string, ClipCandidate>();
+  for (const item of candidates) {
+    if (!byId.has(item.id)) byId.set(item.id, item);
+  }
+
+  /** 解析「有效父节点 id」；环 / 父不存在 / 父不是 segment 一律回 null（上浮到顶层）。 */
+  const resolveParent = (item: ClipCandidate): string | null => {
+    const parentId = item.parentId;
+    if (!parentId) return null;
+    const parent = byId.get(parentId);
+    if (!parent || parent.kind !== "segment") return null;
+    const seen = new Set<string>([item.id]);
+    let cursor: ClipCandidate = parent;
+    // 沿父链上溯：撞回自己 = 自己就在环上，上浮；撞到别的重复节点 = 环不在自己身上，保留挂靠。
+    for (;;) {
+      if (seen.has(cursor.id)) return cursor.id === item.id ? null : parent.id;
+      seen.add(cursor.id);
+      const nextId = cursor.parentId;
+      if (!nextId) return parent.id;
+      const next = byId.get(nextId);
+      if (!next || next.kind !== "segment") return parent.id;
+      cursor = next;
+    }
+  };
+
   const childrenByParent = new Map<string, ClipCandidate[]>();
   const tops: ClipCandidate[] = [];
   for (const item of candidates) {
-    if (item.kind !== "segment" && item.parentId && chapterIds.has(item.parentId)) {
-      const list = childrenByParent.get(item.parentId);
-      if (list) list.push(item);
-      else childrenByParent.set(item.parentId, [item]);
+    const parentId = resolveParent(item);
+    if (parentId === null) {
+      tops.push(item);
       continue;
     }
-    tops.push(item);
+    const list = childrenByParent.get(parentId);
+    if (list) list.push(item);
+    else childrenByParent.set(parentId, [item]);
   }
-  return tops.map((chapter) => ({ chapter, children: childrenByParent.get(chapter.id) ?? [] }));
+
+  const toNode = (candidate: ClipCandidate): ClipChapterNode => ({
+    candidate,
+    chapter: candidate,
+    tier: chapterNodeTier(candidate),
+    children: (childrenByParent.get(candidate.id) ?? []).map(toNode),
+  });
+  return tops.map(toNode);
+}
+
+/** nodeId 的父链上是否出现 ancestorId（带环保护，绝不死循环）。 */
+function isAncestorOf(
+  ancestorId: string,
+  nodeId: string,
+  byId: Map<string, ClipCandidate>,
+  limit: number,
+): boolean {
+  const seen = new Set<string>();
+  let cursor = byId.get(nodeId);
+  let guard = 0;
+  while (cursor && cursor.parentId && guard <= limit) {
+    guard += 1;
+    const nextId = cursor.parentId;
+    if (nextId === ancestorId) return true;
+    if (seen.has(nextId)) return false;
+    seen.add(nextId);
+    cursor = byId.get(nextId);
+  }
+  return false;
+}
+
+/**
+ * 勾选清单里「可以合并为大章」的小节 id：去重、只留存在的 segment、且两两无祖先包含关系。
+ * 合并参数（section_ids）就用这份清单，不夹带高光与大章。
+ */
+export function mergeableSectionIds(
+  selectedIds: readonly string[],
+  candidates: readonly ClipCandidate[],
+): string[] {
+  const byId = new Map<string, ClipCandidate>();
+  for (const item of candidates) byId.set(item.id, item);
+  const picked: ClipCandidate[] = [];
+  const seen = new Set<string>();
+  for (const id of selectedIds) {
+    if (seen.has(id)) continue;
+    const found = byId.get(id);
+    if (!found || found.kind !== "segment") continue;
+    seen.add(id);
+    picked.push(found);
+  }
+  const kept: ClipCandidate[] = [];
+  for (const item of picked) {
+    const nested = picked.some(
+      (other) => other.id !== item.id && isAncestorOf(item.id, other.id, byId, candidates.length),
+    );
+    if (!nested) kept.push(item);
+  }
+  return kept.map((item) => item.id);
+}
+
+/**
+ * 「合并为大章」是否可点：≥ 2 条、全部是 segment、且互相没有祖先包含关系。
+ * 供按钮启停与禁用态提示共用（禁用原因见 mergeBlockKey）。
+ */
+export function canMergeSections(
+  selectedIds: readonly string[],
+  candidates: readonly ClipCandidate[],
+): boolean {
+  return mergeBlockKey(selectedIds, candidates) === null;
+}
+
+/** 合并被拦的原因（null = 可合并）；文案键由渲染层 t() 出来。 */
+export function mergeBlockKey(
+  selectedIds: readonly string[],
+  candidates: readonly ClipCandidate[],
+): I18nKey | null {
+  if (selectedIds.length < 2) return "clip.chapter.merge.block.tooFew";
+  const byId = new Map<string, ClipCandidate>();
+  for (const item of candidates) byId.set(item.id, item);
+  const picked: ClipCandidate[] = [];
+  const seen = new Set<string>();
+  for (const id of selectedIds) {
+    if (seen.has(id)) continue;
+    const found = byId.get(id);
+    if (!found) continue;
+    seen.add(id);
+    picked.push(found);
+  }
+  if (picked.some((item) => item.kind !== "segment")) return "clip.chapter.merge.block.notSegment";
+  if (picked.length < 2) return "clip.chapter.merge.block.tooFew";
+  for (const item of picked) {
+    for (const other of picked) {
+      if (other.id === item.id) continue;
+      if (isAncestorOf(item.id, other.id, byId, candidates.length)) {
+        return "clip.chapter.merge.block.nested";
+      }
+    }
+  }
+  return null;
+}
+
+/** 某节点下是否挂着子节点（删除时用来决定要不要弹「仅删当前 / 连同子节点」二选一）。 */
+export function hasChildCandidates(
+  candidateId: string,
+  candidates: readonly ClipCandidate[],
+): boolean {
+  if (!candidateId) return false;
+  return candidates.some((item) => item.id !== candidateId && item.parentId === candidateId);
 }
 
 /** 来源徽章：AI / 主题聚合 / 规则兜底。 */

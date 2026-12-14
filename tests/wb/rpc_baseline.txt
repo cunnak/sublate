@@ -20,6 +20,7 @@ app.skin.set
 audio.peaks
 clip.analyze
 clip.candidates
+clip.chapter.merge
 clip.compact
 clip.compact.restore
 clip.copy

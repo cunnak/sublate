@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Sequence
 
 from video_workbench.app.errors import WBError
+from video_workbench.core.subtitle_concurrency import RateLimitSignal
 from video_workbench.infra.jsonfix import parse_json
 
 PROMPT_PATH = (
@@ -103,7 +104,11 @@ def describe_kinds(
         low_high = (ranges_limits or {}).get(kind)
         if low_high is not None:
             low, high = low_high
-            parts.append(f"{name}（{int(low) // 1000}–{int(high) // 1000}秒）")
+            if int(high) <= 0:
+                # segment_max_seconds=0 的「不限」语义：提示词里不许写成一个假上限。
+                parts.append(f"{name}（{int(low) // 1000}秒以上，不限上限）")
+            else:
+                parts.append(f"{name}（{int(low) // 1000}–{int(high) // 1000}秒）")
         else:
             parts.append(name)
     return "、".join(parts) if parts else "高光短切片"
@@ -282,7 +287,7 @@ def normalize(
                 start = max(0, end - low)
             notes.append(f"「{item.get('title') or kind}」太短，已补到 {low // 1000} 秒")
             trimmed = True
-        elif span > high:
+        elif high > 0 and span > high:
             end = start + high
             notes.append(f"「{item.get('title') or kind}」太长，已截到 {high // 1000} 秒")
             trimmed = True
@@ -408,9 +413,13 @@ def rule_candidates(
 
     if "segment" in wanted and total > 0:
         s_low, s_high = limits.get("segment", RANGES["segment"])
-        chapter = max(s_low, min(s_high, 240_000))
+        if int(s_high) <= 0:
+            # 0 = 不限上限：拿 0 去 min 会把每章压成 0 毫秒，直接按 4 分钟软步长切。
+            chapter = max(int(s_low), 240_000)
+        else:
+            chapter = max(int(s_low), min(int(s_high), 240_000))
         if chapter <= 0:
-            chapter = s_high or 240_000
+            chapter = 240_000
         pieces = max(1, min(PER_KIND_MAX, (total + chapter - 1) // chapter))
         size = total // pieces
         for index in range(pieces):
@@ -515,11 +524,17 @@ def generate(
     tolerance_ms: int = SNAP_TOLERANCE_MS,
     ranges_limits: dict[str, tuple[int, int]] | None = None,
     precomputed_heat: dict[int, int] | None = None,
+    propagate_rate_limit: bool = False,
 ) -> dict[str, Any]:
     """跑一次候选生成：LLM 优先，失败退回规则。
 
     返回值里 ``source`` 说明这批候选是谁给的（``llm`` / ``rule``）——
     界面必须显示这个，不然兜底结果看起来和模型精挑的一模一样。
+
+    ``propagate_rate_limit`` 只给并发调度器的 worker 用：默认 False 时 429 照旧
+    记一条 note 后走规则兜底（单章调用点没有调度器接盘，裸抛 RateLimitSignal
+    会把整条任务炸掉）；True 时把 429 转成 RateLimitSignal 冒出去，让
+    ``run_batches_concurrently`` 做全局冷却 + 降并发后重派。
     """
     rows = [seg for seg in segments or [] if str(seg.get("text", "")).strip()]
     if not rows:
@@ -571,6 +586,9 @@ def generate(
                 # `except Exception` 接住，模型没配时会一路抛到任务外面。
                 reply = client.chat(messages)
         except Exception as exc:  # noqa: BLE001 - 网络/鉴权都走兜底
+            if propagate_rate_limit and str(getattr(exc, "code", "") or "") == "LLM_RATE_LIMIT":
+                # 只在调度器 worker 内冒出去；否则这一章会被静默兜底，429 冷却彻底失效。
+                raise RateLimitSignal(exc) from exc
             last_error = exc
             notes.append(f"模型请求失败：{type(exc).__name__}")
             continue
@@ -798,7 +816,7 @@ def _clamp_span(
         else:
             start = max(0, end - low)
         notes.append(f"吸附后太短，已补到 {low // 1000} 秒")
-    elif span > high:
+    elif high > 0 and span > high:
         end = start + high
         notes.append(f"吸附后太长，已截到 {high // 1000} 秒")
     return start, end, notes

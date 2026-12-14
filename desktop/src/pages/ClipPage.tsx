@@ -7,6 +7,7 @@ import { Film, RefreshCw, Wand2 } from "lucide-react";
 
 import { DropZone, type DropHandled } from "../components/DropZone";
 import { Icon } from "../components/ui/Icon";
+import { Toast, ToastProvider, ToastViewport } from "../components/ui";
 import { Select } from "../components/ui/Select";
 import { ScrubbyNumberInput } from "../components/ui/ScrubbyNumberInput";
 import { t } from "../i18n";
@@ -33,6 +34,7 @@ import { ClipBgmControls } from "./clip/BgmControls";
 import { ClipCoverSection, ClipCopySection } from "./clip/CoverCopySection";
 import {
   buildChapterTree,
+  hasChildCandidates,
   isCandidateLocked,
   requiresPreciseExport,
   safeAreaRatios,
@@ -52,11 +54,14 @@ import {
   commitRanges,
   restoreCompact,
   submitAnalyze,
+  submitChapterMerge,
   submitCompact,
+  submitDeleteCandidate,
   submitHighlights,
   submitRefine,
   submitTopicCompile,
   type AnalyzeRequest,
+  type ChapterGranularity,
   type CompactLevel,
 } from "./clip/clip-longform-actions";
 import {
@@ -217,6 +222,16 @@ export function ClipPage(): ReactNode {
   const [fadeMs, setFadeMs] = useState<number>(200);
   const [currentMs, setCurrentMs] = useState<number>(0);
   const [deleteOpen, setDeleteOpen] = useState<boolean>(false);
+  const [deleting, setDeleting] = useState<boolean>(false);
+  /** 结果 Toast（合并 / 删除的落点回报）；ClipPage 自己带一个 Provider，不依赖外层。 */
+  const [toast, setToast] = useState<{ open: boolean; title: string; description: string; tone: "info" | "success" | "danger" }>({
+    open: false,
+    title: "",
+    description: "",
+    tone: "info",
+  });
+  /** 期望大章粒度的默认值：读 app.settings.get 的 clip.chapter_granularity，读不到回落 natural。 */
+  const [defaultGranularity, setDefaultGranularity] = useState<ChapterGranularity>("natural");
   const [mediaReady, setMediaReady] = useState<boolean>(false);
   const [exportsTick, setExportsTick] = useState<number>(0);
   const [exportRows, setExportRows] = useState<ClipExportRow[]>([]);
@@ -247,6 +262,46 @@ export function ClipPage(): ReactNode {
   const analyzing = watchedJobs.some((job) => job.type === "clip.analyze");
   const focusAnalyzing = watchedJobs.some((job) => job.type === "clip.focus");
   const locked = isCandidateLocked(selected);
+  const selectedChildCount = useMemo(
+    () => (selected ? candidates.filter((item) => item.id !== selected.id && item.parentId === selected.id).length : 0),
+    [selected, candidates],
+  );
+  const selectedHasChildren = useMemo(
+    () => (selected ? hasChildCandidates(selected.id, candidates) : false),
+    [selected, candidates],
+  );
+
+  const showToast = useCallback((title: string, description = "", tone: "info" | "success" | "danger" = "info"): void => {
+    setToast({ open: true, title, description, tone });
+  }, []);
+
+  /** 从一份 settings 载荷里取 clip.chapter_granularity；取不到就保持现值。 */
+  const applyGranularity = useCallback((settings: Obj): void => {
+    const value = pickString(asRecord(settings.clip), ["chapter_granularity"]);
+    if (value === "compact" || value === "long" || value === "natural") setDefaultGranularity(value);
+  }, []);
+
+  /** 重新读一遍设置：挂载时跑一次，config.changed 事件也走它（设置页改完切回来即刻生效）。 */
+  const syncGranularity = useCallback(async (): Promise<void> => {
+    try {
+      applyGranularity(asRecord(await callRawRpc("app.settings.get")));
+    } catch {
+      // 读不到设置就保持现值：分析弹层自己有默认值，不会把用户卡住。
+    }
+  }, [applyGranularity]);
+
+  useEffect(() => {
+    void syncGranularity();
+  }, [syncGranularity]);
+
+  /** 勾选清单不许残留已不存在的候选 id（级联删除会连带删掉小节 / 高光）。 */
+  useEffect(() => {
+    const alive = new Set(candidates.map((candidate) => candidate.id));
+    setCheckedIds((prev) => {
+      const next = prev.filter((id) => alive.has(id));
+      return next.length === prev.length ? prev : next;
+    });
+  }, [candidates]);
 
   /* ------------------------------------------------ 长录播 B+C 派生数据（Batch 5） */
 
@@ -433,6 +488,14 @@ export function ClipPage(): ReactNode {
     const bridge = window.wbDesktop;
     if (!bridge || typeof bridge.onEvent !== "function") return;
     const off = bridge.onEvent((event) => {
+      if (event.name === "app.settings") {
+        applyGranularity(asRecord(asRecord(event.payload).settings));
+        return;
+      }
+      if (event.name === "config.changed") {
+        void syncGranularity();
+        return;
+      }
       if (event.name === "clip.updated") {
         const updated = asRecord(event.payload);
         const updatedProject = pickString(updated, ["project_id"]);
@@ -454,7 +517,7 @@ export function ClipPage(): ReactNode {
       onJobSettled(jobId, jobType, pickString(finished, ["status"]), pickString(finished, ["error_message"]));
     });
     return () => { off(); };
-  }, [reloadCandidates, reloadExports, reloadFocus, onJobSettled]);
+  }, [reloadCandidates, reloadExports, reloadFocus, onJobSettled, applyGranularity, syncGranularity]);
 
   const selectCandidate = (candidate: Candidate): void => {
     setSelectedId(candidate.id);
@@ -702,12 +765,60 @@ export function ClipPage(): ReactNode {
   const confirmDelete = (): void => {
     if (!selected) return;
     const id = selected.id;
+    setDeleting(true);
     void run(async () => {
-      await callRawRpc("clip.delete", { id });
-      setDeleteOpen(false);
-      setCheckedIds((prev) => prev.filter((item) => item !== id));
-      setSelectedId("");
-      return t("clip.delete.done", { id });
+      try {
+        const raw = asRecord(await submitDeleteCandidate(id, false));
+        const deletedCount = pickNumber(raw, ["deleted_count"]) ?? 1;
+        const skippedCount = pickNumber(raw, ["skipped_count"]) ?? 0;
+        setDeleteOpen(false);
+        setCheckedIds((prev) => prev.filter((item) => item !== id));
+        setSelectedId("");
+        const base = t("clip.delete.doneCount", { count: deletedCount });
+        const detail = skippedCount > 0 ? t("clip.delete.skipped", { count: skippedCount }) : "";
+        showToast(base, detail, "success");
+        return detail ? base + " " + detail : base;
+      } finally {
+        setDeleting(false);
+      }
+    });
+  };
+
+  /** 有子节点时的二选一删除：cascade=false 子节点上浮，cascade=true 级联删未锁定后代。 */
+  const deleteWithCascade = (cascade: boolean): void => {
+    if (!selected) return;
+    const id = selected.id;
+    setDeleting(true);
+    void run(async () => {
+      try {
+        const raw = asRecord(await submitDeleteCandidate(id, cascade));
+        const deletedCount = pickNumber(raw, ["deleted_count"]) ?? 1;
+        const skippedCount = pickNumber(raw, ["skipped_count"]) ?? 0;
+        setDeleteOpen(false);
+        setCheckedIds((prev) => prev.filter((item) => item !== id));
+        setSelectedId("");
+        const base = t("clip.delete.doneCount", { count: deletedCount });
+        const detail = skippedCount > 0 ? t("clip.delete.skipped", { count: skippedCount }) : "";
+        showToast(base, detail, "success");
+        return detail ? base + " " + detail : base;
+      } finally {
+        setDeleting(false);
+      }
+    });
+  };
+
+  /** 手工合大章：合并成功后刷新候选、选中新大章、清空勾选并弹结果 Toast。 */
+  const mergeChapters = (sectionIds: string[], mergeTitle: string): void => {
+    if (sectionIds.length < 2) return;
+    void run(async () => {
+      const raw = asRecord(await submitChapterMerge(projectId, sectionIds, mergeTitle));
+      const newId = pickString(asRecord(raw.chapter), ["id"]) || pickString(asRecord(raw.candidate), ["id"]);
+      const merged = pickNumber(raw, ["merged"]) ?? sectionIds.length;
+      setCheckedIds([]);
+      if (newId) setSelectedId(newId);
+      const text = t("clip.chapter.merge.done", { count: merged });
+      showToast(text, "", "success");
+      return text;
     });
   };
 
@@ -812,13 +923,14 @@ export function ClipPage(): ReactNode {
   }
 
   return (
+    <ToastProvider>
     <DropZone stage="clip" onFiles={onClipDrop} testId="clip-dropzone">
     <PageFrame testId="clip-page" className="wb-page--clip">
       <PageToolbar>
         <span className="wb-page__meta" data-testid="clip-meta">{t("clip.meta", { count: candidates.length, duration: formatTime(durationMs) })}</span>
         <span className="wb-page__spacer" />
         <div className="wb-toolbar" role="toolbar" aria-label={t("clip.toolbar.label")}>
-          <AnalyzePopover disabled={analyzing} onSubmit={startAnalyze} />
+          <AnalyzePopover disabled={analyzing} defaultGranularity={defaultGranularity} onSubmit={startAnalyze} />
           <TopicCompileDialog chapters={chapterOptions} onSubmit={startTopicCompile} />
           <div className="wb-toolbar__group">
             <button type="button" className="wb-button wb-button--secondary" data-testid="clip-create" onClick={create}>
@@ -936,6 +1048,7 @@ export function ClipPage(): ReactNode {
           </div>
           <ChapterTreeList
             nodes={chapterTree}
+            candidates={candidates}
             selectedId={selected?.id ?? ""}
             checkedIds={checkedIds}
             onSelect={selectCandidate}
@@ -944,6 +1057,7 @@ export function ClipPage(): ReactNode {
             onRestore={restoreChapter}
             onHighlights={startHighlights}
             onRefine={startRefine}
+            onMerge={mergeChapters}
           />
         </PageSection>
 
@@ -1091,8 +1205,22 @@ export function ClipPage(): ReactNode {
         onOpenChange={setDeleteOpen}
         title={selected?.title ?? ""}
         onConfirm={confirmDelete}
+        childCount={selectedHasChildren ? selectedChildCount : 0}
+        onDeleteKeepChildren={() => deleteWithCascade(false)}
+        onDeleteCascade={() => deleteWithCascade(true)}
+        busy={deleting}
       />
     </PageFrame>
     </DropZone>
+    <Toast
+      open={toast.open}
+      onOpenChange={(open) => setToast((prev) => ({ ...prev, open }))}
+      title={toast.title}
+      description={toast.description || undefined}
+      tone={toast.tone}
+      contentTestId="clip-toast"
+    />
+    <ToastViewport />
+    </ToastProvider>
   );
 }

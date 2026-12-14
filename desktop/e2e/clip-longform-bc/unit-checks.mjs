@@ -312,7 +312,25 @@ check("C2 toClipCandidate 缺 ranges 回退单段", () => {
   return "OK";
 });
 
-check("C3 buildChapterTree 章节 + 子高光 + 孤儿高光", () => {
+/** 把递归节点压成 `id[tier:子项…]` 字符串，断言树形状时一眼可比。 */
+function shape(node) {
+  return (
+    node.candidate.id
+    + ":" + node.tier
+    + "[" + node.children.map(shape).join(",") + "]"
+  );
+}
+
+/** 展平整棵树，收集每个节点 id（用于「不丢节点 / 不重复」断言）。 */
+function flatten(nodes, out = []) {
+  for (const node of nodes) {
+    out.push(node.candidate.id);
+    flatten(node.children, out);
+  }
+  return out;
+}
+
+check("C3 buildChapterTree 两级扁平：章节 + 子高光 + 孤儿高光上浮", () => {
   const list = [
     clipLogic.toClipCandidate({ id: "seg_1", kind: "segment", start_ms: 0, end_ms: 1000 }, 0),
     clipLogic.toClipCandidate({ id: "hl_1", kind: "highlight", parent_id: "seg_1", start_ms: 0, end_ms: 500 }, 1),
@@ -320,12 +338,148 @@ check("C3 buildChapterTree 章节 + 子高光 + 孤儿高光", () => {
     clipLogic.toClipCandidate({ id: "hl_3", kind: "highlight", start_ms: 1000, end_ms: 1500 }, 3),
   ];
   const tree = clipLogic.buildChapterTree(list);
-  eq(
-    tree.map((node) => node.chapter.id + "[" + node.children.map((c) => c.id).join(",") + "]"),
-    ["seg_1[hl_1]", "hl_2[]", "hl_3[]"],
-    "树形状",
-  );
+  eq(tree.map(shape), ["seg_1:section[hl_1:highlight[]]", "hl_2:highlight[]", "hl_3:highlight[]"], "树形状");
+  ok(tree[0].chapter === tree[0].candidate, "兼容别名 chapter 与 candidate 同值");
   return "3 个顶层";
+});
+
+check("C8 buildChapterTree 三级嵌套：大章 → 小节 → 高光", () => {
+  const list = [
+    clipLogic.toClipCandidate({ id: "ch_1", kind: "segment", notes: { tier: "chapter" }, start_ms: 0, end_ms: 60000 }, 0),
+    clipLogic.toClipCandidate({ id: "sec_1", kind: "segment", notes: { tier: "section" }, parent_id: "ch_1", start_ms: 0, end_ms: 30000 }, 1),
+    clipLogic.toClipCandidate({ id: "sec_2", kind: "segment", notes: { tier: "section" }, parent_id: "ch_1", start_ms: 30000, end_ms: 60000 }, 2),
+    clipLogic.toClipCandidate({ id: "hl_1", kind: "highlight", parent_id: "sec_1", start_ms: 0, end_ms: 900 }, 3),
+    clipLogic.toClipCandidate({ id: "hl_2", kind: "highlight", parent_id: "ch_1", start_ms: 40000, end_ms: 41000 }, 4),
+  ];
+  const tree = clipLogic.buildChapterTree(list);
+  eq(
+    tree.map(shape),
+    ["ch_1:chapter[sec_1:section[hl_1:highlight[]],sec_2:section[],hl_2:highlight[]]"],
+    "三级树形状",
+  );
+  eq(flatten(tree).sort(), ["ch_1", "hl_1", "hl_2", "sec_1", "sec_2"], "不丢节点");
+  return "1 大章 / 2 小节 / 2 高光";
+});
+
+check("C9 buildChapterTree 环检测：自环 / 双节点互指 / 三节点环都上浮且不丢节点", () => {
+  const list = [
+    clipLogic.toClipCandidate({ id: "self", kind: "segment", parent_id: "self" }, 0),
+    clipLogic.toClipCandidate({ id: "a", kind: "segment", parent_id: "b" }, 1),
+    clipLogic.toClipCandidate({ id: "b", kind: "segment", parent_id: "a" }, 2),
+    clipLogic.toClipCandidate({ id: "x", kind: "segment", parent_id: "y" }, 3),
+    clipLogic.toClipCandidate({ id: "y", kind: "segment", parent_id: "z" }, 4),
+    clipLogic.toClipCandidate({ id: "z", kind: "segment", parent_id: "x" }, 5),
+    clipLogic.toClipCandidate({ id: "hl_1", kind: "highlight", parent_id: "a" }, 6),
+  ];
+  const tree = clipLogic.buildChapterTree(list);
+  eq(tree.length, 6, "环上节点全部上浮成顶层");
+  eq(flatten(tree).sort(), ["a", "b", "hl_1", "self", "x", "y", "z"], "不丢节点");
+  eq(flatten(tree).length, 7, "不重复节点");
+  ok(tree.every((node) => node.tier === "section"), "旧数据 segment 一律算小节");
+  return "6 个顶层 / 7 个节点";
+});
+
+check("C10 buildChapterTree 孤儿安全上浮：父不存在 / 父是 highlight", () => {
+  const list = [
+    clipLogic.toClipCandidate({ id: "seg_1", kind: "segment" }, 0),
+    clipLogic.toClipCandidate({ id: "hl_1", kind: "highlight", parent_id: "seg_1" }, 1),
+    clipLogic.toClipCandidate({ id: "hl_2", kind: "highlight", parent_id: "ghost" }, 2),
+    clipLogic.toClipCandidate({ id: "hl_3", kind: "highlight", parent_id: "hl_1" }, 3),
+  ];
+  const tree = clipLogic.buildChapterTree(list);
+  eq(tree.map(shape), ["seg_1:section[hl_1:highlight[]]", "hl_2:highlight[]", "hl_3:highlight[]"], "树形状");
+  eq(flatten(tree).length, 4, "不丢节点");
+  return "3 个顶层";
+});
+
+check("C11 buildChapterTree 短片扁平兼容：不造大章层", () => {
+  const list = [
+    clipLogic.toClipCandidate({ id: "seg_1", kind: "segment", start_ms: 0, end_ms: 20000 }, 0),
+    clipLogic.toClipCandidate({ id: "hl_1", kind: "highlight", parent_id: "seg_1", start_ms: 100, end_ms: 20000 }, 1),
+  ];
+  const tree = clipLogic.buildChapterTree(list);
+  eq(tree.map(shape), ["seg_1:section[hl_1:highlight[]]"], "两层扁平");
+  ok(!tree.some((node) => node.tier === "chapter"), "没有 notes.tier=chapter 就不出现大章");
+  return "两层";
+});
+
+check("C12 canMergeSections / mergeBlockKey / mergeableSectionIds 四种判定", () => {
+  const list = [
+    clipLogic.toClipCandidate({ id: "ch_1", kind: "segment", notes: { tier: "chapter" } }, 0),
+    clipLogic.toClipCandidate({ id: "sec_1", kind: "segment", notes: { tier: "section" }, parent_id: "ch_1" }, 1),
+    clipLogic.toClipCandidate({ id: "sec_2", kind: "segment", notes: { tier: "section" }, parent_id: "ch_1" }, 2),
+    clipLogic.toClipCandidate({ id: "sec_3", kind: "segment", notes: { tier: "section" } }, 3),
+    clipLogic.toClipCandidate({ id: "hl_1", kind: "highlight", parent_id: "sec_1" }, 4),
+  ];
+  ok(!clipLogic.canMergeSections(["sec_1"], list), "<2 条拒");
+  eq(clipLogic.mergeBlockKey(["sec_1"], list), "clip.chapter.merge.block.tooFew", "<2 条原因");
+  ok(!clipLogic.canMergeSections(["sec_2", "hl_1"], list), "含 highlight 拒");
+  eq(clipLogic.mergeBlockKey(["sec_2", "hl_1"], list), "clip.chapter.merge.block.notSegment", "含高光原因");
+  ok(!clipLogic.canMergeSections(["ch_1", "sec_1"], list), "父子祖先关系拒");
+  eq(clipLogic.mergeBlockKey(["ch_1", "sec_1"], list), "clip.chapter.merge.block.nested", "祖先原因");
+  ok(clipLogic.canMergeSections(["sec_1", "sec_2", "sec_3"], list), "≥2 条独立小节允许");
+  eq(clipLogic.mergeBlockKey(["sec_1", "sec_2", "sec_3"], list), null, "允许时无原因");
+  eq(clipLogic.mergeableSectionIds(["sec_1", "sec_2", "hl_1"], list), ["sec_1", "sec_2"], "提交清单只留小节");
+  return "4 类判定";
+});
+
+check("C13 hasChildCandidates 只认直接子节点", () => {
+  const list = [
+    clipLogic.toClipCandidate({ id: "ch_1", kind: "segment" }, 0),
+    clipLogic.toClipCandidate({ id: "sec_1", kind: "segment", parent_id: "ch_1" }, 1),
+    clipLogic.toClipCandidate({ id: "hl_1", kind: "highlight", parent_id: "sec_1" }, 2),
+    clipLogic.toClipCandidate({ id: "leaf", kind: "highlight" }, 3),
+  ];
+  ok(clipLogic.hasChildCandidates("ch_1", list), "大章有子节点");
+  ok(clipLogic.hasChildCandidates("sec_1", list), "小节有高光");
+  ok(!clipLogic.hasChildCandidates("leaf", list), "叶子无子节点");
+  ok(!clipLogic.hasChildCandidates("", list), "空 id 不误判");
+  return "OK";
+});
+
+check("C14 buildAnalyzeParams：带 chapter_granularity 且 chapters 阶段强制关掉 compact", () => {
+  const chapters = actions.buildAnalyzeParams({
+    projectId: "pj_1",
+    mode: "auto",
+    stage: "chapters",
+    compact: true,
+    compactLevel: "light",
+    chapterGranularity: "compact",
+  });
+  eq(chapters.stage, "chapters", "stage");
+  eq(chapters.compact, false, "chapters 关 compact");
+  eq(chapters.chapter_granularity, "compact", "chapter_granularity");
+  const fallback = actions.buildAnalyzeParams({
+    projectId: "pj_1",
+    mode: "auto",
+    stage: "full",
+    compact: false,
+    compactLevel: "light",
+    chapterGranularity: "",
+  });
+  eq(fallback.chapter_granularity, "", "空串原样发出（后端回退配置）");
+  const omitted = actions.buildAnalyzeParams({
+    projectId: "pj_1",
+    mode: "auto",
+    stage: "full",
+    compact: false,
+    compactLevel: "light",
+  });
+  if ("chapter_granularity" in omitted) throw new Error("未传 chapterGranularity 时不该出现在参数里");
+  return "OK";
+});
+
+check("C15 buildChapterMergeParams / buildDeleteCandidateParams 形状", () => {
+  eq(
+    actions.buildChapterMergeParams("pj_1", ["sec_1", "sec_2"], "  新大章  "),
+    { section_ids: ["sec_1", "sec_2"], project_id: "pj_1", title: "新大章" },
+    "带标题",
+  );
+  const auto = actions.buildChapterMergeParams("", ["sec_1", "sec_2"], "   ");
+  eq(auto, { section_ids: ["sec_1", "sec_2"] }, "留空标题 / 空项目 id 不发键");
+  eq(actions.buildDeleteCandidateParams("cd_1", true), { id: "cd_1", cascade: true }, "级联删除");
+  eq(actions.buildDeleteCandidateParams("cd_1", false), { id: "cd_1", cascade: false }, "仅删当前");
+  return "OK";
 });
 
 check("C4 buildAnalyzeParams：chapters 阶段强制关掉 compact", () => {
@@ -397,6 +551,8 @@ const RPC_METHODS = [
   "clip.compact.restore",
   "clip.topic.compile",
   "clip.refine",
+  "clip.chapter.merge",
+  "clip.delete",
 ];
 
 function walk(dir, out) {
@@ -408,7 +564,7 @@ function walk(dir, out) {
   return out;
 }
 
-check("D1 八条 RPC 在 desktop/src 里都有带参数的调用点", () => {
+check("D1 十条 RPC 在 desktop/src 里都有带参数的调用点", () => {
   const files = walk(src, []);
   const hits = {};
   for (const method of RPC_METHODS) hits[method] = [];
@@ -425,11 +581,11 @@ check("D1 八条 RPC 在 desktop/src 里都有带参数的调用点", () => {
   return RPC_METHODS.map((method) => method + " ← " + hits[method].join(",")).join(" | ");
 });
 
-check("D2 契约面与动作层一致：八条都在 ipc-contract 里", () => {
+check("D2 契约面与动作层一致：十条都在 ipc-contract 里", () => {
   const contract = fs.readFileSync(path.join(desktopRoot, "shared", "ipc-contract.ts"), "utf8");
   const missing = RPC_METHODS.filter((method) => !contract.includes('"' + method + '"'));
   if (missing.length > 0) throw new Error("契约缺：" + missing.join(", "));
-  return "8/8";
+  return RPC_METHODS.length + "/" + RPC_METHODS.length;
 });
 
 /* ------------------------------------------------------------------ 汇总 */

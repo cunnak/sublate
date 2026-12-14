@@ -1384,6 +1384,8 @@
 }
 .wb-clip-copy__problems { margin: 0; padding-left: var(--gap-4); color: var(--ember); font-size: var(--text-xs); }
 .wb-clip-dialog__actions { display: flex; justify-content: flex-end; gap: var(--gap-2); margin-top: var(--gap-3); }
+/* 有子节点时的删除二选一：三个选项竖排，各自撑满，避免长文案把按钮挤成两行。 */
+.wb-clip-dialog__actions--stack { flex-direction: column; align-items: stretch; }
 
 /* ------------------------------------------------------------------ 合并导出 */
 .wb-merge-grid {
