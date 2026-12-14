@@ -338,18 +338,22 @@ function cjkHits(files) {
 function runStaticContracts() {
   const subtitle = readSource("src/pages/SubtitlePage.tsx");
   const clip = readSource("src/pages/ClipPage.tsx");
+  const clipTree = readSource("src/pages/clip/ChapterTreeList.tsx");
   const timeline = readSource("src/panels/TimelinePanel.tsx");
   const player = readSource("src/components/VideoPlayer.tsx");
   const logic = readSource("src/components/video-player-logic.ts");
   const expected = {
     "subtitle-player": ["<VideoPlayer", "subtitleText={activeSegment?.text ?? \"\"}", "onTimeUpdate={setCurrentMs}", "testId=\"subtitle-video\""],
-    "subtitle-rows": ["data-testid=\"subtitle-seek-row\"", "data-active={activeSegment?.id === segment.id ? \"true\" : undefined}", "wb-subtitle-workspace"],
+    // Batch C · C5：字幕台骨架同样换成 wb-vb + subtitle-workspace testId。
+    "subtitle-rows": ["wb-vb", "data-testid=\"subtitle-workspace\"", "data-testid=\"subtitle-seek-row\"", "data-active={activeSegment?.id === segment.id ? \"true\" : undefined}"],
     "clip-player": ["<VideoPlayer", "segmentRange={endMs > startMs ?", "seekRequest={seekRequest}", "testId=\"clip-video\""],
-    "clip-layout": ["wb-clip-top", "wb-clip-timeline", "data-testid=\"clip-candidates\""],
+    // Batch C · C5：切片台骨架已换成 wb-vb，候选列表迁到 clip/ChapterTreeList.tsx。
+    "clip-layout": ["wb-vb", "data-testid=\"clip-workspace\"", "data-testid=\"clip-timeline-section\""],
+    "clip-candidates": ["data-testid=\"clip-candidates\""],
     "timeline-error": ["data-testid=\"timeline-waveform-error\"", "data-testid=\"timeline-waveform-retry\"", "\"timeline.waveform.errorDetail\"", "loadPeaks(true)", "audio.peaks"],
     "player-contract": ["data-testid=\"wb-video-el\"", "data-testid=\"wb-video-subtitle-overlay\"", "data-testid=\"wb-player-preview-segment\"", "data-testid=\"wb-player-seek\"", "wb:player-time", "wb:timeline-seek"],
   };
-  const sources = { "subtitle-player": subtitle, "subtitle-rows": subtitle, "clip-player": clip, "clip-layout": clip, "timeline-error": timeline, "player-contract": player };
+  const sources = { "subtitle-player": subtitle, "subtitle-rows": subtitle, "clip-player": clip, "clip-layout": clip, "clip-candidates": clipTree, "timeline-error": timeline, "player-contract": player };
   const missing = [];
   for (const [key, tokens] of Object.entries(expected)) {
     for (const token of tokens) if (!sources[key].includes(token)) missing.push(key + " :: " + token);

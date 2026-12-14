@@ -630,6 +630,40 @@ async function readQcShown(page) {
 }
 
 /* ===================================================================== *
+ * C3 新骨架的展开动作：查找条 / 更多菜单 / Inspector 都不是常驻 DOM，
+ * 断言前必须按真实用户路径点开。Popover 会被外部 mousedown 收掉，
+ * 所以「更多」永远最后开。
+ * ===================================================================== */
+async function openSubtitleFind(page) {
+  if (await page.$('[data-testid="subtitle-find-bar"]')) return true;
+  if (!(await page.$('[data-testid="subtitle-find-toggle"]'))) return false;
+  await page.click('[data-testid="subtitle-find-toggle"]');
+  await page.waitForSelector('[data-testid="subtitle-find-bar"]', { state: "visible", timeout: 10000 }).catch(() => undefined);
+  return Boolean(await page.$('[data-testid="subtitle-find-bar"]'));
+}
+
+async function ensureSubtitleInspector(page, tab) {
+  if (!(await page.$('[data-testid="subtitle-inspector"]'))) {
+    if (!(await page.$('[data-testid="subtitle-inspector-toggle"]'))) return false;
+    await page.click('[data-testid="subtitle-inspector-toggle"]');
+    await page.waitForSelector('[data-testid="subtitle-inspector"]', { state: "visible", timeout: 10000 }).catch(() => undefined);
+  }
+  if (tab) {
+    await page.click('[data-testid="subtitle-inspector-tab-' + tab + '"]').catch(() => undefined);
+    await delay(300);
+  }
+  return Boolean(await page.$('[data-testid="subtitle-inspector"]'));
+}
+
+async function openSubtitleMore(page) {
+  if (await page.$('[data-testid="subtitle-more-popover"]')) return true;
+  if (!(await page.$('[data-testid="subtitle-more-trigger"]'))) return false;
+  await page.click('[data-testid="subtitle-more-trigger"]');
+  await page.waitForSelector('[data-testid="subtitle-more-popover"]', { state: "visible", timeout: 10000 }).catch(() => undefined);
+  return Boolean(await page.$('[data-testid="subtitle-more-popover"]'));
+}
+
+/* ===================================================================== *
  * E：布局测量
  * ===================================================================== */
 async function measureSubtitleLayout(page) {
@@ -653,10 +687,13 @@ async function measureSubtitleLayout(page) {
         okNoOverflow: section ? section.scrollHeight <= section.clientHeight + 3 : true,
       });
     }
-    const workspace = document.querySelector(".wb-subtitle-workspace");
+    const workspace = document.querySelector('[data-testid="subtitle-workspace"]');
     const wsRect = workspace ? workspace.getBoundingClientRect() : null;
     const tableRows = document.querySelectorAll('[data-testid="subtitle-table"] tbody tr[data-segment-id]').length;
-    const columns = workspace ? getComputedStyle(workspace).gridTemplateColumns : "";
+    // C3 flex 混合骨架：不再有 grid-template-columns，改量上区两块 pane 的实际宽度。
+    const columns = workspace
+      ? [...workspace.querySelectorAll(".wb-vb__upper > .wb-vb__pane")].map((pane) => Math.round(pane.getBoundingClientRect().width))
+      : [];
     return {
       stages,
       stageCount: stages.length,
@@ -782,6 +819,10 @@ async function main() {
         const qcGet = await readSubtitle(page, pid);
         const qcActual = asArr(qcGet.qc).length;
         const qcKinds = asArr(qcGet.qc).map((issue) => pickStr(asObj(issue), ["kind"]));
+        // QC 住在 Inspector 的「质检」Tab 里，且问题列表默认收起。
+        await ensureSubtitleInspector(page, "qc");
+        await page.click('[data-testid="subtitle-qc-toggle"]').catch(() => undefined);
+        await delay(300);
         const qcShown = await readQcShown(page);
         const qcDom = await page.evaluate(() => ({
           items: document.querySelectorAll('[data-testid="subtitle-qc"] li.wb-subtitle-qc__item').length,
@@ -829,6 +870,8 @@ async function main() {
         await page.evaluate(() => { window.__p2Changed = 0; window.addEventListener("wb:subtitle:changed", () => { window.__p2Changed += 1; }); });
         await page.click('[data-testid="subtitle-save"]');
         await delay(1400);
+        // HistoryPanel 住在 Inspector 的「历史」Tab 里。
+        await ensureSubtitleInspector(page, "history");
         const historyCount = await page.locator('[data-testid="history-entry"]').count();
         await page.evaluate(() => { window.__p2Changed = 0; });
         const undoDisabled = await page.evaluate(() => { const b = document.querySelector('[data-testid="history-undo"]'); return b ? b.disabled : true; });
@@ -844,6 +887,7 @@ async function main() {
         /* ------------------------------------------------ D3 查找替换落盘 */
         await seedSegments(page, pid, FIXTURE_REPLACE);
         await gotoStage(page, "subtitle", "subtitle-page");
+        await openSubtitleFind(page);
         await page.fill('[data-testid="subtitle-find-pattern"]', "FOO");
         await page.fill('[data-testid="subtitle-find-replacement"]', "BAR");
         await page.click('[data-testid="subtitle-find-apply"]');
@@ -855,6 +899,7 @@ async function main() {
 
         /* ------------------------------------------------ D3 空格式拦截 */
         // 取消唯一勾选的 srt → formats 为空 → 前端应拦住并显示 problems，不发 RPC
+        await ensureSubtitleInspector(page, "export");
         await page.uncheck('[data-testid="subtitle-export-format-srt"]').catch(() => undefined);
         await delay(200);
         const formatsChecked = await page.evaluate(() => ["srt", "ass", "vtt"].filter((f) => { const el = document.querySelector('[data-testid="subtitle-export-format-' + f + '"]'); return el && el.checked; }));
@@ -927,6 +972,8 @@ async function main() {
         // 入口②：字幕台工具栏
         await gotoStage(page, "subtitle", "subtitle-page");
         await delay(800);
+        // 「重新转录」现在收在更多菜单里。
+        await openSubtitleMore(page);
         const subTranscribe = (await page.$('[data-testid="subtitle-transcribe"]')) || (await page.$('[data-testid="subtitle-transcribe-empty"]'));
         let subtitleDialog = { opened: false };
         if (subTranscribe) {
@@ -968,11 +1015,16 @@ async function main() {
           await gotoStage(page, "subtitle", "subtitle-page");
           const resized = await resizeWindow(page, viewport.width, viewport.height, launch.app);
           await delay(700);
+          // C3：先把查找条 / Inspector / 更多菜单按真实路径展开，再量控件。
+          await ensureSubtitleInspector(page, "export");
+          await openSubtitleFind(page);
+          await openSubtitleMore(page);
+          await delay(300);
           const layout = await measureSubtitleLayout(page);
           const info = await shot(page, "parity-b2-" + viewport.tag + ".png");
           layoutResults.push({ viewport, resized, layout, screenshot: info });
           check("E", viewport.tag + " 顶栏 6 阶段零省略零不可见", layout.stageCount === 6 && layout.stageTruncated.length === 0 && layout.stageInvisible.length === 0, { stageCount: layout.stageCount, truncated: layout.stageTruncated, invisible: layout.stageInvisible });
-          check("E", viewport.tag + " 字幕台双栏工作区在、核心控件零塌陷零裁切", layout.workspacePresent && layout.controlsBroken.length === 0 && layout.tableRows > 0, { workspace: layout.workspacePresent, columns: layout.columns, controlsBroken: layout.controlsBroken, tableRows: layout.tableRows });
+          check("E", viewport.tag + " 字幕台双栏工作区在、核心控件零塌陷零裁切", layout.workspacePresent && layout.columns.length === 2 && layout.controlsBroken.length === 0 && layout.tableRows > 0, { workspace: layout.workspacePresent, columns: layout.columns, controlsBroken: layout.controlsBroken, tableRows: layout.tableRows });
           check("E", viewport.tag + " 截图落盘尺寸正确", info.width === viewport.width && info.height === viewport.height, info);
         }
         readings.layout = layoutResults;

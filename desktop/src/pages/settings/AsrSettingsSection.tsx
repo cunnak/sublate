@@ -114,6 +114,15 @@ export function AsrSettingsSection(): ReactNode {
   const configuredDevice = pickString(hardware, ["configured"]);
   const cpuThreads = pickNumber(hardware, ["cpu_threads"]);
   const reason = pickString(hardware, ["reason"]);
+  const cudaDlls = Array.isArray(hardware.cuda_dlls) ? hardware.cuda_dlls : [];
+  /**
+   * 后端 `reason` 只在它比上面那三句 i18n 状态更具体时才值得印出来：
+   * · 已就绪 → 状态行已经说了，不重复；
+   * · 有 N 卡但一个 CUDA DLL 都没有 → `cudaMissing` 那句 + 旁边就是安装按钮，
+   *   后端那句还写着「可在设置中一键安装」，印在设置页里既重复又自指，还会把裸中文漏进英文界面；
+   * · 缺具体某个 DLL / nvidia-smi 探测异常 → 没有别的行能替代，保留。
+   */
+  const showHardwareReason = reason !== "" && !cudaReady && (!hasNvidia || cudaDlls.length > 0);
 
   const languageCurrent = pickString(languagesState.data ?? {}, ["current"]) || pickString(transcribe, ["language"]) || "auto";
   /**
@@ -176,7 +185,7 @@ export function AsrSettingsSection(): ReactNode {
                 threads: cpuThreads ?? 0,
               })}
             </span>
-            {reason ? <span className="styles__card-hint wb-mono">{reason}</span> : null}
+            {showHardwareReason ? <span className="styles__card-hint wb-mono">{reason}</span> : null}
           </span>
           <span className="styles__card-control">
             <span className="wb-status-pill" data-tone={cudaReady ? "ok" : hasNvidia ? "warn" : "muted"}>

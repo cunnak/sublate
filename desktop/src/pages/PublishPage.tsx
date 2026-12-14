@@ -13,7 +13,7 @@
  * `PublishPage` 仅作为旧路由/旧调用的薄壳保留；顶栏已不再提供独立发布 Tab。
  */
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { RefreshCw, Save, Send } from "lucide-react";
+import { ChevronDown, ChevronRight, RefreshCw, Save, Send } from "lucide-react";
 
 import { Toolbar } from "../components/ui/Toolbar";
 import { t } from "../i18n";
@@ -129,6 +129,8 @@ export function SummaryPublishPanel({ projectId = "", summaryId = "", emptyMessa
   const [deleteOpen, setDeleteOpen] = useState<boolean>(false);
   const [withdrawOpen, setWithdrawOpen] = useState<boolean>(false);
   const [withdrawTarget, setWithdrawTarget] = useState<string>("");
+  /** Batch C · C4：门禁「已通过」项默认折叠；异常项永远直接展开。 */
+  const [passedOpen, setPassedOpen] = useState<boolean>(false);
   const initKey = useRef<string>("");
   /**
    * 正文有两副形态：后端存的是 Quill Delta JSON（带标题 / 粗体 / 列表），编辑框里是纯文本。
@@ -459,6 +461,26 @@ export function SummaryPublishPanel({ projectId = "", summaryId = "", emptyMessa
   const canPublish = Boolean(draftId) && confirmed && gates.ready && !dirty && !publishing;
   const canDelete = Boolean(draftId) && (draftStatus === "draft" || draftStatus === "failed");
   const canWithdraw = draftStatus === "published" && noteId.length > 0;
+  /** 异常优先：未通过 / 待检查的项直接展开，已通过的收进一条可点开的摘要。 */
+  const failedGates = gates.gates.filter((gate) => gate.status !== "ok");
+  const passedGates = gates.gates.filter((gate) => gate.status === "ok");
+  const renderGate = (gate: Gate): ReactNode => (
+    <li key={gate.id} className="wb-gate" data-status={gate.status}>
+      <div className="wb-gate__head">
+        <span className="wb-gate__label">{gate.label}</span>
+        <span className="wb-status-pill" data-tone={gate.status === "ok" ? "ok" : gate.status === "blocked" ? "danger" : "warn"}>{gateStatusLabel(gate.status)}</span>
+      </div>
+      {gate.reason ? <div className="wb-gate__reason">{gate.reason}</div> : null}
+      <ul className="wb-gate__items">
+        {gate.items.map((item, index) => (
+          <li key={String(index)} data-ok={item.ok ? "true" : "false"}>
+            <span className="wb-gate__dot" aria-hidden="true" />
+            {pickString(item, ["text"])}
+          </li>
+        ))}
+      </ul>
+    </li>
+  );
 
   return (
     <div className="wb-publish-panel" data-testid="summary-publish-panel" data-project-id={projectId} data-summary-id={summaryId}>
@@ -487,21 +509,22 @@ export function SummaryPublishPanel({ projectId = "", summaryId = "", emptyMessa
         />
       </PageToolbar>
 
-      <PublishStatusBar statusText={recordStatusLabel(draftStatus)} tone={draftTone(draftStatus)} dirty={dirty} />
-      <PublishOverview bvid={boundBvid} aid={boundAid} summaryVersion={summaryVersion} />
-
-      {message ? <div className="wb-page__notice" data-testid="publish-message">{message}</div> : null}
-      {error ? <ErrorLine message={error} /> : null}
-      {previewState.error ? <ErrorLine message={previewState.error} /> : null}
-      {dirty ? <div className="wb-page__notice">{t("publish.draft.dirtyBlock")}</div> : null}
-      {isYoutubeSource ? (
-        <div className="wb-page__notice" data-testid="publish-youtube-boundary" data-tone="warn">
-          <strong>{t("publish.youtube.title")}</strong> {t("publish.youtube.boundary")}
-        </div>
-      ) : null}
+      {/* Batch C · C4：原来各占一行的 4 层状态/提示条并成一条，窄窗靠 flex-wrap 换行而不是截断。 */}
+      <PublishStatusBar statusText={recordStatusLabel(draftStatus)} tone={draftTone(draftStatus)} dirty={dirty}>
+        <PublishOverview bvid={boundBvid} aid={boundAid} summaryVersion={summaryVersion} />
+        {message ? <span className="wb-publish-statusbar__note" data-testid="publish-message">{message}</span> : null}
+        {error ? <ErrorLine message={error} /> : null}
+        {previewState.error ? <ErrorLine message={previewState.error} /> : null}
+        {dirty ? <span className="wb-publish-statusbar__note">{t("publish.draft.dirtyBlock")}</span> : null}
+        {isYoutubeSource ? (
+          <span className="wb-publish-statusbar__note" data-testid="publish-youtube-boundary" data-tone="warn">
+            <strong>{t("publish.youtube.title")}</strong> {t("publish.youtube.boundary")}
+          </span>
+        ) : null}
+      </PublishStatusBar>
 
       <div className="wb-publish-grid">
-        <PageSection title={t("publish.editor.title")} hint={t("publish.editor.hint")} testId="publish-editor-section">
+        <PageSection title={t("publish.editor.title")} testId="publish-editor-section">
           <label className="wb-field">
             <span className="wb-field__label">{t("publish.field.title")}</span>
             <input className="wb-input" data-testid="publish-title" value={title} onChange={(event) => { setTitle(event.target.value); setDirty(true); }} />
@@ -547,27 +570,34 @@ export function SummaryPublishPanel({ projectId = "", summaryId = "", emptyMessa
           </div>
         </PageSection>
 
-        <PageSection title={t("publish.checklist.title")} hint={gates.ready ? t("publish.checklist.ready") : t("publish.checklist.todo")} testId="publish-checklist-section">
+        <PageSection title={t("publish.checklist.title")} testId="publish-checklist-section">
           <ul className="wb-gate-list" data-testid="publish-gates">
-            {gates.gates.map((gate) => (
-              <li key={gate.id} className="wb-gate" data-status={gate.status}>
-                <div className="wb-gate__head">
-                  <span className="wb-gate__label">{gate.label}</span>
-                  <span className="wb-status-pill" data-tone={gate.status === "ok" ? "ok" : gate.status === "blocked" ? "danger" : "warn"}>{gateStatusLabel(gate.status)}</span>
-                </div>
-                {gate.reason ? <div className="wb-gate__reason">{gate.reason}</div> : null}
-                <ul className="wb-gate__items">
-                  {gate.items.map((item, index) => (
-                    <li key={String(index)} data-ok={item.ok ? "true" : "false"}>
-                      <span className="wb-gate__dot" aria-hidden="true" />
-                      {pickString(item, ["text"])}
-                    </li>
-                  ))}
-                </ul>
-              </li>
-            ))}
+            {failedGates.map(renderGate)}
             {gates.gates.length === 0 ? <li className="wb-page__empty-inline">{t("publish.checklist.empty")}</li> : null}
           </ul>
+          {passedGates.length > 0 ? (
+            <div className="wb-gate-passed" data-open={passedOpen ? "true" : "false"}>
+              <button
+                type="button"
+                className="wb-gate-passed__summary"
+                aria-expanded={passedOpen}
+                data-testid="publish-gates-passed-toggle"
+                onClick={() => setPassedOpen((open) => !open)}
+              >
+                <span>
+                  {failedGates.length === 0
+                    ? t("publish.gates.allPassed", { count: passedGates.length })
+                    : t("publish.gates.passed", { count: passedGates.length })}
+                </span>
+                {passedOpen ? <ChevronDown size={13} aria-hidden="true" /> : <ChevronRight size={13} aria-hidden="true" />}
+              </button>
+              {passedOpen ? (
+                <ul className="wb-gate-list" data-testid="publish-gates-passed">
+                  {passedGates.map(renderGate)}
+                </ul>
+              ) : null}
+            </div>
+          ) : null}
           <label className="wb-check wb-check--strong">
             <input type="checkbox" data-testid="publish-confirm" checked={confirmed} onChange={(event) => setConfirmed(event.target.checked)} />
             <span>{t("publish.confirm")}</span>

@@ -331,6 +331,7 @@ function readSummaryDom(page) {
       text: (element.textContent || "").trim(),
     }));
     const danmakuSection = document.querySelector('[data-testid="summary-danmaku-section"]');
+    const danmakuNone = document.querySelector('[data-testid="summary-danmaku-none"]');
     const status = document.querySelector('[data-testid="summary-danmaku-status"]');
     const toggle = document.querySelector('[data-testid="summary-danmaku-toggle"]');
     const note = document.querySelector('[data-testid="summary-danmaku-note"]');
@@ -351,8 +352,9 @@ function readSummaryDom(page) {
       historyText: history ? history.innerText : "",
       restoreCount: document.querySelectorAll('[data-testid="summary-restore"]').length,
       backCount: document.querySelectorAll('[data-testid="summary-history-back"]').length,
-      danmaku: {
-        section: Boolean(danmakuSection),
+    danmaku: {
+      section: Boolean(danmakuSection),
+      collapsed: Boolean(danmakuNone),
         textareaCount: danmakuSection ? danmakuSection.querySelectorAll("textarea").length : -1,
         inputCount: danmakuSection ? danmakuSection.querySelectorAll("input[type=text], input:not([type])").length : -1,
         status: Boolean(status),
@@ -564,21 +566,30 @@ async function main() {
       check("C", "v2 版本项标记为 current 且 viewing", v2.versions.find((item) => item.key === "summary-version-2")?.current === "true" && v2.versions.find((item) => item.key === "summary-version-2")?.viewing === "true", v2.versions);
       check("C", "版本列表恰有 v2/v1 两条", v2.versions.length === 2 && v2.versions[0].key === "summary-version-2" && v2.versions[1].key === "summary-version-1", v2.versions.map((item) => item.key));
       check("C", "Markdown 正文仍渲染标题/列表", v2.contentHtml.includes("<h1>") || v2.contentHtml.includes("<h2>"), v2.contentHtml.slice(0, 160));
-      check("C", "自动弹幕状态条存在且显示缓存 68 条", v2.danmaku.status && v2.danmaku.note.includes("已缓存 68 条弹幕") && v2.danmaku.countText.includes("68"), v2.danmaku);
-      check("C", "自动弹幕开关存在且默认开启", v2.danmaku.toggle && v2.danmaku.checked === true && v2.danmaku.enabled === "true", v2.danmaku);
-      check("C", "总结台无手动弹幕 textarea", v2.danmaku.section && v2.danmaku.textareaCount === 0 && v2.danmaku.inputCount === 0, { textareaCount: v2.danmaku.textareaCount, inputCount: v2.danmaku.inputCount });
+      // 无弹幕源（后端回 source="none"）时整块折叠成一行说明：状态条与开关都不渲染。
+      if (v2.danmaku.collapsed) {
+        check("C", "无弹幕源时自动弹幕折叠为单行说明且无开关", !v2.danmaku.status && !v2.danmaku.toggle && !v2.danmaku.section && v2.danmaku.note.length > 0, v2.danmaku);
+      } else {
+        check("C", "自动弹幕状态条存在且显示缓存 68 条", v2.danmaku.status && v2.danmaku.note.includes("已缓存 68 条弹幕") && v2.danmaku.countText.includes("68"), v2.danmaku);
+        check("C", "自动弹幕开关存在且默认开启", v2.danmaku.toggle && v2.danmaku.checked === true && v2.danmaku.enabled === "true", v2.danmaku);
+        check("C", "总结台无手动弹幕 textarea", v2.danmaku.section && v2.danmaku.textareaCount === 0 && v2.danmaku.inputCount === 0, { textareaCount: v2.danmaku.textareaCount, inputCount: v2.danmaku.inputCount });
+      }
       check("C", "v2 单版用量与合计正确", v2.usage["summary-usage-current"]["本版合计 tokens"] === "3,700" && v2.usage["summary-usage-current"]["耗时"] === "00:21" && v2.usage["summary-usage-current"]["预读段数"] === "3", v2.usage["summary-usage-current"]);
       check("C", "全版本累计 = v1+v2 之和", v2.usage["summary-usage-total"]["版本数"] === "2" && v2.usage["summary-usage-total"]["总 tokens"] === "5,700" && v2.usage["summary-usage-total"]["累计耗时"] === "00:34", v2.usage["summary-usage-total"]);
       await shot(page, "b2-1920-summary-v2.png");
 
       // 自动弹幕开关可交互（不启动真实任务，只验证状态投影）
-      await page.click('[data-testid="summary-danmaku-toggle"]');
-      await delay(200);
-      const off = await page.getAttribute('[data-testid="summary-danmaku-status"]', "data-enabled");
-      await page.click('[data-testid="summary-danmaku-toggle"]');
-      await delay(200);
-      const on = await page.getAttribute('[data-testid="summary-danmaku-status"]', "data-enabled");
-      check("C", "自动弹幕开关可切换且状态条同步", off === "false" && on === "true", { off, on });
+      if (v2.danmaku.collapsed) {
+        check("C", "折叠态没有可点的自动弹幕开关", (await page.locator('[data-testid="summary-danmaku-toggle"]').count()) === 0, { collapsed: true });
+      } else {
+        await page.click('[data-testid="summary-danmaku-toggle"]');
+        await delay(200);
+        const off = await page.getAttribute('[data-testid="summary-danmaku-status"]', "data-enabled");
+        await page.click('[data-testid="summary-danmaku-toggle"]');
+        await delay(200);
+        const on = await page.getAttribute('[data-testid="summary-danmaku-status"]', "data-enabled");
+        check("C", "自动弹幕开关可切换且状态条同步", off === "false" && on === "true", { off, on });
+      }
 
       // v1 历史预览
       await page.click('[data-testid="summary-version-1"]');

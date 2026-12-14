@@ -17,7 +17,6 @@ import { DropZone, type DropHandled } from "../components/DropZone";
 import { Select } from "../components/ui/Select";
 import { Toolbar } from "../components/ui/Toolbar";
 import { useKeymap } from "../keymap/store";
-import { ParamsPanel } from "../panels/ParamsPanel";
 import { buildLibraryMenu } from "../panels/library-menu";
 import { useMenuFeedback } from "../panels/use-menu-feedback";
 import { t } from "../i18n";
@@ -275,6 +274,16 @@ export function LibraryPage(): ReactNode {
     [checked, selectedId],
   );
 
+  /** 作用范围（勾选优先、否则单选）里在当前页能读到行的那些。 */
+  const selectedRows = useMemo(
+    () => ids.map((id) => rows.find((row) => row.id === id)).filter((row): row is LibraryRow => Boolean(row)),
+    [ids, rows],
+  );
+  /** 全部已归档才显示「取消归档」；读不到行时按未归档处理，不猜。 */
+  const allArchived = selectedRows.length > 0 && selectedRows.every((row) => row.archived);
+  /** 全部未转录时把「转录」提为主引导 —— 那是这一步唯一有意义的下一步。 */
+  const allUntranscribed = selectedRows.length > 0 && selectedRows.every((row) => !row.hasTranscript);
+
   const archive = (archived: boolean): void => {
     if (!ids.length) return;
     void run(async () => {
@@ -410,6 +419,68 @@ export function LibraryPage(): ReactNode {
     [keymap.bindings, keymap.rows, rows, feedback.report],
   );
 
+  /*
+   * 顶栏动作（Batch C · C4）：
+   *  - 主按钮默认是「导入本地素材」；选中项全部未转录时改由「转录」当主引导；
+   *  - 归档 / 取消归档合并成一颗状态感知按钮（testId 稳定为 library-archive，
+   *    归档态用 data-archived 表达，不再并排占两颗按钮的位置）。
+   */
+  const refreshAction = {
+    id: "refresh",
+    label: t("library.refresh"),
+    icon: RefreshCw,
+    onSelect: listState.reload,
+    testId: "library-refresh",
+  };
+  const importAction = {
+    id: "import",
+    label: t("library.import.local"),
+    icon: Upload,
+    onSelect: importLocal,
+    testId: "library-import-local",
+  };
+  const transcribeAction = {
+    id: "transcribe",
+    label: t("library.transcribe"),
+    icon: Mic,
+    onSelect: () => openTranscribe(),
+    disabled: !ids.length,
+    testId: "library-transcribe",
+  };
+  const mediaAction = {
+    id: "media",
+    label: t("library.open.media"),
+    icon: FolderOpen,
+    onSelect: openMediaDir,
+    testId: "library-open-media",
+  };
+  const archiveAction = {
+    id: "archive",
+    label: t(allArchived ? "library.unarchive" : "library.archive"),
+    icon: allArchived ? ArchiveRestore : Archive,
+    onSelect: () => archive(!allArchived),
+    disabled: !ids.length,
+    testId: "library-archive",
+  };
+  const proxyAction = {
+    id: "proxy",
+    label: tKey(proxyLabelKey),
+    icon: Wand2,
+    title: t(PROXY_TOOLTIP),
+    onSelect: () => proxyFor(selectedHasProxy ? "clear" : "ensure", selectedId),
+    disabled: !selectedId,
+    testId: "library-proxy",
+  };
+  const deleteAction = {
+    id: "delete",
+    label: t("library.delete"),
+    icon: Trash2,
+    onSelect: remove,
+    disabled: !ids.length,
+    danger: true,
+    testId: "library-delete",
+  };
+
   return (
     <DropZone stage="library" onFiles={acceptDroppedMedia} testId="library-dropzone">
       <PageFrame testId="library-page" className="wb-page--library">
@@ -450,70 +521,14 @@ export function LibraryPage(): ReactNode {
           <span className="wb-page__spacer" />
           <Toolbar
             label={t("library.toolbar.label")}
-            primary={{
-              id: "refresh",
-              label: t("library.refresh"),
-              icon: RefreshCw,
-              onSelect: listState.reload,
-              testId: "library-refresh",
-            }}
+            primary={allUntranscribed ? transcribeAction : importAction}
             secondary={[
-              {
-                id: "import",
-                label: t("library.import.local"),
-                icon: Upload,
-                onSelect: importLocal,
-                testId: "library-import-local",
-              },
-              {
-                id: "media",
-                label: t("library.open.media"),
-                icon: FolderOpen,
-                onSelect: openMediaDir,
-                testId: "library-open-media",
-              },
-              {
-                id: "transcribe",
-                label: t("library.transcribe"),
-                icon: Mic,
-                onSelect: () => openTranscribe(),
-                disabled: !ids.length,
-                testId: "library-transcribe",
-              },
-              {
-                id: "archive",
-                label: t("library.archive"),
-                icon: Archive,
-                onSelect: () => archive(true),
-                disabled: !ids.length,
-                testId: "library-archive",
-              },
-              {
-                id: "unarchive",
-                label: t("library.unarchive"),
-                icon: ArchiveRestore,
-                onSelect: () => archive(false),
-                disabled: !ids.length,
-                testId: "library-unarchive",
-              },
-              {
-                id: "proxy",
-                label: tKey(proxyLabelKey),
-                icon: Wand2,
-                title: t(PROXY_TOOLTIP),
-                onSelect: () => proxyFor(selectedHasProxy ? "clear" : "ensure", selectedId),
-                disabled: !selectedId,
-                testId: "library-proxy",
-              },
-              {
-                id: "delete",
-                label: t("library.delete"),
-                icon: Trash2,
-                onSelect: remove,
-                disabled: !ids.length,
-                danger: true,
-                testId: "library-delete",
-              },
+              refreshAction,
+              ...(allUntranscribed ? [importAction] : [transcribeAction]),
+              mediaAction,
+              archiveAction,
+              proxyAction,
+              deleteAction,
             ]}
           />
         </PageToolbar>
@@ -595,7 +610,6 @@ export function LibraryPage(): ReactNode {
 
           <PageSection
             title={t("library.detail.title")}
-            hint={selectedId ? undefined : t("library.detail.empty")}
             testId="library-detail-section"
           >
             {!selectedId ? <div className="wb-page__empty-inline">{t("library.detail.pick")}</div> : null}
@@ -613,9 +627,6 @@ export function LibraryPage(): ReactNode {
                 }}
               />
             ) : null}
-            <div className="wb-detail__params">
-              <ParamsPanel />
-            </div>
           </PageSection>
         </div>
 

@@ -14,11 +14,15 @@ export function PublishStatusBar({
   statusText,
   tone,
   dirty,
+  actions,
   children,
 }: {
   statusText: string;
   tone: "ok" | "warn" | "danger" | "muted";
   dirty: boolean;
+  /** 右侧动作区（可选）。 */
+  actions?: ReactNode;
+  /** Batch C · C4：概览字段与瞬时提示并进同一条状态条，不再各占一行。 */
   children?: ReactNode;
 }): ReactNode {
   return (
@@ -29,7 +33,8 @@ export function PublishStatusBar({
           {t("publish.draft.dirty")}
         </span>
       ) : null}
-      <span className="wb-publish-statusbar__actions">{children}</span>
+      {children}
+      {actions ? <span className="wb-publish-statusbar__actions">{actions}</span> : null}
     </div>
   );
 }
@@ -48,9 +53,6 @@ export function PublishOverview({
   const versionText = summaryVersion > 0 ? "v" + summaryVersion : "—";
   return (
     <dl className="wb-publish-overview" data-testid="publish-overview">
-      <div className="wb-publish-overview__row">
-        <dt className="wb-publish-overview__label">{t("publish.draft.overview")}</dt>
-      </div>
       <div className="wb-publish-overview__row">
         <dt className="wb-publish-overview__label">{t("publish.draft.video")}</dt>
         <dd className="wb-publish-overview__value">{videoText}</dd>

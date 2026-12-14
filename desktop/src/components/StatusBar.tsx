@@ -21,13 +21,14 @@ import { Cpu, HardDrive, MonitorCog } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import type { HardwareSummary, StageKey } from "../../shared/ipc-contract";
-import { t, useLocale } from "../i18n";
+import { t, useLocale, type I18nKey } from "../i18n";
 import { resolveUnknownError } from "../i18n/error-message";
 import { localizeJobStage, type JsonPrimitive } from "../i18n/semantics";
 import { Icon } from "../components/ui/Icon";
 import { Dialog } from "../components/ui/Dialog";
 import { callRpc, callRawRpc, hasDesktopBridge } from "../system/rpc";
-import { PANEL_IDS, PANEL_MODE_KEYS, type PanelId, type PanelMode } from "../panels/types";
+import { PANEL_IDS, PANEL_TITLE_KEYS, type PanelId, type PanelMode } from "../panels/types";
+import type { PanelActivity } from "../panels/use-panel-activity";
 import { STAGES } from "../workspace/stages";
 import "../styles/m5.css";
 
@@ -36,7 +37,19 @@ export interface StatusBarProps {
   stage: StageKey;
   /** 三大全局面板的三态（M3 既有指示，保持可用）。 */
   modes: Record<PanelId, PanelMode>;
+  /** 面板活动计数（Batch C · C1）：与右侧图标轨共用同一份读数。 */
+  activity: PanelActivity;
+  /** 当前展开的抽屉；点击底栏对应项等同于点图标轨。 */
+  openPanel: PanelId | null;
+  onTogglePanel: (panel: PanelId) => void;
 }
+
+/** 底栏里用的面板短名：原来这里并排 3 个一模一样的裸「区内停靠」，分不清是谁。 */
+const PANEL_SHORT_KEYS: Record<PanelId, I18nKey> = {
+  jobs: "statusbar.panels.jobs",
+  history: "statusbar.panels.history",
+  exportQueue: "statusbar.panels.exportQueue",
+};
 
 /** \`job.list\` / \`job.updated\` 投影后的最小任务形状。 */
 interface JobEntry {
@@ -154,7 +167,7 @@ export function formatBytes(value: number | null | undefined): string {
   return amount.toFixed(digits) + " " + units[unit];
 }
 
-export function StatusBar({ stage, modes }: StatusBarProps): ReactNode {
+export function StatusBar({ stage, modes, activity, openPanel, onTogglePanel }: StatusBarProps): ReactNode {
   const [jobs, setJobs] = useState<JobEntry[]>([]);
   const [hardware, setHardware] = useState<HardwareSummary | null>(null);
   const [hardwareError, setHardwareError] = useState<string | null>(null);
@@ -406,11 +419,36 @@ export function StatusBar({ stage, modes }: StatusBarProps): ReactNode {
 
       <span className="wb-status__panels" data-testid="status-panels">
         <Icon icon={MonitorCog} size={11} />
-        {PANEL_IDS.map((id) => (
-          <span key={id} data-panel-mode={id} className="wb-status__panel-mode">
-            {t(PANEL_MODE_KEYS[modes[id]])}
-          </span>
-        ))}
+        {PANEL_IDS.map((id) => {
+          const count = id === "jobs"
+            ? activity.jobsRunning
+            : id === "history"
+              ? activity.historyCount
+              : activity.exportActive;
+          const failed = id === "jobs" ? activity.jobsFailed : 0;
+          const open = openPanel === id && modes[id] === "docked";
+          return (
+            <button
+              key={id}
+              type="button"
+              className="wb-status__panel"
+              data-panel-mode={id}
+              data-testid={"status-panel-" + id}
+              data-active={open ? "true" : "false"}
+              data-tone={failed > 0 ? "danger" : count > 0 ? "active" : "idle"}
+              title={t("statusbar.panels.open", { title: t(PANEL_TITLE_KEYS[id]) })}
+              onClick={() => onTogglePanel(id)}
+            >
+              <span className="wb-status__panel-name">{t(PANEL_SHORT_KEYS[id])}</span>
+              <span className="wb-status__panel-count tnum">{count}</span>
+              {failed > 0 ? (
+                <span className="wb-status__panel-failed tnum" data-tone="danger">
+                  {t("statusbar.panels.failed")} {failed}
+                </span>
+              ) : null}
+            </button>
+          );
+        })}
       </span>
 
       <span className="wb-status__cpu" aria-hidden="true">

@@ -336,6 +336,8 @@
   min-height: 0;
   gap: var(--gap-1);
   padding: 0 var(--gap-1) var(--gap-1);
+  /* 抽屉改成覆盖浮层后，需要一个定位上下文。 */
+  position: relative;
 }
 
 .wb-workspace__dock {
@@ -486,37 +488,139 @@
   color: var(--dim);
 }
 
-/* -------------------------------------------------------- 区内停靠面板列 */
-.wb-panel-dock {
+/* ------------------------------------ Batch C · C1 右侧 40px 边缘图标轨 + 抽屉
+ * 决策 #2：三大全局面板默认不再常驻摊开占走约 25% 主画布宽度，收成一条 40px 窄轨；
+ * 角标只提示状态，绝不自动弹开挤动主画布，点图标才展开抽屉。 */
+.wb-panel-host {
   display: flex;
-  flex-direction: column;
+  align-items: stretch;
   gap: var(--gap-1);
-  flex: 0 0 340px;
+  flex: 0 0 auto;
   min-width: 0;
   min-height: 0;
-  overflow: auto;
 }
 
-.wb-panel-dock__slot {
+.wb-panel-rail {
   display: flex;
   flex-direction: column;
-  flex: 0 0 auto;
-  min-height: 0;
-  max-height: 46%;
+  align-items: center;
+  gap: var(--gap-1);
+  flex: 0 0 40px;
+  width: 40px;
+  padding: var(--gap-1) 0;
   border: 1px solid var(--line);
   border-radius: var(--radius-sm);
+  background-color: var(--panel);
+  min-height: 0;
   overflow: hidden;
 }
 
-.wb-panel-dock__recall {
-  display: flex;
+.wb-panel-rail__item {
+  position: relative;
+  display: inline-flex;
   align-items: center;
-  gap: var(--gap-2);
-  padding: var(--gap-2);
-  border: 1px dashed var(--line);
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  flex: 0 0 auto;
   border-radius: var(--radius-sm);
-  color: var(--dim);
+  color: var(--muted);
+  cursor: var(--cursor-pointer);
+}
+
+.wb-panel-rail__item:hover {
+  background-color: var(--hover-wash);
+  color: var(--text);
+}
+
+.wb-panel-rail__item[aria-pressed="true"] {
+  background-color: var(--panel-3);
+  color: var(--text);
+}
+
+/* 失败红点：决策 #2 指定 var(--ember)。 */
+.wb-panel-rail__dot {
+  position: absolute;
+  top: 4px;
+  inset-inline-end: 4px;
+  width: 8px;
+  height: 8px;
+  border-radius: var(--radius-pill);
+  background-color: var(--ember);
+}
+
+/* 运行中：进度环（纯 CSS 旋转，不新增动画库）。 */
+.wb-panel-rail__ring {
+  position: absolute;
+  top: 3px;
+  inset-inline-end: 3px;
+  width: 10px;
+  height: 10px;
+  border: 2px solid var(--line);
+  border-top-color: var(--accent);
+  border-radius: var(--radius-pill);
+  animation: wb-rail-spin 900ms linear infinite;
+}
+
+@keyframes wb-rail-spin {
+  to { transform: rotate(360deg); }
+}
+
+.wb-panel-rail__count {
+  position: absolute;
+  top: 1px;
+  inset-inline-end: 1px;
+  min-width: 14px;
+  height: 14px;
+  padding-inline: 3px;
+  border-radius: var(--radius-pill);
+  background-color: var(--accent);
+  color: var(--on-accent);
   font-size: var(--text-xs);
+  line-height: 14px;
+  text-align: center;
+}
+
+.wb-panel-drawer {
+  display: flex;
+  flex-direction: column;
+  /* Batch C · C1 返修：抽屉从推挤改成覆盖——展开 / 收起永不重排主画布。
+   * 紧贴 40px 图标轨左侧滑出，实色 var(--panel)，不用 backdrop-filter。 */
+  position: absolute;
+  inset-block: var(--gap-2);
+  inset-inline-end: 48px;
+  z-index: 30;
+  width: 340px;
+  max-width: calc(100% - 56px);
+  min-width: 0;
+  min-height: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background-color: var(--panel);
+  box-shadow: var(--shadow-pop);
+  overflow: hidden;
+}
+
+/* 顶栏「返回业务页」逃生按钮（决策 #12）：只在自定义分屏布局态出现。 */
+.wb-topbar__return {
+  height: 26px;
+  gap: var(--gap-1);
+  padding-inline: var(--gap-2);
+  border-radius: var(--radius-sm);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+}
+
+/* 布局菜单里的「自由分屏布局」开关项。 */
+.wb-layout-view-toggle {
+  justify-content: space-between;
+  border-bottom: 1px solid var(--line);
+  border-radius: var(--radius-sm) var(--radius-sm) 0 0;
+}
+
+.wb-layout-view-toggle[aria-checked="true"] {
+  color: var(--text);
+  background-color: var(--active-wash);
 }
 
 .wb-panel-dock__recall-btn {
@@ -674,9 +778,9 @@
 
 /*
  * 停靠态面板只有 340px 宽，9 个分类一行放不下（原来靠横向滚动，末位被裁成「系」）。
- * 换行比藏一条看不见的滚动条更容易被发现，也不会改变浮动态的外框（那边不套 .wb-panel-dock）。
- */
-.wb-panel-dock .wb-tabs {
+ * 换行比藏一条看不见的滚动条更容易被发现，也不会改变浮动态的外框（那边不套 .wb-panel-drawer）。
+*/
+.wb-panel-drawer .wb-tabs {
   flex-wrap: wrap;
   height: auto;
   min-height: 28px;

@@ -3,7 +3,7 @@
  * 候选生成、时间微调、单段导出与 NLE 交付都走真实 clip.* / nle.info RPC。
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { Film, RefreshCw, Wand2 } from "lucide-react";
+import { Film, PanelRightClose, PanelRightOpen, RefreshCw, Wand2 } from "lucide-react";
 
 import { DropZone, type DropHandled } from "../components/DropZone";
 import { Icon } from "../components/ui/Icon";
@@ -18,7 +18,7 @@ import { NleDeliveryPanel } from "../panels/NleDeliveryPanel";
 import "../styles/nle-multi-select.css";
 import { VideoPlayer, type VideoSeekRequest } from "../components/VideoPlayer";
 import { TimelinePanel } from "../panels/TimelinePanel";
-import { asRecord, asRows, ErrorLine, formatTime, PageFrame, PageSection, PageToolbar, pickNumber, pickString, useAsyncData, type Obj } from "./business-shared";
+import { asRecord, asRows, ErrorLine, formatTime, PageFrame, PageSection, pickNumber, pickString, useAsyncData, type Obj } from "./business-shared";
 import {
   applyIfLatestDrop,
   beginDropRequest,
@@ -167,14 +167,6 @@ export function ClipPage(): ReactNode {
   const candidates = payload.candidates;
   const selected = candidates.find((candidate) => candidate.id === selectedId) ?? candidates[0] ?? null;
 
-  /** 候选列表刷新后，已消失的 id 不留在勾选清单里。 */
-  useEffect(() => {
-    setCheckedIds((prev) => {
-      const next = prev.filter((id) => candidates.some((candidate) => candidate.id === id));
-      return next.length === prev.length ? prev : next;
-    });
-  }, [candidates]);
-
   useEffect(() => {
     if (!selected) return;
     setSelectedId(selected.id);
@@ -222,6 +214,12 @@ export function ClipPage(): ReactNode {
   const [fadeMs, setFadeMs] = useState<number>(200);
   const [currentMs, setCurrentMs] = useState<number>(0);
   const [deleteOpen, setDeleteOpen] = useState<boolean>(false);
+  /* Batch C · C3：右侧可收起 Inspector（编辑 / 导出·NLE / 成片套件）。 */
+  /* 窄窗（< 1220）默认收起检查器：它在窄窗是覆盖浮层，默认开着会挡住主区。 */
+  const [inspectorOpen, setInspectorOpen] = useState<boolean>(
+    () => (typeof window === "undefined" ? true : window.innerWidth >= 1220),
+  );
+  const [inspectorTab, setInspectorTab] = useState<"edit" | "export" | "kit">("edit");
   const [deleting, setDeleting] = useState<boolean>(false);
   /** 结果 Toast（合并 / 删除的落点回报）；ClipPage 自己带一个 Provider，不依赖外层。 */
   const [toast, setToast] = useState<{ open: boolean; title: string; description: string; tone: "info" | "success" | "danger" }>({
@@ -925,34 +923,36 @@ export function ClipPage(): ReactNode {
   return (
     <ToastProvider>
     <DropZone stage="clip" onFiles={onClipDrop} testId="clip-dropzone">
-    <PageFrame testId="clip-page" className="wb-page--clip">
-      <PageToolbar>
+    <PageFrame testId="clip-page" className="wb-page--clip wb-page--fixed">
+      {/* Batch C · C3：顶栏压回单层主操作条；编辑 / 导出参数 / 成片套件全部收进右侧 Inspector。 */}
+      <div className="wb-page__toolbar wb-page__toolbar--dense" role="toolbar" aria-label={t("clip.toolbar.label")} data-testid="clip-toolbar">
         <span className="wb-page__meta" data-testid="clip-meta">{t("clip.meta", { count: candidates.length, duration: formatTime(durationMs) })}</span>
         <span className="wb-page__spacer" />
-        <div className="wb-toolbar" role="toolbar" aria-label={t("clip.toolbar.label")}>
-          <AnalyzePopover disabled={analyzing} defaultGranularity={defaultGranularity} onSubmit={startAnalyze} />
-          <TopicCompileDialog chapters={chapterOptions} onSubmit={startTopicCompile} />
-          <div className="wb-toolbar__group">
-            <button type="button" className="wb-button wb-button--secondary" data-testid="clip-create" onClick={create}>
-              <Icon icon={Film} size={15} />
-              <span>{t("clip.create")}</span>
-            </button>
-            <button type="button" className="wb-button wb-button--secondary" data-testid="clip-save" disabled={!selected || locked} onClick={saveTimes}>
-              <Icon icon={Wand2} size={15} />
-              <span>{t("clip.update")}</span>
-            </button>
-            <button type="button" className="wb-button wb-button--secondary" data-testid="clip-export" disabled={!selected} onClick={exportClip}>
-              <Icon icon={Film} size={15} />
-              <span>{t("clip.export")}</span>
-            </button>
-            <button type="button" className="wb-button wb-button--secondary" data-testid="clip-refresh" onClick={state.reload}>
-              <Icon icon={RefreshCw} size={15} />
-              <span>{t("clip.refresh")}</span>
-            </button>
-          </div>
-          <span className="wb-toolbar__spacer" />
-        </div>
-      </PageToolbar>
+        <AnalyzePopover disabled={analyzing} defaultGranularity={defaultGranularity} onSubmit={startAnalyze} />
+        <TopicCompileDialog chapters={chapterOptions} onSubmit={startTopicCompile} />
+        <button type="button" className="wb-button wb-button--secondary" data-testid="clip-create" onClick={create}>
+          <Icon icon={Film} size={15} />
+          <span>{t("clip.create")}</span>
+        </button>
+        <button type="button" className="wb-button wb-button--secondary wb-button--icon" data-testid="clip-refresh" aria-label={t("clip.refresh")} title={t("clip.refresh")} onClick={state.reload}>
+          <Icon icon={RefreshCw} size={15} />
+        </button>
+        <button
+          type="button"
+          className="wb-button wb-button--secondary wb-button--icon"
+          aria-pressed={inspectorOpen}
+          aria-label={inspectorOpen ? t("clip.inspector.hide") : t("clip.inspector.show")}
+          title={inspectorOpen ? t("clip.inspector.hide") : t("clip.inspector.show")}
+          data-testid="clip-inspector-toggle"
+          onClick={() => setInspectorOpen((current) => !current)}
+        >
+          <Icon icon={inspectorOpen ? PanelRightClose : PanelRightOpen} size={15} />
+        </button>
+        <button type="button" className="wb-button wb-button--primary" data-testid="clip-export" disabled={!selected} onClick={exportClip}>
+          <Icon icon={Film} size={15} />
+          <span>{t("clip.export")}</span>
+        </button>
+      </div>
 
       {message ? <div className="wb-page__notice" data-testid="clip-message">{message}</div> : null}
       {error ? <ErrorLine message={error} /> : null}
@@ -963,8 +963,10 @@ export function ClipPage(): ReactNode {
         </div>
       ) : null}
 
-      <div className="wb-clip-top">
-        <PageSection title={t("workspace.panel.clip.player")} hint={t("clip.preview.hint")} testId="clip-preview-section">
+      <div className="wb-vb" data-testid="clip-workspace">
+        <div className="wb-vb__main">
+          <div className="wb-vb__upper">
+            <PageSection className="wb-vb__pane wb-vb__pane--preview" title={t("workspace.panel.clip.player")} testId="clip-preview-section">
           <VideoPlayer
             projectId={projectId}
             sourcePath={sourcePath}
@@ -980,9 +982,8 @@ export function ClipPage(): ReactNode {
             safeArea={safeAreaProp}
             testId="clip-video"
           />
-        </PageSection>
-        <div className="wb-clip-side">
-        <PageSection title={t("clip.list.title")} hint={t("clip.list.hint")} testId="clip-list-section">
+            </PageSection>
+            <PageSection className="wb-vb__pane" title={t("clip.list.title")} testId="clip-list-section">
           {state.loading ? <div className="wb-page__empty-inline">{t("page.loading")}</div> : null}
           <div className="wb-clip-select" data-testid="clip-multi-select-bar">
             <span className="wb-clip-select__count" data-testid="clip-multi-select-count">
@@ -1027,24 +1028,6 @@ export function ClipPage(): ReactNode {
                 {t("nle.order.selection")}
               </button>
             </div>
-            <button
-              type="button"
-              className="wb-button wb-button--ghost wb-clip-select__button"
-              data-testid="clip-batch-export"
-              disabled={checkedIds.length === 0}
-              onClick={batchExport}
-            >
-              {t("clip.batch.export", { count: checkedIds.length })}
-            </button>
-            <label className="wb-clip-select__label">
-              <input
-                type="checkbox"
-                data-testid="clip-batch-skip"
-                checked={skipExported}
-                onChange={(event) => setSkipExported(event.target.checked)}
-              />
-              {t("clip.batch.skipExported")}
-            </label>
           </div>
           <ChapterTreeList
             nodes={chapterTree}
@@ -1059,9 +1042,50 @@ export function ClipPage(): ReactNode {
             onRefine={startRefine}
             onMerge={mergeChapters}
           />
-        </PageSection>
+            </PageSection>
+          </div>
 
-        <PageSection title={t("clip.editor.title")} hint={selected ? selected.id : t("clip.editor.empty")} testId="clip-editor-section">
+          {/* 下区固定高度：多段切片时间轴定锚，不再被长列表顶飞。 */}
+          <div className="wb-vb__lower">
+            <div className="wb-vb__pane wb-vb__pane--timeline wb-timeline-dock" data-testid="clip-timeline-section">
+              <TimelinePanel
+                boundaries={boundaries}
+                ranges={ranges}
+                droppedRanges={droppedRanges}
+                activeRangeIndex={activeRangeIndex}
+                onSelectRange={selectRange}
+                onRangesChange={locked ? undefined : commitCandidateRanges}
+              />
+            </div>
+          </div>
+        </div>
+
+        {inspectorOpen ? (
+          <aside className="wb-inspector" data-testid="clip-inspector" aria-label={t("clip.inspector.title")}>
+            <div className="wb-inspector__tabs" role="tablist">
+              {(["edit", "export", "kit"] as const).map((tab) => (
+                <button
+                  key={tab}
+                  type="button"
+                  role="tab"
+                  aria-selected={inspectorTab === tab}
+                  className="wb-inspector__tab"
+                  data-testid={"clip-inspector-tab-" + tab}
+                  onClick={() => setInspectorTab(tab)}
+                >
+                  <span>
+                    {t(tab === "edit"
+                      ? "clip.inspector.tab.edit"
+                      : tab === "export"
+                        ? "clip.inspector.tab.export"
+                        : "clip.inspector.tab.kit")}
+                  </span>
+                </button>
+              ))}
+            </div>
+            <div className="wb-inspector__body">
+              {inspectorTab === "edit" ? (
+        <PageSection title={t("clip.editor.title")} hint={selected ? selected.id : undefined} testId="clip-editor-section">
           {!selected ? <div className="wb-page__empty-inline">{t("clip.editor.empty")}</div> : (
             <div className="wb-clip-editor">
               <label className="wb-field">
@@ -1105,19 +1129,11 @@ export function ClipPage(): ReactNode {
                 </label>
               </div>
               {locked ? <p className="wb-clip-hint" data-testid="clip-locked-hint">{t("clip.locked.hint")}</p> : null}
-              <div className="wb-clip-options">
-                <label className="wb-field wb-field--inline"><span className="wb-field__label">{t("clip.field.mode")}</span><Select value={mode} onValueChange={setMode} options={EXPORT_MODES.map((item) => ({ value: item.value, label: t(item.labelKey), disabled: preciseLocked && item.value === "fast" }))} ariaLabel={t("clip.field.mode")} triggerTestId="clip-mode" /></label>
-                {preciseLocked ? <p className="wb-clip-hint" data-testid="clip-mode-multi-hint">{t("clip.export.multiRangeLocked")}</p> : null}
-                <label className="wb-field wb-field--inline"><span className="wb-field__label">{t("clip.field.aspect")}</span><Select value={aspect} onValueChange={setAspect} options={ASPECTS.map((item) => ({ value: item.value, label: t(item.labelKey) }))} ariaLabel={t("clip.field.aspect")} triggerTestId="clip-aspect" /></label>
-                <label className="wb-field wb-field--inline"><span className="wb-field__label">{t("clip.field.subtitle")}</span><Select value={subtitleMode} onValueChange={setSubtitleMode} options={SUBTITLE_MODES.map((item) => ({ value: item.value, label: t(item.labelKey) }))} ariaLabel={t("clip.field.subtitle")} triggerTestId="clip-subtitle" /></label>
-                {subtitleMode === "hard" ? (
-                  <label className="wb-field wb-field--inline">
-                    <span className="wb-field__label">{t("clip.style.label")}</span>
-                    <Select value={styleId} onValueChange={setStyleId} options={styleOptions} ariaLabel={t("clip.style.label")} triggerTestId="clip-style" />
-                  </label>
-                ) : null}
-              </div>
               <div className="wb-clip-actions">
+                <button type="button" className="wb-button wb-button--primary" data-testid="clip-save" disabled={!selected || locked} onClick={saveTimes}>
+                  <Icon icon={Wand2} size={15} />
+                  <span>{t("clip.update")}</span>
+                </button>
                 <button type="button" className="wb-button wb-button--secondary" data-testid="clip-lock" onClick={toggleLock}>
                   {locked ? t("clip.unlock") : t("clip.lock")}
                 </button>
@@ -1128,77 +1144,107 @@ export function ClipPage(): ReactNode {
             </div>
           )}
         </PageSection>
-        </div>
+              ) : null}
+              {inspectorTab === "export" ? (
+                <div className="wb-inspector__panel" data-testid="clip-export-section">
+                  <div className="wb-clip-options">
+                    <label className="wb-field wb-field--inline"><span className="wb-field__label">{t("clip.field.mode")}</span><Select value={mode} onValueChange={setMode} options={EXPORT_MODES.map((item) => ({ value: item.value, label: t(item.labelKey), disabled: preciseLocked && item.value === "fast" }))} ariaLabel={t("clip.field.mode")} triggerTestId="clip-mode" /></label>
+                    {preciseLocked ? <p className="wb-clip-hint" data-testid="clip-mode-multi-hint">{t("clip.export.multiRangeLocked")}</p> : null}
+                    <label className="wb-field wb-field--inline"><span className="wb-field__label">{t("clip.field.aspect")}</span><Select value={aspect} onValueChange={setAspect} options={ASPECTS.map((item) => ({ value: item.value, label: t(item.labelKey) }))} ariaLabel={t("clip.field.aspect")} triggerTestId="clip-aspect" /></label>
+                    <label className="wb-field wb-field--inline"><span className="wb-field__label">{t("clip.field.subtitle")}</span><Select value={subtitleMode} onValueChange={setSubtitleMode} options={SUBTITLE_MODES.map((item) => ({ value: item.value, label: t(item.labelKey) }))} ariaLabel={t("clip.field.subtitle")} triggerTestId="clip-subtitle" /></label>
+                    {subtitleMode === "hard" ? (
+                      <label className="wb-field wb-field--inline">
+                        <span className="wb-field__label">{t("clip.style.label")}</span>
+                        <Select value={styleId} onValueChange={setStyleId} options={styleOptions} ariaLabel={t("clip.style.label")} triggerTestId="clip-style" />
+                      </label>
+                    ) : null}
+                  </div>
+                  <div className="wb-inspector__panel-head">
+                    <span className="wb-clip-select__count" data-testid="clip-export-selected-count">
+                      {t("clip.multi.count", { count: checkedIds.length })}
+                    </span>
+                    <label className="wb-clip-select__label">
+                      <input
+                        type="checkbox"
+                        data-testid="clip-batch-skip"
+                        checked={skipExported}
+                        onChange={(event) => setSkipExported(event.target.checked)}
+                      />
+                      {t("clip.batch.skipExported")}
+                    </label>
+                  </div>
+                  <button
+                    type="button"
+                    className="wb-button wb-button--secondary"
+                    data-testid="clip-batch-export"
+                    disabled={checkedIds.length === 0}
+                    onClick={batchExport}
+                  >
+                    {t("clip.batch.export", { count: checkedIds.length })}
+                  </button>
+                  <ClipExportQueue rows={exportRows} loading={exportsLoading} onChanged={reloadExports} />
+                  <div data-testid="clip-nle-section">
+                    <NleDeliveryPanel projectId={projectId} candidateId={selected?.id ?? ""} candidateIds={deliverCandidateIds} orderMode={orderMode} />
+                  </div>
+                </div>
+              ) : null}
+              {inspectorTab === "kit" ? (
+                <div className="wb-inspector__panel" data-testid="clip-kit-section">
+                  {aspect === "9x16" ? (
+                    <ClipVerticalSection
+                      projectId={projectId}
+                      verticalMode={verticalMode}
+                      onVerticalModeChange={setVerticalMode}
+                      cropX={cropX}
+                      onCropXChange={setCropX}
+                      safeAreaOn={safeAreaOn}
+                      onSafeAreaChange={setSafeAreaOn}
+                      currentMs={currentMs}
+                      focusState={focusState}
+                      analyzing={focusAnalyzing}
+                      onJobSubmitted={(jobId) => watchJob(jobId, "clip.focus")}
+                      onFocusChanged={() => { void reloadFocus(); }}
+                      onMessage={setMessage}
+                      onError={setError}
+                    />
+                  ) : null}
+                  <ClipBgmControls
+                    bgm={bgm}
+                    onBgmChange={setBgm}
+                    volume={bgmVolume}
+                    onVolumeChange={setBgmVolume}
+                    duck={bgmDuck}
+                    onDuckChange={setBgmDuck}
+                    fadeMs={fadeMs}
+                    onFadeChange={setFadeMs}
+                    onError={setError}
+                  />
+                  {selected ? (
+                    <div className="wb-clip-advanced">
+                      <ClipCoverSection
+                        candidateId={selected.id}
+                        coverPath={selected.copy.coverPath}
+                        mediaReady={mediaReady}
+                        onChanged={reloadCandidates}
+                        onMessage={setMessage}
+                        onError={setError}
+                      />
+                      <ClipCopySection
+                        candidateId={selected.id}
+                        copy={selected.copy}
+                        onJobSubmitted={(jobId) => watchJob(jobId, "clip.copy")}
+                        onChanged={reloadCandidates}
+                        onMessage={setMessage}
+                        onError={setError}
+                      />
+                    </div>
+                  ) : null}
+                </div>
+              ) : null}
+            </div>
+          </aside>
+        ) : null}
       </div>
-
-      <PageSection className="wb-clip-timeline" title={t("clip.timeline.title")} hint={t("clip.timeline.hint")} testId="clip-timeline-section">
-        <TimelinePanel
-          boundaries={boundaries}
-          ranges={ranges}
-          droppedRanges={droppedRanges}
-          activeRangeIndex={activeRangeIndex}
-          onSelectRange={selectRange}
-          onRangesChange={locked ? undefined : commitCandidateRanges}
-        />
-      </PageSection>
-
-      <PageSection title={t("clip.nle.title")} hint={t("clip.nle.hint")} testId="clip-nle-section">
-        <NleDeliveryPanel projectId={projectId} candidateId={selected?.id ?? ""} candidateIds={deliverCandidateIds} orderMode={orderMode} />
-      </PageSection>
-
-      {aspect === "9x16" ? (
-        <ClipVerticalSection
-          projectId={projectId}
-          verticalMode={verticalMode}
-          onVerticalModeChange={setVerticalMode}
-          cropX={cropX}
-          onCropXChange={setCropX}
-          safeAreaOn={safeAreaOn}
-          onSafeAreaChange={setSafeAreaOn}
-          currentMs={currentMs}
-          focusState={focusState}
-          analyzing={focusAnalyzing}
-          onJobSubmitted={(jobId) => watchJob(jobId, "clip.focus")}
-          onFocusChanged={() => { void reloadFocus(); }}
-          onMessage={setMessage}
-          onError={setError}
-        />
-      ) : null}
-
-      <ClipBgmControls
-        bgm={bgm}
-        onBgmChange={setBgm}
-        volume={bgmVolume}
-        onVolumeChange={setBgmVolume}
-        duck={bgmDuck}
-        onDuckChange={setBgmDuck}
-        fadeMs={fadeMs}
-        onFadeChange={setFadeMs}
-        onError={setError}
-      />
-
-      {selected ? (
-        <div className="wb-clip-advanced">
-          <ClipCoverSection
-            candidateId={selected.id}
-            coverPath={selected.copy.coverPath}
-            mediaReady={mediaReady}
-            onChanged={reloadCandidates}
-            onMessage={setMessage}
-            onError={setError}
-          />
-          <ClipCopySection
-            candidateId={selected.id}
-            copy={selected.copy}
-            onJobSubmitted={(jobId) => watchJob(jobId, "clip.copy")}
-            onChanged={reloadCandidates}
-            onMessage={setMessage}
-            onError={setError}
-          />
-        </div>
-      ) : null}
-
-      <ClipExportQueue rows={exportRows} loading={exportsLoading} onChanged={reloadExports} />
 
       <DeleteClipDialog
         open={deleteOpen}

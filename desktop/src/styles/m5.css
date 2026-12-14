@@ -362,6 +362,51 @@ button.wb-timeline__snap[data-state="on"] {
   white-space: nowrap;
 }
 
+/* Batch C · C1：底栏右下角原本并排 3 个一模一样的裸「区内停靠」，分不清是谁。
+ * 现在每项带面板短名 + 真实计数（失败另起红态），点击直接唤起右侧抽屉。 */
+.wb-status__panel {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--gap-1);
+  height: 20px;
+  padding-inline: var(--gap-1);
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  color: var(--dim);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+  cursor: var(--cursor-pointer);
+}
+
+.wb-status__panel:hover {
+  background-color: var(--hover-wash);
+  color: var(--text-2);
+}
+
+.wb-status__panel[data-active="true"] {
+  border-color: var(--line);
+  background-color: var(--panel-3);
+  color: var(--text);
+}
+
+.wb-status__panel-name {
+  white-space: nowrap;
+}
+
+.wb-status__panel-count {
+  min-width: 12px;
+  text-align: end;
+}
+
+.wb-status__panel[data-tone="active"] .wb-status__panel-count {
+  color: var(--text-2);
+}
+
+.wb-status__panel-failed {
+  color: var(--ember);
+  white-space: nowrap;
+}
+
 .wb-status__cpu {
   display: inline-flex;
   align-items: center;

@@ -9,7 +9,7 @@
  * 覆盖（PostM6-B3-ds-kickoff.md §2 B3-3）：
  *   A 字幕台真实出画：readyState / videoWidth / duration 来自真实 6 秒 MP4；
  *     点击第二条字幕 seek≈2s；叠字正文命中第二条字幕；该行 data-active="true"；
- *     42/58 双栏在 1920 视口成立。
+ *     预览/逐行表两栏在 1920 视口成立（预览栏 flex 0 0 34%，夹在 240–400px）。
  *   B 切片台真实出画：video ready；波形 audio.peaks 有 peaks 且 DOM 无「波形生成失败」；
  *     点击第 2 个候选 seek≈3s；试看按钮让播放头前进且不越过片段终点。
  *   C 外部本地视频：media_root 外项目视频经 wb-media 200（Range 206）加载；
@@ -339,14 +339,17 @@ function measureSubtitle(page) {
       return { left: round(box.left), right: round(box.right), top: round(box.top), bottom: round(box.bottom), width: round(box.width), height: round(box.height), scrollWidth: element.scrollWidth, clientWidth: element.clientWidth, clientHeight: element.clientHeight, scrollHeight: element.scrollHeight };
     };
     const pageRoot = document.querySelector('[data-testid="subtitle-page"]');
-    const workspace = document.querySelector(".wb-subtitle-workspace");
+    const workspace = document.querySelector('[data-testid="subtitle-workspace"]');
     const video = document.querySelector('[data-testid="subtitle-video"] [data-testid="wb-video-el"]');
     const overlay = document.querySelector('[data-testid="subtitle-video"] [data-testid="wb-video-subtitle-overlay"]');
     const table = document.querySelector('[data-testid="subtitle-table"]');
     const waveformCanvas = document.querySelector('[data-testid="timeline-canvas"]');
     const waveformTrack = document.querySelector('[data-testid="timeline-track"]');
     const rows = [...document.querySelectorAll(".wb-subtitle-row")];
-    const columns = workspace ? getComputedStyle(workspace).gridTemplateColumns.split(" ").filter(Boolean).map((value) => Number.parseFloat(value)).filter((value) => Number.isFinite(value)) : [];
+    // C3 flex 混合骨架：不再有 grid-template-columns，改量上区两块 pane 的实际宽度。
+    const columns = workspace
+      ? [...workspace.querySelectorAll(".wb-vb__upper > .wb-vb__pane")].map((pane) => Math.round(pane.getBoundingClientRect().width))
+      : [];
     return {
       viewport: { width: window.innerWidth, height: window.innerHeight },
       docScrollWidth: document.documentElement.scrollWidth,
@@ -379,7 +382,7 @@ function measureClip(page) {
       return { left: round(box.left), right: round(box.right), top: round(box.top), bottom: round(box.bottom), width: round(box.width), height: round(box.height), scrollWidth: element.scrollWidth, clientWidth: element.clientWidth, clientHeight: element.clientHeight, scrollHeight: element.scrollHeight };
     };
     const pageRoot = document.querySelector('[data-testid="clip-page"]');
-    const top = document.querySelector(".wb-clip-top");
+    const top = document.querySelector('[data-testid="clip-workspace"]');
     const video = document.querySelector('[data-testid="clip-video"] [data-testid="wb-video-el"]');
     const candidates = document.querySelector('[data-testid="clip-candidates"]');
     const track = document.querySelector('[data-testid="timeline-track"]');
@@ -505,8 +508,13 @@ async function main() {
       check("A", "字幕台视频 src 以 wb-media://local?path= 开头", String(subtitleVideo.srcAttr || "").startsWith("wb-media://local?path="), { srcAttr: String(subtitleVideo.srcAttr || "").slice(0, 120), resolvedSrc: String(subtitleVideo.src).slice(0, 120) });
 
       const initialLayout = await measureSubtitle(page);
-      const columnRatio = initialLayout.columns.length === 2 ? initialLayout.columns[0] / (initialLayout.columns[0] + initialLayout.columns[1]) : 0;
-      check("A", "字幕台 42/58 双栏比例成立", initialLayout.columns.length === 2 && Math.abs(columnRatio - 0.42) <= 0.03, { columns: initialLayout.columns, ratio: round2(columnRatio) });
+      const paneWidths = initialLayout.columns;
+      const previewWidth = paneWidths.length === 2 ? paneWidths[0] : 0;
+      const tableWidth = paneWidths.length === 2 ? paneWidths[1] : 0;
+      const columnRatio = previewWidth + tableWidth > 0 ? previewWidth / (previewWidth + tableWidth) : 0;
+      check("A", "字幕台预览/逐行表两栏成立，预览栏按 34% 夹在 240–400px 且窄于表格栏",
+        paneWidths.length === 2 && previewWidth >= 239 && previewWidth <= 401 && previewWidth < tableWidth,
+        { columns: paneWidths, ratio: round2(columnRatio) });
       check("A", "字幕台波形画布首屏完整可见（高度≥60px）", waveformOk(initialLayout, true), initialLayout.waveform);
 
       const rows = page.locator('[data-testid="subtitle-seek-row"]');

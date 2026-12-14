@@ -891,7 +891,7 @@ export function CapturePage(): ReactNode {
 
         {tab === "link" ? (
           <>
-            <PageSection title={t("capture.link.title")} hint={t("capture.link.hint")} testId="capture-link-section">
+            <PageSection title={t("capture.link.title")} testId="capture-link-section">
               <div className="wb-capture-link">
                 <label className="wb-capture-link__field">
                   <span className="wb-field__label">{t("capture.link.label")}</span>
@@ -914,7 +914,7 @@ export function CapturePage(): ReactNode {
               </div>
             </PageSection>
 
-            <PageSection title={t("capture.result.title")} hint={resolved ? t("capture.result.hint", { count: videos.length }) : undefined} testId="capture-result-section">
+            <PageSection title={t("capture.result.title")} testId="capture-result-section">
               {videos.some((item) => item.subtitlesAutoOnly) ? (
                 <div className="wb-page__notice" data-testid="capture-youtube-auto-hint">
                   <span>{t("capture.youtube.autoOnly")}</span>
@@ -973,7 +973,7 @@ export function CapturePage(): ReactNode {
           </>
         ) : (
           <>
-            <PageSection title={t("capture.local.title")} hint={t("capture.local.hint")} testId="capture-local-section">
+            <PageSection title={t("capture.local.title")} testId="capture-local-section">
               <div className="wb-capture-paths">
                 <ul className="wb-path-list" data-testid="capture-path-list">
                   {paths.map((path) => (
@@ -993,7 +993,7 @@ export function CapturePage(): ReactNode {
               </div>
             </PageSection>
 
-            <PageSection title={t("capture.probe.title")} hint={probe ? t("capture.probe.hint", { count: probeRows.length }) : undefined} testId="capture-probe-section">
+            <PageSection title={t("capture.probe.title")} info={t("capture.probe.hint")} testId="capture-probe-section">
               {probeRows.length === 0 ? <div className="wb-page__empty-inline">{t("capture.probe.empty")}</div> : (
                 <table className="wb-table">
                   <thead><tr><th>{t("capture.col.name")}</th><th>{t("capture.col.kind")}</th><th>{t("capture.col.size")}</th></tr></thead>

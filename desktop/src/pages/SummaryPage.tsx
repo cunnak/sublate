@@ -3,7 +3,7 @@
  * 项目总结走 summary.start/refine/get；轻量总结走 summary.light.probe/prepare。
  */
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { Play, RefreshCw, Sparkles } from "lucide-react";
+import { HelpCircle, Play, RefreshCw, Sparkles } from "lucide-react";
 
 import { DropZone, type DropHandled } from "../components/DropZone";
 import { Select } from "../components/ui/Select";
@@ -67,6 +67,24 @@ function cleanTrackLabel(label: string, lan: string): string {
     if (cut && !cut.toLowerCase().endsWith(code)) text = cut;
   }
   return text || label || lan;
+}
+
+/**
+ * 后端给的是裸 ISO UTC（`2026-04-12T08:15:00Z`）。展示前转成**本地**时间，
+ * 解析失败就原样回落 —— 绝不吐 "Invalid Date"，也不编一个时间出来。
+ */
+function formatLocalTime(raw: string): string {
+  if (!raw) return "";
+  const parsed = new Date(raw);
+  if (Number.isNaN(parsed.getTime())) return raw;
+  const pad = (part: number): string => String(part).padStart(2, "0");
+  return (
+    parsed.getFullYear() +
+    "-" + pad(parsed.getMonth() + 1) +
+    "-" + pad(parsed.getDate()) +
+    " " + pad(parsed.getHours()) +
+    ":" + pad(parsed.getMinutes())
+  );
 }
 
 function exportNoteText(raw: Obj): string {
@@ -377,6 +395,13 @@ function ProjectSummary({ activeJob, onJobStarted, onJobDone }: { activeJob: Job
   const hasDanmakuStatus = Boolean(summaryData.danmaku) && typeof summaryData.danmaku === "object";
   const danmakuAvailable = hasDanmakuStatus ? Boolean(danmakuStatus.available) || Boolean(danmakuStatus.can_fetch) : true;
   const danmakuNote = localizeDanmakuNote(danmakuStatus);
+  /**
+   * 本地素材且没有任何弹幕源（后端 `_danmaku_status` 回 source="none"，note 为
+   * 「本地视频无 B 站弹幕」）：整块「自动弹幕」收成一行说明，不占主表单空间 ——
+   * 此时开关没有任何可作用的对象。判定只读 `summary.get` 既有字段，不新增 RPC。
+   */
+  const danmakuSource = pickString(danmakuStatus, ["source"]);
+  const danmakuCollapsed = hasDanmakuStatus && danmakuSource === "none";
 
   const roleName = (key: string): string => {
     const found = (optionsState.data?.roles ?? []).find((item) => pickString(item, ["key"]) === key);
@@ -387,6 +412,10 @@ function ProjectSummary({ activeJob, onJobStarted, onJobDone }: { activeJob: Job
   const roleUnknown = (key: string): boolean =>
     key.length > 0 && !roleRetired(key) && !(optionsState.data?.roles ?? []).some((item) => pickString(item, ["key"]) === key);
   const roleMeta = roleMetaFor(optionsState.data ?? null, effectiveRole);
+  /** 角色说明收进下拉旁的一颗 `?`（原生 title），不再平铺成常驻灰字。 */
+  const roleInfo = [roleMeta.hint, roleMeta.tagline, roleMeta.note]
+    .filter((item) => item.length > 0)
+    .join(t("common.listSep"));
 
   const run = async (task: () => Promise<string>): Promise<void> => {
     setError("");
@@ -506,6 +535,11 @@ function ProjectSummary({ activeJob, onJobStarted, onJobDone }: { activeJob: Job
             ariaLabel={t("summary.role")}
             triggerTestId="summary-role"
           />
+          {roleInfo ? (
+            <span className="wb-page__section-info" role="img" aria-label={roleInfo} title={roleInfo} data-testid="summary-role-info">
+              <HelpCircle size={13} />
+            </span>
+          ) : null}
           <Select
             value={modelChoice}
             onValueChange={setModel}
@@ -547,15 +581,11 @@ function ProjectSummary({ activeJob, onJobStarted, onJobDone }: { activeJob: Job
           {error ? <ErrorLine message={error} /> : null}
           {optionsState.error ? <ErrorLine message={optionsState.error} /> : null}
           {!optionsState.loading && optionsState.data && !optionsState.data.configured ? <div className="wb-page__notice">{t("summary.noModel")}</div> : null}
-          {roleMeta.hint ? <div className="wb-page__notice" data-testid="summary-role-hint">{roleMeta.hint}</div> : null}
-          {roleMeta.tagline || roleMeta.note ? (
-            <div className="wb-page__notice" data-testid="summary-role-meta">
-              {roleMeta.tagline}
-              {roleMeta.tagline && roleMeta.note ? t("common.listSep") : null}
-              {roleMeta.note}
+          {danmakuCollapsed ? (
+            <div className="wb-page__empty-inline" data-testid="summary-danmaku-none">
+              <span className="wb-danmaku-bar__note" data-testid="summary-danmaku-note">{danmakuNote}</span>
             </div>
-          ) : null}
-
+          ) : (
           <PageSection title={t("summary.danmaku.title")} testId="summary-danmaku-section">
             <div className="wb-danmaku-bar" data-testid="summary-danmaku-status" data-enabled={danmakuEnabled ? "true" : "false"} data-available={danmakuAvailable ? "true" : "false"}>
               <span className="wb-danmaku-bar__dot" aria-hidden="true" />
@@ -574,6 +604,7 @@ function ProjectSummary({ activeJob, onJobStarted, onJobDone }: { activeJob: Job
               </label>
             </div>
           </PageSection>
+          )}
 
           <div className="wb-summary-grid">
             <PageSection
@@ -693,7 +724,7 @@ function ProjectSummary({ activeJob, onJobStarted, onJobDone }: { activeJob: Job
                           {isCurrent ? <span className="wb-version-list__badge">{t("summary.versions.current")}</span> : null}
                           {oneLine ? <span className="wb-version-list__sub">{oneLine}</span> : null}
                           {rowModel ? <span className="wb-version-list__sub">{rowModel}</span> : null}
-                          {rowCreated ? <span className="wb-version-list__sub">{rowCreated}</span> : null}
+                          {rowCreated ? <span className="wb-version-list__sub tnum">{formatLocalTime(rowCreated)}</span> : null}
                           {rowRestored !== null && rowRestored > 0 ? <span className="wb-version-list__sub">{t("summary.history.restoredFrom", { version: rowRestored })}</span> : null}
                           {rowNote ? <span className="wb-version-list__sub">{rowNote}</span> : null}
                           {retired ? <span className="wb-version-list__sub">{t("summary.retired.hint")}</span> : null}
@@ -720,7 +751,7 @@ function ProjectSummary({ activeJob, onJobStarted, onJobDone }: { activeJob: Job
             </div>
           </div>
 
-          <PageSection title={t("summary.refine.title")} hint={t("summary.refine.hint")} testId="summary-refine-section">
+          <PageSection title={t("summary.refine.title")} testId="summary-refine-section">
             <div className="wb-summary-refine">
               <input className="wb-input" value={refine} placeholder={t("summary.refine.placeholder")} onChange={(event) => setRefine(event.target.value)} data-testid="summary-refine-input" />
               <button type="button" className="wb-button wb-button--secondary" onClick={refineNow} disabled={jobRunning || refine.trim().length < 4} data-testid="summary-refine-button">{t("summary.refine.button")}</button>
@@ -1186,6 +1217,10 @@ function LightSummary({ pendingDrop, onConsumePendingDrop, onJobStarted }: {
   const modelChoice = model || FOLLOW_MODEL;
   const effectiveModel = model === FOLLOW_MODEL ? "" : model || optionsState.data?.defaultModel || "";
   const lightRoleMeta = roleMetaFor(optionsState.data ?? null, effectiveRole);
+  /** 轻量总结侧同样把角色说明收进下拉旁的 `?`。 */
+  const lightRoleInfo = [lightRoleMeta.hint, lightRoleMeta.tagline, lightRoleMeta.note]
+    .filter((item) => item.length > 0)
+    .join(t("common.listSep"));
   const canStart = !busy && (Boolean(prepared) || Boolean(url.trim()));
 
   const preparePayload = async (path?: string): Promise<Obj> => {
@@ -1277,7 +1312,7 @@ function LightSummary({ pendingDrop, onConsumePendingDrop, onJobStarted }: {
         <SummaryPublishPanel projectId={publishProjectId} emptyMessage={t("summary.light.publish.empty")} />
       ) : (
         <>
-          <PageSection title={t("summary.light.title")} hint={t("summary.light.hint")} testId="summary-light-section">
+          <PageSection title={t("summary.light.title")} info={t("summary.light.hint")} testId="summary-light-section">
             <div className="wb-light-row">
               <label className="wb-light-row__field">
                 <span className="wb-field__label">{t("summary.light.label")}</span>
@@ -1309,6 +1344,11 @@ function LightSummary({ pendingDrop, onConsumePendingDrop, onJobStarted }: {
                   ariaLabel={t("summary.light.role")}
                   triggerTestId="summary-light-role"
                 />
+                {lightRoleInfo ? (
+                  <span className="wb-page__section-info" role="img" aria-label={lightRoleInfo} title={lightRoleInfo} data-testid="summary-light-role-info">
+                    <HelpCircle size={13} />
+                  </span>
+                ) : null}
               </label>
               <label className="wb-light-param">
                 <span className="wb-field__label">{t("summary.light.model")}</span>
@@ -1351,14 +1391,6 @@ function LightSummary({ pendingDrop, onConsumePendingDrop, onJobStarted }: {
 
           {message ? <div className="wb-page__notice" data-testid="summary-light-message">{message}</div> : null}
           {error ? <ErrorLine message={error} /> : null}
-          {lightRoleMeta.hint ? <div className="wb-page__notice" data-testid="summary-light-role-hint">{lightRoleMeta.hint}</div> : null}
-          {lightRoleMeta.tagline || lightRoleMeta.note ? (
-            <div className="wb-page__notice" data-testid="summary-light-role-meta">
-              {lightRoleMeta.tagline}
-              {lightRoleMeta.tagline && lightRoleMeta.note ? t("common.listSep") : null}
-              {lightRoleMeta.note}
-            </div>
-          ) : null}
 
           {probe ? (
             <PageSection title={t("summary.light.probe.title")} hint={pickString(probe, ["title"])} testId="summary-light-probe">

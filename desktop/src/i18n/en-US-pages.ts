@@ -578,6 +578,8 @@ export const enUSPages = {
   "publish.status.failed": "Publish failed",
   "publish.status.draft": "Draft",
   "publish.checklist.empty": "No gate items yet; save a draft first.",
+  "publish.gates.passed": "{count} passed",
+  "publish.gates.allPassed": "All {count} items passed",
   "publish.confirm": "I have checked the title, body and video info; confirm publish.",
   "publish.drafts.title": "Drafts",
   "publish.drafts.hint": "{count} drafts",
@@ -1922,4 +1924,48 @@ export const enUSPages = {
   "settings.clip.seamCrossfade.hint": "Audio micro crossfade at multi-segment seams; video stays a hard cut.",
   "settings.clip.saved": "Saved",
   "settings.clip.saveFailed": "Save failed: {message}",
+
+  /* ------------------------------------------- Batch C · panel rail / drawer / status bar */
+  "panel.rail.label": "Tool panel rail",
+  "panel.rail.open": "Expand {title}",
+  "panel.rail.close": "Collapse {title}",
+  "panel.rail.recall": "Recall {title}",
+  "panel.rail.badge.running": "{count} jobs running",
+  "panel.rail.badge.failed": "{count} jobs failed",
+  "panel.rail.badge.queue": "{count} exports queued or running",
+  "panel.drawer.close": "Collapse drawer",
+  "statusbar.panels.label": "Panel status",
+  "statusbar.panels.jobs": "Jobs",
+  "statusbar.panels.history": "History",
+  "statusbar.panels.exportQueue": "Queue",
+  "statusbar.panels.failed": "Failed",
+  "statusbar.panels.open": "Open {title}",
+
+  /* ------------------------------------------------ Batch C · top bar layout view */
+  "layout.view.custom": "Free split layout",
+  "layout.view.returnPage": "Back to page",
+  "layout.view.returnPage.hint": "Back to the page (Esc)",
+
+  /* ------------------------------------------------ Batch C · subtitle hybrid skeleton */
+  "subtitle.inspector.title": "Inspector",
+  "subtitle.inspector.show": "Show inspector",
+  "subtitle.inspector.hide": "Hide inspector",
+  "subtitle.inspector.tab.export": "Export",
+  "subtitle.inspector.tab.qc": "QC",
+  "subtitle.inspector.tab.history": "History",
+  "subtitle.findReplace.toggle": "Find & Replace",
+  "subtitle.empty.title": "This project has no subtitles yet",
+  "subtitle.popover.optimize": "AI optimize options",
+  "subtitle.popover.translate": "Translate options",
+  "subtitle.popover.more": "More subtitle actions",
+  "subtitle.popover.run": "Run",
+  "subtitle.action.retranscribe": "Re-transcribe",
+
+  /* ---------------------------------------------------- Batch C · clip hybrid skeleton */
+  "clip.inspector.title": "Inspector",
+  "clip.inspector.show": "Show inspector",
+  "clip.inspector.hide": "Hide inspector",
+  "clip.inspector.tab.edit": "Edit",
+  "clip.inspector.tab.export": "Export / NLE",
+  "clip.inspector.tab.kit": "Finishing kit",
 } as const;

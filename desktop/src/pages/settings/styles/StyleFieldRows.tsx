@@ -106,6 +106,7 @@ export function NumberRow({ spec, value, disabled, invalid, onChange, tr, testId
       <span className="sub-style__row-control">
         <ScrubbyNumberInput
           label={label}
+          showLabel={false}
           value={value}
           defaultValue={spec.defaultValue}
           min={spec.min}

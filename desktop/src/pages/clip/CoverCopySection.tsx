@@ -95,7 +95,7 @@ export function ClipCoverSection({
   const coverUrl = mediaReady ? mediaUrlFor(coverPath) : "";
 
   return (
-    <PageSection title={t("clip.cover.title")} hint={t("clip.cover.hint")} testId="clip-cover-section">
+    <PageSection title={t("clip.cover.title")} testId="clip-cover-section">
       <div className="wb-clip-stack">
         {busy ? <p className="wb-clip-hint">{t("clip.cover.busy")}</p> : null}
         {coverUrl ? (
@@ -236,7 +236,7 @@ export function ClipCopySection({
   }, [guard, publishText, onMessage, onError]);
 
   return (
-    <PageSection title={t("clip.copy.title")} hint={t("clip.copy.hint")} testId="clip-copy-section">
+    <PageSection title={t("clip.copy.title")} info={t("clip.copy.hint")} testId="clip-copy-section">
       <div className="wb-clip-stack">
         <label className="wb-field">
           <span className="wb-field__label">{t("clip.copy.field.title")}</span>

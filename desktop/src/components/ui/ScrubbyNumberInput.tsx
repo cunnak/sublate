@@ -18,6 +18,7 @@ import {
   useRef,
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from "react";
@@ -107,6 +108,12 @@ export interface ScrubbyNumberInputProps {
   ariaLabel?: string;
   /** e2e 定位。 */
   testId?: string;
+  /**
+   * 调用方已经在行首渲染了同名字段标题时传 `false`：这里不再重复画一遍标签，
+   * 拖拽 / 双击复原 / 方向键微调整体挪到数值框上，行为不变。
+   * 默认 `true`，既有调用点（时间线缩放、参数面板）一个字都不变。
+   */
+  showLabel?: boolean;
 }
 
 type Mode = "idle" | "dragging" | "typing";
@@ -125,6 +132,7 @@ export function ScrubbyNumberInput({
   disabled = false,
   ariaLabel,
   testId = "wb-scrubby",
+  showLabel = true,
 }: ScrubbyNumberInputProps): ReactNode {
   const [mode, setMode] = useState<Mode>("idle");
   const [draft, setDraft] = useState<string>("");
@@ -163,7 +171,7 @@ export function ScrubbyNumberInput({
     setMode((current) => (current === "dragging" ? "idle" : current));
   }, []);
 
-  const onLabelPointerDown = (event: ReactPointerEvent<HTMLSpanElement>): void => {
+  const onLabelPointerDown = (event: ReactPointerEvent<HTMLElement>): void => {
     if (disabled) return;
     // 只接左键；右键留给上下文菜单，中键留给自动滚动。
     if (event.button !== 0) return;
@@ -207,13 +215,15 @@ export function ScrubbyNumberInput({
     commit(defaultValue);
   };
 
-  const onValueClick = (): void => {
+  const onValueClick = (event: ReactMouseEvent<HTMLButtonElement>): void => {
     if (disabled) return;
     // 拖拽刚结束的那一次 click 是 pointerup 的副产品，不该进入编辑态。
     if (suppressClickRef.current) {
       suppressClickRef.current = false;
       return;
     }
+    // 标签隐藏时数值框兼任拖拽手柄：双击是「复原默认值」，不能先进直输态。
+    if (!showLabel && event.detail > 1) return;
     // 直输态只放可编辑的数值文本：displayText（如「跟随源片」）只做 idle 显示，
     // 绝不能写进 input.value，否则 parseTypedValue 会拿到中文并留下文字残留。
     const initial = value.toFixed(digits);
@@ -267,10 +277,26 @@ export function ScrubbyNumberInput({
     }
   };
 
+  /** 滑块键盘路径：方向键微调，Home 复原默认值。标签与（标签隐藏时的）数值框共用。 */
+  const onSliderKeyDown = (event: ReactKeyboardEvent<HTMLElement>): void => {
+    if (disabled) return;
+    if (event.key === "ArrowLeft" || event.key === "ArrowDown") {
+      event.preventDefault();
+      commit(value - step);
+    } else if (event.key === "ArrowRight" || event.key === "ArrowUp") {
+      event.preventDefault();
+      commit(value + step);
+    } else if (event.key === "Home") {
+      event.preventDefault();
+      commit(defaultValue);
+    }
+  };
+
   const rootClass = ["wb-scrubby", mode === "dragging" ? "wb-scrubby--dragging" : ""].filter(Boolean).join(" ");
 
   return (
     <div className={rootClass} data-testid={testId} data-mode={mode} data-disabled={disabled ? "true" : undefined}>
+      {showLabel ? (
       <span
         className="wb-scrubby__label"
         data-testid={testId + "-label"}
@@ -285,23 +311,11 @@ export function ScrubbyNumberInput({
         title={t("scrubby.drag")}
         onPointerDown={onLabelPointerDown}
         onDoubleClick={onLabelDoubleClick}
-        onKeyDown={(event) => {
-          // 标签聚焦时的键盘路径：方向键微调，Home 复原默认值。
-          if (disabled) return;
-          if (event.key === "ArrowLeft" || event.key === "ArrowDown") {
-            event.preventDefault();
-            commit(value - step);
-          } else if (event.key === "ArrowRight" || event.key === "ArrowUp") {
-            event.preventDefault();
-            commit(value + step);
-          } else if (event.key === "Home") {
-            event.preventDefault();
-            commit(defaultValue);
-          }
-        }}
+        onKeyDown={onSliderKeyDown}
       >
         {label}
       </span>
+      ) : null}
       {mode === "typing" ? (
         <input
           ref={inputRef}
@@ -323,8 +337,16 @@ export function ScrubbyNumberInput({
           className="wb-scrubby__value tnum"
           data-testid={testId + "-value"}
           disabled={disabled}
-          title={t("scrubby.reset", { value: defaultValue.toFixed(digits) + unit })}
+          title={
+            showLabel
+              ? t("scrubby.reset", { value: defaultValue.toFixed(digits) + unit })
+              : t("scrubby.drag") + " · " + t("scrubby.reset", { value: defaultValue.toFixed(digits) + unit })
+          }
+          aria-label={showLabel ? undefined : ariaLabel ?? label}
           onClick={onValueClick}
+          onPointerDown={showLabel ? undefined : onLabelPointerDown}
+          onDoubleClick={showLabel ? undefined : onLabelDoubleClick}
+          onKeyDown={showLabel ? undefined : onSliderKeyDown}
         >
           {display}
           {unit ? <span className="wb-scrubby__unit">{unit}</span> : null}

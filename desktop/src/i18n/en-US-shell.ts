@@ -78,8 +78,6 @@ export const enUSShell = {
   "summary.projectView.publish.historical": "Historical",
 
   /* ------------------------------------------------------------- 工作区面板 */
-  "workspace.dock.hint": "Drag a panel title to split, merge and rearrange; ratios are saved into the current layout preset",
-  "workspace.view.label": "Workspace View",
   "workspace.view.page": "Page",
   "workspace.view.layout": "Dock",
   "settings.open": "Settings",

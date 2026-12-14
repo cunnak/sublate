@@ -1,8 +1,13 @@
 /**
  * StageWorkspace.tsx —— 单阶段工作区：阶段头 + Dockview 容器。
  * 总结台在此承载「项目总结 / 轻量总结」双模式切换。
+ * ---------------------------------------------------------------------------
+ * Batch C · C2（决策 #12）：阶段头的 `业务页 | 自定义布局` 双按钮分段器已移除，
+ * 视图状态提升到 WorkbenchShell，由顶栏布局菜单的「自由分屏布局」开关与
+ * 「返回业务页」逃生按钮统一控制。阶段头那行教学灰字（workspace.dock.hint）同步删除。
+ * 总结台的「项目总结 / 轻量总结 / 合集总结」是业务模式切换，不是布局切换，原样保留。
  */
-import { useState, type ReactNode } from "react";
+import type { ReactNode } from "react";
 
 import type { StageKey } from "../../shared/ipc-contract";
 import { t } from "../i18n";
@@ -14,8 +19,12 @@ import { StageBusinessPage } from "./StageBusinessPage";
 
 export type { SummaryMode, SummaryProjectView } from "./summary-mode";
 
+/** 工作区视图：业务页（默认）/ 自由分屏布局。唯一 owner 在 WorkbenchShell。 */
+export type WorkspaceView = "page" | "layout";
+
 export interface StageWorkspaceProps {
   stage: StageKey;
+  view: WorkspaceView;
   summaryMode: SummaryMode;
   onSummaryMode: (mode: SummaryMode) => void;
   summaryProjectView: SummaryProjectView;
@@ -27,6 +36,7 @@ export interface StageWorkspaceProps {
 
 export function StageWorkspace({
   stage,
+  view,
   summaryMode,
   onSummaryMode,
   summaryProjectView,
@@ -36,20 +46,14 @@ export function StageWorkspace({
   onDockLayout,
 }: StageWorkspaceProps): ReactNode {
   const def = findStage(stage);
-  const [view, setView] = useState<"page" | "layout">("page");
   return (
-    <div className="wb-stage-wrap" data-testid="wb-stage" data-stage={stage}>
+    <div className="wb-stage-wrap" data-testid="wb-stage" data-stage={stage} data-view={view}>
       <div className="wb-stage-head">
         <Icon icon={def.icon} size={14} />
         <span className="wb-stage-head__title" data-testid="wb-stage-title">
           {t(def.titleKey)}
         </span>
-        <span className="wb-stage-head__hint">{t("workspace.dock.hint")}</span>
         <span className="wb-stage-head__spacer" />
-        <div className="wb-segmented" role="group" aria-label={t("workspace.view.label")} data-testid="workspace-view">
-          <button type="button" aria-pressed={view === "page"} className="wb-segmented__item" data-testid="workspace-view-page" onClick={() => setView("page")}>{t("workspace.view.page")}</button>
-          <button type="button" aria-pressed={view === "layout"} className="wb-segmented__item" data-testid="workspace-view-layout" onClick={() => setView("layout")}>{t("workspace.view.layout")}</button>
-        </div>
         {stage === "summary" ? (
           <div className="wb-segmented" role="group" aria-label={t("stage.summary.mode.label")} data-testid="summary-mode">
             {(["project", "light", "collection"] as SummaryMode[]).map((mode) => {

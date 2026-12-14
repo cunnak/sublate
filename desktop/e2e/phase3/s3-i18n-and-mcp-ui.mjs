@@ -691,8 +691,26 @@ async function main() {
     // 因此顺序是：先在 zh-CN 下挂一次 Dockview（证明扫描域真的看得见页签），
     // 再回设置页做 zh-CN → en-US 切换，回来重新挂上 Dockview 断言零中文残留，最后切回 Page。
     const dockStageTab = '[data-stage-tab="capture"]';
-    const dockLayoutToggle = '[data-testid="workspace-view-layout"]';
-    const dockPageToggle = '[data-testid="workspace-view-page"]';
+    const dockLayoutTrigger = '[data-testid="layout-menu-trigger"]';
+    const dockCustomViewToggle = '[data-testid="layout-toggle-custom-view"]';
+    const dockPageToggle = '[data-testid="topbar-return-page"]';
+    // 自定义布局入口已并入顶栏布局菜单：开菜单 → 点「自由分屏」；已在布局态就只把菜单收起。
+    const enterCustomView = async () => {
+      const triggerBox = await waitBox(page, dockLayoutTrigger, 20000);
+      if (!triggerBox.found) return false;
+      await page.click(dockLayoutTrigger);
+      const toggleBox = await waitBox(page, dockCustomViewToggle, 10000);
+      if (!toggleBox.found) return false;
+      const checked = await page.getAttribute(dockCustomViewToggle, "aria-checked");
+      if (checked === "true") {
+        // 已在自由分屏态：这一下是「收起菜单」，不能再点开关，否则会弹回 Page 模式。
+        await page.click(dockLayoutTrigger);
+      } else {
+        await page.click(dockCustomViewToggle);
+      }
+      await delay(900);
+      return true;
+    };
     const mountDockTabs = async () => {
       await page.evaluate(() => { window.location.hash = "#/"; });
       await waitWorkbench(page);
@@ -701,11 +719,7 @@ async function main() {
         await page.click(dockStageTab);
         await delay(700);
       }
-      const layoutBox = await waitBox(page, dockLayoutToggle, 20000);
-      if (layoutBox.found) {
-        await page.click(dockLayoutToggle);
-        await delay(900);
-      }
+      await enterCustomView();
       return waitBox(page, '[class*="dv-tab"]', 20000);
     };
 

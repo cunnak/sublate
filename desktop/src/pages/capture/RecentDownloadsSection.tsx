@@ -67,7 +67,7 @@ export function RecentDownloadsSection({
   return (
     <PageSection
       title={t("capture.recent.title")}
-      hint={t("capture.recent.hint")}
+      info={t("capture.recent.hint")}
       testId="capture-recent-section"
       actions={
         <button

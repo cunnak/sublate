@@ -85,7 +85,7 @@ function MetricGroup({ title, rows, testId, emphasis = false }: { title: string;
 
 export function SummaryUsageCard({ summary, totals, version }: { summary: Obj; totals: Obj; version: number | null }): ReactNode {
   return (
-    <PageSection title={t("summary.usage.title")} hint={t("summary.usage.hint")} testId="summary-usage-card">
+    <PageSection title={t("summary.usage.title")} testId="summary-usage-card">
       <div className="wb-usage">
         <MetricGroup title={t("summary.usage.current", { version: version ?? "—" })} rows={metricRows(summary, false)} testId="summary-usage-current" />
         <MetricGroup title={t("summary.usage.total")} rows={metricRows(totals, true)} testId="summary-usage-total" emphasis />

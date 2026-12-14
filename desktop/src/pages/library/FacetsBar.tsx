@@ -33,9 +33,16 @@ export interface FacetsBarProps {
   onStage: (stage: string) => void;
 }
 
-/** 阶段计数条：点一下就把 stage 筛选切过去，并把 offset 归零（由页面负责）。 */
+/**
+ * 阶段计数条：点一下就把 stage 筛选切过去，并把 offset 归零（由页面负责）。
+ *
+ * Batch C · C4：只渲染 `count > 0` 的阶段胶囊 —— 空阶段占位等于让用户去点一个
+ * 注定空白的筛选。「全部」与分组树里的「仅看缺失文件」永远保留，退出筛选不依赖
+ * 那些会消失的胶囊。
+ */
 export function FacetsBar({ facets, stage, onStage }: FacetsBarProps): ReactNode {
   const total = facets.reduce((sum, chip) => sum + chip.count, 0);
+  const visible = facets.filter((chip) => chip.count > 0);
   return (
     <div className="wb-facet-bar" data-testid="library-facets">
       <button
@@ -48,7 +55,7 @@ export function FacetsBar({ facets, stage, onStage }: FacetsBarProps): ReactNode
         {t("library.facet.all")}
         <span className="wb-facet__count tnum">{total}</span>
       </button>
-      {facets.map((chip) => (
+      {visible.map((chip) => (
         <button
           key={chip.key}
           type="button"

@@ -115,7 +115,7 @@ export function ClipVerticalSection({
   const manualCount = focusState.focus.filter((point) => point.manual).length;
 
   return (
-    <PageSection title={t("clip.vertical.title")} hint={t("clip.vertical.hint")} testId="clip-vertical-section">
+    <PageSection title={t("clip.vertical.title")} testId="clip-vertical-section">
       <div className="wb-clip-stack">
         <label className="wb-field wb-field--inline">
           <span className="wb-field__label">{t("clip.vertical.mode")}</span>

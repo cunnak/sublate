@@ -55,7 +55,7 @@ export function ClipBgmControls({
   }, [onBgmChange, onError]);
 
   return (
-    <PageSection title={t("clip.bgm.title")} hint={t("clip.bgm.hint")} testId="clip-bgm-section">
+    <PageSection title={t("clip.bgm.title")} info={t("clip.bgm.hint")} testId="clip-bgm-section">
       <div className="wb-clip-stack">
         <div className="wb-clip-row">
           <span className="wb-clip-file" data-testid="clip-bgm-name">

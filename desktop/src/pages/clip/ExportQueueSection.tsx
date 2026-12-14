@@ -97,7 +97,7 @@ export function ClipExportQueue({ rows, loading, onChanged }: ClipExportQueuePro
   }, []);
 
   return (
-    <PageSection title={t("clip.exports.title")} hint={t("clip.exports.hint")} testId="clip-exports-section">
+    <PageSection title={t("clip.exports.title")} testId="clip-exports-section">
       {loading ? <div className="wb-page__empty-inline">{t("clip.exports.loading")}</div> : null}
       {!loading && rows.length === 0 ? (
         <div className="wb-page__empty-inline" data-testid="clip-exports-empty">{t("clip.exports.empty")}</div>

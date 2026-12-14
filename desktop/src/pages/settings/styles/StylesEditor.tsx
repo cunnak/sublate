@@ -24,9 +24,10 @@
  * styles/tokens.css 的 --sub-preview-backdrop-*。
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { Copy, FileDown, FileUp, FolderOpen, Image as ImageIcon, RotateCcw, Save, Trash2 } from "lucide-react";
+import { Copy, Ellipsis, FileDown, FileUp, FolderOpen, Image as ImageIcon, RotateCcw, Save, Trash2 } from "lucide-react";
 
 import { Icon } from "../../../components/ui/Icon";
+import { Popover } from "../../../components/ui/Popover";
 import { Select } from "../../../components/ui/Select";
 import { t, type I18nKey } from "../../../i18n";
 import { resolveUnknownError } from "../../../i18n/error-message";
@@ -1073,35 +1074,54 @@ export function StylesEditor({
             <Icon icon={Save} size={15} />
             <span>{t("subtitle.style.action.saveAs")}</span>
           </button>
-          <button type="button" className="wb-button wb-button--secondary" disabled={busy || !draft.id} onClick={() => beginName("rename")} data-testid="sub-style-rename">
-            <span>{t("subtitle.style.action.rename")}</span>
-          </button>
-          <button type="button" className="wb-button wb-button--secondary" disabled={busy} onClick={duplicatePreset} data-testid="sub-style-duplicate">
-            <Icon icon={Copy} size={15} />
-            <span>{t("subtitle.style.action.duplicate")}</span>
-          </button>
-          <button type="button" className="wb-button wb-button--secondary" disabled={busy || !draft.id} onClick={() => setConfirmDelete(true)} data-testid="sub-style-delete">
-            <Icon icon={Trash2} size={15} />
-            <span>{t("subtitle.style.action.delete")}</span>
-          </button>
-          <button type="button" className="wb-button wb-button--secondary" disabled={busy} onClick={importPreset} data-testid="sub-style-import">
-            <Icon icon={FileUp} size={15} />
-            <span>{t("subtitle.style.action.import")}</span>
-          </button>
-          <button type="button" className="wb-button wb-button--secondary" disabled={busy || !draft.id} onClick={() => exportPreset(true)} data-testid="sub-style-export">
-            <Icon icon={FileDown} size={15} />
-            <span>{t("subtitle.style.action.export")}</span>
-          </button>
-          <button type="button" className="wb-button wb-button--secondary" disabled={busy} onClick={openStyleDir} data-testid="sub-style-open-dir">
-            <Icon icon={FolderOpen} size={15} />
-            <span>{t("subtitle.style.action.openDir")}</span>
-          </button>
           {/* 继承态（项目里还没有覆盖）没有「重置」可言：此时按下去是拿全局值覆盖一个不存在的覆盖层，
               后端会回一份与当前完全相同的样式，用户以为生效了。 */}
           <button type="button" className="wb-button wb-button--ghost" disabled={busy || (Boolean(projectId) && inherited)} onClick={resetScope} data-testid="sub-style-reset">
             <Icon icon={RotateCcw} size={15} />
             <span>{t(projectId ? "subtitle.style.action.resetProject" : "subtitle.style.action.resetGlobal")}</span>
           </button>
+          {/* Batch C · C4：次要动作收进 `···`；data-testid 全部保留在菜单项上，脚本先点 trigger。 */}
+          <Popover
+            align="end"
+            contentTestId="sub-style-more"
+            trigger={
+              <button
+                type="button"
+                className="wb-button wb-button--secondary wb-button--icon"
+                aria-label={t("toolbar.more")}
+                disabled={busy}
+                data-testid="sub-style-more-trigger"
+              >
+                <Icon icon={Ellipsis} size={16} />
+              </button>
+            }
+          >
+            <div role="menu" aria-label={t("toolbar.more")}>
+              <button type="button" role="menuitem" className="wb-popover__item" disabled={busy || !draft.id} onClick={() => beginName("rename")} data-testid="sub-style-rename">
+                <span className="wb-popover__item-label">{t("subtitle.style.action.rename")}</span>
+              </button>
+              <button type="button" role="menuitem" className="wb-popover__item" disabled={busy} onClick={duplicatePreset} data-testid="sub-style-duplicate">
+                <Icon icon={Copy} size={15} className="wb-popover__item-icon" />
+                <span className="wb-popover__item-label">{t("subtitle.style.action.duplicate")}</span>
+              </button>
+              <button type="button" role="menuitem" className="wb-popover__item" disabled={busy || !draft.id} onClick={() => setConfirmDelete(true)} data-testid="sub-style-delete">
+                <Icon icon={Trash2} size={15} className="wb-popover__item-icon" />
+                <span className="wb-popover__item-label">{t("subtitle.style.action.delete")}</span>
+              </button>
+              <button type="button" role="menuitem" className="wb-popover__item" disabled={busy} onClick={importPreset} data-testid="sub-style-import">
+                <Icon icon={FileUp} size={15} className="wb-popover__item-icon" />
+                <span className="wb-popover__item-label">{t("subtitle.style.action.import")}</span>
+              </button>
+              <button type="button" role="menuitem" className="wb-popover__item" disabled={busy || !draft.id} onClick={() => exportPreset(true)} data-testid="sub-style-export">
+                <Icon icon={FileDown} size={15} className="wb-popover__item-icon" />
+                <span className="wb-popover__item-label">{t("subtitle.style.action.export")}</span>
+              </button>
+              <button type="button" role="menuitem" className="wb-popover__item" disabled={busy} onClick={openStyleDir} data-testid="sub-style-open-dir">
+                <Icon icon={FolderOpen} size={15} className="wb-popover__item-icon" />
+                <span className="wb-popover__item-label">{t("subtitle.style.action.openDir")}</span>
+              </button>
+            </div>
+          </Popover>
         </div>
       </div>
 

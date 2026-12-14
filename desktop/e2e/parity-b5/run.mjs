@@ -1154,16 +1154,21 @@ async function runRealWindow(viewport) {
         'summary-structured', 'summary-structured-core-conclusion', 'summary-structured-watch-order',
         'summary-structured-key-points', 'summary-structured-chapters', 'summary-structured-questions',
         'summary-content', 'summary-export-reveal', 'summary-role-retired',
-        'summary-editor-section', 'summary-export', 'summary-danmaku-status', 'summary-versions',
+        'summary-editor-section', 'summary-export', 'summary-versions',
       ];
       const probe = await probeTestIds(page, structuredIds);
+      // 无弹幕源时自动弹幕折叠成单行说明（summary-danmaku-none），不再渲染状态条与开关。
+      const danmakuAnchor = await page.evaluate(() => Boolean(
+        document.querySelector('[data-testid="summary-danmaku-status"]')
+        || document.querySelector('[data-testid="summary-danmaku-none"]'),
+      ));
       const summaryText = await page.evaluate(() => (document.querySelector('[data-testid="summary-editor-section"]') || {}).textContent || '');
       const retiredCount = await page.evaluate(() => document.querySelectorAll('[data-testid="summary-role-retired"]').length);
       const emptyPills = await page.evaluate(() => Array.from(document.querySelectorAll('.wb-role-badge')).filter((el) => !(el.textContent || '').trim()).length);
       readings['summaryStructured-' + tag] = { missing: probe.missing, hasObjObj: summaryText.includes('[object Object]'), retiredCount, emptyPills };
       check('Q', '[' + tag + '] 总结台 5 节结构化视图 + 导出定位 + 退役角色徽标全部渲染且零 [object Object] / 零空药丸',
-        probe.missing.length === 0 && !summaryText.includes('[object Object]') && retiredCount === 1 && emptyPills === 0,
-        { tag, missing: probe.missing, retiredCount, emptyPills });
+        probe.missing.length === 0 && !summaryText.includes('[object Object]') && retiredCount === 1 && emptyPills === 0 && danmakuAnchor,
+        { tag, missing: probe.missing, retiredCount, emptyPills, danmakuAnchor });
 
       await shot(page, 'parity-b5-summary-' + tag + '.png');
 

@@ -12,10 +12,14 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import {
   ChevronDown,
   ChevronRight,
+  Ellipsis,
   Languages,
   ListTree,
   Mic,
+  PanelRightClose,
+  PanelRightOpen,
   RefreshCw,
+  Replace,
   Save,
   Scissors,
   Sparkles,
@@ -25,7 +29,7 @@ import {
 import { DropZone, type DropHandled } from "../components/DropZone";
 import { Icon } from "../components/ui/Icon";
 import { Select } from "../components/ui/Select";
-import { Toolbar } from "../components/ui/Toolbar";
+import { Popover } from "../components/ui/Popover";
 import { t, type I18nKey } from "../i18n";
 import { resolveUnknownError } from "../i18n/error-message";
 import { callRawRpc } from "../system/rpc";
@@ -169,6 +173,13 @@ export function SubtitlePage(): ReactNode {
   const [dirty, setDirty] = useState<boolean>(false);
   const [qcExpanded, setQcExpanded] = useState<boolean>(false);
   const [transcribeOpen, setTranscribeOpen] = useState<boolean>(false);
+  /* Batch C · C3：单层主操作条 + 可收起 Inspector 的三块 UI 开关。 */
+  const [findOpen, setFindOpen] = useState<boolean>(false);
+  /* 窄窗（< 1220）默认收起检查器：它在窄窗是覆盖浮层，默认开着会挡住主区。 */
+  const [inspectorOpen, setInspectorOpen] = useState<boolean>(
+    () => (typeof window === "undefined" ? true : window.innerWidth >= 1220),
+  );
+  const [inspectorTab, setInspectorTab] = useState<"export" | "qc" | "history">("export");
   const [optimizeOutcome, setOptimizeOutcome] = useState<{
     jobId: string;
     rows: ReturnType<typeof readReviewRows>;
@@ -511,10 +522,20 @@ export function SubtitlePage(): ReactNode {
       return true;
     }
     if (commandId === "subtitle.findReplace") {
-      // 焦点隔离会放行 Ctrl+F，但不会替我们把焦点送进输入框；这里只做聚焦。
-      const node = document.querySelector<HTMLInputElement>('[data-testid="subtitle-find-pattern"]');
-      node?.focus();
-      node?.select();
+      // 查找栏受 findOpen 门控：先展开，再等它挂载后聚焦并全选。
+      setFindOpen(true);
+      const focus = (attempt: number): void => {
+        const node = document.querySelector<HTMLInputElement>('[data-testid="subtitle-find-pattern"]');
+        if (node) {
+          node.focus();
+          node.select();
+          return;
+        }
+        // 挂载可能晚于下一拍：最多再等 20 次（每次 16ms），不无限轮询。
+        // 用 setTimeout 而不是 rAF——窗口失焦时 rAF 会被节流到不触发。
+        if (attempt < 20) window.setTimeout(() => focus(attempt + 1), 16);
+      };
+      window.setTimeout(() => focus(0), 0);
       return true;
     }
     if (commandId === "subtitle.splitAtPlayhead") {
@@ -928,6 +949,8 @@ export function SubtitlePage(): ReactNode {
   }
 
   const allChecked = selected.size > 0 && selected.size === segments.length;
+  /** Batch C · C3 空字幕态减法的唯一判据：没有段就只剩「立即转录」这一件事。 */
+  const hasSegments = segments.length > 0;
   const transcribeTargets = [
     {
       id: projectId,
@@ -938,101 +961,200 @@ export function SubtitlePage(): ReactNode {
 
   return (
     <DropZone stage="subtitle" onFiles={onSubtitleDrop} testId="subtitle-dropzone">
-    <PageFrame testId="subtitle-page" className="wb-page--subtitle">
-      <PageToolbar>
-        <input className="wb-input wb-input--search" data-testid="subtitle-search" value={filter} placeholder={t("subtitle.search.placeholder")} onChange={(event) => setFilter(event.target.value)} />
-        <span className="wb-page__meta" data-testid="subtitle-stats">
-          {t("subtitle.stats", { count: segments.length, chars: pickNumber(stats, ["chars"]) ?? 0 })}
-        </span>
-        <span className="wb-page__spacer" />
-        <Toolbar
-          label={t("subtitle.toolbar.label")}
-          primary={{ id: "save", label: t("subtitle.save"), icon: Save, onSelect: save, testId: "subtitle-save", disabled: busy }}
-          secondary={[
-            { id: "transcribe", label: t("subtitle.transcribe"), icon: Mic, onSelect: () => setTranscribeOpen(true), testId: "subtitle-transcribe", disabled: busy },
-            { id: "optimize", label: t("subtitle.optimize"), icon: Sparkles, onSelect: () => startOptimize(), testId: "subtitle-optimize", disabled: busy },
-            { id: "translate", label: t("subtitle.translate"), icon: Languages, onSelect: startTranslate, testId: "subtitle-translate", disabled: busy },
-            { id: "split", label: t("subtitle.split.smart"), icon: Scissors, onSelect: () => startSplit(), testId: "subtitle-split-smart", disabled: busy },
-            { id: "refresh", label: t("subtitle.refresh"), icon: RefreshCw, onSelect: state.reload, testId: "subtitle-refresh", disabled: busy },
-          ]}
-        />
-      </PageToolbar>
+    <PageFrame testId="subtitle-page" className="wb-page--subtitle wb-page--fixed">
+      {/* Batch C · C3：单层主操作条。左侧搜索 + 统计摘要，右侧全部收口。 */}
+      {hasSegments ? (
+        <div className="wb-page__toolbar wb-page__toolbar--dense" role="toolbar" aria-label={t("subtitle.toolbar.label")} data-testid="subtitle-toolbar">
+          <input className="wb-input wb-input--search" data-testid="subtitle-search" value={filter} placeholder={t("subtitle.search.placeholder")} onChange={(event) => setFilter(event.target.value)} />
+          <span className="wb-page__meta" data-testid="subtitle-stats">
+            {t("subtitle.stats", {
+              count: segments.length,
+              // 后端没给 chars、或本地改过文本后它过期时，回退实时字数，不显示 0 字。
+              chars:
+                pickNumber(stats, ["chars"]) ||
+                segments.reduce((total, segment) => total + segment.text.length, 0),
+            })}
+          </span>
+          <span className="wb-page__spacer" />
+          <button
+            type="button"
+            className="wb-button wb-button--secondary"
+            aria-pressed={findOpen}
+            disabled={busy}
+            data-testid="subtitle-find-toggle"
+            onClick={() => setFindOpen((current) => !current)}
+          >
+            <Icon icon={Replace} size={15} />
+            <span>{t("subtitle.findReplace.toggle")}</span>
+          </button>
+          <Popover
+            align="end"
+            triggerTestId="subtitle-optimize-trigger"
+            contentTestId="subtitle-optimize-popover"
+            contentClassName="wb-sub-popover"
+            trigger={
+              <button type="button" className="wb-button wb-button--secondary" disabled={busy}>
+                <Icon icon={Sparkles} size={15} />
+                <span>{t("subtitle.optimize")}</span>
+                <Icon icon={ChevronDown} size={13} />
+              </button>
+            }
+          >
+            <div className="wb-sub-popover__title">{t("subtitle.popover.optimize")}</div>
+            <label className="wb-field wb-field--inline wb-field--grow">
+              <span className="wb-field__label">{t("subtitle.optimize.extraContext")}</span>
+              <input
+                className="wb-input"
+                value={optimizeContext}
+                placeholder={t("subtitle.optimize.extraContext.placeholder")}
+                onChange={(event) => setOptimizeContext(event.target.value)}
+                data-testid="subtitle-optimize-context"
+              />
+            </label>
+            <label className="wb-check wb-check--inline">
+              <input
+                type="checkbox"
+                checked={optimizeAutoApply}
+                onChange={(event) => setOptimizeAutoApply(event.target.checked)}
+                data-testid="subtitle-optimize-auto"
+              />
+              <span>{t("subtitle.optimize.autoApply")}</span>
+            </label>
+            <div className="wb-page__actions">
+              <button
+                type="button"
+                className="wb-button wb-button--primary"
+                disabled={busy}
+                onClick={() => startOptimize()}
+                data-testid="subtitle-optimize"
+              >{t("subtitle.popover.run")}</button>
+            </div>
+          </Popover>
+          <Popover
+            align="end"
+            triggerTestId="subtitle-translate-trigger"
+            contentTestId="subtitle-translate-popover"
+            contentClassName="wb-sub-popover"
+            trigger={
+              <button type="button" className="wb-button wb-button--secondary" disabled={busy}>
+                <Icon icon={Languages} size={15} />
+                <span>{t("subtitle.translate")}</span>
+                <Icon icon={ChevronDown} size={13} />
+              </button>
+            }
+          >
+            <div className="wb-sub-popover__title">{t("subtitle.popover.translate")}</div>
+            <label className="wb-field wb-field--inline">
+              <span className="wb-field__label">{t("subtitle.target")}</span>
+              <Select value={target} onValueChange={setTarget} options={TARGETS.map((item) => ({ value: item.value, label: t(item.labelKey) }))} ariaLabel={t("subtitle.target")} triggerTestId="subtitle-target" />
+            </label>
+            <label className="wb-field wb-field--inline">
+              <span className="wb-field__label">{t("subtitle.layout")}</span>
+              <Select value={layout} onValueChange={setLayout} options={LAYOUTS.map((item) => ({ value: item.value, label: t(item.labelKey) }))} ariaLabel={t("subtitle.layout")} triggerTestId="subtitle-layout" />
+            </label>
+            <label className="wb-field wb-field--inline">
+              <span className="wb-field__label">{t("subtitle.translate.mode")}</span>
+              <Select
+                value={translateMode}
+                onValueChange={setTranslateMode}
+                options={TRANSLATE_MODES.map((item) => ({ value: item.value, label: t(item.labelKey) }))}
+                ariaLabel={t("subtitle.translate.mode")}
+                triggerTestId="subtitle-translate-mode"
+              />
+            </label>
+            <label className="wb-field wb-field--inline wb-field--grow">
+              <span className="wb-field__label">{t("subtitle.translate.extraContext")}</span>
+              <input
+                className="wb-input"
+                value={translateContext}
+                placeholder={t("subtitle.translate.extraContext.placeholder")}
+                onChange={(event) => setTranslateContext(event.target.value)}
+                data-testid="subtitle-translate-context"
+              />
+            </label>
+            <div className="wb-page__actions">
+              <button
+                type="button"
+                className="wb-button wb-button--ghost"
+                disabled={busy}
+                onClick={() => loadTranslationDraft(target)}
+                data-testid="subtitle-translate-draft"
+              >{t("subtitle.translate.loadDraft")}</button>
+              <button
+                type="button"
+                className="wb-button wb-button--primary"
+                disabled={busy}
+                onClick={startTranslate}
+                data-testid="subtitle-translate"
+              >{t("subtitle.popover.run")}</button>
+            </div>
+          </Popover>
+          <Popover
+            align="end"
+            triggerTestId="subtitle-more-trigger"
+            contentTestId="subtitle-more-popover"
+            contentClassName="wb-sub-popover"
+            trigger={
+              <button type="button" className="wb-button wb-button--secondary wb-button--icon" aria-label={t("subtitle.popover.more")} title={t("subtitle.popover.more")} disabled={busy}>
+                <Icon icon={Ellipsis} size={16} />
+              </button>
+            }
+          >
+            <div className="wb-sub-popover__title">{t("subtitle.popover.more")}</div>
+            <label className="wb-field wb-field--inline">
+              <span className="wb-field__label">{t("subtitle.shift")}</span>
+              <div className="wb-inline">
+                <input className="wb-input wb-input--num" type="number" value={shiftMs} step={100} onChange={(event) => setShiftMs(Number(event.target.value))} data-testid="subtitle-shift-input" />
+                <button type="button" className="wb-button wb-button--secondary" onClick={() => op("shift", { offset_ms: shiftMs, segment_ids: Array.from(selected) })} data-testid="subtitle-shift-apply">{t("subtitle.shift.apply")}</button>
+              </div>
+            </label>
+            <div className="wb-sub-popover__list">
+              <button type="button" className="wb-popover__item" disabled={busy} onClick={() => startSplit()} data-testid="subtitle-split-smart">
+                <Icon icon={Scissors} size={14} className="wb-popover__item-icon" />
+                <span className="wb-popover__item-label">{t("subtitle.split.smart")}</span>
+              </button>
+              <button type="button" className="wb-popover__item" disabled={busy} onClick={() => setTranscribeOpen(true)} data-testid="subtitle-transcribe">
+                <Icon icon={Mic} size={14} className="wb-popover__item-icon" />
+                <span className="wb-popover__item-label">{t("subtitle.action.retranscribe")}</span>
+              </button>
+              <button type="button" className="wb-popover__item" disabled={busy} onClick={rollback} data-testid="subtitle-rollback">
+                <span className="wb-popover__item-label">{t("subtitle.rollback")}</span>
+              </button>
+              <button type="button" className="wb-popover__item" disabled={busy} onClick={state.reload} data-testid="subtitle-refresh">
+                <Icon icon={RefreshCw} size={14} className="wb-popover__item-icon" />
+                <span className="wb-popover__item-label">{t("subtitle.refresh")}</span>
+              </button>
+            </div>
+          </Popover>
+          <button
+            type="button"
+            className="wb-button wb-button--secondary wb-button--icon"
+            aria-pressed={inspectorOpen}
+            aria-label={inspectorOpen ? t("subtitle.inspector.hide") : t("subtitle.inspector.show")}
+            title={inspectorOpen ? t("subtitle.inspector.hide") : t("subtitle.inspector.show")}
+            data-testid="subtitle-inspector-toggle"
+            onClick={() => setInspectorOpen((current) => !current)}
+          >
+            <Icon icon={inspectorOpen ? PanelRightClose : PanelRightOpen} size={15} />
+          </button>
+          <button
+            type="button"
+            className={dirty ? "wb-button wb-button--primary" : "wb-button wb-button--secondary"}
+            data-testid="subtitle-save"
+            data-dirty={dirty ? "true" : "false"}
+            disabled={busy}
+            onClick={save}
+          >
+            <Icon icon={Save} size={15} />
+            <span>{t("subtitle.save")}</span>
+          </button>
+        </div>
+      ) : null}
 
       {message ? <div className="wb-page__notice" data-testid="subtitle-message">{message}</div> : null}
       {error ? <ErrorLine message={error} /> : null}
       {state.error ? <ErrorLine message={state.error} /> : null}
 
-      <div className="wb-subtitle-options">
-        <label className="wb-field wb-field--inline">
-          <span className="wb-field__label">{t("subtitle.target")}</span>
-          <Select value={target} onValueChange={setTarget} options={TARGETS.map((item) => ({ value: item.value, label: t(item.labelKey) }))} ariaLabel={t("subtitle.target")} triggerTestId="subtitle-target" />
-        </label>
-        <label className="wb-field wb-field--inline">
-          <span className="wb-field__label">{t("subtitle.layout")}</span>
-          <Select value={layout} onValueChange={setLayout} options={LAYOUTS.map((item) => ({ value: item.value, label: t(item.labelKey) }))} ariaLabel={t("subtitle.layout")} triggerTestId="subtitle-layout" />
-        </label>
-        <label className="wb-field wb-field--inline">
-          <span className="wb-field__label">{t("subtitle.shift")}</span>
-          <div className="wb-inline">
-            <input className="wb-input wb-input--num" type="number" value={shiftMs} step={100} onChange={(event) => setShiftMs(Number(event.target.value))} data-testid="subtitle-shift-input" />
-            <button type="button" className="wb-button wb-button--secondary" onClick={() => op("shift", { offset_ms: shiftMs, segment_ids: Array.from(selected) })} data-testid="subtitle-shift-apply">{t("subtitle.shift.apply")}</button>
-          </div>
-        </label>
-        <label className="wb-field wb-field--inline">
-          <span className="wb-field__label">{t("subtitle.translate.mode")}</span>
-          <Select
-            value={translateMode}
-            onValueChange={setTranslateMode}
-            options={TRANSLATE_MODES.map((item) => ({ value: item.value, label: t(item.labelKey) }))}
-            ariaLabel={t("subtitle.translate.mode")}
-            triggerTestId="subtitle-translate-mode"
-          />
-        </label>
-        <label className="wb-field wb-field--inline wb-field--grow">
-          <span className="wb-field__label">{t("subtitle.translate.extraContext")}</span>
-          <input
-            className="wb-input"
-            value={translateContext}
-            placeholder={t("subtitle.translate.extraContext.placeholder")}
-            onChange={(event) => setTranslateContext(event.target.value)}
-            data-testid="subtitle-translate-context"
-          />
-        </label>
-        <label className="wb-field wb-field--inline wb-field--grow">
-          <span className="wb-field__label">{t("subtitle.optimize.extraContext")}</span>
-          <input
-            className="wb-input"
-            value={optimizeContext}
-            placeholder={t("subtitle.optimize.extraContext.placeholder")}
-            onChange={(event) => setOptimizeContext(event.target.value)}
-            data-testid="subtitle-optimize-context"
-          />
-        </label>
-        {/* 框在左、字在右：与下方查找条里的 wb-check 统一，别让复选框跑到文字后面。 */}
-        <label className="wb-check wb-check--inline">
-          <input
-            type="checkbox"
-            checked={optimizeAutoApply}
-            onChange={(event) => setOptimizeAutoApply(event.target.checked)}
-            data-testid="subtitle-optimize-auto"
-          />
-          <span>{t("subtitle.optimize.autoApply")}</span>
-        </label>
-        <button
-          type="button"
-          className="wb-button wb-button--secondary"
-          onClick={rollback}
-          disabled={busy}
-          data-testid="subtitle-rollback"
-        >{t("subtitle.rollback")}</button>
-        <button
-          type="button"
-          className="wb-button wb-button--secondary"
-          onClick={() => loadTranslationDraft(target)}
-          disabled={busy}
-          data-testid="subtitle-translate-draft"
-        >{t("subtitle.translate.loadDraft")}</button>
-      </div>
 
       {pendingOptimize || pendingSplit ? (
         <div className="wb-pending" data-testid="subtitle-pending">
@@ -1109,17 +1231,19 @@ export function SubtitlePage(): ReactNode {
         </div>
       ) : null}
 
-      <FindReplaceBar
-        projectId={projectId}
-        selectedIds={Array.from(selected)}
-        beforeSegments={segments.map(serializeSegment)}
-        disabled={busy}
-        onApplied={(hits) => {
-          setMessage(t("subtitle.find.done", { count: hits }));
-          state.reload();
-        }}
-        onError={setError}
-      />
+      {hasSegments && findOpen ? (
+        <FindReplaceBar
+          projectId={projectId}
+          selectedIds={Array.from(selected)}
+          beforeSegments={segments.map(serializeSegment)}
+          disabled={busy}
+          onApplied={(hits) => {
+            setMessage(t("subtitle.find.done", { count: hits }));
+            state.reload();
+          }}
+          onError={setError}
+        />
+      ) : null}
 
       {splitOutcome ? (
         <SplitReviewPanel
@@ -1159,8 +1283,46 @@ export function SubtitlePage(): ReactNode {
         />
       ) : null}
 
-      <div className="wb-subtitle-workspace">
-        <PageSection title={t("subtitle.preview.title")} hint={t("subtitle.preview.hint")} testId="subtitle-preview-section">
+      {/* Batch C · C3 空字幕态减法：没有段时只剩一件事 —— 居中聚焦的「立即转录」。 */}
+      {!hasSegments ? (
+        <div className="wb-empty-focus" data-testid="subtitle-no-transcript">
+          <div className="wb-empty-focus__card">
+            {state.loading ? (
+              <span className="wb-empty-focus__hint">{t("page.loading")}</span>
+            ) : (
+              <>
+                <span className="wb-empty-focus__title">{t("subtitle.empty.title")}</span>
+                <span className="wb-empty-focus__hint">{t("subtitle.empty.hint")}</span>
+              </>
+            )}
+            <div className="wb-empty-focus__actions">
+              <button
+                type="button"
+                className="wb-button wb-button--primary"
+                onClick={() => setTranscribeOpen(true)}
+                data-testid="subtitle-transcribe-empty"
+              >
+                <Icon icon={Mic} size={15} />
+                <span>{t("subtitle.transcribe")}</span>
+              </button>
+              <button
+                type="button"
+                className="wb-button wb-button--secondary"
+                disabled={busy}
+                onClick={state.reload}
+                data-testid="subtitle-refresh"
+              >
+                <Icon icon={RefreshCw} size={15} />
+                <span>{t("subtitle.refresh")}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : (
+      <div className="wb-vb" data-testid="subtitle-workspace">
+        <div className="wb-vb__main">
+          <div className="wb-vb__upper">
+            <PageSection className="wb-vb__pane wb-vb__pane--preview" title={t("subtitle.preview.title")} testId="subtitle-preview-section">
           <VideoPlayer
             projectId={projectId}
             sourcePath={sourcePath}
@@ -1170,26 +1332,10 @@ export function SubtitlePage(): ReactNode {
             onTimeUpdate={setCurrentMs}
             testId="subtitle-video"
           />
-        </PageSection>
+            </PageSection>
 
-        <PageSection title={t("subtitle.table.title")} hint={t("subtitle.table.hint", { count: visible.length })} testId="subtitle-table-section">
-        {state.loading ? <div className="wb-page__empty-inline">{t("page.loading")}</div> : null}
-        {!state.loading && segments.length === 0 ? (
-          <div className="wb-page__empty-inline" data-testid="subtitle-no-transcript">
-            <span>{t("subtitle.table.empty")}</span>
-            <button
-              type="button"
-              className="wb-button wb-button--primary"
-              onClick={() => setTranscribeOpen(true)}
-              data-testid="subtitle-transcribe-empty"
-            >
-              <Icon icon={Mic} size={15} />
-              <span>{t("subtitle.transcribe")}</span>
-            </button>
-          </div>
-        ) : null}
-        {segments.length > 0 ? (
-          <table className="wb-table wb-table--subtitle" data-testid="subtitle-table">
+            <PageSection className="wb-vb__pane" title={t("subtitle.table.title")} testId="subtitle-table-section">
+            <table className="wb-table wb-table--subtitle" data-testid="subtitle-table">
             <thead>
               <tr>
                 <th className="wb-table__check"><input type="checkbox" aria-label={t("subtitle.selectAll")} checked={allChecked} onChange={(event) => setSelected(event.target.checked ? new Set(segments.map((segment) => segment.id)) : new Set())} /></th>
@@ -1253,83 +1399,117 @@ export function SubtitlePage(): ReactNode {
               })}
             </tbody>
           </table>
-        ) : null}
-        </PageSection>
-      </div>
+            </PageSection>
+          </div>
 
-      <PageSection title={t("subtitle.export.title")} hint={t("subtitle.export.hint")} testId="subtitle-export-section">
-        <SubtitleExportSection
-          projectId={projectId}
-          disabled={busy}
-          onNotice={setMessage}
-          translations={translationLangs}
-          currentMs={currentMs}
-        />
-      </PageSection>
+          {/* 下区固定高度：波形时间轴定锚，不再被长列表顶飞。 */}
+          <div className="wb-vb__lower">
+            <div className="wb-vb__pane wb-vb__pane--timeline wb-timeline-dock" data-testid="subtitle-timeline-section">
+              <TimelinePanel boundaries={segments.map((segment) => segment.startMs / 1000)} />
+            </div>
+          </div>
+        </div>
 
-      <PageSection
-        title={t("subtitle.qc.title")}
-        hint={t("subtitle.qc.hint")}
-        actions={
-          <span className="wb-status-pill" data-tone={issues.length > 0 ? "warn" : "ok"} data-testid="subtitle-qc-badge">
-            {t("subtitle.qc.count", { count: issues.length })}
-          </span>
-        }
-        testId="subtitle-qc-section"
-      >
-        <div className="wb-subtitle-qc" data-testid="subtitle-qc" data-expanded={qcExpanded ? "true" : "false"}>
-          <button
-            type="button"
-            className="wb-subtitle-qc__toggle"
-            data-testid="subtitle-qc-toggle"
-            aria-expanded={qcExpanded}
-            disabled={issues.length === 0}
-            title={qcExpanded ? t("subtitle.qc.collapse") : t("subtitle.qc.expand")}
-            onClick={() => setQcExpanded((current) => !current)}
-          >
-            {issues.length > 0 ? <Icon icon={qcExpanded ? ChevronDown : ChevronRight} size={14} /> : null}
-            <span>{t("subtitle.qc.count", { count: issues.length })}</span>
-            {issues.length === 0 ? <span className="wb-page__meta">{t("subtitle.qc.clean")}</span> : null}
-          </button>
-          {qcExpanded && issues.length > 0 ? (
-            <ul className="wb-subtitle-qc__list">
-              {issues.map((issue, index) => (
-                <li
-                  key={issue.kind + ":" + issue.segmentIds.join(",") + ":" + index}
-                  className="wb-subtitle-qc__item"
-                  data-level={issue.level}
+        {inspectorOpen ? (
+          <aside className="wb-inspector" data-testid="subtitle-inspector" aria-label={t("subtitle.inspector.title")}>
+            <div className="wb-inspector__tabs" role="tablist">
+              {(["export", "qc", "history"] as const).map((tab) => (
+                <button
+                  key={tab}
+                  type="button"
+                  role="tab"
+                  aria-selected={inspectorTab === tab}
+                  className="wb-inspector__tab"
+                  data-testid={"subtitle-inspector-tab-" + tab}
+                  onClick={() => setInspectorTab(tab)}
                 >
-                  <span className="wb-status-pill" data-tone={issue.level === "error" ? "danger" : issue.level === "warn" ? "warn" : "muted"}>
-                    {t(QC_LEVEL_KEYS[issue.level])}
+                  <span>
+                    {t(tab === "export"
+                      ? "subtitle.inspector.tab.export"
+                      : tab === "qc"
+                        ? "subtitle.inspector.tab.qc"
+                        : "subtitle.inspector.tab.history")}
                   </span>
-                  <span className="wb-subtitle-qc__msg">{issue.message}</span>
-                  {issue.segmentIds.length ? (
+                  {tab === "qc" ? <span className="wb-inspector__count tnum">{issues.length}</span> : null}
+                </button>
+              ))}
+            </div>
+            <div className="wb-inspector__body">
+              {inspectorTab === "export" ? (
+                <div className="wb-inspector__panel" data-testid="subtitle-export-section">
+                  <SubtitleExportSection
+                    projectId={projectId}
+                    disabled={busy}
+                    onNotice={setMessage}
+                    translations={translationLangs}
+                    currentMs={currentMs}
+                  />
+                </div>
+              ) : null}
+              {inspectorTab === "qc" ? (
+                <div className="wb-inspector__panel" data-testid="subtitle-qc-section">
+                  <div className="wb-inspector__panel-head">
+                    <span className="wb-page__section-hint">{t("subtitle.qc.hint")}</span>
+                    <span className="wb-status-pill" data-tone={issues.length > 0 ? "warn" : "ok"} data-testid="subtitle-qc-badge">
+                      {t("subtitle.qc.count", { count: issues.length })}
+                    </span>
+                  </div>
+                  <div className="wb-subtitle-qc" data-testid="subtitle-qc" data-expanded="true">
                     <button
                       type="button"
-                      className="wb-button wb-button--ghost wb-subtitle-qc__jump"
-                      onClick={() => {
-                        const hit = segments.find((row) => row.id === issue.segmentIds[0]);
-                        if (hit) seekToSegment(hit);
-                      }}
-                      data-testid={"subtitle-qc-jump-" + issue.kind}
+                      className="wb-subtitle-qc__toggle"
+                      data-testid="subtitle-qc-toggle"
+                      aria-expanded={qcExpanded}
+                      disabled={issues.length === 0}
+                      title={qcExpanded ? t("subtitle.qc.collapse") : t("subtitle.qc.expand")}
+                      onClick={() => setQcExpanded((current) => !current)}
                     >
-                      {t("subtitle.qc.jump")}
+                      {issues.length > 0 ? <Icon icon={qcExpanded ? ChevronDown : ChevronRight} size={14} /> : null}
+                      <span>{t("subtitle.qc.count", { count: issues.length })}</span>
+                      {issues.length === 0 ? <span className="wb-page__meta">{t("subtitle.qc.clean")}</span> : null}
                     </button>
-                  ) : null}
-                </li>
-              ))}
-            </ul>
-          ) : null}
-        </div>
-      </PageSection>
-
-      <PageSection title={t("subtitle.timeline.title")} hint={t("subtitle.timeline.hint")} testId="subtitle-timeline-section">
-        <TimelinePanel boundaries={segments.map((segment) => segment.startMs / 1000)} />
-      </PageSection>
-
-      <PageSection title={t("panel.history.title")} testId="subtitle-history-section">
-        <HistoryPanel />
-      </PageSection>
+                    {qcExpanded && issues.length > 0 ? (
+                      <ul className="wb-subtitle-qc__list">
+                        {issues.map((issue, index) => (
+                          <li
+                            key={issue.kind + ":" + issue.segmentIds.join(",") + ":" + index}
+                            className="wb-subtitle-qc__item"
+                            data-level={issue.level}
+                          >
+                            <span className="wb-status-pill" data-tone={issue.level === "error" ? "danger" : issue.level === "warn" ? "warn" : "muted"}>
+                              {t(QC_LEVEL_KEYS[issue.level])}
+                            </span>
+                            <span className="wb-subtitle-qc__msg">{issue.message}</span>
+                            {issue.segmentIds.length ? (
+                              <button
+                                type="button"
+                                className="wb-button wb-button--ghost wb-subtitle-qc__jump"
+                                onClick={() => {
+                                  const hit = segments.find((row) => row.id === issue.segmentIds[0]);
+                                  if (hit) seekToSegment(hit);
+                                }}
+                                data-testid={"subtitle-qc-jump-" + issue.kind}
+                              >
+                                {t("subtitle.qc.jump")}
+                              </button>
+                            ) : null}
+                          </li>
+                        ))}
+                      </ul>
+                    ) : null}
+                  </div>
+                </div>
+              ) : null}
+              {inspectorTab === "history" ? (
+                <div className="wb-inspector__panel" data-testid="subtitle-history-section">
+                  <HistoryPanel />
+                </div>
+              ) : null}
+            </div>
+          </aside>
+        ) : null}
+      </div>
+      )}
 
       <TranscribeDialog
         open={transcribeOpen}

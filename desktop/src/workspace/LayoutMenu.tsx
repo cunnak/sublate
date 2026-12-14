@@ -3,7 +3,7 @@
  * 出厂预设只读：覆盖/重命名/删除按钮对其禁用，守卫另在 layout/store.ts。
  */
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { ChevronDown, LayoutGrid, Pencil, Save, Trash2 } from "lucide-react";
+import { Check, ChevronDown, LayoutGrid, Pencil, Save, Trash2 } from "lucide-react";
 
 import type { WorkspaceLayoutPreset } from "../../shared/ipc-contract";
 import { t } from "../i18n";
@@ -14,6 +14,9 @@ export interface LayoutMenuProps {
   presets: WorkspaceLayoutPreset[];
   activeId: string;
   message: string | null;
+  /** 当前是否处于「自由分屏布局」态（Batch C · C2，唯一 owner 在 WorkbenchShell）。 */
+  customView?: boolean;
+  onToggleCustomView?: () => void;
   onApply: (id: string) => void;
   onSaveAs: (name: string) => void;
   onOverwrite: () => void;
@@ -26,6 +29,8 @@ export function LayoutMenu({
   presets,
   activeId,
   message,
+  customView = false,
+  onToggleCustomView,
   onApply,
   onSaveAs,
   onOverwrite,
@@ -71,6 +76,22 @@ export function LayoutMenu({
       </button>
       {open ? (
         <div className="wb-project__list" role="menu" data-testid="layout-menu-content">
+          <button
+            type="button"
+            role="menuitemcheckbox"
+            aria-checked={customView}
+            data-testid="layout-toggle-custom-view"
+            className="wb-project__item wb-layout-view-toggle"
+            onClick={() => {
+              onToggleCustomView?.();
+              // 切视图后菜单必须让位：这一项在 root 内，外部 mousedown 收不掉它，
+              // 不关就会盖住刚切出来的自由分屏布局。
+              setOpen(false);
+            }}
+          >
+            <span className="wb-project__title">{t("layout.view.custom")}</span>
+            {customView ? <Icon icon={Check} size={13} /> : null}
+          </button>
           <div className="wb-project__note">{t("layout.preset.label")}</div>
           {presets.map((preset) => {
             const factory = isFactoryLayoutId(preset.id) || preset.readonly === true;
@@ -83,7 +104,11 @@ export function LayoutMenu({
                   data-layout-id={preset.id}
                   data-layout-readonly={factory ? "true" : "false"}
                   className="wb-project__item"
-                  onClick={() => onApply(preset.id)}
+                  onClick={() => {
+                    onApply(preset.id);
+                    // 选完预设菜单必须让位：这一项在 root 内，外部 mousedown 收不掉它。
+                    setOpen(false);
+                  }}
                 >
                   <span className="wb-project__title">{resolveLayoutName(preset)}</span>
                   {factory ? <span className="wb-project__badge">{t("layout.preset.readonly")}</span> : null}

@@ -34,7 +34,7 @@ export interface CaptureModeBarProps {
 export function CaptureModeBar(props: CaptureModeBarProps): ReactNode {
   const { modes, modeId, modesLoading, modeError, modeDirty, summary } = props;
   return (
-    <PageSection title={t("capture.mode.title")} hint={t("capture.mode.hint")} testId="capture-mode-section">
+    <PageSection title={t("capture.mode.title")} info={t("capture.mode.hint")} testId="capture-mode-section">
       <div className="wb-capture-mode">
         <label className="wb-capture-mode__field">
           <span className="wb-field__label">{t("capture.mode.label")}</span>
@@ -102,7 +102,7 @@ export interface CaptureOutDirBarProps {
 export function CaptureOutDirBar(props: CaptureOutDirBarProps): ReactNode {
   const { outDir, busy } = props;
   return (
-    <PageSection title={t("capture.outDir.title")} hint={t("capture.outDir.hint")} testId="capture-outdir-section">
+    <PageSection title={t("capture.outDir.title")} info={t("capture.outDir.hint")} testId="capture-outdir-section">
       <div className="wb-capture-outdir">
         <label className="wb-field wb-field--inline wb-capture-outdir__field">
           <span className="wb-field__label">{t("capture.outDir.label")}</span>

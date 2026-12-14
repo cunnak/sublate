@@ -324,23 +324,39 @@ async function runViewport(viewport) {
     // Q: #15 切片基础全闭环
     await page.click('[data-stage-tab="clip"]', { timeout: 10000 });
     await page.waitForSelector('[data-testid="clip-page"]', { state: 'visible', timeout: 20000 });
+    // C3：编辑 / 导出·NLE / 成片套件都收进右侧 Inspector，窄窗默认收起；先展开再断言。
+    const ensureClipInspector = async (tab) => {
+      if (!(await page.$('[data-testid="clip-inspector"]'))) {
+        await page.click('[data-testid="clip-inspector-toggle"]');
+        await page.waitForSelector('[data-testid="clip-inspector"]', { state: 'visible', timeout: 10000 });
+      }
+      if (tab) {
+        await page.click('[data-testid="clip-inspector-tab-' + tab + '"]');
+        await delay(300);
+      }
+    };
+    await ensureClipInspector('export');
     await page.waitForSelector('[data-testid="clip-exports-section"]', { state: 'visible', timeout: 15000 });
     await delay(800);
 
     // 验证候选列表 + 徽标 + 批量导出按钮 + 导出历史分组（成功 reveal + 失败 retry）
-    const qInit = await page.evaluate(() => ({
-      badges: document.querySelectorAll('[data-testid="clip-candidates"] .wb-clip-badge').length,
+    // 导出队列在 export Tab、锁定/删除在 edit Tab，两批不能同时在 DOM 里，分两次读。
+    const qExport = await page.evaluate(() => ({
       batchBtn: Boolean(document.querySelector('[data-testid="clip-batch-export"]')),
       revealBtn: Boolean(document.querySelector('[data-testid="clip-exports-reveal"]')),
       retryBtn: Boolean(document.querySelector('[data-testid="clip-exports-retry"]')),
       retryBatchBtn: Boolean(document.querySelector('[data-testid="clip-exports-retry-batch"]')),
       exportError: Boolean(document.querySelector('[data-testid="clip-exports-error"]')),
+    }));
+    await ensureClipInspector('edit');
+    const qEdit = await page.evaluate(() => ({
+      badges: document.querySelectorAll('[data-testid="clip-candidates"] .wb-clip-badge').length,
       lockBtn: Boolean(document.querySelector('[data-testid="clip-lock"]')),
       deleteBtn: Boolean(document.querySelector('[data-testid="clip-delete"]')),
     }));
     check('Q', '[' + tag + '] #15 切片主屏徽标 / 批量导出 / 分组导出队列(reveal+retry+retryBatch) / 锁定删除全在场',
-      qInit.badges >= 2 && qInit.batchBtn && qInit.revealBtn && qInit.retryBtn && qInit.retryBatchBtn && qInit.exportError && qInit.lockBtn && qInit.deleteBtn,
-      { tag, qInit });
+      qEdit.badges >= 2 && qExport.batchBtn && qExport.revealBtn && qExport.retryBtn && qExport.retryBatchBtn && qExport.exportError && qEdit.lockBtn && qEdit.deleteBtn,
+      { tag, qExport, qEdit });
 
     // 帧级微调：点击 clip-frame-start-next → 验证 start_ms 持久化递增
     const beforeCand = await rpc(page, 'clip.candidates', { id: 'proj_b6_main' });
@@ -362,6 +378,7 @@ async function runViewport(viewport) {
       cand1Locked?.status === 'locked', { tag, status: cand1Locked?.status });
 
     // 切硬字幕 → clip-style 出现且有真实风格项
+    await ensureClipInspector('export');
     await selectRadixOption(page, 'clip-subtitle', 2);
     const hasStyleSelect = await page.waitForSelector('[data-testid="clip-style"]', { state: 'visible', timeout: 8000 }).then(() => true).catch(() => false);
     check('Q', '[' + tag + '] #15 烧录硬字幕时出现字幕风格下拉(clip-style)', hasStyleSelect, { tag });
@@ -381,6 +398,7 @@ async function runViewport(viewport) {
     // 删除 cand_2（Radix Dialog 二次确认 → 真实从 DB 删除）
     await page.locator('[data-testid="clip-candidates"] button.wb-candidate').nth(1).click();
     await delay(400);
+    await ensureClipInspector('edit');
     await page.click('[data-testid="clip-delete"]');
     const dlgOpen = await page.waitForSelector('[data-testid="clip-delete-dialog"]', { state: 'visible', timeout: 8000 }).then(() => true).catch(() => false);
     if (dlgOpen) {
@@ -395,7 +413,9 @@ async function runViewport(viewport) {
 
     // R: #16 切片 4 件套全闭环（竖屏安全区 + 多主体跟随 + BGM + 封面 + 文案）
     // 1) 切 9:16 → 竖屏面板出现
+    await ensureClipInspector('export');
     await selectRadixOption(page, 'clip-aspect', 1);
+    await ensureClipInspector('kit');
     const hasVertical = await page.waitForSelector('[data-testid="clip-vertical-section"]', { state: 'visible', timeout: 10000 }).then(() => true).catch(() => false);
     // 2) 开安全区参考线 → VideoPlayer 上出现 top & bottom 参考线
     if (hasVertical) await page.click('[data-testid="clip-safe-area-toggle"]');
@@ -482,7 +502,9 @@ async function runViewport(viewport) {
     // S: #20 消零 3 个 placeholder 面板真窗闭环（自定义布局模式）
     await page.click('[data-stage-tab="capture"]');
     await delay(500);
-    await page.click('[data-testid="workspace-view-layout"]');
+    // 自定义布局入口已并入顶栏布局菜单：先开菜单，再点「自由分屏」开关。
+    await page.click('[data-testid="layout-menu-trigger"]');
+    await page.click('[data-testid="layout-toggle-custom-view"]');
     await delay(900);
     const capDock = await page.evaluate(() => ({
       placeholders: document.querySelectorAll('[data-testid^="placeholder-"]').length,
@@ -513,7 +535,7 @@ async function runViewport(viewport) {
     await shot(page, 'parity-b6-dock-summary-outline-' + tag + '.png');
 
     // 切回业务页面并测试 en-US 实时翻转（走真实设置页语言切换按钮，与 parity-b5 一致）
-    await page.click('[data-testid="workspace-view-page"]');
+    await page.click('[data-testid="topbar-return-page"]');
     await delay(400);
     await page.evaluate(() => { window.location.hash = '#/settings?tab=appearance'; });
     await page.waitForSelector('[data-testid="settings-language-en"]', { state: 'visible', timeout: 20000 });
@@ -522,6 +544,8 @@ async function runViewport(viewport) {
     await page.evaluate(() => { window.location.hash = '#/clip'; });
     await page.waitForSelector('[data-testid="clip-page"]', { state: 'visible', timeout: 15000 });
     await delay(600);
+    // 批量导出按钮在 Inspector 的 export Tab 里：先展开再读英文文案。
+    await ensureClipInspector('export');
     const enState = await page.evaluate(() => ({
       lang: document.documentElement.lang,
       batchLabel: (document.querySelector('[data-testid="clip-batch-export"]')?.textContent || '').trim(),

@@ -4,7 +4,7 @@
  * 三大全局活面板三态宿主 + 状态条。
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { Command as CommandIcon, Info, Keyboard, Settings } from "lucide-react";
+import { ArrowLeft, Command as CommandIcon, Info, Keyboard, Settings } from "lucide-react";
 
 import type { StageKey, WorkspaceLayoutPreset } from "../../shared/ipc-contract";
 import { t } from "../i18n";
@@ -20,6 +20,7 @@ import { getPopoutBridge, getDesktopShell, callSilently } from "../system/shell-
 import { attachKeymapListener, scopesForStage } from "../keymap/engine";
 import { hydrateKeymap, registerCommandRunner, runCommand, useKeymap } from "../keymap/store";
 import { GlobalPanelHost } from "../panels/GlobalPanelHost";
+import { usePanelActivity } from "../panels/use-panel-activity";
 import { StatusBar } from "../components/StatusBar";
 import { runTimelineCommand } from "../timeline/command-bus";
 import type { FloatRect } from "../panels/FloatingPanel";
@@ -119,6 +120,11 @@ function WorkbenchShellChrome(): ReactNode {
   const [modes, setModes] = useState<Record<PanelId, PanelMode>>(ALL_DOCKED);
   const [bounds, setBounds] = useState<Record<PanelId, FloatRect>>(DEFAULT_FLOAT_BOUNDS);
   const [dockLayouts, setDockLayouts] = useState<Record<string, Record<string, unknown>>>({});
+  /** 右侧图标轨当前展开的抽屉（Batch C · C1）；null = 全部收起回 40px 轨。 */
+  const [openPanel, setOpenPanel] = useState<PanelId | null>(null);
+  /** 工作区视图（Batch C · C2）：业务页 / 自由分屏布局，唯一 owner 在外壳。 */
+  const [workspaceView, setWorkspaceView] = useState<"page" | "layout">("page");
+  const activity = usePanelActivity();
   /** 递增即要求当前阶段的 Dockview 重放分割树（应用预设 / 恢复自定义布局）。 */
   const [applyToken, setApplyToken] = useState<number>(0);
   const [message, setMessage] = useState<string | null>(null);
@@ -164,6 +170,10 @@ function WorkbenchShellChrome(): ReactNode {
     if (commandId === "preview.cleanFeed") {
       const shell = getDesktopShell();
       callSilently(() => shell?.openCleanFeed?.({}));
+      return;
+    }
+    if (commandId === "workspace.returnPage") {
+      setWorkspaceView("page");
       return;
     }
     // M5-2：时间轴命令（J/K/L 穿梭、I/O 入出点、S 磁吸、Shift+Z 适配全片、
@@ -327,6 +337,8 @@ function WorkbenchShellChrome(): ReactNode {
     }
     setModes(enforceSinglePopout(nextModes));
     setBounds(nextBounds);
+    // 切预设等于换工作台形态：抽屉一律先收回图标轨，由用户按需再点开。
+    setOpenPanel(null);
     setDockLayouts((preset.workspaces ?? {}) as Record<string, Record<string, unknown>>);
     setApplyToken((value) => value + 1);
   }, []);
@@ -431,6 +443,44 @@ function WorkbenchShellChrome(): ReactNode {
   const onMode = (panel: PanelId, mode: PanelMode): void => {
     setModes((prev) => enforceSinglePopout({ ...prev, [panel]: mode }, mode === "popout" ? panel : undefined));
   };
+
+  /**
+   * 图标轨点击（决策 #2）：单开一个抽屉；再次点同一颗图标收起回 40px 轨。
+   * 面板处于浮动 / 独立窗时，这一击是「召回」——先合回停靠再展开抽屉。
+   */
+  const togglePanel = (panel: PanelId): void => {
+    if (modes[panel] !== "docked") {
+      onMode(panel, "docked");
+      setOpenPanel(panel);
+      return;
+    }
+    setOpenPanel((current) => (current === panel ? null : panel));
+  };
+
+  /** Esc 优先收抽屉（无对话框时）：抽屉是覆盖浮层，不该只能靠点图标才能关。 */
+  useEffect(() => {
+    if (openPanel === null) return undefined;
+    const onKey = (event: KeyboardEvent): void => {
+      if (event.key !== "Escape") return;
+      if (document.querySelector('[role="dialog"]')) return;
+      setOpenPanel(null);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [openPanel]);
+
+  /** 自定义分屏布局态下的逃生阀：Esc 直接回业务页（有对话框 / 抽屉开着时不抢）。 */
+  useEffect(() => {
+    if (workspaceView !== "layout") return undefined;
+    if (openPanel !== null) return undefined;
+    const onKey = (event: KeyboardEvent): void => {
+      if (event.key !== "Escape") return;
+      if (document.querySelector('[role="dialog"]')) return;
+      setWorkspaceView("page");
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [workspaceView, openPanel]);
 
   const onBounds = (panel: PanelId, next: FloatRect): void => {
     setBounds((prev) => ({ ...prev, [panel]: clampFloatRect(next) }));
@@ -592,10 +642,24 @@ function WorkbenchShellChrome(): ReactNode {
             <Icon icon={Info} size={14} />
           </button>
           <span className="wb-topbar__divider" aria-hidden="true" />
+          {workspaceView === "layout" ? (
+            <button
+              type="button"
+              className="wb-button wb-button--primary wb-topbar__return"
+              data-testid="topbar-return-page"
+              title={t("layout.view.returnPage.hint")}
+              onClick={() => setWorkspaceView("page")}
+            >
+              <Icon icon={ArrowLeft} size={14} />
+              <span>{t("layout.view.returnPage")}</span>
+            </button>
+          ) : null}
           <LayoutMenu
             presets={presets}
             activeId={activeId}
             message={message}
+            customView={workspaceView === "layout"}
+            onToggleCustomView={() => setWorkspaceView((current) => (current === "layout" ? "page" : "layout"))}
             onApply={handleApply}
             onSaveAs={handleSaveAs}
             onOverwrite={handleOverwrite}
@@ -610,6 +674,7 @@ function WorkbenchShellChrome(): ReactNode {
       <div className="wb-workspace" data-testid="wb-workspace">
         <StageWorkspace
           stage={stage}
+          view={workspaceView}
           summaryMode={summaryMode}
           onSummaryMode={setSummaryMode}
           summaryProjectView={summaryProjectView}
@@ -622,12 +687,22 @@ function WorkbenchShellChrome(): ReactNode {
           modes={modes}
           bounds={bounds}
           popoutAvailable={popoutAvailable}
+          openPanel={openPanel}
+          activity={activity}
+          onTogglePanel={togglePanel}
+          onCloseDrawer={() => setOpenPanel(null)}
           onMode={onMode}
           onBounds={onBounds}
         />
       </div>
       {/* M5-2：底栏升级为生产力状态条（进度 + 硬件徽章 + 磁盘 + 面板三态）。 */}
-      <StatusBar stage={stage} modes={modes} />
+      <StatusBar
+        stage={stage}
+        modes={modes}
+        activity={activity}
+        openPanel={openPanel}
+        onTogglePanel={togglePanel}
+      />
 
       {/* ------------------------------------------------------ M4 键鼠生态 */}
       <GlobalDropLayer stage={stage} />

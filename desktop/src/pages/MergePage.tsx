@@ -505,7 +505,7 @@ export function MergePage(): ReactNode {
 
         <PageSection
           title={t("merge.preflight.title")}
-          hint={t("merge.preflight.hint")}
+          info={t("merge.preflight.hint")}
           testId="merge-preflight-section"
         >
           <PreflightPanel

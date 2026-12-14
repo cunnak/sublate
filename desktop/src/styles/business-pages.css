@@ -126,6 +126,12 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.wb-page__section-info {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  color: var(--muted);
+}
 .wb-page__section-spacer { flex: 1 1 auto; min-width: var(--gap-2); }
 .wb-page__section-head .wb-button { flex: 0 0 auto; }
 .wb-page__section-body {
@@ -254,13 +260,31 @@
 .wb-table--clickable th:nth-child(4) { width: 64px; }
 .wb-table--clickable th:nth-child(5) { width: 88px; }
 .wb-table--clickable th:nth-child(6) { width: 96px; }
-.wb-table--subtitle { table-layout: fixed; }
-.wb-table--subtitle th:nth-child(1) { width: 34px; }
-.wb-table--subtitle th:nth-child(2) { width: 44px; }
-.wb-table--subtitle th:nth-child(3) { width: 190px; }
-.wb-table--subtitle th:nth-child(5) { width: 92px; }
+/* Batch C · C3 返修：非文本列收紧，文本列拿保底，1280×800 展开检查器与 1100×720 下均无横向溢出。
+ * 固定列合计 30+28+162+92 = 312px；表自身 min-width 480px 保证文本列 >= 168px（1280×800 实测 ~220px）。 */
+.wb-table--subtitle { table-layout: fixed; width: 100%; min-width: 480px; }
+.wb-table--subtitle th:nth-child(1) { width: 30px; }
+.wb-table--subtitle th:nth-child(2) { width: 28px; padding-inline: 2px; text-align: center; }
+.wb-table--subtitle td:nth-child(2) { padding-inline: 2px; text-align: center; }
+.wb-table--subtitle th:nth-child(3) { width: 162px; }
+.wb-table--subtitle th:nth-child(5) { width: 92px; padding-inline: 4px; }
+.wb-table--subtitle td:nth-child(5) { padding-inline: 4px; }
 .wb-table--subtitle td { height: 34px; padding: 0 8px; }
+.wb-table--subtitle th:nth-child(3),
+.wb-table--subtitle td:nth-child(3) { padding-inline: 6px; }
 .wb-table--subtitle td:nth-child(4) { overflow: visible; }
+.wb-table--subtitle td:nth-child(4) .wb-input { min-width: 0; width: 100%; }
+/* Batch C · C3 抛光：勾选列被 `.wb-table th` 的 `padding: 0 10px` + `text-overflow:
+ * ellipsis` 压成「□...」（32px 列宽扣掉 20px 内边距只剩 12px，容不下 13px 的复选框）。
+ * 这里把勾选列内边距归零、省略号关掉，让复选框居中且不出现任何截断。 */
+.wb-table--subtitle th.wb-table__check,
+.wb-table--subtitle td.wb-table__check {
+  width: 32px;
+  padding-inline: 0;
+  overflow: visible;
+  text-align: center;
+  text-overflow: clip;
+}
 .wb-table--capture { table-layout: fixed; }
 .wb-table--capture th:nth-child(1) { width: 36px; }
 .wb-table--capture th:nth-child(3) { width: 104px; }
@@ -2345,7 +2369,7 @@ html[data-motion="reduced"] * { animation-duration: 0.001ms !important; transiti
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  justify-content: space-between;
+  justify-content: flex-start;
   gap: var(--gap-2);
   padding: 6px 10px;
   border: 1px solid var(--line);
@@ -2355,27 +2379,43 @@ html[data-motion="reduced"] * { animation-duration: 0.001ms !important; transiti
 }
 .wb-publish-statusbar__dirty { color: var(--ember); font-weight: var(--weight-medium); }
 .wb-publish-statusbar__actions { display: flex; flex: 0 0 auto; gap: var(--gap-2); }
+/* 并进状态条的瞬时提示：可换行、不截断（Batch C · C4）。 */
+.wb-publish-statusbar__note {
+  min-width: 0;
+  color: var(--text-2);
+  overflow-wrap: anywhere;
+}
+.wb-publish-statusbar__note[data-tone="warn"] { color: var(--ember); }
 .wb-publish-overview {
   display: flex;
-  flex-direction: column;
-  gap: 2px;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--gap-3);
   margin: 0;
 }
 .wb-publish-overview__row {
-  display: grid;
-  grid-template-columns: 96px minmax(0, 1fr);
-  gap: var(--gap-2);
+  display: inline-flex;
+  gap: 4px;
   align-items: baseline;
 }
 .wb-publish-overview__label { color: var(--muted); font-size: var(--text-xs); }
 .wb-publish-overview__value {
   min-width: 0;
-  overflow: hidden;
   color: var(--text-2);
   font-family: var(--font-mono);
   font-size: var(--text-xs);
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
+}
+
+/* 门禁「已通过」项：默认折叠成一条可点开的摘要（Batch C · C4 异常优先）。 */
+.wb-gate-passed { display: flex; flex-direction: column; gap: var(--gap-2); }
+.wb-gate-passed__summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--ok);
+  font-size: var(--text-xs);
+  cursor: var(--cursor-pointer);
 }
 
 /* ------------------------------------------- 发布台 · 字数与动作 */
@@ -2428,4 +2468,287 @@ html[data-motion="reduced"] * { animation-duration: 0.001ms !important; transiti
 }
 @media (max-width: 1279px) {
   .wb-publish-grid { grid-template-columns: minmax(0, 1fr); }
+}
+
+/* =========================================================================
+ * Batch C · C3 —— 字幕台 / 切片台固定视口三区混合骨架（方案 C · DaVinci 骨架）
+ * --------------------------------------------------------------------------
+ * 主体撑满视口高度且不整页滚动：上区（预览 + 列表）内部独立滚动，
+ * 下区（时间轴）固定高度定锚，右侧 Inspector 可一键收起释放全宽。
+ * 1100×720 窄高下通过媒体查询降高度 + 允许容器安全滚动，不截断任何按钮或表单。
+ * ========================================================================= */
+.wb-page--fixed { overflow: hidden; }
+.wb-page--fixed > .wb-page__notice,
+.wb-page--fixed > .wb-page__error,
+.wb-page--fixed > .wb-pending,
+.wb-page--fixed > .wb-page__toolbar { flex: 0 0 auto; }
+
+.wb-vb {
+  display: flex;
+  align-items: stretch;
+  gap: var(--gap-3);
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.wb-vb__main {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-3);
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.wb-vb__upper {
+  display: flex;
+  align-items: stretch;
+  gap: var(--gap-3);
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.wb-vb__lower {
+  display: flex;
+  flex: 0 0 auto;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.wb-vb__pane {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+/* 预览约占三分之一：把横向空间留给字幕逐行表 / 候选切片表。 */
+.wb-vb__pane--preview {
+  flex: 0 0 32%;
+  min-width: 240px;
+  max-width: 380px;
+}
+
+/* 预览区播放器一屏可见：舞台限高，播放控制与「试看片段」不被裁进滚动条。 */
+/* 预览区播放器一屏可见：舞台是唯一可压缩件，播放控制与「试看片段」永远留在屏内。 */
+.wb-vb__pane--preview .wb-player { flex: 1 1 auto; min-height: 0; }
+.wb-vb__pane--preview .wb-player__head,
+.wb-vb__pane--preview .wb-player__transport { flex: 0 0 auto; }
+.wb-vb__pane--preview .wb-player__stage {
+  flex: 0 1 auto;
+  min-height: 56px;
+  max-height: clamp(96px, 22vh, 220px);
+}
+
+/* 下区时间轴固定高度：不被上方长列表顶飞。 */
+.wb-vb__pane--timeline {
+  flex: 1 1 auto;
+  /* TimelinePanel 本体 = 顶栏 + minimap + 96px 波形画布 + 区间带，加内边距约 185px；
+   * 给 196px 留余量，画布不被裁。 */
+  height: 196px;
+  min-height: 196px;
+  max-height: 196px;
+}
+
+/* 时间轴自己的标题栏已经写着「时间轴」，外层只给一圈边框，不再套 PageSection 标题 + 灰字。 */
+.wb-timeline-dock {
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background-color: var(--panel);
+  overflow: hidden;
+}
+
+/* 内层不再纵向滚动：高度由 .wb-vb__pane--timeline 一次给够，画布不被裁。 */
+.wb-timeline-dock .wb-panel__body {
+  padding: var(--gap-2);
+  overflow: hidden;
+}
+
+/* 表头粘性：表体独立滚动时表头不飘移。 */
+.wb-vb__pane .wb-table--subtitle thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background-color: var(--panel-2);
+}
+
+/* ------------------------------------------------ 右侧可收起 Inspector */
+.wb-inspector {
+  display: flex;
+  flex-direction: column;
+  flex: 0 0 320px;
+  width: 320px;
+  min-width: 0;
+  min-height: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background-color: var(--panel);
+  overflow: hidden;
+}
+
+@media (max-width: 1360px) {
+  .wb-inspector { flex-basis: 292px; width: 292px; }
+}
+
+.wb-inspector__tabs {
+  display: flex;
+  align-items: stretch;
+  flex: 0 0 auto;
+  height: 32px;
+  border-bottom: 1px solid var(--line);
+  background-color: var(--panel-2);
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+
+.wb-inspector__tab {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--gap-1);
+  padding-inline: var(--gap-3);
+  border-bottom: 2px solid transparent;
+  color: var(--muted);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+  cursor: var(--cursor-pointer);
+}
+
+.wb-inspector__tab:hover { color: var(--text-2); }
+
+.wb-inspector__tab[aria-selected="true"] {
+  border-bottom-color: var(--accent);
+  color: var(--text);
+}
+
+.wb-inspector__count {
+  min-width: 16px;
+  padding-inline: 4px;
+  border-radius: var(--radius-pill);
+  background-color: var(--panel-3);
+  color: var(--text-2);
+  font-size: var(--text-xs);
+  text-align: center;
+}
+
+.wb-inspector__body {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  gap: var(--gap-2);
+  min-height: 0;
+  padding: var(--gap-3);
+  overflow: auto;
+}
+
+.wb-inspector__panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-2);
+  min-width: 0;
+}
+
+.wb-inspector__panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--gap-2);
+  flex-wrap: wrap;
+}
+
+/* ------------------------------------------------------ 空字幕态聚焦卡片 */
+.wb-empty-focus {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: var(--gap-4);
+  overflow: auto;
+}
+
+.wb-empty-focus__card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--gap-2);
+  max-width: 420px;
+  padding: var(--gap-5);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background-color: var(--panel);
+  text-align: center;
+}
+
+.wb-empty-focus__title {
+  color: var(--text);
+  font-size: var(--text-md);
+  font-weight: var(--weight-semibold);
+}
+
+.wb-empty-focus__hint {
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+
+.wb-empty-focus__actions {
+  display: flex;
+  gap: var(--gap-2);
+  padding-top: var(--gap-2);
+}
+
+/* ------------------------------------------- 顶栏收口后的紧凑 Popover 体 */
+.wb-sub-popover {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-2);
+  min-width: 280px;
+  max-width: 340px;
+}
+
+.wb-sub-popover__title {
+  color: var(--muted);
+  font-size: var(--text-xs);
+}
+
+.wb-sub-popover__list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+/* ------------------------------------------------ 1100×720 安全退化 */
+@media (max-width: 1180px), (max-height: 760px) {
+  /* 窄高下不再硬撑一屏：容器自己安全滚动，任何按钮 / 表单都不被截断。 */
+  .wb-vb { overflow: auto; }
+  .wb-vb__main { min-height: 420px; }
+  .wb-vb__upper { min-height: 260px; }
+  .wb-vb__pane--timeline { height: 188px; min-height: 188px; max-height: 188px; }
+  .wb-timeline-dock .wb-panel__body { padding: 6px; }
+  /* 矮窗下预览区再省一圈：把高度全让给播放器本体。 */
+  .wb-vb__pane--preview .wb-page__section { padding: 8px 12px; }
+  .wb-vb__pane--preview .wb-page__section-head {
+    margin: -8px -12px 0;
+    padding: 4px 12px;
+    min-height: 20px;
+  }
+  .wb-inspector__body { padding: var(--gap-2); }
+}
+
+/* 窄窗下检查器改成右侧覆盖浮层：展开它不再把预览和列表挤爆。 */
+@media (max-width: 1180px) {
+  .wb-vb { position: relative; }
+  .wb-inspector {
+    position: absolute;
+    inset-block: 0;
+    inset-inline-end: 0;
+    z-index: 15;
+    flex-basis: 288px;
+    width: 288px;
+    box-shadow: var(--shadow-pop);
+  }
 }

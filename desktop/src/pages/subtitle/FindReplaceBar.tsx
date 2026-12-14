@@ -103,6 +103,7 @@ export function FindReplaceBar({
         aria-label={t("subtitle.find.placeholder")}
         onChange={(event) => setPattern(event.target.value)}
         data-testid="subtitle-find-pattern"
+        autoFocus
       />
       <input
         className="wb-input"

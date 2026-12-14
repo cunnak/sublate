@@ -73,8 +73,6 @@ export const zhCN = {
   "summary.projectView.publish.historical": "历史版",
 
   /* ------------------------------------------------------------- 工作区面板 */
-  "workspace.dock.hint": "拖动面板标题可分割、合并与重排；比例会记进当前布局预设",
-  "workspace.view.label": "工作区视图",
   "workspace.view.page": "业务页",
   "workspace.view.layout": "自定义布局",
   "settings.open": "设置",
@@ -1189,6 +1187,8 @@ export const zhCN = {
   "publish.status.failed": "发布失败",
   "publish.status.draft": "草稿",
   "publish.checklist.empty": "暂无门禁项，先保存草稿。",
+  "publish.gates.passed": "已通过 {count} 项",
+  "publish.gates.allPassed": "全部 {count} 项已通过",
   "publish.confirm": "我已核对标题、正文与视频信息，确认发布。",
   "publish.drafts.title": "草稿",
   "publish.drafts.hint": "共 {count} 份",
@@ -2681,6 +2681,50 @@ export const zhCN = {
   "settings.clip.seamCrossfade.hint": "多段拼接处的音频微交叉淡化，画面保持硬切。",
   "settings.clip.saved": "已保存",
   "settings.clip.saveFailed": "保存失败：{message}",
+
+  /* ------------------------------------------- Batch C · 右侧图标轨 / 抽屉 / 底栏 */
+  "panel.rail.label": "工具面板轨",
+  "panel.rail.open": "展开{title}",
+  "panel.rail.close": "收起{title}",
+  "panel.rail.recall": "召回{title}",
+  "panel.rail.badge.running": "{count} 个任务运行中",
+  "panel.rail.badge.failed": "{count} 个任务失败",
+  "panel.rail.badge.queue": "{count} 个导出排队或运行中",
+  "panel.drawer.close": "收起抽屉",
+  "statusbar.panels.label": "面板状态",
+  "statusbar.panels.jobs": "任务",
+  "statusbar.panels.history": "历史",
+  "statusbar.panels.exportQueue": "队列",
+  "statusbar.panels.failed": "失败",
+  "statusbar.panels.open": "打开{title}",
+
+  /* ------------------------------------------------ Batch C · 顶栏布局视图切换 */
+  "layout.view.custom": "自由分屏布局",
+  "layout.view.returnPage": "返回业务页",
+  "layout.view.returnPage.hint": "回到业务页（Esc）",
+
+  /* --------------------------------------------------- Batch C · 字幕台混合骨架 */
+  "subtitle.inspector.title": "检查器",
+  "subtitle.inspector.show": "展开检查器",
+  "subtitle.inspector.hide": "收起检查器",
+  "subtitle.inspector.tab.export": "导出",
+  "subtitle.inspector.tab.qc": "质检",
+  "subtitle.inspector.tab.history": "历史",
+  "subtitle.findReplace.toggle": "查找替换",
+  "subtitle.empty.title": "这个项目还没有字幕",
+  "subtitle.popover.optimize": "AI 优化选项",
+  "subtitle.popover.translate": "翻译选项",
+  "subtitle.popover.more": "更多字幕操作",
+  "subtitle.popover.run": "执行",
+  "subtitle.action.retranscribe": "重新转录",
+
+  /* --------------------------------------------------- Batch C · 切片台混合骨架 */
+  "clip.inspector.title": "检查器",
+  "clip.inspector.show": "展开检查器",
+  "clip.inspector.hide": "收起检查器",
+  "clip.inspector.tab.edit": "编辑",
+  "clip.inspector.tab.export": "导出 / NLE",
+  "clip.inspector.tab.kit": "成片套件",
 } as const;
 
 /**
