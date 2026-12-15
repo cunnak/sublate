@@ -4,6 +4,34 @@ All notable changes to **Sublate** *(formerly VideoWorkbench)* are documented in
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.0] - 2026-12-15
+
+Major upgrade introducing **Longform Auto-Clip v2** and the **DaVinci-style Hybrid Workbench** with sitewide UI/UX declutter.
+
+### Added
+
+- **Longform Auto-Clip & 3-Level Chapter Tree**:
+  - High-concurrency MAP→REDUCE chaptering (`clip.concurrency`, default `6`, adaptive 429 backoff) producing adaptive 3-level trees (`Chapter → Section → Highlight`) with computed parent envelopes and configurable chapter granularity (`15–30 min`, `30–60 min`, `topic-only`).
+  - Independent parent/child `ranges`, multi-range compaction/restore (`clip.compact` / `clip.compact.restore`), topic compilation (`clip.topic.compile`), adjacent section merging (`clip.chapter.merge`), safe chapter deletion choices, and audio-crossfade multi-range export + NLE flattening.
+  - Real fractional job progress reporting (`ctx.progress`) across all clip phases and clean cooperative cancellation with zero partial tree corruption.
+- **DaVinci Hybrid Workbench & 40px Panel Rail**:
+  - Subtitle and Clip pages adopt a single-screen anchored layout (upper preview + editor list, fixed `196px` bottom waveform timeline, collapsible right Inspector with auto-collapse at `1100×720`).
+  - Right auxiliary panels (Jobs / History / Export Queue) collapse into a `40px` icon rail with live progress/error badges and non-disruptive overlay drawers (`Escape` to close).
+  - Settings Speech Model section now collapses into a compact secondary disclosure menu showing the active default model and download status.
+- **Design System Boundary Checklist**: Appended §4.1 (10-item interactive boundary checklist) to `DESIGN.md`.
+
+### Changed
+
+- **Sitewide UI/UX Declutter**:
+  - Moved layout switching into the top-bar Layout Menu and removed in-page workspace view segmented controls and unused `ParamsPanel`.
+  - Converged solid primary CTAs to at most one per screen, unified filter/checkbox visual grammar, narrowed Settings rail to `156px`, fixed sticky subtitle style preview + dark-mode color swatch inner rings, and replaced color-only publish gate dots with semantic status icons.
+  - Folded low-frequency actions into popovers/menus, hid zero-count stage chips and empty pagination controls, and replaced raw ISO timestamps with localized readable times.
+
+### Fixed
+
+- Resolved P0 desktop defects across subtitle table zero-overflow editing, clip preview/timeline clipping, stale toast leakage across project switches, misplaced CUDA installer copy in ASR Settings, and `1100px` status bar right-edge clipping.
+- Sanitized repository privacy checks (`PRIVACY_VIOLATIONS=0`).
+
 ## [1.0.0] - 2026-12-08
 
 First public release of **Sublate** for Windows x64.
@@ -28,4 +56,5 @@ First public release of **Sublate** for Windows x64.
 - Added Win32 `SHChangeNotify` and race guards when syncing dynamic shortcut and taskbar icons on theme/accent switch.
 - Canonicalized Windows 8.3 short paths in desktop smoke and package probes.
 
+[1.1.0]: https://github.com/cunnak/sublate/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/cunnak/sublate/releases/tag/v1.0.0
