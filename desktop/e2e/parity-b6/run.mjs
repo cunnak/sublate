@@ -18,7 +18,7 @@ fs.mkdirSync(evidenceDir, { recursive: true });
 const electronExe = path.join(desktop, 'node_modules', 'electron', 'dist', 'electron.exe');
 const defaultSidecarExe = path.join(desktop, 'sidecar', 'VideoWorkbenchSidecar.exe');
 const SIDECAR_EXE = process.env.WB_SIDECAR_EXE || (fs.existsSync(defaultSidecarExe) ? defaultSidecarExe : '');
-const PYTHON_EXE = process.env.WB_PYTHON_EXE || 'C:\\Users\\b1596\\Desktop\\视频内容总结\\.venv\\Scripts\\python.exe';
+const PYTHON_EXE = process.env.WB_PYTHON_EXE || path.join(repo, '.venv', 'Scripts', 'python.exe');
 const FFMPEG_DIR = process.env.WB_FFMPEG_DIR || path.join(
   repo, 'build', 'cache', 'lgpl-ffmpeg', 'extracted', 'ffmpeg-n9.1-10-g918444b930-win64-lgpl-9.1', 'bin',
 );

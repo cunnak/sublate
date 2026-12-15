@@ -48,13 +48,18 @@ export function StageWorkspace({
   const def = findStage(stage);
   return (
     <div className="wb-stage-wrap" data-testid="wb-stage" data-stage={stage} data-view={view}>
-      <div className="wb-stage-head">
-        <Icon icon={def.icon} size={14} />
-        <span className="wb-stage-head__title" data-testid="wb-stage-title">
-          {t(def.titleKey)}
-        </span>
-        <span className="wb-stage-head__spacer" />
-        {stage === "summary" ? (
+      {/*
+        只有总结台需要这一行：它承载「项目总结 / 轻量总结 / 合集综述」的业务模式切换。
+        其余阶段顶栏导航已经把当前阶段高亮出来了，再单独印一遍「字幕台 / 切片台 /
+        素材库 / 新建采集」是纯重复，白占 34px 纵向空间。
+      */}
+      {stage === "summary" ? (
+        <div className="wb-stage-head">
+          <Icon icon={def.icon} size={14} />
+          <span className="wb-stage-head__title" data-testid="wb-stage-title">
+            {t(def.titleKey)}
+          </span>
+          <span className="wb-stage-head__spacer" />
           <div className="wb-segmented" role="group" aria-label={t("stage.summary.mode.label")} data-testid="summary-mode">
             {(["project", "light", "collection"] as SummaryMode[]).map((mode) => {
               const labelKey = mode === "project"
@@ -82,8 +87,8 @@ export function StageWorkspace({
               );
             })}
           </div>
-        ) : null}
-      </div>
+        </div>
+      ) : null}
       {view === "page" ? (
         <div className="wb-workspace__page" data-testid="wb-stage-page">
           <SummaryModeProvider

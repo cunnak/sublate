@@ -24,12 +24,20 @@
   line-height: 1.6;
 }
 
+/* Tab 级说明收成标题旁一颗极轻的 ? ：常驻两行教学说明在首屏白占高度。 */
+.sub-style-section__info {
+  display: inline-flex;
+  align-self: flex-start;
+  align-items: center;
+  color: var(--muted);
+  cursor: var(--cursor-help);
+}
+
 .sub-style {
   display: flex;
   flex-direction: column;
   gap: var(--gap-3);
   min-width: 0;
-  container-type: inline-size;
 }
 
 /* 嵌在弹窗里时不要再套一层内边距，对话框自己有。 */
@@ -68,11 +76,28 @@
   gap: var(--gap-1);
 }
 
+/* 顶栏 / 预览头里的 ? ：只占一颗 13px 图标，说明进悬停与读屏，不再常驻成行。 */
+.sub-style__info {
+  display: inline-flex;
+  align-items: center;
+  color: var(--muted);
+  cursor: var(--cursor-help);
+}
+
+/* 作用域标注：中性事实（全局 / 继承 / 项目），12px 灰字、无边框无底色。 */
+.sub-style__scope {
+  color: var(--muted);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+}
+
 .sub-style__save-state {
   font-size: var(--text-xs);
   color: var(--muted);
   white-space: nowrap;
 }
+
+.sub-style__save-state:empty { display: none; }
 
 /* --------------------------------------------------------------- 内联输入 */
 
@@ -125,12 +150,6 @@
 
 /* 窄容器（弹窗 / 分屏）时预览掉到表单下面，不然两边都挤成一条线。 */
 @media (max-width: 1100px) {
-  .sub-style__cols {
-    grid-template-columns: minmax(0, 1fr);
-  }
-}
-
-@container (max-width: 780px) {
   .sub-style__cols {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -278,12 +297,14 @@
  * 每处各写一遍宽高就会出现"有的 26 有的 28"。
  */
 .sub-style__color {
-  width: var(--sub-swatch-size);
+  width: var(--sub-swatch-w);
   height: var(--sub-swatch-size);
   padding: 0;
   border: 1px solid var(--line);
   border-radius: var(--sub-swatch-radius);
   background: none;
+  /* 内描边：浅色块在浅底上否则整块糊掉；inset 不改盒尺寸。 */
+  box-shadow: inset 0 0 0 1px var(--swatch-inner-ring);
   cursor: var(--cursor-pointer);
 }
 
@@ -293,11 +314,26 @@
   min-width: 64px;
 }
 
+/* hex 值：与上方数字框同一套视觉语言的只读等宽盒（极轻底色 + 细边框）。 */
+.wb-sub-style__hex {
+  display: inline-flex;
+  align-items: center;
+  min-width: 72px;
+  padding: 2px 6px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background-color: var(--panel-2);
+  color: var(--muted);
+  font-size: var(--text-xs);
+}
+
 /* --------------------------------------------------------------- 预览 */
 
 .sub-style__preview {
   position: sticky;
-  top: 0;
+  top: var(--gap-3);
+  /* grid 项默认 stretch 会被拉成整行高，sticky 就没有可移动的余量 —— 必须显式 start。 */
+  align-self: start;
   display: flex;
   flex-direction: column;
   gap: var(--gap-2);

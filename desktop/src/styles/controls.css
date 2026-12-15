@@ -329,6 +329,11 @@
   background-color: var(--panel-3);
 }
 
+.wb-popover__item--danger { color: var(--danger); }
+/* 幽灵键 + 危险红字：可点、但与旁边的次级按钮一眼分得开。 */
+.wb-button--ghost-danger { color: var(--danger); }
+.wb-popover__item--danger .wb-popover__item-icon { color: var(--danger); }
+
 .wb-popover__item:disabled {
   color: var(--dim);
   cursor: var(--cursor-not-allowed);
@@ -393,6 +398,16 @@
   width: 1px;
   height: 20px;
   background-color: var(--line);
+}
+
+.wb-toolbar__note {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: var(--text-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* --------------------------------------------------------------- Radix Toast */

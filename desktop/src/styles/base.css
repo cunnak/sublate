@@ -76,9 +76,11 @@ a {
   color: var(--text);
 }
 
+/* 全站滚动条：8px 窄条、透明轨道、滑块走 --line，hover 才提亮到 --dim。
+   默认的白蓝粗滚动条在暗色面板上是一条刺眼的竖带。 */
 ::-webkit-scrollbar {
-  width: 10px;
-  height: 10px;
+  width: 8px;
+  height: 8px;
 }
 
 ::-webkit-scrollbar-track {
@@ -86,10 +88,12 @@ a {
 }
 
 ::-webkit-scrollbar-thumb {
-  border: 2px solid transparent;
   border-radius: var(--radius-pill);
-  background: var(--scroll-thumb);
-  background-clip: padding-box;
+  background: var(--line);
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--dim);
 }
 
 :focus-visible {

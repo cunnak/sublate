@@ -833,7 +833,7 @@ export function SettingsPage(): ReactNode {
         <aside className="settings__nav">
           <button
             type="button"
-            className="wb-button wb-button--secondary"
+            className="wb-button wb-button--ghost"
             onClick={() => {
               window.location.hash = "#/";
             }}
@@ -843,7 +843,6 @@ export function SettingsPage(): ReactNode {
           </button>
           <div className="settings__nav-head">
             <span className="settings__nav-title">{t("settings.title")}</span>
-            <span className="settings__nav-hint">{t("settings.subtitle")}</span>
           </div>
           <nav className="settings__tabs" aria-label={t("settings.title")}>
             {TABS.map((item) => {

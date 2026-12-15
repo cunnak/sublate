@@ -1549,14 +1549,16 @@ export function TimelinePanel({
           </button>
           <ScrubbyNumberInput
             label={t("keymap.cmd.timeline.zoomIn")}
-            value={Math.round(zoomMultiplier * 100) / 100}
-            defaultValue={1}
-            min={1}
-            max={Math.max(1, Math.round(zoomLimits.max / zoomLimits.min))}
-            step={0.25}
-            precision={2}
+            /* 读数用百分比而不是 × 倍率：「1.50×」和「2.00×」在控件里和关闭叉号长得一样，
+             * 改成 100% / 150% / 200% 之后不可能再被读成「关掉」。 */
+            value={Math.round(zoomMultiplier * 100)}
+            defaultValue={100}
+            min={100}
+            max={Math.max(100, Math.round(zoomLimits.max / zoomLimits.min) * 100)}
+            step={25}
+            precision={0}
             unit={t("timeline.zoom.unit")}
-            onChange={applyZoomMultiplier}
+            onChange={(percent) => applyZoomMultiplier(percent / 100)}
             testId="timeline-zoom-scrubby"
           />
         </div>

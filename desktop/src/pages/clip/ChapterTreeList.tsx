@@ -15,11 +15,9 @@ import { Icon } from "../../components/ui/Icon";
 import { t, type I18nKey } from "../../i18n";
 import { formatTime } from "../business-shared";
 import {
-  candidateKindKey,
   candidateOriginKey,
   candidateStatusKey,
   candidateStatusTone,
-  candidateTier,
   canMergeSections,
   formatDurationSeconds,
   isCandidateLocked,
@@ -76,13 +74,6 @@ interface ChapterNodeProps {
   onRefine: (candidateId: string) => void;
 }
 
-function tierLabelKey(candidate: ClipCandidate): I18nKey {
-  const tier = candidateTier(candidate);
-  if (tier === "chapter") return "clip.chapter.tier.chapter";
-  if (tier === "section") return "clip.chapter.tier.section";
-  return candidateKindKey(candidate.kind);
-}
-
 /** 树里是否存在带子节点的条目（决定叶子行要不要留左侧对位槽）。 */
 function treeHasChildren(nodes: readonly ClipChapterNode[]): boolean {
   return nodes.some((node) => node.children.length > 0 || treeHasChildren(node.children));
@@ -113,12 +104,11 @@ function ChapterNode({
   const showSaved = candidate.compacted && candidate.originalMs > candidate.effectiveMs;
   const summary = candidate.notes.thesis || candidate.reason;
   const scored = candidate.score !== null && candidate.score > 0;
-  const badges: ReactNode[] = [
-    <span key="tier" className="wb-clip-badge" data-tone="muted" data-testid="clip-chapter-tier">
-      {t(tierLabelKey(candidate))}
-    </span>,
-  ];
-  // 第二枚徽章只留给「高信息量」的状态：非草稿 > 多段 > 非 AI 来源。
+  const isSelected = selectedId === candidate.id;
+  const [compactOpen, setCompactOpen] = useState(false);
+  // 层级不再用药丸标：大章靠字重、小节靠缩进与左线，读起来是一棵树而不是一列标签。
+  // 徽章只留给「高信息量」的状态：非草稿 > 多段 > 非 AI 来源。
+  const badges: ReactNode[] = [];
   if (candidate.status !== "draft") {
     badges.push(
       <span key="status" className="wb-clip-badge" data-tone={candidateStatusTone(candidate.status)}>
@@ -185,8 +175,9 @@ function ChapterNode({
           {candidate.title}
         </button>
       </div>
-      <div className="wb-clip-badges">{badges.slice(0, 2)}</div>
-      <div className="wb-chapter__meta wb-mono" data-testid="clip-chapter-duration">
+      {badges.length > 0 ? <div className="wb-clip-badges">{badges.slice(0, 2)}</div> : null}
+      {/* 时长 · 匹配度 · 子项数并成一行 12px 灰字：三项本来就是一个「这一章有多长多重」的读数。 */}
+      <div className="wb-chapter__meta tnum" data-testid="clip-chapter-duration">
         {showSaved
           ? t("clip.chapter.saved", {
               effective: formatTime(candidate.effectiveMs),
@@ -194,12 +185,12 @@ function ChapterNode({
               percent: Math.round(candidate.savedRatio * 100),
             })
           : t("clip.row.duration", { seconds: formatDurationSeconds(candidate.effectiveMs) })}
-        <span className="wb-chapter__score" data-testid="clip-chapter-score">
-          {scored ? t("clip.chapter.score", { score: candidate.score ?? 0 }) : t("clip.chapter.unscored")}
+        <span data-testid="clip-chapter-score">
+          {" · " + (scored ? t("clip.chapter.score", { score: candidate.score ?? 0 }) : t("clip.chapter.unscored"))}
         </span>
         {node.children.length > 0 ? (
-          <span className="wb-chapter__count" data-testid="clip-chapter-childcount">
-            {t("clip.chapter.childCount", { count: node.children.length })}
+          <span data-testid="clip-chapter-childcount">
+            {" · " + t("clip.chapter.childCount", { count: node.children.length })}
           </span>
         ) : null}
       </div>
@@ -208,21 +199,48 @@ function ChapterNode({
           {summary}
         </p>
       ) : null}
-      {isSegment ? (
+      {/* 动作区只在选中行出现：未选中的行是一份大纲，不是一排按钮。 */}
+      {isSegment && isSelected ? (
         <div className="wb-chapter__actions" data-testid="clip-chapter-actions">
-          {COMPACT_LEVELS.map((level) => (
-            <button
-              key={level}
-              type="button"
-              className="wb-button wb-button--ghost wb-chapter__action"
-              data-testid={"clip-chapter-compact-" + level}
-              data-candidate-id={candidate.id}
-              disabled={isCandidateLocked(candidate)}
-              onClick={() => onCompact(candidate.id, level)}
-            >
-              {t(COMPACT_BUTTON_KEYS[level])}
-            </button>
-          ))}
+          <PopoverPrimitive.Root open={compactOpen} onOpenChange={setCompactOpen}>
+            <PopoverPrimitive.Trigger asChild>
+              <button
+                type="button"
+                className="wb-button wb-button--ghost wb-chapter__action"
+                data-testid="clip-chapter-compact"
+                data-candidate-id={candidate.id}
+                disabled={isCandidateLocked(candidate)}
+              >
+                {t("clip.chapter.compact.menu")}
+                <Icon icon={ChevronDown} size={13} />
+              </button>
+            </PopoverPrimitive.Trigger>
+            <PopoverPrimitive.Portal>
+              <PopoverPrimitive.Content
+                className="wb-popover__content wb-clip-popover"
+                align="start"
+                sideOffset={6}
+                data-testid="clip-chapter-compact-popover"
+              >
+                {COMPACT_LEVELS.map((level) => (
+                  <button
+                    key={level}
+                    type="button"
+                    className="wb-popover__item"
+                    data-testid={"clip-chapter-compact-" + level}
+                    data-candidate-id={candidate.id}
+                    disabled={isCandidateLocked(candidate)}
+                    onClick={() => {
+                      setCompactOpen(false);
+                      onCompact(candidate.id, level);
+                    }}
+                  >
+                    <span className="wb-popover__item-label">{t(COMPACT_BUTTON_KEYS[level])}</span>
+                  </button>
+                ))}
+              </PopoverPrimitive.Content>
+            </PopoverPrimitive.Portal>
+          </PopoverPrimitive.Root>
           {candidate.compacted ? (
             <button
               type="button"

@@ -15,6 +15,8 @@ export interface ToolbarAction {
   title?: string;
   disabled?: boolean;
   danger?: boolean;
+  /** 次级动作的视觉层级：secondary（默认，带描边）/ ghost（无描边，用于更低频的那几颗）。 */
+  variant?: "secondary" | "ghost";
 }
 
 export interface ToolbarProps {
@@ -24,20 +26,27 @@ export interface ToolbarProps {
   secondary?: ToolbarAction[];
   more?: ToolbarAction[];
   moreTestId?: string;
+  /**
+   * Primary 被禁用时显示在它旁边的原因。禁用按钮的 title 只在悬停时可见，
+   * 而用户恰恰是在「点不动」的那一刻最需要知道还差什么。
+   */
+  primaryNote?: string;
 }
 
-function actionClass(variant: "primary" | "secondary" | "danger"): string {
+function actionClass(variant: "primary" | "secondary" | "ghost" | "danger"): string {
   const base = "wb-button";
   if (variant === "primary") return `${base} wb-button--primary`;
   if (variant === "danger") return `${base} wb-button--danger`;
+  if (variant === "ghost") return `${base} wb-button--ghost`;
   return `${base} wb-button--secondary`;
 }
 
 function ActionButton({ action, variant }: { action: ToolbarAction; variant: "primary" | "secondary" | "danger" }) {
+  const resolved = variant === "secondary" && action.variant === "ghost" ? "ghost" : variant;
   return (
     <button
       type="button"
-      className={actionClass(variant)}
+      className={actionClass(resolved)}
       data-testid={action.testId}
       disabled={action.disabled}
       title={action.title}
@@ -49,7 +58,7 @@ function ActionButton({ action, variant }: { action: ToolbarAction; variant: "pr
   );
 }
 
-export function Toolbar({ label = t("toolbar.label"), primary, secondary = [], more = [], moreTestId }: ToolbarProps) {
+export function Toolbar({ label = t("toolbar.label"), primary, secondary = [], more = [], moreTestId, primaryNote }: ToolbarProps) {
   return (
     <div className="wb-toolbar" role="toolbar" aria-label={label}>
       {primary ? <ActionButton action={primary} variant="primary" /> : null}
@@ -61,6 +70,8 @@ export function Toolbar({ label = t("toolbar.label"), primary, secondary = [], m
         </div>
       ) : null}
       <span className="wb-toolbar__spacer" />
+      {/* 禁用原因放最右：夹在 primary 与 secondary 之间会把两颗按钮读成一句有先后的流程。 */}
+      {primaryNote ? <span className="wb-toolbar__note">{primaryNote}</span> : null}
       {more.length > 0 ? (
         <>
           <span className="wb-toolbar__divider" aria-hidden="true" />
@@ -83,7 +94,7 @@ export function Toolbar({ label = t("toolbar.label"), primary, secondary = [], m
                   key={action.id}
                   type="button"
                   role="menuitem"
-                  className="wb-popover__item"
+                  className={action.danger ? "wb-popover__item wb-popover__item--danger" : "wb-popover__item"}
                   data-testid={action.testId}
                   disabled={action.disabled}
                   onClick={action.onSelect}

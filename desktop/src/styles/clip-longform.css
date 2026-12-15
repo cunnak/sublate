@@ -74,7 +74,8 @@
   flex-direction: column;
   gap: var(--gap-2);
   margin: 0;
-  padding: 0;
+  /* 底部留白：最后一条候选不贴死滚动容器底边。 */
+  padding: 0 0 10px;
   overflow: auto;
   list-style: none;
 }
@@ -121,12 +122,6 @@
   color: var(--muted);
   font-size: var(--text-xs);
 }
-.wb-chapter__score {
-  margin-inline-start: var(--gap-2);
-}
-.wb-chapter__count {
-  margin-inline-start: var(--gap-2);
-}
 .wb-chapter__summary {
   margin: 0;
   color: var(--muted);
@@ -137,7 +132,7 @@
 }
 /* 层级主次：大章加粗、小节常规、高光退一档颜色；缩进由嵌套的 children 容器给出。 */
 .wb-chapter[data-tier="chapter"] > .wb-chapter__head .wb-chapter__title.wb-candidate {
-  font-weight: 600;
+  font-weight: var(--weight-semibold);
 }
 .wb-chapter[data-tier="highlight"] > .wb-chapter__head .wb-chapter__title.wb-candidate {
   color: var(--text-2);
@@ -148,6 +143,9 @@
   gap: var(--gap-1);
 }
 .wb-chapter__action {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   padding: 2px 6px;
   font-size: var(--text-xs);
 }
@@ -179,7 +177,7 @@
   flex-direction: column;
   gap: 1px;
   margin: 0;
-  padding: 0 0 0 var(--gap-3);
+  padding: 0 0 10px 14px;
   border-left: 1px solid var(--line);
   list-style: none;
 }

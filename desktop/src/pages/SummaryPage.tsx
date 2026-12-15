@@ -19,7 +19,7 @@ import { asRecord, asRows, ErrorLine, formatMs, PageFrame, PageSection, PageTool
 import { SummaryPublishPanel } from "./PublishPage";
 import { SummaryUsageCard } from "./SummaryUsageCard";
 import { SummaryDiffPanel } from "./summary/diff";
-import { isRetiredRole, modelLabel, ratioText, retiredRoleLabel, rolePasses, safeRows, toChangedFields } from "./summary/format";
+import { isNoiseChange, isRetiredRole, modelLabel, ratioText, retiredRoleLabel, rolePasses, safeRows, toChangedFields } from "./summary/format";
 import { SummaryJobBar } from "./summary/jobbar";
 import { ExportReveal } from "./summary/reveal";
 import { RoleBadge } from "./summary/role-badge";
@@ -57,6 +57,18 @@ type JobRef = {
 };
 
 const TERMINAL_JOB_STATUSES = new Set(["succeeded", "failed", "canceled", "cancelled", "interrupted", "skipped"]);
+
+/**
+ * 正文开头那一行标题如果与结构化「核心结论」的 oneLine 逐字相同，就把它跳掉：
+ * 同一句话连着出现两次（上面一句结论、下面一个 # 标题）不带任何新信息。
+ */
+function stripLeadHeadingDuplicate(markdown: string, oneLine: string): string {
+  if (!markdown || !oneLine) return markdown;
+  const lines = markdown.split("\n");
+  const head = /^#{1,6}\s+(.+?)\s*$/.exec(lines[0].trim());
+  if (!head || head[1].trim() !== oneLine.trim()) return markdown;
+  return lines.slice(1).join("\n").replace(/^\n+/, "");
+}
 
 /** 清掉 yt-dlp 偶尔把语言码粘在显示名后的尾巴（Englishen → English）。 */
 function cleanTrackLabel(label: string, lan: string): string {
@@ -237,6 +249,9 @@ function ProjectSummary({ activeJob, onJobStarted, onJobDone }: { activeJob: Job
     setSelectedSummaryId("");
     setDanmakuOverride(null);
     setExportOpen(false);
+    // 上一条项目的「已生成 / 已导出」提示与报错不属于新项目，留在顶上会自相矛盾。
+    setMessage("");
+    setError("");
   }, [projectId]);
 
   useEffect(() => {
@@ -375,6 +390,8 @@ function ProjectSummary({ activeJob, onJobStarted, onJobDone }: { activeJob: Job
   const currentVersionNumber = pickNumber(currentVersionRow ?? {}, ["version"]);
   const viewVersionNumber = pickNumber(viewSummary, ["version"]);
   const isHistorical = Boolean(selectedSummaryId) && selectedSummaryId !== currentSummaryId;
+  const structuredSource = { ...viewSummary, ...asRecord(viewSummary.content) };
+  const displayContent = stripLeadHeadingDuplicate(content, pickString(structuredSource, ["one_line"]));
 
   /** 对比面板要「当前版」全文；summary.get 一次只给一版，这里按需再取一次。 */
   const currentTextState = useAsyncData(async () => {
@@ -561,14 +578,11 @@ function ProjectSummary({ activeJob, onJobStarted, onJobDone }: { activeJob: Job
           <button type="button" aria-pressed={projectView === "draft"} data-view="draft" className="wb-segmented__item" data-testid="summary-view-draft" onClick={() => setProjectView("draft")}>{t("summary.projectView.draft")}</button>
           <button type="button" aria-pressed={projectView === "publish"} data-view="publish" className="wb-segmented__item" data-testid="summary-view-publish" onClick={() => setProjectView("publish")}>{t("summary.projectView.publish")}</button>
         </div>
-        {projectView === "publish" ? (
-          <span className="wb-summary-subviews__hint" data-testid="summary-publish-hint">
-            {viewVersionNumber !== null
-              ? t("summary.projectView.publish.hintVersion", {
-                version: viewVersionNumber,
-                state: isHistorical ? t("summary.projectView.publish.historical") : t("summary.versions.current"),
-              })
-              : t("summary.projectView.publish.hint")}
+        <span className="wb-page__spacer" />
+        {/* 弹幕区收起时的状态说明并进这一行右侧：原来它单独占一整行空白。 */}
+        {danmakuCollapsed ? (
+          <span className="wb-summary-subviews__hint" data-testid="summary-danmaku-none">
+            <span data-testid="summary-danmaku-note">{danmakuNote}</span>
           </span>
         ) : null}
       </div>
@@ -581,11 +595,7 @@ function ProjectSummary({ activeJob, onJobStarted, onJobDone }: { activeJob: Job
           {error ? <ErrorLine message={error} /> : null}
           {optionsState.error ? <ErrorLine message={optionsState.error} /> : null}
           {!optionsState.loading && optionsState.data && !optionsState.data.configured ? <div className="wb-page__notice">{t("summary.noModel")}</div> : null}
-          {danmakuCollapsed ? (
-            <div className="wb-page__empty-inline" data-testid="summary-danmaku-none">
-              <span className="wb-danmaku-bar__note" data-testid="summary-danmaku-note">{danmakuNote}</span>
-            </div>
-          ) : (
+          {danmakuCollapsed ? null : (
           <PageSection title={t("summary.danmaku.title")} testId="summary-danmaku-section">
             <div className="wb-danmaku-bar" data-testid="summary-danmaku-status" data-enabled={danmakuEnabled ? "true" : "false"} data-available={danmakuAvailable ? "true" : "false"}>
               <span className="wb-danmaku-bar__dot" aria-hidden="true" />
@@ -609,6 +619,8 @@ function ProjectSummary({ activeJob, onJobStarted, onJobDone }: { activeJob: Job
           <div className="wb-summary-grid">
             <PageSection
               title={t("summary.editor.title")}
+              /* AI 声明收进标题栏右侧一颗极轻图标：正文底脚那行灰字谁都不会读。 */
+              info={t("summary.structured.aiNote")}
               hint={viewSummary && Object.keys(viewSummary).length ? t("summary.editor.meta", { version: viewVersionNumber ?? 1, chars: pickNumber(viewSummary, ["chars"]) ?? 0 }) : undefined}
               actions={content ? <button type="button" className="wb-button wb-button--secondary" onClick={() => setExportOpen((open) => !open)} aria-expanded={exportOpen} data-testid="summary-export">{t("summary.export")}</button> : undefined}
               testId="summary-editor-section"
@@ -674,7 +686,7 @@ function ProjectSummary({ activeJob, onJobStarted, onJobDone }: { activeJob: Job
               {jobRunning ? <SummaryJobBar stage={jobStage} onReconnect={reconnectJob} /> : null}
               {summaryState.loading ? <div className="wb-page__empty-inline">{t("page.loading")}</div> : null}
               {!summaryState.loading && !content ? <div className="wb-page__empty-inline" data-testid="summary-no-content">{t("summary.editor.empty")}</div> : null}
-              {content ? <SummaryStructuredView sections={videoSections({ ...viewSummary, ...asRecord(viewSummary.content) })} markdown={content} /> : null}
+              {content ? <SummaryStructuredView sections={videoSections(structuredSource)} markdown={displayContent} /> : null}
               {isHistorical ? (
                 <SummaryDiffPanel
                   fromVersion={viewVersionNumber ?? 1}
@@ -701,6 +713,7 @@ function ProjectSummary({ activeJob, onJobStarted, onJobDone }: { activeJob: Job
                     const rowRestored = pickNumber(version, ["restored_version"]);
                     const rowNote = pickString(version, ["revise_note"]);
                     const changed = toChangedFields(version.changed_fields);
+                    const realChanges = changed === null ? null : changed.filter((field) => !isNoiseChange(field));
                     const retired = roleRetired(rowRole);
                     return (
                       <li key={id}>
@@ -728,11 +741,11 @@ function ProjectSummary({ activeJob, onJobStarted, onJobDone }: { activeJob: Job
                           {rowRestored !== null && rowRestored > 0 ? <span className="wb-version-list__sub">{t("summary.history.restoredFrom", { version: rowRestored })}</span> : null}
                           {rowNote ? <span className="wb-version-list__sub">{rowNote}</span> : null}
                           {retired ? <span className="wb-version-list__sub">{t("summary.retired.hint")}</span> : null}
-                          {changed === null ? null : changed.length === 0 ? (
+                          {realChanges === null ? null : changed !== null && changed.length === 0 ? (
                             <span className="wb-version-list__sub">{t("summary.versions.identical")}</span>
-                          ) : (
+                          ) : realChanges === null || realChanges.length === 0 ? null : (
                             <span className="wb-version-list__sub">
-                              {changed.map((field, index) => {
+                              {realChanges.map((field, index) => {
                                 const label = pickString(field, ["label"]) || pickString(field, ["field"]);
                                 const detail = pickString(field, ["detail"]) || pickString(field, ["example"]);
                                 const ratio = ratioText(typeof field.ratio === "number" ? field.ratio : null);
@@ -1073,6 +1086,7 @@ function CollectionSummary(): ReactNode {
 
       <PageSection
         title={t("summary.collection.overview.title")}
+        info={t("summary.structured.aiNote")}
         hint={pickNumber(overview, ["version"]) !== null ? t("summary.collection.overview.version", { version: pickNumber(overview, ["version"]) ?? 1 }) : undefined}
         testId="summary-collection-overview"
       >

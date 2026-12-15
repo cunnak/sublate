@@ -189,7 +189,6 @@ export const VERTICAL_GAP_FIELD: NumberFieldSpec = {
   max: MARGIN_MAX,
   step: 1,
   defaultValue: 12,
-  hintKey: "subtitle.style.field.verticalGap.hint",
 };
 
 /* ---------------------------------------------------------------- 颜色与开关 */

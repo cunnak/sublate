@@ -100,6 +100,13 @@ export function GroupTree({
 }: GroupTreeProps): ReactNode {
   const tree = groupTree(rows);
   const collections = collectionNodes(rows);
+  /**
+   * 计数为 0 的来源分组不渲染 —— 一个注定空白的筛选点进去只会得到空列表。
+   * 已选中的那一个永远保留，否则用户没有出口把筛选取消掉。
+   */
+  const sourceOptions = SOURCE_GROUPS.filter(
+    (option) => (tree.counts[option.value] ?? 0) > 0 || group === option.value,
+  );
   return (
     <div className="wb-group-tree" data-testid="library-group-tree">
       {collections.length > 0 ? (
@@ -120,23 +127,26 @@ export function GroupTree({
           ))}
         </div>
       ) : null}
-      <div className="wb-group-tree__section">
-        <span className="wb-group-tree__title">{t("library.group.label")}</span>
-        {SOURCE_GROUPS.map((option) => (
-          <button
-            key={option.value}
-            type="button"
-            className="wb-group-tree__node"
-            data-active={group === option.value ? "true" : "false"}
-            data-testid={"library-group-" + option.value}
-            onClick={() => onGroup(group === option.value ? "" : option.value)}
-          >
-            <span>{tKey(option.label)}</span>
-            <span className="wb-facet__count tnum">{tree.counts[option.value]}</span>
-          </button>
-        ))}
-      </div>
-      <label className="wb-check wb-check--strong">
+      {sourceOptions.length > 0 ? (
+        <div className="wb-group-tree__section">
+          <span className="wb-group-tree__title">{t("library.group.label")}</span>
+          {sourceOptions.map((option) => (
+            <button
+              key={option.value}
+              type="button"
+              className="wb-group-tree__node"
+              data-active={group === option.value ? "true" : "false"}
+              data-testid={"library-group-" + option.value}
+              onClick={() => onGroup(group === option.value ? "" : option.value)}
+            >
+              <span>{tKey(option.label)}</span>
+              <span className="wb-facet__count tnum">{tree.counts[option.value] ?? 0}</span>
+            </button>
+          ))}
+        </div>
+      ) : null}
+      {/* 裸复选框：外面那圈描边让它看起来像一个可点的按钮，但它不是。 */}
+      <label className="wb-check">
         <input
           type="checkbox"
           checked={missingOnly}
@@ -160,6 +170,8 @@ export interface PagerProps {
 
 /** 分页条：上一页 / 第几页 / 下一页 + 每页条数。offset 由 pageInfo 反算，不自己猜。 */
 export function Pager({ total, limit, offset, onOffset, onLimit, limits }: PagerProps): ReactNode {
+  /** 只有一页时整条不渲染：上一页/下一页都灰着、页码恒为「第 1 / 1 页」，是纯占位。 */
+  if (total <= limit) return null;
   const info = pageInfo({ total, limit, offset });
   return (
     <div className="wb-pager" data-testid="library-pager">

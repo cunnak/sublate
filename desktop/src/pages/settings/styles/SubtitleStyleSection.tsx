@@ -11,15 +11,15 @@
  */
 import { type ReactNode } from "react";
 
-import { t, type I18nKey } from "../../../i18n";
+import { t } from "../../../i18n";
 
 import { StylesEditor } from "./StylesEditor";
 
 export function SubtitleStyleSection(): ReactNode {
   return (
     <div className="sub-style-section" data-testid="settings-styles-section">
-      <p className="sub-style-section__hint">{t("subtitle.style.section.globalHint")}</p>
-      <StylesEditor projectId="" />
+      {/* Tab 级说明交给编辑器顶栏（barInfo）：单独占一行的 ? 只是把首屏往下推。 */}
+      <StylesEditor projectId="" barInfo={t("subtitle.style.section.globalHint")} />
     </div>
   );
 }

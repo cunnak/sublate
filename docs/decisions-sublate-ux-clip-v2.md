@@ -5,7 +5,7 @@
 > 日期：2026-12-14
 > 适用范围：`repo/desktop/`（前端 UI/UX 与混合工作台骨架）、`repo/video_workbench/`（切片进度上报、高并发编排、三级章节树与大章粒度）
 > 配套施工方案：[plan-sublate-ux-clip-v2.md](./plan-sublate-ux-clip-v2.md)
-> 合并来源：本轮实测缺陷 + [sublate-ui-ux-insights-handoff.md](../../sublate-ui-ux-insights-handoff.md) + `de-slop` / `ui-ux-governance` 全站审计 + [q1-layout-mockups.html](file:///C:/Users/b1596/.gemini/antigravity/brain/aff9400f-0fc4-43de-ad07-190eb8bf73a7/q1-layout-mockups.html) 样片拍板
+> 合并来源：本轮实测缺陷 + UI/UX 评审交接清单 + `de-slop` / `ui-ux-governance` 全站审计 + Q1 布局样片拍板
 
 ---
 

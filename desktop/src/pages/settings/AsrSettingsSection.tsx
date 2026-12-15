@@ -38,9 +38,13 @@ function tKey(key: string, vars?: Record<string, string | number>): string {
 }
 
 
+/**
+ * 表单行：不再各自带一张卡的边框 —— 五项设置并成一张表，行间一条 1px 细线，
+ * 每行约 46px 高。原来的五张卡把同一组设置切成了五个独立块。
+ */
 function Row({ title, hint, children }: { title: string; hint?: string; children: ReactNode }): ReactNode {
   return (
-    <div className="styles__card">
+    <div className="settings-asr__row">
       <span className="styles__card-text">
         <span className="styles__card-title">{title}</span>
         {hint ? <span className="styles__card-hint">{hint}</span> : null}
@@ -170,7 +174,14 @@ export function AsrSettingsSection(): ReactNode {
       <div className="styles__cards">
         <div className="styles__card styles__card--stack" data-testid="settings-asr-hardware">
           <span className="styles__card-text">
-            <span className="styles__card-title">{t("settings.asr.hardware.title")}</span>
+            <span className="styles__card-title">
+              {t("settings.asr.hardware.title")}
+              {/* 状态不是按钮：放回标题旁做成 12px 圆点 + 文字，不再和「重新检测」并排成一颗可点的药丸。 */}
+              <span className="settings-asr__status" data-tone={cudaReady ? "ok" : hasNvidia ? "warn" : "muted"}>
+                <span className="settings-asr__status-dot" aria-hidden="true" />
+                {cudaReady ? t("onboard.status.ok") : hasNvidia ? t("onboard.status.todo") : t("onboard.cuda.noNvidia")}
+              </span>
+            </span>
             <span className="styles__card-hint">
               {hasNvidia
                 ? cudaReady
@@ -179,18 +190,21 @@ export function AsrSettingsSection(): ReactNode {
                 : t("settings.asr.hardware.noNvidia")}
             </span>
             <span className="styles__card-hint">
-              {t("settings.asr.hardware.effective", {
-                effective: effective || "—",
-                configured: configuredDevice || "auto",
-                threads: cpuThreads ?? 0,
-              })}
+              {/* 实际与配置一致时不说「配置为 X」——那句括号只在两者真的不同的时候才有信息量。 */}
+              {t(
+                effective && configuredDevice && effective === configuredDevice
+                  ? "settings.asr.hardware.effective.same"
+                  : "settings.asr.hardware.effective",
+                {
+                  effective: effective || "—",
+                  configured: configuredDevice || "auto",
+                  threads: cpuThreads ?? 0,
+                },
+              )}
             </span>
             {showHardwareReason ? <span className="styles__card-hint wb-mono">{reason}</span> : null}
           </span>
           <span className="styles__card-control">
-            <span className="wb-status-pill" data-tone={cudaReady ? "ok" : hasNvidia ? "warn" : "muted"}>
-              {cudaReady ? t("onboard.status.ok") : hasNvidia ? t("onboard.status.todo") : t("onboard.cuda.noNvidia")}
-            </span>
             <button
               type="button"
               className="wb-button wb-button--secondary"
@@ -202,7 +216,7 @@ export function AsrSettingsSection(): ReactNode {
             {hasNvidia && !cudaReady ? (
               <button
                 type="button"
-                className="wb-button wb-button--primary"
+                className="wb-button wb-button--secondary"
                 onClick={installCuda}
                 disabled={busy === "cuda"}
                 data-testid="settings-asr-cuda-install"
@@ -213,7 +227,8 @@ export function AsrSettingsSection(): ReactNode {
           </span>
         </div>
 
-        <Row title={t("settings.asr.device.title")} hint={t("settings.asr.device.hint")}>
+        <div className="settings-asr__rows">
+        <Row title={t("settings.asr.device.title")}>
           <Select
             value={deviceValue}
             onValueChange={(value) => patch({ device: value })}
@@ -256,12 +271,9 @@ export function AsrSettingsSection(): ReactNode {
             label={t("settings.asr.words.title")}
           />
         </Row>
+        </div>
       </div>
 
-      <div className="settings__section">
-        <span className="styles__card-title">{t("asr.manager.title")}</span>
-        <span className="styles__card-hint">{t("asr.manager.hint")}</span>
-      </div>
       <AsrModelManager mode="settings" />
 
       {hardwareState.error ? <ErrorLine message={hardwareState.error} /> : null}

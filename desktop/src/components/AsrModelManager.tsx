@@ -16,7 +16,7 @@
  * 全量 apply，写坏了整笔回滚，只看请求发出去不算数。
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { Check, Download, Trash2, X } from "lucide-react";
+import { ChevronDown, ChevronRight, Download, Trash2, X } from "lucide-react";
 
 import { t, useLocale, type I18nKey } from "../i18n";
 import { resolveUnknownError } from "../i18n/error-message";
@@ -86,6 +86,8 @@ export function AsrModelManager({ mode = "settings" }: AsrModelManagerProps): Re
   const [confirmingRemove, setConfirmingRemove] = useState<string>("");
   const [jobId, setJobId] = useState<string>("");
   const [progress, setProgress] = useState<number>(0);
+  /** 设置页把冗长的模型清单收进二级折叠菜单，首屏只露默认模型与下载进度摘要；向导页保持展开。 */
+  const [expanded, setExpanded] = useState<boolean>(mode === "onboard");
   const mounted = useRef<boolean>(true);
 
   const load = useCallback(async (): Promise<void> => {
@@ -284,116 +286,193 @@ export function AsrModelManager({ mode = "settings" }: AsrModelManagerProps): Re
   );
 
   const percent = Math.max(0, Math.min(100, Math.round(progress * 100)));
+  const downloadedCount = useMemo(() => visible.filter((row) => row.downloaded).length, [visible]);
+  const summaryText =
+    busyName && jobId
+      ? t("asr.manager.summaryDownloading", { name: busyName, percent })
+      : t("asr.manager.summary", {
+          model: currentModel || "—",
+          downloaded: downloadedCount,
+          total: visible.length,
+        });
+
+  const renderModelRow = (row: ModelRow, compact: boolean): ReactNode => {
+    const running = busyName === row.name && Boolean(jobId);
+    // label / note 后端给的是中文原文，走字典换当前语言；查不到才回退后端原文。
+    const localized = localizeAsrModel(row);
+    return (
+      <div
+        className={compact ? "asr-manager__row" : "styles__card styles__card--stack"}
+        key={row.name}
+        data-current={currentModel === row.name ? "true" : undefined}
+        data-testid={"asr-model-" + row.name}
+      >
+        <span className="styles__card-text">
+          <span className="styles__card-title">
+            {localized.label}
+            {/* 当前模型是静态事实：标题旁 12px 灰字 + 左侧 2px 竖条，不占一颗可点的药丸。 */}
+            {currentModel === row.name ? (
+              <span className="asr-manager__default">{t("asr.manager.current")}</span>
+            ) : null}
+          </span>
+          {localized.note ? <span className="styles__card-hint">{localized.note}</span> : null}
+        </span>
+        <span className="styles__card-control asr-manager__actions">
+          {currentModel === row.name ? null : (
+            <button
+              type="button"
+              className="wb-button wb-button--secondary"
+              onClick={() => void useModel(row.name)}
+              disabled={savingModel === row.name}
+              data-testid={"asr-use-" + row.name}
+            >
+              {row.downloaded ? t("asr.manager.useThis") : t("asr.manager.setDefault")}
+            </button>
+          )}
+          {row.downloaded ? (
+            <>
+              <span className="wb-mono">{formatBytes(row.bytesOnDisk)}</span>
+              {/*
+                删除是不可撤销的（模型要重新下载几个 G），所以走两次点击：
+                第一下把按钮切成「确认删除」，再点一下才真发 transcribe.model.remove。
+                不用浏览器原生确认框 —— 它在 Electron 里会阻塞渲染进程，也让 e2e
+                无法用 DOM 断言这次点击到底发生了什么。
+              */}
+              <button
+                type="button"
+                className={
+                  confirmingRemove === row.name
+                    ? "wb-button wb-button--danger"
+                    : "wb-button wb-button--ghost"
+                }
+                onClick={() => {
+                  if (confirmingRemove !== row.name) {
+                    setConfirmingRemove(row.name);
+                    return;
+                  }
+                  setConfirmingRemove("");
+                  void removeModel(row.name);
+                }}
+                onBlur={() => setConfirmingRemove("")}
+                disabled={busyName === row.name || currentModel === row.name}
+                data-testid={"asr-remove-" + row.name}
+              >
+                <Icon icon={Trash2} size={14} />
+                {confirmingRemove === row.name
+                  ? t("asr.manager.removeConfirm.action")
+                  : t("asr.manager.remove")}
+              </button>
+            </>
+          ) : running ? (
+            <>
+              <span className="wb-mono">{t("onboard.asr.downloading", { percent })}</span>
+              <button
+                type="button"
+                className="wb-button wb-button--secondary"
+                onClick={() => void cancelDownload()}
+                data-testid={"asr-cancel-" + row.name}
+              >
+                <Icon icon={X} size={14} />
+                {t("asr.manager.cancel")}
+              </button>
+            </>
+          ) : (
+            <>
+              {row.approxLabel ? (
+                <span className="styles__card-hint">
+                  {t("onboard.asr.sizeHint", { size: row.approxLabel })}
+                </span>
+              ) : null}
+              <button
+                type="button"
+                className={
+                  currentModel === row.name
+                    ? "wb-button wb-button--primary"
+                    : "wb-button wb-button--secondary"
+                }
+                onClick={() => void startDownload(row.name)}
+                disabled={Boolean(jobId) || busyName === row.name}
+                data-testid={"asr-download-" + row.name}
+              >
+                <Icon icon={Download} size={14} />
+                {t("asr.manager.download")}
+              </button>
+            </>
+          )}
+        </span>
+        {running ? (
+          <div className="m2-progress" data-state="running">
+            <span className="m2-progress__fill" style={{ width: percent + "%" }} />
+          </div>
+        ) : null}
+      </div>
+    );
+  };
+
+  if (mode === "settings") {
+    return (
+      <div className="asr-manager" data-testid="asr-manager">
+        <div className="asr-manager__panel" data-open={expanded ? "true" : "false"}>
+          <button
+            type="button"
+            className="asr-manager__toggle"
+            aria-expanded={expanded}
+            onClick={() => setExpanded((open) => !open)}
+            data-testid="asr-manager-toggle"
+          >
+            <span className="styles__card-text">
+              <span className="styles__card-title">{t("asr.manager.title")}</span>
+              <span className="styles__card-hint" data-testid="asr-manager-summary">
+                {summaryText}
+              </span>
+            </span>
+            <span className="asr-manager__toggle-meta">
+              <span>{expanded ? t("asr.manager.collapse") : t("asr.manager.expand")}</span>
+              <Icon icon={expanded ? ChevronDown : ChevronRight} size={14} />
+            </span>
+          </button>
+
+          {expanded ? (
+            <div className="asr-manager__body" data-testid="asr-manager-body">
+              <div className="asr-manager__list">
+                {visible.map((row) => renderModelRow(row, true))}
+                {!loading && !visible.length ? (
+                  <div className="asr-manager__row">
+                    <span className="styles__card-hint">{t("asr.manager.empty")}</span>
+                  </div>
+                ) : null}
+              </div>
+              <div className="asr-manager__row asr-manager__row--mirror">
+                <span className="styles__card-title">{t("asr.manager.mirror")}</span>
+                <span className="styles__card-control">
+                  <Select
+                    value={mirror}
+                    onValueChange={(value) => void saveMirror(value)}
+                    options={mirrorOptions}
+                    ariaLabel={t("asr.manager.mirror")}
+                    triggerTestId="asr-mirror"
+                  />
+                </span>
+              </div>
+            </div>
+          ) : null}
+        </div>
+
+        {notice ? (
+          <span className="settings__saved" data-testid="asr-notice">
+            {notice}
+          </span>
+        ) : null}
+
+        {error ? <ErrorLine message={error} /> : null}
+      </div>
+    );
+  }
 
   return (
     <div className="asr-manager" data-testid="asr-manager">
       <div className="styles__cards">
-        {visible.map((row) => {
-          const running = busyName === row.name && Boolean(jobId);
-          // label / note 后端给的是中文原文，走字典换当前语言；查不到才回退后端原文。
-          const localized = localizeAsrModel(row);
-          return (
-            <div className="styles__card styles__card--stack" key={row.name} data-testid={"asr-model-" + row.name}>
-              <span className="styles__card-text">
-                <span className="styles__card-title">{localized.label}</span>
-                {localized.note ? <span className="styles__card-hint">{localized.note}</span> : null}
-              </span>
-              <span className="styles__card-control asr-manager__actions">
-                {currentModel === row.name ? (
-                  <span className="wb-status-pill" data-tone="ok">
-                    {t("asr.manager.current")}
-                  </span>
-                ) : (
-                  <button
-                    type="button"
-                    className="wb-button wb-button--secondary"
-                    onClick={() => void useModel(row.name)}
-                    disabled={savingModel === row.name}
-                    data-testid={"asr-use-" + row.name}
-                  >
-                    <Icon icon={Check} size={14} />
-                    {row.downloaded ? t("asr.manager.useThis") : t("asr.manager.setDefault")}
-                  </button>
-                )}
-                {row.downloaded ? (
-                  <>
-                    <span className="wb-mono">{formatBytes(row.bytesOnDisk)}</span>
-                    {/*
-                      删除是不可撤销的（模型要重新下载几个 G），所以走两次点击：
-                      第一下把按钮切成「确认删除」，再点一下才真发 transcribe.model.remove。
-                      不用浏览器原生确认框 —— 它在 Electron 里会阻塞渲染进程，也让 e2e
-                      无法用 DOM 断言这次点击到底发生了什么。
-                    */}
-                    <button
-                      type="button"
-                      className={
-                        confirmingRemove === row.name
-                          ? "wb-button wb-button--danger"
-                          : "wb-button wb-button--ghost"
-                      }
-                      onClick={() => {
-                        if (confirmingRemove !== row.name) {
-                          setConfirmingRemove(row.name);
-                          return;
-                        }
-                        setConfirmingRemove("");
-                        void removeModel(row.name);
-                      }}
-                      onBlur={() => setConfirmingRemove("")}
-                      disabled={busyName === row.name || currentModel === row.name}
-                      data-testid={"asr-remove-" + row.name}
-                    >
-                      <Icon icon={Trash2} size={14} />
-                      {confirmingRemove === row.name
-                        ? t("asr.manager.removeConfirm.action")
-                        : t("asr.manager.remove")}
-                    </button>
-                  </>
-                ) : running ? (
-                  <>
-                    <span className="wb-mono">{t("onboard.asr.downloading", { percent })}</span>
-                    <button
-                      type="button"
-                      className="wb-button wb-button--secondary"
-                      onClick={() => void cancelDownload()}
-                      data-testid={"asr-cancel-" + row.name}
-                    >
-                      <Icon icon={X} size={14} />
-                      {t("asr.manager.cancel")}
-                    </button>
-                  </>
-                ) : (
-                  <>
-                    {row.approxLabel ? (
-                      <span className="styles__card-hint">
-                        {t("onboard.asr.sizeHint", { size: row.approxLabel })}
-                      </span>
-                    ) : null}
-                    <button
-                      type="button"
-                      className={
-                        currentModel === row.name
-                          ? "wb-button wb-button--primary"
-                          : "wb-button wb-button--secondary"
-                      }
-                      onClick={() => void startDownload(row.name)}
-                      disabled={Boolean(jobId) || busyName === row.name}
-                      data-testid={"asr-download-" + row.name}
-                    >
-                      <Icon icon={Download} size={14} />
-                      {t("asr.manager.download")}
-                    </button>
-                  </>
-                )}
-              </span>
-              {running ? (
-                <div className="m2-progress" data-state="running">
-                  <span className="m2-progress__fill" style={{ width: percent + "%" }} />
-                </div>
-              ) : null}
-            </div>
-          );
-        })}
+        {visible.map((row) => renderModelRow(row, false))}
         {!loading && !visible.length ? (
           <div className="styles__card">
             <span className="styles__card-text">

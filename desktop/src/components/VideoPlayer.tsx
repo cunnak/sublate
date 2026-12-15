@@ -521,14 +521,6 @@ export function VideoPlayer({
                 : t(PROXY_STATE_KEYS[media.proxyState])}
             </span>
           ) : null}
-          {segmentRange && segmentRange.endMs > segmentRange.startMs ? (
-            <span className="wb-player__badge" data-tone="muted" data-testid="wb-player-segment-badge">
-              {t("player.segment.range", {
-                start: formatPlayerTimecode(segmentRange.startMs),
-                end: formatPlayerTimecode(segmentRange.endMs),
-              })}
-            </span>
-          ) : null}
           {multiProgress ? (
             <span className="wb-player__badge" data-tone="accent" data-testid="wb-player-multi-progress">
               {t("player.segment.progress", {
@@ -653,6 +645,18 @@ export function VideoPlayer({
         ) : null}
       </div>
 
+      {/* 片段区间单独占一行：它比别的徽标长得多，挤在标题栏里会把右边的动作挤到下一行。 */}
+      {segmentRange && segmentRange.endMs > segmentRange.startMs ? (
+        <div className="wb-player__segment-row">
+          <span className="wb-player__segment" data-testid="wb-player-segment-badge">
+            {t("player.segment.range", {
+              start: formatPlayerTimecode(segmentRange.startMs),
+              end: formatPlayerTimecode(segmentRange.endMs),
+            })}
+          </span>
+        </div>
+      ) : null}
+
       <div className="wb-player__transport">
         <button
           type="button"
@@ -687,6 +691,50 @@ export function VideoPlayer({
         <span className="wb-player__time tnum" data-testid="wb-player-time" aria-label={t("player.time.label")}>
           {formatPlayerTimecode(currentMs)} / {totalMs > 0 ? formatPlayerTimecode(totalMs) : t("player.duration.unknown")}
         </span>
+        <span className="wb-player__transport-spacer" aria-hidden="true" />
+        {segmentRange && segmentRange.endMs > segmentRange.startMs ? (
+          <button
+            type="button"
+            className="wb-button wb-button--secondary wb-player__preview"
+            data-testid="wb-player-preview-segment"
+            onClick={previewSegment}
+            title={t("player.preview.segmentAria", {
+              start: formatPlayerTimecode(segmentRange.startMs),
+              end: formatPlayerTimecode(segmentRange.endMs),
+            })}
+          >
+            <Wand2 size={13} /> {t("player.preview.segment")}
+          </button>
+        ) : null}
+        {/* 静音键放在倍速之后，并与之绑成一组：两个控件一起换行，不会一个留在上一行、一个掉到下一行。 */}
+        <span className="wb-player__transport-end">
+          <Select
+            value={String(rate)}
+            onValueChange={(value) => {
+              const next = clampPlaybackRate(Number(value));
+              setRate(next);
+              if (videoRef.current) videoRef.current.playbackRate = next;
+            }}
+            options={PLAYBACK_RATES.map((value) => ({ value: String(value), label: t("player.rate.option", { rate: value }) }))}
+            ariaLabel={t("player.rate.label")}
+            triggerTestId="wb-player-rate"
+            className="wb-player__rate"
+          />
+          <button
+            type="button"
+            className="wb-icon-btn wb-player__transport-btn"
+            data-testid="wb-player-mute"
+            title={muted ? t("player.mute.off") : t("player.mute.on")}
+            aria-label={muted ? t("player.mute.off") : t("player.mute.on")}
+            onClick={() => setMuted((value) => !value)}
+          >
+            {muted ? <VolumeX size={14} /> : <Volume2 size={14} />}
+          </button>
+        </span>
+      </div>
+
+      {/* 进度条独占一整行：原来它和「试看片段」抢同一条 flex 行，窄窗下被压成一小截。 */}
+      <div className="wb-player__seek-row">
         <div
           ref={seekRef}
           className="wb-player__seek"
@@ -730,42 +778,6 @@ export function VideoPlayer({
             ) : null}
           <div className="wb-player__seek-thumb" style={{ left: progressPercent + "%" }} />
         </div>
-        {segmentRange && segmentRange.endMs > segmentRange.startMs ? (
-          <button
-            type="button"
-            className="wb-button wb-button--secondary wb-player__preview"
-            data-testid="wb-player-preview-segment"
-            onClick={previewSegment}
-            title={t("player.preview.segmentAria", {
-              start: formatPlayerTimecode(segmentRange.startMs),
-              end: formatPlayerTimecode(segmentRange.endMs),
-            })}
-          >
-            <Wand2 size={13} /> {t("player.preview.segment")}
-          </button>
-        ) : null}
-        <button
-          type="button"
-          className="wb-icon-btn wb-player__transport-btn"
-          data-testid="wb-player-mute"
-          title={muted ? t("player.mute.off") : t("player.mute.on")}
-          aria-label={muted ? t("player.mute.off") : t("player.mute.on")}
-          onClick={() => setMuted((value) => !value)}
-        >
-          {muted ? <VolumeX size={14} /> : <Volume2 size={14} />}
-        </button>
-        <Select
-          value={String(rate)}
-          onValueChange={(value) => {
-            const next = clampPlaybackRate(Number(value));
-            setRate(next);
-            if (videoRef.current) videoRef.current.playbackRate = next;
-          }}
-          options={PLAYBACK_RATES.map((value) => ({ value: String(value), label: t("player.rate.option", { rate: value }) }))}
-          ariaLabel={t("player.rate.label")}
-          triggerTestId="wb-player-rate"
-          className="wb-player__rate"
-        />
       </div>
     </div>
   );

@@ -98,6 +98,21 @@ export function retiredRoleLabel(rows: Obj[], key: string): string {
   return found ? pickString(found, ["display"]) : "";
 }
 
+/**
+ * 这条 changed_field 是不是「数值没变」的噪音。
+ *
+ * 后端会把每一项差异都报上来，包括 `字数 7 → 7 字`（重算一遍、四舍五入后一样）
+ * 与相似度 100% 这种根本没变的项。版本行把噪音和真实差异混在一起读，
+ * 用户会以为这一版改了东西。
+ */
+export function isNoiseChange(field: Obj): boolean {
+  const ratio = pickNumber(field, ["ratio"]);
+  if (ratio !== null && ratio >= 0.999) return true;
+  const detail = pickString(field, ["detail"]) || pickString(field, ["example"]);
+  const pair = /^\s*(\d+)\s*\u2192\s*(\d+)/.exec(detail);
+  return Boolean(pair && pair[1] === pair[2]);
+}
+
 /** 相似度（0..1）→ 百分比文案；后端给 null 时返回空串。 */
 export function ratioText(ratio: number | null): string {
   if (ratio === null || !Number.isFinite(ratio)) return "";

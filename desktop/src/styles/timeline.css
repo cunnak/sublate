@@ -18,18 +18,50 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  flex-wrap: wrap;
+  /* 不换行：徽标超长时靠 badges 自己的 overflow 截断，而不是把右边的动作顶到第二行。 */
+  flex-wrap: nowrap;
   gap: var(--gap-2);
   min-height: 26px;
 }
 
-.wb-player__badges,
-.wb-player__head-actions {
+.wb-player__badges {
   display: flex;
   align-items: center;
+  flex: 1 1 auto;
   flex-wrap: wrap;
   gap: var(--gap-1);
   min-width: 0;
+  overflow: hidden;
+}
+
+.wb-player__head-actions {
+  display: flex;
+  align-items: center;
+  flex: 0 0 auto;
+  flex-wrap: nowrap;
+  gap: var(--gap-1);
+  min-width: 0;
+}
+
+.wb-player__segment-row {
+  display: flex;
+  min-width: 0;
+}
+
+.wb-player__segment {
+  max-width: 100%;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: var(--text-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wb-player__transport-end {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: var(--gap-2);
 }
 
 .wb-player__badge {
@@ -98,14 +130,14 @@
   position: absolute;
   left: 50%;
   bottom: 12%;
-  max-width: min(88%, 920px);
-  padding: 5px 12px;
+  max-width: 84%;
+  padding: 4px 10px;
   border: 1px solid var(--line);
   border-radius: var(--radius-sm);
   background-color: color-mix(in srgb, var(--panel) 82%, transparent);
   color: var(--text);
-  font-size: var(--text-sm);
-  line-height: 1.5;
+  font-size: var(--text-xs);
+  line-height: 1.4;
   text-align: center;
   transform: translateX(-50%);
   pointer-events: none;
@@ -165,12 +197,33 @@
   min-height: 30px;
 }
 
+/* 控制条统一左对齐：不再把「倍速 / 静音」推到右边 —— 「试看片段」固定在控制行
+   上方的独立行里，位置不随窗口宽度漂移；这一格只留固定间距，不参与弹性分配。 */
+.wb-player__transport-spacer {
+  flex: 0 0 var(--gap-2);
+}
+
+/* 进度条独占一整行：原来它和「试看片段」抢同一条 flex 行，窄窗下被压成一小截。 */
+.wb-player__seek-row {
+  display: flex;
+  min-width: 0;
+}
+
+/* 窄窗：字幕条再放宽一点字宽，避免一行只剩两个字。 */
+@media (max-width: 900px) {
+  .wb-player__subtitle {
+    max-width: 92%;
+    padding: 3px 8px;
+  }
+}
+
 .wb-player__transport-btn {
   flex: 0 0 auto;
 }
 
 .wb-player__time {
   flex: 0 0 auto;
+  margin-inline-start: var(--gap-1);
   color: var(--muted);
   font-family: var(--font-mono);
   font-size: var(--text-xs);
@@ -181,8 +234,8 @@
 /* 进度条：点击/拖拽定位；片段区间以 --active-wash 高亮。 */
 .wb-player__seek {
   position: relative;
-  flex: 1 1 180px;
-  min-width: 120px;
+  flex: 1 1 auto;
+  min-width: 0;
   height: 22px;
   cursor: var(--cursor-pointer);
   touch-action: none;

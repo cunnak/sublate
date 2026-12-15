@@ -8,7 +8,7 @@
 import { Mic } from "lucide-react";
 import type { ReactNode } from "react";
 
-import { truncatePathMiddle } from "../../../shared/path-utils";
+import { normalizeDisplayPath, pathBasename, pathDirname } from "../../../shared/path-utils";
 import { Icon } from "../../components/ui/Icon";
 import { t } from "../../i18n";
 import { asRecord, asRows, formatBytes, formatSeconds, pickNumber, pickString, tKey, type Obj } from "../business-shared";
@@ -23,6 +23,19 @@ export interface DetailPanelProps {
   onSetActive: () => void;
 }
 
+/**
+ * 详情面板里的路径只留末两级（父目录 / 文件名）。
+ * 完整路径靠原生 title 悬停看：详情面板里路径的用处是「这是哪个文件夹」，
+ * 把 C:\Users\...\project\assets 全摊开只会把右栏挤成一条竖排的省略号。
+ */
+function tailPath(raw: string): string {
+  const full = normalizeDisplayPath(raw);
+  const base = pathBasename(full);
+  const parent = pathBasename(pathDirname(full));
+  if (!base) return full;
+  return parent ? parent + "/" + base : base;
+}
+
 /** 后端 proxy.status_payload 只产出这五种状态；其它一律按 none，绝不回显裸英文。 */
 const PROXY_STATES = new Set(["none", "queued", "building", "ready", "error"]);
 
@@ -35,21 +48,23 @@ export function DetailPanel({ detail, proxy, onOpenStage, onTranscribe, onSetAct
   const progress = pickNumber(proxyData, ["progress"]);
   return (
     <div className="wb-detail" data-testid="library-detail">
-      <div className="wb-detail__title">{pickString(detail, ["title"]) || "—"}</div>
+      {/* 内部 ID 没有人读得懂：整行不渲染，只挂在标题的悬停提示上。 */}
+      <div className="wb-detail__title" title={pickString(detail, ["id"])}>{pickString(detail, ["title"]) || "—"}</div>
       <dl className="wb-detail__grid">
-        <dt>{t("library.detail.id")}</dt>
-        <dd className="wb-mono">{pickString(detail, ["id"])}</dd>
-        <dt>{t("library.detail.up")}</dt>
-        <dd>{pickString(detail, ["up_name"]) || "—"}</dd>
+        {/* 本地导入的项目没有 UP 主：一行「UP 主 —」不携带任何信息，整行不渲染。 */}
+        {pickString(detail, ["up_name"]) ? (
+          <>
+            <dt>{t("library.detail.up")}</dt>
+            <dd>{pickString(detail, ["up_name"])}</dd>
+          </>
+        ) : null}
         <dt>{t("library.detail.stage")}</dt>
         <dd>{tKey(stageLabel(pickString(detail, ["stage"])))}</dd>
         <dt>{t("library.detail.duration")}</dt>
         <dd className="wb-mono">{formatSeconds(pickNumber(detail, ["duration_sec"]))}</dd>
         <dt>{t("library.detail.path")}</dt>
         <dd className="wb-mono" title={pickString(detail, ["root_dir", "path"])}>
-          {pickString(detail, ["root_dir", "path"])
-            ? truncatePathMiddle(pickString(detail, ["root_dir", "path"]), 72)
-            : "—"}
+          {pickString(detail, ["root_dir", "path"]) ? tailPath(pickString(detail, ["root_dir", "path"])) : "—"}
         </dd>
         <dt>{t("library.detail.transcript")}</dt>
         <dd>
@@ -70,17 +85,18 @@ export function DetailPanel({ detail, proxy, onOpenStage, onTranscribe, onSetAct
         <button type="button" className="wb-button wb-button--secondary" onClick={onSetActive} data-testid="library-set-active">
           {t("library.setActive")}
         </button>
-        <button type="button" className="wb-button wb-button--primary" onClick={onTranscribe} data-testid="library-transcribe-detail">
+        <button type="button" className="wb-button wb-button--secondary" onClick={onTranscribe} data-testid="library-transcribe-detail">
           <Icon icon={Mic} size={15} />
           <span>{t("library.transcribe")}</span>
         </button>
-        <button type="button" className="wb-button wb-button--secondary" onClick={() => onOpenStage("subtitle")}>
+        {/* 三个跳转是导航不是动作：幽灵键，和上面两颗真动作拉开层级。 */}
+        <button type="button" className="wb-button wb-button--ghost" onClick={() => onOpenStage("subtitle")}>
           {t("library.open.subtitle")}
         </button>
-        <button type="button" className="wb-button wb-button--secondary" onClick={() => onOpenStage("summary")}>
+        <button type="button" className="wb-button wb-button--ghost" onClick={() => onOpenStage("summary")}>
           {t("library.open.summary")}
         </button>
-        <button type="button" className="wb-button wb-button--secondary" onClick={() => onOpenStage("clip")}>
+        <button type="button" className="wb-button wb-button--ghost" onClick={() => onOpenStage("clip")}>
           {t("library.open.clip")}
         </button>
       </div>
@@ -95,7 +111,7 @@ export function DetailPanel({ detail, proxy, onOpenStage, onTranscribe, onSetAct
               {assetKindLabel(pickString(asset, ["kind"]))}
             </span>
             <span className="wb-mono" title={pickString(asset, ["path"])}>
-              {pickString(asset, ["path"]) ? truncatePathMiddle(pickString(asset, ["path"]), 64) : "—"}
+              {pickString(asset, ["path"]) ? tailPath(pickString(asset, ["path"])) : "—"}
             </span>
             <span className="wb-mono">{formatBytes(pickNumber(asset, ["bytes"]))}</span>
             {asset.exists === false ? (

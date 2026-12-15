@@ -188,7 +188,6 @@ export function SummaryStructuredView({
           <SectionBody item={item} />
         </section>
       ))}
-      <div className="wb-page__meta">{t("summary.structured.aiNote")}</div>
       {markdown ? <SummaryMarkdown text={markdown} /> : <div className="wb-summary-structured__body" data-testid="summary-content" />}
     </div>
   );

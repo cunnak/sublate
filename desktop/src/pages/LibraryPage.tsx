@@ -420,16 +420,18 @@ export function LibraryPage(): ReactNode {
   );
 
   /*
-   * 顶栏动作（Batch C · C4）：
-   *  - 主按钮默认是「导入本地素材」；选中项全部未转录时改由「转录」当主引导；
-   *  - 归档 / 取消归档合并成一颗状态感知按钮（testId 稳定为 library-archive，
-   *    归档态用 data-archived 表达，不再并排占两颗按钮的位置）。
+   * 顶栏动作：
+   *  - 主按钮恒为「导入本地素材」——主按钮换来换去，用户每次回来都要重新找入口；
+   *  - 转录 / 归档 / 刷新留在主栏（选中项相关的高频操作）；
+   *  - 打开媒体目录 / 生成预览代理 / 删除收进「更多」：低频且删除需要 danger 语义。
+   *  - 归档 / 取消归档合并成一颗状态感知按钮（testId 稳定为 library-archive）。
    */
   const refreshAction = {
     id: "refresh",
     label: t("library.refresh"),
     icon: RefreshCw,
     onSelect: listState.reload,
+    variant: "ghost" as const,
     testId: "library-refresh",
   };
   const importAction = {
@@ -460,6 +462,7 @@ export function LibraryPage(): ReactNode {
     icon: allArchived ? ArchiveRestore : Archive,
     onSelect: () => archive(!allArchived),
     disabled: !ids.length,
+    variant: "ghost" as const,
     testId: "library-archive",
   };
   const proxyAction = {
@@ -523,13 +526,12 @@ export function LibraryPage(): ReactNode {
             label={t("library.toolbar.label")}
             primary={allUntranscribed ? transcribeAction : importAction}
             secondary={[
-              refreshAction,
               ...(allUntranscribed ? [importAction] : [transcribeAction]),
-              mediaAction,
               archiveAction,
-              proxyAction,
-              deleteAction,
+              refreshAction,
             ]}
+            more={[mediaAction, proxyAction, deleteAction]}
+            moreTestId="library-more"
           />
         </PageToolbar>
 
@@ -544,7 +546,9 @@ export function LibraryPage(): ReactNode {
         <div className="wb-library">
           <PageSection
             title={t("library.list.title")}
-            hint={t("library.list.hint", { total, count: visibleRows.length })}
+            hint={visibleRows.length === total
+              ? t("library.list.hintTotal", { total })
+              : t("library.list.hint", { total, count: visibleRows.length })}
             testId="library-list-section"
           >
             <FacetsBar facets={listState.data?.facets ?? []} stage={stage} onStage={setStage} />

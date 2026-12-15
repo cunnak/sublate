@@ -789,7 +789,8 @@ export function CapturePage(): ReactNode {
   };
 
   const modeSummary = (): string => {
-    if (!steps.length) return t("capture.mode.summary.empty");
+    // 空模式不再印那句教学灰字（它已经收进「处理模式」旁的 ? 悬停说明）。
+    if (!steps.length) return "";
     const parts = steps.map((step, index) => {
       const id = String(step.module ?? "");
       return index + 1 + ". " + moduleLabel(id) + (id === MERGE_MODULE ? t("capture.mode.manualTag") : "");
@@ -832,14 +833,15 @@ export function CapturePage(): ReactNode {
           <span className="wb-page__spacer" />
           <Toolbar
             label={t("capture.toolbar.label")}
+            /* 「开始下载」才是这一页的主动作（解析只是拿到列表）；「解析链接」降为次级。 */
             primary={
               tab === "link"
-                ? { id: "parse", label: resolving ? t("capture.parsing") : t("capture.parse"), icon: Link2, onSelect: parse, disabled: !url.trim() || busy, testId: "capture-parse" }
+                ? { id: "enqueue", label: t("capture.enqueue"), icon: ListPlus, onSelect: enqueueDownload, disabled: selected.size === 0 || busy, testId: "capture-enqueue" }
                 : { id: "import", label: t("capture.import.start"), icon: Download, onSelect: importLocal, disabled: paths.length === 0 || busy, testId: "capture-import" }
             }
             secondary={
               tab === "link"
-                ? [{ id: "enqueue", label: t("capture.enqueue"), icon: ListPlus, onSelect: enqueueDownload, disabled: selected.size === 0 || busy, testId: "capture-enqueue" }]
+                ? [{ id: "parse", label: resolving ? t("capture.parsing") : t("capture.parse"), icon: Link2, onSelect: parse, disabled: !url.trim() || busy, testId: "capture-parse" }]
                 : [
                     { id: "pick-dir", label: t("capture.pick.dir"), icon: FolderOpen, onSelect: () => pickPaths("dir"), disabled: busy, testId: "capture-pick-dir" },
                     { id: "pick-file", label: t("capture.pick.file"), icon: FolderOpen, onSelect: () => pickPaths("files"), disabled: busy, testId: "capture-pick-file" },
@@ -851,43 +853,6 @@ export function CapturePage(): ReactNode {
 
         {message ? <div className="wb-page__notice" data-testid="capture-message">{message}</div> : null}
         {error ? <ErrorLine message={error} /> : null}
-
-        {/* 处理模式 / 输出目录 / 待合并区是两条入口共用的：切 Tab 不丢状态。 */}
-        <CaptureModeBar
-          modes={modes}
-          modeId={modeId}
-          modesLoading={modesLoading}
-          modeError={modeError}
-          modeDirty={modeDirty}
-          summary={modeSummary()}
-          onSelectMode={selectMode}
-          onConfigure={() => setEditorOpen(true)}
-          onReload={() => void loadAll()}
-        />
-
-        <CaptureOutDirBar outDir={outDir} busy={busy} onPick={pickOutDir} onReset={resetOutDir} />
-
-        <PendingMergeSection
-          visible={mergeVisible}
-          segments={mergeSegments}
-          mode={mergeMode}
-          title={mergeTitle}
-          preflight={preflight}
-          preflightBusy={preflightBusy}
-          preflightError={preflightError}
-          busy={busy}
-          hasPendingId={Boolean(mergePendingId)}
-          focusPendingId={focusPendingId}
-          highlighted={mergeHighlighted}
-          sectionRef={mergeSectionRef}
-          onAddLocal={addLocalSegments}
-          onMove={moveMergeSegment}
-          onRemove={removeMergeSegment}
-          onModeChange={handleMergeModeChange}
-          onTitleChange={setMergeTitle}
-          onConfirm={confirmMerge}
-          onCancel={cancelMerge}
-        />
 
         {tab === "link" ? (
           <>
@@ -907,13 +872,15 @@ export function CapturePage(): ReactNode {
                   />
                 </label>
                 <label className="wb-capture-link__quality">
-                  <span className="wb-field__label">{t("capture.quality")}</span>
+                  {/* 提示挪到悬停：原来这一行灰字让两个字段不等高，输入框底边对不齐。 */}
+                  <span className="wb-field__label" title={t("capture.quality.hint")}>{t("capture.quality")}</span>
                   <Select value={quality} onValueChange={setQuality} options={QUALITY_OPTIONS.map((value) => ({ value, label: value }))} ariaLabel={t("capture.quality")} triggerTestId="capture-quality" />
-                  <span className="wb-field__hint">{t("capture.quality.hint")}</span>
                 </label>
               </div>
             </PageSection>
 
+            {/* 还没解析出结果时整块不渲染：一个空表头 + 一行「解析后显示」是纯占位。 */}
+            {resolved ? (
             <PageSection title={t("capture.result.title")} testId="capture-result-section">
               {videos.some((item) => item.subtitlesAutoOnly) ? (
                 <div className="wb-page__notice" data-testid="capture-youtube-auto-hint">
@@ -924,8 +891,7 @@ export function CapturePage(): ReactNode {
                   </label>
                 </div>
               ) : null}
-              {!resolved ? <div className="wb-page__empty-inline">{t("capture.result.empty")}</div> : (
-                <table className="wb-table wb-table--capture" data-testid="capture-result-table">
+              <table className="wb-table wb-table--capture" data-testid="capture-result-table">
                   <thead>
                     <tr>
                       <th className="wb-table__check">
@@ -967,9 +933,9 @@ export function CapturePage(): ReactNode {
                       </tr>
                     ))}
                   </tbody>
-                </table>
-              )}
+              </table>
             </PageSection>
+            ) : null}
           </>
         ) : (
           <>
@@ -1011,6 +977,45 @@ export function CapturePage(): ReactNode {
             </PageSection>
           </>
         )}
+
+        {/* 采集设置排在链接 / 本地导入卡片之后：用户进采集页第一件事是贴链接或选文件，
+            不是先读一遍处理模式与输出目录。 */}
+        {/* 处理模式 / 输出目录 / 待合并区是两条入口共用的：切 Tab 不丢状态。 */}
+        <CaptureModeBar
+          modes={modes}
+          modeId={modeId}
+          modesLoading={modesLoading}
+          modeError={modeError}
+          modeDirty={modeDirty}
+          summary={modeSummary()}
+          onSelectMode={selectMode}
+          onConfigure={() => setEditorOpen(true)}
+          onReload={() => void loadAll()}
+        >
+          <CaptureOutDirBar outDir={outDir} busy={busy} onPick={pickOutDir} onReset={resetOutDir} />
+        </CaptureModeBar>
+
+        <PendingMergeSection
+          visible={mergeVisible}
+          segments={mergeSegments}
+          mode={mergeMode}
+          title={mergeTitle}
+          preflight={preflight}
+          preflightBusy={preflightBusy}
+          preflightError={preflightError}
+          busy={busy}
+          hasPendingId={Boolean(mergePendingId)}
+          focusPendingId={focusPendingId}
+          highlighted={mergeHighlighted}
+          sectionRef={mergeSectionRef}
+          onAddLocal={addLocalSegments}
+          onMove={moveMergeSegment}
+          onRemove={removeMergeSegment}
+          onModeChange={handleMergeModeChange}
+          onTitleChange={setMergeTitle}
+          onConfirm={confirmMerge}
+          onCancel={cancelMerge}
+        />
 
         <RecentDownloadsSection
           rows={recentRows}

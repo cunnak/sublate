@@ -167,6 +167,15 @@ export function ClipPage(): ReactNode {
   const candidates = payload.candidates;
   const selected = candidates.find((candidate) => candidate.id === selectedId) ?? candidates[0] ?? null;
 
+  /**
+   * 切项目即清场：上一条项目留下的「已保存 / 已导出」提示与报错都属于那个项目，
+   * 留在新项目顶上会与下面的空态自相矛盾。
+   */
+  useEffect(() => {
+    setMessage("");
+    setError("");
+  }, [projectId]);
+
   useEffect(() => {
     if (!selected) return;
     setSelectedId(selected.id);
@@ -260,6 +269,11 @@ export function ClipPage(): ReactNode {
   const analyzing = watchedJobs.some((job) => job.type === "clip.analyze");
   const focusAnalyzing = watchedJobs.some((job) => job.type === "clip.focus");
   const locked = isCandidateLocked(selected);
+  /**
+   * 「保存时间」只在真有改动时亮实心蓝。检查器编辑区默认是次级按钮，
+   * 免得它和顶栏的「AI 分析」在同一屏各占一颗实心蓝主按钮。
+   */
+  const timesDirty = Boolean(selected) && (title !== selected?.title || startMs !== selected?.startMs || endMs !== selected?.endMs);
   const selectedChildCount = useMemo(
     () => (selected ? candidates.filter((item) => item.id !== selected.id && item.parentId === selected.id).length : 0),
     [selected, candidates],
@@ -948,7 +962,8 @@ export function ClipPage(): ReactNode {
         >
           <Icon icon={inspectorOpen ? PanelRightClose : PanelRightOpen} size={15} />
         </button>
-        <button type="button" className="wb-button wb-button--primary" data-testid="clip-export" disabled={!selected} onClick={exportClip}>
+        <span className="wb-toolbar__divider" aria-hidden="true" />
+        <button type="button" className="wb-button wb-button--secondary" data-testid="clip-export" disabled={!selected} onClick={exportClip}>
           <Icon icon={Film} size={15} />
           <span>{t("clip.export")}</span>
         </button>
@@ -1085,7 +1100,7 @@ export function ClipPage(): ReactNode {
             </div>
             <div className="wb-inspector__body">
               {inspectorTab === "edit" ? (
-        <PageSection title={t("clip.editor.title")} hint={selected ? selected.id : undefined} testId="clip-editor-section">
+        <PageSection title={t("clip.editor.title")} testId="clip-editor-section">
           {!selected ? <div className="wb-page__empty-inline">{t("clip.editor.empty")}</div> : (
             <div className="wb-clip-editor">
               <label className="wb-field">
@@ -1096,7 +1111,11 @@ export function ClipPage(): ReactNode {
                 <ScrubbyNumberInput label={t("clip.field.start")} value={startMs} defaultValue={0} min={0} max={Math.max(0, durationMs)} step={10} unit="ms" onChange={setStartMs} disabled={locked} testId="clip-start" />
                 <ScrubbyNumberInput label={t("clip.field.end")} value={endMs} defaultValue={0} min={0} max={Math.max(0, durationMs)} step={10} unit="ms" onChange={setEndMs} disabled={locked} testId="clip-end" />
               </div>
-              <p className="wb-clip-hint">{t("clip.frame.hint", { ms: payload.frameMs, fps: payload.fps })}</p>
+              {/* 只留标题 + 帧率后缀：「1 帧约 40 毫秒」是算得出来的废话，占一行还让人以为有讲究。 */}
+              <p className="wb-clip-hint">
+                {t("clip.frame.hint")}
+                <span className="wb-clip-hint__meta">{payload.fps} fps</span>
+              </p>
               <div className="wb-clip-frame-row">
                 <span className="wb-field__label">{t("clip.field.start")}</span>
                 <button type="button" className="wb-button wb-button--secondary" data-testid="clip-frame-start-prev" disabled={locked} onClick={() => nudge("start", -1)}>{t("clip.frame.prev")}</button>
@@ -1130,14 +1149,15 @@ export function ClipPage(): ReactNode {
               </div>
               {locked ? <p className="wb-clip-hint" data-testid="clip-locked-hint">{t("clip.locked.hint")}</p> : null}
               <div className="wb-clip-actions">
-                <button type="button" className="wb-button wb-button--primary" data-testid="clip-save" disabled={!selected || locked} onClick={saveTimes}>
+                <button type="button" className={timesDirty ? "wb-button wb-button--primary" : "wb-button wb-button--secondary"} data-testid="clip-save" disabled={!selected || locked} onClick={saveTimes}>
                   <Icon icon={Wand2} size={15} />
                   <span>{t("clip.update")}</span>
                 </button>
-                <button type="button" className="wb-button wb-button--secondary" data-testid="clip-lock" onClick={toggleLock}>
+                {/* 锁定是可逆切换：幽灵键；删除是破坏性动作：红字幽灵键，不占一颗实心红按钮。 */}
+                <button type="button" className="wb-button wb-button--ghost" data-testid="clip-lock" onClick={toggleLock}>
                   {locked ? t("clip.unlock") : t("clip.lock")}
                 </button>
-                <button type="button" className="wb-button wb-button--danger" data-testid="clip-delete" onClick={() => setDeleteOpen(true)}>
+                <button type="button" className="wb-button wb-button--ghost wb-button--ghost-danger" data-testid="clip-delete" onClick={() => setDeleteOpen(true)}>
                   {t("clip.delete")}
                 </button>
               </div>

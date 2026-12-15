@@ -110,7 +110,7 @@
 1. **D1 · 更新 [DESIGN.md](../DESIGN.md)**：追加第 4.1 节「10 行交互边界检查表」（来源 [sublate-ui-ux-insights-handoff.md](../../sublate-ui-ux-insights-handoff.md) 附录 A）并在第 5 节写明本次变更记录。
 2. **D2 · Playwright 截图 + MiniMax M4 空白上下文看图盲审**（严格按 `de-slop` & Handoff 附录 B）：
    - 跑 Playwright 产出 `1100×720` 与 `1280×800` 受影响页面截图（落 `tmp_path`）；
-   - 通过 DSH MCP 启 `trae-cn/minimax-m4`（备胎 `workbuddy/minimax-m4`，`permissionPreset: "read-only"`, `ephemeral: true`, `reasoningEffort: "high"`）只喂截图 + `repo/DESIGN.md` 做盲审（**严禁传源码/diff/修改历史/9 分门槛**）；
+   - 启独立只读临时会话（`read-only`、`ephemeral: true`、视觉评审模型）只喂截图 + `repo/DESIGN.md` 做盲审（**严禁传源码/diff/修改历史/9 分门槛**）；
    - 主控以「盲审 ≥ 9/10 且关键截断/冗余清零」收工，未达标就按意见修完重截再盲审。
 3. **D3 · 全量回归与本地验包**：
    - `.venv/Scripts/ruff.exe check .` & `format --check --diff .`

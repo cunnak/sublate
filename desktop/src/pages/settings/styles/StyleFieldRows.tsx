@@ -12,7 +12,7 @@
  * 3. 颜色只走 `<input type="color">`：原生取色器产出的永远是合法 `#RRGGBB`，
  *    手敲 hex 的非法值问题从输入端就不存在（后端 `_HEX_RE` 仍是最后一道）。
  */
-import { type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 
 import { ScrubbyNumberInput } from "../../../components/ui/ScrubbyNumberInput";
 import { Select } from "../../../components/ui/Select";
@@ -186,7 +186,7 @@ export function ColorRow({ labelKey, hintKey, value, disabled, invalid, onChange
           onChange={(event) => onChange(event.target.value)}
           data-testid={testId + "-color"}
         />
-        <span className="wb-mono sub-style__color-text" data-testid={testId + "-text"}>
+        <span className="wb-mono wb-sub-style__hex" data-testid={testId + "-text"}>
           {value}
         </span>
       </span>
@@ -249,16 +249,28 @@ export interface FontRowProps extends RowText {
   testId: string;
 }
 
+/** 「自定义字体…」在下拉里的哨兵值：真实字体家族名不可能长这样。 */
+const CUSTOM_FONT = "__custom_font__";
+
 /**
- * 字体行：**已装字体下拉 + 手填输入框** 两个控件写同一个字段。
+ * 字体行：**已装字体下拉** 为主，**手填输入框** 只在需要时出现。
  *
- * 为什么不合成一个：`Combobox` 只是 `Select` 的别名，没有输入过滤，
- * 塞几百个字体家族进去没法用；而注册表读不到时（`style.fonts` 返回空 + note）
- * 又必须能手填。两个控件各管一种情形，比造一个"能搜的下拉"可靠。
+ * 原来两个控件永远并排、写着同一个字段：下拉选中的值已经填进了输入框，
+ * 输入框又会被下拉覆盖，用户看到的却是两个都"有值"的控件，宽度还白占一半。
+ * 现在：字体命中预设时只有下拉；选了「自定义字体…」或当前值不在预设里
+ * （例如后端读不到注册表、或者存了一份已卸载的字体）才露出输入框。
  */
 export function FontRow({ labelKey, value, fonts, missingHintKey, missing, disabled, onChange, tr, testId }: FontRowProps): ReactNode {
   const label = tr(labelKey);
-  const options = fonts.includes(value) || !value ? fonts : [value, ...fonts];
+  const [customOpen, setCustomOpen] = useState(false);
+  const inPresets = fonts.includes(value);
+  const showInput = customOpen || !inPresets;
+  const options = fonts.length
+    ? [
+      ...fonts.map((item) => ({ value: item, label: item })),
+      { value: CUSTOM_FONT, label: tr("subtitle.style.field.font.custom") },
+    ]
+    : [];
   return (
     <div className="sub-style__row" data-testid={testId}>
       <span className="sub-style__row-text">
@@ -268,23 +280,32 @@ export function FontRow({ labelKey, value, fonts, missingHintKey, missing, disab
       <span className="sub-style__row-control">
         {options.length ? (
           <Select
-            value={value}
-            onValueChange={onChange}
-            options={options.map((item) => ({ value: item, label: item }))}
+            value={inPresets ? value : CUSTOM_FONT}
+            onValueChange={(next) => {
+              if (next === CUSTOM_FONT) {
+                setCustomOpen(true);
+                return;
+              }
+              setCustomOpen(false);
+              onChange(next);
+            }}
+            options={options}
             ariaLabel={label}
             disabled={disabled}
             triggerTestId={testId + "-select"}
           />
         ) : null}
-        <input
-          className="wb-input sub-style__text-input"
-          value={value}
-          disabled={disabled}
-          placeholder={tr("subtitle.style.font.placeholder")}
-          aria-label={label}
-          onChange={(event) => onChange(event.target.value)}
-          data-testid={testId + "-input"}
-        />
+        {showInput ? (
+          <input
+            className="wb-input sub-style__text-input"
+            value={value}
+            disabled={disabled}
+            placeholder={tr("subtitle.style.font.placeholder")}
+            aria-label={label}
+            onChange={(event) => onChange(event.target.value)}
+            data-testid={testId + "-input"}
+          />
+        ) : null}
       </span>
     </div>
   );

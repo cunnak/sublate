@@ -63,6 +63,8 @@ export function RecentDownloadsSection({
 }: RecentDownloadsSectionProps): ReactNode {
   const bbdownReady = backendReady(backends, "bbdown");
   const anyFailed = rows.some((job) => failedItemsOf(resultOf(job)).length > 0);
+  /** 没有任何批次时整块不渲染：一张只有标题和「暂无」的卡不携带信息。 */
+  if (!loading && rows.length === 0) return null;
 
   return (
     <PageSection

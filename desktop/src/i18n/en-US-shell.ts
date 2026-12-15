@@ -503,7 +503,7 @@ export const enUSShell = {
   "timeline.snap.on": "Sentence snapping: on (S / N toggles)",
   "timeline.snap.off": "Sentence snapping: off (S / N toggles)",
   "timeline.fit": "Fit entire timeline (Shift+Z)",
-  "timeline.zoom.unit": "×",
+  "timeline.zoom.unit": "%",
   "timeline.minimap.hint": "Drag the thumb to pan; pull either handle to zoom the visible range",
   "timeline.canvas.label": "Timeline canvas (click to move the playhead, Alt+wheel to zoom)",
   "timeline.waveform.empty": "Waveform not generated",

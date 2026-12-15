@@ -137,6 +137,8 @@
    * 画布跟着变白就失去了判断意义。色值只准写在这里（check_colors.py 的唯一真源）。
    */
   --sub-swatch-size: 28px;
+  /* DESIGN.md §2.2：色块是 56×28 的横条，不是正方形。size 保留为「高」，宽度单开一个 token。 */
+  --sub-swatch-w: 56px;
   --sub-swatch-radius: var(--radius-sm);
   --sub-swatch-gap: var(--gap-1);
   --sub-preview-max-w: 100%;
@@ -178,6 +180,8 @@
   --active-wash: rgba(91, 155, 213, 0.16);
   --focus-ring: rgba(91, 155, 213, 0.72);
   --scroll-thumb: rgba(255, 255, 255, 0.16);
+  /* 色块内描边：浅色块在浅底上靠它才看得出边界，1px inset 不改布局。 */
+  --swatch-inner-ring: rgba(255, 255, 255, 0.24);
 }
 
 /* ------------------------------------------------------------------ ark 皮肤 */
@@ -209,6 +213,7 @@
   --active-wash: rgba(207, 232, 62, 0.14);
   --focus-ring: rgba(207, 232, 62, 0.72);
   --scroll-thumb: rgba(255, 255, 255, 0.16);
+  --swatch-inner-ring: rgba(255, 255, 255, 0.24);
 }
 
 /* ----------------------------------------------------------- exhibition 皮肤 */
@@ -240,6 +245,7 @@
   --active-wash: rgba(72, 94, 0, 0.12);
   --focus-ring: rgba(72, 94, 0, 0.55);
   --scroll-thumb: rgba(0, 0, 0, 0.16);
+  --swatch-inner-ring: rgba(0, 0, 0, 0.18);
 }
 
 /* --------------------------------------------------------------- system 皮肤 */
@@ -276,6 +282,7 @@
     --active-wash: rgba(91, 155, 213, 0.16);
     --focus-ring: rgba(91, 155, 213, 0.72);
     --scroll-thumb: rgba(255, 255, 255, 0.16);
+    --swatch-inner-ring: rgba(255, 255, 255, 0.24);
   }
 }
 
@@ -308,5 +315,6 @@
     --active-wash: rgba(72, 94, 0, 0.12);
     --focus-ring: rgba(72, 94, 0, 0.55);
     --scroll-thumb: rgba(0, 0, 0, 0.16);
+    --swatch-inner-ring: rgba(0, 0, 0, 0.18);
   }
 }

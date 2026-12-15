@@ -13,8 +13,10 @@
  * `PublishPage` 仅作为旧路由/旧调用的薄壳保留；顶栏已不再提供独立发布 Tab。
  */
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { ChevronDown, ChevronRight, RefreshCw, Save, Send } from "lucide-react";
+import { AlertCircle, Check, ChevronDown, ChevronRight, Ellipsis, RefreshCw, Save, Send, X, type LucideIcon } from "lucide-react";
 
+import { Icon } from "../components/ui/Icon";
+import { Popover } from "../components/ui/Popover";
 import { Toolbar } from "../components/ui/Toolbar";
 import { t } from "../i18n";
 import { resolveUnknownError } from "../i18n/error-message";
@@ -55,6 +57,13 @@ function gateStatusLabel(status: string): string {
   return status || "-";
 }
 
+/** 状态不只靠颜色：每种状态配一颗不同的 12px 图标，色盲用户也能分辨。 */
+function gateStatusIcon(status: string): LucideIcon {
+  if (status === "ok") return Check;
+  if (status === "blocked") return X;
+  return AlertCircle;
+}
+
 function recordStatusLabel(status: string): string {
   if (status === "published") return t("publish.status.published");
   if (status === "withdrawn") return t("publish.status.withdrawn");
@@ -63,18 +72,20 @@ function recordStatusLabel(status: string): string {
   return status || "-";
 }
 
-/** 已撤回是「这条记录曾经发出去、现在撤了」，不是出错：走 muted，不占 danger。 */
+/**
+ * 已撤回 / 草稿 / 未知状态都不是「出错」，走 muted：橙色是全屏最贵的那颗子弹，
+ * 只留给 gate 未通过与真正的失败。
+ */
 function recordTone(status: string): "ok" | "warn" | "danger" | "muted" {
   if (status === "published") return "ok";
-  if (status === "withdrawn") return "muted";
   if (status === "failed") return "danger";
-  return "warn";
+  return "muted";
 }
 
 function draftTone(status: string): "ok" | "warn" | "danger" | "muted" {
   if (status === "published") return "ok";
   if (status === "failed") return "danger";
-  return "warn";
+  return "muted";
 }
 
 /**
@@ -464,17 +475,37 @@ export function SummaryPublishPanel({ projectId = "", summaryId = "", emptyMessa
   /** 异常优先：未通过 / 待检查的项直接展开，已通过的收进一条可点开的摘要。 */
   const failedGates = gates.gates.filter((gate) => gate.status !== "ok");
   const passedGates = gates.gates.filter((gate) => gate.status === "ok");
+  const firstBlocker = failedGates[0]?.label ?? "";
+  /** Primary 禁用时挂在它旁边的说明：直接点名还差什么，而不是让用户去悬停猜。 */
+  const publishBlockNote = publishing || canPublish
+    ? ""
+    : t("publish.publish.blocked", {
+      reason: !draftId
+        ? t("publish.publish.blocked.noDraft")
+        : !gates.ready
+          ? (firstBlocker || t("publish.publish.blocked.unconfirmed"))
+          : !confirmed
+            ? t("publish.publish.blocked.unconfirmed")
+            : t("publish.publish.blocked.dirty"),
+    });
   const renderGate = (gate: Gate): ReactNode => (
     <li key={gate.id} className="wb-gate" data-status={gate.status}>
       <div className="wb-gate__head">
         <span className="wb-gate__label">{gate.label}</span>
-        <span className="wb-status-pill" data-tone={gate.status === "ok" ? "ok" : gate.status === "blocked" ? "danger" : "warn"}>{gateStatusLabel(gate.status)}</span>
+        <span className="wb-gate__status" data-tone={gate.status === "ok" ? "ok" : gate.status === "blocked" ? "danger" : "warn"}>
+          <Icon icon={gateStatusIcon(gate.status)} size={12} />
+          {gateStatusLabel(gate.status)}
+        </span>
       </div>
-      {gate.reason ? <div className="wb-gate__reason">{gate.reason}</div> : null}
+      {/* 逐条 items 已经在说「具体差在哪」，再印一遍 gate.reason 只是把同一件事讲两遍；
+          只有后端一条明细都没给时才退回去显示这句总结。 */}
+      {gate.reason && gate.items.length === 0 ? <div className="wb-gate__reason">{gate.reason}</div> : null}
       <ul className="wb-gate__items">
         {gate.items.map((item, index) => (
           <li key={String(index)} data-ok={item.ok ? "true" : "false"}>
-            <span className="wb-gate__dot" aria-hidden="true" />
+            <span className="wb-gate__mark" aria-hidden="true">
+              <Icon icon={item.ok ? Check : X} size={12} />
+            </span>
             {pickString(item, ["text"])}
           </li>
         ))}
@@ -502,6 +533,7 @@ export function SummaryPublishPanel({ projectId = "", summaryId = "", emptyMessa
             title: dirty ? t("publish.draft.dirtyBlock") : undefined,
             testId: "publish-submit",
           }}
+          primaryNote={publishBlockNote}
           secondary={[
             { id: "save", label: t("publish.save"), icon: Save, onSelect: saveDraft, testId: "publish-save" },
             { id: "refresh", label: t("publish.refresh"), icon: RefreshCw, onSelect: previewState.reload, testId: "publish-refresh" },
@@ -557,16 +589,41 @@ export function SummaryPublishPanel({ projectId = "", summaryId = "", emptyMessa
           </label>
           <label className="wb-field">
             <span className="wb-field__label">{t("publish.field.content")}</span>
-            <textarea className="wb-textarea" data-testid="publish-content" rows={12} value={content} onChange={(event) => { setContent(event.target.value); setDirty(true); }} />
+            <textarea className="wb-textarea" data-testid="publish-content" rows={8} value={content} onChange={(event) => { setContent(event.target.value); setDirty(true); }} />
           </label>
-          <div className="wb-page__meta">{t("publish.note.plainText")}</div>
           {sanitized ? <div className="wb-page__notice" data-testid="publish-note-sanitized">{t("publish.note.sanitized")}</div> : null}
           <div className="wb-publish-actions">
             <button type="button" className="wb-button wb-button--secondary wb-publish-copy" data-testid="publish-copy" onClick={copyBody} disabled={!content.trim()}>{t("publish.copy")}</button>
             <button type="button" className="wb-button wb-button--secondary" data-testid="publish-regenerate" onClick={() => regenerate("all")} disabled={!draftId}>{t("publish.regenerate")}</button>
-            <button type="button" className="wb-button wb-button--secondary" data-testid="publish-regenerate-title" onClick={() => regenerate("title")} disabled={!draftId}>{t("publish.regenerate.title")}</button>
-            <button type="button" className="wb-button wb-button--secondary" data-testid="publish-delete" onClick={() => setDeleteOpen(true)} disabled={!canDelete}>{t("publish.delete")}</button>
-            <button type="button" className="wb-button wb-button--secondary" data-testid="publish-withdraw" onClick={() => requestWithdraw(draftId)} disabled={!canWithdraw}>{t("publish.withdraw")}</button>
+            {/* 低频动作收进 ···：正文下方原来并排 5 颗同样厚描边的按钮，主次完全读不出来。 */}
+            <Popover
+              align="end"
+              triggerTestId="publish-actions-more"
+              contentTestId="publish-actions-more-popover"
+              trigger={
+                <button
+                  type="button"
+                  className="wb-button wb-button--secondary wb-button--icon"
+                  aria-label={t("toolbar.more")}
+                  title={t("toolbar.more")}
+                >
+                  <Icon icon={Ellipsis} size={16} />
+                </button>
+              }
+            >
+              <div role="menu" aria-label={t("toolbar.more")}>
+                <button type="button" role="menuitem" className="wb-popover__item" data-testid="publish-regenerate-title" onClick={() => regenerate("title")} disabled={!draftId}>
+                  <span className="wb-popover__item-label">{t("publish.regenerate.title")}</span>
+                </button>
+                <button type="button" role="menuitem" className="wb-popover__item" data-testid="publish-withdraw" onClick={() => requestWithdraw(draftId)} disabled={!canWithdraw}>
+                  <span className="wb-popover__item-label">{t("publish.withdraw")}</span>
+                </button>
+              </div>
+            </Popover>
+            <span className="wb-page__spacer" />
+            {/* 删除草稿留在按钮栏最右、保持可直接点击（parity-b5 真窗直接点这个 testid）；
+                视觉上用幽灵键 + 危险红字和左边两颗次级按钮彻底分开。 */}
+            <button type="button" className="wb-button wb-button--ghost wb-button--ghost-danger" data-testid="publish-delete" onClick={() => setDeleteOpen(true)} disabled={!canDelete}>{t("publish.delete")}</button>
           </div>
         </PageSection>
 
@@ -598,7 +655,8 @@ export function SummaryPublishPanel({ projectId = "", summaryId = "", emptyMessa
               ) : null}
             </div>
           ) : null}
-          <label className="wb-check wb-check--strong">
+          {/* 裸复选框：外面那圈描边让它看起来像一个可点的按钮，但它不是。 */}
+          <label className="wb-check">
             <input type="checkbox" data-testid="publish-confirm" checked={confirmed} onChange={(event) => setConfirmed(event.target.checked)} />
             <span>{t("publish.confirm")}</span>
           </label>

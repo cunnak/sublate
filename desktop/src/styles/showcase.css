@@ -161,6 +161,11 @@
   align-items: flex-start;
 }
 
+/* 当前项只留左侧 2px 竖条：强调色是全屏最贵的那颗子弹，不用来画整圈描边。 */
+.styles__card[data-current="true"] {
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+
 .styles__card-text {
   display: flex;
   flex-direction: column;

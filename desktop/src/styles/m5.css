@@ -144,13 +144,18 @@ button.wb-timeline__snap[data-state="on"] {
   overflow: hidden;
 }
 
+/*
+ * 可视区间滑块默认用中性描边 + 极轻半透灰底：1.00× 缩放下它几乎占满整条 minimap，
+ * 用亮蓝描边会变成一条满宽的刺眼装饰条，把下面的波形轨挤成配角。
+ * 只有真的在操作（hover / 拖拽）时才提亮到 --accent。
+ */
 .wb-timeline__minimap-window {
   position: absolute;
   top: 2px;
   bottom: 2px;
-  border: 1px solid var(--accent);
+  border: 1px solid var(--line);
   border-radius: var(--radius-sm);
-  background-color: var(--active-wash);
+  background-color: color-mix(in srgb, var(--dim) 12%, transparent);
   cursor: var(--cursor-grab);
 }
 
@@ -158,13 +163,24 @@ button.wb-timeline__snap[data-state="on"] {
   cursor: var(--cursor-grabbing);
 }
 
+.wb-timeline__minimap:hover .wb-timeline__minimap-window,
+.wb-timeline__minimap-window:active {
+  border-color: var(--accent);
+  background-color: var(--active-wash);
+}
+
 .wb-timeline__minimap-handle {
   position: absolute;
   top: -2px;
   bottom: -2px;
   width: 6px;
-  background-color: var(--accent);
+  background-color: var(--dim);
   opacity: 0.85;
+}
+
+.wb-timeline__minimap:hover .wb-timeline__minimap-handle,
+.wb-timeline__minimap-window:active .wb-timeline__minimap-handle {
+  background-color: var(--accent);
 }
 
 .wb-timeline__minimap-handle[data-edge="start"] {
@@ -449,8 +465,22 @@ button.wb-timeline__snap[data-state="on"] {
  * 只压缩进度条与右侧纯装饰，不隐藏任何读数——隐藏"ETA"或"磁盘"等于把状态条变成摆设。
  */
 @media (max-width: 1180px) {
+  .wb-status {
+    gap: var(--gap-1);
+    padding-inline: var(--gap-2);
+  }
+
+  .wb-status__progress {
+    gap: var(--gap-1);
+  }
+
   .wb-status__progress-track {
-    flex-basis: 48px;
+    flex-basis: 32px;
+  }
+
+  .wb-status__progress-meta,
+  .wb-status__panels {
+    gap: var(--gap-1);
   }
 
   .wb-status__cpu {

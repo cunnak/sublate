@@ -1321,9 +1321,11 @@ async function runRealWindow(viewport) {
         afterSave.dirtyGone && savedNote.title === newTitle && (savedContentStr.includes('"bold":true') || savedContentStr.includes('"bold": true')),
         { tag, afterSave, savedTitle: savedNote.title, contentHead: savedContentStr.slice(0, 120) });
 
-      // 3) 勾选确认后点击「重生成标题」：验证重置 confirmed 且标记 dirty
+      // 3) 勾选确认后点击「重生成标题」（现收进 publish-actions-more 菜单）：验证重置 confirmed 且标记 dirty
       await clickTestId(page, 'publish-confirm');
       await delay(300);
+      await clickTestId(page, 'publish-actions-more');
+      await delay(200);
       await clickTestId(page, 'publish-regenerate-title');
       await delay(900);
       const afterRegen = await page.evaluate(() => ({

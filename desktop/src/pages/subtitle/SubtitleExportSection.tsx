@@ -231,6 +231,8 @@ export function SubtitleExportSection({
 
   return (
     <div className="wb-export">
+      {/* 三组：格式与输出形态 / 内容选项 / 输出目录。组间一条 1px 细线。 */}
+      <div className="wb-export__group">
       <div className="wb-export__row">
         <span className="wb-export__label">{t("subtitle.export.formats")}</span>
         <div className="wb-check-group">
@@ -257,7 +259,6 @@ export function SubtitleExportSection({
           ariaLabel={t("subtitle.export.mode")}
           triggerTestId="subtitle-export-mode"
         />
-        <span className="wb-field__hint">{t("subtitle.export.mode.hint")}</span>
       </div>
 
       {/*
@@ -308,7 +309,31 @@ export function SubtitleExportSection({
           <StylesEditor projectId={projectId} currentMs={currentMs} onNotice={onNotice} embedded />
         </Dialog>
       </div>
+      </div>
 
+      <div className="wb-export__group">
+      <div className="wb-export__row">
+        <span className="wb-export__label">{t("subtitle.export.language")}</span>
+        <Select
+          value={language}
+          onValueChange={setLanguage}
+          options={languageOptions}
+          ariaLabel={t("subtitle.export.language")}
+          triggerTestId="subtitle-export-language"
+        />
+        <label className="wb-check">
+          <input
+            type="checkbox"
+            checked={strip}
+            onChange={(event) => setStrip(event.target.checked)}
+            data-testid="subtitle-export-strip"
+          />
+          <span>{t("subtitle.export.strip")}</span>
+        </label>
+      </div>
+      </div>
+
+      <div className="wb-export__group">
       <div className="wb-export__row">
         <span className="wb-export__label">{t("subtitle.export.outDir")}</span>
         <input
@@ -328,25 +353,6 @@ export function SubtitleExportSection({
           <span>{t("subtitle.export.browse")}</span>
         </button>
       </div>
-
-      <div className="wb-export__row">
-        <span className="wb-export__label">{t("subtitle.export.language")}</span>
-        <Select
-          value={language}
-          onValueChange={setLanguage}
-          options={languageOptions}
-          ariaLabel={t("subtitle.export.language")}
-          triggerTestId="subtitle-export-language"
-        />
-        <label className="wb-check">
-          <input
-            type="checkbox"
-            checked={strip}
-            onChange={(event) => setStrip(event.target.checked)}
-            data-testid="subtitle-export-strip"
-          />
-          <span>{t("subtitle.export.strip")}</span>
-        </label>
       </div>
 
       {problems.length ? (

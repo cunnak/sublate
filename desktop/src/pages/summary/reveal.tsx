@@ -27,7 +27,7 @@ export function ExportReveal({ rootDir }: { rootDir: string }): ReactNode {
   };
   return (
     <div className="wb-export-reveal">
-      <button type="button" className="wb-button wb-button--ghost" data-testid="summary-export-reveal" onClick={reveal}>
+      <button type="button" className="wb-button wb-button--secondary" data-testid="summary-export-reveal" onClick={reveal}>
         {t("summary.export.reveal")}
       </button>
       {message ? <span>{message}</span> : null}

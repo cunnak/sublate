@@ -10,7 +10,7 @@
  * 组件本身无状态也就不会在切 Tab 时被重置。
  */
 import type { ReactNode } from "react";
-import { FolderOpen, Settings2 } from "lucide-react";
+import { FolderOpen, HelpCircle, Settings2 } from "lucide-react";
 
 import { Icon } from "../../components/ui/Icon";
 import { Select } from "../../components/ui/Select";
@@ -19,6 +19,8 @@ import { PageSection } from "../business-shared";
 import type { TaskModeMode } from "../../../shared/ipc-contract";
 
 export interface CaptureModeBarProps {
+  /** 输出目录那一行（CaptureOutDirBar）插在这里：两张卡并成一张「采集设置」。 */
+  children?: ReactNode;
   modes: TaskModeMode[];
   modeId: string;
   modesLoading: boolean;
@@ -34,10 +36,23 @@ export interface CaptureModeBarProps {
 export function CaptureModeBar(props: CaptureModeBarProps): ReactNode {
   const { modes, modeId, modesLoading, modeError, modeDirty, summary } = props;
   return (
-    <PageSection title={t("capture.mode.title")} info={t("capture.mode.hint")} testId="capture-mode-section">
-      <div className="wb-capture-mode">
-        <label className="wb-capture-mode__field">
-          <span className="wb-field__label">{t("capture.mode.label")}</span>
+    <PageSection title={t("capture.settings.title")} testId="capture-settings-section">
+      <div className="wb-capture-settings">
+      <div className="wb-capture-settings__row" data-testid="capture-mode-section">
+        <span className="wb-field__label">
+          {t("capture.mode.label")}
+          {/* 「一个模块都不选时只把源视频入库」这句话原来常驻在控件右侧，占一整行宽度；
+              收成标题旁一颗 ? 悬停说明。 */}
+          <span
+            className="wb-page__section-info"
+            role="img"
+            aria-label={t("capture.mode.summary.empty")}
+            title={t("capture.mode.summary.empty")}
+          >
+            <Icon icon={HelpCircle} size={13} />
+          </span>
+        </span>
+        <span className="wb-capture-settings__control">
           <Select
             value={modeId}
             onValueChange={props.onSelectMode}
@@ -58,7 +73,6 @@ export function CaptureModeBar(props: CaptureModeBarProps): ReactNode {
             ariaLabel={t("capture.mode.label")}
             triggerTestId="capture-mode-select"
           />
-        </label>
         <button
           type="button"
           className="wb-button wb-button--secondary"
@@ -87,6 +101,9 @@ export function CaptureModeBar(props: CaptureModeBarProps): ReactNode {
             {modeError + t("capture.mode.retry")}
           </button>
         ) : null}
+        </span>
+      </div>
+      {props.children}
       </div>
     </PageSection>
   );
@@ -102,19 +119,17 @@ export interface CaptureOutDirBarProps {
 export function CaptureOutDirBar(props: CaptureOutDirBarProps): ReactNode {
   const { outDir, busy } = props;
   return (
-    <PageSection title={t("capture.outDir.title")} info={t("capture.outDir.hint")} testId="capture-outdir-section">
-      <div className="wb-capture-outdir">
-        <label className="wb-field wb-field--inline wb-capture-outdir__field">
-          <span className="wb-field__label">{t("capture.outDir.label")}</span>
-          <input
-            className="wb-input"
-            data-testid="capture-outdir"
-            readOnly
-            value={outDir}
-            title={outDir || undefined}
-            placeholder={t("capture.outDir.placeholder")}
-          />
-        </label>
+    <div className="wb-capture-settings__row" data-testid="capture-outdir-section">
+      <span className="wb-field__label">{t("capture.outDir.label")}</span>
+      <span className="wb-capture-settings__control">
+        <input
+          className="wb-input"
+          data-testid="capture-outdir"
+          readOnly
+          value={outDir}
+          title={outDir || t("capture.outDir.hint")}
+          placeholder={t("capture.outDir.placeholder")}
+        />
         <button
           type="button"
           className="wb-button wb-button--secondary"
@@ -127,14 +142,14 @@ export function CaptureOutDirBar(props: CaptureOutDirBarProps): ReactNode {
         </button>
         <button
           type="button"
-          className="wb-button wb-button--ghost"
+          className="wb-button wb-button--secondary"
           data-testid="capture-outdir-reset"
           disabled={!outDir}
           onClick={props.onReset}
         >
           <span>{t("capture.outDir.reset")}</span>
         </button>
-      </div>
-    </PageSection>
+      </span>
+    </div>
   );
 }

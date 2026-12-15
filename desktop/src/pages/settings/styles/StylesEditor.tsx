@@ -24,7 +24,7 @@
  * styles/tokens.css 的 --sub-preview-backdrop-*。
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { Copy, Ellipsis, FileDown, FileUp, FolderOpen, Image as ImageIcon, RotateCcw, Save, Trash2 } from "lucide-react";
+import { Copy, Ellipsis, FileDown, FileUp, FolderOpen, HelpCircle, Image as ImageIcon, RotateCcw, Save, Trash2 } from "lucide-react";
 
 import { Icon } from "../../../components/ui/Icon";
 import { Popover } from "../../../components/ui/Popover";
@@ -40,7 +40,6 @@ import {
   LoadingLine,
   pickNumber,
   pickString,
-  StatusPill,
 } from "../../business-shared";
 
 import { StylePreviewCanvas } from "./StylePreviewCanvas";
@@ -168,6 +167,8 @@ export interface StylesEditorProps {
   onNotice?: (message: string) => void;
   /** 嵌在弹窗里时收掉外框，避免对话框里再套一张卡片。 */
   embedded?: boolean;
+  /** Tab 级说明：收成顶栏里一颗 ? （悬停 + 读屏），不再在编辑器上方常驻成行。 */
+  barInfo?: string;
 }
 
 type NameAction = "saveAs" | "rename";
@@ -178,6 +179,7 @@ export function StylesEditor({
   disabled = false,
   onNotice,
   embedded = false,
+  barInfo,
 }: StylesEditorProps): ReactNode {
   const [draft, setDraft] = useState<StyleV2 | null>(null);
   const [scope, setScope] = useState<StyleScope>("global");
@@ -1060,13 +1062,22 @@ export function StylesEditor({
             disabled={busy}
             triggerTestId="sub-style-preset"
           />
-          <StatusPill tone={inherited && projectId ? "muted" : "ok"}>{t(scopeKey)}</StatusPill>
+          {/* 作用域是中性事实（全局 / 继承 / 项目）：12px 灰字、无边框无底色，不再占一颗药丸。
+              设置页恒为「全局默认」，那句裸字对谁都没有信息量 —— 只有继承 / 项目覆盖才值得说。 */}
+          {scopeKey === "subtitle.style.scope.global" ? null : (
+            <span className="sub-style__scope">{t(scopeKey)}</span>
+          )}
+          {barInfo ? (
+            <span className="sub-style__info" role="img" aria-label={barInfo} title={barInfo}>
+              <Icon icon={HelpCircle} size={13} />
+            </span>
+          ) : null}
           <span className="sub-style__save-state" data-testid="sub-style-save-state">
             {saving
               ? t("subtitle.style.state.saving")
               : problems.length
                 ? t("subtitle.style.state.blocked")
-                : note || t("subtitle.style.state.idle")}
+                : note}
           </span>
         </div>
         <div className="sub-style__bar-actions">
@@ -1251,7 +1262,7 @@ export function StylesEditor({
           {isRounded ? roundedGroup() : faceGroup("primary")}
           {isRounded ? null : faceGroup("secondary")}
 
-          <EditorGroup title={t("subtitle.style.section.preview")} hint={t("subtitle.style.section.preview.hint")} testId="sub-style-group-preview">
+          <EditorGroup title={t("subtitle.style.section.preview")} testId="sub-style-group-preview">
             <SelectRow
               labelKey="subtitle.style.field.previewText"
               value={draft.preview.text_length}
@@ -1285,7 +1296,9 @@ export function StylesEditor({
         <aside className="sub-style__preview" data-testid="sub-style-preview">
           <div className="sub-style__preview-head">
             <span className="sub-style__preview-title">{t("subtitle.style.preview.fast")}</span>
-            <span className="sub-style__row-hint">{t("subtitle.style.preview.fast.hint")}</span>
+            <span className="sub-style__info" role="img" aria-label={t("subtitle.style.preview.fast.hint")} title={t("subtitle.style.preview.fast.hint")}>
+              <Icon icon={HelpCircle} size={13} />
+            </span>
           </div>
           <StylePreviewCanvas style={draft} testId="sub-style-canvas" />
 

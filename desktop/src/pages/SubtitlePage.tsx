@@ -243,6 +243,17 @@ export function SubtitlePage(): ReactNode {
     };
   }, []);
 
+  /**
+   * 切项目即清场：上一条项目留下的「已保存 N 段字幕」提示、报错、勾选与查找条
+   * 都属于那个项目，留在新项目上会与下面的「这个项目还没有字幕」自相矛盾。
+   */
+  useEffect(() => {
+    setMessage("");
+    setError("");
+    setSelected(new Set());
+    setFindOpen(false);
+  }, [projectId]);
+
   const state = useAsyncData(async () => {
     if (!projectId) return null;
     const raw = asRecord(await callRawRpc("subtitle.get", { project_id: projectId }));
@@ -966,7 +977,8 @@ export function SubtitlePage(): ReactNode {
       {hasSegments ? (
         <div className="wb-page__toolbar wb-page__toolbar--dense" role="toolbar" aria-label={t("subtitle.toolbar.label")} data-testid="subtitle-toolbar">
           <input className="wb-input wb-input--search" data-testid="subtitle-search" value={filter} placeholder={t("subtitle.search.placeholder")} onChange={(event) => setFilter(event.target.value)} />
-          <span className="wb-page__meta" data-testid="subtitle-stats">
+          {/* 统计是中性事实：12px 灰字纯文本，不再占一颗带底色带描边的胶囊。 */}
+          <span className="wb-page__stat" data-testid="subtitle-stats">
             {t("subtitle.stats", {
               count: segments.length,
               // 后端没给 chars、或本地改过文本后它过期时，回退实时字数，不显示 0 字。
@@ -978,7 +990,7 @@ export function SubtitlePage(): ReactNode {
           <span className="wb-page__spacer" />
           <button
             type="button"
-            className="wb-button wb-button--secondary"
+            className="wb-button wb-button--ghost"
             aria-pressed={findOpen}
             disabled={busy}
             data-testid="subtitle-find-toggle"
@@ -993,7 +1005,7 @@ export function SubtitlePage(): ReactNode {
             contentTestId="subtitle-optimize-popover"
             contentClassName="wb-sub-popover"
             trigger={
-              <button type="button" className="wb-button wb-button--secondary" disabled={busy}>
+              <button type="button" className="wb-button wb-button--ghost" disabled={busy}>
                 <Icon icon={Sparkles} size={15} />
                 <span>{t("subtitle.optimize")}</span>
                 <Icon icon={ChevronDown} size={13} />
@@ -1036,7 +1048,7 @@ export function SubtitlePage(): ReactNode {
             contentTestId="subtitle-translate-popover"
             contentClassName="wb-sub-popover"
             trigger={
-              <button type="button" className="wb-button wb-button--secondary" disabled={busy}>
+              <button type="button" className="wb-button wb-button--ghost" disabled={busy}>
                 <Icon icon={Languages} size={15} />
                 <span>{t("subtitle.translate")}</span>
                 <Icon icon={ChevronDown} size={13} />
@@ -1370,10 +1382,10 @@ export function SubtitlePage(): ReactNode {
                       data-testid="subtitle-seek-row"
                       data-segment-id={segment.id}
                       aria-label={t("subtitle.seekRow", { time: formatTime(segment.startMs) })}
-                      title={t("subtitle.seekRow", { time: formatTime(segment.startMs) })}
+                      title={formatTime(segment.startMs) + " → " + formatTime(segment.endMs)}
                       onClick={() => seekToSegment(segment)}
                     >
-                      {formatTime(segment.startMs)} → {formatTime(segment.endMs)}
+                      {formatTime(segment.startMs)}
                     </button>
                   </td>
                   <td>
