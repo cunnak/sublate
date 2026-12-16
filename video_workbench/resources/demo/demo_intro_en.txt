@@ -1,0 +1,14 @@
+Sublate Built-in English Demo Asset · demo_intro_en.mp4
+
+Source: Self-generated in this repository with zero third-party copyrighted media;
+        freely distributable under the same license as this project (MIT).
+
+Video:  5 solid dark-background 1280x720 cards rendered with Pillow and system Segoe UI
+        (no bundled font files, no external images or icons).
+Audio:  Windows SAPI5 system voice "Microsoft Zira Desktop" (en-US), speaking a short
+        original product walkthrough written for this repository (~16 seconds).
+Encode: FFmpeg (H.264 / yuv420p + AAC 96k mono, 15 fps, < 1.5 MB).
+
+Purpose: First-launch en-US onboarding closed-loop verification
+         (Import -> Parakeet-TDT-v3 Offline Transcribe -> Smart Split -> Export).
+         Users may freely delete it; the application does not require it to run.

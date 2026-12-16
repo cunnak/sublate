@@ -58,6 +58,14 @@ hiddenimports = [
     "video_workbench.config",
     # `--asr-worker` 同理
     "video_workbench.workers.asr_worker",
+    # 引擎在 `asr_worker` 顶层被 import（`from .asr_engines import get_engine`），
+    # 但 spec 里那个名字是包而不是具体模块；`_WANT` 只收第三方包，收不到它们。
+    # 少一条的后果是冻结态选 parakeet 时报 UNSUPPORTED——而源码态一切正常。
+    "video_workbench.workers.asr_engines",
+    "video_workbench.workers.asr_engines.base",
+    "video_workbench.workers.asr_engines.onnx_utils",
+    "video_workbench.workers.asr_engines.whisper",
+    "video_workbench.workers.asr_engines.parakeet",
     # `--mcp` 只在 sidecar_entry._run_mcp() 的函数体内 import，静态分析看不到
     "video_workbench.mcp_server",
 ]
@@ -66,7 +74,13 @@ hiddenimports = [
 _WANT = (
     "faster_whisper",
     "ctranslate2",
+    # onnxruntime 是两条腿共用：faster-whisper 的 Silero VAD 用它，
+    # sherpa_onnx 也动态链接它（**必须先 import 它再 import sherpa_onnx**，
+    # 否则 System32 里那份 1.17.1 会抢注，见 docs/decisions-asr-multi-engine.md D7.4）。
     "onnxruntime",
+    # Parakeet 的推理后端。它自己把 `_sherpa_onnx*.pyd` 放在 `sherpa_onnx/lib/`，
+    # collect_all 会连那个目录一起收进 `_internal/sherpa_onnx/lib/`。
+    "sherpa_onnx",
     "cv2",
     "huggingface_hub",
     "yt_dlp",

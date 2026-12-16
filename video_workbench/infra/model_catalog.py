@@ -108,6 +108,12 @@ _WHISPER_CAPS: dict[str, Any] = {
     # 所以 supports_hotwords 是 True、best_effort 也是 True——两件事都得说清楚。
     "supports_hotwords": True,
     "hotwords_best_effort": True,
+    # 三个引擎的「超限了会怎样」必须能被界面区分开，否则只能写一句
+    # "热词效果因引擎而异" 这种废话。三档取值：
+    #   best_effort —— 本来就没多大用（Whisper 的 initial_prompt），超限也无所谓；
+    #   slow_down   —— 条目越多每片解码越慢，但不会丢、不会报错（Parakeet）；
+    #   hard_cut    —— 超限会挤占 max_total_len 直接截断音频，必须硬拦（Qwen3）。
+    "hotwords_limit_kind": "best_effort",
     "hotwords_languages": [],
     "hotwords_max_items": 0,
     "hotwords_max_chars": 200,
@@ -150,6 +156,9 @@ _PARAKEET_CAPS: dict[str, Any] = {
     "supports_compute_type": False,
     "supports_hotwords": True,
     "hotwords_best_effort": False,
+    # 超限不会报错、也不会被静默丢弃：beam search 的路径数上限在那里，
+    # 条目越多每片解码越慢（实测 24 条仍稳）。所以是「变慢」，不是「被砍」。
+    "hotwords_limit_kind": "slow_down",
     "hotwords_languages": list(_EUROPEAN),
     "hotwords_max_items": 24,
     "hotwords_max_chars": 200,
@@ -167,6 +176,8 @@ _QWEN3_CAPS: dict[str, Any] = {
     "supports_compute_type": False,
     "supports_hotwords": True,
     "hotwords_best_effort": False,
+    # Qwen3 的热词挤占 max_total_len：超限会直接把音频截断，所以是硬上限。
+    "hotwords_limit_kind": "hard_cut",
     # 只声明实测过的语种；D4 的路由表把日韩与东南亚留给 Whisper。
     "hotwords_languages": ["zh", "yue", "en"],
     # D7.2 的安全上限：≤ 20 词 / ≤ 100 字。实测 119 词（1557 字）会挤占

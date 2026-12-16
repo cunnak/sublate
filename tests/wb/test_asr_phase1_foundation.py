@@ -73,17 +73,22 @@ def test_normalize_hotwords_truncates_but_split_does_not():
 # --------------------------------------------------------- 二、引擎注册表
 
 
-def test_registry_lists_the_one_engine_phase_one_ships():
+def test_registry_lists_the_engines_that_actually_ship():
+    """Phase 2 起 Parakeet 也注册了；Qwen3 仍是 Phase 3。
+
+    这条断言是**名单锁**：多注册一个引擎意味着「用户可以选它了」，那必须伴随
+    真推理腿、打包依赖与能力字段，不能只是 import 一行。
+    """
     from video_workbench.workers import asr_engines
 
-    assert asr_engines.list_engines() == ["faster-whisper"]
+    assert asr_engines.list_engines() == ["faster-whisper", "parakeet"]
 
 
 def test_unknown_engine_raises_instead_of_falling_back_to_whisper():
     from video_workbench.workers import asr_engines
 
     with pytest.raises(WBError) as info:
-        asr_engines.get_engine("parakeet")
+        asr_engines.get_engine("qwen3-asr")
     assert info.value.code == "UNSUPPORTED"
     # 文案里必须点名可用引擎：用户看到的应该是"还没有，能用的是 X"，不是"出错了"
     assert "faster-whisper" in str(info.value.detail or "")

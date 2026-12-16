@@ -149,20 +149,27 @@ Package license texts are available in each project's repository and, after `pip
 ## ASR Engines and Model Weights (multi-engine roadmap)
 
 `docs/decisions-asr-multi-engine.md` plans three speech-recognition engines behind one `ASREngine` interface:
-`faster-whisper` (shipped today), Parakeet-TDT-v3, and Qwen3-ASR. **None of the entries in this section are
-bundled in the installer or required by the Python sidecar yet** — they are downloaded on demand by the user
-into the model folder, and they are recorded here ahead of time because the decision record (§0.2) requires
-every new runtime and every new model weight to be registered before it can ship.
+`faster-whisper` (shipped today), Parakeet-TDT-v3, and Qwen3-ASR. **Model weights in this section are never
+bundled** — they are downloaded on demand by the user into the model folder. The `sherpa-onnx` runtime itself
+*is* bundled (see above); the weights are not. Every entry is recorded here because the decision record (§0.2)
+requires every new runtime and every new model weight to be registered before it can ship.
 
 ### Runtime
 
 | Component | License | Status | Role |
 |---|---|---|---|
-| `sherpa-onnx` (k2-fsa/sherpa-onnx) | Apache-2.0 | planned, **not installed** | ONNX runtime wrapper for the Parakeet-TDT and Qwen3-ASR engines (replaces the discarded llama.cpp path) |
+| `sherpa-onnx` (k2-fsa/sherpa-onnx) | Apache-2.0 | **bundled** in the sidecar (`>=2.0.4,<3.0`) | ONNX runtime wrapper for the Parakeet-TDT and Qwen3-ASR engines (replaces the discarded llama.cpp path) |
 
 Source: https://github.com/k2-fsa/sherpa-onnx. The project is Apache-2.0 and contains no GPL/AGPL binaries on
-the Windows x64 CPU wheels we intend to ship. The zero-GPL gate in `scripts/accept_desktop_package.py` covers
-this package the same way it covers every other sidecar dependency.
+the Windows x64 CPU wheels we ship. The zero-GPL gate in `scripts/accept_desktop_package.py` covers this
+package the same way it covers every other sidecar dependency.
+
+Since Phase 2 the package is bundled: `requirements-wb.txt` declares `sherpa-onnx>=2.0.4,<3.0`,
+`video_workbench_sidecar.spec` collects it (`_WANT` + the `video_workbench.workers.asr_engines`
+hiddenimports), and `scripts/accept_desktop_package.py` refuses a sidecar that ships the native module
+without the `onnxruntime` DLLs beside it. `sherpa-onnx` itself still requires **no GPU stack**: the Parakeet
+path runs on the plain CPU `onnxruntime` wheel already listed above, so the zero-PyTorch / zero-CUDA-toolkit
+gate is unaffected.
 
 ### Model weights (downloaded on demand, never bundled)
 
@@ -195,6 +202,28 @@ Notes that matter for redistribution:
 - **PyTorch / `transformers` / vLLM** — excluded outright. Every planned engine runs on ONNX Runtime only, so
   the sidecar does not grow a CUDA-toolkit-sized dependency tree and the zero-GPL / zero-PyTorch gate keeps
   holding.
+
+### Built-in demo media (self-generated, no third-party material)
+
+`video_workbench/resources/demo/` ships two short clips used by the first-launch onboarding closed loop.
+**Neither contains any third-party audio, image, font or icon material**, so neither adds an attribution
+obligation; they are listed here because they are redistributed media files.
+
+| File | Bytes | Purpose |
+|---|---|---|
+| `demo_intro.mp4` + `demo_intro.txt` | 288,752 / 1,054 | zh-CN onboarding loop (Import -> Transcribe -> Summarize -> Export) |
+| `demo_intro_en.mp4` + `demo_intro_en.txt` | 239,343 / 828 | en-US onboarding loop; the English UI defaults to Parakeet-TDT-v3, which only accepts English and European-language speech, so a Chinese-language clip would transcribe as garbage |
+
+Both clips were generated inside this repository: the video track is solid-background 1280x720 title cards
+rendered with Pillow using the system UI font (no font file is bundled or redistributed), the audio track is a
+short original walkthrough script spoken by the operating system SAPI5 voice (`Microsoft Zira Desktop` on the
+build machine, i.e. a voice already present on Windows rather than something we ship), and both are encoded
+with FFmpeg (H.264 / yuv420p + AAC). The narration script and the on-screen text were written for this
+repository. Each clip carries its own provenance note in the sibling `.txt` file, and the English clip is kept
+below 1.5 MB so it does not measurably grow the installer.
+
+Users may delete either clip; nothing in the application requires them.
+
 ---
 
 For questions about third-party licensing, open an issue in the repository.

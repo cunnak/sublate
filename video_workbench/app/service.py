@@ -12613,12 +12613,18 @@ class WorkbenchService:
         self.cfg.save()
         return {"onboarded": True, "skipped": bool(skipped)}
 
-    def app_demo_import(self) -> dict[str, Any]:
+    def app_demo_import(self, language: str = "") -> dict[str, Any]:
         """把内置示例素材导入素材库，返回那个项目的 id（首次启动向导用）。
 
         为什么要有它：干净机器上「导入 → 转录 → 总结 → 导出」这条闭环没有输入，
-        用户第一步就得自己找一个视频。这一段 15–20 秒带中文语音的短片让向导能在
+        用户第一步就得自己找一个视频。这一段 15–20 秒带语音的短片让向导能在
         三分钟里把闭环走完一次。
+
+        **``language`` 缺省读界面语言。** 英文界面配的是英文语音素材，因为那条路的
+        默认引擎是 Parakeet（只支持英文与欧洲语言，D7.5 第 2 条）——拿中文语音喂它
+        转出乱码，用户第一次见到这个产品就学到"它不准"。显式传参只是给测试与
+        「临时切一下语言试试」留的口子；``language=""`` 时读 ``cfg.app.language``，
+        所以零参调用点的行为与加参数之前一致（中文界面仍然拿原版素材）。
 
         **不另写导入器**：拷一份到 ``media_root/demo/`` 之后原路交给
         ``core.importer.import_videos``（与 ``import.local`` 同一个 owner）。库记录里
@@ -12627,18 +12633,31 @@ class WorkbenchService:
         素材不在就报 ``skipped_reason``，**不抛**：示例素材是加分项，不是可用前提，
         不能因为打包漏了一个文件就让向导整页报错。
         """
-        asset = onboard_core.demo_path()
+        want = str(language or "").strip() or str(getattr(self.cfg.app, "language", "") or "")
+        asset = onboard_core.demo_path(want)
         payload: dict[str, Any] = {
             "project_id": "",
             "name": "",
             "path": str(asset),
             "imported": 0,
             "skipped_reason": "",
+            # 实际用的那份素材的语种（``zh`` / ``en``）。英文版不在包里时这里会是
+            # ``zh``，界面能据此说清"本该是英文那份，但包里没有"。
+            "language": "en" if onboard_core.wants_english(want) else "zh",
         }
         try:
             present = asset.is_file() and asset.stat().st_size > 0
         except OSError:
             present = False
+        if not present and payload["language"] == "en":
+            # 英文版缺失就平滑回退到原版：少一个 mp4 不该让英文界面的演示整块消失。
+            asset = onboard_core.demo_path("")
+            payload["path"] = str(asset)
+            payload["language"] = "zh"
+            try:
+                present = asset.is_file() and asset.stat().st_size > 0
+            except OSError:
+                present = False
         if not present:
             payload["skipped_reason"] = f"内置示例素材不在：{asset}"
             return payload

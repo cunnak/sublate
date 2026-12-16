@@ -340,6 +340,43 @@ def check_sidecar_cv2(sidecar_dir: Path) -> tuple[bool, str]:
     return True, f"{len(pyds)} 个 .pyd：{pyds[0]}"
 
 
+def check_sidecar_sherpa(sidecar_dir: Path) -> tuple[bool, str]:
+    """随包 sidecar 的 sherpa-onnx 在位锁：原生模块真的在，而且 onnxruntime 也在。
+
+    **判的是 .pyd 而不是目录存在。** `sherpa_onnx` 是个纯 Python 包，
+    `collect_all` 只收到 `__init__.py` 那几个文件、没收到 `lib/_sherpa_onnx*.pyd`
+    时，目录照样在、`import sherpa_onnx` 也照样成功（pyd 是运行时才加载的），
+    只有真选 parakeet 转录时才炸。这和 cv2 那条是同一个形状（空壳目录会漏过）。
+
+    第二个判据是 `onnxruntime`：`_sherpa_onnx.pyd` 动态链接它，包里没有那一份时
+    Windows 会去 System32 拿 1.17.1，现场是 `0xC0000005`（决策档 D7.4 硬坑 ①）。
+    两条都必须在，缺一条就报红并说清是哪条。
+    """
+    lib = sidecar_dir / "_internal" / "sherpa_onnx" / "lib"
+    if not lib.is_dir():
+        # 兼容另一种收集布局：pyd 可能被摊到 _internal 根下。
+        alt = sidecar_dir / "_internal"
+        pyds_alt = sorted(p.name for p in alt.glob("_sherpa_onnx*.pyd")) if alt.is_dir() else []
+        if not pyds_alt:
+            return False, f"缺目录 {lib}（sherpa_onnx 没被 spec 收进包）"
+    pyds = sorted(p.name for p in lib.glob("_sherpa_onnx*.pyd")) if lib.is_dir() else []
+    if lib.is_dir() and not pyds:
+        return False, f"{lib} 里没有 _sherpa_onnx*.pyd（目录是空壳，选 parakeet 必崩）"
+    ort = sidecar_dir / "_internal" / "onnxruntime" / "capi"
+    ort_dlls = sorted(p.name for p in ort.glob("onnxruntime*.dll")) if ort.is_dir() else []
+    if not ort_dlls:
+        return False, (
+            f"{ort} 里没有 onnxruntime*.dll —— _sherpa_onnx.pyd 会去 System32 拿 1.17.1，"
+            "启动即 0xC0000005"
+        )
+    found = (
+        pyds[0]
+        if pyds
+        else sorted(p.name for p in (sidecar_dir / "_internal").glob("_sherpa_onnx*.pyd"))[0]
+    )
+    return True, f"{found} + {len(ort_dlls)} 个 onnxruntime DLL（{ort_dlls[0]}）"
+
+
 def check_compliance_docs_sync(repo_root: Path, resources_dir: Path) -> list[tuple[str, bool, str]]:
     """随包三份合规文档必须与仓库根源件**原始字节**逐字一致。
 
@@ -454,6 +491,13 @@ def deep_gates(check, resources: Path, artifacts: dict) -> None:
     cv2_ok, cv2_note = check_sidecar_cv2(resources / "sidecar")
     check("随包 resources/sidecar/_internal/cv2 含 .pyd", cv2_ok, cv2_note)
     artifacts["sidecar_cv2"] = {"ok": cv2_ok, "note": cv2_note}
+
+    # (d2b) sherpa-onnx 的原生模块与它依赖的 onnxruntime 必须都在包里。
+    #      缺 pyd ⇒ 选 parakeet 时 import 就失败；缺 onnxruntime ⇒ System32 的
+    #      1.17.1 抢注导致 0xC0000005。两条都只在真转录时暴露，所以必须打包装期拦。
+    sherpa_ok, sherpa_note = check_sidecar_sherpa(resources / "sidecar")
+    check("随包 resources/sidecar 含 sherpa-onnx 原生模块与 onnxruntime", sherpa_ok, sherpa_note)
+    artifacts["sidecar_sherpa"] = {"ok": sherpa_ok, "note": sherpa_note}
 
     # (d3) 三份合规文档必须与仓库根源件原始字节一致。改了根 THIRD_PARTY_NOTICES.md
     #      却忘了重打 electron-builder，包里就还是上一版 —— 用户装到机器上看到的

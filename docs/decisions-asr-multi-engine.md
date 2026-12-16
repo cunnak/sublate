@@ -203,6 +203,7 @@
 4. **硬坑 ③：Parakeet VAD 与 ASCII 路径约束**：
    - Parakeet 在英文上将 `min_silence_duration` 从 0.3 s 调至 **0.6 s** 可把正文 WER 从 5.15% 降至 **2.49%**、RTF 降至 **0.0425**；但 `max_speech_duration` **必须守在 ≤ 20 s**（120 s 长段会触发 transducer 提前截断）。
    - `bpe_vocab` 路径若含中文会报 `Open vocab file failed`；用户自定义中文 `models_root` 时需复制到临时 ASCII 路径或以短路径（`GetShortPathNameW`）传入。
+   - **中文账户名 + 整卷关掉 8.3 短名（`fsutil 8dot3name set 1`）时前两步全空、第三步的 `%TEMP%` 也带中文** —— 退让链必须有第四站 `%PUBLIC%\\wb-asr-ascii-tmp`（路径不含用户名，恒 ASCII）。不补这一站，那台机器上热词腿必然失败，而现场报的是 `Open vocab file failed`，看起来像模型文件坏了。
 5. **精度实测校准（供用户决定 D1 引擎定位与首启默认值）**：
    - **英文**：剥离 LibriVox 章节播报后的正文 WER —— 古籍（《傲慢与偏见》Ch1–2，1649 词）：Whisper `large-v3-turbo` **1.70%**、Parakeet-v3 INT8（`minsil=0.6`）**2.49%**、Qwen3-0.6B ONNX **3.46%**；现代英文（DTS 1961，1509 词）：Whisper **4.04%**、Parakeet-v3 **5.90%**、Qwen3-0.6B **7.62%**。但 **Whisper 丢弃了全部 3 段真实朗读的 LibriVox 章节播报（~90 词）**，Parakeet 与 Qwen3 均忠实转录。Parakeet 核心优势是 **纯 CPU 超高速（RTF 0.042–0.072，无 GPU 也能 10 分钟 28–42 秒跑完）+ 零显存 + 不漏转播报 + 原生英文热词有效**，但纯正文 WER 略高于 Whisper GPU。
    - **中英混杂**：在 `zh_en_10m.wav` 上 **Whisper 出现严重崩坏（7 段乱序 + 39 条 overlap error + 68 个 word 负时长，且有整段中文被当英文硬转）**；**Qwen3-1.7B（ONNX q8 与 GGUF 精度持平，关键术语 6/6 全中）与 Qwen3-0.6B ONNX（257 英文词，0 契约违规）均显著稳于 Whisper，且 1.7B 真实精度明显高于 0.6B**。
@@ -276,6 +277,75 @@
 - 没有 Auto 路由（`ENGINE_AUTO` 目前等价于「按 `spec.engine` 解析」，真正的 3 点 LID 抽样在 Phase 4）。
 - 没有 `qa_flags` / 未对齐词线性插值（D5 第 3 条），那是 Phase 3。
 - 没有前端能力控件与热词 UI（D5 第 4 条），那是 Phase 4。
+
+### 7.7 Phase 2 落地记录（2026-12-16，Parakeet 真接入 + 打包链 + 双语演示素材）
+
+> 同样是**现状登记**。D1–D7 仍是设计真源；这里只记 Phase 2 把哪几件事从「登记项」变成了「能跑的东西」，以及**仍然没做**的边界。
+
+**1. 新增两个模块（`video_workbench/workers/asr_engines/`）**
+
+| 文件 | 职责 |
+| :--- | :--- |
+| `onnx_utils.py` | sherpa/ORT 的**加载顺序**与三条共用地基：`ensure_sherpa_onnx()`（先 `import onnxruntime`，再把 `onnxruntime/capi` 挂进 DLL 搜索链，最后 import sherpa；句柄留在模块级 list 防 GC）、`ascii_safe_path()`（纯 ASCII 直返 → 8.3 短路径 → 复制到 ASCII 临时目录 → 复制到 `%PUBLIC%` 下的恒 ASCII 目录，四步退让；落在 `tmp_dir` 之外的副本登记进 `created`，由 `transcribe` 的 `finally` 单独删）、`chunk_audio()` / `segment_speech_vad()`（VAD 按静音切大段，再对每段做**二次定长切分**） |
+| `parakeet.py` | `ParakeetEngine`（注册名 `parakeet`）：`words_from_subword_tokens()` 子词合词 + 毫秒偏移 + 单调无重叠钳制、`segments_from_words()`（12 s / 80 字符双上限）、`write_hotwords_file()`（一行一词、**强制裸 LF**）、`_build_recognizer()` 决定热词腿是否开启 |
+
+- **加载顺序是结论不是风格**：`_sherpa_onnx.pyd` 按名字找 `onnxruntime.dll`，先加载的那份赢。System32 里是 1.17.1，抢到就 `0xC0000005` / `API version [28] is not available, only [1, 17]`（D7.4 硬坑 ①）。**「DLL 在不在」不能当判据**——删掉 DLL 后进程仍 `rc=0`，只有 `import` 顺序和实际注册调用能判。
+- **二次定长切分是硬保证**：VAD 的 `max_speech_duration` 分支只在「最后一段静音」处切，连续说话超 20 s 时仍会吐超长段，而超长段正是 transducer 提前截断（尾部整段丢失）的触发条件。
+- **热词两条路径都必须纯 ASCII**：带中文时 sherpa 报 `Open vocab file failed`，而用户的 `models_root` 常带中文（D7.4 硬坑 ③）。缺 `bpe.vocab` 时退回 `greedy_search` 并记 `hotwords_unavailable`——开 beam search 只会更慢、命中一点不变。
+- **`write_text` 必须显式 `newline="\n"`**：Windows 默认把 `\n` 翻成 `\r\n`，而 sherpa 是 C++ 读文件按 `\n` 切行，粘在词尾的 `\r` 让热词一条也命中不了，日志里什么都不报。这条是 Phase 2 施工时被字节断言抓出来的。
+- **VAD 是优化不是前提**：`faster_whisper` 自带的 `silero_vad_v6.onnx` 起不来时退回定长切块并记 `vad_unavailable`；VAD 判整段没语音（唱歌/说唱/强 BGM）时关 VAD 重跑一次并记 `vad_fallback`。
+- **不私自切 Whisper**：语种不在支持列表时只 `log` 提示（D5.1）。静默换引擎会让用户以为 Parakeet 的中文能用，而实际跑出的是 Whisper 的字幕。`language_probability` 恒 `0.0`（不做 LID 就不编置信度），`device="cpu"` / `compute_type="int8"`。
+
+**2. `hotwords_limit_kind`：把「超限会怎样」写进能力矩阵**
+
+`infra/model_catalog.py` 的三个 `_*_CAPS` 各加 `hotwords_limit_kind`，因为「超过上限」在三个引擎上是三件不同的事，只记一个条数会让 Phase 4 的 UI 说不出真话：
+
+| 引擎 | 取值 | 超限的实际后果 |
+| :--- | :--- | :--- |
+| `faster-whisper` | `best_effort` | 拼进 `initial_prompt`，多了就挤掉正文，命中率本来就接近 0 |
+| `parakeet` | `slow_down` | `modified_beam_search` 的候选池被撑大，只变慢，不会丢音频 |
+| `qwen3-asr` | `hard_cut` | 挤占 `max_total_len` ⇒ **音频被截断**（实测 119 词/1557 字时 RTF 0.04→0.372） |
+
+**3. 打包链四处（缺任一处，源码态全绿、冻结态崩）**
+
+| 位置 | 内容 |
+| :--- | :--- |
+| `video_workbench_sidecar.spec` | `_WANT` 增 `sherpa_onnx`（`collect_all` 会把 `lib/_sherpa_onnx*.pyd` 一起收）；`hiddenimports` 增 `video_workbench.workers.asr_engines` 与 `.base` / `.onnx_utils` / `.whisper` / `.parakeet` 五条 |
+| `scripts/accept_desktop_package.py` | 新 `check_sidecar_sherpa()`：`_internal/sherpa_onnx/lib/_sherpa_onnx*.pyd` 与 `_internal/onnxruntime/capi/onnxruntime*.dll` 缺一即红，并点名缺的是哪条 |
+| `scripts/build_desktop_release.py` | `preflight` 判英文素材在位；`verify_sidecar` 的 (b2) 段逐字节比包内 `demo_intro_en.mp4` 与真源，(b3) 段复用 `accept_desktop_package.check_sidecar_sherpa()`（单一真源） |
+| `.github/workflows/build-windows.yml` | import 校验显式先 `import onnxruntime` 再 `import sherpa_onnx` 并打印双版本；15b 门禁加 `_sherpa_onnx*.pyd` ≥1 + `onnxruntime*.dll` ≥1 + `demo_intro_en.mp4` ≥1 |
+
+**为什么 `hiddenimports` 少一条就是 `UNSUPPORTED`**：引擎是在 `asr_engines/__init__.py` 里 `register_engine` 的，PyInstaller 只静态追不到这层隐式引用；冻结态漏了 `.parakeet` 时注册表里就没有这个名字，选它直接报不支持，而源码态一切正常。
+
+**4. 双语演示素材（D3 Q9 = 2A 的落地）**
+
+- `video_workbench/resources/demo/` 现有两对：`demo_intro.mp4` 288,752 B + `demo_intro.txt` 1,054 B（zh-CN）、`demo_intro_en.mp4` 239,343 B + `demo_intro_en.txt` 828 B（en-US）。英文版 **< 1.5 MB** 的约束在 `tests/wb/test_asr_phase2_parakeet.py` 里钉着。
+- `core/onboard.py`：`wants_english()` 只认 `en` 前缀、`demo_names()` / `demo_path()` 按语言分流、`demo_state()` 返回 `{"available","path","language"}`。**英文版缺失时平滑回退到原版**并把 `language` 报成 `"zh"`——回退必须可观测，否则界面说不清用的是哪份；打包漏一个 mp4 不该让英文界面的演示整块消失。
+- `app/service.py` 的 `app_demo_import(language="")` 按界面语言或显式参数选配，payload 增 `language` 键；零参调用在中文界面下行为逐字不变（既有 `test_demo_import.py` 的零参断言仍绿）。
+- **为什么要第二份而不是给第一份配字幕**：英文界面的默认引擎是 Parakeet（只支持英文与欧洲语言），拿中文语音喂它会转出乱码，用户第一次见这个产品就学到「它不准」。
+- 素材自生成说明（Pillow 画面 + 系统 SAPI5 语音 + FFmpeg 编码、无第三方素材）登记在 `THIRD_PARTY_NOTICES.md` 的「Built-in demo media」一节。
+
+**5. 测试与实测读数**
+
+- 新增 `tests/wb/test_asr_phase2_parakeet.py`（**45 条，8 组**）：sherpa 加载顺序与 DLL 注册 / ASCII 路径四步退让 / 切块 20 s 硬上限与 VAD 参数透传 / 子词合词与毫秒偏移与单调无重叠 / **跨切片时间戳全局不重叠（词与段两处，含 `qc()` 零 overlap 断言）** / 热词腿 greedy↔beam 选择与缺 `bpe.vocab` 回退 / `vad_fallback` 与 `vad_unavailable` / 语种不符只记日志 / 返回契约形状 / 英文素材在位与分流与回退 / `app.demo.import` 中英分流 / spec 与 requirements 接线 / 三引擎 `hotwords_limit_kind` 全覆盖 / `check_sidecar_sherpa` 四条（绿 + 三种缺件）/ **CI import 顺序（`onnxruntime` 必须排在 `sherpa_onnx` 之前）** / **本地构建阶段 3 的 sherpa 门禁（含「不许再写一份 pyd glob」的单一真源锁）** / **`%PUBLIC%` 退让与溢出副本清理**。
+- 八条**牙齿**住在 `scripts/asr_phase2_teeth.py`（一个 pytest 插件 + 自跑驱动，八条牙齿都在 `pytest_configure` 里打补丁，因为测试模块 `from … import` 的别名在 import 期就绑死了）：反序 import、去掉二次切分、热词文件用 CRLF、`ascii_safe_path` 原样返回、英文素材不回退、**跨片拼接丢掉 `end_ms` 地板**、**段钳制只判 `last_start`**、**摘掉 `%PUBLIC%` 那一步退让**。现读读数：`[1]..[8] RED ok` / **`合计 8 条牙齿，8 咬中，0 条没牙`** / `EXIT=0`。跑法（在仓库根）：`& .venv/Scripts/python.exe -u scripts/asr_phase2_teeth.py`；环境里另有本机专用 pytest 补丁时用 `WB_PYTEST_EXTRA_PLUGINS=<插件名>` 追加，**脚本本身不点名任何本机 hack**（那属于机器环境，不是这个仓库的判据）。**它住进仓库而不是 `%TEMP%`**：只活在临时目录里的验证脚本等于不存在（同 `scripts/sync_mirror_sentinel.py` 的教训）；驱动里也顺手记了「rc ∉ (0,1) 或出现 ERROR 一律按 BROKEN 报，不许读成没牙」这条口径。
+- 本机定向回归（22 个测试文件）：**401 passed, 1 skipped**（skip 是 `test_summary_prompt_source.py` 的「源侧提示词目录不在这台机器上」，不是通过）。
+- `ruff check` 与 `ruff format --check`（11 个变更/新增 py 文件，含 `scripts/asr_phase2_teeth.py`）：`All checks passed!` / `11 files already formatted`。`scripts/` 整目录复跑时另有 `link_bili_scribe.py` 与 `probe_frozen_mcp.py` 两条未格式化，**这两个文件本轮没碰过**（`git status --porcelain -- scripts/` 只列出 `accept_desktop_package.py`、`build_desktop_release.py` 与新增的 `asr_phase2_teeth.py`）。
+
+- AGY 宿主机独立实测验收（真实 671 MB Parakeet 权重 + 真实子进程闭环）：
+  - **11 分钟长音频（`en_10m.wav`，660.0 s）纯 CPU**：4 线程墙钟 **40.45 s**（**RTF = 0.0613**，远低于 ≤ 0.15 门槛）；产出 123 段 / 1,814 词，词级 `seq` 连续、0 词重叠、0 段重叠、0 负时长、`subtitles.qc()` 0 error / 0 overlap；`vad=False` 固定 20 s 切块复测同样 0 词重叠 / 0 段重叠 / 0 `qc()` error；
+  - **英文首启演示闭环（`demo_intro_en.mp4`，非 ASCII `models_root`）**：`make_transcribe_handler` → 真实 `asr_worker.py` 子进程 → `ParakeetEngine` → `normalize_segments` → `transcript.json/srt` + SQLite 落库（6.81 s）→ 二次缓存命中（0.002 s，`cached=True`）→ 加热词缓存失效走 `modified_beam_search`（7.90 s，`cached=False`）→ 喂入 `subtitle_split.split_subtitles` 断成 8 条字幕后 `subtitles.qc()` **0 error / 0 warn**；
+  - **真实热词 A/B（`en_60s.wav`，非 ASCII `models_root`）**：`greedy_search` 命中 `LibriVox` 2 次并错拼 `librevox` 1 次；启用热词 `modified_beam_search` 后 3/3 全部精准命中 `LibriVox`，错拼归零；
+  - **中文用户名 + 关 8.3 短名退让实测**：宿主机实测 `%PUBLIC%` 溢出目录可写、字节一致并在 `finally` 中清零；
+  - **合规与上游可达**：`gpl_scan.scan_for_gpl` 扫描已装 `sherpa_onnx`（15 文件）**0 GPL 命中**；`hf-mirror.com` 实查全部 6 个新模型/组件仓库文件清单与 `model_catalog.allow_patterns` 匹配 **6/6 零缺失**；
+  - **Phase 2 全量单进程回归**：宿主机单进程 `pytest tests/wb -q` **3,285 passed, 119 skipped**（相对 Phase 1 净增 +45 条全绿；`test_privacy_scanner.py` 0 违规；仅余 4 条既有 `test_summary_error_display.py` Playwright 缺失跳过导致的变异测试失败，与 Phase 2 无关）。
+
+**6. Phase 2 明确没做的事**
+
+- **没有 Qwen3-ASR / ForcedAligner / LID 的推理实现**（Phase 3）：`qwen3-asr` 仍是登记项，`get_engine()` 对它抛 `WBError("UNSUPPORTED")`。
+- **没有 Auto 路由与 3 点抽样 LID**（Phase 4）：`ENGINE_AUTO` 仍等价于「按 `spec.engine` 解析」；英文界面首启默认引擎/模型切到 `parakeet-tdt-0.6b-v3` 亦归 Phase 4 首启向导分流落地。
+- **没有 `qa_flags` / 未对齐词线性插值**（Phase 3，D5 第 3 条）。
+- **没有前端能力控件与热词 UI**（Phase 4，D5 第 4 条）；`hotwords_limit_kind` 是给那一轮准备的输入，当前无消费者。
 
 ---
 

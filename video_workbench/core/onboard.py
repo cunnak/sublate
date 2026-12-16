@@ -50,6 +50,15 @@ DEMO_DIR = Path(__file__).resolve().parents[1] / "resources" / "demo"
 DEMO_VIDEO_NAME = "demo_intro.mp4"
 DEMO_NOTE_NAME = "demo_intro.txt"
 
+#: 英文版素材（Phase 2）。中文界面用上面那对，英文界面用这一对。
+#:
+#: **为什么需要第二份而不是给第一份配字幕。** 演示素材的用途是「三分钟走完一次闭环」，
+#: 转录那一步要能听出字来：拿中文语音喂 Parakeet（只支持英文与欧洲语言）会转出乱码，
+#: 用户第一次见到这个产品就学到"它不准"。英文界面默认引擎正是 Parakeet（D7.5 第 2 条），
+#: 所以英文演示素材必须是真英文语音。
+DEMO_VIDEO_NAME_EN = "demo_intro_en.mp4"
+DEMO_NOTE_NAME_EN = "demo_intro_en.txt"
+
 
 def demo_dir() -> Path:
     """示例素材目录。每次现读环境变量——理由同 ``PROMPT_DIR``：测试要能来回切。"""
@@ -57,23 +66,56 @@ def demo_dir() -> Path:
     return Path(raw) if raw else DEMO_DIR
 
 
-def demo_path() -> Path:
-    """示例素材视频的绝对路径。**不判断存在性**——调用方要能区分「没配」与「配了但没文件」。"""
-    return demo_dir() / DEMO_VIDEO_NAME
+def wants_english(language: Any = "") -> bool:
+    """这个语言标记算不算「英文界面」。空值返回 False（走中文/原版那一支）。"""
+    return str(language or "").strip().lower().startswith("en")
 
 
-def demo_state() -> dict[str, Any]:
-    """示例素材在不在：``{"available": bool, "path": str}``。
+def demo_names(language: Any = "") -> tuple[str, str]:
+    """按语言挑（视频名, 说明文件名）。
+
+    只认 ``en`` 前缀：``en-US`` / ``en_GB`` / ``en`` 都走英文版，其余一律原版。
+    这样将来加日文界面时，没配日文素材的那一支自然落回中文版——**回退是默认行为**，
+    不需要每个调用点各写一遍 if。
+    """
+    if wants_english(language):
+        return DEMO_VIDEO_NAME_EN, DEMO_NOTE_NAME_EN
+    return DEMO_VIDEO_NAME, DEMO_NOTE_NAME
+
+
+def demo_path(language: Any = "") -> Path:
+    """示例素材视频的绝对路径。**不判断存在性**——调用方要能区分「没配」与「配了但没文件」。
+
+    ``language`` 缺省为空 = 原版（中文）那一份，所以既有零参调用点行为逐字不变。
+    """
+    return demo_dir() / demo_names(language)[0]
+
+
+def demo_state(language: Any = "") -> dict[str, Any]:
+    """示例素材在不在：``{"available": bool, "path": str, "language": str}``。
 
     ``path`` 恒返回（即使文件不在）：界面要能把它显示成「本该在这里」，
     否则用户报「没有示例」时没人知道该去哪儿找。
+
+    **英文版缺失时平滑回退到原版。** 这条不是宽容，是必需：打包漏了一个 mp4 时，
+    英文界面该继续能演示（用户看不出差别），而不是整块素材消失。回退后
+    ``language`` 报的是**实际选中那份**的语种，调用方据此就能知道发生了回退。
     """
-    target = demo_path()
+    target = demo_path(language)
+    used = "en" if wants_english(language) else "zh"
     try:
         ok = target.is_file() and target.stat().st_size > 0
     except OSError:
         ok = False
-    return {"available": ok, "path": str(target)}
+    if not ok and used == "en":
+        fallback = demo_path("")
+        try:
+            ok = fallback.is_file() and fallback.stat().st_size > 0
+        except OSError:
+            ok = False
+        if ok:
+            target, used = fallback, "zh"
+    return {"available": ok, "path": str(target), "language": used}
 
 
 # ============================================================ 单项体检
@@ -506,7 +548,9 @@ def report(*, cfg: Any, gateway: Any, command_line: str = "", runtime: str = "")
     blocking = [step_id for step_id in ("webview2", "ffmpeg", "model") if step_id in missing]
     if not model["downloaded"] and "model" not in blocking:
         blocking.append("model")
-    demo = demo_state()
+    # 按当前界面语言选素材；英文版缺失时 demo_state 会平滑回退到原版，
+    # 并把 ``language`` 报成实际选中那份的语种。
+    demo = demo_state(getattr(getattr(cfg, "app", None), "language", ""))
     return {
         "steps": steps,
         "ok_count": ok_count,
@@ -523,6 +567,9 @@ def report(*, cfg: Any, gateway: Any, command_line: str = "", runtime: str = "")
         "model_mirror": str(getattr(getattr(cfg, "transcribe", None), "model_mirror", "") or ""),
         "demo_available": bool(demo["available"]),
         "demo_path": str(demo["path"]),
+        # 实际选中那份的语种（``zh`` / ``en``）。英文素材缺失时这里会变成 ``zh``，
+        # 界面据此就能说清"本该是英文那份，但包里没有"。
+        "demo_language": str(demo.get("language") or "zh"),
         "platform": f"{sys.platform} / python {sys.version.split()[0]}"
         + ("（打包版）" if getattr(sys, "frozen", False) else "（源码运行）"),
     }

@@ -136,7 +136,13 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -r third_party/bili-scribe/requirements.txt
           python -m pip install -r requirements-wb.txt
-          python -c "import PyInstaller, faster_whisper, yt_dlp, cv2; print('pyinstaller', PyInstaller.__version__, 'cv2', cv2.__version__)"
+          # import 顺序是硬约束（D7.4 硬坑 ①）：sherpa_onnx 的扩展模块要在 onnxruntime
+          # 的 DLL 目录进过搜索链之后才加载，否则 Windows Runner 上 System32 里那份
+          # 1.17.1 的 onnxruntime.dll 会被先捡到，实测 0xC0000005。faster_whisper 顶层
+          # **不会** import onnxruntime（它只在 VAD 路径里懒加载），所以这一行不能靠它
+          # 顺带，必须自己把 onnxruntime 排在 sherpa_onnx 前面。
+          # 判据：tests/wb/test_asr_phase2_parakeet.py::test_the_ci_imports_onnxruntime_before_sherpa_onnx
+          python -c "import PyInstaller, faster_whisper, yt_dlp, cv2, onnxruntime; import sherpa_onnx; print('pyinstaller', PyInstaller.__version__, 'cv2', cv2.__version__, 'ort', onnxruntime.__version__, 'sherpa', sherpa_onnx.__version__)"
 
       - name: 建立 bili_scribe 目录联接
         run: |
@@ -307,6 +313,33 @@ jobs:
             exit 1
           }
           Write-Host "[ok] sidecar 含 cv2 原生模块 $($cv2pyd.Count) 个：$($cv2pyd[0].Name)"
+          # sherpa-onnx 在位锁（Phase 2）：Parakeet 的原生模块 + 它动态链接的 onnxruntime。
+          # 缺 pyd ⇒ 选 parakeet 时 import 就失败；缺 onnxruntime ⇒ System32 那份 1.17.1
+          # 抢注，启动即 0xC0000005。两条都只在真转录时暴露，所以必须在打包期拦住。
+          $sherpalib = Join-Path $sc '_internal/sherpa_onnx/lib'
+          if (-not (Test-Path $sherpalib)) {
+            Write-Host "::error::sidecar 缺 $sherpalib —— sherpa-onnx 没被 video_workbench_sidecar.spec 收进包"
+            exit 1
+          }
+          $sherpapyd = @(Get-ChildItem $sherpalib -Filter '_sherpa_onnx*.pyd' -File)
+          if ($sherpapyd.Count -lt 1) {
+            Write-Host "::error::$sherpalib 里没有 _sherpa_onnx*.pyd（实测 $($sherpapyd.Count) 个）—— 选 parakeet 必崩"
+            exit 1
+          }
+          $ortcapi = Join-Path $sc '_internal/onnxruntime/capi'
+          $ortdll = @(Get-ChildItem $ortcapi -Filter 'onnxruntime*.dll' -File -ErrorAction SilentlyContinue)
+          if ($ortdll.Count -lt 1) {
+            Write-Host "::error::sidecar 缺 $ortcapi/onnxruntime*.dll —— _sherpa_onnx.pyd 会去 System32 拿 1.17.1，启动即 0xC0000005"
+            exit 1
+          }
+          Write-Host "[ok] sidecar 含 sherpa-onnx 原生模块 $($sherpapyd[0].Name) + $($ortdll.Count) 个 onnxruntime DLL"
+          # 英文演示素材：少它的话 en-US 首启向导会退回中文素材（不会报错，所以必须在这里判）。
+          $demoen = @(Get-ChildItem $sc -Recurse -Filter 'demo_intro_en.mp4' -File)
+          if ($demoen.Count -lt 1) {
+            Write-Host '::error::sidecar 里没有 demo_intro_en.mp4 —— en-US 首启演示会退回中文素材'
+            exit 1
+          }
+          Write-Host "[ok] sidecar 含英文演示素材 $($demoen[0].Name) ($($demoen[0].Length) B)"
 
       - name: 收集产物清单
         run: |

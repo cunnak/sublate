@@ -60,6 +60,7 @@ from pathlib import Path
 #: 与 `check_colors.py` 同一形状；**不要给 scripts/ 加 `__init__.py`**。
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from accept_desktop_package import check_sidecar_sherpa  # noqa: E402
 from gpl_scan import probe_lgpl_ffmpeg, scan_for_gpl  # noqa: E402
 
 PROJ = Path(__file__).resolve().parents[1]
@@ -97,6 +98,11 @@ LOCKED_FFMPEG_RELEASE: dict[str, str] = {
 #: 不抄第二份（抄一份就会在两处各自漂移）。
 DEMO_MP4 = "demo_intro.mp4"
 DEMO_TXT = "demo_intro.txt"
+#: 英文演示素材（Phase 2）。名字与 `core/onboard.py` 的 `DEMO_VIDEO_NAME_EN` /
+#: `DEMO_NOTE_NAME_EN` 必须逐字一致——两处各写一份就会在"中文版进了包、英文版没进"
+#: 这种半成品状态下静默通过。判据见 `verify_sidecar` 的 (b) 段。
+DEMO_MP4_EN = "demo_intro_en.mp4"
+DEMO_TXT_EN = "demo_intro_en.txt"
 
 #: 发行包里 `resources/sidecar/_internal/` 下必须**不存在**的目录（精确名，不是子串）。
 #: 这几个目录整棵都是被剔除的那一侧：PyAV 的 `av` + `av.libs`（GPL 编码器在这里）、
@@ -290,6 +296,14 @@ def stage_preflight() -> list[str]:
         _fail(problems, f"缺示例素材：{demo}")
     else:
         _ok(f"示例素材在位：{DEMO_MP4} = {demo.stat().st_size:,} B")
+
+    # 英文演示素材：与中文版一样在**构建前**就查一次。放在前置段而不是只靠第三段
+    # 的包内比对，是因为那时已经花了 5 分钟 PyInstaller；缺源件该当场退出。
+    demo_en = resources / "demo" / DEMO_MP4_EN
+    if not demo_en.is_file():
+        _fail(problems, f"缺英文示例素材：{demo_en}")
+    else:
+        _ok(f"英文示例素材在位：{DEMO_MP4_EN} = {demo_en.stat().st_size:,} B")
 
     # MCP 接入壳：源件在 desktop/resources-extra/，由 extraResources 挂到
     # <install>/resources/videoworkbench-mcp.cmd。这里查的是**源件**，因为这一步
@@ -554,6 +568,31 @@ def verify_sidecar(problems: list[str], sidecar_dir: Path | None = None) -> None
         _fail(problems, f"包内示例素材与真源字节不符：{demo_dst}")
     else:
         _ok(f"包内示例素材：{DEMO_MP4} = {demo_dst.stat().st_size:,} B（与真源一致）")
+
+    # (b2) 英文演示素材（Phase 2）。与中文版逐字同形，单独判一遍而不是循环：
+    #      少的是英文那一条时，报错文案要能直接点名它，不能只说"某份素材缺了"。
+    demo_en_src = PKG / "resources" / "demo" / DEMO_MP4_EN
+    demo_en_dst = internal_resources / "demo" / DEMO_MP4_EN
+    if not demo_en_dst.is_file():
+        _fail(
+            problems,
+            f"包内缺英文示例素材：{demo_en_dst} —— 多半是复用了 Phase 2 之前的旧产物",
+        )
+    elif _sha256(demo_en_src) != _sha256(demo_en_dst):
+        _fail(problems, f"包内英文示例素材与真源字节不符：{demo_en_dst}")
+    else:
+        _ok(f"包内英文示例素材：{DEMO_MP4_EN} = {demo_en_dst.stat().st_size:,} B（与真源一致）")
+
+    # (b3) sherpa-onnx 原生模块。判据**复用** scripts/accept_desktop_package.py 的
+    #      check_sidecar_sherpa —— 单一真源，这里不许再写一份 glob。
+    #      为什么要在这里也判一遍：阶段 3 是本地构建时唯一会看 sidecar 内容的地方，
+    #      只接在「验收脚本」上等于把这道门留在发布之后；本地 --check 一路绿，
+    #      装到用户机上选 parakeet 才 0xC0000005。
+    sherpa_ok, sherpa_note = check_sidecar_sherpa(sidecar_root)
+    if sherpa_ok:
+        _ok(f"sidecar sherpa-onnx：{sherpa_note}")
+    else:
+        _fail(problems, f"sidecar 缺 sherpa-onnx 原生模块：{sherpa_note}")
 
     # (c) 零 GPL 扫描（判据只在 gpl_scan.py）。
     findings = scan_for_gpl(sidecar_root)
