@@ -963,8 +963,8 @@ def test_the_public_root_is_a_pure_ascii_decision():
 def _ascii_scratch() -> Path | None:
     """找一个**真能建目录**的纯 ASCII 临时区；这台机器上找不到就返回 None。
 
-    为什么不能直接用 `tmp_path`：仓库根是 `videoworkbench（dsh）`
-    （全角括号），`tmp_path` 的祖先路径天生非 ASCII，正好把这条用例要复现的
+    为什么不能直接用 `tmp_path`：若仓库所在祖先目录名含非 ASCII 字符
+    （如中文或全角括号），`tmp_path` 的祖先路径天生非 ASCII，正好把这条用例要复现的
     形状搞没了。
     """
     import os

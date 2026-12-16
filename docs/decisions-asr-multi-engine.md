@@ -347,6 +347,47 @@
 - **没有 `qa_flags` / 未对齐词线性插值**（Phase 3，D5 第 3 条）。
 - **没有前端能力控件与热词 UI**（Phase 4，D5 第 4 条）；`hotwords_limit_kind` 是给那一轮准备的输入，当前无消费者。
 
+### 7.8 Phase 3 落地记录（2026-12-16，Qwen3-ASR 1.7B/0.6B + 伴生 ForcedAligner + 词级对齐与降级闭环）
+
+> 同样是**现状登记**。D1–D7 仍是设计真源；这里记 Phase 3 已落盘的模块、契约边界与宿主机真闭环读数。本阶段未改动 `parakeet.py`（Phase 2 八条牙齿零触碰），亦未提前抽离 Phase 4 的 Whisper-tiny LID 与 Auto 3 点路由。
+
+**1. 新增与改动模块**
+
+| 文件 | 职责与落地细节 |
+| :--- | :--- |
+| `video_workbench/workers/asr_engines/qwen3_aligner.py` | 纯 `numpy` 128-bin Whisper `logmel`（防御空音频与 `<= 200` 采样极短音频，避免 `np.pad(..., mode="reflect")` 与空尾帧 `ValueError`）、`feat_out_len`、同构 `word_list_of`、防空输入 LIS `fix_timestamp`、`punctuated_tokens_of` / `map_aligned_words_to_text` 原标点回映（闭标点归前词、开括号/开引号归后词、拉丁保留前导空格、CJK 无边界空格）、按字数线性插值 `interpolate_words`、`validate_aligner_dir` 与 `Qwen3ForcedAligner`（含 `close()` 与上下文管理器）；**模块顶层零 `numpy`/`onnxruntime`/`tokenizers` import** |
+| `video_workbench/workers/asr_engines/qwen3.py` | `Qwen3ASREngine`（注册名 `qwen3-asr`）：同时支持 `qwen3-asr-1.7b`（校验同目录外部权重 `decoder.q8a4g4.onnx.data`，上报 `compute_type="q8"`）与 `qwen3-asr-0.6b`（上报 `compute_type="int8"`）；纯 CPU ONNX，统一走 `onnx_utils.ensure_sherpa_onnx()` 与 `onnx_utils.segment_speech_vad(..., max_speech_duration_s=20.0, min_silence_duration_ms=300)`（不动 `onnx_utils` 默认 `600`）；`from_qwen3_asr` 显式传 `max_total_len=2048`、`max_new_tokens=256`、`provider="cpu"`、热词仅由此入口注入（`<= 20` 词 / `<= 100` 字，严禁传 `create_stream()`）；**两段式内存编排**（Stage 1 独立栈帧跑完全部切片 ASR → `finally` 释放 Recognizer + `gc.collect()` → Stage 2 加载 Aligner 仅对单 VAD 切片对齐 → `finally` `close()` + `gc.collect()`）；超 12 s / 80 字优先按标点断段且段文本与词拼接逐字一致 |
+| `video_workbench/workers/asr_engines/__init__.py` | 导入并导出 `Qwen3ASREngine`；注册表名单锁更新为 `["faster-whisper", "parakeet", "qwen3-asr"]` |
+| `video_workbench/core/subtitles.py` | `qc()` 识别段级或词级 `qa_flags` 含 `unaligned_words`，每段最多产出 1 条 `level="warn"`（黄标）质检项，兼容无 `qa_flags` 旧项目 |
+| `video_workbench_sidecar.spec` | `hiddenimports` 增 `.qwen3` 与 `.qwen3_aligner`；`_WANT` 显式增 `"tokenizers"`，避免冻结态缺 Rust 分词器扩展 |
+
+**2. 异常与降级口径（已由单测与真闭环钉死）**
+
+- **伴生缺失前置阻断**：`word_timestamps=True` 且伴生目录缺失或缺少 `onnx/model_q4.onnx` / `tokenizer.json` 时，在加载 Qwen3-ASR 推理前即抛 `WBError("DEPENDENCY_MISSING")` 并点名 `qwen3-forced-aligner-0.6b`；`models.resolve_for_use()` 与 `transcriber.py` 已有 `companions` 传递与缺件拦阻。
+- **会话初始化异常整批降级**：伴生文件齐全但 `Qwen3ForcedAligner` 初始化抛异常时，整批降级为按字数线性插值，写 `notes: ["aligner_fallback"]` 与 `qa_flags: ["unaligned_words"]`，零丢词。
+- **单切片对齐失败/空结果局部降级**：仅对该切片线性插值并标 `qa_flags: ["unaligned_words"]`（记 `aligner_partial_fallback`），不拖垮整条任务，其余切片保持精确对齐。
+- **显式 `word_timestamps=False`**：跳过加载 Aligner，直接按字数线性插值并标 `qa_flags: ["unaligned_words"]`（不记 `aligner_fallback`）。
+
+**3. 离线契约测试与宿主机真实业务闭环读数**
+
+- **测试套件**：`tests/wb/test_asr_phase1_foundation.py` 更新注册表锁为三引擎（未知引擎改测 `"nonexistent-engine"`）；新增 `tests/wb/test_asr_phase3_qwen3.py`（**23 条，9 组**，含模块顶层懒加载 AST 守卫、极短音频 `logmel`、标点回映与 `subtitle_split` 精确对齐、硬参数/热词/VAD=300ms/单片输入、生命周期日志 + `weakref` 两段式释放、缺失/初始化失败/单切片降级/`word_timestamps=False`、跨片防重叠、`qc()` 黄标、`transcriber` 伴生传递、spec 接线与 Aligner 张量契约）；顺手脱敏 `tests/wb/test_asr_phase2_parakeet.py` 一处历史注释中的内部目录名，使 `test_privacy_scanner.py` 活仓 0 违规通过（18/18）。
+- **代码质量与全量回归**：
+  - 变更/新增 7 个 Python 文件 `ruff check`（`All checks passed!`）与 `ruff format --check --diff`（`7 files already formatted`）全绿；
+  - `scripts/asr_phase2_teeth.py` 复核：`8/8` 咬中、`0` 条没牙；不可变锁定资产与 `parakeet.py`、`rpc_baseline.txt` `git diff` 零变动；
+  - 宿主机单进程全量 `pytest tests/wb -q`：**3,308 passed, 119 skipped**（相对 Phase 2 净增 +23 条全绿；`test_privacy_scanner.py` 0 违规；仅余 4 条既有 `test_summary_error_display.py` Playwright 缺失跳过导致的变异测试失败，0 新增失败）。
+- **宿主机真实业务闭环**（纯中文 `models_root` 目录联接复用 Phase 0 真权重 + `make_transcribe_handler` → 真 `asr_worker.py` 子进程 → `transcript.json/srt` + SQLite → 缓存命中与热词缓存失效 → `subtitle_split` → `subtitles.qc()`）：
+  - **纯中文模型目录实测**：`from_qwen3_asr`、`ort.InferenceSession`、`Tokenizer.from_file` 在纯中文目录路径下全部零报错跑通；`1.7B` 与 `0.6B` 共享同一份 `qwen3-forced-aligner-0.6b` 目录；
+  - **`Qwen3-ASR 1.7B` + `ForcedAligner`（`zh_bgm.wav`，300 s）**：冷跑墙钟 **58.13 s**（RTF **0.1938**，峰值 RSS **3391.2 MB**，两段释放→加载严格有序），4 段 / 173 词，**4/4 段精确匹配词拼接**、自然标点完整保留、`raw_qc` 与 `split_qc`（断为 17 段）均 **0 error / 0 overlap**；二次同参命中缓存（**0.30 s**，`cached=True`）；加热词 `["众议院", "选区地图", "杠杆中国"]` 触发缓存失效重跑（**61.33 s**，RTF **0.2044**，峰值 RSS **3436.5 MB**），成功将 `客港中国` 纠偏为 `杠杆中国`；
+  - **`Qwen3-ASR 1.7B` + `ForcedAligner`（`zh_en_10m.wav` 前 90 s 密集双语）**：墙钟 **87.95 s**（RTF **0.9772**，含 1.7B 加载 + ASR + 释放 + Aligner 加载 + 对齐，峰值 RSS **3271.6 MB**，两段严格有序），11 段 / 401 词，**11/11 段精确匹配词拼接**，断句后 40 段、`qc()` **0 error / 0 overlap**；
+  - **`Qwen3-ASR 0.6B` + 共享 `ForcedAligner`（`zh_bgm.wav`，300 s）**：冷跑 **38.79 s**（RTF **0.1293**，峰值 RSS **2206.8 MB**，两段严格有序），5 段 / 175 词，**5/5 段精确匹配**、`qc()` **0 error / 0 overlap**；
+  - **`Qwen3-ASR 0.6B` + `word_timestamps=False`（`zh_bgm.wav`，300 s）**：跳过 Aligner 耗时 **19.20 s**（RTF **0.0640**，峰值 RSS **2206.8 MB**，与开启 Aligner 峰值完全一致，印证两段式内存未叠加），5 段全部标记 `unaligned_words`，`subtitles.qc()` 准确产出 **5 条 `warn` / 0 error**。
+
+**4. Phase 3 明确没做的事**
+
+- **没有 Whisper-tiny LID 与 Auto 3 点抽样路由**（留给 Phase 4）。
+- **没有前端能力控件、热词 UI、首启中英分流与全站 i18n**（留给 Phase 4）。
+- **未修改 `parakeet.py`**（Phase 2 八条牙齿保持完好）。
+
 ---
 
 ## D8｜全阶段终验门禁（Definition of Done）

@@ -66,6 +66,8 @@ hiddenimports = [
     "video_workbench.workers.asr_engines.onnx_utils",
     "video_workbench.workers.asr_engines.whisper",
     "video_workbench.workers.asr_engines.parakeet",
+    "video_workbench.workers.asr_engines.qwen3",
+    "video_workbench.workers.asr_engines.qwen3_aligner",
     # `--mcp` 只在 sidecar_entry._run_mcp() 的函数体内 import，静态分析看不到
     "video_workbench.mcp_server",
 ]
@@ -78,9 +80,11 @@ _WANT = (
     # sherpa_onnx 也动态链接它（**必须先 import 它再 import sherpa_onnx**，
     # 否则 System32 里那份 1.17.1 会抢注，见 docs/decisions-asr-multi-engine.md D7.4）。
     "onnxruntime",
-    # Parakeet 的推理后端。它自己把 `_sherpa_onnx*.pyd` 放在 `sherpa_onnx/lib/`，
+    # Parakeet 与 Qwen3 的推理后端。它自己把 `_sherpa_onnx*.pyd` 放在 `sherpa_onnx/lib/`，
     # collect_all 会连那个目录一起收进 `_internal/sherpa_onnx/lib/`。
     "sherpa_onnx",
+    # Qwen3 伴生 ForcedAligner 的 Rust 分词器扩展，冻结态需显式收录避免缺扩展。
+    "tokenizers",
     "cv2",
     "huggingface_hub",
     "yt_dlp",

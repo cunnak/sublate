@@ -319,6 +319,15 @@ def qc(segments: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
             issues.append(
                 _issue("too_many_chars", "warn", [seg["id"]], f"{len(text)} 字，一行放不下")
             )
+        if _has_unaligned_words(seg):
+            issues.append(
+                _issue(
+                    "unaligned_words",
+                    "warn",
+                    [seg["id"]],
+                    "词级时间戳为估算值，建议人工复核",
+                )
+            )
         if index:
             prev = items[index - 1]
             gap = seg["start_ms"] - prev["end_ms"]
@@ -336,6 +345,24 @@ def qc(segments: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
                     )
                 )
     return issues
+
+
+def _has_flag(raw: Any, target: str) -> bool:
+    if isinstance(raw, str):
+        return raw.strip() == target
+    if isinstance(raw, (list, tuple, set)):
+        return any(str(item or "").strip() == target for item in raw)
+    return False
+
+
+def _has_unaligned_words(seg: dict[str, Any]) -> bool:
+    """段级或词级 ``qa_flags`` 含 ``unaligned_words`` 时返回 True（兼容无该字段的旧项目）。"""
+    if _has_flag(seg.get("qa_flags"), "unaligned_words"):
+        return True
+    for word in seg.get("words") or ():
+        if isinstance(word, dict) and _has_flag(word.get("qa_flags"), "unaligned_words"):
+            return True
+    return False
 
 
 def _issue(kind: str, level: str, ids: list[str], message: str) -> dict[str, Any]:
