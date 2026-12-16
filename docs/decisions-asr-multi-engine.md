@@ -97,7 +97,7 @@
 
 1. **独立识别热词（Q6 = 3B）**：
    - 在 `TranscribeConfig` 新增独立字段（如 `hotwords: list[str]` 或规范化词表，设上限防止 prompt 膨胀诱发幻觉），与 `TranslateConfig.glossary` 彻底解耦。
-   - 设置页提供全局识别热词配置，[TranscribeDialog.tsx](file:///c:/Users/b1596/Desktop/videoworkbench（dsh）/repo/desktop/src/pages/subtitle/TranscribeDialog.tsx) 提供本次任务的临时覆盖输入（恪守“弹窗不改全局设置”硬约束）。
+   - 设置页提供全局识别热词配置，[TranscribeDialog.tsx](../desktop/src/pages/subtitle/TranscribeDialog.tsx) 提供本次任务的临时覆盖输入（恪守“弹窗不改全局设置”硬约束）。
    - 各引擎按真实能力消费热词（Qwen3 注入 context/system prompt；Whisper 映射 `initial_prompt`；Parakeet 视 PoC 实测决定是否启用 `modified_beam_search` 热词或声明不支持并在 UI 明示）。
 2. **缓存键扩容**：
    - `transcriber.py:cache_key()` 必须纳入 `engine`、`model`、`language`、`vad`、`word_timestamps`、`hotwords_hash`、`aligner_version`（同时确保老项目缺少新字段时平稳失效重算而不崩）。
@@ -108,7 +108,7 @@
    - `subtitles.py:qc()` 新增对 `qa_flags` 的消费，输出 `warn` 级 `unaligned_words` 项，在前端字幕 QA 面板标黄提示人工复核。
 4. **引擎能力驱动的 UI 契约（Q7 = 2A）**：
    - `transcribe.models` 返回值做 additive 扩展，每个引擎/模型携带 `engine`、`components`、`capabilities`（如 `supports_compute_type`、`supports_hotwords`、`supports_vad`、`supports_gpu`、`supported_languages`）。
-   - [AsrSettingsSection.tsx](file:///c:/Users/b1596/Desktop/videoworkbench（dsh）/repo/desktop/src/pages/settings/AsrSettingsSection.tsx) 与 [TranscribeDialog.tsx](file:///c:/Users/b1596/Desktop/videoworkbench（dsh）/repo/desktop/src/pages/subtitle/TranscribeDialog.tsx) 按当前所选引擎的 `capabilities` **动态禁用/隐藏无效参数并展示明确说明**，杜绝空壳控件。
+   - [AsrSettingsSection.tsx](../desktop/src/pages/settings/AsrSettingsSection.tsx) 与 [TranscribeDialog.tsx](../desktop/src/pages/subtitle/TranscribeDialog.tsx) 按当前所选引擎的 `capabilities` **动态禁用/隐藏无效参数并展示明确说明**，杜绝空壳控件。
 
 ---
 
@@ -214,6 +214,68 @@
 2. **首启默认策略（选项 2）**：中文界面首启默认预选 **`Qwen3-ASR 1.7B` + 伴生 `ForcedAligner`**（合计 3.15 GB，一步到位高精度；向导标明纯 CPU 实测 RTF `0.52–0.62` 并提供同屏一键切 `Qwen3-ASR 0.6B` / `Whisper`）；英文界面首启默认预选 **`Parakeet-TDT-0.6B-v3`**（641 MB，纯 CPU 极速）。
 3. **硬坑 ④（内存峰值编排硬规矩）**：Phase 3 的 Qwen3 流水线**严禁**同时常驻 `Qwen3-ASR-1.7B`（~2.2 GB）与 `ForcedAligner`（~1.0 GB）两个大 ONNX Session；必须采用**两段式内存编排**（先完成全部 VAD 切块 ASR 推理 → 显式释放 Recognizer + `gc.collect()` → 再加载 Aligner 对齐），避免 8 GB 内存机 OOM。
 4. **镜像与完整性约束**：`mccma`（1.7B）与 `valoomba`（Aligner）为社区 HF 仓，模型规格必须预留多镜像回退位并强制逐文件 SHA256 校验；`decoder.q8a4g4.onnx.data` 严禁改名且须与 `decoder.int8.onnx` 同目录。
+
+### 7.6 Phase 1 落地记录（2026-12-16，抽象层与地基已落盘）
+
+> 本节是**现状登记**，不是新决策。上面的 D1–D7 仍是设计真源；这里只记「已经变成什么样」，免得下一轮拿旧口径当现状。**Phase 1 未安装任何新依赖**（`sherpa-onnx` 仍未进 `requirements-wb.txt`），也**没有实现 Parakeet / Qwen3 的推理**——那两个引擎目前只有模型登记项，调用 `get_engine()` 会抛 `WBError("UNSUPPORTED")`。
+
+**1. `ASREngine` 抽象层（`video_workbench/workers/asr_engines/`）**
+
+| 文件 | 现状 |
+| :--- | :--- |
+| `asr_engines/base.py` | `ASREngine` Protocol（`name` + `transcribe(spec, runtime)`）、`EngineRuntime` 数据类（`emit / load_audio / cpu_limit / register_cuda_dirs / pick_device / apply_native_thread_env` 六个注入点 + `log()/progress()/decode_audio()`）、注册表 `register_engine / list_engines / get_engine`、`hotword_prompt()` |
+| `asr_engines/whisper.py` | `FasterWhisperEngine`：从 `asr_worker` **整体搬来**的 Whisper 实现，av 桩、探测缓存、`_thread_limit`、CUDA 目录注册逐条保留；模块末尾 `register_engine("faster-whisper", …)` |
+| `asr_worker.py` | 594 → 312 行。**只留编排**：`main()` 子进程入口、`load_audio`、`format_srt`、`_runtime()`、`transcribe(spec)`（`get_engine(name).transcribe(...)`）。`_cpu_limit` / `_apply_native_thread_env` / `ensure_av_stub` / `_new_model` 等仍以 `X as X` 显式再导出，因为既有测试按模块属性打桩 |
+
+- 未知引擎**不静默回落 Whisper**：`get_engine()` 抛 `WBError("UNSUPPORTED", "不支持的语音引擎：…")` 并在 detail 里列出可用引擎。
+- `EngineRuntime` 的 `decode_audio(path)` 在 `ffmpeg_dir` 为空时**不传该关键字**，兼容既有单参 lambda 护栏。
+
+**2. `infra/models.py`：9 个可选模型 + 3 个隐藏伴生组件**
+
+- `SPECS` 由 6 条扩到 **9** 条：原 6 个 Whisper + `parakeet-tdt-0.6b-v3` + `qwen3-asr-1.7b` + `qwen3-asr-0.6b`。`DEFAULT_MODEL` 仍是 `large-v3-turbo`。
+- `COMPONENT_SPECS` 新增 **3** 条隐藏组件（不进 `list_status()` 的主列表）：`qwen3-forced-aligner-0.6b`、`lid-whisper-tiny`（`subdir="lid"`）、`silero-vad`（`subdir="vad"`）。
+- `ModelSpec` 新增 `engine / subdir / required_files / required_any / allow_patterns / companions / capabilities / license / mirrors`，每个模型带 `approx_label` 与 `folder`。
+- **`capabilities` 的口径以 D7.2 的矩阵为准**：`qwen3` 记 `hotwords_max_items=20` / `hotwords_max_chars=100`（D7.2 的**建议安全上限**；实测 119 词 / 1557 字会挤占 `max_total_len` 导致音频截断、RTF 0.04→0.372）、`parakeet` 记 `hotwords_max_items=24` 并注明 `modified_beam_search` 的代价（`parakeet-hotwords-ab.json`：`LibriVox` 命中 0→2、误拼 1→0）、`faster-whisper` 记 `hotwords_best_effort=True`（`fw-hotwords-ab.json`：命中全 0，热词几乎无效）。**三个引擎里只有 Whisper 的 `supports_gpu` 是 True** —— Parakeet / Qwen3 走现网 CPU `onnxruntime`（D2.1 / D7.1 / D7.5），写 True 会让 Phase 4 露出一个点了没用的 GPU 开关。
+- **Whisper 的文件判定逐字复刻旧行为**：`config.json` `min_bytes=0`（旧实现只判存在，不是 ≥2 字节）、`model.bin` ≥20 MB、`tokenizer.json` 与 `vocabulary.json` 至少一个。`test_models.py` / `test_onboard.py` / `test_route_progress_and_onboard_ui.py` 三处钉着它。
+- `is_downloaded()` = 主模型 + **全部伴生**都齐；`resolve_for_use()` 缺任一伴生抛 `DEPENDENCY_MISSING` 并在 detail 点名缺哪个。
+- `remove()` 有**共享伴生引用计数**：卸载 1.7B 时若 0.6B 还在用同一个 Aligner，伴生留着；判据是「该组件 id 出现在别的 spec 的 `companions` 里，**且那个模型用 `_files_ok` 判得过**」——不是目录存在。取消过一次 0.6B 下载会留下空壳目录，拿 `exists()` 当「还在用」会让 1 GB 的 Aligner 永久残留。
+- `download()` 串联主模型 + 缺失伴生，进度按**聚合体积**报 0→1，不是每个组件各报一遍。
+- 新增 `verify_checksums()`（只读）与 `_verify_and_scrub()`（删坏文件 + 抛 `NETWORK`）；SHA256 逐文件登记，`decoder.q8a4g4.onnx.data` 的 1.94 GB 外部数据文件与 `decoder.int8.onnx` 同目录的约束写进了代码注释。
+- **静态目录已拆到 `infra/model_catalog.py`**（`SPECS` / `COMPONENT_SPECS` / `ModelSpec` / `ModelFile` / `DEFAULT_MODEL` / `ENGINE_*` / `_BY_NAME` 等）：那边只有数据，`models.py` 只留会失败的动作（`spec()` / `_files_ok()` / 下载 / 校验 / 卸载）并把名字原样再导出，既有调用点一个都不用改。
+
+**3. `cache_key()` 扩容与引擎解析**
+
+- `cache_key()` 增 `engine`、`hotwords`、`aligner_version` 三个入参；**空值不进键**（直接调 `cache_key()` 的旧调用点拿到的键与扩容前逐字节一致），非空 `engine` 确实会进键，所以 handler 总是传解析后的引擎名 ⇒ 扩容后第一次跑老项目会平稳缓存未命中并重算一遍（符合 D5.2 约定）。热词用 `",".join` 序列化，list/tuple 同键。
+- 引擎解析优先级 **payload > `cfg.transcribe.engine` > `spec.engine`**（`_resolve_engine()`），不匹配抛 `VALIDATION` 并点名两侧；**不改写 `cfg`**（弹窗覆盖不许污染全局设置）。
+- `_hotwords_for()` 按引擎 `capabilities` 截条数与字符数，不是一刀切。
+- `_aligner_version()` 用伴生文件「文件名 + 字节数」做指纹，进缓存键 ⇒ 换 Aligner 权重会让旧缓存失效。
+
+**4. 配置面（`config.py` / `app/service.py`）**
+
+- `TranscribeConfig.hotwords: list[str]`；模块级 `ASR_ENGINES = ("auto", "faster-whisper", "parakeet", "qwen3-asr")`、`HOTWORDS_MAX_ITEMS=50`、`HOTWORDS_MAX_CHARS=500`。
+- `split_hotwords()`（不截断，给校验数真实条数）与 `normalize_hotwords()`（截到上限，不抛）分开；**热词清洗必须在 `_fill()` 之前**，因为 `_fill` 的 `list[...]` 分支遇到字符串会抛。
+- **`load()` 与 `apply()` 走两条腿**（`_with_clean_hotwords(..., truncate=)`）：`load()` 静默截断（旧配置不该因为热词多几条起不来），`apply()` **不截断**——apply 先洗再 `validate()`，洗的时候就砍到 50 条会让 `_check_hotwords` 永远看不到第 51 条，用户新加的词被无声吞掉、界面却还显示着它。
+- 新增公开入口 `check_hotwords(value)`（洗 + 校验，返回列表）：上限判据只有一份，RPC 侧不再自己写一遍「最多 50 条」。
+- **`transcribe.start` 在入队之前就挡**：非法 `engine`（不在 `ASR_ENGINES` 内）与超限 `hotwords` 直接 `VALIDATION`，**0 条 job 提交**。放进 payload 让 handler 报错的代价是用户拿到一条 `PROCESS_FAILED` 的假失败，批量选十个项目就是十条。
+- `_check_engine_model()` 做「引擎 ↔ 模型」配对校验（`auto` / 空跳过），延迟 import `models` 以避开 `config` ↔ `models` 循环。
+- `transcribe_start(engine=..., hotwords=...)` 只写进 `payload_base`，**绝不写 `self.cfg.transcribe`**；`transcribe_models(engine="")` additive 增 `engine_filter / engines / downloaded_engines / hotwords`，`current` 不在筛选结果时归 `""`。
+
+**5. 测试与验收读数**
+
+- 新增 `tests/wb/test_asr_phase1_foundation.py`（**58 条，11 组**）：热词归一 / 注册表与未实现引擎报错 / 模型目录与伴生引用计数 / 配置枚举与配对校验 / `cache_key` 变化与冲突 / service additive 与过滤 / **`normalize_word_text` 与 `normalize_segments` 的 7 条**（`▁` 剥离、段文本 strip、拉丁词保留前导无尾随、CJK 无边界空格、时间戳钳制、跨段连续 `seq`、`qa_flags` 空值不写键、空词丢弃）/ **`asr_worker.transcribe` 端到端真的走过归一化** / **Whisper 消费热词 3 条**（`initial_prompt` 非空传入、空热词不传、按词边界退让）/ **热词变更触发缓存未命中（handler 端到端）** / **`apply()` 对 >50 条与 >500 字符真报 `VALIDATION`**（+ load 仍静默截断）/ **`transcribe.start` 入队前挡非法引擎与超限热词（0 job 提交）**。
+- `test_service_transcribe.py` 的 6 模型断言改成 9 模型 + `engines` + 伴生不混入，另加过滤与 `downloaded_engines` 两条。
+- AGY 宿主机独立验收实测：
+  - Phase 1 变更 11 个 Python 文件：`ruff check` 与 `ruff format --check --diff` 全绿（0 告警 / 0 diff）；不可变锁定资产 `git diff` 零变动；
+  - Phase 0 六套实下权重目录真盘校验（`parakeet-tdt-0.6b-v3`、`qwen3-asr-1.7b`、`qwen3-asr-0.6b`、`qwen3-forced-aligner-0.6b`、`lid-whisper-tiny`、`silero-vad`）：6/6 `_files_ok=True`、26/26 登记 SHA256 全匹配；
+  - 真实 Whisper `large-v3-turbo` 子进程端到端闭环（`transcriber.make_transcribe_handler` → `asr_worker.py` → `normalize_segments` → `transcript.json/srt` + SQLite 落库 → 二次缓存命中 `cached=True` → 加热词缓存失效重跑 `cached=False`）全通过；
+  - 宿主机单进程全量 `pytest tests/wb -q`：**3240 passed**（修复本档两处绝对路径隐私扫描后 `test_privacy_scanner.py` 0 违规通过；另 4 条 `test_summary_error_display.py` 变异测试因当前环境跳过 13 条 Playwright 浏览器用例而报缺失，与 Phase 1 改动无关）。
+
+**6. Phase 1 明确没做的事**
+
+- 没有 `sherpa-onnx` 依赖、没有 Parakeet / Qwen3 / Aligner / LID / VAD 的推理实现（目前只有模型登记，未注册引擎按 `WBError("UNSUPPORTED")` 拦阻）。
+- 没有 Auto 路由（`ENGINE_AUTO` 目前等价于「按 `spec.engine` 解析」，真正的 3 点 LID 抽样在 Phase 4）。
+- 没有 `qa_flags` / 未对齐词线性插值（D5 第 3 条），那是 Phase 3。
+- 没有前端能力控件与热词 UI（D5 第 4 条），那是 Phase 4。
 
 ---
 

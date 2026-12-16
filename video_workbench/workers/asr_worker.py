@@ -24,11 +24,27 @@ import json
 import os
 import subprocess
 import sys
-import time
 import traceback
-import types
 from pathlib import Path
 from typing import Any, Iterable
+
+from .asr_engines import get_engine
+from .asr_engines.base import EngineRuntime, normalize_segments
+
+# 探针与 av 桩只服务 Whisper 那条腿，实现搬进了 asr_engines/whisper.py；这里按
+# ``X as X`` 显式再导出，既有用例继续按 ``asr_worker._read_probe`` 那种写法调用。
+from .asr_engines.whisper import (
+    AV_STUB_MESSAGE as AV_STUB_MESSAGE,
+    _AV_STUB_DUNDERS as _AV_STUB_DUNDERS,
+    _av_stub_callable as _av_stub_callable,
+    _av_stub_getattr as _av_stub_getattr,
+    _env_signature as _env_signature,
+    _new_model as _new_model,
+    _probe_path as _probe_path,
+    _read_probe as _read_probe,
+    _write_probe as _write_probe,
+    ensure_av_stub as ensure_av_stub,
+)
 
 # 允许 `python -m video_workbench.workers.asr_worker` 在任意 cwd 下跑
 if __package__ in (None, ""):  # pragma: no cover - 直接被当脚本执行时
@@ -39,6 +55,33 @@ def emit(payload: dict[str, Any]) -> None:
     """一行一个 JSON，立刻 flush——父进程是逐行读的，缓冲会把它卡死。"""
     sys.stdout.write(json.dumps(payload, ensure_ascii=False) + "\n")
     sys.stdout.flush()
+
+
+def _ms(seconds: float | int | None) -> int:
+    """秒 → 整数毫秒。坏值按 0（与 ``asr_engines.base._clamp_ms`` 同口径）。"""
+    return int(round(float(seconds or 0) * 1000))
+
+
+def _cpu_limit() -> int:
+    """本机 CPU 线程上限（资源闸门，默认 min(4, max(2, cpu//3))）。"""
+    try:
+        from ..infra.resources import cpu_threads
+    except ImportError:  # pragma: no cover - 直接被当脚本执行时
+        from video_workbench.infra.resources import cpu_threads
+
+    return int(cpu_threads())
+
+
+def _apply_native_thread_env() -> None:
+    """把原生库线程上限写进 os.environ——只补缺失键，绝不覆盖用户已设的值。"""
+    try:
+        from ..infra.resources import native_thread_env
+    except ImportError:  # pragma: no cover - 直接被当脚本执行时
+        from video_workbench.infra.resources import native_thread_env
+
+    for key, value in native_thread_env(_cpu_limit()).items():
+        if not os.environ.get(key):
+            os.environ[key] = str(value)
 
 
 def _register_cuda_dirs(models_root: str) -> None:
@@ -95,148 +138,6 @@ def _pick_device(requested: str, compute: str) -> tuple[str, str]:
     if compute == "auto":
         compute = "float16" if device == "cuda" else "int8"
     return device, compute
-
-
-def _ms(seconds: float | int | None) -> int:
-    return int(round(float(seconds or 0) * 1000))
-
-
-def _probe_path(models_root: str) -> Path | None:
-    root = (models_root or "").strip()
-    return Path(root) / ".asr_device.json" if root else None
-
-
-def _cpu_limit() -> int:
-    """本机 CPU 线程上限（资源闸门，默认 min(4, max(2, cpu//3))）。"""
-    try:
-        from ..infra.resources import cpu_threads
-    except ImportError:  # pragma: no cover - 直接被当脚本执行时
-        from video_workbench.infra.resources import cpu_threads
-
-    return int(cpu_threads())
-
-
-def _apply_native_thread_env() -> None:
-    """把原生库线程上限写进 os.environ——只补缺失键，绝不覆盖用户已设的值。"""
-    try:
-        from ..infra.resources import native_thread_env
-    except ImportError:  # pragma: no cover - 直接被当脚本执行时
-        from video_workbench.infra.resources import native_thread_env
-
-    for key, value in native_thread_env(_cpu_limit()).items():
-        if not os.environ.get(key):
-            os.environ[key] = str(value)
-
-
-def _env_signature(path: Path | None) -> str:
-    """负缓存绑定 CUDA 环境签名：DLL 变了旧结论就作废，绝不允许永久缓存“没有 CUDA”。"""
-    try:
-        from ..infra.resources import cuda_env_signature
-    except ImportError:  # pragma: no cover - 直接被当脚本执行时
-        from video_workbench.infra.resources import cuda_env_signature
-
-    return str(cuda_env_signature(str(path.parent) if path is not None else ""))
-
-
-def _read_probe(path: Path | None) -> str:
-    """读过就返回失败原因；没读过、读坏了或签名对不上都返回空串（缓存坏了不该影响转录）。"""
-    if path is None or not path.is_file():
-        return ""
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return ""
-    if not isinstance(data, dict):
-        return ""
-    if str(data.get("sig") or "") != _env_signature(path):
-        return ""
-    return str(data.get("cuda_error") or "")
-
-
-def _write_probe(path: Path | None, reason: str) -> None:
-    if path is None:
-        return
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(
-            json.dumps(
-                {"cuda_error": reason[:400], "at": int(time.time()), "sig": _env_signature(path)},
-                ensure_ascii=False,
-            ),
-            encoding="utf-8",
-        )
-    except OSError:
-        pass
-
-
-AV_STUB_MESSAGE = "PyAV 已移除，请通过内置 FFmpeg 规整音频后解码"
-
-# 模块属性访问白名单：解释器与 import 机制自己要读这些，其余一律按"PyAV 已移除"报错。
-_AV_STUB_DUNDERS = frozenset(
-    {
-        "__all__",
-        "__builtins__",
-        "__doc__",
-        "__file__",
-        "__loader__",
-        "__name__",
-        "__package__",
-        "__path__",
-        "__spec__",
-        "__wb_stub__",
-    }
-)
-
-
-def _av_stub_getattr(name: str) -> Any:
-    """桩模块的属性兜底：任何子模块/类名都变成同一条可读错误。
-
-    只拦 ``open`` 是不够的——faster-whisper 的 ``decode_audio`` 会走
-    ``av.audio.resampler.AudioResampler``、``av.error.InvalidDataError``，
-    缺了这些名字现场就变成 ``AttributeError: module 'av' has no attribute 'audio'``，
-    用户看到的是一句和 PyAV 剥离毫无关系的话。
-    """
-    if name in _AV_STUB_DUNDERS:
-        raise AttributeError(name)
-    raise RuntimeError(AV_STUB_MESSAGE)
-
-
-def _av_stub_callable(name: str) -> Any:
-    """给桩模块造一个"调用就抛"的可调用属性（``av.open`` 这类）。"""
-
-    def _raiser(*_args: Any, **_kwargs: Any) -> Any:
-        raise RuntimeError(AV_STUB_MESSAGE)
-
-    _raiser.__name__ = name
-    return _raiser
-
-
-def ensure_av_stub() -> bool:
-    """确保 ``import av`` 不会炸；真没装 PyAV 时塞一个只会报错的轻量桩。
-
-    返回 True 表示这次插入了桩（原本不可用），False 表示真 av 已经在位。
-
-    **为什么需要桩。** 剥离 PyAV 之后 faster-whisper 仍然在模块顶层
-    ``import av``（它的 ``audio.py`` 无条件引用），不装 av 就 ``ImportError``，
-    整个 ASR 子进程起不来。但我们所有音频都已经由内置 FFmpeg 规整成 16k 单声道
-    PCM 再喂进来，那条 PyAV 解码腿根本走不到——缺的只是一个能 import 的名字。
-    """
-    if sys.modules.get("av") is not None:
-        return False
-    # 探测方式就是 kickoff 要求的「尝试 import av 并捕获异常」。别改成
-    # importlib.util.find_spec：那既偏离口径，又在 sys.modules["av"] 已被桩
-    # 污染时语义不同（桩的 __spec__ 是 None，find_spec 会抛 ValueError）。
-    # 这行 import 在 try 里、只为探测，不是依赖；无条件顶层 import 才是违规。
-    try:
-        import av  # noqa: F401  —— 探测 av 装没装
-    except (ModuleNotFoundError, ImportError):
-        stub = types.ModuleType("av")
-        stub.__wb_stub__ = True
-        stub.__getattr__ = _av_stub_getattr  # PEP 562：兜住所有子模块访问
-        stub.open = _av_stub_callable("open")
-        sys.modules["av"] = stub
-        return True
-    return False
 
 
 def _is_windows() -> bool:
@@ -339,174 +240,49 @@ def load_audio(path: str, *, ffmpeg_dir: str | None = None) -> Any:
     return np.frombuffer(frames, dtype=np.int16).astype(np.float32) / 32768.0
 
 
-def _new_model(model_cls: Any, model_path: str, device: str, compute_type: str) -> Any:
-    """构造 WhisperModel，并把线程上限交给 CTranslate2。
+#: 没写 ``engine`` 时用的引擎。与 ``config.TranscribeConfig.engine`` 的默认值同源。
+DEFAULT_ENGINE = "faster-whisper"
 
-    老版本 faster-whisper（以及测试里的假模型）不接受 cpu_threads 关键字时，
-    退回三参数形式；进程级的 native_thread_env 仍会兜住 OpenMP/MKL 的线程数。
+
+def _runtime() -> EngineRuntime:
+    """按**当时的模块全局**构造运行期能力。
+
+    六个名字都是被既有用例 monkeypatch 过的（``test_asr_guardrails.py`` 把
+    ``load_audio`` 换成单参 lambda、``test_asr_worker_cuda_path.py`` 打桩
+    ``_register_cuda_dirs`` 依赖的那两个资源函数）。所以这里传**函数对象本身**，
+    调用时才现取——那几条用例的写法靠的就是这一点。
     """
-    try:
-        return model_cls(
-            model_path, device=device, compute_type=compute_type, cpu_threads=_cpu_limit()
-        )
-    except TypeError as exc:
-        if "cpu_threads" not in str(exc):
-            raise
-        return model_cls(model_path, device=device, compute_type=compute_type)
+    return EngineRuntime(
+        emit=emit,
+        load_audio=load_audio,
+        cpu_limit=_cpu_limit,
+        register_cuda_dirs=_register_cuda_dirs,
+        pick_device=_pick_device,
+        apply_native_thread_env=_apply_native_thread_env,
+    )
 
 
 def transcribe(spec: dict[str, Any]) -> dict[str, Any]:
-    """真正干活的地方。返回写入的摘要，异常交给 main 转成 error 事件。"""
-    # 模型（CTranslate2/OpenMP/MKL）与它派生的 ffmpeg 子进程都从这里继承线程上限。
-    _apply_native_thread_env()
-    models_root = str(spec.get("models_root") or "")
-    # 必须在建模型之前：DLL 搜索路径只影响之后加载的库。
-    _register_cuda_dirs(models_root)
-    # faster-whisper 在模块顶层无条件 ``import av``；发行版已剥离 PyAV，
-    # 先把桩塞好它才能 import 成功（解码腿由内置 FFmpeg 顶上）。
-    ensure_av_stub()
-    from faster_whisper import WhisperModel
+    """按 ``spec["engine"]`` 路由到具体引擎，并把段列表归一成统一契约。
 
-    audio = str(spec["audio"])
-    model_path = str(spec["model_path"])
-    language = str(spec.get("language") or "auto").strip()
-    language = "" if language.lower() in ("auto", "") else language
-    device, compute = _pick_device(
-        str(spec.get("device") or "auto"), str(spec.get("compute_type") or "auto")
-    )
-    vad = bool(spec.get("vad", True))
-    want_words = bool(spec.get("word_timestamps", True))
-    duration_ms = int(spec.get("duration_ms") or 0)
+    未注册的引擎抛 ``UNSUPPORTED``，**绝不静默落回 Whisper**：用户选了 Qwen3 却
+    跑出 Whisper 的字幕，界面上一切正常，只有准确率悄悄掉了——这种错没人会去查。
 
-    def load(dev: str, cpt: str) -> Any:
-        return _new_model(WhisperModel, model_path, dev, cpt)
-
-    probe_path = _probe_path(models_root)
-    reason = _read_probe(probe_path)
-    auto_device = str(spec.get("device") or "auto").lower() in ("", "auto")
-    if auto_device and device == "cuda" and reason:
-        emit({"event": "log", "message": f"上次 GPU 运行失败（{reason}），这次直接用 CPU"})
-        device, compute = "cpu", "int8"
-
-    state: dict[str, Any] = {"model": None, "device": device, "compute": compute}
-
-    def ensure(dev: str, cpt: str) -> Any:
-        """按设备懒加载。换设备才重载——CPU 与 GPU 的权重不能混用。"""
-        if state["model"] is None or (state["device"], state["compute"]) != (dev, cpt):
-            state["model"] = _new_model(WhisperModel, model_path, dev, cpt)
-            state["device"], state["compute"] = dev, cpt
-        return state["model"]
-
-    emit({"event": "log", "message": f"加载模型 device={device} compute={compute}"})
-
-    emit({"event": "progress", "progress": 0.02, "stage": "解码音频"})
-    # ffmpeg_dir 只有在真给了目录时才作为关键字传下去：空串等于"按默认顺序找"，
-    # 而 guardrails 那几条把 load_audio 换成了单参 lambda，无条件传关键字会把它们打红。
-    _ffmpeg_dir = str(spec.get("ffmpeg_dir") or "")
-    audio_input = load_audio(audio, ffmpeg_dir=_ffmpeg_dir) if _ffmpeg_dir else load_audio(audio)
-    emit({"event": "log", "message": f"音频已载入内存 {len(audio_input) / 16000:.1f}s"})
-
-    def consume(use_vad: bool) -> tuple[list[dict[str, Any]], Any, int]:
-        model = ensure(str(state["device"]), str(state["compute"]))
-        segments_iter, info = model.transcribe(
-            audio_input,
-            language=language or None,
-            vad_filter=use_vad,
-            word_timestamps=want_words,
-            beam_size=int(spec.get("beam_size") or 5),
-            condition_on_previous_text=False,  # 长视频上它会放大重复幻觉
-        )
-        total = duration_ms or _ms(getattr(info, "duration", 0))
-        out: list[dict[str, Any]] = []
-        last = 0.0
-        for index, seg in enumerate(segments_iter, start=1):
-            words: list[dict[str, Any]] = []
-            for word in getattr(seg, "words", None) or []:
-                text = str(getattr(word, "word", "") or "")
-                if not text.strip():
-                    continue
-                words.append({"start_ms": _ms(word.start), "end_ms": _ms(word.end), "text": text})
-            out.append(
-                {
-                    "id": f"s{index}",
-                    "start_ms": _ms(seg.start),
-                    "end_ms": _ms(seg.end),
-                    "text": str(seg.text or "").strip(),
-                    "words": words,
-                }
-            )
-            now = time.time()
-            # 每 2 秒最多推一次：方案书 §5.4 的原话，太密会把 RPC 通道刷满
-            if now - last >= 2.0 and total > 0:
-                last = now
-                ratio = min(0.98, _ms(seg.end) / total)
-                emit(
-                    {
-                        "event": "progress",
-                        "progress": round(0.05 + ratio * 0.9, 3),
-                        "stage": f"转录中 {len(out)} 段",
-                        "text": str(seg.text or "").strip()[:80],
-                    }
-                )
-        return out, info, total
-
-    started = time.time()
-    notes: list[str] = []
-    try:
-        segments, info, total_ms = consume(vad)
-    except Exception as exc:  # noqa: BLE001 —— GPU 的坑在 encode 阶段才暴露
-        # 参数错（语言码非法、模型路径不对）在任何设备上都该原样抛出，
-        # 不能被当成"GPU 跑不动"。否则一次手误（比如传了 zh-CN）就会把
-        # models_root/.asr_device.json 写成失败标记，之后**每一次**转录都被
-        # 强制降到 CPU——性能损失是永久的，而用户根本不知道是自己拼错了。
-        if isinstance(exc, (ValueError, TypeError, KeyError, LookupError)):
-            raise
-        if state["device"] != "cuda":
-            raise
-        emit({"event": "log", "message": f"GPU 运行失败（{type(exc).__name__}: {exc}），改用 CPU"})
-        _write_probe(probe_path, f"{type(exc).__name__}: {exc}")
-        notes.append("cpu_fallback")
-        # 只改 device 不够：ensure() 认为"模型还在、设备也一致"就会复用那个跑不了的
-        # GPU 模型。必须把模型置空，逼它重新加载成 CPU int8。
-        state["model"] = None
-        state["device"], state["compute"] = "cpu", "int8"
-        segments, info, total_ms = consume(vad)
-
-    if not segments and vad:
-        # silero 是"说话"检测器，唱歌、说唱、强背景音乐常被判成非语音。整段 0 段
-        # 直接告诉用户"没识别到语音"是错的——那会让音乐类素材永远转不出东西。
-        emit({"event": "log", "message": "VAD 判断整段没有语音，关闭 VAD 重跑一次"})
-        notes.append("vad_fallback")
-        segments, info, total_ms = consume(False)
-
-    if not segments:
-        emit({"event": "progress", "progress": 1.0, "stage": "未识别到语音"})
-        return {
-            "segments": [],
-            "language": getattr(info, "language", language or ""),
-            "duration_ms": total_ms,
-            "elapsed_s": round(time.time() - started, 1),
-            "device": state["device"],
-            "compute_type": state["compute"],
-            "notes": notes,
-        }
-
-    seq = 0
-    for seg in segments:
-        for word in seg["words"]:
-            seq += 1
-            word["seq"] = seq
-
-    return {
-        "segments": segments,
-        "language": str(getattr(info, "language", language or "")),
-        "language_probability": round(float(getattr(info, "language_probability", 0.0) or 0.0), 3),
-        "duration_ms": total_ms,
-        "elapsed_s": round(time.time() - started, 1),
-        "device": state["device"],
-        "compute_type": state["compute"],
-        "notes": notes,
-    }
+    **归一化在这里做，不在引擎里做。** 三个引擎的词级时间戳形状不一样（Whisper 的
+    ``word.word`` 带前导空格、Parakeet 的 SentencePiece 片段带 ``\u2581``、Qwen3
+    自己完全不出时间戳），收在一处下游就零感知差异（决策档 D5.3）。引擎只负责
+    "把自己的原生输出摊成 dict"，``seq`` / 时间戳钳制 / ``\u2581`` 剥离 / 空格规范
+    全在这里统一——引擎各自实现一遍必然三份不一样。
+    """
+    name = str(spec.get("engine") or DEFAULT_ENGINE).strip() or DEFAULT_ENGINE
+    result = get_engine(name).transcribe(spec, _runtime())
+    if not isinstance(result, dict):
+        return result
+    segments = result.get("segments")
+    if isinstance(segments, list):
+        # 空列表也走一遍：成本是零，但"归一化到底跑没跑"从此只有一条路径可读。
+        result = {**result, "segments": normalize_segments(segments)}
+    return result
 
 
 def format_srt(segments: Iterable[dict[str, Any]]) -> str:

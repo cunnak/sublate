@@ -32,6 +32,7 @@ from pathlib import Path
 from typing import Any, Callable, Protocol
 
 from .. import __version__
+from .. import config as config_mod
 from ..app.errors import WBError
 from ..app.jobs import JobContext
 from ..core.downloader import kill_tree
@@ -83,9 +84,33 @@ def cache_key(
     language: str,
     vad: bool,
     word_timestamps: bool = True,
+    engine: str = "",
+    hotwords: list[str] | tuple[str, ...] | None = None,
+    aligner_version: str = "",
 ) -> str:
     """音频内容 + 影响输出的全部参数。参数进键的理由：换了模型结果就是另一份，
-    拿旧结果冒充新的比重新算一遍更糟。"""
+    拿旧结果冒充新的比重新算一遍更糟。
+
+    **新增三个参数都是默认空**，所以老调用点（含测试里的假 cfg）拿到的键与扩容前
+    逐字节相同——扩容不能顺手把所有人已有的缓存作废一遍。只有真传了值才进键：
+
+    * ``engine``：同一份权重用不同引擎跑出来的分段规则不一样（Qwen3 走 Aligner，
+      Whisper 用自己的时间戳），所以引擎必须进键。
+    * ``hotwords``：热词改了结果就该变。序列化成 ``"a,b"`` 而不是 list 的 repr，
+      这样 ``["张三"]`` 与 ``("张三",)`` 得到同一个键（前端传 list、配置里可能是元组）。
+    * ``aligner_version``：Qwen3 的词级时间轴来自伴生 Aligner，换一版对齐器
+      时间戳就会漂。
+
+    空值一律**不写进键**：否则 ``engine=""`` 与 ``engine="faster-whisper"`` 会把同一份
+    结果算成两个键，用户在"没显式选引擎"与"显式选了默认引擎"之间切一下就重跑一次。
+
+    **但非空值确实会进键，这就是一次平滑失效。** ``make_transcribe_handler`` 现在总是
+    把解析后的引擎名传进来（连 Whisper 也是 ``engine="faster-whisper"``），所以扩容
+    之后第一次跑任何老项目都会算出一个新键、缓存未命中、重算一遍。这是**有意的**：
+    老缓存里没有引擎信息，没法证明它是不是同一份结果。重算一次换来"键里一定有引擎"，
+    比留一批来历不明的缓存安全。空值不进键保的是另一件事——**直接调用
+    ``cache_key()`` 的老调用点**（测试、脚本）行为不变。
+    """
     digest = hashlib.sha256()
     with open(audio, "rb") as handle:
         for block in iter(lambda: handle.read(CHUNK), b""):
@@ -97,6 +122,15 @@ def cache_key(
         f"vad={int(bool(vad))}",
         f"words={int(bool(word_timestamps))}",
     ]
+    engine_text = str(engine or "").strip()
+    if engine_text:
+        parts.append(f"engine={engine_text}")
+    hot = [str(item).strip() for item in (hotwords or ()) if str(item).strip()]
+    if hot:
+        parts.append("hot=" + ",".join(hot))
+    aligner_text = str(aligner_version or "").strip()
+    if aligner_text:
+        parts.append(f"aligner={aligner_text}")
     return hashlib.sha256("|".join(parts).encode("utf-8")).hexdigest()
 
 
@@ -296,6 +330,106 @@ def _default_runner(python: str | None = None) -> Runner:
 # ----------------------------------------------------------------- 主流程
 
 
+#: 「没指定引擎」的写法。auto 之外都当显式指定。
+ENGINE_AUTO = "auto"
+
+
+def _resolve_engine(model_name: str, payload: dict[str, Any], cfg: Any) -> tuple[str, list[str]]:
+    """定下这次转录用哪个引擎、吃哪些热词。**不改 cfg**。
+
+    优先级：payload 显式值 > cfg 值 > 模型自带引擎。payload 优先是因为
+    ``transcribe.start`` 允许"这一次用别的引擎试试"，那种尝试绝不能写回配置文件——
+    用户点一次试试就把默认引擎改了，是最难查的一类"我没动过它自己变了"。
+
+    引擎与模型必须自洽：选 parakeet 却给一个 whisper 的模型名，引擎侧会报一个
+    看不懂的路径错。这里提前报 VALIDATION，并把两侧都写进 detail。
+    """
+    want_engine = str(payload.get("engine") or getattr(cfg, "engine", "") or "").strip().lower()
+    spec = models_mod.spec(model_name)
+    if not want_engine or want_engine == ENGINE_AUTO:
+        engine = spec.engine
+    else:
+        engine = want_engine
+        if engine != spec.engine:
+            raise WBError(
+                "VALIDATION",
+                f"引擎与模型不匹配：{engine} 跑不了 {spec.name}",
+                f"{spec.name} 属于 {spec.engine}；换模型或把 engine 设成 auto",
+            )
+    raw_hot = payload.get("hotwords")
+    if raw_hot is None:
+        raw_hot = getattr(cfg, "hotwords", None)
+    hotwords = _hotwords_for(engine, raw_hot)
+    return engine, hotwords
+
+
+def _hotwords_for(engine: str, raw: Any) -> list[str]:
+    """按引擎能力裁热词。配置层只管"用户想加什么"，能吃到多少是引擎的事。
+
+    为什么要在这里裁而不是全交给引擎：faster-whisper 的热词走 ``initial_prompt``，
+    塞太长的提示词反而把识别带偏（PoC 实测热词在它上面几乎无效），所以
+    ``hotwords_max_items == 0`` 的引擎直接不给热词——传了也没用，还会多一次
+    prompt 拼接。有硬上限的引擎（Qwen3 / Parakeet 都是 24 条）在这里截，
+    免得引擎各自实现一遍截断规则。
+    """
+    items = config_mod.split_hotwords(raw)
+    if not items:
+        return []
+    caps = _engine_caps(engine)
+    if not caps.get("supports_hotwords"):
+        return []
+    limit = int(caps.get("hotwords_max_items") or 0)
+    if limit > 0:
+        items = items[:limit]
+    max_chars = int(caps.get("hotwords_max_chars") or 0)
+    if max_chars > 0:
+        kept: list[str] = []
+        used = 0
+        for item in items:
+            extra = len(item) + (2 if kept else 0)
+            if used + extra > max_chars:
+                break
+            kept.append(item)
+            used += extra
+        items = kept
+    return items
+
+
+def _aligner_version(models_root: str | os.PathLike[str], model_name: str) -> str:
+    """伴生对齐器的版本指纹；没有对齐器时返回空串。
+
+    用**文件名 + 字节数**而不是 mtime：mtime 会被解压/复制改掉，而"换了模型文件
+    却没换时间戳"是存在的（rsync -a、docker COPY）。字节数不够强，但足以区分
+    "q4 换 q8" 这类真换件；要更强就得算 1GB 的 sha256，每次转录前跑一遍不值得。
+    """
+    found = models_mod.spec(model_name)
+    for cid in found.companions:
+        comp = models_mod.spec(cid)
+        if "aligner" not in comp.name:
+            continue
+        path = models_mod.model_dir(models_root, comp.name)
+        if not path.is_dir():
+            return ""
+        parts = [comp.name]
+        for item in comp.required_files:
+            target = path.joinpath(*item.relpath.split("/"))
+            try:
+                parts.append(f"{item.relpath}:{target.stat().st_size}")
+            except OSError:
+                parts.append(f"{item.relpath}:0")
+        return "|".join(parts)
+    return ""
+
+
+def _engine_caps(engine: str) -> dict[str, Any]:
+    """该引擎的能力声明。取**任一**该引擎的模型 spec 即可——capabilities 是按
+    引擎写的（Whisper 六个模型共用一份），不是按模型。"""
+    for item in (*models_mod.SPECS, *models_mod.COMPONENT_SPECS):
+        if item.engine == engine and item.capabilities:
+            return item.capabilities
+    return {}
+
+
 def make_transcribe_handler(
     *,
     repo: Any,
@@ -328,6 +462,9 @@ def make_transcribe_handler(
         want_words = bool(payload.get("word_timestamps", getattr(cfg, "word_timestamps", True)))
         device = str(payload.get("device") or getattr(cfg, "device", "auto"))
         compute = str(payload.get("compute_type") or getattr(cfg, "compute_type", "auto"))
+        engine_name, hotwords = _resolve_engine(model_name, payload, cfg)
+        # Aligner 版本只影响词级时间轴。没有伴生对齐器时是空串（不进缓存键）。
+        aligner_version = _aligner_version(models_root, model_name)
 
         ctx.check_cancel()
         ctx.progress(0.02, stage="准备音频")
@@ -346,7 +483,14 @@ def make_transcribe_handler(
 
         ctx.progress(0.05, stage="检查缓存")
         key = cache_key(
-            audio, model=model_name, language=language, vad=vad, word_timestamps=want_words
+            audio,
+            model=model_name,
+            language=language,
+            vad=vad,
+            word_timestamps=want_words,
+            engine=engine_name,
+            hotwords=hotwords,
+            aligner_version=aligner_version,
         )
         cached = read_cache(root)
         json_path = root / TRANSCRIPT_JSON
@@ -387,6 +531,10 @@ def make_transcribe_handler(
             "model_path": resolved["path"],
             "models_root": str(models_root),
             "model": resolved["model"],
+            "engine": engine_name,
+            "hotwords": hotwords,
+            "companions": resolved.get("companions") or {},
+            "aligner_version": aligner_version,
             "language": language,
             "device": device,
             "compute_type": compute,
@@ -462,6 +610,9 @@ def make_transcribe_handler(
             {
                 "cache_key": key,
                 "model": model_name,
+                "engine": engine_name,
+                "hotwords": hotwords,
+                "aligner_version": aligner_version,
                 "language": detected,
                 "vad": bool(vad),
                 "word_timestamps": bool(want_words),

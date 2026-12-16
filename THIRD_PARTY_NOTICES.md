@@ -146,4 +146,55 @@ Package license texts are available in each project's repository and, after `pip
 
 ---
 
+## ASR Engines and Model Weights (multi-engine roadmap)
+
+`docs/decisions-asr-multi-engine.md` plans three speech-recognition engines behind one `ASREngine` interface:
+`faster-whisper` (shipped today), Parakeet-TDT-v3, and Qwen3-ASR. **None of the entries in this section are
+bundled in the installer or required by the Python sidecar yet** — they are downloaded on demand by the user
+into the model folder, and they are recorded here ahead of time because the decision record (§0.2) requires
+every new runtime and every new model weight to be registered before it can ship.
+
+### Runtime
+
+| Component | License | Status | Role |
+|---|---|---|---|
+| `sherpa-onnx` (k2-fsa/sherpa-onnx) | Apache-2.0 | planned, **not installed** | ONNX runtime wrapper for the Parakeet-TDT and Qwen3-ASR engines (replaces the discarded llama.cpp path) |
+
+Source: https://github.com/k2-fsa/sherpa-onnx. The project is Apache-2.0 and contains no GPL/AGPL binaries on
+the Windows x64 CPU wheels we intend to ship. The zero-GPL gate in `scripts/accept_desktop_package.py` covers
+this package the same way it covers every other sidecar dependency.
+
+### Model weights (downloaded on demand, never bundled)
+
+| Model | Registry / repo id | License | Role |
+|---|---|---|---|
+| Parakeet-TDT-0.6B-v3 (INT8 ONNX) | `csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8` | CC-BY-4.0 | English ASR engine (Phase 2) |
+| Qwen3-ASR-1.7B (Q8 ONNX) | `mccma/sherpa-onnx-qwen3-asr-1.7B-q8-2026-12-10` | Apache-2.0 | Chinese / Cantonese / mixed-language ASR engine (Phase 3) |
+| Qwen3-ASR-0.6B (INT8 ONNX) | `csukuangfj2/sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25` | Apache-2.0 | Lightweight variant of the above for CPU-only machines (Phase 3) |
+| Qwen3-ForcedAligner-0.6B (ONNX) | `valoomba/Qwen3-ForcedAligner-0.6B-ONNX` | Apache-2.0 | Word-level timestamps for Qwen3-ASR (hidden companion component, Phase 3) |
+| Whisper-tiny (LID) | `csukuangfj/sherpa-onnx-whisper-tiny` | MIT | Language identification for automatic engine routing (Phase 4) |
+| Silero VAD | `csukuangfj/vad` | MIT | Long-audio segmentation for Parakeet-TDT (hidden companion component, Phase 2) |
+
+Notes that matter for redistribution:
+
+- **Weights are downloaded by the user, not redistributed here.** No model file in the table above is placed
+  in `resources/`, in the installer, or in the frozen sidecar. `video_workbench/infra/models.py` only records
+  the repo id, the per-file sizes and the SHA256 values used to verify a download.
+- **CC-BY-4.0 (Parakeet-TDT-0.6B-v3) requires attribution.** If a build ever bundles the weights, the
+  NVIDIA attribution line and the license text must ship with it. Today the requirement is satisfied by
+  the in-app model downloader linking to the source repo; this entry is the record of that obligation.
+- **Community-hosted mirrors are the weak link, not the license.** The Qwen3-1.7B and ForcedAligner repos
+  are community uploads (`mccma`, `valoomba`) rather than vendor-published artifacts. The per-file SHA256
+  pinning in `models.py` is what protects against a silently replaced upload; the license terms above are
+  the upstream Qwen / Whisper / Silero terms those uploads carry, not terms the uploaders can grant.
+
+### Deliberately NOT used
+
+- **llama.cpp / GGUF quantized ASR** — evaluated and discarded in Phase 0 (`docs/decisions-asr-multi-engine.md`
+  D7): it pulled a heavier binary surface and did not beat the sherpa-onnx CPU path on the measured RTF budget.
+- **PyTorch / `transformers` / vLLM** — excluded outright. Every planned engine runs on ONNX Runtime only, so
+  the sidecar does not grow a CUDA-toolkit-sized dependency tree and the zero-GPL / zero-PyTorch gate keeps
+  holding.
+---
+
 For questions about third-party licensing, open an issue in the repository.

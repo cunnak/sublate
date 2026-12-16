@@ -41,10 +41,12 @@ from video_workbench.app.jobs import (
 )
 from video_workbench.app.rpc import Router
 from video_workbench.config import (
+    ASR_ENGINES,
     QUALITY_VALUES,
     SUMMARY_LANGUAGES,
     TRANSLATE_TARGETS,
     WorkbenchConfig,
+    check_hotwords,
     normalize_quality,
     find_provider,
     parse_model_spec,
@@ -410,6 +412,11 @@ class TranscribeStartParams(BaseModel):
     compute_type: str = ""
     vad: bool | None = None
     word_timestamps: bool | None = None
+    # 空串 = 用配置里的引擎。显式传 "auto" 让 handler 按模型自己定。
+    engine: str = ""
+    # 这一次的热词。None = 用配置里的；[] = 显式清空。
+    # 注意 None 与 [] 的区别必须保住：用户临时关掉热词，不该被配置又补回来。
+    hotwords: list[str] | str | None = None
 
     @field_validator("language")
     @classmethod
@@ -3551,6 +3558,8 @@ class WorkbenchService:
         compute_type: str = "",
         vad: bool | None = None,
         word_timestamps: bool | None = None,
+        engine: str = "",
+        hotwords: list[str] | str | None = None,
     ) -> dict[str, Any]:
         """一个项目一个任务。
 
@@ -3562,6 +3571,20 @@ class WorkbenchService:
             raise WBError(
                 "VALIDATION", "请先选择要转录的项目", msg_code="err.TRANSCRIBE_SELECT_PROJECT"
             )
+        # 引擎与热词在**入队之前**挡下来。放进 payload 再让 handler 报错的代价是：
+        # 用户拿到一条 PROCESS_FAILED 的"假失败"（看起来像识别崩了），而真正的错
+        # 只是一个拼错的引擎名；批量选十个项目就是十条假失败。
+        engine_name = str(engine or "").strip().lower()
+        if engine_name and engine_name not in ASR_ENGINES:
+            raise WBError(
+                "VALIDATION",
+                f"不支持的语音引擎：{engine}",
+                "可用引擎：" + "、".join(ASR_ENGINES),
+                msg_code="err.TRANSCRIBE_ENGINE",
+            )
+        # 热词上限只有一份判据（config.check_hotwords）。**不截断**：第 51 条被
+        # 静默吞掉，用户看到的是"我加的词没生效"，而不是"我加多了"。
+        checked_hotwords = None if hotwords is None else check_hotwords(hotwords)
         # 设备只认设置里的单键开关：请求里带的 auto/cuda 都按当前机器重新解析，
         # 避免换机器后老请求仍硬闯 CUDA（没装运行库时子进程会直接崩）。
         effective_device = resolve_transcribe_device(
@@ -3574,6 +3597,12 @@ class WorkbenchService:
             "device": effective_device,
             "compute_type": compute_type or "",
         }
+        # 引擎与热词只进这一次的 payload，**绝不写 self.cfg.transcribe**：
+        # "这一次换引擎试试"如果顺手改了默认，用户下次转录会莫名其妙换引擎。
+        if engine_name:
+            payload_base["engine"] = engine_name
+        if checked_hotwords is not None:
+            payload_base["hotwords"] = checked_hotwords
         if vad is not None:
             payload_base["vad"] = bool(vad)
         if word_timestamps is not None:
@@ -3599,16 +3628,25 @@ class WorkbenchService:
         """取消转录。真正的杀进程发生在 handler 的 cancel 检查里（taskkill 进程树）。"""
         return self.jobs.cancel(id)
 
-    def transcribe_models(self) -> dict[str, Any]:
+    def transcribe_models(self, engine: str = "") -> dict[str, Any]:
+        """模型清单。engine 非空时只列该引擎的行（前端切引擎标签页用）。"""
         current = str(self.cfg.transcribe.model or models_mod.DEFAULT_MODEL)
-        items = models_mod.list_status(self.cfg.models_root)
+        items = models_mod.list_status(self.cfg.models_root, engine)
+        configured_engine = str(self.cfg.transcribe.engine or "faster-whisper")
+        # current 必须是"在这个清单里真存在"的那个：切到 parakeet 标签页时，
+        # 配置里的 large-v3-turbo 不在筛选结果里，直接回报它会让前端高亮一个不存在的行。
+        names = {i["name"] for i in items}
+        if current not in names:
+            current = models_mod.DEFAULT_MODEL if models_mod.DEFAULT_MODEL in names else ""
         return {
             "items": items,
-            "current": current
-            if any(i["name"] == current for i in items)
-            else models_mod.DEFAULT_MODEL,
+            "current": current,
             "models_root": self.cfg.models_root,
-            "engine": str(self.cfg.transcribe.engine or "faster-whisper"),
+            "engine": configured_engine,
+            "engine_filter": str(engine or ""),
+            "engines": list(ASR_ENGINES),
+            "downloaded_engines": sorted(models_mod.downloaded_engines(self.cfg.models_root)),
+            "hotwords": list(self.cfg.transcribe.hotwords or []),
         }
 
     def transcribe_languages(self) -> dict[str, Any]:

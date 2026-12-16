@@ -24,6 +24,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 from dataclasses import dataclass, field
 from dataclasses import fields as dataclass_fields
 from pathlib import Path
@@ -450,6 +451,10 @@ class TranscribeConfig:
     # 模型下载源：mirror = 国内镜像（默认），official = 官方站。
     # 显式设置 HF_ENDPOINT 环境变量时那个值优先，见 infra/models._hf_endpoint。
     model_mirror: str = "mirror"
+    # 热词：专有名词、人名、术语。**只影响识别，不改字幕文本**。
+    # 归一化见 normalize_hotwords；各引擎能吃到多少由 infra/models 的
+    # capabilities 声明（faster-whisper 是尽力而为，Qwen3 / Parakeet 是真生效）。
+    hotwords: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -467,6 +472,61 @@ BILINGUAL_MODES = ("original_top", "translated_top", "original_only", "translate
 
 # 模型下载源。定义在配置层，infra/models.py 反过来从这里取用。
 MODEL_MIRRORS = ("mirror", "official")
+
+# 语音引擎。auto = 按语种与本地已下载的模型自动路由（决策档 D4）。
+# 定义在配置层，与 infra/models 的 ENGINE_* 常量同名同值，但**不互相 import**：
+# models 要读 spec、config 要校验 spec 名，双向依赖只会换来一个循环导入。
+ASR_ENGINES = ("auto", "faster-whisper", "parakeet", "qwen3-asr")
+
+# 热词上限。50 条 / 500 字符是**配置层**的上限（防止用户把一整篇文章贴进去），
+# 单引擎真正能吃多少由 infra/models 的 capabilities.hotwords_max_items 决定，
+# 引擎侧会再截一次。
+HOTWORDS_MAX_ITEMS = 50
+HOTWORDS_MAX_CHARS = 500
+
+#: 热词分隔符。中文输入法下用户很可能打的是全角逗号/顿号/分号。
+_HOTWORD_SPLIT = re.compile(r"[,，;；、\n\r\t]+")
+
+
+def split_hotwords(value: Any) -> list[str]:
+    """任意输入 → 干净的热词列表，**不截断**。供 _check_hotwords 数真实条数用。"""
+    if value is None:
+        return []
+    if isinstance(value, str):
+        raw: list[Any] = _HOTWORD_SPLIT.split(value)
+    elif isinstance(value, (list, tuple, set)):
+        raw = []
+        for item in value:
+            if isinstance(item, str):
+                raw.extend(_HOTWORD_SPLIT.split(item))
+            elif item is None:
+                continue
+            else:
+                raw.append(str(item))
+    else:
+        raw = [str(value)]
+    out: list[str] = []
+    seen: set[str] = set()
+    for item in raw:
+        text = str(item).strip()
+        if not text or text in seen:
+            continue
+        seen.add(text)
+        out.append(text)
+    return out
+
+
+def normalize_hotwords(value: Any) -> list[str]:
+    """任意历史/前端输入 → 干净的热词列表（已按上限截断）。**不抛异常**。
+
+    接受 list、单个字符串（按逗号/分号/顿号/换行切）、None。
+    去首尾空白、去空、去重（保序，因为引擎侧按顺序吃）、超上限截断。
+
+    为什么不抛：热词是"锦上添花"的字段，用户从别处粘一段带空行的文本进来
+    不该让整份配置校验失败——静默清洗比报错有用。真超限时由 validate 报
+    （见 _check_hotwords，它数的是截断**之前**的条数）。
+    """
+    return split_hotwords(value)[:HOTWORDS_MAX_ITEMS]
 
 
 @dataclass
@@ -958,6 +1018,7 @@ class WorkbenchConfig:
         migrated_side = migrate_config(side)
         merged = _merge_raw(migrated_raw, migrated_side)
         merged["schema_version"] = CONFIG_SCHEMA_VERSION
+        merged = _with_clean_hotwords(merged, truncate=True)
         foreign: list[str] = sorted(
             set(foreign_keys(migrated_raw))
             | set(foreign_keys(migrated_side))
@@ -1091,6 +1152,10 @@ class WorkbenchConfig:
         全有或全无：任一段校验失败就整体回滚。
         """
         snapshot = dataclasses.asdict(self)
+        # 设置页可能把用户粘的整段热词文本原样提交上来，_fill 之前先洗。
+        # **不截断**：截断会把下面 validate() -> _check_hotwords 的眼睛蒙上，
+        # 第 51 条热词从此静默消失（见 _with_clean_hotwords 的 docstring）。
+        values = _with_clean_hotwords(values, truncate=False)
         snapshot.pop("source_path", None)
         unknown_sections = sorted(set(values) - set(_SECTION_NAMES))
         if unknown_sections:
@@ -1202,6 +1267,36 @@ _SECTION_NAMES = (
 
 
 # =========================================================== 构造与校验
+
+
+def _with_clean_hotwords(raw: dict[str, Any], *, truncate: bool) -> dict[str, Any]:
+    """返回一份 transcribe.hotwords 已洗成列表的浅拷贝（不改入参）。
+
+    **必须在 _fill 之前做**：_fill 的 list[...] 分支遇到字符串会直接抛「必须是列表」。
+    热词是软字段——用户手写一份 hotwords: "张三,李四" 的 yaml 不该让程序起不来，
+    所以这里先洗，洗成列表之后 _fill 那条分支就正常了。
+
+    **``truncate`` 这两个入口必须分开，这是本条唯一要紧的地方：**
+
+    * ``load()`` 走 ``truncate=True``（``normalize_hotwords``）：旧配置里热词多几条
+      不该让程序起不来，静默截断到上限即可。
+    * ``apply()`` 走 ``truncate=False``（``split_hotwords``）：**这里截断就等于把
+      校验吃掉了**——apply 先洗再 ``validate()``，如果洗的时候就砍到 50 条，
+      ``_check_hotwords`` 永远看不到第 51 条，用户新加的词被无声吞掉、界面却还显示
+      着它。超限必须由 ``validate()`` 抛 ``VALIDATION``，让用户看见。
+
+    为什么返回拷贝而不就地改：apply() 的入参是调用方（RPC 层）的 payload，
+    就地改它会让「提交了什么」和「实际存了什么」在日志里对不上。
+    """
+    section = raw.get("transcribe")
+    if not isinstance(section, dict) or "hotwords" not in section:
+        return raw
+    cleaned = (
+        normalize_hotwords(section["hotwords"]) if truncate else split_hotwords(section["hotwords"])
+    )
+    out = dict(raw)
+    out["transcribe"] = {**section, "hotwords": cleaned}
+    return out
 
 
 def _is_free_form_dict(hint: Any) -> bool:
@@ -1435,6 +1530,75 @@ def _int_range(actual: Any, low: int, high: int | None, label: str) -> None:
     _range(actual, low, high, label)
 
 
+def _check_engine_model(engine: Any, model: Any) -> None:
+    """引擎与模型必须自洽。``auto`` 与空串跳过（那时由模型自己决定引擎）。
+
+    为什么在配置层拦：这个组合错了，症状出现在几分钟后的转录里——引擎拿着一个
+    不属于自己的模型目录去 load，报的是「文件不存在」或更糟的底层崩溃。用户完全
+    看不出"是我在设置里选错了搭配"。这里拦的代价是一次同步报错，收益是把
+    一个几分钟后、在子进程里、带一堆底层栈的失败，变成当场看得懂的提示。
+
+    延迟 import：``infra.models`` 是下层，config 在模块级 import 它会多一条
+    启动期依赖；这里只在 validate 里用一次。
+    """
+    name = str(engine or "").strip().lower()
+    if not name or name == "auto":
+        return
+    from video_workbench.infra import models as models_mod
+
+    try:
+        found = models_mod.spec(str(model or ""))
+    except WBError:
+        # 未知模型名由各自的下载/使用路径报，这里不抢它的错
+        return
+    if found.engine != name:
+        raise WBError(
+            "VALIDATION",
+            f"transcribe.engine 与 transcribe.model 不匹配：{name} 跑不了 {found.name}",
+            f"{found.name} 属于 {found.engine}；把 engine 改成 auto，或换一个该引擎的模型",
+        )
+
+
+def _check_hotwords(value: Any) -> None:
+    """热词的**上限**校验。清洗在 normalize_hotwords，这里只拦"明显过量"。
+
+    为什么两处都要：normalize 静默截断（用户粘一段带空行的文本不该报错），
+    但配置层必须让"50 条以上"这件事可见——否则用户加的第 51 条会被无声吞掉，
+    而界面上它明明还在列表里。先 normalize 再判，判的是"截断前的真实条数"。
+    """
+    if value is None:
+        return
+    if not isinstance(value, list):
+        raise WBError("VALIDATION", f"transcribe.hotwords 必须是列表，收到：{value!r}")
+    cleaned = split_hotwords(value)
+    if len(cleaned) > HOTWORDS_MAX_ITEMS:
+        raise WBError(
+            "VALIDATION",
+            f"transcribe.hotwords 最多 {HOTWORDS_MAX_ITEMS} 条，收到 {len(cleaned)} 条",
+        )
+    joined = ", ".join(cleaned)
+    if len(joined) > HOTWORDS_MAX_CHARS:
+        raise WBError(
+            "VALIDATION",
+            f"transcribe.hotwords 合计最多 {HOTWORDS_MAX_CHARS} 字符，收到 {len(joined)} 字符",
+        )
+
+
+def check_hotwords(value: Any) -> list[str]:
+    """热词的公开入口：洗成列表（**不截断**）+ 上限校验，返回可直接用的列表。
+
+    为什么要有这个函数而不是让调用方各写一遍：上限的判据只能有一份。RPC 侧
+    （``transcribe.start``）如果自己写一遍"最多 50 条"，配置侧改上限时它不会跟，
+    于是同一个用户在两处得到两个答案。这里把 ``_check_hotwords`` 的判据原样借出来。
+
+    不截断是刻意的：截断会让调用方拿到一份"看起来合法"的短列表，用户第 51 条热词
+    从此静默消失。超限必须抛 ``VALIDATION``。
+    """
+    cleaned = split_hotwords(value)
+    _check_hotwords(cleaned)
+    return cleaned
+
+
 def validate(cfg: WorkbenchConfig) -> None:
     """集中校验：只挡"写错了但看起来正常"的那一类。"""
     _enum(cfg.app.media_server, ("auto", "file", "http"), "app.media_server")
@@ -1545,7 +1709,9 @@ def validate(cfg: WorkbenchConfig) -> None:
     _enum(cfg.subtitle.translate.target, TRANSLATE_TARGETS, "subtitle.translate.target")
     _enum(cfg.subtitle.translate.layout, BILINGUAL_MODES, "subtitle.translate.layout")
 
-    _enum(cfg.transcribe.engine, ("faster-whisper",), "transcribe.engine")
+    _enum(cfg.transcribe.engine, ASR_ENGINES, "transcribe.engine")
+    _check_engine_model(cfg.transcribe.engine, cfg.transcribe.model)
+    _check_hotwords(cfg.transcribe.hotwords)
     _enum(cfg.transcribe.device, ("auto", "cuda", "cpu"), "transcribe.device")
     _enum(
         cfg.transcribe.compute_type,

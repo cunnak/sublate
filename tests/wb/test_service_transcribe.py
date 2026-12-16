@@ -71,13 +71,46 @@ def test_transcribe_start_skips_missing_project(service, spied):
     assert err_code(service, "transcribe.start", {"project_ids": ["pj_nope"]}) == "CONFLICT"
 
 
-def test_transcribe_models_reports_six_with_current(service):
+def test_transcribe_models_lists_every_engine(service):
+    """清单要跨引擎。多引擎之后这里是唯一一处"用户能看到哪些模型"。"""
     data = service.dispatch("transcribe.models", {})["data"]
     names = [i["name"] for i in data["items"]]
-    assert names == ["tiny", "base", "small", "medium", "large-v3", "large-v3-turbo"]
+    assert names == [
+        "tiny",
+        "base",
+        "small",
+        "medium",
+        "large-v3",
+        "large-v3-turbo",
+        "parakeet-tdt-0.6b-v3",
+        "qwen3-asr-1.7b",
+        "qwen3-asr-0.6b",
+    ]
     assert data["current"] == "large-v3-turbo"
     assert data["engine"] == "faster-whisper"
+    assert data["engines"] == ["auto", "faster-whisper", "parakeet", "qwen3-asr"]
     assert all(i["downloaded"] is False for i in data["items"])
+    # 伴生组件（对齐器 / LID / VAD）不许混进用户可见清单
+    assert not {"qwen3-forced-aligner-0.6b", "lid-whisper-tiny", "silero-vad"} & set(names)
+
+
+def test_transcribe_models_filters_by_engine(service):
+    data = service.dispatch("transcribe.models", {"engine": "qwen3-asr"})["data"]
+    assert [i["name"] for i in data["items"]] == ["qwen3-asr-1.7b", "qwen3-asr-0.6b"]
+    # 配置里的 current（large-v3-turbo）不在筛选结果里，不许回报一个不存在的行
+    assert data["current"] == ""
+    assert data["engine_filter"] == "qwen3-asr"
+
+
+def test_transcribe_models_reports_downloaded_engines(service, tmp_path):
+    root = Path(service.cfg.models_root)
+    path = root / "faster-whisper" / "tiny"
+    path.mkdir(parents=True, exist_ok=True)
+    (path / "config.json").write_text("{}", encoding="utf-8")
+    (path / "model.bin").write_bytes(b"0" * (21 * 1024 * 1024))
+    (path / "tokenizer.json").write_text("{}", encoding="utf-8")
+    data = service.dispatch("transcribe.models", {})["data"]
+    assert data["downloaded_engines"] == ["faster-whisper"]
 
 
 def test_model_download_skips_when_present(service, spied, tmp_path):
