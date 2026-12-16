@@ -167,7 +167,11 @@ package the same way it covers every other sidecar dependency.
 Since Phase 2 the package is bundled: `requirements-wb.txt` declares `sherpa-onnx>=2.0.4,<3.0`,
 `video_workbench_sidecar.spec` collects it (`_WANT` + the `video_workbench.workers.asr_engines`
 hiddenimports), and `scripts/accept_desktop_package.py` refuses a sidecar that ships the native module
-without the `onnxruntime` DLLs beside it. `sherpa-onnx` itself still requires **no GPU stack**: the Parakeet
+without the `onnxruntime` DLLs beside it. The same gate module carries a separate
+`check_sidecar_tokenizers` lock for the `tokenizers` Rust extension (the Qwen3 companion
+`Qwen3-ForcedAligner-0.6B` and `faster-whisper` need it; an empty shell directory would import fine and only fail
+at inference time. The Phase 4A Whisper-tiny LID model does **not** use `tokenizers` — it runs through
+`sherpa_onnx.SpokenLanguageIdentification`). `sherpa-onnx` itself still requires **no GPU stack**: the Parakeet
 path runs on the plain CPU `onnxruntime` wheel already listed above, so the zero-PyTorch / zero-CUDA-toolkit
 gate is unaffected.
 
@@ -179,8 +183,8 @@ gate is unaffected.
 | Qwen3-ASR-1.7B (Q8 ONNX) | `mccma/sherpa-onnx-qwen3-asr-1.7B-q8-2026-12-10` | Apache-2.0 | Chinese / Cantonese / mixed-language ASR engine (Phase 3) |
 | Qwen3-ASR-0.6B (INT8 ONNX) | `csukuangfj2/sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25` | Apache-2.0 | Lightweight variant of the above for CPU-only machines (Phase 3) |
 | Qwen3-ForcedAligner-0.6B (ONNX) | `valoomba/Qwen3-ForcedAligner-0.6B-ONNX` | Apache-2.0 | Word-level timestamps for Qwen3-ASR (hidden companion component, Phase 3) |
-| Whisper-tiny (LID) | `csukuangfj/sherpa-onnx-whisper-tiny` | MIT | Language identification for automatic engine routing (Phase 4) |
-| Silero VAD | `csukuangfj/vad` | MIT | Long-audio segmentation for Parakeet-TDT (hidden companion component, Phase 2) |
+| Whisper-tiny (LID) | `csukuangfj/sherpa-onnx-whisper-tiny` | MIT | Language identification for automatic engine routing (hidden companion component, Phase 4A) |
+| Silero VAD | `csukuangfj/vad` | MIT | Long-audio segmentation for Parakeet-TDT (hidden companion component, Phase 2). **Phase 4A does not download this component**: LID sampling reuses the `silero_vad_v6.onnx` that ships inside the `faster-whisper` wheel, so the entry is kept for the engines that do reference it |
 
 Notes that matter for redistribution:
 

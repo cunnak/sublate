@@ -45,6 +45,7 @@ from ..infra.resources import (
     low_priority_flags,
     native_thread_env,
 )
+from . import asr_router
 from .layout import find_source
 
 TRANSCRIPT_JSON = "transcript.json"
@@ -356,11 +357,21 @@ def _resolve_engine(model_name: str, payload: dict[str, Any], cfg: Any) -> tuple
                 f"引擎与模型不匹配：{engine} 跑不了 {spec.name}",
                 f"{spec.name} 属于 {spec.engine}；换模型或把 engine 设成 auto",
             )
-    raw_hot = payload.get("hotwords")
-    if raw_hot is None:
-        raw_hot = getattr(cfg, "hotwords", None)
-    hotwords = _hotwords_for(engine, raw_hot)
+    hotwords = _hotwords_for(engine, _raw_hotwords(payload, cfg))
     return engine, hotwords
+
+
+def _raw_hotwords(payload: dict[str, Any], cfg: Any) -> Any:
+    """这一次任务的热词原始值：payload 优先，其次 cfg。
+
+    payload 优先的理由与引擎优先级同源：transcribe.start 允许「这一次带别的一组
+    热词试试」，那种尝试不该写回配置。路由层换引擎之后要按新引擎重新裁一次热词，
+    也必须拿到同一份原始值，所以抽成函数而不是复制两遍。
+    """
+    raw = payload.get("hotwords")
+    if raw is None:
+        raw = getattr(cfg, "hotwords", None)
+    return raw
 
 
 def _hotwords_for(engine: str, raw: Any) -> list[str]:
@@ -463,8 +474,6 @@ def make_transcribe_handler(
         device = str(payload.get("device") or getattr(cfg, "device", "auto"))
         compute = str(payload.get("compute_type") or getattr(cfg, "compute_type", "auto"))
         engine_name, hotwords = _resolve_engine(model_name, payload, cfg)
-        # Aligner 版本只影响词级时间轴。没有伴生对齐器时是空串（不进缓存键）。
-        aligner_version = _aligner_version(models_root, model_name)
 
         ctx.check_cancel()
         ctx.progress(0.02, stage="准备音频")
@@ -480,6 +489,43 @@ def make_transcribe_handler(
             repo.asset_upsert(
                 project_id, "audio", str(audio), bytes=audio.stat().st_size, status="ready"
             )
+
+        # ---- Auto 路由（Phase 4A，决策档 D4）：语种 / LID 决定引擎与模型 ----
+        # 位置有两个约束，缺一个就错：
+        #
+        # 1. **在 _resolve_engine 之后**。显式引擎与模型的自洽性校验（VALIDATION）
+        #    必须先跑完，路由只接管 engine=auto 的那一支；把路由放前面会让一个
+        #    "选了 parakeet 却给了 whisper 模型名"的坏请求被悄悄改成能跑的组合，
+        #    用户永远学不会自己填错了。
+        # 2. **在音频抽出来之后**。LID 要读 audio.wav 做三点抽样，早于抽音频就
+        #    只能拿到一个不存在的路径，白跑一次降级。
+        #
+        # 换掉 (engine, model) 之后，下游每一处用到它们的都必须吃新的这一对：
+        # 热词裁剪、Aligner 指纹、缓存键、resolve_for_use。漏一处就是"缓存键指向
+        # 一个从没跑过的组合"，第二次点转录必然错判缓存命中。
+        decision = asr_router.route(
+            engine=str(payload.get("engine") or getattr(cfg, "engine", "") or ""),
+            model=model_name,
+            language=language,
+            models_root=models_root,
+            audio_path=audio,
+            log=ctx.log,
+        )
+        if decision["engine"] and decision["engine"] != engine_name:
+            engine_name = decision["engine"]
+            hotwords = _hotwords_for(engine_name, _raw_hotwords(payload, cfg))
+        if decision["model"] and decision["model"] != model_name:
+            model_name = decision["model"]
+        # 日志走 describe_with_note：只报事实那半句会漏掉「目标引擎没下载，已降级」
+        # 这类提示，而 D4.2 要求的正是这条轻提示——降级了却不说，用户只会觉得
+        # 「怎么比上次差了」。
+        routed = asr_router.describe_with_note(decision)
+        if routed:
+            ctx.log(routed)
+        routing_reason = str(decision.get("reason") or "")
+        routing_note = str(decision.get("note") or "").strip()
+        # Aligner 版本只影响词级时间轴。没有伴生对齐器时是空串（不进缓存键）。
+        aligner_version = _aligner_version(models_root, model_name)
 
         ctx.progress(0.05, stage="检查缓存")
         key = cache_key(
@@ -511,13 +557,17 @@ def make_transcribe_handler(
                 audio=audio,
                 stage="transcribed",
             )
-            return {
+            hit_out = {
                 "project_id": project_id,
                 "cached": True,
                 "segments": len(segments),
                 "language": data.get("language"),
                 "srt": str(srt_path),
+                "routing_reason": routing_reason,
             }
+            if routing_note:
+                hit_out["routing_note"] = routing_note
+            return hit_out
 
         resolved = models_mod.resolve_for_use(models_root, model_name)
         ctx.progress(0.08, stage="加载模型")
@@ -619,6 +669,10 @@ def make_transcribe_handler(
                 "created_at": now_iso(),
                 "tool_version": tool_version,
                 "segments": len(segments),
+                # additive：老缓存没有这两个键，读的时候用 .get() 兜。写进来是为了
+                # 事后能回答「这一版是怎么被路由出来的」，不影响 cache_key 判命中。
+                "routing_reason": routing_reason,
+                "routing_note": routing_note,
             },
         )
         _finish(
@@ -631,13 +685,17 @@ def make_transcribe_handler(
             audio=audio,
             stage="transcribed",
         )
-        return {
+        payload_out = {
             "project_id": project_id,
             "cached": False,
             "segments": len(segments),
             "language": detected,
             "srt": str(srt_path),
+            "routing_reason": routing_reason,
         }
+        if routing_note:
+            payload_out["routing_note"] = routing_note
+        return payload_out
 
     return handler
 

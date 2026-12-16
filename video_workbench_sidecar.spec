@@ -68,6 +68,10 @@ hiddenimports = [
     "video_workbench.workers.asr_engines.parakeet",
     "video_workbench.workers.asr_engines.qwen3",
     "video_workbench.workers.asr_engines.qwen3_aligner",
+    # Phase 4A：LID 在 `core/asr_router` 的函数体内 import（那里是懒加载，静态
+    # 分析看不到）。漏这条的后果是冻结态 auto 路由永远报「语种识别模型没下载」，
+    # 而源码态一切正常 —— 与上面 qwen3_aligner 同族。
+    "video_workbench.workers.asr_engines.lid",
     # `--mcp` 只在 sidecar_entry._run_mcp() 的函数体内 import，静态分析看不到
     "video_workbench.mcp_server",
 ]

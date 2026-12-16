@@ -3647,7 +3647,25 @@ class WorkbenchService:
             "engines": list(ASR_ENGINES),
             "downloaded_engines": sorted(models_mod.downloaded_engines(self.cfg.models_root)),
             "hotwords": list(self.cfg.transcribe.hotwords or []),
+            # Phase 4A 附加键：auto 路由要用的语种识别模型在不在。
+            # 前端据此决定要不要提示「下载后 auto 更准」；**不改 items 清单**，
+            # LID 是伴生组件（COMPONENT_SPECS），混进模型清单会让用户以为
+            # 那是个能单独选的转录引擎。
+            "lid_downloaded": self._lid_downloaded(),
         }
+
+    def _lid_downloaded(self) -> bool:
+        """语种识别组件（Whisper-tiny）齐了没有。
+
+        单独一层是为了让 `transcribe_models` 保持纯只读：读不到登记表就报 False，
+        不抛——一个附加键不该把整份模型清单带崩。
+        """
+        try:
+            from video_workbench.workers.asr_engines.lid import LID_COMPONENT_ID
+
+            return models_mod.is_downloaded(self.cfg.models_root, LID_COMPONENT_ID)
+        except Exception:  # noqa: BLE001
+            return False
 
     def transcribe_languages(self) -> dict[str, Any]:
         """源语言选项。弹窗与设置页共用这一份，别在前端手抄 100 个码。"""

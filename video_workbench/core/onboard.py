@@ -315,6 +315,51 @@ def cuda_state(cfg: Any) -> dict[str, Any]:
     return resources_mod.detect_nvidia_cuda(_resolve_cfg_path(cfg, "models_root", "models_root"))
 
 
+def recommended_asr(cfg: Any) -> dict[str, Any]:
+    """首启向导的「推荐引擎」一条（Phase 4A，D4.1 的界面侧表达）。
+
+    **只读 cfg，不下载、不改配置、不探盘。** 这是向导首屏，用户还没做任何决定，
+    在这里替他下载 3 GB 模型或改掉他的引擎字段，比不推荐更糟。
+
+    分流规则只有一条：界面语言是英文 ⇒ 推荐 Parakeet（25 种欧洲语、纯 CPU 也快、
+    671 MB）；其余 ⇒ 推荐 Qwen3-ASR 1.7B（中文/粤语/中英混杂最准）。
+    这与 D4.1 的静态语种路由同源，但**判据是界面语言不是素材语种**——首启时
+    还不知道用户要转什么，界面语言是唯一已知信号。
+
+    ``has_nvidia`` 只影响 Whisper 那条备选的说明：Whisper 能吃 GPU，Qwen3 / Parakeet
+    都是纯 CPU（D2.1 / D7.1），所以有显卡时 Whisper 的性价比会变，另外两个不会。
+    """
+    english = wants_english(getattr(getattr(cfg, "app", None), "language", ""))
+    try:
+        hw = cuda_state(cfg)
+        has_nvidia = bool(hw.get("has_nvidia"))
+    except Exception:  # noqa: BLE001 —— 探不到显卡不该让向导起不来
+        has_nvidia = False
+    if english:
+        return {
+            "engine": "parakeet",
+            "model": "parakeet-tdt-0.6b-v3",
+            "label": "Parakeet-TDT 0.6B v3",
+            "reason": "界面语言是英文：它覆盖 25 种欧洲语言，纯 CPU 也快",
+            "alternatives": ["large-v3-turbo"],
+            "cpu_slow_warning": False,
+            "note": "",
+            "has_nvidia": has_nvidia,
+        }
+    return {
+        "engine": "qwen3-asr",
+        "model": "qwen3-asr-1.7b",
+        "label": "Qwen3-ASR 1.7B",
+        "reason": "中文 / 粤语 / 中英混杂最准；需要伴生对齐器，合计约 3.1 GB",
+        "alternatives": ["qwen3-asr-0.6b", "large-v3-turbo"],
+        # 实测（Phase 3 宿主机闭环）：纯 CPU 含加载与对齐约 1:1 实时，峰值 RSS 约 3.3–3.4 GB。
+        # 这条是**能力事实**，不是"慢一点忍忍"的托词——8 GB 机器上应当改选 0.6B。
+        "cpu_slow_warning": True,
+        "note": "纯 CPU 约 1:1 实时（含加载与对齐），峰值内存约 3.3 GB；内存紧张可改选 0.6B",
+        "has_nvidia": has_nvidia,
+    }
+
+
 def report(*, cfg: Any, gateway: Any, command_line: str = "", runtime: str = "") -> dict[str, Any]:
     """六项检测 + 汇总。
 
@@ -570,6 +615,10 @@ def report(*, cfg: Any, gateway: Any, command_line: str = "", runtime: str = "")
         # 实际选中那份的语种（``zh`` / ``en``）。英文素材缺失时这里会变成 ``zh``，
         # 界面据此就能说清"本该是英文那份，但包里没有"。
         "demo_language": str(demo.get("language") or "zh"),
+        # 首启推荐引擎（Phase 4A）。**纯附加键**，既有六个 step 与全部既有键一个不动。
+        # 它不下载任何东西、不改配置：只说「按你的界面语言，下哪个引擎更划算」，
+        # 下载仍由用户在模型清单里自己点。
+        "recommended_asr": recommended_asr(cfg),
         "platform": f"{sys.platform} / python {sys.version.split()[0]}"
         + ("（打包版）" if getattr(sys, "frozen", False) else "（源码运行）"),
     }

@@ -388,6 +388,87 @@
 - **没有前端能力控件、热词 UI、首启中英分流与全站 i18n**（留给 Phase 4）。
 - **未修改 `parakeet.py`**（Phase 2 八条牙齿保持完好）。
 
+### 7.9 Phase 4A 落地记录（后端：Whisper-tiny LID + Auto 引擎路由 + 打包门禁）
+
+> 现状登记。D1–D7 仍是设计真源；这里只记 Phase 4A 已落盘的模块、契约边界与宿主机真读数。
+> **本阶段只做后端**：`desktop/src/**` 一个字节没碰，前端能力控件 / 热词 UI / 首启中英分流界面留给 Phase 4B。
+> `parakeet.py` 未改动（Phase 2 八条牙齿保持完好），`rpc_baseline.txt` 未动。
+
+**1. 新增与改动模块**
+
+| 文件 | 职责与落地细节 |
+| :--- | :--- |
+| `video_workbench/workers/asr_engines/lid.py`（新增） | 组件 `lid-whisper-tiny`（Whisper-tiny encoder+decoder int8，`required_files` 现推文件名，不抄第二份）；`probe_offsets` 取**区带中心**三点（不是从 0 起步），素材短于一个窗口整段用一次；**先 VAD 再 LID**；`aggregate` 中/粤任一票即 `zh`、全欧语取多数票具体码、非欧非中且票面一致取该码、其余空串；`detect_language` **永不抛**，恒定返回 `{language, votes, windows, skipped, reason, elapsed_s}`；**模块顶层零 `numpy`/`onnxruntime`/`sherpa_onnx`/`tokenizers`**，只从 `.onnx_utils` 取 `SAMPLE_RATE` 与 `ensure_sherpa_onnx` |
+| `video_workbench/core/asr_router.py`（新增） | `engine_for_language` / `best_model` / `lid_ready` / `route` / `describe`；`route()` 恒定 12 键，`reason` 取值 `manual`/`language`/`single_engine`/`lid`/`lid_empty`/`lid_error`/`no_pool`；**只在 `downloaded_engines` 池内决策**、**只在换引擎时才换模型**、**绝不改 cfg**；欧语表与 LID 同读 `model_catalog._EUROPEAN` 的**模块属性**（不 import 别名） |
+| `video_workbench/core/transcriber.py`（改动） | 路由块插在**音频抽取之后、`progress(0.05, stage="检查缓存")` 之前**；换掉 `(engine, model)` 后下游 `_hotwords_for` / `_aligner_version` / `cache_key` / `models.resolve_for_use` 全部吃新的这一对；热词原始值抽成 `_raw_hotwords(payload, cfg)` 供换引擎后重算 |
+| `video_workbench/core/onboard.py`（改动，纯 additive） | 新增 `recommended_asr(cfg)`，`report()` 尾部追加 `"recommended_asr"` 键；**既有六步与既有键一个没动**；`cuda_state` 包 try/except 兜底 `False`（`FakeCfg` 无 `app` 段时不抛） |
+| `video_workbench/app/service.py`（改动） | `transcribe.models` 载荷追加 `lid_downloaded`（内部 try/except 兜 `False`） |
+| `video_workbench_sidecar.spec`（改动） | `hiddenimports` 增 `video_workbench.workers.asr_engines.lid`（该模块只在 `asr_router` 函数体内 import，静态分析收不到） |
+| `scripts/accept_desktop_package.py`（改动） | 新增独立 `check_sidecar_tokenizers(sidecar_dir)`：查 `_internal/tokenizers/tokenizers*.pyd`，**空壳目录必须红**（import 会成功、只有推理才崩）；deep_gates 增 `(d2c)` 段与 `artifacts["sidecar_tokenizers"]`。`check_sidecar_sherpa` 签名与行为**一字未动** |
+| `scripts/build_desktop_release.py`（改动） | import 改成 `check_sidecar_sherpa, check_sidecar_tokenizers`；`(b3)` 之后增 `(b4)` 段。**脚本里不出现第二份 `tokenizers*.pyd` glob 字面**（判据复用，不复制） |
+| `THIRD_PARTY_NOTICES.md`（改动） | Whisper-tiny (LID) 行改标 `(hidden companion component, Phase 4A)`；Silero VAD 行注明 Phase 4A **不下载此组件**，LID 复用 `faster_whisper` 包内的 `silero_vad_v6.onnx`；sherpa 段补 `check_sidecar_tokenizers` 一句 |
+| `tests/wb/test_asr_phase4a_routing_lid.py`（新增） | **53 条，13 组**（见第 3 节） |
+
+**2. 三条硬约束（单测钉住的是工程约束，不是准确率）**
+
+**① `compute()` 前必须有崩溃闸，这是进程级事实不是优化。** 实测采样点数 → 退出码：
+
+| 采样点数 | 结果 |
+| ---: | :--- |
+| 0 / 1 / 2 / 8 / 16 / 40 / 50 / 64 | `EXIT=-1073741819`（`0xC0000005` 访问冲突，**进程当场死，Python 捕不到**） |
+| 80 / 96 / 100 / 200 / 400 / 1600 | 正常返回 |
+
+⇒ `MIN_SPEECH_SAMPLES = 1600`（0.1 s）是**崩溃闸**；`test_compute_is_never_called_below_the_crash_threshold` 断的是「调用次数为零」而不是「返回空串」——后者在真崩的环境里根本跑不到。
+
+**② 单引擎机器必须 0 开销跳过 LID**（D4.3 原文）。判据是「LID 模块零调用」（monkeypatch `asr_router._detect` 记次数），不是「结果对不对」——后者在单引擎时恒等，测不出有没有白跑。
+
+**③ `auto` 的语义变了，代价是必须给出零回归保证。** Phase 1–3 的 `auto` 是「跟着模型走」；Phase 4A 起 `auto` **同时拥有 engine 与 model**。零回归保证落在 `len(pool) <= 1` 这一支：连 LID 都不查，结论与旧语义逐字相同（`reason == "single_engine"`，`model` 字段原样保留）。
+
+**3. 离线契约测试**
+
+- **`tests/wb/test_asr_phase4a_routing_lid.py`，53 条 / 13 组**：①模块顶层懒加载 AST 守卫（`lid.py` + `asr_router.py`，`banned = {numpy, onnxruntime, sherpa_onnx, tokenizers}`）；②抽样窗口与聚合（三点摊到前/中/后、短素材只投一票、中粤优先、全欧多数票、分歧空串、欧语表读模块属性）；③崩溃闸（12 个过短长度零调用、阈值下界 ≥1600、单窗口异常吞掉）；④VAD 门控（跳过的窗口不进 `compute()`、纯 BGM 全跳 `reason="no_speech"`）；⑤安静降级（`model_missing` / `decode_failed` / `runtime_unavailable` / `inference_failed` / `audio_too_short` 全部不抛）；⑥会话释放（`gc.collect` 被走到）；⑦Auto 路由（手动优先、显式语种静态路由、单引擎零 LID、多引擎 LID、欧语→Parakeet、LID 空结论回退、LID 异常吞掉、LID 未下载跳过、缺目标引擎确定性回退、模型择优、**不污染输入**、`describe` 不写假保证）；⑧handler 端到端（引擎/模型/缓存键全吃路由后那一对、手动引擎仍报 `VALIDATION`、单引擎逐字同旧行为）；⑨`recommended_asr` 中英分流与 `report()` 既有键不变；⑩打包链（spec 接线、`check_sidecar_tokenizers` 空壳红/有 pyd 绿、构建脚本复用判据且无第二份 glob 字面、`lid_downloaded`）；⑪**池内兜底**（单引擎池切到池内、老用户配置不动、多引擎缺 LID/空结论/LID 异常三种场景都落在池内且 `lid_error` 精确可达、引擎未变但模型未下载时换同引擎模型）；⑫**降级提示透出**（`ctx.log` 真带 note、返回与缓存带 `routing_reason`/`routing_note`、未降级时不凭空塞空 `routing_note`）；⑬**正常路由不撒谎**（三引擎全下载时 `auto + large-v3-turbo + zh` 与经 LID→`en`→`parakeet` 的 `note` 均为空串、handler 返回值无 `routing_note`、日志不含「没下载」）。
+- **夹具不用真写 GB 级文件**：`_fake_downloads` 只把 `models._files_ok` 的判据换成「目录在不在」。它是 `is_downloaded` / `downloaded_engines` / `resolve_for_use` 三条的**唯一判据点**，所以换掉的是判定实现而不是判定结果，路由层看到的仍是同一条真链路。实测这份取舍把整份用例从 `43 passed in 35.85s` 压到 `43 passed in 0.92s`。
+
+**4. 宿主机真实读数**
+
+**LID 真机三点抽样**（真权重：`tiny-encoder.int8.onnx` 12,937,772 B / `tiny-decoder.int8.onnx` 89,855,401 B / `tiny-tokens.txt` 816,730 B）：
+
+| 素材 | 结论 | 三点 | 跳过 | 耗时 |
+| :--- | :--- | :--- | ---: | ---: |
+| `en_10m.wav` | `en` | 105s→en / 325s→en / 545s→en | 0 | 1.40 s |
+| `zh_en_10m.wav`（中英混杂） | `zh` | 105s→zh / 325s→zh / 545s→zh | 0 | 1.03 s |
+| `zh_bgm.wav`（带 BGM） | `zh` | 245s→zh（`speech_s=0.888`） | 2 | 0.68 s |
+
+**Auto 路由真机决策**（`engine="auto"` / `model="large-v3-turbo"` / `language="auto"`，池 = 三引擎）：
+
+| 素材 | `reason` | 最终 `engine` / `model` | `lid_used` | 路由总耗时 |
+| :--- | :--- | :--- | :--- | ---: |
+| `en_10m.wav` | `lid` | `parakeet` / `parakeet-tdt-0.6b-v3` | `True` | 2.184 s |
+| `zh_en_10m.wav` | `lid` | `qwen3-asr` / `qwen3-asr-1.7b` | `True` | 1.463 s |
+| `zh_bgm.wav` | `lid` | `qwen3-asr` / `qwen3-asr-1.7b` | `True` | 0.907 s |
+
+日志逐字：`语种识别：en（105s→en / 325s→en / 545s→en，2.18s）`。**注意这台的实配 `models_root` 里一个 ASR 权重都没有**（`downloaded_engines == []`，`lid_ready == True`），所以上表是在「LID 用真权重 + 其余引擎放满足 `_files_ok` 的占位件」的夹具根上跑的——**LID 推理与聚合是真跑，只有"权重是否真下过"这一项被替换**。真机上池为空时 `route()` 返回 `reason="no_pool"`、`lid_used=False`，不替换、交给下游 `DEPENDENCY_MISSING`（已实测三素材同读数）。
+
+**5. 门禁读数**
+
+- `ruff check` 八个变更/新增 `.py`：`All checks passed!`；`ruff format --check --diff` 同范围：`8 files already formatted`。
+- 回归：`test_asr_phase4a_routing_lid.py` + Phase 1/2/3 + `test_onboard.py` + `test_service_transcribe.py` + `test_privacy_scanner.py` + `test_transcriber.py` → **255 passed**。
+- `scripts/asr_phase2_teeth.py`：**8 咬中 / 0 没牙**。
+
+**6. 降级提示必须透出（D4.2 的落点）**
+
+``route()`` 在目标引擎未下载时会写 ``note``（「目标引擎没下载，已按回退链降级；下载它可提升准确率」）。这个字段一度是死的：``describe()`` 与 ``transcriber`` 都没消费它，等于降级了却不说，用户只会觉得「怎么比上次差了」。现在两条路都通：
+
+- ``asr_router.describe_with_note(decision)`` = ``describe()`` 的事实半句 + ``note`` 的建议半句，``transcriber`` 的 ``ctx.log`` 走这一条；
+- ``make_transcribe_handler`` 的返回值与 ``write_cache`` 载荷 additive 追加 ``routing_reason``，``note`` 非空时再带 ``routing_note``。两个键都**不进 ``cache_key``**，老缓存读不到时按缺省处理，所以不影响命中判定。
+
+**7. Phase 4A 明确没做的事**
+
+- **没有前端**：`desktop/src/**` 一个字节未碰；能力控件、热词 UI、首启中英分流界面、全站 i18n 都留给 Phase 4B。
+- **没有下载器接线**：`lid-whisper-tiny` 在登记表里，但 Phase 4A 不新增它的下载入口 UI（`lid_downloaded` 只是把现状暴露给前端）。
+- **没有改 `parakeet.py`**、没有改 `rpc_baseline.txt`、没有改任何字节锁文件。
+- **没有动 `Temp/asr-poc/**`**：LID 真权重以目录联接复用，原件零修改。
+
 ---
 
 ## D8｜全阶段终验门禁（Definition of Done）

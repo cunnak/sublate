@@ -60,7 +60,7 @@ from pathlib import Path
 #: 与 `check_colors.py` 同一形状；**不要给 scripts/ 加 `__init__.py`**。
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from accept_desktop_package import check_sidecar_sherpa  # noqa: E402
+from accept_desktop_package import check_sidecar_sherpa, check_sidecar_tokenizers  # noqa: E402
 from gpl_scan import probe_lgpl_ffmpeg, scan_for_gpl  # noqa: E402
 
 PROJ = Path(__file__).resolve().parents[1]
@@ -593,6 +593,16 @@ def verify_sidecar(problems: list[str], sidecar_dir: Path | None = None) -> None
         _ok(f"sidecar sherpa-onnx：{sherpa_note}")
     else:
         _fail(problems, f"sidecar 缺 sherpa-onnx 原生模块：{sherpa_note}")
+
+    # (b4) tokenizers 的 Rust 扩展。同样**复用** accept_desktop_package 的判据，
+    #      这里不写第二份 glob。靠它的是 Qwen3 伴生对齐器（qwen3_aligner.py）与
+    #      faster-whisper；空壳目录时 import 照样成功，只有真跑才炸 —— 和 (b3) 同族，
+    #      必须在本地 --check 拦。（Whisper-tiny LID 走 sherpa_onnx，不在这条链上。）
+    tok_ok, tok_note = check_sidecar_tokenizers(sidecar_root)
+    if tok_ok:
+        _ok(f"sidecar tokenizers：{tok_note}")
+    else:
+        _fail(problems, f"sidecar 缺 tokenizers 原生扩展：{tok_note}")
 
     # (c) 零 GPL 扫描（判据只在 gpl_scan.py）。
     findings = scan_for_gpl(sidecar_root)

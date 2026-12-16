@@ -377,6 +377,32 @@ def check_sidecar_sherpa(sidecar_dir: Path) -> tuple[bool, str]:
     return True, f"{found} + {len(ort_dlls)} 个 onnxruntime DLL（{ort_dlls[0]}）"
 
 
+def check_sidecar_tokenizers(sidecar_dir: Path) -> tuple[bool, str]:
+    """随包 sidecar 的 tokenizers 在位锁：`_internal/tokenizers` 在，且至少有一个 `.pyd`。
+
+    靠它的是 **Qwen3 伴生 `Qwen3-ForcedAligner-0.6B`**（`qwen3_aligner.py` 直接用
+    `tokenizers.Tokenizer.from_file`）与 **faster-whisper**。`tokenizers` 是 Rust 扩展，
+    `collect_all` 只收到 `__init__.py` 与 `*.pyi` 时目录照样在、`import tokenizers`
+    也照样成功（pyd 是运行时才加载的），只有真跑 Qwen3 对齐或 Whisper 时才炸。
+    与 `check_sidecar_cv2` / `check_sidecar_sherpa` 同一个形状：
+    **判 .pyd 而不是判目录存在**，空壳目录必须红。
+
+    **Whisper-tiny LID 不在这条链上**：`lid.py` 走 `sherpa_onnx.SpokenLanguageIdentification`，
+    它的 AST 守卫明确禁了 `tokenizers`。把 LID 写进这条判据的文案会让人去修错依赖。
+
+    为什么要单独一条而不是并进 sherpa 那条：`tokenizers` 的构建轮次与
+    `sherpa_onnx` 完全独立（一个是 Rust maturin wheel，一个是 CMake 预编译），
+    并进一条会让"到底缺哪个"在报错里消失。两条各自点名，修的人不必再猜。
+    """
+    root = sidecar_dir / "_internal" / "tokenizers"
+    if not root.is_dir():
+        return False, f"缺目录 {root}（tokenizers 没被 spec 收进包）"
+    pyds = sorted(p.name for p in root.glob("tokenizers*.pyd"))
+    if not pyds:
+        return False, f"{root} 里没有 tokenizers*.pyd（目录是空壳，跑 Qwen3 对齐或 Whisper 必崩）"
+    return True, f"{len(pyds)} 个 pyd：{pyds[0]}"
+
+
 def check_compliance_docs_sync(repo_root: Path, resources_dir: Path) -> list[tuple[str, bool, str]]:
     """随包三份合规文档必须与仓库根源件**原始字节**逐字一致。
 
@@ -498,6 +524,13 @@ def deep_gates(check, resources: Path, artifacts: dict) -> None:
     sherpa_ok, sherpa_note = check_sidecar_sherpa(resources / "sidecar")
     check("随包 resources/sidecar 含 sherpa-onnx 原生模块与 onnxruntime", sherpa_ok, sherpa_note)
     artifacts["sidecar_sherpa"] = {"ok": sherpa_ok, "note": sherpa_note}
+
+    # (d2c) tokenizers 的 Rust 扩展必须真的在包里。靠它的是 Qwen3 伴生对齐器
+    #      （Phase 3，qwen3_aligner.py）与 faster-whisper；空壳目录时 import 成功、
+    #      真跑才崩，所以只能在打包装期拦。（Whisper-tiny LID 走 sherpa，不在这条链上。）
+    tok_ok, tok_note = check_sidecar_tokenizers(resources / "sidecar")
+    check("随包 resources/sidecar/_internal/tokenizers 含 .pyd", tok_ok, tok_note)
+    artifacts["sidecar_tokenizers"] = {"ok": tok_ok, "note": tok_note}
 
     # (d3) 三份合规文档必须与仓库根源件原始字节一致。改了根 THIRD_PARTY_NOTICES.md
     #      却忘了重打 electron-builder，包里就还是上一版 —— 用户装到机器上看到的
