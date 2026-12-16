@@ -1,0 +1,233 @@
+# 决策档案：Sublate ASR 多引擎增量架构（Parakeet-TDT + Qwen3-ASR）
+
+> 制定日期：2026-12-15  
+> 协作模式：`grill` 三轮对齐（Q1–Q10 全部拍板，4 档深挖）+ 代码与生态一手核验  
+> 前置基线：`v1.1.0`（`b992440`，Electron + PyInstaller one-folder 零 GPL Sidecar，`rpc_baseline = 156`）  
+> 关联文档：[AGENTS.md](../AGENTS.md) · [decisions-oss-roadmap-phase2.md](decisions-oss-roadmap-phase2.md) · [roadmap/phase-05-post-launch-second-curve.md](roadmap/phase-05-post-launch-second-curve.md) · [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md)
+
+---
+
+## D0｜定位校准、现网实查基线与全仓红线
+
+### 0.1 现网架构实况（已核验，施工不得假设为假）
+
+1. **进程隔离已天然成立**：ASR 转录走单任务独立子进程（`video_workbench/core/transcriber.py` 派发 `VideoWorkbenchSidecar.exe --asr-worker <spec>` → `video_workbench/workers/asr_worker.py`），stdout 逐行 JSON 事件，取消靠 `kill_tree`，任务结束即释放全部内存与显存。**不需要在主进程维护常驻模型池或内存互斥管理器**。
+2. **Sidecar 与 CUDA 现状**：
+   - Sidecar（`video_workbench_sidecar.spec`）为 **Windows x64** 专用 PyInstaller one-folder 构建，已内含 CPU 版 `onnxruntime`（给 Silero VAD 用），**零 PyTorch、零 PyAV（`av`/`av.libs` 已剥离）、零内嵌 CUDA DLL**。
+   - `video_workbench/infra/resources.py` 的 `CUDA_WHEELS` 仅按需解压 `nvidia-cublas-cu12` + `nvidia-cudnn-cu12` 到 `models_root/cuda/`（专供 `ctranslate2`），**不含 `cudart64_12.dll` / `cufft`**。
+3. **配置与模型下载器现状**：
+   - `video_workbench/config.py:TranscribeConfig` 已预留 `engine: str = "faster-whisper"` 字段；默认模型目录 `%APPDATA%/VideoWorkbench/models`。
+   - `video_workbench/infra/models.py` 已具备 `huggingface_hub.snapshot_download` 断点续传、国内镜像默认 `hf-mirror.com` / 官方源切换（`transcribe.model_mirror` + `HF_ENDPOINT` 覆盖）、进度估算与取消，但文件完整性校验目前写死为 Whisper 的 `config.json + model.bin + tokenizer/vocabulary`，需下沉到各模型规格。
+4. **下游强契约**：
+   - `video_workbench/core/subtitle_split.py`（智能断句）与 `video_workbench/core/subtitles.py`（手动切分）强依赖 `words: [{start_ms, end_ms, text, seq}]` 词级时间戳。
+   - `video_workbench/core/subtitles.py:qc()` 已覆盖 `empty / negative / too_short / too_long / too_many_chars / overlap / big_gap`。
+   - `video_workbench/core/subtitle_context.py` 与 `TranslateConfig.glossary` 的术语表是**转录后**翻译用译名对，未接进转录前热词。
+
+### 0.2 全仓不可触碰红线
+
+- **MIT License / 零 GPL 二进制**：主安装包及所有按需下载的运行时二进制严禁夹带 GPL/AGPL 组件（`libx264`、`libx265` 等），新增依赖与模型权重均须登记入 `THIRD_PARTY_NOTICES.md` 并通过零 GPL 扫描门禁。
+- **零 PyTorch 进主包**：严禁把 `torch` / `transformers` / `vLLM` 打进 Sidecar 或安装包。
+- **零 TCP 与 CSP 红线**：继续走 Named Pipe RPC，渲染层保持 `connect-src 'none'`，一切网络下载仅在 Python Sidecar 侧发生。
+- **锁定资产禁碰**：严禁修改 `bili_scribe/**`、6 份字节锁定提示词 `video_workbench/resources/prompts/*.txt` 及 vendored 锁定文件（`core/summary/{roles,summarizer}.py`、`infra/notecache.py`）。
+- **契约与测试纪律**：`tests/wb/rpc_baseline.txt`（现 156 条）仅做向后兼容的 additive 扩展或按规登记；全量 `pytest tests/wb` 单进程独占执行；UI 截图落 `tmp_path` 不落仓库。
+
+---
+
+## D1｜目标范围、平台与发版节奏（Q1 = C, Q3）
+
+1. **三引擎角色分工**：
+   - **英文/欧语主力**：`NVIDIA Parakeet-TDT-0.6B-v3`（INT8，覆盖英文 + 24 种欧洲语言，原生标点与词级时间戳）。
+   - **中文/混杂/抗 BGM 主力**：`Qwen3-ASR-1.7B`（及可选 `Qwen3-ASR-0.6B` 极速档）+ 伴生 `Qwen3-ForcedAligner-0.6B`（普通话、粤语、方言、中英混杂、带 BGM/歌声视频）。
+   - **全语种兜底**：保留现有 `faster-whisper`（`large-v3-turbo` 等）全链路，零回归。
+2. **目标平台**：本期**仅锁 Windows x64**（不提前拉入 Phase 5 的 macOS Apple Silicon / `mlx-audio`）。
+3. **发版节奏**：目标为 **Parakeet-TDT + Qwen3-ASR 同版齐发**；若 Phase 0 PoC 未通过硬门槛，触发 **D6 止损线**切回分版发布。
+
+---
+
+## D2｜运行时架构与硬件加速分层（Q2, Q5 = A）
+
+1. **Parakeet-TDT-0.6B-v3 运行时**：
+   - 走 **`sherpa-onnx`（CPU wheel）纯 ONNX 进 Sidecar**，不替换现网 CPU 版 `onnxruntime`，**锁定纯 CPU 推理**（规避与 `ctranslate2` 的 CUDA DLL 冲突；FastConformer-TDT INT8 在现代 CPU 上已足够快）。
+   - 长音频前置 Silero VAD 按静音切大段（规避单次注意力的长尾内存抖动，充分利用长窗减少断句幻觉）。
+2. **Whisper 运行时**：
+   - 保持 `faster-whisper` + `ctranslate2` + 现有 `models_root/cuda/`（`cublas` + `cudnn`）不变，GPU 失败自动退 CPU 机制零回归。
+3. **Qwen3-ASR + Qwen3-ForcedAligner 运行时（由 Phase 0 PoC 二选一）**：
+   - **候选 A**：纯 ONNX / GGUF 轻量库或二进制直接集成；
+   - **候选 B（重点验证）**：沿用 `cuda_installer.py` / 内置工具思路，**主包保持轻量，按需下载独立预编译轻量原生运行时（如 GGML/C++ `qwen3-asr.cpp` / `audio.cpp` 或 ONNX 独立执行体，区分 CUDA/CPU 构建）到 `models_root/runtimes/`**，由 `asr_worker` 以子进程协议统一调度。
+   - **GPU 算力集中分配给 Whisper 与 Qwen3**；若 Qwen3 CUDA 运行时需补 `cudart` 等 DLL，需在 PoC 中显式验证与现有 `models_root/cuda/` 和平共存、绝不破坏 Whisper CUDA 探测。
+
+---
+
+## D3｜模型清单收敛、伴生组件与首启分流（Q6, Q9 = 1B + 2A）
+
+1. **模型清单收敛**：
+   - Parakeet **只暴露 `parakeet-tdt-0.6b-v3`**（不暴露 `v2`，控制设置页复杂度）。
+   - **`Qwen3-ForcedAligner-0.6B` 作为 Qwen3 的隐式伴生组件**：
+     - UI 不暴露单独的 ForcedAligner 下载行；用户下载 `Qwen3-ASR 1.7B` 或 `0.6B` 时自动串联下载、校验并聚合展示总进度与总占用体积。
+     - **共享引用计数清理**：`1.7B` 与 `0.6B` 共享同一份本地 `Qwen3-ForcedAligner-0.6B` 目录；卸载其中一个 Qwen3 变体时，仅当**所有 Qwen3 变体均已移除**才删除共享 Aligner，严禁孤儿损坏。
+   - 模型存储按引擎分目录：`<models_root>/<engine>/<model_name>`（如 `faster-whisper/`、`parakeet/`、`qwen3-asr/`、`lid/`），兼容既有 `faster-whisper/` 目录不迁移破坏老用户缓存。
+   - 各模型/伴生组件在 `ModelSpec` 中自声明必需文件清单、最小字节门槛、仓库来源与国内镜像端点（`hf-mirror` / ModelScope / 官方源），延续断点续传与取消语义。
+2. **首启向导按 UI 语言分流（Q6, Q9 = 1B + 2A）**：
+   - **中文界面（`zh-CN`）**：统一默认预选 **`Qwen3-ASR 1.7B`**（含伴生 Aligner）；检测到无 NVIDIA GPU 或低显存时，在向导中给出**清晰的纯 CPU 慢速预期提示**（填 Phase 0 PoC 实测 RTF 参考）并提供同屏一键切换 `Qwen3-ASR 0.6B` / `Whisper`。
+   - **英文界面（`en-US`）**：默认预选 **`Parakeet-TDT-0.6B-v3`**（同屏保留 Whisper 切换入口）。
+   - **英文演示素材闭环（Q9 = 2A）**：为 `en-US` 界面配套一条无版权（MIT/CC0）、体积 **< 1.5 MB** 的**纯英文清晰人声演示素材**（如 `resources/demo/demo_intro_en.mp4`），`app.demo.import` 按当前界面语言或参数选配，确保英文用户在仅下载 Parakeet-v3 时 3 分钟首启闭环 100% 精准无乱码。
+
+---
+
+## D4｜智能路由与多点抽样轻量 LID（Q4 = 1A + 2A, Q8 = A）
+
+1. **手动优先规则**：
+   - 用户显式指定引擎时，严格执行该引擎（不私自切换）。
+   - 引擎为 `auto` 且用户显式指定语种时，按语种静态路由：
+     - 中文 / 粤语 / 中文方言 / 中英混杂 → `Qwen3-ASR`；
+     - 英文及 24 种欧洲语言 → `Parakeet-TDT-v3`；
+     - 日 / 韩 / 东南亚及其他小语种 → `Whisper`。
+2. **已下载引擎池内静默路由（Q4 = 1A）**：
+   - 自动路由**仅在本地已下载的引擎集合内决策**，绝不因目标引擎未下载而弹窗阻断转录任务。
+   - 目标主力未下载时，按确定性回退链自动降级（如缺 Parakeet 退 Whisper，缺 Qwen3 退 Whisper），并在结果/日志及设置页轻提示“下载专项引擎可提升准确率”。
+3. **多点抽样轻量 LID（Q4 = 2A, Q8 = A）**：
+   - **零冗余触发条件**：仅当 `engine == "auto"` 且 `language == "auto"` 且**本地已下载 ≥ 2 个不同引擎**时才运行 LID；本地只有 1 个引擎时直接跳过（0 秒额外开销）。
+   - **抽样策略**：复用现成 Silero VAD 过滤静音与纯音乐，从全片**前 / 中 / 后 3 处各截取 ~10 秒有效人声**，避开片头 BGM / 英文 intro 误判。
+   - **LID 模型**：使用独立轻量 ONNX 模型（`sherpa-onnx` Whisper-tiny encoder INT8 语言识别，约 ~40 MB，纯 CPU 1–2 秒完成，按需在多引擎启用时自动/引导下载）。
+   - **聚合决策**：3 段抽样中只要检测到任意中文/粤语信号（涵盖中英混杂场景）即优先路由 `Qwen3-ASR`；全为欧语则路由 `Parakeet-TDT-v3`；置信度低、抽样失败或 LID 未就绪则静默回退默认引擎。
+
+---
+
+## D5｜独立识别热词、词级时间戳归一与字幕 QA 契约（Q6 = 3B, Q7 = 1A + 2A）
+
+1. **独立识别热词（Q6 = 3B）**：
+   - 在 `TranscribeConfig` 新增独立字段（如 `hotwords: list[str]` 或规范化词表，设上限防止 prompt 膨胀诱发幻觉），与 `TranslateConfig.glossary` 彻底解耦。
+   - 设置页提供全局识别热词配置，[TranscribeDialog.tsx](file:///c:/Users/b1596/Desktop/videoworkbench（dsh）/repo/desktop/src/pages/subtitle/TranscribeDialog.tsx) 提供本次任务的临时覆盖输入（恪守“弹窗不改全局设置”硬约束）。
+   - 各引擎按真实能力消费热词（Qwen3 注入 context/system prompt；Whisper 映射 `initial_prompt`；Parakeet 视 PoC 实测决定是否启用 `modified_beam_search` 热词或声明不支持并在 UI 明示）。
+2. **缓存键扩容**：
+   - `transcriber.py:cache_key()` 必须纳入 `engine`、`model`、`language`、`vad`、`word_timestamps`、`hotwords_hash`、`aligner_version`（同时确保老项目缺少新字段时平稳失效重算而不崩）。
+3. **统一 `WordToken` 归一化与 5 分钟分段对齐（Q7 = 1A）**：
+   - 所有引擎输出的 `Segment[]` 与 `WordToken[]` 在 `asr_worker` 内统一归一为 Sublate 既有 `transcript.json` 契约（`start_ms`, `end_ms`, `text`, `words[{start_ms, end_ms, text, seq}]`），统一处理 Parakeet SentencePiece `▁` 与中英混杂空格规范，确保 `subtitle_split.py` 与 `subtitles.py` 零感知差异。
+   - Qwen3 对齐严格遵守 **≤ 4.5 分钟 VAD 静音点切片**（留出 5 分钟硬上限安全余量），拼接回全局毫秒时间轴。
+   - **未对齐词兜底**：若 `Qwen3-ForcedAligner-0.6B` 对局部词未产出有效时间戳，**在相邻已对齐锚点间线性插值补齐 `words[]`**（保住智能断句不断链），同时在该 segment 上附加可选字段 `qa_flags: ["unaligned_words"]`（旧项目无此字段完全兼容）。
+   - `subtitles.py:qc()` 新增对 `qa_flags` 的消费，输出 `warn` 级 `unaligned_words` 项，在前端字幕 QA 面板标黄提示人工复核。
+4. **引擎能力驱动的 UI 契约（Q7 = 2A）**：
+   - `transcribe.models` 返回值做 additive 扩展，每个引擎/模型携带 `engine`、`components`、`capabilities`（如 `supports_compute_type`、`supports_hotwords`、`supports_vad`、`supports_gpu`、`supported_languages`）。
+   - [AsrSettingsSection.tsx](file:///c:/Users/b1596/Desktop/videoworkbench（dsh）/repo/desktop/src/pages/settings/AsrSettingsSection.tsx) 与 [TranscribeDialog.tsx](file:///c:/Users/b1596/Desktop/videoworkbench（dsh）/repo/desktop/src/pages/subtitle/TranscribeDialog.tsx) 按当前所选引擎的 `capabilities` **动态禁用/隐藏无效参数并展示明确说明**，杜绝空壳控件。
+
+---
+
+## D6｜Phase 0 PoC 硬门槛、止损退路与分阶段施工路线图（Q10 = B）
+
+### 6.1 Phase 0：Windows x64 隔离 PoC 硬闸门（不动主仓代码）
+
+所有实测先在隔离目录（如 `Temp/asr-poc/`）跑完并出具带命令原文的实测报告，**全部达标后方可将 Qwen3 纳入同版施工**：
+
+| 验收维度 | 硬门槛（Pass 线） |
+| :--- | :--- |
+| **合规与体量** | Windows x64 零 PyTorch、零 GPL/AGPL 二进制；新增 `sherpa-onnx` CPU wheel 打包净增可控；所有二进制许可证可登记进 `THIRD_PARTY_NOTICES.md` |
+| **国内可达性** | Parakeet / Qwen3 / ForcedAligner / LID 权重与运行时在 `hf-mirror` / ModelScope / 可达源均能稳定下载且支持 SHA256 校验 |
+| **精度与对齐** | 固定对照集（≥10 分钟英文、≥10 分钟中英混杂、带 BGM/歌声中文）：Parakeet 英文与 Qwen3 中文/混杂/BGM 显著优于 Whisper `large-v3-turbo`；Qwen3 ≤4.5 分钟分段拼接无丢字，词级时间戳可无缝喂通 `subtitle_split.py` |
+| **实测速度** | Parakeet INT8 CPU 10 分钟音频 ≤ 90s（RTF ≤ 0.15）；Qwen3 `1.7B` N 卡 RTF ≤ 0.25；Qwen3 `0.6B` 纯 CPU RTF ≤ 0.8；并实测记录 `1.7B` 纯 CPU 真实 RTF 供首启慢速提示使用 |
+| **CUDA 共存** | 若 Qwen3 启用 CUDA，实测与现网 `ctranslate2` + `models_root/cuda/` 无 DLL 冲突、不破坏 Whisper GPU 加速与 CPU 自动回退 |
+
+- **止损退路（Q10 = B）**：若 Qwen3 或 `Qwen3-ForcedAligner-0.6B` 在无 PyTorch 方案下未过上述硬门槛，**立即自动切为分版发布**——先交付「Phase 1 抽象层 + Phase 2 Parakeet-TDT-v3 + 独立热词基建 + 动态能力 UI」，Qwen3 单列攻坚，不阻塞主版本交付。
+
+### 6.2 分阶段施工路线图
+
+| 阶段 | 施工内容 | 阶段验收标准 |
+| :--- | :--- | :--- |
+| **Phase 0：隔离 PoC** | 在 `Temp/asr-poc/` 实测 `sherpa-onnx` Parakeet-v3、轻量 ONNX LID、及 Qwen3+Aligner 候选运行时（A vs B） | 产出实测对照报告，锁死 Qwen3 运行时方案与热词支持矩阵，确认过线或触发 Q10=B |
+| **Phase 1：抽象层与地基** | `asr_worker` 抽离 `ASREngine` 接口与统一 `WordToken` 归一化；升级 `infra/models.py`（多引擎、隐式伴生组件与引用计数、`capabilities`）；`transcriber.py` 扩容 `cache_key`；配置新增 `hotwords` | 现有 Whisper 全链路零回归；新增单元测试与全量 `pytest tests/wb` 全绿 |
+| **Phase 2：Parakeet-TDT-v3** | 接入 `parakeet-tdt-0.6b-v3`（INT8 CPU + Silero VAD 长段切分 + 词级时间戳与标点归一）；打包集成 `sherpa-onnx` CPU wheel；新增 `<1.5 MB` 纯英文演示素材 | 10 分钟+ 英文视频离线出精准词级字幕并跑通 `subtitle_split`；无 GPL 扫描 0 命中 |
+| **Phase 3：Qwen3 流水线** | 按 PoC 定案接入 `Qwen3-ASR 1.7B/0.6B` + 隐式伴生 `ForcedAligner-0.6B`（≤4.5 分钟 VAD 切块拼接 + 未对齐词线性插值与 `qa_flags` + 独立热词注入 + 引用计数卸载） | 中文/粤语/中英混杂/带 BGM 端到端跑通；`qc()` 与前端 QA 面板真实标黄未对齐段；卸载其一不损坏另一变体 |
+| **Phase 4：自动路由、UI 与终验** | ≥2 引擎按需轻量 ONNX LID（3 点抽样）+ 已下载池静默路由；首启中英分流 + 纯 CPU 慢速提示；设置页/弹窗动态能力控件 + 独立热词 UI + 全站中英 i18n；`THIRD_PARTY_NOTICES.md` 与 Sidecar/NSIS 打包终验 | 端到端业务闭环 + 全量后端/前端/打包验收门禁 + 纯净机实测全绿 |
+
+---
+
+## D7｜Phase 0 PoC 实测锁死结果（2026-12-16 终版回填）
+
+> 隔离实测环境：`Temp/asr-poc/`（主仓已跟踪文件零改动），机器：RTX 4060 Laptop 8 GB / Driver 617.14 · Ryzen 7 8845H 8C16T · Windows x64。完整命令与日志索引见 `Temp/asr-poc/REPORT.md`、`Temp/asr-poc/logs/dl-qwen3-1.7b-mccma.json`、`Temp/asr-poc/logs/qwen3-1.7b-onnx-bench.json`、`Temp/asr-poc/logs/qwen3-1.7b-onnx-probe2.json`（均经 AGY 主控独立复核实测）。
+
+### 7.1 Qwen3 + ForcedAligner 最终运行时选型（候选 A 全纯 ONNX 胜出，含 1.7B & 0.6B）
+
+1. **推荐唯一路线（候选 A：全纯 ONNX 生态，零 PyTorch、零 GPL/AGPL、零外部进程/零 TCP 端口）**：
+   - **推理绑定**：`sherpa-onnx==2.0.4`（PyPI 官方 `win_amd64` 覆盖 `cp37–cp315`，含现网 `cp314`；Apache-2.0；`cp314` wheel 2.92 MB、SHA256 `750c9eba...0983f5`，解压净增 **7.18 MB**，wheel 内 0 DLL，仅含 `_sherpa_onnx.cp314-win_amd64.pyd` 并动态链接 `onnxruntime.dll`）。
+   - **Parakeet-TDT-0.6B-v3（INT8 CPU）**：`csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8`（CC-BY-4.0，`hf-mirror.com` 直连可达，640.6 MiB；`encoder.int8.onnx` SHA256 `269c3819b33395c9a85b68afa6378d76cb52ccb2f38cb9e657285c23e0a1ebe8`）。原生带 `durations` 词级时间戳，**纯英文/24 欧语（词表 CJK=0，绝不可由路由派发中文）**。
+   - **轻量 ONNX LID**：`csukuangfj/sherpa-onnx-whisper-tiny` INT8（MIT，`hf-mirror.com` 直连可达，98.8 MiB；单次推理 0.12–0.29 s，**强制前置 Silero VAD 门控**——实测裸 LID 在纯 BGM 段会误判 `la`/`km`，门控后 8/8 有语音窗口 100% 命中）。
+   - **Qwen3-ASR 1.7B（ONNX q8 MatMulNBits CPU，高精度档）**：
+     - 实测跑通 **`mccma/sherpa-onnx-qwen3-asr-1.7B-q8-2026-12-10`**（Apache-2.0，Weight-only 8-bit `MatMulNBits` + 4-bit Gather，避免朴素 `int8_dynamic` 激活异常值导致的复读崩坏；`hf-mirror.com` 无代理直连实测 27 MB/s，1m43s 下完 7 文件合计 **2200.7 MiB / 2.15 GiB**，7 项 SHA256 全部与仓库 README 逐字节一致；核心大文件 `decoder.q8a4g4.onnx.data` 1,939,988,480 B SHA256 `67cc4a922100d65b77e87f0a41bf28b579cd2aa1a633625eeaa7b15c8c66ef6f`、`encoder.int8.onnx` 314,222,162 B SHA256 `436fbd910a0c8914851e5ac1354e807be9f283d08a5da728adaa609731c41469`）。
+     - **实测精度与稳定性**：在 `zh_en_10m.wav`（前 180 s，47 VAD 段）关键中英术语 **6/6 全中**（`Industrialized`/`appropriates`/`去压榨自然`/`nature`/`Capitalist`/`external goods`），**0 空段、0 `<asr_text>` 泄漏、0 复读循环**，精度与 1.7B GGUF 持平、明显强于 0.6B ONNX；在 `zh_bgm.wav` 裸跑即命中 `众议院`/`选区地图`/`中期选举`/`疫情封锁`/`讲古话题`/`中国银行`/`二零二零年`。
+     - **实测速度（纯 CPU，零 GPU）**：`zh_bgm.wav`（300 s）RTF **0.0952**（28.57 s，4 线程）；密集双语 `zh_en_10m` 前 180 s 4 线程 RTF **0.6228**（112.1 s）；前 60 s 线程缩放实测 4 线程 RTF **0.6048** → 8 线程 RTF **0.5210**（10 分钟密集双语纯 CPU 约 5.2 分钟，无独显笔记本亦快于实时）。
+     - **热词因果实测**：`from_qwen3_asr(..., hotwords=...)` 原生有效（对抗控制实验成功将 `众议院`→`中医院`、`讲古话题`→`讲股话题`、`快看中国`→`跨海中国`）。
+     - **上游风险提示**：`mccma` 为社区 HF 仓库（非 `csukuangfj` 官方仓），ModelScope 暂未检索到对应镜像；代码侧必须全 7 文件强制 SHA256 校验，并保留 `0.6B` 官方仓作稳定兜底（后续可自建 HF/ModelScope/Release 镜像）。
+   - **Qwen3-ASR 0.6B（INT8 ONNX CPU，轻量快速档）**：`csukuangfj2/sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25`（Apache-2.0，`hf-mirror.com` 直连可达，942.8 MiB；`decoder.int8.onnx` SHA256 `4f6885be5959ae26af3089d38ee7972c5fafbeeb1cf8d5e76eab6d8b61ca5771`）。实测 CPU RTF **0.038–0.418**（远低于 ≤ 0.8 门槛）。
+   - **伴生 `Qwen3-ForcedAligner-0.6B`（纯 ONNX + `onnxruntime` CPU，零 PyTorch）**：
+     - 实测跑通 **`valoomba/Qwen3-ForcedAligner-0.6B-ONNX`**（Apache-2.0，`hf-mirror.com` 直连 30.3 MB/s；单文件 `onnx/model_q4.onnx` 1,048,397,349 B / 999.8 MiB，SHA256 `59b528896d70b34e57838e160d16d5f7cfc02d86c7c6ad46cdc57c25c15497b7`），仅用 `numpy` + 现网 CPU `onnxruntime`（1.31.1）+ 现网已有 `tokenizers` 复现 128-bin Whisper log-mel 与非自回归 `<timestamp>` 解码；3 条中文夹具端到端纯 CPU 墙钟 RTF **0.025–0.384**，喂通 `subtitle_split.py` 与 `subtitles.py:qc()` 全 0 违规。
+     - 备选三段式权重 `Younicorn/Qwen3-ForcedAligner-0.6B-ONNX`（Apache-2.0，`q8` 合计 920 MB）已核验 `hf-mirror` 可达与 IO 张量一致，暂以单文件 `valoomba` `model_q4.onnx` 为首选。
+2. **淘汰候选 B（`llama.cpp` GGUF + `llama-server`）的原因**：
+   - 虽然 `ggml-org/Qwen3-ASR-1.7B-GGUF`（`Q8_0` 2404.0 MiB）通过常驻 `llama-server` 在 RTX 4060 上可达 CUDA RTF **0.024–0.174**（纯 CPU **0.345**），与现网 `models_root/cuda/` 无 DLL 冲突，但引入四项硬代价：① `llama-server` 监听 localhost HTTP **触碰仓库零 TCP 端口红线**（`llama-mtmd-cli` 逐段起进程 RTF 1.37–2.22 不可用）；② CUDA 运行时 + cudart 解压达 **1372.3 MB**；③ `system` prompt 热词实测完全无效；④ 1.7B 现已实测跑通纯 ONNX 路线，同用 `sherpa-onnx` 零新增运行时、零端口且支持中文热词，无需引入 `llama.cpp`。
+   - **注**：1.7B 真实精度明确强于 0.6B（DSH 早期报告 §8.2b 称“1.7B 丢 3 窗英文”系 `scripts/zh_en_compare.py` 窗口切片逻辑 Bug，已独立核验修正）。
+
+### 7.2 三引擎热词支持能力矩阵与截断上限
+
+| 引擎 / 运行时 | 消费机制 | 英文 | 中文 | Phase 0 实测效果 | 硬上限与注意事项 |
+| :--- | :--- | :---: | :---: | :--- | :--- |
+| **Parakeet-TDT-v3 INT8**（`sherpa-onnx`） | `modified_beam_search` + `hotwords_file` + `modeling_unit='bpe'` + `bpe_vocab` | ✅ | ❌（词表 CJK=0） | `LibriVox` 0→2、错拼 `Libravox` 1→0，RTF 0.0567→0.0553（零代价） | **`bpe_vocab` 必须为纯 ASCII 路径**（中文路径 C++ 报 `Open vocab file failed`）；未填热词时默认走 `greedy_search`（更快且 WER 更优） |
+| **Qwen3-ASR 1.7B / 0.6B ONNX**（`sherpa-onnx`） | **`OfflineRecognizer.from_qwen3_asr(..., hotwords=...)`**（不可调 `create_stream(hotwords=)`） | ✅ | ✅ | 0.6B 纠回 `众议院` 0→1、`中医院` 1→0（3–8 词 RTF 0.0365–0.0445）；1.7B 对抗因果实验 3 组定向纠偏全部生效（`众议院`→`中医院`、`讲古话题`→`讲股话题`、`快看中国`→`跨海中国`） | **建议安全上限 ≤ 20 词 / ≤ 100 字**；119 词（1557 字）会挤占 `max_total_len` 导致音频截断、RTF 飙至 0.372；且 ≥ 12 词时需关注轻度字数膨胀 |
+| **Whisper**（`faster-whisper`） | `initial_prompt` | 弱 | 弱 | 中文纠回 `选区地图` 0→1（错拼 `选去` 1→0），零额外耗时 | 建议上限 ≤ 200 字符，防止诱发重复幻觉 |
+| **Qwen3-ASR GGUF**（`llama-server`） | `system` message | ❌ | ❌ | 7 词 A/B 零改善且将「讲古话题」带偏为「讲股话题」 | 若启用 GGUF 变体，UI 应标注不支持热词 |
+
+### 7.3 Sidecar 与按需资产体积净增实测
+
+| 类别 | 资产 | 体积 | 分发方式 | 许可证 |
+| :--- | :--- | ---: | :--- | :--- |
+| **主包净增** | `sherpa-onnx` 2.0.4 (`cp314` win_amd64) | **+7.18 MB** | 打进 Sidecar | Apache-2.0 |
+| 主包复用 | `onnxruntime` 1.31.1 / `tokenizers` | **+0 MB**（现网 venv 已有） | 复用现网 | MIT / Apache-2.0 |
+| 按需模型 | `parakeet-tdt-0.6b-v3-int8` | 640.6 MiB | 按需下载 | CC-BY-4.0 |
+| 按需模型 | `sherpa-onnx-whisper-tiny`（LID） | 98.8 MiB | 按需下载 | MIT |
+| 按需模型 | `silero_vad.onnx` | 1.7 MiB | 按需下载 / 内置 | MIT |
+| 按需模型 | `qwen3-asr-1.7b-q8`（ONNX，高精度档） | 2200.7 MiB | 按需下载（7 文件，含外部权重 `decoder.q8a4g4.onnx.data`） | Apache-2.0 |
+| 按需模型 | `qwen3-asr-0.6b-int8`（ONNX，轻量档） | 942.8 MiB | 按需下载 | Apache-2.0 |
+| 按需伴生 | `Qwen3-ForcedAligner-0.6B-ONNX`（`model_q4.onnx`） | 999.8 MiB | 随 Qwen3 1.7B/0.6B 隐式伴生（引用计数共享） | Apache-2.0 |
+| 已淘汰参照 | `llama.cpp b13335` CPU 最小集 / CUDA+cudart 全套 | 31.7 MB / 1372.3 MB | 不采用（GGUF `llama-server` 触碰零端口红线） | MIT + NVIDIA EULA + LLVM-OpenMP |
+
+> **注**：安装包实际 PyInstaller one-folder + NSIS 压缩后净增将在 Phase 2/4 打包实测补录。
+
+### 7.4 `Qwen3-ASR 1.7B` 纯 CPU 实测 RTF 与 Phase 1–3 必须遵守的 4 条工程硬坑
+
+1. **`Qwen3-ASR 1.7B` 纯 CPU 实测 RTF**：
+   - **ONNX 路线（推荐，零 GPU / 零端口）**：`zh_bgm.wav`（300 s）RTF **0.0952**（4 线程）；密集双语 `zh_en_10m` 前 180 s 4 线程 RTF **0.6228**，前 60 s 线程缩放 4 线程 **0.6048** → 8 线程 **0.5210**（10 分钟密集双语纯 CPU 约 5.2 分钟；模型首次加载 ~10.2 s）。注：`decoder.int8.onnx` 引用同目录外部数据文件 `decoder.q8a4g4.onnx.data`（1.94 GB），下载与校验不可改名。
+   - **对比基线**：`Qwen3-ASR 0.6B` ONNX 纯 CPU RTF **0.038–0.418**；淘汰的 GGUF `llama-server` 1.7B 纯 CPU RTF **0.3450** / RTX 4060 CUDA **0.024–0.174**。
+2. **硬坑 ①（P0 打包阻断级）：Windows ML `system32\onnxruntime.dll`（1.17.1）抢注崩溃**：
+   - `_sherpa_onnx.pyd` 动态链接 `onnxruntime.dll`；若未先加载现网 `onnxruntime`（1.31.1）或未把 `onnxruntime.dll` 放到 `_sherpa_onnx.pyd` 同目录，Windows 会优先加载 `C:\Windows\System32\onnxruntime.dll`（1.17.1），导致启动即触发 `0xC0000005`（`API version [28] is not available, only [1, 17]`）。
+   - **解法**：Phase 2 打包与 `asr_worker` 初始化必须保证 `onnxruntime.dll`（1.31.1）与 `_sherpa_onnx.pyd` 同目录或前置 `os.add_dll_directory` + 先 `import onnxruntime`。
+3. **硬坑 ②：Qwen3 ONNX 与 ForcedAligner 必须按 VAD 静音段切片喂入**：
+   - Qwen3 ONNX `max_total_len` 必须 **≥ 2048** 且单次喂入音频 **≤ 20 s VAD 切片**（实测 270 s 整段喂入即使 `max_total_len=4096` 仍丢 633 字、RTF 飙至 1.10）。
+   - ONNX ForcedAligner 必须仅喂入对应的 **VAD 语音段切片**（切勿传入至文件末尾的冗余窗口，否则 RTF 飙升 9.5 倍至 3.66）。
+4. **硬坑 ③：Parakeet VAD 与 ASCII 路径约束**：
+   - Parakeet 在英文上将 `min_silence_duration` 从 0.3 s 调至 **0.6 s** 可把正文 WER 从 5.15% 降至 **2.49%**、RTF 降至 **0.0425**；但 `max_speech_duration` **必须守在 ≤ 20 s**（120 s 长段会触发 transducer 提前截断）。
+   - `bpe_vocab` 路径若含中文会报 `Open vocab file failed`；用户自定义中文 `models_root` 时需复制到临时 ASCII 路径或以短路径（`GetShortPathNameW`）传入。
+5. **精度实测校准（供用户决定 D1 引擎定位与首启默认值）**：
+   - **英文**：剥离 LibriVox 章节播报后的正文 WER —— 古籍（《傲慢与偏见》Ch1–2，1649 词）：Whisper `large-v3-turbo` **1.70%**、Parakeet-v3 INT8（`minsil=0.6`）**2.49%**、Qwen3-0.6B ONNX **3.46%**；现代英文（DTS 1961，1509 词）：Whisper **4.04%**、Parakeet-v3 **5.90%**、Qwen3-0.6B **7.62%**。但 **Whisper 丢弃了全部 3 段真实朗读的 LibriVox 章节播报（~90 词）**，Parakeet 与 Qwen3 均忠实转录。Parakeet 核心优势是 **纯 CPU 超高速（RTF 0.042–0.072，无 GPU 也能 10 分钟 28–42 秒跑完）+ 零显存 + 不漏转播报 + 原生英文热词有效**，但纯正文 WER 略高于 Whisper GPU。
+   - **中英混杂**：在 `zh_en_10m.wav` 上 **Whisper 出现严重崩坏（7 段乱序 + 39 条 overlap error + 68 个 word 负时长，且有整段中文被当英文硬转）**；**Qwen3-1.7B（ONNX q8 与 GGUF 精度持平，关键术语 6/6 全中）与 Qwen3-0.6B ONNX（257 英文词，0 契约违规）均显著稳于 Whisper，且 1.7B 真实精度明显高于 0.6B**。
+   - **纯中文/BGM**：缺少 ≥ 10 分钟人工逐字真值；在现有 300 s 带 BGM 样本（39 s 有效人声）上 1.7B ONNX 裸跑命中 7/8 实体（高于 Whisper 5/8 与 0.6B 4–5/8），需注意该样本量较小。
+
+### 7.5 Phase 0 拍板定案（2026-12-16 用户确认，进入 Phase 1）
+
+1. **架构路线锁定**：全纯 ONNX 生态 —— `Parakeet-TDT-0.6B-v3` + `Whisper-tiny LID`（Silero VAD 门控）+ **`Qwen3-ASR 1.7B (q8)` & `0.6B (int8)` 双档位** + 隐式伴生 `ONNX ForcedAligner 0.6B`（`valoomba` q4），彻底淘汰 `llama.cpp`（零 TCP 端口、零 PyTorch、主包仅增 `sherpa-onnx` +7.18 MB）。
+2. **首启默认策略（选项 2）**：中文界面首启默认预选 **`Qwen3-ASR 1.7B` + 伴生 `ForcedAligner`**（合计 3.15 GB，一步到位高精度；向导标明纯 CPU 实测 RTF `0.52–0.62` 并提供同屏一键切 `Qwen3-ASR 0.6B` / `Whisper`）；英文界面首启默认预选 **`Parakeet-TDT-0.6B-v3`**（641 MB，纯 CPU 极速）。
+3. **硬坑 ④（内存峰值编排硬规矩）**：Phase 3 的 Qwen3 流水线**严禁**同时常驻 `Qwen3-ASR-1.7B`（~2.2 GB）与 `ForcedAligner`（~1.0 GB）两个大 ONNX Session；必须采用**两段式内存编排**（先完成全部 VAD 切块 ASR 推理 → 显式释放 Recognizer + `gc.collect()` → 再加载 Aligner 对齐），避免 8 GB 内存机 OOM。
+4. **镜像与完整性约束**：`mccma`（1.7B）与 `valoomba`（Aligner）为社区 HF 仓，模型规格必须预留多镜像回退位并强制逐文件 SHA256 校验；`decoder.q8a4g4.onnx.data` 严禁改名且须与 `decoder.int8.onnx` 同目录。
+
+---
+
+## D8｜全阶段终验门禁（Definition of Done）
+
+1. **端到端业务闭环**：
+   - Whisper / Parakeet-TDT-v3 / Qwen3-ASR 三引擎均完成「下载（含取消/续传/校验）→ 转录（含取消与缓存命中/热词失效）→ `transcript.json` 词级时间戳落盘 → `subtitle_split` 智能断句 → `qc()` 质检回显 → SRT/ASS 导出」真实闭环；
+   - Auto 模式覆盖：单引擎 0 开销跳过 LID、多引擎 3 点抽样路由（中/混杂→Qwen3，纯英→Parakeet，缺引擎静默降级）。
+2. **合规与打包门禁**：
+   - `scripts/accept_desktop_package.py` 全绿，打包产物全目录零 GPL 二进制扫描 0 命中；
+   - `THIRD_PARTY_NOTICES.md` 完整登记新运行时与模型许可；
+   - 中英文双语首启向导演示闭环实测通过。
+3. **全仓工程回归**：
+   - `.venv/Scripts/python.exe -m pytest tests/wb -q` 单进程全绿；
+   - `.venv/Scripts/ruff.exe check .` 与 `format --check --diff .` 通过；
+   - `desktop/` 下 `npm run typecheck`、i18n 字典校验、E2E / `npm run smoke` 全绿；
+   - 不可变锁定资产（`bili_scribe/**`、6 份提示词 txt、vendored 锁定文件）`git diff` 零变动。
