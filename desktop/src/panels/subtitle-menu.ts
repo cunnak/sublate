@@ -27,6 +27,8 @@ export interface SubtitleMenuRow {
   text: string;
   /** 是否已是重点标记（决定菜单文案是"设为重点"还是"取消重点"）。 */
   keyMarked?: boolean;
+  /** 段级 / 词级 qa_flags 含 unaligned_words（词级时间戳是插值补出来的）。只读标记。 */
+  unaligned?: boolean;
 }
 
 export interface SubtitleMenuDeps {

@@ -20,6 +20,8 @@
  * 语义键（problems / reason / level），文案由页面按 i18n 字典渲染。
  */
 
+import { splitHotwords } from "./asr-capabilities";
+
 export type JsonRecord = Record<string, unknown>;
 
 /* ------------------------------------------------------------------ 基础 */
@@ -192,6 +194,106 @@ export function parseSubtitleQc(payload: unknown): QcIssue[] {
   });
 }
 
+/**
+ * 后端 `core/subtitles.py:qc()` 会产出的 kind，顺序即筛选下拉的顺序。
+ * 前七种是 Phase 4B 之前就有的，第八种 `unaligned_words` 由 Phase 3 的 qa_flags 引入。
+ * 这里只登记「有哪些」，**判定真源仍在后端** —— 后端加 kind 时这里会漏，但不会错报。
+ */
+export const QC_KINDS: readonly string[] = [
+  "empty",
+  "negative",
+  "overlap",
+  "too_short",
+  "too_long",
+  "too_many_chars",
+  "unaligned_words",
+  "big_gap",
+];
+
+/** 词级时间戳是线性插值补出来的（对齐器缺失 / 单切片对齐失败 / 显式关掉词级时间戳）。 */
+export const UNALIGNED_WORDS_KIND = "unaligned_words";
+
+export interface QcKindMeta {
+  /** 本地化名称的字典键；未知 kind 走通用键，界面不会空着。 */
+  labelKey: string;
+  /** 一行本地化说明。 */
+  hintKey: string;
+}
+
+/**
+ * kind → 本地化名称 / 说明的字典键。
+ *
+ * 后端 `message` 是中文原文（带具体数字），英文界面直接显示会漏中文。
+ * 名称与说明走字典，`message` 作为明细行保留 —— 那七条既有 kind 的显示行为因此只增不减。
+ */
+export function qcKindMeta(kind: string): QcKindMeta {
+  const name = (kind || "").trim();
+  const known = QC_KINDS.includes(name);
+  const base = known ? `subtitle.qc.kind.${name}` : "subtitle.qc.kind.unknown";
+  return { labelKey: `${base}.label`, hintKey: `${base}.hint` };
+}
+
+/** level → 状态药丸的语气。warn 就是那条黄标。 */
+export function qcLevelTone(level: QcLevel): "danger" | "warn" | "muted" {
+  return level === "error" ? "danger" : level === "warn" ? "warn" : "muted";
+}
+
+/** 只认 `kind === unaligned_words` 且 `level === warn`（后端就是这么发的）。 */
+export function isUnalignedWordsIssue(issue: { kind?: unknown; level?: unknown }): boolean {
+  return toStringValue(issue.kind) === UNALIGNED_WORDS_KIND && toQcLevel(issue.level) === "warn";
+}
+
+/** 实际出现过哪些 kind：先按 QC_KINDS 的顺序排，未知 kind 追加在后面（后端加新 kind 时不会被吞掉）。 */
+export function collectQcKinds(issues: readonly QcIssue[]): string[] {
+  const seen = new Set<string>();
+  for (const issue of issues) seen.add(issue.kind);
+  const ordered: string[] = [];
+  for (const kind of QC_KINDS) if (seen.has(kind)) ordered.push(kind);
+  for (const kind of seen) if (!ordered.includes(kind)) ordered.push(kind);
+  return ordered;
+}
+
+/** 按 kind 筛（空串 / "all" = 不过滤）。 */
+export function filterQcIssues(issues: readonly QcIssue[], kind: string): QcIssue[] {
+  const wanted = (kind || "").trim();
+  if (!wanted || wanted === "all") return [...issues];
+  return issues.filter((issue) => issue.kind === wanted);
+}
+
+/** 某个 kind 命中了哪些段 id（保序去重），给表格按 QC 筛选用。 */
+export function qcSegmentIdsForKind(issues: readonly QcIssue[], kind: string): string[] {
+  const wanted = (kind || "").trim();
+  if (!wanted || wanted === "all") return [];
+  const out: string[] = [];
+  for (const issue of issues) {
+    if (issue.kind !== wanted) continue;
+    for (const id of issue.segmentIds) {
+      if (id && !out.includes(id)) out.push(id);
+    }
+  }
+  return out;
+}
+
+function hasFlag(raw: unknown, target: string): boolean {
+  if (typeof raw === "string") return raw.trim() === target;
+  if (Array.isArray(raw)) {
+    return raw.some((item) => typeof item === "string" && item.trim() === target);
+  }
+  return false;
+}
+
+/**
+ * 段级或词级 `qa_flags` 含 `unaligned_words`。
+ * 与后端 `_has_unaligned_words` 逐字同源：老项目没有这个字段时返回 false，不误标。
+ */
+export function hasUnalignedWordsFlag(raw: unknown): boolean {
+  const record = asRecord(raw);
+  if (hasFlag(record.qa_flags, UNALIGNED_WORDS_KIND)) return true;
+  const words = record.words;
+  if (!Array.isArray(words)) return false;
+  return words.some((word) => hasFlag(asRecord(word).qa_flags, UNALIGNED_WORDS_KIND));
+}
+
 /* --------------------------------------------------------------- 拆分 */
 
 /**
@@ -312,6 +414,16 @@ export interface TranscribeStartInput {
   computeType?: string;
   vad?: boolean | null;
   wordTimestamps?: boolean | null;
+  /** 本次任务的引擎；空串 / 缺省 = 跟随全局设置（后端 TranscribeStartParams.engine 默认就是空串）。 */
+  engine?: string;
+  /**
+   * 本次任务的热词覆盖。三态与后端 `hotwords: list[str] | str | None` 一一对应：
+   *   · 缺省 / null → 不覆盖，用配置里那份；
+   *   · []         → 显式清空（用户临时关掉热词，不该被配置又补回来）；
+   *   · string[]   → 覆盖成这一份。
+   * 传进来的值会再过一遍 `splitHotwords`，与后端 `check_hotwords` 的切法同源。
+   */
+  hotwords?: readonly string[] | null;
 }
 
 export interface TranscribeStartParams {
@@ -322,6 +434,8 @@ export interface TranscribeStartParams {
   compute_type: string;
   vad: boolean | null;
   word_timestamps: boolean | null;
+  engine: string;
+  hotwords: string[] | null;
 }
 
 /**
@@ -339,6 +453,11 @@ export function buildTranscribeStartParams(input: TranscribeStartInput): Transcr
         .map((id) => id.trim())
         .filter((id) => id !== "")
     : [];
+  /**
+   * 热词的三态必须保住：`null` 与 `[]` 在后端是两件事（用配置里的 / 显式清空）。
+   * 只有「调用方真的给了数组」才发数组；给了 undefined 或 null 都发 null。
+   */
+  const hotwords = Array.isArray(input.hotwords) ? splitHotwords(input.hotwords) : null;
   return {
     project_ids: Array.from(new Set(ids)),
     model: toStringValue(input.model),
@@ -347,6 +466,9 @@ export function buildTranscribeStartParams(input: TranscribeStartInput): Transcr
     compute_type: toStringValue(input.computeType),
     vad: typeof input.vad === "boolean" ? input.vad : null,
     word_timestamps: typeof input.wordTimestamps === "boolean" ? input.wordTimestamps : null,
+    /** 空串 = 跟随全局。键必须在场：与 model / language 同一口径，不制造第二种默认。 */
+    engine: toStringValue(input.engine).trim().toLowerCase(),
+    hotwords,
   };
 }
 

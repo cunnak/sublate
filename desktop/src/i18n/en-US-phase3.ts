@@ -203,6 +203,6 @@ export const enUSPhase3 = {
   "asr.model.medium.label": "medium · Accurate, slower",
   "asr.model.large-v3.label": "large-v3 · Highest accuracy",
   "asr.model.large-v3.note": "Very slow on CPU",
-  "asr.model.large-v3-turbo.label": "large-v3-turbo · Recommended",
+  "asr.model.large-v3-turbo.label": "large-v3-turbo · General",
   "asr.model.large-v3-turbo.note": "Near large-v3 accuracy, several times faster",
 } as const;

@@ -402,7 +402,11 @@ export function OnboardPage(): ReactNode {
     return (
       <>
         <p className="onboard__lead">{t("onboard.asr.hint")}</p>
-        <AsrModelManager mode="onboard" />
+        {/*
+          recommended_asr 原样透传：主推/备选/慢速预期都由 AsrModelManager 按当前
+          界面语言派生，**后端那句中文 reason / note 一行都不渲染**。
+        */}
+        <AsrModelManager mode="onboard" recommendedAsr={report?.recommended_asr} />
       </>
     );
   }

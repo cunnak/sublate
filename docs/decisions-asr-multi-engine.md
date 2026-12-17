@@ -467,8 +467,191 @@
 - **没有前端**：`desktop/src/**` 一个字节未碰；能力控件、热词 UI、首启中英分流界面、全站 i18n 都留给 Phase 4B。
 - **没有下载器接线**：`lid-whisper-tiny` 在登记表里，但 Phase 4A 不新增它的下载入口 UI（`lid_downloaded` 只是把现状暴露给前端）。
 - **没有改 `parakeet.py`**、没有改 `rpc_baseline.txt`、没有改任何字节锁文件。
-- **没有动 `Temp/asr-poc/**`**：LID 真权重以目录联接复用，原件零修改。
+### 7.10 Phase 4B 落地记录（前端：能力驱动控件 + 热词 + QC 第 8 类 + 全站 i18n）
 
+**1. 改动面（硬边界）**
+
+只动 `desktop/src/**`：12 个文件修改 + 3 个文件新增。后端 `video_workbench/**`、`scripts/**`、
+`tests/wb/rpc_baseline.txt` 与全部字节锁文件**零改动**（`git status --porcelain -- video_workbench scripts tests bili_scribe` 现读为空）。
+
+| 文件 | 性质 |
+|---|---|
+| `desktop/src/pages/asr-capabilities.ts` | 新增，纯逻辑（不 import React、不碰 DOM、不发 RPC） |
+| `desktop/src/pages/onboard-asr.ts` | 新增，纯逻辑 |
+| `desktop/src/pages/subtitle-logic.ts` | 改（+122）：`engine` / `hotwords` 进 `buildTranscribeStartParams`；QC 辅助函数 |
+| `desktop/src/pages/subtitle/TranscribeDialog.tsx` | 改：引擎选择 + 本次热词覆盖 |
+| `desktop/src/pages/settings/AsrSettingsSection.tsx` | 重写：引擎下拉 + 能力驱动禁用 + 热词编辑区 |
+| `desktop/src/components/AsrModelManager.tsx` | 重写：按引擎分组 + 伴生组件 + LID 提示 + 向导推荐 |
+| `desktop/src/pages/OnboardPage.tsx` | 改：把 `app.onboard` 顶层 `recommended_asr` 原样透传 |
+| `desktop/src/pages/SubtitlePage.tsx` | 改：QC 面板本地化 + 按 kind 筛选 + 行内黄标 |
+| `desktop/src/panels/SubtitleTablePanel.tsx` / `subtitle-menu.ts` | 改：行内黄标 |
+| `desktop/src/i18n/zh-CN.ts` / `en-US-pages.ts` | 改（各 +94） |
+| `desktop/src/styles/business-pages.css` / `onboard.css` | 改（+122 / +39），只用 `tokens.css` 语义变量 |
+| `desktop/src/tests/asr-phase4b.mjs` | 新增，自包含断言 runner |
+
+**2. 六条设计取舍（为什么不是别的写法）**
+
+1. **能力读不到就不禁用**。`parseAsrCapabilities` 在载荷里完全没有 `capabilities` 字段时返回 `null`，
+   调用方据此把「设备 / 精度」保持可点；单个布尔键缺失同样按「可用」处理，只有后端**显式**给 `false` 才禁用。
+   理由：宁可多给一个可能无效的控件，也不能因为读不到字段就把真正能用的下拉锁死。
+2. **`auto` 引擎的聚合方向是反的**。能力开关取**并集**（池里 Whisper 能用 GPU ⇒ 设备下拉在这一档必须可点），
+   热词上限取**最严**（任一 `hard_cut` 即按 `hard_cut` 拦）。两者方向不同，因为一个问「能不能用」，一个问「最坏会怎样」。
+3. **热词是两层上限，不是一层**。配置层 50 条 / 500 字是硬拦（后端会 `VALIDATION`）；引擎侧再按
+   `hotwords_limit_kind` 分三种后果：`hard_cut`（Qwen3 超限会**截断音频**）与配置层同样硬拦，
+   `slow_down`（Parakeet）与 `best_effort`（Whisper）只提示。字符数口径取 `len(", ".join(cleaned))`，
+   **不是各词长度之和** —— 否则界面上刚好 500、到后端变 548。
+4. **伴生组件不单独成行**。主行用 `total_approx_label` / `total_bytes_on_disk`（含伴生），伴生只作一行紧凑说明；
+   单独成行会把「一个模型」切成两块，用户会以为要下两次。
+5. **`recommended_asr.reason` / `note` 结构上不进计划对象**。`parseRecommendedAsr` 的返回类型里根本没有这两个键，
+   向导文案全部由 `onboardReasonKey(engine)` 派发到字典键。后端多返回多少中文都不会漏到英文界面。
+6. **向导列表必须按推荐顺序投影**。`projectOnboardRows` 严格按 `plan.primary → plan.alternatives` 排，
+   「推荐」标记与主按钮高亮都挂在 `plan.primary` 上。后端 `SPECS` 的顺序是 Whisper 在前、Parakeet 在中、
+   Qwen3 在后，用 `rows.filter((row) => wanted.includes(row.name))` 会保留那个顺序、把 `large-v3-turbo` 顶到
+   第一位 —— 界面于是把「推荐」贴在了一个后端根本没推荐的模型上，zh-CN / en-US 两边都错。
+7. **显式引擎下绝不能把模型留空**。后端 `transcribe_start` 取
+   `payload.get("model") or cfg.transcribe.model or DEFAULT_MODEL`，空模型会落回全局那份（默认
+   `large-v3-turbo`），而 `_resolve_engine` 对「模型不属于所选引擎」直接抛 `WBError("VALIDATION")` ——
+   后端**不会替前端挑模型**。所以弹窗只在全局模型确实属于该引擎时才提供「跟随全局」，否则必须落到
+   `pickDefaultModelForEngine`（优先已下载，一个都没下才退到列表第一个）；设置页切引擎时在**同一次**
+   `app.settings.put` 里一并改 `model`，并通过 `settingsVersion` prop 让模型管理区重读，避免上下两块高亮不同步。
+8. **`auto` 档不做引擎侧硬拦**。聚合出来的是「池里最严的那一份」（含根本没下载的 Qwen3 `hard_cut`），
+   而后端 `core/transcriber.py:_hotwords_for` 会按**实际落点引擎**安全裁剪、不会截断音频。拿最严值去锁死
+   一个只装了 Whisper / Parakeet 的英文用户是纯误伤 —— `auto` 下超限只给 `asr.hotwords.warn.auto` 提示；
+   只有用户显式选中 `qwen3-asr` 时才按 20 词 / 100 字硬拦。
+9. **引擎侧文案必须印该引擎自己的上限**。`HotwordsLimitState` 因此带 `engineMaxItems` / `engineMaxChars`
+   （引擎没声明条数上限时回落到配置层 50 / 500）。计数条与 `blocked.global` 用配置层那对，
+   `blocked.engine` 与 `warn.*` 用引擎那对 —— 否则会出现「超过该引擎上限（50 词 / 500 字），当前 21 词」
+   这种自相矛盾。
+10. **禁用原因只出现一次**。选中纯 CPU 引擎时，`device` 与 `compute_type` 两行原本各贴一遍完全相同的
+    说明；现在 `engineNote` 只在 `settings-asr__note` 出现一次，禁用行本身不再重复整句。
+11. **「设为当前模型」必须与「切引擎」互为镜像**。`resolveEngineForSelectedModel(currentEngine, modelEngine)`
+    是 `resolveSettingsModelForEngine` 的**反方向**：换模型时若配置里是显式引擎、而这个模型属于另一个引擎，
+    必须在**同一次** `app.settings.put` 里一并写 `engine`，否则配置落进同一个「显式引擎 + 异引擎模型」的坏态。
+    只补一边等于没补 —— 这是首轮返修漏掉的对称面，二轮补齐并由 F01–F03 钉住。
+12. **热词计数条印当前生效引擎的真实上限**。显式引擎一律用 `engineMaxItems` / `engineMaxChars`
+    （引擎侧那一对恒 ≤ 配置层那一对），只有 `auto` 回到 50 / 500；否则「建议不超过 20 词」正下方会印
+    `3 / 50 词`，自相矛盾。计数条与「保存热词」放进同一行左右分布，按钮保持内容宽度，不拉满整卡宽。
+13. **顶部算力胶囊必须与实际会跑的引擎自洽**。选了 Qwen3 / Parakeet 这类纯 CPU ONNX 引擎时
+    `control.deviceEnabled === false`，而硬件探测读到的是全局 device（可能是 cuda）——
+    在「纯 CPU ONNX、不使用 GPU」的说明上方印 `Compute cuda` 是自相矛盾，所以强制显示 `cpu`。
+14. **QC 的 `unaligned_words` 不渲染后端 `message`**。那条 message 是不带数字参数的固定中文句，
+    与前端 `label` + `hint` 讲的是同一件事：留着就是 zh-CN 两份正文、en-US 直接漏中文。
+    其余七类仍保留 message（它们带具体数字，字典里没有）。
+15. **筛选芯片用短标签**。`QcKindMeta` 因此多一个 `chipKey`：只有 `unaligned_words` 登记了更短的
+    `.chip` 词条（`QC_CHIP_KINDS`），其余回落 `labelKey` —— 纯逻辑层不查字典，所以登记名单必须与字典一一对应。
+    同时 `large-v3-turbo` 的 label 从「推荐」改成「通用」，不再与向导主推项的「推荐」徽标撞车；
+    已经是当前模型的行不再叠第二枚徽标（`默认 + 推荐` 同行打架）。
+16. **QC 只留一个名字**。二轮给 `unaligned_words` 配的短芯片词条（`chipKey`）与卡片标题撞成双命名，
+    三轮直接把 `label` 改成与芯片同一句（`估算词时间` / `Estimated words`）并**删掉 `chipKey` 整套机制**
+    —— 两个键存同一句话比一个长标题更糟。`QcKindMeta` 因此退回 `{labelKey, hintKey}`。
+17. **筛选片选中态用 `--accent`，不是 `--ember`**。`--ember` 只留给告警语义；选中一枚筛选片不是告警。
+    同时删掉 `unaligned_words` 标题的橙色覆盖：同级 `Warning` 卡片标题颜色必须一致。
+18. **向导推荐块用中性浅框 + 一行标题**。`--accent` 左竖条是「当前默认」模型卡的语义，推荐块紧挨在它上方，
+    同一条竖条会把两个语义撞在一起；改成 `border: 1px solid var(--line)` 并加 `onboard.asr.recommendHeading`。
+    理由与 `cpuSlow` 只讲**为什么这台机器命中这一档**（语言环境 + 硬件 / 运行时内存峰值），
+    严禁复读下方模型行 note 里的速度口径（`1:1 实时` / `极速`）。
+19. **「设为默认」只有一个标签**。已下载与未下载走的是同一个 `useModel`，原先却分裂成
+    `Use This` / `Set as Default`；统一后 `asr.manager.useThis` 词条两侧一并删除。
+20. **热词超限不截断音频**。原文案写成「超出会截断音频」是错的：后端 `_hotwords_for` 只是把超出上限的
+    热词丢弃，音频文件本身不动。文案改成「只有前 N 词 / M 字参与识别，多出的会被丢弃」。
+21. **原生复选框的默认蓝不在本仓色板里**，是全站唯一一处漏进来的硬色；`accent-color: var(--accent)`
+    让浏览器用自己的强调色画勾选态，颜色真源仍是 tokens.css。
+22. **算力徽标一律大写**（`CPU` / `CUDA`）：小写 `cpu` 看着像只读状态值，不像算力档位。
+23. **右缘成一条垂线**：`.asr-manager__lid` 水平内边距改成与 `.asr-manager__row` 相同的 `var(--gap-4)`，
+    动作簇补 `margin-left: auto; flex: 0 0 auto;`；热词卡 `padding-inline` 从 `.styles__card` 默认的
+    `--gap-4` 改成与 `.settings-asr__row` 相同的 `--gap-3`（差出的 4px 就是「保存热词」右缘比上方下拉靠左一截的来源）。
+
+**3. 热词三态（与后端 `hotwords: list[str] | str | None` 一一对应）**
+
+| 界面状态 | 发出去的参数 | 后端语义 |
+|---|---|---|
+| 文本域留空 | `null` | 沿用配置里那份 |
+| 文本域有内容 | `string[]` | 覆盖成这一份 |
+| 勾了「本次不用热词」 | `[]` | 显式清空（配置那份不会再补回来） |
+
+`null` 与 `[]` 在后端是两件事，`buildTranscribeStartParams` 只在调用方**真的给了数组**时才发数组。
+弹窗**绝不**写 `app.settings.put`：弹窗里的选择只作用于本次请求，改全局是设置页的事。
+
+**4. QC 第 8 类 `unaligned_words`**
+
+- kind 的名称与说明走字典（`subtitle.qc.kind.<kind>.label` / `.hint`，未知 kind 走 `.unknown`），
+  后端 `message`（中文原文、带具体数字）作为明细行保留 —— 既有 7 类的显示行为因此**只增不减**。
+- 级别语气由 `qcLevelTone` 统一：`error → danger`、`warn → warn`（那条黄标）、`info → muted`。
+- 行内黄标由 `hasUnalignedWordsFlag` 判定，与后端 `_has_unaligned_words` 同源（段级或词级 `qa_flags`）。
+- **已知残留限制**：en-US 下 `message` 仍是中文。那是后端产出的字符串，前端在不改后端的前提下无法参数化，
+  因此英文界面会出现「英文标题 + 中文明细」的混排。这一条**没有**被解决，如实登记。
+
+**5. 实测（命令原文 + 结果）**
+
+```bash
+# 仓库根
+py -3 scripts/check_colors.py --root desktop/src --list
+#   → [check_colors] OK：<repo>/desktop/src 没有硬编码颜色（tokens.css 除外）；EXIT=0
+
+# desktop/
+npm run typecheck          # tsc -p tsconfig.json --noEmit；EXIT=0
+npm run build              # vite build ✓ built；EXIT=0（build:electron 的 tsc 亦通过）
+node scripts/verify-pure-logic.mjs   # passed=58 failed=0 / VERDICT PASS；EXIT=0（证明既有纯逻辑无回归）
+node src/tests/asr-phase4b.mjs       # passed=91 failed=0 total=91 / VERDICT PASS；EXIT=0
+```
+
+**6. 新增判据 `desktop/src/tests/asr-phase4b.mjs` 覆盖什么**
+
+- **A 组（49 条）**：`asr-capabilities` / `onboard-asr` / `subtitle-logic` 的纯函数行为，含
+  `parseAsrCapabilities` 的 null 语义、`aggregateCapabilities` 的并集 / 最严方向、
+  `splitHotwords` 与后端同源且**不截断**、两层热词上限的边界（50 条 / 500 字 / 501 字 / `hard_cut`）、
+  `buildTranscribeStartParams` 的三态与向后兼容、QC 八个 kind 的元数据 / 筛选 / 段 id 提取。
+- **B 组（4 条）**：zh-CN ↔ en-US 键集合 100% 对称；Phase 4B 的 70+ 个键两侧都在且非空；
+  en-US 侧这些键不含汉字；语义键（`onboardReasonKey` / `asrEngineLabelKey` / `qcKindMeta`）
+  产出的键真的存在于字典里 —— 这一条拦的是「纯逻辑吐出一个字典里没有的键」。
+- **C 组（5 条）**：AST 裸中文闸。用 `ts.createSourceFile` 只扫字符串字面量 / 模板片段 / JsxText，
+  **注释天然不在扫描域**（AGENTS.md 要求的口径）。冻结白名单只有 `Showcase.tsx` 与
+  `components/M2AcceptancePanel.tsx`（既有 `#/showcase` 陈列页的历史存量，不在 Phase 4B 范围）。
+  自证三条：① 合成样本必须被命中；② 两个冻结文件必须被数出 > 0（恒返回 0 的扫描器看起来像全绿）；
+  ③ 本次改过的 12 个文件必须真的在扫描域里（目录遍历漏子树会让整组变成恒真）。
+- **D 组（3 条）**：`TranscribeDialog.tsx` 的字符串字面量里不得出现 `app.settings.put`；
+  既有 8 个 testid 与新增 3 个 testid 都在；参数必须走 `buildTranscribeStartParams` 而不是手搓载荷。
+- **E 组（15 条，AGY 审码返修判据）**：
+  - `pickDefaultModelForEngine` 优先已下载；`resolveDialogModelForEngine` 穷举 3×4×3 组合断言「结果永远属于
+    所选引擎、且留空只发生在全局模型属于该引擎时」；`resolveSettingsModelForEngine` 切 `auto` 返回 `null`。
+  - `projectOnboardRows` 在 zh-CN / en-US 两份真实推荐下首项必为 `plan.primary`；**E08 是牙齿**：
+    同一批数据用旧的 `rows.filter(includes)` 写出来首项是 `large-v3-turbo`，证明这条判据拦的正是那个缺陷。
+  - `evaluateHotwords` 的 `engineMaxItems` / `engineMaxChars`（Qwen3 20/100、Whisper 回落 50/200、
+    读不到 caps 回落 50/500）；21 词在显式 qwen3 下被拦且提示数字是 20 而不是 50；
+    `isAuto: true` 时不锁死、只给 `warn.auto`；`auto` 仍按 50/500 硬拦；`warnKind` 四种取值各归其位。
+  - LID 体积文案不含 `40 MB`（后端 `model_catalog.py` 的 `lid-whisper-tiny` 是 103.6 MB）。
+- **F 组（14 条，二轮 + 三轮返修判据）**：
+  - `resolveEngineForSelectedModel`：`auto` / 空 / 已匹配 / 模型行无引擎 四种情况返回 `null`（含大小写空白归一）；
+    显式引擎 + 异引擎模型必须返回那个引擎名。F03 是牙齿 —— 把它和 `resolveSettingsModelForEngine` 放在一起断，
+    证明两个方向缺任何一边都会留下必报 VALIDATION 的组合。
+  - **F04/F05（两轮写法相反，留意）**：二轮断言 `qcKindMeta` 吐 `chipKey` 且短芯片比 label 短；
+    三轮因为「QC 只留一个名字」把 `chipKey` 整套删掉，这两条改成断言**不许再吐 `chipKey`、
+    不许留第二份 `.chip` 词条、且标题短到一行放得下**（zh ≤ 8 字 / en ≤ 20 字符）。
+  - `asr.model.large-v3-turbo.label` 不含「推荐」/ `Recommended` 且有替代说法；
+    英文覆盖警告不含 `of them already have`；`companion.shared` 两侧都在且与 `ready` 是两句话。
+  - F09 `cpuSlow` 必须同时出现「3.3 GB」与「运行时 / runtime」，且**不许**再出现 `1:1`（那是模型行 note 的口径）。
+  - F10 向导理由不许复读模型行 note（`1:1` / `极速` / `very fast`），且必须提到界面语言或显卡。
+  - F11 `asr.manager.useThis` 词条两侧都不许再存在（CTA 单一命名）。
+  - F12 `onboard.asr.recommendHeading` 两侧都在。
+  - F13 热词超限文案不许再出现「截断音频 / truncate the audio」，必须说清多出的热词被丢弃。
+  - F14 引擎说明长度封顶（zh ≤ 32 字 / en ≤ 90 字符），压成一行。
+
+**7. Phase 4B 明确没做的事**
+
+- **没有改任何后端**：能力字段、路由、`qc()`、`recommended_asr` 都是 Phase 3 / 4A 已有的，前端只读。
+- **没有把 en-US 下的 `message` 参数化**（见第 4 节那条残留限制）。
+- **没有新增任何网络请求**：全部走既有 Named Pipe RPC，渲染进程 `connect-src 'none'` 未放宽。
+- **没有 `git commit`**：交付后由独立审码 + 宿主机 smoke + 空白只读看图盲审。
+- **AGY 首轮审码的 3 个 P1 + 2 个 P2 已全部返修**（向导推荐排序倒置、显式引擎留空模型必报 VALIDATION、
+  引擎侧热词文案错印 50/500 且 auto 误锁非 Qwen3 用户、LID 体积 40 MB → 约 100 MB、纯 CPU 引擎两行重复说明），
+  判据见上面的 E 组。
+- **二轮（`useModel` 对称漏洞 + 实机截图看图盲审 7.3/10 的 4 组视觉 P1）已返修**：判据见 F 组。
+- **三轮（真窗截图标注复核的 2 处渲染回归 + 第二轮盲审 8.3/10 的 7 处抛光）已返修**：判据见 F 组的 F04/F05/F09–F14。
+  盲审只给到 7.3 分、未达 ≥ 9.0 收工线；**界面观感仍需宿主机重抓实机截图复审**，本轮全部改动只被
+  纯函数断言 + tsc + 构建覆盖。
+- **`npm run smoke` 在本次交付环境里没有跑通**：`build`（含 `build:electron` 的 tsc 与 vite build）全绿，
+  但 Electron 启动阶段进程以 `SMOKE_EXIT=-2147483645`（`0x80000003`）退出 —— 该环境没有可用的桌面会话。
+  这一条**按「没验证到」登记**，不是「已通过」。
 ---
 
 ## D8｜全阶段终验门禁（Definition of Done）

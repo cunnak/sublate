@@ -29,6 +29,7 @@ import { useMenuFeedback } from "./use-menu-feedback";
 import { recordSubtitleSnapshotCommand } from "../history/store";
 import { publishSubtitleDraft } from "../recovery/draft-registry";
 import { asRecord, pickString } from "../pages/business-shared";
+import { hasUnalignedWordsFlag } from "../pages/subtitle-logic";
 
 /** 后端字幕段的一个可渲染形状（subtitle.get 的 segments）。 */
 interface RawSegment {
@@ -86,6 +87,7 @@ export function normalizeSegments(raw: unknown): SubtitleMenuRow[] {
     end: segmentEnd(item),
     text: typeof item.text === "string" ? item.text : "",
     keyMarked: Boolean(item.key),
+    unaligned: hasUnalignedWordsFlag(item),
   }));
 }
 
@@ -393,6 +395,17 @@ export function SubtitleTablePanel(): ReactNode {
                     {row.keyMarked ? (
                       <span className="wb-subtitle__key" aria-hidden="true">
                         <Icon icon={Check} size={11} />
+                      </span>
+                    ) : null}
+                    {/* 词级时间戳为估算值：行内黄标，只读、克制，不占一整条状态药丸。 */}
+                    {row.unaligned ? (
+                      <span
+                        className="wb-subtitle__qa"
+                        title={t("subtitle.qc.rowFlag")}
+                        aria-label={t("subtitle.qc.rowFlag")}
+                        data-testid={"subtitle-row-qa-" + row.id}
+                      >
+                        <Icon icon={AlertTriangle} size={11} />
                       </span>
                     ) : null}
                   </div>

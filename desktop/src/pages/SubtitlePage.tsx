@@ -10,6 +10,7 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
+  AlertTriangle,
   ChevronDown,
   ChevronRight,
   Ellipsis,
@@ -55,7 +56,14 @@ import {
   type Obj,
 } from "./business-shared";
 import {
+  collectQcKinds,
+  filterQcIssues,
+  hasUnalignedWordsFlag,
+  isUnalignedWordsIssue,
   parseSubtitleQc,
+  qcKindMeta,
+  qcLevelTone,
+  qcSegmentIdsForKind,
   resolveMergePair,
   resolveSplitAtMs,
   serializeSegment,
@@ -172,6 +180,8 @@ export function SubtitlePage(): ReactNode {
   const [busy, setBusy] = useState<boolean>(false);
   const [dirty, setDirty] = useState<boolean>(false);
   const [qcExpanded, setQcExpanded] = useState<boolean>(false);
+  /** 按 QC kind 筛选面板与行表；空串 = 全部。 */
+  const [qcFilter, setQcFilter] = useState<string>("");
   const [transcribeOpen, setTranscribeOpen] = useState<boolean>(false);
   /* Batch C · C3：单层主操作条 + 可收起 Inspector 的三块 UI 开关。 */
   const [findOpen, setFindOpen] = useState<boolean>(false);
@@ -252,6 +262,7 @@ export function SubtitlePage(): ReactNode {
     setError("");
     setSelected(new Set());
     setFindOpen(false);
+    setQcFilter("");
   }, [projectId]);
 
   const state = useAsyncData(async () => {
@@ -361,15 +372,24 @@ export function SubtitlePage(): ReactNode {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [projectId]);
 
+  const issues = useMemo(() => parseSubtitleQc(state.data?.qc), [state.data]);
+  const qcKinds = useMemo(() => collectQcKinds(issues), [issues]);
+  const filteredIssues = useMemo(() => filterQcIssues(issues, qcFilter), [issues, qcFilter]);
+  /** 选中某个 QC kind 时行表只留命中的段；「全部」时返回 null（不过滤）。 */
+  const qcFilterIds = useMemo(() => {
+    if (!qcFilter) return null;
+    return new Set(qcSegmentIdsForKind(issues, qcFilter));
+  }, [issues, qcFilter]);
+
   const visible = useMemo(() => {
     const needle = filter.trim().toLowerCase();
     return segments
       .map((segment, fullIndex) => ({ segment, fullIndex }))
-      .filter((item) => !needle || item.segment.text.toLowerCase().includes(needle));
-  }, [segments, filter]);
+      .filter((item) => !needle || item.segment.text.toLowerCase().includes(needle))
+      .filter((item) => !qcFilterIds || qcFilterIds.has(item.segment.id));
+  }, [segments, filter, qcFilterIds]);
 
   const stats = asRecord(state.data?.stats);
-  const issues = useMemo(() => parseSubtitleQc(state.data?.qc), [state.data]);
   const sourcePath = pickString(asRecord(state.data), ["source_path"]);
   const durationMs =
     pickNumber(asRecord(state.data), ["duration_ms"]) ??
@@ -1374,7 +1394,20 @@ export function SubtitlePage(): ReactNode {
                   }}
                 >
                   <td className="wb-table__check"><input type="checkbox" aria-label={segment.id} checked={selected.has(segment.id)} onChange={(event) => setSelected((current) => { const next = new Set(current); if (event.target.checked) next.add(segment.id); else next.delete(segment.id); return next; })} /></td>
-                  <td className="wb-mono">{item.fullIndex + 1}</td>
+                  <td className="wb-mono">
+                    {item.fullIndex + 1}
+                    {/* 段级 / 词级 qa_flags 含 unaligned_words：行内黄标，只读、不假装可点。 */}
+                    {hasUnalignedWordsFlag(segment.raw) ? (
+                      <span
+                        className="wb-subtitle-row__qa"
+                        title={t("subtitle.qc.rowFlag")}
+                        aria-label={t("subtitle.qc.rowFlag")}
+                        data-testid={"subtitle-row-qa-" + segment.id}
+                      >
+                        <Icon icon={AlertTriangle} size={11} />
+                      </span>
+                    ) : null}
+                  </td>
                   <td className="wb-mono wb-nowrap">
                     <button
                       type="button"
@@ -1481,33 +1514,92 @@ export function SubtitlePage(): ReactNode {
                       {issues.length === 0 ? <span className="wb-page__meta">{t("subtitle.qc.clean")}</span> : null}
                     </button>
                     {qcExpanded && issues.length > 0 ? (
-                      <ul className="wb-subtitle-qc__list">
-                        {issues.map((issue, index) => (
-                          <li
-                            key={issue.kind + ":" + issue.segmentIds.join(",") + ":" + index}
-                            className="wb-subtitle-qc__item"
-                            data-level={issue.level}
+                      <>
+                        {/*
+                          按 kind 筛选：点一下既收窄这张清单，也把行表收窄到命中的段。
+                          计数是「这个 kind 现在有几条」，不是全量条数。
+                        */}
+                        <div
+                          className="wb-subtitle-qc__filters"
+                          role="group"
+                          aria-label={t("subtitle.qc.filter")}
+                          data-testid="subtitle-qc-filters"
+                        >
+                          <button
+                            type="button"
+                            className="wb-subtitle-qc__chip"
+                            data-active={qcFilter === "" ? "true" : undefined}
+                            onClick={() => setQcFilter("")}
+                            data-testid="subtitle-qc-filter-all"
                           >
-                            <span className="wb-status-pill" data-tone={issue.level === "error" ? "danger" : issue.level === "warn" ? "warn" : "muted"}>
-                              {t(QC_LEVEL_KEYS[issue.level])}
-                            </span>
-                            <span className="wb-subtitle-qc__msg">{issue.message}</span>
-                            {issue.segmentIds.length ? (
+                            <span>{t("subtitle.qc.filter.all")}</span>
+                            <span className="wb-subtitle-qc__chip-count tnum">{issues.length}</span>
+                          </button>
+                          {qcKinds.map((kind) => {
+                            const meta = qcKindMeta(kind);
+                            const count = issues.filter((issue) => issue.kind === kind).length;
+                            return (
                               <button
+                                key={kind}
                                 type="button"
-                                className="wb-button wb-button--ghost wb-subtitle-qc__jump"
-                                onClick={() => {
-                                  const hit = segments.find((row) => row.id === issue.segmentIds[0]);
-                                  if (hit) seekToSegment(hit);
-                                }}
-                                data-testid={"subtitle-qc-jump-" + issue.kind}
+                                className="wb-subtitle-qc__chip"
+                                data-active={qcFilter === kind ? "true" : undefined}
+                                onClick={() => setQcFilter((current) => (current === kind ? "" : kind))}
+                                data-testid={"subtitle-qc-filter-" + kind}
                               >
-                                {t("subtitle.qc.jump")}
+                                <span>{t(meta.labelKey as I18nKey)}</span>
+                                <span className="wb-subtitle-qc__chip-count tnum">{count}</span>
                               </button>
-                            ) : null}
-                          </li>
-                        ))}
-                      </ul>
+                            );
+                          })}
+                        </div>
+                        <ul className="wb-subtitle-qc__list">
+                          {filteredIssues.map((issue, index) => {
+                            const meta = qcKindMeta(issue.kind);
+                            const tone = qcLevelTone(issue.level);
+                            return (
+                              <li
+                                key={issue.kind + ":" + issue.segmentIds.join(",") + ":" + index}
+                                className="wb-subtitle-qc__item"
+                                data-level={issue.level}
+                                data-kind={issue.kind}
+                                data-tone={tone}
+                                data-unaligned={isUnalignedWordsIssue(issue) ? "true" : undefined}
+                              >
+                                {/* 头行：级别 + kind 名在左，定位按钮靠右；说明与明细落在这行下面。 */}
+                                <span className="wb-subtitle-qc__head">
+                                  <span className="wb-status-pill" data-tone={tone}>
+                                    {t(QC_LEVEL_KEYS[issue.level])}
+                                  </span>
+                                  <span className="wb-subtitle-qc__kind">{t(meta.labelKey as I18nKey)}</span>
+                                  {issue.segmentIds.length ? (
+                                    <button
+                                      type="button"
+                                      className="wb-button wb-button--ghost wb-subtitle-qc__jump"
+                                      onClick={() => {
+                                        const hit = segments.find((row) => row.id === issue.segmentIds[0]);
+                                        if (hit) seekToSegment(hit);
+                                      }}
+                                      data-testid={"subtitle-qc-jump-" + issue.kind}
+                                    >
+                                      {t("subtitle.qc.jump")}
+                                    </button>
+                                  ) : null}
+                                </span>
+                                <span className="wb-subtitle-qc__hint">{t(meta.hintKey as I18nKey)}</span>
+                                {/*
+                                  unaligned_words 的后端 message 是不带数字参数的固定中文句，
+                                  与上面的 label + hint 讲的是同一件事：留着就是 zh-CN 两份正文、
+                                  en-US 直接漏中文。所以这一条不渲染原始 message。
+                                */}
+                                {issue.message && !isUnalignedWordsIssue(issue) ? (
+                                  <span className="wb-subtitle-qc__msg">{issue.message}</span>
+                                ) : null}
+                              </li>
+                            );
+                          })}
+                        </ul>
+                      </>
                     ) : null}
                   </div>
                 </div>
