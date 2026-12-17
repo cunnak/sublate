@@ -185,5 +185,8 @@
 | **Whisper `large-v3-turbo-q8_0`** | `q8_0`（874 MiB）+ `-dtw` + Silero VAD | 同上 3 素材 | 4.62s / 5.23s / 2.43s | 比 `q5_0` 大 300 MiB、慢 15–20%，且 `zh_en` 自动语种翻车成英文 → 选 `q5_0` |
 | **原生 LID + 置信度门控** | `ggml-base.bin` `-dl --lid-full-recording` | `en_10m` / `zh_bgm` / `ja.wav` | 0.86s / 1.77s / 0.89s | 裸结果 `zh_bgm` 误判 `la(0.296)`；滤掉 `p < 0.75` 后 4/4 全中 `zh(0.96–0.997)` |
 | **中文路径兼容** | 全中文目录与文件名（`-f`/`-m`/`-of`） | 15s `zh_sp_15` | 1.02s | `rc=0`，JSON 正常写出，无需 ASCII 短路径退让 |
+| **10 MB CPU 版 · Parakeet-v3** | `crispasr-windows-x86_64-cpu.zip`（9.55 MiB）+ `q4_k`（4 线程） | 60s `en_10m` | **7.39s（RTF 0.1232）** | 纯 CPU 8.1x 实时，零 GPU 依赖 |
+| **10 MB CPU 版 · Qwen3-1.7B + Aligner** | 同上 + `q4_k` + `q8_0` + Silero VAD（4 线程） | 300s `zh_bgm` / 30s `zh_en` | **22.17s（RTF 0.0739）/ 15.77s（RTF 0.5257）** | 纯 CPU 仍快于实时约 1.9x（比旧 ONNX CPU 快近 2 倍），远低于 RTF 1.5 止损线，无显卡机无需降档 |
+| **10 MB CPU 版 · Whisper `turbo-q5_0`** | 同上 + `q5_0` + `-dtw` + Silero VAD（4 线程） | 60s `zh_en` | **89.31s（RTF 1.4885）** | 纯 CPU 较慢（符合 809M Whisper 预期）；有 Vulkan 显卡时仅 3.77s（23.7x 提速） |
 
-> **待 Phase 1 补录的唯一空白**：10 MB `crispasr-windows-x86_64-cpu.zip` 纯 CPU 模式下 4 个模型的真实 RTF（用于更新首启无显卡慢速提示数值，不凭空编造）。
+> **Batch 1 补录结论**：10 MB 纯 CPU 底座在无独显笔记本（Ryzen 7 8845H，4 线程）上 `Qwen3-ASR 1.7B + ForcedAligner` 密集双语实测 RTF **0.5257**（快于实时），远优于止损线（RTF ≤ 1.5），首启中文推荐维持 `Qwen3-ASR 1.7B` 并标注真实 CPU 耗时参考即可。
