@@ -652,6 +652,34 @@ node src/tests/asr-phase4b.mjs       # passed=91 failed=0 total=91 / VERDICT PAS
 - **`npm run smoke` 在本次交付环境里没有跑通**：`build`（含 `build:electron` 的 tsc 与 vite build）全绿，
   但 Electron 启动阶段进程以 `SMOKE_EXIT=-2147483645`（`0x80000003`）退出 —— 该环境没有可用的桌面会话。
   这一条**按「没验证到」登记**，不是「已通过」。
+
+- **AGY 宿主机最终验收补记（Phase 4B 已提交 `19fb6c9`）**：
+  - 宿主机 `WB_PYTHON_EXE=<venv>/python.exe npm run smoke` 跑通真实 Electron + Python Sidecar Named Pipe（`smoke finished exit=0`）；
+  - 宿主机 1280×860 实机截图 + 4 轮空白只读独立视觉盲审（7.3 → 8.3 → 8.8 → 清零最后 2 处隐藏文案回归：向导纯 CPU 引擎误称无显卡、`asr.hotwords.note.qwen3-asr` / `blocked.engine` 残留「截断音频」与 Qwen 行伴生说明双写），`asr-phase4b.mjs` **91/91** + `verify-pure-logic.mjs` **58/58** + `check_colors.py` **0 硬编码** + `test_privacy_scanner.py` **18/18** 全绿后已按精确 pathspec 提交。
+
+### 7.11 Phase 4C 全量打包、验收脚本与冻结态双路多引擎实测
+
+Phase 4C 在 `feat/asr-multi-engine`（`HEAD = 19fb6c9`）上完成 PyInstaller Sidecar、LGPL FFmpeg、Electron NSIS/便携 ZIP 全量出包与真权重冻结态双路自动路由闭环实测：
+
+1. **全量出包（`scripts/build_desktop_release.py`）**：
+   - `EXIT=0`（总耗时 `218.2s`：PyInstaller `81.7s` + `npm run package:release` `107.4s`）；
+   - LGPL FFmpeg 三读数探针通过，`bin/` 仅 `ffmpeg.exe` + `ffprobe.exe`（`276.6 MB`）；
+   - Sidecar 门禁全绿：`check_sidecar_sherpa`（`_sherpa_onnx.cp314-win_amd64.pyd` + `onnxruntime.dll`）、`check_sidecar_tokenizers`（`tokenizers.pyd`）、6 份提示词与中英双语 demo 素材逐字节一致、`--check ok=true`（`version=1.1.0`，`rpc=156`）、`av`/`av.libs`/`webview`/`pythonnet` 全部剔除；
+   - 全发行面零 GPL 扫描 **0 命中**（`3900` 文件 / 3 个落点）；
+   - 体积分项：`win-unpacked = 990.0 MB`、`app.asar = 17.4 MB`、`resources/sidecar = 371.2 MB`、`resources/ffmpeg = 276.6 MB`、`locales = 1.2 MB`（仅 `en-US.pak` + `zh-CN.pak`）；安装包 `Sublate-Setup-1.1.0-win-x64.exe`（`312.64 MiB` / `327.8 MB`）与便携版 `Sublate-1.1.0-win-x64-portable.zip`（`395.92 MiB` / `415.2 MB`）及 `SHA256SUMS.txt` 齐备。
+2. **双轨打包验收（`scripts/accept_desktop_package.py --no-build`）**：
+   - `VERDICT PASS (EXIT=0)`（耗时 `28s`）：覆盖打包配置冻结面、`app.asar` 零 `node_modules` / 零 `dev-junk`、随包 `sidecar` 逐文件一致（1935/1935）、`Sublate.exe --package-probe` 真窗 + Named Pipe RPC + `wb-media://` 206/403 + `app.demo.import` 幂等闭环 + `packaged-sidecar` + `ffmpeg_source=bundled`、MCP 腿 1/腿 2（12 工具、0 `publish.*`）、运行期 0 新增 TCP 监听、退出 0 孤儿进程、6 份真实用户配置 SHA256 零变动与 `~/.bili-scribe` 零新增文件。
+3. **冻结态 `VideoWorkbenchSidecar.exe` 真权重双路自动路由闭环（Named Pipe JSON-RPC）**：
+   - 隔离配置挂接本机真权重（`qwen3-asr-0.6b` + `qwen3-forced-aligner-0.6b` + `parakeet-tdt-0.6b-v3` + `lid-whisper-tiny` + `silero-vad`），直接拉起冻结态 `VideoWorkbenchSidecar.exe --sidecar-pipe`：
+     - `app.onboard`：`ffmpeg_source="bundled"`、`demo_available=True`、`recommended_asr` 完整返回；`transcribe.models`：`lid_downloaded=True`、四引擎表齐备；
+     - **中文 `demo_intro.mp4`（17.9 s）`engine="auto"`**：冻结态 Whisper-tiny LID 3 票命中 `zh`（`1.79s`）→ 自动路由 `qwen3-asr / qwen3-asr-0.6b` → 阶段 1 Qwen3-ASR 识别并释放内存 → 阶段 2 伴生 ForcedAligner（冻结态 Rust `tokenizers.pyd` + `_sherpa_onnx.cp314-win_amd64.pyd` + `onnxruntime.dll`）对齐并释放 → 产出 **2 段 / 56 词 / 0 未对齐 / 0 QC error**（端到端 `27.9s`）；
+     - **英文 `demo_intro_en.mp4`（15.4 s）`engine="auto"`**：冻结态 Whisper-tiny LID 3 票命中 `en`（`1.20s`）→ 自动路由 `parakeet / parakeet-tdt-0.6b-v3` → 产出 **3 段 / 31 词 / 0 QC error**（端到端 `6.25s`）；
+     - `app.shutdown` 干净退出（`sidecar_rc=0`）。
+4. **D8 全仓工程回归读数**：
+   - 不可变资产（`bili_scribe/**`、6 份提示词 txt、`core/summary/{roles,summarizer}.py`、`infra/notecache.py`、`tests/wb/rpc_baseline.txt`）自 `merge-base(main, HEAD)` 起 `LOCKED_DIFF_COUNT=0`；
+   - 单进程全量 `pytest tests/wb -q`：**`3361 passed, 119 skipped, 4 failed`**（`238.35s`，仅 4 条既有缺 Playwright 的 `test_summary_error_display.py` 变异测试失败，0 新增失败）；
+   - `THIRD_PARTY_NOTICES.md` 已完整登记 `sherpa-onnx`、`onnxruntime`、`tokenizers`、Parakeet / Qwen3-ASR / ForcedAligner / Whisper-tiny LID / Silero VAD 与双语 demo 素材。
+
 ---
 
 ## D8｜全阶段终验门禁（Definition of Done）
