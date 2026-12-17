@@ -441,9 +441,11 @@ class DownloadConfig:
 
 @dataclass
 class TranscribeConfig:
-    engine: str = "faster-whisper"
+    engine: str = "whisper"
     model: str = "large-v3-turbo"
     device: str = "auto"
+    #: **已失效但保留**：CrispASR 的量化在 GGUF 文件里，没有运行时精度这一档。
+    #: 老配置文件里有这个键，删掉会让 ``_fill`` 把它当未知键记进 ``foreign_keys``。
     compute_type: str = "auto"
     language: str = "auto"
     vad: bool = True
@@ -476,7 +478,23 @@ MODEL_MIRRORS = ("mirror", "official")
 # 语音引擎。auto = 按语种与本地已下载的模型自动路由（决策档 D4）。
 # 定义在配置层，与 infra/models 的 ENGINE_* 常量同名同值，但**不互相 import**：
 # models 要读 spec、config 要校验 spec 名，双向依赖只会换来一个循环导入。
-ASR_ENGINES = ("auto", "faster-whisper", "parakeet", "qwen3-asr")
+#
+# Batch 3：``faster-whisper`` 换成 ``whisper``。**老配置不炸**——``_enum`` 之前先过
+# ``_normalize_transcribe``，把旧值折成规范名再校验（见那里的说明）。
+ASR_ENGINES = ("auto", "whisper", "parakeet", "qwen3-asr")
+
+#: ``transcribe.device`` 的规范取值。
+#:
+#: ``cuda`` 已退役：显卡走底座自带的 Vulkan，引擎只需要知道「可以试加速」还是
+#: 「只准用 CPU」。老配置里的 ``cuda`` 在读入时折成 ``auto``。
+TRANSCRIBE_DEVICES = ("auto", "cpu")
+
+#: ``transcribe.compute_type`` 的**历史**取值。
+#:
+#: 这个字段随 CTranslate2 一起失去作用——CrispASR 的量化在模型文件里（GGUF），
+#: 没有「推理时算成什么精度」这一档。但字段**保留**：老配置文件里有它，删掉会让
+#: 用户的既有文件在 ``_fill`` 里变成「未知键」。保留 + 不校验 = 静默兼容。
+TRANSCRIBE_COMPUTE_TYPES = ("auto", "float16", "int8_float16", "int8", "float32")
 
 # 热词上限。50 条 / 500 字符是**配置层**的上限（防止用户把一整篇文章贴进去），
 # 单引擎真正能吃多少由 infra/models 的 capabilities.hotwords_max_items 决定，
@@ -1093,6 +1111,13 @@ class WorkbenchConfig:
                 cfg.collect.prefer_subtitle_lang = list(DEFAULT_SUBTITLE_LANGS_EN)
         # 服务商先归一，再谈环境变量：反过来会被 sync_providers 吃回文件里的密钥。
         cfg.sync_providers()
+        # **读旧配置当场归一。** ``load()`` 不调 ``validate()``（那是 save 与 RPC 入参
+        # 的门），所以老用户升级后第一次启动，内存里留的是 ``engine="faster-whisper"``
+        # / ``device="cuda"`` / ``model="large-v3"`` 三个已退役的值。它们会一路流到
+        # ``transcribe_start``、设置页回显与下一次 ``save()``；下游每个消费点都得自己
+        # 再折一次——那正是「一张表抄三遍，早晚有一份不一样」的开端。
+        # 归一函数是幂等的：对已是规范名的配置再跑一遍不改任何值。
+        _check_transcribe_compat(cfg.transcribe)
         # 一次性内存迁移：把既有自定义处理模式里的 merge.run 迁成 auto。
         if not cfg.app.task_modes_merge_auto_migrated:
             for mode in cfg.app.task_modes or []:
@@ -1530,6 +1555,51 @@ def _int_range(actual: Any, low: int, high: int | None, label: str) -> None:
     _range(actual, low, high, label)
 
 
+#: 老 ``transcribe.engine`` 值 → 规范名。**读旧值不报错**是 D4.2 明写的兼容要求。
+_TRANSCRIBE_ENGINE_ALIASES = {
+    "faster-whisper": "whisper",
+    "faster_whisper": "whisper",
+    "fasterwhisper": "whisper",
+    "ctranslate2": "whisper",
+    "parakeet-tdt": "parakeet",
+    "qwen3": "qwen3-asr",
+}
+
+#: 老 ``transcribe.device`` 值 → 规范名。``cuda`` 折成 ``auto``：
+#: 旧语义「有 N 卡就用」与新语义「能加速就加速」是同一件事。
+_TRANSCRIBE_DEVICE_ALIASES = {
+    "cuda": "auto",
+    "gpu": "auto",
+    "": "auto",
+}
+
+
+def _check_transcribe_compat(section: Any) -> None:
+    """把老配置里的 ``engine`` / ``device`` **原地折成规范名**。
+
+    为什么在 validate 里改值、而不是只在校验时宽容：这三个字段会被写回配置文件、
+    也会被 ``transcribe_start`` 读走。只「校验时放过」等于让旧值一路流到下游，
+    于是每个消费点都得再折一次——那正是「一张表抄三遍，早晚有一份不一样」的开端。
+
+    折完再走 ``_enum``，所以未知值仍然报错：兼容的是**已知的老值**，不是任意拼写。
+    """
+    engine = str(getattr(section, "engine", "") or "").strip().lower()
+    section.engine = _TRANSCRIBE_ENGINE_ALIASES.get(engine, engine)
+    device = str(getattr(section, "device", "") or "").strip().lower()
+    section.device = _TRANSCRIBE_DEVICE_ALIASES.get(device, device)
+    # 老别名模型名（``tiny`` / ``turbo`` / ``large-v3``）折成规范名。
+    # 折不了就原样留着，让 ``_check_engine_model`` 的未知模型分支按原样跳过——
+    # 未知模型名归下载/使用路径报，这里不抢它的错。
+    model = str(getattr(section, "model", "") or "").strip()
+    if model:
+        try:
+            from video_workbench.infra import models as models_mod
+
+            section.model = models_mod.spec(model).name
+        except WBError:
+            pass
+
+
 def _check_engine_model(engine: Any, model: Any) -> None:
     """引擎与模型必须自洽。``auto`` 与空串跳过（那时由模型自己决定引擎）。
 
@@ -1709,15 +1779,13 @@ def validate(cfg: WorkbenchConfig) -> None:
     _enum(cfg.subtitle.translate.target, TRANSLATE_TARGETS, "subtitle.translate.target")
     _enum(cfg.subtitle.translate.layout, BILINGUAL_MODES, "subtitle.translate.layout")
 
+    _check_transcribe_compat(cfg.transcribe)
     _enum(cfg.transcribe.engine, ASR_ENGINES, "transcribe.engine")
     _check_engine_model(cfg.transcribe.engine, cfg.transcribe.model)
     _check_hotwords(cfg.transcribe.hotwords)
-    _enum(cfg.transcribe.device, ("auto", "cuda", "cpu"), "transcribe.device")
-    _enum(
-        cfg.transcribe.compute_type,
-        ("auto", "float16", "int8_float16", "int8", "float32"),
-        "transcribe.compute_type",
-    )
+    _enum(cfg.transcribe.device, TRANSCRIBE_DEVICES, "transcribe.device")
+    # ``compute_type`` **不校验**：它已失效，而老配置里的值域不受新代码约束。
+    # 校验它只会让一个完全不影响的字段拦住用户保存设置。
     _enum(cfg.transcribe.model_mirror, MODEL_MIRRORS, "transcribe.model_mirror")
 
     _range(cfg.clip.highlight_min_seconds, 1, None, "clip.highlight_min_seconds")

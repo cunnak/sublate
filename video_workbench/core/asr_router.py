@@ -36,9 +36,9 @@ from typing import Any, Callable
 from ..infra import model_catalog as catalog_mod
 from ..infra import models as models_mod
 from ..infra.model_catalog import (
-    ENGINE_FASTER_WHISPER,
     ENGINE_PARAKEET,
     ENGINE_QWEN3,
+    ENGINE_WHISPER,
 )
 
 #: 「没指定引擎」的写法。与 core/transcriber.ENGINE_AUTO 同值。
@@ -55,9 +55,9 @@ ZH_LIKE = ("zh", "yue")
 #: 顺序不是随手排的：Whisper 永远是第二位，因为它是唯一全语种可用的兜底腿；
 #: 两个专项引擎互为第三位，因为它们各自只覆盖一半语种。
 FALLBACKS: dict[str, tuple[str, ...]] = {
-    ENGINE_QWEN3: (ENGINE_QWEN3, ENGINE_FASTER_WHISPER, ENGINE_PARAKEET),
-    ENGINE_PARAKEET: (ENGINE_PARAKEET, ENGINE_FASTER_WHISPER, ENGINE_QWEN3),
-    ENGINE_FASTER_WHISPER: (ENGINE_FASTER_WHISPER, ENGINE_PARAKEET, ENGINE_QWEN3),
+    ENGINE_QWEN3: (ENGINE_QWEN3, ENGINE_WHISPER, ENGINE_PARAKEET),
+    ENGINE_PARAKEET: (ENGINE_PARAKEET, ENGINE_WHISPER, ENGINE_QWEN3),
+    ENGINE_WHISPER: (ENGINE_WHISPER, ENGINE_PARAKEET, ENGINE_QWEN3),
 }
 
 #: 同一引擎内挑模型的优先序。**只是排序，不是清单**——真正有哪些模型由
@@ -66,14 +66,10 @@ FALLBACKS: dict[str, tuple[str, ...]] = {
 PREFERENCE: dict[str, tuple[str, ...]] = {
     ENGINE_QWEN3: ("qwen3-asr-1.7b", "qwen3-asr-0.6b"),
     ENGINE_PARAKEET: ("parakeet-tdt-0.6b-v3",),
-    ENGINE_FASTER_WHISPER: (
-        "large-v3-turbo",
-        "large-v3",
-        "medium",
-        "small",
-        "base",
-        "tiny",
-    ),
+    # Batch 3 收口：目录里只剩这两份 Whisper 权重（``large-v3`` / ``medium`` /
+    # ``small`` / ``tiny`` 已随多尺寸矩阵一起退役）。留在表里不会让它们回来，
+    # 只会让 ``best_model`` 在池子空时给出一个永远下不到的模型名。
+    ENGINE_WHISPER: ("large-v3-turbo", "base"),
 }
 
 
@@ -86,7 +82,7 @@ def engine_for_language(language: str) -> str:
         return ENGINE_QWEN3
     if value in _european():
         return ENGINE_PARAKEET
-    return ENGINE_FASTER_WHISPER
+    return ENGINE_WHISPER
 
 
 def _european() -> frozenset[str]:
@@ -192,12 +188,21 @@ def _settle(
 
 
 def lid_ready(models_root: Any) -> bool:
-    """LID 权重齐了没有。**只读目录**，不加载会话——加载是 100 MB 的事。"""
-    try:
-        from ..workers.asr_engines.lid import LID_COMPONENT_ID
+    """LID 权重齐了没有。**只读目录**，不加载会话——加载是 100 MB 的事。
 
-        return models_mod.is_downloaded(models_root, LID_COMPONENT_ID)
-    except Exception:  # noqa: BLE001 —— 组件登记表读不到就当没准备好
+    **判据收归 ``lid.resolve_lid_model``。** 旧写法只认专用的
+    ``lid-whisper-tiny`` 组件，于是「本地已经有 Whisper ``base``」的机器被判成
+    「LID 未就绪」——界面提示去下 100 MB 的专用权重，而那份权重做的是同一件事。
+    D3.1 第 4 条定的是：本地有 ``base`` 或 ``lid-whisper-tiny`` 任一即可，0 额外下载。
+
+    这里必须调 ``resolve_lid_model`` 而不是自己判两遍：判据只能有一个 owner，
+    抄第二份的结果是「界面说就绪、真跑时说缺模型」。
+    """
+    try:
+        from ..workers.asr_engines import lid
+
+        return bool(lid.resolve_lid_model(models_root))
+    except Exception:  # noqa: BLE001 —— 解析不了就当没准备好
         return False
 
 
@@ -248,7 +253,10 @@ def route(
     * lid_error：LID 抛了不该抛的异常（正常路径不该出现，出现也不许断任务）。
     * no_pool：一个模型都没下载，原样交给下游报 DEPENDENCY_MISSING。
     """
-    said_engine = str(engine or "").strip().lower()
+    # **入口先归一。** 老配置里的 ``faster-whisper`` 必须折成 ``whisper`` 再往下走，
+    # 否则「手动优先」那一条会把 ``faster-whisper`` 原样塞进 ``result["engine"]``，
+    # 下游 ``get_engine`` 查不到就抛 UNSUPPORTED——用户只是打开了一份旧配置。
+    said_engine = models_mod.normalize_engine_name(engine)
     said_model = str(model or "").strip()
     said_language = str(language or "").strip().lower()
     result: dict[str, Any] = {

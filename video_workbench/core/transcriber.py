@@ -41,7 +41,6 @@ from ..infra import models as models_mod
 from ..infra.db import now_iso
 from ..infra.ffmpeg import FFmpeg
 from ..infra.resources import (
-    cuda_dll_search_path,
     low_priority_flags,
     native_thread_env,
 )
@@ -102,15 +101,18 @@ def cache_key(
     * ``aligner_version``：Qwen3 的词级时间轴来自伴生 Aligner，换一版对齐器
       时间戳就会漂。
 
-    空值一律**不写进键**：否则 ``engine=""`` 与 ``engine="faster-whisper"`` 会把同一份
+    空值一律**不写进键**：否则 ``engine=""`` 与 ``engine="whisper"`` 会把同一份
     结果算成两个键，用户在"没显式选引擎"与"显式选了默认引擎"之间切一下就重跑一次。
 
     **但非空值确实会进键，这就是一次平滑失效。** ``make_transcribe_handler`` 现在总是
-    把解析后的引擎名传进来（连 Whisper 也是 ``engine="faster-whisper"``），所以扩容
+    把解析后的引擎名传进来（连 Whisper 也是 ``engine="whisper"``），所以扩容
     之后第一次跑任何老项目都会算出一个新键、缓存未命中、重算一遍。这是**有意的**：
     老缓存里没有引擎信息，没法证明它是不是同一份结果。重算一次换来"键里一定有引擎"，
     比留一批来历不明的缓存安全。空值不进键保的是另一件事——**直接调用
     ``cache_key()`` 的老调用点**（测试、脚本）行为不变。
+
+    ``engine`` 必须传**归一后**的名字（``normalize_engine_name``）：否则同一台机器上
+    ``faster-whisper`` 与 ``whisper`` 会各算一个键，同一份音频转两遍。
     """
     digest = hashlib.sha256()
     with open(audio, "rb") as handle:
@@ -240,13 +242,10 @@ def _default_runner(python: str | None = None) -> Runner:
         env = dict(os.environ)
         env["PYTHONIOENCODING"] = "utf-8"
         env.setdefault("PYTHONUNBUFFERED", "1")
-        # CUDA 运行时 DLL 目录必须进 PATH，不能只靠 os.add_dll_directory：
-        # CTranslate2 在 ctranslate2.dll 内部按名字加载 cublas64_12.dll，
-        # Windows 的 AddDllDirectory 注册目录不参与那条搜索链，只有 PATH 参与。
-        # 少了这一行，GPU 一定回退 CPU，而回退是被静默吃掉的（用户只觉得"开了还是慢"）。
-        _cuda_path = cuda_dll_search_path(spec.get("models_root"))
-        if _cuda_path:
-            env["PATH"] = _cuda_path
+        # **不再往 PATH 里塞 CUDA DLL 目录。** 那一行只服务 CTranslate2——它在
+        # `ctranslate2.dll` 内部按名字加载 `cublas64_12.dll`，而 Windows 的
+        # `AddDllDirectory` 注册目录不参与那条搜索链，只有 PATH 参与。CrispASR 的
+        # `ggml-vulkan.dll` 就在变体目录里、由二进制自己按相对路径加载，不需要 PATH。
         # 线程数上限也要传给子进程：OMP/MKL/OpenBLAS 等各自建线程池，
         # 不限制的话一个转录能把整机 CPU 吃满（与 asr_worker 里的同一份口径）。
         for _key, _value in native_thread_env().items():
@@ -345,7 +344,12 @@ def _resolve_engine(model_name: str, payload: dict[str, Any], cfg: Any) -> tuple
     引擎与模型必须自洽：选 parakeet 却给一个 whisper 的模型名，引擎侧会报一个
     看不懂的路径错。这里提前报 VALIDATION，并把两侧都写进 detail。
     """
-    want_engine = str(payload.get("engine") or getattr(cfg, "engine", "") or "").strip().lower()
+    # **入口先归一。** 老配置里的 ``faster-whisper`` 折成 ``whisper``，否则下面那条
+    # 「引擎与模型不匹配」会把一份完全正常的旧配置判成 VALIDATION——用户什么都没改，
+    # 只是升级了版本。归一是幂等的，规范名进来原样出去。
+    want_engine = models_mod.normalize_engine_name(
+        payload.get("engine") or getattr(cfg, "engine", "") or ""
+    )
     spec = models_mod.spec(model_name)
     if not want_engine or want_engine == ENGINE_AUTO:
         engine = spec.engine
@@ -377,11 +381,10 @@ def _raw_hotwords(payload: dict[str, Any], cfg: Any) -> Any:
 def _hotwords_for(engine: str, raw: Any) -> list[str]:
     """按引擎能力裁热词。配置层只管"用户想加什么"，能吃到多少是引擎的事。
 
-    为什么要在这里裁而不是全交给引擎：faster-whisper 的热词走 ``initial_prompt``，
-    塞太长的提示词反而把识别带偏（PoC 实测热词在它上面几乎无效），所以
-    ``hotwords_max_items == 0`` 的引擎直接不给热词——传了也没用，还会多一次
-    prompt 拼接。有硬上限的引擎（Qwen3 / Parakeet 都是 24 条）在这里截，
-    免得引擎各自实现一遍截断规则。
+    为什么要在这里裁而不是全交给引擎：Whisper 的热词走 ``--prompt``（一段自然语言
+    引导），塞太长的提示词反而把识别带偏，所以 ``hotwords_max_items == 0`` 的引擎
+    直接不给热词——传了也没用，还会多一次 prompt 拼接。有硬上限的引擎（Qwen3 /
+    Parakeet 都是 24 条）在这里截，免得引擎各自实现一遍截断规则。
     """
     items = config_mod.split_hotwords(raw)
     if not items:
@@ -579,11 +582,17 @@ def make_transcribe_handler(
         spec = {
             "audio": str(audio),
             "model_path": resolved["path"],
+            # ``model_file`` / ``companion_files`` 是 CrispASR 引擎真正吃的两个键：
+            # 前者是那份 GGUF 的**绝对路径**（``-m`` 的参数），后者是伴生组件
+            # （Silero VAD、Qwen3 Aligner）的单文件路径表。少了它们，引擎只能靠
+            # ``models_root + model`` 现推，而现推在「用户手动导入到别处」时不成立。
+            "model_file": str(resolved.get("file") or ""),
             "models_root": str(models_root),
             "model": resolved["model"],
             "engine": engine_name,
             "hotwords": hotwords,
             "companions": resolved.get("companions") or {},
+            "companion_files": resolved.get("companion_files") or {},
             "aligner_version": aligner_version,
             "language": language,
             "device": device,

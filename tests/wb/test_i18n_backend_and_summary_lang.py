@@ -318,7 +318,7 @@ def test_onboard_steps_include_additive_semantic_codes(
     monkeypatch.setattr(
         onboard,
         "model_state",
-        lambda _cfg: {"name": "small", "downloaded": False, "bytes": 0, "models": []},
+        lambda _cfg: {"name": "base", "downloaded": False, "bytes": 0, "models": []},
     )
     monkeypatch.setattr(
         onboard,
@@ -337,8 +337,10 @@ def test_onboard_steps_include_additive_semantic_codes(
 
     assert by_id["webview2"]["status"] == "skipped"
     assert by_id["ffmpeg"]["detail_code"] == "onboard.step.ffmpeg.detail.missing"
-    assert by_id["model"]["detail_params"]["name"] == "small"
-    assert by_id["cuda"]["detail_params"]["gpu"] == "RTX 4060"
+    assert by_id["model"]["detail_params"]["name"] == "base"
+    # 「CUDA 转录」这一步已经撤了（Batch 3）：底座随模型下载一起装，
+    # 不再是独立待办。显卡信息挂在 recommended_asr / transcribe.hardware 上。
+    assert "cuda" not in by_id, "「CUDA 转录」这一步必须撤掉"
     assert by_id["bili"]["detail_code"] == "onboard.step.bili.detail.missing"
     assert by_id["llm"]["detail_code"] == "onboard.step.llm.detail.missing"
 

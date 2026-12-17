@@ -10,9 +10,7 @@
 
 from __future__ import annotations
 
-import hashlib
 import os
-import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -69,41 +67,14 @@ SOFTWARE_BITRATE_KBPS = 8000
 #: / mpeg4 9.6 Mbps。
 SOFTWARE_MPEG4_QP = 10
 
-# CUDA 运行时 wheel：只解压 bin/*.dll，不把 CUDA 打进发布包。
-# 版本锁定理由：ctranslate2 4.8.4 声明 CUDA 12.4；cudnn 9 系与 ct2 自带
-# `cudnn64_9.dll` 命名一致，可被其加载。SHA-256 为 PyPI win_amd64 wheel 实测值。
-CUDA_WHEELS: tuple[dict[str, Any], ...] = (
-    {
-        "package": "nvidia-cublas-cu12",
-        "version": "12.4.5.8",
-        "filename": "nvidia_cublas_cu12-12.4.5.8-py3-none-win_amd64.whl",
-        "sha256": "5a796786da89203a0657eda402bcdcec6180254a8ac22d72213abc42069522dc",
-        "size": 396895858,
-        "dlls": ("cublas64_12.dll", "cublasLt64_12.dll", "nvblas64_12.dll"),
-    },
-    {
-        "package": "nvidia-cudnn-cu12",
-        "version": "9.10.2.21",
-        "filename": "nvidia_cudnn_cu12-9.10.2.21-py3-none-win_amd64.whl",
-        "sha256": "c6288de7d63e6cf62988f0923f96dc339cea362decb1bf5b3141883392a7d65e",
-        "size": 692992268,
-        "dlls": (
-            "cudnn64_9.dll",
-            "cudnn_adv64_9.dll",
-            "cudnn_cnn64_9.dll",
-            "cudnn_engines_precompiled64_9.dll",
-            "cudnn_engines_runtime_compiled64_9.dll",
-            "cudnn_graph64_9.dll",
-            "cudnn_heuristic64_9.dll",
-            "cudnn_ops64_9.dll",
-        ),
-    },
-)
+# CUDA 12 的 wheel 清单随 CTranslate2 一起退役（Batch 3）。
+#
+# 那段历史的形状是：把 `nvidia-cublas-cu12` / `nvidia-cudnn-cu12` 两个 wheel 解压出
+# `bin/*.dll` 到 `models_root/cuda`，再把目录挂进子进程的 PATH。整套东西只服务
+# CTranslate2——CrispASR 是自带 `ggml-vulkan.dll` 的独立二进制，显卡走 Vulkan，
+# 既不需要 cuBLAS 也不需要 cuDNN。留着这套常量等于在仓库里留一条永远不会被走到的
+# 396 MB + 693 MB 下载路径。
 
-# CUDA 就绪判断所需的两个核心 DLL（其余由 ctranslate2 按需加载）。
-CUDA_CORE_DLLS = ("cublas64_12.dll", "cudnn_ops64_9.dll", "cudnn64_9.dll")
-
-_DLL_DIR_HANDLES: list[Any] = []
 _NVIDIA_CACHE: dict[str, Any] = {}
 
 
@@ -348,135 +319,121 @@ def _resolve_models_root(models_root: str | os.PathLike[str] | None = None) -> P
         return Path(base) / "VideoWorkbench" / "models"
 
 
-def cuda_dll_dir(models_root: str | os.PathLike[str] | None = None) -> Path:
-    """CUDA 运行时 DLL 的落地目录：`<models_root>/cuda`。"""
-    return _resolve_models_root(models_root) / "cuda"
+# ---------------------------------------------------------------- 显卡/底座状态
+#
+# **这一节曾经是 CUDA 12 的天下，现在只剩「底座装没装、能不能用」。**
+#
+# 旧实现自己下载 396 MB 的 cuBLAS + 693 MB 的 cuDNN、解压 DLL、挂 PATH、再用
+# `nvidia-smi` 探一遍——因为 CTranslate2 需要它们。CrispASR 是自带 `ggml-vulkan.dll`
+# 的独立二进制，显卡走 Vulkan，上述四步一步都不需要。
+#
+# **键名保持不变。** `has_nvidia` / `cuda_ready` / `reason` 这些名字已经长在
+# `desktop/shared/ipc-contract.ts` 与若干既有用例上；把它们改名等于让 Batch 4 的
+# 桌面壳跟着改一遍，而语义其实没变——「有没有能用的 GPU 加速」是同一件事。
+# 所以保留旧名、换掉来源，并在每处注明新语义。
 
 
-def register_cuda_dll_dirs(
-    models_root: str | os.PathLike[str] | None = None,
-) -> list[str]:
-    """把 CUDA DLL 目录注册进当前进程的 DLL 搜索路径（仅 Windows 生效）。
+def _runtime_status(models_root: str | os.PathLike[str] | None = None) -> dict[str, Any]:
+    """读底座状态。**只读盘，不下载、不探活、不起子进程。**
 
-    返回实际注册成功的目录字符串列表；非 Windows 或目录不存在时返回空列表。
+    这是本模块唯一的硬约束：`hardware_summary` 会被底栏在每次刷新时调用，
+    任何一次真探测都会把它的耗时转嫁给首屏。`runtime_status` 只 `stat` 几个文件。
+
+    异常一律吞掉返回空 dict：底座状态读不出来时，界面该显示「未知」，而不是让
+    整条硬件条崩掉。
     """
-    if not sys.platform.startswith("win"):
-        return []
-    candidates = [cuda_dll_dir(models_root)]
-    added: list[str] = []
-    for path in candidates:
-        try:
-            if not path.is_dir():
+    try:
+        from . import crispasr_runtime as rt
+
+        return dict(rt.runtime_status(_resolve_models_root(models_root)))
+    except Exception:  # noqa: BLE001 —— 读不到就当没有，绝不牵连调用方
+        return {}
+
+
+def _has_vulkan_loader() -> bool:
+    """``crispasr_runtime.has_vulkan_loader()`` 的安全包装（导入/探测失败都算没有）。
+
+    单独一层是为了让「未装底座时怎么判有卡」有一个可替换的接缝：常驻判据要能
+    在不真的依赖本机有没有装 Vulkan 运行时的前提下，分别验「有加载器」与「没有」
+    两条分支。
+    """
+    try:
+        from . import crispasr_runtime as rt
+
+        return bool(rt.has_vulkan_loader())
+    except Exception:  # noqa: BLE001 —— 探测失败就当没有，绝不牵连硬件卡
+        return False
+
+
+def _vulkan_variant() -> str:
+    """``crispasr_runtime.VARIANT_VULKAN`` 的**现取值**（拿不到就退回字面 ``"vulkan"``）。
+
+    **不能模块顶层 import。** ``crispasr_runtime`` 反过来要 ``from .resources import
+    ``low_priority_flags``，顶层取常量会成环。也**不在这里另立一个常量**：变体名的
+    owner 是 ``crispasr_runtime``，抄第二份的结果是「改了一处、另一处判成未安装」。
+    """
+    try:
+        from . import crispasr_runtime as rt
+
+        return str(rt.VARIANT_VULKAN)
+    except Exception:  # noqa: BLE001 —— 导入失败不该让硬件卡打不开
+        return "vulkan"
+
+
+def _vulkan_gpu_name(status: dict[str, Any]) -> str:
+    """从 `gpu_devices` 里挑一个名字报给用户：独显优先，其次核显。
+
+    顺序与 `crispasr._pick_gpu_index` 一致。两处不一致的后果是「底栏说 RTX 4060、
+    实际跑在 Intel UHD 上」——用户看到的加速是真的，但慢得莫名其妙。
+
+    **卡名优先取 `desc`，`name` 只是 Vulkan 的枚举序号。** 真机
+    `crispasr.exe --diagnostics` 的 `gpu_devices` 长这样::
+
+        {"device_index": 0, "kind": "gpu", "name": "Vulkan0",
+         "desc": "NVIDIA GeForce RTX 4060 Laptop GPU", ...}
+
+    `name` 是 Vulkan 驱动分配的枚举名（`Vulkan0` / `Vulkan1`），对用户毫无信息量
+    且**同一台机器上换驱动就可能变**；真正的人可读卡名在 `desc`。只读 `name` 的
+    后果是界面逐字显示「Vulkan0 的 Vulkan 加速已就绪」——用户既不知道那是哪张卡，
+    也无从判断「它认错卡了吗」。
+
+    某些驱动/平台不给 `desc`（核显、软件渲染器），此时回退 `name`：有名字总比空
+    字符串好，而 `reason` 的模板会把空串走成「Vulkan 加速已就绪」那条无卡名分支。
+    """
+    devices = list(status.get("gpu_devices") or [])
+    for kind in ("gpu", "igpu"):
+        for item in devices:
+            if not isinstance(item, dict):
                 continue
-            handle = os.add_dll_directory(str(path))
-        except (AttributeError, OSError):
-            continue
-        _DLL_DIR_HANDLES.append(handle)
-        added.append(str(path))
-    return added
+            if str(item.get("kind") or "") != kind:
+                continue
+            # **先 strip 再回退，不能写成 `desc or name`。** 空白串 `"   "` 在
+            # Python 里是 truthy，那样写会选中 desc、strip 成空串、然后跳过这台
+            # 设备——卡名整个消失，`reason` 退化成无卡名分支。
+            name = str(item.get("desc") or "").strip() or str(item.get("name") or "").strip()
+            if name:
+                return name
+    return ""
 
 
-def cuda_dll_search_path(
-    models_root: str | os.PathLike[str] | None = None,
-    *,
-    current: str | None = None,
-) -> str:
-    """把 `<models_root>/cuda` 放到 PATH 最前面，返回新的 PATH 值（仅 Windows 有效）。
-
-    为什么必须是 PATH、而不是 `os.add_dll_directory`：CTranslate2 在
-    `ctranslate2.dll` 内部按名字加载 `cublas64_12.dll`，Windows 的现代搜索路径
-    （`AddDllDirectory` 注册的那些目录）不参与这条链，只有 PATH 参与。
-    三种变体实测（读数落 `%TEMP%\\wb-e2e2b-dllpath.json`）：
-
-    - 只 `os.add_dll_directory`：`device=cpu`，`notes=["cpu_fallback"]`
-    - 只 PATH 前置：`device=cuda`、`compute_type=float16`、`notes=[]`
-    - 两者都做：同「只 PATH 前置」
-
-    ⇒ 生产里两者都保留（add_dll_directory 兜别的库），但真正起作用的是这一条。
-    目录不存在或非 Windows 时返回空串，调用方据此跳过赋值。
-    """
-    if not sys.platform.startswith("win"):
-        return ""
-    directory = cuda_dll_dir(models_root)
-    try:
-        if not directory.is_dir():
-            return ""
-    except OSError:
-        return ""
-    base = (os.environ.get("PATH") or "") if current is None else current
-    head = base.split(os.pathsep, 1)[0] if base else ""
-    if head:
-        try:
-            if os.path.normcase(os.path.abspath(head)) == os.path.normcase(
-                os.path.abspath(str(directory))
-            ):
-                return base
-        except (OSError, ValueError):
-            pass
-    return str(directory) + (os.pathsep + base if base else "")
-
-
-def _cuda_dll_files(models_root: str | os.PathLike[str] | None = None) -> list[Path]:
-    directory = cuda_dll_dir(models_root)
-    if not directory.is_dir():
-        return []
-    return sorted(
-        (p for p in directory.iterdir() if p.is_file() and p.suffix.lower() == ".dll"),
-        key=lambda p: p.name.lower(),
-    )
-
-
-def cuda_env_signature(models_root: str | os.PathLike[str] | None = None) -> str:
-    """CUDA 运行时目录的指纹：DLL 增删/替换都会改变它，用于负缓存失效。"""
-    digest = hashlib.sha256()
-    files = _cuda_dll_files(models_root)
-    if not files:
-        return "none"
-    for path in files:
-        try:
-            stat = path.stat()
-        except OSError:
-            continue
-        digest.update(path.name.lower().encode("utf-8", "replace"))
-        digest.update(b"\0")
-        digest.update(str(int(stat.st_size)).encode("ascii"))
-        digest.update(b"\0")
-        digest.update(str(int(getattr(stat, "st_mtime_ns", 0))).encode("ascii"))
-        digest.update(b"\n")
-    return digest.hexdigest()[:32]
-
-
-def _probe_nvidia_smi() -> tuple[bool, str, str]:
-    """返回 `(是否有 N 卡, GPU 名称, 原因)`。"""
-    exe = shutil.which("nvidia-smi")
-    if not exe:
-        return False, "", "未找到 nvidia-smi"
-    try:
-        proc = subprocess.run(
-            [exe, "--query-gpu=name", "--format=csv,noheader"],
-            capture_output=True,
-            text=True,
-            timeout=8,
-            creationflags=low_priority_flags(),
-            check=False,
-        )
-    except (OSError, subprocess.SubprocessError) as exc:
-        return False, "", f"nvidia-smi 调用失败：{exc}"
-    if proc.returncode != 0:
-        return False, "", f"nvidia-smi 退出码 {proc.returncode}"
-    names = [line.strip() for line in (proc.stdout or "").splitlines() if line.strip()]
-    if not names:
-        return False, "", "nvidia-smi 未返回 GPU"
-    return True, names[0], ""
-
-
-def detect_nvidia_cuda(
+def detect_asr_hardware(
     models_root: str | os.PathLike[str] | None = None,
 ) -> dict[str, Any]:
-    """检测本机 NVIDIA GPU 与 CUDA 运行时是否可用。
+    """本机转录加速能力的完整读数。**键集与旧 `detect_nvidia_cuda` 完全一致。**
 
-    返回键：`has_nvidia`、`cuda_ready`、`gpu_name`、`reason`、
-    `cpu_threads`、`dll_dirs`、`cuda_dlls`。
+    逐键说明新旧语义：
+
+    - `has_nvidia`：本机**有没有能用于加速的显卡**。现在不再只看 NVIDIA——
+      核显也能跑 Vulkan，而用户不关心是哪家的卡。旧名保留是为了不炸前端。
+    - `cuda_ready`：**底座是否就绪**。名字是历史包袱，语义是「GPU 加速能用」。
+    - `gpu_name`：独显优先的卡名，取不到给空串。
+    - `reason`：一句能直接显示给用户的中文。
+    - `dll_dirs` / `cuda_dlls`：**保留为恒空列表**。旧前端若还读它们，得到的是
+      「没有额外 DLL 目录」——这恰好是 Vulkan 底座的事实（DLL 就在变体目录里，
+      由二进制自己加载，不需要我们挂任何路径）。删掉这两个键会让读它的旧代码
+      拿到 `KeyError`。
+
+    结果进 `_NVIDIA_CACHE`，`cached_nvidia` 才能继续当「上次探测结果」用。
     """
     root = _resolve_models_root(models_root)
     cache_key = str(root)
@@ -484,46 +441,105 @@ def detect_nvidia_cuda(
     if cached is not None:
         return dict(cached)
 
-    has_nvidia, gpu_name, reason = _probe_nvidia_smi()
-    dll_dirs = register_cuda_dll_dirs(root)
-    files = _cuda_dll_files(root)
-    present = {p.name.lower() for p in files}
-    missing = [name for name in CUDA_CORE_DLLS if name.lower() not in present]
-    cuda_ready = bool(has_nvidia and files and not missing)
-    if not has_nvidia:
-        cuda_reason = reason or "未检测到 NVIDIA GPU"
-    elif not files:
-        cuda_reason = "未安装 CUDA 运行时（可在设置中一键安装）"
-    elif missing:
-        cuda_reason = "CUDA 运行时缺少：" + "、".join(missing)
+    status = _runtime_status(root)
+    ready = bool(status.get("ready"))
+    gpu_name = _vulkan_gpu_name(status)
+    installed = dict(status.get("installed") or {})
+    active = str(status.get("active_variant") or "none")
+    unhealthy = bool(status.get("vulkan_unhealthy"))
+    # **未装底座时也要判得出「这机器有卡」。** 旧写法只看 ``gpu_name`` 与
+    # ``installed["vulkan"]``，两者都依赖探活结果——而探活发生在底座装完之后。
+    # 于是 RTX 4060 新机在首启前 ``has_nvidia=False``，
+    # ``resolve_transcribe_device("auto", has_nvidia=False)`` 落成 ``"cpu"``，
+    # 用户装完底座才发现配置里写着「只用 CPU」。
+    #
+    # 未装底座且未熔断时用 ``has_vulkan_loader()`` 做**有卡预判**：那是必要条件
+    # （没装 Vulkan 加载器的机器一定跑不了 Vulkan），不是充分条件。装完底座探活
+    # 之后 ``gpu_devices`` 有值，上面两条就接管了，预判自动退居二线。
+    has_gpu = bool(gpu_name) or bool(installed.get("vulkan"))
+    if not has_gpu and not ready and not unhealthy:
+        has_gpu = _has_vulkan_loader()
+
+    if not ready:
+        reason = "尚未安装 CrispASR 推理底座（到设置页安装后即可加速）"
+    elif unhealthy:
+        broken = str(status.get("vulkan_unhealthy_reason") or "").strip()
+        reason = "显卡加速上次运行失败，已改用 CPU" + (f"：{broken}" if broken else "")
+    elif active == "vulkan" and gpu_name:
+        reason = f"{gpu_name} 的 Vulkan 加速已就绪"
+    elif active == "vulkan":
+        reason = "Vulkan 加速已就绪"
     else:
-        cuda_reason = "CUDA 运行时已就绪"
+        reason = "当前使用 CPU 底座（可装显卡加速底座提速）"
+
+    # ``cuda_ready`` 的语义是「**GPU 加速**能用」，不是「底座装好了」。
+    # 旧写法写 ``ready``，于是只装了 CPU 底座的机器会谎报 GPU 加速就绪——
+    # 底栏显示「显卡加速已就绪」，实际每一次转录都走 CPU。三个条件缺一不可：
+    # 底座就绪、活跃变体是 vulkan、且没有熔断。
+    gpu_ready = bool(ready and active == _vulkan_variant() and not unhealthy)
     result = {
-        "has_nvidia": has_nvidia,
-        "cuda_ready": cuda_ready,
+        "has_nvidia": has_gpu,
+        "cuda_ready": gpu_ready,
         "gpu_name": gpu_name,
-        "reason": cuda_reason,
+        "reason": reason,
         "cpu_threads": cpu_threads(),
-        "dll_dirs": dll_dirs,
-        "cuda_dlls": [p.name for p in files],
+        "dll_dirs": [],
+        "cuda_dlls": [],
     }
     _NVIDIA_CACHE[cache_key] = dict(result)
     return result
 
 
-def resolve_transcribe_device(configured: str, *, has_nvidia: bool) -> str:
-    """把用户配置解析成实际转录设备：`cuda` 或 `cpu`。
+def invalidate_hardware_cache(models_root: str | os.PathLike[str] | None = None) -> None:
+    """清掉 ``detect_asr_hardware`` 的缓存。**装完/导入底座之后必须调它。**
 
-    - 显式 `cpu` 永远用 CPU（即使有 N 卡）；
-    - 显式 `cuda` 但无 N 卡时安全回退 CPU；
-    - 空值 / `auto` 等未知值：有 N 卡用 CUDA，否则 CPU。
+    为什么必须有这个入口：``_NVIDIA_CACHE`` 是「上次探测结果」，而探测结果里最关键
+    的两个字段（``gpu_name`` / ``cuda_ready``）都来自**底座装完之后的探活**。底座
+    装好却不清缓存，前端重启前一直读到装之前那份读数，用户看到的是「装完了，可它
+    还说尚未安装底座」——比不装更让人困惑。
+
+    ``models_root=None`` 清全部：调用点多半刚做完一次「不知道落在哪个 root」的
+    安装，留一份脏读数比多清一份代价大得多。
+    """
+    if models_root is None:
+        _NVIDIA_CACHE.clear()
+        return
+    try:
+        _NVIDIA_CACHE.pop(str(_resolve_models_root(models_root)), None)
+    except Exception:  # noqa: BLE001 —— root 解析不出来就整份清掉，别留脏值
+        _NVIDIA_CACHE.clear()
+
+
+def detect_nvidia_cuda(
+    models_root: str | os.PathLike[str] | None = None,
+) -> dict[str, Any]:
+    """`detect_asr_hardware` 的旧名转发壳。
+
+    全仓还有 `service.py` 与 `onboard.py` 按旧名调用，而改名会把 Batch 3 的改动面
+    无谓地推到 Batch 4/5。名字留下、语义换成「显卡加速就绪」，一条转发就够。
+    """
+    return detect_asr_hardware(models_root)
+
+
+def resolve_transcribe_device(configured: str, *, has_nvidia: bool) -> str:
+    """把用户配置解析成传给引擎的 `device`：`auto` 或 `cpu`。
+
+    **取值域从 `cuda`/`cpu` 收成 `auto`/`cpu`。** 引擎自己读底座状态决定走
+    Vulkan 还是 CPU（`crispasr.build_crispasr_command` 里的 `--gpu-backend`），
+    所以这里只需要表达「可以试显卡」还是「只准用 CPU」两件事。
+
+    - 显式 `cpu`：永远 CPU，即使有显卡；
+    - 显式 `cuda`（老配置）：折成 `auto`——旧语义是「有 N 卡就用」，
+      新语义是「能加速就加速」，同一件事；无卡时 `auto` 自己会落到 CPU；
+    - 空值 / `auto` / `gpu`：有卡给 `auto`，无卡给 `cpu`。
+
+    `has_nvidia` 参数保留：调用方还在传，且「无卡时直接给 cpu」能让引擎少一次
+    无效的 Vulkan 尝试。
     """
     value = str(configured or "").strip().lower()
     if value == "cpu":
         return "cpu"
-    if value in {"cuda", "gpu", "auto", ""}:
-        return "cuda" if has_nvidia else "cpu"
-    return "cuda" if has_nvidia else "cpu"
+    return "auto" if has_nvidia else "cpu"
 
 
 # ---------------------------------------------------------------- 硬件摘要

@@ -369,12 +369,6 @@ _ALIASES = {
     "vad": "silero-vad",
 }
 
-#: 上一版遗留的判定常量。单文件模型用不到它们，但 ``models.py`` 仍在再导出，
-#: 且 ``tests/wb/test_asr_phase1_foundation.py`` 直接引用。Batch 3 退役旧引擎时
-#: 一起删——现在删会让那一批的改动面混进这一批。
-REQUIRED_ALWAYS = ("config.json", "model.bin")
-REQUIRED_ANY = ("tokenizer.json", "vocabulary.json")
-
 __all__ = [
     "COMPONENT_SPECS",
     "DEFAULT_MODEL",
@@ -387,8 +381,6 @@ __all__ = [
     "MODEL_SUBDIR",
     "ModelFile",
     "ModelSpec",
-    "REQUIRED_ALWAYS",
-    "REQUIRED_ANY",
     "SPECS",
     "normalize_engine_name",
 ]

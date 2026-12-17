@@ -60,29 +60,7 @@ def test_lid_module_has_no_top_level_optional_imports():
         assert not leaked, f"{rel} 顶层导入了可选依赖：{leaked}"
 
 
-# ------------------------------------------------------ 二、抽样窗口与聚合
-
-
-def test_probe_offsets_covers_front_middle_back():
-    """三点抽样必须摊到全片前/中/后，不许全挤在开头。"""
-    points = lid_mod.probe_offsets(600.0)
-    assert len(points) == 3
-    starts = [start for start, _stop in points]
-    assert starts == sorted(starts)
-    assert starts[0] < 120, f"第一点太靠后：{starts[0]}"
-    assert 250 <= starts[1] <= 350, f"中点不在中间：{starts[1]}"
-    assert starts[2] > 450, f"末点太靠前：{starts[2]}"
-    for start, stop in points:
-        assert stop - start == pytest.approx(lid_mod.WINDOW_SECONDS)
-
-
-def test_probe_offsets_handles_short_and_empty_audio():
-    """短于一个窗口的素材整段用一次，**不许同一段投三票**凑多数。"""
-    assert lid_mod.probe_offsets(5.0) == [(0.0, 5.0)]
-    assert lid_mod.probe_offsets(0.0) == []
-    assert lid_mod.probe_offsets(-3.0) == []
-    # 恰好一个窗口：整段，一点
-    assert len(lid_mod.probe_offsets(lid_mod.WINDOW_SECONDS)) == 1
+# ------------------------------------------------------------ 二、投票聚合
 
 
 def test_aggregate_prefers_chinese_on_any_vote():
@@ -119,262 +97,350 @@ def test_aggregate_reads_the_single_source_language_table(monkeypatch):
     assert lid_mod.aggregate(["en", "de"]) == ""
 
 
-# ------------------------------------------- 三、崩溃闸：短音频不许进 compute
+# --------------------------------------------------------- 三、命令行契约
+
+#: 假权重路径。两个参数（``-m`` / ``--lid-model``）必须逐字相同。
+_MODEL = "C:/models/crispasr/base/ggml-base.bin"
 
 
-class _FakeLid:
-    """假 LID 会话：只记账，不加载任何模型。"""
-
-    def __init__(self, answer: str = "en") -> None:
-        self.answer = answer
-        self.computed: list[int] = []
-        self.streams = 0
-
-    def create_stream(self) -> Any:
-        self.streams += 1
-        return types.SimpleNamespace(accept_waveform=lambda sr, data: None)
-
-    def compute(self, _stream: Any) -> str:
-        self.computed.append(1)
-        return self.answer
+def _proc(returncode: int = 0, *, stderr: str = "", stdout: str = "") -> Any:
+    """``subprocess.run`` 的返回形状。只带调用方真会读的三个字段。"""
+    return types.SimpleNamespace(returncode=returncode, stderr=stderr, stdout=stdout)
 
 
-def test_compute_is_never_called_below_the_crash_threshold():
-    """``len(speech) < MIN_SPEECH_SAMPLES`` 时**一次都不许调 compute()**。
+def _lid_line(code: str, confidence: float) -> str:
+    """CrispASR 每窗一行的逐字形状（``crispasr_parser._LID_LINE`` 认它）。"""
+    return f"crispasr[lid]: detected '{code}' (p={confidence:.3f})"
 
-    实测 64 采样点会 ``0xC0000005``（进程级崩溃，不是异常）。所以这里断的是
-    "调用次数为零"，而不是"返回空串"——后者在真崩的环境里根本跑不到。
+
+def _stub_available(
+    monkeypatch: Any,
+    *,
+    executable: str = "crispasr.exe",
+    model: str = _MODEL,
+    device_args: list[str] | None = None,
+) -> None:
+    """把「底座在哪」「权重在哪」两个探测点钉死。
+
+    两处各有自己的 owner（``crispasr_runtime.resolve_active_runtime`` 与
+    ``resolve_lid_model``），也各有自己的用例；这里只关心拿到它们之后
+    ``detect_language`` 干了什么，所以直接把结果喂进去，不去造真文件。
     """
-    fake = _FakeLid()
-    for length in (0, 1, 2, 8, 16, 40, 50, 64, 79, 80, lid_mod.MIN_SPEECH_SAMPLES - 1):
-        assert lid_mod._compute(fake, [0.01] * length, 16000) == ""
-    assert fake.computed == [], "过短音频仍然调用了 compute()，真机上会 0xC0000005"
-
-    # 阈值本身必须够安全：0.1 s = 1600 采样点，实测 64 崩、80 起正常
-    assert lid_mod.MIN_SPEECH_SAMPLES >= 1600
+    args = ["--gpu-backend", "cpu", "-ng"] if device_args is None else list(device_args)
+    monkeypatch.setattr(lid_mod, "_resolve_executable", lambda _root: (executable, args))
+    monkeypatch.setattr(lid_mod, "resolve_lid_model", lambda _root: model)
 
 
-def test_compute_returns_lowercased_code_at_or_above_the_threshold():
-    fake = _FakeLid(" ZH ")
-    assert lid_mod._compute(fake, [0.01] * lid_mod.MIN_SPEECH_SAMPLES, 16000) == "zh"
-    assert len(fake.computed) == 1
-    assert fake.streams == 1
+def _run_lid(
+    monkeypatch: Any,
+    outcomes: list[Any],
+    *,
+    audio: str,
+    log: list[str] | None = None,
+) -> tuple[dict[str, Any], list[list[str]]]:
+    """跑一次 ``detect_language``，按顺序吐出 ``outcomes``；返回 (结果, 每次的 argv)。"""
+    seen: list[list[str]] = []
+    queue = list(outcomes)
 
+    def _once(args: list[str], **_kw: Any) -> Any:
+        seen.append(list(args))
+        return queue.pop(0) if queue else _proc()
 
-def test_compute_swallows_a_failing_session():
-    """单窗口失败返回空串，不许把整次语种识别带崩。"""
-
-    class _Boom:
-        def create_stream(self):
-            raise RuntimeError("session dead")
-
-    assert lid_mod._compute(_Boom(), [0.01] * 16000, 16000) == ""
-
-
-# ---------------------------------------------- 四、VAD 门控与纯 BGM 跳过
-
-
-def _sherpa_stub(answers: list[str]) -> tuple[types.SimpleNamespace, list[int]]:
-    """装一个假 sherpa_onnx 模块，按顺序吐出 answers。返回 (模块, 调用记录)。"""
-    used: list[int] = []
-
-    class _Session:
-        def __init__(self, _config: Any) -> None:
-            pass
-
-        def create_stream(self) -> Any:
-            return types.SimpleNamespace(accept_waveform=lambda sr, data: None)
-
-        def compute(self, _stream: Any) -> str:
-            index = len(used)
-            used.append(index)
-            return answers[index] if index < len(answers) else ""
-
-    class _Whisper:
-        def __init__(self, **kwargs: Any) -> None:
-            self.kwargs = kwargs
-
-    class _Config:
-        def __init__(self, **kwargs: Any) -> None:
-            self.kwargs = kwargs
-
-    module = types.SimpleNamespace(
-        SpokenLanguageIdentification=_Session,
-        SpokenLanguageIdentificationWhisperConfig=_Whisper,
-        SpokenLanguageIdentificationConfig=_Config,
-    )
-    return module, used
-
-
-def _fake_audio(seconds: float, *, sample_rate: int = 16000) -> Any:
-    import numpy as np
-
-    return np.full(int(seconds * sample_rate), 0.05, dtype=np.float32)
-
-
-def test_detect_language_skips_windows_without_speech(monkeypatch):
-    """VAD 说"没有有效人声"的窗口必须被跳过，不许送进 LID。
-
-    裸 BGM 的实测症状：不过 VAD 时 raw LID 给出 ``la`` / ``km`` 这类噪声答案。
-    所以这里让 VAD 对两个窗口返回空、一个返回人声，断言只投出一票。
-    """
-    module, used = _sherpa_stub(["zh"])
-    monkeypatch.setattr(lid_mod, "ensure_sherpa_onnx", lambda: module)
-    monkeypatch.setattr(lid_mod, "_model_paths", lambda _root: ("enc.onnx", "dec.onnx"))
-
-    calls: list[float] = []
-
-    def _speech(audio: Any, *, sample_rate: int) -> Any:
-        calls.append(len(audio))
-        # 第 2 次调用（中间窗口）给人声，其余当纯 BGM
-        if len(calls) == 2:
-            return _fake_audio(9.0, sample_rate=sample_rate)
-        return _fake_audio(0.0, sample_rate=sample_rate)
-
-    monkeypatch.setattr(lid_mod, "_speech_of", _speech)
-
+    monkeypatch.setattr(lid_mod, "_run_once", _once)
     result = lid_mod.detect_language(
-        "ignored.wav",
-        models_root="unused",
-        decode=lambda _p: _fake_audio(600.0),
+        audio, models_root="unused", log=(log.append if log is not None else None)
+    )
+    return result, seen
+
+
+def test_detect_language_sends_the_documented_command_line(tmp_path, monkeypatch):
+    """``-dl`` / ``--lid-full-recording`` / 同一份绝对路径喂两个参数 / 禁自动下载。
+
+    **不许自己切窗口。** 上一版在 Python 里切三个 10 秒窗、自己过 VAD、自己投票，
+    而二进制的 ``--lid-full-recording`` 内部就是按窗扫的——同一份信息两套实现。
+    这条钉的是「那段切窗代码没有回来」：参数表里只有一次 ``-f``。
+    """
+    audio = tmp_path / "a.wav"
+    audio.write_bytes(b"RIFF0000WAVE")
+    _stub_available(monkeypatch)
+
+    result, seen = _run_lid(monkeypatch, [_proc(stderr=_lid_line("zh", 0.97))], audio=str(audio))
+
+    assert result["language"] == "zh"
+    assert len(seen) == 1
+    args = seen[0]
+    assert args[0] == "crispasr.exe"
+    assert args[1:3] == ["--backend", "whisper"]
+    assert args[args.index("-m") + 1] == _MODEL
+    assert args[args.index("--lid-model") + 1] == _MODEL, "两个参数必须指同一份路径"
+    assert "--lid-full-recording" in args
+    assert "-dl" in args
+    assert args.count("-f") == 1, "一次调用扫完整段，不许在 Python 侧再切窗口"
+    assert args[args.index("-f") + 1] == str(audio)
+    assert args[args.index("-t") + 1] == str(lid_mod.LID_THREADS)
+    assert "--auto-download" not in " ".join(args), "禁自动下载：那会在转录中途拉 74 MB"
+
+
+def test_pick_gpu_index_prefers_the_discrete_card():
+    """独显优先、其次核显；没有设备返回 -1。"""
+    devices = [{"kind": "igpu", "device_index": 0}, {"kind": "gpu", "device_index": 1}]
+    assert lid_mod._pick_gpu_index(devices) == 1
+    assert lid_mod._pick_gpu_index([{"kind": "igpu", "device_index": 2}]) == 2
+    assert lid_mod._pick_gpu_index([]) == -1
+
+
+def test_pick_gpu_index_delegates_to_the_crispasr_owner(monkeypatch):
+    """**单一 owner**：``crispasr._pick_gpu_index`` 换掉之后 LID 必须跟着变。
+
+    抄第二份的实现会纹丝不动——而两处各挑一个的结果是「一处选独显、一处选核显」，
+    用户只看到「有时快有时慢」。
+    """
+    from video_workbench.workers.asr_engines import crispasr as engine_mod
+
+    monkeypatch.setattr(engine_mod, "_pick_gpu_index", lambda _devices: 7)
+    assert lid_mod._pick_gpu_index([{"kind": "gpu", "device_index": 1}]) == 7
+
+
+def test_resolve_executable_uses_vulkan_with_a_gpu(monkeypatch):
+    """有显卡走 Vulkan：实测同一段 300s 音频 CPU 19.21s、Vulkan 2.18s。"""
+    monkeypatch.setattr(
+        lid_mod.rt,
+        "resolve_active_runtime",
+        lambda _root, **_kw: {
+            "ok": True,
+            "variant": "vulkan",
+            "executable": "crispasr.exe",
+            "gpu_devices": [{"kind": "gpu", "device_index": 1}],
+        },
+    )
+    assert lid_mod._resolve_executable("root") == (
+        "crispasr.exe",
+        ["--gpu-backend", "vulkan", "-dev", "1"],
+    )
+
+
+def test_resolve_executable_falls_back_to_cpu_without_a_gpu(monkeypatch):
+    monkeypatch.setattr(
+        lid_mod.rt,
+        "resolve_active_runtime",
+        lambda _root, **_kw: {
+            "ok": True,
+            "variant": "cpu",
+            "executable": "crispasr.exe",
+            "gpu_devices": [],
+        },
+    )
+    assert lid_mod._resolve_executable("root") == (
+        "crispasr.exe",
+        ["--gpu-backend", "cpu", "-ng"],
+    )
+
+
+def test_resolve_executable_returns_empty_on_every_unusable_probe(monkeypatch):
+    """三种「不能用」都必须返回 ``("", [])``，不许把空路径当可执行文件往下传。"""
+    probes = (
+        {"ok": False, "executable": "crispasr.exe"},
+        {"ok": True, "executable": "", "variant": "cpu"},
+    )
+    for info in probes:
+        monkeypatch.setattr(lid_mod.rt, "resolve_active_runtime", lambda _r, _i=info, **_k: _i)
+        assert lid_mod._resolve_executable("root") == ("", [])
+
+    def _boom(_root: Any, **_kw: Any) -> Any:
+        raise RuntimeError("probe exploded")
+
+    monkeypatch.setattr(lid_mod.rt, "resolve_active_runtime", _boom)
+    assert lid_mod._resolve_executable("root") == ("", [])
+    assert lid_mod._resolve_executable("") == ("", [])
+
+
+# --------------------------------------------------- 四、失败降级与重试
+
+
+def test_detect_language_reports_audio_missing_without_spawning(tmp_path, monkeypatch):
+    """路径空 / 文件不在 ⇒ ``audio_missing``，**一次子进程都不起**。"""
+    _stub_available(monkeypatch)
+    called: list[list[str]] = []
+    monkeypatch.setattr(lid_mod, "_run_once", lambda args, **_kw: called.append(args) or _proc())
+
+    for value in ("", "   ", str(tmp_path / "nope.wav")):
+        assert lid_mod.detect_language(value, models_root="unused")["reason"] == "audio_missing"
+    assert called == []
+
+
+def test_detect_language_reports_runtime_missing(tmp_path, monkeypatch):
+    audio = tmp_path / "a.wav"
+    audio.write_bytes(b"x")
+    _stub_available(monkeypatch, executable="")
+    said: list[str] = []
+    result = lid_mod.detect_language(str(audio), models_root="unused", log=said.append)
+    assert result["reason"] == "runtime_missing"
+    assert said and "底座" in said[0]
+
+
+def test_detect_language_reports_model_missing(tmp_path, monkeypatch):
+    audio = tmp_path / "a.wav"
+    audio.write_bytes(b"x")
+    _stub_available(monkeypatch, model="")
+    said: list[str] = []
+    result = lid_mod.detect_language(str(audio), models_root="unused", log=said.append)
+    assert result["reason"] == "model_missing"
+    assert said and "权重" in said[0]
+
+
+def test_detect_language_reports_timeout_when_the_binary_hangs(tmp_path, monkeypatch):
+    """超时与「起不来」必须是两个不同的 ``reason``。
+
+    ``_run_once`` 把 ``subprocess.TimeoutExpired`` 折成 ``None``、``OSError`` 折成
+    异常对象；两者在这里各有一条用例，合起来才证明排障时能分清「慢」和「没有那个
+    文件」。
+    """
+    audio = tmp_path / "a.wav"
+    audio.write_bytes(b"x")
+    _stub_available(monkeypatch)
+    result, _seen = _run_lid(monkeypatch, [None], audio=str(audio))
+    assert result["reason"] == "timeout"
+
+
+def test_detect_language_reports_spawn_failed_on_oserror(tmp_path, monkeypatch):
+    """起不来与超时必须是两个不同的 ``reason``，否则排障时分不清慢还是没文件。"""
+    audio = tmp_path / "a.wav"
+    audio.write_bytes(b"x")
+    _stub_available(monkeypatch)
+    result, _seen = _run_lid(monkeypatch, [OSError("no such binary")], audio=str(audio))
+    assert result["reason"] == "spawn_failed"
+
+
+def test_detect_language_reads_both_streams(tmp_path, monkeypatch):
+    """有些版本的 ``-dl`` 把结果打到 stdout —— 只读一边会在换版本时静默失效。"""
+    audio = tmp_path / "a.wav"
+    audio.write_bytes(b"x")
+    _stub_available(monkeypatch)
+    result, _seen = _run_lid(
+        monkeypatch,
+        [_proc(stderr=_lid_line("zh", 0.97), stdout=_lid_line("zh", 0.96))],
+        audio=str(audio),
     )
     assert result["language"] == "zh"
-    assert result["windows"] == 1
+    assert result["windows"] == 2
+    assert result["skipped"] == 0
+
+
+def test_detect_language_drops_low_confidence_windows(tmp_path, monkeypatch):
+    """``p < 0.75`` 不进票箱。
+
+    实测 ``zh_bgm.wav``：16 票 ``la(0.26–0.68)`` 混着 4 票 ``zh(0.96–0.997)``。
+    不设阈值时多数票会把这段中文判成老挝语。
+    """
+    audio = tmp_path / "a.wav"
+    audio.write_bytes(b"x")
+    _stub_available(monkeypatch)
+    stderr = "\n".join(
+        [
+            _lid_line("la", 0.26),
+            _lid_line("la", 0.68),
+            _lid_line("zh", 0.96),
+            _lid_line("zh", 0.997),
+        ]
+    )
+    result, _seen = _run_lid(monkeypatch, [_proc(stderr=stderr)], audio=str(audio))
+    assert result["language"] == "zh"
+    assert result["windows"] == 4
     assert result["skipped"] == 2
-    assert result["reason"] == ""
-    assert used == [0], "被 VAD 跳过的窗口仍然进了 compute()"
+    assert [vote["language"] for vote in result["votes"]] == ["zh", "zh"]
 
 
-def test_detect_language_reports_no_speech_when_every_window_is_music(monkeypatch):
-    """全片无有效人声（纯 BGM / 静音）⇒ 空结论 + reason=no_speech，且不加载模型。"""
-    module, used = _sherpa_stub(["la"])
-    monkeypatch.setattr(lid_mod, "ensure_sherpa_onnx", lambda: module)
-    monkeypatch.setattr(lid_mod, "_model_paths", lambda _root: ("enc.onnx", "dec.onnx"))
-    monkeypatch.setattr(
-        lid_mod,
-        "_speech_of",
-        lambda audio, *, sample_rate: _fake_audio(0.0, sample_rate=sample_rate),
-    )
-
-    result = lid_mod.detect_language(
-        "ignored.wav", models_root="unused", decode=lambda _p: _fake_audio(300.0)
-    )
+def test_detect_language_reports_no_confident_window(tmp_path, monkeypatch):
+    audio = tmp_path / "a.wav"
+    audio.write_bytes(b"x")
+    _stub_available(monkeypatch)
+    result, _seen = _run_lid(monkeypatch, [_proc(stderr=_lid_line("la", 0.26))], audio=str(audio))
     assert result["language"] == ""
-    assert result["windows"] == 0
-    assert result["reason"] == "no_speech"
-    assert used == [], "没有有效人声却仍然建了会话"
+    assert result["reason"] == "no_confident_window"
+    assert result["windows"] == 1 and result["skipped"] == 1
 
 
-def test_detect_language_degrades_quietly_when_model_is_missing(monkeypatch):
-    """模型没下载 ⇒ reason=model_missing、空结论，**不抛**。"""
-    monkeypatch.setattr(lid_mod, "_model_paths", lambda _root: None)
-    monkeypatch.setattr(
-        lid_mod,
-        "_speech_of",
-        lambda audio, *, sample_rate: _fake_audio(9.0, sample_rate=sample_rate),
-    )
+def test_detect_language_reports_no_output_when_the_binary_says_nothing(tmp_path, monkeypatch):
+    audio = tmp_path / "a.wav"
+    audio.write_bytes(b"x")
+    _stub_available(monkeypatch)
+    result, _seen = _run_lid(monkeypatch, [_proc(stderr="hello")], audio=str(audio))
+    assert result["reason"] == "no_output"
+
+
+def test_detect_language_reports_process_failed_on_a_nonzero_exit(tmp_path, monkeypatch):
+    audio = tmp_path / "a.wav"
+    audio.write_bytes(b"x")
+    _stub_available(monkeypatch)
+    result, _seen = _run_lid(monkeypatch, [_proc(1, stderr="boom")], audio=str(audio))
+    assert result["reason"] == "process_failed"
+
+
+def test_detect_language_retries_on_cpu_when_vulkan_fails(tmp_path, monkeypatch):
+    """显卡这条腿在 LID 上跑不了 ⇒ 换 CPU 重跑一次。
+
+    LID 只是「猜」，但「显卡跑不了」不该把整个识别判死——CPU 一定跑得动。
+    """
+    audio = tmp_path / "a.wav"
+    audio.write_bytes(b"x")
+    _stub_available(monkeypatch, device_args=["--gpu-backend", "vulkan", "-dev", "0"])
     said: list[str] = []
-    result = lid_mod.detect_language(
-        "ignored.wav",
-        models_root="unused",
-        log=said.append,
-        decode=lambda _p: _fake_audio(60.0),
+    result, seen = _run_lid(
+        monkeypatch,
+        [_proc(1, stderr="vulkan device lost"), _proc(stderr=_lid_line("zh", 0.97))],
+        audio=str(audio),
+        log=said,
     )
-    assert result["language"] == ""
-    assert result["reason"] == "model_missing"
-    assert said and "没下载" in said[0]
+    assert result["language"] == "zh"
+    assert len(seen) == 2, "没有重试"
+    assert "--gpu-backend" in seen[1] and "cpu" in seen[1], seen[1]
+    assert "-ng" in seen[1]
+    assert "--gpu-backend" not in [item for item in seen[1] if item == "vulkan"]
+    assert any("CPU" in line for line in said)
 
 
-def test_detect_language_degrades_quietly_when_decode_fails():
-    def _boom(_path: Any) -> Any:
-        raise OSError("no such file")
-
-    result = lid_mod.detect_language("missing.wav", models_root="unused", decode=_boom)
-    assert result["language"] == ""
-    assert result["reason"] == "decode_failed"
-
-
-def test_detect_language_degrades_quietly_when_runtime_is_unavailable(monkeypatch):
-    monkeypatch.setattr(lid_mod, "_model_paths", lambda _root: ("enc.onnx", "dec.onnx"))
-    monkeypatch.setattr(
-        lid_mod,
-        "_speech_of",
-        lambda audio, *, sample_rate: _fake_audio(9.0, sample_rate=sample_rate),
-    )
-
-    def _boom() -> Any:
-        raise RuntimeError("sherpa missing")
-
-    monkeypatch.setattr(lid_mod, "ensure_sherpa_onnx", _boom)
-    result = lid_mod.detect_language(
-        "ignored.wav", models_root="unused", decode=lambda _p: _fake_audio(60.0)
-    )
-    assert result["language"] == ""
-    assert result["reason"] == "runtime_unavailable"
+def test_detect_language_does_not_retry_when_cpu_already_failed(tmp_path, monkeypatch):
+    """CPU 那条腿本来就失败 ⇒ 不许再跑一遍（重试只对显卡有意义）。"""
+    audio = tmp_path / "a.wav"
+    audio.write_bytes(b"x")
+    _stub_available(monkeypatch)
+    result, seen = _run_lid(monkeypatch, [_proc(1, stderr="boom")], audio=str(audio))
+    assert len(seen) == 1
+    assert result["reason"] == "process_failed"
 
 
-def test_detect_language_degrades_quietly_when_inference_raises(monkeypatch):
-    """推理抛异常 ⇒ reason=inference_failed，**不向上抛**（D4.2 静默回退）。"""
+def test_every_outcome_keeps_the_same_six_keys(tmp_path, monkeypatch):
+    """**永不抛异常、键集恒在。** 语种识别只是「猜得更准一点」，猜不出来按默认引擎走。"""
+    audio = tmp_path / "a.wav"
+    audio.write_bytes(b"x")
+    reasons: set[str] = set()
 
-    class _Boom:
-        def __init__(self, _config: Any) -> None:
-            raise RuntimeError("cannot load model")
+    def _collect(result: dict[str, Any]) -> None:
+        assert set(result) == {
+            "language",
+            "votes",
+            "windows",
+            "skipped",
+            "reason",
+            "elapsed_s",
+        }, result
+        assert isinstance(result["votes"], list)
+        assert isinstance(result["elapsed_s"], float)
+        reasons.add(result["reason"])
 
-    module = types.SimpleNamespace(
-        SpokenLanguageIdentification=_Boom,
-        SpokenLanguageIdentificationWhisperConfig=lambda **kw: kw,
-        SpokenLanguageIdentificationConfig=lambda **kw: kw,
-    )
-    monkeypatch.setattr(lid_mod, "ensure_sherpa_onnx", lambda: module)
-    monkeypatch.setattr(lid_mod, "_model_paths", lambda _root: ("enc.onnx", "dec.onnx"))
-    monkeypatch.setattr(
-        lid_mod,
-        "_speech_of",
-        lambda audio, *, sample_rate: _fake_audio(9.0, sample_rate=sample_rate),
-    )
-    result = lid_mod.detect_language(
-        "ignored.wav", models_root="unused", decode=lambda _p: _fake_audio(60.0)
-    )
-    assert result["language"] == ""
-    assert result["reason"] == "inference_failed"
+    _stub_available(monkeypatch)
+    monkeypatch.setattr(lid_mod, "_run_once", lambda *_a, **_k: None)
+    _collect(lid_mod.detect_language(str(audio), models_root="unused"))
 
+    _stub_available(monkeypatch, executable="")
+    _collect(lid_mod.detect_language(str(audio), models_root="unused"))
 
-def test_detect_language_releases_the_session(monkeypatch):
-    """会话必须在**推理栈帧退出时**就释放（没有 close()，只能靠丢引用 + gc）。"""
-    module, _used = _sherpa_stub(["en", "en", "en"])
-    monkeypatch.setattr(lid_mod, "ensure_sherpa_onnx", lambda: module)
-    monkeypatch.setattr(lid_mod, "_model_paths", lambda _root: ("enc.onnx", "dec.onnx"))
-    monkeypatch.setattr(
-        lid_mod,
-        "_speech_of",
-        lambda audio, *, sample_rate: _fake_audio(9.0, sample_rate=sample_rate),
-    )
+    _stub_available(monkeypatch, model="")
+    _collect(lid_mod.detect_language(str(audio), models_root="unused"))
 
-    collected: list[int] = []
-    real_collect = lid_mod.gc.collect
+    _collect(lid_mod.detect_language("", models_root="unused"))
 
-    def _counting_collect(*args: Any, **kwargs: Any) -> Any:
-        collected.append(1)
-        return real_collect(*args, **kwargs)
-
-    monkeypatch.setattr(lid_mod.gc, "collect", _counting_collect)
-
-    result = lid_mod.detect_language(
-        "ignored.wav", models_root="unused", decode=lambda _p: _fake_audio(60.0)
-    )
-    assert result["language"] == "en"
-    assert collected, "退出时没有 gc.collect()，会话会留在内存里"
-
-
-def test_detect_language_handles_audio_shorter_than_the_gate():
-    """整段音频短于崩溃闸 ⇒ audio_too_short，且**不碰模型、不碰 VAD**。"""
-    import numpy as np
-
-    result = lid_mod.detect_language(
-        "ignored.wav", models_root="unused", decode=lambda _p: np.zeros(10, dtype=np.float32)
-    )
-    assert result["reason"] == "audio_too_short"
-    assert result["language"] == ""
+    assert reasons == {"timeout", "runtime_missing", "model_missing", "audio_missing"}
 
 
 # ------------------------------------------------------- 五、Auto 路由决策
@@ -425,7 +491,7 @@ def test_engine_for_language_maps_the_three_branches():
     assert router.engine_for_language("zh-CN") == "qwen3-asr"
     assert router.engine_for_language("en") == "parakeet"
     assert router.engine_for_language("de") == "parakeet"
-    assert router.engine_for_language("ja") == "faster-whisper"
+    assert router.engine_for_language("ja") == "whisper"
     assert router.engine_for_language("") == ""
     assert router.engine_for_language("auto") == ""
 
@@ -436,7 +502,7 @@ def test_engine_for_language_reads_the_single_source_table(monkeypatch):
 
     monkeypatch.setattr(catalog, "_EUROPEAN", ("zz",))
     assert router.engine_for_language("zz") == "parakeet"
-    assert router.engine_for_language("en") == "faster-whisper"
+    assert router.engine_for_language("en") == "whisper"
 
 
 def test_manual_engine_wins_and_skips_lid(tmp_path, monkeypatch):
@@ -485,22 +551,22 @@ def test_explicit_language_routes_statically_without_lid(tmp_path, monkeypatch):
 
 def test_single_engine_machine_skips_lid_entirely(tmp_path, monkeypatch):
     """本地只有一个引擎时**零开销跳过 LID**，且结论与旧语义逐字相同。"""
-    _make_model(tmp_path, "tiny")
+    _make_model(tmp_path, "base")
 
     def _never(*_a: Any, **_k: Any) -> Any:
         raise AssertionError("单引擎机器不该跑 LID（D4.3 要求 0 秒额外开销）")
 
     decision = router.route(
         engine="auto",
-        model="tiny",
+        model="base",
         language="auto",
         models_root=tmp_path,
         audio_path="x.wav",
         detect=_never,
     )
     assert decision["reason"] == "single_engine"
-    assert decision["engine"] == "faster-whisper"
-    assert decision["model"] == "tiny", "单引擎时模型字段必须原样保留"
+    assert decision["engine"] == "whisper"
+    assert decision["model"] == "base", "单引擎时模型字段必须原样保留"
     assert decision["lid_used"] is False
 
 
@@ -562,7 +628,7 @@ def test_lid_without_a_conclusion_falls_back_to_the_current_model(tmp_path, monk
         detect=lambda *_a, **_k: {"language": "", "votes": [], "reason": "no_speech"},
     )
     assert decision["reason"] == "lid_empty"
-    assert decision["engine"] == "faster-whisper"
+    assert decision["engine"] == "whisper"
     assert decision["model"] == "large-v3-turbo"
 
 
@@ -583,7 +649,7 @@ def test_lid_exception_is_swallowed_and_never_breaks_the_task(tmp_path, monkeypa
         audio_path="audio.wav",
         detect=_boom,
     )
-    assert decision["engine"] == "faster-whisper"
+    assert decision["engine"] == "whisper"
     assert decision["model"] == "large-v3-turbo"
     assert decision["reason"] in ("lid_empty", "lid_error")
 
@@ -624,7 +690,7 @@ def test_missing_target_engine_falls_back_deterministically(tmp_path, monkeypatc
         audio_path="audio.wav",
     )
     assert decision["target"] == "qwen3-asr"
-    assert decision["engine"] == "faster-whisper", "缺 Qwen3 时回退链的第一位是 Whisper"
+    assert decision["engine"] == "whisper", "缺 Qwen3 时回退链的第一位是 Whisper"
     assert "降级" in decision["note"]
 
 
@@ -683,9 +749,7 @@ def test_describe_states_facts_without_claiming_quality():
     """日志只报"从谁换成谁、为什么"，不写"已选最优模型"这类假保证。"""
     manual = router.describe({"engine": "parakeet", "model": "x", "reason": "manual"})
     assert "parakeet" in manual
-    single = router.describe(
-        {"engine": "faster-whisper", "model": "tiny", "reason": "single_engine"}
-    )
+    single = router.describe({"engine": "whisper", "model": "base", "reason": "single_engine"})
     assert "跳过语种识别" in single
     assert "最优" not in single and "最优" not in manual
     assert router.describe({}) == ""
@@ -699,7 +763,7 @@ def test_single_engine_pool_still_lands_inside_the_pool(tmp_path, monkeypatch):
 
     这是 P1-1 的复现：中文首启向导只下 `qwen3-asr-1.7b`（`len(pool) == 1`），
     `engine="auto"` / `model="large-v3-turbo"`。旧实现走「单引擎短路」直接返回
-    `("faster-whisper", "large-v3-turbo")`，`resolve_for_use` 当场
+    `("whisper", "large-v3-turbo")`，`resolve_for_use` 当场
     `DEPENDENCY_MISSING` 阻断转录——D4.2 说好了绝不阻断。
 
     同时钉住另一半：**零 LID**（`lid_used is False`、`_detect` 零调用），D4.3 的
@@ -727,17 +791,17 @@ def test_single_engine_pool_still_lands_inside_the_pool(tmp_path, monkeypatch):
 
 def test_single_engine_pool_keeps_an_existing_user_intact(tmp_path):
     """老用户：池里那个引擎 == 配置模型的引擎，且模型真下过 ⇒ 一个字节不动。"""
-    _make_model(tmp_path, "tiny")
+    _make_model(tmp_path, "base")
     decision = router.route(
         engine="auto",
-        model="tiny",
+        model="base",
         language="auto",
         models_root=tmp_path,
         audio_path="audio.wav",
     )
     assert decision["reason"] == "single_engine"
-    assert decision["engine"] == "faster-whisper"
-    assert decision["model"] == "tiny"
+    assert decision["engine"] == "whisper"
+    assert decision["model"] == "base"
     assert decision["note"] == "", "本来就自洽的配置不该冒出降级提示"
 
 
@@ -761,7 +825,7 @@ def test_multi_engine_without_lid_never_returns_an_undownloaded_engine(tmp_path,
     )
     assert set(decision["pool"]) == {"parakeet", "qwen3-asr"}
     assert decision["engine"] in ("parakeet", "qwen3-asr"), decision["engine"]
-    assert decision["engine"] != "faster-whisper", "返回了池里根本没有的 Whisper"
+    assert decision["engine"] != "whisper", "返回了池里根本没有的 Whisper"
     assert decision["model"] in ("parakeet-tdt-0.6b-v3", "qwen3-asr-1.7b")
     assert "没下载" in decision["note"]
 
@@ -784,7 +848,7 @@ def test_multi_engine_empty_lid_conclusion_never_returns_an_undownloaded_engine(
     )
     assert decision["reason"] == "lid_empty"
     assert decision["lid_used"] is True
-    assert decision["engine"] != "faster-whisper", "返回了池里根本没有的 Whisper"
+    assert decision["engine"] != "whisper", "返回了池里根本没有的 Whisper"
     assert decision["model"] != "large-v3-turbo"
 
 
@@ -812,7 +876,7 @@ def test_multi_engine_lid_exception_reports_lid_error_and_lands_in_pool(tmp_path
     )
     assert decision["reason"] == "lid_error", "lid_error 仍然是死代码"
     assert decision["lid_used"] is True
-    assert decision["engine"] != "faster-whisper", "返回了池里根本没有的 Whisper"
+    assert decision["engine"] != "whisper", "返回了池里根本没有的 Whisper"
     # describe 必须认这个码，否则日志会退回光秃秃的一行
     assert "语种识别异常" in router.describe(decision)
 
@@ -823,7 +887,7 @@ def test_same_engine_but_undownloaded_model_is_replaced(tmp_path, monkeypatch):
     这是 P1-2 缺陷 C：`landed == own_engine and said_model` 少了
     「said_model 真下过」这一半，于是保留未下载的 `large-v3-turbo` 而崩。
     """
-    _make_model(tmp_path, "tiny")
+    _make_model(tmp_path, "base")
     _make_model(tmp_path, "qwen3-asr-1.7b")
     monkeypatch.setattr(router, "lid_ready", lambda _r: True)
 
@@ -836,8 +900,8 @@ def test_same_engine_but_undownloaded_model_is_replaced(tmp_path, monkeypatch):
         detect=lambda *_a, **_k: {"language": "ja", "votes": [{"language": "ja"}], "reason": ""},
     )
     # ja ⇒ 非欧非中 ⇒ 目标就是 Whisper，池内也确实有 Whisper
-    assert decision["engine"] == "faster-whisper"
-    assert decision["model"] == "tiny", "保留了未下载的 large-v3-turbo"
+    assert decision["engine"] == "whisper"
+    assert decision["model"] == "base", "保留了未下载的 large-v3-turbo"
     assert decision["note"], "换掉了模型却没告诉用户"
 
 
@@ -988,7 +1052,7 @@ def test_handler_keeps_manual_engine_and_rejects_a_mismatched_model(tmp_path):
 def test_handler_single_engine_machine_is_byte_identical_to_before(tmp_path, monkeypatch):
     """单引擎机器：路由不许改变任何东西（模型、引擎、缓存键与旧行为一致）。"""
     models = tmp_path / "models"
-    _make_model(models, "tiny")
+    _make_model(models, "base")
 
     def _never(*_a: Any, **_k: Any) -> Any:
         raise AssertionError("单引擎机器不该跑 LID")
@@ -1004,7 +1068,7 @@ def test_handler_single_engine_machine_is_byte_identical_to_before(tmp_path, mon
         (),
         {
             "engine": "auto",
-            "model": "tiny",
+            "model": "base",
             "language": "auto",
             "vad": True,
             "word_timestamps": False,
@@ -1017,8 +1081,8 @@ def test_handler_single_engine_machine_is_byte_identical_to_before(tmp_path, mon
         repo=repo, models_root=models, cfg=cfg, ff=_FF(), runner=_runner(specs)
     )
     handler(_Ctx(), {"project_id": project["id"]})
-    assert specs[0]["engine"] == "faster-whisper"
-    assert specs[0]["model"] == "tiny"
+    assert specs[0]["engine"] == "whisper"
+    assert specs[0]["model"] == "base"
 
 
 def test_handler_surfaces_the_downgrade_note_and_routing_fields(tmp_path, monkeypatch):
@@ -1084,7 +1148,7 @@ def test_handler_surfaces_the_downgrade_note_and_routing_fields(tmp_path, monkey
 def test_handler_omits_routing_note_when_nothing_was_downgraded(tmp_path):
     """没降级时不许凭空塞一个空的 `routing_note`（否则前端要判空串）。"""
     models = tmp_path / "models"
-    _make_model(models, "tiny")
+    _make_model(models, "base")
     repo = _repo(tmp_path)
     project = _project(repo, tmp_path)
     specs: list[dict] = []
@@ -1093,7 +1157,7 @@ def test_handler_omits_routing_note_when_nothing_was_downgraded(tmp_path):
         (),
         {
             "engine": "auto",
-            "model": "tiny",
+            "model": "base",
             "language": "auto",
             "vad": True,
             "word_timestamps": False,
@@ -1226,8 +1290,10 @@ def test_recommended_asr_splits_on_ui_language(monkeypatch):
     assert zh["engine"] == "qwen3-asr"
     assert zh["model"] == "qwen3-asr-1.7b"
     assert "qwen3-asr-0.6b" in zh["alternatives"]
-    assert zh["cpu_slow_warning"] is True
-    assert zh["note"], "中文推荐必须说清纯 CPU 的时间与内存代价"
+    # **不再是 True。** 旧值来自 CTranslate2 + 3.1 GB 权重的时代；Batch 1 实测
+    # 纯 CPU 0.53x 实时（比实时快），再挂这条警告就是在劝用户别用推荐项。
+    assert zh["cpu_slow_warning"] is False
+    assert zh["note"], "中文推荐必须说清纯 CPU 的实测速度"
 
 
 def test_recommended_asr_tolerates_a_missing_app_section(monkeypatch):
@@ -1264,11 +1330,11 @@ def test_report_exposes_recommended_asr_without_touching_existing_keys(monkeypat
     # 既有键形状不变
     for key in ("steps", "ok_count", "total", "ready", "blocking", "missing", "done"):
         assert key in data
+    # Batch 3：cuda 步骤随 CTranslate2 一起撤了（底座统一走 crispasr_runtime）。
     assert [step["id"] for step in data["steps"]] == [
         "webview2",
         "ffmpeg",
         "model",
-        "cuda",
         "bili",
         "llm",
     ]
@@ -1327,11 +1393,12 @@ def test_models_payload_exposes_lid_downloaded(tmp_path):
     service = object.__new__(WorkbenchService)
     service.cfg = types.SimpleNamespace(
         models_root=str(tmp_path),
-        transcribe=types.SimpleNamespace(
-            model="large-v3-turbo", engine="faster-whisper", hotwords=[]
-        ),
+        transcribe=types.SimpleNamespace(model="large-v3-turbo", engine="whisper", hotwords=[]),
     )
     assert service.transcribe_models()["lid_downloaded"] is False
 
+    # ``resolve_lid_model`` 在 ``is_downloaded`` 之外还要 ``model_file_path().is_file()``：
+    # 空目录不算「有那份权重」（用户取消过一次下载就会留下这种空壳）。
     _make_model(tmp_path, "lid-whisper-tiny")
+    models_mod.model_file_path(tmp_path, "lid-whisper-tiny").write_bytes(b"x")
     assert service.transcribe_models()["lid_downloaded"] is True

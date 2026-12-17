@@ -226,8 +226,6 @@ class EngineRuntime:
     emit: Callable[[dict[str, Any]], None] | None = None
     load_audio: Callable[..., Any] | None = None
     cpu_limit: Callable[[], int] | None = None
-    register_cuda_dirs: Callable[[str], None] | None = None
-    pick_device: Callable[[str, str], tuple[str, str]] | None = None
     apply_native_thread_env: Callable[[], None] | None = None
 
     def log(self, message: str) -> None:

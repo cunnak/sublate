@@ -37,7 +37,15 @@ from video_workbench.infra.ffmpeg import find_binary, resolve_binary
 WEBVIEW2_GUID = "{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
 WEBVIEW2_URL = "https://developer.microsoft.com/microsoft-edge/webview2/"
 FFMPEG_URL = "https://www.gyan.dev/ffmpeg/builds/"
-STEP_IDS = ("webview2", "ffmpeg", "model", "cuda", "bili", "llm")
+#: 首启向导的步骤顺序（D4.2 Q3 = 2A：**独立「CUDA」步骤已撤**）。
+#:
+#: 撤掉它的理由不是「不重要」，而是「它已经不是一个独立决定」：CrispASR 的推理底座
+#: 随模型下载一起装（同一条 job，进度 0.01→0.15），用户点「下载模型」时底座就到手了。
+#: 留着一步「去装 CUDA」只会让人以为要额外跑一趟 500–700 MB 的安装。
+#:
+#: 显卡/底座的现状仍然可见——它挂在 ``recommended_asr()`` 与
+#: ``transcribe.hardware`` 上，那两处才是它的正确位置（信息，不是待办）。
+STEP_IDS = ("webview2", "ffmpeg", "model", "bili", "llm")
 
 #: 内置示例素材目录。形状与 ``core/prompt_source.py`` 的 ``PROMPT_DIR`` 一致：
 #: 包内固定位置 + 一个环境变量覆盖口（测试要在同一个进程里指向临时目录）。
@@ -309,7 +317,12 @@ def _step(
 
 
 def cuda_state(cfg: Any) -> dict[str, Any]:
-    """CUDA 运行库状态；单独一层，测试才能钉三态而不真去探显卡。"""
+    """显卡加速状态；单独一层，测试才能钉三态而不真去探显卡。
+
+    **名字是历史包袱，语义已换。** 返回的 ``cuda_ready`` 现在表示「CrispASR 的
+    Vulkan 底座装好没有」，``has_nvidia`` 表示「有没有能加速的显卡」（核显也算）。
+    改名会连带 ``desktop/`` 与既有用例一起动，而它们要问的正是这两个问题。
+    """
     from video_workbench.infra import resources as resources_mod
 
     return resources_mod.detect_nvidia_cuda(_resolve_cfg_path(cfg, "models_root", "models_root"))
@@ -321,42 +334,59 @@ def recommended_asr(cfg: Any) -> dict[str, Any]:
     **只读 cfg，不下载、不改配置、不探盘。** 这是向导首屏，用户还没做任何决定，
     在这里替他下载 3 GB 模型或改掉他的引擎字段，比不推荐更糟。
 
-    分流规则只有一条：界面语言是英文 ⇒ 推荐 Parakeet（25 种欧洲语、纯 CPU 也快、
-    671 MB）；其余 ⇒ 推荐 Qwen3-ASR 1.7B（中文/粤语/中英混杂最准）。
+    分流规则只有一条：界面语言是英文 ⇒ 推荐 Parakeet（25 种欧洲语、400 MB、纯 CPU
+    也快）；其余 ⇒ 推荐 Qwen3-ASR 1.7B（中文/粤语/中英混杂最准）。
     这与 D4.1 的静态语种路由同源，但**判据是界面语言不是素材语种**——首启时
     还不知道用户要转什么，界面语言是唯一已知信号。
 
-    ``has_nvidia`` 只影响 Whisper 那条备选的说明：Whisper 能吃 GPU，Qwen3 / Parakeet
-    都是纯 CPU（D2.1 / D7.1），所以有显卡时 Whisper 的性价比会变，另外两个不会。
+    **数字全部换成 Batch 1 的实测值**，旧数字（3.1 GB / 1:1 实时 / ``cpu_slow_warning``）
+    是 CTranslate2 时代的读数，留着会让人按一个不存在的性能预期做选择：
+
+    - 中文：``qwen3-asr-1.7b``，约 2.4 GB（含伴生对齐器与 Silero VAD）。有显卡走 Vulkan；
+      纯 CPU 约 0.53x 实时——**比实时快**，所以不再挂 ``cpu_slow_warning``。
+    - 英文：``parakeet-tdt-0.6b-v3``，约 400 MB。支持 Vulkan，纯 CPU 也到 8x 实时。
+
+    键集保持原样并追加 ``has_gpu`` / ``runtime_ready``：``has_nvidia`` 留着是因为
+    ``desktop/`` 与既有用例按旧名读它（Batch 4 才轮到改名）。三个键说的是三件事——
+    「有没有显卡」「底座装没装」「这次能不能吃到加速」，合并任何一个都会让界面
+    无法区分「没显卡」和「有显卡但底座没装」。
     """
     english = wants_english(getattr(getattr(cfg, "app", None), "language", ""))
+    has_gpu = False
+    runtime_ready = False
     try:
         hw = cuda_state(cfg)
-        has_nvidia = bool(hw.get("has_nvidia"))
+        has_gpu = bool(hw.get("has_nvidia"))
+        runtime_ready = bool(hw.get("cuda_ready"))
     except Exception:  # noqa: BLE001 —— 探不到显卡不该让向导起不来
-        has_nvidia = False
+        has_gpu = False
+        runtime_ready = False
     if english:
         return {
             "engine": "parakeet",
             "model": "parakeet-tdt-0.6b-v3",
             "label": "Parakeet-TDT 0.6B v3",
-            "reason": "界面语言是英文：它覆盖 25 种欧洲语言，纯 CPU 也快",
+            "reason": "界面语言是英文：覆盖 25 种欧洲语言，约 400 MB，纯 CPU 也有 8x 实时",
             "alternatives": ["large-v3-turbo"],
             "cpu_slow_warning": False,
             "note": "",
-            "has_nvidia": has_nvidia,
+            "has_nvidia": has_gpu,
+            "has_gpu": has_gpu,
+            "runtime_ready": runtime_ready,
         }
     return {
         "engine": "qwen3-asr",
         "model": "qwen3-asr-1.7b",
         "label": "Qwen3-ASR 1.7B",
-        "reason": "中文 / 粤语 / 中英混杂最准；需要伴生对齐器，合计约 3.1 GB",
+        "reason": "中文 / 粤语 / 中英混杂最准；约 2.4 GB，纯 CPU 也有 0.53x 实时（快于实时）",
         "alternatives": ["qwen3-asr-0.6b", "large-v3-turbo"],
-        # 实测（Phase 3 宿主机闭环）：纯 CPU 含加载与对齐约 1:1 实时，峰值 RSS 约 3.3–3.4 GB。
-        # 这条是**能力事实**，不是"慢一点忍忍"的托词——8 GB 机器上应当改选 0.6B。
-        "cpu_slow_warning": True,
-        "note": "纯 CPU 约 1:1 实时（含加载与对齐），峰值内存约 3.3 GB；内存紧张可改选 0.6B",
-        "has_nvidia": has_nvidia,
+        # **不再是 True。** 旧值来自 CTranslate2 + 3.1 GB 权重的时代；Batch 1 实测
+        # 纯 CPU 0.53x 实时，比实时快一倍——再挂这条警告就是在劝用户别用推荐项。
+        "cpu_slow_warning": False,
+        "note": "有显卡时自动走 Vulkan 加速；纯 CPU 约 0.53x 实时（比实时快）",
+        "has_nvidia": has_gpu,
+        "has_gpu": has_gpu,
+        "runtime_ready": runtime_ready,
     }
 
 
@@ -468,71 +498,13 @@ def report(*, cfg: Any, gateway: Any, command_line: str = "", runtime: str = "")
         )
     )
 
-    hw = cuda_state(cfg)
-    gpu_name = str(hw.get("gpu_name") or "").strip()
-    transcribe_cfg = getattr(cfg, "transcribe", None)
-    configured_device = str(getattr(transcribe_cfg, "device", "") or "").strip().lower()
-    # detail_code / detail_params 是**追加**键，与同一步的 cuda_detail 成品句一一对应：
-    # 四支状态四个码，不合并 —— 「已就绪」「没显卡」「CPU 模式」「可安装」是四件
-    # 不同的事，前端要用四句不同的话。
-    if not hw["has_nvidia"]:
-        cuda_status = "ok"
-        cuda_detail = "未检测到 NVIDIA 显卡，已默认使用限线程 CPU 转录"
-        cuda_detail_code = "onboard.step.cuda.detail.no_nvidia"
-        cuda_detail_params: dict[str, Any] = {}
-        cuda_hint = ""
-        cuda_hint_code = ""
-        cuda_action = None
-        cuda_secondary = None
-    elif hw["cuda_ready"]:
-        cuda_status = "ok"
-        cuda_detail = f"已检测到 {gpu_name}，CUDA 转录已就绪"
-        cuda_detail_code = "onboard.step.cuda.detail.ready"
-        if configured_device == "cpu":
-            cuda_detail += "（当前配置为 CPU 模式，可随时在设置中开启）"
-            cuda_detail_code = "onboard.step.cuda.detail.ready_cpu_mode"
-        cuda_detail_params = {"gpu": gpu_name}
-        cuda_hint = ""
-        cuda_hint_code = ""
-        cuda_action = None
-        cuda_secondary = None
-    else:
-        cuda_status = "todo"
-        if configured_device == "cpu":
-            cuda_detail = "当前使用 CPU 模式，如需加速可随时安装 CUDA"
-            cuda_detail_code = "onboard.step.cuda.detail.cpu_mode"
-            cuda_detail_params = {"gpu": gpu_name} if gpu_name else {}
-        else:
-            cuda_detail = f"已检测到 {gpu_name}，尚未安装 CUDA 运行库（约 500–700 MB）"
-            cuda_detail_code = "onboard.step.cuda.detail.installable"
-            cuda_detail_params = {"gpu": gpu_name}
-        cuda_hint = "点一键安装后自动开启 CUDA 转录；也可跳过，直接使用限线程 CPU 转录。"
-        cuda_hint_code = "onboard.step.cuda.hint.installable"
-        cuda_action = {
-            "kind": "rpc",
-            "method": "transcribe.cuda.install",
-            "label": "一键安装 CUDA",
-        }
-        cuda_secondary = {
-            "kind": "rpc",
-            "method": "app.settings.put",
-            "params": {"values": {"transcribe": {"device": "cpu"}}},
-            "label": "跳过，使用 CPU",
-        }
-    steps.append(
-        _step(
-            "cuda",
-            "CUDA 转录",
-            cuda_status,
-            cuda_detail,
-            hint=cuda_hint,
-            action=cuda_action,
-            secondary_action=cuda_secondary,
-            detail_code=cuda_detail_code,
-            detail_params=cuda_detail_params,
-            hint_code=cuda_hint_code,
-        )
-    )
+    # **「CUDA 转录」这一步已撤（Batch 3）。** 它的内容搬到了两处：
+    #
+    # - 「底座装没装」→ ``recommended_asr()`` 的 ``runtime_ready`` 与
+    #   ``transcribe.runtime.status``；
+    # - 「要不要装」→ 已经不是决定了：底座随模型下载同一条 job 装上。
+    #
+    # 保留一个空步骤只会让用户在首启时以为还要额外跑一趟 500–700 MB 的安装。
 
     bili = bili_state(gateway)
     steps.append(

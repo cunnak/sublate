@@ -142,7 +142,7 @@
       fields: [
         { path: "storage.media_root", label: "媒体根目录", type: "path", kind: "dir" },
         { path: "storage.cache_root", label: "缓存目录", type: "path", kind: "dir" },
-        { path: "storage.models_root", label: "模型目录", type: "path", kind: "dir", help: "faster-whisper 模型权重放这里，换机器时整目录拷走即可。" },
+        { path: "storage.models_root", label: "模型目录", type: "path", kind: "dir", help: "语音模型权重与推理底座放这里，换机器时整目录拷走即可。" },
         { path: "storage.ffmpeg_dir", label: "ffmpeg 目录", type: "path", kind: "dir", help: "不填则用 PATH 里的 ffmpeg。" },
         { path: "storage.export_dir", label: "默认字幕/烧录导出目录", type: "path", kind: "dir", help: "留空则写入各项目下的 export/ 目录；目录失效时导出会报错提醒。" },
         { path: "storage.retention.source_days", label: "源视频保留天数", type: "number", help: "0 = 不自动清理。" },

@@ -95,10 +95,11 @@ def test_electron_runtime_does_not_block_on_webview2(clean_env):
     assert report["ready"] is True
 
 
-def test_no_runtime_keeps_the_six_steps_in_the_old_order(clean_env):
-    """不传 runtime：六步、顺序、阻塞判定逐项等价于老行为。
+def test_no_runtime_keeps_the_five_steps_in_the_old_order(clean_env):
+    """不传 runtime：五步、顺序、阻塞判定逐项等价于老行为。
 
     这是回归锁 —— 新加的 runtime 参数不许顺手改掉 pywebview 那一支。
+    「CUDA 转录」那一步已撤（Batch 3）：底座随模型下载一起装，不再是独立待办。
     """
     report = _report()
 
@@ -106,11 +107,10 @@ def test_no_runtime_keeps_the_six_steps_in_the_old_order(clean_env):
         "webview2",
         "ffmpeg",
         "model",
-        "cuda",
         "bili",
         "llm",
     ]
-    assert report["total"] == 6
+    assert report["total"] == 5
     assert _step_of(report, "webview2")["status"] == "ok"
     assert report["ready"] is True
 

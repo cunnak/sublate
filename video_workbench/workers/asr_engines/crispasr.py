@@ -318,18 +318,32 @@ class CrispASREngine:
                     ]
                 ).strip(),
             )
-        if info.get("needs_warmup_hint"):
+        # **预热提示整次调用最多出一条。** 真机跑 Vulkan 时 stderr 里每行含
+        # ``vulkan`` 的日志都会命中 ``parse_progress_line`` 的「显卡加速预热」阶段，
+        # 而那个阶段挂着 ``warmup_hint``——实测 1 秒内同一句话被记了 9 次，把
+        # 真正的错误行全冲出了视野。这里用一个只活在本次 ``transcribe`` 里的
+        # 闸门收口：允许出现的条件只有「``needs_warmup_hint`` 为真（还没预热过）」，
+        # 且一旦出过一条（启动前那条或 stderr 第一条）就永不再出。
+        #
+        # 不挂在 ``self`` 上：引擎实例是模块级注册的**单例**（``register_engine``），
+        # 挂在实例上会让「本进程第一次转录」把闸门关死，后续所有转录都不再提示。
+        warmup: dict[str, bool] = {
+            "allowed": bool(info.get("needs_warmup_hint")),
+            "emitted": False,
+        }
+        if warmup["allowed"]:
             runtime.log(crispasr_parser.WARMUP_HINT)
+            warmup["emitted"] = True
 
         started = time.time()
         workdir = self._workdir(spec)
         try:
             out_prefix = str(workdir / "out")
             args = self._args(spec, info, out_prefix, runtime)
-            rc, err, spent = self._run(args, runtime, spec)
+            rc, err, spent = self._run(args, runtime, spec, warmup)
             if rc != 0:
                 rc, err, spent, info = self._recover(
-                    rc, err, spent, info, spec, runtime, out_prefix
+                    rc, err, spent, info, spec, runtime, out_prefix, warmup
                 )
             payload = self._read_output(str(workdir), err)
             segments = crispasr_parser.parse_crispasr_json(
@@ -449,8 +463,14 @@ class CrispASREngine:
         args: list[str],
         runtime: EngineRuntime,
         spec: dict[str, Any],
+        warmup: dict[str, bool] | None = None,
     ) -> tuple[int, str, float]:
-        """跑一次子进程，边读 stderr 边推阶段进度。"""
+        """跑一次子进程，边读 stderr 边推阶段进度。
+
+        ``warmup`` 是本次 ``transcribe`` 的预热提示闸门（见调用点）。传 ``None``
+        时退化成「不提示」——重试腿不会重新开闸，那正是我们要的：CPU 重试本来
+        就不该再讲一遍显卡预热。
+        """
         started = time.time()
         tail: list[str] = []
         duration_ms = int(spec.get("duration_ms") or 0)
@@ -484,8 +504,18 @@ class CrispASREngine:
                 stage = crispasr_parser.parse_progress_line(line)
                 if stage is None:
                     continue
-                if stage.get("warmup_hint"):
+                # 同一个「显卡加速预热」阶段在 stderr 里会连出十几行，每一行都带着
+                # 同一句 ``warmup_hint``。整次调用只放行一条，且**只在预热还没做过时**
+                # 才放：``allowed`` 与 ``emitted`` 是两个条件，只查 ``emitted`` 会让
+                # 「已预热过的机器」照样从 stderr 漏出那条提示（``emitted`` 一直是 False）。
+                if (
+                    stage.get("warmup_hint")
+                    and warmup is not None
+                    and warmup["allowed"]
+                    and not warmup["emitted"]
+                ):
                     runtime.log(stage["warmup_hint"])
+                    warmup["emitted"] = True
                 # 阶段区间给下界，再按「已用时间 / 音频时长」往前挪一点：写死常数
                 # 会让长音频的进度条卡住不动，那比没有进度条更让人以为卡死。
                 base = float(stage["progress"])
@@ -509,6 +539,7 @@ class CrispASREngine:
         spec: dict[str, Any],
         runtime: EngineRuntime,
         out_prefix: str,
+        warmup: dict[str, bool] | None = None,
     ) -> tuple[int, str, float, dict[str, Any]]:
         """异常退出的两条自愈腿：Vulkan 熔断切 CPU、无 AVX2 切 cpu-legacy。"""
         models_root = str(spec.get("models_root") or "")
@@ -541,14 +572,21 @@ class CrispASREngine:
                 )
             fallback = rt.VARIANT_CPU if cpu else rt.VARIANT_CPU_LEGACY
             runtime.log(f"显卡加速失败（{reason}），已切换到 {fallback} 重试")
-            return self._retry_on(fallback, rc, spent, info, spec, runtime, out_prefix)
+            return self._retry_on(fallback, rc, spent, info, spec, runtime, out_prefix, warmup)
 
         if variant == rt.VARIANT_CPU and rc in ILLEGAL_INSTRUCTION_CODES:
             # 无 AVX2：这不是崩溃，是「这个二进制跑不了这台机器」。
             if rt.is_variant_installed(models_root, rt.VARIANT_CPU_LEGACY):
                 runtime.log("这台机器的 CPU 不支持 AVX2，已切换到兼容版底座")
                 return self._retry_on(
-                    rt.VARIANT_CPU_LEGACY, rc, spent, info, spec, runtime, out_prefix
+                    rt.VARIANT_CPU_LEGACY,
+                    rc,
+                    spent,
+                    info,
+                    spec,
+                    runtime,
+                    out_prefix,
+                    warmup,
                 )
             raise WBError(
                 "PROCESS_FAILED",
@@ -571,8 +609,13 @@ class CrispASREngine:
         spec: dict[str, Any],
         runtime: EngineRuntime,
         out_prefix: str,
+        warmup: dict[str, bool] | None = None,
     ) -> tuple[int, str, float, dict[str, Any]]:
-        """在指定变体上重跑一次。失败原样返回，由调用方统一收口成错误。"""
+        """在指定变体上重跑一次。失败原样返回，由调用方统一收口成错误。
+
+        ``warmup`` 原样带过去：重试多半是降级到 CPU，那条腿不该重新打开显卡预热
+        提示；即便重试仍在 vulkan 上，同一次 ``transcribe`` 也只讲一遍。
+        """
         models_root = str(spec.get("models_root") or "")
         next_info = rt.resolve_active_runtime(models_root, requested_device="cpu")
         if not next_info.get("ok") or next_info.get("variant") != variant:
@@ -583,7 +626,7 @@ class CrispASREngine:
                 "gpu_devices": [],
             }
         args = self._args(spec, next_info, out_prefix, runtime)
-        new_rc, new_err, more = self._run(args, runtime, spec)
+        new_rc, new_err, more = self._run(args, runtime, spec, warmup)
         if new_rc != 0:
             tail = [item for item in new_err.strip().splitlines() if item.strip()]
             raise WBError(

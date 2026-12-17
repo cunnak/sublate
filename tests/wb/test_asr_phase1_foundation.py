@@ -74,14 +74,21 @@ def test_normalize_hotwords_truncates_but_split_does_not():
 
 
 def test_registry_lists_the_engines_that_actually_ship():
-    """Phase 3 起三个引擎全部就位：faster-whisper、parakeet、qwen3-asr。
+    """三个规范引擎 + **一个过渡别名**：whisper、parakeet、qwen3-asr、faster-whisper。
 
     这条断言是**名单锁**：多注册一个引擎意味着「用户可以选它了」，那必须伴随
     真推理腿、打包依赖与能力字段，不能只是 import 一行。
+
+    别名为什么算「在册」：它注册的是**同一个** ``CrispASREngine("whisper")`` 实例，
+    不是第二个引擎。留在注册表里是为了让一份写着 ``faster-whisper`` 的老配置跑出
+    **新引擎的行为**——把它指回旧实现才是真正的不对称：改了配置反而退回旧代码。
+    新写入只写规范名，别名在 Batch 4 收口。
     """
     from video_workbench.workers import asr_engines
 
-    assert asr_engines.list_engines() == ["faster-whisper", "parakeet", "qwen3-asr"]
+    assert asr_engines.list_engines() == ["faster-whisper", "parakeet", "qwen3-asr", "whisper"]
+    # 别名与规范名必须是同一个类的两个实例，不是两套实现
+    assert type(asr_engines.get_engine("faster-whisper")) is type(asr_engines.get_engine("whisper"))
 
 
 def test_unknown_engine_raises_instead_of_falling_back_to_whisper():
@@ -91,7 +98,7 @@ def test_unknown_engine_raises_instead_of_falling_back_to_whisper():
         asr_engines.get_engine("nonexistent-engine")
     assert info.value.code == "UNSUPPORTED"
     # 文案里必须点名可用引擎：用户看到的应该是"还没有，能用的是 X"，不是"出错了"
-    assert "faster-whisper" in str(info.value.detail or "")
+    assert "whisper" in str(info.value.detail or "")
 
 
 def test_register_engine_works_as_decorator_and_overwrites():
@@ -135,19 +142,30 @@ def test_hotword_prompt_backs_off_on_a_whole_item_boundary():
 
 def test_every_engine_has_at_least_one_visible_model():
     engines = {s.engine for s in models_mod.SPECS}
-    assert engines == {"faster-whisper", "parakeet", "qwen3-asr"}
-    assert len(models_mod.SPECS) == 9
+    assert engines == {"whisper", "parakeet", "qwen3-asr"}
+    # **5 个主模型，不是 9 个。** 旧清单里 Whisper 有六档（tiny / small / medium /
+    # large-v3 等），那是 CTranslate2 多尺寸矩阵。CrispASR 只带两档 Whisper 权重，
+    # 其余四档随矩阵一起退役。
+    assert len(models_mod.SPECS) == 5
     # 伴生组件不许混进用户可见清单：设置页出现一行"对齐器"没人知道要不要下
     visible = {s.name for s in models_mod.SPECS}
     assert not visible & {s.name for s in models_mod.COMPONENT_SPECS}
 
 
 def test_component_specs_live_in_their_own_subdirs():
+    """**所有条目同住 ``crispasr/``，不再按族分目录。**
+
+    旧版是 ``faster-whisper/``、``lid/``、``vad/`` 三个并列子目录（每个族一种
+    目录布局）。CrispASR 把三族统一成单文件后，按族分目录只剩下「多一层要维护的
+    映射」这一个作用；统一到 ``crispasr/<name>/`` 之后，落点、清理、扫描三处都
+    只有一条规则。旧目录由 ``scan_legacy_models`` / ``clean_legacy_models`` 处理。
+    """
     lid = models_mod.spec("lid-whisper-tiny")
     vad = models_mod.spec("silero-vad")
-    assert lid.folder == "lid" and vad.folder == "vad"
-    # 老用户的 Whisper 缓存一个字节都不用搬
-    assert models_mod.spec("large-v3-turbo").folder == "faster-whisper"
+    assert lid.folder == "crispasr" and vad.folder == "crispasr"
+    assert models_mod.spec("large-v3-turbo").folder == "crispasr"
+    # 伴生组件与主模型同住一层，但**不许**混进用户可见清单
+    assert not {s.name for s in models_mod.SPECS} & {s.name for s in models_mod.COMPONENT_SPECS}
 
 
 def test_capabilities_say_whether_hotwords_really_work():
@@ -155,55 +173,88 @@ def test_capabilities_say_whether_hotwords_really_work():
     qwen = models_mod.spec("qwen3-asr-1.7b").capabilities
     parakeet = models_mod.spec("parakeet-tdt-0.6b-v3").capabilities
 
-    # PoC 实测 faster-whisper 的热词几乎无效，所以 best_effort 必须写 True
+    # Whisper 的 ``--prompt`` 是尽力而为：实测热词常常不进输出，所以 best_effort
+    # 必须写 True，界面才会把它说成「建议」而不是「保证」。
     assert whisper["supports_hotwords"] is True and whisper["hotwords_best_effort"] is True
     assert whisper["hotwords_max_items"] == 0, "0 表示引擎侧不设条数上限"
     assert qwen["hotwords_best_effort"] is False
     # D7.2 的安全上限是 ≤ 20 词 / ≤ 100 字。写成 24/200 会让界面放行一批
     # 实测会把 max_total_len 挤爆、RTF 从 0.04 飙到 0.372 的输入。
     assert qwen["hotwords_max_items"] == 20 and qwen["hotwords_max_chars"] == 100
-    assert parakeet["hotwords_max_items"] == 24
+    # **Parakeet 不吃热词**（TDT 没有 prompt 通道）。旧断言写 24 是错的：
+    # 那会让界面给一个完全不生效的输入框，用户填完发现字幕没变。
+    assert parakeet["supports_hotwords"] is False and parakeet["hotwords_max_items"] == 0
     # Qwen3 自己不出时间戳，词级时间轴全靠伴生对齐器
     assert qwen["native_word_timestamps"] is False and qwen["requires_aligner"] is True
-    assert models_mod.spec("qwen3-asr-1.7b").companions == ("qwen3-forced-aligner-0.6b",)
+    assert models_mod.spec("qwen3-asr-1.7b").companions == (
+        "qwen3-forced-aligner-0.6b",
+        "silero-vad",
+    )
 
 
-def test_only_whisper_claims_gpu_support():
-    """两个 sherpa-onnx 引擎都是纯 CPU（D2.1 / D7.1 / D7.5）。
+def test_every_shipped_model_claims_gpu_support():
+    """**四个条目全部 supports_gpu=True**——这是迁移后唯一正确的一列。
 
-    写 True 的后果不是"多显示一个开关"，而是 Phase 4 的界面会给一个点了没用的
-    GPU 开关——用户以为开了加速，实际 RTF 一点没变，然后去查驱动。
+    旧断言是「只有 Whisper 能宣称 GPU，另两个 sherpa-onnx 引擎纯 CPU」。那在
+    CTranslate2 + sherpa-onnx 时代是对的：后两个确实只有 CPU 后端。
+
+    CrispASR 换掉了整个执行层：三族都跑在同一个 ``llama.cpp`` 派生运行时上，
+    显卡走 ``--gpu-backend vulkan``，与模型族无关。继续写 False 的后果不是
+    「少显示一个开关」，而是**有显卡的用户永远看不到加速选项**——他会以为这个
+    功能不支持，然后去查驱动。
     """
-    assert models_mod.spec("large-v3-turbo").capabilities["supports_gpu"] is True
-    assert models_mod.spec("parakeet-tdt-0.6b-v3").capabilities["supports_gpu"] is False
-    assert models_mod.spec("qwen3-asr-1.7b").capabilities["supports_gpu"] is False
-    assert models_mod.spec("qwen3-asr-0.6b").capabilities["supports_gpu"] is False
+    for name in ("large-v3-turbo", "base", "parakeet-tdt-0.6b-v3", "qwen3-asr-1.7b"):
+        assert models_mod.spec(name).capabilities["supports_gpu"] is True, (
+            f"{name} 在 CrispASR 下能走 Vulkan，supports_gpu 不该是 False"
+        )
+    # compute_type 是 CTranslate2 的旋钮（int8/float16）；CrispASR 靠量化档位，
+    # 没有这个概念。留着 True 会让设置页露出一个传给子进程也没人读的下拉框。
+    for name in ("large-v3-turbo", "parakeet-tdt-0.6b-v3", "qwen3-asr-1.7b"):
+        assert models_mod.spec(name).capabilities["supports_compute_type"] is False
 
 
-def test_whisper_specs_keep_the_old_twenty_megabyte_rule(tmp_path: Path):
-    """``_files_ok`` 换了实现，但 Whisper 那 6 个 spec 的行为必须逐字不变。"""
-    path = tmp_path / "faster-whisper" / "tiny"
+def test_a_whisper_spec_is_judged_by_its_declared_size(tmp_path: Path):
+    """判据从「20 MB 经验值」换成「声明大小的 95%」。
+
+    旧实现给 Whisper 一族硬编码 ``min_bytes = 20 MB``——那是 CTranslate2 时代
+    ``model.bin`` 的最小合理体积。CrispASR 每个条目只有一个权重文件，体积从 148 MB
+    到 1.6 GB，一条经验值兜不住（``silero-vad`` 只有 885 KB，20 MB 会让它永远判成
+    「没下完」）。现在 ``min_bytes`` 由 ``filename`` + ``size_bytes`` 派生，见
+    ``model_catalog._pinned``。
+    """
+    found = models_mod.spec("base")
+    path = models_mod.model_dir(tmp_path, "base")
     path.mkdir(parents=True)
-    (path / "config.json").write_text("{}", encoding="utf-8")
-    (path / "model.bin").write_bytes(b"0" * 1024)
-    (path / "tokenizer.json").write_text("{}", encoding="utf-8")
-    assert models_mod.is_downloaded(tmp_path, "tiny") is False, "1KB 的 model.bin 是下坏了的残留"
-    (path / "model.bin").write_bytes(b"0" * (21 * MB))
-    assert models_mod.is_downloaded(tmp_path, "tiny") is True
+    target = path / found.filename
+    target.write_bytes(b"0" * 1024)
+    assert models_mod.is_downloaded(tmp_path, "base") is False, "1 KB 是下坏了的残留"
+    with open(target, "wb") as handle:
+        handle.truncate(found.size_bytes)
+    # 伴生也要在才算齐
+    assert models_mod.is_downloaded(tmp_path, "base") is False
+    for cid in found.companions:
+        one = models_mod.spec(cid)
+        companion = models_mod.model_file_path(tmp_path, one.name)
+        companion.parent.mkdir(parents=True, exist_ok=True)
+        with open(companion, "wb") as handle:
+            handle.truncate(one.size_bytes)
+    assert models_mod.is_downloaded(tmp_path, "base") is True
 
 
 def test_a_non_whisper_spec_is_judged_by_its_own_file_list(tmp_path: Path):
-    """Parakeet 没有 model.bin，也不该被 20MB 那条 Whisper 经验拦住。"""
-    path = models_mod.model_dir(tmp_path, "parakeet-tdt-0.6b-v3")
-    path.mkdir(parents=True)
-    for item in models_mod.spec("parakeet-tdt-0.6b-v3").required_files:
-        target = path.joinpath(*item.relpath.split("/"))
+    """Parakeet 只有一个 GGUF，缺了它就不算完整——不靠任何一族专属经验值。"""
+    name = "parakeet-tdt-0.6b-v3"
+    found = models_mod.spec(name)
+    for item in (found.name, *found.companions):
+        one = models_mod.spec(item)
+        target = models_mod.model_file_path(tmp_path, one.name)
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(b"0" * item.min_bytes)
-    assert models_mod.is_downloaded(tmp_path, "parakeet-tdt-0.6b-v3") is True
-    # 少一个 joiner 就不算完整——三条 onnx 缺一条推理都起不来
-    (path / "joiner.int8.onnx").unlink()
-    assert models_mod.is_downloaded(tmp_path, "parakeet-tdt-0.6b-v3") is False
+        with open(target, "wb") as handle:
+            handle.truncate(one.size_bytes)
+    assert models_mod.is_downloaded(tmp_path, name) is True
+    # 删掉伴生（VAD）就不算完整：缺了它 VAD 那一腿会静默不生效
+    models_mod.model_file_path(tmp_path, "silero-vad").unlink()
+    assert models_mod.is_downloaded(tmp_path, name) is False
 
 
 # ------------------------------------------------ 四、伴生组件的下载与卸载
@@ -219,14 +270,29 @@ def _register_fake_specs(monkeypatch, specs):
 
 
 def _spec(name: str, *, companions=(), files=None, engine="fake"):
+    """造一个只活在测试里的 spec。
+
+    **形状换成了单文件**：``ModelSpec`` 现在要 ``filename`` + ``size_bytes`` +
+    ``sha256`` 三个字段（见 ``model_catalog`` 的模块 docstring），旧版的
+    ``approx_bytes`` / ``required_files`` / ``allow_patterns`` 三个入参都已不存在——
+    ``required_files`` 降级成由 ``filename`` 派生的只读属性，另两个随多文件快照一起退役。
+
+    ``files`` 参数保留，是为了让校验用例能塞一个带真 sha 的 ``ModelFile``；它只用来
+    覆盖 ``filename`` 与 ``sha256``，不是「多文件清单」。
+    """
+    pinned = tuple(files or (models_mod.ModelFile("w.bin", 1),))
+    first = pinned[0]
+    # ``size_bytes=1`` 不是随手写的：``_pinned`` 会派生出 ``min_bytes=1``，于是
+    # 「写几个字节就算下完」在夹具里成立。写成 1000 会让 ``_write`` 那 7 字节的
+    # 假载荷永远低于 95% 门槛——那种失败读起来像「模型没下完」，实际是夹具写小了。
     return models_mod.ModelSpec(
         name=name,
         label=name,
         repo=f"fake/{name}",
-        approx_bytes=1000,
+        filename=first.relpath,
+        size_bytes=1,
+        sha256=first.sha256,
         engine=engine,
-        required_files=tuple(files or (models_mod.ModelFile("w.bin", 1),)),
-        allow_patterns=("*",),
         companions=companions,
     )
 
@@ -241,6 +307,47 @@ def _write(root: Path, spec, payload: bytes = b"payload") -> Path:
     return path
 
 
+def _spy_http(monkeypatch, *, payload: bytes = b"x") -> list[tuple[str, str]]:
+    """把真正的 HTTP 腿换成记账函数，返回 ``(target 文件名, 首个 URL)`` 的序列。
+
+    下载腿是 ``http_download.download_file(urls, target, ...)``——单文件直连，
+    不再走 ``huggingface_hub.snapshot_download``。所以桩必须打在 URL 层。
+    """
+    seen: list[tuple[str, str]] = []
+
+    def fake_download(urls, target, **kwargs):
+        seen.append((Path(target).name, list(urls)[0]))
+        target = Path(target)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        expected = int(kwargs.get("expected_bytes") or 0)
+        target.write_bytes(payload)
+        if expected > len(payload):
+            with open(target, "wb") as handle:
+                handle.truncate(expected)
+
+    monkeypatch.setattr(models_mod.http_download, "download_file", fake_download)
+    return seen
+
+
+def _spy_bytes(monkeypatch, payload: bytes) -> list[str]:
+    """把**网络流**换掉，但保留 ``download_file`` 自己的体积/哈希校验。
+
+    校验用例必须走这条而不是 ``_spy_http``：后者把整个 ``download_file`` 换掉了，
+    连带把 SHA256 那条腿也一起摘掉——于是「坏文件被删」根本不会发生，用例只剩
+    一句 DID NOT RAISE。桩要打在**比被测判据更靠下**的位置。
+    """
+    seen: list[str] = []
+
+    def fake_fetch(url, part, **_kwargs):
+        seen.append(url)
+        Path(part).parent.mkdir(parents=True, exist_ok=True)
+        Path(part).write_bytes(payload)
+        return len(payload)
+
+    monkeypatch.setattr(models_mod.http_download, "_fetch_source", fake_fetch)
+    return seen
+
+
 def test_download_pulls_missing_companions_and_reports_one_aggregate_progress(
     tmp_path: Path, monkeypatch
 ):
@@ -248,15 +355,7 @@ def test_download_pulls_missing_companions_and_reports_one_aggregate_progress(
     main = _spec("fake-main", companions=("fake-aligner",))
     _register_fake_specs(monkeypatch, [main, aligner])
 
-    seen: list[tuple[str, str]] = []
-
-    def fake_snapshot(repo, target, timeout, endpoint=None, allow_patterns=None):
-        seen.append((str(repo), str(Path(target).name)))
-        target = Path(target)
-        target.mkdir(parents=True, exist_ok=True)
-        (target / "w.bin").write_bytes(b"x")
-
-    monkeypatch.setattr(models_mod, "_snapshot_download", fake_snapshot)
+    seen = _spy_http(monkeypatch)
     ratios: list[float] = []
     out = models_mod.download(
         tmp_path, "fake-main", progress=lambda r, t: ratios.append(r), poll_seconds=0.01
@@ -265,7 +364,10 @@ def test_download_pulls_missing_companions_and_reports_one_aggregate_progress(
     assert out["downloaded"] is True and out["cached"] is False
     assert out["components"] == ["fake-aligner"]
     # 主模型与伴生都要下；顺序是主模型在前
-    assert [name for _repo, name in seen] == ["fake-main", "fake-aligner"]
+    assert [name for name, _url in seen] == ["w.bin", "w.bin"]
+    assert seen[0][1].startswith(models_mod.HF_MIRROR_ENDPOINT)
+    assert "fake/fake-main" in seen[0][1]
+    assert "fake/fake-aligner" in seen[1][1]
     # 进度是跨文件聚合的：单调不减，且只收一次 1.0（反复归零会让用户以为出错了）
     assert ratios == sorted(ratios)
     assert ratios[-1] == 1.0 and ratios.count(1.0) == 1
@@ -278,17 +380,10 @@ def test_download_skips_a_companion_that_is_already_on_disk(tmp_path: Path, monk
     _register_fake_specs(monkeypatch, [main, aligner])
     _write(tmp_path, aligner)
 
-    seen: list[str] = []
-
-    def fake_snapshot(repo, target, timeout, endpoint=None, allow_patterns=None):
-        seen.append(str(repo))
-        target = Path(target)
-        target.mkdir(parents=True, exist_ok=True)
-        (target / "w.bin").write_bytes(b"x")
-
-    monkeypatch.setattr(models_mod, "_snapshot_download", fake_snapshot)
+    seen = _spy_http(monkeypatch)
     models_mod.download(tmp_path, "fake-main", poll_seconds=0.01)
-    assert seen == ["fake/fake-main"], "已经在盘上的伴生不许再下一遍"
+    assert len(seen) == 1, "已经在盘上的伴生不许再下一遍"
+    assert "fake/fake-main" in seen[0][1]
 
 
 def test_checksum_mismatch_deletes_the_file_and_reports_network_error(tmp_path: Path, monkeypatch):
@@ -299,12 +394,9 @@ def test_checksum_mismatch_deletes_the_file_and_reports_network_error(tmp_path: 
     )
     _register_fake_specs(monkeypatch, [pinned])
 
-    def fake_snapshot(repo, target, timeout, endpoint=None, allow_patterns=None):
-        target = Path(target)
-        target.mkdir(parents=True, exist_ok=True)
-        (target / "w.bin").write_bytes(b"tampered")
-
-    monkeypatch.setattr(models_mod, "_snapshot_download", fake_snapshot)
+    # 桩必须写**合法大小**但**错误内容**：写小了会被 ``min_bytes`` 拦在
+    # 「下载不完整」那一支，测不到 SHA256 那条腿。
+    _spy_bytes(monkeypatch, b"tampered")
     with pytest.raises(WBError) as info:
         models_mod.download(tmp_path, "fake-sha", poll_seconds=0.01)
     assert info.value.code == "NETWORK"
@@ -321,12 +413,7 @@ def test_checksums_pass_when_bytes_match(tmp_path: Path, monkeypatch):
     )
     _register_fake_specs(monkeypatch, [pinned])
 
-    def fake_snapshot(repo, target, timeout, endpoint=None, allow_patterns=None):
-        target = Path(target)
-        target.mkdir(parents=True, exist_ok=True)
-        (target / "w.bin").write_bytes(good)
-
-    monkeypatch.setattr(models_mod, "_snapshot_download", fake_snapshot)
+    _spy_bytes(monkeypatch, good)
     models_mod.download(tmp_path, "fake-sha-ok", poll_seconds=0.01)
     report = models_mod.verify_checksums(tmp_path, "fake-sha-ok")
     assert report["ok"] is True and report["checked"] == 1
@@ -384,22 +471,33 @@ def test_status_exposes_components_and_totals(tmp_path: Path, monkeypatch):
     assert row["total_approx_bytes"] == main.approx_bytes + aligner.approx_bytes
 
 
-def test_three_arg_snapshot_stub_still_works(tmp_path: Path, monkeypatch):
-    """既有用例里有一个 ``(repo, target, timeout)`` 三参的假函数。
+def test_download_goes_through_the_shared_http_layer(tmp_path: Path, monkeypatch):
+    """下载腿必须走 ``http_download.download_file``，而不是自己拼一套请求。
 
-    多传一个 ``allow_patterns`` 关键字会把它当场打红，所以传参前要先探签名。
+    旧用例钉的是「三参假函数不许被多传一个 kwarg」——那测的是我们**自己那个**
+    ``_snapshot_download`` 包装函数的签名兼容性，而那个包装函数已随
+    ``huggingface_hub`` 一起退役。现在这一层换成共享 HTTP 腿，判据也跟着挪：
+    断的是「真的经过 ``download_file``、且断点续传需要的两个参数都在」。
     """
     main = _spec("fake-main")
     _register_fake_specs(monkeypatch, [main])
 
-    def three_arg(repo, target, timeout):
-        target = Path(target)
-        target.mkdir(parents=True, exist_ok=True)
-        (target / "w.bin").write_bytes(b"x")
+    calls: list[dict] = []
 
-    monkeypatch.setattr(models_mod, "_snapshot_download", three_arg)
+    def spy(urls, target, **kwargs):
+        calls.append({"urls": list(urls), "target": str(target), **kwargs})
+        Path(target).parent.mkdir(parents=True, exist_ok=True)
+        with open(target, "wb") as handle:
+            handle.truncate(int(kwargs.get("expected_bytes") or 0))
+
+    monkeypatch.setattr(models_mod.http_download, "download_file", spy)
     out = models_mod.download(tmp_path, "fake-main", poll_seconds=0.01)
     assert out["downloaded"] is True
+    assert len(calls) == 1
+    # 断点续传靠 expected_bytes（决定 206 的 Range 上界），完整性靠 sha256/min_bytes
+    assert calls[0]["expected_bytes"] == main.size_bytes
+    assert calls[0]["min_bytes"] == int(main.size_bytes * 0.95)
+    assert "cancel" in calls[0] and "progress" in calls[0]
 
 
 # ------------------------------------------------------- 五、配置与缓存键
@@ -408,12 +506,14 @@ def test_three_arg_snapshot_stub_still_works(tmp_path: Path, monkeypatch):
 def test_engine_enum_accepts_every_shipped_engine(tmp_path: Path):
     from video_workbench.config import ASR_ENGINES, WorkbenchConfig, validate
 
-    assert ASR_ENGINES == ("auto", "faster-whisper", "parakeet", "qwen3-asr")
+    # **规范名是 whisper，不是 faster-whisper。** 后者仍被接受（见下一条），但只作为
+    # 过渡别名存在，新写入只写规范名。
+    assert ASR_ENGINES == ("auto", "whisper", "parakeet", "qwen3-asr")
     cfg = WorkbenchConfig.load(tmp_path / "workbench.json")
     # 引擎与模型必须成对出现：只改 engine 不改 model 会被 _check_engine_model 拦下
     pairs = {
         "auto": "large-v3-turbo",
-        "faster-whisper": "large-v3-turbo",
+        "whisper": "large-v3-turbo",
         "parakeet": "parakeet-tdt-0.6b-v3",
         "qwen3-asr": "qwen3-asr-0.6b",
     }
@@ -427,6 +527,25 @@ def test_engine_enum_accepts_every_shipped_engine(tmp_path: Path):
     assert info.value.code == "VALIDATION"
 
 
+def test_the_legacy_engine_name_is_still_accepted_and_folded(tmp_path: Path):
+    """老配置里的 ``faster-whisper`` **不许报错**，而且要折成 ``whisper``。
+
+    这是 D4.2 明写的兼容要求：读旧值不报错。归一是**原地折**（写回 cfg），
+    否则下游拿到的仍是旧名——那样每个消费点都得再折一次，迟早漏一个。
+    """
+    from video_workbench.config import WorkbenchConfig, validate
+
+    cfg = WorkbenchConfig.load(tmp_path / "workbench.json")
+    cfg.transcribe.engine = "faster-whisper"
+    cfg.transcribe.model = "large-v3-turbo"
+    validate(cfg)
+    assert cfg.transcribe.engine == "whisper", "校验必须把别名折成规范名"
+    # device 同族：旧配置里的 cuda/gpu 一律读成 auto（显卡选哪档由引擎自己决定）
+    cfg.transcribe.device = "cuda"
+    validate(cfg)
+    assert cfg.transcribe.device == "auto"
+
+
 def test_engine_and_model_mismatch_is_caught_at_validation(tmp_path: Path):
     """选错搭配要当场报，不能等到几分钟后在子进程里炸。"""
     from video_workbench.config import WorkbenchConfig, validate
@@ -437,7 +556,7 @@ def test_engine_and_model_mismatch_is_caught_at_validation(tmp_path: Path):
     with pytest.raises(WBError) as info:
         validate(cfg)
     assert info.value.code == "VALIDATION"
-    assert "parakeet" in str(info.value) and "faster-whisper" in str(info.value.detail or "")
+    assert "parakeet" in str(info.value) and "whisper" in str(info.value.detail or "")
 
 
 def test_hotword_limits_are_enforced_at_the_config_layer(tmp_path: Path):
@@ -494,10 +613,10 @@ def test_old_config_without_hotwords_still_loads(tmp_path: Path):
     from video_workbench.config import WorkbenchConfig
 
     target = tmp_path / "workbench.json"
-    target.write_text(json.dumps({"transcribe": {"model": "tiny"}}), encoding="utf-8")
+    target.write_text(json.dumps({"transcribe": {"model": "base"}}), encoding="utf-8")
     cfg = WorkbenchConfig.load(target)
     assert cfg.transcribe.hotwords == []
-    assert cfg.transcribe.engine == "faster-whisper"
+    assert cfg.transcribe.engine == "whisper"
 
 
 def test_cache_key_is_unchanged_when_the_new_arguments_are_empty(tmp_path: Path):
@@ -551,36 +670,49 @@ def test_engine_and_model_must_agree():
         transcriber._resolve_engine("large-v3-turbo", {}, cfg)
     assert info.value.code == "VALIDATION"
     # 报错要同时点名两侧，否则用户不知道该换模型还是换引擎
-    assert "parakeet" in str(info.value) and "faster-whisper" in str(info.value.detail or "")
+    assert "parakeet" in str(info.value) and "whisper" in str(info.value.detail or "")
+
+
+def test_a_legacy_engine_name_in_the_config_still_resolves():
+    """配置里写着 ``faster-whisper`` 时，``_resolve_engine`` 不许判成不匹配。
+
+    不归一就会出现这种最坏情况：一份完全正常的旧配置，升级后被判 VALIDATION，
+    用户什么都没改却跑不动了。入口的 ``normalize_engine_name`` 就是为这条存在的。
+    """
+    cfg = type("C", (), {"engine": "faster-whisper", "hotwords": []})()
+    engine, _ = transcriber._resolve_engine("large-v3-turbo", {}, cfg)
+    assert engine == "whisper"
 
 
 def test_payload_engine_overrides_config_without_mutating_it():
-    cfg = type("C", (), {"engine": "faster-whisper", "hotwords": ["配置里的"]})()
+    cfg = type("C", (), {"engine": "whisper", "hotwords": ["配置里的"]})()
     engine, hotwords = transcriber._resolve_engine(
         "qwen3-asr-1.7b", {"engine": "qwen3-asr", "hotwords": ["这次的"]}, cfg
     )
     assert engine == "qwen3-asr" and hotwords == ["这次的"]
     # "这一次换引擎试试"绝不能改默认，否则用户下次转录会莫名其妙换引擎
-    assert cfg.engine == "faster-whisper" and cfg.hotwords == ["配置里的"]
+    assert cfg.engine == "whisper" and cfg.hotwords == ["配置里的"]
 
 
 def test_auto_engine_follows_the_model():
     cfg = type("C", (), {"engine": "auto", "hotwords": None})()
     assert transcriber._resolve_engine("parakeet-tdt-0.6b-v3", {}, cfg)[0] == "parakeet"
-    assert transcriber._resolve_engine("tiny", {}, cfg)[0] == "faster-whisper"
+    assert transcriber._resolve_engine("base", {}, cfg)[0] == "whisper"
+    # 老别名 ``tiny`` 仍要能路由到 whisper：它现在指向 base
+    assert transcriber._resolve_engine("tiny", {}, cfg)[0] == "whisper"
 
 
 def test_hotwords_are_trimmed_to_what_the_engine_can_eat():
     # Qwen3 声明 20 条上限（D7.2），第 21 条不该被悄悄带进请求
     many = [f"w{i}" for i in range(40)]
     assert len(transcriber._hotwords_for("qwen3-asr", many)) == 20
-    # faster-whisper 的 hotwords_max_items 是 0（引擎侧不设上限），但 200 字符上限要生效
-    trimmed = transcriber._hotwords_for("faster-whisper", ["x" * 50] * 10)
+    # Whisper 的 hotwords_max_items 是 0（引擎侧不设上限），但 200 字符上限要生效
+    trimmed = transcriber._hotwords_for("whisper", ["x" * 50] * 10)
     assert sum(len(i) for i in trimmed) + 2 * (len(trimmed) - 1) <= 200
 
 
 def test_engine_without_hotword_support_gets_none():
-    assert transcriber._hotwords_for("faster-whisper", []) == []
+    assert transcriber._hotwords_for("whisper", []) == []
     assert transcriber._hotwords_for("no-such-engine", ["张三"]) == []
 
 
@@ -612,7 +744,7 @@ def test_transcribe_start_forwards_engine_and_hotwords_into_the_payload(service,
     assert seen[0]["engine"] == "qwen3-asr"
     assert seen[0]["hotwords"] == ["张三", "李四"]
     # payload 是"这一次"的，配置必须原封不动
-    assert service.cfg.transcribe.engine == "faster-whisper"
+    assert service.cfg.transcribe.engine == "whisper"
     assert service.cfg.transcribe.hotwords == []
 
 
@@ -800,133 +932,133 @@ def test_normalize_segments_only_writes_qa_flags_when_present():
 
 
 def test_asr_worker_transcribe_runs_the_normalizer_end_to_end(tmp_path: Path, monkeypatch):
-    """全链路必须真的经过 normalize_segments，否则它只是死代码。"""
-    import sys
-    import types
+    """全链路必须真的经过 ``normalize_segments``，否则它只是死代码。
 
-    from video_workbench.workers import asr_worker
+    **桩换了一层。** 旧写法注入一个假的 ``faster_whisper.WhisperModel``，让引擎
+    在进程内调它。CrispASR 是独立子进程：引擎不再 import 任何推理库，而是拼一条
+    命令行去 ``subprocess.run``。所以桩打在**引擎的 ``_run``** 上——它返回的正是
+    子进程会产出的那个字典（原始、未归一）。这样被测的仍然是同一件事：
+    ``asr_worker.transcribe`` 有没有把引擎的裸输出过一遍归一化。
+    """
+    from video_workbench.infra import crispasr_runtime as rt
+    from video_workbench.workers import asr_engines, asr_worker
 
-    class _Word:
-        def __init__(self, word, start, end):
-            self.word, self.start, self.end = word, start, end
+    # 引擎在拼命令前会先 resolve 底座与权重（两条 DEPENDENCY_MISSING 都在那一步抛）。
+    # 夹具把这两处都放行——这条用例测的是**归一化接没接上**，不是依赖检查。
+    monkeypatch.setattr(
+        rt,
+        "resolve_active_runtime",
+        lambda root, requested_device="auto": {
+            "ok": True,
+            "variant": "cpu",
+            # ``executable`` 必须在：引擎把它当命令行第一项，缺了会报
+            # 「CrispASR 底座未安装」——一个与底座无关的假故障。
+            "executable": str(tmp_path / "crispasr.exe"),
+            "gpu_devices": [],
+            "reason": "",
+            "needs_warmup_hint": False,
+        },
+    )
+    monkeypatch.setattr(rt, "executable_path", lambda root, variant=None: tmp_path / "crispasr.exe")
+    (tmp_path / "crispasr.exe").write_bytes(b"MZ")
+    # 权重也要在位：``resolve_for_use`` 在拼命令前会核对主文件与伴生。
+    for item in ("base", "silero-vad"):
+        one = models_mod.spec(item)
+        target = models_mod.model_file_path(tmp_path, one.name)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with open(target, "wb") as handle:
+            handle.truncate(one.size_bytes)
 
-    class _Seg:
-        def __init__(self, text, start, end, words):
-            self.text, self.start, self.end, self.words = text, start, end, words
-
-    class _Info:
-        language = "en"
-        language_probability = 0.9
-        duration = 1.0
-
-    class _Model:
-        def __init__(self, path, device, compute_type, **_kw):
-            pass
-
-        def transcribe(self, audio, **kwargs):
-            # 故意给带 \u2581 的词和带前导空格的段，看归一化有没有接上
-            segs = [
-                _Seg(
-                    "\u2581Hello\u2581world",
-                    0.0,
-                    1.0,
-                    [_Word("\u2581Hello", 0.0, 0.4), _Word("\u2581world", 0.4, 1.0)],
-                )
-            ]
-            return iter(segs), _Info()
-
-    module = types.ModuleType("faster_whisper")
-    module.WhisperModel = _Model
-    monkeypatch.setitem(sys.modules, "faster_whisper", module)
+    engine = asr_engines.get_engine("whisper")
+    # 这是 CrispASR 会写到 ``-ojf`` 里的 JSON 形状（whisper.cpp 外壳：``transcription``
+    # 包着 ``segments``，词级时间戳在 ``tokens`` 里）。
+    #
+    # **词边界用真空格，不用 ``\u2581``。** 那是 SentencePiece 的约定（Parakeet /
+    # Qwen3 走 ``words[]`` 那条腿），whisper.cpp 的 ``tokens[]`` 里就是前导空格。
+    # 拿 ``\u2581`` 喂 whisper 分支会得到一个把整句当一个词的读数——那是夹具
+    # 用错了 tokenizer 约定，不是归一化坏了。
+    payload = {
+        "transcription": [
+            {
+                "offsets": {"from": 0, "to": 1000},
+                "text": " Hello world ",
+                "tokens": [
+                    {"text": " Hello", "offsets": {"from": 0, "to": 400}},
+                    {"text": " world", "offsets": {"from": 400, "to": 1000}},
+                ],
+            }
+        ],
+    }
+    monkeypatch.setattr(engine, "_run", lambda *a, **k: (0, "", 0.0))
+    monkeypatch.setattr(engine, "_read_output", lambda *a, **k: dict(payload))
     monkeypatch.setattr(asr_worker, "load_audio", lambda path: "decoded-audio")
 
     result = asr_worker.transcribe(
         {
             "audio": "a.wav",
-            "model_path": "m",
+            "engine": "whisper",
+            "model": "base",
+            "model_file": "m",
             "device": "cpu",
-            "compute_type": "int8",
             "vad": False,
             "models_root": str(tmp_path),
         }
     )
     seg = result["segments"][0]
     assert seg["text"] == "Hello world", "段文本两端必须 strip"
-    assert [w["text"] for w in seg["words"]] == [" Hello", " world"]
+    assert [w["text"] for w in seg["words"]] == [" Hello", " world"], (
+        "词边界必须保住前导空格，且不许留尾随空格"
+    )
     assert [w["seq"] for w in seg["words"]] == [1, 2]
 
 
 # --------------------------------------- 八、Whisper 引擎消费热词（initial_prompt）
 
 
-def _run_whisper_engine(tmp_path: Path, monkeypatch, *, hotwords):
-    """跑一次 FasterWhisperEngine，返回它交给 WhisperModel.transcribe 的 kwargs。"""
-    import sys
-    import types
+def _whisper_args(*, hotwords) -> list[str]:
+    """拼一次 Whisper 族的命令行参数。
 
-    from video_workbench.workers.asr_engines.base import EngineRuntime
-    from video_workbench.workers.asr_engines.whisper import FasterWhisperEngine
+    旧写法是「注入假的 ``WhisperModel``，看引擎交给它的 ``initial_prompt`` kwarg」。
+    CrispASR 不再在进程内调库——热词变成命令行开关 ``--prompt``。判据跟着挪到
+    **参数列表**上：那才是子进程真正收到的东西，也是唯一还能出错的地方。
+    """
+    from video_workbench.workers.asr_engines.crispasr import build_crispasr_command
 
-    seen: list[dict] = []
-
-    class _Info:
-        language = "zh"
-        language_probability = 0.8
-        duration = 1.0
-
-    class _Model:
-        def __init__(self, path, device, compute_type, **_kw):
-            pass
-
-        def transcribe(self, audio, **kwargs):
-            seen.append(kwargs)
-            return iter([]), _Info()
-
-    module = types.ModuleType("faster_whisper")
-    module.WhisperModel = _Model
-    monkeypatch.setitem(sys.modules, "faster_whisper", module)
-
-    runtime = EngineRuntime(
-        load_audio=lambda path: "decoded-audio",
-        pick_device=lambda dev, cpt: ("cpu", "int8"),
-    )
-    FasterWhisperEngine().transcribe(
+    return build_crispasr_command(
         {
+            "engine": "whisper",
+            "model": "large-v3-turbo",
+            "model_file": "m.bin",
             "audio": "a.wav",
-            "model_path": "m",
             "device": "cpu",
-            "compute_type": "int8",
             "vad": False,
             "word_timestamps": False,
-            "models_root": str(tmp_path),
             "hotwords": hotwords,
         },
-        runtime,
+        {"executable": "crispasr", "variant": "cpu", "gpu_devices": []},
+        out_prefix="out",
     )
-    assert seen, "假模型必须被调用一次"
-    return seen[0]
 
 
-def test_whisper_engine_feeds_hotwords_into_initial_prompt(tmp_path: Path, monkeypatch):
-    kwargs = _run_whisper_engine(tmp_path, monkeypatch, hotwords=["张三", "李四"])
-    assert kwargs["initial_prompt"] == "张三, 李四"
+def test_whisper_engine_feeds_hotwords_into_prompt(tmp_path: Path, monkeypatch):
+    args = _whisper_args(hotwords=["张三", "李四"])
+    assert "--prompt" in args
+    assert args[args.index("--prompt") + 1] == "张三, 李四"
 
 
-def test_whisper_engine_omits_initial_prompt_when_there_are_no_hotwords(
-    tmp_path: Path, monkeypatch
-):
-    """空热词**不传**该关键字：传空串会把 beam search 的初始上下文弄脏。"""
-    kwargs = _run_whisper_engine(tmp_path, monkeypatch, hotwords=[])
-    assert "initial_prompt" not in kwargs
+def test_whisper_engine_omits_prompt_when_there_are_no_hotwords(tmp_path: Path, monkeypatch):
+    """空热词**不传**该开关：传空串会把 beam search 的初始上下文弄脏。"""
+    args = _whisper_args(hotwords=[])
+    assert "--prompt" not in args
 
 
 def test_whisper_engine_backs_off_the_prompt_on_a_whole_word_boundary(tmp_path: Path, monkeypatch):
-    from video_workbench.workers.asr_engines.whisper import HOTWORD_PROMPT_MAX_CHARS
+    from video_workbench.workers.asr_engines.crispasr import WHISPER_MAX_CHARS
 
-    kwargs = _run_whisper_engine(tmp_path, monkeypatch, hotwords=["x" * 60] * 10)
-    prompt = kwargs["initial_prompt"]
-    assert len(prompt) <= HOTWORD_PROMPT_MAX_CHARS
-    # 不许把一个词截成半个：半个词喂进 initial_prompt 只会带偏
+    args = _whisper_args(hotwords=["x" * 60] * 10)
+    prompt = args[args.index("--prompt") + 1]
+    assert len(prompt) <= WHISPER_MAX_CHARS
+    # 不许把一个词截成半个：半个词喂进 --prompt 只会带偏
     assert all(part == "x" * 60 for part in prompt.split(", "))
 
 
@@ -946,11 +1078,13 @@ def test_changing_hotwords_invalidates_the_transcript_cache(tmp_path: Path):
         title="标题", up_name="UP", root_dir=str(root), stage="downloaded", status="ready"
     )
     models = tmp_path / "models"
-    model_path = models / "faster-whisper" / "tiny"
-    model_path.mkdir(parents=True)
-    (model_path / "config.json").write_text("{}", encoding="utf-8")
-    (model_path / "model.bin").write_bytes(b"0" * (21 * MB))
-    (model_path / "tokenizer.json").write_text("{}", encoding="utf-8")
+    # 新版布局：``<models_root>/crispasr/<name>/<file>``，且伴生要在位。
+    for item in ("base", "silero-vad"):
+        one = models_mod.spec(item)
+        target = models_mod.model_file_path(models, one.name)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with open(target, "wb") as handle:
+            handle.truncate(one.size_bytes)
 
     calls: list[dict] = []
 
@@ -983,13 +1117,13 @@ def test_changing_hotwords_invalidates_the_transcript_cache(tmp_path: Path):
             "C",
             (),
             {
-                "model": "tiny",
+                "model": "base",
                 "language": "auto",
                 "vad": False,
                 "word_timestamps": False,
                 "device": "cpu",
                 "compute_type": "int8",
-                "engine": "faster-whisper",
+                "engine": "whisper",
                 "hotwords": [],
             },
         )(),

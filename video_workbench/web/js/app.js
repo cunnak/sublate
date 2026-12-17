@@ -1305,11 +1305,15 @@
     var missing = [];
     if (!deps.ffmpeg) missing.push("ffmpeg");
     if (!deps.yt_dlp) missing.push("yt-dlp");
-    if (!deps.faster_whisper) missing.push("faster-whisper");
+    // **判的是推理底座，不是 Python 包。** Batch 3 之后不再安装 `faster_whisper`，
+    // 继续读 `deps.faster_whisper` 会恒为假，底栏就一直挂着「缺少 faster-whisper」。
+    // 后端同时给了新键 `asr_runtime` 与指向同一值的旧键，这里优先读新键。
+    var asrReady = deps.asr_runtime !== undefined ? deps.asr_runtime : deps.faster_whisper;
+    if (!asrReady) missing.push("语音推理底座");
     var depsNode = document.getElementById("status-deps");
     if (depsNode) {
       depsNode.textContent = missing.length ? "缺少 " + missing.join(" / ") : "依赖齐全";
-      depsNode.setAttribute("title", missing.length ? "缺这些跑不了对应环节，设置页有说明" : "ffmpeg / yt-dlp / faster-whisper 都已就绪");
+      depsNode.setAttribute("title", missing.length ? "缺这些跑不了对应环节，设置页有说明" : "ffmpeg / yt-dlp / 语音推理底座 都已就绪");
     }
     document.title = (info.name || "VideoWorkbench") + " · " + (WB.router.current() ? WB.router.current().route : "");
   }
@@ -1553,7 +1557,7 @@
       var depsNode = document.getElementById("status-deps");
       if (depsNode) {
         depsNode.textContent = "依赖未知";
-        depsNode.setAttribute("title", "后端没连上，查不到 ffmpeg / yt-dlp / faster-whisper 装没装");
+        depsNode.setAttribute("title", "后端没连上，查不到 ffmpeg / yt-dlp / 语音推理底座 装没装");
       }
     }
     if (data && data.info && !WB.isMock()) {

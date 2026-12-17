@@ -511,3 +511,80 @@ def test_public_view_local_profile_configured_without_api_key(cfg_path: Path):
     cfg.llm.model = ""
     cfg.sync_providers()
     assert cfg.public_view()["llm"]["configured"] is False
+
+
+# ---------------------------------- Batch 3 复审：读旧配置当场归一
+
+
+def test_loading_an_old_config_folds_the_retired_transcribe_values(tmp_path: Path):
+    """**老用户升级后第一次 ``load()`` 就要把三个退役值折成规范名。**
+
+    ``load()`` 不调 ``validate()``（那是 save 与 RPC 入参的门）。所以升级前写下的
+    ``engine: "faster-whisper"`` / ``device: "cuda"`` / ``model: "large-v3"`` 会原样
+    留在内存里，一路流到 ``transcribe_start``、设置页回显与下一次 ``save()``；下游
+    每个消费点都得自己再折一次——那正是「一张表抄三遍，早晚有一份不一样」的开端。
+
+    ``large-v3`` 折成 ``large-v3-turbo`` 是 ``_ALIASES`` 的事（多尺寸矩阵退役后只剩
+    两档 Whisper 权重），与 engine/device 同一处归一。
+    """
+    path = tmp_path / "workbench.json"
+    path.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "transcribe": {
+                    "engine": "faster-whisper",
+                    "device": "cuda",
+                    "model": "large-v3",
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    cfg = WorkbenchConfig.load(path)
+    assert cfg.transcribe.engine == "whisper"
+    assert cfg.transcribe.device == "auto"
+    assert cfg.transcribe.model == "large-v3-turbo"
+    # 归一之后必须真的能过 validate：折的是值，不是把校验放水。
+    validate(cfg)
+
+
+def test_loading_an_already_normalized_config_changes_nothing(tmp_path: Path):
+    """控制组：归一函数是幂等的，规范名一个字节都不许动。
+
+    没有这一条，「折成规范名」可能被写成「怎么都改成默认值」——那会把用户显式选的
+    ``cpu`` 悄悄改成 ``auto``。
+    """
+    path = tmp_path / "workbench.json"
+    path.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "transcribe": {
+                    "engine": "parakeet",
+                    "device": "cpu",
+                    "model": "parakeet-tdt-0.6b-v3",
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    cfg = WorkbenchConfig.load(path)
+    assert cfg.transcribe.engine == "parakeet"
+    assert cfg.transcribe.device == "cpu", "用户显式选的 cpu 被改掉了"
+    assert cfg.transcribe.model == "parakeet-tdt-0.6b-v3"
+
+
+def test_a_retired_engine_value_survives_a_save_roundtrip_as_the_new_name(
+    tmp_path: Path,
+):
+    """折过的值写回去也必须是新名——否则每次启动都要再折一遍，且盘上永远留旧名。"""
+    path = tmp_path / "workbench.json"
+    path.write_text(
+        json.dumps({"schema_version": 1, "transcribe": {"engine": "ctranslate2"}}),
+        encoding="utf-8",
+    )
+    cfg = WorkbenchConfig.load(path)
+    cfg.save()
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    assert saved["transcribe"]["engine"] == "whisper"

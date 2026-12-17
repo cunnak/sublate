@@ -1,20 +1,23 @@
-"""asr_worker 的资源守卫与 CUDA 负缓存判据（全部离线，不加载真实模型）。
+"""asr_worker 的资源守卫判据（全部离线，不加载真实模型、不起子进程）。
 
-守三件事：
-1. 线程上限来自共享资源闸门（infra.resources.cpu_threads），不是各处自己拍脑袋；
-2. native_thread_env 只补缺失键，绝不覆盖用户已设置的环境变量；
-3. .asr_device.json 负缓存绑定 CUDA 环境签名——DLL 变了旧结论就作废，
-   绝不允许“一次 GPU 失败 = 永久降级 CPU”。
+守两件事：
+
+1. 线程上限来自共享资源闸门（``infra.resources.cpu_threads``），不是各处自己拍脑袋；
+2. ``native_thread_env`` 只补缺失键，绝不覆盖用户已设置的环境变量。
+
+**Batch 3 删掉了本文件原来的第三件事：``.asr_device.json`` 负缓存绑定 CUDA 环境签名。**
+那套机制存在的前提是「父进程里加载 CTranslate2，GPU 加载失败要记住别再试」——
+迁移到 CrispASR 之后，显卡选择发生在**子进程内部**（``--gpu-backend vulkan``），
+失败由 ``crispasr_runtime`` 的熔断标志（``vulkan_unhealthy``）记录，父进程既没有
+``.asr_device.json`` 也不再写它。留着一份「绑定 DLL 签名」的判据只会让它恒绿——
+因为被测对象已经不存在了，那种绿比红更危险。
 """
 
 from __future__ import annotations
 
-import json
 import os
 import sys
-import types
 from pathlib import Path
-from typing import ClassVar
 
 import pytest
 
@@ -22,8 +25,10 @@ PROJ = Path(__file__).resolve().parents[2]
 if str(PROJ) not in sys.path:
     sys.path.insert(0, str(PROJ))
 
-from video_workbench.infra import resources
-from video_workbench.workers import asr_worker
+# 上面那两行 ``sys.path.insert`` 是仓库里 35 个测试文件的同一套写法：先把仓库根塞进
+# 路径，再 import 产品代码。``ruff`` 的 E402 对这套写法只会误报，所以就地标注。
+from video_workbench.infra import resources  # noqa: E402
+from video_workbench.workers import asr_worker  # noqa: E402
 
 THREAD_KEYS = (
     "OMP_NUM_THREADS",
@@ -44,42 +49,6 @@ def _clean_thread_env(monkeypatch: pytest.MonkeyPatch):
 def _fake_native_env(threads=None):
     value = str(threads or 4)
     return {key: value for key in THREAD_KEYS}
-
-
-class _FakeInfo:
-    duration = 0.0
-    language = "zh"
-    language_probability = 0.9
-
-
-class _FakeModel:
-    """记录每次构造参数；transcribe 返回空段列表。"""
-
-    instances: ClassVar[list[dict]] = []
-
-    def __init__(self, model_path, device=None, compute_type=None, cpu_threads=None):
-        self.model_path = model_path
-        self.device = device
-        self.compute_type = compute_type
-        self.cpu_threads = cpu_threads
-        type(self).instances.append(
-            {
-                "model_path": model_path,
-                "device": device,
-                "compute_type": compute_type,
-                "cpu_threads": cpu_threads,
-            }
-        )
-
-    def transcribe(self, audio, **kwargs):
-        return [], _FakeInfo()
-
-
-def _install_fake_faster_whisper(monkeypatch: pytest.MonkeyPatch):
-    module = types.ModuleType("faster_whisper")
-    module.WhisperModel = _FakeModel
-    monkeypatch.setitem(sys.modules, "faster_whisper", module)
-    return module
 
 
 def test_cpu_limit_comes_from_the_shared_resource_gate(monkeypatch: pytest.MonkeyPatch):
@@ -109,155 +78,46 @@ def test_thread_env_only_fills_missing_keys(monkeypatch: pytest.MonkeyPatch):
     assert seen == [3], "环境变量必须按 cpu_threads 的上限取值"
 
 
-def test_whisper_model_gets_cpu_threads_and_thread_env(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-):
-    _FakeModel.instances = []
-    _install_fake_faster_whisper(monkeypatch)
-    monkeypatch.setattr(resources, "cpu_threads", lambda: 3)
-    monkeypatch.setattr(resources, "native_thread_env", _fake_native_env)
-    monkeypatch.setattr(asr_worker, "load_audio", lambda path: "decoded-audio")
+def test_the_runtime_carries_exactly_four_callbacks():
+    """``EngineRuntime`` 只剩 4 个字段——退役字段不许悄悄回来。
 
-    result = asr_worker.transcribe(
-        {
-            "audio": "a.wav",
-            "model_path": "m",
-            "device": "cpu",
-            "compute_type": "int8",
-            "vad": False,
-            "models_root": str(tmp_path),
-        }
-    )
+    ``register_cuda_dirs`` / ``pick_device`` 随 CTranslate2 一起删了。它们被删不是
+    因为「没人用」，而是因为**新引擎不需要**：CrispASR 是独立子进程，显卡走
+    ``--gpu-backend vulkan``，父进程既不挂 DLL 目录也不做设备探测。
 
-    assert len(_FakeModel.instances) == 1
-    made = _FakeModel.instances[0]
-    assert made["device"] == "cpu"
-    assert made["compute_type"] == "int8"
-    assert made["cpu_threads"] == 3, "WhisperModel 必须收到资源闸门的线程数"
-    assert result["device"] == "cpu"
-    assert result["segments"] == []
-    assert os.environ["OMP_NUM_THREADS"] == "3", "模型加载前必须注入原生线程上限"
-
-
-def test_negative_cache_is_bound_to_cuda_signature(tmp_path: Path):
-    cuda_dir = tmp_path / "cuda"
-    cuda_dir.mkdir()
-    dll = cuda_dir / "cublas64_12.dll"
-    dll.write_bytes(b"AAA")
-    probe = tmp_path / ".asr_device.json"
-
-    asr_worker._write_probe(probe, "CUDA error: cudnn_ops64_9.dll missing")
-    assert asr_worker._read_probe(probe).startswith("CUDA error")
-
-    raw = json.loads(probe.read_text(encoding="utf-8"))
-    assert raw["sig"] not in ("", "none"), "负缓存必须带真实环境签名"
-    assert raw["sig"] == asr_worker._env_signature(probe)
-
-    dll.write_bytes(b"AAA" * 100)  # 同一个文件名，字节数变了 => 签名变
-    assert asr_worker._read_probe(probe) == "", "签名变了，旧结论必须作废并重探"
-
-    asr_worker._write_probe(probe, "re-probed and failed again")
-    assert asr_worker._read_probe(probe) == "re-probed and failed again"
-
-
-def test_probe_ignores_missing_corrupt_and_foreign_signature(tmp_path: Path):
-    probe = tmp_path / ".asr_device.json"
-
-    assert asr_worker._read_probe(probe) == ""
-    assert asr_worker._read_probe(None) == ""
-
-    probe.write_text("{not json", encoding="utf-8")
-    assert asr_worker._read_probe(probe) == ""
-
-    probe.write_text(
-        json.dumps({"cuda_error": "stale", "sig": "deadbeef"}), encoding="utf-8"
-    )
-    assert asr_worker._read_probe(probe) == ""
-
-    probe.write_text(json.dumps(["not", "a", "dict"]), encoding="utf-8")
-    assert asr_worker._read_probe(probe) == ""
-
-    asr_worker._write_probe(None, "ignored")  # 没有 models_root 时不许炸
-
-
-def test_probe_reason_is_truncated_to_400_chars(tmp_path: Path):
-    probe = tmp_path / ".asr_device.json"
-    asr_worker._write_probe(probe, "x" * 900)
-    assert len(asr_worker._read_probe(probe)) == 400
-
-
-def test_gpu_failure_writes_probe_then_falls_back_to_cpu(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-):
-    calls: list[str] = []
-
-    class _GpuThenCpuModel(_FakeModel):
-        def transcribe(self, audio, **kwargs):
-            calls.append(str(self.device))
-            if self.device == "cuda":
-                raise RuntimeError("Could not locate cudnn_ops64_9.dll")
-            return [], _FakeInfo()
-
-    module = types.ModuleType("faster_whisper")
-    module.WhisperModel = _GpuThenCpuModel
-    monkeypatch.setitem(sys.modules, "faster_whisper", module)
-    monkeypatch.setattr(resources, "cpu_threads", lambda: 2)
-    monkeypatch.setattr(resources, "native_thread_env", _fake_native_env)
-    monkeypatch.setattr(asr_worker, "load_audio", lambda path: "decoded-audio")
-
-    result = asr_worker.transcribe(
-        {
-            "audio": "a.wav",
-            "model_path": "m",
-            "device": "cuda",
-            "compute_type": "auto",
-            "vad": False,
-            "models_root": str(tmp_path),
-        }
-    )
-
-    assert calls == ["cuda", "cpu"]
-    assert result["device"] == "cpu"
-    assert result["compute_type"] == "int8"
-    assert "cpu_fallback" in result["notes"]
-
-    probe = tmp_path / ".asr_device.json"
-    reason = asr_worker._read_probe(probe)
-    assert "cudnn_ops64_9.dll" in reason
-
-    # 换一份 DLL（签名变）后，这条“GPU 坏了”的结论必须失效，允许下次重新试 GPU。
-    cuda_dir = tmp_path / "cuda"
-    cuda_dir.mkdir()
-    (cuda_dir / "cudnn_ops64_9.dll").write_bytes(b"fixed")
-    assert asr_worker._read_probe(probe) == ""
-
-
-def test_param_error_is_not_cached_as_a_gpu_failure(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-):
-    class _BadParamModel(_FakeModel):
-        def transcribe(self, audio, **kwargs):
-            raise ValueError("invalid language code")
-
-    module = types.ModuleType("faster_whisper")
-    module.WhisperModel = _BadParamModel
-    monkeypatch.setitem(sys.modules, "faster_whisper", module)
-    monkeypatch.setattr(resources, "cpu_threads", lambda: 2)
-    monkeypatch.setattr(resources, "native_thread_env", _fake_native_env)
-    monkeypatch.setattr(asr_worker, "load_audio", lambda path: "decoded-audio")
-
-    with pytest.raises(ValueError):
-        asr_worker.transcribe(
-            {
-                "audio": "a.wav",
-                "model_path": "m",
-                "device": "cuda",
-                "compute_type": "auto",
-                "vad": False,
-                "models_root": str(tmp_path),
-            }
+    这条判据拦的是「有人照着旧记忆把字段加回去」：加回去不会报错，只会让下一个
+    读代码的人以为那两个回调真的会被调用。
+    """
+    runtime = asr_worker._runtime()
+    assert runtime.emit is asr_worker.emit
+    assert runtime.load_audio is asr_worker.load_audio
+    assert runtime.cpu_limit is asr_worker._cpu_limit
+    assert runtime.apply_native_thread_env is asr_worker._apply_native_thread_env
+    for gone in ("register_cuda_dirs", "pick_device"):
+        assert not hasattr(runtime, gone), (
+            f"{gone} 已随 CUDA 12 退役；CrispASR 是子进程，父进程不需要它"
         )
 
-    assert not (tmp_path / ".asr_device.json").exists(), (
-        "参数错误在任何设备上都该原样抛出，不能写成 GPU 负缓存"
+
+def test_default_engine_is_the_canonical_whisper_name():
+    """默认引擎名必须是 ``whisper``，不是 ``faster-whisper``。
+
+    ``faster-whisper`` 现在只是 ``normalize_engine_name`` 认的一个**老别名**。
+    默认值写回别名会让新配置文件里出现一个规范名之外的值，而下游每一处都得再折
+    一次——那正是「一张表抄三遍」的开端。
+    """
+    assert asr_worker.DEFAULT_ENGINE == "whisper"
+
+
+def test_the_worker_no_longer_writes_a_device_probe_file():
+    """``.asr_device.json`` 这套负缓存必须彻底消失。
+
+    它曾解决「一次 GPU 加载失败 = 永久降级 CPU」的问题；现在显卡选择在子进程里，
+    失败由 ``crispasr_runtime`` 的熔断标志记录。如果这个文件还被写，说明有人把
+    父进程探测那条腿接回来了，而那会与底座自己的熔断互相打架。
+    """
+    source = Path(asr_worker.__file__).read_text(encoding="utf-8")
+    code_lines = [line for line in source.splitlines() if not line.lstrip().startswith("#")]
+    assert not any(".asr_device.json" in line for line in code_lines), (
+        "asr_worker 的代码行里还有 .asr_device.json ⇒ 父进程探测那条腿被接回来了"
     )

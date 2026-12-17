@@ -47,12 +47,12 @@ def test_transcribe_start_creates_one_job_per_project(service, spied, tmp_path):
     first = make_project(service, tmp_path)
     second = make_project(service, tmp_path / "b")
     data = service.dispatch(
-        "transcribe.start", {"project_ids": [first["id"], second["id"]], "model": "tiny"}
+        "transcribe.start", {"project_ids": [first["id"], second["id"]], "model": "base"}
     )["data"]
     assert data["count"] == 2
     assert [c[0] for c in spied] == ["transcribe", "transcribe"]
     assert spied[0][1] == first["id"], "job 要带 project_id，重试和取消都靠它"
-    assert spied[0][2]["model"] == "tiny"
+    assert spied[0][2]["model"] == "base"
     assert spied[0][2]["project_id"] == first["id"]
 
 
@@ -75,20 +75,19 @@ def test_transcribe_models_lists_every_engine(service):
     """清单要跨引擎。多引擎之后这里是唯一一处"用户能看到哪些模型"。"""
     data = service.dispatch("transcribe.models", {})["data"]
     names = [i["name"] for i in data["items"]]
+    # **5 个主模型，不是 9 个。** 旧清单里 Whisper 有六档（tiny / small / medium /
+    # large-v3 都在），那是 CTranslate2 时代的多尺寸矩阵。CrispASR 只带两档 Whisper
+    # 权重（large-v3-turbo 与 base），其余四档随矩阵一起退役。
     assert names == [
-        "tiny",
-        "base",
-        "small",
-        "medium",
-        "large-v3",
-        "large-v3-turbo",
-        "parakeet-tdt-0.6b-v3",
         "qwen3-asr-1.7b",
         "qwen3-asr-0.6b",
+        "parakeet-tdt-0.6b-v3",
+        "large-v3-turbo",
+        "base",
     ]
     assert data["current"] == "large-v3-turbo"
-    assert data["engine"] == "faster-whisper"
-    assert data["engines"] == ["auto", "faster-whisper", "parakeet", "qwen3-asr"]
+    assert data["engine"] == "whisper"
+    assert data["engines"] == ["auto", "whisper", "parakeet", "qwen3-asr"]
     assert all(i["downloaded"] is False for i in data["items"])
     # 伴生组件（对齐器 / LID / VAD）不许混进用户可见清单
     assert not {"qwen3-forced-aligner-0.6b", "lid-whisper-tiny", "silero-vad"} & set(names)
@@ -102,35 +101,66 @@ def test_transcribe_models_filters_by_engine(service):
     assert data["engine_filter"] == "qwen3-asr"
 
 
+def _make_model(service, name: str) -> None:
+    """按新版布局造一份「已下载」的权重（含全部伴生组件）。
+
+    ``is_downloaded`` 要求「主模型 + 全部伴生都齐了」，所以只造主权重会得到
+    「明明写进去了却说没下载」这种最难查的假失败。
+    """
+    root = Path(service.cfg.models_root)
+    found = models_mod.spec(name)
+    for item in (found.name, *found.companions):
+        one = models_mod.spec(item)
+        target = models_mod.model_file_path(root, one.name)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with open(target, "wb") as handle:
+            handle.truncate(one.size_bytes)
+
+
 def test_transcribe_models_reports_downloaded_engines(service, tmp_path):
-    root = Path(service.cfg.models_root)
-    path = root / "faster-whisper" / "tiny"
-    path.mkdir(parents=True, exist_ok=True)
-    (path / "config.json").write_text("{}", encoding="utf-8")
-    (path / "model.bin").write_bytes(b"0" * (21 * 1024 * 1024))
-    (path / "tokenizer.json").write_text("{}", encoding="utf-8")
+    _make_model(service, "base")
     data = service.dispatch("transcribe.models", {})["data"]
-    assert data["downloaded_engines"] == ["faster-whisper"]
+    assert data["downloaded_engines"] == ["whisper"]
 
 
-def test_model_download_skips_when_present(service, spied, tmp_path):
-    root = Path(service.cfg.models_root)
-    path = root / "faster-whisper" / "tiny"
-    path.mkdir(parents=True, exist_ok=True)
-    (path / "config.json").write_text("{}", encoding="utf-8")
-    (path / "model.bin").write_bytes(b"0" * (21 * 1024 * 1024))
-    (path / "tokenizer.json").write_text("{}", encoding="utf-8")
+def test_model_download_skips_when_present_and_the_runtime_is_ready(
+    service, spied, tmp_path, monkeypatch
+):
+    """权重齐了**且底座就绪**才空返。
 
-    data = service.dispatch("transcribe.model.download", {"name": "tiny"})["data"]
+    两个条件缺一不可：``model.download`` 是「下模型 + 顺手装底座」二合一，底座没装
+    时它还有活要干。
+    """
+    _make_model(service, "base")
+    monkeypatch.setattr(service, "_runtime_status", lambda: {"ready": True})
+    data = service.dispatch("transcribe.model.download", {"name": "base"})["data"]
     assert data["downloaded"] is True and data["job"] is None
-    assert spied == [], "已下载就不该建任务"
+    assert spied == [], "已下载且底座就绪就不该建任务"
+
+
+def test_model_download_still_submits_when_the_runtime_is_missing(
+    service, spied, tmp_path, monkeypatch
+):
+    """**权重在盘上、但底座没装 ⇒ 仍要提交 job。**
+
+    这是本地导入那一类机器：``transcribe.model.import`` 只拷权重、不碰底座。旧写法
+    只看权重就空返，用户点「下载模型」得到「已下载」，然后点转录撞上「底座未安装」
+    ——而按钮上写的就是下载，他没有任何理由怀疑是底座。
+    """
+    _make_model(service, "base")
+    monkeypatch.setattr(service, "_runtime_status", lambda: {"ready": False})
+    data = service.dispatch("transcribe.model.download", {"name": "base"})["data"]
+    assert data["downloaded"] is True, "权重确实在盘上，这个事实要如实报"
+    assert data["job"] is not None, "底座没装却空返了 job——用户永远装不上底座"
+    assert spied and spied[0][0] == "model.download"
+    assert spied[0][2]["name"] == "base"
 
 
 def test_model_download_submits_job(service, spied):
-    data = service.dispatch("transcribe.model.download", {"name": "small"})["data"]
+    data = service.dispatch("transcribe.model.download", {"name": "qwen3-asr-0.6b"})["data"]
     assert data["downloaded"] is False
     assert spied and spied[0][0] == "model.download"
-    assert spied[0][2]["name"] == "small"
+    assert spied[0][2]["name"] == "qwen3-asr-0.6b"
 
 
 def test_model_download_rejects_unknown(service, spied):
@@ -172,9 +202,19 @@ def test_library_get_exposes_transcript_meta(service, tmp_path):
     assert "segments_json" not in meta, "列表接口不该把整段字幕吐给前端"
 
 
-def test_app_info_reports_faster_whisper(service):
+def test_app_info_reports_the_asr_runtime(service):
+    """``deps`` 里报的是**推理底座装好没有**，不是某个 Python 包在不在。
+
+    Batch 3 之后不再安装 ``faster_whisper``，继续用 ``find_spec`` 判它会**恒为 False**，
+    底栏就一直挂着「缺少 faster-whisper」——那是个真 bug，不是文案问题。新键叫
+    ``asr_runtime``；旧键保留并指向同一个值，读它的旧代码拿到的布尔也终于是对的。
+    """
     data = service.dispatch("app.info", {})["data"]
-    assert "faster_whisper" in data["deps"]
+    assert "asr_runtime" in data["deps"]
+    assert "faster_whisper" in data["deps"], "旧键不许删：外部脚本按它读"
+    assert data["deps"]["asr_runtime"] == data["deps"]["faster_whisper"], (
+        "两个键必须同源，否则界面和诊断包会报出互相矛盾的两句话"
+    )
     assert models_mod.DEFAULT_MODEL == "large-v3-turbo"
 
 

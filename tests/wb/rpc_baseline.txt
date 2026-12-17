@@ -149,9 +149,15 @@ transcribe.cancel
 transcribe.cuda.install
 transcribe.hardware
 transcribe.languages
+transcribe.legacy.clean
+transcribe.legacy.scan
 transcribe.model.download
+transcribe.model.import
 transcribe.model.remove
 transcribe.models
+transcribe.runtime.import
+transcribe.runtime.install
+transcribe.runtime.status
 transcribe.start
 workspace.recovery.clear
 workspace.recovery.get

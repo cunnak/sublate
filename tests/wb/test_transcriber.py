@@ -92,12 +92,29 @@ def make_project(repo: Repo, tmp_path: Path, *, duration_ms: int = 60_000) -> di
     return project
 
 
-def make_model(models_root: Path, name: str = "tiny") -> None:
-    path = models_root / "faster-whisper" / name
-    path.mkdir(parents=True, exist_ok=True)
-    (path / "config.json").write_text("{}", encoding="utf-8")
-    (path / "model.bin").write_bytes(b"0" * (21 * 1024 * 1024))
-    (path / "tokenizer.json").write_text("{}", encoding="utf-8")
+def make_model(models_root: Path, name: str = "base") -> None:
+    """按**新版**布局造一份「已下载」的权重：``<models_root>/crispasr/<name>/<file>``。
+
+    旧版布局是 ``<models_root>/faster-whisper/<name>/model.bin``——那套随 CTranslate2
+    一起退役了。现在每个条目只有一个 GGUF/BIN 文件，``is_downloaded`` 判的是
+    「那个文件在不在、且不小于 spec 声明大小的 95%」。
+
+    用 ``truncate`` 造稀疏文件而不是写零字节：``base`` 的 95% 门槛是 140 MB，
+    真写零会在这条用例里吃掉 140 MB 磁盘并耗掉可观的 IO；稀疏文件在 NTFS 上是
+    零成本，而 ``stat().st_size`` 读到的仍然是完整长度。
+    """
+    from video_workbench.infra import models as models_mod
+
+    found = models_mod.spec(name)
+    # **伴生组件也要造出来。** ``resolve_for_use`` 会逐个检查 ``found.companions``
+    # （五个主模型都带 ``silero-vad``），少一个就整体报「还没下载」——造夹具时只造
+    # 主权重，症状会是「明明 make_model 过了却 DEPENDENCY_MISSING」。
+    for item in (found.name, *found.companions):
+        one = models_mod.spec(item)
+        target = models_mod.model_file_path(models_root, one.name)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with open(target, "wb") as handle:
+            handle.truncate(one.size_bytes)
 
 
 def writing_runner(segments=None, *, code: int = 0, error: dict | None = None, on_call=None):
@@ -143,15 +160,15 @@ def writing_runner(segments=None, *, code: int = 0, error: dict | None = None, o
 def test_cache_key_changes_with_every_parameter(tmp_path: Path):
     audio = tmp_path / "a.wav"
     audio.write_bytes(b"abc" * 1000)
-    base = t.cache_key(audio, model="tiny", language="zh", vad=True)
-    assert base == t.cache_key(audio, model="tiny", language="zh", vad=True)
-    assert base != t.cache_key(audio, model="small", language="zh", vad=True)
-    assert base != t.cache_key(audio, model="tiny", language="en", vad=True)
-    assert base != t.cache_key(audio, model="tiny", language="zh", vad=False)
-    assert base != t.cache_key(audio, model="tiny", language="zh", vad=True, word_timestamps=False)
+    base = t.cache_key(audio, model="base", language="zh", vad=True)
+    assert base == t.cache_key(audio, model="base", language="zh", vad=True)
+    assert base != t.cache_key(audio, model="large-v3-turbo", language="zh", vad=True)
+    assert base != t.cache_key(audio, model="base", language="en", vad=True)
+    assert base != t.cache_key(audio, model="base", language="zh", vad=False)
+    assert base != t.cache_key(audio, model="base", language="zh", vad=True, word_timestamps=False)
 
     audio.write_bytes(b"abc" * 999 + b"z")
-    assert t.cache_key(audio, model="tiny", language="zh", vad=True) != base, "音频变了键必须变"
+    assert t.cache_key(audio, model="base", language="zh", vad=True) != base, "音频变了键必须变"
 
 
 def test_srt_format_is_standard():
@@ -187,7 +204,7 @@ def test_handler_writes_transcript_and_advances_stage(tmp_path: Path):
             "C",
             (),
             {
-                "model": "tiny",
+                "model": "base",
                 "language": "auto",
                 "vad": True,
                 "word_timestamps": True,
@@ -223,7 +240,7 @@ def test_handler_writes_transcript_and_advances_stage(tmp_path: Path):
     assert subtitle["bytes"] > 0
     assert row["asset_id"] == subtitle["id"], "transcript 行要指回资产"
     cached = t.read_cache(root)
-    assert cached["cache_key"] and cached["model"] == "tiny"
+    assert cached["cache_key"] and cached["model"] == "base"
 
 
 def test_second_run_hits_cache_and_skips_worker(tmp_path: Path):
@@ -244,7 +261,7 @@ def test_second_run_hits_cache_and_skips_worker(tmp_path: Path):
             "C",
             (),
             {
-                "model": "tiny",
+                "model": "base",
                 "language": "auto",
                 "vad": True,
                 "word_timestamps": True,
@@ -267,8 +284,8 @@ def test_cache_miss_when_model_changes(tmp_path: Path):
     repo = make_repo(tmp_path)
     project = make_project(repo, tmp_path)
     models = tmp_path / "models"
-    make_model(models, "tiny")
     make_model(models, "base")
+    make_model(models, "large-v3-turbo")
     calls: list[str] = []
 
     def runner(spec, on_event, cancel):
@@ -279,7 +296,7 @@ def test_cache_miss_when_model_changes(tmp_path: Path):
         "C",
         (),
         {
-            "model": "tiny",
+            "model": "base",
             "language": "auto",
             "vad": True,
             "word_timestamps": True,
@@ -291,8 +308,8 @@ def test_cache_miss_when_model_changes(tmp_path: Path):
         repo=repo, models_root=models, cfg=cfg, ff=FakeFF(), runner=runner
     )
     handler(FakeCtx(), {"project_id": project["id"]})
-    handler(FakeCtx(), {"project_id": project["id"], "model": "base"})
-    assert calls == ["tiny", "base"], "换模型必须重跑"
+    handler(FakeCtx(), {"project_id": project["id"], "model": "large-v3-turbo"})
+    assert calls == ["base", "large-v3-turbo"], "换模型必须重跑"
 
 
 def test_cancel_kills_and_leaves_no_half_result(tmp_path: Path):
@@ -313,7 +330,7 @@ def test_cancel_kills_and_leaves_no_half_result(tmp_path: Path):
             "C",
             (),
             {
-                "model": "tiny",
+                "model": "base",
                 "language": "auto",
                 "vad": True,
                 "word_timestamps": True,
@@ -345,7 +362,7 @@ def test_worker_error_surfaces_message(tmp_path: Path):
             "C",
             (),
             {
-                "model": "tiny",
+                "model": "base",
                 "language": "auto",
                 "vad": True,
                 "word_timestamps": True,
@@ -377,7 +394,7 @@ def test_empty_transcript_does_not_advance_stage(tmp_path: Path):
             "C",
             (),
             {
-                "model": "tiny",
+                "model": "base",
                 "language": "auto",
                 "vad": True,
                 "word_timestamps": True,
@@ -434,7 +451,7 @@ def test_no_audio_track_is_unsupported(tmp_path: Path):
             "C",
             (),
             {
-                "model": "tiny",
+                "model": "base",
                 "language": "auto",
                 "vad": True,
                 "word_timestamps": True,
@@ -459,7 +476,7 @@ def test_missing_project_reports_not_found(tmp_path: Path):
             "C",
             (),
             {
-                "model": "tiny",
+                "model": "base",
                 "language": "auto",
                 "vad": True,
                 "word_timestamps": True,
@@ -522,7 +539,7 @@ def test_runner_kills_child_without_waiting_for_next_line(monkeypatch, tmp_path)
 
 def _cfg(**over):
     base = {
-        "model": "tiny",
+        "model": "base",
         "language": "auto",
         "vad": True,
         "word_timestamps": True,
@@ -579,8 +596,8 @@ def test_failed_rerun_keeps_the_previous_transcript(tmp_path: Path):
     repo = make_repo(tmp_path)
     project = make_project(repo, tmp_path)
     models = tmp_path / "models"
-    make_model(models, "tiny")
-    make_model(models, "small")
+    make_model(models, "base")
+    make_model(models, "large-v3-turbo")
 
     ok = t.make_transcribe_handler(
         repo=repo, models_root=models, cfg=_cfg(), ff=FakeFF(), runner=writing_runner()
@@ -593,7 +610,7 @@ def test_failed_rerun_keeps_the_previous_transcript(tmp_path: Path):
     bad = t.make_transcribe_handler(
         repo=repo,
         models_root=models,
-        cfg=_cfg(model="small"),
+        cfg=_cfg(model="large-v3-turbo"),
         ff=FakeFF(),
         runner=writing_runner(code=1, error={"code": "PROCESS_FAILED", "message": "boom"}),
     )
@@ -624,70 +641,26 @@ def test_finish_does_not_roll_back_downstream_stage(tmp_path: Path):
     )
 
 
-# ------------------------------------------------------- CUDA DLL 搜索路径
+# --------------------------------------------- 子进程 PATH（不再注入 CUDA 目录）
 
 
-def test_runner_puts_the_cuda_dir_into_the_child_path(monkeypatch, tmp_path):
-    r"""子进程的 PATH 里必须有 <models_root>/cuda，否则 GPU 会静默退回 CPU。
+def test_the_child_env_does_not_get_a_cuda_dll_path(monkeypatch, tmp_path):
+    """**子进程的 PATH 必须是原样那份，不许被改成 <models_root>/cuda。**
 
-    实测三变体（%TEMP%\wb-e2e2b-dllpath.json，同一段 60s 音频）：
-      只 os.add_dll_directory ⇒ device=cpu，日志里一句
-        "GPU 运行失败（RuntimeError: Library cublas64_12.dll is not found
-         or cannot be loaded），改用 CPU"
-      只把该目录前置进 PATH ⇒ device=cuda / float16
-      两者都做 ⇒ 与"只 PATH"逐字相同
-    ⇒ 这条断言守的是"PATH 参与了"这件事本身，不是某个具体目录名。
+    Batch 3 之前这里有一条反过来的判据：CTranslate2 在 `ctranslate2.dll` 内部按名字
+    加载 `cublas64_12.dll`，只有 PATH 参与那条搜索链，所以必须在起子进程前把
+    `models_root/cuda` 塞进 PATH。CrispASR 的 `ggml-vulkan.dll` 就在变体目录里、
+    由二进制自己按相对路径加载，**不需要 PATH**。
+
+    这条判据守的是「没人把那段注入加回来」——加回来不会报错，只会让子进程的 PATH
+    多出一段指向一个不存在的目录（`models_root/cuda` 现在永远不会被创建）。
     """
     from video_workbench.core import transcriber as tr
 
     captured: dict[str, object] = {}
 
-    class FakeStdout:
-        def __iter__(self):
-            return iter(())
-
     class FakeProc:
-        pid = 515151
-        stdout = FakeStdout()
-        stderr = None
-
-        def wait(self, timeout=None):
-            return 0
-
-    def fake_popen(cmd, **kwargs):
-        captured["cmd"] = cmd
-        captured["env"] = kwargs.get("env")
-        return FakeProc()
-
-    fake_path = r"Z:\cuda" + os.pathsep + r"C:\Windows"
-    monkeypatch.setattr(tr, "cuda_dll_search_path", lambda root: fake_path)
-    monkeypatch.setattr(tr.subprocess, "Popen", fake_popen)
-
-    spec = {
-        "_spec_path": str(tmp_path / "spec.json"),
-        "_cwd": str(tmp_path),
-        "models_root": str(tmp_path / "models"),
-    }
-    code = tr._default_runner("python")(spec, lambda _e: None, lambda: False)
-
-    assert code == 0
-    env = captured["env"]
-    assert isinstance(env, dict)
-    assert env["PATH"] == fake_path, (
-        "CUDA 目录没进子进程 PATH ⇒ CTranslate2 找不到 cublas64_12.dll，"
-        "GPU 一定静默退回 CPU（用户只感觉「开了还是慢」）"
-    )
-    assert env["PYTHONIOENCODING"] == "utf-8", "别把既有那条编码口径挤掉"
-
-
-def test_runner_leaves_path_alone_when_there_is_no_cuda_dir(monkeypatch, tmp_path):
-    """没装 CUDA 运行库时不许把 PATH 改成空串——那会把子进程的整条 PATH 抹掉。"""
-    from video_workbench.core import transcriber as tr
-
-    captured: dict[str, object] = {}
-
-    class FakeProc:
-        pid = 525252
+        pid = 424242
         stdout = iter(())
         stderr = None
 
@@ -698,11 +671,12 @@ def test_runner_leaves_path_alone_when_there_is_no_cuda_dir(monkeypatch, tmp_pat
         captured["env"] = kwargs.get("env")
         return FakeProc()
 
-    monkeypatch.setattr(tr, "cuda_dll_search_path", lambda root: "")
     monkeypatch.setattr(tr.subprocess, "Popen", fake_popen)
-
     spec = {"_spec_path": str(tmp_path / "spec.json"), "_cwd": str(tmp_path)}
     assert tr._default_runner("python")(spec, lambda _e: None, lambda: False) == 0
     env = captured["env"]
     assert isinstance(env, dict)
-    assert env["PATH"] == os.environ.get("PATH"), "空结果不该动 PATH"
+    assert env["PATH"] == os.environ.get("PATH"), (
+        "子进程 PATH 被改过 ⇒ 有人把 CUDA DLL 注入加回来了；CrispASR 不需要它"
+    )
+    assert env["PYTHONIOENCODING"] == "utf-8", "别把既有那条编码口径挤掉"

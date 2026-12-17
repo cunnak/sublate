@@ -2184,3 +2184,71 @@ def test_lid_retries_on_cpu_when_the_vulkan_run_fails(tmp_path: Path, monkeypatc
     assert out["language"] == "zh", "CPU 重试成功后仍要给结论"
     assert len(calls) == 2
     assert calls[1][calls[1].index("--gpu-backend") + 1] == "cpu"
+
+
+def test_the_warmup_hint_is_logged_at_most_once_per_run(tmp_path: Path, monkeypatch):
+    """**预热提示整次调用最多一条。**
+
+    真机跑 Vulkan 时 stderr 里每行含 ``vulkan`` 的日志都会命中
+    ``parse_progress_line`` 的「显卡加速预热」阶段，而那个阶段挂着 ``warmup_hint``
+    ——实测 1 秒内同一句话被记了 9 次，把真正的错误行全冲出了视野。
+
+    这条钉两件事：①stderr 刷十几行同阶段日志时只出一条；②启动前那条
+    （``needs_warmup_hint`` 为真）已经算数，stderr 那条不再重复。
+    """
+    _patch_runtime(monkeypatch, tmp_path, variant="vulkan", installed=("vulkan", "cpu"))
+    noisy = "".join(f"ggml_vulkan: compiling shader {i}\n" for i in range(12))
+    _install_fake_popen(monkeypatch, [_FakeProc(0, noisy)])
+    runtime = _Runtime()
+    engine_mod.CrispASREngine("whisper").transcribe(_engine_spec(tmp_path), runtime)
+    hits = [line for line in runtime.logs if line == engine_mod.crispasr_parser.WARMUP_HINT]
+    assert len(hits) == 1, f"预热提示被记了 {len(hits)} 次，应当只记 1 次：{runtime.logs}"
+
+
+def test_the_stderr_warmup_hint_is_silent_once_the_warmup_was_done(tmp_path: Path, monkeypatch):
+    """控制组：**已经预热过**（``needs_warmup_hint`` 为假）时一条都不许出。
+
+    没有这一条，上面那条的 ``len(hits) == 1`` 可能来自「启动前那条固定出一次」，
+    而不是闸门真的挡住了 stderr 的刷屏。这里把启动前那条关掉，stderr 仍在刷同一
+    阶段，正确行为是**零条**。
+    """
+    _patch_runtime(monkeypatch, tmp_path, variant="vulkan", installed=("vulkan", "cpu"))
+    # 预热已完成：把 needs_warmup_hint 拨成假。
+    monkeypatch.setattr(
+        engine_mod.rt,
+        "resolve_active_runtime",
+        lambda _root, requested_device="auto": {
+            "ok": True,
+            "variant": "vulkan",
+            "executable": str(tmp_path / "rt" / "vulkan" / "crispasr.exe"),
+            "gpu_devices": [{"kind": "gpu", "device_index": 0}],
+            "needs_warmup_hint": False,
+            "reason": "",
+        },
+    )
+    _install_fake_popen(monkeypatch, [_FakeProc(0, "ggml_vulkan: shader ok\n" * 9)])
+    runtime = _Runtime()
+    engine_mod.CrispASREngine("whisper").transcribe(_engine_spec(tmp_path), runtime)
+    assert [
+        line for line in runtime.logs if line == engine_mod.crispasr_parser.WARMUP_HINT
+    ] == [], "预热已完成却又刷了提示"
+
+
+def test_the_warmup_gate_reopens_on_the_next_transcribe(tmp_path: Path, monkeypatch):
+    """闸门只活在一次调用里——单例引擎不许把提示永久关死。
+
+    ``register_engine`` 注册的是**模块级单例**，把闸门挂在 ``self`` 上会让「本进程
+    第一次转录」把它关死，之后所有机器、所有后续转录都不再提示。这里连跑两次，
+    两次都该各出一条。
+    """
+    _patch_runtime(monkeypatch, tmp_path, variant="vulkan", installed=("vulkan", "cpu"))
+    _install_fake_popen(monkeypatch, [_FakeProc(0, "ggml_vulkan: warm\n")] * 2)
+    engine = engine_mod.CrispASREngine("whisper")
+    first, second = _Runtime(), _Runtime()
+    engine.transcribe(_engine_spec(tmp_path), first)
+    engine.transcribe(_engine_spec(tmp_path), second)
+    hint = engine_mod.crispasr_parser.WARMUP_HINT
+    assert len([line for line in first.logs if line == hint]) == 1
+    assert len([line for line in second.logs if line == hint]) == 1, (
+        "第二次转录没提示 —— 闸门被挂在单例上了"
+    )

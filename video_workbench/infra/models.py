@@ -42,8 +42,6 @@ from .model_catalog import (
     LEGACY_MODEL_DIRS as LEGACY_MODEL_DIRS,
     MB as MB,
     MODEL_SUBDIR as MODEL_SUBDIR,
-    REQUIRED_ALWAYS as REQUIRED_ALWAYS,
-    REQUIRED_ANY as REQUIRED_ANY,
     SPECS as SPECS,
     ModelFile as ModelFile,
     ModelSpec as ModelSpec,

@@ -137,7 +137,7 @@
       dir_template: "{up}/{collection}/{title}/{page_title}"
     },
     transcribe: {
-      engine: "faster-whisper",
+      engine: "whisper",
       model: "large-v3-turbo",
       device: "auto",
       compute_type: "auto",
@@ -198,7 +198,7 @@
     // 演示态必须也有一组具体值——否则截图与真机长得不一样，那一格会被读成缺陷。
     disk: { free_bytes: 482344960000, total_bytes: 1024209543168 },
     // 演示数据按"装好了"给：缺依赖是状态提示，不该混进样张里干扰判断。
-    deps: { ffmpeg: true, yt_dlp: true, faster_whisper: true },
+    deps: { ffmpeg: true, yt_dlp: true, asr_runtime: true, faster_whisper: true },
     // 截图默认不弹向导：向导另有 #/onboard 路由可单独拍
     onboarded: true
   };

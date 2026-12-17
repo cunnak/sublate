@@ -95,10 +95,7 @@ from video_workbench.core import subtitle_concurrency as subtitle_concurrency_mo
 from video_workbench.core import task_modes as task_modes_mod
 from video_workbench.core import youtube as youtube_core
 from video_workbench.core.bili import default_gateway
-from video_workbench.core.cuda_installer import (
-    cuda_install_supported,
-    install_cuda_runtime,
-)
+from video_workbench.infra import crispasr_runtime as crispasr_runtime_mod
 from video_workbench.core.downloader import BACKENDS
 from video_workbench.core.importer import import_videos
 from video_workbench.core.importer import probe_drop as probe_drop_core
@@ -109,6 +106,7 @@ from video_workbench.infra import cookies as cookies_mod
 from video_workbench.infra import languages
 from video_workbench.infra import log as log_mod
 from video_workbench.infra import models as models_mod
+from video_workbench.infra import resources as resources_mod
 from video_workbench.infra.db import DB_LOCK, open_and_migrate, schema_version
 from video_workbench.infra.db import now_iso as db_now_iso
 from video_workbench.infra.ffmpeg import (
@@ -429,6 +427,49 @@ class TranscribeStartParams(BaseModel):
 
 class ModelParams(BaseModel):
     name: str = ""
+
+
+class RuntimeInstallParams(BaseModel):
+    """底座安装。``variant`` 默认 ``auto`` = 带 Vulkan → CPU 的自动降级保险丝。
+
+    ``force`` 是「明知已装也要重装」的显式开关，两个真实场景各缺它不可：
+
+    1. 已装 Vulkan 的用户要**补装 CPU 底座**（``variant="cpu"``）——他要的是
+       另一个变体，而「有没有底座」这个问题已经答过「有」；
+    2. Vulkan 熔断降级到 CPU 之后，用户更新了驱动、要**重装 Vulkan**
+       （``variant="vulkan"``）——熔断让 ``usable["vulkan"]`` 是 False，而
+       ``installed["vulkan"]`` 仍是 True，只看后者会永远装不上。
+
+    默认 ``False``：普通「安装」按钮连点两次不该下两遍。
+    """
+
+    variant: str = "auto"
+    force: bool = False
+
+
+class RuntimeImportParams(BaseModel):
+    """离线导入底座 ``.zip``。``path`` 是用户在本机选的文件。"""
+
+    path: str = ""
+    variant: str = "auto"
+
+
+class ModelImportParams(BaseModel):
+    """手动导入单个权重文件。``name="auto"`` 时按 SHA256 反查是哪一份。"""
+
+    path: str = ""
+    name: str = "auto"
+
+
+class LegacyCleanParams(BaseModel):
+    """清理旧版语音引擎残留。**``confirmed`` 必为真才真删。**
+
+    这是不可撤销的磁盘删除（faster-whisper / sherpa / Qwen3 那几套旧目录，实测
+    加起来可能上 GB）。决策档 D0.3 的 confirmation-first 与 ``publish.do`` 同一个
+    形状：默认 False 让「忘了勾」变成一次可恢复的拒绝，而不是已经删掉的文件。
+    """
+
+    confirmed: bool = False
 
 
 class LightProbeParams(BaseModel):
@@ -1448,6 +1489,8 @@ class WorkbenchService:
         self.jobs.register("model.download", self._model_download_job, limit=1)
         # CUDA 运行库要下 500–700 MB 并写 models_root/cuda，放重型池串行。
         self.jobs.register("cuda.install", self._cuda_install_job, limit=1, pool="heavy")
+        # 底座安装是重任务（要下 36.4 MB 再解压、探活），与 CUDA 那条同一个池。
+        self.jobs.register("runtime.install", self._runtime_install_job, limit=1, pool="heavy")
         # 断句要打外部 LLM（长字幕分块并发），同样进队列；与优化/翻译共用字幕池串行。
         self.jobs.register("subtitle.split", self._split_job, limit=1)
         # 字幕优化要走外部 LLM，一次几分钟是常态，所以也进任务队列而不是堵 RPC。
@@ -1555,7 +1598,15 @@ class WorkbenchService:
         r.add("transcribe.model.download", self.transcribe_model_download, ModelParams)
         r.add("transcribe.model.remove", self.transcribe_model_remove, ModelParams)
         r.add("transcribe.hardware", self.transcribe_hardware)
+        # ``transcribe.cuda.install`` **保留为薄转发**：桌面壳与首启向导按这个名字
+        # 调它，改名会让 Batch 3 的改动面无谓地推到 Batch 4。语义换成「装底座」。
         r.add("transcribe.cuda.install", self.transcribe_cuda_install)
+        r.add("transcribe.runtime.status", self.transcribe_runtime_status)
+        r.add("transcribe.runtime.install", self.transcribe_runtime_install, RuntimeInstallParams)
+        r.add("transcribe.runtime.import", self.transcribe_runtime_import, RuntimeImportParams)
+        r.add("transcribe.model.import", self.transcribe_model_import, ModelImportParams)
+        r.add("transcribe.legacy.scan", self.transcribe_legacy_scan)
+        r.add("transcribe.legacy.clean", self.transcribe_legacy_clean, LegacyCleanParams)
         r.add("audio.peaks", self.audio_peaks, PeaksParams)
         r.add("subtitle.get", self.subtitle_get, SubtitleGetParams)
         r.add("subtitle.save", self.subtitle_save, SubtitleSaveParams)
@@ -2193,7 +2244,15 @@ class WorkbenchService:
             "deps": {
                 "ffmpeg": bool(self._ffmpeg.ffmpeg),
                 "yt_dlp": find_spec("yt_dlp") is not None,
-                "faster_whisper": find_spec("faster_whisper") is not None,
+                # **``faster_whisper`` 这个键曾用 ``find_spec`` 判 Python 包在不在。
+                # Batch 3 之后那个包已经不需要了（CrispASR 是外部二进制），继续
+                # ``find_spec`` 会**恒为 False**，界面就一直挂着「缺 faster-whisper」
+                # ——那是个真 bug，不是文案问题。
+                # 现在判的是「推理底座装好没有」，键名换成 ``asr_runtime``。
+                "asr_runtime": bool(self._runtime_status().get("ready")),
+                # 旧键保留并指向同一个值：外部脚本/旧前端读它不会拿到 KeyError，
+                # 而拿到的布尔也终于是对的。
+                "faster_whisper": bool(self._runtime_status().get("ready")),
             },
         }
 
@@ -3586,7 +3645,8 @@ class WorkbenchService:
         # 静默吞掉，用户看到的是"我加的词没生效"，而不是"我加多了"。
         checked_hotwords = None if hotwords is None else check_hotwords(hotwords)
         # 设备只认设置里的单键开关：请求里带的 auto/cuda 都按当前机器重新解析，
-        # 避免换机器后老请求仍硬闯 CUDA（没装运行库时子进程会直接崩）。
+        # 避免换机器后老请求仍硬闯加速（没装底座时子进程会直接崩）。
+        # 取值域现在只有 auto / cpu —— 引擎自己读底座状态决定走 Vulkan 还是 CPU。
         effective_device = resolve_transcribe_device(
             str(self.cfg.transcribe.device or device or "auto"),
             has_nvidia=bool(detect_nvidia_cuda(self.cfg.models_root).get("has_nvidia")),
@@ -3655,15 +3715,20 @@ class WorkbenchService:
         }
 
     def _lid_downloaded(self) -> bool:
-        """语种识别组件（Whisper-tiny）齐了没有。
+        """语种识别权重齐了没有。
 
-        单独一层是为了让 `transcribe_models` 保持纯只读：读不到登记表就报 False，
+        **判据收归 ``lid.resolve_lid_model``。** 旧写法只认专用的
+        ``lid-whisper-tiny`` 组件，于是「本地已经有 Whisper ``base``」的机器被判成
+        「LID 未就绪」——界面提示去下 100 MB 专用权重，而那份权重做的是同一件事。
+        D3.1 第 4 条定的是：本地有 ``base`` 或 ``lid-whisper-tiny`` 任一即可。
+
+        单独一层是为了让 `transcribe_models` 保持纯只读：解析不出来就报 False，
         不抛——一个附加键不该把整份模型清单带崩。
         """
         try:
-            from video_workbench.workers.asr_engines.lid import LID_COMPONENT_ID
+            from video_workbench.workers.asr_engines import lid
 
-            return models_mod.is_downloaded(self.cfg.models_root, LID_COMPONENT_ID)
+            return bool(lid.resolve_lid_model(self.cfg.models_root))
         except Exception:  # noqa: BLE001
             return False
 
@@ -3684,12 +3749,23 @@ class WorkbenchService:
         }
 
     def transcribe_model_download(self, name: str = "") -> dict[str, Any]:
+        """下载模型。**权重齐了但底座没装时仍要提交 job。**
+
+        ``model.download`` 这个 job 是「下模型 + 顺手把底座装上」二合一（首启向导
+        里已经没有独立的安装底座一步了，见 ``_model_download_job``）。所以判「能不
+        能空返」必须同时满足两件事：权重在盘上、**底座也就绪**。
+
+        只看权重会漏掉一整类机器：模型是本地导入的（``transcribe.model.import``
+        只拷权重，不碰底座），用户点「下载模型」得到「已下载」的空返，然后点转录
+        撞上「底座未安装」——而按钮上写的就是下载，他没有任何理由怀疑是底座。
+        """
         target = name or str(self.cfg.transcribe.model or models_mod.DEFAULT_MODEL)
         found = models_mod.spec(target)
-        if models_mod.is_downloaded(self.cfg.models_root, found.name):
+        downloaded = models_mod.is_downloaded(self.cfg.models_root, found.name)
+        if downloaded and bool(self._runtime_status().get("ready")):
             return {"job": None, "downloaded": True, "name": found.name}
         job = self.jobs.submit("model.download", None, {"name": found.name})
-        return {"job": job, "downloaded": False, "name": found.name}
+        return {"job": job, "downloaded": downloaded, "name": found.name}
 
     def transcribe_model_remove(self, name: str = "") -> dict[str, Any]:
         if not name:
@@ -3701,11 +3777,24 @@ class WorkbenchService:
     def transcribe_hardware(self) -> dict[str, Any]:
         """当前机器的转录硬件体检。
 
-        只读探测：nvidia-smi + models_root/cuda 里的 DLL。这里不装任何东西、也不改配置，
+        只读：读底座状态文件 + 缓存里的显卡读数，**不下载、不探活、不改配置**，
         设置页可以随时反复调用。
+
+        旧键全部保留（``has_nvidia`` / ``cuda_ready`` / ``gpu_name`` / ``reason`` /
+        ``configured`` / ``effective`` / ``cpu_threads``），语义换成「有没有能加速的
+        显卡」「底座装没装」。新增的 8 个键是 additive：底座版本/变体/可用性、
+        显卡清单、熔断状态、首次预热标记、下载源。
         """
         probe = detect_nvidia_cuda(self.cfg.models_root)
         configured = str(self.cfg.transcribe.device or "auto")
+        status = self._runtime_status()
+        ready = bool(status.get("ready"))
+        active_variant = str(status.get("active_variant") or "none")
+        unhealthy = bool(status.get("vulkan_unhealthy"))
+        # ``backend_mode`` 三态必须与 ``resources.detect_asr_hardware`` 的
+        # ``cuda_ready`` 同一判据：就绪 + 活跃变体是 vulkan + 未熔断才算 ``vulkan``。
+        # 两处判据分开写的后果是设置页说「vulkan」而底栏说「cpu」。
+        vulkan_live = bool(ready and active_variant == "vulkan" and not unhealthy)
         return {
             "has_nvidia": bool(probe.get("has_nvidia")),
             "cuda_ready": bool(probe.get("cuda_ready")),
@@ -3716,22 +3805,163 @@ class WorkbenchService:
             "gpu_name": str(probe.get("gpu_name") or ""),
             "cpu_threads": int(probe.get("cpu_threads") or 0),
             "reason": str(probe.get("reason") or ""),
+            # ---- additive（Batch 3）：底座状态 ----
+            "runtime_version": str(status.get("version") or ""),
+            "runtime_repo": str(status.get("repo") or ""),
+            "runtime_ready": bool(status.get("ready")),
+            "runtime_active_variant": str(status.get("active_variant") or "none"),
+            "runtime_installed": dict(status.get("installed") or {}),
+            "gpu_devices": list(status.get("gpu_devices") or []),
+            "vulkan_unhealthy": unhealthy,
+            "vulkan_unhealthy_reason": str(status.get("vulkan_unhealthy_reason") or ""),
+            # ---- additive（Batch 3 复审）：Batch 4 前端要消费的四个规格键 ----
+            "runtime_variant": active_variant,
+            "vulkan_gpus": list(status.get("gpu_devices") or []),
+            "backend_mode": "vulkan" if vulkan_live else ("cpu" if ready else "none"),
+            "needs_warmup_hint": bool(vulkan_live and not status.get("first_vulkan_warmup_done")),
         }
 
-    def transcribe_cuda_install(self) -> dict[str, Any]:
-        """一键安装 CUDA 运行库（cublas/cudnn），装到 models_root/cuda。
+    # ----------------------------------------------- 底座（CrispASR runtime）
 
-        不在 RPC 里同步装：要下 500–700 MB，阻塞会让界面以为卡死。任务收尾时
-        由 _cuda_install_job 清转录侧负缓存并把开关拨到 cuda。
+    def _runtime_status(self) -> dict[str, Any]:
+        """底座状态。**读不到就给空 dict**——设置页不该因为一个状态文件坏了打不开。
+
+        单独一层是为了让所有调用点共用同一份容错，而不是各自 try/except 一遍。
         """
-        if not cuda_install_supported():
+        try:
+            return dict(crispasr_runtime_mod.runtime_status(self.cfg.models_root))
+        except Exception:  # noqa: BLE001
+            return {}
+
+    def transcribe_runtime_status(self) -> dict[str, Any]:
+        """底座状态全量（含下载源），设置页「推理底座」那一栏直接吃这个。
+
+        ``urls`` 是**候选下载源**，不是已经下过什么：界面拿它显示「从哪下」，
+        排障时用户能一眼看出镜像有没有生效。
+        """
+        status = self._runtime_status()
+        urls: dict[str, list[str]] = {}
+        for variant in ("vulkan", "cpu"):
+            try:
+                urls[variant] = list(crispasr_runtime_mod.runtime_urls(variant))
+            except Exception:  # noqa: BLE001
+                urls[variant] = []
+        status["urls"] = urls
+        return status
+
+    def transcribe_runtime_install(
+        self, variant: str = "auto", force: bool = False
+    ) -> dict[str, Any]:
+        """装底座。**不在 RPC 里同步装**：要下 36.4 MB 再解压探活，阻塞会让界面以为卡死。
+
+        已在装的返回同一个 job，不重复起：连点两次「安装」不该下两遍。
+
+        **「已就绪」的判据按变体分开，不能一律看 ``ready``。** 旧写法是
+        ``if ready: return job=None``，于是两种真实场景被误拦成空返：
+
+        * 已装 ``vulkan`` 的用户点「安装 CPU 底座」（``variant="cpu"``）——他要的是
+          另一个变体，``ready`` 只回答「有没有任何一个变体」，答非所问；
+        * Vulkan 熔断降级到 CPU 后（``ready=True``，因为 CPU 能用），用户更新驱动
+          点「重装 Vulkan」——``usable["vulkan"]`` 已被熔断置 False，必须真装。
+
+        所以：``auto`` 看 ``ready``；具名变体看 ``usable[wanted]``。``force`` 一律
+        穿透——那是用户显式说的「我知道它装了，重装」。
+        """
+        wanted = str(variant or "auto").strip().lower()
+        if wanted not in ("auto", "vulkan", "cpu", "cpu-legacy"):
             raise WBError(
-                "UNSUPPORTED",
-                "当前系统不支持一键安装 CUDA 运行库，请手动安装后重试。",
-                msg_code="err.CUDA_INSTALL_UNSUPPORTED",
+                "VALIDATION",
+                f"未知的底座变体：{wanted}",
+                "可用：auto / vulkan / cpu / cpu-legacy",
+                msg_code="err.RUNTIME_VARIANT",
             )
-        job = self.jobs.submit("cuda.install", None, {})
-        return {"job": job}
+        status = self._runtime_status()
+        if wanted == "auto":
+            already = bool(status.get("ready"))
+        else:
+            already = bool((status.get("usable") or {}).get(wanted))
+        if already and not force:
+            return {"job": None, "ready": True, "variant": wanted}
+        job = self.jobs.submit("runtime.install", None, {"variant": wanted, "force": bool(force)})
+        return {"job": job, "ready": False, "variant": wanted}
+
+    def transcribe_runtime_import(self, path: str = "", variant: str = "auto") -> dict[str, Any]:
+        """离线导入底座 ``.zip``（强墙/无网环境的兜底）。
+
+        同步执行：本地文件解压是秒级的，没必要为它排一条 job。``variant="auto"``
+        按 SHA256 认包——用户手动下载后重命名是常态。
+        """
+        if not str(path or "").strip():
+            raise WBError(
+                "VALIDATION",
+                "请指定底座压缩包路径",
+                msg_code="err.RUNTIME_ZIP_REQUIRED",
+            )
+        result = crispasr_runtime_mod.import_runtime_zip(
+            self.cfg.models_root, path, variant=str(variant or "auto")
+        )
+        # 离线导入同样是一次「底座落盘」，硬件缓存必须跟着失效。
+        resources_mod.invalidate_hardware_cache(self.cfg.models_root)
+        return result
+
+    def transcribe_model_import(self, path: str = "", name: str = "auto") -> dict[str, Any]:
+        """手动导入单个权重文件。按 SHA256 认件，不按文件名。
+
+        同步执行：一个 GGUF 最大也就 2 GB 上下，拷贝 + 校验在本地是秒级到十几秒。
+        失败抛 ``VALIDATION`` 且**不落盘**——宁可让用户重下，也不在他目录里留一个
+        「看起来下好了」的坏文件。
+        """
+        if not str(path or "").strip():
+            raise WBError(
+                "VALIDATION",
+                "请指定要导入的模型文件",
+                msg_code="err.MODEL_FILE_REQUIRED",
+            )
+        return models_mod.import_local_model(self.cfg.models_root, path, name=str(name or "auto"))
+
+    def transcribe_legacy_scan(self) -> dict[str, Any]:
+        """只读扫描旧版残留目录（faster-whisper / sherpa / Qwen3 那几套）。
+
+        **只认登记过的那六个名字**，不递归、不按体积猜、不扫用户的其它目录。
+        """
+        try:
+            return models_mod.scan_legacy_models(self.cfg.models_root)
+        except Exception as exc:  # noqa: BLE001
+            return {
+                "has_legacy": False,
+                "total_bytes": 0,
+                "total_label": "",
+                "items": [],
+                "error": str(exc),
+            }
+
+    def transcribe_legacy_clean(self, confirmed: bool = False) -> dict[str, Any]:
+        """删除旧版残留目录。**只删 ``scan_legacy_models`` 实读到的那几项。**
+
+        每删一个都先重扫一次：用户可能在确认对话框开着的时候自己动了手，也可能有
+        别的进程正在往里写。``crispasr/`` 与 ``runtimes/`` 永不删。
+
+        **``confirmed`` 必为真才动手。** 这是不可撤销的磁盘删除（旧目录加起来可能
+        上 GB），与 ``publish.do`` 同一个闸门形状：裸调一律 ``VALIDATION``，让
+        「忘了勾」变成一次可恢复的拒绝。
+        """
+        if not confirmed:
+            raise WBError(
+                "VALIDATION",
+                "请先确认后再清理旧版语音引擎残留文件",
+                msg_code="err.LEGACY_CLEAN_CONFIRM",
+            )
+        return models_mod.clean_legacy_models(self.cfg.models_root)
+
+    def transcribe_cuda_install(self) -> dict[str, Any]:
+        """**旧名薄转发**：装 CrispASR 推理底座（原「一键安装 CUDA 运行库」）。
+
+        名字留着是因为桌面壳与首启向导按它调用；语义已经换成「装底座」——底座自带
+        ``ggml-vulkan.dll``，显卡走 Vulkan，不再需要单独下载 cuBLAS / cuDNN。
+
+        不在 RPC 里同步装：要下 36.4 MB 再解压探活，阻塞会让界面以为卡死。
+        """
+        return self.transcribe_runtime_install("auto")
 
     # ------------------------------------------------------- 波形
 
@@ -11740,50 +11970,99 @@ class WorkbenchService:
         return paths
 
     def _cuda_install_job(self, ctx: JobContext, payload: dict[str, Any]) -> dict[str, Any]:
-        """下载并安装 CUDA 运行库；成功后把转录开关拨到 cuda。"""
+        """旧 job 名的转发壳，实际跑 ``_runtime_install_job``。
 
-        def progress(downloaded: int, total: int) -> None:
-            ratio = (downloaded / total) if total else 0.0
-            ctx.progress(max(0.01, min(0.99, ratio)), stage="下载 CUDA 运行库")
+        ``cuda.install`` 这个 job 类型仍在 ``jobs.register`` 里，是因为已经排进队列的
+        老作业（升级瞬间还没跑完的那种）还要能被认领执行。
+        """
+        return self._runtime_install_job(ctx, payload)
 
-        result = install_cuda_runtime(
-            models_root=self.cfg.models_root,
-            on_progress=progress,
-            should_cancel=ctx.should_cancel,
-        )
-        if result.get("canceled"):
-            raise WBError("CANCELED", str(result.get("reason") or "CUDA 运行库安装已取消"))
-        if not result.get("ok"):
-            raise WBError(
-                "DEPENDENCY_MISSING",
-                str(result.get("reason") or "CUDA 运行库安装失败"),
-            )
-        # 转录子进程按 .asr_device.json 做负缓存：装了新运行库必须让它重新探测，
-        # 否则用户点完一键安装还会继续拿到 CPU 的旧结论。
-        try:
-            (Path(str(self.cfg.models_root)) / ".asr_device.json").unlink()
-        except FileNotFoundError:
-            pass
-        # 装好了就该用上，不用再让用户去设置页点一次。
-        self.cfg.apply({"transcribe": {"device": "cuda"}})
-        self.cfg.save()
-        self.events.emit_now(
-            "app.settings",
-            {"settings": self.cfg.public_view(), "saved": True, "restart": False},
-        )
-        ctx.progress(1.0, stage="CUDA 运行库就绪")
-        return {
-            "dir": str(result.get("dir") or ""),
-            "installed": list(result.get("installed") or []),
-            "bytes": int(result.get("bytes") or 0),
-        }
+    def _runtime_install_job(self, ctx: JobContext, payload: dict[str, Any]) -> dict[str, Any]:
+        """下载并安装 CrispASR 推理底座。**装完不改用户的 device 设置。**
 
-    def _model_download_job(self, ctx: JobContext, payload: dict[str, Any]) -> dict[str, Any]:
-        name = str(payload.get("name") or self.cfg.transcribe.model or models_mod.DEFAULT_MODEL)
-        found = models_mod.spec(name)
+        旧实现装完 CUDA 会把 ``transcribe.device`` 拨到 ``cuda``——因为那时不拨就等于
+        装了不用。现在不需要：``device="auto"`` 已经表示「能加速就加速」，底座就绪后
+        下一次转录自己会挑 Vulkan 变体。**替用户改一个他没动过的设置，是最难查的
+        那类「我没动过它自己变了」。**
+        """
+        wanted = str(payload.get("variant") or "auto")
 
         def progress(ratio: float, text: str) -> None:
             ctx.progress(max(0.01, min(0.99, ratio)), stage=text)
+
+        try:
+            result = crispasr_runtime_mod.install_runtime(
+                self.cfg.models_root,
+                wanted,
+                progress=progress,
+                cancel=ctx.should_cancel,
+            )
+        finally:
+            # **装完/装坏都必须清硬件缓存。** ``detect_asr_hardware`` 的读数里
+            # ``gpu_name`` / ``cuda_ready`` 都来自装完之后的探活；不清缓存，前端重启
+            # 前一直看到装之前那份「尚未安装底座」。
+            #
+            # 放在 ``finally`` 里而不是「成功之后」：失败路径同样会改动盘上状态
+            # （下了一半的变体目录、探活失败写进 state 的熔断标志），而失败恰恰是
+            # 用户最需要看到真实读数的时候——缓存留着旧值，界面就会继续报「尚未安装」，
+            # 用户重试时看不出这次到底动没动。
+            resources_mod.invalidate_hardware_cache(self.cfg.models_root)
+        if not result.get("ok"):
+            # **错误原因不在 ``reason`` 里。** ``install_runtime`` 的返回字典没有这个键：
+            # 真原因在 ``fallback_reason``（vulkan 装好但探活失败、已降级到 CPU）或
+            # ``probe.error``（这个变体压根没装成）。只读 ``reason`` 会让每一种失败都
+            # 显示同一句「推理底座安装失败」，用户拿不到任何可行动信息。
+            probe = dict(result.get("probe") or {})
+            reason = str(
+                result.get("reason")
+                or result.get("fallback_reason")
+                or probe.get("error")
+                or "推理底座安装失败"
+            ).strip()
+            raise WBError("DEPENDENCY_MISSING", reason)
+        ctx.progress(1.0, stage="推理底座就绪")
+        return {
+            "variant": str(result.get("variant") or ""),
+            "active_variant": str(result.get("active_variant") or ""),
+            "fallback_from": str(result.get("fallback_from") or ""),
+            "probe": dict(result.get("probe") or {}),
+        }
+
+    def _model_download_job(self, ctx: JobContext, payload: dict[str, Any]) -> dict[str, Any]:
+        """下载模型，**并顺带把推理底座装上**（若还没装）。
+
+        为什么串在一起：底座是模型能跑起来的前提，而首启向导里已经没有独立的
+        「安装底座」一步了。分成两个 job 意味着用户点「下载模型」之后还得再点一次
+        「安装底座」才能用——那正是 D4.2 Q3=2A 要消掉的那一步。
+
+        进度切分：``0.01→0.15`` 底座（36.4 MB，通常比模型快一个数量级），
+        ``0.15→0.99`` 模型。底座**失败不致命**：模型先下完，用户之后可以单独装
+        底座；反过来让整条 job 失败等于把已经下好的 2.4 GB 白扔。
+        """
+        name = str(payload.get("name") or self.cfg.transcribe.model or models_mod.DEFAULT_MODEL)
+        found = models_mod.spec(name)
+        runtime_note = ""
+        runtime_result: dict[str, Any] = {}
+        if not bool(self._runtime_status().get("ready")):
+            try:
+                runtime_result = crispasr_runtime_mod.install_runtime(
+                    self.cfg.models_root,
+                    "auto",
+                    progress=lambda ratio, text: ctx.progress(
+                        0.01 + 0.14 * max(0.0, min(1.0, ratio)), stage=text
+                    ),
+                    cancel=ctx.should_cancel,
+                )
+                if not runtime_result.get("ok"):
+                    runtime_note = str(runtime_result.get("reason") or "推理底座安装失败")
+            except Exception as exc:  # noqa: BLE001 —— 底座失败不该拖垮模型下载
+                runtime_note = f"推理底座安装失败：{exc}"
+            # 底座装完（或尝试过）就清一次硬件缓存：成功时让界面立刻看到「就绪」，
+            # 失败时也让它别继续展示装之前那份可能已过期的读数。
+            resources_mod.invalidate_hardware_cache(self.cfg.models_root)
+
+        def progress(ratio: float, text: str) -> None:
+            ctx.progress(0.15 + 0.84 * max(0.0, min(1.0, ratio)), stage=text)
 
         result = models_mod.download(
             self.cfg.models_root,
@@ -11794,6 +12073,11 @@ class WorkbenchService:
             cancel=ctx.should_cancel,
         )
         ctx.progress(1.0, stage="模型就绪")
+        if runtime_note:
+            # 挂在结果里而不是抛异常：模型已经下好了，用户该看到的是「模型好了，
+            # 但底座没装上」这一句可行动的话，而不是一条失败。
+            result = dict(result)
+            result["runtime_note"] = runtime_note
         return result
 
     # ------------------------------------------------------- 文件
@@ -12553,7 +12837,7 @@ class WorkbenchService:
             "ffmpeg": self._ffmpeg.ffmpeg or "(未找到)",
             "ffprobe": self._ffmpeg.ffprobe or "(未找到)",
             "yt_dlp": "已装" if find_spec("yt_dlp") is not None else "未装",
-            "faster_whisper": "已装" if find_spec("faster_whisper") is not None else "未装",
+            "asr_runtime": "已装" if self._runtime_status().get("ready") else "未装",
         }
         db_info = {
             "path": self.cfg.db_path,

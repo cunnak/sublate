@@ -1,19 +1,21 @@
-"""S1-C/D：剥离 PyAV 的零依赖解耦 + 两个新增配置键。
+"""S1-C/D：`load_audio` 的零依赖解耦 + 两个配置键。
 
-这一组钉的是四件事，每件都在"看起来正常、实际跑歪"的地方踩过：
+这一组钉的是三件事，每件都在"看起来正常、实际跑歪"的地方踩过：
 
-1. **无 PyAV 也能起**。`faster_whisper` 在 import 期就会 `import av`；没有 `av`
-   的机器上，整个 ASR 子进程会在 import 阶段炸掉，用户看到的是"转录失败"而不是
-   "缺 PyAV"。所以 `ensure_av_stub()` 必须先于 `from faster_whisper import ...`
-   执行，且注入的 stub 被真调用时要给**人能看懂**的话，不是 `AttributeError`。
-2. **`load_audio` 永不返回路径字符串**。旧实现把非标准音频的 `path` 直接交回给
-   `faster_whisper`，那边转头去 `av.open`——PyAV 一旦不在，这条路就是死的。
-   现在非标准格式一律经 FFmpeg 规整成 16k 单声道 float32 数组；找不到 FFmpeg
-   就抛清楚的话，绝不静默退回 `str`。
-3. **`transcriber` 透传 `ffmpeg_dir`**，且必须是 `str`（spec 会整体 JSON 序列化
+1. **`load_audio` 永不返回路径字符串**。旧实现把非标准音频的 `path` 直接交回给
+   引擎，那边转头去 `av.open`——PyAV 一旦不在，这条路就是死的。现在非标准格式
+   一律经 FFmpeg 规整成 16k 单声道 float32 数组；找不到 FFmpeg 就抛清楚的话，
+   绝不静默退回 `str`。
+2. **`transcriber` 透传 `ffmpeg_dir`**，且必须是 `str`（spec 会整体 JSON 序列化
    给子进程）。空目录要传空串而不是 `None`。
-4. **`transcribe.model_mirror` / `download.yt_dlp_path`** 的默认值、校验、
+3. **`transcribe.model_mirror` / `download.yt_dlp_path`** 的默认值、校验、
    以及镜像源在**同一进程内**切换不被旧 `HF_ENDPOINT` 锁死。
+
+**`ensure_av_stub()` 那一整节已经撤了**（Batch 3）：它不是"没测到"，是**问题本身
+不存在了**。那个 stub 存在的唯一理由是 `faster_whisper` 在 import 期就 `import av`，
+没有 PyAV 的机器会在 import 阶段炸掉、用户只看到"转录失败"。CrispASR 是一个独立的
+可执行文件，音频解码在它自己进程里，父进程根本不 import `av`——留着 stub 等于给一个
+不存在的依赖打补丁，还顺带把"我们依赖 PyAV"这个已经假了的事实写进代码。
 
 不需要真实 FFmpeg / 真实模型 / 网络：假二进制、假 `snapshot_download`、
 `tmp_path` 里造文件。
@@ -23,7 +25,6 @@ from __future__ import annotations
 
 import json
 import sys
-import types
 import wave
 from pathlib import Path
 
@@ -56,101 +57,33 @@ def _fake_ffmpeg_dir(tmp_path: Path) -> Path:
     return folder
 
 
-class _BlockAv:
-    """把 `av` 从导入系统里彻底拿掉，模拟"没装 PyAV"的干净机器。"""
-
-    def __init__(self) -> None:
-        self.blocked = False
-
-    def find_spec(self, fullname, path=None, target=None):
-        if fullname == "av" or fullname.startswith("av."):
-            self.blocked = True
-            raise ModuleNotFoundError(f"No module named {fullname!r}", name=fullname)
-        return None
+# ------------------------------------------------- 一、PyAV 依赖已彻底撤除
 
 
-@pytest.fixture
-def no_av(monkeypatch: pytest.MonkeyPatch):
-    """移除 `sys.modules` 里的 `av` 并在 `sys.meta_path` 头部拦住它。
+def test_the_worker_no_longer_imports_pyav_or_faster_whisper():
+    """**父进程一行 `av` / `faster_whisper` 都不 import。**
 
-    本机开发环境通常**真的装了** PyAV，只 `monkeypatch.setitem(sys.modules, "av", None)`
-    挡不住 `import av`（`None` 在 `sys.modules` 里会让 import 直接抛
-    `ImportError: import of av halted; None in sys.modules`，语义对但测不到"干净机器"）。
-    这里用真 blocker，行为与没装一致。
+    这条是「撤掉 stub」那一节的替代品，也是它的**反面**：
+    stub 那节断言「没有 av 时也能起」，这节断言「根本不需要 av」。
+    两者不是同一件事——前者会让人以为依赖还在，只是被兜住了。
+
+    扫的是**代码行**，不是注释：`asr_worker` 里保留了几句解释「为什么不再需要
+    PyAV」的注释，那是给下一个人看的护栏，不该被这条判据逼着删。
     """
-    blocker = _BlockAv()
-    monkeypatch.delitem(sys.modules, "av", raising=False)
-    for name in [n for n in sys.modules if n == "av" or n.startswith("av.")]:
-        monkeypatch.delitem(sys.modules, name, raising=False)
-    monkeypatch.setattr(sys, "meta_path", [blocker, *sys.meta_path])
-    yield blocker
-    # stub 是全局副作用，别漏给下一个用例
-    for name in [n for n in sys.modules if n == "av" or n.startswith("av.")]:
-        sys.modules.pop(name, None)
+    source = Path(W.__file__).read_text(encoding="utf-8")
+    code = "\n".join(line.split("#", 1)[0] for line in source.splitlines())
+    for banned in ("import av", "import faster_whisper", "from av ", "from faster_whisper"):
+        assert banned not in code, f"asr_worker 的代码行里还有 {banned!r}"
 
 
-# ------------------------------------------------- 一、无 PyAV 也能起 + 报清楚话
+def test_the_av_stub_is_gone():
+    """`ensure_av_stub` 这个函数本身**不许回来**。
 
-
-def test_ensure_av_stub_installs_module_when_av_missing(no_av):
-    """没有 `av` 时注入 stub，并打上 `__wb_stub__` 标记。"""
-    assert no_av.blocked or True  # blocker 在 import 时才置位
-    assert W.ensure_av_stub() is True
-    stub = sys.modules["av"]
-    assert getattr(stub, "__wb_stub__", False) is True
-    assert no_av.blocked is True, "stub 前应该真的试过 import av"
-
-
-def test_stub_is_idempotent(no_av):
-    """第二次调用不再重装，返回 False（已经在了）。"""
-    assert W.ensure_av_stub() is True
-    first = sys.modules["av"]
-    assert W.ensure_av_stub() is False
-    assert sys.modules["av"] is first
-
-
-def test_stub_does_not_replace_real_av(monkeypatch: pytest.MonkeyPatch):
-    """真装了 PyAV 时**不许**覆盖：那是用户环境里能用的东西。"""
-    real = types.ModuleType("av")
-    real.__wb_stub__ = False
-    monkeypatch.setitem(sys.modules, "av", real)
-    assert W.ensure_av_stub() is False
-    assert sys.modules["av"] is real
-
-
-def test_faster_whisper_imports_without_av(no_av):
-    """这条是本任务的核心：`faster_whisper` 在无 `av` 环境下必须能 import。
-
-    不装 stub 时 `faster_whisper.audio` 会 `import av` 直接炸——这正是
-    "用户机器上转录失败、日志里只有 ImportError"的根因。
+    它唯一的存在理由是 `faster_whisper` 在 import 期就 `import av`。CrispASR 是独立
+    可执行文件，音频解码在它自己进程里，父进程不碰 `av`。留着它就是给一个不存在的
+    依赖打补丁，还会让后来者以为「我们依赖 PyAV，只是兜住了」。
     """
-    W.ensure_av_stub()
-    import importlib
-
-    mod = importlib.import_module("faster_whisper")
-    assert mod is not None
-    assert getattr(sys.modules["av"], "__wb_stub__", False) is True
-
-
-def test_stub_calls_raise_readable_error(no_av):
-    """真去 `av.open(...)` 时要给人话，不是 AttributeError。"""
-    W.ensure_av_stub()
-    av = sys.modules["av"]
-
-    with pytest.raises(RuntimeError) as info:
-        av.open("whatever.wav")
-    assert "PyAV" in str(info.value)
-    assert "FFmpeg" in str(info.value)
-
-    # 属性链也要兜住：`av.audio.resampler.Resampler` 这类写法在 faster_whisper 里真实存在
-    with pytest.raises(RuntimeError):
-        av.audio.resampler.Resampler(16000)
-    # 白名单里的 dunder 仍走正常 AttributeError：`from av import *`、`importlib`
-    # 之类靠它探测模块能力，改成 RuntimeError 会把正常导入流程带歪。
-    # 注意只测 `__all__`——`__spec__`/`__doc__` 是 ModuleType 自带的真实属性，
-    # 根本不会走 `__getattr__`，拿它们当"白名单生效"的证据是假断言。
-    with pytest.raises(AttributeError):
-        av.__all__
+    assert not hasattr(W, "ensure_av_stub"), "ensure_av_stub 回来了：它兜的是一个已经不存在的依赖"
 
 
 # ------------------------------------------------- 二、load_audio 不再返回 str
@@ -474,64 +407,77 @@ def test_hf_endpoint_env_wins(monkeypatch: pytest.MonkeyPatch):
     assert models_mod._hf_endpoint("official") == "https://example.test/hf"
 
 
+def _spy_download(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
+    """把真正的 HTTP 腿换成记账函数，记下**每一次**拿到的候选 URL 列表。
+
+    下载腿现在是 ``http_download.download_file(urls, target, ...)``——单文件直连，
+    不再走 ``huggingface_hub.snapshot_download``。所以桩必须打在 URL 层：
+    只 patch 我们自己的 ``_snapshot_download`` 是打不到的（它已经不存在了），
+    而 patch ``_files_ok`` 会让「已缓存」那条早返回吃掉整条分支，记到的永远是空表。
+    """
+    seen: list[list[str]] = []
+
+    def fake_download(urls, target, **kwargs):
+        seen.append(list(urls))
+        Path(target).parent.mkdir(parents=True, exist_ok=True)
+        # **必须写到声明大小**：下载腿收尾会 `_files_ok` 复核（≥95%），写小了
+        # 会变成 NETWORK「模型下载不完整」，而那个报错看起来像下载器坏了。
+        expected = int(kwargs.get("expected_bytes") or 0)
+        with open(target, "wb") as handle:
+            handle.truncate(expected)
+
+    monkeypatch.setattr(models_mod.http_download, "download_file", fake_download)
+    return seen
+
+
 def test_download_switches_mirror_in_same_process(tmp_path: Path, monkeypatch):
     """**关键回归**：旧实现写 `os.environ["HF_ENDPOINT"]`，同一进程内切
-    mirror → official 会读到上一次自己写进去的值，切不动。"""
+
+    mirror → official 会读到上一次自己写进去的值，切不动。现在端点只作为参数
+    流进 URL 拼装，进程环境始终干净。
+    """
     monkeypatch.delenv("HF_ENDPOINT", raising=False)
-    seen: list[str | None] = []
+    seen = _spy_download(monkeypatch)
 
-    def fake_snapshot(repo, target, timeout, endpoint=None):
-        seen.append(endpoint)
-        _fill_model(Path(target))
+    models_mod.download(tmp_path / "m1", "base", model_mirror="mirror")
+    models_mod.download(tmp_path / "m2", "base", model_mirror="official")
+    models_mod.download(tmp_path / "m3", "base", model_mirror="mirror")
 
-    monkeypatch.setattr(models_mod, "_snapshot_download", fake_snapshot)
-
-    models_mod.download(tmp_path / "m1", "tiny", model_mirror="mirror")
-    models_mod.download(tmp_path / "m2", "tiny", model_mirror="official")
-    models_mod.download(tmp_path / "m3", "tiny", model_mirror="mirror")
-
-    assert seen == [
-        models_mod.HF_MIRROR_ENDPOINT,
-        models_mod.HF_OFFICIAL_ENDPOINT,
-        models_mod.HF_MIRROR_ENDPOINT,
-    ]
+    # 每次下载会走**两个**条目（主权 + silero-vad 伴生），所以是 6 而不是 3。
+    assert len(seen) == 6, "三次下载都该真的走到 HTTP 腿"
+    # 每两次一组的**第一个**候选就是该次配置的主端点。
+    for group, expected in enumerate(
+        [
+            models_mod.HF_MIRROR_ENDPOINT,
+            models_mod.HF_OFFICIAL_ENDPOINT,
+            models_mod.HF_MIRROR_ENDPOINT,
+        ]
+    ):
+        assert seen[group * 2][0].startswith(expected), (
+            f"第 {group + 1} 次下载的主端点不对：{seen[group * 2][0]}"
+        )
     assert "HF_ENDPOINT" not in __import__("os").environ, "不许偷偷写进程环境变量"
 
 
-def test_snapshot_download_passes_endpoint_kwarg(monkeypatch, tmp_path: Path):
-    """端点必须真的作为 `endpoint=` 交给 huggingface_hub。
+def test_hf_file_urls_puts_the_env_endpoint_first(monkeypatch: pytest.MonkeyPatch):
+    """显式 ``HF_ENDPOINT`` 永远排第一——那是排障时最后的手段。
 
-    只打 `_snapshot_download` 的桩测不出这件事——那测的是"我们调了自己的函数"，
-    而真正的行为是"huggingface_hub 收到了端点"。这里 patch 上游库本身。
+    旧用例 patch 的是上游 ``huggingface_hub.snapshot_download`` 的 ``endpoint=``
+    kwarg；现在没有那个 kwarg 了，端点直接进 URL。判据跟着挪到 URL 首位。
     """
-    hub = pytest.importorskip("huggingface_hub")
-    calls: list[dict] = []
-
-    def fake_snapshot(**kwargs):
-        calls.append(kwargs)
-
-    monkeypatch.setattr(hub, "snapshot_download", fake_snapshot)
-
-    models_mod._snapshot_download("Systran/faster-whisper-tiny", tmp_path / "a", None, "https://x")
-    assert calls[0].get("endpoint") == "https://x"
-
-    # 没有端点时不该塞一个空值进去——上游收到 endpoint=None 会自己改回默认
-    models_mod._snapshot_download("Systran/faster-whisper-tiny", tmp_path / "b", None, None)
-    assert "endpoint" not in calls[1]
+    monkeypatch.setenv("HF_ENDPOINT", "https://example.test/hf")
+    urls = models_mod.http_download.hf_file_urls("org/repo", "w.bin")
+    assert urls[0].startswith("https://example.test/hf")
+    assert any(models_mod.HF_MIRROR_ENDPOINT in item for item in urls)
+    assert any(models_mod.HF_OFFICIAL_ENDPOINT in item for item in urls)
 
 
 def test_download_defaults_to_mirror(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.delenv("HF_ENDPOINT", raising=False)
-    seen: list[str | None] = []
+    seen = _spy_download(monkeypatch)
 
-    def fake_snapshot(repo, target, timeout, endpoint=None):
-        seen.append(endpoint)
-        _fill_model(Path(target))
-
-    monkeypatch.setattr(models_mod, "_snapshot_download", fake_snapshot)
-
-    models_mod.download(tmp_path / "m", "tiny")
-    assert seen == [models_mod.HF_MIRROR_ENDPOINT]
+    models_mod.download(tmp_path / "m", "base")
+    assert seen[0][0].startswith(models_mod.HF_MIRROR_ENDPOINT)
 
 
 # ------------------------------------------------- 六、find_ytdlp / 透传
@@ -641,7 +587,7 @@ def _cfg():
         "C",
         (),
         {
-            "model": "tiny",
+            "model": "base",
             "language": "zh",
             "device": "cpu",
             "compute_type": "int8",
@@ -649,25 +595,25 @@ def _cfg():
     )()
 
 
-def _fill_model(target: Path) -> None:
-    """把一个目录填成 `_files_ok` 认的样子。
+def _make_model(root: Path, name: str) -> None:
+    """按新版布局造一份「已下载」的权重（含全部伴生组件）。
 
-    直接 patch `_files_ok` 是假的：`download` 一开始就靠它判断"已缓存"，
-    补丁会让整条下载分支被跳过，测到的 `seen` 永远是空列表。
+    ``_files_ok`` 判的是「文件在、且不小于声明大小的 95%」，所以只要造出正确
+    文件名并用 ``truncate`` 撑到声明大小即可（稀疏文件，不真占盘）。伴生组件必须
+    一起造：``is_downloaded`` 要求主模型 + 全部伴生都齐。
     """
-    target.mkdir(parents=True, exist_ok=True)
-    (target / "config.json").write_text("{}", encoding="utf-8")
-    (target / "model.bin").write_bytes(b"0" * (21 * 1024 * 1024))
-    (target / "tokenizer.json").write_text("{}", encoding="utf-8")
+    found = models_mod.spec(name)
+    for item in (found.name, *found.companions):
+        one = models_mod.spec(item)
+        target = models_mod.model_file_path(root, one.name)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with open(target, "wb") as handle:
+            handle.truncate(one.size_bytes)
 
 
 def _models(tmp_path: Path) -> Path:
     root = tmp_path / "models"
-    folder = root / "faster-whisper" / "tiny"
-    folder.mkdir(parents=True, exist_ok=True)
-    (folder / "config.json").write_text("{}", encoding="utf-8")
-    (folder / "model.bin").write_bytes(b"0" * (21 * 1024 * 1024))
-    (folder / "tokenizer.json").write_text("{}", encoding="utf-8")
+    _make_model(root, "base")
     return root
 
 

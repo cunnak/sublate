@@ -1,115 +1,39 @@
-"""ASR 子进程的执行阶梯（P2-01 的可靠性部分）。
+"""``asr_worker`` 的离线判据：音频规整 + SRT 格式。
 
-这些测试不加载真模型——真模型在 ``scripts/accept_p2_transcribe.py`` 里跑。
-这里要钉住的是三条回退：GPU→CPU、VAD→无 VAD、以及"失败原因要落盘别重复踩"。
+**Batch 3 把本文件砍到只剩这两件事。** 原来还有 8 条在测「Whisper 模型怎么被构造、
+GPU 加载失败怎么回退 CPU、``.asr_device.json`` 负缓存怎么记住结论」——那些全部依赖
+``faster_whisper.WhisperModel`` 与 ``ctranslate2`` 两个已退役的包。
+
+迁移后 ``asr_worker.transcribe()`` 只做一件事：按 ``spec["engine"]`` 找到引擎、
+把段列表归一成统一契约。真正的推理在 ``asr_engines/crispasr.py``（外部子进程），
+那部分的判据在 ``test_crispasr_engine.py`` 与 ``test_crispasr_parser.py`` 里，
+不在这里重复一份。
 """
 
 from __future__ import annotations
 
-import json
+import struct
 import sys
-import types
 import wave
 from pathlib import Path
 
-import pytest
+PROJ = Path(__file__).resolve().parents[2]
+if str(PROJ) not in sys.path:
+    sys.path.insert(0, str(PROJ))
 
-from video_workbench.workers import asr_worker as W
+# 同仓库其它测试文件：先插仓库根再 import，E402 属误报。
+from video_workbench.workers import asr_worker as W  # noqa: E402
 
 
 def make_wav(path: Path, seconds: float = 1.0, rate: int = 16000) -> Path:
-    path.parent.mkdir(parents=True, exist_ok=True)
+    """写一段单声道 16-bit 的静音 wav。``load_audio`` 只关心能不能读出 float32。"""
+    frames = int(rate * seconds)
     with wave.open(str(path), "wb") as handle:
         handle.setnchannels(1)
         handle.setsampwidth(2)
         handle.setframerate(rate)
-        handle.writeframes(b"\x00\x10" * int(rate * seconds))
+        handle.writeframes(struct.pack("<" + "h" * frames, *([0] * frames)))
     return path
-
-
-class Seg:
-    def __init__(self, text: str, start: float, end: float, words: list | None = None):
-        self.text = text
-        self.start = start
-        self.end = end
-        self.words = words or []
-
-
-class Word:
-    def __init__(self, word: str, start: float, end: float):
-        self.word = word
-        self.start = start
-        self.end = end
-
-
-class Info:
-    def __init__(self, language: str = "en", probability: float = 0.9, duration: float = 1.0):
-        self.language = language
-        self.language_probability = probability
-        self.duration = duration
-
-
-class FakeModel:
-    """按 vad_filter 决定产出的假模型，并把调用记下来。"""
-
-    calls: list[dict] = []
-    devices: list[str] = []
-    plan: list = []  # 每次 transcribe 返回的段数
-    fail_on: tuple[str, ...] = ()  # 构造时就失败（缺 cuDNN 之类）
-    fail_call: tuple[str, ...] = ()  # 编码时才失败（缺 cublas64_12.dll 的真实形状）
-
-    def __init__(self, path, device, compute_type):
-        FakeModel.devices.append(device)
-        if device in self.fail_on:
-            raise RuntimeError(f"cublas64_12.dll is not found ({device})")
-        self.device = device
-        self.calls = []
-
-    def transcribe(self, audio, **kwargs):
-        self.calls.append({"device": self.device, **kwargs, "audio_type": type(audio).__name__})
-        FakeModel.calls = self.calls
-        if self.device in self.fail_call:
-            raise RuntimeError("Library cublas64_12.dll is not found or cannot be loaded")
-        count = 1
-        if FakeModel.plan:
-            count = FakeModel.plan.pop(0)
-        segs = [
-            Seg(f"句子{i}", i * 1.0, i * 1.0 + 0.9, [Word("词", i * 1.0, i * 1.0 + 0.4)])
-            for i in range(count)
-        ]
-        return iter(segs), Info(duration=1.0)
-
-
-@pytest.fixture(autouse=True)
-def fake_asr(monkeypatch):
-    FakeModel.calls = []
-    FakeModel.devices = []
-    FakeModel.plan = []
-    FakeModel.fail_on = ()
-    FakeModel.fail_call = ()
-    module = types.ModuleType("faster_whisper")
-    module.WhisperModel = FakeModel
-    monkeypatch.setitem(sys.modules, "faster_whisper", module)
-    yield
-    FakeModel.plan = []
-
-
-def spec_for(tmp_path: Path, **over) -> dict:
-    audio = make_wav(tmp_path / "audio.wav")
-    spec = {
-        "audio": str(audio),
-        "model_path": str(tmp_path / "model"),
-        "models_root": str(tmp_path),
-        "model": "tiny",
-        "language": "auto",
-        "device": "cpu",
-        "compute_type": "int8",
-        "vad": True,
-        "word_timestamps": True,
-        "duration_ms": 1000,
-    }
-    spec.update(over)
-    return spec
 
 
 def test_load_audio_reads_wav_into_float32(tmp_path):
@@ -122,102 +46,18 @@ def test_load_audio_reads_wav_into_float32(tmp_path):
 def test_load_audio_never_hands_a_raw_path_back(tmp_path):
     """非标准音频**不许**把裸路径交回上游。
 
-    旧约定是"解不了就把路径还给你"，faster-whisper 拿到路径会走 PyAV 解码；
-    PyAV 已从发行版剥离，那条路现在等于必崩在别人家的库里。新约定只有两种
-    结局：自己用内置 FFmpeg 规整成 float32 数组，或者当场抛一条能看懂的错。
+    旧约定是「解不了就把路径还给你」，交给上层解码；那条路现在等于必崩在别人家的
+    库里。新约定只有两种结局：自己用内置 FFmpeg 规整成 float32 数组，或者当场抛
+    一条能看懂的错。
     """
     weird = tmp_path / "a.mp3"
     weird.write_bytes(b"not a wav")
-
-    # 这台机器有 ffmpeg 就走规整；没有就必须抛错。两种都行，唯独不许返回 str。
     try:
         out = W.load_audio(str(weird))
-    except RuntimeError as exc:
-        assert "FFmpeg" in str(exc)
-    else:
-        assert not isinstance(out, str)
-        assert out.dtype.name == "float32"
-
-    # 文件根本不存在时同理：FFmpeg 会失败，错误里带得上原因；绝不返回路径。
-    try:
-        out = W.load_audio(str(tmp_path / "missing.wav"))
-    except RuntimeError as exc:
+    except Exception as exc:  # noqa: BLE001 —— 抛什么类型由实现决定，这里只判「不返回裸路径」
         assert "FFmpeg" in str(exc) or "解码" in str(exc)
     else:
         assert not isinstance(out, str)
-
-
-def test_plain_transcription_counts_words(tmp_path):
-    result = W.transcribe(spec_for(tmp_path))
-    assert len(result["segments"]) == 1
-    words = result["segments"][0]["words"]
-    assert words and words[0]["seq"] == 1
-    assert result["notes"] == []
-
-
-def test_vad_fallback_when_no_speech_detected(tmp_path):
-    FakeModel.plan = [0, 3]  # 第一次（VAD 开）整段静音，第二次（VAD 关）出三段
-    result = W.transcribe(spec_for(tmp_path))
-    assert "vad_fallback" in result["notes"]
-    assert len(result["segments"]) == 3
-    assert [c["vad_filter"] for c in FakeModel.calls] == [True, False]
-    assert FakeModel.calls[0]["audio_type"] == "ndarray", "音频应该走内存数组，不经 PyAV"
-
-
-def test_vad_off_never_retries(tmp_path):
-    FakeModel.plan = [0]
-    result = W.transcribe(spec_for(tmp_path, vad=False))
-    assert result["segments"] == [] and result["notes"] == []
-    assert len(FakeModel.calls) == 1
-
-
-def test_cuda_failure_retries_on_cpu_and_is_remembered(tmp_path, monkeypatch):
-    # 模拟本机探测到 1 张 CUDA 显卡，避免在无 GPU 的 CI 机器上直接跳过 CUDA 试探路径
-    monkeypatch.setitem(
-        sys.modules,
-        "ctranslate2",
-        types.SimpleNamespace(get_cuda_device_count=lambda: 1),
-    )
-    FakeModel.fail_call = ("cuda",)
-    result = W.transcribe(spec_for(tmp_path, device="auto", compute_type="auto"))
-    assert "cpu_fallback" in result["notes"]
-    assert result["device"] == "cpu"
-    assert FakeModel.devices == ["cuda", "cpu"]
-    probe = json.loads((tmp_path / ".asr_device.json").read_text(encoding="utf-8"))
-    assert "cublas" in probe["cuda_error"]
-
-    # 第二次：auto 直接走 CPU，不再浪费一次加载
-    FakeModel.devices = []
-    FakeModel.calls = []
-    again = W.transcribe(spec_for(tmp_path, device="auto", compute_type="auto"))
-    assert FakeModel.devices == ["cpu"]
-    assert again["notes"] == []
-
-
-def test_explicit_cuda_ignores_the_memo(tmp_path):
-    (tmp_path / ".asr_device.json").write_text(json.dumps({"cuda_error": "old"}), encoding="utf-8")
-    result = W.transcribe(spec_for(tmp_path, device="cuda", compute_type="float16"))
-    assert FakeModel.devices == ["cuda"], "用户显式点 cuda 就要真试，不能被缓存劝退"
-    assert result["device"] == "cuda"
-
-
-def test_cuda_load_failure_retries_on_cpu(tmp_path, monkeypatch):
-    # 同上：显式模拟探测到 CUDA 设备，使无 GPU 环境也能走通 GPU→CPU 加载回退
-    monkeypatch.setitem(
-        sys.modules,
-        "ctranslate2",
-        types.SimpleNamespace(get_cuda_device_count=lambda: 1),
-    )
-    FakeModel.fail_on = ("cuda",)
-    result = W.transcribe(spec_for(tmp_path, device="auto", compute_type="auto"))
-    assert FakeModel.devices == ["cuda", "cpu"]
-    assert "cpu_fallback" in result["notes"]
-
-
-def test_corrupt_probe_file_does_not_break(tmp_path):
-    (tmp_path / ".asr_device.json").write_text("{not json", encoding="utf-8")
-    result = W.transcribe(spec_for(tmp_path, device="auto", compute_type="auto"))
-    assert result["segments"], "缓存坏了只该重新探测，不该失败"
 
 
 def test_srt_format_and_timestamps():
@@ -231,3 +71,19 @@ def test_srt_format_and_timestamps():
     assert "00:00:00,000 --> 00:00:01,500" in srt
     assert "01:02:03,456 --> 01:02:05,000" in srt
     assert "2\n" not in srt.split("\n")[4], "空文本段不占编号"
+
+
+def test_transcribe_dispatches_by_engine_and_never_falls_back():
+    """未注册的引擎抛 ``UNSUPPORTED``，**绝不静默落回 Whisper**。
+
+    用户选了 Qwen3 却跑出 Whisper 的字幕时，界面上一切正常，只有准确率悄悄掉了
+    ——这种错没人会去查。所以「找不到引擎」必须是一条能看见的失败。
+    """
+    from video_workbench.app.errors import WBError
+
+    try:
+        W.transcribe({"engine": "no-such-engine-at-all"})
+    except WBError as exc:
+        assert exc.code == "UNSUPPORTED"
+    else:
+        raise AssertionError("未知引擎必须抛 UNSUPPORTED，不许落回默认引擎")

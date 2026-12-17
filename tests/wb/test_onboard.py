@@ -96,19 +96,29 @@ def _ids(report):
     return [step["id"] for step in report["steps"]]
 
 
-def test_report_has_six_steps_in_fixed_order(clean_env):
+def test_report_has_five_steps_in_fixed_order(clean_env):
+    """**五步，不是六步**（Batch 3 撤掉了独立的「CUDA 转录」一步）。
+
+    撤它的理由不是「不重要」，而是「它已经不是一个独立决定」：推理底座随模型下载
+    一起装（同一条 job，进度 0.01→0.15），用户点「下载模型」时底座就到手了。留着
+    一步「去装 CUDA」只会让人以为要额外跑一趟 500–700 MB 的安装。
+
+    显卡/底座的现状仍然可见——挂在 ``recommended_asr()`` 与 ``transcribe.hardware``
+    上，那两处才是它的正确位置（信息，不是待办）。
+    """
     report = onboard.report(
         cfg=FakeCfg(api_key="sk-x"), gateway=FakeGateway(logged_in=True, who="小村")
     )
-    assert _ids(report) == ["webview2", "ffmpeg", "model", "cuda", "bili", "llm"]
-    assert report["total"] == 6
+    assert _ids(report) == ["webview2", "ffmpeg", "model", "bili", "llm"]
+    assert report["total"] == 5
+    assert "cuda" not in _ids(report), "「CUDA 转录」这一步必须撤掉"
 
 
 def test_all_ready_when_everything_present(clean_env):
     report = onboard.report(
         cfg=FakeCfg(api_key="sk-x"), gateway=FakeGateway(logged_in=True, who="小村")
     )
-    assert report["ok_count"] == 6
+    assert report["ok_count"] == 5
     assert report["ready"] is True
     assert report["blocking"] == []
     assert report["missing"] == []
@@ -116,53 +126,40 @@ def test_all_ready_when_everything_present(clean_env):
     assert all(step["detail"] for step in report["steps"])
 
 
-def test_nvidia_without_cuda_runtime_offers_install_and_cpu_skip(clean_env, monkeypatch):
-    """有 N 卡但缺运行库 = todo（可一键装），并给一条「先用 CPU」的退路。"""
+def test_recommended_asr_carries_gpu_and_runtime_state(clean_env, monkeypatch):
+    """推荐项要能说清「有没有显卡」「底座装没装」两件**不同**的事。
+
+    原来这两个信息挂在「CUDA 转录」那一步上；那一步撤了之后它们挪到这里。合并成一个
+    布尔会让界面无法区分「没显卡」和「有显卡但底座没装」——前者无解，后者点一下就
+    好了，给的提示必须不一样。
+    """
     monkeypatch.setattr(
         onboard,
         "cuda_state",
-        lambda cfg: {
-            "has_nvidia": True,
-            "cuda_ready": False,
-            "gpu_name": "RTX 4060 Laptop GPU",
-            "reason": "缺少 cublas64_12.dll",
-            "cpu_threads": 8,
-            "dll_dirs": [],
-            "cuda_dlls": [],
-        },
+        lambda cfg: {"has_nvidia": True, "cuda_ready": False, "gpu_name": "RTX 4060"},
     )
-    report = onboard.report(cfg=FakeCfg(api_key="sk-x"), gateway=FakeGateway(logged_in=True))
-    step = {s["id"]: s for s in report["steps"]}["cuda"]
-    assert step["status"] == "todo"
-    assert "RTX 4060 Laptop GPU" in step["detail"]
-    assert step["action"]["method"] == "transcribe.cuda.install"
-    assert step["secondary_action"]["method"] == "app.settings.put"
-    assert step["secondary_action"]["params"]["values"]["transcribe"]["device"] == "cpu"
-    # 不装也能用 CPU 转录：不阻塞
-    assert "cuda" not in report["blocking"]
-    assert report["ready"] is True
+    picked = onboard.recommended_asr(FakeCfg(api_key="sk-x"))
+    assert picked["has_gpu"] is True
+    assert picked["runtime_ready"] is False
+    # 旧键仍在：desktop/ 与既有用例按它读，Batch 4 才轮到改名。
+    assert picked["has_nvidia"] is True
 
 
-def test_cuda_ready_reports_ok(clean_env, monkeypatch):
+def test_recommended_asr_does_not_warn_about_cpu_speed(clean_env, monkeypatch):
+    """中文推荐项**不再挂** ``cpu_slow_warning``。
+
+    旧值是 True，来自 CTranslate2 + 3.1 GB 权重的时代（纯 CPU 约 1:1 实时）。
+    Batch 1 实测 qwen3-asr-1.7b 纯 CPU 是 0.53x 实时——**比实时快一倍**。继续挂这条
+    警告等于在劝用户别用推荐项。
+    """
     monkeypatch.setattr(
-        onboard,
-        "cuda_state",
-        lambda cfg: {
-            "has_nvidia": True,
-            "cuda_ready": True,
-            "gpu_name": "RTX 4060 Laptop GPU",
-            "reason": "",
-            "cpu_threads": 8,
-            "dll_dirs": [r"C:modelscuda"],
-            "cuda_dlls": ["cublas64_12.dll", "cudnn64_9.dll"],
-        },
+        onboard, "cuda_state", lambda cfg: {"has_nvidia": False, "cuda_ready": False}
     )
-    report = onboard.report(cfg=FakeCfg(api_key="sk-x"), gateway=FakeGateway(logged_in=True))
-    step = {s["id"]: s for s in report["steps"]}["cuda"]
-    assert step["status"] == "ok"
-    assert "RTX 4060 Laptop GPU" in step["detail"]
-    assert step["action"] is None
-    assert step["secondary_action"] is None
+    picked = onboard.recommended_asr(FakeCfg(api_key="sk-x"))
+    assert picked["engine"] == "qwen3-asr"
+    assert picked["model"] == "qwen3-asr-1.7b"
+    assert picked["cpu_slow_warning"] is False
+    assert "0.53x" in picked["reason"], "实测数字要出现在推荐理由里"
 
 
 def test_model_missing_is_todo_with_download_action(clean_env, monkeypatch):
@@ -266,7 +263,7 @@ def test_service_onboard_and_done_persist(tmp_path):
     try:
         assert service.cfg.ui.onboarded is False
         report = service.app_onboard()
-        assert report["total"] == 6
+        assert report["total"] == 5
         assert report["done"] is False
 
         service.app_onboard_done(skipped=True)
@@ -321,16 +318,28 @@ def test_service_onboard_is_read_only(tmp_path):
 
 
 def _write_valid_model_dir(models_root, model_name="large-v3-turbo"):
+    """按**新版**布局造一份「已下载」的权重：``<models_root>/crispasr/<name>/<file>``。
+
+    旧版是 ``<models_root>/faster-whisper/<name>/model.bin`` + ``config.json`` +
+    ``tokenizer.json`` 三件套（CTranslate2 时代的形状）。现在每个条目只有一个
+    GGUF/BIN 文件，判据是「在不在、且不小于 spec 声明大小的 95%」。
+
+    用 ``truncate`` 造稀疏文件：``large-v3-turbo`` 是 574 MB，真写零会在这两条用例里
+    吃掉半个 GB；稀疏文件在 NTFS 上零成本，而 ``stat().st_size`` 读到的是完整长度。
+    """
     from video_workbench.infra import models as models_mod
 
-    target = models_root / "faster-whisper" / model_name
-    target.mkdir(parents=True, exist_ok=True)
-    (target / "config.json").write_text("{}", encoding="utf-8")
-    (target / "tokenizer.json").write_text("{}", encoding="utf-8")
-    bin_path = target / "model.bin"
-    with open(bin_path, "wb") as fh:
-        fh.truncate(20 * models_mod.MB)
-    return target
+    found = models_mod.spec(model_name)
+    # **伴生组件也要造出来。** ``is_downloaded`` 要求「主模型 + 全部伴生都齐了」
+    # （五个主模型都带 ``silero-vad``），少一个就整体判成未下载——只造主权重的
+    # 夹具会得到「明明写进去了却说没下载」这种最难查的假失败。
+    for item in (found.name, *found.companions):
+        one = models_mod.spec(item)
+        target = models_mod.model_file_path(models_root, one.name)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with open(target, "wb") as fh:
+            fh.truncate(one.size_bytes)
+    return models_mod.model_dir(models_root, found.name)
 
 
 def test_model_state_and_report_expand_env_models_root(tmp_path, monkeypatch):
@@ -454,8 +463,8 @@ def test_electron_runtime_does_not_block_on_a_missing_webview2(clean_env, monkey
     assert "webview2" not in report["blocking"]
     assert "webview2" not in report["missing"]
     assert report["ready"] is True
-    # 六步一个不少，顺序也不动
-    assert _ids(report) == ["webview2", "ffmpeg", "model", "cuda", "bili", "llm"]
+    # 五步一个不少，顺序也不动
+    assert _ids(report) == ["webview2", "ffmpeg", "model", "bili", "llm"]
 
 
 def test_electron_runtime_says_so_even_when_webview2_is_installed(clean_env):
