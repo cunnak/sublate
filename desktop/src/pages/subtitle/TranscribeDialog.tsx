@@ -25,7 +25,7 @@ import { AlertTriangle, Mic, X } from "lucide-react";
 import { Icon } from "../../components/ui/Icon";
 import { Select } from "../../components/ui/Select";
 import { t, useLocale, type I18nKey } from "../../i18n";
-import { localizeAsrModel } from "../../i18n/semantics";
+import { localizeAsrLanguage, localizeAsrModel } from "../../i18n/semantics";
 import { resolveUnknownError } from "../../i18n/error-message";
 import { callRawRpc } from "../../system/rpc";
 import { asRecord, asRows, ErrorLine, pickNumber, pickString } from "../business-shared";
@@ -37,6 +37,7 @@ import {
   HOTWORDS_MAX_ITEMS,
   isModelInEngine,
   parseAsrModelRows,
+  parseRuntimeHardware,
   resolveEngineControlState,
   resolveDialogModelForEngine,
   rowsForEngine,
@@ -72,7 +73,7 @@ function tKey(key: string, vars?: Record<string, string | number>): string {
 }
 
 function hotwordsNoteKey(engine: string): string {
-  const known = ["qwen3-asr", "parakeet", "faster-whisper", "auto"];
+  const known = ["qwen3-asr", "whisper", "auto"];
   return known.includes(engine) ? `asr.hotwords.note.${engine}` : "asr.hotwords.note.unknown";
 }
 
@@ -88,14 +89,20 @@ export function TranscribeDialog({
   const [globalHotwords, setGlobalHotwords] = useState<string[]>([]);
   const [languages, setLanguages] = useState<LanguageOption[]>([]);
   const [globalLanguage, setGlobalLanguage] = useState<string>("");
-  const [device, setDevice] = useState<string>("");
+  /** 后端给的全局语言中文名；只在字典查不到时当 `localizeAsrLanguage` 的回退。 */
+  const [globalLanguageLabel, setGlobalLanguageLabel] = useState<string>("");
+  /** 机器级真实加速模式（backend_mode）+ 实际生效设备（effective）。 */
+  const [accelerator, setAccelerator] = useState<{ mode: string; effective: string }>({
+    mode: "none",
+    effective: "",
+  });
   const [engine, setEngine] = useState<string>("");
   const [model, setModel] = useState<string>("");
   const [language, setLanguage] = useState<string>("");
   const [vad, setVad] = useState<boolean>(true);
   const [words, setWords] = useState<boolean>(true);
   const [hotwordsText, setHotwordsText] = useState<string>("");
-  const [hotwordsCleared, setHotwordsCleared] = useState<boolean>(false);
+  const [hotwordsIgnored, setHotwordsIgnored] = useState<boolean>(false);
   const [loading, setLoading] = useState<boolean>(false);
   const [submitting, setSubmitting] = useState<boolean>(false);
   const [error, setError] = useState<string>("");
@@ -135,11 +142,17 @@ export function TranscribeDialog({
           .filter((item) => Boolean(item.code));
         setLanguages(options);
         setGlobalLanguage(pickString(languageRaw, ["current"]));
+        setGlobalLanguageLabel(options.find((item) => item.code === pickString(languageRaw, ["current"]))?.label ?? "");
         try {
           const hardware = asRecord(await callRawRpc("transcribe.hardware"));
-          if (alive) setDevice(pickString(hardware, ["effective"]));
+          if (alive) {
+            setAccelerator({
+              mode: parseRuntimeHardware(hardware).backendMode,
+              effective: pickString(hardware, ["effective"]),
+            });
+          }
         } catch {
-          if (alive) setDevice("");
+          if (alive) setAccelerator({ mode: "none", effective: "" });
         }
       } catch (caught) {
         if (alive) setError(resolveUnknownError(caught));
@@ -160,7 +173,7 @@ export function TranscribeDialog({
    * 否则必须落到该引擎自己的模型上（见 resolveDialogModelForEngine）。
    */
   useEffect(() => {
-    setModel((current) => resolveDialogModelForEngine(rows, current, engine, globalModel));
+    setModel((current) => resolveDialogModelForEngine(rows, engine, current, globalModel));
   }, [rows, engine, globalModel]);
 
   /** 能力说明按「实际会跑的引擎」算：选「跟随全局」时生效的是全局引擎。 */
@@ -171,14 +184,14 @@ export function TranscribeDialog({
   );
 
   /**
-   * 顶部算力胶囊必须与「实际会跑的引擎」自洽：选了 Qwen3 / Parakeet 这类纯 CPU ONNX
-   * 引擎时 deviceEnabled 为 false，这次请求根本不用 GPU —— 而硬件探测读到的是全局
-   * device（可能是 cuda）。在「纯 CPU ONNX、不使用 GPU」的说明上方印 `Compute cuda`
-   * 是自相矛盾，所以这里强制显示 CPU。
+   * 顶部算力胶囊显示**真实加速模式**（Vulkan 加速 / CPU 模式 / 自动），不再印 CUDA：
+   * 显卡加速由推理底座自带的 Vulkan 决定，`backend_mode` 才是「这次会不会吃到显卡」的真源。
+   *
+   * 两种情况必须压成 CPU：引擎自己不吃显卡（deviceEnabled=false），或用户全局配置
+   * 就是「仅 CPU」——那时即使底座装了 Vulkan，这次请求也不会用它。
    */
-  const rawDevice = control.deviceEnabled === false ? "cpu" : device;
-  /** 展示用一律大写（CPU / CUDA）：小写 cpu 看着像只读状态值，不像算力档位。 */
-  const deviceLabel = rawDevice ? rawDevice.toUpperCase() : "";
+  const rawMode =
+    control.deviceEnabled === false || accelerator.effective === "cpu" ? "cpu" : accelerator.mode;
 
   const locale = useLocale();
   const engineOptions = useMemo(
@@ -225,21 +238,26 @@ export function TranscribeDialog({
       {
         value: "",
         label: globalLanguage
-          ? t("transcribe.language.follow", { name: globalLanguage })
+          ? t("transcribe.language.follow", { name: localizeAsrLanguage(globalLanguage, globalLanguageLabel) })
           : t("transcribe.language.auto"),
       },
       ...languages.map((item) => ({
         value: item.code,
-        label: item.label ? item.label + " · " + item.code : item.code,
+        label: localizeAsrLanguage(item.code, item.label) || item.code,
       })),
     ],
-    [languages, globalLanguage],
+    [languages, globalLanguage, globalLanguageLabel, locale],
   );
 
   /**
    * `auto` 档不做引擎侧硬拦：聚合出来的是「池里最严的那一份」（含没下载的 Qwen3），
    * 而后端会按实际落点引擎安全裁剪。拿最严值锁死一个只装了 Whisper 的用户是纯误伤。
    */
+  /**
+   * 全局一条热词都没有时「忽略全局热词」不渲染，残留的 true 必须失效 ——
+   * 否则文本框会被无声禁用、提交还会发一份空数组，而界面上没有任何解释。
+   */
+  const hotwordsCleared = hotwordsIgnored && globalHotwords.length > 0;
   const hotwords = useMemo(
     () =>
       evaluateHotwords(hotwordsCleared ? [] : hotwordsText, control.capabilities, {
@@ -247,6 +265,8 @@ export function TranscribeDialog({
       }),
     [hotwordsCleared, hotwordsText, control.capabilities, control.engine],
   );
+  /** 当前引擎不吃热词（Parakeet）：文本框与「本次不用热词」都禁用，提交时也不发这份热词。 */
+  const hotwordsDisabled = control.hotwordsEnabled === false;
   /** 计数条与配置层拦截：数字是配置层的 50 / 500。 */
   const hotwordsGlobalVars = {
     items: hotwords.items,
@@ -261,11 +281,11 @@ export function TranscribeDialog({
     chars: hotwords.chars,
     maxChars: hotwords.engineMaxChars,
   };
-  const hotwordsNote = tKey(hotwordsNoteKey(control.engine));
+  const hotwordsNote = hotwordsDisabled ? "" : tKey(hotwordsNoteKey(control.engine));
   const engineNote = control.noteKey ? tKey(control.noteKey) : "";
 
   const submit = (): void => {
-    if (submitting || !projectIds.length || hotwords.blocked) return;
+    if (submitting || !projectIds.length || (!hotwordsDisabled && hotwords.blocked)) return;
     setSubmitting(true);
     setError("");
     void (async () => {
@@ -273,12 +293,16 @@ export function TranscribeDialog({
         /**
          * 热词三态在组参数那一刻才定：
          * 勾了清空 → []；文本域有内容 → 那一份；两者都没有 → null（沿用全局）。
+         * **引擎不吃热词时一律发 null**：把一份后端必然丢弃的热词塞进载荷，
+         * 只会让「这次没生效」变成一个查不出来的差异。
          */
-        const override: string[] | null = hotwordsCleared
-          ? []
-          : splitHotwords(hotwordsText).length
-            ? splitHotwords(hotwordsText)
-            : null;
+        const override: string[] | null = hotwordsDisabled
+          ? null
+          : hotwordsCleared
+            ? []
+            : splitHotwords(hotwordsText).length
+              ? splitHotwords(hotwordsText)
+              : null;
         // 参数形状的唯一 owner 是纯逻辑层：空串代表「跟随全局」，null 代表「没表态」。
         const params = buildTranscribeStartParams({
           projectIds,
@@ -325,11 +349,17 @@ export function TranscribeDialog({
                 <span className="wb-mono">
                   {t("transcribe.scope", { count: projectIds.length })}
                 </span>
-                {deviceLabel ? (
-                  <span className="wb-page__stat" data-testid="transcribe-device-stat">
-                    · {t("transcribe.device", { device: deviceLabel })}
-                  </span>
-                ) : null}
+                {/* 三档标签走字典：全大写像调试输出，「算力 VULKAN」更是不通顺的中文。 */}
+                <span className="wb-page__stat" data-testid="transcribe-device-stat">
+                  ·{" "}
+                  {t(
+                    rawMode === "vulkan"
+                      ? "transcribe.device.vulkan"
+                      : rawMode === "cpu"
+                        ? "transcribe.device.cpu"
+                        : "transcribe.device.auto",
+                  )}
+                </span>
               </div>
 
               {overwrite > 0 ? (
@@ -378,11 +408,15 @@ export function TranscribeDialog({
                   ariaLabel={t("transcribe.language")}
                   triggerTestId="transcribe-language"
                 />
-                <span className="wb-field__hint">{t("transcribe.global.hint")}</span>
               </label>
 
               <div className="wb-field">
                 <span className="wb-field__label">{t("transcribe.hotwords")}</span>
+                {hotwordsDisabled ? (
+                  <span className="wb-transcribe-warn" data-testid="transcribe-hotwords-unsupported">
+                    {t("asr.hotwords.unsupported", { engine: tKey(asrEngineLabelKey(control.engine)) })}
+                  </span>
+                ) : null}
                 <textarea
                   className="wb-transcribe-hotwords"
                   value={hotwordsCleared ? "" : hotwordsText}
@@ -390,18 +424,22 @@ export function TranscribeDialog({
                   placeholder={t("transcribe.hotwords.placeholder")}
                   aria-label={t("transcribe.hotwords")}
                   rows={3}
-                  disabled={hotwordsCleared}
+                  disabled={hotwordsCleared || hotwordsDisabled}
                   data-testid="transcribe-hotwords"
                 />
                 <span className="wb-field__hint" data-testid="transcribe-hotwords-count">
-                  {hotwordsCleared
-                    ? t("transcribe.hotwords.clear")
-                    : hotwords.items === 0
-                      ? t("transcribe.hotwords.follow", { items: globalHotwords.length })
-                      : t("asr.hotwords.count", hotwordsGlobalVars)}
+                  {hotwordsDisabled
+                    ? t("transcribe.hotwords.unsupportedCount")
+                    : hotwordsCleared
+                    ? t("transcribe.hotwords.cleared")
+                    : hotwords.items > 0
+                      ? t("asr.hotwords.count", hotwordsGlobalVars)
+                      : globalHotwords.length > 0
+                        ? t("transcribe.hotwords.follow", { items: globalHotwords.length })
+                        : null}
                 </span>
                 {hotwordsNote ? <span className="wb-field__hint">{hotwordsNote}</span> : null}
-                {hotwords.blocked ? (
+                {hotwordsDisabled ? null : hotwords.blocked ? (
                   <span className="wb-transcribe-warn" role="alert" data-testid="transcribe-hotwords-blocked">
                     {t(
                       hotwords.blockReason === "engine"
@@ -415,15 +453,19 @@ export function TranscribeDialog({
                     {tKey("asr.hotwords.warn." + hotwords.warnKind, hotwordsEngineVars)}
                   </span>
                 ) : null}
-                <label className="wb-check">
-                  <input
-                    type="checkbox"
-                    checked={hotwordsCleared}
-                    onChange={(event) => setHotwordsCleared(event.target.checked)}
-                    data-testid="transcribe-hotwords-clear"
-                  />
-                  <span>{t("transcribe.hotwords.clear")}</span>
-                </label>
+                {/* 全局一条热词都没有时，「忽略全局热词」是个没有对象的动作：勾不勾结果一样，
+                    摆出来只是让人多读一个选项。只有全局真有余量时才给这个开关。 */}
+                {!hotwordsDisabled && globalHotwords.length > 0 ? (
+                  <label className="wb-check">
+                    <input
+                      type="checkbox"
+                      checked={hotwordsCleared}
+                      onChange={(event) => setHotwordsIgnored(event.target.checked)}
+                      data-testid="transcribe-hotwords-clear"
+                    />
+                    <span>{t("transcribe.hotwords.clear")}</span>
+                  </label>
+                ) : null}
               </div>
 
               <div className="wb-check-group">
@@ -461,7 +503,12 @@ export function TranscribeDialog({
             <button
               type="button"
               className="wb-button wb-button--primary"
-              disabled={submitting || loading || !projectIds.length || hotwords.blocked}
+              disabled={
+                submitting ||
+                loading ||
+                !projectIds.length ||
+                (!hotwordsDisabled && hotwords.blocked)
+              }
               onClick={submit}
               data-testid="transcribe-start"
             >

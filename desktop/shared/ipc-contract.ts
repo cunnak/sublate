@@ -147,7 +147,14 @@ export interface AppInfo {
   recovery: JsonObject;
   foreign_keys: string[];
   disk: DiskUsage | null;
-  deps: { ffmpeg: boolean; yt_dlp: boolean; faster_whisper: boolean };
+  deps: {
+    ffmpeg: boolean;
+    yt_dlp: boolean;
+    /** 旧键：语义已换成「推理底座装好没有」，后端仍然下发。 */
+    faster_whisper: boolean;
+    /** CrispASR 推理底座是否就绪（Batch 4 additive；旧后端缺省）。 */
+    asr_runtime?: boolean;
+  };
   /** 界面语言（Phase 0 增量；旧后端缺省）。 */
   language?: "zh-CN" | "en-US";
   /** 旧目录导入探测（Phase 0 增量；旧后端缺省）。 */
@@ -1178,8 +1185,14 @@ export interface WbRpcMethodMap {
   };
   "transcribe.models": { params: undefined; result: JsonObject };
   /**
-   * 起一条模型下载任务（`model.download`）。已下载时 `downloaded=true` 且 `job=null`；
-   * `name` 留空跟随 `transcribe.model`。1.6GB 量级，只能走任务队列轮询进度。
+   * 起一条模型下载任务（`model.download`）。
+   *
+   * **任务本身是「下模型 + 顺手把底座装上」二合一**（进度 0.01→0.15 装底座、
+   * 0.15→0.99 下权重），所以「能不能空返」必须同时看权重与底座：本地导入过权重
+   * （`downloaded=true`）但底座没装时后端**仍然返回非空 job**。前端只能按
+   * `!result.job` 短路，不能只看 `result.downloaded === true`。
+   *
+   * `name` 留空跟随 `transcribe.model`。
    */
   "transcribe.model.download": {
     params?: { name?: string };
@@ -1191,15 +1204,66 @@ export interface WbRpcMethodMap {
     result: { name: string; removed: boolean; bytes_freed: number };
   };
   /**
-   * 一键装 CUDA 运行库（cublas/cudnn，500–700MB）到 `models_root/cuda`。
+   * **旧名薄转发**：等价于 `transcribe.runtime.install(variant="auto")`。
    *
-   * 不在 RPC 里同步装：起任务队列，装完由任务收尾把转录侧负缓存清掉并拨到 cuda。
-   * 非 Windows/不支持时后端报 UNSUPPORTED。
+   * 名字留着是因为桌面壳与首启向导按它调用；语义已经换成「装推理底座」——显卡走底座
+   * 自带的 Vulkan，不再单独下载 cuBLAS / cuDNN。
    */
   "transcribe.cuda.install": { params: undefined; result: { job: WbJobSnapshot } };
   // 双入口转录：可用语言清单（后端 transcribe_languages()，无入参）。
   "transcribe.languages": { params: undefined; result: JsonObject };
   "transcribe.hardware": { params: undefined; result: JsonObject };
+  /** 推理底座（CrispASR runtime）全量状态：版本 / 活跃变体 / 熔断 / 候选下载源。 */
+  "transcribe.runtime.status": { params: undefined; result: JsonObject };
+  /**
+   * 安装推理底座。不在 RPC 里同步装：起 `runtime.install` 任务，走 `job.get` 轮询、
+   * `job.cancel` 取消。
+   *
+   * `variant` 缺省 `auto`（带 Vulkan → CPU 的自动降级保险丝）；`force` 是
+   * 「明知已装也要重装」。已就绪且未 force 时 `job` 为 null。
+   */
+  "transcribe.runtime.install": {
+    params?: { variant?: "auto" | "vulkan" | "cpu" | "cpu-legacy"; force?: boolean };
+    result: { job: WbJobSnapshot | null; ready: boolean; variant: string };
+  };
+  /** 离线导入本地底座 `.zip`（同步返回；`variant="auto"` 按 SHA256 认包）。 */
+  "transcribe.runtime.import": { params: { path: string; variant?: string }; result: JsonObject };
+  /** 手动导入单个权重文件（按 SHA256 认件，不按文件名；`name="auto"` 反查）。 */
+  "transcribe.model.import": {
+    params: { path: string; name?: "auto" };
+    result: {
+      name: string;
+      filename: string;
+      path: string;
+      bytes: number;
+      sha256: string;
+      engine: string;
+      companions_missing: string[];
+    };
+  };
+  /** 只读扫描旧版语音引擎残留目录（只认登记过的那几个名字，不递归）。 */
+  "transcribe.legacy.scan": {
+    params: undefined;
+    result: {
+      has_legacy: boolean;
+      total_bytes: number;
+      total_label: string;
+      items: Array<{ name: string; path: string; bytes: number; label?: string }>;
+    };
+  };
+  /**
+   * 删除旧版残留目录。**`confirmed` 必须为 true**，否则后端报
+   * `err.LEGACY_CLEAN_CONFIRM` —— 这是不可撤销的磁盘删除。
+   */
+  "transcribe.legacy.clean": {
+    params: { confirmed: boolean };
+    result: {
+      removed: string[];
+      bytes_freed: number;
+      bytes_freed_label: string;
+      items: Array<{ name: string; path: string; bytes: number; label?: string }>;
+    };
+  };
   // 字幕台闭环：导出后在系统文件管理器里定位产物（后端校验路径是否在已授权导出目录内）。
   "subtitle.reveal_export": { params: { path: string }; result: JsonObject };
   /** 术语表：原始行 + 解析后的配对（设置页「术语表」卡片）。 */

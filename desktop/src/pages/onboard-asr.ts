@@ -2,8 +2,11 @@
  * onboard-asr.ts —— 首启向导「语音模型」那一步的纯逻辑（Phase 4B）。
  * ---------------------------------------------------------------------------
  * 后端 `app.onboard` 顶层新增 `recommended_asr`（按界面语言分流）：
- *   zh-CN → qwen3-asr / qwen3-asr-1.7b，alternatives [qwen3-asr-0.6b, large-v3-turbo]，cpu_slow_warning=true
- *   en-US → parakeet / parakeet-tdt-0.6b-v3，alternatives [large-v3-turbo]，cpu_slow_warning=false
+ *   zh-CN → qwen3-asr / qwen3-asr-1.7b，alternatives [qwen3-asr-0.6b, large-v3-turbo]
+ *   en-US → parakeet / parakeet-tdt-0.6b-v3，alternatives [large-v3-turbo]
+ *
+ * **`cpu_slow_warning` 已废弃**：底座换掉后三引擎都能吃显卡加速，「这一档只走 CPU」
+ * 这句话不再是真话，后端恒返回 false，本模块不再读它、界面也不再渲染它。
  *
  * **i18n 红线**：后端 `recommended_asr.reason` 与 `note` 是中文原文。这里**刻意不把
  * 它们放进计划对象** —— 不是「忘了用」，是结构上不给界面渲染它们的机会。
@@ -12,6 +15,53 @@
  */
 
 export type JsonRecord = Record<string, unknown>;
+
+import { normalizeEngineId } from "./asr-capabilities";
+
+/** 支持中文（含粤语）的档：Parakeet 不吃中文，绝不能推给中文用户。 */
+const CHINESE_LANGUAGE_CODES: readonly string[] = ["zh", "yue"];
+
+/**
+ * Parakeet 覆盖的 25 个欧洲语种（与后端 `model_catalog._EUROPEAN` 逐条同源）。
+ * 不在这张表里的具体语种（日 / 韩 / 阿拉伯 / 泰 …）Parakeet 一律吃不下。
+ */
+const EUROPEAN_LANGUAGE_CODES: readonly string[] = [
+  "en", "bg", "hr", "cs", "da", "nl", "et", "fi", "fr", "de", "el", "hu", "it",
+  "lv", "lt", "mt", "pl", "pt", "ro", "sk", "sl", "es", "sv", "ru", "uk",
+];
+
+/** 推荐依据：按用户当前的识别语言，还是按界面语言（后端原样推荐）。 */
+export type OnboardRecommendBasis = "language" | "ui";
+
+export interface LanguageRecommendation {
+  engine: string;
+  model: string;
+  alternatives: string[];
+}
+
+/**
+ * 按识别语言挑档；`auto` / 空串返回 null（那种情况下才回退后端按界面语言的推荐）。
+ *
+ * 后端 `app.onboard.recommended_asr` 是**按界面语言**分流的：英文界面会推 Parakeet，
+ * 而 Parakeet 不支持中文 —— 一个把识别语言设成中文的英文用户会被推一个根本转不了他
+ * 视频的模型。识别语言是真源，界面语言只是它的代理。
+ */
+export function recommendAsrForLanguage(language: unknown): LanguageRecommendation | null {
+  const code = typeof language === "string" ? language.trim().toLowerCase() : "";
+  if (!code || code === "auto") return null;
+  if (CHINESE_LANGUAGE_CODES.includes(code)) {
+    return {
+      engine: "qwen3-asr",
+      model: "qwen3-asr-1.7b",
+      alternatives: ["qwen3-asr-0.6b", "large-v3-turbo"],
+    };
+  }
+  if (EUROPEAN_LANGUAGE_CODES.includes(code)) {
+    return { engine: "parakeet", model: "parakeet-tdt-0.6b-v3", alternatives: ["large-v3-turbo"] };
+  }
+  /** 其它具体语种：只有 Whisper 族覆盖得到，不推一个吃不下该语种的档。 */
+  return { engine: "whisper", model: "large-v3-turbo", alternatives: [] };
+}
 
 function readString(raw: JsonRecord, key: string): string {
   const value = raw[key];
@@ -34,8 +84,11 @@ export interface RecommendedAsr {
   model: string;
   label: string;
   alternatives: string[];
-  cpuSlowWarning: boolean;
   hasNvidia: boolean;
+  /** Batch 3 additive：有没有能加速的显卡（与 has_nvidia 同值，语义换成「能加速」）。 */
+  hasGpu: boolean;
+  /** Batch 3 additive：推理底座装好没有。 */
+  runtimeReady: boolean;
 }
 
 export function parseRecommendedAsr(raw: unknown): RecommendedAsr | null {
@@ -44,12 +97,13 @@ export function parseRecommendedAsr(raw: unknown): RecommendedAsr | null {
   const model = readString(record, "model");
   if (!model) return null;
   return {
-    engine: readString(record, "engine").toLowerCase(),
+    engine: normalizeEngineId(readString(record, "engine")),
     model,
     label: readString(record, "label"),
     alternatives: readStringList(record, "alternatives"),
-    cpuSlowWarning: record.cpu_slow_warning === true,
     hasNvidia: record.has_nvidia === true,
+    hasGpu: record.has_gpu === true || record.has_nvidia === true,
+    runtimeReady: record.runtime_ready === true,
   };
 }
 
@@ -59,8 +113,11 @@ export interface OnboardAsrPlan {
   primary: string;
   /** 同屏可选的备选（已按可用清单过滤、去重，且不含 primary）。 */
   alternatives: string[];
-  cpuSlowWarning: boolean;
   hasNvidia: boolean;
+  hasGpu: boolean;
+  runtimeReady: boolean;
+  /** 这份推荐是按识别语言算的，还是按界面语言算的（决定理由走哪套字典键）。 */
+  basis: OnboardRecommendBasis;
   /**
    * 后端推荐的那个模型不在本地清单里（版本错位 / 清单被裁过）。
    * 界面据此换一句「未找到推荐项，已改为 X」而不是假装一切正常。
@@ -80,6 +137,7 @@ export interface OnboardAsrPlan {
 export function deriveOnboardAsrPlan(
   raw: unknown,
   availableNames: readonly string[],
+  options?: { language?: unknown },
 ): OnboardAsrPlan | null {
   const available: string[] = [];
   for (const name of availableNames) {
@@ -88,10 +146,14 @@ export function deriveOnboardAsrPlan(
     }
   }
   const recommended = parseRecommendedAsr(raw);
-  if (!recommended && !available.length) return null;
+  /** 识别语言是真源：它给得出档位时，后端那份按界面语言的推荐整份让位。 */
+  const override = recommendAsrForLanguage(options?.language);
+  if (!recommended && !override && !available.length) return null;
 
   const wanted: string[] = [];
-  if (recommended) {
+  if (override) {
+    wanted.push(override.model, ...override.alternatives);
+  } else if (recommended) {
     wanted.push(recommended.model, ...recommended.alternatives);
   }
   const present = wanted.filter((name) => available.includes(name));
@@ -100,8 +162,9 @@ export function deriveOnboardAsrPlan(
 
   let primary = "";
   let fallback = false;
-  if (recommended && available.includes(recommended.model)) {
-    primary = recommended.model;
+  const head = override ? override.model : (recommended?.model ?? "");
+  if (head && available.includes(head)) {
+    primary = head;
   } else if (deduped.length) {
     primary = deduped[0];
     fallback = true;
@@ -110,18 +173,20 @@ export function deriveOnboardAsrPlan(
     fallback = true;
   } else {
     /** 清单是空的却拿到了推荐：留一个空 primary，界面自己处理「没有可选模型」。 */
-    primary = recommended ? recommended.model : "";
+    primary = head;
     fallback = true;
   }
 
   const alternatives = deduped.filter((name) => name !== primary);
   return {
-    engine: recommended?.engine ?? "",
+    engine: override?.engine ?? recommended?.engine ?? "",
     primary,
     alternatives,
-    cpuSlowWarning: recommended?.cpuSlowWarning === true,
     hasNvidia: recommended?.hasNvidia === true,
+    hasGpu: recommended?.hasGpu === true,
+    runtimeReady: recommended?.runtimeReady === true,
     fallback,
+    basis: override ? "language" : "ui",
   };
 }
 
@@ -154,18 +219,19 @@ export function projectOnboardRows<T extends { name: string }>(
 
 /**
  * 推荐理由走哪条字典键。
- * 引擎名 → `onboard.asr.reason.<engine>`；认不出的引擎走 `onboard.asr.reason.generic`，
- * **绝不回落成后端那句中文**。
+ * 引擎名 → `onboard.asr.reason.<engine>`（按界面语言）或 `onboard.asr.langReason.<engine>`
+ * （按识别语言）；认不出的引擎走同族的 `.generic`，**绝不回落成后端那句中文**。
  */
-export function onboardReasonKey(engine: string): string {
-  const name = (engine || "").trim().toLowerCase();
-  const known = ["qwen3-asr", "parakeet", "faster-whisper", "auto"];
-  return known.includes(name) ? `onboard.asr.reason.${name}` : "onboard.asr.reason.generic";
+export function onboardReasonKey(engine: string, basis: OnboardRecommendBasis = "ui"): string {
+  const name = normalizeEngineId(engine);
+  const known = ["qwen3-asr", "parakeet", "whisper", "auto"];
+  const prefix = basis === "language" ? "onboard.asr.langReason" : "onboard.asr.reason";
+  return known.includes(name) ? `${prefix}.${name}` : `${prefix}.generic`;
 }
 
 /** 引擎名的字典键（设置页 / 向导 / 模型管理三处共用同一份）。 */
 export function asrEngineLabelKey(engine: string): string {
-  const name = (engine || "").trim().toLowerCase();
-  const known = ["qwen3-asr", "parakeet", "faster-whisper", "auto"];
+  const name = normalizeEngineId(engine);
+  const known = ["qwen3-asr", "parakeet", "whisper", "auto"];
   return known.includes(name) ? `asr.engine.${name}` : "asr.engine.unknown";
 }

@@ -15,7 +15,7 @@ npm run smoke:hold   # keeps a window/sidecar alive for orphan-process inspectio
 
 ## Python sidecar
 
-The Electron main process starts `video_workbench.desktop --sidecar-pipe <name>`. By default it uses the local development interpreter:
+The Electron main process starts `video_workbench.sidecar_entry --sidecar-pipe <name>`. By default it uses the local development interpreter:
 
 ```text
 <VENV>\Scripts\python.exe

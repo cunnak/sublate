@@ -184,6 +184,18 @@ export function localizeAsrModel(row: { name: string; label?: string; note?: str
 }
 
 /**
+ * 识别语言一行的显示名。
+ *
+ * 后端 `infra/languages.py` 的 `NAMES` 只有中文，英文界面直接显示会漏中文。
+ * 查 `asr.language.<code>` 字典，查不到才回退后端原文（后端将来加语种不会把界面弄空）。
+ */
+export function localizeAsrLanguage(code: string, label?: string): string {
+  const name = asText(code).trim();
+  if (!name) return "";
+  return render(`asr.language.${name}`) || asText(label).trim() || name;
+}
+
+/**
  * 服务商卡片标题。
  *
  * 后端内置的那张默认卡 name 是中文原文；这里按「中文原名」或「id 为 default 且没给
@@ -256,4 +268,3 @@ export function localizeStageFacet(facet: {
   const count = isFiniteNumber(facet.count) ? Math.max(0, Math.trunc(facet.count)) : 0;
   return { key, label: localizeStageLabel(key, facet.label), count };
 }
-

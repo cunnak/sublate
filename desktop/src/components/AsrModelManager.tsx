@@ -23,8 +23,9 @@ import { ChevronDown, ChevronRight, Download, Trash2, X } from "lucide-react";
 
 import { t, useLocale, type I18nKey } from "../i18n";
 import { resolveUnknownError } from "../i18n/error-message";
-import { localizeAsrModel } from "../i18n/semantics";
+import { localizeAsrModel, localizeJobStage, type JsonPrimitive } from "../i18n/semantics";
 import { callRawRpc, hasDesktopBridge } from "../system/rpc";
+import { resolvePickedPaths } from "../system/pick-result";
 import {
   asRecord,
   ErrorLine,
@@ -38,13 +39,14 @@ import {
   groupModelsByEngine,
   LID_MODEL_NAME,
   parseAsrModelRows,
+  parseLegacyScan,
   resolveEngineForSelectedModel,
   type AsrModelRow,
+  type LegacyScan,
 } from "../pages/asr-capabilities";
 import {
   asrEngineLabelKey,
   deriveOnboardAsrPlan,
-  onboardReasonKey,
   projectOnboardRows,
 } from "../pages/onboard-asr";
 import { Icon } from "./ui/Icon";
@@ -69,6 +71,16 @@ export interface AsrModelManagerProps {
    * 否则上方的引擎下拉与设备/精度禁用态会停在上一次的值。
    */
   onSettingsChanged?: () => void;
+  /**
+   * 用户当前的识别语言（`transcribe.languages.current`）。向导据此覆盖后端那份
+   * 按界面语言的推荐 —— 英文界面 + 中文识别语言不能推一个不吃中文的 Parakeet。
+   */
+  recognitionLanguage?: string;
+  /**
+   * 向导第 2 步是否已经有一个本地可用模型。为真时全屏唯一的主按钮是右下角「下一步」，
+   * 模型卡里的「下载」一律降成次级描边按钮（DESIGN.md §3：一屏最多一枚实心主按钮）。
+   */
+  stepReady?: boolean;
 }
 
 const TERMINAL = ["succeeded", "failed", "canceled"];
@@ -78,11 +90,17 @@ function tKey(key: string, vars?: Record<string, string | number>): string {
   return t(key as I18nKey, vars);
 }
 
+function readStageParams(raw: unknown): Record<string, JsonPrimitive> | null {
+  return raw && typeof raw === "object" ? (raw as Record<string, JsonPrimitive>) : null;
+}
+
 export function AsrModelManager({
   mode = "settings",
   recommendedAsr,
   settingsVersion = 0,
   onSettingsChanged,
+  recognitionLanguage,
+  stepReady = false,
 }: AsrModelManagerProps): ReactNode {
   const [rows, setRows] = useState<AsrModelRow[]>([]);
   const [downloadedEngines, setDownloadedEngines] = useState<string[]>([]);
@@ -100,6 +118,14 @@ export function AsrModelManager({
   const [confirmingRemove, setConfirmingRemove] = useState<string>("");
   const [jobId, setJobId] = useState<string>("");
   const [progress, setProgress] = useState<number>(0);
+  /** `job.get` 的真实阶段文案（底座 0.01→0.15 + 权重 0.15→0.99 是同一条任务的两段）。 */
+  const [jobStage, setJobStage] = useState<string>("");
+  /** 旧引擎残留扫描结果；只在设置页用。 */
+  const [legacy, setLegacy] = useState<LegacyScan | null>(null);
+  const [legacyConfirm, setLegacyConfirm] = useState<boolean>(false);
+  const [legacyBusy, setLegacyBusy] = useState<boolean>(false);
+  const [legacyNotice, setLegacyNotice] = useState<string>("");
+  const [importing, setImporting] = useState<boolean>(false);
   /** 设置页把冗长的模型清单收进二级折叠菜单；向导页保持展开。 */
   const [expanded, setExpanded] = useState<boolean>(mode === "onboard");
   const mounted = useRef<boolean>(true);
@@ -145,14 +171,29 @@ export function AsrModelManager({
     }
   }, []);
 
+  /**
+   * 旧引擎残留只读扫描。**扫不到就不显示横幅**：设置页不该因为一次扫描失败变成错误态。
+   */
+  const loadLegacy = useCallback(async (): Promise<void> => {
+    if (mode !== "settings" || !hasDesktopBridge()) return;
+    try {
+      const raw = await callRawRpc("transcribe.legacy.scan");
+      if (!mounted.current) return;
+      setLegacy(parseLegacyScan(raw));
+    } catch {
+      /* 静默降级：不显示横幅 */
+    }
+  }, [mode]);
+
   useEffect(() => {
     mounted.current = true;
     void load();
     void loadSettings();
+    void loadLegacy();
     return () => {
       mounted.current = false;
     };
-  }, [load, loadSettings]);
+  }, [load, loadSettings, loadLegacy]);
 
   /** 设置页把引擎和模型写在同一次 put 里，这里必须跟着重读，否则高亮会停在上一次的模型。 */
   useEffect(() => {
@@ -171,10 +212,18 @@ export function AsrModelManager({
           const job = asRecord(raw);
           const status = pickString(job, ["status"]);
           setProgress(pickNumber(job, ["progress"]) ?? 0);
+          setJobStage(
+            localizeJobStage(
+              pickString(job, ["stage"]),
+              pickString(job, ["stage_code"]),
+              readStageParams(job.stage_params),
+            ),
+          );
           if (!TERMINAL.includes(status)) return;
           setJobId("");
           setBusyName("");
           setProgress(0);
+          setJobStage("");
           if (status === "failed") {
             setError(pickString(job, ["error_message"]) || t("err.UNKNOWN", { message: status }));
           }
@@ -184,6 +233,7 @@ export function AsrModelManager({
           if (!mounted.current) return;
           setJobId("");
           setBusyName("");
+          setJobStage("");
           setError(resolveUnknownError(caught));
         });
     }, 1200);
@@ -197,15 +247,16 @@ export function AsrModelManager({
       setError("");
       setBusyName(name);
       setProgress(0);
+      setJobStage("");
       try {
         const result = asRecord(await callRawRpc("transcribe.model.download", { name }));
         if (!mounted.current) return;
-        // 已经下载过时后端不给任务：downloaded=true、job=null。这不是错误。
-        if (result.downloaded === true) {
-          setBusyName("");
-          await load();
-          return;
-        }
+        /**
+         * **只有后端不给任务才算「已经好了」。** `downloaded=true` 单独看是错的：
+         * 权重在盘上但底座没装时（本地导入权重就是这种机器），后端仍会起一条
+         * 「装底座 + 下权重」二合一任务。只按 `downloaded` 短路会让用户点「下载」
+         * 得到空返，然后点转录撞上「底座未安装」——而按钮上写的就是下载。
+         */
         const id = pickString(asRecord(result.job), ["id"]);
         if (!id) {
           setBusyName("");
@@ -233,8 +284,56 @@ export function AsrModelManager({
     setJobId("");
     setBusyName("");
     setProgress(0);
+    setJobStage("");
     await load();
   }, [jobId, load]);
+
+  /**
+   * 清理旧引擎残留。**两步确认之后才调**，而且 `confirmed: true` 是后端的硬闸：
+   * 这是不可撤销的磁盘删除，忘了勾必须变成一次可恢复的拒绝，而不是已经删掉的文件。
+   */
+  const cleanLegacy = useCallback(async (): Promise<void> => {
+    setLegacyBusy(true);
+    setError("");
+    try {
+      const result = asRecord(await callRawRpc("transcribe.legacy.clean", { confirmed: true }));
+      if (!mounted.current) return;
+      setLegacy(null);
+      setLegacyConfirm(false);
+      setLegacyNotice(
+        t("asr.manager.legacy.freed", {
+          size: pickString(result, ["bytes_freed_label"]) || formatBytes(pickNumber(result, ["bytes_freed"])),
+        }),
+      );
+    } catch (caught) {
+      if (mounted.current) setError(resolveUnknownError(caught));
+    } finally {
+      if (mounted.current) setLegacyBusy(false);
+    }
+  }, []);
+
+  /** 手动导入本地权重：按 SHA256 认件，成功后回显识别出的模型名并刷新列表。 */
+  const importModel = useCallback(async (): Promise<void> => {
+    setError("");
+    setNotice("");
+    try {
+      const [path] = resolvePickedPaths(await callRawRpc("fs.pick", { kind: "file" }));
+      if (!mounted.current) return;
+      if (!path) {
+        setNotice(t("asr.manager.importPickCanceled"));
+        return;
+      }
+      setImporting(true);
+      const result = asRecord(await callRawRpc("transcribe.model.import", { path, name: "auto" }));
+      if (!mounted.current) return;
+      setNotice(t("asr.manager.imported", { name: pickString(result, ["name"]) || "—" }));
+      await load();
+    } catch (caught) {
+      if (mounted.current) setError(resolveUnknownError(caught));
+    } finally {
+      if (mounted.current) setImporting(false);
+    }
+  }, [load]);
 
   const removeModel = useCallback(
     async (name: string): Promise<void> => {
@@ -315,8 +414,11 @@ export function AsrModelManager({
    * 并把 fallback 置真 —— 这里只负责渲染，不自己再挑一遍。
    */
   const plan = useMemo(
-    () => (mode === "onboard" ? deriveOnboardAsrPlan(recommendedAsr, rows.map((row) => row.name)) : null),
-    [mode, recommendedAsr, rows],
+    () =>
+      mode === "onboard"
+        ? deriveOnboardAsrPlan(recommendedAsr, rows.map((row) => row.name), { language: recognitionLanguage })
+        : null,
+    [mode, recommendedAsr, rows, recognitionLanguage],
   );
 
   /**
@@ -356,32 +458,34 @@ export function AsrModelManager({
   const approxLabelOf = (row: AsrModelRow): string => row.totalApproxLabel || row.approxLabel;
   const bytesOf = (row: AsrModelRow): number | null => row.totalBytesOnDisk ?? row.bytesOnDisk;
 
+  /** 伴生项的「名称（体积）」拼法：中文界面用全角括号，英文界面用半角。 */
+  const companionItem = (label: string, size: string): string =>
+    locale === "zh-CN" ? `${label}\uFF08${size}\uFF09` : `${label} (${size})`;
+  const companionSep = locale === "zh-CN" ? "\u3001" : ", ";
+
+  /**
+   * 伴生提示只说**真正还会一并下载**的东西。
+   *
+   * 原来每张卡都逐字印一行「共用伴生 Silero VAD 已就绪，仅需下载主模型」——那是
+   * 样板噪音，而且在向导里每张卡多吃一行高度，把第 3 张卡顶出可视区。现在
+   * `missingCompanions` 为空就一行都不渲染；文案里也不出现「主模型」——这一行永远
+   * 渲染在主模型自己的卡片上，说「随主模型下载」是同义反复。
+   */
   const renderCompanions = (row: AsrModelRow): ReactNode => {
-    if (!row.components.length) return null;
+    const missingCompanions = row.components.filter((component) => !component.downloaded);
+    if (!missingCompanions.length) return null;
+    const items = missingCompanions
+      .map((component) => {
+        const localized = localizeAsrModel({ name: component.name, label: component.label });
+        const label = localized.label || component.name;
+        return component.approxLabel ? companionItem(label, component.approxLabel) : label;
+      })
+      .join(companionSep);
     return (
       <span className="asr-manager__companions">
-        {row.components.map((component) => {
-          const localized = localizeAsrModel({ name: component.name, label: component.label });
-          return (
-            <span
-              className="styles__card-hint"
-              key={component.name}
-              data-testid={"asr-companion-" + component.name}
-              data-ready={component.downloaded ? "true" : "false"}
-            >
-              {/* 伴生已下好但主模型没下：必须说清「共用 + 只差主模型」，
-                  否则「已就绪」与旁边的「下载」并排会让人以为整档都齐了。 */}
-              {t(
-                component.downloaded
-                  ? row.downloaded
-                    ? "asr.manager.companion.ready"
-                    : "asr.manager.companion.shared"
-                  : "asr.manager.companion.pending",
-                { name: localized.label || component.name, size: component.approxLabel },
-              )}
-            </span>
-          );
-        })}
+        <span className="styles__card-hint" data-testid="asr-companion-missing">
+          {t("asr.manager.companion.missing", { items })}
+        </span>
       </span>
     );
   };
@@ -419,7 +523,7 @@ export function AsrModelManager({
           {renderCompanions(row)}
         </span>
         <span className="styles__card-control asr-manager__actions">
-          {currentModel === row.name ? null : (
+          {row.downloaded && currentModel !== row.name ? (
             <button
               type="button"
               className="wb-button wb-button--secondary"
@@ -427,10 +531,9 @@ export function AsrModelManager({
               disabled={savingModel === row.name}
               data-testid={"asr-use-" + row.name}
             >
-              {/* 已下载与未下载调的是同一个 useModel，标签不该分裂成 Use This / Set as Default。 */}
               {t("asr.manager.setDefault")}
             </button>
-          )}
+          ) : null}
           {row.downloaded ? (
             <>
               <span className="wb-mono">{formatBytes(bytes)}</span>
@@ -466,6 +569,9 @@ export function AsrModelManager({
           ) : running ? (
             <>
               <span className="wb-mono">{t("onboard.asr.downloading", { percent })}</span>
+              {jobStage ? (
+                <span className="styles__card-hint" data-testid={"asr-stage-" + row.name}>{jobStage}</span>
+              ) : null}
               <button
                 type="button"
                 className="wb-button wb-button--secondary"
@@ -484,7 +590,9 @@ export function AsrModelManager({
               <button
                 type="button"
                 className={
-                  (mode === "onboard" ? plan?.primary === row.name : currentModel === row.name)
+                  /* 向导里只有「推荐那一档 + 还没有任何可用模型」才配实心主按钮；
+                     一旦有模型了，主按钮归右下角的「下一步」。设置页从不给下载主按钮。 */
+                  mode === "onboard" && plan?.primary === row.name && !stepReady
                     ? "wb-button wb-button--primary"
                     : "wb-button wb-button--secondary"
                 }
@@ -524,6 +632,9 @@ export function AsrModelManager({
           {running ? (
             <>
               <span className="wb-mono">{t("asr.manager.lid.downloading", { percent })}</span>
+              {jobStage ? (
+                <span className="styles__card-hint" data-testid="asr-lid-stage">{jobStage}</span>
+              ) : null}
               <button
                 type="button"
                 className="wb-button wb-button--secondary"
@@ -556,25 +667,18 @@ export function AsrModelManager({
     );
   };
 
-  /** 向导顶部的推荐说明：理由与慢速预期都走字典，一行后端中文都不渲染。 */
+  /**
+   * 只在「后端推荐的那一档不在本地清单里」时才出声 —— 那句话解释的是为什么「推荐」徽标
+   * 落在另一个模型上。理由那句已经并进向导第 2 步的引导副标题，这里不再重复，
+   * 也不再有那张整块「本机推荐」空壳卡片（一层多余边框）。
+   */
   const renderRecommendation = (): ReactNode => {
-    if (mode !== "onboard" || !plan) return null;
+    if (mode !== "onboard" || !plan || !plan.fallback || !plan.primary) return null;
     return (
       <div className="asr-manager__recommend" data-testid="asr-recommend">
-        <span className="styles__card-title">{t("onboard.asr.recommendHeading")}</span>
-        <span className="styles__card-hint" data-testid="asr-recommend-reason">
-          {tKey(onboardReasonKey(plan.engine))}
+        <span className="styles__card-hint" data-testid="asr-recommend-fallback">
+          {t("onboard.asr.fallback", { name: plan.primary })}
         </span>
-        {plan.cpuSlowWarning ? (
-          <span className="styles__card-hint asr-manager__fact" data-testid="asr-recommend-cpu-slow">
-            {t("onboard.asr.cpuSlow")}
-          </span>
-        ) : null}
-        {plan.fallback && plan.primary ? (
-          <span className="styles__card-hint" data-testid="asr-recommend-fallback">
-            {t("onboard.asr.fallback", { name: plan.primary })}
-          </span>
-        ) : null}
       </div>
     );
   };
@@ -596,28 +700,92 @@ export function AsrModelManager({
     </div>
   );
 
+  /**
+   * 旧引擎残留横幅：只在设置页、只在真的有残留时出现。
+   * 删除不可撤销，所以走两步确认（先「清理释放空间」，再「确认删除」/「取消」）。
+   */
+  const renderLegacy = (): ReactNode => {
+    if (!legacy || !legacy.hasLegacy) return null;
+    const names = legacy.items.map((item) => item.name).join(" / ");
+    const size = legacy.totalLabel || formatBytes(legacy.totalBytes);
+    return (
+      <div className="asr-manager__legacy" data-testid="asr-legacy-banner">
+        <span className="styles__card-text">
+          <span className="styles__card-title">{t("asr.manager.legacy.title")}</span>
+          <span className="styles__card-hint" data-testid="asr-legacy-items">
+            {t("asr.manager.legacy.hint", { names, size })}
+          </span>
+        </span>
+        <span className="styles__card-control asr-manager__actions">
+          {legacyConfirm ? (
+            <>
+              <button
+                type="button"
+                className="wb-button wb-button--danger"
+                onClick={() => void cleanLegacy()}
+                disabled={legacyBusy}
+                data-testid="asr-legacy-confirm"
+              >
+                {legacyBusy ? t("asr.manager.legacy.cleaning") : t("asr.manager.legacy.confirm")}
+              </button>
+              <button
+                type="button"
+                className="wb-button wb-button--ghost"
+                onClick={() => setLegacyConfirm(false)}
+                disabled={legacyBusy}
+                data-testid="asr-legacy-cancel"
+              >
+                {t("asr.manager.legacy.cancel")}
+              </button>
+            </>
+          ) : (
+            <button
+              type="button"
+              className="wb-button wb-button--secondary asr-manager__legacy-danger"
+              onClick={() => setLegacyConfirm(true)}
+              data-testid="asr-legacy-clean"
+            >
+              {t("asr.manager.legacy.action")}
+            </button>
+          )}
+        </span>
+      </div>
+    );
+  };
+
   if (mode === "settings") {
     return (
       <div className="asr-manager" data-testid="asr-manager">
         <div className="asr-manager__panel" data-open={expanded ? "true" : "false"}>
-          <button
-            type="button"
-            className="asr-manager__toggle"
-            aria-expanded={expanded}
-            onClick={() => setExpanded((open) => !open)}
-            data-testid="asr-manager-toggle"
-          >
-            <span className="styles__card-text">
-              <span className="styles__card-title">{t("asr.manager.title")}</span>
-              <span className="styles__card-hint" data-testid="asr-manager-summary">
-                {summaryText}
+          <div className="asr-manager__head">
+            <button
+              type="button"
+              className="asr-manager__toggle"
+              aria-expanded={expanded}
+              onClick={() => setExpanded((open) => !open)}
+              data-testid="asr-manager-toggle"
+            >
+              <span className="styles__card-text">
+                <span className="styles__card-title">{t("asr.manager.title")}</span>
+                <span className="styles__card-hint" data-testid="asr-manager-summary">
+                  {summaryText}
+                </span>
               </span>
-            </span>
-            <span className="asr-manager__toggle-meta">
-              <span>{expanded ? t("asr.manager.collapse") : t("asr.manager.expand")}</span>
-              <Icon icon={expanded ? ChevronDown : ChevronRight} size={14} />
-            </span>
-          </button>
+              <span className="asr-manager__toggle-meta">
+                <span>{expanded ? t("asr.manager.collapse") : t("asr.manager.expand")}</span>
+                <Icon icon={expanded ? ChevronDown : ChevronRight} size={14} />
+              </span>
+            </button>
+            <button
+              type="button"
+              className="wb-button wb-button--secondary"
+              onClick={() => void importModel()}
+              disabled={importing || Boolean(jobId)}
+              data-testid="asr-manager-import"
+            >
+              {importing ? t("asr.manager.importing") : t("asr.manager.import")}
+            </button>
+          </div>
 
           {expanded ? (
             <div className="asr-manager__body" data-testid="asr-manager-body">
@@ -639,6 +807,15 @@ export function AsrModelManager({
             </div>
           ) : null}
         </div>
+
+        {/* 旧引擎残留横幅放在模型清单**下面**：它是省空间的便利，不该插在热词与模型
+            两条核心流程中间打断视线。 */}
+        {renderLegacy()}
+        {legacyNotice ? (
+          <span className="settings__saved" data-testid="asr-legacy-freed">
+            {legacyNotice}
+          </span>
+        ) : null}
 
         {notice ? (
           <span className="settings__saved" data-testid="asr-notice">

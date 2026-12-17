@@ -1,20 +1,20 @@
 /**
- * OnboardPage.tsx —— 首次启动向导（五步闭环）。
+ * OnboardPage.tsx —— 首次启动向导（四步闭环）。
  * ---------------------------------------------------------------------------
  * 状态只有一份真源：`app.onboard`（必须带 runtime: "electron"，否则后端按 webview2
  * 运行方式体检，会报一个壳里根本不存在的缺失项）。本页不自己推断「就绪」，
- * 只把后端那六个 step 投影成用户看得懂的五步——webview2 与 bili 不在向导里出现：
+ * 只把后端那五个 step 投影成用户看得懂的四步——webview2 与 bili 不在向导里出现：
  * 前者在 Electron 壳下恒为 skipped，后者不阻塞（没登录也能本地导入素材）。
  *
  * 每一步的判定与动作都读后端那一步自己的 status / detail / action：
  *   · 第 1 步看 ffmpeg_source 的四态（configured / bundled / path / missing），
  *     只说「用的是哪一份」，不拿路径充当语义；
  *   · 第 2 步的下载/取消/选型全交给 AsrModelManager（它自己读 transcribe.model 并回读）；
- *   · 第 3 步「不许自动跳绿」：有没有 NVIDIA、CUDA 装没装由 transcribe.hardware 说，
- *     没显卡时后端就把这一步报成 ok，本页照抄那句话说「用 CPU 也能跑」，
- *     绝不在这里把 ok 翻成「CUDA 已就绪」；
- *   · 第 4 步的四态探测在 LlmProviderToolkit 里，本页只负责「没有密钥可以先跳过」；
- *   · 第 5 步导入示例素材后要把 project_id 写进 localStorage——ActiveProjectProvider
+ *     **底座不再单独成一步**：后端 STEP_IDS 里已经没有 cuda 了，显卡加速随模型下载
+ *     一起装（model.download 是「装底座 + 下权重」二合一）。这一页只在第 2 步顶部
+ *     用一行说清本机的加速现状，不堆教学废话。
+ *   · 第 3 步的四态探测在 LlmProviderToolkit 里，本页只负责「没有密钥可以先跳过」；
+ *   · 第 4 步导入示例素材后要把 project_id 写进 localStorage——ActiveProjectProvider
  *     只包住 WorkbenchShell，向导路由不在它下面，所以这里直接写存储键，
  *     而不是去调一个本页拿不到的 context。
  *
@@ -35,7 +35,6 @@ import {
   ErrorLine,
   LoadingLine,
   PageFrame,
-  pickNumber,
   pickString,
   StatusPill,
   type Obj,
@@ -43,12 +42,17 @@ import {
 import { AsrModelManager } from "../components/AsrModelManager";
 import { LlmProviderToolkit } from "../components/LlmProviderToolkit";
 import { Icon } from "../components/ui/Icon";
+import { parseRuntimeHardware } from "./asr-capabilities";
+import { onboardReasonKey, parseRecommendedAsr, recommendAsrForLanguage } from "./onboard-asr";
 
 /** 与 workspace/active-project.tsx 的 STORAGE_KEY 同一个键，故意不 import 常量：
  *  那个模块一 import 就带上整个 provider 的副作用，这里只需要一个字符串。 */
 const ACTIVE_PROJECT_KEY = "wb.workspace.activeProject";
 
-const TERMINAL = ["succeeded", "failed", "canceled"];
+/** 动态拼出来的键（引擎名派生的推荐理由）编译期校验不到，走这个窄口子。 */
+function tKey(key: string, vars?: Record<string, string | number>): string {
+  return t(key as I18nKey, vars);
+}
 
 interface WizardStep {
   key: string;
@@ -60,7 +64,6 @@ interface WizardStep {
 const STEPS: WizardStep[] = [
   { key: "ffmpeg", titleKey: "onboard.step.ffmpeg", stepId: "ffmpeg" },
   { key: "asr", titleKey: "onboard.step.asr", stepId: "model" },
-  { key: "cuda", titleKey: "onboard.step.cuda", stepId: "cuda" },
   { key: "llm", titleKey: "onboard.step.llm", stepId: "llm" },
   { key: "done", titleKey: "onboard.step.done", stepId: "" },
 ];
@@ -124,9 +127,9 @@ export function OnboardPage(): ReactNode {
   const [notice, setNotice] = useState<string>("");
   const [busy, setBusy] = useState<string>("");
   const [showAdvanced, setShowAdvanced] = useState<boolean>(false);
-  const [cudaJob, setCudaJob] = useState<string>("");
-  const [cudaProgress, setCudaProgress] = useState<number>(0);
   const [imported, setImported] = useState<boolean>(false);
+  /** 用户实际的识别语言（`transcribe.languages.current`）；空串 = 读不到，按界面语言推荐。 */
+  const [recognitionLanguage, setRecognitionLanguage] = useState<string>("");
   const mounted = useRef<boolean>(true);
 
   const bridge = hasDesktopBridge();
@@ -159,7 +162,22 @@ export function OnboardPage(): ReactNode {
       if (!mounted.current) return;
       setHardware(next);
     } catch {
-      /* 读不到硬件信息就按后端 cuda 那一步的 status 显示，不把整页变成错误态 */
+      /* 读不到硬件信息就不显示加速现状那一行，不把整页变成错误态 */
+    }
+  }, []);
+
+  /**
+   * 识别语言是真源：后端那份 `recommended_asr` 是按**界面语言**分流的，英文界面会推
+   * Parakeet —— 而它不支持中文。读到用户实际的识别语言后整份覆盖。
+   */
+  const loadLanguage = useCallback(async (): Promise<void> => {
+    if (!hasDesktopBridge()) return;
+    try {
+      const next = asRecord(await callRawRpc("transcribe.languages"));
+      if (!mounted.current) return;
+      setRecognitionLanguage(pickString(next, ["current"]));
+    } catch {
+      /* 读不到就退回按界面语言推荐，不把向导变成错误态 */
     }
   }, []);
 
@@ -167,40 +185,11 @@ export function OnboardPage(): ReactNode {
     mounted.current = true;
     void load();
     void loadHardware();
+    void loadLanguage();
     return () => {
       mounted.current = false;
     };
-  }, [load, loadHardware]);
-
-  // CUDA 安装任务：和任务中心同一个 job.get 入口，progress 是后端真实进度。
-  useEffect(() => {
-    if (!cudaJob || !hasDesktopBridge()) return;
-    const timer = window.setInterval(() => {
-      void callRawRpc("job.get", { id: cudaJob })
-        .then((raw) => {
-          if (!mounted.current) return;
-          const job = asRecord(raw);
-          const status = pickString(job, ["status"]);
-          setCudaProgress(pickNumber(job, ["progress"]) ?? 0);
-          if (!TERMINAL.includes(status)) return;
-          setCudaJob("");
-          setCudaProgress(0);
-          if (status === "failed") {
-            setError(pickString(job, ["error_message"]) || t("err.UNKNOWN", { message: status }));
-          }
-          void load();
-          void loadHardware();
-        })
-        .catch((caught: unknown) => {
-          if (!mounted.current) return;
-          setCudaJob("");
-          setError(resolveUnknownError(caught));
-        });
-    }, 1200);
-    return () => {
-      window.clearInterval(timer);
-    };
-  }, [cudaJob, load, loadHardware]);
+  }, [load, loadHardware, loadLanguage]);
 
   const steps = useMemo(() => asRows(report?.steps), [report]);
 
@@ -212,8 +201,8 @@ export function OnboardPage(): ReactNode {
     [steps],
   );
 
-  // 进度按「导轨上真有后端步骤的那几项」算：后端报的是 6 步（含 webview2 与 B 站登录），
-  // 向导只显示 5 项，直接摊 6 步的数会让人对着 5 条导轨数不出来。
+  // 进度按「导轨上真有后端步骤的那几项」算：后端报的是 5 步（含 webview2 与 B 站登录），
+  // 向导只显示 4 项，直接摊 5 步的数会让人对着 4 条导轨数不出来。
   const checkedSteps = useMemo(() => STEPS.filter((step) => step.stepId !== ""), []);
   const total = checkedSteps.length;
   const done = checkedSteps.filter((step) => statusOf(stepById(step.stepId)) === "ok").length;
@@ -222,6 +211,8 @@ export function OnboardPage(): ReactNode {
   // 只用来判 ready，不再拿来当第二套计数。
   const pending = Math.max(0, total - done);
   const percent = total > 0 ? Math.max(0, Math.min(100, Math.round((done / total) * 100))) : 0;
+  /** 本地已经有可用模型：向导第 2 步的主按钮归「下一步」，下载一律降次级。 */
+  const modelReady = statusOf(stepById("model")) === "ok";
 
   /** 收尾：先记 onboarded，再回工作台。跳过与走完是同一条路，只是 skipped 不同。 */
   const finish = useCallback(
@@ -275,45 +266,6 @@ export function OnboardPage(): ReactNode {
     }
   }, [load]);
 
-  const installCuda = useCallback(async (): Promise<void> => {
-    setError("");
-    setNotice("");
-    setBusy("cuda");
-    setCudaProgress(0);
-    try {
-      const result = asRecord(await callRawRpc("transcribe.cuda.install"));
-      if (!mounted.current) return;
-      const id = pickString(asRecord(result.job), ["id"]);
-      if (id) {
-        setCudaJob(id);
-      } else {
-        await load();
-        await loadHardware();
-      }
-    } catch (caught) {
-      if (mounted.current) setError(resolveUnknownError(caught));
-    } finally {
-      if (mounted.current) setBusy("");
-    }
-  }, [load, loadHardware]);
-
-  const skipCuda = useCallback(async (): Promise<void> => {
-    setError("");
-    setNotice("");
-    setBusy("cuda");
-    try {
-      await callRawRpc("app.settings.put", { values: { transcribe: { device: "cpu" } } });
-      if (!mounted.current) return;
-      setNotice(t("onboard.cuda.cpuSelected"));
-      await load();
-      await loadHardware();
-    } catch (caught) {
-      if (mounted.current) setError(resolveUnknownError(caught));
-    } finally {
-      if (mounted.current) setBusy("");
-    }
-  }, [load, loadHardware]);
-
   /**
    * 导入示例素材。第二次点同一个按钮时后端返回 imported=0 + skipped_reason，
    * project_id 不变——那是「已经导入过」，不是失败，所以照常点亮工作台。
@@ -343,7 +295,6 @@ export function OnboardPage(): ReactNode {
   }, [load]);
 
   const current = STEPS[Math.min(index, STEPS.length - 1)];
-  const cudaPercent = Math.max(0, Math.min(100, Math.round(cudaProgress * 100)));
   /** 顶栏一键切语言：当前中文时显示 English，当前英文时显示简体中文。 */
   const locale = useLocale();
   const nextLocale = locale === "zh-CN" ? "en-US" : "zh-CN";
@@ -399,75 +350,58 @@ export function OnboardPage(): ReactNode {
   }
 
   function renderStep2(): ReactNode {
+    const hw = parseRuntimeHardware(hardware);
+    /**
+     * 一行说清加速现状：底座装没装、这次会不会吃到显卡。
+     * 后端已经没有独立的 cuda 步骤，所以这一行必须自己把三种状态说准，
+     * 而不是把「没装」和「没显卡」混成同一句。
+     */
+    const accelKey =
+      hw.backendMode === "vulkan"
+        ? "onboard.asr.accel.ready"
+        : hw.backendMode === "cpu"
+          ? "onboard.asr.accel.cpu"
+          : hw.hasNvidia
+            ? "onboard.asr.accel.willInstall"
+            : "onboard.asr.accel.cpuAuto";
+    /** 本地已经有可用模型时不能再催「先下载一个」——那句话在已就绪时是假话。 */
+    /**
+     * 推荐理由并成引导句下面的一行副标题：原先那张整块「本机推荐」卡片是一层多余边框，
+     * 而模型行上已经有「推荐」徽标，信息量并不重复。
+     */
+    const recommended = parseRecommendedAsr(report?.recommended_asr);
+    /** 有具体识别语言时，整份推荐按语言走，理由也必须换成「按识别语言」那一套文案。 */
+    const langRec = recommendAsrForLanguage(recognitionLanguage);
+    const basis = langRec ? "language" : "ui";
+    const reasonEngine = langRec ? langRec.engine : (recommended?.engine ?? "");
+    const reasonText = reasonEngine ? tKey(onboardReasonKey(reasonEngine, basis)) : "";
     return (
       <>
-        <p className="onboard__lead">{t("onboard.asr.hint")}</p>
+        <p className="onboard__lead">{t(modelReady ? "onboard.asr.leadReady" : "onboard.asr.hint")}</p>
+        {reasonText ? (
+          <span className="onboard__path" data-testid="onboard-asr-reason">
+            {reasonText}
+          </span>
+        ) : null}
+        <div className="onboard__fact" data-testid="onboard-asr-accel">
+          <span className="onboard__fact-text">{t(accelKey)}</span>
+        </div>
         {/*
           recommended_asr 原样透传：主推/备选/慢速预期都由 AsrModelManager 按当前
-          界面语言派生，**后端那句中文 reason / note 一行都不渲染**。
+          识别语言派生（没有具体识别语言时才回落到界面语言），
+          **后端那句中文 reason / note 一行都不渲染**。
         */}
-        <AsrModelManager mode="onboard" recommendedAsr={report?.recommended_asr} />
+        <AsrModelManager
+          mode="onboard"
+          recommendedAsr={report?.recommended_asr}
+          recognitionLanguage={recognitionLanguage}
+          stepReady={modelReady}
+        />
       </>
     );
   }
 
   function renderStep3(): ReactNode {
-    const step = stepById("cuda");
-    const status = statusOf(step);
-    const text = stepText(step);
-    const detail = text.detail;
-    const hasNvidia = hardware?.has_nvidia === true;
-    const cudaReady = hardware?.cuda_ready === true;
-    // 没有 NVIDIA 时后端已经把这一步判成 ok：那句话是「用 CPU 也能跑」，
-    // 不是「CUDA 已就绪」。这里照抄后端语义，不把 ok 一律翻译成 ready。
-    const headline = !hasNvidia ? t("onboard.cuda.noNvidia") : cudaReady ? t("onboard.cuda.ready") : detail;
-    return (
-      <>
-        <p className="onboard__lead">{text.hint || t("onboard.cuda.hint")}</p>
-        <div className="onboard__fact">
-          <span className="onboard__fact-text">{headline}</span>
-          <StatusPill tone={STATUS_TONE[status]}>{t(STATUS_KEY[status])}</StatusPill>
-        </div>
-        {hasNvidia && cudaReady && detail ? <span className="onboard__path">{detail}</span> : null}
-        {hasNvidia && !cudaReady ? (
-          <>
-            {cudaJob ? (
-              <>
-                <span className="wb-mono">{t("onboard.cuda.installing", { percent: cudaPercent })}</span>
-                <div className="m2-progress" data-state="running">
-                  <span className="m2-progress__fill" style={{ width: cudaPercent + "%" }} />
-                </div>
-              </>
-            ) : (
-              <div className="onboard__actions">
-                <button
-                  type="button"
-                  className="wb-button wb-button--primary"
-                  onClick={() => void installCuda()}
-                  disabled={Boolean(busy)}
-                  data-testid="onboard-cuda-install"
-                >
-                  <Icon icon={Download} size={14} />
-                  {t("onboard.cuda.install")}
-                </button>
-                <button
-                  type="button"
-                  className="wb-button wb-button--secondary"
-                  onClick={() => void skipCuda()}
-                  disabled={Boolean(busy)}
-                  data-testid="onboard-cuda-skip"
-                >
-                  {t("onboard.cuda.skipCpu")}
-                </button>
-              </div>
-            )}
-          </>
-        ) : null}
-      </>
-    );
-  }
-
-  function renderStep4(): ReactNode {
     return (
       <>
         <p className="onboard__lead">{t("onboard.llm.hint")}</p>
@@ -476,7 +410,7 @@ export function OnboardPage(): ReactNode {
           <button
             type="button"
             className="wb-button wb-button--ghost"
-            onClick={() => setIndex(4)}
+            onClick={() => setIndex(STEPS.length - 1)}
             data-testid="onboard-llm-skip"
           >
             {t("onboard.llm.skipNoKey")}
@@ -486,7 +420,7 @@ export function OnboardPage(): ReactNode {
     );
   }
 
-  function renderStep5(): ReactNode {
+  function renderStep4(): ReactNode {
     const available = report?.demo_available === true;
     return (
       <>
@@ -515,9 +449,8 @@ export function OnboardPage(): ReactNode {
   function renderBody(): ReactNode {
     if (current.key === "ffmpeg") return renderStep1();
     if (current.key === "asr") return renderStep2();
-    if (current.key === "cuda") return renderStep3();
-    if (current.key === "llm") return renderStep4();
-    return renderStep5();
+    if (current.key === "llm") return renderStep3();
+    return renderStep4();
   }
 
   return (
@@ -557,7 +490,16 @@ export function OnboardPage(): ReactNode {
           {t("onboard.wizard.progress", { done, total })}
         </span>
         <span className="onboard__progress-note">
-          {ready ? t("onboard.wizard.ready") : t("onboard.wizard.blocked", { count: pending })}
+          {/*
+            * 「全部就绪」只在分子真的等于分母时印。后端 ready 只管卡死人的那几项，
+            * 选填项（llm）还是 todo 时 ready 已经是真 —— 那时印「全部就绪」与
+            * 正上方的「2 / 3 项就绪」直接打架。
+            */}
+          {ready && done >= total
+            ? t("onboard.wizard.ready")
+            : ready
+              ? t("onboard.wizard.coreReady")
+              : t("onboard.wizard.blocked", { count: pending })}
         </span>
         <div className="m2-progress" data-state={ready ? "completed" : "running"}>
           <span className="m2-progress__fill" style={{ width: percent + "%" }} />
@@ -585,7 +527,9 @@ export function OnboardPage(): ReactNode {
                 <span className="onboard__rail-index wb-mono">{position + 1}</span>
                 <span className="onboard__rail-title">{t(step.titleKey)}</span>
                 {step.stepId ? (
-                  <span className="wb-status-pill" data-tone={STATUS_TONE[status]}>
+                  <span className="onboard__rail-status" data-tone={STATUS_TONE[status]}>
+                    {/* 状态不是按钮：圆点 + 文字，没有描边，不伪装成可点的药丸。 */}
+                    <span className="onboard__rail-status-dot" aria-hidden="true" />
                     {t(STATUS_KEY[status])}
                   </span>
                 ) : null}
@@ -634,7 +578,13 @@ export function OnboardPage(): ReactNode {
         {index < STEPS.length - 1 ? (
           <button
             type="button"
-            className="wb-button wb-button--primary"
+            className={
+              /* 第 2 步还没有可用模型时，主按钮是推荐那一档的「下载」；有了就把主按钮
+                 还给「下一步」，一屏只留一枚实心主按钮。 */
+              current.key === "asr" && !modelReady
+                ? "wb-button wb-button--secondary"
+                : "wb-button wb-button--primary"
+            }
             onClick={() => setIndex((value) => Math.min(STEPS.length - 1, value + 1))}
             data-testid="onboard-next"
           >

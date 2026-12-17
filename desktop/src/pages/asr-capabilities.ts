@@ -17,26 +17,64 @@ export type JsonRecord = Record<string, unknown>;
 /* ------------------------------------------------------------------ 引擎 */
 
 /** `transcribe.engine` 的合法取值（`config.ASR_ENGINES`）。 */
-export const ASR_ENGINE_IDS = ["auto", "faster-whisper", "parakeet", "qwen3-asr"] as const;
+export const ASR_ENGINE_IDS = ["auto", "whisper", "parakeet", "qwen3-asr"] as const;
 export type AsrEngineId = (typeof ASR_ENGINE_IDS)[number];
 
 /**
  * 设置页模型分组与引擎下拉的展示顺序。
  * 只影响顺序，不影响可选项 —— 出现未知引擎时会被追加到末尾而不是丢掉。
  */
-export const ASR_ENGINE_ORDER: readonly string[] = ["qwen3-asr", "parakeet", "faster-whisper"];
+export const ASR_ENGINE_ORDER: readonly string[] = ["qwen3-asr", "parakeet", "whisper"];
 
 export function isAsrEngineId(value: unknown): value is AsrEngineId {
   return typeof value === "string" && (ASR_ENGINE_IDS as readonly string[]).includes(value);
 }
 
 /**
- * 把任意来源的引擎值收敛成合法值。
+ * 老引擎值 → 规范名（与 `config._TRANSCRIBE_ENGINE_ALIASES` 逐条同源）。
+ *
+ * 后端在 validate 里已经把配置折成规范名，但 `transcribe.models` 的 `engine` 字段、
+ * 老任务行与本地旧配置仍可能带老值；前端只要认不出来就会把下拉摆成一个点不动的死项。
+ */
+const ENGINE_ALIASES: Readonly<Record<string, string>> = {
+  "faster-whisper": "whisper",
+  faster_whisper: "whisper",
+  fasterwhisper: "whisper",
+  ctranslate2: "whisper",
+  "parakeet-tdt": "parakeet",
+  qwen3: "qwen3-asr",
+};
+
+/** 只做别名折叠，不做合法性判定（认不出的原样返回，由调用方决定回落）。 */
+export function normalizeEngineId(value: unknown): string {
+  const text = typeof value === "string" ? value.trim().toLowerCase() : "";
+  return ENGINE_ALIASES[text] ?? text;
+}
+
+/**
+ * 把任意来源的引擎值收敛成合法值（先折老别名，再判合法）。
  * 非法 / 缺失一律落到 `fallback` —— 设置页的落点是 `auto`，弹窗的落点是空串（跟随全局）。
  */
 export function coerceEngine(value: unknown, fallback: string): string {
-  const text = typeof value === "string" ? value.trim().toLowerCase() : "";
+  const text = normalizeEngineId(value);
   return isAsrEngineId(text) ? text : fallback;
+}
+
+/* ------------------------------------------------------------------ 设备 */
+
+/** `transcribe.device` 的规范取值（`config.TRANSCRIBE_DEVICES`）：显卡加速由底座决定。 */
+export const ASR_DEVICE_IDS = ["auto", "cpu"] as const;
+
+const DEVICE_ALIASES: Readonly<Record<string, string>> = { cuda: "auto", gpu: "auto" };
+
+/**
+ * 设备值收口成两项。`cuda` / `gpu` 折成 `auto`：旧语义「有 N 卡就用」与新语义
+ * 「能加速就加速」是同一件事。空串与认不出的值落到 `fallback`。
+ */
+export function coerceDevice(value: unknown, fallback = "auto"): string {
+  const text = typeof value === "string" ? value.trim().toLowerCase() : "";
+  const mapped = DEVICE_ALIASES[text] ?? text;
+  return (ASR_DEVICE_IDS as readonly string[]).includes(mapped) ? mapped : fallback;
 }
 
 /* -------------------------------------------------------------- capabilities */
@@ -87,6 +125,53 @@ function readStringList(raw: JsonRecord, key: string): string[] {
   const out: string[] = [];
   for (const item of value) {
     if (typeof item === "string" && item.trim()) out.push(item.trim());
+  }
+  return out;
+}
+
+/**
+ * `gpu_devices` / `vulkan_gpus` 的**可读卡名**列表。
+ *
+ * 真后端下发的是 `crispasr.exe --diagnostics` 的**原样对象数组**，不是字符串数组：
+ *
+ *     {"device_index": 0, "kind": "gpu", "name": "Vulkan0",
+ *      "desc": "NVIDIA GeForce RTX 4060 Laptop GPU", ...}
+ *
+ * 三条规则与 `infra/resources.py:_vulkan_gpu_name` 逐条同源：
+ *   ① **先 strip 再回退**，不能写成 `desc || name` —— 空白串 `"   "` 在 JS 里同样
+ *      truthy，那样写会选中 desc、strip 成空串、然后把这台设备整个丢掉；
+ *   ② **独显（`kind === "gpu"`）优先于核显（`igpu`）**，否则笔记本上界面会报成
+ *      Intel UHD 而实际跑的是 RTX 4060，用户只会觉得「怎么这么慢」；
+ *   ③ 纯字符串元素（老载荷 / 手工夹具）照收，排在有 kind 的设备之后，组内保序。
+ * 最后按卡名去重，保留先出现的那一条。
+ */
+function readGpuLabels(record: JsonRecord, key: string): string[] {
+  const raw = record[key];
+  if (!Array.isArray(raw)) return [];
+  const ranked: { label: string; rank: number; order: number }[] = [];
+  let order = 0;
+  for (const item of raw) {
+    let label = "";
+    let rank = 2;
+    if (typeof item === "string") {
+      label = item.trim();
+    } else if (item && typeof item === "object" && !Array.isArray(item)) {
+      const entry = item as JsonRecord;
+      label = readString(entry, "desc").trim() || readString(entry, "name").trim();
+      const kind = readString(entry, "kind").trim().toLowerCase();
+      if (kind === "gpu") rank = 0;
+      else if (kind === "igpu") rank = 1;
+    }
+    if (!label) continue;
+    ranked.push({ label, rank, order: order++ });
+  }
+  ranked.sort((left, right) => (left.rank !== right.rank ? left.rank - right.rank : left.order - right.order));
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const item of ranked) {
+    if (seen.has(item.label)) continue;
+    seen.add(item.label);
+    out.push(item.label);
   }
   return out;
 }
@@ -230,7 +315,12 @@ export function parseAsrModelRow(raw: unknown): AsrModelRow | null {
     name,
     label: readString(record, "label"),
     note: readString(record, "note"),
-    engine: readString(record, "engine").trim().toLowerCase(),
+    /**
+     * 行上的引擎名**必须折别名**：引擎下拉现在只认真值 `whisper`，而后端
+     * `transcribe.models` 的 `engine` 字段仍可能带 `faster-whisper`。不折的话
+     * 这行会落进一个谁也选不到的分组里，等于凭空丢一个模型。
+     */
+    engine: normalizeEngineId(record.engine),
     approxBytes: optionalNumber(record, "approx_bytes"),
     approxLabel: readString(record, "approx_label"),
     downloaded: readBoolean(record, "downloaded", false),
@@ -286,13 +376,13 @@ export function findModelRow(rows: readonly AsrModelRow[], name: string): AsrMod
 }
 
 export function rowsForEngine(rows: readonly AsrModelRow[], engine: string): AsrModelRow[] {
-  const wanted = engine.trim().toLowerCase();
+  const wanted = normalizeEngineId(engine);
   if (!wanted || wanted === "auto") return [...rows];
   return rows.filter((row) => row.engine === wanted);
 }
 
 export function isModelInEngine(rows: readonly AsrModelRow[], model: string, engine: string): boolean {
-  const wanted = engine.trim().toLowerCase();
+  const wanted = normalizeEngineId(engine);
   if (!wanted || wanted === "auto") return true;
   const row = findModelRow(rows, model);
   return row ? row.engine === wanted : false;
@@ -332,8 +422,8 @@ export function pickDefaultModelForEngine(rows: readonly AsrModelRow[], engine: 
  * 返回非 null = 必须在**同一次** `app.settings.put` 里一并写下去的引擎名。
  */
 export function resolveEngineForSelectedModel(currentEngine: string, modelEngine: string): string | null {
-  const current = (currentEngine || "").trim().toLowerCase();
-  const next = (modelEngine || "").trim().toLowerCase();
+  const current = normalizeEngineId(currentEngine);
+  const next = normalizeEngineId(modelEngine);
   if (current === "" || current === "auto") return null;
   if (!next) return null;
   if (current === next) return null;
@@ -352,7 +442,7 @@ export function resolveDialogModelForEngine(
   model: string,
   globalModel: string,
 ): string {
-  const wanted = engine.trim().toLowerCase();
+  const wanted = normalizeEngineId(engine);
   const current = model.trim();
   if (!wanted || wanted === "auto") return current;
   if (isModelInEngine(rows, current, wanted)) return current;
@@ -371,7 +461,7 @@ export function resolveSettingsModelForEngine(
   engine: string,
   model: string,
 ): string | null {
-  const wanted = engine.trim().toLowerCase();
+  const wanted = normalizeEngineId(engine);
   if (!wanted || wanted === "auto") return null;
   if (isModelInEngine(rows, model, wanted)) return null;
   return pickDefaultModelForEngine(rows, wanted) || null;
@@ -384,7 +474,13 @@ export interface EngineControlState {
   model: string;
   capabilities: AsrCapabilities | null;
   deviceEnabled: boolean;
+  /** 保留字段：设置页已不再渲染精度下拉，只给旧调用点与断言用。 */
   computeEnabled: boolean;
+  /**
+   * 当前生效引擎到底吃不吃热词。`false` 时输入框与保存按钮必须禁用并说明原因 ——
+   * 给一个能打字但后端一律丢弃的空壳控件比不给更糟。
+   */
+  hotwordsEnabled: boolean;
   /**
    * 需要向用户解释的那一句（i18n 键）。空串 = 没有任何要补充的，
    * 界面按 DESIGN.md 的删除测试把那一行整个收掉。
@@ -418,15 +514,22 @@ export function resolveEngineControlState(
   }
   const deviceEnabled = capabilities ? capabilities.supportsGpu : true;
   const computeEnabled = capabilities ? capabilities.supportsComputeType : true;
+  const hotwordsEnabled = capabilities ? capabilities.supportsHotwords : true;
   let noteKey = "";
-  if (capabilities && !deviceEnabled && !computeEnabled) {
+  if (capabilities && !deviceEnabled) {
     noteKey = "settings.asr.engine.note.cpuOnly";
   } else if (normalizedEngine === "auto" && capabilities) {
     noteKey = "settings.asr.engine.note.auto";
-  } else if (capabilities && (!deviceEnabled || !computeEnabled)) {
-    noteKey = "settings.asr.engine.note.partial";
   }
-  return { engine: normalizedEngine, model: model.trim(), capabilities, deviceEnabled, computeEnabled, noteKey };
+  return {
+    engine: normalizedEngine,
+    model: model.trim(),
+    capabilities,
+    deviceEnabled,
+    computeEnabled,
+    hotwordsEnabled,
+    noteKey,
+  };
 }
 
 /* ------------------------------------------------------------------ 热词 */
@@ -504,6 +607,8 @@ export type HotwordsWarnKind = "" | "slow_down" | "best_effort" | "auto";
 export interface HotwordsLimitState {
   items: number;
   chars: number;
+  /** 当前引擎不支持热词（Parakeet）：控件必须禁用，而不是摆一个空壳。 */
+  hotwordsEnabled: boolean;
   /** 超过配置层硬上限 —— 后端会 VALIDATION，前端必须先拦。 */
   globalOver: boolean;
   /** 超过引擎侧建议上限（后端不拦，但后果按 limitKind 分三种）。 */
@@ -537,6 +642,7 @@ export function evaluateHotwords(
   const words = splitHotwords(value);
   const items = words.length;
   const chars = countHotwordsChars(words);
+  const hotwordsEnabled = capabilities ? capabilities.supportsHotwords : true;
   const globalOver = items > HOTWORDS_MAX_ITEMS || chars > HOTWORDS_MAX_CHARS;
   const maxItems = capabilities?.hotwordsMaxItems ?? 0;
   const maxChars = capabilities?.hotwordsMaxChars ?? 0;
@@ -564,6 +670,7 @@ export function evaluateHotwords(
   return {
     items,
     chars,
+    hotwordsEnabled,
     globalOver,
     engineOver,
     limitKind,
@@ -599,3 +706,129 @@ export function deriveLidHint(downloadedEngines: unknown, lidDownloaded: unknown
 }
 
 export const LID_MODEL_NAME = "lid-whisper-tiny";
+
+/* ------------------------------------------------- 硬件 / 底座 / 旧版残留 */
+
+/** `transcribe.hardware` 的 `backend_mode` 三态。 */
+export type AsrBackendMode = "vulkan" | "cpu" | "none";
+
+export interface RuntimeHardware {
+  hasNvidia: boolean;
+  /** 旧键：语义已换成「底座装好没有」。 */
+  cudaReady: boolean;
+  configured: string;
+  effective: string;
+  gpuName: string;
+  cpuThreads: number;
+  reason: string;
+  runtimeVersion: string;
+  runtimeRepo: string;
+  runtimeReady: boolean;
+  runtimeActiveVariant: string;
+  runtimeInstalled: Record<string, boolean>;
+  gpuDevices: string[];
+  vulkanUnhealthy: boolean;
+  vulkanUnhealthyReason: string;
+  runtimeVariant: string;
+  vulkanGpus: string[];
+  backendMode: AsrBackendMode;
+  needsWarmupHint: boolean;
+}
+
+function readBoolMap(raw: unknown): Record<string, boolean> {
+  const out: Record<string, boolean> = {};
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return out;
+  for (const [key, value] of Object.entries(raw as JsonRecord)) {
+    if (typeof value === "boolean") out[key] = value;
+  }
+  return out;
+}
+
+/**
+ * 把 `transcribe.hardware` 洗成前端类型。
+ *
+ * **旧键全部保留**：`has_nvidia` / `cuda_ready` / `configured` / `effective` /
+ * `gpu_name` / `cpu_threads` / `reason` 是 Batch 1–3 之前就在用的名字，后端仍然下发，
+ * 这里不因为「语义换成底座了」就把它们删掉。
+ *
+ * `backend_mode` 只认三个值，认不出按 `none` —— 宁可显示「未安装」，也不要凭一个
+ * 拼错的值把 CPU 说成显卡加速。
+ */
+export function parseRuntimeHardware(raw: unknown): RuntimeHardware {
+  const record: JsonRecord =
+    raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as JsonRecord) : {};
+  const mode = readString(record, "backend_mode").trim().toLowerCase();
+  const backendMode: AsrBackendMode =
+    mode === "vulkan" || mode === "cpu" ? (mode as AsrBackendMode) : "none";
+  const gpuDevices = readGpuLabels(record, "gpu_devices");
+  return {
+    hasNvidia: readBoolean(record, "has_nvidia", false),
+    cudaReady: readBoolean(record, "cuda_ready", false),
+    configured: readString(record, "configured"),
+    effective: readString(record, "effective"),
+    gpuName: readString(record, "gpu_name"),
+    cpuThreads: Math.max(0, Math.trunc(optionalNumber(record, "cpu_threads") ?? 0)),
+    reason: readString(record, "reason"),
+    runtimeVersion: readString(record, "runtime_version"),
+    runtimeRepo: readString(record, "runtime_repo"),
+    runtimeReady: readBoolean(record, "runtime_ready", false),
+    runtimeActiveVariant: readString(record, "runtime_active_variant") || "none",
+    runtimeInstalled: readBoolMap(record.runtime_installed),
+    gpuDevices,
+    vulkanUnhealthy: readBoolean(record, "vulkan_unhealthy", false),
+    vulkanUnhealthyReason: readString(record, "vulkan_unhealthy_reason"),
+    runtimeVariant: readString(record, "runtime_variant") || "none",
+    vulkanGpus: readGpuLabels(record, "vulkan_gpus"),
+    backendMode,
+    needsWarmupHint: readBoolean(record, "needs_warmup_hint", false),
+  };
+}
+
+export interface LegacyScanItem {
+  name: string;
+  path: string;
+  bytes: number;
+  label: string;
+}
+
+export interface LegacyScan {
+  /** 以**实读到的目录**为准：后端说 has_legacy 却没有条目时不渲染一个空横幅。 */
+  hasLegacy: boolean;
+  totalBytes: number;
+  totalLabel: string;
+  items: LegacyScanItem[];
+}
+
+/**
+ * `transcribe.legacy.scan` / `transcribe.legacy.clean` 共用的条目形状。
+ * `label` 后端目前不给（可选），缺省回落成 `formatBytes` 之外的可读体积由界面自己算。
+ */
+export function parseLegacyItems(raw: unknown): LegacyScanItem[] {
+  if (!Array.isArray(raw)) return [];
+  const out: LegacyScanItem[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const record = item as JsonRecord;
+    const name = readString(record, "name").trim();
+    if (!name) continue;
+    out.push({
+      name,
+      path: readString(record, "path"),
+      bytes: Math.max(0, Math.trunc(optionalNumber(record, "bytes") ?? 0)),
+      label: readString(record, "label"),
+    });
+  }
+  return out;
+}
+
+export function parseLegacyScan(raw: unknown): LegacyScan {
+  const record: JsonRecord =
+    raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as JsonRecord) : {};
+  const items = parseLegacyItems(record.items);
+  return {
+    hasLegacy: record.has_legacy === true && items.length > 0,
+    totalBytes: Math.max(0, Math.trunc(optionalNumber(record, "total_bytes") ?? 0)),
+    totalLabel: readString(record, "total_label"),
+    items,
+  };
+}

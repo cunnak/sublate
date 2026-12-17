@@ -174,18 +174,42 @@ const enUS = mod.enUS;
 /* ============================== A. 纯函数行为 ============================== */
 
 check("A01 ASR_ENGINE_IDS 与后端 config.ASR_ENGINES 同序", () => {
-  eq(caps.ASR_ENGINE_IDS, ["auto", "faster-whisper", "parakeet", "qwen3-asr"]);
+  eq(caps.ASR_ENGINE_IDS, ["auto", "whisper", "parakeet", "qwen3-asr"]);
 });
 check("A02 isAsrEngineId 只认真值", () => {
   ok(caps.isAsrEngineId("parakeet"));
-  ok(!caps.isAsrEngineId("whisper"));
+  ok(caps.isAsrEngineId("whisper"));
+  ok(!caps.isAsrEngineId("faster-whisper"), "老别名不是真值");
   ok(!caps.isAsrEngineId(1));
   ok(!caps.isAsrEngineId(null));
 });
+check("A02b normalizeEngineId 只折别名、不判合法", () => {
+  eq(caps.normalizeEngineId("faster-whisper"), "whisper");
+  eq(caps.normalizeEngineId("  Faster_Whisper "), "whisper");
+  eq(caps.normalizeEngineId("fasterwhisper"), "whisper");
+  eq(caps.normalizeEngineId("ctranslate2"), "whisper");
+  eq(caps.normalizeEngineId("parakeet-tdt"), "parakeet");
+  eq(caps.normalizeEngineId("qwen3"), "qwen3-asr");
+  eq(caps.normalizeEngineId("mystery"), "mystery", "认不出的原样返回");
+  eq(caps.normalizeEngineId(undefined), "");
+  eq(caps.normalizeEngineId(7), "");
+});
 check("A03 coerceEngine 归一化 + 回落", () => {
   eq(caps.coerceEngine("  Parakeet ", "auto"), "parakeet");
+  eq(caps.coerceEngine("faster-whisper", "auto"), "whisper", "老配置值必须落进真值");
+  eq(caps.coerceEngine("ctranslate2", "auto"), "whisper");
   eq(caps.coerceEngine("nope", "auto"), "auto");
   eq(caps.coerceEngine(undefined, ""), "");
+});
+check("A03b coerceDevice：cuda / gpu 折成 auto，认不出的落 fallback", () => {
+  eq(caps.ASR_DEVICE_IDS, ["auto", "cpu"]);
+  eq(caps.coerceDevice("cuda"), "auto");
+  eq(caps.coerceDevice(" GPU "), "auto");
+  eq(caps.coerceDevice("cpu"), "cpu");
+  eq(caps.coerceDevice(""), "auto");
+  eq(caps.coerceDevice("nope"), "auto");
+  eq(caps.coerceDevice("nope", "cpu"), "cpu");
+  eq(caps.coerceDevice(undefined), "auto");
 });
 
 check("A04 读不到 capabilities → null（不禁用任何控件）", () => {
@@ -262,6 +286,7 @@ const rows = caps.parseAsrModelRows([
   { name: "qwen3-asr-1.7b", engine: "qwen3-asr", label: "Q", capabilities: { supports_hotwords: true, hotwords_limit_kind: "hard_cut", hotwords_max_items: 2 } },
   { name: "qwen3-asr-0.6b", engine: "qwen3-asr" },
   { name: "parakeet-tdt", engine: "parakeet", capabilities: { supports_gpu: false, supports_compute_type: false, supports_hotwords: true } },
+  /** 故意用老别名：后端 transcribe.models 仍可能这么发。 */
   { name: "large-v3-turbo", engine: "faster-whisper" },
   { name: "mystery-1", engine: "mystery" },
   { name: "  " },
@@ -279,6 +304,8 @@ check("A14 模型行数量与引擎归一化", () => {
   eq(rows.length, 5, "两条无名/非对象被丢");
   eq(rows[0].engine, "qwen3-asr");
   eq(caps.parseAsrModelRow({ name: "a", engine: " Qwen3-ASR " }).engine, "qwen3-asr");
+  eq(caps.parseAsrModelRow({ name: "b", engine: "faster-whisper" }).engine, "whisper", "行上的老别名必须折");
+  eq(caps.parseAsrModelRow({ name: "c", engine: "ctranslate2" }).engine, "whisper");
 });
 check("A15 伴生组件解析（坏的跳过）", () => {
   const row = caps.parseAsrModelRow({
@@ -295,7 +322,7 @@ check("A16 groupModelsByEngine：已知按序、未知追加", () => {
   eq(caps.groupModelsByEngine(rows).map((group) => group.engine), [
     "qwen3-asr",
     "parakeet",
-    "faster-whisper",
+    "whisper",
     "mystery",
   ]);
   eq(caps.groupModelsByEngine(rows)[0].rows.length, 2);
@@ -305,13 +332,17 @@ check("A17 rowsForEngine：空串 / auto = 全部", () => {
   eq(caps.rowsForEngine(rows, "").length, 5);
   eq(caps.rowsForEngine(rows, "auto").length, 5);
   eq(caps.rowsForEngine(rows, "parakeet").map((row) => row.name), ["parakeet-tdt"]);
-  eq(caps.rowsForEngine(rows, " PARAKET ").length, 0);
+  eq(caps.rowsForEngine(rows, " ParaKeet ").map((row) => row.name), ["parakeet-tdt"], "大小写 / 空白归一");
+  eq(caps.rowsForEngine(rows, "faster-whisper").map((row) => row.name), ["large-v3-turbo"], "老别名也认");
+  eq(caps.rowsForEngine(rows, "mystery").map((row) => row.name), ["mystery-1"]);
 });
 check("A18 isModelInEngine / coerceModelForEngine 绝不带错配发出去", () => {
   ok(caps.isModelInEngine(rows, "parakeet-tdt", "parakeet"));
   ok(!caps.isModelInEngine(rows, "parakeet-tdt", "qwen3-asr"));
   ok(!caps.isModelInEngine(rows, "nope", "parakeet"));
   ok(caps.isModelInEngine(rows, "anything", ""));
+  ok(caps.isModelInEngine(rows, "large-v3-turbo", "whisper"));
+  ok(caps.isModelInEngine(rows, "large-v3-turbo", "faster-whisper"), "老别名等价于 whisper");
   eq(caps.coerceModelForEngine(rows, "parakeet-tdt", "qwen3-asr"), "");
   eq(caps.coerceModelForEngine(rows, "parakeet-tdt", "parakeet"), "parakeet-tdt");
   eq(caps.coerceModelForEngine(rows, "", "parakeet"), "");
@@ -325,6 +356,7 @@ check("A19 resolveEngineControlState：空清单保持可点", () => {
   eq(state.capabilities, null);
   eq(state.deviceEnabled, true);
   eq(state.computeEnabled, true);
+  eq(state.hotwordsEnabled, true, "读不到能力就不禁用热词");
   eq(state.noteKey, "");
 });
 check("A20 显式引擎 + 模型自身能力 → cpuOnly 说明", () => {
@@ -332,16 +364,30 @@ check("A20 显式引擎 + 模型自身能力 → cpuOnly 说明", () => {
   eq(state.engine, "parakeet");
   eq(state.deviceEnabled, false);
   eq(state.computeEnabled, false);
+  eq(state.hotwordsEnabled, true);
   eq(state.noteKey, "settings.asr.engine.note.cpuOnly");
 });
-check("A21 部分禁用 → partial；auto → auto 说明", () => {
-  const partial = caps.parseAsrModelRow({
+check("A21 auto → auto 说明；显式引擎能加速就不加说明行", () => {
+  eq(caps.resolveEngineControlState(rows, "auto", "").noteKey, "settings.asr.engine.note.auto");
+  const gpuOk = caps.parseAsrModelRow({
     name: "p2",
-    engine: "parakeet",
+    engine: "whisper",
     capabilities: { supports_gpu: true, supports_compute_type: false },
   });
-  eq(caps.resolveEngineControlState([partial], "parakeet", "p2").noteKey, "settings.asr.engine.note.partial");
-  eq(caps.resolveEngineControlState(rows, "auto", "").noteKey, "settings.asr.engine.note.auto");
+  const state = caps.resolveEngineControlState([gpuOk], "whisper", "p2");
+  eq(state.deviceEnabled, true);
+  eq(state.noteKey, "", "能加速就不该再印一句解释");
+});
+check("A21b Parakeet 不吃热词 → hotwordsEnabled=false", () => {
+  const row = caps.parseAsrModelRow({
+    name: "parakeet-tdt-0.6b-v3",
+    engine: "parakeet",
+    capabilities: { supports_gpu: true, supports_compute_type: false, supports_hotwords: false },
+  });
+  const state = caps.resolveEngineControlState([row], "parakeet", "parakeet-tdt-0.6b-v3");
+  eq(state.hotwordsEnabled, false);
+  eq(state.deviceEnabled, true, "不吃热词与能不能加速是两件事");
+  eq(caps.evaluateHotwords("a,b", state.capabilities).hotwordsEnabled, false);
 });
 check("A22 模型不属于该引擎时按该引擎聚合", () => {
   const state = caps.resolveEngineControlState(rows, "parakeet", "large-v3-turbo");
@@ -349,6 +395,7 @@ check("A22 模型不属于该引擎时按该引擎聚合", () => {
 });
 check("A23 非法引擎回落 auto", () => {
   eq(caps.resolveEngineControlState(rows, "bogus", "").engine, "auto");
+  eq(caps.resolveEngineControlState(rows, "faster-whisper", "").engine, "whisper", "老别名不是非法值");
 });
 
 check("A24 splitHotwords 与后端 config._HOTWORD_SPLIT 同源", () => {
@@ -438,6 +485,8 @@ const RAW_RECOMMENDED = {
   alternatives: ["qwen3-asr-0.6b", "", " large-v3-turbo ", "qwen3-asr-0.6b"],
   cpu_slow_warning: true,
   has_nvidia: true,
+  has_gpu: true,
+  runtime_ready: true,
 };
 
 check("A31 parseRecommendedAsr 结构上不带 reason / note", () => {
@@ -447,11 +496,13 @@ check("A31 parseRecommendedAsr 结构上不带 reason / note", () => {
     model: "qwen3-asr-1.7b",
     label: "Qwen3-ASR 1.7B",
     alternatives: ["qwen3-asr-0.6b", "large-v3-turbo", "qwen3-asr-0.6b"],
-    cpuSlowWarning: true,
     hasNvidia: true,
+    hasGpu: true,
+    runtimeReady: true,
   });
   ok(!("reason" in parsed), "reason 不许进计划对象");
   ok(!("note" in parsed), "note 不许进计划对象");
+  ok(!("cpuSlowWarning" in parsed), "cpu_slow_warning 后端恒 false，结构上不再带它");
   eq(onboard.parseRecommendedAsr(null), null);
   eq(onboard.parseRecommendedAsr({}), null);
   eq(onboard.parseRecommendedAsr({ model: "  " }), null);
@@ -467,8 +518,10 @@ check("A32 deriveOnboardAsrPlan 正常路径", () => {
   eq(plan.alternatives, ["qwen3-asr-0.6b", "large-v3-turbo"]);
   eq(plan.fallback, false);
   eq(plan.engine, "qwen3-asr");
-  eq(plan.cpuSlowWarning, true);
   eq(plan.hasNvidia, true);
+  eq(plan.hasGpu, true);
+  eq(plan.runtimeReady, true);
+  ok(!("cpuSlowWarning" in plan), "计划对象也不许再有 cpuSlowWarning");
 });
 check("A33 推荐名不在清单里 → 退到真实存在的并置 fallback", () => {
   const plan = onboard.deriveOnboardAsrPlan(RAW_RECOMMENDED, ["large-v3-turbo", "parakeet-tdt"]);
@@ -495,7 +548,9 @@ check("A36 onboardReasonKey / asrEngineLabelKey 永不回落后端中文", () =>
   eq(onboard.onboardReasonKey("qwen3-asr"), "onboard.asr.reason.qwen3-asr");
   eq(onboard.onboardReasonKey("  QWEN3-ASR "), "onboard.asr.reason.qwen3-asr");
   eq(onboard.onboardReasonKey("parakeet"), "onboard.asr.reason.parakeet");
-  eq(onboard.onboardReasonKey("faster-whisper"), "onboard.asr.reason.faster-whisper");
+  eq(onboard.onboardReasonKey("whisper"), "onboard.asr.reason.whisper");
+  eq(onboard.onboardReasonKey("faster-whisper"), "onboard.asr.reason.whisper", "老别名折到同一个键");
+  eq(onboard.onboardReasonKey("ctranslate2"), "onboard.asr.reason.whisper");
   eq(onboard.onboardReasonKey("auto"), "onboard.asr.reason.auto");
   eq(onboard.onboardReasonKey("mystery"), "onboard.asr.reason.generic");
   eq(onboard.onboardReasonKey(""), "onboard.asr.reason.generic");
@@ -636,6 +691,7 @@ const E_ROWS = caps.parseAsrModelRows([
 
 check("E01 pickDefaultModelForEngine 优先已下载", () => {
   eq(caps.pickDefaultModelForEngine(E_ROWS, "qwen3-asr"), "qwen3-asr-0.6b", "已下载优先");
+  eq(caps.pickDefaultModelForEngine(E_ROWS, "whisper"), "large-v3-turbo");
   eq(caps.pickDefaultModelForEngine(E_ROWS, "faster-whisper"), "large-v3-turbo");
   eq(caps.pickDefaultModelForEngine(E_ROWS, "parakeet"), "parakeet-tdt-0.6b-v3", "都没下 → 列表第一个");
   eq(caps.pickDefaultModelForEngine(E_ROWS, "mystery"), "");
@@ -645,6 +701,7 @@ check("E01 pickDefaultModelForEngine 优先已下载", () => {
 check("E02 resolveDialogModelForEngine：显式引擎绝不留空落回不匹配的全局模型", () => {
   eq(caps.resolveDialogModelForEngine(E_ROWS, "qwen3-asr", "", "large-v3-turbo"), "qwen3-asr-0.6b");
   eq(caps.resolveDialogModelForEngine(E_ROWS, "qwen3-asr", "large-v3-turbo", "large-v3-turbo"), "qwen3-asr-0.6b", "旧模型不属于该引擎");
+  eq(caps.resolveDialogModelForEngine(E_ROWS, "whisper", "", "large-v3-turbo"), "", "全局模型属于该引擎 → 可留空");
   eq(caps.resolveDialogModelForEngine(E_ROWS, "faster-whisper", "", "large-v3-turbo"), "", "全局模型属于该引擎 → 可留空");
   eq(caps.resolveDialogModelForEngine(E_ROWS, "faster-whisper", "large-v3-turbo", "large-v3-turbo"), "large-v3-turbo");
   eq(caps.resolveDialogModelForEngine(E_ROWS, "", "parakeet-tdt-0.6b-v3", "large-v3-turbo"), "parakeet-tdt-0.6b-v3", "跟随全局不动");
@@ -653,7 +710,7 @@ check("E02 resolveDialogModelForEngine：显式引擎绝不留空落回不匹配
 
 check("E03 resolveDialogModelForEngine 的结果永远自洽（穷举）", () => {
   const bad = [];
-  for (const engine of ["qwen3-asr", "parakeet", "faster-whisper"]) {
+  for (const engine of ["qwen3-asr", "parakeet", "whisper", "faster-whisper"]) {
     for (const model of ["", "large-v3-turbo", "qwen3-asr-1.7b", "parakeet-tdt-0.6b-v3"]) {
       for (const globalModel of ["large-v3-turbo", "qwen3-asr-0.6b", ""]) {
         const resolved = caps.resolveDialogModelForEngine(E_ROWS, engine, model, globalModel);
@@ -810,12 +867,14 @@ check("F01 resolveEngineForSelectedModel：auto / 空 / 已匹配 / 模型无引
   eq(caps.resolveEngineForSelectedModel("qwen3-asr", "  QWEN3-ASR  "), null, "大小写 / 空白归一");
 });
 check("F02 resolveEngineForSelectedModel：显式引擎 + 异引擎模型必须同步切引擎", () => {
-  eq(caps.resolveEngineForSelectedModel("qwen3-asr", "faster-whisper"), "faster-whisper");
+  eq(caps.resolveEngineForSelectedModel("qwen3-asr", "faster-whisper"), "whisper", "写回配置的一律是规范名");
+  eq(caps.resolveEngineForSelectedModel("qwen3-asr", "whisper"), "whisper");
   eq(caps.resolveEngineForSelectedModel("faster-whisper", "parakeet"), "parakeet");
   eq(caps.resolveEngineForSelectedModel("parakeet", "qwen3-asr"), "qwen3-asr");
+  eq(caps.resolveEngineForSelectedModel("faster-whisper", "whisper"), null, "别名与规范名是同一个引擎");
 });
 check("F03 牙齿：两个方向缺任何一边都会留下必报 VALIDATION 的组合", () => {
-  eq(caps.resolveEngineForSelectedModel("qwen3-asr", "faster-whisper"), "faster-whisper", "换模型必须换引擎");
+  eq(caps.resolveEngineForSelectedModel("qwen3-asr", "faster-whisper"), "whisper", "换模型必须换引擎");
   eq(
     caps.resolveSettingsModelForEngine(E_ROWS, "faster-whisper", "qwen3-asr-0.6b"),
     "large-v3-turbo",
@@ -837,13 +896,15 @@ check("F05 单一命名后标题必须短到一行放得下", () => {
   ok(zh.length <= 8, "zh " + zh.length + ": " + zh);
   ok(en.length <= 20, "en " + en.length + ": " + en);
 });
-check("F06 large-v3-turbo 不再自称「推荐」（与向导主推项撞车）", () => {
+check("F06 「默认」只属于用户实际选中的那一档，静态描述不许自称默认", () => {
   const zh = String(zhCN["asr.model.large-v3-turbo.label"]);
   const en = String(enUS["asr.model.large-v3-turbo.label"]);
   ok(!zh.includes("推荐"), "zh: " + zh);
   ok(!/recommend/i.test(en), "en: " + en);
-  ok(zh.includes("通用"), "zh 必须有替代说法");
-  ok(/general/i.test(en), "en 必须有替代说法");
+  ok(!zh.includes("默认"), "静态描述不许自称默认: " + zh);
+  ok(!/default/i.test(en), "静态描述不许自称 default: " + en);
+  ok(String(zhCN["asr.manager.current"]).includes("当前默认"), "「当前默认」只留给用户选中的那一档");
+  ok(/current default/i.test(String(enUS["asr.manager.current"])), String(enUS["asr.manager.current"]));
 });
 check("F07 覆盖警告英文不再靠复数动词", () => {
   const en = String(enUS["transcribe.overwrite"]);
@@ -851,27 +912,25 @@ check("F07 覆盖警告英文不再靠复数动词", () => {
   ok(en.includes("{count}"), "en 必须带 {count}");
   ok(String(zhCN["transcribe.overwrite"]).includes("{count}"), "zh 必须带 {count}");
 });
-check("F08 伴生「共用已就绪」词条两侧都在，且与 ready 是两句话", () => {
+check("F08 伴生提示只留一条、只说真正还会一并下载的东西", () => {
   for (const dict of [zhCN, enUS]) {
-    ok("asr.manager.companion.shared" in dict, "缺 companion.shared");
-    const shared = String(dict["asr.manager.companion.shared"]);
-    ok(shared.includes("{name}") && shared.includes("{size}"), shared);
-    ok(shared !== String(dict["asr.manager.companion.ready"]), "shared 与 ready 必须区分得开");
+    ok(!("asr.manager.companion.ready" in dict), "还留着 companion.ready");
+    ok(!("asr.manager.companion.shared" in dict), "还留着 companion.shared");
+    ok(!("asr.manager.companion.pending" in dict), "还留着 companion.pending");
+    const missing = String(dict["asr.manager.companion.missing"]);
+    ok(missing.includes("{items}"), missing);
+    ok(!/主模型|main model/i.test(missing), "这一行渲染在主模型自己的卡片上，不许再提主模型: " + missing);
   }
 });
-check("F09 cpuSlow 只讲引擎纯 CPU 限制与运行时内存峰值，不伪称无显卡、不复读 1:1", () => {
-  const zh = String(zhCN["onboard.asr.cpuSlow"]);
-  const en = String(enUS["onboard.asr.cpuSlow"]);
-  ok(zh.includes("3.3 GB") && /内存/.test(zh), "zh: " + zh);
-  ok(en.includes("3.3 GB") && /memory/i.test(en), "en: " + en);
-  ok(/运行时/.test(zh), "zh 必须点明是运行时");
-  ok(/runtime/i.test(en), "en 必须点明是 runtime");
-  ok(!/1:1/.test(zh) && !/1:1/.test(en), "不许复读模型行的 1:1 实时口径");
-  ok(!/没有可用显卡/.test(zh) && !/no usable GPU/i.test(en), "不许把纯 CPU 引擎误写成机器无显卡");
+check("F09 cpuSlow 已随底座迁移整体下线", () => {
+  ok(!("onboard.asr.cpuSlow" in zhCN), "zh 还留着 cpuSlow");
+  ok(!("onboard.asr.cpuSlow" in enUS), "en 还留着 cpuSlow");
+  const plan = onboard.deriveOnboardAsrPlan(RAW_RECOMMENDED, ["qwen3-asr-1.7b"]);
+  ok(plan && !("cpuSlowWarning" in plan), "计划对象不许再带 cpuSlowWarning");
 });
 check("F10 向导理由只讲「为什么这台机器命中这一档」，不复读模型行 note、不伪称无显卡", () => {
   const bad = [];
-  for (const engine of ["qwen3-asr", "parakeet", "faster-whisper", "auto", "generic"]) {
+  for (const engine of ["qwen3-asr", "parakeet", "whisper", "auto", "generic"]) {
     const zhReason = String(zhCN[`onboard.asr.reason.${engine}`]);
     const enReason = String(enUS[`onboard.asr.reason.${engine}`]);
     if (/1:1/.test(zhReason) || /极速/.test(zhReason)) bad.push("zh 复读了模型行口径 " + engine + ": " + zhReason);
@@ -916,10 +975,64 @@ check("F14 引擎说明压成一行", () => {
   ok(zh.length <= 32, "zh " + zh.length + ": " + zh);
   ok(en.length <= 90, "en " + en.length + ": " + en);
 });
+check("F15 识别语言是真源：英文界面 + 中文识别语言不许推 Parakeet", () => {
+  const zh = onboard.recommendAsrForLanguage("zh");
+  ok(zh && zh.engine === "qwen3-asr", "zh 必须落到 Qwen3: " + JSON.stringify(zh));
+  eq(zh.model, "qwen3-asr-1.7b");
+  eq(zh.alternatives, ["qwen3-asr-0.6b", "large-v3-turbo"]);
+  eq(onboard.recommendAsrForLanguage("YUE").engine, "qwen3-asr", "粤语同族，且大小写归一");
+  eq(onboard.recommendAsrForLanguage("en").engine, "parakeet");
+  eq(onboard.recommendAsrForLanguage("ja").engine, "whisper", "Parakeet 不吃日语，不能推它");
+  eq(onboard.recommendAsrForLanguage("auto"), null, "auto 回落按界面语言");
+  eq(onboard.recommendAsrForLanguage(""), null);
+  eq(onboard.recommendAsrForLanguage(undefined), null);
+  /* 回归：后端按界面语言给的英文推荐（Parakeet）必须被中文识别语言整份顶掉。 */
+  const plan = onboard.deriveOnboardAsrPlan(EN_RECOMMENDED, SPEC_NAMES, { language: "zh" });
+  eq(plan.engine, "qwen3-asr");
+  eq(plan.primary, "qwen3-asr-1.7b");
+  ok(plan.primary !== "parakeet-tdt-0.6b-v3", "英文界面 + 中文识别语言推了 Parakeet");
+  ok(!plan.alternatives.includes("parakeet-tdt-0.6b-v3"), "备选里也不许混进 Parakeet");
+  eq(plan.basis, "language");
+  eq(onboard.deriveOnboardAsrPlan(EN_RECOMMENDED, SPEC_NAMES).basis, "ui", "不给语言时按界面语言");
+  eq(onboard.onboardReasonKey("parakeet", "language"), "onboard.asr.langReason.parakeet");
+  eq(onboard.onboardReasonKey("parakeet"), "onboard.asr.reason.parakeet", "默认签名不变");
+  for (const engine of ["qwen3-asr", "parakeet", "whisper", "auto", "generic"]) {
+    ok(`onboard.asr.langReason.${engine}` in zhCN, "zh 缺 langReason " + engine);
+    ok(`onboard.asr.langReason.${engine}` in enUS, "en 缺 langReason " + engine);
+  }
+});
+check("F16 语种显示名两侧各 100 条，英文侧零汉字", () => {
+  const keys = Object.keys(zhCN).filter((key) => key.startsWith("asr.language."));
+  eq(keys.length, 100, "语种键数 " + keys.length);
+  const bad = [];
+  for (const key of keys) {
+    if (!(key in enUS)) bad.push("en 缺 " + key);
+    if (!String(zhCN[key]).trim()) bad.push("zh 空 " + key);
+    const en = String(enUS[key] ?? "");
+    if (!en.trim()) bad.push("en 空 " + key);
+    if (/[\u4e00-\u9fff]/.test(en)) bad.push("en 有汉字 " + key + ": " + en);
+  }
+  eq(bad, []);
+  /* 与后端 infra/languages.py 的 CODES 同源：少一条就是英文界面漏一个语种。 */
+  for (const code of ["yue", "zh", "haw", "jw", "bo", "nn", "oc"]) {
+    ok(`asr.language.${code}` in zhCN, "缺 " + code);
+  }
+});
+check("F17 伴生术语 / 一屏一枚主按钮 / 识别语言传下去", () => {
+  const src = readFileSync(join(SRC, "components/AsrModelManager.tsx"), "utf8");
+  ok(!/伴件/.test(src), "术语必须是「伴生」，不许出现「伴件」");
+  ok(/missingCompanions/.test(src), "必须只统计未下载的伴生");
+  ok(/asr\.manager\.companion\.missing/.test(src), "必须走 companion.missing");
+  ok(!/companion\.(ready|shared|pending)/.test(src), "三态词条必须全部下线");
+  ok(/stepReady/.test(src), "必须按 stepReady 降级下载按钮");
+  const page = readFileSync(join(SRC, "pages/OnboardPage.tsx"), "utf8");
+  ok(/recognitionLanguage/.test(page), "向导必须把识别语言传下去");
+  ok(/!modelReady/.test(page), "向导必须按 modelReady 切主按钮层级");
+});
 /* ============================== B. i18n 对称 ============================== */
 
 const PHASE4B_KEYS = [];
-for (const engine of ["auto", "faster-whisper", "parakeet", "qwen3-asr", "unknown"]) {
+for (const engine of ["auto", "whisper", "parakeet", "qwen3-asr", "unknown"]) {
   PHASE4B_KEYS.push(`asr.engine.${engine}`);
 }
 for (const key of [
@@ -927,7 +1040,6 @@ for (const key of [
   "settings.asr.engine.hint",
   "settings.asr.engine.note.auto",
   "settings.asr.engine.note.cpuOnly",
-  "settings.asr.engine.note.partial",
 ]) {
   PHASE4B_KEYS.push(key);
 }
@@ -939,14 +1051,15 @@ for (const key of [
   "warn.best_effort",
   "warn.auto",
   "note.qwen3-asr",
-  "note.parakeet",
-  "note.faster-whisper",
+  "note.whisper",
   "note.auto",
   "note.unknown",
+  "unsupported",
 ]) {
   PHASE4B_KEYS.push(`asr.hotwords.${key}`);
 }
-for (const key of ["title", "hint", "placeholder", "empty", "save", "saved", "saveFailed"]) {
+/* 「empty」已随冗余占位句一起下线：0 条热词时不再印「还没有热词」。 */
+for (const key of ["title", "hint", "placeholder", "save", "saved", "saveFailed"]) {
   PHASE4B_KEYS.push(`settings.asr.hotwords.${key}`);
 }
 for (const key of [
@@ -957,6 +1070,8 @@ for (const key of [
   "transcribe.hotwords.placeholder",
   "transcribe.hotwords.follow",
   "transcribe.hotwords.clear",
+  "transcribe.hotwords.cleared",
+  "transcribe.hotwords.unsupportedCount",
   "transcribe.model.hint",
 ]) {
   PHASE4B_KEYS.push(key);
@@ -964,14 +1079,23 @@ for (const key of [
 for (const key of [
   "totalSize",
   "onDisk",
-  "companion.ready",
-  "companion.pending",
-  "companion.shared",
+  "companion.missing",
   "lid.title",
   "lid.hint",
   "lid.download",
   "lid.ready",
   "lid.downloading",
+  "import",
+  "importing",
+  "imported",
+  "importPickCanceled",
+  "legacy.title",
+  "legacy.hint",
+  "legacy.action",
+  "legacy.confirm",
+  "legacy.cancel",
+  "legacy.cleaning",
+  "legacy.freed",
 ]) {
   PHASE4B_KEYS.push(`asr.manager.${key}`);
 }
@@ -980,6 +1104,7 @@ for (const model of [
   "qwen3-asr-1.7b",
   "qwen3-asr-0.6b",
   "qwen3-forced-aligner-0.6b",
+  "silero-vad",
   "lid-whisper-tiny",
 ]) {
   PHASE4B_KEYS.push(`asr.model.${model}.label`, `asr.model.${model}.note`);
@@ -989,14 +1114,56 @@ for (const key of [
   "alternatives",
   "reason.qwen3-asr",
   "reason.parakeet",
-  "reason.faster-whisper",
+  "reason.whisper",
   "reason.auto",
   "reason.generic",
-  "cpuSlow",
   "recommendHeading",
   "fallback",
+  "accel.ready",
+  "accel.willInstall",
+  "accel.cpu",
+  "accel.cpuAuto",
 ]) {
   PHASE4B_KEYS.push(`onboard.asr.${key}`);
+}
+for (const key of [
+  "title",
+  "status.vulkan",
+  "status.cpu",
+  "status.none",
+  "mode.vulkan",
+  "mode.cpu",
+  "mode.none",
+  "version",
+  "unhealthy",
+  "warmup",
+  "install",
+  "reinstall",
+  "installVulkan",
+  "installCpu",
+  "import",
+  "importing",
+  "pickCanceled",
+  "imported",
+  "refresh",
+  "cancel",
+  "installing",
+  "ready",
+  "done",
+]) {
+  PHASE4B_KEYS.push(`settings.asr.runtime.${key}`);
+}
+for (const key of ["settings.asr.device.auto", "settings.asr.device.cpu", "settings.asr.device.title", "settings.asr.device.hint"]) {
+  PHASE4B_KEYS.push(key);
+}
+for (const key of [
+  "jobs.kind.runtime.install",
+  "err.LEGACY_CLEAN_CONFIRM",
+  "err.RUNTIME_VARIANT",
+  "err.RUNTIME_ZIP_REQUIRED",
+  "err.MODEL_FILE_REQUIRED",
+]) {
+  PHASE4B_KEYS.push(key);
 }
 for (const key of ["filter", "filter.all", "filter.count", "rowFlag"]) {
   PHASE4B_KEYS.push(`subtitle.qc.${key}`);
@@ -1045,6 +1212,7 @@ check("B03 en-US 的 Phase 4B 键不含汉字", () => {
 check("B04 语义键与实际会被用到的键对得上", () => {
   for (const engine of ["qwen3-asr", "parakeet", "faster-whisper", "auto"]) {
     ok(onboard.onboardReasonKey(engine) in enUS, "reason " + engine);
+    ok(onboard.onboardReasonKey(engine, "language") in enUS, "langReason " + engine);
     ok(onboard.asrEngineLabelKey(engine) in enUS, "label " + engine);
   }
   ok(onboard.onboardReasonKey("mystery") in enUS);
@@ -1178,6 +1346,8 @@ check("D02 TranscribeDialog 保留既有 testid 并带上新增控件", () => {
     "transcribe-engine",
     "transcribe-hotwords",
     "transcribe-hotwords-clear",
+    "transcribe-hotwords-unsupported",
+    "transcribe-device-stat",
   ]) {
     ok(dialogText.includes('"' + id + '"'), "缺 testid " + id);
   }
@@ -1185,6 +1355,281 @@ check("D02 TranscribeDialog 保留既有 testid 并带上新增控件", () => {
 check("D03 TranscribeDialog 用纯逻辑组参数（不手搓 payload）", () => {
   ok(dialogText.includes("buildTranscribeStartParams"), "必须走纯逻辑层");
   ok(!dialogText.includes("transcribe.start\", {"), "不许手搓 transcribe.start 载荷");
+});
+check("D04 TranscribeDialog 顶部胶囊不再印 CUDA", () => {
+  /** 只看字符串字面量：注释里解释「为什么不再印 CUDA」是允许的。 */
+  const source = ts.createSourceFile(dialogPath, dialogText, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  const dirty = [];
+  const visit = (node) => {
+    if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) {
+      if (/CUDA/i.test(node.text)) dirty.push(node.text);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+  eq(dirty, [], "字符串字面量里不许再出现 CUDA");
+  ok(
+    dialogText.includes("transcribe.device.vulkan") &&
+      dialogText.includes("transcribe.device.cpu") &&
+      dialogText.includes("transcribe.device.auto"),
+    "三档标签必须走字典键，不再硬编码 VULKAN / CPU / AUTO 全大写字面量",
+  );
+  ok(!dialogText.includes('t("transcribe.device",'), "旧键 transcribe.device（算力 {device}）已下线");
+  ok(!dialogText.includes("transcribe.global.hint"), "语言下拉下方的重复提示行已删");
+  ok(dialogText.includes("parseRuntimeHardware"), "必须读 backend_mode 真源");
+});
+check("D05 TranscribeDialog 修掉了实参顺序反掉的 resolveDialogModelForEngine", () => {
+  ok(
+    dialogText.includes("resolveDialogModelForEngine(rows, engine, current, globalModel)"),
+    "签名是 (rows, engine, model, globalModel)，调用必须同序",
+  );
+});
+
+/* ================== G. CrispASR 底座迁移（Batch 4） ================== */
+
+const GONE_KEYS = [
+  "onboard.step.cuda",
+  "onboard.step.cuda.title",
+  "onboard.step.cuda.detail.no_nvidia",
+  "onboard.step.cuda.detail.ready",
+  "onboard.step.cuda.detail.ready_cpu_mode",
+  "onboard.step.cuda.detail.cpu_mode",
+  "onboard.step.cuda.detail.installable",
+  "onboard.step.cuda.hint.installable",
+  "onboard.cuda.title",
+  "onboard.cuda.hint",
+  "onboard.cuda.noNvidia",
+  "onboard.cuda.ready",
+  "onboard.cuda.install",
+  "onboard.cuda.skipCpu",
+  "onboard.cuda.installing",
+  "onboard.cuda.cpuSelected",
+  "settings.asr.compute.auto",
+  "settings.asr.compute.float16",
+  "settings.asr.compute.float32",
+  "settings.asr.compute.hint",
+  "settings.asr.compute.int8",
+  "settings.asr.compute.int8_float16",
+  "settings.asr.compute.title",
+  "settings.asr.cuda.started",
+  "settings.asr.device.cuda",
+  "settings.asr.hardware.cudaMissing",
+  "settings.asr.hardware.cudaReady",
+  "settings.asr.hardware.effective",
+  "settings.asr.hardware.effective.same",
+  "settings.asr.hardware.noNvidia",
+  "settings.asr.hardware.refresh",
+  "settings.asr.hardware.title",
+  "settings.asr.engine.note.partial",
+  "asr.engine.faster-whisper",
+  "asr.hotwords.note.parakeet",
+  "asr.hotwords.note.faster-whisper",
+  "onboard.asr.reason.faster-whisper",
+  "onboard.asr.cpuSlow",
+  "err.CUDA_INSTALL_UNSUPPORTED",
+  "asr.model.tiny.label",
+  "asr.model.tiny.note",
+  "asr.model.small.label",
+  "asr.model.medium.label",
+  "asr.model.large-v3.label",
+  "asr.model.large-v3.note",
+];
+
+check("G01 过期字典键两侧都已删除", () => {
+  const left = [];
+  for (const key of GONE_KEYS) {
+    if (key in zhCN) left.push("zh " + key);
+    if (key in enUS) left.push("en " + key);
+  }
+  eq(left, []);
+});
+
+check("G02 parseRuntimeHardware：backend_mode 只认三态", () => {
+  const empty = caps.parseRuntimeHardware(undefined);
+  eq(empty.backendMode, "none");
+  eq(empty.hasNvidia, false);
+  eq(empty.runtimeReady, false);
+  eq(empty.runtimeActiveVariant, "none");
+  eq(empty.runtimeVariant, "none");
+  eq(empty.runtimeInstalled, {});
+  eq(empty.cpuThreads, 0);
+
+  const vulkan = caps.parseRuntimeHardware({
+    backend_mode: "VULKAN",
+    has_nvidia: true,
+    cuda_ready: true,
+    gpu_name: "RTX 4060",
+    cpu_threads: 12.9,
+    runtime_version: "0.4.1",
+    runtime_ready: true,
+    runtime_active_variant: "vulkan",
+    runtime_installed: { vulkan: true, cpu: false, junk: "x" },
+    vulkan_unhealthy: true,
+    vulkan_unhealthy_reason: "device lost",
+    needs_warmup_hint: true,
+    gpu_devices: ["RTX 4060", "  ", 3],
+  });
+  eq(vulkan.backendMode, "vulkan");
+  eq(vulkan.hasNvidia, true);
+  eq(vulkan.gpuName, "RTX 4060");
+  eq(vulkan.cpuThreads, 12, "小数截断");
+  eq(vulkan.runtimeVersion, "0.4.1");
+  eq(vulkan.runtimeReady, true);
+  eq(vulkan.runtimeInstalled, { vulkan: true, cpu: false }, "非布尔值丢弃");
+  eq(vulkan.vulkanUnhealthy, true);
+  eq(vulkan.vulkanUnhealthyReason, "device lost");
+  eq(vulkan.needsWarmupHint, true);
+  eq(vulkan.gpuDevices, ["RTX 4060"]);
+
+  eq(caps.parseRuntimeHardware({ backend_mode: "cpu" }).backendMode, "cpu");
+  eq(caps.parseRuntimeHardware({ backend_mode: "cuda" }).backendMode, "none", "拼错的值不许当成显卡加速");
+  eq(caps.parseRuntimeHardware({ backend_mode: "" }).backendMode, "none");
+  eq(caps.parseRuntimeHardware([]).backendMode, "none");
+});
+
+/**
+ * 真后端 `service.py:transcribe_hardware` 下发的 `gpu_devices` / `vulkan_gpus` 是
+ * `crispasr.exe --diagnostics` 的**原样对象数组**。旧实现用 `readStringList` 直接跳过非字符串
+ * 元素，真机上会把整个显卡列表洗成 `[]` —— 这条判据就是钉死那个回归。
+ */
+check("G02b gpu_devices / vulkan_gpus 对象数组：desc 优先、空白回退 name、独显优先于核显", () => {
+  const devices = [
+    { device_index: 1, kind: "igpu", name: "Vulkan1", desc: "Intel(R) UHD Graphics" },
+    { device_index: 0, kind: "gpu", name: "Vulkan0", desc: "NVIDIA GeForce RTX 4060 Laptop GPU" },
+    /** desc 是空白串：必须 strip 后回退到 name，不能把这台设备整个丢掉。 */
+    { device_index: 2, kind: "igpu", name: "Vulkan2", desc: "   " },
+    /** desc 与 name 都空白 → 这台设备没有可读名，整条丢弃。 */
+    { device_index: 3, kind: "gpu", name: "  " },
+    /** 与独显同名：去重后必须只剩一条，且保留先出现的独显那一条。 */
+    { device_index: 4, kind: "igpu", name: "Vulkan4", desc: "NVIDIA GeForce RTX 4060 Laptop GPU" },
+    null,
+    "legacy-string",
+  ];
+  const hw = caps.parseRuntimeHardware({
+    backend_mode: "vulkan",
+    gpu_devices: devices,
+    vulkan_gpus: devices,
+  });
+  eq(hw.gpuDevices, [
+    "NVIDIA GeForce RTX 4060 Laptop GPU",
+    "Intel(R) UHD Graphics",
+    "Vulkan2",
+    "legacy-string",
+  ]);
+  eq(hw.vulkanGpus, hw.gpuDevices, "后端两个键同源，前端也必须同源");
+  eq(hw.gpuDevices[0], "NVIDIA GeForce RTX 4060 Laptop GPU", "设置页取 [0] 当卡名，必须是独显");
+  ok(!hw.gpuDevices.includes("Vulkan0"), "name 只是 Vulkan 枚举序号，有人可读 desc 时绝不许印它");
+  eq(caps.parseRuntimeHardware({ gpu_devices: "nope" }).gpuDevices, []);
+  eq(caps.parseRuntimeHardware({}).vulkanGpus, []);
+});
+
+check("G03 parseLegacyScan：以实读条目为准，不渲染空横幅", () => {
+  eq(caps.parseLegacyScan(undefined), { hasLegacy: false, totalBytes: 0, totalLabel: "", items: [] });
+  const lying = caps.parseLegacyScan({ has_legacy: true, total_bytes: 999, items: [] });
+  eq(lying.hasLegacy, false, "后端说有、实读到 0 条 → 不渲染");
+  eq(lying.totalBytes, 999, "体积仍然如实带回来");
+
+  const real = caps.parseLegacyScan({
+    has_legacy: true,
+    total_bytes: 1024,
+    total_label: "1.0 KB",
+    items: [
+      { name: " faster-whisper ", path: "C:/a", bytes: 1000 },
+      { name: "", bytes: 5 },
+      null,
+      { name: "parakeet", path: "C:/b", bytes: -3, label: "24 B" },
+    ],
+  });
+  eq(real.hasLegacy, true);
+  eq(real.totalLabel, "1.0 KB");
+  eq(real.items.length, 2);
+  eq(real.items[0], { name: "faster-whisper", path: "C:/a", bytes: 1000, label: "" });
+  eq(real.items[1].bytes, 0, "负数夹到 0");
+  eq(caps.parseLegacyItems("x"), []);
+});
+
+const onboardText = readFileSync(join(SRC, "pages", "OnboardPage.tsx"), "utf8");
+const settingsText = readFileSync(join(SRC, "pages", "settings", "AsrSettingsSection.tsx"), "utf8");
+const managerText = readFileSync(join(SRC, "components", "AsrModelManager.tsx"), "utf8");
+const contractText = readFileSync(join(DESKTOP, "shared", "ipc-contract.ts"), "utf8");
+const jobLabelsText = readFileSync(join(SRC, "panels", "jobs", "job-labels.ts"), "utf8");
+const jobsLogicText = readFileSync(join(SRC, "panels", "jobs-logic.ts"), "utf8");
+const statusBarText = readFileSync(join(SRC, "components", "StatusBar.tsx"), "utf8");
+
+check("G04 向导缩成四步，CUDA 那一步连根拔掉", () => {
+  const steps = onboardText.match(/\{ key: "[a-z]+", titleKey: "[^"]+"/g) ?? [];
+  eq(steps.length, 4, "STEPS 必须是 4 项: " + JSON.stringify(steps));
+  ok(!onboardText.includes('key: "cuda"'), "STEPS 里不许再有 cuda");
+  ok(!onboardText.includes("transcribe.cuda.install"), "不许再调旧 RPC");
+  ok(!onboardText.includes("installCuda") && !onboardText.includes("skipCuda"), "旧动作函数必须删干净");
+  ok(!onboardText.includes("renderStep3") || !onboardText.includes("renderStep5"), "不允许留五步的残余函数");
+  ok(!/setIndex\(4\)/.test(onboardText), "硬编码 setIndex(4) 会越界");
+  ok(onboardText.includes("setIndex(STEPS.length - 1)"), "跳转必须按 STEPS 长度算");
+  ok(onboardText.includes("parseRuntimeHardware"), "加速现状必须读 backend_mode");
+  ok(onboardText.includes('data-testid="onboard-asr-accel"'), "加速现状那一行必须可测");
+});
+
+check("G05 设置页硬件卡改叫推理底座，精度行彻底删除", () => {
+  ok(!settingsText.includes("settings.asr.compute"), "精度下拉不许再渲染");
+  ok(!settingsText.includes("compute_type"), "不许再写 compute_type");
+  ok(!settingsText.includes("settings.asr.hardware"), "旧硬件卡词条不许再用");
+  ok(!settingsText.includes("transcribe.cuda.install"), "旧 RPC 不许再调");
+  ok(settingsText.includes("settings.asr.runtime."), "必须用新的 runtime 词条");
+  ok(settingsText.includes("transcribe.runtime.install"), "必须能装底座");
+  ok(settingsText.includes("transcribe.runtime.import"), "必须能导入本地底座");
+  ok(
+    settingsText.includes("transcribe.runtime.status") || settingsText.includes("transcribe.hardware"),
+    "必须读底座状态（transcribe.hardware 已带 runtime_* 全量字段）",
+  );
+  ok(settingsText.includes('data-testid="settings-asr-hardware"'), "硬件卡 testid 必须保留");
+  ok(settingsText.includes("asr.hotwords.unsupported"), "引擎不吃热词时必须说明");
+});
+
+check("G06 模型管理区：导入本地模型 + 旧残留两步确认", () => {
+  for (const rpc of ["transcribe.model.import", "transcribe.legacy.scan", "transcribe.legacy.clean"]) {
+    ok(managerText.includes(rpc), "缺 RPC " + rpc);
+  }
+  for (const id of [
+    "asr-manager-import",
+    "asr-legacy-banner",
+    "asr-legacy-items",
+    "asr-legacy-clean",
+    "asr-legacy-confirm",
+    "asr-legacy-cancel",
+    "asr-legacy-freed",
+  ]) {
+    ok(managerText.includes('"' + id + '"'), "缺 testid " + id);
+  }
+  ok(managerText.includes("confirmed: true"), "删除必须带确认位");
+  ok(managerText.includes("asr-stage-"), "下载中必须显示真实阶段");
+});
+
+check("G07 ipc-contract 登记了 6 个新 RPC", () => {
+  for (const rpc of [
+    "transcribe.runtime.status",
+    "transcribe.runtime.install",
+    "transcribe.runtime.import",
+    "transcribe.model.import",
+    "transcribe.legacy.scan",
+    "transcribe.legacy.clean",
+  ]) {
+    ok(contractText.includes('"' + rpc + '"'), "缺 " + rpc);
+  }
+  ok(contractText.includes("asr_runtime"), "AppInfo.deps 必须带 asr_runtime");
+});
+
+check("G08 runtime.install 进得了任务面板", () => {
+  ok(jobLabelsText.includes('"runtime.install"'), "缺 job kind 词条");
+  ok(jobsLogicText.includes('kind === "runtime.install"'), "缺分桶规则");
+  ok(zhCN["jobs.kind.runtime.install"] && enUS["jobs.kind.runtime.install"], "两侧词典都要有");
+});
+
+check("G09 状态栏只改文案，testid 与键名保留", () => {
+  ok(statusBarText.includes('data-testid="status-cuda"'), "testid 不许动");
+  for (const key of ["statusbar.hardware.cuda.ready", "statusbar.hardware.cuda.missing", "statusbar.hardware.cuda.unknown"]) {
+    ok(!/CUDA/.test(String(zhCN[key])), key + " zh 还印着 CUDA");
+    ok(!/CUDA/.test(String(enUS[key])), key + " en 还印着 CUDA");
+  }
 });
 
 /* ------------------------------------------------------------------ 收尾 */

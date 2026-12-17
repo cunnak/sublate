@@ -220,7 +220,11 @@ function resolveSidecarCommand(): { command: string; args: string[]; env: NodeJS
   }
   return {
     command: pythonExe,
-    args: ["-m", "video_workbench.desktop", ...pipeArgs],
+    // 开发态必须用 sidecar 专用入口：`video_workbench.desktop` 顶层 `import webview`，
+    // 在没装 pywebview 的本机 Python 上会直接 ModuleNotFoundError 起不来。
+    // `sidecar_entry` 零 webview、支持同样的 `--sidecar-pipe` / `--config`，
+    // 也正是打包态 `video_workbench_sidecar.spec` 的入口。
+    args: ["-m", "video_workbench.sidecar_entry", ...pipeArgs],
     env: withFfmpegDir({ ...process.env, PYTHONIOENCODING: "utf-8" }),
     mode: "python",
   };

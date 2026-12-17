@@ -2,37 +2,47 @@
  * AsrSettingsSection.tsx —— 设置页 · 语音识别（组 3）。
  * ---------------------------------------------------------------------------
  * 真实消费的 RPC：
- *   - transcribe.hardware  → 显卡 / CUDA 就绪 / 实际生效设备（活体探测，不是读配置猜）
- *   - transcribe.cuda.install → 有 N 卡但 CUDA 没就绪时的安装任务
- *   - transcribe.languages → 默认语言下拉的真实候选
- *   - transcribe.models    → 只读 capabilities（设备 / 精度 / 热词控件按它启停）
- *   - app.settings.put → transcribe.{engine,device,compute_type,language,vad,word_timestamps,hotwords}
+ *   - transcribe.hardware        → 底座 / 显卡加速现状（活体读盘，不是读配置猜）
+ *   - transcribe.runtime.install → 安装 / 重装推理底座（起 runtime.install 任务）
+ *   - transcribe.runtime.import  → 离线导入本地底座 .zip
+ *   - transcribe.languages       → 默认语言下拉的真实候选
+ *   - transcribe.models          → 只读 capabilities（设备 / 热词控件按它启停）
+ *   - app.settings.put           → transcribe.{engine,device,language,vad,word_timestamps,hotwords}
  *
  * **模型清单与下载源不在这里**：那两块归 <AsrModelManager>（它自己读 transcribe.models、
  * 自己写 transcribe.model / transcribe.model_mirror）。同一字段只允许一个写者。
  *
  * **引擎选择只写 transcribe.engine**：模型归 AsrModelManager，这里绝不顺手改它。
  *
- * 能力驱动（决策 D5 第 4 条）：设备 / 精度下拉能不能点，由当前生效引擎/模型的
- * `capabilities` 决定 —— 纯 CPU ONNX 引擎（Parakeet / Qwen3）给一个能点但完全无效的
- * 下拉就是空壳控件。
+ * **计算精度那一行已经删掉了**：CrispASR 的量化在 GGUF 文件里，没有「推理时算成什么
+ * 精度」这一档。留一个后端一律忽略的下拉就是空壳控件。设备收口成两项：能不能试加速
+ * 由底座决定，引擎只需要知道「可以试加速」还是「只准用 CPU」。
+ *
+ * 能力驱动（决策 D5 第 4 条）：热词输入框能不能用，由当前生效引擎的 `capabilities`
+ * 决定 —— Parakeet 明确 `supports_hotwords=false`，摆一个能打字但后端一律丢弃的
+ * 文本框比不给更糟。
  */
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { Cpu, RefreshCw } from "lucide-react";
+import { Cpu, FolderOpen, RefreshCw } from "lucide-react";
 
 import { AsrModelManager } from "../../components/AsrModelManager";
 import { t, useLocale, type I18nKey } from "../../i18n";
 import { resolveUnknownError } from "../../i18n/error-message";
+import { localizeAsrLanguage, localizeJobStage, type JsonPrimitive } from "../../i18n/semantics";
 import { callRawRpc } from "../../system/rpc";
+import { resolvePickedPaths } from "../../system/pick-result";
 import { Select } from "../../components/ui/Select";
 import {
+  ASR_DEVICE_IDS,
   ASR_ENGINE_IDS,
+  coerceDevice,
   coerceEngine,
   evaluateHotwords,
   HOTWORDS_MAX_CHARS,
   HOTWORDS_MAX_ITEMS,
   hotwordsToText,
   parseAsrModelRows,
+  parseRuntimeHardware,
   resolveEngineControlState,
   resolveSettingsModelForEngine,
   splitHotwords,
@@ -46,6 +56,8 @@ import {
   useAsyncData,
   type Obj,
 } from "../business-shared";
+
+const TERMINAL = ["succeeded", "failed", "canceled"];
 
 /**
  * 动态键入口：键名在运行时拼出来（下拉选项、字段表、标签元数据），
@@ -80,13 +92,14 @@ function Toggle({ testId, checked, onChange, label }: { testId: string; checked:
   );
 }
 
-const DEVICE_OPTIONS = ["auto", "cuda", "cpu"];
-const COMPUTE_OPTIONS = ["auto", "float16", "int8_float16", "int8", "float32"];
-
-/** 引擎侧的说明只有这四个键有词条；认不出的引擎走 `.unknown`。 */
+/** 引擎侧的说明只有这三个键有词条；认不出的引擎走 `.unknown`。 */
 function hotwordsNoteKey(engine: string): string {
-  const known = ["qwen3-asr", "parakeet", "faster-whisper", "auto"];
+  const known = ["qwen3-asr", "whisper", "auto"];
   return known.includes(engine) ? `asr.hotwords.note.${engine}` : "asr.hotwords.note.unknown";
+}
+
+function readStageParams(raw: unknown): Record<string, JsonPrimitive> | null {
+  return raw && typeof raw === "object" ? (raw as Record<string, JsonPrimitive>) : null;
 }
 
 export function AsrSettingsSection(): ReactNode {
@@ -101,6 +114,10 @@ export function AsrSettingsSection(): ReactNode {
   const [hotwordsText, setHotwordsText] = useState<string>("");
   /** 每次改完 transcribe 配置 +1：让下方 <AsrModelManager> 重读，避免两块高亮不同步。 */
   const [settingsVersion, setSettingsVersion] = useState<number>(0);
+  /** 底座安装任务：job.get 的真实进度与阶段，不是前端假进度条。 */
+  const [runtimeJob, setRuntimeJob] = useState<string>("");
+  const [runtimeProgress, setRuntimeProgress] = useState<number>(0);
+  const [runtimeStage, setRuntimeStage] = useState<string>("");
 
   const transcribe = asRecord((settingsState.data ?? {}).transcribe);
 
@@ -124,32 +141,99 @@ export function AsrSettingsSection(): ReactNode {
       .catch(fail);
   };
 
-  const installCuda = (): void => {
-    setBusy("cuda");
+  /** 底座安装任务轮询：和任务中心同一个 job.get 入口，取消走 job.cancel。 */
+  useEffect(() => {
+    if (!runtimeJob) return;
+    const timer = window.setInterval(() => {
+      void callRawRpc("job.get", { id: runtimeJob })
+        .then((raw) => {
+          const job = asRecord(raw);
+          const status = pickString(job, ["status"]);
+          setRuntimeProgress(pickNumber(job, ["progress"]) ?? 0);
+          setRuntimeStage(
+            localizeJobStage(pickString(job, ["stage"]), pickString(job, ["stage_code"]), readStageParams(job.stage_params)),
+          );
+          if (!TERMINAL.includes(status)) return;
+          setRuntimeJob("");
+          setRuntimeProgress(0);
+          setRuntimeStage("");
+          if (status === "failed") {
+            setError(pickString(job, ["error_message"]) || t("err.UNKNOWN", { message: status }));
+          } else if (status === "succeeded") {
+            setMessage(t("settings.asr.runtime.done"));
+          }
+          hardwareState.reload();
+        })
+        .catch((caught: unknown) => {
+          setRuntimeJob("");
+          setRuntimeProgress(0);
+          setRuntimeStage("");
+          setError(resolveUnknownError(caught));
+        });
+    }, 1200);
+    return () => {
+      window.clearInterval(timer);
+    };
+    // hardwareState.reload 是稳定 useCallback；放进依赖会让轮询每帧重建。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [runtimeJob]);
+
+  const startRuntimeInstall = (variant: string, force: boolean): void => {
+    setBusy("runtime");
     setError("");
     setMessage("");
-    void callRawRpc("transcribe.cuda.install")
-      .then(() => {
-        notify(t("settings.asr.cuda.started"));
-        hardwareState.reload();
+    void callRawRpc("transcribe.runtime.install", { variant, force })
+      .then((raw) => {
+        const result = asRecord(raw);
+        const id = pickString(asRecord(result.job), ["id"]);
+        if (!id) {
+          hardwareState.reload();
+          notify(t("settings.asr.runtime.ready"));
+          return;
+        }
+        setRuntimeProgress(0);
+        setRuntimeStage("");
+        setRuntimeJob(id);
       })
       .catch(fail)
       .finally(() => setBusy(""));
   };
 
-  const hardware = hardwareState.data ?? {};
-  const hasNvidia = hardware.has_nvidia === true;
-  const cudaReady = hardware.cuda_ready === true;
-  const gpuName = pickString(hardware, ["gpu_name"]);
-  const effective = pickString(hardware, ["effective"]);
-  const configuredDevice = pickString(hardware, ["configured"]);
-  const cpuThreads = pickNumber(hardware, ["cpu_threads"]);
-  const reason = pickString(hardware, ["reason"]);
-  const cudaDlls = Array.isArray(hardware.cuda_dlls) ? hardware.cuda_dlls : [];
-  /**
-   * 后端 `reason` 只在它比上面那三句 i18n 状态更具体时才值得印出来。
-   */
-  const showHardwareReason = reason !== "" && !cudaReady && (!hasNvidia || cudaDlls.length > 0);
+  const cancelRuntimeInstall = (): void => {
+    const id = runtimeJob;
+    if (!id) return;
+    setRuntimeJob("");
+    setRuntimeProgress(0);
+    setRuntimeStage("");
+    void callRawRpc("job.cancel", { id }).catch(fail);
+  };
+
+  /** 离线导入：选文件复用 fs.pick({ kind: "file" }) + resolvePickedPaths。 */
+  const importRuntime = (): void => {
+    setError("");
+    setMessage("");
+    void callRawRpc("fs.pick", { kind: "file" })
+      .then(async (raw) => {
+        const [path] = resolvePickedPaths(raw);
+        if (!path) {
+          notify(t("settings.asr.runtime.pickCanceled"));
+          return;
+        }
+        setBusy("import");
+        const result = asRecord(await callRawRpc("transcribe.runtime.import", { path, variant: "auto" }));
+        hardwareState.reload();
+        notify(t("settings.asr.runtime.imported", { variant: pickString(result, ["variant"]) || "—" }));
+      })
+      .catch(fail)
+      .finally(() => setBusy(""));
+  };
+
+  const hardware = useMemo(() => parseRuntimeHardware(hardwareState.data), [hardwareState.data]);
+  const vulkanUsable = hardware.runtimeInstalled.vulkan === true && !hardware.vulkanUnhealthy;
+  const cpuUsable =
+    hardware.runtimeInstalled.cpu === true || hardware.runtimeInstalled["cpu-legacy"] === true;
+  const runtimePercent = Math.max(0, Math.min(100, Math.round(runtimeProgress * 100)));
+  const runtimeGpu = hardware.vulkanGpus[0] || hardware.gpuName || "—";
 
   const languageCurrent = pickString(languagesState.data ?? {}, ["current"]) || pickString(transcribe, ["language"]) || "auto";
   /**
@@ -165,7 +249,8 @@ export function AsrSettingsSection(): ReactNode {
       const code = typeof record.code === "string" ? record.code : "";
       const label = typeof record.label === "string" ? record.label : "";
       const value = code || "auto";
-      rows.push({ value, label: label || value });
+      /* 后端只给中文 label：英文界面必须换成自己字典里的名字，否则下拉里会漏中文。 */
+      rows.push({ value, label: code ? localizeAsrLanguage(code, label) || value : label || value });
     }
     return rows;
   };
@@ -182,8 +267,7 @@ export function AsrSettingsSection(): ReactNode {
     return rows;
   })();
 
-  const deviceValue = pickString(transcribe, ["device"]) || "auto";
-  const computeValue = pickString(transcribe, ["compute_type"]) || "auto";
+  const deviceValue = coerceDevice(pickString(transcribe, ["device"]), "auto");
   const engineValue = coerceEngine(pickString(transcribe, ["engine"]), "auto");
   const modelValue = pickString(transcribe, ["model"]);
 
@@ -218,14 +302,20 @@ export function AsrSettingsSection(): ReactNode {
       .catch(fail);
   };
 
+  const [hotwordsSaved, setHotwordsSaved] = useState<string>("");
   /**
    * 热词文本域只在设置真源换了对象时才重灌 —— 每次渲染都灌会把用户正在打的字冲掉。
+   * 同一份文本也存进 hotwordsSaved，用来判断「保存热词」该不该亮。
    */
   useEffect(() => {
     const saved = (settingsState.data ?? {}) as Obj;
     const section = asRecord(saved.transcribe);
-    setHotwordsText(hotwordsToText(splitHotwords(section.hotwords)));
+    const text = hotwordsToText(splitHotwords(section.hotwords));
+    setHotwordsText(text);
+    setHotwordsSaved(text);
   }, [settingsState.data]);
+  /** 没改动就点不动的保存按钮：按不动本身就是「已经存好了」的信号。 */
+  const hotwordsDirty = hotwordsText !== hotwordsSaved;
 
   /**
    * `auto` 档不做引擎侧硬拦：聚合出来的是「池里最严的那一份」（含根本没下载的 Qwen3
@@ -236,6 +326,8 @@ export function AsrSettingsSection(): ReactNode {
     () => evaluateHotwords(hotwordsText, control.capabilities, { isAuto: control.engine === "auto" }),
     [hotwordsText, control.capabilities, control.engine],
   );
+  /** 当前引擎不吃热词（Parakeet）：输入与保存都禁用，并说明原因。 */
+  const hotwordsDisabled = control.hotwordsEnabled === false;
   /** 计数条与配置层拦截：数字是配置层的 50 / 500。 */
   const hotwordsGlobalVars = {
     items: hotwords.items,
@@ -262,6 +354,7 @@ export function AsrSettingsSection(): ReactNode {
    * 只看请求发出去不算数；回读不一致时按失败报，不给「已保存」的假象。
    */
   const saveHotwords = (): void => {
+    if (hotwordsDisabled) return;
     const words = splitHotwords(hotwordsText);
     setBusy("hotwords");
     setError("");
@@ -276,6 +369,7 @@ export function AsrSettingsSection(): ReactNode {
           return;
         }
         setHotwordsText(hotwordsToText(saved));
+        setHotwordsSaved(hotwordsToText(saved));
         settingsState.reload();
         notify(t("settings.asr.hotwords.saved", { items: saved.length }));
       } catch (caught) {
@@ -292,16 +386,25 @@ export function AsrSettingsSection(): ReactNode {
     [locale],
   );
   const deviceOptions = useMemo(
-    () => DEVICE_OPTIONS.map((value) => ({ value, label: tKey("settings.asr.device." + value) })),
-    [locale],
-  );
-  const computeOptions = useMemo(
-    () => COMPUTE_OPTIONS.map((value) => ({ value, label: tKey("settings.asr.compute." + value) })),
+    () => ASR_DEVICE_IDS.map((value) => ({ value, label: tKey("settings.asr.device." + value) })),
     [locale],
   );
 
   const engineNote = control.noteKey ? tKey(control.noteKey) : "";
-  const hotwordsNote = tKey(hotwordsNoteKey(control.engine));
+  const hotwordsNote = hotwordsDisabled ? "" : tKey(hotwordsNoteKey(control.engine));
+
+  const modeText =
+    hardware.backendMode === "vulkan"
+      ? t("settings.asr.runtime.mode.vulkan", { gpu: runtimeGpu })
+      : hardware.backendMode === "cpu"
+        ? t("settings.asr.runtime.mode.cpu")
+        : t("settings.asr.runtime.mode.none");
+  const statusKey =
+    hardware.backendMode === "vulkan"
+      ? "settings.asr.runtime.status.vulkan"
+      : hardware.backendMode === "cpu"
+        ? "settings.asr.runtime.status.cpu"
+        : "settings.asr.runtime.status.none";
 
   return (
     <div className="settings__stack" data-testid="settings-asr">
@@ -312,121 +415,181 @@ export function AsrSettingsSection(): ReactNode {
         <div className="styles__card styles__card--stack" data-testid="settings-asr-hardware">
           <span className="styles__card-text">
             <span className="styles__card-title">
-              {t("settings.asr.hardware.title")}
+              {t("settings.asr.runtime.title")}
               {/* 状态不是按钮：放回标题旁做成 12px 圆点 + 文字。 */}
-              <span className="settings-asr__status" data-tone={cudaReady ? "ok" : hasNvidia ? "warn" : "muted"}>
+              <span
+                className="settings-asr__status"
+                data-tone={hardware.backendMode === "vulkan" ? "ok" : hardware.backendMode === "none" ? "warn" : undefined}
+                data-testid="settings-asr-runtime-status"
+              >
                 <span className="settings-asr__status-dot" aria-hidden="true" />
-                {cudaReady ? t("onboard.status.ok") : hasNvidia ? t("onboard.status.todo") : t("onboard.cuda.noNvidia")}
+                {tKey(statusKey)}
               </span>
             </span>
-            <span className="styles__card-hint">
-              {hasNvidia
-                ? cudaReady
-                  ? t("settings.asr.hardware.cudaReady", { gpu: gpuName || "—" })
-                  : t("settings.asr.hardware.cudaMissing", { gpu: gpuName || "—" })
-                : t("settings.asr.hardware.noNvidia")}
-            </span>
-            <span className="styles__card-hint">
-              {t(
-                effective && configuredDevice && effective === configuredDevice
-                  ? "settings.asr.hardware.effective.same"
-                  : "settings.asr.hardware.effective",
-                {
-                  effective: effective || "—",
-                  configured: configuredDevice || "auto",
-                  threads: cpuThreads ?? 0,
-                },
-              )}
-            </span>
-            {showHardwareReason ? <span className="styles__card-hint wb-mono">{reason}</span> : null}
+            <span className="styles__card-hint" data-testid="settings-asr-runtime-mode">{modeText}</span>
+            {hardware.runtimeVersion ? (
+              <span className="styles__card-hint">
+                {t("settings.asr.runtime.version", { version: hardware.runtimeVersion })}
+              </span>
+            ) : null}
+            {hardware.vulkanUnhealthy ? (
+              <span className="styles__card-hint settings-asr__hotwords-warn" data-testid="settings-asr-runtime-unhealthy">
+                {t("settings.asr.runtime.unhealthy", {
+                  reason: hardware.vulkanUnhealthyReason || t("statusbar.hardware.unknown"),
+                })}
+              </span>
+            ) : null}
+            {hardware.needsWarmupHint ? (
+              <span className="styles__card-hint" data-testid="settings-asr-runtime-warmup">
+                {t("settings.asr.runtime.warmup")}
+              </span>
+            ) : null}
+            {runtimeJob ? (
+              <>
+                <span className="wb-mono" data-testid="settings-asr-runtime-progress">
+                  {t("settings.asr.runtime.installing", { percent: runtimePercent })}
+                </span>
+                {runtimeStage ? (
+                  <span className="styles__card-hint" data-testid="settings-asr-runtime-stage">{runtimeStage}</span>
+                ) : null}
+                <div className="m2-progress" data-state="running">
+                  <span className="m2-progress__fill" style={{ width: runtimePercent + "%" }} />
+                </div>
+              </>
+            ) : null}
           </span>
-          <span className="styles__card-control">
-            <button
-              type="button"
-              className="wb-button wb-button--secondary"
-              onClick={() => hardwareState.reload()}
-              data-testid="settings-asr-hardware-refresh"
-            >
-              <RefreshCw size={14} /> {t("settings.asr.hardware.refresh")}
-            </button>
-            {hasNvidia && !cudaReady ? (
+          {runtimeJob ? (
+            /* 进行中只留「取消」：不摆一排点不动的死灰按钮。 */
+            <span className="styles__card-control">
               <button
                 type="button"
                 className="wb-button wb-button--secondary"
-                onClick={installCuda}
-                disabled={busy === "cuda"}
-                data-testid="settings-asr-cuda-install"
+                onClick={cancelRuntimeInstall}
+                data-testid="settings-asr-runtime-cancel"
               >
-                <Cpu size={14} /> {busy === "cuda" ? t("onboard.cuda.installing") : t("onboard.cuda.install")}
+                {t("settings.asr.runtime.cancel")}
               </button>
-            ) : null}
-          </span>
+            </span>
+          ) : (
+            <span className="styles__card-control settings-asr__runtime-actions">
+              {hardware.runtimeReady ? (
+                <button
+                  type="button"
+                  className="wb-button wb-button--secondary"
+                  onClick={() => startRuntimeInstall("auto", true)}
+                  disabled={busy !== ""}
+                  data-testid="settings-asr-runtime-reinstall"
+                >
+                  <Cpu size={14} /> {t("settings.asr.runtime.reinstall")}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="wb-button wb-button--secondary"
+                  onClick={() => startRuntimeInstall("auto", false)}
+                  disabled={busy !== ""}
+                  data-testid="settings-asr-runtime-install"
+                >
+                  <Cpu size={14} /> {t("settings.asr.runtime.install")}
+                </button>
+              )}
+              {hardware.runtimeReady && !vulkanUsable ? (
+                <button
+                  type="button"
+                  className="wb-button wb-button--secondary"
+                  onClick={() => startRuntimeInstall("vulkan", false)}
+                  disabled={busy !== ""}
+                  data-testid="settings-asr-runtime-vulkan"
+                >
+                  {t("settings.asr.runtime.installVulkan")}
+                </button>
+              ) : null}
+              {hardware.runtimeReady && !cpuUsable ? (
+                <button
+                  type="button"
+                  className="wb-button wb-button--secondary"
+                  onClick={() => startRuntimeInstall("cpu", false)}
+                  disabled={busy !== ""}
+                  data-testid="settings-asr-runtime-cpu"
+                >
+                  {t("settings.asr.runtime.installCpu")}
+                </button>
+              ) : null}
+              <button
+                type="button"
+                className="wb-button wb-button--secondary"
+                onClick={importRuntime}
+                disabled={busy !== ""}
+                data-testid="settings-asr-runtime-import"
+              >
+                <FolderOpen size={14} />
+                {busy === "import" ? t("settings.asr.runtime.importing") : t("settings.asr.runtime.import")}
+              </button>
+              <button
+                type="button"
+                /* 「重新检测」是工具不是动作：无边幽灵按钮，与同卡的「重装运行时」同层，
+                   把这一排读成「2 描边动作（安装 / 导入）+ 2 幽灵工具（重装 / 重新检测）」。 */
+                className="wb-button wb-button--ghost"
+                onClick={() => hardwareState.reload()}
+                data-testid="settings-asr-hardware-refresh"
+              >
+                <RefreshCw size={14} /> {t("settings.asr.runtime.refresh")}
+              </button>
+            </span>
+          )}
         </div>
 
         <div className="settings-asr__rows">
-        <Row title={t("settings.asr.engine.title")} hint={t("settings.asr.engine.hint")}>
-          <Select
-            value={engineValue}
-            onValueChange={changeEngine}
-            options={engineOptions}
-            ariaLabel={t("settings.asr.engine.title")}
-            triggerTestId="settings-asr-engine"
-          />
-        </Row>
-        {/* 禁用原因统一只在下面的 settings-asr__note 出现一次；这里不再重复贴整句。 */}
-        <Row title={t("settings.asr.device.title")}>
-          <Select
-            value={deviceValue}
-            onValueChange={(value) => patch({ device: value })}
-            options={deviceOptions}
-            ariaLabel={t("settings.asr.device.title")}
-            triggerTestId="settings-asr-device"
-            disabled={!control.deviceEnabled}
-          />
-        </Row>
-        <Row
-          title={t("settings.asr.compute.title")}
-          hint={control.computeEnabled ? t("settings.asr.compute.hint") : undefined}
-        >
-          <Select
-            value={computeValue}
-            onValueChange={(value) => patch({ compute_type: value })}
-            options={computeOptions}
-            ariaLabel={t("settings.asr.compute.title")}
-            triggerTestId="settings-asr-compute"
-            disabled={!control.computeEnabled}
-          />
-        </Row>
-        {engineNote ? (
-          <div className="settings-asr__note" data-testid="settings-asr-engine-note">
-            {engineNote}
-          </div>
-        ) : null}
-        <Row title={t("settings.asr.language.title")} hint={t("settings.asr.language.hint")}>
-          <Select
-            value={languageCurrent || "auto"}
-            onValueChange={(value) => patch({ language: value })}
-            options={languageOptions}
-            ariaLabel={t("settings.asr.language.title")}
-            triggerTestId="settings-asr-language"
-          />
-        </Row>
-        <Row title={t("settings.asr.vad.title")} hint={t("settings.asr.vad.hint")}>
-          <Toggle
-            testId="settings-asr-vad"
-            checked={transcribe.vad !== false}
-            onChange={(next) => patch({ vad: next })}
-            label={t("settings.asr.vad.title")}
-          />
-        </Row>
-        <Row title={t("settings.asr.words.title")} hint={t("settings.asr.words.hint")}>
-          <Toggle
-            testId="settings-asr-words"
-            checked={transcribe.word_timestamps !== false}
-            onChange={(next) => patch({ word_timestamps: next })}
-            label={t("settings.asr.words.title")}
-          />
-        </Row>
+          <Row title={t("settings.asr.engine.title")} hint={t("settings.asr.engine.hint")}>
+            <Select
+              value={engineValue}
+              onValueChange={changeEngine}
+              options={engineOptions}
+              ariaLabel={t("settings.asr.engine.title")}
+              triggerTestId="settings-asr-engine"
+            />
+          </Row>
+          {/* 禁用原因统一只在下面的 settings-asr__note 出现一次；这里不再重复贴整句。 */}
+          <Row title={t("settings.asr.device.title")} hint={t("settings.asr.device.hint")}>
+            <Select
+              value={deviceValue}
+              onValueChange={(value) => patch({ device: coerceDevice(value, "auto") })}
+              options={deviceOptions}
+              ariaLabel={t("settings.asr.device.title")}
+              triggerTestId="settings-asr-device"
+              disabled={!control.deviceEnabled}
+            />
+          </Row>
+          {engineNote ? (
+            <div className="settings-asr__note" data-testid="settings-asr-engine-note">
+              {engineNote}
+            </div>
+          ) : null}
+          <Row title={t("settings.asr.language.title")} hint={t("settings.asr.language.hint")}>
+            <Select
+              value={languageCurrent || "auto"}
+              onValueChange={(value) => patch({ language: value })}
+              options={languageOptions}
+              ariaLabel={t("settings.asr.language.title")}
+              triggerTestId="settings-asr-language"
+            />
+          </Row>
+          <Row title={t("settings.asr.vad.title")} hint={t("settings.asr.vad.hint")}>
+            <Toggle
+              testId="settings-asr-vad"
+              checked={transcribe.vad !== false}
+              onChange={(next) => patch({ vad: next })}
+              label={t("settings.asr.vad.title")}
+            />
+          </Row>
+          <Row title={t("settings.asr.words.title")} hint={t("settings.asr.words.hint")}>
+            <Toggle
+              testId="settings-asr-words"
+              checked={transcribe.word_timestamps !== false}
+              onChange={(next) => patch({ word_timestamps: next })}
+              label={t("settings.asr.words.title")}
+            />
+          </Row>
         </div>
 
         <div className="styles__card styles__card--stack settings-asr__hotwords" data-testid="settings-asr-hotwords">
@@ -444,6 +607,14 @@ export function AsrSettingsSection(): ReactNode {
             </span>
           </span>
           <span className="styles__card-control settings-asr__hotwords-control">
+            {hotwordsDisabled ? (
+              <span
+                className="styles__card-hint settings-asr__hotwords-warn"
+                data-testid="settings-asr-hotwords-unsupported"
+              >
+                {t("asr.hotwords.unsupported", { engine: tKey(asrEngineLabelKey(control.engine)) })}
+              </span>
+            ) : null}
             <textarea
               className="settings-asr__hotwords-input"
               value={hotwordsText}
@@ -451,6 +622,7 @@ export function AsrSettingsSection(): ReactNode {
               placeholder={t("settings.asr.hotwords.placeholder")}
               aria-label={t("settings.asr.hotwords.title")}
               rows={4}
+              disabled={hotwordsDisabled}
               data-testid="settings-asr-hotwords-input"
             />
             {hotwords.blocked ? (
@@ -474,15 +646,15 @@ export function AsrSettingsSection(): ReactNode {
                 data-testid="settings-asr-hotwords-count"
                 data-over={hotwords.blocked ? "true" : "false"}
               >
-                {hotwords.items === 0
-                  ? t("settings.asr.hotwords.empty")
-                  : t("asr.hotwords.count", hotwordsCountVars)}
+                {/* 0 条时不印「还没有热词」——空文本框已经说明一切，再补一句是废话。
+                    span 保留是为了不让「保存热词」在两种状态下左右跳。 */}
+                {hotwords.items === 0 ? null : t("asr.hotwords.count", hotwordsCountVars)}
               </span>
               <button
                 type="button"
                 className="wb-button wb-button--secondary"
                 onClick={saveHotwords}
-                disabled={busy === "hotwords" || hotwords.blocked}
+                disabled={busy === "hotwords" || hotwords.blocked || hotwordsDisabled || !hotwordsDirty}
                 data-testid="settings-asr-hotwords-save"
               >
                 {t("settings.asr.hotwords.save")}

@@ -3,7 +3,7 @@
  * It speaks the frozen named-pipe frame protocol (4-byte BE length + JSON)
  * so the Electron shell can be exercised before the Python sidecar lands.
  * Production/dev default is the real Python sidecar:
- *   video_workbench.desktop --sidecar-pipe <name>
+ *   video_workbench.sidecar_entry --sidecar-pipe <name>
  */
 const net = require("node:net");
 const path = require("node:path");

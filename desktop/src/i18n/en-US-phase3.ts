@@ -18,7 +18,10 @@ export const enUSPhase3 = {
   "err.COLLECTION_MIN_ITEMS": "A collection requires at least {min} videos (currently {count})",
   "err.COLLECTION_MISSING_SUMMARIES": "{count} video(s) still lack summaries; summarize them first",
   "err.COLLECTION_NAME_REQUIRED": "Select or enter a collection name first",
-  "err.CUDA_INSTALL_UNSUPPORTED": "Automatic CUDA runtime installation is not supported on this platform",
+  "err.LEGACY_CLEAN_CONFIRM": "Confirm before removing leftover files from the legacy speech engines",
+  "err.RUNTIME_VARIANT": "Unknown runtime variant: use auto / vulkan / cpu / cpu-legacy",
+  "err.RUNTIME_ZIP_REQUIRED": "Choose the runtime archive first",
+  "err.MODEL_FILE_REQUIRED": "Choose the model file to import first",
   "err.DOWNLOAD_BACKEND_INVALID": "Invalid download backend",
   "err.DOWNLOAD_NO_ITEMS": "No downloadable items found",
   "err.DOWNLOAD_URL_REQUIRED": "Enter a video URL or BVID first",
@@ -48,8 +51,7 @@ export const enUSPhase3 = {
   /* ----------------------------------------- S2 后端 onboard.step.* 语义码（30 条） */
   "onboard.step.webview2.title": "Window Runtime (WebView2)",
   "onboard.step.ffmpeg.title": "FFmpeg",
-  "onboard.step.model.title": "Speech Model",
-  "onboard.step.cuda.title": "CUDA Transcription",
+  "onboard.step.model.title": "Speech models",
   "onboard.step.bili.title": "Bilibili Sign-in",
   "onboard.step.llm.title": "Large Language Model",
 
@@ -68,12 +70,6 @@ export const enUSPhase3 = {
   "onboard.step.model.detail.missing_with_size": "{name} is not downloaded yet ({size})",
   "onboard.step.model.hint.missing": "The download runs in the background, so you can keep working elsewhere. No restart needed once it finishes.",
 
-  "onboard.step.cuda.detail.no_nvidia": "No NVIDIA GPU detected; thread-limited CPU transcription is the default",
-  "onboard.step.cuda.detail.ready": "{gpu} detected; CUDA transcription is ready",
-  "onboard.step.cuda.detail.ready_cpu_mode": "{gpu} detected; CUDA transcription is ready (currently configured for CPU mode — enable it any time in Settings)",
-  "onboard.step.cuda.detail.cpu_mode": "CPU mode is active; install CUDA any time for a speed-up",
-  "onboard.step.cuda.detail.installable": "{gpu} detected; the CUDA runtime is not installed yet (about 500–700 MB)",
-  "onboard.step.cuda.hint.installable": "One-click install turns on CUDA transcription; you can also skip it and stay on thread-limited CPU transcription.",
 
   "onboard.step.bili.detail.logged_in": "Signed in",
   "onboard.step.bili.detail.logged_in_who": "Signed in as {who}",
@@ -196,13 +192,8 @@ export const enUSPhase3 = {
 
   /* ---------------------- 后端直出的模型名 / 服务商名（infra/models.py、llm 默认卡） */
   "llm.toolkit.defaultProviderName": "Default Provider",
-  "asr.model.tiny.label": "tiny · Fastest, low accuracy",
-  "asr.model.tiny.note": "Best for quick tests only",
-  "asr.model.base.label": "base · Fast",
-  "asr.model.small.label": "small · Balanced",
-  "asr.model.medium.label": "medium · Accurate, slower",
-  "asr.model.large-v3.label": "large-v3 · Highest accuracy",
-  "asr.model.large-v3.note": "Very slow on CPU",
-  "asr.model.large-v3-turbo.label": "large-v3-turbo · General",
-  "asr.model.large-v3-turbo.note": "Near large-v3 accuracy, several times faster",
+  "asr.model.base.label": "base · Fastest, for quick tests",
+  "asr.model.base.note": "Only good for trial runs; also serves as the language-ID base",
+  "asr.model.large-v3-turbo.label": "large-v3-turbo · Balanced, all languages",
+  "asr.model.large-v3-turbo.note": "Near large-v3 accuracy, ~4–6x faster",
 } as const;

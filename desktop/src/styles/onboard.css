@@ -43,7 +43,8 @@
   flex: 0 0 auto;
   flex-direction: column;
   gap: var(--gap-2);
-  padding: var(--gap-2) var(--gap-3);
+  /* 纵向收到 6px（8 → 6）：给下面那一列腾 4px。 */
+  padding: 6px var(--gap-3);
   border: 1px solid var(--line);
   border-radius: var(--radius-sm);
   background-color: var(--panel-2);
@@ -72,7 +73,7 @@
   flex: 0 0 auto;
   flex-direction: column;
   gap: var(--gap-1);
-  width: 200px;
+  width: 224px;
   padding: var(--gap-2);
   border: 1px solid var(--line);
   border-radius: var(--radius-sm);
@@ -118,6 +119,26 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* 步骤状态是静态事实：圆点 + 12px 文字，无描边无底色，不伪装成一枚可点的药丸按钮。
+   色调与设置页硬件卡的 .settings-asr__status 同一套。 */
+.onboard__rail-status {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 5px;
+  color: var(--muted);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-regular);
+}
+.onboard__rail-status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background-color: var(--dim);
+}
+.onboard__rail-status[data-tone="ok"] .onboard__rail-status-dot { background-color: var(--ok); }
+.onboard__rail-status[data-tone="warn"] .onboard__rail-status-dot { background-color: var(--ember); }
+.onboard__rail-status[data-tone="danger"] .onboard__rail-status-dot { background-color: var(--danger); }
 
 .onboard__body {
   display: flex;
@@ -148,11 +169,19 @@
   display: flex;
   flex: 1 1 auto;
   flex-direction: column;
-  gap: var(--gap-2);
+  /* 与卡间同为 --gap-3：原先事实条到首卡 8px、卡与卡 12px，同一列里两种间距读起来像漏排。 */
+  gap: var(--gap-3);
   min-width: 0;
   min-height: 0;
   overflow-y: auto;
 }
+/* 向导右栏内容统一吃满面板宽度，避免右侧留出 240px 空走廊。 */
+.onboard__body-main > * { max-width: none; width: 100%; }
+.onboard .asr-manager,
+.onboard .asr-manager__mirror,
+.onboard .styles__cards,
+.onboard .styles__card,
+.onboard .llm-toolkit { max-width: none; width: 100%; }
 
 /* 步骤内的三种基本块：引导句 / 事实条 / 路径行 */
 .onboard__lead {
@@ -243,6 +272,8 @@
 /* 向导卡片是竖排的（--stack 的 align-items: flex-start 会把动作簇缩成内容宽、
    justify-content 就失效了），所以这里显式撑满整卡宽，让上面的右对齐真正生效。 */
 .asr-manager__card > .asr-manager__actions { align-self: stretch; }
+/* 向导里的模型卡均衡上下/左右内边距，保证三张卡完整露出且按钮不贴底边。 */
+.onboard .asr-manager__card { padding: 10px 14px; }
 /* 设置页模型行：左栏文字容器允许收缩到 260px 再让动作簇折行，
    长伴生说明在左栏自然折行，而不是把整组按钮强顶到第二行。 */
 .asr-manager__row > .styles__card-text { flex: 1 1 260px; min-width: 0; }
@@ -264,9 +295,34 @@
 .asr-manager__panel {
   border: 1px solid var(--line);
   border-radius: var(--radius);
-  background-color: var(--panel);
+  /* 与设置页其余四张卡（.styles__card / .settings-asr__rows / .asr-manager__legacy）
+     同为 --panel-2：五张卡表面与按钮底色必须是一个值。 */
+  background-color: var(--panel-2);
   overflow: hidden;
 }
+/* 折叠面板头部：整行可点开合，右侧挂一枚次级按钮（「导入本地模型」）。
+   按钮不能塞进 button 里，所以外面必须再包一层。 */
+.asr-manager__head {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-2);
+  padding-right: var(--gap-3);
+}
+.asr-manager__head > .asr-manager__toggle { flex: 1 1 auto; min-width: 0; }
+.asr-manager__head > .wb-button { flex: 0 0 auto; }
+/* 旧引擎残留横幅：一层扁框，不做整块告警底色（它是省空间的便利，不是故障）。 */
+.asr-manager__legacy {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--gap-3);
+  padding: var(--gap-2) var(--gap-4);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background-color: var(--panel-2);
+}
+.asr-manager__legacy > .styles__card-text { flex: 1 1 220px; min-width: 0; }
+.asr-manager__legacy > .asr-manager__actions { margin-left: auto; flex: 0 0 auto; }
 .asr-manager__toggle {
   display: flex;
   align-items: center;
@@ -356,26 +412,32 @@
 .asr-manager__lid > .styles__card-text { flex: 1 1 220px; min-width: 0; }
 /* 与 .asr-manager__row 同一族：动作簇折到第二行时也必须贴右缘。 */
 .asr-manager__lid > .asr-manager__actions { margin-left: auto; flex: 0 0 auto; }
-/* 中性浅框：--accent 左竖条是「当前默认」模型卡的语义，推荐块紧挨在它上方，
-   用同一条竖条会把两个不同的语义撞在一起。 */
+/* 只在「后端推荐的那一档不在本地清单里」时才出现，所以不套任何边框与底色：
+   它是一句说明，不是一张卡。 */
 .asr-manager__recommend {
   display: flex;
   flex-direction: column;
   gap: 2px;
-  margin-bottom: var(--gap-3);
-  padding: var(--gap-2) var(--gap-3);
-  border: 1px solid var(--line);
-  border-radius: var(--radius-sm);
-  background-color: var(--panel-2);
+  color: var(--muted);
+  font-size: var(--text-xs);
 }
 /* 「推荐」标记：与「当前」同级的 12px 灰字，不占一颗可点的药丸。 */
 .asr-manager__recommended {
   margin-left: var(--gap-2);
-  color: var(--accent);
+  /* 换色不是因为读不出来：--accent 在深色面板上是 5.95:1，本来就过 AA。
+     换的是语义 —— accent 是主按钮专用色，一屏只许一枚；一枚不点的小标签染成 accent
+     会跟它抢视线、还会让人以为可点。--ok 讲的是「这一档是对的」，读作状态而不是动作。
+     对比度复核：深色 7.04:1、浅色 5.13:1，两套皮肤都过 4.5:1。 */
+  color: var(--ok);
   font-size: var(--text-xs);
   font-weight: var(--weight-semibold);
+}
+/* 「清理释放空间」是破坏性动作，但不该是一颗红实心按钮（会跟主按钮抢视线）：
+   只把描边与文字换成 danger，底色仍是透明的次级按钮。 */
+.asr-manager__legacy-danger {
+  border-color: var(--danger);
+  color: var(--danger);
 }
 /* 硬件事实（纯 CPU 速度 / 峰值内存）不是告警：用中性次要色，
    免得把 --ember 的告警语义稀释掉。 */
 .asr-manager__fact { color: var(--muted); }
-

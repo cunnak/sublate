@@ -114,7 +114,7 @@ export function toJobRows(raw: unknown): JobRow[] {
  * 次序有讲究，与旧版逐条对齐：
  *   - `pipeline.run` 不属于任何单项分类（返回 `null`）——父卡不是业务子任务；
  *   - `subtitle.export` 必须先于 `subtitle` 前缀落到「导出」；
- *   - 三个 CUDA 安装类与 `dev.demo` 归「系统」；
+ *   - 底座安装 / 旧 CUDA 安装类与 `dev.demo` 归「系统」；
  *   - 其余按前缀归业务环节。
  */
 export function jobBucket(job: JobRow | null | undefined): Exclude<JobTabId, "all"> | null {
@@ -123,6 +123,7 @@ export function jobBucket(job: JobRow | null | undefined): Exclude<JobTabId, "al
   if (kind === PIPELINE_JOB_TYPE) return null;
   if (kind === "subtitle.export") return "export";
   if (kind === "model.download") return "system";
+  if (kind === "runtime.install") return "system";
   if (kind === "cuda.install") return "system";
   if (kind === "transcribe.cuda.install") return "system";
   if (kind === "dev.demo") return "system";

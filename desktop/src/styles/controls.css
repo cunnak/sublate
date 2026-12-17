@@ -119,6 +119,11 @@
   color: var(--muted);
 }
 
+/* 占位符一律走 --muted（深色 6.30:1 / 浅色 6.51:1）。浏览器默认的 placeholder 是
+   文字色降透明度算出来的，跟着皮肤变、两边都不保证过 AA；而它承载的是「这里该填什么」
+   这种必须能读的信息，不能靠运气。 */
+textarea::placeholder { color: var(--muted); opacity: 1; }
+
 /* -------------------------------------------------------------- Radix Select */
 .wb-select__trigger {
   display: inline-flex;
