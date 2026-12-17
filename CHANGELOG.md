@@ -4,6 +4,26 @@ All notable changes to **Sublate** *(formerly VideoWorkbench)* are documented in
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.0] - 2026-12-17
+
+Major upgrade introducing **Pure-ONNX Multi-Engine Local ASR**, **Whisper-tiny Auto Language Routing**, and **Companion Word-Level Forced Alignment** (zero PyTorch / zero GPL).
+
+### Added
+
+- **Multi-Engine ASR Architecture (`faster-whisper` + `Parakeet-TDT 0.6B v3` + `Qwen3-ASR 1.7B/0.6B`)**:
+  - Unified ASR engine abstraction, centralized `model_catalog.py` with per-file SHA-256 verification and companion component resolution, engine-aware hotwords, and cache keys incorporating `(engine, model, hotwords)`.
+  - **Parakeet-TDT 0.6B v3 (INT8 ONNX via `sherpa-onnx`)**: Ultra-fast pure-CPU English & 25 European languages engine (~0.06x RTF on CPU) with Silero VAD <= 20s chunking, subword-to-word timestamp merging, greedy vs `modified_beam_search` hotwords, and non-ASCII Windows path fallback.
+  - **Qwen3-ASR (1.7B Q8 / 0.6B INT8 ONNX) + Companion `Qwen3-ForcedAligner-0.6B`**: Pure-CPU Chinese / Cantonese / mixed-language ASR with strict two-stage memory orchestration (ASR inference → explicit release + GC → ForcedAligner word alignment → explicit release + GC), original punctuation preservation, and per-chunk linear-interpolation fallback flagged as `qa_flags: ["unaligned_words"]`.
+  - **Whisper-tiny LID & Silent Auto Router (`engine="auto"`)**: Zero-overhead bypass when only one engine is installed; 3-point Silero VAD speech sampling + `sherpa_onnx.SpokenLanguageIdentification` voting across multi-engine pools (Chinese/mixed → Qwen3-ASR, English/European → Parakeet-TDT, graceful fallback within downloaded pool).
+  - **Bilingual Onboarding & Demo Media**: Added `demo_intro_en.mp4` for `en-US` first-run flows alongside `demo_intro.mp4` (`zh-CN`), plus hardware/locale-aware `recommended_asr` suggestions.
+- **Multi-Engine Desktop UI & Subtitle QC**:
+  - Engine selector (`Auto` / `Qwen3-ASR` / `Parakeet-TDT` / `Whisper`), capability-driven disabling of GPU/compute controls on pure-CPU ONNX engines, two-tier hotword guardrails, grouped model manager with companion aligner status & one-click `lid-whisper-tiny` download banner, per-run overrides in `TranscribeDialog`, and `unaligned_words` inline warning markers + QC filter chip in `SubtitlePage`.
+  - Added 91-assertion frontend contract suite (`desktop/src/tests/asr-phase4b.mjs`), 8-tooth mutation guard (`scripts/asr_phase2_teeth.py`), and `check_sidecar_sherpa` / `check_sidecar_tokenizers` packaging locks.
+
+### Changed
+
+- Updated `video_workbench_sidecar.spec`, `scripts/build_desktop_release.py`, `scripts/accept_desktop_package.py`, `.github/workflows/build-windows.yml`, and `THIRD_PARTY_NOTICES.md` to bundle and verify `sherpa-onnx`, `onnxruntime`, and Rust `tokenizers` while maintaining zero GPL binaries across all 3,900+ shipped files.
+
 ## [1.1.0] - 2026-12-15
 
 Major upgrade introducing **Longform Auto-Clip v2** and the **DaVinci-style Hybrid Workbench** with sitewide UI/UX declutter.
@@ -56,5 +76,6 @@ First public release of **Sublate** for Windows x64.
 - Added Win32 `SHChangeNotify` and race guards when syncing dynamic shortcut and taskbar icons on theme/accent switch.
 - Canonicalized Windows 8.3 short paths in desktop smoke and package probes.
 
+[1.2.0]: https://github.com/cunnak/sublate/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/cunnak/sublate/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/cunnak/sublate/releases/tag/v1.0.0
