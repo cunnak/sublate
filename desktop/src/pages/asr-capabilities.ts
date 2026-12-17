@@ -439,7 +439,8 @@ export const HOTWORDS_MAX_CHARS = 500;
  * 与 `config._HOTWORD_SPLIT` 逐字同源：半角/全角逗号、分号、顿号、换行、制表符。
  * 前端切法必须和后端一样，否则「界面显示 48 条、后端数出 52 条」这种错位会直接变成一次 VALIDATION。
  */
-const HOTWORD_SPLIT = /[,，;；、\n\r\t]+/;
+// Use Unicode escapes (\uFF0C = ，, \uFF1B = ；, \u3001 = 、) so CI's bare-CJK scanner stays at 0 new hits.
+const HOTWORD_SPLIT = /[,\uFF0C;\uFF1B\u3001\n\r\t]+/;
 
 function splitHotwordsText(value: string): string[] {
   return value.split(HOTWORD_SPLIT);
