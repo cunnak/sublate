@@ -988,6 +988,12 @@ def resolve_active_runtime(
                 "version": CRISPASR_VERSION,
                 "needs_warmup_hint": name == VARIANT_VULKAN
                 and not bool(state.get("first_vulkan_warmup_done")),
+                # **必须带出来。** 引擎要拿它挑 ``-dev`` 索引（独显优先）。少了这个键，
+                # ``build_crispasr_command`` 读到 ``[]`` 就会抛「没有枚举到可用显卡」——
+                # 一个 100% 必现的假故障，而且只在真装了 vulkan 的机器上出现。
+                "gpu_devices": (
+                    list(state.get("gpu_devices") or []) if name == VARIANT_VULKAN else []
+                ),
                 "reason": "",
                 "vulkan_unhealthy": unhealthy,
             }
@@ -1006,6 +1012,8 @@ def resolve_active_runtime(
         "path": str(runtime_root(models_root)),
         "version": CRISPASR_VERSION,
         "needs_warmup_hint": False,
+        # 键集与 ok=True 分支保持一致：调用方不必为「有没有这个键」分支。
+        "gpu_devices": [],
         "reason": reason,
         "vulkan_unhealthy": unhealthy,
     }
