@@ -896,6 +896,77 @@ def test_progress_lines_are_recognized_by_stage():
     vad = parser.parse_progress_line("silero vad: 12 speech segments")
     assert vad is not None and vad["stage"] == "检测人声段"
 
+    # 回归：Qwen3 加载与每片结束打印的 output_dim / via model output 绝不能误触发「生成字幕 92.9%」
+    assert (
+        parser.parse_progress_line(
+            "crisp_audio: loaded dialect=qwen_omni d_model=1024 output_dim=2048 n_mels=128"
+        )
+        is None
+    )
+    assert (
+        parser.parse_progress_line("crispasr[qwen3]: detected 'zh' (p=1.000) via model output")
+        is None
+    )
+
+    # -pp 原生逐片进度解析（单调推进 0.25 -> 0.94）
+    s0 = parser.parse_progress_line("crispasr: processing 3 slice(s)")
+    s1 = parser.parse_progress_line("crispasr: progress =  33% (1/3 slices)")
+    s2 = parser.parse_progress_line("crispasr: progress =  66% (2/3 slices)")
+    s3 = parser.parse_progress_line("crispasr: progress = 100% (3/3 slices)")
+    done = parser.parse_progress_line("crispasr: transcribed 45.0s audio in 12.6s (3.6x realtime)")
+    assert s0 is not None and s0["stage"] == "语音识别与对齐 (0/3)" and s0["exact"] is True
+    assert s1 is not None and s1["stage"] == "语音识别与对齐 (1/3)" and s1["exact"] is True
+    assert s2 is not None and s2["stage"] == "语音识别与对齐 (2/3)"
+    assert s3 is not None and s3["stage"] == "语音识别与对齐 (3/3)"
+    assert done is not None and done["stage"] == "生成字幕"
+    assert s0["progress"] < s1["progress"] < s2["progress"] < s3["progress"] < done["progress"]
+
+
+def test_crispasr_command_enables_print_progress_and_engine_progress_is_monotonic(
+    tmp_path: Path, monkeypatch
+):
+    """命令行恒带 -pp；Qwen3 首片初始化对齐器时重复打印 Vulkan0 绝不把进度倒拽回 15%。"""
+    args = engine_mod.build_crispasr_command(_spec(), _rt_info(), out_prefix="/tmp/o")
+    assert "-pp" in args
+
+    _patch_runtime(monkeypatch, tmp_path, variant="vulkan", installed=("vulkan", "cpu"))
+    stderr_stream = (
+        "\n".join(
+            [
+                "ggml_vulkan: Found 1 Vulkan devices:",
+                "whisper_vad_init_with_params: model type: silero-16k",
+                "crispasr: processing 3 slice(s)",
+                "crisp_audio: loaded dialect=qwen_omni output_dim=2048",
+                "crispasr[qwen3]: detected 'zh' (p=1.000) via model output",
+                "crispasr_init_gpu_backend: using preferred GPU backend: Vulkan0",
+                "crispasr: progress =  33% (1/3 slices)",
+                "crispasr[qwen3]: detected 'zh' (p=1.000) via model output",
+                "crispasr: progress =  66% (2/3 slices)",
+                "crispasr: progress = 100% (3/3 slices)",
+                "crispasr: transcribed 45.0s audio in 10.0s (4.5x realtime)",
+            ]
+        )
+        + "\n"
+    )
+    _install_fake_popen(monkeypatch, [_FakeProc(0, stderr_stream)])
+    runtime = _Runtime()
+    engine_mod.CrispASREngine("whisper").transcribe(_engine_spec(tmp_path), runtime)
+    values = [p for p, _stage in runtime.progresses]
+    stages = [stage for _p, stage in runtime.progresses]
+    assert values == sorted(values), f"进度出现倒退：{runtime.progresses}"
+    assert "语音识别与对齐 (1/3)" in stages
+    assert "语音识别与对齐 (2/3)" in stages
+    assert "语音识别与对齐 (3/3)" in stages
+    # 绝不能在第 1 片之前就冒出「生成字幕」
+    assert stages.index("生成字幕") > stages.index("语音识别与对齐 (3/3)")
+    # Qwen3 自动语种检测 stderr 也能被 extract_language 正确提取
+    lang, prob = parser.extract_language(
+        {"crispasr": {"language": "auto"}},
+        "crispasr[qwen3]: detected 'zh' (p=1.000) via model output\n",
+        fallback="auto",
+    )
+    assert lang == "zh" and prob == pytest.approx(1.0)
+
 
 def _zh_bgm_stderr() -> str:
     """实测 zh_bgm.wav 的形状：16 票 la(0.26-0.68) 混着 4 票 zh(0.96-0.997)。"""

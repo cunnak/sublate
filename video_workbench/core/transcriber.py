@@ -28,6 +28,7 @@ import queue
 import subprocess
 import sys
 import threading
+import wave
 from pathlib import Path
 from typing import Any, Callable, Protocol
 
@@ -619,7 +620,7 @@ def make_transcribe_handler(
             "compute_type": compute,
             "vad": vad,
             "word_timestamps": want_words,
-            "duration_ms": int(project.get("duration_ms") or 0),
+            "duration_ms": int(project.get("duration_ms") or 0) or _wav_duration_ms(audio),
             "out_json": str(tmp_json),
             "out_srt": str(tmp_srt),
             "_spec_path": str(root / TASK_NAME),
@@ -727,6 +728,19 @@ def make_transcribe_handler(
         return payload_out
 
     return handler
+
+
+def _wav_duration_ms(path: Path) -> int:
+    """从 16k WAV 头直接读时长（毫秒）。失败返回 0，绝不阻断转录。"""
+    try:
+        with wave.open(str(path), "rb") as wf:
+            rate = wf.getframerate()
+            frames = wf.getnframes()
+            if rate > 0 and frames > 0:
+                return int(round(frames * 1000.0 / rate))
+    except Exception:  # noqa: BLE001 - 非标准 WAV 或测试假文件允许回退 0
+        pass
+    return 0
 
 
 def _wipe_outputs(root: Path, *, tmp_only: bool = False) -> None:

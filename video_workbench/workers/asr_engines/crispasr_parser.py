@@ -390,9 +390,14 @@ def parse_crispasr_json(
 
 # ------------------------------------------------------------------ 语种提取
 
-#: 自动检测的 stderr 行：``whisper_full_with_state: auto-detected language: zh (p = 0.993999)``。
+#: 自动检测的 stderr 行：Whisper 吐 ``auto-detected language: zh (p = 0.993999)``，
+#: Qwen3 等原生后端吐 ``crispasr[qwen3]: detected 'zh' (p=1.000) via model output``。
 _AUTO_LANG = re.compile(
     r"auto-detected\s+language\s*:\s*([A-Za-z_-]+)\s*\(\s*p\s*=\s*([0-9.]+)\s*\)",
+    re.I,
+)
+_BACKEND_LANG = re.compile(
+    r"crispasr\[[^\]]+\]\s*:\s*detected\s+'([A-Za-z_-]+)'\s*\(\s*p\s*=\s*([0-9.]+)\s*\)",
     re.I,
 )
 
@@ -435,12 +440,14 @@ def extract_language(
     if language:
         return language, probability
 
-    match = _AUTO_LANG.search(str(stderr_text or ""))
-    if match is not None:
-        try:
-            return match.group(1).strip().lower(), float(match.group(2))
-        except (TypeError, ValueError):
-            return match.group(1).strip().lower(), 0.0
+    raw_err = str(stderr_text or "")
+    for pat in (_AUTO_LANG, _BACKEND_LANG):
+        match = pat.search(raw_err)
+        if match is not None:
+            try:
+                return match.group(1).strip().lower(), float(match.group(2))
+            except (TypeError, ValueError):
+                return match.group(1).strip().lower(), 0.0
 
     fallback_text = str(fallback or "").strip().lower()
     if fallback_text == _AUTO_LITERAL:
@@ -450,16 +457,33 @@ def extract_language(
 
 # ------------------------------------------------------------------ 进度解析
 
-#: 阶段 → (进度下限, 进度上限)。CrispASR 不报百分比，只能按阶段给一段温和区间，
-#: 再由调用方按「已用时间 / 音频时长」在区间内插值。写死一个常数会让进度条
-#: 在长音频上卡住不动——那比没有进度条更让人以为卡死。
+#: CrispASR 在打开 ``-pp``（``--print-progress``）后逐片吐出的真实进度：
+#: ``crispasr: processing 12 slice(s)`` / ``crispasr: progress =  33% (1/3 slices)``。
+#: 三大引擎（Whisper / Parakeet / Qwen3）实测均按此格式输出，优先级高于模糊阶段正则。
+_PROCESSING_SLICES = re.compile(r"crispasr:\s*processing\s+(\d+)\s+slice", re.I)
+_SLICE_PROGRESS = re.compile(
+    r"crispasr:\s*progress\s*=\s*(\d{1,3})%(?:\s*\((\d+)\s*/\s*(\d+)\s*slices?\))?",
+    re.I,
+)
+
+#: 阶段 → (进度下限, 进度上限)。仅作为无 ``-pp`` 分片行时的阶段兜底。
+#: 注意：**严禁**用裸 ``output`` 匹配「生成字幕」——Qwen3 加载模型时会打印
+#: ``output_dim=2048``，每片结束会打印 ``via model output``，裸匹配会让进度条在第 3 秒
+#: 就直接飙到 92.9%（0.08 + 0.88 * 0.965）并整场卡死不动。
 _STAGES: tuple[tuple[re.Pattern[str], str, float, float], ...] = (
     (re.compile(r"load(?:ing)?\s+model|加载模型", re.I), "加载模型", 0.02, 0.12),
     (re.compile(r"vulkan|shader|ggml_vulkan", re.I), "显卡加速预热", 0.12, 0.18),
-    (re.compile(r"vad|silero|speech\s*segment|检测人声", re.I), "检测人声段", 0.18, 0.30),
-    (re.compile(r"transcrib|encod|decod|识别", re.I), "语音识别与对齐", 0.30, 0.88),
-    (re.compile(r"align|对齐", re.I), "语音识别与对齐", 0.88, 0.94),
-    (re.compile(r"writ|sav|output|生成", re.I), "生成字幕", 0.94, 0.99),
+    (re.compile(r"vad|silero|speech\s*segment|检测人声", re.I), "检测人声段", 0.18, 0.24),
+    (re.compile(r"crispasr:\s*transcribed\b", re.I), "生成字幕", 0.95, 0.98),
+    # 兜底识别阶段只落到 0.26..0.30（下界附近），绝不跳到 0.59 压住前面 50% 的真实分片进度；
+    # 也不匹配裸 encod/decod，避免加载模型时的 encoder/decoder 结构日志提前抢跑。
+    (re.compile(r"transcrib(?:ing|e)|识别中|语音识别", re.I), "语音识别与对齐", 0.26, 0.30),
+    (
+        re.compile(r"\b(?:writing|saving|wrote|saved)\b|output_json|生成字幕", re.I),
+        "生成字幕",
+        0.95,
+        0.99,
+    ),
 )
 
 #: 首次 Vulkan 的预热提示（决策档 D1.2 第 3 条：6–15 秒一次性着色器编译）。
@@ -469,12 +493,34 @@ WARMUP_HINT = "首次显卡加速需预热约 6–15 秒，后续将秒开"
 def parse_progress_line(line: str) -> dict[str, Any] | None:
     """解析一行 stderr。认不出返回 ``None``（**不要**为每行都推一次进度）。
 
-    返回 ``{"stage", "progress", "text", "warmup_hint"}``。``progress`` 取该阶段区间
-    的中值：调用方拿它当「至少到这里了」的下界，真正的推进靠时间估算。
+    优先认 ``-pp`` 吐出的真实分片百分比（映射到 ``0.25..0.94``，带 ``exact=True``），
+    认不出时再走阶段兜底正则。
     """
     body = str(line or "").strip()
     if not body:
         return None
+    slice_match = _SLICE_PROGRESS.search(body)
+    if slice_match is not None:
+        pct = max(0, min(100, int(slice_match.group(1))))
+        done, total = slice_match.group(2), slice_match.group(3)
+        stage = f"语音识别与对齐 ({done}/{total})" if (done and total) else "语音识别与对齐"
+        return {
+            "stage": stage,
+            "progress": round(0.25 + (pct / 100.0) * 0.69, 3),
+            "text": body[:200],
+            "warmup_hint": "",
+            "exact": True,
+        }
+    proc_match = _PROCESSING_SLICES.search(body)
+    if proc_match is not None:
+        total = proc_match.group(1)
+        return {
+            "stage": f"语音识别与对齐 (0/{total})",
+            "progress": 0.25,
+            "text": body[:200],
+            "warmup_hint": "",
+            "exact": True,
+        }
     for pattern, stage, low, high in _STAGES:
         if pattern.search(body) is None:
             continue
@@ -483,6 +529,7 @@ def parse_progress_line(line: str) -> dict[str, Any] | None:
             "progress": round((low + high) / 2.0, 3),
             "text": body[:200],
             "warmup_hint": WARMUP_HINT if stage == "显卡加速预热" else "",
+            "exact": False,
         }
     return None
 

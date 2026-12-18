@@ -229,6 +229,8 @@ def build_crispasr_command(
         out_prefix,
         "-t",
         str(max(1, threads)),
+        # **恒定**打开逐片进度输出（stderr 吐 ``crispasr: progress = NN% (i/N slices)``）。
+        "-pp",
         # **恒定**关掉内置 LID：语种识别是单独的一次显式调用（D3.1 第 1 条）。
         "--lid-backend",
         "off",
@@ -497,6 +499,8 @@ class CrispASREngine:
 
         try:
             assert proc.stderr is not None
+            high_water = 0.0
+            last_stage = ""
             for line in proc.stderr:
                 tail.append(line)
                 if len(tail) > _TAIL_LINES:
@@ -516,13 +520,21 @@ class CrispASREngine:
                 ):
                     runtime.log(stage["warmup_hint"])
                     warmup["emitted"] = True
-                # 阶段区间给下界，再按「已用时间 / 音频时长」往前挪一点：写死常数
-                # 会让长音频的进度条卡住不动，那比没有进度条更让人以为卡死。
                 base = float(stage["progress"])
-                if duration_ms > 0:
+                if not stage.get("exact") and duration_ms > 0:
                     ratio = min(1.0, (time.time() - started) / max(1.0, duration_ms / 1000.0))
                     base = min(0.98, base + ratio * 0.05)
-                runtime.progress(round(min(0.98, base), 3), str(stage["stage"]))
+                next_progress = round(min(0.98, base), 3)
+                # 单调不回退：Qwen3 首片初始化对齐器时会再次打印 ``Vulkan0``，
+                # 不拦住就会把已经走到 33% 的进度条拽回 15%（显卡加速预热）。
+                if next_progress < high_water:
+                    continue
+                stage_name = str(stage["stage"])
+                if next_progress == high_water and stage_name == last_stage:
+                    continue
+                high_water = next_progress
+                last_stage = stage_name
+                runtime.progress(next_progress, stage_name)
             rc = proc.wait()
         finally:
             if proc.poll() is None:
