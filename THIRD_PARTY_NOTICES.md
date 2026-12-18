@@ -36,8 +36,8 @@ The Windows distribution bundles an FFmpeg build so the application works offlin
 
 - **Bundled files:** `resources/ffmpeg/bin/ffmpeg.exe`, `resources/ffmpeg/bin/ffprobe.exe`
   (source in the repository build tree: `desktop/ffmpeg/bin/`, mounted by `desktop/electron-builder.yml` under `extraResources`).
-- **Build:** `BtbN/FFmpeg-Builds`, release tag `autobuild-2026-12-04-12-45`, asset `ffmpeg-n9.1-10-g918444b930-win64-lgpl-9.1.zip` (variant `win64-lgpl`, static — **not** `gpl`, **not** `gpl-shared`).
-- **Download URL:** https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-12-04-12-45/ffmpeg-n9.1-10-g918444b930-win64-lgpl-9.1.zip
+- **Build:** `BtbN/FFmpeg-Builds`, release tag `autobuild-2026-11-30-12-45` (monthly archive), asset `ffmpeg-n9.1-7-gb19b76de55-win64-lgpl-9.1.zip` (variant `win64-lgpl`, static — **not** `gpl`, **not** `gpl-shared`).
+- **Download URL:** https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-11-30-12-45/ffmpeg-n9.1-7-gb19b76de55-win64-lgpl-9.1.zip
 - **License:** GNU Lesser General Public License, version 3 (LGPL-3.0), as printed by `ffmpeg -L`:
   > GNU Lesser General Public License as published by the Free Software Foundation; either version 3
 
@@ -47,16 +47,16 @@ The Windows distribution bundles an FFmpeg build so the application works offlin
 
 | Artifact | Bytes | SHA256 |
 |---|---|---|
-| `ffmpeg-n9.1-10-g918444b930-win64-lgpl-9.1.zip` | 178,512,785 | `888152c46c2512167b1db36ba21a8cbcfcbec38e66a656d43b5b45aee810082f` |
-| `ffmpeg.exe` | 138,397,184 | `347f4d04c3741d8cc01b4c6b7d9881b2ac6fc9897d90f59c18a487df61da4233` |
-| `ffprobe.exe` | 138,182,144 | `5010a84a6c51f9eaf44487de7d7292d8f3a4a81b56f6c3ebd4c0f097a01d68db` |
+| `ffmpeg-n9.1-7-gb19b76de55-win64-lgpl-9.1.zip` | 178,485,182 | `b6542fbb6d391bab3c52f77210e2403b3804b90241c3099f8497d8f4ca772536` |
+| `ffmpeg.exe` | 138,398,208 | `4924d3c588793824472614caa2f081bdf59c76bcec7fd9f2943b5a70858f6722` |
+| `ffprobe.exe` | 138,182,656 | `e37e57a0d53700409361302f3559ea75e410786eaaf5962020e90a04dda739d8` |
 
 These are the values the release pipeline verifies before packaging; the recorded probe is `build/accept/phase2_s1/lgpl-ffmpeg-probe.json`.
 
 ### Version and component versions
 
 ```text
-ffmpeg version n9.1-10-g918444b930-20261204 Copyright (c) 2000-2026 the FFmpeg developers
+ffmpeg version n9.1-7-gb19b76de55-20261130 Copyright (c) 2000-2026 the FFmpeg developers
 libavcodec   63. 24.100
 libavformat  63. 16.100
 libavutil    61. 19.100
@@ -80,8 +80,8 @@ Because x264/x265 are absent, H.264 output goes through one of the non-GPL encod
 
 The LGPL requires that the corresponding source be available. For the exact binaries bundled here:
 
-- **FFmpeg upstream source, exact commit:** https://github.com/FFmpeg/FFmpeg/tree/918444b930 (release `n9.1`).
-- **Build scripts and configuration used to produce this asset:** https://github.com/BtbN/FFmpeg-Builds (release tag `autobuild-2026-12-04-12-45`).
+- **FFmpeg upstream source, exact commit:** https://github.com/FFmpeg/FFmpeg/tree/b19b76de55 (release `n9.1`).
+- **Build scripts and configuration used to produce this asset:** https://github.com/BtbN/FFmpeg-Builds (release tag `autobuild-2026-11-30-12-45`).
 - **Full tarball for the release series:** https://ffmpeg.org/releases/ (FFmpeg `n9.1` source).
 
 If you need the source in another form, open an issue in this repository and it will be provided.

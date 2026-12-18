@@ -82,15 +82,15 @@ CACHE_DIR = PROJ / "build" / "cache" / "lgpl-ffmpeg"
 #: 及 .github/workflows/build-windows.yml 同步）。`build/` 在 .gitignore 中，干净检出或
 #: GitHub Actions 上不存在本地探针文件，因此不能把 PROBE_JSON 当作硬前置。
 LOCKED_FFMPEG_RELEASE: dict[str, str] = {
-    "asset_filename": "ffmpeg-n9.1-10-g918444b930-win64-lgpl-9.1.zip",
+    "asset_filename": "ffmpeg-n9.1-7-gb19b76de55-win64-lgpl-9.1.zip",
     "download_url": (
         "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/"
-        "autobuild-2026-12-04-12-45/"
-        "ffmpeg-n9.1-10-g918444b930-win64-lgpl-9.1.zip"
+        "autobuild-2026-11-30-12-45/"
+        "ffmpeg-n9.1-7-gb19b76de55-win64-lgpl-9.1.zip"
     ),
-    "zip_sha256": "888152c46c2512167b1db36ba21a8cbcfcbec38e66a656d43b5b45aee810082f",
-    "ffmpeg_exe_sha256": "347f4d04c3741d8cc01b4c6b7d9881b2ac6fc9897d90f59c18a487df61da4233",
-    "ffprobe_exe_sha256": "5010a84a6c51f9eaf44487de7d7292d8f3a4a81b56f6c3ebd4c0f097a01d68db",
+    "zip_sha256": "b6542fbb6d391bab3c52f77210e2403b3804b90241c3099f8497d8f4ca772536",
+    "ffmpeg_exe_sha256": "4924d3c588793824472614caa2f081bdf59c76bcec7fd9f2943b5a70858f6722",
+    "ffprobe_exe_sha256": "e37e57a0d53700409361302f3559ea75e410786eaaf5962020e90a04dda739d8",
 }
 
 #: 六份提示词真源 txt 的**逐字**文件名（含全角冒号、末尾句号、`.txt` 前那个空格）。
