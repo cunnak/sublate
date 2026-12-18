@@ -56,6 +56,7 @@ from video_workbench.config import (
 )
 from video_workbench.core import (
     audio_mix,
+    chapters_export,
     clip_longform,
     clip_refine,
     clip_ranges,
@@ -935,6 +936,8 @@ class ClipUpdateParams(BaseModel):
     ranges: list[dict[str, Any]] | None = None
     # 挂靠章节：不传/None 不改；"" 清空为 None；非空须指向同项目的 segment。
     parent_id: str | None = None
+    # 画面副标题（Q8）：不传/None 不改；"" 明确清空；非空写入 notes.subtitle。
+    subtitle: str | None = None
 
 
 class ClipCopyParams(BaseModel):
@@ -971,6 +974,8 @@ class ClipCreateParams(BaseModel):
     end_ms: int = 0
     title: str = ""
     align: str = ""
+    # 画面副标题（Q8）：章节标题卡上的第二行，落 notes.subtitle
+    subtitle: str = ""
 
 
 class ClipExportParams(BaseModel):
@@ -987,6 +992,76 @@ class ClipExportParams(BaseModel):
     bgm_volume: float = -1
     bgm_duck: bool | None = None
     fade_ms: int = -1
+    # ---- Phase 2 Q8：章节 HUD / 响度均衡 / 章节元数据
+    #
+    # 三件事都只能走 precise：HUD 要叠滤镜、loudnorm 要重采样、章节元数据要
+    # 重新封装容器。fast 模式是 `-c copy`，这三样一样都做不了，所以下面
+    # `hud_enabled or loudnorm or write_chapters` 会强制降级到 precise。
+    hud_enabled: bool = False
+    hud_mode: str = "chapter_card"
+    hud_style: str = "dark"
+    hud_position: str = "top_left"
+    hud_duration_sec: float = 5.0
+    loudnorm: bool = False
+    write_chapters: bool = False
+
+
+class ClipExportMergedParams(BaseModel):
+    """Q8：把多个切片/章节**合并成一条成片**导出。
+
+    与 `clip.export.batch` 的区别：batch 是「N 条候选 → N 个文件」，这里是
+    「N 条候选 → 1 个文件」。后者才是「把整期录播拼成一集」的用法。
+    """
+
+    project_id: str = ""
+    #: 要合并的候选 id，按给定顺序拼接；空则取当前项目的全部 segment
+    candidate_ids: list[str] | None = None
+    mode: str = "precise"
+    subtitle_mode: str = "none"
+    aspect: str = "16x9"
+    vertical_mode: str = "center"
+    crop_x: float = 0.5
+    style_id: str = ""
+    bgm: str = ""
+    bgm_volume: float = -1
+    bgm_duck: bool | None = None
+    fade_ms: int = -1
+    hud_enabled: bool = False
+    hud_mode: str = "chapter_card"
+    hud_style: str = "dark"
+    hud_position: str = "top_left"
+    hud_duration_sec: float = 5.0
+    loudnorm: bool = False
+    write_chapters: bool = False
+
+
+class ClipChaptersTextParams(BaseModel):
+    """只读：把章节渲成 B 站简介可直接粘贴的纯文本。
+
+    三种范围，优先级从高到低：
+
+    1. candidate_ids 非空 → 按勾选合并范围算（与 clip.export.merged 同口径）；
+    2. candidate_id 非空 → 按单候选算；
+    3. 只给 project_id → 按全片算（顶层章节；没有层级就按时间去重排）。
+    """
+
+    project_id: str = ""
+    candidate_id: str = ""
+    candidate_ids: list[str] | None = None
+
+
+class ClipHudPreviewParams(BaseModel):
+    """只读：渲一张章节卡 PNG 看效果，不导出成片。"""
+
+    project_id: str = ""
+    candidate_id: str = ""
+    index: int = 1
+    title: str = ""
+    subtitle: str = ""
+    hud_mode: str = "chapter_card"
+    hud_style: str = "dark"
+    hud_position: str = "top_left"
+    aspect: str = "16x9"
 
 
 class ClipFocusParams(BaseModel):
@@ -1046,6 +1121,14 @@ class ClipExportBatchParams(BaseModel):
     bgm_volume: float = -1
     bgm_duck: bool | None = None
     fade_ms: int = -1
+    # 与 ClipExportParams 同形：批量导出不该是「少几个功能」的降级入口。
+    hud_enabled: bool = False
+    hud_mode: str = "chapter_card"
+    hud_style: str = "dark"
+    hud_position: str = "top_left"
+    hud_duration_sec: float = 5.0
+    loudnorm: bool = False
+    write_chapters: bool = False
 
 
 class MergeSourcesParams(BaseModel):
@@ -1684,6 +1767,9 @@ class WorkbenchService:
         r.add("clip.delete", self.clip_delete, ClipDeleteParams)
         r.add("clip.export", self.clip_export, ClipExportParams)
         r.add("clip.export.batch", self.clip_export_batch, ClipExportBatchParams)
+        r.add("clip.export.merged", self.clip_export_merged, ClipExportMergedParams)
+        r.add("clip.chapters.text", self.clip_chapters_text, ClipChaptersTextParams)
+        r.add("clip.hud.preview", self.clip_hud_preview, ClipHudPreviewParams)
         r.add("clip.exports", self.clip_exports, ClipExportsParams)
         r.add("clip.deliver", self.clip_deliver, ClipDeliverParams)
         r.add("nle.info", self.nle_info, NleInfoParams)
@@ -9322,6 +9408,7 @@ class WorkbenchService:
         align: str = "",
         ranges: list[dict[str, Any]] | None = None,
         parent_id: str | None = None,
+        subtitle: str | None = None,
     ) -> dict[str, Any]:
         current = self.repo.candidate_get(id)
         if not current:
@@ -9398,6 +9485,18 @@ class WorkbenchService:
                 if parent_id == id:
                     raise WBError("VALIDATION", "parent_id 不能指向自身")
                 fields["parent_id"] = parent_id
+        if subtitle is not None:
+            # notes 是同一个 dict：前面分支可能已经写过 edited_ms，这里不能覆盖，
+            # 所以先取 fields 里那份（若有）再补 subtitle，而不是重新 dict(current)。
+            notes = dict(fields.get("notes") or current.get("notes") or {})
+            cleaned = str(subtitle).strip()
+            if cleaned:
+                notes["subtitle"] = cleaned
+            else:
+                # 显式清空：键要删掉，留空串会让 _candidate_row 的回退链
+                # 落到 summary/description 上，等于清不掉。
+                notes.pop("subtitle", None)
+            fields["notes"] = notes
         row = self.repo.candidate_update(id, **fields) if fields else current
         self.events.emit_now("clip.updated", {"project_id": row["project_id"], "reason": "update"})
         return {"candidate": row}
@@ -9410,6 +9509,7 @@ class WorkbenchService:
         end_ms: int = 0,
         title: str = "",
         align: str = "",
+        subtitle: str = "",
     ) -> dict[str, Any]:
         duration = self._clip_duration(project_id)
         if kind not in clipper.RANGES:
@@ -9436,7 +9536,13 @@ class WorkbenchService:
             title=str(title).strip()[:80] or "手动切片",
             reason="手动新建",
             source="manual",
-            notes={"raw_start_ms": start, "raw_end_ms": end, "boundary": "", "manual": True},
+            notes={
+                "raw_start_ms": start,
+                "raw_end_ms": end,
+                "boundary": "",
+                "manual": True,
+                **({"subtitle": str(subtitle).strip()} if str(subtitle).strip() else {}),
+            },
         )
         self.events.emit_now("clip.updated", {"project_id": project_id, "reason": "create"})
         return {"candidate": row}
@@ -9498,6 +9604,266 @@ class WorkbenchService:
             "skipped_count": len(skipped_ids),
             "cascade": bool(cascade),
         }
+
+    def _clip_chapter_source_rows(
+        self,
+        project_id: str,
+        candidate: dict[str, Any],
+        *,
+        ranges: list[dict[str, Any]],
+    ) -> list[dict[str, Any]]:
+        """这一条切片里出现的章节，**源片坐标**、按起点排好。
+
+        三种来源，语义完全不同：
+
+        1. 合并导出（候选带 merged_from）→ 章节就是被合并的那几条候选本身；
+           它们的子小节区间已经摊进 flat ranges，再算一遍会重复出卡。
+        2. 候选本身是 segment（章节/小节）→ 它自己 + 它下面的子小节。
+        3. 候选是 highlight / 自定义主题 → 它本身没有章节语义，取时间上覆盖到的。
+
+        这里只回源片坐标，**不做时间轴映射**：映射有两种用途（HUD 事件走
+        remap_chapters_to_timeline、章节文本走 map_chapters_to_timeline），
+        两者对短章的处理不同，所以映射交给各自的调用方。
+        """
+        children = [
+            row
+            for row in self._clip_children(project_id, str(candidate["id"]))
+            if str(row.get("kind")) == "segment"
+        ]
+        source_rows: list[dict[str, Any]] = []
+        merged_from = [str(x) for x in (candidate.get("merged_from") or [])]
+        if str(candidate.get("chapter_scope") or "") == "project":
+            # 整片合成体：章节就是项目里的顶层 segment，别再把合成体自己算进去。
+            source_rows = [
+                row
+                for row in self.repo.candidate_list(project_id)
+                if str(row.get("kind")) == "segment" and not row.get("parent_id")
+            ]
+            source_rows.sort(key=lambda r: int(r.get("start_ms") or 0))
+        elif merged_from:
+            for cid in merged_from:
+                row = self.repo.candidate_get(cid)
+                if row:
+                    source_rows.append(row)
+        elif str(candidate.get("kind")) == "segment":
+            source_rows = [candidate, *children]
+        else:
+            for row in self.repo.candidate_list(project_id):
+                if str(row.get("kind")) != "segment":
+                    continue
+                if not self._clip_overlaps(row, ranges):
+                    continue
+                source_rows.append(row)
+            if not source_rows:
+                source_rows = children
+        rows = [
+            {
+                "title": str(row.get("title") or "章节").strip()[:80] or "章节",
+                "subtitle": str(row.get("subtitle") or ""),
+                "start_ms": int(row.get("start_ms") or 0),
+                "end_ms": int(row.get("end_ms") or 0),
+            }
+            for row in source_rows
+        ]
+        rows.sort(key=lambda item: item["start_ms"])
+        return rows
+
+    def _clip_chapter_slots(
+        self,
+        project_id: str,
+        candidate: dict[str, Any],
+        *,
+        ranges: list[dict[str, Any]],
+        crossfade_ms: int,
+    ) -> list[dict[str, Any]]:
+        """这一条切片里的章节，按**成片时间轴**排好（给章节文本/元数据用）。
+
+        返回的每项带 index/title/subtitle/start_ms/end_ms，时间已经是成片时间轴
+        （多段拼接时按累计时长重映射），不是源片时间。
+
+        **HUD 事件不走这里**：卡片的时长规则（大卡夹紧、角标续接）由
+        hud_overlay.remap_chapters_to_timeline 自己算，多绕一层只会得到两套口径。
+        """
+        from video_workbench.core import chapters_export, hud_overlay
+
+        raw = self._clip_chapter_source_rows(project_id, candidate, ranges=ranges)
+        # 多段拼接必须走 map_chapters_to_timeline，否则第二段往后的章节卡会全部
+        # 提前到错误位置（源片时间是连续的，成片时间是累计的）。
+        if len(ranges) > 1:
+            # 必须喂**普通 dict**：`map_chapters_to_timeline` 内部的 `_coerce_chapter`
+            # 只认 dict 或 (start, end, title) 序列，`ChapterHudEntry` 是 dataclass，
+            # 会被当成不认识的东西直接丢掉 → 返回空列表，章节卡一张都出不来。
+            entries = [
+                {
+                    "start_ms": row["start_ms"],
+                    "end_ms": row["end_ms"],
+                    "title": row["title"],
+                    "subtitle": row["subtitle"],
+                }
+                for row in raw
+            ]
+            mapped = hud_overlay.map_chapters_to_timeline(
+                entries,
+                ranges,
+                crossfade_ms=crossfade_ms,
+            )
+            slots = [
+                {
+                    "title": str(slot.title),
+                    "subtitle": str(slot.subtitle),
+                    "start_ms": int(slot.start_ms),
+                    "end_ms": int(slot.start_ms) + int(slot.span_ms),
+                }
+                for slot in mapped
+            ]
+        else:
+            start0 = int(ranges[0]["start_ms"])
+            stop0 = int(ranges[0]["end_ms"])
+            slots = [
+                {
+                    "title": row["title"],
+                    "subtitle": row["subtitle"],
+                    "start_ms": max(0, row["start_ms"] - start0),
+                    "end_ms": max(0, min(row["end_ms"], stop0) - start0),
+                }
+                for row in raw
+            ]
+        slots = [slot for slot in slots if slot["end_ms"] > slot["start_ms"]]
+        return chapters_export.normalize_slots(slots)
+
+    @staticmethod
+    def _clip_overlaps(row: dict[str, Any], ranges: list[dict[str, Any]]) -> bool:
+        """候选行与给定区间集合是否在时间上相交。"""
+        row_ranges = row.get("ranges") or [
+            {"start_ms": int(row.get("start_ms") or 0), "end_ms": int(row.get("end_ms") or 0)}
+        ]
+        for outer in row_ranges:
+            for inner in ranges:
+                left = int(outer["start_ms"]) < int(inner["end_ms"])
+                right = int(outer["end_ms"]) > int(inner["start_ms"])
+                if left and right:
+                    return True
+        return False
+
+    def _clip_hud_events(
+        self,
+        project_id: str,
+        candidate: dict[str, Any],
+        *,
+        ranges: list[dict[str, Any]],
+        crossfade_ms: int,
+        hud_mode: str,
+        hud_style: str,
+        hud_position: str,
+        duration_sec: float,
+        aspect: str = "16x9",
+        source: str = "",
+    ) -> list[dict[str, Any]]:
+        """渲染章节卡 PNG，返回可直接喂给 exporter 的事件列表。
+
+        **直接复用 hud_overlay.remap_chapters_to_timeline**，不在这里重写一套时长
+        规则。那个函数是「大卡 → 迷你角标」两种模式的唯一 owner：
+
+        - chapter_card：每章开头弹一张大卡，之后不显示；
+        - card_and_badge：大卡之后接迷你角标，一直续到下一章起点或片尾，剩余
+          不足 200ms 就不画；短章的大卡夹紧到本章长度，绝不越界压下一章。
+
+        自己再算一遍必然漏掉其中一条——上一版「chapter_card 渲成了角标、
+        card_and_badge 根本没生成角标」正是这么来的。
+
+        PNG 落在 cache_root/hud/<candidate_id>/ 下：同一候选重复导出命中同一批文件
+        （覆盖写，字节稳定），不会把 cache 撑爆。
+        """
+        from video_workbench.core import hud_overlay
+
+        rows = self._clip_chapter_source_rows(project_id, candidate, ranges=ranges)
+        if not rows:
+            return []
+        out_dir = Path(self.cfg.cache_root) / "hud" / str(candidate["id"])
+        out_dir.mkdir(parents=True, exist_ok=True)
+        width, height = self._clip_hud_frame_size(aspect, source)
+        events = hud_overlay.remap_chapters_to_timeline(
+            [
+                {
+                    "start_ms": row["start_ms"],
+                    "end_ms": row["end_ms"],
+                    "title": row["title"],
+                    "subtitle": row["subtitle"],
+                }
+                for row in rows
+            ],
+            ranges,
+            crossfade_ms=crossfade_ms,
+            mode=hud_mode,
+            duration_ms=int(max(1.0, float(duration_sec)) * 1000),
+            style=hud_style,
+            position=hud_position,
+            width=width,
+            height=height,
+            out_dir=out_dir,
+        )
+        return [
+            {
+                # 大卡与角标是两种东西，前端/结果统计必须能分开数：
+                # card_and_badge 下一章会出 2 个事件，混成一个数看不出对不对。
+                "kind": "badge" if "_pill_" in str(event.image_path) else "card",
+                "image_path": str(event.image_path),
+                "x": int(event.x),
+                "y": int(event.y),
+                "start_ms": int(event.start_ms),
+                "end_ms": int(event.end_ms),
+                # fade 必须带出去：丢了两件事会坏——角标的短淡变会变成长淡变
+                # （看着像闪烁），短章大卡的淡出窗口会被 enable 硬切（卡片突然
+                # 消失而不是淡出）。
+                "fade_in_ms": int(event.fade_in_ms),
+                "fade_out_ms": int(event.fade_out_ms),
+                "layer": "hud",
+            }
+            for event in events
+        ]
+
+    def _clip_hud_frame_size(self, aspect: str, source: str = "") -> tuple[int, int]:
+        """HUD 卡片要按**成片画幅**渲染，否则位置和尺寸都会错。
+
+        - 竖屏：成片固定 1080×1920（reframe 的输出尺寸），不看源片。
+        - 横屏：成片跟源片同尺寸。**必须探真实宽高**——1280×720 的源片用
+          top_right 时，按 1920×1080 算出来的 x 会让卡片飞出画面外。
+          探不到或探出非正数就回落 1920×1080。
+        """
+        if aspect == "9x16":
+            return reframe.WIDTH, reframe.HEIGHT
+        if source:
+            try:
+                info = self._ffmpeg.probe(source)
+            except WBError:
+                info = None
+            if info is not None:
+                width = int(getattr(info, "width", 0) or 0)
+                height = int(getattr(info, "height", 0) or 0)
+                if width > 0 and height > 0:
+                    return width, height
+        return 1920, 1080
+
+    def _clip_chapters_meta(
+        self,
+        project_id: str,
+        candidate_id: str,
+        chapter_rows: list[dict[str, Any]],
+        *,
+        total_ms: int,
+    ) -> str:
+        """写 ffmetadata 文件，返回路径；没有章节时返回空串。"""
+        from video_workbench.core import chapters_export
+
+        if not chapter_rows:
+            return ""
+        project = self.repo.project_get(project_id) or {}
+        target = (
+            Path(str(project.get("root_dir") or "")) / "export" / f"chapters@{candidate_id}.txt"
+        )
+        target.parent.mkdir(parents=True, exist_ok=True)
+        chapters_export.write_ffmetadata(target, chapter_rows, total_ms)
+        return str(target)
 
     def _clip_children(self, project_id: str, parent_id: str) -> list[dict[str, Any]]:
         return [
@@ -9641,6 +10007,17 @@ class WorkbenchService:
         """同一份读法，但没源视频时返回空串（流水线里用来判断"能不能往下走"）。"""
         sources = [a for a in self.repo.asset_list(project_id) if a.get("kind") == "source"]
         return str(sources[0]["path"]) if sources else ""
+
+    def _clip_source_path(self, project_id: str) -> str:
+        """项目的主源视频路径；没有源视频返回空串。
+
+        只读场景（章节文本、卡片预览）不该因为「源视频还没导入」而报错——它们
+        算的是时间轴，不需要解码画面。需要真源的地方自己再判空并报错。
+        """
+        for asset in self.repo.asset_list(project_id):
+            if asset.get("kind") == "source":
+                return str(asset.get("path") or "")
+        return ""
 
     def _multirange_seam_ms(self, source: str, ranges: list[dict[str, Any]]) -> int:
         """多段导出实际可用的音频接缝长度；无音轨必须为 0，避免视频被多剪。"""
@@ -9972,6 +10349,13 @@ class WorkbenchService:
         bgm_volume: float = -1,
         bgm_duck: bool | None = None,
         fade_ms: int = -1,
+        hud_enabled: bool = False,
+        hud_mode: str = "chapter_card",
+        hud_style: str = "dark",
+        hud_position: str = "top_left",
+        hud_duration_sec: float = 5.0,
+        loudnorm: bool = False,
+        write_chapters: bool = False,
     ) -> dict[str, Any]:
         candidate = self.repo.candidate_get(candidate_id)
         if not candidate:
@@ -9993,6 +10377,13 @@ class WorkbenchService:
             bgm_volume=bgm_volume,
             bgm_duck=bgm_duck,
             fade_ms=fade_ms,
+            hud_enabled=hud_enabled,
+            hud_mode=hud_mode,
+            hud_style=hud_style,
+            hud_position=hud_position,
+            hud_duration_sec=hud_duration_sec,
+            loudnorm=loudnorm,
+            write_chapters=write_chapters,
         )
         return {"job": self.jobs.submit("clip.export", str(candidate["project_id"]), payload)}
 
@@ -10012,6 +10403,13 @@ class WorkbenchService:
         bgm_volume: float = -1,
         bgm_duck: bool | None = None,
         fade_ms: int = -1,
+        hud_enabled: bool = False,
+        hud_mode: str = "chapter_card",
+        hud_style: str = "dark",
+        hud_position: str = "top_left",
+        hud_duration_sec: float = 5.0,
+        loudnorm: bool = False,
+        write_chapters: bool = False,
     ) -> dict[str, Any]:
         """一段切片的导出计划（= 一个 ``clip.export`` 任务的 payload）。
 
@@ -10042,6 +10440,35 @@ class WorkbenchService:
         if not ranges:
             raise WBError("VALIDATION", "候选没有有效的导出区间")
         multi_range = len(ranges) > 1
+        # ---- Q8 前置校验
+        #
+        # HUD 要叠滤镜、loudnorm 要重采样、章节要重封装容器——三样都不是 `-c copy`
+        # 能做的。这里**静默升级到 precise** 而不是报错：用户勾了「加章节卡」却因为
+        # 忘了改模式而被拒，是纯粹的坏体验；而 fast 模式的语义本来就是「能快就快」，
+        # 快不了就老实重编码。
+        if hud_enabled or loudnorm or write_chapters:
+            mode = "precise"
+        if hud_enabled:
+            from video_workbench.core import hud_overlay
+
+            if hud_mode not in hud_overlay.HUD_MODES:
+                raise WBError("VALIDATION", "章节卡模式只能是 " + " / ".join(hud_overlay.HUD_MODES))
+            if hud_style not in hud_overlay.HUD_STYLES:
+                raise WBError(
+                    "VALIDATION", "章节卡样式只能是 " + " / ".join(hud_overlay.HUD_STYLES)
+                )
+            if hud_position not in hud_overlay.HUD_POSITIONS:
+                raise WBError(
+                    "VALIDATION", "章节卡位置只能是 " + " / ".join(hud_overlay.HUD_POSITIONS)
+                )
+        # 章节卡只能挂在**章节**上：高光/自定义主题没有章节语义，硬给它们
+        # 生成卡片只会得到一张写着标题的空白片头。
+        if hud_enabled and str(candidate.get("kind")) != "segment":
+            raise WBError(
+                "VALIDATION",
+                "只有章节（segment）能加章节卡，高光和自定义主题没有章节结构",
+                msg_code="err.CLIP_HUD_KIND_UNSUPPORTED",
+            )
         if multi_range and mode == "fast":
             raise WBError("VALIDATION", "多段拼接导出仅支持精确重编码模式")
         planned = self._clip_export_inputs(
@@ -10151,6 +10578,51 @@ class WorkbenchService:
                     target.write_text(format_srt(items), encoding="utf-8")
                     subtitle = str(target)
 
+        # ---- Q8：章节卡 + 章节元数据
+        #
+        # 卡片的**图片在这一步就渲好**，不进 job：渲染是纯 CPU、几百毫秒，放在
+        # 计划阶段能立刻把「素材不足/字体缺失」这类错误变成同步报错；而且 PNG 落
+        # 在 cache 目录里，job 重试时不必重画（重画会得到不同字节，diff 无意义）。
+        hud_events: list[dict[str, Any]] = []
+        chapters_meta = ""
+        chapter_rows: list[dict[str, Any]] = []
+        if hud_enabled or write_chapters:
+            chapter_rows = self._clip_chapter_slots(
+                project_id,
+                candidate,
+                ranges=ranges,
+                crossfade_ms=seam_crossfade_ms,
+            )
+        if hud_enabled:
+            if not chapter_rows:
+                raise WBError(
+                    "CONFLICT",
+                    "这一节下面还没有分节，加不了章节卡；先跑分章或手动拆节",
+                    msg_code="err.CLIP_HUD_NO_CHAPTERS",
+                )
+            # aspect 与 source 必须传进去：卡片是按成片画幅渲染的，漏传 aspect
+            # 会让 9:16 用 1920×1080 的尺寸和坐标（卡片小一半、位置全错）；
+            # 漏传 source 会让 1280×720 的源片按 1920 算 top_right 的 x，卡片飞出画面。
+            hud_events = self._clip_hud_events(
+                project_id,
+                candidate,
+                ranges=ranges,
+                crossfade_ms=seam_crossfade_ms,
+                hud_mode=hud_mode,
+                hud_style=hud_style,
+                hud_position=hud_position,
+                duration_sec=hud_duration_sec,
+                aspect=aspect,
+                source=str(planned["source"]),
+            )
+        if write_chapters:
+            chapters_meta = self._clip_chapters_meta(
+                project_id,
+                str(candidate["id"]),
+                chapter_rows,
+                total_ms=effective_ms,
+            )
+
         payload = {
             "project_id": project_id,
             "candidate_id": str(candidate["id"]),
@@ -10181,6 +10653,13 @@ class WorkbenchService:
             "fade_ms": audio_mix.clamp_fade_ms(
                 effective_ms, fade_ms if fade_ms >= 0 else self.cfg.clip.fade_ms
             ),
+            "hud_events": hud_events,
+            "hud_mode": hud_mode if hud_enabled else "",
+            "hud_style": hud_style,
+            "hud_position": hud_position,
+            "loudnorm": bool(loudnorm),
+            "chapters_meta": chapters_meta,
+            "chapter_rows": chapter_rows,
         }
         if batch_id:
             payload["batch_id"] = batch_id
@@ -10208,6 +10687,18 @@ class WorkbenchService:
             # 多段子区间增删或边界调整后必须重导，不能被旧成片缓存误命中
             str(body.get("ranges_hash") or ""),
             str(int(body.get("seam_crossfade_ms") or 0)),
+            # HUD / 响度 / 章节：与 clip_export_batch 里手算的 sig 逐字段同源。
+            # 少写一个，那条就永远匹配不上，skip_exported 会静默重导或误跳。
+            #
+            # hud_mode 必须取**真值**不是 bool()：chapter_card 与 card_and_badge
+            # 都是非空串，取布尔会把两种模式签成同一个。
+            # chapters_meta 取「有没有」而不是路径：路径里带 candidate_id，
+            # 两侧各自算出来的字符串不会逐字相同，取路径就永远匹配不上。
+            str(body.get("hud_mode") or ""),
+            str(body.get("hud_style") or ""),
+            str(body.get("hud_position") or ""),
+            str(bool(body.get("loudnorm"))),
+            str(bool(body.get("chapters_meta"))),
         )
 
     def _export_estimate(self, project_id: str, candidates: list[dict[str, Any]]) -> int:
@@ -10257,6 +10748,13 @@ class WorkbenchService:
         bgm_volume: float = -1,
         bgm_duck: bool | None = None,
         fade_ms: int = -1,
+        hud_enabled: bool = False,
+        hud_mode: str = "chapter_card",
+        hud_style: str = "dark",
+        hud_position: str = "top_left",
+        hud_duration_sec: float = 5.0,
+        loudnorm: bool = False,
+        write_chapters: bool = False,
     ) -> dict[str, Any]:
         """多选切片一起导出：每条一个 ``clip.export`` 任务，共用同一个 ``batch_id``。
 
@@ -10332,6 +10830,17 @@ class WorkbenchService:
                 self._style_digest(project_id, style_id)[1],
                 clip_ranges.ranges_hash(plan_ranges),
                 str(plan_seam),
+                # HUD / 响度 / 章节也要算进签名：不写这几项，用户改了卡片样式或
+                # 打开响度均衡再点导出，会被 skip_exported 当成「同参数已导过」
+                # 直接跳过，拿到的还是旧那一条。
+                #
+                # 形状必须与 _export_signature 逐字同形（顺序、取值口径都一样），
+                # 否则「已经导过」永远匹配不上，skip_exported 就成了摆设。
+                str(hud_mode if hud_enabled else ""),
+                str(hud_style),
+                str(hud_position),
+                str(bool(loudnorm)),
+                str(bool(write_chapters)),
             )
             if skip_exported and sig in done:
                 skipped.append({"candidate_id": candidate_id, "reason": "这条已经导出过（同参数）"})
@@ -10370,6 +10879,13 @@ class WorkbenchService:
                     bgm_volume=bgm_volume,
                     bgm_duck=bgm_duck,
                     fade_ms=fade_ms,
+                    hud_enabled=hud_enabled,
+                    hud_mode=hud_mode,
+                    hud_style=hud_style,
+                    hud_position=hud_position,
+                    hud_duration_sec=hud_duration_sec,
+                    loudnorm=loudnorm,
+                    write_chapters=write_chapters,
                 )
             )
         jobs = self.jobs.submit_batch("clip.export", project_id, payloads, batch_id=batch_id)
@@ -10469,6 +10985,36 @@ class WorkbenchService:
             points.append({"t_ms": 0, "x": before.get("x")})
         shifted_cuts = [int(cut) - start_ms for cut in cuts if start_ms < int(cut) < end_ms]
         return points, shifted_cuts
+
+    @staticmethod
+    def _hud_overlay_events(payload: dict[str, Any]) -> list[Any]:
+        """payload 里的 HUD 事件字典 → `hud_overlay.OverlayEvent`。
+
+        导出计划阶段只写纯字典（payload 要能 JSON 落库），这里在 job 里还原成对象。
+        图片路径在这一步已经存在——计划阶段就渲好了；文件不在了说明 cache 被清过，
+        直接跳过那一张而不是让整条命令因为缺输入而失败。
+        """
+        rows = payload.get("hud_events") or []
+        if not rows:
+            return []
+        from video_workbench.core import hud_overlay
+
+        events: list[Any] = []
+        for row in rows:
+            path = str(row.get("image_path") or "")
+            if not path or not Path(path).is_file():
+                continue
+            events.append(
+                hud_overlay.OverlayEvent(
+                    image_path=path,
+                    x=int(row.get("x") or 0),
+                    y=int(row.get("y") or 0),
+                    start_ms=int(row.get("start_ms") or 0),
+                    end_ms=int(row.get("end_ms") or 0),
+                    layer=str(row.get("layer") or "hud"),
+                )
+            )
+        return events
 
     def _run_multirange_export(
         self,
@@ -10588,6 +11134,10 @@ class WorkbenchService:
                     bgm_volume=float(payload.get("bgm_volume") or audio_mix.BGM_VOLUME),
                     bgm_duck=bool(payload.get("bgm_duck", True)),
                     fade_ms=int(payload.get("fade_ms") or 0),
+                    hud_events=self._hud_overlay_events(payload),
+                    loudnorm=bool(payload.get("loudnorm")),
+                    chapters_meta=str(payload.get("chapters_meta") or ""),
+                    fps=fps,
                     encoder=active,
                     decode_threads=decode_threads,
                     encode_threads=encode_threads,
@@ -10680,6 +11230,17 @@ class WorkbenchService:
                     ctx.log("没有跟随轨迹，这段按居中处理")
                     vertical_mode = "center"
 
+        # 帧率：HUD 卡片的 `-framerate` 与滤镜图的时间基准都要它。探不到就按 30，
+        # 与 hud_overlay 的默认值一致——宁可差一帧也不要因为 probe 失败而不出片。
+        # `getattr` 而不是直接 `.fps`：probe 的返回形状因实现而异（测试夹具、
+        # 老版本 probe 都没有 fps 字段），缺字段只该退回默认值，不该让整条导出
+        # 因为「拿不到帧率」而失败。
+        fps = 30.0
+        try:
+            fps = float(getattr(self._ffmpeg.probe(source), "fps", 0.0) or 0.0) or 30.0
+        except WBError:
+            pass
+
         on_progress = _make_ffmpeg_progress(ctx, total_ms=expected, start=0.10, end=0.85)
         applied_seam = 0
         try:
@@ -10720,6 +11281,10 @@ class WorkbenchService:
                     bgm_volume=float(payload.get("bgm_volume") or audio_mix.BGM_VOLUME),
                     bgm_duck=bool(payload.get("bgm_duck", True)),
                     fade_ms=int(payload.get("fade_ms") or 0),
+                    hud_events=self._hud_overlay_events(payload),
+                    loudnorm=bool(payload.get("loudnorm")),
+                    chapters_meta=str(payload.get("chapters_meta") or ""),
+                    fps=fps,
                     encoder=self._encoder_name(),
                     on_progress=on_progress,
                     on_log=ctx.log,
@@ -10783,6 +11348,364 @@ class WorkbenchService:
                 duck=bool(payload.get("bgm_duck", True)),
                 fade_ms=payload.get("fade_ms"),
                 span_ms=expected,
+                loudnorm=bool(payload.get("loudnorm")),
+            ),
+            # Q8：把「这一版带了什么」写进任务结果，验收与前端都读这里，
+            # 不用再去反解 payload。
+            "hud": {
+                "enabled": bool(payload.get("hud_mode")),
+                "mode": str(payload.get("hud_mode") or ""),
+                "style": str(payload.get("hud_style") or ""),
+                "position": str(payload.get("hud_position") or ""),
+                # cards 只数大卡，badges 数迷你角标：card_and_badge 下
+                # 一章出 2 个事件，混在一起看不出模式是否真生效。
+                "cards": len(
+                    [
+                        e
+                        for e in (payload.get("hud_events") or [])
+                        if str(e.get("kind") or "card") == "card"
+                    ]
+                ),
+                "badges": len(
+                    [
+                        e
+                        for e in (payload.get("hud_events") or [])
+                        if str(e.get("kind") or "") == "badge"
+                    ]
+                ),
+                "total": len(payload.get("hud_events") or []),
+            },
+            "loudnorm": bool(payload.get("loudnorm")),
+            "chapters": [dict(row) for row in (payload.get("chapter_rows") or [])],
+            "chapters_meta": str(payload.get("chapters_meta") or ""),
+            # 成片导出完，B 站简介那段文本可以直接复制走。前端不用再单独调
+            # clip.chapters.text 一次——那个接口是给「还没导出时先看一眼」用的。
+            "chapters_text": chapters_export.format_bilibili_chapters(
+                payload.get("chapter_rows") or []
+            ),
+        }
+
+    # ------------------------------------------------------- Q8 合并导出 / 章节
+
+    def _clip_merged_candidate(
+        self,
+        project_id: str,
+        candidate_ids: list[str] | None,
+    ) -> dict[str, Any]:
+        """把若干候选捏成**一个**合成候选（多段 ranges + merged_from）。
+
+        `clip.export.merged` 与 `clip.chapters.text` 的 candidate_ids 分支共用
+        这一份：两处若各写一遍，合并范围的口径迟早会分叉——用户看到的章节文本
+        和真导出出来的片子对不上，是最难查的那类错。
+
+        顺序按传入顺序，**不按时间重排**：用户可能就是要「结尾放开头前面」。
+        不给 id 就是整期合并，取全部 segment 按时间排。
+        """
+        project = self.repo.project_get(project_id)
+        if not project:
+            raise WBError("NOT_FOUND", "找不到这个项目")
+        rows: list[dict[str, Any]] = []
+        for cid in candidate_ids or []:
+            row = self.repo.candidate_get(str(cid))
+            if not row:
+                raise WBError("NOT_FOUND", f"找不到候选 {cid}")
+            if str(row.get("project_id")) != str(project_id):
+                raise WBError("VALIDATION", "只能合并同一个项目里的切片")
+            rows.append(row)
+        if not rows:
+            rows = [
+                row
+                for row in self.repo.candidate_list(project_id)
+                if str(row.get("kind")) == "segment"
+            ]
+            rows.sort(key=lambda r: int(r.get("start_ms") or 0))
+        if not rows:
+            raise WBError("CONFLICT", "这个项目还没有可合并的章节")
+
+        # 摊平成一个大 ranges：每条候选自己的多段子区间也要保住（去水切片就是
+        # 多段的）。
+        flat: list[dict[str, Any]] = []
+        for row in rows:
+            row_ranges = row.get("ranges") or [
+                {"start_ms": int(row["start_ms"]), "end_ms": int(row["end_ms"])}
+            ]
+            for seg in row_ranges:
+                flat.append({"start_ms": int(seg["start_ms"]), "end_ms": int(seg["end_ms"])})
+        merged = dict(rows[0])
+        merged["id"] = str(rows[0]["id"])
+        merged["title"] = str(project.get("title") or "合并成片")
+        merged["kind"] = "segment"
+        merged["ranges"] = flat
+        merged["merged_from"] = [str(row["id"]) for row in rows]
+        merged["start_ms"] = min(int(s["start_ms"]) for s in flat)
+        merged["end_ms"] = max(int(s["end_ms"]) for s in flat)
+        return merged
+
+    def clip_export_merged(
+        self,
+        project_id: str = "",
+        candidate_ids: list[str] | None = None,
+        mode: str = "precise",
+        subtitle_mode: str = "none",
+        aspect: str = "16x9",
+        vertical_mode: str = "center",
+        crop_x: float = 0.5,
+        style_id: str = "",
+        bgm: str = "",
+        bgm_volume: float = -1,
+        bgm_duck: bool | None = None,
+        fade_ms: int = -1,
+        hud_enabled: bool = False,
+        hud_mode: str = "chapter_card",
+        hud_style: str = "dark",
+        hud_position: str = "top_left",
+        hud_duration_sec: float = 5.0,
+        loudnorm: bool = False,
+        write_chapters: bool = False,
+    ) -> dict[str, Any]:
+        """把多个切片合并成**一条**成片导出（异步任务）。
+
+        与 `clip.export.batch` 的分工：batch 是「N 条候选 → N 个文件」，这里是
+        「N 条候选 → 1 个文件」。合并靠的是把每条的 ranges 摊平成一个大 ranges
+        列表，交给已有的多段拼接路径——不新写一条拼接实现，接缝数学、软字幕
+        重映射、focus 平移全部复用。
+        """
+        project = self.repo.project_get(project_id)
+        if not project:
+            raise WBError("NOT_FOUND", "找不到这个项目")
+        merged = self._clip_merged_candidate(project_id, candidate_ids)
+        flat = merged["ranges"]
+        # 合并成片天然是多段，fast 的 `-c copy` 做不了；计划层还会再挡一次，
+        # 但这里先升级，用户不必为「勾了合并又选了 fast」跑一次报错。
+        if len(flat) > 1 and mode == "fast":
+            mode = "precise"
+
+        payload = self._clip_export_plan(
+            project_id,
+            merged,
+            mode=mode,
+            subtitle_mode=subtitle_mode,
+            aspect=aspect,
+            vertical_mode=vertical_mode,
+            crop_x=crop_x,
+            style_id=style_id,
+            bgm=bgm,
+            bgm_volume=bgm_volume,
+            bgm_duck=bgm_duck,
+            fade_ms=fade_ms,
+            hud_enabled=hud_enabled,
+            hud_mode=hud_mode,
+            hud_style=hud_style,
+            hud_position=hud_position,
+            hud_duration_sec=hud_duration_sec,
+            loudnorm=loudnorm,
+            write_chapters=write_chapters,
+        )
+        # merged_from 由 _clip_merged_candidate 算好，但 _clip_export_plan 不认
+        # 这个键（它不是导出参数），所以在这里补进 payload——计划函数保持只管
+        # ffmpeg 需要的字段，来源信息由调用方标注。
+        payload["merged_from"] = list(merged.get("merged_from") or [])
+        job = self.jobs.submit("clip.export", project_id, payload)
+        return {"job": job, "merged_from": payload["merged_from"]}
+
+    def _clip_whole_project_candidate(self, project_id: str) -> dict[str, Any]:
+        """整片范围的合成候选：把所有顶层章节按时间摊成一条。
+
+        「顶层」的判据是 `parent_id` 为空——有父节点的小节属于它父章的区间，
+        再算一遍会让同一段时间出现两张卡/两行文本。若项目里所有 segment 都有
+        父节点（分章数据是纯两级），退回按时间去重，至少不会空手而归。
+
+        这里只造一个形状与候选同构的 dict，好让它走同一个 `_clip_chapter_slots`。
+        """
+        rows = [
+            row for row in self.repo.candidate_list(project_id) if str(row.get("kind")) == "segment"
+        ]
+        if not rows:
+            raise WBError("CONFLICT", "这个项目还没有章节", msg_code="err.CLIP_HUD_NO_CHAPTERS")
+        top = [row for row in rows if not row.get("parent_id")]
+        picked = top or rows
+        picked.sort(key=lambda r: int(r.get("start_ms") or 0))
+        flat: list[dict[str, Any]] = []
+        for row in picked:
+            row_ranges = row.get("ranges") or [
+                {"start_ms": int(row["start_ms"]), "end_ms": int(row["end_ms"])}
+            ]
+            for seg in row_ranges:
+                flat.append({"start_ms": int(seg["start_ms"]), "end_ms": int(seg["end_ms"])})
+        project = self.repo.project_get(project_id) or {}
+        merged = dict(picked[0])
+        merged["id"] = str(picked[0]["id"])
+        merged["title"] = str(project.get("title") or "全片")
+        merged["kind"] = "segment"
+        merged["ranges"] = flat
+        # merged_from 留空：这些章节是「整片」的自然组成，不是用户勾选合并的，
+        # 设成非空会让 _clip_chapter_source_rows 走合并分支、丢掉子小节。
+        merged["merged_from"] = []
+        # 但必须显式标出「我是整片合成体」：否则 _clip_chapter_source_rows 会
+        # 按「候选本身是 segment」处理，把 picked[0] 当章节、把它的 title
+        # （上面刚改成项目名）也当成一章，输出「开场·上半 / HUD 项目」这种鬼东西。
+        merged["chapter_scope"] = "project"
+        merged["start_ms"] = min(int(s["start_ms"]) for s in flat)
+        merged["end_ms"] = max(int(s["end_ms"]) for s in flat)
+        return merged
+
+    def clip_chapters_text(
+        self,
+        project_id: str = "",
+        candidate_id: str = "",
+        candidate_ids: list[str] | None = None,
+    ) -> dict[str, Any]:
+        """只读：章节清单 + B 站简介可直接粘贴的纯文本。
+
+        不导出、不落盘、不改库。前端拿 `text` 塞进「复制简介」按钮，拿 `rows`
+        渲列表。
+
+        三种范围，优先级从高到低——前端三个按钮（全片 / 本节 / 已勾选合并）
+        各对应一种，不需要自己算时间轴：
+
+        1. candidate_ids 非空 → 与 `clip.export.merged` 同一份合并口径；
+        2. candidate_id 非空 → 单候选（它自己 + 子小节，或它覆盖到的章节）；
+        3. 只给 project_id → 全片：优先顶层大章（有子小节时子小节不算独立章），
+           没有层级关系就按时间去重。
+        """
+        pid = project_id
+        if candidate_ids:
+            # 合并范围：先按与导出完全相同的方式捏出合成候选，再走同一套
+            # chapter_slots。两处若各写一遍，用户看到的文本会和成片对不上。
+            if not pid:
+                first = self.repo.candidate_get(str(candidate_ids[0]))
+                if first:
+                    pid = str(first["project_id"])
+            if not pid:
+                raise WBError("VALIDATION", "要指定项目")
+            candidate = self._clip_merged_candidate(pid, list(candidate_ids))
+        elif candidate_id:
+            candidate = self.repo.candidate_get(candidate_id)
+            if not candidate:
+                raise WBError(
+                    "NOT_FOUND", "找不到这个候选", msg_code="err.CLIP_CANDIDATE_NOT_FOUND"
+                )
+            pid = pid or str(candidate["project_id"])
+        else:
+            if not pid:
+                raise WBError("VALIDATION", "要指定项目或候选")
+            candidate = self._clip_whole_project_candidate(pid)
+        ranges = clip_ranges.normalize_ranges(
+            candidate.get("ranges")
+            or [
+                {
+                    "start_ms": int(candidate["start_ms"]),
+                    "end_ms": int(candidate["end_ms"]),
+                }
+            ]
+        )
+        if not ranges:
+            raise WBError("VALIDATION", "候选没有有效的导出区间")
+        seam = self._multirange_seam_ms(self._clip_source_path(pid), ranges)
+        slots = self._clip_chapter_slots(pid, candidate, ranges=ranges, crossfade_ms=seam)
+        total = max(1, clip_ranges.effective_duration_ms(ranges))
+        from video_workbench.core import chapters_export
+
+        return {
+            # 回显范围，前端不用猜这次算的是哪一种
+            "scope": "merged" if candidate_ids else ("candidate" if candidate_id else "project"),
+            "project_id": pid,
+            "candidate_id": str(candidate["id"]),
+            "candidate_ids": [str(candidate["id"]) for cid in (candidate_ids or [])] or [],
+            "total_ms": total,
+            "rows": chapters_export.chapter_rows(slots, total),
+            "text": chapters_export.format_bilibili_chapters(slots),
+        }
+
+    def clip_hud_preview(
+        self,
+        project_id: str = "",
+        candidate_id: str = "",
+        index: int = 1,
+        title: str = "",
+        subtitle: str = "",
+        hud_mode: str = "chapter_card",
+        hud_style: str = "dark",
+        hud_position: str = "top_left",
+        aspect: str = "16x9",
+    ) -> dict[str, Any]:
+        """只读：渲一张章节卡 PNG 落 cache，返回路径与尺寸。
+
+        给设置页做「所见即所得」：用户改样式/位置/文案，前端调这个拿图，
+        不必先导出一条片子才知道卡片长什么样。
+        """
+        from video_workbench.core import hud_overlay
+
+        if hud_mode not in hud_overlay.HUD_MODES:
+            raise WBError("VALIDATION", "章节卡模式只能是 " + " / ".join(hud_overlay.HUD_MODES))
+        if hud_style not in hud_overlay.HUD_STYLES:
+            raise WBError("VALIDATION", "章节卡样式只能是 " + " / ".join(hud_overlay.HUD_STYLES))
+        if hud_position not in hud_overlay.HUD_POSITIONS:
+            raise WBError("VALIDATION", "章节卡位置只能是 " + " / ".join(hud_overlay.HUD_POSITIONS))
+        aspect = exporter.normalize_aspect(aspect)
+        # 文案优先用调用方给的；没给就从候选的 subtitle 兜底，再没有就用标题。
+        if candidate_id and not (title and subtitle):
+            row = self.repo.candidate_get(candidate_id)
+            if row:
+                title = title or str(row.get("title") or "")
+                subtitle = subtitle or str(row.get("subtitle") or "")
+        entry = hud_overlay.ChapterHudEntry(int(index) or 1, title or "章节标题", subtitle)
+        if aspect == "9x16":
+            width, height = reframe.WIDTH, reframe.HEIGHT
+        else:
+            width, height = 1920, 1080
+        # 两种模式的主图都是**大卡**：card_and_badge 是「大卡 + 角标」，不是
+        # 「只有角标」。上一版把 chapter_card 渲成角标、把 card_and_badge 也
+        # 只渲一张卡，前端拿到的预览和成片对不上。
+        image, x, y = hud_overlay.render_chapter_card(
+            entry, width=width, height=height, style=hud_style, position=hud_position
+        )
+        out_dir = Path(self.cfg.cache_root) / "hud" / "preview"
+        out_dir.mkdir(parents=True, exist_ok=True)
+        name = f"preview-{hud_mode}-{hud_style}-{hud_position}-{aspect}.png"
+        target = out_dir / name
+        image.save(target)
+        badge_path = ""
+        badge_width = 0
+        badge_height = 0
+        badge_x = 0
+        badge_y = 0
+        if hud_mode == "card_and_badge":
+            pill, badge_x, badge_y = hud_overlay.render_mini_pill(
+                entry, width=width, height=height, style=hud_style, position=hud_position
+            )
+            badge_target = out_dir / f"preview-badge-{hud_style}-{hud_position}-{aspect}.png"
+            pill.save(badge_target)
+            badge_path = str(badge_target)
+            badge_width = int(pill.width)
+            badge_height = int(pill.height)
+        return {
+            "path": str(target),
+            # 画幅与卡片要分开报：`render_*` 返回的是**卡片本身**（贴图），
+            # 不是整幅画布。混成一个字段会让前端把卡片按画幅缩放。
+            "canvas_width": int(width),
+            "canvas_height": int(height),
+            "card_width": int(image.width),
+            "card_height": int(image.height),
+            "x": int(x),
+            "y": int(y),
+            "mode": hud_mode,
+            "style": hud_style,
+            "position": hud_position,
+            "aspect": aspect,
+            # 角标只在 card_and_badge 下存在；chapter_card 明确回空串 + 0，
+            # 前端不用再猜「这个字段是不是没实现」。
+            "badge_path": badge_path,
+            "badge_width": badge_width,
+            "badge_height": badge_height,
+            "badge_x": int(badge_x),
+            "badge_y": int(badge_y),
+            "description": hud_overlay.describe(
+                mode=hud_mode,
+                style=hud_style,
+                position=hud_position,
+                duration_ms=int(hud_overlay.HUD_DEFAULT_DURATION_SEC * 1000),
+                chapter_count=1,
             ),
         }
 

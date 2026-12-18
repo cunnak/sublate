@@ -336,3 +336,70 @@
   min-width: 0;
   padding: 0 var(--gap-3) var(--gap-3);
 }
+
+/* ------------------------------------------------- Phase 2 · 章节 HUD 区块 */
+/* 展开态（4 行细项 + 预览）要在 1280×800 里把底部操作按钮留在视口内：
+   间距一律走 --gap-1，预览限高，别把右侧 Inspector 撑成两屏。 */
+.wb-clip-hud {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-1);
+  min-width: 0;
+}
+.wb-clip-hud > .wb-clip-row {
+  gap: var(--gap-1);
+  font-size: var(--text-sm);
+  cursor: var(--cursor-pointer);
+}
+.wb-clip-hud > .wb-clip-options { gap: var(--gap-1); }
+.wb-clip-hud__preview {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-1);
+  min-width: 0;
+  margin-top: var(--gap-2);
+  padding: var(--gap-1);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background-color: var(--panel-2);
+}
+/* 预览只负责「看一眼长什么样」：限高，别把右侧 Inspector 撑成两屏。 */
+.wb-clip-hud__card,
+.wb-clip-hud__badge {
+  display: block;
+  max-width: 100%;
+  object-fit: contain;
+}
+.wb-clip-hud__card { max-height: 110px; }
+.wb-clip-hud__badge { max-height: 32px; }
+
+/* --------------------------------------------- Phase 2 · B 站章节空降简介 */
+/* 等宽：时间码要对齐，等宽字才看得出 `MM:SS` 这一列是齐的。 */
+.wb-clip-chapters__text {
+  min-height: 72px;
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  line-height: 1.6;
+  resize: vertical;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
+}
+.wb-clip-chapters__text::-webkit-scrollbar { width: 8px; height: 8px; }
+.wb-clip-chapters__text::-webkit-scrollbar-track { background-color: transparent; }
+.wb-clip-chapters__text::-webkit-scrollbar-thumb {
+  border-radius: var(--radius-pill);
+  background-color: var(--border-strong);
+}
+
+/* 导出动作区吸底：配置项较多时，高频导出按钮始终完整落在视口底部而不被折线裁半。 */
+.wb-clip-export-sticky {
+  position: sticky;
+  bottom: calc(-1 * var(--gap-3));
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-1);
+  padding: var(--gap-2) 0;
+  border-top: 1px solid var(--border-strong);
+  background-color: var(--panel);
+}

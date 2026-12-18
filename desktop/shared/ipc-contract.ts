@@ -915,6 +915,89 @@ export interface LogFileEntry {
 /** M0 methods actually implemented by the Python sidecar. */
 export const WB_M0_IMPLEMENTED_RPC_METHODS = ["app.info", "app.bootstrap", "app.shutdown"] as const;
 
+/* ------------------------------------------ Phase 2 Q5–Q8：章节 HUD 增量 */
+
+/** 章节卡触发模式：`chapter_card` = 仅章首弹出；`card_and_badge` = 章首大卡 + 迷你角标。 */
+export type ClipHudMode = "chapter_card" | "card_and_badge";
+export type ClipHudStyle = "dark" | "light" | "minimal";
+export type ClipHudPosition = "top_left" | "top_right";
+
+/**
+ * `clip.export` / `clip.export.batch` / `clip.export.merged` 共用的 Phase 2 参数面。
+ *
+ * 三项任一为真时后端会把导出模式**静默升级到 `precise`**：HUD 要叠滤镜、
+ * loudnorm 要重采样、章节元数据要重封装容器，`-c copy` 一样都做不了。
+ * 前端因此必须同步锁 `precise` 并给出原因，不能让用户以为 fast 生效了。
+ */
+export interface ClipHudExportParams {
+  hud_enabled?: boolean;
+  hud_mode?: ClipHudMode;
+  hud_style?: ClipHudStyle;
+  hud_position?: ClipHudPosition;
+  /** 3–10 秒，默认 5.0；越界由后端夹紧。 */
+  hud_duration_sec?: number;
+  loudnorm?: boolean;
+  write_chapters?: boolean;
+}
+
+/**
+ * 候选行上本轮新增的字段。`clip.candidates` 的结果仍是 `JsonObject`（线格式已冻结），
+ * 这里只把前端真正会读的字段写成类型，供 `toClipCandidate` 对齐。
+ */
+export interface ClipCandidateFields {
+  /**
+   * 画面副标题（Q8）：章节标题卡上标题下面那一行。
+   * 后端 `_candidate_row` 三级回退 `notes.subtitle` → `summary` → `description`；
+   * 没有就是空串，前端按「空串 = 没有副标题」处理。
+   */
+  subtitle?: string;
+}
+
+/** `clip.chapters.text` 的一行：时间码已格式化成 `MM:SS`。 */
+export interface ClipChapterRow {
+  index: number;
+  start_ms: number;
+  end_ms: number;
+  timecode: string;
+  title: string;
+  subtitle: string;
+}
+
+export interface ClipChaptersTextResult {
+  /** 回显这次算的是哪一种范围，前端不用自己猜。 */
+  scope: "merged" | "candidate" | "project";
+  project_id: string;
+  candidate_id: string;
+  candidate_ids: string[];
+  total_ms: number;
+  rows: ClipChapterRow[];
+  /** B 站空降简介可直接粘贴的纯文本；没有章节时是空串。 */
+  text: string;
+}
+
+export interface ClipHudPreviewResult {
+  /** 大卡 PNG 的绝对路径（落在 `cache_root/hud/preview/`）。 */
+  path: string;
+  canvas_width: number;
+  canvas_height: number;
+  /** `render_*` 返回的是**卡片本身**（贴图），不是整幅画布；两者别混成一个字段。 */
+  card_width: number;
+  card_height: number;
+  x: number;
+  y: number;
+  mode: ClipHudMode;
+  style: ClipHudStyle;
+  position: ClipHudPosition;
+  aspect: string;
+  /** 迷你角标只在 `card_and_badge` 下存在；`chapter_card` 明确回空串 + 0。 */
+  badge_path: string;
+  badge_width: number;
+  badge_height: number;
+  badge_x: number;
+  badge_y: number;
+  description: string;
+}
+
 export interface WbRpcMethodMap {
   /** M0: implemented in video_workbench/app/sidecar.py. */
   "app.info": { params: undefined; result: AppInfo };
@@ -1505,6 +1588,7 @@ export interface WbRpcMethodMap {
    *   parent_id（highlight 挂靠的章节）、ranges（多段有效区间）、
    *   effective_ms / is_multi_range / compacted，
    * 以及 notes 里的 origin / compact_level / original_ranges / dropped_ranges。
+   * Phase 2 Q8 起每个候选行还带 `subtitle`（画面副标题，见 `ClipCandidateFields`）。
    */
   "clip.candidates": { params: { id: string }; result: JsonObject };
   /**
@@ -1521,6 +1605,7 @@ export interface WbRpcMethodMap {
    * 改候选。ranges 是多段的权威坐标：给了就以它为准，后端会自动用外包络回写
    * start_ms / end_ms，并且不再接受单独的 start/end 覆盖。
    * parent_id：不传 / null 不改；"" 清空；非空须指向同项目的 segment。
+   * subtitle（Q8）：不传 / null 不改；"" 明确清空；非空写入 notes.subtitle。
    */
   "clip.update": {
     params: {
@@ -1528,6 +1613,7 @@ export interface WbRpcMethodMap {
       start_ms?: number | null;
       end_ms?: number | null;
       title?: string | null;
+      subtitle?: string | null;
       score?: number | null;
       status?: string;
       align?: string;
@@ -1579,6 +1665,8 @@ export interface WbRpcMethodMap {
       end_ms?: number;
       title?: string;
       align?: string;
+      /** 画面副标题（Q8）：章节标题卡上的第二行，落 notes.subtitle。 */
+      subtitle?: string;
     };
     result: JsonObject;
   };
@@ -1603,7 +1691,7 @@ export interface WbRpcMethodMap {
       bgm_volume?: number;
       bgm_duck?: boolean | null;
       fade_ms?: number;
-    };
+    } & ClipHudExportParams;
     result: { job: WbJobSnapshot };
   };
   "clip.export.batch": {
@@ -1621,8 +1709,57 @@ export interface WbRpcMethodMap {
       bgm_volume?: number;
       bgm_duck?: boolean | null;
       fade_ms?: number;
-    };
+    } & ClipHudExportParams;
     result: { batch_id: string; jobs: Array<{ candidate_id: string; job_id: string; name: string }>; skipped: Array<{ candidate_id: string; reason: string }>; submitted: number; estimate_bytes: number };
+  };
+  /**
+   * Q8：把勾选的多个切片（或整片全部 segment）合并成**一条**带章节的成片。
+   * `candidate_ids` 传空 / null 时按全片所有 segment 章节按时间排序合并。
+   * 与 `clip.export.batch` 的分工：batch 是「N 条 → N 个文件」，这里是「N 条 → 1 个文件」。
+   */
+  "clip.export.merged": {
+    params: {
+      project_id?: string;
+      candidate_ids?: string[] | null;
+      mode?: string;
+      subtitle_mode?: string;
+      aspect?: string;
+      vertical_mode?: string;
+      crop_x?: number;
+      style_id?: string;
+      bgm?: string;
+      bgm_volume?: number;
+      bgm_duck?: boolean | null;
+      fade_ms?: number;
+    } & ClipHudExportParams;
+    result: { job: WbJobSnapshot; merged_from: string[] };
+  };
+  /**
+   * 只读：把章节渲成 B 站简介可直接粘贴的纯文本，不导出、不落盘、不改库。
+   * 范围优先级：`candidate_ids` 非空 → `candidate_id` 非空 → 只给 `project_id`。
+   */
+  "clip.chapters.text": {
+    params: { project_id?: string; candidate_id?: string; candidate_ids?: string[] };
+    result: ClipChaptersTextResult;
+  };
+  /**
+   * 只读：渲一张章节卡 PNG 落 `cache_root/hud/preview/`，返回路径与尺寸。
+   * `aspect` 只认 `16x9` / `9x16`——`1x1` 会被后端 `normalize_aspect` 判 VALIDATION，
+   * 所以前端必须先映射，不能把导出画幅原样透传。
+   */
+  "clip.hud.preview": {
+    params: {
+      project_id?: string;
+      candidate_id?: string;
+      index?: number;
+      title?: string;
+      subtitle?: string;
+      hud_mode: ClipHudMode;
+      hud_style: ClipHudStyle;
+      hud_position: ClipHudPosition;
+      aspect?: "16x9" | "9x16";
+    };
+    result: ClipHudPreviewResult;
   };
   "clip.exports": { params: { project_id?: string }; result: JsonObject };
   "clip.deliver": {

@@ -887,6 +887,10 @@ class FFmpeg:
         bgm_volume: float = 0.25,
         bgm_duck: bool = True,
         fade_ms: int = 0,
+        hud_events: list[Any] | None = None,
+        loudnorm: bool = False,
+        chapters_meta: str = "",
+        fps: float = 0.0,
         encoder: str | None = None,
         timeout: float | None = None,
         on_progress: Any = None,
@@ -909,7 +913,7 @@ class FFmpeg:
         self.require()
         output = Path(dest)
         source_audio = True
-        if bgm or fade_ms:
+        if bgm or fade_ms or loudnorm:
             try:
                 source_audio = bool(self.probe(src).has_audio)
             except WBError:
@@ -940,6 +944,10 @@ class FFmpeg:
                 bgm_volume=bgm_volume,
                 bgm_duck=bgm_duck,
                 fade_ms=fade_ms,
+                hud_events=hud_events,
+                loudnorm=loudnorm,
+                chapters_meta=chapters_meta,
+                fps=fps,
                 source_audio=source_audio,
                 encoder=active,
                 decode_threads=decode_threads,

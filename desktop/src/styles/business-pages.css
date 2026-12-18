@@ -1420,12 +1420,14 @@
 .wb-clip-badge[data-tone="warn"] { border-color: var(--ember); color: var(--ember); }
 .wb-clip-hint { margin: 0; color: var(--muted); font-size: var(--text-xs); line-height: 1.6; }
 .wb-clip-hint__meta { margin-left: var(--gap-2); color: var(--dim); }
-.wb-clip-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--gap-2); }
+.wb-clip-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
 .wb-clip-frame-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--gap-2); }
 .wb-clip-frame-row .wb-button { height: 28px; min-width: 56px; padding-inline: 10px; font-size: var(--text-xs); }
 .wb-clip-advanced {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+  /* min(320px, 100%)：Inspector 只有 288–320px 宽，写死 320px 的最小列会横向撑出面板，
+     把最右那个按钮切掉一半。 */
+  grid-template-columns: repeat(auto-fit, minmax(min(320px, 100%), 1fr));
   gap: var(--gap-3);
   min-width: 0;
 }
@@ -2883,12 +2885,32 @@ html[data-motion="reduced"] * { animation-duration: 0.001ms !important; transiti
   overflow: auto;
 }
 
+/* Inspector 自己与它的滚动区都走主题化滚动条。裸滚动条在暗色皮肤上是一条纯白竖带；
+   这里同时给标准属性与 webkit 伪类，Chromium 认前者、老引擎认后者，零硬编码色值。 */
+.wb-inspector,
+.wb-inspector__body {
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
+}
+.wb-inspector::-webkit-scrollbar,
+.wb-inspector__body::-webkit-scrollbar { width: 8px; height: 8px; }
+.wb-inspector::-webkit-scrollbar-track,
+.wb-inspector__body::-webkit-scrollbar-track { background-color: transparent; }
+.wb-inspector::-webkit-scrollbar-thumb,
+.wb-inspector__body::-webkit-scrollbar-thumb {
+  border-radius: var(--radius-pill);
+  background-color: var(--border-strong);
+}
+
 .wb-inspector__panel {
   display: flex;
   flex-direction: column;
   gap: var(--gap-2);
   min-width: 0;
 }
+/* 面板里每个直接子块都要能收缩：默认 min-width:auto 会让 Grid / 长按钮行把面板撑宽，
+   表现为「封面与文案」Tab 出现横向滚动条、右侧按钮被裁。 */
+.wb-inspector__panel > * { min-width: 0; }
 
 .wb-inspector__panel-head {
   display: flex;

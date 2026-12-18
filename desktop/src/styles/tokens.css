@@ -180,6 +180,8 @@
   --active-wash: rgba(91, 155, 213, 0.16);
   --focus-ring: rgba(91, 155, 213, 0.72);
   --scroll-thumb: rgba(255, 255, 255, 0.16);
+  /* 比 --line 更实的一档边界：滚动条滑块与「有未保存改动」的按钮描边用它。 */
+  --border-strong: rgba(255, 255, 255, 0.22);
   /* 色块内描边：浅色块在浅底上靠它才看得出边界，1px inset 不改布局。 */
   --swatch-inner-ring: rgba(255, 255, 255, 0.24);
 }
@@ -213,6 +215,7 @@
   --active-wash: rgba(207, 232, 62, 0.14);
   --focus-ring: rgba(207, 232, 62, 0.72);
   --scroll-thumb: rgba(255, 255, 255, 0.16);
+  --border-strong: rgba(255, 255, 255, 0.22);
   --swatch-inner-ring: rgba(255, 255, 255, 0.24);
 }
 
@@ -245,6 +248,7 @@
   --active-wash: rgba(72, 94, 0, 0.12);
   --focus-ring: rgba(72, 94, 0, 0.55);
   --scroll-thumb: rgba(0, 0, 0, 0.16);
+  --border-strong: rgba(0, 0, 0, 0.22);
   --swatch-inner-ring: rgba(0, 0, 0, 0.18);
 }
 
@@ -282,6 +286,7 @@
     --active-wash: rgba(91, 155, 213, 0.16);
     --focus-ring: rgba(91, 155, 213, 0.72);
     --scroll-thumb: rgba(255, 255, 255, 0.16);
+    --border-strong: rgba(255, 255, 255, 0.22);
     --swatch-inner-ring: rgba(255, 255, 255, 0.24);
   }
 }
@@ -315,6 +320,7 @@
     --active-wash: rgba(72, 94, 0, 0.12);
     --focus-ring: rgba(72, 94, 0, 0.55);
     --scroll-thumb: rgba(0, 0, 0, 0.16);
+    --border-strong: rgba(0, 0, 0, 0.22);
     --swatch-inner-ring: rgba(0, 0, 0, 0.18);
   }
 }

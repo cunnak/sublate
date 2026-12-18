@@ -21,6 +21,7 @@ audio.peaks
 clip.analyze
 clip.candidates
 clip.chapter.merge
+clip.chapters.text
 clip.compact
 clip.compact.restore
 clip.copy
@@ -33,12 +34,14 @@ clip.delete
 clip.deliver
 clip.export
 clip.export.batch
+clip.export.merged
 clip.exports
 clip.focus
 clip.focus.analyze
 clip.focus.save
 clip.focus.subject
 clip.highlights
+clip.hud.preview
 clip.refine
 clip.topic.compile
 clip.update

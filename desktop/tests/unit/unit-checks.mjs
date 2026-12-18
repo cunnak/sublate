@@ -407,6 +407,174 @@ try {
     && activeBadge.includes("background-color: var(--panel-2)"),
     activeBadge,
   );
+
+  // ------------------------------------------------------------------ K
+  // Phase 2 Step 2.1：章节 HUD / 响度均衡 / MP4 章节 / B 站空降简介 / 合并带章导出
+  const DEFAULT_HUD = clipLogic.DEFAULT_CLIP_HUD_SETTINGS;
+
+  const withSubtitle = clipLogic.toClipCandidate(
+    { id: "c1", title: "第一章", subtitle: "开场白", kind: "segment", start_ms: 0, end_ms: 1000 },
+    0,
+  );
+  check("K", "toClipCandidate 读顶层 subtitle", withSubtitle.subtitle === "开场白", withSubtitle.subtitle);
+  const noSubtitle = clipLogic.toClipCandidate({ id: "c2" }, 1);
+  check("K", "toClipCandidate 缺 subtitle 给空串而不是 undefined", noSubtitle.subtitle === "", noSubtitle.subtitle);
+
+  check(
+    "K",
+    "HUD 停留时长边界常量 3 / 10 / 5",
+    clipLogic.HUD_DURATION_MIN_SEC === 3 && clipLogic.HUD_DURATION_MAX_SEC === 10 && clipLogic.HUD_DURATION_DEFAULT_SEC === 5,
+    [clipLogic.HUD_DURATION_MIN_SEC, clipLogic.HUD_DURATION_MAX_SEC, clipLogic.HUD_DURATION_DEFAULT_SEC],
+  );
+  check(
+    "K",
+    "clampHudDurationSec 夹到 [3, 10]",
+    clipLogic.clampHudDurationSec(2) === 3 && clipLogic.clampHudDurationSec(11) === 10 && clipLogic.clampHudDurationSec(5) === 5,
+    [clipLogic.clampHudDurationSec(2), clipLogic.clampHudDurationSec(11), clipLogic.clampHudDurationSec(5)],
+  );
+  check(
+    "K",
+    "clampHudDurationSec 非有限值回落 5（清空输入框不该提交 0）",
+    clipLogic.clampHudDurationSec(Number.NaN) === 5 && clipLogic.clampHudDurationSec(Number.POSITIVE_INFINITY) === 5,
+    [clipLogic.clampHudDurationSec(Number.NaN), clipLogic.clampHudDurationSec(Number.POSITIVE_INFINITY)],
+  );
+  check(
+    "K",
+    "默认 HUD 设置三项全关（不悄悄打开重编码）",
+    DEFAULT_HUD.enabled === false && DEFAULT_HUD.loudnorm === false && DEFAULT_HUD.writeChapters === false,
+    DEFAULT_HUD,
+  );
+
+  const lockOf = (patch) => clipLogic.hudLocksPrecise({ ...DEFAULT_HUD, ...patch });
+  check("K", "三项全关不锁 precise", lockOf({}) === false);
+  check("K", "章节 HUD 锁 precise", lockOf({ enabled: true }) === true);
+  check("K", "响度均衡锁 precise", lockOf({ loudnorm: true }) === true);
+  check("K", "写入 MP4 章节锁 precise", lockOf({ writeChapters: true }) === true);
+
+  check(
+    "K",
+    "hudPreviewAspect 把 1x1 映射成 16x9（后端只认 16x9 / 9x16）",
+    clipLogic.hudPreviewAspect("1x1") === "16x9" && clipLogic.hudPreviewAspect("16x9") === "16x9" && clipLogic.hudPreviewAspect("9x16") === "9x16",
+    [clipLogic.hudPreviewAspect("1x1"), clipLogic.hudPreviewAspect("16x9"), clipLogic.hudPreviewAspect("9x16")],
+  );
+  check(
+    "K",
+    "isHudCapableKind 只认 segment",
+    clipLogic.isHudCapableKind("segment") === true && clipLogic.isHudCapableKind("highlight") === false && clipLogic.isHudCapableKind("") === false,
+  );
+  const blocked = clipLogic.hudBlockedBySelection;
+  check("K", "单选章节不阻塞", blocked("segment", []) === false);
+  check("K", "单选高光阻塞", blocked("highlight", []) === true);
+  check("K", "没选任何东西不阻塞", blocked(null, []) === false);
+  check("K", "勾选清单优先于单选：勾选全是章节则放行", blocked("highlight", ["segment"]) === false);
+  check("K", "勾选里有非章节则阻塞", blocked("segment", ["segment", "highlight"]) === true);
+
+  const emptyChapters = clipLogic.toClipChaptersText({});
+  check(
+    "K",
+    "toClipChaptersText 缺字段不抛且给安全默认值",
+    emptyChapters.scope === "" && emptyChapters.totalMs === 0 && emptyChapters.rows.length === 0 && emptyChapters.text === "",
+    emptyChapters,
+  );
+  const mergedChapters = clipLogic.toClipChaptersText({
+    scope: "merged",
+    total_ms: 12000,
+    rows: [{ index: 1, start_ms: 0, end_ms: 6000, timecode: "00:00", title: "A", subtitle: "a" }],
+    text: "00:00 A｜a",
+  });
+  check(
+    "K",
+    "toClipChaptersText 正常投影（camelCase + 保留 timecode / text）",
+    mergedChapters.scope === "merged"
+    && mergedChapters.totalMs === 12000
+    && mergedChapters.rows.length === 1
+    && mergedChapters.rows[0].startMs === 0
+    && mergedChapters.rows[0].endMs === 6000
+    && mergedChapters.rows[0].timecode === "00:00"
+    && mergedChapters.rows[0].subtitle === "a"
+    && mergedChapters.text === "00:00 A｜a",
+    mergedChapters,
+  );
+  check("K", "toClipChaptersText 未知 scope 收敛成空串", clipLogic.toClipChaptersText({ scope: "weird" }).scope === "");
+  check(
+    "K",
+    "toClipChaptersText 坏行按序号兜底",
+    clipLogic.toClipChaptersText({ rows: [{}, {}] }).rows.map((row) => row.index).join(",") === "1,2",
+    clipLogic.toClipChaptersText({ rows: [{}, {}] }).rows,
+  );
+  check(
+    "K",
+    "countMergedChapters 正确统计字符串 ID 数组并忽略空白与非数组",
+    clipLogic.countMergedChapters(["cand_1", "cand_2", "  ", ""]) === 2
+    && clipLogic.countMergedChapters(null) === 0
+    && clipLogic.countMergedChapters([{ id: "not-string" }]) === 0,
+    clipLogic.countMergedChapters(["cand_1", "cand_2", "  ", ""]),
+  );
+
+  const contract = read("shared/ipc-contract.ts");
+  check(
+    "K",
+    "契约声明 clip.export.merged / clip.chapters.text / clip.hud.preview",
+    contract.includes('"clip.export.merged"') && contract.includes('"clip.chapters.text"') && contract.includes('"clip.hud.preview"'),
+  );
+
+  const phase2Keys = [
+    "clip.field.brief",
+    "clip.field.briefPlaceholder",
+    "clip.export.hudLocked",
+    "clip.hud.toggle",
+    "clip.hud.segmentOnly",
+    "clip.hud.mode",
+    "clip.hud.mode.chapter_card",
+    "clip.hud.mode.card_and_badge",
+    "clip.hud.position",
+    "clip.hud.position.top_left",
+    "clip.hud.position.top_right",
+    "clip.hud.style",
+    "clip.hud.style.dark",
+    "clip.hud.style.light",
+    "clip.hud.style.minimal",
+    "clip.hud.duration",
+    "clip.hud.durationUnit",
+    "clip.hud.preview",
+    "clip.hud.previewBadge",
+    "clip.hud.previewLoading",
+    "clip.hud.previewFailed",
+    "clip.audio.loudnorm",
+    "clip.chapters.write",
+    "clip.merged.export",
+    "clip.merged.exportAll",
+    "clip.merged.started",
+    "clip.chapters.title",
+    "clip.chapters.hint",
+    "clip.chapters.scope.project",
+    "clip.chapters.scope.candidate",
+    "clip.chapters.scope.merged",
+    "clip.chapters.loading",
+    "clip.chapters.empty",
+    "clip.chapters.count",
+    "clip.chapters.refresh",
+    "clip.chapters.copy",
+    "clip.chapters.copiedShort",
+    "clip.chapters.copyFailed",
+    "clip.chapters.failed",
+    "err.CLIP_HUD_NO_CHAPTERS",
+    "err.CLIP_HUD_KIND_UNSUPPORTED",
+  ];
+  const p2MissingZh = phase2Keys.filter((key) => !Object.prototype.hasOwnProperty.call(zh, key));
+  const p2MissingEn = phase2Keys.filter((key) => !Object.prototype.hasOwnProperty.call(en, key));
+  check("K", "Phase 2 词条 zh-CN 全部存在", p2MissingZh.length === 0, p2MissingZh);
+  check("K", "Phase 2 词条 en-US 全部存在", p2MissingEn.length === 0, p2MissingEn);
+  check(
+    "K",
+    "Phase 2 词条没有空文案",
+    phase2Keys.every((key) => String(zh[key] ?? "").trim() && String(en[key] ?? "").trim()),
+    phase2Keys.filter((key) => !String(zh[key] ?? "").trim() || !String(en[key] ?? "").trim()),
+  );
+  const zhPlaceholders = (key) => (String(zh[key]).match(/\{[a-zA-Z_]+\}/g) || []).sort().join(",");
+  const enPlaceholders = (key) => (String(en[key]).match(/\{[a-zA-Z_]+\}/g) || []).sort().join(",");
+  const mismatched = phase2Keys.filter((key) => zhPlaceholders(key) !== enPlaceholders(key));
+  check("K", "Phase 2 词条插值变量双语同名", mismatched.length === 0, mismatched.map((key) => ({ key, zh: zhPlaceholders(key), en: enPlaceholders(key) })));
 } finally {
   await server.close();
 }

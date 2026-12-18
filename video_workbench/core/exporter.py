@@ -119,6 +119,46 @@ def clip_filename(
     return "_".join(parts) + ".mp4"
 
 
+def _hud_chains(lines: Sequence[str], base_label: str) -> list[str]:
+    """把 HUD 图里的**第一条** overlay 链接到真实的基础视频标签上。
+
+    `hud_overlay.build_overlay_filter_chains` 收到的 `base_video_label` 是空串——
+    因为拼命令时还不知道画幅那一侧会产出 `[vpre]` 还是 `[vout]`（模糊背景那条
+    图自带输出标签）。所以先让它按空串生成，再把第一条 overlay 链的左侧补上
+    真实标签。
+
+    **只改第一条**：后续每条 overlay 的左侧是上一条产出的 `[vhudN]`，那是图内部
+    的标签，动它就是错的。判据是「含 `overlay=` 且以 `[ov` 开头」——比数下标更
+    抗得住将来 HUD 链结构变化。
+    """
+    out: list[str] = []
+    patched = False
+    for line in lines:
+        if not patched and base_label and "overlay=" in line and line.startswith("[ov"):
+            out.append(base_label + line)
+            patched = True
+            continue
+        out.append(line)
+    return out
+
+
+def _hud_chain(line: str, base_label: str) -> str:
+    """把 HUD 图里的第一条 overlay 链接到真实的基础视频标签上。
+
+    `hud_overlay.build_overlay_filter_chains` 收到的 `base_video_label` 是空串——
+    因为在拼命令时还不知道画幅那一侧会产出 `[vpre]` 还是 `[vout]`（模糊背景那条
+    图自带输出标签）。所以调用方先让它按空串生成，再把第一条 overlay 链的左侧
+    补上真实标签。
+
+    **只改第一条**：后续每条 overlay 的左侧是上一条产出的 `[vhudN]`，那是图内部
+    的标签，动它就是错的。判据是「行里出现 `overlay=` 且以 `[ov` 开头」——比数
+    下标更抗得住将来 HUD 链结构变化。
+    """
+    if base_label and "overlay=" in line and line.startswith("[ov"):
+        return base_label + line
+    return line
+
+
 def _replace_maps(
     args: list[str], video_label: str, audio_label: str, subtitle_mode: str
 ) -> list[str]:
@@ -171,6 +211,10 @@ def build_args(
     encode_threads: int = 0,
     force_software: bool = False,
     software_encoder: str = SOFTWARE_ENCODER,
+    hud_events: Sequence[Any] | None = None,
+    loudnorm: bool = False,
+    chapters_meta: str = "",
+    fps: float = 0.0,
 ) -> list[str]:
     """拼导出命令。
 
@@ -195,6 +239,11 @@ def build_args(
         raise ValueError(f"未知字幕处理：{subtitle_mode}")
     if aspect not in ASPECTS:
         aspect = normalize_aspect(aspect)
+    # HUD 与响度均衡都必须重编码：`-c copy` 既画不上 overlay，也改不了响度。
+    # 与其在快速模式里静默失效（用户看到「完成」但片子上没有章节卡），不如直接
+    # 升到精确重编码——与多段拼接、竖屏、硬字幕的处理口径一致。
+    if mode == "fast" and (hud_events or loudnorm):
+        mode = "precise"
     if subtitle_mode != "none" and not subtitle:
         raise ValueError("选了字幕处理却没给字幕文件")
     # 一键软解降级（D9 §3）：force_software 为真时**不看硬编探测结论**，直接换成软编。
@@ -212,6 +261,11 @@ def build_args(
     span = max(1, int(end_ms) - start)
 
     # ---- 画面这一侧先算好，后面才知道视频要映射到哪条流
+    #
+    # **硬字幕不再折进 vf/graph**：HUD 必须排在字幕之前，而 vf 是一条线性串，
+    # 字幕一旦拼进去就没法再往中间插 overlay。所以这里只算「画幅那一侧」，
+    # 字幕留到拼图时按「HUD → 淡变 → 字幕」的顺序单独挂。没有 HUD 且没有
+    # 音频图时仍走原来的 `-vf`（把字幕拼进 vf），保持既有命令逐字不变。
     graph = ""
     vf = ""
     if aspect == "9x16":
@@ -225,18 +279,16 @@ def build_args(
             src_crop=src_crop,
             cuts=list(focus_cuts or ()),
         )
-    if subtitle_mode == "hard":
-        from ..infra.ffmpeg import subtitle_filter
+    from ..infra.ffmpeg import subtitle_filter
 
-        if graph:
-            # 模糊背景：字幕要挂在叠好之后
-            from . import reframe as _reframe
+    burned = subtitle_filter(subtitle) if subtitle_mode == "hard" else ""
+    # 「要不要拼滤镜图」在这里一次判定：HUD / 音频 / 画面淡变 / 模糊背景任一成立
+    # 就必须走 -filter_complex，否则维持单链 -vf。
+    from . import audio_mix
 
-            graph = _reframe.blur_graph(subtitle, src_crop=src_crop)
-        else:
-            burned = subtitle_filter(subtitle)
-            vf = f"{vf},{burned}" if vf else burned
-    video_map = "[vout]" if graph else "0:v:0"
+    vfade = audio_mix.fade_filters(span, fade_ms, audio=False)
+    need_graph = bool(graph or hud_events or vfade)
+    video_map = "[vout]" if (graph or need_graph) else "0:v:0"
 
     args = [
         ffmpeg_bin,
@@ -254,26 +306,53 @@ def build_args(
         "-i",
         src,
     ]
+    # ---- 输入序号一律用递增计数器分配。
+    #
+    # 改造前这里是手写常量：`next_input = 2 if soft else 1`，但 BGM 的 `-i` 是
+    # 无条件先追加的，于是「软字幕 + BGM」同时开时 bgm_index=2 实际指向字幕、
+    # `-map 1:0` 指向 BGM——ffmpeg 会把 mp3 当成字幕轨去封装 mov_text，报错
+    # 或者更糟：静默产出一条没有字幕、音轨被替换的片子。计数器分配从结构上
+    # 消除这类错位，后续再加输入（章节元数据、HUD 图）也不会重犯。
     next_input = 1
-    if subtitle_mode == "soft":
-        # 软字幕要第二条输入，BGM 的序号得往后挪
-        next_input = 2
-    bgm_index = next_input
+    bgm_index = 0
     if bgm:
         # BGM 一般比切片长或短，`-stream_loop -1` 让它循环，长度由 `-t` 收口
+        bgm_index = next_input
         args += ["-stream_loop", "-1", "-i", bgm]
+        next_input += 1
+    subtitle_index = 0
     if subtitle_mode == "soft":
         # `-ss` 只作用于第一个输入。字幕轨不 `-itsoffset` 回去，成片里的软字幕
         # 就按源时间走：前 start 秒一句没有，之后全错位。
+        subtitle_index = next_input
         args += ["-itsoffset", f"{-start / 1000:.3f}", "-i", subtitle]
-        args += ["-map", video_map, "-map", "0:a?", "-map", "1:0"]
-    else:
-        args += ["-map", video_map, "-map", "0:a?"]
+        next_input += 1
+    # 章节元数据（Q6）：`-f ffmetadata` 是一个**独立输入**，序号从同一个计数器拿
+    meta_index = 0
+    if chapters_meta:
+        meta_index = next_input
+        args += ["-f", "ffmetadata", "-i", str(chapters_meta)]
+        next_input += 1
+    # HUD 卡片（Q8）：每张一个 `-loop 1 -t N -i card.png`
+    hud_chains: list[str] = []
+    hud_label = ""
+    if hud_events:
+        from . import hud_overlay
+
+        hud_inputs, hud_chains, hud_label = hud_overlay.build_overlay_filter_chains(
+            "", hud_events, next_input, fps=float(fps or 0) or 30.0, output_label="[vhud]"
+        )
+        args += hud_inputs
+        next_input += sum(1 for token in hud_inputs if token == "-i")
+
+    # `-map` 与 `-t` 必须在**所有** `-i` 之后：写在中间的话，`-t` 会被 ffmpeg 当成
+    # 下一个输入的限长选项（表现为 HUD 图只存在 0 秒、或者整条命令报错）。
+    args += ["-map", video_map, "-map", "0:a?"]
+    if subtitle_mode == "soft":
+        args += ["-map", f"{subtitle_index}:0"]
     args += ["-t", f"{span / 1000:.3f}"]
 
     # ---- 音频这一侧（P6-03）：闪避/混音/淡入淡出都要滤镜图
-    from . import audio_mix
-
     audio_chains, audio_label = audio_mix.build_audio_graph(
         span_ms=span,
         bgm=bool(bgm),
@@ -282,23 +361,37 @@ def build_args(
         fade_ms=fade_ms,
         bgm_index=bgm_index,
         source_audio=source_audio,
+        loudnorm=bool(loudnorm),
     )
-    vfade = audio_mix.fade_filters(span, fade_ms, audio=False)
 
-    if audio_chains or vfade:
-        # 把视频侧也折进图：图里既有 [v?] 也有 [a?]，映射才能都指向标签
+    if audio_chains or need_graph:
+        # 合成顺序铁律：画幅裁剪/竖屏追踪 → HUD overlay → 画面淡入淡出 → 硬字幕。
+        #
+        # HUD 在淡入淡出**之前**：淡变的是画面，卡片该跟着一起暗下去；反过来会
+        # 得到「画面淡出、卡片还亮着」的穿帮。硬字幕在**最后**：字幕要压在干净
+        # 画面上，先烧再叠 HUD 会被半透明卡底染色。
         chains: list[str] = []
         video_label = ""
         if graph:
-            chains.append(graph)  # 模糊背景那条图自带 [vout]
+            # 模糊背景那条图自带 [vout]；字幕另行挂在 HUD 之后
+            chains.append(reframe.blur_graph("", src_crop=src_crop))
             video_label = "[vout]"
         elif vf:
             chains.append(f"[0:v]{vf}[vpre]")
             video_label = "[vpre]"
+        if hud_events:
+            if not video_label:
+                chains.append("[0:v]null[vhudbase]")
+                video_label = "[vhudbase]"
+            chains += _hud_chains(hud_chains, video_label)
+            video_label = hud_label
         if vfade:
             source = video_label or "[0:v]"
             chains.append(f"{source}{','.join(vfade)}[vfinal]")
             video_label = "[vfinal]"
+        if burned:
+            chains.append(f"{video_label or '[0:v]'}{burned}[vsub]")
+            video_label = "[vsub]"
         chains.extend(audio_chains)
         if video_label or audio_label:
             args = _replace_maps(
@@ -311,8 +404,11 @@ def build_args(
             args += ["-filter_complex", ";".join(chains)]
     elif graph:
         args += ["-filter_complex", graph]
-    elif vf:
-        args += ["-vf", vf]
+    elif vf or burned:
+        # 没有 HUD/音频图时维持旧口径：字幕拼进 vf，命令与改造前逐字一致
+        args += ["-vf", f"{vf},{burned}" if vf and burned else (vf or burned)]
+    if meta_index:
+        args += ["-map_metadata", str(meta_index)]
 
     if mode == "precise":
         args += [
@@ -431,6 +527,10 @@ def build_multirange_concat_args(
     encode_threads: int = 0,
     force_software: bool = False,
     software_encoder: str = SOFTWARE_ENCODER,
+    hud_events: Sequence[Any] | None = None,
+    loudnorm: bool = False,
+    chapters_meta: str = "",
+    fps: float = 0.0,
 ) -> list[str]:
     """Step B：拼接 N 个已规范化的子段，音画严格等长。
 
@@ -461,12 +561,35 @@ def build_multirange_concat_args(
         args += ["-threads", str(int(decode_threads))]
     for path in paths:
         args += ["-i", path]
-    bgm_index = len(paths)
+    # 输入序号同样用递增计数器分配（与 build_args 同一口径）。
+    next_input = len(paths)
+    bgm_index = 0
     if bgm:
+        bgm_index = next_input
         args += ["-stream_loop", "-1", "-i", str(bgm)]
-    subtitle_index = len(paths) + (1 if bgm else 0)
+        next_input += 1
+    subtitle_index = 0
     if subtitle_mode == "soft":
+        subtitle_index = next_input
         args += ["-i", str(subtitle)]
+        next_input += 1
+    # 章节元数据（Q6）
+    meta_index = 0
+    if chapters_meta:
+        meta_index = next_input
+        args += ["-f", "ffmetadata", "-i", str(chapters_meta)]
+        next_input += 1
+    # HUD 卡片（Q8）：每张一个 `-loop 1 -t N -i card.png`
+    hud_chains: list[str] = []
+    hud_label = ""
+    if hud_events:
+        from . import hud_overlay
+
+        hud_inputs, hud_chains, hud_label = hud_overlay.build_overlay_filter_chains(
+            "", hud_events, next_input, fps=float(fps or 0) or 30.0, output_label="[vhud]"
+        )
+        args += hud_inputs
+        next_input += sum(1 for token in hud_inputs if token == "-i")
 
     from . import audio_mix
 
@@ -506,10 +629,17 @@ def build_multirange_concat_args(
             + f"concat=n={len(paths)}:v=1:a=0[vcat]"
         )
 
-    vfade = audio_mix.fade_filters(total_ms, fade_ms, audio=False)
-    if vfade:
-        chains.append(f"{video_label}{','.join(vfade)}[vfaded]")
-        video_label = "[vfaded]"
+    # 画面淡变**不在这里**做：HUD 必须叠在淡变之前（卡片要跟着画面一起暗下去），
+    # 而 HUD 链在下面才拼进去。放在这里会让 `[vfaded]` 被定义两次，ffmpeg 报
+    # `Filter 'fade:default' has output 2 (vfaded) unconnected`。
+
+    # 响度均衡（Q8）：先对原声做 EBU R128，再进闪避/混音——顺序反了会把被
+    # 闪避压低的 BGM 一起拉起来，人声反而被顶回去。
+    norm_label = ""
+    if loudnorm and has_audio and audio_label:
+        chains.append(f"{audio_label}{audio_mix.LOUDNORM_FILTER}[anorm]")
+        norm_label = "[anorm]"
+        audio_label = norm_label
 
     if bgm:
         volume = audio_mix.clamp_volume(bgm_volume)
@@ -539,6 +669,16 @@ def build_multirange_concat_args(
         chains.append(f"{audio_label}{','.join(afade)}[aout]")
         audio_label = "[aout]"
 
+    # 合成顺序铁律：拼接 → HUD overlay → 画面淡入淡出 → 硬字幕
+    if hud_events:
+        chains += _hud_chains(hud_chains, video_label)
+        video_label = hud_label
+
+    vfade = audio_mix.fade_filters(total_ms, fade_ms, audio=False)
+    if vfade:
+        chains.append(f"{video_label}{','.join(vfade)}[vfaded]")
+        video_label = "[vfaded]"
+
     if subtitle_mode == "hard":
         from ..infra.ffmpeg import subtitle_filter
 
@@ -550,6 +690,8 @@ def build_multirange_concat_args(
         args += ["-map", audio_label]
     if subtitle_mode == "soft":
         args += ["-map", f"{subtitle_index}:0"]
+    if meta_index:
+        args += ["-map_metadata", str(meta_index)]
 
     args += ["-filter_complex", ";".join(chains)]
     args += encoder_video_args(encoder, crf=crf, preset=preset, threads=encode_threads)

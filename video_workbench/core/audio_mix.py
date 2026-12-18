@@ -28,6 +28,8 @@ DUCK_THRESHOLD = 0.03
 DUCK_RATIO = 8
 DUCK_ATTACK_MS = 20
 DUCK_RELEASE_MS = 300
+#: EBU R128 响度均衡目标（网络流媒体/B站通用口径：-16 LUFS, TP -1.5 dBTP, LRA 11）
+LOUDNORM_FILTER = "loudnorm=I=-16:TP=-1.5:LRA=11"
 
 
 def clamp_fade_ms(span_ms: int, fade_ms: Any) -> int:
@@ -88,23 +90,30 @@ def build_audio_graph(
     fade_ms: Any = 0,
     bgm_index: int = 1,
     source_audio: bool = True,
+    loudnorm: bool = False,
 ) -> tuple[list[str], str]:
     """拼音频滤镜链，返回 `(链列表, 输出标签)`。
 
-    - 没 BGM 也没淡入淡出 → `([], "")`，调用方按"音频直通"处理
-    - 只有淡入淡出 → 一条链，标签 `[aout]`
-    - 有 BGM → `asplit` 出侧链键 + `volume` 压 BGM + `sidechaincompress` + `amix`
+    - 没 BGM、没淡入淡出也没响度均衡 → `([], "")`，调用方按"音频直通"处理
+    - 开启 `loudnorm` 时先对原声做 EBU R128 响度均衡，再进入闪避/混音与淡入淡出，
+      防止把被闪避压低的 BGM 反向拉爆。
     - 源片没音轨（`source_audio=False`）→ 直接用 BGM，不闪避（没有可用侧链）
     """
     chains: list[str] = []
     label = ""
+    main_in = "[0:a]"
+    if loudnorm and source_audio:
+        chains.append(f"[0:a]{LOUDNORM_FILTER}[anorm]")
+        main_in = "[anorm]"
+        label = "[anorm]"
+
     if bgm and not source_audio:
         chains.append(f"[{bgm_index}:a]volume={clamp_volume(volume):.4f}[abgm]")
         label = "[abgm]"
     elif bgm:
         chains.append(f"[{bgm_index}:a]volume={clamp_volume(volume):.4f}[abgm]")
         if duck:
-            chains.append("[0:a]asplit=2[amain][akey]")
+            chains.append(f"{main_in}asplit=2[amain][akey]")
             chains.append(f"[abgm][akey]sidechaincompress={duck_filters()}[abgmduck]")
             chains.append(
                 "[amain][abgmduck]amix=inputs=2:duration=first:dropout_transition=0"
@@ -112,7 +121,7 @@ def build_audio_graph(
             )
         else:
             chains.append(
-                "[0:a][abgm]amix=inputs=2:duration=first:dropout_transition=0:normalize=0[amix]"
+                f"{main_in}[abgm]amix=inputs=2:duration=first:dropout_transition=0:normalize=0[amix]"
             )
         label = "[amix]"
 
@@ -136,9 +145,12 @@ def describe(
     duck: bool = True,
     fade_ms: Any = 0,
     span_ms: int = 0,
+    loudnorm: bool = False,
 ) -> str:
     """给人看的一句说明，写进导出结果与界面，别让人猜"到底混没混进去"。"""
     bits: list[str] = []
+    if loudnorm:
+        bits.append("响度均衡（-16 LUFS）")
     if bgm and bgm_name:
         percent = round(clamp_volume(volume) * 100)
         bits.append(f"BGM：{bgm_name}（{percent}%{'，人声出现时自动压低' if duck else ''}）")

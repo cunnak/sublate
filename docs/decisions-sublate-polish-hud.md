@@ -44,10 +44,10 @@
 
 1. **AGY + DSH 协作分工（严格按 `~/.agents/team.md`）**：
    - **AGY 主控**负责：分批拆解、写 DSH 自包含派活任务卡、PoC 风险核验、**对每一批 DSH 交付执行独立代码审查与真实业务闭环实测（发现缺陷必须打回 DSH 重修，严禁未审查直接交差）**、最终验收与待用户确认后的本地 `git commit`；
-   - **DSH 端（MCP `dsh-desktop`，`provider: "magpie"`）**：
-     - 后端/Python/FFmpeg/Pillow/测试任务 → 派 `trae-cn/deepseek-v4.1-flash-max`（备胎 `workbuddy/deepseek-v4.1-flash`）；
-     - 前端/React/CSS/动效/交互重构 → 派 `trae-cn/minimax-m4`（备胎 `workbuddy/minimax-m4`）；
-     - **UI 视觉盲审门禁（`de-slop`）**：前端阶段收口前，使用全新空白只读上下文的 `trae-cn/minimax-m4`（`permissionPreset: "read-only"`, `ephemeral: true`）只看双皮肤/双视口截图 + `DESIGN.md` 打分（目标 ≥ 9/10）。
+   - **协作执行端（按本机 `~/.agents/team.md` 路由）**：
+     - 后端/Python/FFmpeg/Pillow/测试任务 → 派 DeepSeek 代码主力模型（限流时切备选通道）；
+     - 前端/React/CSS/动效/交互重构 → 派 MiniMax 前端主力模型（限流时切备选通道）；
+     - **UI 视觉盲审门禁（`de-slop`）**：前端阶段收口前，使用全新空白只读上下文的视觉评审模型只看双皮肤/双视口截图 + `DESIGN.md` 打分（目标 ≥ 9/10）。
 2. **代码与测试红线（`AGENTS.md` + `DESIGN.md`）**：
    - 严禁触碰 `bili_scribe/**` 与 6 份字节锁定的 `resources/prompts/*.txt`；
    - 严禁硬编码颜色（纯 `tokens.css` 语义变量），覆盖三套皮肤（`studio` / `ark` / `exhibition`）、WCAG AA ≥ 4.5:1、全页最多 4 档字号且最小 12px、双语（`zh-CN` + `en-US`）零裸中文/零裸英文枚举；

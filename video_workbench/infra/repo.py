@@ -76,6 +76,20 @@ def _candidate_row(row: dict[str, Any]) -> dict[str, Any]:
                 row["ranges"]
             )
     row["compacted"] = compacted
+
+    # 画面副标题（Q8）：章节标题卡上标题下面那一行。
+    #
+    # 只有章节类候选才有，其它候选（高光/自定义主题）返回空串而不是抛 KeyError
+    # ——前端和导出侧都按「空串 = 没有副标题」处理，不需要判 None。
+    # 三级回退：subtitle → summary → description，都是模型可能写进 notes 的键。
+    subtitle = ""
+    if isinstance(notes, dict):
+        for key in ("subtitle", "summary", "description"):
+            value = notes.get(key)
+            if isinstance(value, str) and value.strip():
+                subtitle = value.strip()
+                break
+    row["subtitle"] = subtitle
     return row
 
 

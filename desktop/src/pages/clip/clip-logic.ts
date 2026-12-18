@@ -53,6 +53,11 @@ export interface ClipCopy {
 export interface ClipCandidate {
   id: string;
   title: string;
+  /**
+   * 画面副标题（Q8）：章节标题卡上标题下面那一行，也是 B 站空降简介里 `｜` 后面那半句。
+   * 后端 `_candidate_row` 三级回退 notes.subtitle → summary → description；空串 = 没有。
+   */
+  subtitle: string;
   startMs: number;
   endMs: number;
   score: number | null;
@@ -192,6 +197,7 @@ export function toClipCandidate(raw: Obj, index: number): ClipCandidate {
   return {
     id: pickString(raw, ["id"]) || "candidate-" + ordinal,
     title: pickString(raw, ["title", "name"]) || "clip " + ordinal,
+    subtitle: pickString(raw, ["subtitle"]),
     startMs,
     endMs,
     score: pickNumber(raw, ["score"]),
@@ -665,4 +671,122 @@ export function buildPublishCopy(title: string, description: string, tags: strin
   if (description.trim()) parts.push(description.trim());
   if (tags.length > 0) parts.push(tags.map((tag) => "#" + tag).join(" "));
   return parts.join("\n\n");
+}
+
+/* ============================================================ Phase 2 Q5–Q8 */
+/* 章节 HUD / 响度均衡 / MP4 章节 / B 站空降简介的纯函数层：
+   只做枚举收敛、夹紧与投影，不发 RPC、不碰 React、不写文案。 */
+
+/** 与 shared/ipc-contract.ts 的 ClipHud* 逐字同形。 */
+export type ClipHudMode = "chapter_card" | "card_and_badge";
+export type ClipHudStyle = "dark" | "light" | "minimal";
+export type ClipHudPosition = "top_left" | "top_right";
+
+/** 「导出与交付」Tab 里那一组 Phase 2 开关的界面状态。 */
+export interface ClipHudSettings {
+  enabled: boolean;
+  mode: ClipHudMode;
+  style: ClipHudStyle;
+  position: ClipHudPosition;
+  /** 章节卡停留秒数；提交前一定过 `clampHudDurationSec`。 */
+  durationSec: number;
+  loudnorm: boolean;
+  writeChapters: boolean;
+}
+
+export const HUD_DURATION_MIN_SEC = 3;
+export const HUD_DURATION_MAX_SEC = 10;
+export const HUD_DURATION_DEFAULT_SEC = 5;
+
+export const DEFAULT_CLIP_HUD_SETTINGS: ClipHudSettings = {
+  enabled: false,
+  mode: "chapter_card",
+  style: "dark",
+  position: "top_left",
+  durationSec: HUD_DURATION_DEFAULT_SEC,
+  loudnorm: false,
+  writeChapters: false,
+};
+
+/** 停留时长夹到后端接受区间；非有限值回落默认（用户清空输入框不该把 0 提交上去）。 */
+export function clampHudDurationSec(value: number): number {
+  if (!Number.isFinite(value)) return HUD_DURATION_DEFAULT_SEC;
+  return Math.min(HUD_DURATION_MAX_SEC, Math.max(HUD_DURATION_MIN_SEC, value));
+}
+
+/**
+ * 三项任一为真，后端就会把导出模式**静默升级**到 precise。
+ * 前端必须同步锁 `precise` 并给出原因，否则用户以为 fast 生效了。
+ */
+export function hudLocksPrecise(settings: ClipHudSettings): boolean {
+  return settings.enabled || settings.loudnorm || settings.writeChapters;
+}
+
+/**
+ * `clip.hud.preview` 的画幅：后端 `normalize_aspect` 只认 16x9 / 9x16，
+ * 导出画幅里的 `1x1` 原样透传会被判 VALIDATION。
+ */
+export function hudPreviewAspect(aspect: string): "16x9" | "9x16" {
+  return aspect === "9x16" ? "9x16" : "16x9";
+}
+
+/** 章节卡只能挂在章节（segment）上：高光 / 自定义主题没有章节结构，后端会判 VALIDATION。 */
+export function isHudCapableKind(kind: string): boolean {
+  return kind === "segment";
+}
+
+/**
+ * HUD 开关该不该被禁用：勾选清单优先（批量 / 合并都按它提交），没勾选才看当前单选。
+ * 两种情况都要求目标是章节——否则点了「导出」才吃后端报错。
+ */
+export function hudBlockedBySelection(
+  selectedKind: string | null,
+  checkedKinds: readonly string[],
+): boolean {
+  if (checkedKinds.length > 0) return checkedKinds.some((kind) => !isHudCapableKind(kind));
+  return selectedKind !== null && !isHudCapableKind(selectedKind);
+}
+
+/** `clip.chapters.text` 的一行：时间码后端已经格式化好，前端不再自己算。 */
+export interface ClipChapterRow {
+  index: number;
+  startMs: number;
+  endMs: number;
+  timecode: string;
+  title: string;
+  subtitle: string;
+}
+
+export interface ClipChaptersText {
+  /** 后端回显这次算的是哪一种范围；认不出来就留空串。 */
+  scope: "merged" | "candidate" | "project" | "";
+  totalMs: number;
+  rows: ClipChapterRow[];
+  /** B 站空降简介可直接粘贴的纯文本；没有章节时是空串。 */
+  text: string;
+}
+
+/** 投影 `clip.chapters.text` 的返回；字段缺失一律给安全默认值，绝不抛。 */
+export function toClipChaptersText(raw: Obj): ClipChaptersText {
+  const rawScope = pickString(raw, ["scope"]);
+  const scope = rawScope === "merged" || rawScope === "candidate" || rawScope === "project" ? rawScope : "";
+  return {
+    scope,
+    totalMs: pickNumber(raw, ["total_ms"]) ?? 0,
+    rows: asRows(raw.rows).map((row, order) => ({
+      index: pickNumber(row, ["index"]) ?? order + 1,
+      startMs: pickNumber(row, ["start_ms"]) ?? 0,
+      endMs: pickNumber(row, ["end_ms"]) ?? 0,
+      timecode: pickString(row, ["timecode"]),
+      title: pickString(row, ["title"]),
+      subtitle: pickString(row, ["subtitle"]),
+    })),
+    text: pickString(raw, ["text"]),
+  };
+}
+
+/** 统计 `clip.export.merged` 返回的 `merged_from`（字符串 ID 数组）中有效章数。 */
+export function countMergedChapters(raw: unknown): number {
+  if (!Array.isArray(raw)) return 0;
+  return raw.filter((item) => typeof item === "string" && item.trim().length > 0).length;
 }

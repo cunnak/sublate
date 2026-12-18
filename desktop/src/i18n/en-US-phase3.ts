@@ -15,6 +15,8 @@ export const enUSPhase3 = {
   "err.CLIP_CANDIDATE_NOT_FOUND": "Clip candidate not found",
   "err.CLIP_SELECTION_EMPTY": "Select at least one clip first",
   "err.CLIP_TOO_SHORT": "Clip duration is too short",
+  "err.CLIP_HUD_NO_CHAPTERS": "This project has no chapters yet — run AI Analysis first",
+  "err.CLIP_HUD_KIND_UNSUPPORTED": "Only chapters can carry a chapter card; highlights and custom topics have no chapter structure",
   "err.COLLECTION_MIN_ITEMS": "A collection requires at least {min} videos (currently {count})",
   "err.COLLECTION_MISSING_SUMMARIES": "{count} video(s) still lack summaries; summarize them first",
   "err.COLLECTION_NAME_REQUIRED": "Select or enter a collection name first",

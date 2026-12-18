@@ -36,8 +36,13 @@ import { ClipBgmControls } from "./clip/BgmControls";
 import { ClipCoverSection, ClipCopySection } from "./clip/CoverCopySection";
 import {
   buildChapterTree,
+  clampHudDurationSec,
   clipSpecSummaryKeys,
+  countMergedChapters,
+  DEFAULT_CLIP_HUD_SETTINGS,
   hasChildCandidates,
+  hudBlockedBySelection,
+  hudLocksPrecise,
   isCandidateLocked,
   requiresPreciseExport,
   safeAreaRatios,
@@ -47,6 +52,7 @@ import {
   type ClipCandidate,
   type ClipExportRow,
   type ClipFocusState,
+  type ClipHudSettings,
   type ClipPayload,
 } from "./clip/clip-logic";
 import { AnalyzePopover } from "./clip/AnalyzePopover";
@@ -54,6 +60,8 @@ import { TopicCompileDialog } from "./clip/TopicCompileDialog";
 import { ChapterTreeList } from "./clip/ChapterTreeList";
 import { SubRangesPanel } from "./clip/SubRangesPanel";
 import { ClipFold } from "./clip/ClipFold";
+import { ClipHudSection } from "./clip/ClipHudSection";
+import { ClipChapterTextCard } from "./clip/ClipChapterTextCard";
 import {
   commitRanges,
   restoreCompact,
@@ -134,6 +142,10 @@ export function ClipPage(): ReactNode {
   const [startMs, setStartMs] = useState<number>(0);
   const [endMs, setEndMs] = useState<number>(0);
   const [title, setTitle] = useState<string>("");
+  /** 画面副标题（Q8）：失焦或按保存时落 clip.update，留空即清空。 */
+  const [brief, setBrief] = useState<string>("");
+  /** 章节 HUD / 响度均衡 / MP4 章节那一组开关；唯一 owner 在页面。 */
+  const [hud, setHud] = useState<ClipHudSettings>(DEFAULT_CLIP_HUD_SETTINGS);
   const [mode, setMode] = useState<string>("precise");
   const [aspect, setAspect] = useState<string>("16x9");
   const [subtitleMode, setSubtitleMode] = useState<string>("none");
@@ -186,7 +198,8 @@ export function ClipPage(): ReactNode {
     setStartMs(selected.startMs);
     setEndMs(selected.endMs);
     setTitle(selected.title);
-  }, [selected?.id, selected?.startMs, selected?.endMs, selected?.title]);
+    setBrief(selected.subtitle);
+  }, [selected?.id, selected?.startMs, selected?.endMs, selected?.title, selected?.subtitle]);
 
   useEffect(() => {
     if (!selectedId) return;
@@ -234,6 +247,25 @@ export function ClipPage(): ReactNode {
   );
   /* 三个 Tab 按职责归位：剪辑（内容）/ 导出与交付（输出）/ 封面与文案（发布物料）。 */
   const [inspectorTab, setInspectorTab] = useState<"edit" | "export" | "publish">("edit");
+  const inspectorBodyRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    if (inspectorBodyRef.current) inspectorBodyRef.current.scrollTop = 0;
+  }, [inspectorTab]);
+  /**
+   * 窗口缩到 ≤1160px 时自动收起检查器：这一档 CSS 已经把它变成右侧覆盖浮层，
+   * 开着会压住时间轴标尺、右上控件组与候选卡片右边框（DESIGN.md §3「窄窗自动收起」）。
+   * 只在跨过断点的那一刻收一次；用户随后手动点顶栏按钮展开，不会被立刻按回去。
+   */
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+    const query = window.matchMedia("(max-width: 1160px)");
+    const collapse = (event: MediaQueryListEvent): void => {
+      if (event.matches) setInspectorOpen(false);
+    };
+    if (query.matches) setInspectorOpen(false);
+    query.addEventListener("change", collapse);
+    return () => query.removeEventListener("change", collapse);
+  }, []);
   const [deleting, setDeleting] = useState<boolean>(false);
   /** 结果 Toast（合并 / 删除的落点回报）；ClipPage 自己带一个 Provider，不依赖外层。 */
   const [toast, setToast] = useState<{ open: boolean; title: string; description: string; tone: "info" | "success" | "danger" }>({
@@ -279,6 +311,7 @@ export function ClipPage(): ReactNode {
    * 免得它和顶栏的「AI 分析」在同一屏各占一颗实心蓝主按钮。
    */
   const timesDirty = Boolean(selected) && (title !== selected?.title || startMs !== selected?.startMs || endMs !== selected?.endMs);
+  const briefDirty = Boolean(selected) && brief !== selected?.subtitle;
   const selectedChildCount = useMemo(
     () => (selected ? candidates.filter((item) => item.id !== selected.id && item.parentId === selected.id).length : 0),
     [selected, candidates],
@@ -335,12 +368,25 @@ export function ClipPage(): ReactNode {
     [ranges, selected, durationMs],
   );
   /** 多段候选（单选或批量勾选里任一条）强制走精确重编码。 */
-  const preciseLocked = useMemo(
+  const multiRangeLocked = useMemo(
     () =>
       (selected ? requiresPreciseExport(selected) : false)
       || candidates.some((item) => checkedIds.includes(item.id) && requiresPreciseExport(item)),
     [selected, candidates, checkedIds],
   );
+  /** HUD / 响度 / MP4 章节三样都做不了 `-c copy`：后端会静默升级，前端必须跟着锁。 */
+  const hudLocked = hudLocksPrecise(hud);
+  const preciseLocked = multiRangeLocked || hudLocked;
+  /** 章节卡只能挂在章节上：选择里有非章节条目时把开关禁用并说明原因。 */
+  const hudBlocked = useMemo(
+    () => hudBlockedBySelection(
+      selected ? selected.kind : null,
+      candidates.filter((item) => checkedIds.includes(item.id)).map((item) => item.kind),
+    ),
+    [selected, candidates, checkedIds],
+  );
+  /** 「整片带章导出」的前提：项目里真有章节（segment）。 */
+  const hasSegments = useMemo(() => candidates.some((item) => item.kind === "segment"), [candidates]);
 
   useEffect(() => {
     setActiveRangeIndex(0);
@@ -702,13 +748,39 @@ export function ClipPage(): ReactNode {
   const saveTimes = (): void => {
     if (!selected) return;
     void run(async () => {
-      await callRawRpc("clip.update", { id: selected.id, start_ms: startMs, end_ms: endMs, title });
+      await callRawRpc("clip.update", { id: selected.id, start_ms: startMs, end_ms: endMs, title, subtitle: brief });
+      return t("clip.update.done");
+    });
+  };
+
+  /**
+   * 简介失焦即存：只在真改过时才发 RPC。空串是「明确清空」而不是「不改」——
+   * 后端 clip.update 的 subtitle 用 None / "" 区分这两种语义。
+   */
+  const saveBrief = (): void => {
+    if (!selected || !briefDirty) return;
+    void run(async () => {
+      await callRawRpc("clip.update", { id: selected.id, subtitle: brief });
       return t("clip.update.done");
     });
   };
 
   /** 多段候选只走精确重编码：即便状态还没被 effect 同步过来，这里也再兜一次。 */
   const exportMode = preciseLocked ? "precise" : mode;
+
+  /**
+   * 三个导出入口共用的 Phase 2 参数面。后端三项任一为真都会把模式静默升级到 precise，
+   * 所以这里的 mode 一律走已经锁过的 `exportMode`。
+   */
+  const hudExportParams = {
+    hud_enabled: hud.enabled,
+    hud_mode: hud.mode,
+    hud_style: hud.style,
+    hud_position: hud.position,
+    hud_duration_sec: clampHudDurationSec(hud.durationSec),
+    loudnorm: hud.loudnorm,
+    write_chapters: hud.writeChapters,
+  };
 
   /**
    * 顶栏「导出当前」旁的只读规格摘要：跟着画幅 / 生效模式 / 字幕模式实时联动，
@@ -734,6 +806,7 @@ export function ClipPage(): ReactNode {
         bgm_volume: bgmVolume / 100,
         bgm_duck: bgmDuck,
         fade_ms: fadeMs,
+        ...hudExportParams,
       }));
       const job = asRecord(asRecord(raw).job);
       const jobId = pickString(job, ["id"]);
@@ -764,6 +837,7 @@ export function ClipPage(): ReactNode {
         bgm_volume: bgmVolume / 100,
         bgm_duck: bgmDuck,
         fade_ms: fadeMs,
+        ...hudExportParams,
       }));
       const jobs = asRows(raw.jobs);
       for (const job of jobs) {
@@ -774,6 +848,39 @@ export function ClipPage(): ReactNode {
       reloadExports();
       const base = t("clip.batch.submitted", { count: submitted });
       return skipped > 0 ? base + " " + t("clip.batch.skipped", { count: skipped }) : base;
+    });
+  };
+
+  /**
+   * 合并为一条带章节导出（Q8）：勾选清单就是拼接顺序；没勾选就传 null，
+   * 后端按全片所有 segment 章节按时间排序合并。与批量导出的区别是「N 条 → 1 个文件」。
+   * 后端提交的任务类型仍是 `clip.export`，所以照样进导出队列与终态回调。
+   */
+  const mergedExport = (): void => {
+    if (!hasSegments) return;
+    const ids = checkedIds.length > 0 ? checkedIds : null;
+    void run(async () => {
+      const raw = asRecord(await callRawRpc("clip.export.merged", {
+        project_id: projectId,
+        candidate_ids: ids,
+        mode: exportMode,
+        subtitle_mode: subtitleMode,
+        aspect,
+        vertical_mode: verticalMode,
+        crop_x: cropX,
+        style_id: styleId === STYLE_DEFAULT ? "" : styleId,
+        bgm,
+        bgm_volume: bgmVolume / 100,
+        bgm_duck: bgmDuck,
+        fade_ms: fadeMs,
+        ...hudExportParams,
+      }));
+      const jobId = pickString(asRecord(raw.job), ["id"]);
+      /** 后端回显这次实际合了哪些候选：没勾选时走「全片所有 segment」，前端自己算不出来。 */
+      const mergedCount = countMergedChapters(raw.merged_from);
+      watchJob(jobId, "clip.export");
+      reloadExports();
+      return t("clip.merged.started", { id: jobId, count: mergedCount });
     });
   };
 
@@ -1149,7 +1256,7 @@ export function ClipPage(): ReactNode {
                 </button>
               ))}
             </div>
-            <div className="wb-inspector__body">
+            <div className="wb-inspector__body" ref={inspectorBodyRef}>
               {inspectorTab === "edit" ? (
         <PageSection title={t("clip.editor.title")} testId="clip-editor-section">
           {!selected ? <div className="wb-page__empty-inline">{t("clip.editor.empty")}</div> : (
@@ -1157,6 +1264,18 @@ export function ClipPage(): ReactNode {
               <label className="wb-field">
                 <span className="wb-field__label">{t("clip.field.title")}</span>
                 <input className="wb-input" value={title} onChange={(event) => setTitle(event.target.value)} />
+              </label>
+              {/* 简介 / 副标题（Q8）：章节卡上的第二行，也是 B 站空降简介里 `｜` 后面那半句。 */}
+              <label className="wb-field">
+                <span className="wb-field__label">{t("clip.field.brief")}</span>
+                <input
+                  className="wb-input"
+                  data-testid="clip-brief"
+                  placeholder={t("clip.field.briefPlaceholder")}
+                  value={brief}
+                  onChange={(event) => setBrief(event.target.value)}
+                  onBlur={saveBrief}
+                />
               </label>
               <div className="wb-clip-times">
                 <ScrubbyNumberInput label={t("clip.field.start")} value={startMs} defaultValue={0} min={0} max={Math.max(0, durationMs)} step={10} unit="ms" onChange={setStartMs} disabled={locked} testId="clip-start" />
@@ -1200,7 +1319,8 @@ export function ClipPage(): ReactNode {
               </div>
               {locked ? <p className="wb-clip-hint" data-testid="clip-locked-hint">{t("clip.locked.hint")}</p> : null}
               <div className="wb-clip-actions">
-                <button type="button" className={timesDirty ? "wb-button wb-button--primary" : "wb-button wb-button--secondary"} data-testid="clip-save" disabled={!selected || locked} onClick={saveTimes}>
+                {/* 脏态只提亮描边：顶栏「AI 分析」已经占了那一枚实心 accent 主按钮。 */}
+                <button type="button" className={timesDirty || briefDirty ? "wb-button wb-button--secondary wb-button--dirty" : "wb-button wb-button--secondary"} data-testid="clip-save" disabled={!selected || locked} onClick={saveTimes}>
                   <Icon icon={Wand2} size={15} />
                   <span>{t("clip.update")}</span>
                 </button>
@@ -1220,7 +1340,8 @@ export function ClipPage(): ReactNode {
                 <div className="wb-inspector__panel" data-testid="clip-export-section">
                   <div className="wb-clip-options">
                     <label className="wb-field wb-field--inline"><span className="wb-field__label">{t("clip.field.mode")}</span><Select value={mode} onValueChange={setMode} options={EXPORT_MODES.map((item) => ({ value: item.value, label: t(item.labelKey), disabled: preciseLocked && item.value === "fast" }))} ariaLabel={t("clip.field.mode")} triggerTestId="clip-mode" /></label>
-                    {preciseLocked ? <p className="wb-clip-hint" data-testid="clip-mode-multi-hint">{t("clip.export.multiRangeLocked")}</p> : null}
+                    {multiRangeLocked ? <p className="wb-clip-hint" data-testid="clip-mode-multi-hint">{t("clip.export.multiRangeLocked")}</p> : null}
+                    {hudLocked ? <p className="wb-clip-hint" data-testid="clip-mode-hud-hint">{t("clip.export.hudLocked")}</p> : null}
                     <label className="wb-field wb-field--inline"><span className="wb-field__label">{t("clip.field.aspect")}</span><Select value={aspect} onValueChange={setAspect} options={ASPECTS.map((item) => ({ value: item.value, label: t(item.labelKey) }))} ariaLabel={t("clip.field.aspect")} triggerTestId="clip-aspect" /></label>
                     <label className="wb-field wb-field--inline"><span className="wb-field__label">{t("clip.field.subtitle")}</span><Select value={subtitleMode} onValueChange={setSubtitleMode} options={SUBTITLE_MODES.map((item) => ({ value: item.value, label: t(item.labelKey) }))} ariaLabel={t("clip.field.subtitle")} triggerTestId="clip-subtitle" /></label>
                     {subtitleMode === "hard" ? (
@@ -1230,6 +1351,17 @@ export function ClipPage(): ReactNode {
                       </label>
                     ) : null}
                   </div>
+                  <ClipHudSection
+                    projectId={projectId}
+                    candidateId={selected?.id ?? ""}
+                    candidateTitle={title}
+                    candidateSubtitle={brief}
+                    aspect={aspect}
+                    mediaReady={mediaReady}
+                    blocked={hudBlocked}
+                    value={hud}
+                    onChange={setHud}
+                  />
                   {/* 竖屏构图追踪与 BGM 只在导出时用得上：收进折叠块，别铺成一堵长墙。 */}
                   <ClipFold title={t("clip.vertical.title")} hint={t("clip.vertical.hint")} testId="clip-fold-vertical">
                     {aspect === "9x16" ? (
@@ -1268,6 +1400,7 @@ export function ClipPage(): ReactNode {
                       bare
                     />
                   </ClipFold>
+                  <div className="wb-clip-export-sticky">
                   <div className="wb-inspector__panel-head">
                     <span className="wb-clip-select__count" data-testid="clip-export-selected-count">
                       {t("clip.multi.count", { count: checkedIds.length })}
@@ -1292,15 +1425,29 @@ export function ClipPage(): ReactNode {
                     >
                       {t("clip.export")}
                     </button>
-                    <button
-                      type="button"
-                      className="wb-button wb-button--secondary"
-                      data-testid="clip-batch-export"
-                      disabled={checkedIds.length === 0}
-                      onClick={batchExport}
-                    >
-                      {t("clip.batch.export", { count: checkedIds.length })}
-                    </button>
+                    {checkedIds.length > 0 ? (
+                      <button
+                        type="button"
+                        className="wb-button wb-button--secondary"
+                        data-testid="clip-batch-export"
+                        onClick={batchExport}
+                      >
+                        {t("clip.batch.export", { count: checkedIds.length })}
+                      </button>
+                    ) : null}
+                    {hasSegments ? (
+                      <button
+                        type="button"
+                        className="wb-button wb-button--secondary"
+                        data-testid="clip-merged-export"
+                        onClick={mergedExport}
+                      >
+                        {checkedIds.length > 0
+                          ? t("clip.merged.export", { count: checkedIds.length })
+                          : t("clip.merged.exportAll")}
+                      </button>
+                    ) : null}
+                  </div>
                   </div>
                   <ClipExportQueue rows={exportRows} loading={exportsLoading} onChanged={reloadExports} />
                   <div data-testid="clip-nle-section">
@@ -1310,6 +1457,13 @@ export function ClipPage(): ReactNode {
               ) : null}
               {inspectorTab === "publish" ? (
                 <div className="wb-inspector__panel" data-testid="clip-publish-section">
+                  {/* 章节空降简介不依赖选中候选，且是发布最常复制的物料，置顶完整落在首屏。 */}
+                  <ClipChapterTextCard
+                    projectId={projectId}
+                    candidateId={selected?.id ?? ""}
+                    checkedIds={checkedIds}
+                    onError={setError}
+                  />
                   {selected ? (
                     <div className="wb-clip-advanced">
                       <ClipCoverSection

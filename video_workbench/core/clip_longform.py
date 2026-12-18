@@ -238,6 +238,28 @@ def _window_text(chunk: dict[str, Any], total_chunks: int) -> str:
     )
 
 
+SUBTITLE_MAX = 26
+
+
+def _clean_subtitle(raw: Any) -> str:
+    """把模型给的副标题收成「能直接印在卡上」的一行。
+
+    模型很爱加书名号、编号前缀和句号——印到标题卡上全是噪声。这里只做**确定性**
+    的清洗，不做改写：去掉首尾空白与包裹符号、`1.`/`一、`/`第一章` 这类编号前缀、
+    以及末尾标点。长度按 `SUBTITLE_MAX` 硬截，因为卡宽固定，超了会溢出卡片外。
+
+    空值一律返回空串（不编造），由导出侧决定是否退回 thesis。
+    """
+    text = str(raw or "").strip()
+    if not text:
+        return ""
+    text = text.strip("「」『』《》〈〉“”\"'‘’（）()【】[]")
+    text = re.sub(r"^[（(]?\s*[0-9一二三四五六七八九十]+\s*[.、）)]\s*", "", text)
+    text = re.sub(r"^第[0-9一二三四五六七八九十]+[章节部分]\s*", "", text)
+    text = text.rstrip("。.！!？?；;，,、 ").strip()
+    return text[:SUBTITLE_MAX]
+
+
 def _draft(
     item: dict[str, Any],
     *,
@@ -262,6 +284,9 @@ def _draft(
         "end_ms": end,
         "title": str(item.get("title") or "未命名章节").strip()[:80],
         "thesis": str(item.get("thesis") or item.get("reason") or "").strip()[:300],
+        # 画面副标题：印在章节标题卡上的那一行。模型没给就留空，由导出侧
+        # 退回 thesis 首句，不在这里编造。
+        "subtitle": _clean_subtitle(item.get("subtitle")),
         "tags": [str(tag)[:20] for tag in (tags if isinstance(tags, list) else [])][:6],
         "continues_from_prev": bool(item.get("continues_from_prev")),
         "continues_to_next": bool(item.get("continues_to_next")),
@@ -449,6 +474,7 @@ def _group_sections(
                 "end_ms": end,
                 "title": str(group.get("title") or fallback_title).strip()[:80] or fallback_title,
                 "thesis": str(group.get("thesis") or "").strip()[:300],
+                "subtitle": _clean_subtitle(group.get("subtitle")),
                 "tags": tags[:6],
                 "score": max(0, min(100, score)),
                 "continues_from_prev": False,
@@ -597,6 +623,7 @@ def _finalize_chapters(
         notes: dict[str, Any] = {
             "origin": str(chapter.get("origin") or "llm"),
             "thesis": str(chapter.get("thesis") or "").strip()[:300],
+            "subtitle": _clean_subtitle(chapter.get("subtitle")),
             "chunk_count": chunk_count,
             "mode": "chunked",
             "base_score": base_score,
@@ -798,6 +825,7 @@ def analyze_chapters(
                 "end_hint_ms": d["end_ms"],
                 "title": d["title"],
                 "thesis": d["thesis"],
+                "subtitle": d.get("subtitle") or "",
                 "tags": d["tags"],
                 "score": d["score"],
                 "continues_from_prev": d["continues_from_prev"],

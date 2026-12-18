@@ -1,0 +1,193 @@
+/**
+ * pages/clip/ClipChapterTextCard.tsx —— 「封面与文案」Tab 里的 B 站章节空降简介卡片（Q6）。
+ * ---------------------------------------------------------------------------
+ * 后端 `clip.chapters.text` 是同步只读：不导出、不落盘、不改库，三种范围各算各的时间轴。
+ * 前端只负责选范围、把 `text` 摆进一个等宽可读文本框、给「一键复制」。
+ *
+ * 范围切换用 `.wb-segmented`（与总结台 / 采集台同一套），不新造控件。
+ * 「已勾选合并」在勾选为 0 时禁用；「当前大章」在没有选中候选时禁用——
+ * 后端对空 `candidate_id` 会**静默回落到全片**，与其给一份看着像「当前大章」
+ * 的全片数据，不如不让点。
+ */
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { RefreshCw } from "lucide-react";
+
+import { Icon } from "../../components/ui/Icon";
+import { useRefreshSpin } from "../../components/ui/useRefreshSpin";
+import { t, type I18nKey } from "../../i18n";
+import { resolveUnknownError } from "../../i18n/error-message";
+import { copyTextToClipboard } from "../../system/os-actions";
+import { callRawRpc } from "../../system/rpc";
+import { asRecord, PageSection } from "../business-shared";
+import { toClipChaptersText, type ClipChaptersText } from "./clip-logic";
+
+type Scope = "project" | "candidate" | "merged";
+
+const SCOPES: Array<{ value: Scope; labelKey: I18nKey }> = [
+  { value: "project", labelKey: "clip.chapters.scope.project" },
+  { value: "candidate", labelKey: "clip.chapters.scope.candidate" },
+  { value: "merged", labelKey: "clip.chapters.scope.merged" },
+];
+
+/** 「已复制」反馈停留多久；天天点的操作即时响应，反馈别拖太久。 */
+const COPIED_FLASH_MS = 1600;
+
+export interface ClipChapterTextCardProps {
+  projectId: string;
+  /** 当前选中的候选；空串 = 没有选中。 */
+  candidateId: string;
+  /** 多选勾选清单；长度 0 时「已勾选合并」不可用。 */
+  checkedIds: readonly string[];
+  onError: (message: string) => void;
+}
+
+export function ClipChapterTextCard({
+  projectId,
+  candidateId,
+  checkedIds,
+  onError,
+}: ClipChapterTextCardProps): ReactNode {
+  const [scope, setScope] = useState<Scope>("project");
+  const [data, setData] = useState<ClipChaptersText | null>(null);
+  const [loading, setLoading] = useState<boolean>(false);
+  const [failed, setFailed] = useState<string>("");
+  const [copied, setCopied] = useState<boolean>(false);
+  const copiedTimerRef = useRef<number | null>(null);
+  const refreshSpin = useRefreshSpin();
+
+  const mergedAvailable = checkedIds.length > 0;
+  const candidateAvailable = Boolean(candidateId);
+
+  /** 范围变得不可用就退回全片：留着「当前大章」会静默拿到全片数据。 */
+  useEffect(() => {
+    if (scope === "merged" && !mergedAvailable) setScope("project");
+    else if (scope === "candidate" && !candidateAvailable) setScope("project");
+  }, [scope, mergedAvailable, candidateAvailable]);
+
+  useEffect(() => () => {
+    if (copiedTimerRef.current !== null) window.clearTimeout(copiedTimerRef.current);
+  }, []);
+
+  const load = useCallback(async (): Promise<void> => {
+    if (!projectId) {
+      setData(null);
+      setFailed("");
+      return;
+    }
+    setLoading(true);
+    try {
+      const params: Record<string, unknown> = { project_id: projectId };
+      if (scope === "merged") params.candidate_ids = [...checkedIds];
+      else if (scope === "candidate") params.candidate_id = candidateId;
+      setData(toClipChaptersText(asRecord(await callRawRpc("clip.chapters.text", params))));
+      setFailed("");
+    } catch (caught: unknown) {
+      setData(null);
+      setFailed(resolveUnknownError(caught));
+    } finally {
+      setLoading(false);
+    }
+  }, [projectId, candidateId, checkedIds, scope]);
+
+  useEffect(() => { void load(); }, [load]);
+
+  /**
+   * 成功只在按钮自身给反馈（「已复制」），不推顶部提示条：那条会把整个三栏工作区
+   * 下推 43px，而且换到别的 Tab 还挂在那儿。失败才走 onError，因为那时按钮上没东西可看。
+   */
+  const copy = useCallback((): void => {
+    const text = data?.text ?? "";
+    if (!text) return;
+    void (async () => {
+      const result = await copyTextToClipboard(text);
+      if (result.status !== "ok") {
+        onError(t("clip.chapters.copyFailed", {
+          message: result.status === "failed" ? result.message : result.status,
+        }));
+        return;
+      }
+      setCopied(true);
+      if (copiedTimerRef.current !== null) window.clearTimeout(copiedTimerRef.current);
+      copiedTimerRef.current = window.setTimeout(() => {
+        setCopied(false);
+        copiedTimerRef.current = null;
+      }, COPIED_FLASH_MS);
+    })();
+  }, [data, onError]);
+
+  const rows = data?.rows ?? [];
+  const text = data?.text ?? "";
+
+  return (
+    <PageSection title={t("clip.chapters.title")} info={t("clip.chapters.hint")} testId="clip-chapters-section">
+      <div className="wb-clip-stack">
+        <div className="wb-segmented" role="group" aria-label={t("clip.chapters.title")} data-testid="clip-chapters-scope">
+          {SCOPES.map((item) => (
+            <button
+              key={item.value}
+              type="button"
+              aria-pressed={scope === item.value}
+              className="wb-segmented__item"
+              data-testid={"clip-chapters-scope-" + item.value}
+              disabled={
+                (item.value === "merged" && !mergedAvailable)
+                || (item.value === "candidate" && !candidateAvailable)
+              }
+              onClick={() => setScope(item.value)}
+            >
+              {t(item.labelKey)}
+            </button>
+          ))}
+        </div>
+
+        {loading ? <p className="wb-clip-hint" data-testid="clip-chapters-loading">{t("clip.chapters.loading")}</p> : null}
+        {failed ? (
+          <p className="wb-clip-hint" data-testid="clip-chapters-error">
+            {t("clip.chapters.failed", { message: failed })}
+          </p>
+        ) : null}
+
+        {!loading && !failed && rows.length === 0 ? (
+          <p className="wb-clip-hint" data-testid="clip-chapters-empty">{t("clip.chapters.empty")}</p>
+        ) : null}
+
+        {rows.length > 0 ? (
+          <>
+            <textarea
+              className="wb-input wb-clip-chapters__text"
+              data-testid="clip-chapters-text"
+              readOnly
+              rows={Math.min(8, rows.length)}
+              value={text}
+            />
+            <p className="wb-clip-hint" data-testid="clip-chapters-count">
+              {t("clip.chapters.count", { count: rows.length })}
+            </p>
+          </>
+        ) : null}
+
+        <div className="wb-clip-actions">
+          <button
+            type="button"
+            className="wb-button wb-button--secondary"
+            data-testid="clip-chapters-copy"
+            disabled={!text}
+            onClick={copy}
+          >
+            {copied ? t("clip.chapters.copiedShort") : t("clip.chapters.copy")}
+          </button>
+          <button
+            type="button"
+            className="wb-button wb-button--ghost"
+            data-testid="clip-chapters-refresh"
+            disabled={!projectId || loading}
+            onClick={() => refreshSpin.trigger(() => { void load(); })}
+          >
+            <Icon icon={RefreshCw} size={14} className={refreshSpin.spinClassName} />
+            <span>{t("clip.chapters.refresh")}</span>
+          </button>
+        </div>
+      </div>
+    </PageSection>
+  );
+}
