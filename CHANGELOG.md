@@ -4,38 +4,38 @@ All notable changes to **Sublate** *(formerly VideoWorkbench)* are documented in
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.3.0] - 2026-12-18
+
+Major architectural upgrade unifying the entire local ASR stack onto **CrispASR (`v0.8.60`, MIT, on-demand Vulkan/CPU runtime)** while retiring all five legacy Python/ONNX/CUDA engines (`faster-whisper`, `ctranslate2`, `sherpa-onnx`, `onnxruntime`, `tokenizers`) and the 1.1 GB CUDA installer.
 
 ### Changed
 
 - **统一 ASR 底座：CrispASR 取代三引擎矩阵。** Whisper、Parakeet-TDT 与 Qwen3-ASR 现在共用一个按需下载的
-  CrispASR 运行时（`v0.8.60`，MIT），优先走 Vulkan，枚举不到可用显卡时自动降级到 CPU 构建。降级状态写在
-  `models_root/runtimes/crispasr/runtime.json`，重启后仍然有效。模型权重改为 GGUF（Qwen3 / Parakeet /
-  Aligner）与 GGML（Whisper），全部按 SHA-256 校验后才使用。
+  CrispASR 运行时（`v0.8.60`，MIT），优先走 Vulkan（NVIDIA / AMD / Intel 显卡通用，约 38 MB，彻底告别
+  1.1 GB CUDA 下载），枚举不到可用显卡或运行异常时自动熔断降级到 9.5 MB CPU 构建；降级状态持久化在
+  `models_root/runtimes/crispasr/runtime.json`，重启后仍然有效。模型权重统一为 GGUF（Qwen3 / Parakeet /
+  Aligner）与 GGML（Whisper / Silero VAD），全部按 SHA-256 校验后落盘，支持国内多源回退、断点续传与离线导入。
 - **退役 `faster-whisper` / `ctranslate2` / `sherpa-onnx` / `onnxruntime` / `tokenizers`。** 五个包从
   `requirements-wb.txt` 移除，代码里零 import，两个 spec 的 `excludes` 与第二道二进制过滤都点名挡住。
-  连带去掉的是它们背后的 1.1 GB CUDA 运行库下载。老用户升级后 `models_root` 下残留的旧引擎与旧 CUDA 目录，
-  会在「设置 → 模型」显示温和的清理横幅，经两步确认后安全释放空间（白名单保护新版 `crispasr/` 与 `runtimes/`）。
-- **Sidecar 打包瘦身。** `video_workbench_sidecar.spec` 的 `hiddenimports` 收敛到 CrispASR 六个模块，
-  `_WANT` 只剩 `cv2` 与 `yt_dlp`；`video_workbench.spec` 同步。纯净隔离环境实测 `resources/sidecar`
+  老用户升级后 `models_root` 下残留的旧引擎与旧 CUDA 目录，会在「设置 → 模型」显示温和的清理横幅，
+  经两步确认后安全释放空间（白名单保护新版 `crispasr/` 与 `runtimes/`）。
+- **Sidecar 打包瘦身与反偷渡双门禁。** `video_workbench_sidecar.spec` 的 `hiddenimports` 收敛到 CrispASR
+  六个模块，`_WANT` 只剩 `cv2` 与 `yt_dlp`；`video_workbench.spec` 同步。纯净隔离环境实测 `resources/sidecar`
   从 S1 基线 415.9 MB（迁移前实盘 354.0 MiB / 1,935 文件）压降至 **240.5 MB（229.4 MiB / 1,289 文件，
-  较实盘瘦身 124.6 MiB / -35.2%，较 S1 基线瘦身 175.4 MB / -42.2%）**，最终 NSIS 安装包 292.8 MB、
-  便携 ZIP 366.2 MB。验收侧把原来的 `check_sidecar_sherpa` / `check_sidecar_tokenizers` 两条正向锁合并成
-  `check_sidecar_crispasr_clean` 一条反偷渡门禁——判据方向反了：这些包现在应该**不存在**。CI 的 PowerShell
-  段同步换成同一判据，并额外拒绝 `crispasr.exe` / `ggml-vulkan.dll` / `ggml-cpu.dll` 随包，保证「按需下载」
-  这条承诺不会退化成第二份内置副本。
+  较实盘瘦身 124.6 MiB / -35.2%，较 S1 基线瘦身 175.4 MB / -42.2%）**，NSIS 安装包降至 **292.8 MB**、
+  便携 ZIP **366.2 MB**。验收与 CI 升级为 `check_sidecar_crispasr_clean` 反偷渡双门禁，强制确保零退役包残留
+  且零按需底座（`crispasr.exe` / `ggml-vulkan.dll` / `ggml-cpu.dll`）随包分发。
 
 ### Fixed
 
-- **设置页改完转录配置，不重启就该生效。** `WorkbenchService` 注册 `transcribe` job handler 时传的是
-  `self.cfg.transcribe` 的启动快照，而 `app.settings.put` 会把 `self.cfg.transcribe` 换成**新对象**。结果
-  是不重启时弹窗选「跟随全局」（`payload.model == ""`）仍跑启动时的旧模型，且没有任何提示说该重启。
-  修法是把 `cfg` 与 `models_root` 改成零参 callable，每次执行开头现读；同时保留直接传对象的写法，
-  现有单测零改动。
-- **纯音乐 / 静音素材经 Silero VAD 过滤后不再误判崩溃。** 当整段音频无语音时，CrispASR 会打印
-  `no speech detected` 并以退出码 0 退出且不落盘 JSON；此前 `_read_output` 会将其误判为
-  `PROCESS_FAILED`。现已按空字幕收口，由上游正常记录「未识别到语音」；同时修复首启体检未下载模型时仍兜底
-  显示旧版「约 1.6 GB」体积文案的问题（改为读取模型目录真实体积，如 `large-v3-turbo` 显示「约 574 MB」）。
+- **开启 CrispASR 原生逐片进度（`-pp`），修复长视频卡在 `生成字幕 92.9%` 的假卡死。** 此前 `output` 正则会误匹配
+  Qwen3 启动日志 `output_dim=2048` 与每片日志 `via model output`，导致进度条第 3 秒直接飙到 92.9% 且无法算出 ETA；
+  现已恒定传 `-pp` 解析三引擎原生逐片百分比（显示 `语音识别与对齐 (i/N)` 与实时 ETA），加单调不回退闸门，并直接
+  读取 `audio.wav` 文件头填入真实 `duration_ms`。同时补齐 Qwen3 stderr 语种提取（`crispasr[qwen3]: detected 'zh'`）。
+- **设置页改完转录配置，不重启直接生效。** `WorkbenchService` 注册 `transcribe` job handler 时改为零参 callable，
+  每次转录现读最新 `cfg.transcribe` 与 `models_root`，避免不重启时弹窗「跟随全局」仍跑启动旧快照。
+- **纯音乐 / 静音素材经 Silero VAD 过滤后不再误判崩溃。** 整段无语音时 CrispASR 退出 0 且不写 JSON，现已按空字幕
+  正常收口（「未识别到语音」），并修复首启体检未下载模型时仍兜底显示旧版「约 1.6 GB」体积文案的问题。
 
 ## [1.2.0] - 2026-12-17
 
