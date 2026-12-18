@@ -136,13 +136,13 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -r third_party/bili-scribe/requirements.txt
           python -m pip install -r requirements-wb.txt
-          # import 顺序是硬约束（D7.4 硬坑 ①）：sherpa_onnx 的扩展模块要在 onnxruntime
-          # 的 DLL 目录进过搜索链之后才加载，否则 Windows Runner 上 System32 里那份
-          # 1.17.1 的 onnxruntime.dll 会被先捡到，实测 0xC0000005。faster_whisper 顶层
-          # **不会** import onnxruntime（它只在 VAD 路径里懒加载），所以这一行不能靠它
-          # 顺带，必须自己把 onnxruntime 排在 sherpa_onnx 前面。
-          # 判据：tests/wb/test_asr_phase2_parakeet.py::test_the_ci_imports_onnxruntime_before_sherpa_onnx
-          python -c "import PyInstaller, faster_whisper, yt_dlp, cv2, onnxruntime; import sherpa_onnx; print('pyinstaller', PyInstaller.__version__, 'cv2', cv2.__version__, 'ort', onnxruntime.__version__, 'sherpa', sherpa_onnx.__version__)"
+          # Batch 3 之后 ASR 侧零 Python 推理依赖：faster-whisper / ctranslate2 /
+          # sherpa-onnx / onnxruntime / tokenizers 全部退役，import 顺序那条硬约束
+          # （D7.4 硬坑 ①）随之作废。这一行现在只验「装完能 import 起来」，
+          # 外加两条本项目自己的模块——它们比第三方包更容易被删漏（`crispasr_runtime`
+          # 在 service 与 engine 两侧都用，`asr_engines.crispasr` 是唯一引擎）。
+          # 判据：tests/wb/test_sidecar_entry.py 里锁 spec 的 hiddenimports。
+          python -c "import PyInstaller, yt_dlp, cv2, pydantic, requests, yaml, PIL, numpy; import video_workbench.infra.crispasr_runtime; import video_workbench.workers.asr_engines.crispasr; print('pyinstaller', PyInstaller.__version__, 'cv2', cv2.__version__, 'asr runtime ok')"
 
       - name: 建立 bili_scribe 目录联接
         run: |
@@ -313,26 +313,37 @@ jobs:
             exit 1
           }
           Write-Host "[ok] sidecar 含 cv2 原生模块 $($cv2pyd.Count) 个：$($cv2pyd[0].Name)"
-          # sherpa-onnx 在位锁（Phase 2）：Parakeet 的原生模块 + 它动态链接的 onnxruntime。
-          # 缺 pyd ⇒ 选 parakeet 时 import 就失败；缺 onnxruntime ⇒ System32 那份 1.17.1
-          # 抢注，启动即 0xC0000005。两条都只在真转录时暴露，所以必须在打包期拦住。
-          $sherpalib = Join-Path $sc '_internal/sherpa_onnx/lib'
-          if (-not (Test-Path $sherpalib)) {
-            Write-Host "::error::sidecar 缺 $sherpalib —— sherpa-onnx 没被 video_workbench_sidecar.spec 收进包"
+          # 反偷渡双门禁（Batch 5）：①退役引擎零残留 ②按需 CrispASR 底座零随包。
+          # 判据与 scripts/accept_desktop_package.py::check_sidecar_crispasr_clean 同形，
+          # 这里写 PowerShell 版是因为 CI 还没装 Python 依赖、跑不了那个函数。
+          # 两处判据的「锁」在 tests/wb/test_sidecar_entry.py：它读 spec 与这个 workflow，
+          # 任何一边把退役引擎加回来都会红。
+          $legacyDirs = @('faster_whisper', 'ctranslate2', 'sherpa_onnx', 'onnxruntime', 'tokenizers')
+          $legacyInternal = Join-Path $sc '_internal'
+          foreach ($d in $legacyDirs) {
+            $p = Join-Path $legacyInternal $d
+            if (Test-Path $p) {
+              Write-Host "::error::sidecar 里还有退役引擎 $d —— Batch 3 已删除，去 requirements-wb.txt 与 spec 的 excludes 里查，并确认 runner 的 venv 没有残留的历史安装"
+              exit 1
+            }
+          }
+          $legacyLibs = @(Get-ChildItem $legacyInternal -File -ErrorAction SilentlyContinue | Where-Object {
+            $_.Name -match '^_sherpa_onnx.*\.pyd$' -or $_.Name -match '^ctranslate2.*\.dll$' -or
+            $_.Name -match '^onnxruntime.*\.dll$' -or $_.Name -match '^tokenizers.*\.pyd$' })
+          if ($legacyLibs.Count -gt 0) {
+            Write-Host "::error::sidecar 的 _internal 根下还有退役引擎原生库：$($legacyLibs[0].Name)"
             exit 1
           }
-          $sherpapyd = @(Get-ChildItem $sherpalib -Filter '_sherpa_onnx*.pyd' -File)
-          if ($sherpapyd.Count -lt 1) {
-            Write-Host "::error::$sherpalib 里没有 _sherpa_onnx*.pyd（实测 $($sherpapyd.Count) 个）—— 选 parakeet 必崩"
+          Write-Host "[ok] sidecar 零退役引擎：$($legacyDirs -join ' / ') 全不在"
+          # 按需底座绝不随包：CrispASR 由 models_root/runtimes/crispasr/ 按需下载并做
+          # SHA-256 校验。主包里出现任何一个都说明打包机把 models_root 一起收进去了。
+          $stowaways = @(Get-ChildItem $sc -Recurse -File | Where-Object {
+            $_.Name -in @('crispasr.exe', 'ggml-vulkan.dll', 'ggml-cpu.dll') })
+          if ($stowaways.Count -gt 0) {
+            Write-Host "::error::按需底座被偷渡进主包：$($stowaways[0].FullName) —— CrispASR 必须按需下载，绝不随安装包分发"
             exit 1
           }
-          $ortcapi = Join-Path $sc '_internal/onnxruntime/capi'
-          $ortdll = @(Get-ChildItem $ortcapi -Filter 'onnxruntime*.dll' -File -ErrorAction SilentlyContinue)
-          if ($ortdll.Count -lt 1) {
-            Write-Host "::error::sidecar 缺 $ortcapi/onnxruntime*.dll —— _sherpa_onnx.pyd 会去 System32 拿 1.17.1，启动即 0xC0000005"
-            exit 1
-          }
-          Write-Host "[ok] sidecar 含 sherpa-onnx 原生模块 $($sherpapyd[0].Name) + $($ortdll.Count) 个 onnxruntime DLL"
+          Write-Host '[ok] sidecar 零按需底座（无 crispasr.exe / ggml-vulkan.dll / ggml-cpu.dll）'
           # 英文演示素材：少它的话 en-US 首启向导会退回中文素材（不会报错，所以必须在这里判）。
           $demoen = @(Get-ChildItem $sc -Recurse -Filter 'demo_intro_en.mp4' -File)
           if ($demoen.Count -lt 1) {

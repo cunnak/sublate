@@ -644,6 +644,14 @@ class CrispASREngine:
             candidates = sorted(Path(workdir).glob("*.json"))
             target = candidates[0] if candidates else target
         if not target.is_file():
+            lowered = (err or "").lower()
+            if (
+                "no speech detected" in lowered
+                or "final speech segments after filtering: 0" in lowered
+            ):
+                # 纯音乐/静音片经 Silero VAD 过滤后，CrispASR 会打印 warning 并正常退出 0、
+                # 不落 JSON；按空字幕收口（上游 transcriber 记为「未识别到语音」），绝不判崩。
+                return {"transcription": []}
             lines = [item for item in err.strip().splitlines() if item.strip()]
             raise WBError(
                 "PROCESS_FAILED",

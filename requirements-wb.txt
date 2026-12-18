@@ -1,12 +1,13 @@
 # VideoWorkbench 额外依赖（bili-scribe 的 requirements.txt 已覆盖 requests/PyYAML）
+# ASR 不再有 Python 侧推理依赖：CrispASR 是外部二进制，按需下载到
+# models_root/runtimes/crispasr/，绝不进这份清单（也不进安装包）。
+# 退役记录：faster-whisper / ctranslate2 / sherpa-onnx / onnxruntime / tokenizers
+# 全部随 Batch 3 删除；huggingface-hub 在 Batch 5 移除（下载腿改走 infra/http_download，
+# 仓内 video_workbench/ 零运行时 import，只剩 docstring 里的历史说明）。
 pywebview>=5.0            # 桌面窗口（WebView2）
 pydantic>=2.6             # RPC 参数校验
-faster-whisper>=1.1       # ASR
-ctranslate2>=4.5          # faster-whisper 的推理后端
-huggingface-hub>=0.24     # 模型下载（走 hf-mirror）
 yt-dlp>=2026.1            # 下载（真站解析/取流）
 numpy>=1.26               # 波形峰值、ASR 音频数组
 pillow>=10.0              # 封面合成
 pyinstaller==6.22.3       # 只在需要出 exe 时（钉死：PYZ 结构与 accept_frozen_package.py 的判据耦合）
 opencv-python-headless>=4.10  # 竖屏人脸追踪与 Sidecar 打包必需（本机实装 5.0.0.93；headless 版不拖 GUI 依赖）
-sherpa-onnx>=2.0.4,<3.0    # Parakeet-TDT 与（Phase 3）Qwen3-ASR 的 ONNX 推理腿；纯 CPU，Apache-2.0

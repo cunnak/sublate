@@ -1349,8 +1349,13 @@ def test_sidecar_spec_wires_the_lid_module():
     assert '"video_workbench.workers.asr_engines.lid"' in text
 
 
-def test_check_sidecar_tokenizers_locks_the_rust_extension(tmp_path):
-    """空壳目录必须红；有 pyd 才绿。形状与 cv2 / sherpa 两条同族。"""
+def test_the_tokenizers_gate_is_gone_not_merely_relaxed():
+    """`check_sidecar_tokenizers` 必须**消失**，不是被改成恒真。
+
+    Batch 3 退役了 `tokenizers`（它是 `faster-whisper` 的传递依赖）。留着这个函数
+    ——哪怕它现在恒返回绿——下一个人读代码时会以为 tokenizers 还是依赖，然后去
+    requirements 里加回来。判据方向是「函数不存在」，不是「函数判得松」。
+    """
     import importlib.util
 
     spec = importlib.util.spec_from_file_location(
@@ -1360,29 +1365,22 @@ def test_check_sidecar_tokenizers_locks_the_rust_extension(tmp_path):
     assert spec.loader is not None
     spec.loader.exec_module(module)
 
-    sidecar = tmp_path / "sidecar"
-    sidecar.mkdir()
-
-    ok, note = module.check_sidecar_tokenizers(sidecar)
-    assert ok is False and "缺目录" in note
-
-    root = sidecar / "_internal" / "tokenizers"
-    root.mkdir(parents=True)
-    ok, note = module.check_sidecar_tokenizers(sidecar)
-    assert ok is False, "空壳目录必须红——import 会成功，只有推理才崩"
-
-    (root / "tokenizers.cp314-win_amd64.pyd").write_bytes(b"x")
-    ok, note = module.check_sidecar_tokenizers(sidecar)
-    assert ok is True and "tokenizers" in note
-
-
-def test_build_script_reuses_the_tokenizers_gate():
-    """构建脚本必须**复用**判据，不许写第二份 glob（与 sherpa 那条同一形状）。"""
-    text = (ROOT / "scripts" / "build_desktop_release.py").read_text(encoding="utf-8")
-    assert (
-        "from accept_desktop_package import check_sidecar_sherpa, check_sidecar_tokenizers" in text
+    assert not hasattr(module, "check_sidecar_tokenizers"), (
+        "退役的 check_sidecar_tokenizers 又回来了"
     )
-    assert "check_sidecar_tokenizers(sidecar_root)" in text
+    assert not hasattr(module, "check_sidecar_sherpa"), "退役的 check_sidecar_sherpa 又回来了"
+    # 替代它的是反偷渡门禁，两条判据都在里面。
+    assert hasattr(module, "check_sidecar_crispasr_clean")
+    assert "tokenizers" in module.LEGACY_ENGINE_DIRS
+    assert "tokenizers*.pyd" in module.LEGACY_ENGINE_LIBS
+
+
+def test_build_script_reuses_the_clean_gate():
+    """构建脚本必须**复用**判据，不许写第二份 glob。"""
+    text = (ROOT / "scripts" / "build_desktop_release.py").read_text(encoding="utf-8")
+    assert "check_sidecar_crispasr_clean" in text
+    assert "check_sidecar_tokenizers" not in text, "构建脚本还调着退役的 tokenizers 判据"
+    assert "check_sidecar_sherpa" not in text, "构建脚本还调着退役的 sherpa 判据"
     assert "tokenizers*.pyd" not in text, "构建脚本里不许出现第二份 glob 字面"
 
 

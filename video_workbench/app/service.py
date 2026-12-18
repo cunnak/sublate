@@ -1472,15 +1472,21 @@ class WorkbenchService:
         )
         self.jobs.register(BATCH_TYPE, make_batch_handler(manager=self.jobs), limit=1)
 
-        # 转录：faster-whisper 跑在独立子进程里（见 workers/asr_worker.py 顶部
-        # 三条理由）。父进程只做编排、进度映射和入库。
+        # 转录：CrispASR 跑在独立子进程里（见 workers/asr_worker.py 顶部三条理由）。
+        # 父进程只做编排、进度映射和入库。
         self._ffmpeg = FFmpeg(prefer_dir=self.cfg.ffmpeg_dir)
         self.jobs.register(
             "transcribe",
             make_transcribe_handler(
                 repo=self.repo,
-                models_root=self.cfg.models_root,
-                cfg=self.cfg.transcribe,
+                # **必须是 lambda 不是快照。** 这里在 ``__init__`` 里注册 job handler，
+                # 而用户在设置页改「默认模型 / 引擎 / 热词」时 ``app.settings.put`` 会把
+                # ``self.cfg.transcribe`` **换成新对象**。传死快照的后果：不重启应用时，
+                # 弹窗选「跟随全局」（``payload.model == ""``）仍跑启动时那个旧模型——
+                # 用户改完设置、点转录、发现用的还是旧配置，且没有任何提示说该重启。
+                # 与上一行 ``ffmpeg_dir=lambda: ...`` 完全同构。
+                models_root=lambda: self.cfg.models_root,
+                cfg=lambda: self.cfg.transcribe,
                 ff=self._ffmpeg,
             ),
             limit=1,

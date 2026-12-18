@@ -63,11 +63,18 @@ hiddenimports = [
     # 少一条的后果是冻结态选 parakeet 时报 UNSUPPORTED——而源码态一切正常。
     "video_workbench.workers.asr_engines",
     "video_workbench.workers.asr_engines.base",
-    "video_workbench.workers.asr_engines.onnx_utils",
-    "video_workbench.workers.asr_engines.whisper",
-    "video_workbench.workers.asr_engines.parakeet",
-    "video_workbench.workers.asr_engines.qwen3",
-    "video_workbench.workers.asr_engines.qwen3_aligner",
+    # Batch 3 之后只剩一套引擎：CrispASR 是外部子进程，Python 侧只有命令拼装、
+    # stderr 解析与 LID。旧的四套（onnx_utils / whisper / parakeet / qwen3 /
+    # qwen3_aligner）已随 faster-whisper / sherpa-onnx 一起删除——把它们留在
+    # hiddenimports 里不会报错，但会让 PyInstaller 去找不存在的模块，构建日志里
+    # 刷一片「hidden import not found」，把真正的缺失项淹掉。
+    "video_workbench.workers.asr_engines.crispasr",
+    "video_workbench.workers.asr_engines.crispasr_parser",
+    # 底座状态/安装/探活：`crispasr_runtime` 在 service 与 engine 两侧都用到，
+    # 且它自己按需 import 子模块，静态分析收不全。
+    "video_workbench.infra.crispasr_runtime",
+    # 模型下载腿（Batch 2 起不再走 huggingface_hub）。
+    "video_workbench.infra.http_download",
     # Phase 4A：LID 在 `core/asr_router` 的函数体内 import（那里是懒加载，静态
     # 分析看不到）。漏这条的后果是冻结态 auto 路由永远报「语种识别模型没下载」，
     # 而源码态一切正常 —— 与上面 qwen3_aligner 同族。
@@ -76,21 +83,14 @@ hiddenimports = [
     "video_workbench.mcp_server",
 ]
 
-# ASR 子进程与下载子进程要用的重依赖：装了就收，没装就别拦着构建（会打一条警告）
+# 子进程与下载腿要用的重依赖：装了就收，没装就别拦着构建（会打一条警告）。
+#
+# **ASR 侧一个都不该在这里。** CrispASR 是外部二进制，Python 侧零推理依赖；
+# 原来那五项（faster_whisper / ctranslate2 / onnxruntime / sherpa_onnx /
+# tokenizers）合计约 400 MB，收进包里的唯一效果是把安装包撑大——而它们对应的
+# 代码在 Batch 3 已经全部删除。留一项在这里不会让构建失败，只会让包白白变胖。
 _WANT = (
-    "faster_whisper",
-    "ctranslate2",
-    # onnxruntime 是两条腿共用：faster-whisper 的 Silero VAD 用它，
-    # sherpa_onnx 也动态链接它（**必须先 import 它再 import sherpa_onnx**，
-    # 否则 System32 里那份 1.17.1 会抢注，见 docs/decisions-asr-multi-engine.md D7.4）。
-    "onnxruntime",
-    # Parakeet 与 Qwen3 的推理后端。它自己把 `_sherpa_onnx*.pyd` 放在 `sherpa_onnx/lib/`，
-    # collect_all 会连那个目录一起收进 `_internal/sherpa_onnx/lib/`。
-    "sherpa_onnx",
-    # Qwen3 伴生 ForcedAligner 的 Rust 分词器扩展，冻结态需显式收录避免缺扩展。
-    "tokenizers",
     "cv2",
-    "huggingface_hub",
     "yt_dlp",
 )
 for _name in _WANT:
@@ -122,6 +122,18 @@ a = Analysis(  # noqa: F821
     # 逐个点名而不是靠 `nvidia.*` 通配：`webview` 与 `pythonnet` 是**零 GPL 面的
     # 硬要求**，名字被拼错或改名时必须当场看得见，不能被一条通配悄悄吞掉。
     excludes=[
+        # **旧引擎一律排除。** 它们已从 requirements 与代码里删除，但只要打包机
+        # 上还留着历史安装（升级用户的 venv 很常见），PyInstaller 的依赖分析就会
+        # 把它们拖进来——`excludes` 是唯一能挡住「包凭空变胖」的地方。
+        "faster_whisper",
+        "ctranslate2",
+        "onnxruntime",
+        "sherpa_onnx",
+        "tokenizers",
+        # torch 从来不是本项目的依赖；列在这里是因为 opencv / yt_dlp 的某些可选
+        # 后端会间接拉它，而 torch 一家就有 2 GB+。
+        "torch",
+        "torchaudio",
         # 零 GPL / 零 .NET 面
         "webview",
         "pythonnet",
@@ -171,6 +183,17 @@ _BANNED_SUBSTRINGS = (
     # PyAV 本体
     os.sep + "av" + os.sep,
     "av.libs",
+    # 旧引擎（Batch 3 已删除；这两道过滤是防打包机上残留的历史安装偷渡进来）
+    "faster_whisper",
+    "ctranslate2",
+    "onnxruntime",
+    "sherpa_onnx",
+    "tokenizers",
+    # **推理底座绝不随主包分发。** CrispASR 严格按需下载到
+    # models_root/runtimes/crispasr/，由 SHA-256 校验；主包多背一个 36 MB 的
+    # crispasr.exe（外加 ggml-vulkan.dll 的几十 MB）既没必要，也会让
+    # 「装了就有、没装也能用 CPU」这条产品承诺变成两套互相矛盾的现实。
+    "crispasr.exe",
 )
 
 

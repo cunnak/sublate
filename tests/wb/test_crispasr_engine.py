@@ -1198,8 +1198,16 @@ def test_auto_language_is_not_passed_as_a_literal():
 class _FakeProc:
     """替身子进程：按预设的退出码与 stderr 播放一次。"""
 
-    def __init__(self, rc: int = 0, stderr: str = "", *, json_payload: dict | None = None):
+    def __init__(
+        self,
+        rc: int = 0,
+        stderr: str = "",
+        *,
+        json_payload: dict | None = None,
+        write_json: bool = True,
+    ):
         self.returncode = rc
+        self._write_json = write_json
         self._stderr = stderr
         self._payload = (
             json_payload
@@ -1260,7 +1268,7 @@ def _install_fake_popen(monkeypatch, procs):
         proc = queue.pop(0) if queue else _FakeProc(0)
         # 让引擎能读到 JSON：按 -of 前缀落一份。
         prefix = args[args.index("-of") + 1] if "-of" in args else ""
-        if prefix and proc.returncode == 0:
+        if prefix and proc.returncode == 0 and proc._write_json:
             Path(prefix + ".json").parent.mkdir(parents=True, exist_ok=True)
             Path(prefix + ".json").write_text(
                 json.dumps(proc._payload, ensure_ascii=False), encoding="utf-8"
@@ -2252,3 +2260,23 @@ def test_the_warmup_gate_reopens_on_the_next_transcribe(tmp_path: Path, monkeypa
     assert len([line for line in second.logs if line == hint]) == 1, (
         "第二次转录没提示 —— 闸门被挂在单例上了"
     )
+
+
+def test_vad_no_speech_detected_returns_empty_segments_instead_of_crashing(
+    tmp_path: Path, monkeypatch
+):
+    """纯 BGM / 静音经 Silero VAD 过滤后 CrispASR 退出 0 且不写 JSON，应返回空字幕而非 PROCESS_FAILED。"""
+    _patch_runtime(monkeypatch, tmp_path, variant="vulkan", installed=("vulkan", "cpu"))
+    no_speech_err = (
+        "whisper_vad_segments_from_probs: Final speech segments after filtering: 0\n"
+        "crispasr: warning: no speech detected in 'bgm.wav'\n"
+    )
+    _install_fake_popen(monkeypatch, [_FakeProc(0, no_speech_err, write_json=False)])
+    out = engine_mod.CrispASREngine("whisper").transcribe(_engine_spec(tmp_path), _Runtime())
+    assert out["segments"] == []
+
+    # 对照：没有 no-speech 信号却缺 JSON 时，仍必须抛 PROCESS_FAILED（绝不吞掉真异常）。
+    _install_fake_popen(monkeypatch, [_FakeProc(0, "unexpected silent exit\n", write_json=False)])
+    with pytest.raises(WBError) as caught:
+        engine_mod.CrispASREngine("whisper").transcribe(_engine_spec(tmp_path), _Runtime())
+    assert caught.value.code == "PROCESS_FAILED"

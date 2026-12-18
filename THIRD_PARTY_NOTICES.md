@@ -105,18 +105,13 @@ The desktop application runs its media/ASR/export work in a dedicated frozen Pyt
 
 | Package | Version at time of writing | License | Role in the sidecar |
 |---|---|---|---|
-| `faster-whisper` | 1.2.1 | MIT | Speech recognition (ASR) front-end |
-| `ctranslate2` | 4.8.4 | MIT | Inference backend used by faster-whisper |
-| `onnxruntime` | 1.31.1 | MIT | ONNX runtime (VAD / auxiliary models) |
 | `opencv-python-headless` | 5.0.0.93 | MIT, plus an LGPL component (see below) | Face/subject detection for vertical reframing |
 | `yt-dlp` | 2026.10.26 | Unlicense | Media download |
-| `huggingface_hub` | 2.3.0 | Apache-2.0 | Model download/caching |
 | `numpy` | 2.5.4 | BSD-3-Clause | Numerics (waveform peaks, audio arrays) |
 | `Pillow` | 13.0.0 | MIT-CMU (HPND) | Cover image composition |
 | `pydantic` | 2.14.1 | MIT | RPC parameter validation |
 | `PyYAML` | 6.0.3 | MIT | Configuration parsing |
 | `requests` | 2.34.2 | Apache-2.0 | HTTP client |
-| `tokenizers` | 0.23.3 | Apache-2.0 | Tokenization (transitive, via faster-whisper) |
 | `fastapi` | 0.162.0 | MIT | Legacy HTTP dependency of the upstream `bili-scribe` package, declared in `third_party/bili-scribe/requirements.txt` for its optional web/HTTP mode. **Not used by Sublate**: it is absent from `requirements-wb.txt` and is not present in the shipped `resources/sidecar/` tree. The Sublate sidecar (`VideoWorkbenchSidecar.exe`) speaks over a Windows Named Pipe and listens on no TCP port (see `SECURITY.md` §零 TCP 监听端口). |
 | `uvicorn` | 0.54.0 | BSD-3-Clause | Legacy ASGI-server dependency of the upstream `bili-scribe` package, declared in `third_party/bili-scribe/requirements.txt` for its optional web/HTTP mode. **Not used by VideoWorkbench**: it is absent from `requirements-wb.txt` and is not present in the shipped `resources/sidecar/` tree. The VideoWorkbench sidecar speaks over a Windows Named Pipe and listens on no TCP port (see `SECURITY.md` §零 TCP 监听端口). |
 | `cryptography` | 50.0.2 | Apache-2.0 OR BSD-3-Clause | Credential encryption at rest |
@@ -146,66 +141,68 @@ Package license texts are available in each project's repository and, after `pip
 
 ---
 
-## ASR Engines and Model Weights (multi-engine roadmap)
+## ASR Runtime and Model Weights (CrispASR)
 
-`docs/decisions-asr-multi-engine.md` plans three speech-recognition engines behind one `ASREngine` interface:
-`faster-whisper` (shipped today), Parakeet-TDT-v3, and Qwen3-ASR. **Model weights in this section are never
-bundled** — they are downloaded on demand by the user into the model folder. The `sherpa-onnx` runtime itself
-*is* bundled (see above); the weights are not. Every entry is recorded here because the decision record (§0.2)
+`docs/decisions-asr-crispasr-migration.md` records the migration to a single speech-recognition runtime.
+**The runtime and every model weight in this section are never bundled** — both are downloaded on demand by the
+user and verified by SHA-256 before use. Every entry is recorded here because the decision record (§0.2)
 requires every new runtime and every new model weight to be registered before it can ship.
 
-### Runtime
+### On-Demand Speech Runtime (Not Bundled)
 
 | Component | License | Status | Role |
 |---|---|---|---|
-| `sherpa-onnx` (k2-fsa/sherpa-onnx) | Apache-2.0 | **bundled** in the sidecar (`>=2.0.4,<3.0`) | ONNX runtime wrapper for the Parakeet-TDT and Qwen3-ASR engines (replaces the discarded llama.cpp path) |
+| CrispASR `v0.8.60` (`CrispStrobe/CrispASR`) | MIT | **downloaded on demand**, never shipped in the installer or the frozen sidecar | Single ASR runtime for every engine (Whisper, Parakeet-TDT, Qwen3-ASR) plus Silero VAD and the forced aligner |
 
-Source: https://github.com/k2-fsa/sherpa-onnx. The project is Apache-2.0 and contains no GPL/AGPL binaries on
-the Windows x64 CPU wheels we ship. The zero-GPL gate in `scripts/accept_desktop_package.py` covers this
-package the same way it covers every other sidecar dependency.
+Source: https://github.com/CrispStrobe/CrispASR. `video_workbench/infra/crispasr_runtime.py` pins
+`CRISPASR_VERSION = "0.8.60"` together with the release URL, the per-variant file list and the SHA-256 of each
+archive; changing that line means changing the pinned bytes and re-running the real-disk acceptance pass.
 
-Since Phase 2 the package is bundled: `requirements-wb.txt` declares `sherpa-onnx>=2.0.4,<3.0`,
-`video_workbench_sidecar.spec` collects it (`_WANT` + the `video_workbench.workers.asr_engines`
-hiddenimports), and `scripts/accept_desktop_package.py` refuses a sidecar that ships the native module
-without the `onnxruntime` DLLs beside it. The same gate module carries a separate
-`check_sidecar_tokenizers` lock for the `tokenizers` Rust extension (the Qwen3 companion
-`Qwen3-ForcedAligner-0.6B` and `faster-whisper` need it; an empty shell directory would import fine and only fail
-at inference time. The Phase 4A Whisper-tiny LID model does **not** use `tokenizers` — it runs through
-`sherpa_onnx.SpokenLanguageIdentification`). `sherpa-onnx` itself still requires **no GPU stack**: the Parakeet
-path runs on the plain CPU `onnxruntime` wheel already listed above, so the zero-PyTorch / zero-CUDA-toolkit
-gate is unaffected.
+Install location is `<models_root>/runtimes/crispasr/<variant>/`, where `<variant>` is one of `vulkan`, `cpu`
+or `cpu-legacy`. The Vulkan build is preferred and the CPU build (~10 MB) is used automatically when no usable
+GPU is enumerated; the downgrade is recorded in `runtimes/crispasr/runtime.json` so it survives a restart.
+
+**Zero-GPL on the Windows x64 builds we ship.** `espeak-ng` is not compiled into these binaries, and
+`libgomp` (GCC runtime, GPL-3.0 with a runtime exception) is linked only on the Linux builds — neither appears
+in the Windows archives. The same zero-GPL gate in `scripts/accept_desktop_package.py` covers the extracted
+runtime the same way it covers every bundled dependency, and `crispasr.exe` / `ggml-vulkan.dll` /
+`ggml-cpu.dll` are additionally refused inside the package so the on-demand promise cannot silently degrade
+into a second, bundled copy.
 
 ### Model weights (downloaded on demand, never bundled)
 
 | Model | Registry / repo id | License | Role |
 |---|---|---|---|
-| Parakeet-TDT-0.6B-v3 (INT8 ONNX) | `csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8` | CC-BY-4.0 | English ASR engine (Phase 2) |
-| Qwen3-ASR-1.7B (Q8 ONNX) | `mccma/sherpa-onnx-qwen3-asr-1.7B-q8-2026-12-10` | Apache-2.0 | Chinese / Cantonese / mixed-language ASR engine (Phase 3) |
-| Qwen3-ASR-0.6B (INT8 ONNX) | `csukuangfj2/sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25` | Apache-2.0 | Lightweight variant of the above for CPU-only machines (Phase 3) |
-| Qwen3-ForcedAligner-0.6B (ONNX) | `valoomba/Qwen3-ForcedAligner-0.6B-ONNX` | Apache-2.0 | Word-level timestamps for Qwen3-ASR (hidden companion component, Phase 3) |
-| Whisper-tiny (LID) | `csukuangfj/sherpa-onnx-whisper-tiny` | MIT | Language identification for automatic engine routing (hidden companion component, Phase 4A) |
-| Silero VAD | `csukuangfj/vad` | MIT | Long-audio segmentation for Parakeet-TDT (hidden companion component, Phase 2). **Phase 4A does not download this component**: LID sampling reuses the `silero_vad_v6.onnx` that ships inside the `faster-whisper` wheel, so the entry is kept for the engines that do reference it |
+| Qwen3-ASR-1.7B (Q4_K GGUF) | `cstr/qwen3-asr-1.7b-GGUF` | Apache-2.0 | Chinese / Cantonese / mixed-language ASR engine |
+| Qwen3-ASR-0.6B (Q4_K GGUF) | `cstr/qwen3-asr-0.6b-GGUF` | Apache-2.0 | Lightweight variant of the above for CPU-only machines |
+| Parakeet-TDT-0.6B-v3 (Q4_K GGUF) | `cstr/parakeet-tdt-0.6b-v3-GGUF` | CC-BY-4.0 | 25 European languages; no Chinese and no hotword support |
+| large-v3-turbo (Q5_0 GGML) | `ggerganov/whisper.cpp` | MIT | Default all-language engine |
+| base (GGML) | `ggerganov/whisper.cpp` | MIT | Fastest engine; also the language-identification base |
+| Qwen3-ForcedAligner-0.6B (Q8_0 GGUF) | `cstr/qwen3-forced-aligner-0.6b-GGUF` | Apache-2.0 | Word-level timestamps for both Qwen3-ASR sizes (hidden companion component) |
+| Silero VAD | `ggml-org/whisper-vad` | MIT | Long-audio segmentation for every engine (hidden companion component) |
+| Whisper-tiny (LID) | `ggerganov/whisper.cpp` | MIT | Optional language-identification fallback when Whisper `base` is not installed (hidden companion component) |
 
 Notes that matter for redistribution:
 
 - **Weights are downloaded by the user, not redistributed here.** No model file in the table above is placed
-  in `resources/`, in the installer, or in the frozen sidecar. `video_workbench/infra/models.py` only records
-  the repo id, the per-file sizes and the SHA256 values used to verify a download.
+  in `resources/`, in the installer, or in the frozen sidecar. `video_workbench/infra/model_catalog.py` only
+  records the repo id, the per-file sizes and the SHA256 values used to verify a download.
 - **CC-BY-4.0 (Parakeet-TDT-0.6B-v3) requires attribution.** If a build ever bundles the weights, the
   NVIDIA attribution line and the license text must ship with it. Today the requirement is satisfied by
   the in-app model downloader linking to the source repo; this entry is the record of that obligation.
-- **Community-hosted mirrors are the weak link, not the license.** The Qwen3-1.7B and ForcedAligner repos
-  are community uploads (`mccma`, `valoomba`) rather than vendor-published artifacts. The per-file SHA256
-  pinning in `models.py` is what protects against a silently replaced upload; the license terms above are
-  the upstream Qwen / Whisper / Silero terms those uploads carry, not terms the uploaders can grant.
+- **Community-hosted mirrors are the weak link, not the license.** The Qwen3 and ForcedAligner repos are
+  community GGUF conversions (`cstr`) rather than vendor-published artifacts. The per-file SHA256 pinning in
+  `model_catalog.py` is what protects against a silently replaced upload; the license terms above are the
+  upstream Qwen / Whisper / Silero terms those uploads carry, not terms the uploaders can grant.
 
 ### Deliberately NOT used
 
-- **llama.cpp / GGUF quantized ASR** — evaluated and discarded in Phase 0 (`docs/decisions-asr-multi-engine.md`
-  D7): it pulled a heavier binary surface and did not beat the sherpa-onnx CPU path on the measured RTF budget.
-- **PyTorch / `transformers` / vLLM** — excluded outright. Every planned engine runs on ONNX Runtime only, so
+- **PyTorch / `transformers` / vLLM** — excluded outright. Every engine runs on the CrispASR runtime only, so
   the sidecar does not grow a CUDA-toolkit-sized dependency tree and the zero-GPL / zero-PyTorch gate keeps
   holding.
+- **`faster-whisper` / `ctranslate2` / `sherpa-onnx` / `onnxruntime` / `tokenizers`** — retired. They were the
+  previous ASR stack and are no longer in `requirements-wb.txt`, no longer imported by any module, and
+  explicitly excluded in both specs. The 1.1 GB CUDA download they implied is gone with them.
 
 ### Built-in demo media (self-generated, no third-party material)
 

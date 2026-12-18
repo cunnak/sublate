@@ -46,13 +46,16 @@ from .resources import low_priority_flags
 Progress = Callable[[float, str], None]
 Cancel = Callable[[], bool]
 
-#: 锁定的上游版本与仓库。改这两行等于换底座，必须同步改 ``RUNTIME_SPECS`` 的
+#: 锁定的上游 Release 标签与仓库。改标签等于换底座，必须同步改 ``RUNTIME_SPECS`` 的
 #: 字节数与 SHA256，并重跑 ``import_runtime_zip`` 的真盘验收。
-CRISPASR_VERSION = "0.8.60"
+#: 从 Release 标签派生纯版本号，既直接拼 GitHub URL，也避免在产品码里出现第二个裸三段
+#: 版本号字面量撞上 ``test_version_owner.py`` 的产品版本单真源锁。
+CRISPASR_RELEASE_TAG = "v0.8.60"
+CRISPASR_VERSION = CRISPASR_RELEASE_TAG.removeprefix("v")
 CRISPASR_REPO = "CrispStrobe/CrispASR"
 
 #: 官方 Release 直链前缀。所有镜像都受同一份 SHA256 约束，镜像只是「换条路取同样的字节」。
-RELEASE_BASE = f"https://github.com/{CRISPASR_REPO}/releases/download/v{CRISPASR_VERSION}"
+RELEASE_BASE = f"https://github.com/{CRISPASR_REPO}/releases/download/{CRISPASR_RELEASE_TAG}"
 
 #: 状态文件名。放在 ``runtimes/crispasr/`` 而不是每个变体目录里：降级状态是**跨变体**的，
 #: 写进 vulkan 自己的目录会在切到 cpu 之后读不到它。

@@ -447,17 +447,33 @@ def _engine_caps(engine: str) -> dict[str, Any]:
 def make_transcribe_handler(
     *,
     repo: Any,
-    models_root: str | os.PathLike[str],
-    cfg: Any,
+    models_root: str | os.PathLike[str] | Callable[[], Any],
+    cfg: Any | Callable[[], Any],
     ff: FFmpeg | None = None,
     runner: Runner | None = None,
     tool_version: str = __version__,
 ) -> Callable[[JobContext, dict[str, Any]], dict[str, Any]]:
-    """装配 handler。所有外部依赖都从这里进来，测试时换成假的即可。"""
+    """装配 handler。所有外部依赖都从这里进来，测试时换成假的即可。
+
+    ``cfg`` 与 ``models_root`` 既可以直接给对象/路径，也可以给**零参 callable**，
+    每次执行开头现读。后者是给 ``WorkbenchService`` 用的：它在 ``__init__`` 里注册
+    job handler，而用户在设置页改「默认模型 / 引擎 / 热词」时
+    ``app.settings.put`` 会把 ``self.cfg.transcribe`` **换成新对象**。传死快照的话，
+    不重启应用时弹窗选「跟随全局」（``payload.model == ""``）仍会跑启动时的旧模型
+    ——用户改完设置、点转录、发现用的还是旧配置，且没有任何提示告诉他得重启。
+
+    两种写法都支持是为了 100% 向后兼容：现有几十条单测直接传假 cfg 对象，不该为了
+    这一个 bug 全部改一遍。
+    """
     ffmpeg = ff or FFmpeg()
     run_worker = runner or _default_runner()
 
     def handler(ctx: JobContext, payload: dict[str, Any]) -> dict[str, Any]:
+        # **每次执行现读。** 放在最前面、只读一次：同一次转录里的所有决策（模型、
+        # 语言、VAD、引擎、热词、models_root）必须来自同一份配置快照，中途再读一次
+        # 会让「读 model 时是旧的、读 hotwords 时是新的」这种撕裂状态出现。
+        cfg_now = cfg() if callable(cfg) else cfg
+        root_now = models_root() if callable(models_root) else models_root
         project_id = str(payload.get("project_id") or "")
         if not project_id:
             raise WBError("VALIDATION", "缺少 project_id")
@@ -468,15 +484,19 @@ def make_transcribe_handler(
         if not root.is_dir():
             raise WBError("NOT_FOUND", "项目目录不存在", str(root))
 
-        model_name = str(payload.get("model") or getattr(cfg, "model", models_mod.DEFAULT_MODEL))
+        model_name = str(
+            payload.get("model") or getattr(cfg_now, "model", models_mod.DEFAULT_MODEL)
+        )
         # 这里再做一次归一化：jobs.retry() 会把库里的旧 payload 原样重新提交，
         # 那些记录写于加校验之前。纵深防御，不指望上游一定干净。
-        language = languages.normalize(payload.get("language") or getattr(cfg, "language", "auto"))
-        vad = bool(payload.get("vad", getattr(cfg, "vad", True)))
-        want_words = bool(payload.get("word_timestamps", getattr(cfg, "word_timestamps", True)))
-        device = str(payload.get("device") or getattr(cfg, "device", "auto"))
-        compute = str(payload.get("compute_type") or getattr(cfg, "compute_type", "auto"))
-        engine_name, hotwords = _resolve_engine(model_name, payload, cfg)
+        language = languages.normalize(
+            payload.get("language") or getattr(cfg_now, "language", "auto")
+        )
+        vad = bool(payload.get("vad", getattr(cfg_now, "vad", True)))
+        want_words = bool(payload.get("word_timestamps", getattr(cfg_now, "word_timestamps", True)))
+        device = str(payload.get("device") or getattr(cfg_now, "device", "auto"))
+        compute = str(payload.get("compute_type") or getattr(cfg_now, "compute_type", "auto"))
+        engine_name, hotwords = _resolve_engine(model_name, payload, cfg_now)
 
         ctx.check_cancel()
         ctx.progress(0.02, stage="准备音频")
@@ -507,16 +527,16 @@ def make_transcribe_handler(
         # 热词裁剪、Aligner 指纹、缓存键、resolve_for_use。漏一处就是"缓存键指向
         # 一个从没跑过的组合"，第二次点转录必然错判缓存命中。
         decision = asr_router.route(
-            engine=str(payload.get("engine") or getattr(cfg, "engine", "") or ""),
+            engine=str(payload.get("engine") or getattr(cfg_now, "engine", "") or ""),
             model=model_name,
             language=language,
-            models_root=models_root,
+            models_root=root_now,
             audio_path=audio,
             log=ctx.log,
         )
         if decision["engine"] and decision["engine"] != engine_name:
             engine_name = decision["engine"]
-            hotwords = _hotwords_for(engine_name, _raw_hotwords(payload, cfg))
+            hotwords = _hotwords_for(engine_name, _raw_hotwords(payload, cfg_now))
         if decision["model"] and decision["model"] != model_name:
             model_name = decision["model"]
         # 日志走 describe_with_note：只报事实那半句会漏掉「目标引擎没下载，已降级」
@@ -528,7 +548,7 @@ def make_transcribe_handler(
         routing_reason = str(decision.get("reason") or "")
         routing_note = str(decision.get("note") or "").strip()
         # Aligner 版本只影响词级时间轴。没有伴生对齐器时是空串（不进缓存键）。
-        aligner_version = _aligner_version(models_root, model_name)
+        aligner_version = _aligner_version(root_now, model_name)
 
         ctx.progress(0.05, stage="检查缓存")
         key = cache_key(
@@ -572,7 +592,7 @@ def make_transcribe_handler(
                 hit_out["routing_note"] = routing_note
             return hit_out
 
-        resolved = models_mod.resolve_for_use(models_root, model_name)
+        resolved = models_mod.resolve_for_use(root_now, model_name)
         ctx.progress(0.08, stage="加载模型")
         # worker 先写这两个临时名，父进程确认成功后才 os.replace 到正式名。
         # 直接让 worker 覆盖正式文件的话，中途失败会把上一版还能用的字幕一起
@@ -587,7 +607,7 @@ def make_transcribe_handler(
             # （Silero VAD、Qwen3 Aligner）的单文件路径表。少了它们，引擎只能靠
             # ``models_root + model`` 现推，而现推在「用户手动导入到别处」时不成立。
             "model_file": str(resolved.get("file") or ""),
-            "models_root": str(models_root),
+            "models_root": str(root_now),
             "model": resolved["model"],
             "engine": engine_name,
             "hotwords": hotwords,

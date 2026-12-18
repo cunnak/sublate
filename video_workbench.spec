@@ -33,10 +33,16 @@ datas = [
 binaries = []
 hiddenimports = ["webview.platforms.edgechromium", "webview.platforms.winforms"]
 
-# ASR 子进程要用到的重依赖：装了就收，没装就别拦着构建（会打一条警告）
-_WANT = ("faster_whisper", "ctranslate2", "onnxruntime", "cv2", "huggingface_hub",
-         # 下载靠 yt-dlp，缺了它状态条会诚实地写「缺少 yt-dlp」而下载按钮点了就失败
-         "yt_dlp")
+# ASR 子进程要用到的重依赖：装了就收，没装就别拦着构建（会打一条警告）。
+#
+# **ASR 侧零 Python 推理依赖。** CrispASR 是外部二进制、按需下载；faster-whisper /
+# ctranslate2 / onnxruntime / huggingface_hub 全部退役（后者连运行时 import 都没了，
+# 下载腿改走 infra/http_download）。
+_WANT = (
+    "cv2",
+    # 下载靠 yt-dlp，缺了它状态条会诚实地写「缺少 yt-dlp」而下载按钮点了就失败
+    "yt_dlp",
+)
 for name in _WANT:
     try:
         __import__(name)
@@ -65,6 +71,10 @@ a = Analysis(  # noqa: F821
     # 打包环境里不需要的东西：测试、静态检查、交互式工具；
     # CUDA 运行库由 models_root/cuda 外部供给，绝不随包分发（否则 +500~700 MB）。
     excludes=[
+        # 旧引擎（Batch 3 已删除；挡的是打包机上的历史安装被依赖分析拖进来）
+        "faster_whisper",
+        "ctranslate2",
+        "onnxruntime",
         "pytest",
         "tests",
         "tkinter",
@@ -112,7 +122,7 @@ exe = EXE(  # noqa: F821
     bootloader_ignore_signals=False,
     strip=False,
     upx=False,
-    console=False,   # 桌面程序：不弹黑窗（诊断信息进日志，见 infra/log.py）
+    console=False,  # 桌面程序：不弹黑窗（诊断信息进日志，见 infra/log.py）
     icon=str(PKG / "resources" / "icon.ico"),
     manifest=str(PKG / "resources" / "VideoWorkbench.manifest"),
 )

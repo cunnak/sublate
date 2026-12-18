@@ -250,3 +250,150 @@ def test_transcribe_languages_lists_common_and_all(service):
     assert len(data["common"]) == len(languages.COMMON)
     assert data["count"] == len(languages.CODES)
     assert len(data["all"]) > 50, "长尾要给全，用户在弹窗里可能就要那一个"
+
+
+# ---------------------------------------------------- 热更新：handler 必须现读配置
+
+
+class _Stop(Exception):
+    """在断言点主动中断 handler：handler 后半段要起子进程、抽音频，测试不跑那些。"""
+
+
+class _FakeJobContext:
+    """最小 JobContext 替身：handler 只用到 progress / log / check_cancel / should_cancel。"""
+
+    def __init__(self):
+        self.progresses: list[tuple[object, str]] = []
+        self.logs: list[str] = []
+
+    def progress(self, value=None, stage=None, **_kwargs):
+        self.progresses.append((value, str(stage or "")))
+
+    def log(self, message):
+        self.logs.append(str(message))
+
+    def check_cancel(self):
+        return None
+
+    def should_cancel(self):
+        return False
+
+
+def test_the_transcribe_handler_reads_the_live_config_not_a_startup_snapshot(
+    service, monkeypatch, tmp_path
+):
+    """**设置页改完默认模型，不重启就该用新模型。**
+
+    真机抓到的 bug：``WorkbenchService.__init__`` 注册 ``transcribe`` job handler 时
+    传的是 ``cfg=self.cfg.transcribe``（启动快照）。用户在设置页改「默认模型 / 引擎 /
+    语种 / 热词」时 ``app.settings.put`` 会把 ``self.cfg.transcribe`` **换成新对象**
+    （``cfg.apply`` 里是 ``setattr(self, name, _fill(...))``），而 handler 手里还是
+    旧那个。于是不重启应用时，弹窗选「跟随全局」（``payload.model == ""``）仍跑启动时
+    的旧模型——用户改完设置、点转录、发现用的还是旧配置，且没有任何提示说该重启。
+
+    拦截点选 ``_resolve_engine``：它正好在 handler 读完所有配置字段之后、任何
+    重活（抽音频 / 起子进程）之前，而且**它收到的就是 handler 手里那个 cfg**。
+    这样一条断言同时钉住两件事——读的是哪一份、那一份里的值是不是用户改后的。
+
+    不走 ``dispatch``：``jobs.submit`` 只是把 payload 排队，handler 要到 worker 线程
+    才执行；这里直接把注册好的 handler 取出来调，一次调用就问清楚。
+    """
+    from video_workbench.core import transcriber as transcriber_mod
+
+    project = make_project(service, tmp_path)
+    handler = service.jobs._handlers["transcribe"]
+    assert service.cfg.transcribe.model == "large-v3-turbo", service.cfg.transcribe.model
+    started = service.cfg.transcribe
+
+    service.dispatch(
+        "app.settings.put",
+        {"values": {"transcribe": {"model": "base", "language": "zh", "hotwords": ["小村"]}}},
+    )
+    live = service.cfg.transcribe
+    assert live.model == "base", live.model
+    assert live is not started, "前提失效：cfg.apply 换的必须是新对象，不是原地改字段"
+
+    seen: dict = {}
+
+    def spy(model_name, payload, cfg):
+        seen["model"] = model_name
+        seen["cfg"] = cfg
+        seen["language"] = getattr(cfg, "language", None)
+        raise _Stop
+
+    monkeypatch.setattr(transcriber_mod, "_resolve_engine", spy)
+
+    with pytest.raises(_Stop):
+        # model 为空串 = 弹窗选「跟随全局」，正是出 bug 的那条路径。
+        handler(_FakeJobContext(), {"project_id": project["id"], "model": ""})
+
+    assert seen["cfg"] is live, (
+        "handler 手里还是启动快照 " + repr(getattr(seen["cfg"], "model", None)) + "，不是现读的"
+    )
+    assert seen["model"] == "base", "跟随全局读到的模型是 " + repr(seen["model"]) + "，不是 base"
+    assert seen["language"] == "zh", "语种没跟着热更新：" + repr(seen["language"])
+
+
+def test_the_handler_accepts_a_plain_object_and_a_callable(monkeypatch):
+    """``make_transcribe_handler`` 两种入参都要吃——这是 100% 向后兼容的锁。
+
+    改成 callable 是为了修热更新 bug，但仓库里几十条单测直接传假 cfg 对象。
+    只支持 callable 会让它们全红；只支持对象则 bug 修不掉。
+    """
+    from video_workbench.core import transcriber as transcriber_mod
+
+    seen: dict = {}
+
+    def spy(model_name, payload, cfg):
+        seen["model"] = model_name
+        seen["cfg"] = cfg
+        raise _Stop
+
+    monkeypatch.setattr(transcriber_mod, "_resolve_engine", spy)
+
+    class _Repo:
+        def project_get(self, pid):
+            return {"id": pid, "root_dir": str(_Repo.root)}
+
+    _Repo.root = Path(".")
+
+    class _Cfg:
+        model = "base"
+        engine = "whisper"
+        language = "auto"
+        vad = True
+        word_timestamps = True
+        device = "auto"
+        compute_type = "auto"
+        hotwords: list = []
+
+    class _Cfg2(_Cfg):
+        model = "large-v3-turbo"
+
+    # ① 直接传对象（现有单测的形状）。
+    plain = _Cfg()
+    obj_handler = transcriber_mod.make_transcribe_handler(
+        repo=_Repo(), models_root=Path("."), cfg=plain, ff=None, runner=lambda *a: 0
+    )
+    with pytest.raises(_Stop):
+        obj_handler(_FakeJobContext(), {"project_id": "p1", "model": ""})
+    assert seen["cfg"] is plain, "传对象时 handler 拿到的不是那个对象"
+
+    # ② 传零参 callable（service 现在的形状）。
+    live = {"cfg": _Cfg()}
+    fn_handler = transcriber_mod.make_transcribe_handler(
+        repo=_Repo(),
+        models_root=lambda: Path("."),
+        cfg=lambda: live["cfg"],
+        ff=None,
+        runner=lambda *a: 0,
+    )
+    with pytest.raises(_Stop):
+        fn_handler(_FakeJobContext(), {"project_id": "p1", "model": ""})
+    assert seen["model"] == "base"
+
+    # 换掉 live 里的对象，下一次调用必须读到新的——这就是热更新的最小证明。
+    live["cfg"] = _Cfg2()
+    with pytest.raises(_Stop):
+        fn_handler(_FakeJobContext(), {"project_id": "p1", "model": ""})
+    assert seen["model"] == "large-v3-turbo", "callable 没有被现读"

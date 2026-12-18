@@ -4,6 +4,39 @@ All notable changes to **Sublate** *(formerly VideoWorkbench)* are documented in
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- **统一 ASR 底座：CrispASR 取代三引擎矩阵。** Whisper、Parakeet-TDT 与 Qwen3-ASR 现在共用一个按需下载的
+  CrispASR 运行时（`v0.8.60`，MIT），优先走 Vulkan，枚举不到可用显卡时自动降级到 CPU 构建。降级状态写在
+  `models_root/runtimes/crispasr/runtime.json`，重启后仍然有效。模型权重改为 GGUF（Qwen3 / Parakeet /
+  Aligner）与 GGML（Whisper），全部按 SHA-256 校验后才使用。
+- **退役 `faster-whisper` / `ctranslate2` / `sherpa-onnx` / `onnxruntime` / `tokenizers`。** 五个包从
+  `requirements-wb.txt` 移除，代码里零 import，两个 spec 的 `excludes` 与第二道二进制过滤都点名挡住。
+  连带去掉的是它们背后的 1.1 GB CUDA 运行库下载。老用户升级后 `models_root` 下残留的旧引擎与旧 CUDA 目录，
+  会在「设置 → 模型」显示温和的清理横幅，经两步确认后安全释放空间（白名单保护新版 `crispasr/` 与 `runtimes/`）。
+- **Sidecar 打包瘦身。** `video_workbench_sidecar.spec` 的 `hiddenimports` 收敛到 CrispASR 六个模块，
+  `_WANT` 只剩 `cv2` 与 `yt_dlp`；`video_workbench.spec` 同步。纯净隔离环境实测 `resources/sidecar`
+  从 S1 基线 415.9 MB（迁移前实盘 354.0 MiB / 1,935 文件）压降至 **240.5 MB（229.4 MiB / 1,289 文件，
+  较实盘瘦身 124.6 MiB / -35.2%，较 S1 基线瘦身 175.4 MB / -42.2%）**，最终 NSIS 安装包 292.8 MB、
+  便携 ZIP 366.2 MB。验收侧把原来的 `check_sidecar_sherpa` / `check_sidecar_tokenizers` 两条正向锁合并成
+  `check_sidecar_crispasr_clean` 一条反偷渡门禁——判据方向反了：这些包现在应该**不存在**。CI 的 PowerShell
+  段同步换成同一判据，并额外拒绝 `crispasr.exe` / `ggml-vulkan.dll` / `ggml-cpu.dll` 随包，保证「按需下载」
+  这条承诺不会退化成第二份内置副本。
+
+### Fixed
+
+- **设置页改完转录配置，不重启就该生效。** `WorkbenchService` 注册 `transcribe` job handler 时传的是
+  `self.cfg.transcribe` 的启动快照，而 `app.settings.put` 会把 `self.cfg.transcribe` 换成**新对象**。结果
+  是不重启时弹窗选「跟随全局」（`payload.model == ""`）仍跑启动时的旧模型，且没有任何提示说该重启。
+  修法是把 `cfg` 与 `models_root` 改成零参 callable，每次执行开头现读；同时保留直接传对象的写法，
+  现有单测零改动。
+- **纯音乐 / 静音素材经 Silero VAD 过滤后不再误判崩溃。** 当整段音频无语音时，CrispASR 会打印
+  `no speech detected` 并以退出码 0 退出且不落盘 JSON；此前 `_read_output` 会将其误判为
+  `PROCESS_FAILED`。现已按空字幕收口，由上游正常记录「未识别到语音」；同时修复首启体检未下载模型时仍兜底
+  显示旧版「约 1.6 GB」体积文案的问题（改为读取模型目录真实体积，如 `large-v3-turbo` 显示「约 574 MB」）。
+
 ## [1.2.0] - 2026-12-17
 
 Major upgrade introducing **Pure-ONNX Multi-Engine Local ASR**, **Whisper-tiny Auto Language Routing**, and **Companion Word-Level Forced Alignment** (zero PyTorch / zero GPL).

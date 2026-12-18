@@ -464,7 +464,20 @@ def report(*, cfg: Any, gateway: Any, command_line: str = "", runtime: str = "")
     steps.append(ffmpeg_step)
 
     model = model_state(cfg)
-    size_text = f"{model['bytes'] / (1024**3):.1f} GB" if model["bytes"] else "约 1.6 GB"
+    size_bytes = int(model["bytes"] or 0)
+    if not size_bytes:
+        try:
+            from video_workbench.infra import models as models_mod
+
+            size_bytes = int(models_mod.spec(model["name"]).size_bytes or 0)
+        except Exception:  # noqa: BLE001
+            size_bytes = 0
+    if size_bytes >= 1024**3:
+        size_text = f"约 {size_bytes / (1024**3):.1f} GB"
+    elif size_bytes > 0:
+        size_text = f"约 {round(size_bytes / (1024**2))} MB"
+    else:
+        size_text = "约 574 MB"
     steps.append(
         _step(
             "model",

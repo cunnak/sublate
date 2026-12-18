@@ -323,6 +323,34 @@ def software_decode(ffmpeg_exe: Path, target: Path) -> subprocess.CompletedProce
 # 随包三份合规文档：改完根源件忘了重打 electron-builder 时，包里留的是上一版。
 COMPLIANCE_DOCS = ("THIRD_PARTY_NOTICES.md", "LICENSE", "SECURITY.md")
 
+#: Batch 3 退役的五个引擎包。它们**必须不在**包里——留一份就是安装包凭空胖
+#: 400 MB，而所有功能测试全绿（没有任何代码 import 它们，所以测不出问题）。
+LEGACY_ENGINE_DIRS = (
+    "faster_whisper",
+    "ctranslate2",
+    "sherpa_onnx",
+    "onnxruntime",
+    "tokenizers",
+)
+
+#: 同一批引擎散落在 `_internal/` 根下的原生库。**只判目录会漏这一层**：
+#: PyInstaller 的 hook 有时把 pyd/dll 直接摊到根下而不建子目录。
+LEGACY_ENGINE_LIBS = (
+    "_sherpa_onnx*.pyd",
+    "ctranslate2*.dll",
+    "onnxruntime*.dll",
+    "tokenizers*.pyd",
+)
+
+#: 按需下载的推理底座文件，**绝不随主包分发**。CrispASR 由
+#: `models_root/runtimes/crispasr/` 按需拉取并做 SHA-256 校验；主包里出现任何一个
+#: 都说明打包机把 `models_root` 一起收进去了（或 spec 的过滤漏了）。
+ON_DEMAND_RUNTIME_FILES = (
+    "crispasr.exe",
+    "ggml-vulkan.dll",
+    "ggml-cpu.dll",
+)
+
 
 def check_sidecar_cv2(sidecar_dir: Path) -> tuple[bool, str]:
     """随包 sidecar 的 cv2 在位锁：`_internal/cv2` 在，且至少有一个 `.pyd`。
@@ -340,67 +368,72 @@ def check_sidecar_cv2(sidecar_dir: Path) -> tuple[bool, str]:
     return True, f"{len(pyds)} 个 .pyd：{pyds[0]}"
 
 
-def check_sidecar_sherpa(sidecar_dir: Path) -> tuple[bool, str]:
-    """随包 sidecar 的 sherpa-onnx 在位锁：原生模块真的在，而且 onnxruntime 也在。
+def check_sidecar_crispasr_clean(sidecar_dir: Path) -> tuple[bool, str]:
+    """随包 sidecar 的**反偷渡**锁：旧引擎一个都不许在，CrispASR 底座一个字节都不许在。
 
-    **判的是 .pyd 而不是目录存在。** `sherpa_onnx` 是个纯 Python 包，
-    `collect_all` 只收到 `__init__.py` 那几个文件、没收到 `lib/_sherpa_onnx*.pyd`
-    时，目录照样在、`import sherpa_onnx` 也照样成功（pyd 是运行时才加载的），
-    只有真选 parakeet 转录时才炸。这和 cv2 那条是同一个形状（空壳目录会漏过）。
+    这是 Batch 3 退役 faster-whisper / ctranslate2 / sherpa-onnx / onnxruntime /
+    tokenizers 之后，`check_sidecar_sherpa` 与 `check_sidecar_tokenizers` 的合并替代。
+    合并而不是留着两个「必须存在」的正向锁，是因为判据方向**反了**：那两个包现在
+    应该**不存在**。留着旧函数会让下一个人以为它们还是依赖，去 requirements 里加回来。
 
-    第二个判据是 `onnxruntime`：`_sherpa_onnx.pyd` 动态链接它，包里没有那一份时
-    Windows 会去 System32 拿 1.17.1，现场是 `0xC0000005`（决策档 D7.4 硬坑 ①）。
-    两条都必须在，缺一条就报红并说清是哪条。
+    两道判据，缺一条都会漏掉一整类事故：
+
+    1. **旧引擎零残留。** 核 `_internal/` 下没有 `faster_whisper` / `ctranslate2` /
+       `sherpa_onnx` / `onnxruntime` / `tokenizers` 这五个目录，也没有
+       `_sherpa_onnx*.pyd` / `ctranslate2*.dll` / `onnxruntime*.dll` /
+       `tokenizers*.pyd` 这些散落的原生库。**判目录 + 判文件两层**：`spec` 的
+       `_BANNED_SUBSTRINGS` 只过滤 binaries/datas 的 dest 名，而 PyInstaller 的
+       hook 有时把 pyd 直接摊到 `_internal/` 根下（不建子目录），只判目录会漏。
+       现实触发条件：打包机上残留着历史 venv，`pip install` 过旧版本，依赖分析
+       把它们重新拖进包——安装包凭空胖 400 MB，而所有功能测试全绿。
+
+    2. **CrispASR 底座零随包。** 整棵 `sidecar_dir` 里不许出现 `crispasr.exe`、
+       `ggml-vulkan.dll`、`ggml-cpu.dll`。CrispASR 严格按需下载到
+       `models_root/runtimes/crispasr/`（带 SHA-256 校验），主包多背一个 36 MB 的
+       exe 加几十 MB 的 ggml DLL 既没必要，也会让「装了就有、没装也能用 CPU」这条
+       产品承诺变成两套互相矛盾的现实。**递归遍历整棵树**而不是只看 `_internal/`：
+       底座被放进 `_internal/` 之外（例如 resources 根）时同样必须红。
+
+    返回 `(ok, note)`，`note` 在红的时候点名具体路径，绿的时候报扫过的规模。
     """
-    lib = sidecar_dir / "_internal" / "sherpa_onnx" / "lib"
-    if not lib.is_dir():
-        # 兼容另一种收集布局：pyd 可能被摊到 _internal 根下。
-        alt = sidecar_dir / "_internal"
-        pyds_alt = sorted(p.name for p in alt.glob("_sherpa_onnx*.pyd")) if alt.is_dir() else []
-        if not pyds_alt:
-            return False, f"缺目录 {lib}（sherpa_onnx 没被 spec 收进包）"
-    pyds = sorted(p.name for p in lib.glob("_sherpa_onnx*.pyd")) if lib.is_dir() else []
-    if lib.is_dir() and not pyds:
-        return False, f"{lib} 里没有 _sherpa_onnx*.pyd（目录是空壳，选 parakeet 必崩）"
-    ort = sidecar_dir / "_internal" / "onnxruntime" / "capi"
-    ort_dlls = sorted(p.name for p in ort.glob("onnxruntime*.dll")) if ort.is_dir() else []
-    if not ort_dlls:
+    internal = sidecar_dir / "_internal"
+    if not internal.is_dir():
+        return False, f"缺目录 {internal}（sidecar 没被收进包，无从判残留）"
+
+    # ---- 判据 1：旧引擎零残留（目录 + 散落原生库两层） ----
+    legacy_dirs = sorted(name for name in LEGACY_ENGINE_DIRS if (internal / name).exists())
+    legacy_libs: list[str] = []
+    for pattern in LEGACY_ENGINE_LIBS:
+        legacy_libs.extend(sorted(p.name for p in internal.glob(pattern)))
+    if legacy_dirs or legacy_libs:
+        parts: list[str] = []
+        if legacy_dirs:
+            parts.append(f"目录 {legacy_dirs}")
+        if legacy_libs:
+            parts.append(f"原生库 {legacy_libs}")
         return False, (
-            f"{ort} 里没有 onnxruntime*.dll —— _sherpa_onnx.pyd 会去 System32 拿 1.17.1，"
-            "启动即 0xC0000005"
+            "退役引擎仍在包里：" + "；".join(parts) + "。"
+            "去 requirements-wb.txt 与 video_workbench_sidecar.spec 的 excludes 里查，"
+            "并确认打包机 venv 没有残留的历史安装"
         )
-    found = (
-        pyds[0]
-        if pyds
-        else sorted(p.name for p in (sidecar_dir / "_internal").glob("_sherpa_onnx*.pyd"))[0]
-    )
-    return True, f"{found} + {len(ort_dlls)} 个 onnxruntime DLL（{ort_dlls[0]}）"
 
+    # ---- 判据 2：CrispASR 底座零随包（递归整棵树） ----
+    stowaways: list[str] = []
+    for path in sidecar_dir.rglob("*"):
+        if not path.is_file():
+            continue
+        low = path.name.lower()
+        if low in ON_DEMAND_RUNTIME_FILES:
+            stowaways.append(str(path.relative_to(sidecar_dir)))
+    if stowaways:
+        return False, (
+            f"按需底座被偷渡进主包：{sorted(stowaways)}。"
+            "CrispASR 必须由 models_root/runtimes/crispasr/ 按需下载（带 SHA-256 校验），"
+            "绝不随安装包分发"
+        )
 
-def check_sidecar_tokenizers(sidecar_dir: Path) -> tuple[bool, str]:
-    """随包 sidecar 的 tokenizers 在位锁：`_internal/tokenizers` 在，且至少有一个 `.pyd`。
-
-    靠它的是 **Qwen3 伴生 `Qwen3-ForcedAligner-0.6B`**（`qwen3_aligner.py` 直接用
-    `tokenizers.Tokenizer.from_file`）与 **faster-whisper**。`tokenizers` 是 Rust 扩展，
-    `collect_all` 只收到 `__init__.py` 与 `*.pyi` 时目录照样在、`import tokenizers`
-    也照样成功（pyd 是运行时才加载的），只有真跑 Qwen3 对齐或 Whisper 时才炸。
-    与 `check_sidecar_cv2` / `check_sidecar_sherpa` 同一个形状：
-    **判 .pyd 而不是判目录存在**，空壳目录必须红。
-
-    **Whisper-tiny LID 不在这条链上**：`lid.py` 走 `sherpa_onnx.SpokenLanguageIdentification`，
-    它的 AST 守卫明确禁了 `tokenizers`。把 LID 写进这条判据的文案会让人去修错依赖。
-
-    为什么要单独一条而不是并进 sherpa 那条：`tokenizers` 的构建轮次与
-    `sherpa_onnx` 完全独立（一个是 Rust maturin wheel，一个是 CMake 预编译），
-    并进一条会让"到底缺哪个"在报错里消失。两条各自点名，修的人不必再猜。
-    """
-    root = sidecar_dir / "_internal" / "tokenizers"
-    if not root.is_dir():
-        return False, f"缺目录 {root}（tokenizers 没被 spec 收进包）"
-    pyds = sorted(p.name for p in root.glob("tokenizers*.pyd"))
-    if not pyds:
-        return False, f"{root} 里没有 tokenizers*.pyd（目录是空壳，跑 Qwen3 对齐或 Whisper 必崩）"
-    return True, f"{len(pyds)} 个 pyd：{pyds[0]}"
+    scanned = sum(1 for _ in sidecar_dir.rglob("*"))
+    return True, f"无旧引擎残留、无按需底座；扫过 {scanned} 项"
 
 
 def check_compliance_docs_sync(repo_root: Path, resources_dir: Path) -> list[tuple[str, bool, str]]:
@@ -518,19 +551,18 @@ def deep_gates(check, resources: Path, artifacts: dict) -> None:
     check("随包 resources/sidecar/_internal/cv2 含 .pyd", cv2_ok, cv2_note)
     artifacts["sidecar_cv2"] = {"ok": cv2_ok, "note": cv2_note}
 
-    # (d2b) sherpa-onnx 的原生模块与它依赖的 onnxruntime 必须都在包里。
-    #      缺 pyd ⇒ 选 parakeet 时 import 就失败；缺 onnxruntime ⇒ System32 的
-    #      1.17.1 抢注导致 0xC0000005。两条都只在真转录时暴露，所以必须打包装期拦。
-    sherpa_ok, sherpa_note = check_sidecar_sherpa(resources / "sidecar")
-    check("随包 resources/sidecar 含 sherpa-onnx 原生模块与 onnxruntime", sherpa_ok, sherpa_note)
-    artifacts["sidecar_sherpa"] = {"ok": sherpa_ok, "note": sherpa_note}
-
-    # (d2c) tokenizers 的 Rust 扩展必须真的在包里。靠它的是 Qwen3 伴生对齐器
-    #      （Phase 3，qwen3_aligner.py）与 faster-whisper；空壳目录时 import 成功、
-    #      真跑才崩，所以只能在打包装期拦。（Whisper-tiny LID 走 sherpa，不在这条链上。）
-    tok_ok, tok_note = check_sidecar_tokenizers(resources / "sidecar")
-    check("随包 resources/sidecar/_internal/tokenizers 含 .pyd", tok_ok, tok_note)
-    artifacts["sidecar_tokenizers"] = {"ok": tok_ok, "note": tok_note}
+    # (d2b) **反偷渡双门禁**：退役引擎零残留 + 按需底座零随包。
+    #      上一版这里是两条「必须存在」的正向锁（sherpa / tokenizers）。Batch 3 把
+    #      那两个包删了，判据方向随之反转——留着正向锁会让下一个人以为它们还是
+    #      依赖，去 requirements 里加回来。合成一条单一真源函数，两个失败面各自
+    #      点名（哪几个目录/库、哪几个底座文件），修的人不必再猜。
+    clean_ok, clean_note = check_sidecar_crispasr_clean(resources / "sidecar")
+    check(
+        "随包 resources/sidecar 无退役引擎残留、无按需 CrispASR 底座",
+        clean_ok,
+        clean_note,
+    )
+    artifacts["sidecar_crispasr_clean"] = {"ok": clean_ok, "note": clean_note}
 
     # (d3) 三份合规文档必须与仓库根源件原始字节一致。改了根 THIRD_PARTY_NOTICES.md
     #      却忘了重打 electron-builder，包里就还是上一版 —— 用户装到机器上看到的

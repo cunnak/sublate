@@ -60,7 +60,7 @@ from pathlib import Path
 #: 与 `check_colors.py` 同一形状；**不要给 scripts/ 加 `__init__.py`**。
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from accept_desktop_package import check_sidecar_sherpa, check_sidecar_tokenizers  # noqa: E402
+from accept_desktop_package import check_sidecar_crispasr_clean  # noqa: E402
 from gpl_scan import probe_lgpl_ffmpeg, scan_for_gpl  # noqa: E402
 
 PROJ = Path(__file__).resolve().parents[1]
@@ -109,7 +109,20 @@ DEMO_TXT_EN = "demo_intro_en.txt"
 #: pywebview 的 `webview`（含 WebView2Loader）、pythonnet 的 `pythonnet`（含 Python.Runtime）。
 #: 用精确目录名而不是 `rglob("*av*")`：后者会把 `save`/`avatar` 这类合法名字一起算进来，
 #: 于是"被剔除的类别"这条判据变成靠运气。
-FORBIDDEN_INTERNAL_DIRS = ("av", "av.libs", "webview", "pythonnet")
+#: `_internal/` 下**必须不存在**的目录。前四个是 GPL / .NET 面（零 GPL 硬要求），
+#: 后五个是 Batch 3 退役的引擎包——它们没有任何代码 import，所以功能测试全绿也
+#: 查不出来，只有安装包凭空胖 400 MB。
+FORBIDDEN_INTERNAL_DIRS = (
+    "av",
+    "av.libs",
+    "webview",
+    "pythonnet",
+    "faster_whisper",
+    "ctranslate2",
+    "sherpa_onnx",
+    "onnxruntime",
+    "tokenizers",
+)
 
 #: MCP 接入壳的文件名。它是 `desktop/resources-extra/` 里唯一被 `extraResources`
 #: 挂出去的文件，落点是 `<install>/resources/videoworkbench-mcp.cmd`——**必须与
@@ -583,26 +596,18 @@ def verify_sidecar(problems: list[str], sidecar_dir: Path | None = None) -> None
     else:
         _ok(f"包内英文示例素材：{DEMO_MP4_EN} = {demo_en_dst.stat().st_size:,} B（与真源一致）")
 
-    # (b3) sherpa-onnx 原生模块。判据**复用** scripts/accept_desktop_package.py 的
-    #      check_sidecar_sherpa —— 单一真源，这里不许再写一份 glob。
+    # (b3) **反偷渡双门禁**：退役引擎零残留 + 按需底座零随包。判据**复用**
+    #      scripts/accept_desktop_package.py 的 check_sidecar_crispasr_clean ——
+    #      单一真源，这里不许再写一份 glob。
+    #
     #      为什么要在这里也判一遍：阶段 3 是本地构建时唯一会看 sidecar 内容的地方，
     #      只接在「验收脚本」上等于把这道门留在发布之后；本地 --check 一路绿，
-    #      装到用户机上选 parakeet 才 0xC0000005。
-    sherpa_ok, sherpa_note = check_sidecar_sherpa(sidecar_root)
-    if sherpa_ok:
-        _ok(f"sidecar sherpa-onnx：{sherpa_note}")
+    #      发出去的包却多背 400 MB 退役引擎、或者把 36 MB 的 crispasr.exe 一起塞进去。
+    clean_ok, clean_note = check_sidecar_crispasr_clean(sidecar_root)
+    if clean_ok:
+        _ok(f"sidecar 干净：{clean_note}")
     else:
-        _fail(problems, f"sidecar 缺 sherpa-onnx 原生模块：{sherpa_note}")
-
-    # (b4) tokenizers 的 Rust 扩展。同样**复用** accept_desktop_package 的判据，
-    #      这里不写第二份 glob。靠它的是 Qwen3 伴生对齐器（qwen3_aligner.py）与
-    #      faster-whisper；空壳目录时 import 照样成功，只有真跑才炸 —— 和 (b3) 同族，
-    #      必须在本地 --check 拦。（Whisper-tiny LID 走 sherpa_onnx，不在这条链上。）
-    tok_ok, tok_note = check_sidecar_tokenizers(sidecar_root)
-    if tok_ok:
-        _ok(f"sidecar tokenizers：{tok_note}")
-    else:
-        _fail(problems, f"sidecar 缺 tokenizers 原生扩展：{tok_note}")
+        _fail(problems, f"sidecar 反偷渡门禁未过：{clean_note}")
 
     # (c) 零 GPL 扫描（判据只在 gpl_scan.py）。
     findings = scan_for_gpl(sidecar_root)

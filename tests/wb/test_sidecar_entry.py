@@ -413,6 +413,70 @@ def test_the_spec_second_filter_drops_cuda_and_gpl_binaries(monkeypatch, tmp_pat
     assert set(kept) == {"keepme.pyd"}, f"漏过禁项：{sorted(kept)}"
 
 
+def test_the_spec_hiddenimports_name_only_the_crispasr_engine(monkeypatch, tmp_path):
+    """`hiddenimports` 只许点名 CrispASR 那一套。
+
+    Batch 3 把 onnx_utils / whisper / parakeet / qwen3 / qwen3_aligner 全删了。
+    留着它们不会让构建失败（PyInstaller 对 hidden import 缺失只打警告），但会让
+    构建日志刷一片 `hidden import not found`，把真正的缺失项淹掉——那才是
+    「打包能过、运行才崩」这类事故最贵的地方。
+    """
+    scope = _exec_spec(monkeypatch, tmp_path)
+    hidden = set(scope["a"].kwargs["hiddenimports"])
+    for name in (
+        "video_workbench.workers.asr_engines.base",
+        "video_workbench.workers.asr_engines.crispasr",
+        "video_workbench.workers.asr_engines.crispasr_parser",
+        "video_workbench.workers.asr_engines.lid",
+        "video_workbench.infra.crispasr_runtime",
+        "video_workbench.infra.http_download",
+    ):
+        assert name in hidden, f"hiddenimports 缺 {name}：实际 {sorted(hidden)}"
+    for retired in (
+        "video_workbench.workers.asr_engines.onnx_utils",
+        "video_workbench.workers.asr_engines.whisper",
+        "video_workbench.workers.asr_engines.parakeet",
+        "video_workbench.workers.asr_engines.qwen3",
+        "video_workbench.workers.asr_engines.qwen3_aligner",
+    ):
+        assert retired not in hidden, f"hiddenimports 还锁着已删除的模块 {retired}"
+
+
+def test_the_spec_excludes_the_retired_engines(monkeypatch, tmp_path):
+    """`excludes` 必须挡住退役引擎——这是「包凭空变胖」唯一能挡的地方。
+
+    它们已从 requirements 与代码里删除，但升级用户的 venv 里常留着历史安装，
+    PyInstaller 的依赖分析会照样把它们拖进包。**没有任何代码 import 它们，所以
+    功能测试全绿**，只有安装包体积悄悄 +400 MB。
+    """
+    scope = _exec_spec(monkeypatch, tmp_path)
+    excludes = set(scope["a"].kwargs["excludes"])
+    for name in (
+        "faster_whisper",
+        "ctranslate2",
+        "onnxruntime",
+        "sherpa_onnx",
+        "tokenizers",
+        "torch",
+        "torchaudio",
+    ):
+        assert name in excludes, f"excludes 里少了 {name}：实际 {sorted(excludes)}"
+
+
+def test_the_spec_bans_the_on_demand_runtime_from_the_package(monkeypatch, tmp_path):
+    """`crispasr.exe` 必须在第二道过滤的禁项里。
+
+    CrispASR 严格按需下载到 `models_root/runtimes/crispasr/`（带 SHA-256 校验）。
+    主包里出现它就是「装了就有、没装也能用 CPU」这条承诺变成两套互相矛盾的现实，
+    而且安装包凭空多 36 MB exe + 几十 MB ggml DLL。
+    """
+    scope = _exec_spec(monkeypatch, tmp_path)
+    banned = scope["_BANNED_SUBSTRINGS"]
+    for needle in ("faster_whisper", "ctranslate2", "onnxruntime", "sherpa_onnx", "tokenizers"):
+        assert needle in banned, f"_BANNED_SUBSTRINGS 少了退役引擎 {needle}"
+    assert "crispasr.exe" in banned, "_BANNED_SUBSTRINGS 少了 crispasr.exe 防偷渡条款"
+
+
 # ============================================================ 体积报告的落点不许写错
 
 
@@ -474,12 +538,49 @@ def test_the_workflow_verifies_the_cv2_import_and_the_packaged_cv2_dir():
     少了第二处，cv2 装上了但 spec 没把它收进包，sidecar 在用户机器上照样崩。
     """
     text = _WORKFLOW.read_text(encoding="utf-8")
-    assert "import PyInstaller, faster_whisper, yt_dlp, cv2" in text, (
+    assert "import PyInstaller, yt_dlp, cv2" in text, (
         "「安装 Python 依赖」那一步的 import 校验没带 cv2"
     )
     assert "cv2.__version__" in text, "import 校验没打印 cv2 版本，读数里看不出装的是哪一个"
     assert "_internal/cv2" in text, "「15b Sidecar 内容门禁」没校验随包 cv2 目录"
     assert "Filter '*.pyd'" in text, "sidecar 门禁没校验 cv2 目录里有 .pyd（空壳目录会漏过）"
+
+
+def test_the_workflow_import_check_covers_the_crispasr_modules():
+    """CI 的 import 校验必须点名两个**本项目自己的**模块。
+
+    第三方包少一个，`pip install -r requirements-wb.txt` 会当场红；但本项目模块是
+    自家代码，删漏了 pip 一句话都不会说。`crispasr_runtime` 在 service 与 engine
+    两侧都用，`asr_engines.crispasr` 是唯一引擎——这两条断了，打包出来的 sidecar
+    能起、能连、`--check` 绿，只有真点转录才炸。
+    """
+    text = _WORKFLOW.read_text(encoding="utf-8")
+    assert "video_workbench.infra.crispasr_runtime" in text, "CI import 校验没覆盖 crispasr_runtime"
+    assert "video_workbench.workers.asr_engines.crispasr" in text, (
+        "CI import 校验没覆盖 asr_engines.crispasr"
+    )
+
+
+def test_the_workflow_no_longer_checks_the_retired_engines():
+    """CI 里不许再有旧引擎的 import 或内容门禁。
+
+    Batch 3 之后它们连 requirements 都不在了，留一行 `import faster_whisper` 会让
+    干净 runner 上 `pip install -r requirements-wb.txt` 之后**当场红**——而且红在
+    「安装依赖」那一步，看起来像 requirements 写错了，实际是 CI 忘了跟着改。
+    """
+    text = _WORKFLOW.read_text(encoding="utf-8")
+    for retired in ("faster_whisper", "ctranslate2", "onnxruntime", "sherpa_onnx", "tokenizers"):
+        # 注释里允许提到（解释「为什么不再需要」），只禁**代码行**。
+        code_lines = [line for line in text.splitlines() if not line.lstrip().startswith("#")]
+        hits = [line for line in code_lines if retired in line]
+        # 反偷渡门禁**必须**提到这些名字（那是它要拦的东西），所以只在
+        # 「既提到又不像门禁」的行上红：门禁行的特征是带 legacyDirs / -match。
+        suspicious = [
+            line
+            for line in hits
+            if "legacyDirs" not in line and "-match" not in line and "in $legacyDirs" not in line
+        ]
+        assert not suspicious, f"CI 里还有把 {retired} 当依赖用的行：{suspicious}"
 
 
 # ------------------------------------------------------------ 判据 A：cv2 在位锁
@@ -503,6 +604,108 @@ def test_the_cv2_gate_fails_when_the_directory_is_missing(tmp_path):
     ok, note = module.check_sidecar_cv2(tmp_path / "sidecar")
     assert ok is False, "目录不存在却判通过 —— 这条判据没有牙"
     assert "_internal" in note and "cv2" in note, f"说明没指出缺的是哪个目录：{note}"
+
+
+# ------------------------------------------ 判据 A2：反偷渡双门禁（Batch 5）
+
+
+def test_the_clean_gate_passes_on_a_clean_sidecar(tmp_path):
+    """绿：只有 cv2 与业务代码，既无退役引擎也无按需底座。"""
+    module = _accept_module()
+    sidecar = tmp_path / "sidecar"
+    (sidecar / "_internal" / "cv2").mkdir(parents=True)
+    (sidecar / "_internal" / "cv2" / "cv2.cp312-win_amd64.pyd").write_bytes(b"\x00pyd")
+    (sidecar / "_internal" / "video_workbench").mkdir(parents=True)
+    (sidecar / "VideoWorkbenchSidecar.exe").write_bytes(b"MZ")
+    ok, note = module.check_sidecar_crispasr_clean(sidecar)
+    assert ok is True, note
+    assert "无旧引擎残留" in note and "无按需底座" in note, note
+
+
+def test_the_clean_gate_fails_on_any_retired_engine_directory(tmp_path):
+    """红一：五个退役引擎目录，任意一个在就红，且说明里点名是哪一个。"""
+    module = _accept_module()
+    for name in module.LEGACY_ENGINE_DIRS:
+        sidecar = tmp_path / name
+        (sidecar / "_internal" / name).mkdir(parents=True)
+        ok, note = module.check_sidecar_crispasr_clean(sidecar)
+        assert ok is False, f"{name} 在包里却没红"
+        assert name in note, f"说明里没点名 {name}：{note}"
+
+
+def test_the_clean_gate_fails_on_a_loose_legacy_native_library(tmp_path):
+    """红二：**只判目录会漏这一层。**
+
+    PyInstaller 的 hook 有时把 pyd/dll 直接摊到 `_internal/` 根下而不建子目录。
+    那时目录判据全绿，但 `_sherpa_onnx.cp312-win_amd64.pyd` 就躺在根下——
+    import 会成功（pyd 运行时才加载），只有真跑才炸。
+    """
+    module = _accept_module()
+    sidecar = tmp_path / "sidecar"
+    internal = sidecar / "_internal"
+    internal.mkdir(parents=True)
+    (internal / "_sherpa_onnx.cp312-win_amd64.pyd").write_bytes(b"\x00pyd")
+    ok, note = module.check_sidecar_crispasr_clean(sidecar)
+    assert ok is False, "散落在 _internal 根下的旧引擎原生库没被判出来"
+    assert "_sherpa_onnx" in note, note
+
+
+def test_the_clean_gate_fails_when_the_on_demand_runtime_is_smuggled_in(tmp_path):
+    """红三：`crispasr.exe` / `ggml-vulkan.dll` / `ggml-cpu.dll` 一个都不许在。
+
+    三个文件都测一遍：只钉 `crispasr.exe` 会让「exe 没被收但 DLL 被收了」这种
+    半偷渡漏过——而那种包里 exe 缺失、DLL 白占几十 MB，比全收还难查。
+    """
+    module = _accept_module()
+    for name in module.ON_DEMAND_RUNTIME_FILES:
+        sidecar = tmp_path / ("s_" + name)
+        (sidecar / "_internal" / "cv2").mkdir(parents=True)
+        (sidecar / "nested" / "deep").mkdir(parents=True)
+        # 埋在两层子目录里：递归遍历才抓得到。
+        (sidecar / "nested" / "deep" / name).write_bytes(b"MZ")
+        ok, note = module.check_sidecar_crispasr_clean(sidecar)
+        assert ok is False, f"{name} 被偷渡进包却没红"
+        assert name in note, f"说明里没点名 {name}：{note}"
+
+
+def test_the_clean_gate_requires_the_internal_directory(tmp_path):
+    """控制组：连 `_internal/` 都没有时必须红——「没东西可查」不等于「干净」。
+
+    没有这一条，一个空目录会返回「无残留、无底座」的绿，而那种绿恰好是
+    「sidecar 压根没被收进包」的形状。
+    """
+    module = _accept_module()
+    ok, note = module.check_sidecar_crispasr_clean(tmp_path / "empty")
+    assert ok is False
+    assert "_internal" in note, note
+
+
+def test_the_accept_script_records_the_clean_gate_result():
+    """主验收流程必须把这条判据的结论记进 `artifacts`。
+
+    只在函数里 return 而不记，等于「红了也没人看得见」：验收报告里那一条是空的，
+    发布记录也就没有「这次打过这道门」的证据。
+    """
+    text = _ACCEPT_SCRIPT.read_text(encoding="utf-8")
+    assert 'artifacts["sidecar_crispasr_clean"]' in text
+    assert 'check_sidecar_crispasr_clean(resources / "sidecar")' in text
+    # 旧的两条正向锁不许回来：它们会让人以为 sherpa / tokenizers 还是依赖。
+    assert "def check_sidecar_sherpa" not in text, "退役的正向锁又被加回来了"
+    assert "def check_sidecar_tokenizers" not in text, "退役的正向锁又被加回来了"
+
+
+def test_the_build_script_reuses_the_clean_gate(tmp_path):
+    """构建脚本必须复用同一个判据函数，不许写第二份 glob。
+
+    两份实现的必然结局是漂移：验收脚本改了、构建脚本没改，于是本地 `--check` 绿、
+    发布前验收红（或反过来）。
+    """
+    text = _BUILD_RELEASE.read_text(encoding="utf-8")
+    assert "check_sidecar_crispasr_clean" in text
+    assert "check_sidecar_sherpa" not in text, "构建脚本还调着退役的 sherpa 判据"
+    assert "check_sidecar_tokenizers" not in text, "构建脚本还调着退役的 tokenizers 判据"
+    for name in ("faster_whisper", "ctranslate2", "sherpa_onnx", "onnxruntime", "tokenizers"):
+        assert name in text, f"FORBIDDEN_INTERNAL_DIRS 少了 {name}"
 
 
 def test_the_cv2_gate_fails_when_the_directory_holds_no_pyd(tmp_path):

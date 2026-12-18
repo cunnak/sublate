@@ -190,3 +190,29 @@
 | **10 MB CPU 版 · Whisper `turbo-q5_0`** | 同上 + `q5_0` + `-dtw` + Silero VAD（4 线程） | 60s `zh_en` | **89.31s（RTF 1.4885）** | 纯 CPU 较慢（符合 809M Whisper 预期）；有 Vulkan 显卡时仅 3.77s（23.7x 提速） |
 
 > **Batch 1 补录结论**：10 MB 纯 CPU 底座在无独显笔记本（Ryzen 7 8845H，4 线程）上 `Qwen3-ASR 1.7B + ForcedAligner` 密集双语实测 RTF **0.5257**（快于实时），远优于止损线（RTF ≤ 1.5），首启中文推荐维持 `Qwen3-ASR 1.7B` 并标注真实 CPU 耗时参考即可。
+
+---
+
+## 九、Batch 5 最终瘦身与冻结态实测验收补录（2026-12-18）
+
+在独立隔离的纯净 `build-venv`（仅含 `third_party/bili-scribe/requirements.txt` + 瘦身后 `requirements-wb.txt`，零退役 ASR 包）中完成全量发行构建与真机端到端验收：
+
+### 1. 发行包实测瘦身读数（`build/accept/phase2_s3/release-size-report.json`）
+
+| 指标 | 迁移前基线 | Batch 5 实测 | 净变化 |
+| --- | --- | --- | --- |
+| `resources/sidecar`（S1 十进制 MB 基线） | 415.9 MB | **240.5 MB**（229.4 MiB / 1,289 文件） | **-175.4 MB（-42.2%）** |
+| `desktop/sidecar`（迁移前实盘旧 Sidecar） | 354.0 MiB（1,935 文件） | **229.4 MiB（1,289 文件）** | **-124.6 MiB（-35.2%，-646 文件）** |
+| `Sublate-Setup-1.2.0-win-x64.exe`（NSIS 安装包） | — | **292.8 MB**（292,762,519 B） | 主包零内置 ASR 引擎 / 零 CUDA |
+| `Sublate-1.2.0-win-x64-portable.zip`（便携包） | — | **366.2 MB**（366,165,932 B） | 同上 |
+| GPL 全扫 + 反偷渡双门禁 | 0 命中 | **2,608 文件 0 GPL 命中；1,401 项 0 退役包 / 0 底座偷渡** | PASS |
+
+### 2. 冻结态 `VideoWorkbenchSidecar.exe` 三家族真机端到端闭环（RTX 4060 Laptop Vulkan）
+
+1. **`--check` 自检**：`ok=true`，`version=1.2.0`，162 条 RPC 完整注册；Named Pipe 4 字节帧头协议联通；6 个权重与 Vulkan 底座离线 SHA-256 导入全过。
+2. **自动路由实测（热更新 `engine="auto"`、`language="auto"`，不重启）**：
+   - 英文 20s → 自动路由 `parakeet`（`parakeet-tdt-0.6b-v3`，`reason=lid`），耗时 **2.90s**，35 词时间戳，`subtitles.qc()` 0 error。
+   - 中文人声 30s → 自动路由 `qwen3-asr`（`qwen3-asr-1.7b` + ForcedAligner + Silero VAD，`reason=lid`），耗时 **8.24s**，101 词时间戳，`subtitles.qc()` 0 error。
+   - 日语 `ja.wav` → 自动路由 `whisper`（`large-v3-turbo-q5_0`，`reason=lid`），耗时 **3.72s**，33 词时间戳，`subtitles.qc()` 0 error。
+3. **纯 BGM 静音边界实测**：30s 纯 BGM 伴奏（无语音）+ Qwen3 + Silero VAD + 热词 `["中医院", "Sublate"]`，耗时 **2.49s**，正常收口为 0 段字幕（**0 热词幻觉**，修复了 CrispASR 在 VAD 过滤 0 语音退出 0 不落 JSON 时误抛 `PROCESS_FAILED` 的边界缺陷）。
+4. **取消杀进程树实测**：120s 音频中途 `job.cancel`，任务干净落为 `canceled`，残留 `crispasr.exe` 进程数 **0**，Sidecar `app.shutdown` 退出码 **0**。
