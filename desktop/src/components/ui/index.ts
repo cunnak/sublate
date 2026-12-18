@@ -4,5 +4,7 @@ export { Combobox, type ComboboxProps } from "./Combobox";
 export { Dialog, type DialogProps } from "./Dialog";
 export { Popover, type PopoverProps } from "./Popover";
 export { Tooltip, type TooltipProps } from "./Tooltip";
+export { useRefreshSpin, type UseRefreshSpinResult } from "./useRefreshSpin";
+export { REFRESH_SPIN_CLASS, REFRESH_SPIN_MIN_MS, remainingSpinMs } from "./refresh-spin";
 export { Toolbar, type ToolbarAction, type ToolbarProps } from "./Toolbar";
 export { Toast, ToastProvider, ToastViewport, type ToastProps, type ToastTone } from "./Toast";

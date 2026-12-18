@@ -25,9 +25,10 @@ import { localizeJobStage, type JsonPrimitive } from "../i18n/semantics";
 import { truncatePathMiddle } from "../../shared/path-utils";
 import { Icon } from "../components/ui/Icon";
 import { ContextMenu } from "../components/ui/ContextMenu";
+import { useRefreshSpin } from "../components/ui/useRefreshSpin";
 import { callRawRpc, callRpc, hasDesktopBridge } from "../system/rpc";
 import { hasOpenPathAction, openWithSystemDefault } from "../system/os-actions";
-import { Ban, FlaskConical, FolderOpen, RefreshCw, RotateCcw } from "lucide-react";
+import { Ban, CheckCircle2, FlaskConical, FolderOpen, RefreshCw, RotateCcw } from "lucide-react";
 import { buildJobsMenu, type QueueItem } from "./queue-menu";
 import { useMenuFeedback } from "./use-menu-feedback";
 import { setPendingFocusMergeId } from "../pages/capture-logic";
@@ -35,6 +36,7 @@ import {
   countByTab,
   filterJobsByTab,
   jobKind,
+  jobRowIconKind,
   jobStatusBadge,
   PIPELINE_JOB_TYPE,
   toJobRows,
@@ -179,6 +181,8 @@ export function JobsPanel(_props: JobsPanelProps): ReactNode {
   const [error, setError] = useState<string | null>(null);
   const feedback = useMenuFeedback();
   const reconcileTimer = useRef<number | null>(null);
+  /** 全站共享的刷新旋转：点一下至少转满一圈，job.list 没回来就继续转。 */
+  const refreshSpin = useRefreshSpin();
 
   const load = useCallback(async (): Promise<void> => {
     if (!hasDesktopBridge()) {
@@ -385,6 +389,8 @@ export function JobsPanel(_props: JobsPanelProps): ReactNode {
     const badge = jobStatusBadge(row);
     const special = badge.state === "waiting_merge" || badge.state === "partial_ok";
     const running = item.status === "running" || item.status === "queued";
+    /** 已完成给对勾而不是静止的刷新箭头：一行跑完的任务看上去不该还像在转。 */
+    const rowIconKind = jobRowIconKind(item.status);
     const title = String(row.target_title ?? "").trim() || t(jobKindKey(kind)) || item.id;
     const errorText =
       item.errorMessage || item.errorCode
@@ -407,7 +413,13 @@ export function JobsPanel(_props: JobsPanelProps): ReactNode {
             <span className="wb-queue__icon" aria-hidden="true">
               <Icon
                 icon={
-                  item.status === "failed" ? Ban : item.status === "running" ? RotateCcw : RefreshCw
+                  rowIconKind === "failed"
+                    ? Ban
+                    : rowIconKind === "running"
+                      ? RotateCcw
+                      : rowIconKind === "done"
+                        ? CheckCircle2
+                        : RefreshCw
                 }
                 size={13}
               />
@@ -537,9 +549,9 @@ export function JobsPanel(_props: JobsPanelProps): ReactNode {
           type="button"
           className="wb-tabs__item wb-job-dev"
           data-testid="jobs-refresh"
-          onClick={() => void load()}
+          onClick={() => refreshSpin.trigger(load)}
         >
-          <RefreshCw size={12} /> {t("jobs.refresh")}
+          <RefreshCw size={12} className={refreshSpin.spinClassName} /> {t("jobs.refresh")}
         </button>
         {devTools ? (
           <button type="button" className="wb-tabs__item wb-job-dev" data-testid="jobs-demo" onClick={submitDemo}>

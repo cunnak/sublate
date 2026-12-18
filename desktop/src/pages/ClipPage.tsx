@@ -3,12 +3,14 @@
  * 候选生成、时间微调、单段导出与 NLE 交付都走真实 clip.* / nle.info RPC。
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { Film, PanelRightClose, PanelRightOpen, RefreshCw, Wand2 } from "lucide-react";
+import { Film, HelpCircle, PanelRightClose, PanelRightOpen, RefreshCw, Wand2 } from "lucide-react";
 
 import { DropZone, type DropHandled } from "../components/DropZone";
 import { Icon } from "../components/ui/Icon";
 import { Toast, ToastProvider, ToastViewport } from "../components/ui";
 import { Select } from "../components/ui/Select";
+import { Popover } from "../components/ui/Popover";
+import { useRefreshSpin } from "../components/ui/useRefreshSpin";
 import { ScrubbyNumberInput } from "../components/ui/ScrubbyNumberInput";
 import { t } from "../i18n";
 import { resolveUnknownError } from "../i18n/error-message";
@@ -34,6 +36,7 @@ import { ClipBgmControls } from "./clip/BgmControls";
 import { ClipCoverSection, ClipCopySection } from "./clip/CoverCopySection";
 import {
   buildChapterTree,
+  clipSpecSummaryKeys,
   hasChildCandidates,
   isCandidateLocked,
   requiresPreciseExport,
@@ -50,6 +53,7 @@ import { AnalyzePopover } from "./clip/AnalyzePopover";
 import { TopicCompileDialog } from "./clip/TopicCompileDialog";
 import { ChapterTreeList } from "./clip/ChapterTreeList";
 import { SubRangesPanel } from "./clip/SubRangesPanel";
+import { ClipFold } from "./clip/ClipFold";
 import {
   commitRanges,
   restoreCompact,
@@ -228,7 +232,8 @@ export function ClipPage(): ReactNode {
   const [inspectorOpen, setInspectorOpen] = useState<boolean>(
     () => (typeof window === "undefined" ? true : window.innerWidth >= 1220),
   );
-  const [inspectorTab, setInspectorTab] = useState<"edit" | "export" | "kit">("edit");
+  /* 三个 Tab 按职责归位：剪辑（内容）/ 导出与交付（输出）/ 封面与文案（发布物料）。 */
+  const [inspectorTab, setInspectorTab] = useState<"edit" | "export" | "publish">("edit");
   const [deleting, setDeleting] = useState<boolean>(false);
   /** 结果 Toast（合并 / 删除的落点回报）；ClipPage 自己带一个 Provider，不依赖外层。 */
   const [toast, setToast] = useState<{ open: boolean; title: string; description: string; tone: "info" | "success" | "danger" }>({
@@ -705,6 +710,14 @@ export function ClipPage(): ReactNode {
   /** 多段候选只走精确重编码：即便状态还没被 effect 同步过来，这里也再兜一次。 */
   const exportMode = preciseLocked ? "precise" : mode;
 
+  /**
+   * 顶栏「导出当前」旁的只读规格摘要：跟着画幅 / 生效模式 / 字幕模式实时联动，
+   * 让用户点下去之前就知道会按什么规格导出。
+   */
+  const specSummary = clipSpecSummaryKeys(aspect, exportMode, subtitleMode).map((key) => t(key)).join(" · ");
+  /** 全站共享的刷新旋转：点一下至少转满一圈，reload 没回来就继续转。 */
+  const refreshSpin = useRefreshSpin();
+
   const exportClip = (): void => {
     if (!selected) return;
     void run(async () => {
@@ -948,8 +961,8 @@ export function ClipPage(): ReactNode {
           <Icon icon={Film} size={15} />
           <span>{t("clip.create")}</span>
         </button>
-        <button type="button" className="wb-button wb-button--secondary wb-button--icon" data-testid="clip-refresh" aria-label={t("clip.refresh")} title={t("clip.refresh")} onClick={state.reload}>
-          <Icon icon={RefreshCw} size={15} />
+        <button type="button" className="wb-button wb-button--secondary wb-button--icon" data-testid="clip-refresh" aria-label={t("clip.refresh")} title={t("clip.refresh")} onClick={() => refreshSpin.trigger(state.reload)}>
+          <Icon icon={RefreshCw} size={15} className={refreshSpin.spinClassName} />
         </button>
         <button
           type="button"
@@ -963,10 +976,36 @@ export function ClipPage(): ReactNode {
           <Icon icon={inspectorOpen ? PanelRightClose : PanelRightOpen} size={15} />
         </button>
         <span className="wb-toolbar__divider" aria-hidden="true" />
+        {/* 只读规格摘要：不做成按钮，点「导出当前」之前一眼看到会用什么规格导出。 */}
+        <span className="wb-clip-spec" data-testid="clip-spec-summary" title={t("clip.specSummary.label")}>{specSummary}</span>
         <button type="button" className="wb-button wb-button--secondary" data-testid="clip-export" disabled={!selected} onClick={exportClip}>
           <Icon icon={Film} size={15} />
           <span>{t("clip.export")}</span>
         </button>
+        <Popover
+          align="end"
+          contentTestId="clip-help-popover"
+          trigger={
+            <button
+              type="button"
+              className="wb-button wb-button--ghost wb-button--icon"
+              data-testid="clip-help"
+              aria-label={t("clip.help.label")}
+              title={t("clip.help.label")}
+            >
+              <Icon icon={HelpCircle} size={15} />
+            </button>
+          }
+        >
+          <div className="wb-clip-help">
+            <p className="wb-clip-help__title">{t("clip.help.title")}</p>
+            <ol className="wb-clip-help__steps">
+              <li>{t("clip.help.step1")}</li>
+              <li>{t("clip.help.step2")}</li>
+              <li>{t("clip.help.step3")}</li>
+            </ol>
+          </div>
+        </Popover>
       </div>
 
       {message ? <div className="wb-page__notice" data-testid="clip-message">{message}</div> : null}
@@ -1044,6 +1083,17 @@ export function ClipPage(): ReactNode {
               </button>
             </div>
           </div>
+          {/* 空候选态的三步引导：有候选后自动消失，不留常驻教学灰字。 */}
+          {!state.loading && candidates.length === 0 ? (
+            <div className="wb-clip-guide" data-testid="clip-guide">
+              <p className="wb-clip-guide__title">{t("clip.guide.title")}</p>
+              <ol className="wb-clip-guide__steps">
+                <li>{t("clip.help.step1")}</li>
+                <li>{t("clip.help.step2")}</li>
+                <li>{t("clip.help.step3")}</li>
+              </ol>
+            </div>
+          ) : null}
           <ChapterTreeList
             nodes={chapterTree}
             candidates={candidates}
@@ -1056,6 +1106,7 @@ export function ClipPage(): ReactNode {
             onHighlights={startHighlights}
             onRefine={startRefine}
             onMerge={mergeChapters}
+            hideEmptyHint={!state.loading && candidates.length === 0}
           />
             </PageSection>
           </div>
@@ -1078,7 +1129,7 @@ export function ClipPage(): ReactNode {
         {inspectorOpen ? (
           <aside className="wb-inspector" data-testid="clip-inspector" aria-label={t("clip.inspector.title")}>
             <div className="wb-inspector__tabs" role="tablist">
-              {(["edit", "export", "kit"] as const).map((tab) => (
+              {(["edit", "export", "publish"] as const).map((tab) => (
                 <button
                   key={tab}
                   type="button"
@@ -1093,7 +1144,7 @@ export function ClipPage(): ReactNode {
                       ? "clip.inspector.tab.edit"
                       : tab === "export"
                         ? "clip.inspector.tab.export"
-                        : "clip.inspector.tab.kit")}
+                        : "clip.inspector.tab.publish")}
                   </span>
                 </button>
               ))}
@@ -1179,6 +1230,44 @@ export function ClipPage(): ReactNode {
                       </label>
                     ) : null}
                   </div>
+                  {/* 竖屏构图追踪与 BGM 只在导出时用得上：收进折叠块，别铺成一堵长墙。 */}
+                  <ClipFold title={t("clip.vertical.title")} hint={t("clip.vertical.hint")} testId="clip-fold-vertical">
+                    {aspect === "9x16" ? (
+                      <ClipVerticalSection
+                        projectId={projectId}
+                        verticalMode={verticalMode}
+                        onVerticalModeChange={setVerticalMode}
+                        cropX={cropX}
+                        onCropXChange={setCropX}
+                        safeAreaOn={safeAreaOn}
+                        onSafeAreaChange={setSafeAreaOn}
+                        currentMs={currentMs}
+                        focusState={focusState}
+                        analyzing={focusAnalyzing}
+                        onJobSubmitted={(jobId) => watchJob(jobId, "clip.focus")}
+                        onFocusChanged={() => { void reloadFocus(); }}
+                        onMessage={setMessage}
+                        onError={setError}
+                        bare
+                      />
+                    ) : (
+                      <p className="wb-clip-hint" data-testid="clip-vertical-fold-empty">{t("clip.vertical.foldHint")}</p>
+                    )}
+                  </ClipFold>
+                  <ClipFold title={t("clip.bgm.title")} hint={t("clip.bgm.hint")} testId="clip-fold-bgm">
+                    <ClipBgmControls
+                      bgm={bgm}
+                      onBgmChange={setBgm}
+                      volume={bgmVolume}
+                      onVolumeChange={setBgmVolume}
+                      duck={bgmDuck}
+                      onDuckChange={setBgmDuck}
+                      fadeMs={fadeMs}
+                      onFadeChange={setFadeMs}
+                      onError={setError}
+                      bare
+                    />
+                  </ClipFold>
                   <div className="wb-inspector__panel-head">
                     <span className="wb-clip-select__count" data-testid="clip-export-selected-count">
                       {t("clip.multi.count", { count: checkedIds.length })}
@@ -1193,52 +1282,34 @@ export function ClipPage(): ReactNode {
                       {t("clip.batch.skipExported")}
                     </label>
                   </div>
-                  <button
-                    type="button"
-                    className="wb-button wb-button--secondary"
-                    data-testid="clip-batch-export"
-                    disabled={checkedIds.length === 0}
-                    onClick={batchExport}
-                  >
-                    {t("clip.batch.export", { count: checkedIds.length })}
-                  </button>
+                  <div className="wb-clip-actions">
+                    <button
+                      type="button"
+                      className="wb-button wb-button--secondary"
+                      data-testid="clip-export-single"
+                      disabled={!selected}
+                      onClick={exportClip}
+                    >
+                      {t("clip.export")}
+                    </button>
+                    <button
+                      type="button"
+                      className="wb-button wb-button--secondary"
+                      data-testid="clip-batch-export"
+                      disabled={checkedIds.length === 0}
+                      onClick={batchExport}
+                    >
+                      {t("clip.batch.export", { count: checkedIds.length })}
+                    </button>
+                  </div>
                   <ClipExportQueue rows={exportRows} loading={exportsLoading} onChanged={reloadExports} />
                   <div data-testid="clip-nle-section">
                     <NleDeliveryPanel projectId={projectId} candidateId={selected?.id ?? ""} candidateIds={deliverCandidateIds} orderMode={orderMode} />
                   </div>
                 </div>
               ) : null}
-              {inspectorTab === "kit" ? (
-                <div className="wb-inspector__panel" data-testid="clip-kit-section">
-                  {aspect === "9x16" ? (
-                    <ClipVerticalSection
-                      projectId={projectId}
-                      verticalMode={verticalMode}
-                      onVerticalModeChange={setVerticalMode}
-                      cropX={cropX}
-                      onCropXChange={setCropX}
-                      safeAreaOn={safeAreaOn}
-                      onSafeAreaChange={setSafeAreaOn}
-                      currentMs={currentMs}
-                      focusState={focusState}
-                      analyzing={focusAnalyzing}
-                      onJobSubmitted={(jobId) => watchJob(jobId, "clip.focus")}
-                      onFocusChanged={() => { void reloadFocus(); }}
-                      onMessage={setMessage}
-                      onError={setError}
-                    />
-                  ) : null}
-                  <ClipBgmControls
-                    bgm={bgm}
-                    onBgmChange={setBgm}
-                    volume={bgmVolume}
-                    onVolumeChange={setBgmVolume}
-                    duck={bgmDuck}
-                    onDuckChange={setBgmDuck}
-                    fadeMs={fadeMs}
-                    onFadeChange={setFadeMs}
-                    onError={setError}
-                  />
+              {inspectorTab === "publish" ? (
+                <div className="wb-inspector__panel" data-testid="clip-publish-section">
                   {selected ? (
                     <div className="wb-clip-advanced">
                       <ClipCoverSection
@@ -1258,7 +1329,9 @@ export function ClipPage(): ReactNode {
                         onError={setError}
                       />
                     </div>
-                  ) : null}
+                  ) : (
+                    <div className="wb-page__empty-inline" data-testid="clip-publish-empty">{t("clip.editor.empty")}</div>
+                  )}
                 </div>
               ) : null}
             </div>

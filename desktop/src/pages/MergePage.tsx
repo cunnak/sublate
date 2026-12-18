@@ -49,6 +49,7 @@ import { MergeHistory, MergeOutput, MergeProgress } from "./merge/MergeHistory";
 import { PreflightPanel } from "./merge/PreflightPanel";
 import { SequenceList, SequenceTools } from "./merge/SequenceList";
 import { FPS_OPTIONS, MODE_OPTIONS, SIZE_OPTIONS, tKey, toPreflightItem, toSource } from "./merge/types";
+import { useRefreshSpin } from "../components/ui/useRefreshSpin";
 
 /** 合并任务的 type 串（后端 `jobs.register("merge.run", ...)`）。 */
 const MERGE_JOB_TYPE = "merge.run";
@@ -62,6 +63,8 @@ interface OutputReceipt {
 
 export function MergePage(): ReactNode {
   const [query, setQuery] = useState<string>("");
+  /** 全站共享的刷新旋转：预检要打后端，转满一圈才算给过反馈。 */
+  const refreshSpin = useRefreshSpin();
   const [paths, setPaths] = useState<string[]>([]);
   const [size, setSize] = useState<string>("source");
   const [customWidth, setCustomWidth] = useState<number>(1920);
@@ -312,7 +315,8 @@ export function MergePage(): ReactNode {
                 id: "preflight",
                 label: t("merge.preflight"),
                 icon: RefreshCw,
-                onSelect: preflightNow,
+                iconClassName: refreshSpin.spinClassName,
+                onSelect: () => refreshSpin.trigger(preflightNow),
                 disabled: paths.length === 0,
                 testId: "merge-preflight",
               },

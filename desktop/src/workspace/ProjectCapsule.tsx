@@ -9,6 +9,7 @@ import { Check, ChevronDown, RefreshCw } from "lucide-react";
 import { truncatePathMiddle } from "../../shared/path-utils";
 import { t } from "../i18n";
 import { Icon } from "../components/ui/Icon";
+import { useRefreshSpin } from "../components/ui/useRefreshSpin";
 import {
   formatDuration,
   formatResolution,
@@ -23,6 +24,8 @@ function Badge({ children }: { children: ReactNode }): ReactNode {
 export function ProjectCapsule(): ReactNode {
   const { project, projects, loading, offline, error, select, refresh } = useActiveProject();
   const [open, setOpen] = useState<boolean>(false);
+  /** 全站共享的刷新旋转：项目列表要打后端，转满一圈才算给过反馈。 */
+  const refreshSpin = useRefreshSpin();
   const root = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -62,10 +65,10 @@ export function ProjectCapsule(): ReactNode {
               type="button"
               className="wb-panel-dock__recall-btn"
               style={{ marginLeft: 8 }}
-              data-testid="wb-project-refresh"
-              onClick={refresh}
-            >
-              <Icon icon={RefreshCw} size={11} /> {t("topbar.project.refresh")}
+             data-testid="wb-project-refresh"
+              onClick={() => refreshSpin.trigger(refresh)}
+           >
+              <Icon icon={RefreshCw} size={11} className={refreshSpin.spinClassName} /> {t("topbar.project.refresh")}
             </button>
           </div>
           {offline ? (

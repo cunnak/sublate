@@ -181,6 +181,70 @@ def test_job_target_title_decoration(service, tmp_path):
     assert "target_title" not in listed[bare_job]
 
 
+def test_batch_target_title_falls_back_to_item_titles(service):
+    """没有合集名时，批量任务必须退到**批次里的条目标题**，不能只剩裸 job_id。
+
+    这是任务中心的一个真实死角：单集下载与「下载这一P」都不带 collection_title，
+    于是那条任务在列表里只显示 ``job_xxxxxxxx``——用户认不出它对应哪条片子。
+
+    items 要能从**两个来源**读到：排队/进行中时只有 payload（result 还是空的），
+    完成后 payload 可能被裁剪但 result.items 一定在。只看一边会让任务在某个
+    阶段突然丢掉标题。
+    """
+    # 1) 单集：直接显示那一集的标题（不带「等 N 集」）。
+    single = "job_batch_single"
+    service.repo.job_create(single, "download.batch", None, {"items": [{"title": "第一讲 行列式"}]})
+    row = service.dispatch("job.get", {"id": single})["data"]
+    assert row["target_title"] == "第一讲 行列式"
+
+    # 2) 多集：第一集标题 + 总集数。与 merge.run 的「成片.mp4 · 3 段」同一取向：
+    #    先让人认出来，再谈精确。
+    multi = "job_batch_multi"
+    service.repo.job_create(
+        multi,
+        "download.batch",
+        None,
+        {"items": [{"title": "第一讲"}, {"title": "第二讲"}, {"title": "第三讲"}]},
+    )
+    row = service.dispatch("job.get", {"id": multi})["data"]
+    assert row["target_title"] == "第一讲 等 3 集"
+
+    # 3) 只有 result 里有 items（payload 被裁掉/重试时换了形状）：仍然要认出来。
+    from_result = "job_batch_result"
+    service.repo.job_create(from_result, "download.batch", None, {})
+    service.repo.job_update(
+        from_result,
+        result={"items": [{"title": "甲"}, {"title": "乙"}]},
+    )
+    row = service.dispatch("job.get", {"id": from_result})["data"]
+    assert row["target_title"] == "甲 等 2 集"
+
+    # 4) 一条都取不到：整个键不出现（不是空串、也不是 None）。
+    empty = "job_batch_empty"
+    service.repo.job_create(empty, "download.batch", None, {})
+    row = service.dispatch("job.get", {"id": empty})["data"]
+    assert "target_title" not in row
+
+    # 5) 合集名优先于条目标题：合集名是提交方给的、更准确。
+    named = "job_batch_named"
+    service.repo.job_create(
+        named,
+        "download.batch",
+        None,
+        {"collection_title": "线性代数 全集", "items": [{"title": "第一讲"}]},
+    )
+    row = service.dispatch("job.get", {"id": named})["data"]
+    assert row["target_title"] == "线性代数 全集"
+
+    # list 出口与 get 出口必须给出同一份装饰——只补一个出口等于任务中心仍认不出。
+    listed = {item["id"]: item for item in service.dispatch("job.list")["data"]}
+    assert listed[single]["target_title"] == "第一讲 行列式"
+    assert listed[multi]["target_title"] == "第一讲 等 3 集"
+    assert listed[from_result]["target_title"] == "甲 等 2 集"
+    assert "target_title" not in listed[empty]
+    assert listed[named]["target_title"] == "线性代数 全集"
+
+
 # ---------------------------------------------------------------------------
 # 自动化父任务（pipeline.run）：标题装饰、父子绑定、批量透传
 # ---------------------------------------------------------------------------

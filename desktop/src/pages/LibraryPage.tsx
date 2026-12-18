@@ -56,6 +56,7 @@ import { DetailPanel } from "./library/DetailPanel";
 import { ListTable } from "./library/ListTable";
 import { toRow, type LibraryRow } from "./library/types";
 import { TranscribeDialog, type TranscribeTarget } from "./subtitle/TranscribeDialog";
+import { useRefreshSpin } from "../components/ui/useRefreshSpin";
 
 export { assetKindLabel } from "./library/asset-kind";
 
@@ -85,6 +86,8 @@ function toFacets(raw: unknown): FacetChip[] {
 export function LibraryPage(): ReactNode {
   const { project, select, refresh: refreshActiveProject } = useActiveProject();
   const [query, setQuery] = useState<string>("");
+  /** 全站共享的刷新旋转：点一下至少转满一圈，listState.reload 没回来就继续转。 */
+  const refreshSpin = useRefreshSpin();
   const [stage, setStage] = useState<string>("");
   const [sort, setSort] = useState<string>(DEFAULT_SORT);
   const [includeArchived, setIncludeArchived] = useState<boolean>(false);
@@ -430,7 +433,8 @@ export function LibraryPage(): ReactNode {
     id: "refresh",
     label: t("library.refresh"),
     icon: RefreshCw,
-    onSelect: listState.reload,
+    iconClassName: refreshSpin.spinClassName,
+    onSelect: () => refreshSpin.trigger(listState.reload),
     variant: "ghost" as const,
     testId: "library-refresh",
   };

@@ -129,6 +129,53 @@ _PROJECT_TITLE_JOB_TYPES: frozenset[str] = frozenset(
 _JOB_COUNT_SEP = " · "
 
 
+def _batch_item_titles(row: dict[str, Any], payload: dict[str, Any]) -> list[str]:
+    """``download.batch`` 的条目标题，按「payload 优先、result 兜底」取。
+
+    两个来源都要看，因为它们出现的时机不同：任务**排队/进行中**时 result 还是空的，
+    标题只在 payload 里；任务**完成**后 payload 可能被裁剪或重试时换了形状，但
+    result.items 是 handler 自己写的汇总，一定在。只看一边会让任务在某个阶段
+    突然丢掉标题。
+
+    result 在库里是 ``result_json`` 字符串，job_get/job_list 读出来时已经解析成
+    ``row["result"]``；但 ``_job_target_title`` 也可能被直接喂原始行（测试、导出），
+    所以两种形状都认。
+    """
+    for source in (payload.get("items"), _row_result(row).get("items")):
+        titles = [
+            str(item.get("title") or "").strip()
+            for item in (source if isinstance(source, list) else [])
+            if isinstance(item, dict)
+        ]
+        titles = [title for title in titles if title]
+        if titles:
+            return titles
+    return []
+
+
+def _row_result(row: dict[str, Any]) -> dict[str, Any]:
+    """任务行的 result，统一成 dict。坏 JSON / 缺字段都退成空 dict。"""
+    result = row.get("result")
+    if not isinstance(result, dict):
+        result = _loads(row.get("result_json"))
+    return result if isinstance(result, dict) else {}
+
+
+def _batch_items_title(row: dict[str, Any], payload: dict[str, Any]) -> str:
+    """没有合集名时，用批次里的条目标题凑一个能认出来的名字。
+
+    一集就显示那一集的标题；多集显示「第一集 等 N 集」——和 merge.run 的
+    「成片.mp4 · 3 段」同一个取向：**先让人认出来，再谈精确**。
+    一条都取不到才返回空串（调用方据此不挂 target_title 键）。
+    """
+    titles = _batch_item_titles(row, payload)
+    if not titles:
+        return ""
+    if len(titles) == 1:
+        return titles[0]
+    return f"{titles[0]} 等 {len(titles)} 集"
+
+
 def _job_target_title(row: dict[str, Any], project_titles: dict[str, str]) -> str:
     """算「这条任务动的是谁」。算不出来返回空串，调用方据此**不挂这个键**。
 
@@ -145,8 +192,13 @@ def _job_target_title(row: dict[str, Any], project_titles: dict[str, str]) -> st
         return project_titles.get(pid, "") if pid else ""
 
     if job_type == "download.batch":
-        # 批量下载没有项目行，整批的"目标"就是合集名；没有合集名才退到单集标题。
-        return str(payload.get("collection_title") or payload.get("title") or "")
+        # 批量下载没有项目行，整批的"目标"就是合集名。合集名是提交方给的，
+        # 单集下载与"下载这一P"都不带它——那种情况下整批只剩一个裸 job_xxxx，
+        # 用户认不出它对应哪条片子，所以必须退到**批次里的条目标题**。
+        title = str(payload.get("collection_title") or payload.get("title") or "").strip()
+        if title:
+            return title
+        return _batch_items_title(row, payload)
 
     if job_type == "download.item":
         # 子任务的标题在 payload["item"] 里（batch_worker 拼的是 {**shared, "item": item}）；

@@ -14,6 +14,7 @@ import { RefreshCw, RotateCcw, Wrench } from "lucide-react";
 
 import type { DownloadBackendsResult, WbJobSnapshot } from "../../../shared/ipc-contract";
 import { Icon } from "../../components/ui/Icon";
+import { useRefreshSpin } from "../../components/ui/useRefreshSpin";
 import { LoadingLine, PageSection } from "../business-shared";
 import { t, type I18nKey } from "../../i18n";
 import { backendReady, failedItemsOf } from "../capture-logic";
@@ -61,6 +62,8 @@ export function RecentDownloadsSection({
   onRetry,
   onRefresh,
 }: RecentDownloadsSectionProps): ReactNode {
+  /** 全站共享的刷新旋转：点一下至少转满一圈，onRefresh 没回来就继续转。 */
+  const refreshSpin = useRefreshSpin();
   const bbdownReady = backendReady(backends, "bbdown");
   const anyFailed = rows.some((job) => failedItemsOf(resultOf(job)).length > 0);
   /** 没有任何批次时整块不渲染：一张只有标题和「暂无」的卡不携带信息。 */
@@ -76,9 +79,9 @@ export function RecentDownloadsSection({
           type="button"
           className="wb-button wb-button--ghost"
           data-testid="capture-recent-refresh"
-          onClick={onRefresh}
+          onClick={() => refreshSpin.trigger(onRefresh)}
         >
-          <Icon icon={RefreshCw} size={14} />
+          <Icon icon={RefreshCw} size={14} className={refreshSpin.spinClassName} />
           <span>{t("capture.recent.refresh")}</span>
         </button>
       }
@@ -94,8 +97,10 @@ export function RecentDownloadsSection({
         const failed = failedItemsOf(resultOf(job));
         const status = String(job.status ?? "");
         const badge = STATUS_MAP[status] ?? { key: "capture.recent.status.unknown" as I18nKey, tone: "muted" as const };
-        const batchTitle = String(job.target_title ?? "").trim() || String(job.id ?? "");
-        const busy = busyId === String(job.id ?? "");
+        const jobId = String(job.id ?? "");
+        /** 后端没给 target_title 时回落到中文「下载批次」——绝不把 job_xxx 裸显给用户。 */
+        const batchTitle = String(job.target_title ?? "").trim() || t("capture.recent.batchFallback");
+        const busy = busyId === jobId;
         const titles = failed
           .slice(0, 2)
           .map((row) => row.title || row.bvid)
@@ -103,7 +108,8 @@ export function RecentDownloadsSection({
         return (
           <div key={job.id} className="wb-capture-recent__row" data-testid={"capture-recent-row-" + job.id}>
             <div className="wb-capture-recent__text">
-              <span className="wb-capture-recent__id" title={batchTitle + " (" + job.id + ")"}>
+              {/* job.id 只留在 tooltip 里，排查用；可见文案一律走 i18n。 */}
+              <span className="wb-capture-recent__id" title={jobId}>
                 {batchTitle}
               </span>
               <span className="wb-status-pill" data-tone={badge.tone}>

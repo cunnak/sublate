@@ -17,6 +17,7 @@ import { resolveUnknownError } from "../../i18n/error-message";
 import { getDesktopShell } from "../../system/shell-bridge";
 import { callRawRpc } from "../../system/rpc";
 import { Select } from "../../components/ui/Select";
+import { useRefreshSpin } from "../../components/ui/useRefreshSpin";
 import {
   asRecord,
   asRows,
@@ -44,6 +45,8 @@ const LINE_OPTIONS = ["100", "200", "500", "1000"];
 
 export function DiagnosticsLogsSection(): ReactNode {
   const [lines, setLines] = useState<number>(200);
+  /** 全站共享的刷新旋转：日志要重新拉后端，转满一圈才算给过反馈。 */
+  const refreshSpin = useRefreshSpin();
   const logsState = useAsyncData(async () => asRecord(await callRawRpc("app.log_tail", { lines })), [lines]);
   const [busy, setBusy] = useState<string>("");
   const [message, setMessage] = useState<string>("");
@@ -159,10 +162,10 @@ export function DiagnosticsLogsSection(): ReactNode {
             <button
               type="button"
               className="wb-button wb-button--secondary"
-              onClick={() => logsState.reload()}
-              data-testid="settings-logs-refresh"
-            >
-              <RefreshCw size={14} /> {t("settings.logs.refresh")}
+              onClick={() => refreshSpin.trigger(logsState.reload)}
+             data-testid="settings-logs-refresh"
+           >
+              <RefreshCw size={14} className={refreshSpin.spinClassName} /> {t("settings.logs.refresh")}
             </button>
             <button
               type="button"

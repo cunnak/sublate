@@ -21,6 +21,7 @@ import { resolveUnknownError } from "../../i18n/error-message";
 import { callRawRpc } from "../../system/rpc";
 import { Select } from "../../components/ui/Select";
 import { DraftNumberInput, DraftTextInput } from "./DraftInput";
+import { useRefreshSpin } from "../../components/ui/useRefreshSpin";
 import {
   asRecord,
   asRows,
@@ -96,6 +97,8 @@ export function LlmAdvancedSection({ refreshKey = 0 }: { refreshKey?: number }):
   const promptsState = useAsyncData(async () => asRecord(await callRawRpc("summary.prompt.list")), []);
 
   const [message, setMessage] = useState<string>("");
+  /** 全站共享的刷新旋转：提示词列表要重新拉后端，转满一圈才算给过反馈。 */
+  const refreshSpin = useRefreshSpin();
   const [error, setError] = useState<string>("");
   const [showBudget, setShowBudget] = useState<boolean>(false);
   const [showPrompts, setShowPrompts] = useState<boolean>(false);
@@ -410,10 +413,10 @@ export function LlmAdvancedSection({ refreshKey = 0 }: { refreshKey?: number }):
             <button
               type="button"
               className="wb-button wb-button--secondary"
-              onClick={() => promptsState.reload()}
-              data-testid="settings-llm-prompts-refresh"
-            >
-              <RefreshCw size={14} /> {t("settings.llm.prompts.refresh")}
+              onClick={() => refreshSpin.trigger(promptsState.reload)}
+             data-testid="settings-llm-prompts-refresh"
+           >
+              <RefreshCw size={14} className={refreshSpin.spinClassName} /> {t("settings.llm.prompts.refresh")}
             </button>
           </div>
           {showPrompts ? (

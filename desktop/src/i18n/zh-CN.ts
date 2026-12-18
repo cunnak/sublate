@@ -893,7 +893,7 @@ export const zhCN = {
   "clip.create.done": "已创建切片：{id}",
   "clip.update": "保存时间",
   "clip.update.done": "切片已更新",
-  "clip.export": "导出切片",
+  "clip.export": "导出当前",
   "clip.export.started": "已提交导出任务：{id}",
   "clip.refresh": "刷新",
   "clip.list.title": "候选切片",
@@ -999,6 +999,16 @@ export const zhCN = {
   "clip.spec.size": "大小",
   "clip.spec.precise": "精确",
   "clip.spec.fast": "快速",
+  /* 顶栏「导出当前」旁的只读规格摘要：短到能一眼扫完，完整说明走悬停。 */
+  "clip.specSummary.label": "当前生效的导出规格",
+  "clip.specSummary.aspect.16x9": "16:9",
+  "clip.specSummary.aspect.9x16": "9:16",
+  "clip.specSummary.aspect.1x1": "1:1",
+  "clip.specSummary.subtitle.none": "无字幕",
+  "clip.specSummary.subtitle.soft": "软字幕",
+  "clip.specSummary.subtitle.hard": "硬字幕",
+  /* 导出参数区的折叠块：画幅不是 9:16 时，竖屏构图整块不参与导出。 */
+  "clip.vertical.foldHint": "当前画幅不是 9:16，竖屏构图不参与这次导出。",
 
   /* ---------------------------------------- 批次 6 · #16 切片台高级成片 */
   "clip.vertical.title": "竖屏构图",
@@ -1531,7 +1541,9 @@ export const zhCN = {
   "llm.toolkit.created": "已添加服务商",
   "llm.toolkit.tested": "连接正常，耗时 {latency} ms",
   "llm.toolkit.local.title": "本机模型",
-  "llm.toolkit.local.hint": "装了 Ollama 或 LM Studio 的话不用密钥，探测到就能直接用。",
+ "llm.toolkit.local.hint": "装了 Ollama 或 LM Studio 的话不用密钥，探测到就能直接用。",
+  /* 未探到服务时**顶替**默认说明（DESIGN.md §2.1：说明只允许一行），不叠第二行。 */
+  "llm.toolkit.local.none": "本机未检测到运行中的 Ollama 或 LM Studio，启动后点右侧重新探测。",
   "llm.toolkit.preset.deepseek": "DeepSeek",
   "llm.toolkit.preset.openai": "OpenAI",
   "llm.toolkit.preset.gemini": "Gemini",
@@ -1890,6 +1902,8 @@ export const zhCN = {
   "capture.recent.status.failed": "有失败项",
   "capture.recent.status.canceled": "已取消",
   "capture.recent.status.unknown": "未知状态",
+  /* 后端没给 target_title 时的兜底：绝不把 job_xxx 裸显出来。 */
+  "capture.recent.batchFallback": "下载批次",
 
   /* ================ Sublate Parity 批次 1 · #17 任务中心（折叠抽屉 / 行内动作 / 真 Demo） */
   "jobs.status.waitingMerge": "待确认合并",
@@ -2278,6 +2292,13 @@ export const zhCN = {
   "llm.toolkit.testDetail": "{latency} ms · 推理 {reasoning} tokens · {model}",
   "llm.toolkit.thinkingProtocol.hint": "留 auto 会按厂商自动匹配。",
   "llm.toolkit.thinkingProtocol.title": "思考协议",
+  /* 取值逐字对齐 config.THINKING_PROTOCOLS；界面只显示这组可读标签。 */
+  "llm.toolkit.thinkingProtocol.auto": "自动识别",
+  "llm.toolkit.thinkingProtocol.enableThinking": "思考开关模式",
+  "llm.toolkit.thinkingProtocol.chatTemplate": "聊天模板注入",
+  "llm.toolkit.thinkingProtocol.reasoningEffort": "推理强度参数",
+  "llm.toolkit.thinkingProtocol.reasoningBudget": "思考预算参数",
+  "llm.toolkit.thinkingProtocol.unknown": "其他协议",
   "llm.toolkit.translateBatch.hint": "1–50。",
   "llm.toolkit.translateBatch.title": "翻译批大小",
   "settings.asr.device.auto": "自动（优先显卡加速）",
@@ -2664,7 +2685,8 @@ export const zhCN = {
   "player.segment.compacted": "去水版",
   "player.segment.original": "原章",
   "player.segment.progress": "{elapsed} / {total} · 第 {index}/{count} 段",
-  "player.segment.proxyHint": "生成预览代理可显著降低多段跳播卡顿",
+  "player.segment.proxyHint": "长片建议生成代理",
+  "player.segment.proxyHint.title": "生成预览代理可显著降低多段跳播卡顿",
   "player.segment.proxyAction": "生成预览代理",
   "settings.tab.clip": "切片与去水",
   "settings.clip.mode.title": "默认处理模式",
@@ -2739,9 +2761,17 @@ export const zhCN = {
   "clip.inspector.title": "检查器",
   "clip.inspector.show": "展开检查器",
   "clip.inspector.hide": "收起检查器",
-  "clip.inspector.tab.edit": "编辑",
-  "clip.inspector.tab.export": "导出 / NLE",
-  "clip.inspector.tab.kit": "成片套件",
+  "clip.inspector.tab.edit": "剪辑",
+  "clip.inspector.tab.export": "导出与交付",
+  "clip.inspector.tab.publish": "封面与文案",
+  /* 顶栏 ? 引导与空候选态引导卡共用同一组三步文案，不写两遍。 */
+  "clip.help.label": "切片台工作流提示",
+  "clip.help.title": "三步做出一条切片",
+  /* 序号由 <ol> 负责：文案自带 "1. " 会渲染成 "1. 1. …"。 */
+  "clip.help.step1": "AI 分析生成章节",
+  "clip.help.step2": "选中章节，微调起止或去水",
+  "clip.help.step3": "核对导出规格后导出",
+  "clip.guide.title": "还没有候选切片",
   /* ------------------------------------------- Phase 4B · ASR 多引擎前端 */
   "asr.engine.auto": "自动",
   "asr.engine.whisper": "Whisper",

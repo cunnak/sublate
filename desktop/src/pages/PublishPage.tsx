@@ -28,6 +28,7 @@ import { PublishConfirmDialog } from "./publish/confirm-dialog";
 import { PublishCount, PublishOverview, PublishStatusBar } from "./publish/overview";
 import { countBodyChars, countCodePoints, extractPlainText } from "./publish/plain-text";
 import { BODY_MAX_CHARS, TITLE_MAX_FALLBACK } from "./publish/types";
+import { useRefreshSpin } from "../components/ui/useRefreshSpin";
 
 interface Gate {
   id: string;
@@ -120,6 +121,8 @@ export interface SummaryPublishPanelProps {
  */
 export function SummaryPublishPanel({ projectId = "", summaryId = "", emptyMessage }: SummaryPublishPanelProps): ReactNode {
   const [draftId, setDraftId] = useState<string>("");
+  /** 全站共享的刷新旋转：预览要重新拉后端，转满一圈才算给过反馈。 */
+  const refreshSpin = useRefreshSpin();
   const [title, setTitle] = useState<string>("");
   const [content, setContent] = useState<string>("");
   const [confirmed, setConfirmed] = useState<boolean>(false);
@@ -536,7 +539,14 @@ export function SummaryPublishPanel({ projectId = "", summaryId = "", emptyMessa
           primaryNote={publishBlockNote}
           secondary={[
             { id: "save", label: t("publish.save"), icon: Save, onSelect: saveDraft, testId: "publish-save" },
-            { id: "refresh", label: t("publish.refresh"), icon: RefreshCw, onSelect: previewState.reload, testId: "publish-refresh" },
+            {
+              id: "refresh",
+              label: t("publish.refresh"),
+              icon: RefreshCw,
+              iconClassName: refreshSpin.spinClassName,
+              onSelect: () => refreshSpin.trigger(previewState.reload),
+              testId: "publish-refresh",
+            },
           ]}
         />
       </PageToolbar>

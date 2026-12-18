@@ -42,6 +42,7 @@ import {
 import { AsrModelManager } from "../components/AsrModelManager";
 import { LlmProviderToolkit } from "../components/LlmProviderToolkit";
 import { Icon } from "../components/ui/Icon";
+import { useRefreshSpin } from "../components/ui/useRefreshSpin";
 import { parseRuntimeHardware } from "./asr-capabilities";
 import { onboardReasonKey, parseRecommendedAsr, recommendAsrForLanguage } from "./onboard-asr";
 
@@ -120,6 +121,8 @@ function ffmpegSourceText(source: string): string {
 
 export function OnboardPage(): ReactNode {
   const [report, setReport] = useState<Obj | null>(null);
+  /** 全站共享的刷新旋转：环境自检要打后端，转满一圈才算给过反馈。 */
+  const refreshSpin = useRefreshSpin();
   const [hardware, setHardware] = useState<Obj | null>(null);
   const [index, setIndex] = useState<number>(0);
   const [loading, setLoading] = useState<boolean>(true);
@@ -477,7 +480,7 @@ export function OnboardPage(): ReactNode {
             disabled={loading}
             data-testid="onboard-retry"
           >
-            <Icon icon={RefreshCw} size={14} />
+            <Icon icon={RefreshCw} size={14} className={refreshSpin.spinClassName} />
             {t("onboard.wizard.retry")}
           </button>
         </div>

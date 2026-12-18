@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import os
+import socket
 import threading
 import time
 import urllib.error
@@ -289,16 +290,92 @@ def _blank_probe(target: Mapping[str, str]) -> dict[str, Any]:
     }
 
 
+def _unwrap_probe_error(exc: BaseException) -> BaseException:
+    """剥掉 urllib 的包装，拿到真正说明问题的那一层。
+
+    ``URLError`` 本身是个壳：它把底层 socket 错误塞在 ``.reason`` 里。直接显示
+    ``URLError`` 的字符串只会得到 ``<urlopen error timed out>`` 或更糟的
+    ``<urlopen error [Errno 10061] ...>``——用户看不出「是没开服务，还是被防火墙
+    拦了，还是代理在捣乱」。所以这里一层层剥到有意义的异常，再去归因。
+
+    ``HTTPError`` 不剥：它是「服务在跑，但回了一个错误状态」，和「连不上」是两回事。
+    """
+    seen: set[int] = set()
+    current: BaseException = exc
+    while id(current) not in seen:
+        seen.add(id(current))
+        if isinstance(current, urllib.error.HTTPError):
+            return current
+        reason = getattr(current, "reason", None)
+        if isinstance(reason, BaseException):
+            current = reason
+            continue
+        break
+    return current
+
+
 def _probe_reason(exc: BaseException) -> str:
     """把探测失败翻成一句能直接显示给用户的话。
 
+    **每一个分支都要回答「用户下一步该干什么」**，只回一句 "连不上：timed out"
+    等于把排查工作丢回给用户。这里按真实成因分五类：
+
+    1. 超时 —— 端口有东西在听但不应答（防火墙丢包、服务卡死、只监听 IPv6）；
+    2. 连接被拒 —— 端口没人听，最常见的就是「服务没启动」；
+    3. 域名解析失败 —— 写错了主机名（回环地址正常不会走到这里）；
+    4. HTTP 错误状态 —— 服务在跑但接口不对（版本不匹配、路径改了、要鉴权）；
+    5. 其他 —— 原样带上类型名，别把未知伪装成已知。
+
     socket.timeout 在 3.10+ 就是 TimeoutError 的别名，所以这里不额外 import socket。
     """
-    if isinstance(exc, TimeoutError):
-        return "连接超时，服务可能没有启动"
-    if isinstance(exc, urllib.error.URLError):
-        return f"连不上：{getattr(exc, 'reason', '') or exc}"
-    return f"探测失败：{type(exc).__name__}: {exc}"
+    root = _unwrap_probe_error(exc)
+
+    # 4) 服务活着但接口不对：HTTPError 是 URLError 的子类，必须排在它前面判。
+    if isinstance(root, urllib.error.HTTPError):
+        code = int(getattr(root, "code", 0) or 0)
+        hint = {
+            401: "需要鉴权",
+            403: "拒绝访问",
+            404: "这个地址没有该接口，检查服务版本",
+            405: "接口方法不对，检查服务版本",
+        }.get(code, "服务在跑但这个接口返回了错误")
+        return f"服务有响应，但返回 HTTP {code}（{hint}）"
+
+    # 1) 超时。ConnectionRefusedError 也是 OSError，所以先判拒绝再判超时没意义——
+    #    两者互斥，顺序只影响可读性；这里按「先具体后笼统」排。
+    if isinstance(root, TimeoutError):
+        return "连接超时：服务未启动、未响应或被防火墙拦截"
+
+    # 2) 连接被拒：本机最常见，直接把处置方式写进句子。
+    if isinstance(root, ConnectionRefusedError):
+        return "连接被拒绝：端口没有服务在监听，先确认服务已启动"
+
+    # 3) 域名解析。回环地址不该走到这里；真走到了说明地址被改坏了。
+    if isinstance(root, socket.gaierror):
+        return f"域名解析失败：{root}"
+
+    if isinstance(root, ConnectionResetError):
+        return "连接被对端重置：服务刚崩溃或被中间设备切断"
+
+    if isinstance(root, urllib.error.URLError):
+        # reason 可能是一句**字符串**而不是异常对象（urllib 在某些分支直接塞
+        # 字符串进来，实测 URLError("timed out") 就是这样）。这种时候仍然要归因：
+        # 只回一句 "连不上：timed out" 跟改造前一样没有信息量。
+        reason = str(getattr(root, "reason", "") or root).strip()
+        lowered = reason.lower()
+        if "timed out" in lowered or "timeout" in lowered:
+            return "连接超时：服务未启动、未响应或被防火墙拦截"
+        if "refused" in lowered:
+            return "连接被拒绝：端口没有服务在监听，先确认服务已启动"
+        if "name or service not known" in lowered or "getaddrinfo" in lowered:
+            return f"域名解析失败：{reason}"
+        # 剩下的（如 unknown url type）本身已经是最清楚的描述，原样带出去。
+        return f"连不上：{reason}"
+
+    if isinstance(root, OSError):
+        return f"网络错误：{root}"
+
+    return f"探测失败：{type(root).__name__}: {root}"
 
 
 def _probe_one(

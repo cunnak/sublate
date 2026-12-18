@@ -42,6 +42,8 @@ export interface ClipVerticalSectionProps {
   onFocusChanged: () => void;
   onMessage: (message: string) => void;
   onError: (message: string) => void;
+  /** 折进 ClipFold 时为 true：标题与说明由折叠块承担，这里只留内容。 */
+  bare?: boolean;
 }
 
 export function ClipVerticalSection({
@@ -59,6 +61,7 @@ export function ClipVerticalSection({
   onFocusChanged,
   onMessage,
   onError,
+  bare = false,
 }: ClipVerticalSectionProps): ReactNode {
   const [enhance, setEnhance] = useState<boolean>(focusState.enhance);
   const [busy, setBusy] = useState<boolean>(false);
@@ -115,7 +118,7 @@ export function ClipVerticalSection({
   const manualCount = focusState.focus.filter((point) => point.manual).length;
 
   return (
-    <PageSection title={t("clip.vertical.title")} testId="clip-vertical-section">
+    <PageSection title={t("clip.vertical.title")} testId="clip-vertical-section" bare={bare}>
       <div className="wb-clip-stack">
         <label className="wb-field wb-field--inline">
           <span className="wb-field__label">{t("clip.vertical.mode")}</span>

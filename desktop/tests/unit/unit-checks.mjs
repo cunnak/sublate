@@ -1,0 +1,418 @@
+/**
+ * tests/unit/unit-checks.mjs —— Sublate Phase 1 前端改动的无头单测。
+ * ---------------------------------------------------------------------------
+ * 仓库没有 vitest / jest / jsdom（node_modules 里都没有），所以这里用 Vite 的 SSR
+ * 加载器把 `src/**` 的 .ts / .tsx 当模块拉进来，React 与 react-dom/server 由 runner
+ * 直接 import（走 node 解析，和 ssrLoadModule 拿到的是同一份实例，hooks 才不会炸）。
+ *
+ * 覆盖：
+ *   A. refresh-spin 纯逻辑核（500ms 下限 / Promise 未 settle 持续转 / 减少动态效果 /
+ *      dispose / 同步抛错收尾重抛 / remainingSpinMs / prefersReducedMotion）
+ *   B. zh-CN 与 en-US 键集完全相等
+ *   C. clipSpecSummaryKeys 三段映射与未知回落
+ *   D. thinkingProtocolLabelKey 五个取值 + unknown 回落，标签里不漏裸枚举
+ *   E. jobRowIconKind 四分类
+ *   F. SSR 渲染 RecentDownloadsSection：空 target_title 回落「下载批次」，job_xxx 不进可见文案
+ *   G. 静态契约：ClipPage / timeline.css / business-pages.css 的必需与禁用标记
+ *   H. 红线：src/styles 除 tokens.css 外零硬编码颜色；src 下零原生 <select>
+ *
+ * 输出沿用仓库 e2e 各批次 unit-checks.mjs 的 `ok=N red=M` 风格。
+ */
+import fs from "node:fs";
+import path from "node:path";
+
+import { createServer } from "vite";
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+
+const CWD = process.cwd();
+let ok = 0;
+let red = 0;
+const fails = [];
+
+function check(group, name, cond, detail) {
+  if (cond) {
+    ok += 1;
+    return;
+  }
+  red += 1;
+  fails.push("[" + group + "] " + name + (detail === undefined ? "" : " :: " + JSON.stringify(detail)));
+}
+
+const server = await createServer({
+  root: CWD,
+  logLevel: "error",
+  server: { middlewareMode: true, hmr: false },
+  appType: "custom",
+});
+const load = (specifier) => server.ssrLoadModule(specifier);
+const read = (relative) => fs.readFileSync(path.join(CWD, relative), "utf8");
+
+try {
+  // ------------------------------------------------------------------ A
+  const spin = await load("/src/components/ui/refresh-spin.ts");
+
+  check("A", "REFRESH_SPIN_MIN_MS 为 500", spin.REFRESH_SPIN_MIN_MS === 500, spin.REFRESH_SPIN_MIN_MS);
+  check("A", "REFRESH_SPIN_CLASS 为 wb-refresh-spin", spin.REFRESH_SPIN_CLASS === "wb-refresh-spin", spin.REFRESH_SPIN_CLASS);
+  check("A", "remainingSpinMs 未转满返回差值", spin.remainingSpinMs(0, 200, 500) === 300);
+  check("A", "remainingSpinMs 超时返回 0", spin.remainingSpinMs(0, 900, 500) === 0);
+  check("A", "remainingSpinMs 时钟回拨按未转处理", spin.remainingSpinMs(1000, 500, 500) === 500);
+
+  {
+    let now = 1000;
+    const timers = [];
+    let spinning = null;
+    const s = spin.createRefreshSpinner({
+      now: () => now,
+      setTimer: (fn, ms) => { timers.push({ fn, ms }); return timers.length - 1; },
+      clearTimer: () => {},
+      setSpinning: (v) => { spinning = v; },
+      isReducedMotion: () => false,
+    });
+    s.trigger(() => undefined);
+    check("A", "点击即开始旋转", spinning === true);
+    check("A", "同步动作也要排满 500ms 才停", timers.length === 1 && timers[0].ms === 500, timers.map((t) => t.ms));
+    timers[0].fn();
+    check("A", "定时器到点后停转", spinning === false);
+  }
+
+  {
+    let now = 0;
+    const timers = [];
+    let spinning = null;
+    let resolvePending;
+    const pending = new Promise((resolve) => { resolvePending = resolve; });
+    const s = spin.createRefreshSpinner({
+      now: () => now,
+      setTimer: (fn, ms) => { timers.push({ fn, ms }); return timers.length - 1; },
+      clearTimer: () => {},
+      setSpinning: (v) => { spinning = v; },
+      isReducedMotion: () => false,
+    });
+    s.trigger(() => pending);
+    check("A", "Promise 未 settle 时不排停转定时器（一直转）", timers.length === 0 && spinning === true, { timers: timers.length, spinning });
+    now = 2000;
+    resolvePending();
+    await pending;
+    await Promise.resolve();
+    check("A", "settle 后按剩余时间排定时器（已超一圈则为 0ms）", timers.length === 1 && timers[0].ms === 0, timers.map((t) => t.ms));
+    timers[0].fn();
+    check("A", "settle 后最终停转", spinning === false);
+  }
+
+  {
+    let calls = 0;
+    let spinning = null;
+    let timers = 0;
+    const s = spin.createRefreshSpinner({
+      setTimer: () => { timers += 1; return timers; },
+      clearTimer: () => {},
+      setSpinning: (v) => { spinning = v; },
+      isReducedMotion: () => true,
+    });
+    s.trigger(() => { calls += 1; });
+    check("A", "减少动态效果下动作照跑", calls === 1);
+    check("A", "减少动态效果下不强制旋转", spinning === null && timers === 0, { spinning, timers });
+  }
+
+  {
+    const timers = [];
+    let cleared = 0;
+    let spinning = null;
+    let calls = 0;
+    const s = spin.createRefreshSpinner({
+      now: () => 0,
+      setTimer: (fn, ms) => { timers.push({ fn, ms }); return timers.length - 1; },
+      clearTimer: () => { cleared += 1; },
+      setSpinning: (v) => { spinning = v; },
+      isReducedMotion: () => false,
+    });
+    s.trigger(() => { calls += 1; });
+    s.dispose();
+    check("A", "dispose 清掉所有在飞 timer", cleared === 1, cleared);
+    timers[0].fn();
+    check("A", "dispose 后在飞 timer 触发也不再回调 setSpinning", spinning === true, spinning);
+    s.trigger(() => { calls += 1; });
+    check("A", "dispose 后 trigger 不再执行动作", calls === 1, calls);
+  }
+
+  {
+    const timers = [];
+    let spinning = null;
+    let message = null;
+    const s = spin.createRefreshSpinner({
+      now: () => 0,
+      setTimer: (fn, ms) => { timers.push({ fn, ms }); return timers.length - 1; },
+      clearTimer: () => {},
+      setSpinning: (v) => { spinning = v; },
+      isReducedMotion: () => false,
+    });
+    try {
+      s.trigger(() => { throw new Error("boom"); });
+    } catch (caught) {
+      message = caught instanceof Error ? caught.message : String(caught);
+    }
+    check("A", "同步抛错原样重抛", message === "boom", message);
+    check("A", "同步抛错也先收尾（已排停转定时器）", timers.length === 1 && spinning === true, { timers: timers.length, spinning });
+  }
+
+  check("A", "prefersReducedMotion 认系统偏好", spin.prefersReducedMotion({ matches: (q) => q.includes("reduce"), rootDataset: {} }) === true);
+  check("A", "prefersReducedMotion 认 data-motion=reduced", spin.prefersReducedMotion({ matches: () => false, rootDataset: { motion: "reduced" } }) === true);
+  check("A", "prefersReducedMotion 认 data-reduce-motion=true", spin.prefersReducedMotion({ matches: () => false, rootDataset: { reduceMotion: "true" } }) === true);
+  check("A", "prefersReducedMotion 三条腿都没命中为 false", spin.prefersReducedMotion({ matches: () => false, rootDataset: {} }) === false);
+
+  // ------------------------------------------------------------------ B
+  const zh = (await load("/src/i18n/zh-CN.ts")).zhCN;
+  const en = (await load("/src/i18n/en-US.ts")).enUS;
+  const zhKeys = Object.keys(zh);
+  const enKeys = Object.keys(en);
+  const missingEn = zhKeys.filter((key) => !Object.prototype.hasOwnProperty.call(en, key));
+  const extraEn = enKeys.filter((key) => !Object.prototype.hasOwnProperty.call(zh, key));
+  check("B", "zh-CN 与 en-US 键集完全相等", missingEn.length === 0 && extraEn.length === 0, {
+    missingEn: missingEn.slice(0, 10),
+    extraEn: extraEn.slice(0, 10),
+    zhCount: zhKeys.length,
+    enCount: enKeys.length,
+  });
+  // `scrubby.unit` 是仓库里有意留空的哨兵键（两本字典都空），不算漏翻。
+  const EMPTY_ALLOWED = new Set(["scrubby.unit"]);
+  const emptyZh = zhKeys.filter((key) => !EMPTY_ALLOWED.has(key) && (typeof zh[key] !== "string" || zh[key].trim() === ""));
+  const emptyEn = enKeys.filter((key) => !EMPTY_ALLOWED.has(key) && (typeof en[key] !== "string" || en[key].trim() === ""));
+  check("B", "两本字典都没有漏翻的空值（哨兵键除外）", emptyZh.length === 0 && emptyEn.length === 0, { emptyZh: emptyZh.slice(0, 10), emptyEn: emptyEn.slice(0, 10) });
+
+  // ------------------------------------------------------------------ C
+  const clipLogic = await load("/src/pages/clip/clip-logic.ts");
+  check(
+    "C",
+    "已知三元组映射到三段词条",
+    JSON.stringify(clipLogic.clipSpecSummaryKeys("9x16", "fast", "hard"))
+      === JSON.stringify(["clip.specSummary.aspect.9x16", "clip.spec.fast", "clip.specSummary.subtitle.hard"]),
+    clipLogic.clipSpecSummaryKeys("9x16", "fast", "hard"),
+  );
+  check(
+    "C",
+    "未知值回落默认而不是裸显枚举",
+    JSON.stringify(clipLogic.clipSpecSummaryKeys("bogus", "bogus", "bogus"))
+      === JSON.stringify(["clip.specSummary.aspect.16x9", "clip.spec.precise", "clip.specSummary.subtitle.none"]),
+    clipLogic.clipSpecSummaryKeys("bogus", "bogus", "bogus"),
+  );
+  for (const key of clipLogic.clipSpecSummaryKeys("1x1", "precise", "soft")) {
+    check("C", "规格摘要词条存在于两本字典：" + key, Object.prototype.hasOwnProperty.call(zh, key) && Object.prototype.hasOwnProperty.call(en, key), key);
+  }
+
+  // ------------------------------------------------------------------ D
+  const protocol = await load("/src/components/llm-thinking-protocol.ts");
+  check(
+    "D",
+    "取值集合逐字对齐 config.THINKING_PROTOCOLS",
+    JSON.stringify([...protocol.THINKING_PROTOCOL_VALUES])
+      === JSON.stringify(["auto", "enable_thinking", "chat_template", "reasoning_effort", "reasoning_budget"]),
+    protocol.THINKING_PROTOCOL_VALUES,
+  );
+  for (const value of protocol.THINKING_PROTOCOL_VALUES) {
+    const key = protocol.thinkingProtocolLabelKey(value);
+    const label = zh[key];
+    check("D", "标签存在且不含裸枚举：" + value, typeof label === "string" && label.length > 0 && !label.includes(value), { value, key, label });
+  }
+  check("D", "未知取值回落到 unknown 词条", protocol.thinkingProtocolLabelKey("nope") === "llm.toolkit.thinkingProtocol.unknown");
+  check("D", "未知取值的标签不含原值", !String(zh[protocol.thinkingProtocolLabelKey("nope")]).includes("nope"), zh[protocol.thinkingProtocolLabelKey("nope")]);
+  check("D", "isKnownThinkingProtocol 白名单判定", protocol.isKnownThinkingProtocol("auto") === true && protocol.isKnownThinkingProtocol("nope") === false);
+
+  // ------------------------------------------------------------------ E
+  const jobsLogic = await load("/src/panels/jobs-logic.ts");
+  check("E", "failed 归类", jobsLogic.jobRowIconKind("failed") === "failed");
+  check("E", "running / queued 归类", jobsLogic.jobRowIconKind("running") === "running" && jobsLogic.jobRowIconKind("queued") === "running");
+  check("E", "done 家族归类", ["done", "completed", "success", "succeeded"].every((s) => jobsLogic.jobRowIconKind(s) === "done"));
+  check("E", "其它与空值归类", jobsLogic.jobRowIconKind("canceled") === "other" && jobsLogic.jobRowIconKind(null) === "other" && jobsLogic.jobRowIconKind(undefined) === "other");
+
+  // ------------------------------------------------------------------ F
+  const recent = await load("/src/pages/capture/RecentDownloadsSection.tsx");
+  const html = renderToStaticMarkup(React.createElement(recent.RecentDownloadsSection, {
+    rows: [{ id: "job_abc123", status: "succeeded", target_title: "", result: { items: [] } }],
+    backends: null,
+    loading: false,
+    busyId: "",
+    onRetry: () => {},
+    onRefresh: () => {},
+  }));
+  const visible = html.replace(/\s(?:title|data-testid|aria-label|id|for)="[^"]*"/g, "");
+  check("F", "空 target_title 回落「下载批次」", visible.includes("下载批次"), visible.slice(0, 400));
+  check("F", "可见文案里不出现 job_xxx", !/job_/.test(visible), visible.slice(0, 400));
+  check("F", "jobId 只留在 title 提示里", html.includes('title="job_abc123"'), html.slice(0, 400));
+
+  // ------------------------------------------------------------------ G
+  const clipPage = read("src/pages/ClipPage.tsx");
+  // 各分区卡片是独立子组件，testid 落在子组件里；契约要跨这几个文件一起看。
+  const clipSources = [
+    "src/pages/ClipPage.tsx",
+    "src/pages/clip/VerticalFocusSection.tsx",
+    "src/pages/clip/BgmControls.tsx",
+    "src/pages/clip/CoverCopySection.tsx",
+    "src/pages/clip/ExportQueueSection.tsx",
+  ].map(read).join("\n");
+  for (const testId of [
+    "clip-spec-summary",
+    "clip-help",
+    "clip-guide",
+    "clip-export-single",
+    "clip-batch-export",
+    "clip-publish-section",
+    "clip-fold-vertical",
+    "clip-fold-bgm",
+  ]) {
+    check("G", "ClipPage 保留 " + testId, clipPage.includes(testId));
+  }
+  for (const testId of [
+    "clip-vertical-section",
+    "clip-bgm-section",
+    "clip-cover-section",
+    "clip-copy-section",
+    "clip-exports-section",
+    "clip-nle-section",
+  ]) {
+    check("G", "切片台保留分区 testid " + testId, clipSources.includes(testId));
+  }
+  check("G", "ClipPage 不再有 clip-kit-section", !clipPage.includes("clip-kit-section"));
+  check("G", "ClipPage 不再引用 inspector.tab.kit", !clipPage.includes("inspector.tab.kit"));
+  check("G", "zh-CN 字典不再有 inspector.tab.kit", !Object.prototype.hasOwnProperty.call(zh, "clip.inspector.tab.kit"));
+  check("G", "zh-CN 有 inspector.tab.publish", Object.prototype.hasOwnProperty.call(zh, "clip.inspector.tab.publish"));
+
+  const timeline = read("src/styles/timeline.css");
+  const badgeStart = timeline.indexOf(".wb-player__badge {");
+  const badgeEnd = timeline.indexOf(".wb-player__badge[data-tone");
+  const badge = badgeStart >= 0 && badgeEnd > badgeStart ? timeline.slice(badgeStart, badgeEnd) : "";
+  for (const prop of ["max-width: 100%", "min-width: 0", "overflow: hidden", "text-overflow: ellipsis", "white-space: nowrap"]) {
+    check("G", ".wb-player__badge 含 " + prop, badge.includes(prop), badge);
+  }
+
+  const business = read("src/styles/business-pages.css");
+  check("G", "business-pages 用后代选择器 .settings__stack .styles__cards", business.includes(".settings__stack .styles__cards,"));
+  check("G", "business-pages 已移除直接子代 .settings__stack > .styles__cards", !business.includes(".settings__stack > .styles__cards"));
+  check("G", "business-pages 统一 .settings__body 直接子卡片列到 820px", business.includes(".settings__body > .styles__cards,") && business.includes(".settings__body > .about {"));
+  check("G", "business-pages 定义 .wb-refresh-spin 关键帧", business.includes(".wb-refresh-spin") && business.includes("@keyframes wb-refresh-spin"));
+
+  const videoPlayer = read("src/components/VideoPlayer.tsx");
+  check("G", "代理提示胶囊带 title 兜底", videoPlayer.includes('data-testid="wb-player-proxy-hint"') && videoPlayer.includes('title={t("player.segment.proxyHint.title")}'));
+
+  // ------------------------------------------------------------------ H
+  const walk = (dir, out) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) walk(full, out);
+      else out.push(full);
+    }
+    return out;
+  };
+  const srcFiles = walk(path.join(CWD, "src"), []);
+  const colorOffenders = [];
+  for (const file of srcFiles.filter((f) => f.endsWith(".css") && path.basename(f) !== "tokens.css")) {
+    const css = fs.readFileSync(file, "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+    const hits = css.match(/#[0-9a-fA-F]{3,8}\b|\brgba?\(|\bhsla?\(/g);
+    if (hits) colorOffenders.push({ file: path.relative(CWD, file), hits: hits.slice(0, 5) });
+  }
+  check("H", "tokens.css 之外的 CSS 零硬编码颜色", colorOffenders.length === 0, colorOffenders.slice(0, 5));
+
+  const selectOffenders = [];
+  for (const file of srcFiles.filter((f) => f.endsWith(".tsx"))) {
+    const source = fs.readFileSync(file, "utf8").replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+    if (/<select[\s>]/.test(source)) selectOffenders.push(path.relative(CWD, file));
+  }
+  check("H", "src 下零原生 <select>", selectOffenders.length === 0, selectOffenders.slice(0, 10));
+  // ------------------------------------------------------------------ I
+  // 盲审返修 7 项的常驻判据（AGY 实拍 + 空白上下文看图盲审打回项）
+  for (const key of ["clip.help.step1", "clip.help.step2", "clip.help.step3"]) {
+    check("I", key + " 不自带序号（由 <ol> 编号）", !/^\s*\d+[.、]/.test(zh[key]) && !/^\s*\d+[.、]/.test(en[key]), { zh: zh[key], en: en[key] });
+  }
+  check("I", "Inspector Tab 1 中文名为「剪辑」", zh["clip.inspector.tab.edit"] === "剪辑", zh["clip.inspector.tab.edit"]);
+  check(
+    "I",
+    "三个 Inspector Tab 中文名对齐决策档 Q1",
+    zh["clip.inspector.tab.edit"] === "剪辑"
+      && zh["clip.inspector.tab.export"] === "导出与交付"
+      && zh["clip.inspector.tab.publish"] === "封面与文案",
+    [zh["clip.inspector.tab.edit"], zh["clip.inspector.tab.export"], zh["clip.inspector.tab.publish"]],
+  );
+
+  const treeList = read("src/pages/clip/ChapterTreeList.tsx");
+  check("I", "ChapterTreeList 提供 hideEmptyHint 开关", treeList.includes("hideEmptyHint?: boolean") && treeList.includes("if (hideEmptyHint) return null;"));
+  check("I", "ClipPage 空候选时收掉重复空态灰字", clipPage.includes("hideEmptyHint={!state.loading && candidates.length === 0}"));
+
+  const optionsRule = business.slice(
+    business.indexOf(".wb-clip-options {"),
+    business.indexOf(".wb-clip-options > .wb-field--inline > .wb-select__trigger"),
+  );
+  check("I", "导出规格三行用两列 grid 对齐下拉框", optionsRule.includes("grid-template-columns: 72px minmax(0, 1fr)") && optionsRule.includes("width: 100%"), optionsRule.slice(0, 400));
+
+  const chapterCss = read("src/styles/clip-longform.css");
+  const selectedRule = chapterCss.slice(
+    chapterCss.indexOf('.wb-chapter[data-selected="true"] {'),
+    chapterCss.indexOf('.wb-chapter[data-checked="true"] {'),
+  );
+  check("I", "当前查看项不再用强调描边", !selectedRule.includes("border-color: var(--accent)"), selectedRule);
+  check("I", "当前查看项保留左侧 2px 指示边", selectedRule.includes("box-shadow: inset 2px 0 0 var(--accent)"), selectedRule);
+  const checkedRule = chapterCss.slice(
+    chapterCss.indexOf('.wb-chapter[data-checked="true"] {'),
+    chapterCss.indexOf(".wb-chapter__head {"),
+  );
+  check("I", "勾选态才强化选中框语义", checkedRule.includes("border-color: var(--accent)") && checkedRule.includes("background-color: var(--active-wash)"), checkedRule);
+
+  const toolkit = read("src/components/LlmProviderToolkit.tsx");
+  const localBlock = toolkit.slice(toolkit.indexOf('<div className="styles__cards">'), toolkit.indexOf('className="llm-toolkit__head"'));
+  check("I", "本机模型卡不再用 --stack 竖排", !localBlock.includes("styles__card--stack"), localBlock.slice(0, 300));
+  check("I", "空态提示并进本机模型卡、不另开无标题空卡", localBlock.includes('"llm-probe-none"') && toolkit.includes("const localNone ="));
+
+  const timelinePanel = read("src/panels/TimelinePanel.tsx");
+  check("I", "刻度字改用 --text-2", timelinePanel.includes('const rulerText = readToken(styles, "--text-2")') && timelinePanel.includes("context.fillStyle = rulerText"));
+ check("I", "刻度字号走 --text-xs（≥12px）", timelinePanel.includes('readToken(styles, "--text-xs")') && !timelinePanel.includes('context.font = "10px '), timelinePanel.slice(timelinePanel.indexOf("context.font"), timelinePanel.indexOf("context.font") + 120));
+
+  // ------------------------------------------------------------------ J
+  // 第三轮盲审返修 4 项（1100×720 窄窗实拍打回）
+  const localCard = toolkit.slice(
+    toolkit.indexOf('t("llm.toolkit.local.title")'),
+    toolkit.indexOf('data-testid="llm-probe"'),
+  );
+  const localHintCount = (localCard.match(/styles__card-hint/g) || []).length;
+  check("J", "本机模型卡只保留 1 行说明", localHintCount === 1, { localHintCount, localCard });
+  check(
+    "J",
+    "未检测到时用 none 文案顶替默认说明而不是叠加",
+    localCard.includes('localNone ? t("llm.toolkit.local.none") : t("llm.toolkit.local.hint")'),
+    localCard,
+  );
+  check("J", "llm.toolkit.local.none 双语都存在",
+    Object.prototype.hasOwnProperty.call(zh, "llm.toolkit.local.none")
+    && Object.prototype.hasOwnProperty.call(en, "llm.toolkit.local.none"),
+    { zh: zh["llm.toolkit.local.none"], en: en["llm.toolkit.local.none"] },
+  );
+
+  const addBtnStart = toolkit.lastIndexOf("<button", toolkit.indexOf('data-testid="llm-add-toggle"'));
+  const addBtn = toolkit.slice(addBtnStart, toolkit.indexOf('data-testid="llm-add-toggle"'));
+  check("J", "「+ 添加服务商」用描边次级按钮（非 ghost）", addBtn.includes('className="wb-button wb-button--secondary"') && !addBtn.includes("wb-button--ghost"), addBtn);
+
+  // 同一个断点下有好几条媒体查询（含 .wb-inspector__body 的矮窗那条），
+  // 所以直接取文件里最后一条 `.wb-inspector {` 规则 —— 窄窗覆盖抽屉。
+  const overlayAt = business.lastIndexOf(".wb-inspector {");
+  const narrow = business.slice(overlayAt, overlayAt + 700);
+  check("J", "窄窗 Inspector 覆盖抽屉无投影", narrow.includes("box-shadow: none") && !narrow.includes("box-shadow: var(--shadow-pop)"), narrow);
+  check("J", "窄窗 Inspector 用 1px 实线分界", narrow.includes("border-left: 1px solid var(--line)"), narrow);
+
+  const m5 = read("src/styles/m5.css");
+  const activeBadge = m5.slice(
+    m5.indexOf('.wb-status__badge[data-active="true"] {'),
+    m5.indexOf(".wb-status__badge--cuda"),
+  );
+  check("J", "底栏激活态硬件徽标不实心 --accent",
+    !activeBadge.includes("background-color: var(--accent)")
+    && activeBadge.includes("border-color: var(--accent)")
+    && activeBadge.includes("background-color: var(--panel-2)"),
+    activeBadge,
+  );
+} finally {
+  await server.close();
+}
+
+console.log("ok=" + ok + " red=" + red);
+if (fails.length) {
+  console.log(fails.join("\n"));
+  process.exitCode = 1;
+}

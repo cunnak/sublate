@@ -510,15 +510,20 @@ def _ref_width(style: dict[str, Any]) -> int:
     return ASS_REF_WIDTH[_orientation(style)]
 
 
-def _play_res(style: dict[str, Any], height: int) -> tuple[int, int]:
+def _play_res(style: dict[str, Any], height: int, *, width: int = 0) -> tuple[int, int]:
     """ASS 的 PlayResX/PlayResY。**必须等于目标画布**，不能固定 720。
 
     这是 v1 的一个真 bug：字号已经按目标高度放大过（48 → 72），PlayResY 却还
     写着 720，libass 于是按 1080/720 再放大一次——1080 导出的字幕比 720 的
     相对大小大 50%。v2 让 PlayRes 跟着目标高度走，字号只需缩放一次，
     720 与 1080 上占画面的比例才真正一致。
+
+    ``width`` 给了就**直接用它**：调用方知道真实输出宽度（竖屏 720/1080、切片
+    按目标画幅），而按参考画幅比例推在竖屏上会算出 16:9 的宽度，折行就折得太晚。
     """
     ref_w, ref_h = _ref_width(style), _ref_height(style)
+    if width and height:
+        return max(1, int(width)), int(height)
     if not height:
         return ref_w, ref_h
     return max(1, int(round(float(height) * ref_w / ref_h))), int(height)
@@ -880,6 +885,229 @@ def strip_trailing_punctuation(text: Any) -> str:
     return ""
 
 
+# ------------------------------------------------------------------ 自动折行
+#
+# **为什么要自己折。** libass 只对「按空格分词」的文本自动折行（WrapStyle 0/1），
+# 中文没有空格，整句被当成一个不可断的词，于是长句**横向冲出画面被裁掉**——
+# 实测 1280x720 下一句 44 字中文，渲染结果横跨 x=0..1279（整幅贴边），同一句
+# 英文则正常折成两行。所以折行必须在这里做，不能指望 libass。
+#
+# 宽度口径对齐前端 `StylePreviewCanvas.wrapText`：中文/全角按 1.0em、ASCII 按
+# 字形宽窄分档（下表是拿 Microsoft YaHei 100px 逐字 getlength 量出来的）。
+# 前端量的是真字体，这里只能估，所以两边都取「宁可早折、不许溢出」的取向。
+
+#: 一个字符占多少 em 的粗估表（实测中位宽）。
+#: 量法：ImageFont.truetype("C:/Windows/Fonts/msyh.ttc", 100).getlength(ch) / 100
+_ADVANCE_NARROW = 0.26  # . , : ; ! ? 这类窄标点
+_ADVANCE_THIN = 0.29  # i j l t | ( ) [ ]
+_ADVANCE_LOWER = 0.55  # 常规小写与多数符号
+_ADVANCE_UPPER = 0.70  # 大写字母（A 0.70 / W 1.02，取偏小的：宁可早折）
+_ADVANCE_DIGIT = 0.59
+_ADVANCE_WIDE = 0.98  # M W @ % 这类宽字
+_ADVANCE_SPACE = 0.30
+
+#: 折行时**不许出现在行首**的字符（禁首标点）。中文排版铁律：句读、收尾括号与
+#: 收尾引号贴着前一个字走，掉到下一行行首会像排版事故。
+_NO_LINE_START = "，。、；：！？）》】」』”’,.!?;:)]}％‰℃"
+
+#: 折行时**不许出现在行尾**的字符（禁尾标点）：开引号、开括号要跟着后文走。
+_NO_LINE_END = "（《【「『“‘([{"
+
+
+def _char_advance(char: str) -> float:
+    """一个字符占多少个 ``em``（字号倍数）。
+
+    全角（CJK/假名/全角标点/emoji）一律 1.0；ASCII 按实测字形宽分档。表里取
+    的是**偏窄**的值：估宽偏大只会让折行早一点点，估宽偏小会让字冲出画面——
+    后者不可接受。
+    """
+    if not char:
+        return 0.0
+    code = ord(char)
+    if (
+        0x1100 <= code <= 0x115F
+        or 0x2E80 <= code <= 0xA4CF
+        or 0xAC00 <= code <= 0xD7A3
+        or 0xF900 <= code <= 0xFAFF
+        or 0xFE30 <= code <= 0xFE6F
+        or 0xFF00 <= code <= 0xFF60
+        or 0xFFE0 <= code <= 0xFFE6
+        or code >= 0x1F300
+    ):
+        return 1.0
+    if char == " " or char == "\t":
+        return _ADVANCE_SPACE
+    if char in ".,:;!?":
+        return _ADVANCE_NARROW
+    if char in "ijlt|()[]":
+        return _ADVANCE_THIN
+    if char in "MW@%":
+        return _ADVANCE_WIDE
+    if "A" <= char <= "Z":
+        return _ADVANCE_UPPER
+    if "0" <= char <= "9":
+        return _ADVANCE_DIGIT
+    return _ADVANCE_LOWER
+
+
+def text_width_px(text: str, *, size: float, scale_x: float = 100.0, spacing: float = 0.0) -> float:
+    """估一段文本在 ASS 里占多少像素。
+
+    ``spacing`` 是 ASS 的 ``Spacing`` 列：**字与字之间**的额外像素，N 个字符只有
+    N-1 个间隙（libass 不在首字前、末字后加）。这个「差一位」在长句上会被放大
+    成几十像素的溢出，所以按 N-1 算。
+    """
+    if not text:
+        return 0.0
+    em = sum(_char_advance(ch) for ch in text)
+    width = em * float(size) * (float(scale_x or 100) / 100.0)
+    if spacing and len(text) > 1:
+        width += float(spacing) * (len(text) - 1)
+    return width
+
+
+def _is_word_char(char: str) -> bool:
+    """西文「词内字符」：ASCII 字母数字与两个撇号变体（don't / don’t 不许断）。"""
+    if char == "'" or char == "\u2019":
+        return True
+    return char.isascii() and char.isalnum()
+
+
+def tokenize_for_wrap(text: str) -> list[str]:
+    """切 token：西文按词、空白单独成 token、其余（CJK/标点）逐字。
+
+    与前端 `StylePreviewCanvas.tokenize` 同一策略——中文没有空格只能按字切；
+    把整句当一个 token 会让「超宽」这个判断直接失效。
+    """
+    out: list[str] = []
+    index = 0
+    length = len(text)
+    while index < length:
+        char = text[index]
+        if char.isspace():
+            end = index + 1
+            while end < length and text[end].isspace():
+                end += 1
+        elif _is_word_char(char):
+            end = index + 1
+            while end < length and _is_word_char(text[end]):
+                end += 1
+        else:
+            end = index + 1
+        out.append(text[index:end])
+        index = end
+    return out
+
+
+def _hard_cut(text: str, limit: float, **metric: Any) -> int:
+    """硬折切点（字符下标）：单个 token 自己就超宽时用。至少切 1 个字符。"""
+    width = 0.0
+    for index, char in enumerate(text):
+        width += (
+            _char_advance(char)
+            * float(metric.get("size") or 0)
+            * (float(metric.get("scale_x") or 100) / 100.0)
+        )
+        if width > limit:
+            return max(1, index)
+    return max(1, len(text) - 1)
+
+
+def _wrap_paragraph(paragraph: str, limit: float, **metric: Any) -> list[str]:
+    """把**一个自然段**折成若干行，每行估宽不超过 ``limit``。
+
+    贪心 + 两条中文排版修正：
+
+    1. 切点正好落在一个禁首标点上时，把该标点抢回本行（标点跟着上一个字走）。
+       宁可这一行超一点点，也不让下一行以 ``，`` 开头。
+    2. 行尾若是禁尾标点（开引号/开括号），把它推到下一行开头。
+
+    单个 token 自己就超宽（超长英文单词、没有空格的长串）时硬折——
+    **完整显示不截断**：截断比难看更糟，用户会以为字幕丢了内容。
+    """
+    tokens = tokenize_for_wrap(paragraph)
+    if not tokens:
+        return []
+    lines: list[str] = []
+    current = ""
+    for token in tokens:
+        candidate = current + token
+        if not current.strip() or text_width_px(candidate, **metric) <= limit:
+            current = candidate
+        elif token[0] in _NO_LINE_START:
+            # 禁首标点：抢回本行，不让下一行以它开头
+            current = candidate
+        else:
+            body = current.rstrip()
+            tail = current[len(body) :]
+            carry = ""
+            while body and body[-1] in _NO_LINE_END:
+                carry = body[-1] + carry
+                body = body[:-1]
+            if body.strip():
+                lines.append(body)
+                current = carry + tail + token
+            else:
+                # 整行都是开引号：不搬，否则会折出一个空行
+                lines.append(current)
+                current = token
+        while text_width_px(current, **metric) > limit and len(current) > 1:
+            cut = _hard_cut(current, limit, **metric)
+            # 硬折也不许把禁首标点劈到下一行行首。切点后紧跟标点时把切点往后
+            # 挪一位，让标点跟着本行——本行因此会略微超出 limit，这是**刻意**的：
+            # 可用宽度极小时（例如竖屏 + 超大字号只剩一个字宽），「不溢出」和
+            # 「标点不孤立」不可能同时满足，排版规范优先于一个像素级的溢出。
+            while cut < len(current) and current[cut] in _NO_LINE_START:
+                cut += 1
+            lines.append(current[:cut])
+            current = current[cut:]
+    if current.strip():
+        lines.append(current)
+    return [line.strip() for line in lines if line.strip()]
+
+
+def split_written_lines(text: str) -> list[str]:
+    r"""按**用户手写的换行**切自然段。``\N`` 与真换行都算（ASS 两种写法都合法）。"""
+    normalized = str(text or "")
+    normalized = normalized.replace("\\N", "\n").replace("\\n", "\n")
+    return normalized.split("\n")
+
+
+def wrap_text(text: str, limit: float, **metric: Any) -> list[str]:
+    """整段文本 → 折好的行。手写换行保留，每个自然段各自折。"""
+    if limit <= 0:
+        return split_written_lines(text)
+    out: list[str] = []
+    for paragraph in split_written_lines(text):
+        if not paragraph.strip():
+            continue
+        out.extend(_wrap_paragraph(paragraph, limit, **metric))
+    return out
+
+
+def wrap_limit_px(rec: dict[str, Any], play_x: int) -> float:
+    """一条样式记录在 ``PlayResX`` 下真正能用的行宽（像素）。
+
+    扣掉左右边距，再扣掉描边外扩（libass 的描边是往外画的，贴满会让字压到画面
+    边缘），最后留 2% 给估宽误差。字号 / ``scale_x`` / ``spacing`` 一律从记录里
+    现取——它们是用户可调的，写死任何一个都会让「调了字号却不折行」。
+    """
+    margin_l = max(0, int(rec.get("margin_l") or 0))
+    margin_r = max(0, int(rec.get("margin_r") or 0))
+    usable = float(play_x) - float(margin_l) - float(margin_r)
+    usable -= float(max(0, int(rec.get("outline") or 0))) * 2.0
+    return max(0.0, usable * 0.98)
+
+
+def _wrap_metric(rec: dict[str, Any]) -> dict[str, Any]:
+    """折行度量参数：只取真正影响宽度的三项。"""
+    return {
+        "size": float(rec.get("size") or 0),
+        "scale_x": float(rec.get("scale_x") or 100),
+        "spacing": float(rec.get("spacing") or 0),
+    }
+
+
 def format_ass(
     segments: Iterable[dict[str, Any]],
     *,
@@ -890,6 +1118,7 @@ def format_ass(
     style: dict[str, Any] | None = None,
     height: int = ASS_BASE_HEIGHT,
     strip_punctuation: bool = False,
+    width: int = 0,
 ) -> str:
     """把段写成 ASS。``lines`` 是两行时用 ``\\N`` 连接（双语字幕）。
 
@@ -898,6 +1127,14 @@ def format_ass(
 
     ``style`` 是 ``wb_style.config`` 原样传进来；显式给了 ``size/outline/margin_v``
     就以显式值为准（调用方明确要的数字不该被配置盖掉）。
+
+    **自动折行是全局默认行为，没有开关**（决策档 Q2）：超宽的文本按每行可用宽度
+    自动插 ``\\N``，中文优先标点后折、防行首孤立标点，英文按词折，用户手写的换行
+    原样保留，任何情况下都完整显示不截断。
+
+    ``width`` 是**目标画布宽度**。默认 0 保持旧调用兼容（此时按样式的参考画幅
+    推 ``PlayResX``）；竖屏 / 切片 / 硬字幕烧录这些「输出宽度不等于参考宽度」的
+    调用点必须显式传，否则折行会按 16:9 的宽度算，竖屏上折得太晚、照样溢出。
     """
     records = ass_style_records(style, height=height)
     if font:
@@ -915,8 +1152,9 @@ def format_ass(
 
     names = _record_names(records)
     styles = "\n".join(_style_line(name, rec) for name, rec in zip(names, records))
-    play_x, play_y = _play_res(style or {}, height)
+    play_x, play_y = _play_res(style or {}, height, width=width)
     header = ASS_HEADER.format(play_x=play_x, play_y=play_y, styles=styles)
+    limits = [wrap_limit_px(rec, play_x) for rec in records]
     out = [header]
     for seg in normalize(segments):
         raw = seg.get("lines")
@@ -931,6 +1169,9 @@ def format_ass(
         # 导出后数行数会多出来，用户以为丢了一句又找不到。
         if not parts:
             continue
+        parts = _wrap_parts(parts, records, limits)
+        if not parts:
+            continue
         body = _dialogue_body(parts, names, records)
         if not body.strip():
             continue
@@ -941,6 +1182,30 @@ def format_ass(
             f"{style_name},,0,0,0,,{body}"
         )
     return "\n".join(out) + "\n"
+
+
+def _wrap_parts(
+    parts: list[str],
+    records: list[dict[str, Any]],
+    limits: list[float],
+) -> list[list[str]]:
+    """每一条文本按**它自己那条样式记录**的可用宽度折行。
+
+    返回「按样式分组」的行：``groups[i]`` 是第 i 段折出来的若干行。分组而不是
+    摊平，是因为 ``_dialogue_body`` 需要在**主副交界处**插一次 ``\\rSecondary``——
+    摊平后主字幕的第 2 行会被误当成副字幕，样式串到上一行去。
+
+    单条记录时主副之分不存在，分组会被 ``_dialogue_body`` 直接摊平，输出与折行前
+    逐字一致（只有真超宽时才多出 ``\\N``）。
+    """
+    groups: list[list[str]] = []
+    for index, part in enumerate(parts):
+        rec = records[index] if index < len(records) else records[-1]
+        limit = limits[index] if index < len(limits) else limits[-1]
+        lines = wrap_text(part, limit, **_wrap_metric(rec))
+        if lines:
+            groups.append(lines)
+    return groups
 
 
 def _record_names(records: list[dict[str, Any]]) -> list[str]:
@@ -955,20 +1220,31 @@ def _record_names(records: list[dict[str, Any]]) -> list[str]:
     return [PRIMARY_STYLE, SECONDARY_STYLE]
 
 
-def _dialogue_body(parts: list[str], names: list[str], records: list[dict[str, Any]]) -> str:
-    r"""把 1–2 行文本拼成 ASS 的正文（含必要的行内覆盖标签）。
+def _dialogue_body(parts: list[list[str]], names: list[str], records: list[dict[str, Any]]) -> str:
+    r"""把折好的各行拼成 ASS 的正文（含必要的行内覆盖标签）。
 
-    双行时第二行用 \\N 换行并**切换样式名**（ASS 的行内样式语法是
-    \\rStyleName）：两行样式不同，光靠 \\N 会让第二行继承第一行的字体
-    字号。单条记录时退回纯 \\N（v1 的行为，逐字不变）。
+    ``parts`` 是**按样式分组**的行：``parts[0]`` 是主字幕（可能已折成多行），
+    ``parts[1]`` 是副字幕（可能已折成多行）。
+
+    双行时在主副交界处插 \\N 并**切换样式名**（ASS 的行内样式语法是
+    \\rStyleName）：两段样式不同，光靠 \\N 会让第二段继承第一段的字体
+    字号。样式切换**只插一次**——插在主字幕第 1 行后面会把主字幕第 2 行染成
+    副字幕的字号，这是折行引入的新风险，所以这里按分组拼而不是摊平拼。
+
+    单条记录时退回纯 \\N（v1 的行为，逐字不变）。
     """
-    if len(parts) == 1 or len(records) < 2:
-        return "\\N".join(_ass_escape(line) for line in parts)
+    groups = [list(group) for group in parts if group]
+    if not groups:
+        return ""
+    if len(records) < 2 or len(groups) == 1:
+        flat = [line for group in groups for line in group]
+        return "\\N".join(_ass_escape(line) for line in flat)
 
-    first, second = parts[0], "\\N".join(_ass_escape(line) for line in parts[1:])
+    first = "\\N".join(_ass_escape(line) for line in groups[0])
+    rest = "\\N".join(_ass_escape(line) for group in groups[1:] for line in group)
     lead = _tag_block(records[0])
     second_name = names[1]
-    return f"{lead}{_ass_escape(first)}\\N{{\\r{second_name}}}{second}"
+    return f"{lead}{first}\\N{{\\r{second_name}}}{rest}"
 
 
 def _tag_block(rec: dict[str, Any]) -> str:

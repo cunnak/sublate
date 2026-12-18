@@ -627,6 +627,37 @@ export function joinTagList(tags: string[]): string {
   return tags.join(" ");
 }
 
+/* ---------------------------------------------------------- 顶栏规格摘要 */
+
+/**
+ * 顶栏「导出当前」旁边那句只读规格摘要（例：`16:9 · 精确 · 无字幕`）由哪三段组成。
+ *
+ * 只吐词条 key，渲染层自己 t() —— 摘要必须跟着当前画幅 / 模式 / 字幕模式实时联动，
+ * 所以不能缓存成字符串。未知取值回落到默认值，不把后端枚举裸显给用户。
+ */
+const SPEC_ASPECT_KEYS: Record<string, I18nKey> = {
+  "16x9": "clip.specSummary.aspect.16x9",
+  "9x16": "clip.specSummary.aspect.9x16",
+  "1x1": "clip.specSummary.aspect.1x1",
+};
+const SPEC_MODE_KEYS: Record<string, I18nKey> = {
+  precise: "clip.spec.precise",
+  fast: "clip.spec.fast",
+};
+const SPEC_SUBTITLE_KEYS: Record<string, I18nKey> = {
+  none: "clip.specSummary.subtitle.none",
+  soft: "clip.specSummary.subtitle.soft",
+  hard: "clip.specSummary.subtitle.hard",
+};
+
+export function clipSpecSummaryKeys(aspect: string, mode: string, subtitleMode: string): I18nKey[] {
+  return [
+    SPEC_ASPECT_KEYS[aspect] ?? "clip.specSummary.aspect.16x9",
+    SPEC_MODE_KEYS[mode] ?? "clip.spec.precise",
+    SPEC_SUBTITLE_KEYS[subtitleMode] ?? "clip.specSummary.subtitle.none",
+  ];
+}
+
 /** 发布文案：标题 / 简介 / #标签，中间空行分隔，直接贴进平台。 */
 export function buildPublishCopy(title: string, description: string, tags: string[]): string {
   const parts: string[] = [];

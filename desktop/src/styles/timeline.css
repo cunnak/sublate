@@ -22,6 +22,7 @@
   flex-wrap: nowrap;
   gap: var(--gap-2);
   min-height: 26px;
+  min-width: 0;
 }
 
 .wb-player__badges {
@@ -65,14 +66,20 @@
 }
 
 .wb-player__badge {
-  display: inline-flex;
-  align-items: center;
+  /* block 而不是 inline-flex：省略号只对块容器生效，窄宽下徽标超长时才能真的收成 …。
+     四个徽标都挂在 .wb-player__badges（flex + align-items:center）里，块化后垂直居中不变。 */
+  display: block;
   padding: 2px 7px;
   border: 1px solid var(--line);
   border-radius: var(--radius-sm);
   background-color: var(--panel-2);
   color: var(--muted);
   font-size: var(--text-xs);
+  /* 窄宽兜底：徽标自己收窄并省略，绝不撑高播放器头部、不丢右边框、不撞右侧按钮。 */
+  max-width: 100%;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
@@ -381,4 +388,3 @@
   border-right-color: var(--accent);
   border-left-color: var(--accent);
 }
-

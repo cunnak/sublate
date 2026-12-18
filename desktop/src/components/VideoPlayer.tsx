@@ -532,7 +532,13 @@ export function VideoPlayer({
             </span>
           ) : null}
           {longFormProxyHint ? (
-            <span className="wb-player__badge" data-tone="warn" data-testid="wb-player-proxy-hint">
+            /* 胶囊只留短句，完整说明放 title：1100px 窄宽下才不会被硬截断成半句话。 */
+            <span
+              className="wb-player__badge"
+              data-tone="warn"
+              data-testid="wb-player-proxy-hint"
+              title={t("player.segment.proxyHint.title")}
+            >
               {t("player.segment.proxyHint")}
             </span>
           ) : null}

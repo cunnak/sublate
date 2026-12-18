@@ -283,7 +283,7 @@ export const enUSPages = {
   "clip.create.done": "Clip created: {id}",
   "clip.update": "Save Timing",
   "clip.update.done": "Clip updated",
-  "clip.export": "Export Clip",
+  "clip.export": "Export Current",
   "clip.export.started": "Export job submitted: {id}",
   "clip.refresh": "Refresh",
   "clip.list.title": "Candidate Clips",
@@ -388,6 +388,16 @@ export const enUSPages = {
   "clip.spec.size": "Size",
   "clip.spec.precise": "Precise",
   "clip.spec.fast": "Fast",
+  /* Read-only spec summary next to the top-bar "Export Current" button. */
+  "clip.specSummary.label": "Active export spec",
+  "clip.specSummary.aspect.16x9": "16:9",
+  "clip.specSummary.aspect.9x16": "9:16",
+  "clip.specSummary.aspect.1x1": "1:1",
+  "clip.specSummary.subtitle.none": "No subtitles",
+  "clip.specSummary.subtitle.soft": "Soft subtitles",
+  "clip.specSummary.subtitle.hard": "Hard subtitles",
+  /* Fold inside the export parameters: vertical framing is unused unless the aspect is 9:16. */
+  "clip.vertical.foldHint": "Current aspect is not 9:16, so vertical framing is not used for this export.",
 
   /* ---------------------------------------- Batch 6 / #16 advanced clip finishing */
   "clip.vertical.title": "Vertical framing",
@@ -875,8 +885,11 @@ export const enUSPages = {
   "llm.toolkit.created": "Provider added",
   "llm.toolkit.tested": "Connection OK, {latency} ms",
   "llm.toolkit.local.title": "Local Models",
-  "llm.toolkit.local.hint":
-    "With Ollama or LM Studio installed no key is needed; once detected it can be used directly.",
+ "llm.toolkit.local.hint":
+   "With Ollama or LM Studio installed no key is needed; once detected it can be used directly.",
+  /* Replaces the default hint when nothing is detected (DESIGN.md §2.1: one hint line only). */
+  "llm.toolkit.local.none":
+    "No running Ollama or LM Studio detected. Start one, then re-probe on the right.",
   "llm.toolkit.preset.deepseek": "DeepSeek",
   "llm.toolkit.preset.openai": "OpenAI",
   "llm.toolkit.preset.gemini": "Gemini",
@@ -1141,6 +1154,8 @@ export const enUSPages = {
   "capture.recent.status.failed": "Has failures",
   "capture.recent.status.canceled": "Canceled",
   "capture.recent.status.unknown": "Unknown",
+  /* Fallback when the backend gives no target_title: never show a raw job_xxx id. */
+  "capture.recent.batchFallback": "Download Batch",
 
   /* ================ Sublate Parity batch 1 · #17 Jobs panel */
   "jobs.status.waitingMerge": "Awaiting merge confirmation",
@@ -1529,6 +1544,13 @@ export const enUSPages = {
   "llm.toolkit.testDetail": "{latency} ms, {reasoning} reasoning tokens, {model}",
   "llm.toolkit.thinkingProtocol.hint": "Auto matches the vendor automatically.",
   "llm.toolkit.thinkingProtocol.title": "Thinking protocol",
+  /* Values mirror config.THINKING_PROTOCOLS; only these labels reach the UI. */
+  "llm.toolkit.thinkingProtocol.auto": "Auto-detect",
+  "llm.toolkit.thinkingProtocol.enableThinking": "Thinking switch mode",
+  "llm.toolkit.thinkingProtocol.chatTemplate": "Chat template injection",
+  "llm.toolkit.thinkingProtocol.reasoningEffort": "Reasoning effort parameter",
+  "llm.toolkit.thinkingProtocol.reasoningBudget": "Reasoning budget parameter",
+  "llm.toolkit.thinkingProtocol.unknown": "Other protocol",
   "llm.toolkit.translateBatch.hint": "1-50.",
   "llm.toolkit.translateBatch.title": "Translation batch size",
   "settings.asr.device.auto": "Auto (GPU preferred)",
@@ -1915,7 +1937,8 @@ export const enUSPages = {
   "player.segment.compacted": "Compacted",
   "player.segment.original": "Original",
   "player.segment.progress": "{elapsed} / {total} · segment {index}/{count}",
-  "player.segment.proxyHint": "Building a preview proxy greatly reduces multi-segment seek stutter",
+  "player.segment.proxyHint": "Proxy recommended",
+  "player.segment.proxyHint.title": "Building a preview proxy greatly reduces multi-segment seek stutter",
   "player.segment.proxyAction": "Build preview proxy",
   "settings.tab.clip": "Clip & Compact",
   "settings.clip.mode.title": "Default mode",
@@ -1990,9 +2013,17 @@ export const enUSPages = {
   "clip.inspector.title": "Inspector",
   "clip.inspector.show": "Show inspector",
   "clip.inspector.hide": "Hide inspector",
-  "clip.inspector.tab.edit": "Edit",
-  "clip.inspector.tab.export": "Export / NLE",
-  "clip.inspector.tab.kit": "Finishing kit",
+  "clip.inspector.tab.edit": "Cut",
+  "clip.inspector.tab.export": "Export & Delivery",
+  "clip.inspector.tab.publish": "Cover & Copy",
+  /* Shared by the top-bar "?" popover and the empty-candidates guide card. */
+  "clip.help.label": "Clip workflow help",
+  "clip.help.title": "Three steps to a clip",
+  /* The leading "1. " is dropped: the <ol> numbers these, so it rendered as "1. 1. …". */
+  "clip.help.step1": "Run AI analysis to generate chapters",
+  "clip.help.step2": "Pick a chapter, then trim or remove filler",
+  "clip.help.step3": "Check the export spec, then export",
+  "clip.guide.title": "No clip candidates yet",
   /* ------------------------------------------- Phase 4B · multi-engine ASR frontend */
   "asr.engine.auto": "Auto",
   "asr.engine.whisper": "Whisper",

@@ -24,6 +24,7 @@ import { SummaryJobBar } from "./summary/jobbar";
 import { ExportReveal } from "./summary/reveal";
 import { RoleBadge } from "./summary/role-badge";
 import { collectionSections, SummaryStructuredView, videoSections } from "./summary/structured";
+import { useRefreshSpin } from "../components/ui/useRefreshSpin";
 import {
   applyIfLatest,
   beginLightRequest,
@@ -221,6 +222,8 @@ function ProjectSummary({ activeJob, onJobStarted, onJobDone }: { activeJob: Job
   const { projectView, setProjectView } = useSummaryMode();
   const projectId = project?.id ?? "";
   const [role, setRole] = useState<string>("");
+  /** 全站共享的刷新旋转：点一下至少转满一圈，summaryState.reload 没回来就继续转。 */
+  const refreshSpin = useRefreshSpin();
   const [model, setModel] = useState<string>("");
   const [selectedSummaryId, setSelectedSummaryId] = useState<string>("");
   const [danmakuOverride, setDanmakuOverride] = useState<boolean | null>(null);
@@ -568,7 +571,16 @@ function ProjectSummary({ activeJob, onJobStarted, onJobDone }: { activeJob: Job
           <Toolbar
             label={t("summary.toolbar.label")}
             primary={{ id: "generate", label: t("summary.generate"), icon: Sparkles, onSelect: start, disabled: jobRunning, testId: "summary-generate" }}
-            secondary={[{ id: "refresh", label: t("summary.refresh"), icon: RefreshCw, onSelect: summaryState.reload, testId: "summary-refresh" }]}
+            secondary={[
+              {
+                id: "refresh",
+                label: t("summary.refresh"),
+                icon: RefreshCw,
+                iconClassName: refreshSpin.spinClassName,
+                onSelect: () => refreshSpin.trigger(summaryState.reload),
+                testId: "summary-refresh",
+              },
+            ]}
           />
         </PageToolbar>
       ) : null}

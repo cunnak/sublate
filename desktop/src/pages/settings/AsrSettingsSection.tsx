@@ -32,6 +32,7 @@ import { localizeAsrLanguage, localizeJobStage, type JsonPrimitive } from "../..
 import { callRawRpc } from "../../system/rpc";
 import { resolvePickedPaths } from "../../system/pick-result";
 import { Select } from "../../components/ui/Select";
+import { useRefreshSpin } from "../../components/ui/useRefreshSpin";
 import {
   ASR_DEVICE_IDS,
   ASR_ENGINE_IDS,
@@ -109,6 +110,8 @@ export function AsrSettingsSection(): ReactNode {
   const modelsState = useAsyncData(async () => asRecord(await callRawRpc("transcribe.models")), []);
 
   const [busy, setBusy] = useState<string>("");
+  /** 全站共享的刷新旋转：硬件重新检测要打后端，转满一圈才算给过反馈。 */
+  const refreshSpin = useRefreshSpin();
   const [message, setMessage] = useState<string>("");
   const [error, setError] = useState<string>("");
   const [hotwordsText, setHotwordsText] = useState<string>("");
@@ -530,10 +533,10 @@ export function AsrSettingsSection(): ReactNode {
                 /* 「重新检测」是工具不是动作：无边幽灵按钮，与同卡的「重装运行时」同层，
                    把这一排读成「2 描边动作（安装 / 导入）+ 2 幽灵工具（重装 / 重新检测）」。 */
                 className="wb-button wb-button--ghost"
-                onClick={() => hardwareState.reload()}
-                data-testid="settings-asr-hardware-refresh"
-              >
-                <RefreshCw size={14} /> {t("settings.asr.runtime.refresh")}
+                onClick={() => refreshSpin.trigger(hardwareState.reload)}
+               data-testid="settings-asr-hardware-refresh"
+             >
+                <RefreshCw size={14} className={refreshSpin.spinClassName} /> {t("settings.asr.runtime.refresh")}
               </button>
             </span>
           )}

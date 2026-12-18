@@ -327,8 +327,10 @@ button.wb-timeline__snap[data-state="on"] {
 
 .wb-status__badge[data-active="true"] {
   border-color: var(--accent);
-  background-color: var(--accent);
-  color: var(--on-accent);
+  /* 状态徽标只作只读信息：激活态用描边 + 语义色，绝不实心 --accent 填满。
+     DESIGN.md §3 —— 任一屏最多一枚 --accent 实心主按钮，底栏徽标不能跟「AI 分析」撞色。 */
+  background-color: var(--panel-2);
+  color: var(--accent);
 }
 
 .wb-status__badge--cuda[data-state="ready"] {

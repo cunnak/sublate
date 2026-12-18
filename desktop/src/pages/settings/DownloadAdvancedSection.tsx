@@ -21,6 +21,7 @@ import { callRawRpc } from "../../system/rpc";
 import { resolvePickedPaths } from "../../system/pick-result";
 import { Select } from "../../components/ui/Select";
 import { DraftNumberInput, DraftTextInput } from "./DraftInput";
+import { useRefreshSpin } from "../../components/ui/useRefreshSpin";
 import { truncatePathMiddle } from "../../../shared/path-utils";
 import {
   asRecord,
@@ -62,6 +63,8 @@ export function DownloadAdvancedSection(): ReactNode {
   const backendsState = useAsyncData(async () => asRecord(await callRawRpc("download.backends")), []);
 
   const [message, setMessage] = useState<string>("");
+  /** 全站共享的刷新旋转：后端探测要打后端，转满一圈才算给过反馈。 */
+  const refreshSpin = useRefreshSpin();
   const [error, setError] = useState<string>("");
   const [showPaths, setShowPaths] = useState<boolean>(false);
   const [templateDraft, setTemplateDraft] = useState<string>("");
@@ -163,10 +166,10 @@ export function DownloadAdvancedSection(): ReactNode {
             <button
               type="button"
               className="wb-button wb-button--secondary"
-              onClick={() => backendsState.reload()}
-              data-testid="settings-download-backends-refresh"
-            >
-              <RefreshCw size={14} /> {t("settings.download.backends.refresh")}
+              onClick={() => refreshSpin.trigger(backendsState.reload)}
+             data-testid="settings-download-backends-refresh"
+           >
+              <RefreshCw size={14} className={refreshSpin.spinClassName} /> {t("settings.download.backends.refresh")}
             </button>
           </div>
         </div>

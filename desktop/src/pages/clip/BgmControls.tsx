@@ -25,6 +25,8 @@ export interface ClipBgmControlsProps {
   fadeMs: number;
   onFadeChange: (value: number) => void;
   onError: (message: string) => void;
+  /** 折进 ClipFold 时为 true：标题与说明由折叠块承担，这里只留内容。 */
+  bare?: boolean;
 }
 
 export function ClipBgmControls({
@@ -37,6 +39,7 @@ export function ClipBgmControls({
   fadeMs,
   onFadeChange,
   onError,
+  bare = false,
 }: ClipBgmControlsProps): ReactNode {
   const [busy, setBusy] = useState<boolean>(false);
 
@@ -55,7 +58,7 @@ export function ClipBgmControls({
   }, [onBgmChange, onError]);
 
   return (
-    <PageSection title={t("clip.bgm.title")} info={t("clip.bgm.hint")} testId="clip-bgm-section">
+    <PageSection title={t("clip.bgm.title")} info={t("clip.bgm.hint")} testId="clip-bgm-section" bare={bare}>
       <div className="wb-clip-stack">
         <div className="wb-clip-row">
           <span className="wb-clip-file" data-testid="clip-bgm-name">

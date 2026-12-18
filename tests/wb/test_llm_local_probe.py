@@ -20,8 +20,10 @@ Ollama / LM Studio，**探测本身不许抛异常**——没开服务只是「�
 from __future__ import annotations
 
 import json
+import socket
 import threading
 import time
+import urllib.error
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
@@ -396,3 +398,81 @@ def test_the_parameter_wins_over_the_env_var(monkeypatch):
     ollama = _by_name(out["probed"])["Ollama"]
     assert ollama["available"] is True
     assert ollama["error"] == ""
+
+
+# ---------------------------------------------------------------------------
+# 失败归因（_probe_reason）：每一句都要回答「下一步干什么」
+# ---------------------------------------------------------------------------
+#
+# 改造前这里只有三个分支，`URLError` 一律走 f"连不上：{reason}"。于是最常见的那
+# 两个场景——「服务没启动」和「端口被防火墙丢包」——显示的都是
+# 「连不上：timed out」，用户拿不到任何可执行信息。下面把五个成因各钉一条。
+
+
+@pytest.mark.parametrize(
+    ("exc", "must_contain"),
+    [
+        # 1) 超时：端口有东西在听但不回数据。
+        (urllib.error.URLError(TimeoutError("timed out")), "超时"),
+        (urllib.error.URLError(socket.timeout("timed out")), "超时"),
+        # urllib 有时直接把字符串塞进 reason，不带异常对象。
+        (urllib.error.URLError("timed out"), "超时"),
+        (TimeoutError("timed out"), "超时"),
+        # 2) 连接被拒：端口没人听——本机最常见，处置方式要直接写出来。
+        (urllib.error.URLError(ConnectionRefusedError(10061, "refused")), "拒绝"),
+        (urllib.error.URLError(OSError(10061, "No connection could be made")), "拒绝"),
+        (ConnectionRefusedError(10061, "refused"), "拒绝"),
+        # 3) 域名解析。
+        (urllib.error.URLError(socket.gaierror(11001, "getaddrinfo failed")), "解析"),
+        # 4) 服务活着但接口不对。
+        (ConnectionResetError(10054, "reset"), "重置"),
+    ],
+)
+def test_probe_reason_attributes_the_cause(exc, must_contain):
+    """每个成因都要有**专属**说法，不许一律回「连不上：xxx」。"""
+    reason = llm._probe_reason(exc)
+    assert must_contain in reason, f"{type(exc).__name__} 归因错了：{reason!r}"
+    # 归因句必须比原始异常字符串更有信息量，否则等于没做。
+    assert reason.strip() and "timed out" not in reason.replace("超时", ""), reason
+
+
+def test_probe_reason_http_error_is_not_connection_failure():
+    """HTTP 错误状态 ≠ 连不上：服务在跑，是接口/版本/鉴权的问题。
+
+    ``HTTPError`` 是 ``URLError`` 的子类，若分支顺序写反，404 会被说成
+    「连不上」，用户去查网络方向就全错了。
+    """
+    err = urllib.error.HTTPError("http://127.0.0.1:11434/api/tags", 404, "Not Found", {}, None)
+    reason = llm._probe_reason(err)
+    assert "404" in reason
+    assert "连不上" not in reason
+    assert "服务" in reason
+
+
+def test_probe_reason_keeps_unknown_text_visible():
+    """认不出的原因原样带出去：不许把未知伪装成已知。"""
+    reason = llm._probe_reason(urllib.error.URLError("unknown url type: xyz"))
+    assert "unknown url type" in reason
+
+
+def test_probe_reason_walks_into_the_wrapped_cause():
+    """``URLError`` 是壳：归因要基于剥出来的内层异常。"""
+    wrapped = urllib.error.URLError(ConnectionRefusedError(10061, "refused"))
+    assert llm._unwrap_probe_error(wrapped) is wrapped.reason
+    # HTTPError 不剥：它是「服务有响应」，和「连不上」是两回事。
+    http = urllib.error.HTTPError("http://x", 500, "boom", {}, None)
+    assert llm._unwrap_probe_error(http) is http
+
+
+def test_probe_one_surfaces_the_attribution(monkeypatch):
+    """归因要真的走到 ``error`` 字段上——前端读的就是它。"""
+
+    def boom(url, headers, timeout):
+        raise urllib.error.URLError(ConnectionRefusedError(10061, "refused"))
+
+    out = llm._probe_one(
+        llm.LOCAL_PROBE_TARGETS[0], llm.LOCAL_PROBE_TARGETS[0]["api_url"], getter=boom
+    )
+    assert out["available"] is False
+    assert "拒绝" in out["error"]
+    assert "timed out" not in out["error"]

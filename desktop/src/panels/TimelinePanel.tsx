@@ -1241,8 +1241,12 @@ export function TimelinePanel({
 
     const styles = getComputedStyle(document.documentElement);
     const line = readToken(styles, "--line");
-    const muted = readToken(styles, "--muted");
-    const accent = readToken(styles, "--accent");
+   const muted = readToken(styles, "--muted");
+    /* 刻度字走 --text-2：--muted 在浅色 exhibition 下实测只有 3.58:1（暗色 4.30:1），
+       不达 WCAG AA 4.5:1；--text-2 三套皮肤下都稳过。字号也从 10px 抬到 --text-xs（12px）。 */
+    const rulerText = readToken(styles, "--text-2");
+    const rulerFontPx = readToken(styles, "--text-xs") || "12px";
+   const accent = readToken(styles, "--accent");
     const wash = readToken(styles, "--active-wash");
     const panel2 = readToken(styles, "--panel-2");
 
@@ -1255,9 +1259,9 @@ export function TimelinePanel({
       ?? TICK_STEPS[TICK_STEPS.length - 1];
     const firstTick = Math.floor(viewport.start / step) * step;
     context.strokeStyle = line;
-    context.fillStyle = muted;
+    context.fillStyle = rulerText;
     context.lineWidth = 1;
-    context.font = "10px " + readToken(styles, "--font-mono").replace(/"/g, "");
+    context.font = rulerFontPx + " " + readToken(styles, "--font-mono").replace(/"/g, "");
     context.textBaseline = "top";
     for (let time = firstTick; time <= viewport.start + width * viewport.secondsPerPixel + step; time += step) {
       const x = Math.round(timeToX(viewport, time)) + 0.5;

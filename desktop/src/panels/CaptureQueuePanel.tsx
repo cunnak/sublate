@@ -18,6 +18,7 @@ import { resolveUnknownError } from "../i18n/error-message";
 import { callRawRpc } from "../system/rpc";
 import { asRecord, asRows, pickNumber, pickString, type Obj } from "../pages/business-shared";
 import { failedItemsOf } from "../pages/capture-logic";
+import { useRefreshSpin } from "../components/ui/useRefreshSpin";
 import "../styles/dock-panels.css";
 
 const DOWNLOAD_BATCH_TYPE = "download.batch";
@@ -52,6 +53,8 @@ export interface CaptureQueuePanelProps {
 
 export function CaptureQueuePanel({ panelId }: CaptureQueuePanelProps): ReactNode {
   const [batches, setBatches] = useState<Obj[]>([]);
+  /** 全站共享的刷新旋转：点一下至少转满一圈，load 没回来就继续转。 */
+  const refreshSpin = useRefreshSpin();
   const [pending, setPending] = useState<Obj[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const [busyId, setBusyId] = useState<string>("");
@@ -154,9 +157,9 @@ export function CaptureQueuePanel({ panelId }: CaptureQueuePanelProps): ReactNod
       <div className="wb-panel__body wb-dock-panel" data-testid="panel-capture-queue">
         <div className="wb-dock-panel__row">
           <span className="wb-dock-panel__group-title">{t("dock.queue.title")}</span>
-          <button type="button" className="wb-button wb-button--ghost" data-testid="panel-queue-refresh" onClick={() => { void load(); }}>
-            <Icon icon={RefreshCw} size={14} />
-            <span>{t("dock.queue.refresh")}</span>
+          <button type="button" className="wb-button wb-button--ghost" data-testid="panel-queue-refresh" onClick={() => { refreshSpin.trigger(load); }}>
+            <Icon icon={RefreshCw} size={14} className={refreshSpin.spinClassName} />
+           <span>{t("dock.queue.refresh")}</span>
           </button>
         </div>
 

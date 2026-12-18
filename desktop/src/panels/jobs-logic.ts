@@ -602,3 +602,18 @@ export function jobRowToSnapshot(job: JobRow): WbJobSnapshot | null {
     project_id: job.project_id ?? null,
   };
 }
+
+/**
+ * 任务行左侧图标的语义分类。
+ *
+ * 已完成必须给一枚「对勾」而不是一枚静止的刷新箭头 —— 原来四种终态共用一个
+ * `RefreshCw`，一行跑完的任务看上去还像在转。
+ */
+export type JobRowIconKind = "failed" | "running" | "done" | "other";
+
+export function jobRowIconKind(status: string | null | undefined): JobRowIconKind {
+  if (status === "failed") return "failed";
+  if (status === "running" || status === "queued") return "running";
+  if (status === "done" || status === "completed" || status === "success" || status === "succeeded") return "done";
+  return "other";
+}

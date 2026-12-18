@@ -167,6 +167,10 @@
 }
 .wb-page__spin { animation: wb-page-spin 900ms linear infinite; }
 @keyframes wb-page-spin { to { transform: rotate(360deg); } }
+/* 刷新按钮共享的「至少转满一圈」：周期与 useRefreshSpin 的 500ms 下限同值，
+   所以转满 500ms 正好是完整的一圈，不会只转半圈就停。 */
+.wb-refresh-spin { animation: wb-refresh-spin 500ms linear infinite; }
+@keyframes wb-refresh-spin { to { transform: rotate(360deg); } }
 
 /* ------------------------------------------------------------------ 表单 */
 .wb-input,
@@ -1336,7 +1340,23 @@
 .wb-candidate__score { text-align: right; }
 .wb-clip-editor { display: flex; flex-direction: column; gap: var(--gap-3); }
 .wb-clip-times { display: flex; flex-wrap: wrap; gap: var(--gap-3); }
-.wb-clip-options { display: flex; flex-wrap: wrap; gap: var(--gap-3); }
+/* 导出规格三行：标签定宽成第一列，三个下拉框左缘严格对齐。
+   原先每行是内容宽（「导出模式」比「画幅」长），下拉框起点参差约 24px，
+   且 flex-wrap 会把三行折成两排。 */
+.wb-clip-options { display: flex; flex-direction: column; gap: var(--gap-2); }
+.wb-clip-options > .wb-field--inline {
+  display: grid;
+  grid-template-columns: 72px minmax(0, 1fr);
+  align-items: center;
+  gap: var(--gap-3);
+  width: 100%;
+}
+.wb-clip-options > .wb-field--inline > .wb-field__label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.wb-clip-options > .wb-field--inline > .wb-select__trigger { width: 100%; min-width: 0; }
 /* --------------------------------------------- Post-M6 B3 切片台上双栏 + 全宽时间轴 */
 .wb-clip-top {
   display: grid;
@@ -1690,13 +1710,21 @@
    右侧照样多出一截死区。设置页内的卡片与模型清单统一吃满 .settings__stack。
    .settings-asr__hotwords 自己也带 max-width: 720px，漏了它热词卡会比上下两张窄一截；
    .styles__card 补 width: 100% 是因为 --stack 变体把 align-items 改成了 flex-start。 */
-.settings__stack > .styles__cards,
+/* 后代选择器而不是直接子代：<LlmProviderToolkit> 自己先渲染一层 .llm-toolkit，
+   它的 .styles__cards 是孙节点，用 `>` 会漏掉，卡片被截窄到 720px，
+   与上下同为 820px 的卡之间出现 100px 断层。 */
+.settings__stack .styles__cards,
 .settings__stack > .asr-manager,
 .settings__stack > .llm-toolkit,
 .settings__stack .settings-asr__rows,
 .settings__stack .asr-manager__mirror,
 .settings__stack .settings-asr__hotwords,
 .settings__stack .styles__card { max-width: none; width: 100%; }
+/* 设置页全部 Tab 的卡片列统一 820px：直接挂在 .settings__body 下的卡片列
+   （外观 / 通知 / 快捷键 / 存储 / 下载 / 关于）此前仍吃 .styles__cards 的 720px，
+   与 .settings__stack 的 820px 并存就是一处局部收窄。 */
+.settings__body > .styles__cards,
+.settings__body > .about { max-width: 820px; width: 100%; margin: 0 auto; }
 .settings__section { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 
 .styles__cards { display: flex; flex-direction: column; gap: var(--gap-3); max-width: 720px; }
@@ -2959,7 +2987,10 @@ html[data-motion="reduced"] * { animation-duration: 0.001ms !important; transiti
     z-index: 15;
     flex-basis: 288px;
     width: 288px;
-    box-shadow: var(--shadow-pop);
+    /* 覆盖抽屉不许带投影：--shadow-pop 是 0 24px 64px 的大阴影，窄窗下会投在候选卡片
+       右侧造成「溶解」观感，违反 DESIGN.md「无投影 / 无渐变」。改用 1px 实线分界放平。 */
+    box-shadow: none;
+    border-left: 1px solid var(--line);
   }
 }
 

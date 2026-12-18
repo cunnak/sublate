@@ -42,6 +42,7 @@ import { CaptureModeBar, CaptureOutDirBar } from "./capture/CaptureModeBar";
 import { ModeConfigDialog } from "./capture/ModeConfigDialog";
 import { PendingMergeSection } from "./capture/PendingMergeSection";
 import { RecentDownloadsSection } from "./capture/RecentDownloadsSection";
+import { useRefreshSpin } from "../components/ui/useRefreshSpin";
 
 /** 画质下拉选项：顺序即 `capture-logic.QUALITY_VALUES`（从高到低，1080P 居中）。 */
 const QUALITY_OPTIONS: readonly string[] = QUALITY_VALUES;
@@ -129,6 +130,8 @@ function upsertPending(rows: PendingMergeItem[], item: PendingMergeItem): Pendin
 
 export function CapturePage(): ReactNode {
   const [tab, setTab] = useState<CaptureTab>("link");
+  /** 全站共享的刷新旋转：探测要打后端，转满一圈才算给过反馈。 */
+  const refreshSpin = useRefreshSpin();
   const [url, setUrl] = useState<string>("");
   const [quality, setQuality] = useState<string>("1080P");
   const [useAutoSubtitle, setUseAutoSubtitle] = useState<boolean>(false);
@@ -845,7 +848,15 @@ export function CapturePage(): ReactNode {
                 : [
                     { id: "pick-dir", label: t("capture.pick.dir"), icon: FolderOpen, onSelect: () => pickPaths("dir"), disabled: busy, testId: "capture-pick-dir" },
                     { id: "pick-file", label: t("capture.pick.file"), icon: FolderOpen, onSelect: () => pickPaths("files"), disabled: busy, testId: "capture-pick-file" },
-                    { id: "probe", label: t("capture.probe"), icon: RefreshCw, onSelect: probePaths, disabled: paths.length === 0 || busy, testId: "capture-probe" },
+                    {
+                      id: "probe",
+                      label: t("capture.probe"),
+                      icon: RefreshCw,
+                      iconClassName: refreshSpin.spinClassName,
+                      onSelect: () => refreshSpin.trigger(probePaths),
+                      disabled: paths.length === 0 || busy,
+                      testId: "capture-probe",
+                    },
                   ]
             }
           />

@@ -335,6 +335,13 @@ async function runViewport(viewport) {
         await delay(300);
       }
     };
+    // 竖屏构图与 BGM 收进了 <details> 折叠块（默认收起）：断言前先把 summary 点开，
+    // 否则 clip-vertical-section / clip-bgm-section 在 DOM 里但不可见。
+    const openClipFold = async (testId) => {
+      const summary = await page.$('[data-testid="' + testId + '"] summary');
+      if (summary) await summary.click();
+      await delay(300);
+    };
     await ensureClipInspector('export');
     await page.waitForSelector('[data-testid="clip-exports-section"]', { state: 'visible', timeout: 15000 });
     await delay(800);
@@ -415,7 +422,7 @@ async function runViewport(viewport) {
     // 1) 切 9:16 → 竖屏面板出现
     await ensureClipInspector('export');
     await selectRadixOption(page, 'clip-aspect', 1);
-    await ensureClipInspector('kit');
+    await openClipFold('clip-fold-vertical');
     const hasVertical = await page.waitForSelector('[data-testid="clip-vertical-section"]', { state: 'visible', timeout: 10000 }).then(() => true).catch(() => false);
     // 2) 开安全区参考线 → VideoPlayer 上出现 top & bottom 参考线
     if (hasVertical) await page.click('[data-testid="clip-safe-area-toggle"]');
@@ -446,6 +453,7 @@ async function runViewport(viewport) {
       { tag, hasSubject, subjectSwitched, manualCount });
 
     // 4) BGM 控件齐全
+    await openClipFold('clip-fold-bgm');
     const bgmPresent = await page.evaluate(() => Boolean(
       document.querySelector('[data-testid="clip-bgm-section"]')
       && document.querySelector('[data-testid="clip-bgm-pick"]')
@@ -456,6 +464,8 @@ async function runViewport(viewport) {
     check('R', '[' + tag + '] #16 BGM 选择/音量/闪避/淡入淡出控件齐全', bgmPresent, { tag });
 
     // 5) 封面预览（wb-media:// naturalWidth > 0，证明 mediaReady 修复生效！）+ 真实抽帧
+    // 封面与文案已从原「成片套件」Tab 挪到独立的 publish Tab。
+    await ensureClipInspector('publish');
     await delay(500);
     const coverImg = await page.evaluate(() => {
       const el = document.querySelector('[data-testid="clip-cover-preview"]');
@@ -481,6 +491,7 @@ async function runViewport(viewport) {
       savedCopyTitle === newCopyTitle, { tag, expected: newCopyTitle, actual: savedCopyTitle });
 
     // 截图 2：竖屏构图与背景音乐
+    await ensureClipInspector('export');
     await page.evaluate(() => {
       const el = document.querySelector('[data-testid="clip-vertical-section"]');
       if (el) el.scrollIntoView({ block: 'start' });
@@ -489,6 +500,7 @@ async function runViewport(viewport) {
     await shot(page, 'parity-b6-clip-vertical-cover-copy-' + tag + '.png');
 
     // 截图 3：封面抽帧与发布文案
+    await ensureClipInspector('publish');
     await page.evaluate(() => {
       const el = document.querySelector('[data-testid="clip-cover-section"]');
       if (el) el.scrollIntoView({ block: 'start' });

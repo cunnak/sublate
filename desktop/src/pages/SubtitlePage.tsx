@@ -91,6 +91,7 @@ import {
 } from "./subtitle/OptimizeReviewPanel";
 import { TranslateReviewPanel, readTranslateRows } from "./subtitle/TranslateReviewPanel";
 import { SplitReviewPanel, readSplitOutcome, type SplitOutcome } from "./subtitle/SplitReviewPanel";
+import { useRefreshSpin } from "../components/ui/useRefreshSpin";
 
 type EditableRow = ReturnType<typeof toEditableSegment>;
 
@@ -168,6 +169,8 @@ export function SubtitlePage(): ReactNode {
   const { project, select, refresh } = useActiveProject();
   const projectId = project?.id ?? "";
   const [segments, setSegments] = useState<EditableRow[]>([]);
+  /** 全站共享的刷新旋转：两个 subtitle-refresh 入口（更多菜单 / 工具栏）共用一个状态。 */
+  const refreshSpin = useRefreshSpin();
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [filter, setFilter] = useState<string>("");
   const [target, setTarget] = useState<string>("zh");
@@ -1152,10 +1155,14 @@ export function SubtitlePage(): ReactNode {
               <button type="button" className="wb-popover__item" disabled={busy} onClick={rollback} data-testid="subtitle-rollback">
                 <span className="wb-popover__item-label">{t("subtitle.rollback")}</span>
               </button>
-              <button type="button" className="wb-popover__item" disabled={busy} onClick={state.reload} data-testid="subtitle-refresh">
-                <Icon icon={RefreshCw} size={14} className="wb-popover__item-icon" />
-                <span className="wb-popover__item-label">{t("subtitle.refresh")}</span>
-              </button>
+             <button type="button" className="wb-popover__item" disabled={busy} onClick={state.reload} data-testid="subtitle-refresh">
+                <Icon
+                  icon={RefreshCw}
+                  size={14}
+                  className={refreshSpin.spinClassName ? "wb-popover__item-icon " + refreshSpin.spinClassName : "wb-popover__item-icon"}
+                />
+               <span className="wb-popover__item-label">{t("subtitle.refresh")}</span>
+             </button>
             </div>
           </Popover>
           <button
@@ -1341,11 +1348,11 @@ export function SubtitlePage(): ReactNode {
                 type="button"
                 className="wb-button wb-button--secondary"
                 disabled={busy}
-                onClick={state.reload}
-                data-testid="subtitle-refresh"
-              >
-                <Icon icon={RefreshCw} size={15} />
-                <span>{t("subtitle.refresh")}</span>
+               onClick={state.reload}
+               data-testid="subtitle-refresh"
+             >
+                <Icon icon={RefreshCw} size={15} className={refreshSpin.spinClassName} />
+               <span>{t("subtitle.refresh")}</span>
               </button>
             </div>
           </div>

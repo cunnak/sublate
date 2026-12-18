@@ -611,12 +611,16 @@ class SubtitleExportParams(BaseModel):
 
     ``height`` 留 0 ＝ 跟源视频高度；字号按 720P 基准等比缩放（方案书 5.11.2）。
     ``style_id`` 留空 ＝ 配置里的默认样式。
+
+    ``width`` 留 0 ＝ 跟源视频宽度。**折行按它算每行可用宽度**，竖屏源
+    （1080×1920）只给高度会让 PlayResX 反推成 3413，字幕就不折了。
     """
 
     project_id: str = ""
     formats: list[str] = Field(default_factory=lambda: ["srt", "ass", "vtt"])
     mode: str = "none"
     height: int = 0
+    width: int = 0
     style_id: str = ""
     language: str = ""
     out_dir: str = ""
@@ -5503,6 +5507,7 @@ class WorkbenchService:
         formats: list[str] | None = None,
         mode: str = "none",
         height: int = 0,
+        width: int = 0,
         style_id: str = "",
         language: str = "",
         out_dir: str = "",
@@ -5560,13 +5565,20 @@ class WorkbenchService:
             ]
 
         want = int(height or 0)
-        if want <= 0:
+        want_w = int(width or 0)
+        if want <= 0 or want_w <= 0:
             want = 0
+            want_w = 0
             if source_path.is_file():
                 try:
-                    want = int(self._ffmpeg.probe(source_path).height or 0)
+                    probe = self._ffmpeg.probe(source_path)
+                    want = int(getattr(probe, "height", 0) or 0)
+                    # width 用 getattr：MediaInfo 有这个字段，但测试替身可能只
+                    # 给 height。取不到就退回 0（保持旧行为），不要为此报错。
+                    want_w = int(getattr(probe, "width", 0) or 0)
                 except WBError:
                     want = 0
+                    want_w = 0
             want = want or styles_core.REF_HEIGHT["landscape"]
         # 有效样式：显式 style_id > 项目覆盖 > 全局 > 内置（同一入口，别在这里再拼一遍）
         style, scope = self.effective_style(project_id=project_id, style_id=style_id)
@@ -5611,6 +5623,9 @@ class WorkbenchService:
                         payload_items,
                         style=style,
                         height=want,
+                        # 竖屏源 1080×1920：只给高度会让 PlayResX 反推成 3413，
+                        # 折行按假宽度算就不折了。探到真实宽度就一起给。
+                        width=want_w,
                         strip_punctuation=strip_punctuation,
                     )
                 path.write_text(body, encoding="utf-8")
@@ -9877,11 +9892,16 @@ class WorkbenchService:
         end_ms: int = 0,
         ranges: list[dict[str, Any]] | None = None,
         crossfade_ms: int = 0,
+        width: int = 0,
     ) -> str:
         """按指定样式把当前字幕重写成一份 ASS，返回路径。
 
         高度按导出目标给（竖屏 1920、横屏跟源）；探不到就按 720 基准走——
         字号缩放错了只是大小不合适，比"没有字幕"好得多。
+
+        `width` 是**成片真实宽度**，竖屏必须给（1080）。不给的话 PlayResX 会按
+        16:9 参考画幅从高度反推成 3413，折行按这个假宽度算就折得太晚，字幕照样
+        横向溢出画面——竖屏的字幕宽度问题在折行上线后才会暴露成「没折」。
 
         `start_ms/end_ms` 是**切片在源视频里的窗口**。烧字幕时 `-ss` 只作用于视频
         输入，成片时间轴从 0 开始；ASS 里还写着源时间（比如 3000 秒），libass 一条
@@ -9920,7 +9940,7 @@ class WorkbenchService:
         # 与整片导出同一个入口：显式 style_id > 项目覆盖 > 全局 > 内置
         style, _scope = self.effective_style(project_id=project_id, style_id=style_id)
         style, _warnings = styles_core.validate(style)
-        body = subtitles.format_ass(items, style=style, height=want)
+        body = subtitles.format_ass(items, style=style, height=want, width=width)
         # 用毫秒/区间哈希而不是秒：不同切片或不同子段组合互不覆盖
         if multi_range:
             name = (
@@ -10066,6 +10086,9 @@ class WorkbenchService:
                         project_id,
                         style_id,
                         height=1920 if aspect == "9x16" else 0,
+                        # 竖屏成片是 1080×1920：宽度必须一起给，否则折行按 16:9
+                        # 反推出的 3413 算，字幕在竖屏上根本不会折。
+                        width=reframe.WIDTH if aspect == "9x16" else 0,
                         start_ms=int(candidate["start_ms"]),
                         end_ms=int(candidate["end_ms"]),
                         ranges=ranges if multi_range else None,

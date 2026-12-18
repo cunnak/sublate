@@ -55,6 +55,8 @@ export interface ChapterTreeListProps {
   onRefine: (candidateId: string) => void;
   /** 合并为大章：sectionIds 已是过滤后的可合并小节清单；title 留空由后端自动命名。 */
   onMerge: (sectionIds: string[], title: string) => void;
+  /** 上层已渲染空态引导卡时收掉这行灰字：同一句话不该在同一个空态里说两遍。 */
+  hideEmptyHint?: boolean;
 }
 
 interface ChapterNodeProps {
@@ -311,6 +313,7 @@ export function ChapterTreeList({
   onHighlights,
   onRefine,
   onMerge,
+  hideEmptyHint = false,
 }: ChapterTreeListProps): ReactNode {
   const [collapsed, setCollapsed] = useState<string[]>([]);
   const [mergeOpen, setMergeOpen] = useState<boolean>(false);
@@ -321,6 +324,7 @@ export function ChapterTreeList({
   };
 
   if (nodes.length === 0) {
+    if (hideEmptyHint) return null;
     return (
       <div className="wb-page__empty-inline" data-testid="clip-no-candidates">
         {t("clip.chapter.empty")}

@@ -9,6 +9,8 @@ export interface ToolbarAction {
   id: string;
   label: string;
   icon?: LucideIcon;
+  /** 图标额外类名：刷新按钮转起来时挂 `wb-refresh-spin`。 */
+  iconClassName?: string;
   onSelect?: () => void;
   testId?: string;
   /** 悬停提示：动作被禁用时说明原因，或补充该动作的副作用。 */
@@ -52,7 +54,7 @@ function ActionButton({ action, variant }: { action: ToolbarAction; variant: "pr
       title={action.title}
       onClick={action.onSelect}
     >
-      {action.icon ? <Icon icon={action.icon} size={15} /> : null}
+      {action.icon ? <Icon icon={action.icon} size={15} className={action.iconClassName} /> : null}
       <span>{action.label}</span>
     </button>
   );
@@ -99,7 +101,7 @@ export function Toolbar({ label = t("toolbar.label"), primary, secondary = [], m
                   disabled={action.disabled}
                   onClick={action.onSelect}
                 >
-                  {action.icon ? <Icon icon={action.icon} size={15} className="wb-popover__item-icon" /> : null}
+                  {action.icon ? <Icon icon={action.icon} size={15} className={["wb-popover__item-icon", action.iconClassName].filter(Boolean).join(" ")} /> : null}
                   <span className="wb-popover__item-label">{action.label}</span>
                 </button>
               ))}

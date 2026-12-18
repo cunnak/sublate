@@ -89,7 +89,14 @@
   border-radius: var(--radius-sm);
   background-color: var(--panel);
 }
+/* 「当前查看」≠「勾选导出」：查看项只给中性表面 + 左侧 2px 指示边，
+   强调描边与底色留给勾选态 —— 否则「已选 0 段」时整张卡亮起会被读成已选。 */
 .wb-chapter[data-selected="true"] {
+  border-color: var(--line);
+  background-color: var(--panel-2);
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+.wb-chapter[data-checked="true"] {
   border-color: var(--accent);
   background-color: var(--active-wash);
 }
@@ -188,6 +195,10 @@
   background-color: transparent;
 }
 .wb-chapter__children .wb-chapter[data-selected="true"] {
+  background-color: var(--panel-2);
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+.wb-chapter__children .wb-chapter[data-checked="true"] {
   background-color: var(--active-wash);
 }
 
@@ -259,4 +270,69 @@
   flex: 0 0 auto;
   padding: 2px 6px;
   font-size: var(--text-xs);
+}
+
+/* ------------------------------------------------------ 顶栏规格摘要与引导 */
+/* 只读摘要，不是按钮：点「导出当前」之前一眼看到会用什么规格导出。 */
+.wb-clip-spec {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: var(--text-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wb-clip-help,
+.wb-clip-guide {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-2);
+}
+.wb-clip-help { width: 260px; }
+.wb-clip-guide {
+  padding: var(--gap-3);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background-color: var(--panel-2);
+}
+.wb-clip-help__title,
+.wb-clip-guide__title {
+  margin: 0;
+  color: var(--text);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+}
+.wb-clip-help__steps,
+.wb-clip-guide__steps {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-1);
+  margin: 0;
+  padding-left: 18px;
+  color: var(--text-2);
+  font-size: var(--text-xs);
+}
+
+/* ---------------------------------------------------------- 导出参数折叠块 */
+.wb-clip-fold {
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background-color: var(--panel-2);
+}
+/* summary 保持 list-item：一旦改成 flex，Chrome 会把原生三角标记吃掉。 */
+.wb-clip-fold__summary {
+  padding: var(--gap-2) var(--gap-3);
+  color: var(--text);
+  font-size: var(--text-sm);
+  cursor: var(--cursor-pointer);
+}
+.wb-clip-fold__summary:hover { background-color: var(--hover-wash); }
+.wb-clip-fold__body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-2);
+  min-width: 0;
+  padding: 0 var(--gap-3) var(--gap-3);
 }

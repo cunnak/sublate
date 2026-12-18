@@ -142,26 +142,29 @@ export function PageToolbar({ children }: { children: ReactNode }): ReactNode {
  * `info` 是易错约束 / 操作说明：渲染成标题旁一颗极轻的 `?`，文案走原生 title，
  * **不占标题栏行高**、也不会在窄宽下被省略号吃掉。
  */
-export function PageSection({ title, hint, info, actions, children, testId, className }: { title: string; hint?: string; info?: string; actions?: ReactNode; children: ReactNode; testId?: string; className?: string }): ReactNode {
+export function PageSection({ title, hint, info, actions, children, testId, className, bare = false }: { title: string; hint?: string; info?: string; actions?: ReactNode; children: ReactNode; testId?: string; className?: string; bare?: boolean }): ReactNode {
   return (
     <section className={["wb-page__section", className].filter(Boolean).join(" ")} data-testid={testId}>
-      <header className="wb-page__section-head">
-        <h3 className="wb-page__section-title">{title}</h3>
-        {info ? (
-          <span
-            className="wb-page__section-info"
-            role="img"
-            aria-label={info}
-            title={info}
-            data-testid={testId ? testId + "-info" : undefined}
-          >
-            <Icon icon={HelpCircle} size={13} />
-          </span>
-        ) : null}
-        {hint ? <span className="wb-page__section-hint">{hint}</span> : null}
-        <span className="wb-page__section-spacer" />
-        {actions}
-      </header>
+      {/* bare：被折进 ClipFold 时标题与说明已经由折叠块自己承担，这里不再重复一遍。 */}
+      {bare ? null : (
+        <header className="wb-page__section-head">
+          <h3 className="wb-page__section-title">{title}</h3>
+          {info ? (
+            <span
+              className="wb-page__section-info"
+              role="img"
+              aria-label={info}
+              title={info}
+              data-testid={testId ? testId + "-info" : undefined}
+            >
+              <Icon icon={HelpCircle} size={13} />
+            </span>
+          ) : null}
+          {hint ? <span className="wb-page__section-hint">{hint}</span> : null}
+          <span className="wb-page__section-spacer" />
+          {actions}
+        </header>
+      )}
       <div className="wb-page__section-body">{children}</div>
     </section>
   );

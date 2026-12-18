@@ -32,6 +32,8 @@ import { callRawRpc, hasDesktopBridge } from "../system/rpc";
 import { asRecord, asRows, ErrorLine, pickNumber, pickString, type Obj } from "../pages/business-shared";
 import { Icon } from "./ui/Icon";
 import { Select } from "./ui/Select";
+import { useRefreshSpin } from "./ui/useRefreshSpin";
+import { THINKING_PROTOCOL_VALUES, thinkingProtocolLabelKey } from "./llm-thinking-protocol";
 
 /**
  * 动态键入口：键名在运行时拼出来（下拉选项、字段表、标签元数据），
@@ -149,7 +151,8 @@ function probeState(service: Obj): ProbeState {
 
 /** 执行档与请求协议的取值来自 config.PROVIDER_PROFILES / THINKING_PROTOCOLS，逐字对齐。 */
 const PROFILE_VALUES = ["cloud_standard", "cloud_high", "local"];
-const THINKING_PROTOCOL_VALUES = ["auto", "enable_thinking", "chat_template", "reasoning_effort", "reasoning_budget"];
+/* THINKING_PROTOCOL_VALUES 从 ./llm-thinking-protocol 引入：取值与可读标签必须同源，
+   原来这里裸显 `enable_thinking` 这类内部枚举给用户看。 */
 
 function modelsOf(card: Obj): string[] {
   return Array.isArray(card.models) ? card.models.map((item) => String(item)) : [];
@@ -158,6 +161,26 @@ function modelsOf(card: Obj): string[] {
 function slugOf(text: string): string {
   const slug = text.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
   return slug || "service";
+}
+
+/**
+ * 「拉取模型」按钮：每张服务商卡各挂自己的旋转状态。
+ * 刻意不共用父组件那个 useRefreshSpin —— 那样点一张卡会让所有卡的图标一起转。
+ */
+function FetchModelsButton({ slug, disabled, onFetch }: { slug: string; disabled: boolean; onFetch: () => unknown }): ReactNode {
+  const spin = useRefreshSpin();
+  return (
+    <button
+      type="button"
+      className="wb-button wb-button--secondary"
+      onClick={() => spin.trigger(onFetch)}
+      disabled={disabled}
+      data-testid={"llm-provider-fetch-" + slug}
+    >
+      <Icon icon={RefreshCw} size={14} className={spin.spinClassName} />
+      {t("onboard.llm.fetchModels")}
+    </button>
+  );
 }
 
 export function LlmProviderToolkit({ mode = "settings", onProvidersChanged }: LlmProviderToolkitProps): ReactNode {
@@ -180,6 +203,8 @@ export function LlmProviderToolkit({ mode = "settings", onProvidersChanged }: Ll
    */
   const [testDetail, setTestDetail] = useState<Record<string, Obj>>({});
   const mounted = useRef<boolean>(true);
+  /** 本机模型重新探测的旋转反馈（与全站刷新按钮同一套时序）。 */
+  const refreshSpin = useRefreshSpin();
 
   const load = useCallback(async (): Promise<void> => {
     if (!hasDesktopBridge()) {
@@ -452,24 +477,35 @@ export function LlmProviderToolkit({ mode = "settings", onProvidersChanged }: Ll
     () => probed.some((service) => probeState(service) !== "offline" && probeState(service) !== "rejected"),
     [probed],
   );
+  /** 探测跑完、一个活着的服务都没有：说明行换成「未检测到」那句。 */
+  const localNone = !probing && probed.length > 0 && !anyAlive;
 
   return (
     <div className="llm-toolkit" data-mode={mode} data-testid="llm-toolkit">
       <div className="styles__cards">
-        <div className="styles__card styles__card--stack">
+        {/* DESIGN.md §2.1：设置卡片一律单行左右排布（左标题+说明、右操作）。
+            此前挂 --stack 变体把按钮/徽标压到第二行左对齐，右半张卡空着。 */}
+        <div className="styles__card">
           <span className="styles__card-text">
             <span className="styles__card-title">{t("llm.toolkit.local.title")}</span>
-            <span className="styles__card-hint">{t("llm.toolkit.local.hint")}</span>
+            {/* DESIGN.md §2.1：说明只允许一行。未探到服务时用「未检测到」那句**顶替**默认说明，
+                不叠第二行、也不另开一张无标题无控件的空卡。 */}
+            <span
+              className="styles__card-hint"
+              data-testid={localNone ? "llm-probe-none" : undefined}
+            >
+              {localNone ? t("llm.toolkit.local.none") : t("llm.toolkit.local.hint")}
+            </span>
           </span>
           <span className="styles__card-control">
             <button
               type="button"
               className="wb-button wb-button--secondary"
-              onClick={() => void probe()}
+              onClick={() => refreshSpin.trigger(probe)}
               disabled={probing}
               data-testid="llm-probe"
             >
-              <Icon icon={RefreshCw} size={14} />
+              <Icon icon={RefreshCw} size={14} className={refreshSpin.spinClassName} />
               {probing ? t("onboard.llm.probing") : t("onboard.llm.probe")}
             </button>
           </span>
@@ -482,7 +518,7 @@ export function LlmProviderToolkit({ mode = "settings", onProvidersChanged }: Ll
           const reason = pickString(service, ["error"]);
           return (
             <div
-              className="styles__card styles__card--stack"
+              className="styles__card"
               key={name || pickString(service, ["base_url"])}
               data-testid={"llm-probe-" + slugOf(name)}
             >
@@ -515,20 +551,15 @@ export function LlmProviderToolkit({ mode = "settings", onProvidersChanged }: Ll
           );
         })}
 
-        {!probing && probed.length && !anyAlive ? (
-          <div className="styles__card">
-            <span className="styles__card-text">
-              <span className="styles__card-hint">{t("onboard.llm.probeEmpty")}</span>
-            </span>
-          </div>
-        ) : null}
       </div>
 
       <div className="llm-toolkit__head">
         <span className="styles__card-title">{t("llm.toolkit.providerList")}</span>
         <button
           type="button"
-          className="wb-button wb-button--ghost"
+          /* 标准描边次级按钮：ghost 在 ark / exhibition 下表现不一致（浅色几乎无边无底、
+             暗色对比度仅 1.05:1）。wb-button 基类自带 1px solid var(--line) + var(--panel-2) 底色。 */
+          className="wb-button wb-button--secondary"
           onClick={() => setShowAdd((open) => !open)}
           data-testid="llm-add-toggle"
         >
@@ -624,7 +655,7 @@ export function LlmProviderToolkit({ mode = "settings", onProvidersChanged }: Ll
                 <span className="styles__card-hint">
                   {t("llm.toolkit.advanced.summary", {
                     profile: tKey("llm.toolkit.profile." + (pickString(card, ["profile"]) || "cloud_standard")),
-                    protocol: pickString(card, ["thinking_protocol"]) || "auto",
+                    protocol: tKey(thinkingProtocolLabelKey(pickString(card, ["thinking_protocol"]) || "auto")),
                   })}
                 </span>
               </div>
@@ -663,7 +694,7 @@ export function LlmProviderToolkit({ mode = "settings", onProvidersChanged }: Ll
                       <Select
                         value={pickString(card, ["thinking_protocol"]) || "auto"}
                         onValueChange={(value) => void patchCard(id, { thinking_protocol: value })}
-                        options={THINKING_PROTOCOL_VALUES.map((value) => ({ value, label: value }))}
+                        options={THINKING_PROTOCOL_VALUES.map((value) => ({ value, label: t(thinkingProtocolLabelKey(value)) }))}
                         ariaLabel={t("llm.toolkit.thinkingProtocol.title")}
                         triggerTestId={"llm-thinking-protocol-" + slug}
                       />
@@ -795,16 +826,7 @@ export function LlmProviderToolkit({ mode = "settings", onProvidersChanged }: Ll
                   <Icon icon={Save} size={14} />
                   {t("llm.toolkit.save")}
                 </button>
-                <button
-                  type="button"
-                  className="wb-button wb-button--secondary"
-                  onClick={() => void fetchModels(card)}
-                  disabled={Boolean(busy)}
-                  data-testid={"llm-provider-fetch-" + slug}
-                >
-                  <Icon icon={RefreshCw} size={14} />
-                  {t("onboard.llm.fetchModels")}
-                </button>
+                <FetchModelsButton slug={slug} disabled={Boolean(busy)} onFetch={() => fetchModels(card)} />
                 <button
                   type="button"
                   className="wb-button wb-button--secondary"

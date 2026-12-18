@@ -19,6 +19,7 @@ import { ContextMenu } from "../components/ui/ContextMenu";
 import { exportQueueRpc, hasDesktopBridge } from "../system/rpc";
 import { buildExportQueueMenu, canFallbackToSoftware, type QueueItem } from "./queue-menu";
 import { useMenuFeedback } from "./use-menu-feedback";
+import { useRefreshSpin } from "../components/ui/useRefreshSpin";
 
 export interface ExportQueueView extends QueueItem {
   projectId: string;
@@ -105,6 +106,8 @@ export function resolveQueueError(item: Pick<QueueItem, "errorCode" | "errorMess
 
 export function ExportQueuePanel(): ReactNode {
   const [items, setItems] = useState<ExportQueueView[]>([]);
+  /** 全站共享的刷新旋转：点一下至少转满一圈，load 没回来就继续转。 */
+  const refreshSpin = useRefreshSpin();
   const [unsupported, setUnsupported] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
   const [changeTarget, setChangeTarget] = useState<ExportQueueView | null>(null);
@@ -242,11 +245,11 @@ export function ExportQueuePanel(): ReactNode {
         className="wb-button wb-button--secondary wb-button--icon"
         data-testid="export-queue-refresh"
         aria-label={t("exportQueue.refresh")}
-        title={t("exportQueue.refresh")}
-        onClick={() => void load()}
-      >
-        <Icon icon={RefreshCw} size={13} />
-      </button>
+       title={t("exportQueue.refresh")}
+        onClick={() => refreshSpin.trigger(load)}
+     >
+        <Icon icon={RefreshCw} size={13} className={refreshSpin.spinClassName} />
+     </button>
       <button
         type="button"
         className="wb-button wb-button--secondary"
