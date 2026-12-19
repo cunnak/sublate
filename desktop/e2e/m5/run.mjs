@@ -1285,21 +1285,15 @@ async function main() {
           try {
             await page.waitForSelector('[data-testid="wb-status"][data-hardware="ready"]', { timeout: 20000 });
             const summary = await rpc(page, "system.hardware.summary", {});
-            const badgeKey = summary && summary.encoder_active ? summary.encoder_active : "";
-            const badge = page.locator('[data-testid="status-encoder-' + badgeKey + '"]');
-            const badgeCount = await badge.count();
-            const badgeActive = badgeCount ? await badge.getAttribute("data-active") : null;
-            const badgeText = badgeCount ? norm(await badge.innerText()) : "";
-            const cuda = page.locator('[data-testid="status-cuda"]');
-            const cudaState = await cuda.getAttribute("data-state");
-            const cudaText = norm(await cuda.innerText());
+            const encoderKey = summary && summary.encoder_active ? summary.encoder_active : "";
+            /* 硬件区改成纯文本一句话：视频编码与语音转录各报各的，不再并排 4 枚编码器徽章。 */
+            const hwText = norm(await page.locator('[data-testid="status-hardware-text"]').innerText());
+            const badgeCount = await page.locator('[data-testid^="status-encoder-"]').count();
             const diskText = norm(await page.locator('[data-testid="status-disk"]').innerText());
-            const expectCuda = summary && summary.cuda_ready === true ? "ready" : summary && summary.cuda_ready === false ? "missing" : "unknown";
-            check("E", "底栏渲染 system.hardware.summary 的真实编码器徽章", badgeCount === 1 && badgeActive === "true" && badgeText === badgeKey.toUpperCase(), {
-              badgeKey, badgeText, badgeActive, encoderActive: summary && summary.encoder_active,
-            });
-            check("E", "底栏 CUDA 状态与摘要一致", cudaState === expectCuda, {
-              state: cudaState, text: cudaText, cuda_ready: summary && summary.cuda_ready, cuda_reason: summary && summary.cuda_reason,
+            const expectEncode = encoderKey === "cpu" ? "软编 CPU" : "硬编 " + String(encoderKey).toUpperCase();
+            const expectTranscribe = summary && summary.cuda_ready === true ? "转录 CUDA" : "转录 CPU";
+            check("E", "底栏硬件区是纯文本一句话且不再并排编码器徽章", badgeCount === 0 && hwText === expectEncode + " · " + expectTranscribe, {
+              hwText, badgeCount, encoderActive: summary && summary.encoder_active, cuda_ready: summary && summary.cuda_ready,
             });
             check("E", "底栏渲染磁盘剩余空间", /[\d.]+ (B|KB|MB|GB|TB|PB)/.test(diskText), {
               diskText, diskFreeBytes: summary && summary.disk_free_bytes,
@@ -1308,12 +1302,19 @@ async function main() {
             await page.waitForSelector('[data-testid="status-hardware-dialog"]', { state: "visible", timeout: 10000 });
             const dialogText = norm(await page.textContent('[data-testid="status-hardware-dialog"]'));
             const dialogEncoder = norm(await page.textContent('[data-testid="status-dialog-encoder"]'));
-            check("E", "点击硬件徽章打开诊断弹层并显示编码器/CUDA/磁盘", dialogText.length > 0 && dialogEncoder === badgeKey.toUpperCase() && dialogText.includes(cudaText), {
+            const cuda = page.locator('[data-testid="status-cuda"]');
+            const cudaState = await cuda.getAttribute("data-state");
+            const cudaText = norm(await cuda.innerText());
+            const expectCuda = summary && summary.cuda_ready === true ? "ready" : summary && summary.cuda_ready === false ? "missing" : "unknown";
+            check("E", "弹层内 CUDA 状态与摘要一致", cudaState === expectCuda, {
+              state: cudaState, text: cudaText, cuda_ready: summary && summary.cuda_ready, cuda_reason: summary && summary.cuda_reason,
+            });
+            check("E", "点击硬件区打开诊断弹层并显示编码器/CUDA/磁盘", dialogText.length > 0 && dialogEncoder === String(encoderKey).toUpperCase() && dialogText.includes(cudaText), {
               dialogEncoder, text: dialogText.slice(0, 300),
             });
             await page.click('[data-testid="status-hardware-close"]');
             await page.waitForSelector('[data-testid="status-hardware-dialog"]', { state: "detached", timeout: 10000 });
-            readings.hardware = { summary, badgeKey, badgeText, cudaState, cudaText, diskText, dialogText: dialogText.slice(0, 360) };
+            readings.hardware = { summary, encoderKey, hwText, badgeCount, cudaState, cudaText, diskText, dialogText: dialogText.slice(0, 360) };
           } catch (error) {
             block("E", "底栏硬件场景执行失败", { error: String(error && error.message ? error.message : error) });
           }

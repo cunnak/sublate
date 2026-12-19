@@ -9,7 +9,7 @@
  * 纯逻辑（媒体源解析 / 当前句 / 时间码）在 video-player-logic.ts，本文件只做接线。
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
-import { Pause, Play, RotateCcw, RotateCw, Volume2, VolumeX, Wand2 } from "lucide-react";
+import { Pause, Play, RotateCcw, RotateCw, Volume2, VolumeX } from "lucide-react";
 
 import type { MediaProxyStatus } from "../../shared/ipc-contract";
 import { Select } from "./ui/Select";
@@ -39,6 +39,13 @@ const PROXY_STATE_KEYS: Record<PlaybackProxyState, I18nKey> = {
   ready: "player.proxy.state.ready",
   error: "player.proxy.state.error",
 };
+
+/**
+ * 快退 / 快进的真实跳转量。按钮上的可见秒数由它派生，
+ * 改这一处，箭头图标旁的 `-5s` / `+5s` 跟着变，不会再出现「图标写着 5 秒、实际跳 10 秒」。
+ */
+const SKIP_MS = 5000;
+const SKIP_SECONDS = Math.round(SKIP_MS / 1000);
 
 export interface VideoSegmentRange {
   startMs: number;
@@ -674,26 +681,28 @@ export function VideoPlayer({
         >
           {playing ? <Pause size={14} /> : <Play size={14} />}
         </button>
-        <button
-          type="button"
-          className="wb-icon-btn wb-player__transport-btn"
-          data-testid="wb-player-back"
-          title={t("player.back5")}
-          aria-label={t("player.back5")}
-          onClick={() => stepBy(-5000)}
-        >
-          <RotateCcw size={14} />
-        </button>
-        <button
-          type="button"
-          className="wb-icon-btn wb-player__transport-btn"
-          data-testid="wb-player-forward"
-          title={t("player.forward5")}
-          aria-label={t("player.forward5")}
-          onClick={() => stepBy(5000)}
-        >
-          <RotateCw size={14} />
-        </button>
+       <button
+         type="button"
+          className="wb-icon-btn wb-player__transport-btn wb-player__transport-btn--skip"
+         data-testid="wb-player-back"
+         title={t("player.back5")}
+         aria-label={t("player.back5")}
+          onClick={() => stepBy(-SKIP_MS)}
+       >
+         <RotateCcw size={14} />
+          <span className="wb-player__skip-label tnum">{"-" + SKIP_SECONDS + "s"}</span>
+       </button>
+       <button
+         type="button"
+          className="wb-icon-btn wb-player__transport-btn wb-player__transport-btn--skip"
+         data-testid="wb-player-forward"
+         title={t("player.forward5")}
+         aria-label={t("player.forward5")}
+          onClick={() => stepBy(SKIP_MS)}
+       >
+         <RotateCw size={14} />
+          <span className="wb-player__skip-label tnum">{"+" + SKIP_SECONDS + "s"}</span>
+       </button>
         <span className="wb-player__time tnum" data-testid="wb-player-time" aria-label={t("player.time.label")}>
           {formatPlayerTimecode(currentMs)} / {totalMs > 0 ? formatPlayerTimecode(totalMs) : t("player.duration.unknown")}
         </span>
@@ -709,7 +718,8 @@ export function VideoPlayer({
               end: formatPlayerTimecode(segmentRange.endMs),
             })}
           >
-            <Wand2 size={13} /> {t("player.preview.segment")}
+            {/* 「试看片段」是播放动作，不是 AI 生成：魔法棒图标会把它读成「一键智能处理」。 */}
+            <Play size={12} /> {t("player.preview.segment")}
           </button>
         ) : null}
         {/* 静音键放在倍速之后，并与之绑成一组：两个控件一起换行，不会一个留在上一行、一个掉到下一行。 */}

@@ -4,8 +4,8 @@
  * D8 第 2 条要求底栏常驻三件事，这里逐条落地：
  *   1. 左侧：当前工作区 + 轻量实时进度条（活跃任务数 / 当前步骤 / 百分比 /
  *      渲染或转录倍率 / ETA）；
- *   2. 右侧：异构硬件引擎徽章（NVENC / AMF / QSV / CPU + CUDA 就绪或未装），
- *      点击任意徽章打开硬件诊断弹层；
+  *   2. 右侧：硬件状态一句话纯文本（视频编码与语音转录各报各的），点击整块
+  *      打开硬件诊断弹层（4 枚编码器与 CUDA 详情都在弹层里）；
  *   3. 右侧：磁盘剩余空间（点击刷新）+ M3 既有三态面板指示。
  *
  * 数据来源只有两条真通道：\`system.hardware.summary\`（RPC）与 \`job.updated\` /
@@ -68,35 +68,23 @@ interface JobEntry {
 /** 后端任务状态里算"活跃"的那几个。 */
 const ACTIVE_STATUSES = new Set(["queued", "pending", "running", "paused"]);
 
-const ENCODER_BADGES: Array<{ key: HardwareSummary["encoder_active"]; label: string }> = [
-  { key: "nvenc", label: "NVENC" },
-  { key: "amf", label: "AMF" },
-  { key: "qsv", label: "QSV" },
-  { key: "cpu", label: "CPU" },
-];
-
 /**
- * 后端 `encoders_available` 给的是 FFmpeg 编码器名（`h264_nvenc` / `libx264`），
- * 徽章 key 是短名（`nvenc` / `cpu`）。直接 includes 会把所有徽章判成不可用，
- * 所以这里显式映射；CPU 软编永远可用（libx264 是兜底编码器）。
+ * 底栏硬件区的一句话纯文本状态（Q6）。
+ *
+ * 视频编码与语音转录是**两件事**，这里各报各的：`硬编 NVENC · 转录 CPU`。
+ * 旧版并排 4 枚编码器徽章 + 1 枚 CUDA 徽章，会出现「NVENC 高亮」紧挨着
+ * 「显卡加速未装」这种自相矛盾的读数；4 编码器与 CUDA 详情改由诊断弹层承担。
  */
-const ENCODER_ALIASES: Record<HardwareSummary["encoder_active"], string[]> = {
-  nvenc: ["h264_nvenc", "hevc_nvenc", "nvenc"],
-  amf: ["h264_amf", "hevc_amf", "amf"],
-  qsv: ["h264_qsv", "hevc_qsv", "qsv"],
-  cpu: ["libx264", "libx265", "cpu"],
-};
-
-export function encoderIsAvailable(
-  available: string[],
-  key: HardwareSummary["encoder_active"],
-): boolean {
-  if (key === "cpu") return true;
-  const aliases = ENCODER_ALIASES[key];
-  return available.some((name) => {
-    const value = String(name || "").trim().toLowerCase();
-    return aliases.includes(value);
-  });
+export function hardwareStatusText(hardware: HardwareSummary | null): string {
+  if (!hardware) return t("statusbar.hardware.unknown");
+  const encoder = hardware.encoder_active;
+  const encode = encoder === "cpu"
+    ? t("statusbar.hardware.encode.sw")
+    : t("statusbar.hardware.encode.hw", { name: String(encoder).toUpperCase() });
+  const transcribe = hardware.cuda_ready === true
+    ? t("statusbar.hardware.transcribe.gpu")
+    : t("statusbar.hardware.transcribe.cpu");
+  return t("statusbar.hardware.summary", { encode, transcribe });
 }
 
 function pickString(source: Record<string, unknown>, keys: string[]): string {
@@ -274,10 +262,11 @@ export function StatusBar({ stage, modes, activity, openPanel, onTogglePanel }: 
   }, [activeJobs, locale]);
 
   const stageTitle = t(STAGES.find((item) => item.key === stage)?.titleKey ?? "app.name");
-  const activeEncoder = hardware ? hardware.encoder_active : null;
-  const diskFree = formatBytes(hardware ? hardware.disk_free_bytes : null);
-  const cudaReady = hardware ? hardware.cuda_ready : null;
-  const encoderUnavailable = hardware ? hardware.encoders_available : [];
+ const activeEncoder = hardware ? hardware.encoder_active : null;
+ const diskFree = formatBytes(hardware ? hardware.disk_free_bytes : null);
+ const cudaReady = hardware ? hardware.cuda_ready : null;
+  const availableEncoders = hardware ? hardware.encoders_available : [];
+  const hardwareText = hardwareStatusText(hardware);
 
   return (
     <footer className="wb-status" data-testid="wb-status" data-hardware={hardware ? "ready" : "unknown"}>
@@ -295,24 +284,29 @@ export function StatusBar({ stage, modes, activity, openPanel, onTogglePanel }: 
         data-testid="wb-status-progress"
         data-state={summary ? "running" : "idle"}
       >
-        <span className="wb-status__progress-label tnum">
-          {summary
-            ? t("statusbar.progress.summary", { count: summary.count, step: summary.step })
-            : t("statusbar.progress.idle")}
-        </span>
-        <span className="wb-status__progress-track" aria-hidden="true">
-          <span
-            className="wb-status__progress-fill"
-            data-testid="wb-status-progress-fill"
-            style={{ width: (summary ? Math.max(2, Math.min(100, summary.percent)) : 0) + "%" }}
-          />
-        </span>
-        <span className="wb-status__progress-meta tnum" data-testid="wb-status-progress-meta">
-          <span>{summary ? t("statusbar.progress.percent", { percent: summary.percent }) : "--"}</span>
-          <span>{summary && summary.speed ? summary.speed : "--"}</span>
-          <span>{summary && summary.eta ? t("statusbar.progress.eta", { eta: summary.eta }) : t("statusbar.progress.eta.none")}</span>
-        </span>
-      </div>
+       <span className="wb-status__progress-label tnum">
+         {summary
+           ? t("statusbar.progress.summary", { count: summary.count, step: summary.step })
+           : t("statusbar.progress.idle")}
+       </span>
+        {/* 空闲态只留「空闲」两个字：不画空进度条轨道，也不摆 -- -- ETA -- 三格占位符。 */}
+        {summary ? (
+          <>
+            <span className="wb-status__progress-track" aria-hidden="true">
+              <span
+                className="wb-status__progress-fill"
+                data-testid="wb-status-progress-fill"
+                style={{ width: Math.max(2, Math.min(100, summary.percent)) + "%" }}
+              />
+            </span>
+            <span className="wb-status__progress-meta tnum" data-testid="wb-status-progress-meta">
+              <span>{t("statusbar.progress.percent", { percent: summary.percent })}</span>
+              <span>{summary.speed || "--"}</span>
+              <span>{summary.eta ? t("statusbar.progress.eta", { eta: summary.eta }) : t("statusbar.progress.eta.none")}</span>
+            </span>
+          </>
+        ) : null}
+     </div>
 
       <span className="wb-status__spacer" />
 
@@ -326,30 +320,11 @@ export function StatusBar({ stage, modes, activity, openPanel, onTogglePanel }: 
             onClick={() => {
               void loadHardware();
             }}
-          >
-            {ENCODER_BADGES.map((badge) => (
-              <span
-                key={badge.key}
-                className="wb-status__badge tnum"
-                data-testid={"status-encoder-" + badge.key}
-                data-active={activeEncoder === badge.key ? "true" : "false"}
-                data-available={encoderIsAvailable(encoderUnavailable, badge.key) ? "true" : "false"}
-              >
-                {badge.label}
-              </span>
-            ))}
-            <span
-              className="wb-status__badge wb-status__badge--cuda"
-              data-testid="status-cuda"
-              data-state={cudaReady === null ? "unknown" : cudaReady ? "ready" : "missing"}
-            >
-              {cudaReady === null
-                ? t("statusbar.hardware.cuda.unknown")
-                : cudaReady
-                  ? t("statusbar.hardware.cuda.ready")
-                  : t("statusbar.hardware.cuda.missing")}
+         >
+            <span className="wb-status__hw-text tnum" data-testid="status-hardware-text">
+              {hardwareText}
             </span>
-          </button>
+         </button>
         }
         title={t("statusbar.hardware.dialog.title")}
         description={t("statusbar.hardware.dialog.description")}
@@ -368,14 +343,18 @@ export function StatusBar({ stage, modes, activity, openPanel, onTogglePanel }: 
           <dd className="tnum" data-testid="status-dialog-encoder">
             {activeEncoder ? activeEncoder.toUpperCase() : t("statusbar.hardware.unknown")}
           </dd>
-          <dt>{t("statusbar.hardware.dialog.available")}</dt>
-          <dd className="tnum">
-            {encoderUnavailable.length > 0
-              ? encoderUnavailable.join(" / ").toUpperCase()
-              : t("statusbar.hardware.dialog.none")}
-          </dd>
-          <dt>{t("statusbar.hardware.dialog.cuda")}</dt>
-          <dd className="tnum">
+         <dt>{t("statusbar.hardware.dialog.available")}</dt>
+         <dd className="tnum">
+            {availableEncoders.length > 0
+              ? availableEncoders.join(" / ").toUpperCase()
+             : t("statusbar.hardware.dialog.none")}
+         </dd>
+         <dt>{t("statusbar.hardware.dialog.cuda")}</dt>
+          <dd
+            className="tnum"
+            data-testid="status-cuda"
+            data-state={cudaReady === null ? "unknown" : cudaReady ? "ready" : "missing"}
+          >
             {cudaReady === null
               ? t("statusbar.hardware.unknown")
               : cudaReady
@@ -401,6 +380,8 @@ export function StatusBar({ stage, modes, activity, openPanel, onTogglePanel }: 
           <p className="wb-status__diag-hint">{t("statusbar.hardware.loading")}</p>
         ) : null}
       </Dialog>
+
+      <span className="wb-status__divider" aria-hidden="true" />
 
       <button
         type="button"

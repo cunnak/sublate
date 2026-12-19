@@ -252,7 +252,9 @@ export function ClipCopySection({
           <textarea
             className="wb-input"
             data-testid="clip-copy-description"
-            rows={4}
+            // 两行就够：1280×800 首屏要把下面的「生成文案 / 保存文案」完整放下，
+            // 简介框占四行会把那两颗按钮顶到面板折叠线以下被裁掉一半。
+            rows={2}
             value={descText}
             onChange={(event) => setDescText(event.target.value)}
           />

@@ -245,6 +245,8 @@ export function ClipHudSection({
           ) : null}
           {cardUrl || badgeUrl ? (
             <div className="wb-clip-hud__preview" data-testid="clip-hud-preview">
+              {/* 明说这是「叠加到成片上的渲染样张」：不加标签时一排图片会被读成可点的按钮。 */}
+              <span className="wb-clip-hud__preview-label" data-testid="clip-hud-preview-label">{t("clip.hud.previewLabel")}</span>
               {cardUrl ? (
                 <img
                   className="wb-clip-hud__card"

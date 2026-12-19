@@ -254,7 +254,6 @@ try {
     "clip-spec-summary",
     "clip-help",
     "clip-guide",
-    "clip-export-single",
     "clip-batch-export",
     "clip-publish-section",
     "clip-fold-vertical",
@@ -262,6 +261,9 @@ try {
   ]) {
     check("G", "ClipPage 保留 " + testId, clipPage.includes(testId));
   }
+  /* 吸底栏的「导出当前」与顶栏那一颗同动作同文案：同一屏不许有两颗。 */
+  check("G", "ClipPage 不再有第二颗 clip-export-single", !clipPage.includes("clip-export-single"));
+  check("G", "顶栏 clip-export 仍在", clipPage.includes("data-testid=\"clip-export\""));
   for (const testId of [
     "clip-vertical-section",
     "clip-bgm-section",
@@ -348,8 +350,10 @@ try {
     chapterCss.indexOf('.wb-chapter[data-selected="true"] {'),
     chapterCss.indexOf('.wb-chapter[data-checked="true"] {'),
   );
-  check("I", "当前查看项不再用强调描边", !selectedRule.includes("border-color: var(--accent)"), selectedRule);
-  check("I", "当前查看项保留左侧 2px 指示边", selectedRule.includes("box-shadow: inset 2px 0 0 var(--accent)"), selectedRule);
+  // Phase 3 P1-1：选中态的边框从 --accent 退到 --border-strong，accent 只留给勾选态。
+  check("I", "当前查看项改用不占布局的 1px 描边", selectedRule.includes("border-color: var(--border-strong)"), selectedRule);
+  check("I", "当前查看项不再用 accent 外溢", !selectedRule.includes("var(--accent)"), selectedRule);
+  check("I", "当前查看项不再画左侧 2px 竖条", !selectedRule.includes("box-shadow: inset 2px 0 0 var(--accent)"), selectedRule);
   const checkedRule = chapterCss.slice(
     chapterCss.indexOf('.wb-chapter[data-checked="true"] {'),
     chapterCss.indexOf(".wb-chapter__head {"),
@@ -397,15 +401,54 @@ try {
   check("J", "窄窗 Inspector 用 1px 实线分界", narrow.includes("border-left: 1px solid var(--line)"), narrow);
 
   const m5 = read("src/styles/m5.css");
-  const activeBadge = m5.slice(
-    m5.indexOf('.wb-status__badge[data-active="true"] {'),
-    m5.indexOf(".wb-status__badge--cuda"),
+  const statusBarSrc = read("src/components/StatusBar.tsx");
+  const statusBar = await load("/src/components/StatusBar.tsx");
+  /*
+   * 底栏硬件区：纯文本一句话（视频编码与语音转录各报各的），
+   * 不再并排 4 枚编码器徽章 + 1 枚 CUDA 徽章。
+   */
+  check("J", "底栏不再并排编码器徽章",
+    !statusBarSrc.includes("status-encoder-") && !m5.includes(".wb-status__badge"),
+    { hasEncoderTestId: statusBarSrc.includes("status-encoder-"), hasBadgeRule: m5.includes(".wb-status__badge") },
   );
-  check("J", "底栏激活态硬件徽标不实心 --accent",
-    !activeBadge.includes("background-color: var(--accent)")
-    && activeBadge.includes("border-color: var(--accent)")
-    && activeBadge.includes("background-color: var(--panel-2)"),
-    activeBadge,
+  check("J", "硬件触发器 / 弹层 / CUDA / 磁盘 testid 仍在",
+    statusBarSrc.includes('data-testid="status-hardware-trigger"')
+    && statusBarSrc.includes('contentTestId="status-hardware-dialog"')
+    && statusBarSrc.includes('data-testid="status-cuda"')
+    && statusBarSrc.includes('data-testid="status-disk"'),
+  );
+  const summaryTpl = zh["statusbar.hardware.summary"];
+  const compose = (encodeKey, name, transcribeKey) => summaryTpl
+    .replace("{encode}", name ? zh[encodeKey].replace("{name}", name) : zh[encodeKey])
+    .replace("{transcribe}", zh[transcribeKey]);
+  check("J", "硬件读数未知时回落「未知」",
+    statusBar.hardwareStatusText(null) === zh["statusbar.hardware.unknown"],
+    statusBar.hardwareStatusText(null),
+  );
+  check("J", "硬件读数：硬编 NVENC + 转录 CUDA",
+    statusBar.hardwareStatusText({ encoder_active: "nvenc", cuda_ready: true })
+      === compose("statusbar.hardware.encode.hw", "NVENC", "statusbar.hardware.transcribe.gpu"),
+    statusBar.hardwareStatusText({ encoder_active: "nvenc", cuda_ready: true }),
+  );
+  check("J", "硬件读数：软编 CPU + 转录 CPU",
+    statusBar.hardwareStatusText({ encoder_active: "cpu", cuda_ready: false })
+      === compose("statusbar.hardware.encode.sw", "", "statusbar.hardware.transcribe.cpu"),
+    statusBar.hardwareStatusText({ encoder_active: "cpu", cuda_ready: false }),
+  );
+  const idleHtml = renderToStaticMarkup(React.createElement(statusBar.StatusBar, {
+    stage: "clip",
+    modes: { jobs: "docked", history: "docked", exportQueue: "docked" },
+    activity: { jobsRunning: 0, jobsFailed: 0, historyCount: 0, exportActive: 0 },
+    openPanel: null,
+    onTogglePanel: () => {},
+  }));
+  check("J", "空闲态不画空进度条轨道与 -- 占位符",
+    !idleHtml.includes("wb-status__progress-track") && !idleHtml.includes("wb-status-progress-meta"),
+    idleHtml.slice(0, 600),
+  );
+  check("J", "空闲态硬件触发器是纯文本",
+    idleHtml.includes('data-testid="status-hardware-text"') && !idleHtml.includes("status-encoder-"),
+    idleHtml.slice(0, 600),
   );
 
   // ------------------------------------------------------------------ K
@@ -575,6 +618,96 @@ try {
   const enPlaceholders = (key) => (String(en[key]).match(/\{[a-zA-Z_]+\}/g) || []).sort().join(",");
   const mismatched = phase2Keys.filter((key) => zhPlaceholders(key) !== enPlaceholders(key));
   check("K", "Phase 2 词条插值变量双语同名", mismatched.length === 0, mismatched.map((key) => ({ key, zh: zhPlaceholders(key), en: enPlaceholders(key) })));
+
+  // ------------------------------------------------------------------ L
+  // Phase 3 切片台 / 状态栏存量 UI 债务清理：本轮新增与改写的词条必须双语齐全、
+  // 插值变量同名，且反馈文案不再外露 job_xxx / 候选 id。
+  const phase3Keys = [
+    "statusbar.hardware.summary",
+    "statusbar.hardware.encode.hw",
+    "statusbar.hardware.encode.sw",
+    "statusbar.hardware.transcribe.gpu",
+    "statusbar.hardware.transcribe.cpu",
+    "timeline.snap.label",
+    "clip.inspector.toggle",
+    "clip.analyze.started",
+    "clip.create.done",
+    "clip.export.started",
+    "clip.compact.started",
+    "clip.highlights.started",
+    "clip.refine.started",
+    "clip.topic.started",
+    "clip.merged.started",
+    "clip.chapter.compact.menu",
+    "clip.help.step2",
+  ];
+  const p3MissingZh = phase3Keys.filter((key) => !Object.prototype.hasOwnProperty.call(zh, key));
+  const p3MissingEn = phase3Keys.filter((key) => !Object.prototype.hasOwnProperty.call(en, key));
+  check("L", "Phase 3 词条 zh-CN 全部存在", p3MissingZh.length === 0, p3MissingZh);
+  check("L", "Phase 3 词条 en-US 全部存在", p3MissingEn.length === 0, p3MissingEn);
+  check("L", "Phase 3 词条没有空文案",
+    phase3Keys.every((key) => String(zh[key] ?? "").trim() && String(en[key] ?? "").trim()),
+    phase3Keys.filter((key) => !String(zh[key] ?? "").trim() || !String(en[key] ?? "").trim()),
+  );
+  const p3Mismatched = phase3Keys.filter((key) => zhPlaceholders(key) !== enPlaceholders(key));
+  check("L", "Phase 3 词条插值变量双语同名", p3Mismatched.length === 0, p3Mismatched.map((key) => ({ key, zh: zhPlaceholders(key), en: enPlaceholders(key) })));
+  const feedbackKeys = [
+    "clip.analyze.started",
+    "clip.create.done",
+    "clip.export.started",
+    "clip.compact.started",
+    "clip.highlights.started",
+    "clip.refine.started",
+    "clip.topic.started",
+  ];
+  const leaked = feedbackKeys.filter((key) => /\{id\}|job_|cand_/.test(String(zh[key]) + String(en[key])));
+  check("L", "反馈文案不外露 job_xxx / 候选 id 占位符", leaked.length === 0, leaked.map((key) => ({ key, zh: zh[key], en: en[key] })));
+  check("L", "「去水」动作文案改成「去水剪辑」", zh["clip.chapter.compact.menu"] === "去水剪辑" && en["clip.chapter.compact.menu"] === "Trim Filler", {
+    zh: zh["clip.chapter.compact.menu"],
+    en: en["clip.chapter.compact.menu"],
+  });
+
+  // ------------------------------------------------------------------ M
+  // Phase 3 盲审返修 9 项（P1-1 … P1-9）的常驻判据。
+  // 视口数学走真实模块断言行为，其余是 CSS / TSX / i18n 的静态契约。
+  const vm = await load("/src/timeline/viewport-math.ts");
+  {
+    const wide = { duration: 600, width: 1200, fps: 30 };
+    const narrow = { duration: 600, width: 900, fps: 30 };
+    const wider = { duration: 600, width: 1500, fps: 30 };
+    const fitted = vm.fitAll(600, 1200, 30);
+    check("M", "fitAll 落在 full-fit", vm.isFullFit(fitted, wide), fitted);
+    check("M", "手动放大后不再是 full-fit", !vm.isFullFit({ start: 0, secondsPerPixel: fitted.secondsPerPixel / 4 }, wide));
+
+    // 根因：`max = duration / width`，画布变窄时 max 变大，旧 full-fit 的 secondsPerPixel
+    // 落在新的 [min, max] 内部，`clampViewport` 原样放行 —— 时间轴被锁在「只看得到 119% 那一段」。
+    const narrowed = vm.refitOnWidthChange(fitted, wide, narrow);
+    check("M", "full-fit 遇画布变窄重新贴合全片", vm.isFullFit(narrowed, narrow) && narrowed.start === 0, narrowed);
+    check("M", "重贴合后可视窗口覆盖全片", Math.abs(narrowed.secondsPerPixel * 900 - 600) < 0.5, narrowed.secondsPerPixel * 900);
+    const widened = vm.refitOnWidthChange(fitted, wide, wider);
+    check("M", "full-fit 遇画布变宽同样重新贴合", vm.isFullFit(widened, wider) && widened.start === 0, widened);
+
+    // 用户自己放大 / 平移出来的视口：只夹取，不重置。
+    const zoomed = { start: 120, secondsPerPixel: fitted.secondsPerPixel / 4 };
+    const kept = vm.refitOnWidthChange(zoomed, wide, narrow);
+    check("M", "手动放大的视口在变窄后不被重置", kept.secondsPerPixel === zoomed.secondsPerPixel && kept.start === zoomed.start, kept);
+    const same = vm.refitOnWidthChange(zoomed, wide, wide);
+    check("M", "画布宽度未变时不重贴合", same.secondsPerPixel === zoomed.secondsPerPixel && same.start === zoomed.start, same);
+  }
+
+  // P1-4a & P1-6 盲审返修新增/改写词条双语契约。
+  check("M", "折叠入口文案双语齐全", zh["clip.inspector.toggle"] === "剪辑与导出" && en["clip.inspector.toggle"] === "Edit & Export", {
+    zh: zh["clip.inspector.toggle"],
+    en: en["clip.inspector.toggle"],
+  });
+  check("M", "HUD 预览标签双语齐全", zh["clip.hud.previewLabel"] === "视频叠加效果预览" && en["clip.hud.previewLabel"] === "Video overlay preview", {
+    zh: zh["clip.hud.previewLabel"],
+    en: en["clip.hud.previewLabel"],
+  });
+  check("M", "导出锁定提示双语齐全", zh["clip.export.hudLocked"] === "HUD / 响度 / 章节已锁定精确重编码" && en["clip.export.hudLocked"] === "Locked to Precise by HUD / Loudness / Chapters", {
+    zh: zh["clip.export.hudLocked"],
+    en: en["clip.export.hudLocked"],
+  });
 } finally {
   await server.close();
 }

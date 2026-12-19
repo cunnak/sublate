@@ -44,8 +44,10 @@
 }
 
 .wb-clip-select__mode[aria-pressed="true"] {
-  border-color: var(--accent);
-  background-color: var(--active-wash);
+  /* 排序切换是页面内导航，不跟顶栏唯一实心主 CTA 争强调色：
+     激活态用中性底 + 中性强描边，读起来是「当前这一档」而不是「去点我」。 */
+  border-color: var(--border-strong);
+  background-color: var(--panel-3);
   color: var(--text);
 }
 

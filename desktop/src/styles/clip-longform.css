@@ -89,12 +89,15 @@
   border-radius: var(--radius-sm);
   background-color: var(--panel);
 }
-/* 「当前查看」≠「勾选导出」：查看项只给中性表面 + 左侧 2px 指示边，
-   强调描边与底色留给勾选态 —— 否则「已选 0 段」时整张卡亮起会被读成已选。 */
+/* 「当前查看」≠「勾选导出」，两者必须一眼分得开：
+   - 查看态（data-selected）只给中性表面 + 中性强描边，**不用 --accent**。
+     之前用 accent 描边 + accent 标题字，「已选 0 段」时首卡全身亮起，会被读成已勾选。
+   - 勾选态（data-checked）独享 --accent 描边 + --active-wash 底色。
+   指示边从 `box-shadow: inset 2px 0 0` 改成复用已有的 1px 边框：不额外占布局、
+   也不靠左侧竖条在缩进列表里把一级卡片的底色与内容整体推走。 */
 .wb-chapter[data-selected="true"] {
-  border-color: var(--line);
+  border-color: var(--border-strong);
   background-color: var(--panel-2);
-  box-shadow: inset 2px 0 0 var(--accent);
 }
 .wb-chapter[data-checked="true"] {
   border-color: var(--accent);
@@ -120,10 +123,9 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.wb-chapter-list .wb-chapter__title.wb-candidate:hover,
-.wb-chapter-list .wb-chapter__title.wb-candidate[data-selected="true"] {
+.wb-chapter-list .wb-chapter__title.wb-candidate:hover {
   background-color: transparent;
-  color: var(--accent);
+  color: var(--text-2);
 }
 .wb-chapter__meta {
   color: var(--muted);
@@ -144,6 +146,14 @@
 .wb-chapter[data-tier="highlight"] > .wb-chapter__head .wb-chapter__title.wb-candidate {
   color: var(--text-2);
 }
+/* 「当前查看」只加粗、不改色：accent 文字色留给勾选态，避免「已选 0 段」时首卡标题先亮。
+   选择器带 `>` 走一级卡片自己的 head，父卡选中不会连带加粗整棵子树；
+   写在 tier 规则之后且特异性更高，压得住高光档的 --text-2 退色。 */
+.wb-chapter-list .wb-chapter[data-selected="true"] > .wb-chapter__head .wb-chapter__title.wb-candidate {
+  background-color: transparent;
+  color: var(--text);
+  font-weight: var(--weight-semibold);
+}
 .wb-chapter__actions {
   display: flex;
   flex-wrap: wrap;
@@ -155,6 +165,8 @@
   gap: 4px;
   padding: 2px 6px;
   font-size: var(--text-xs);
+  /* 四枚动作按钮统一 24px 紧凑高度：继承 .wb-button 的 32px 会在卡片里撑出一行空隙。 */
+  height: 24px;
 }
 .wb-chapter__toggle {
   display: inline-flex;
@@ -196,7 +208,10 @@
 }
 .wb-chapter__children .wb-chapter[data-selected="true"] {
   background-color: var(--panel-2);
-  box-shadow: inset 2px 0 0 var(--accent);
+  /* 嵌套层没有边框可改色，用不占布局的 1px 内描边表达「当前查看」；
+     同样只用中性强描边，--accent 留给勾选态。 */
+  outline: 1px solid var(--border-strong);
+  outline-offset: -1px;
 }
 .wb-chapter__children .wb-chapter[data-checked="true"] {
   background-color: var(--active-wash);
@@ -357,7 +372,7 @@
   flex-direction: column;
   gap: var(--gap-1);
   min-width: 0;
-  margin-top: var(--gap-2);
+  margin-top: var(--gap-1);
   padding: var(--gap-1);
   border: 1px solid var(--line);
   border-radius: var(--radius-sm);
@@ -370,16 +385,26 @@
   max-width: 100%;
   object-fit: contain;
 }
-.wb-clip-hud__card { max-height: 110px; }
-.wb-clip-hud__badge { max-height: 32px; }
+/* 限高再收一档：Exhibition 浅色皮肤下这两张图比主 CTA 还抢眼，压到 86 / 26。 */
+.wb-clip-hud__card { max-height: 86px; }
+.wb-clip-hud__badge { max-height: 26px; }
+/* 顶部小标签：只说明这块图是什么，不做成胶囊，免得又被读成一颗按钮。 */
+.wb-clip-hud__preview-label {
+  color: var(--muted);
+  font-size: var(--text-xs);
+  line-height: 1.4;
+}
 
 /* --------------------------------------------- Phase 2 · B 站章节空降简介 */
 /* 等宽：时间码要对齐，等宽字才看得出 `MM:SS` 这一列是齐的。 */
+/* 不写 min-height：高度交给 `rows`（组件里下限 3 行）。
+   写死 min-height 会盖过 rows，内容盒就不再是「行数 × 行高」的整数倍，
+   最后一章一旦换行就会露出半行。 */
 .wb-clip-chapters__text {
-  min-height: 72px;
+  padding-block: 4px;
   font-family: var(--font-mono);
   font-size: var(--text-xs);
-  line-height: 1.6;
+  line-height: 1.45;
   resize: vertical;
   scrollbar-width: thin;
   scrollbar-color: var(--border-strong) transparent;

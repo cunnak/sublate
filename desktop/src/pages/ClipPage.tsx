@@ -3,7 +3,7 @@
  * 候选生成、时间微调、单段导出与 NLE 交付都走真实 clip.* / nle.info RPC。
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { Film, HelpCircle, PanelRightClose, PanelRightOpen, RefreshCw, Wand2 } from "lucide-react";
+import { Check, Film, HelpCircle, PanelRightClose, PanelRightOpen, RefreshCw } from "lucide-react";
 
 import { DropZone, type DropHandled } from "../components/DropZone";
 import { Icon } from "../components/ui/Icon";
@@ -149,7 +149,6 @@ export function ClipPage(): ReactNode {
   const [mode, setMode] = useState<string>("precise");
   const [aspect, setAspect] = useState<string>("16x9");
   const [subtitleMode, setSubtitleMode] = useState<string>("none");
-  const [message, setMessage] = useState<string>("");
   const [error, setError] = useState<string>("");
   const [seekRequest, setSeekRequest] = useState<VideoSeekRequest | null>(null);
   const seekSeqRef = useRef(0);
@@ -186,9 +185,8 @@ export function ClipPage(): ReactNode {
   /**
    * 切项目即清场：上一条项目留下的「已保存 / 已导出」提示与报错都属于那个项目，
    * 留在新项目顶上会与下面的空态自相矛盾。
-   */
+  */
   useEffect(() => {
-    setMessage("");
     setError("");
   }, [projectId]);
 
@@ -324,6 +322,14 @@ export function ClipPage(): ReactNode {
   const showToast = useCallback((title: string, description = "", tone: "info" | "success" | "danger" = "info"): void => {
     setToast({ open: true, title, description, tone });
   }, []);
+  /**
+   * 操作反馈统一走页面已挂载的 Toast：不再在工作区顶部插 38px 整行 `.wb-page__notice`
+   * 横幅下推三栏。文案里不带 job_xxx / 候选 id 这类内部标识。
+   */
+  const pushMessage = useCallback((text: string, tone: "info" | "success" = "success"): void => {
+    if (!text) return;
+    showToast(text, "", tone);
+  }, [showToast]);
 
   /** 从一份 settings 载荷里取 clip.chapter_granularity；取不到就保持现值。 */
   const applyGranularity = useCallback((settings: Obj): void => {
@@ -606,9 +612,8 @@ export function ClipPage(): ReactNode {
 
   const run = async (task: () => Promise<string>): Promise<void> => {
     setError("");
-    setMessage("");
     try {
-      setMessage(await task());
+      pushMessage(await task());
       state.reload();
     } catch (caught) {
       setError(resolveUnknownError(caught));
@@ -621,7 +626,7 @@ export function ClipPage(): ReactNode {
     void run(async () => {
       const jobId = await submitAnalyze({ ...request, projectId });
       watchJob(jobId, "clip.analyze");
-      return t("clip.analyze.started", { id: jobId });
+      return t("clip.analyze.started");
     });
   };
 
@@ -629,7 +634,7 @@ export function ClipPage(): ReactNode {
     void run(async () => {
       const jobId = await submitCompact(candidateId, level);
       watchJob(jobId, "clip.compact");
-      return t("clip.compact.started", { id: jobId });
+      return t("clip.compact.started");
     });
   };
 
@@ -637,7 +642,7 @@ export function ClipPage(): ReactNode {
     void run(async () => {
       const jobId = await submitHighlights(candidateId, 5);
       watchJob(jobId, "clip.highlights");
-      return t("clip.highlights.started", { id: jobId });
+      return t("clip.highlights.started");
     });
   };
 
@@ -645,7 +650,7 @@ export function ClipPage(): ReactNode {
     void run(async () => {
       const jobId = await submitRefine(candidateId);
       watchJob(jobId, "clip.refine");
-      return t("clip.refine.started", { id: jobId });
+      return t("clip.refine.started");
     });
   };
 
@@ -653,7 +658,7 @@ export function ClipPage(): ReactNode {
     void run(async () => {
       const jobId = await submitTopicCompile(projectId, topic, maxDurationSec, chapterIds);
       watchJob(jobId, "clip.topic.compile");
-      return t("clip.topic.started", { id: jobId });
+      return t("clip.topic.started");
     });
   };
 
@@ -741,7 +746,7 @@ export function ClipPage(): ReactNode {
   const create = (): void => {
     void run(async () => {
       const raw = asRecord(await callRawRpc("clip.create", { project_id: projectId, kind: "highlight", start_ms: startMs, end_ms: endMs, title }));
-      return t("clip.create.done", { id: pickString(asRecord(raw.candidate), ["id"]) || "—" });
+      return t("clip.create.done");
     });
   };
 
@@ -812,7 +817,7 @@ export function ClipPage(): ReactNode {
       const jobId = pickString(job, ["id"]);
       watchJob(jobId, "clip.export");
       reloadExports();
-      return t("clip.export.started", { id: jobId });
+      return t("clip.export.started");
     });
   };
 
@@ -880,7 +885,7 @@ export function ClipPage(): ReactNode {
       const mergedCount = countMergedChapters(raw.merged_from);
       watchJob(jobId, "clip.export");
       reloadExports();
-      return t("clip.merged.started", { id: jobId, count: mergedCount });
+      return t("clip.merged.started", { count: mergedCount });
     });
   };
 
@@ -908,7 +913,6 @@ export function ClipPage(): ReactNode {
         setSelectedId("");
         const base = t("clip.delete.doneCount", { count: deletedCount });
         const detail = skippedCount > 0 ? t("clip.delete.skipped", { count: skippedCount }) : "";
-        showToast(base, detail, "success");
         return detail ? base + " " + detail : base;
       } finally {
         setDeleting(false);
@@ -931,7 +935,6 @@ export function ClipPage(): ReactNode {
         setSelectedId("");
         const base = t("clip.delete.doneCount", { count: deletedCount });
         const detail = skippedCount > 0 ? t("clip.delete.skipped", { count: skippedCount }) : "";
-        showToast(base, detail, "success");
         return detail ? base + " " + detail : base;
       } finally {
         setDeleting(false);
@@ -949,7 +952,6 @@ export function ClipPage(): ReactNode {
       setCheckedIds([]);
       if (newId) setSelectedId(newId);
       const text = t("clip.chapter.merge.done", { count: merged });
-      showToast(text, "", "success");
       return text;
     });
   };
@@ -1000,18 +1002,17 @@ export function ClipPage(): ReactNode {
 
     const request = beginDropRequest(dropSeqRef.current);
     dropSeqRef.current = request.seq;
-    setMessage(t("clip.drop.importing"));
+    pushMessage(t("clip.drop.importing"), "info");
     setError("");
 
     void callRawRpc("import.local", params)
       .then((raw) => {
         const outcome = readClipImportOutcome(raw);
         applyIfLatestDrop(request, dropSeqRef.current, outcome, (value) => {
-          if (value.status === "noProject") {
-            setMessage("");
-            setError(t("clip.drop.noProject"));
-            return;
-          }
+         if (value.status === "noProject") {
+           setError(t("clip.drop.noProject"));
+           return;
+         }
           select(value.targetId);
           refresh();
           // 现读 ref：闭包里的 projectId 是拖放那一帧的，可能在 RPC 在飞期间已经变了
@@ -1020,35 +1021,33 @@ export function ClipPage(): ReactNode {
           if (value.status === "reused") {
             // reused 也可能夹着失败（2 个文件里 1 个已在库、1 个损坏 → imported=0、failed=1），
             // 早退只报「已在素材库里」会把那条失败整个吞掉。
-            setMessage(
-              value.failed > 0
-                ? t("clip.drop.reusedPartial", { failed: value.failed })
-                : t("clip.drop.reused"),
-            );
-            return;
-          }
-          setMessage(
-            value.failed > 0
-              ? t("clip.drop.partial", { count: value.imported, failed: value.failed })
-              : t("clip.drop.imported", { count: value.imported }),
-          );
-        });
-      })
-      .catch((caught: unknown) => {
-        applyIfLatestDrop(request, dropSeqRef.current, resolveUnknownError(caught), (text) => {
-          setMessage("");
-          setError(t("clip.drop.failed", { message: text }));
-        });
-      });
-  };
+            pushMessage(
+             value.failed > 0
+               ? t("clip.drop.reusedPartial", { failed: value.failed })
+               : t("clip.drop.reused"),
+           );
+           return;
+         }
+          pushMessage(
+           value.failed > 0
+             ? t("clip.drop.partial", { count: value.imported, failed: value.failed })
+             : t("clip.drop.imported", { count: value.imported }),
+         );
+       });
+     })
+     .catch((caught: unknown) => {
+       applyIfLatestDrop(request, dropSeqRef.current, resolveUnknownError(caught), (text) => {
+         setError(t("clip.drop.failed", { message: text }));
+       });
+     });
+ };
 
   if (!projectId) {
     return (
       <DropZone stage="clip" onFiles={onClipDrop} testId="clip-dropzone">
         <PageFrame testId="clip-page">
-          <div className="wb-page__empty-inline" data-testid="clip-empty">{t("page.noProject")}</div>
-          {message ? <div className="wb-page__notice" data-testid="clip-message">{message}</div> : null}
-          {error ? <ErrorLine message={error} /> : null}
+         <div className="wb-page__empty-inline" data-testid="clip-empty">{t("page.noProject")}</div>
+         {error ? <ErrorLine message={error} /> : null}
         </PageFrame>
       </DropZone>
     );
@@ -1060,9 +1059,15 @@ export function ClipPage(): ReactNode {
     <PageFrame testId="clip-page" className="wb-page--clip wb-page--fixed">
       {/* Batch C · C3：顶栏压回单层主操作条；编辑 / 导出参数 / 成片套件全部收进右侧 Inspector。 */}
       <div className="wb-page__toolbar wb-page__toolbar--dense" role="toolbar" aria-label={t("clip.toolbar.label")} data-testid="clip-toolbar">
-        <span className="wb-page__meta" data-testid="clip-meta">{t("clip.meta", { count: candidates.length, duration: formatTime(durationMs) })}</span>
-        <span className="wb-page__spacer" />
-        <AnalyzePopover disabled={analyzing} defaultGranularity={defaultGranularity} onSubmit={startAnalyze} />
+       <span className="wb-page__stat" data-testid="clip-meta">{t("clip.meta", { count: candidates.length, duration: formatTime(durationMs) })}</span>
+       <span className="wb-page__spacer" />
+        {/* 唯一实心主按钮按阶段让位：无候选时给「AI 分析」，切出候选后给「导出当前」。 */}
+        <AnalyzePopover
+          disabled={analyzing}
+          defaultGranularity={defaultGranularity}
+          variant={candidates.length === 0 ? "primary" : "secondary"}
+          onSubmit={startAnalyze}
+        />
         <TopicCompileDialog chapters={chapterOptions} onSubmit={startTopicCompile} />
         <button type="button" className="wb-button wb-button--secondary" data-testid="clip-create" onClick={create}>
           <Icon icon={Film} size={15} />
@@ -1071,24 +1076,32 @@ export function ClipPage(): ReactNode {
         <button type="button" className="wb-button wb-button--secondary wb-button--icon" data-testid="clip-refresh" aria-label={t("clip.refresh")} title={t("clip.refresh")} onClick={() => refreshSpin.trigger(state.reload)}>
           <Icon icon={RefreshCw} size={15} className={refreshSpin.spinClassName} />
         </button>
-        <button
-          type="button"
-          className="wb-button wb-button--secondary wb-button--icon"
-          aria-pressed={inspectorOpen}
-          aria-label={inspectorOpen ? t("clip.inspector.hide") : t("clip.inspector.show")}
-          title={inspectorOpen ? t("clip.inspector.hide") : t("clip.inspector.show")}
-          data-testid="clip-inspector-toggle"
-          onClick={() => setInspectorOpen((current) => !current)}
-        >
-          <Icon icon={inspectorOpen ? PanelRightClose : PanelRightOpen} size={15} />
-        </button>
+       <button
+         type="button"
+          className={"wb-button wb-button--secondary" + (inspectorOpen ? " wb-button--icon" : "")}
+         aria-pressed={inspectorOpen}
+         aria-label={inspectorOpen ? t("clip.inspector.hide") : t("clip.inspector.show")}
+         title={inspectorOpen ? t("clip.inspector.hide") : t("clip.inspector.show")}
+         data-testid="clip-inspector-toggle"
+         onClick={() => setInspectorOpen((current) => !current)}
+       >
+         <Icon icon={inspectorOpen ? PanelRightClose : PanelRightOpen} size={15} />
+          {/* 收起态补短文字标签：窄窗下只有一个图标时找不到「导出 / 封面」入口。 */}
+          {inspectorOpen ? null : <span>{t("clip.inspector.toggle")}</span>}
+       </button>
         <span className="wb-toolbar__divider" aria-hidden="true" />
         {/* 只读规格摘要：不做成按钮，点「导出当前」之前一眼看到会用什么规格导出。 */}
-        <span className="wb-clip-spec" data-testid="clip-spec-summary" title={t("clip.specSummary.label")}>{specSummary}</span>
-        <button type="button" className="wb-button wb-button--secondary" data-testid="clip-export" disabled={!selected} onClick={exportClip}>
-          <Icon icon={Film} size={15} />
-          <span>{t("clip.export")}</span>
-        </button>
+       <span className="wb-clip-spec" data-testid="clip-spec-summary" title={t("clip.specSummary.label")}>{specSummary}</span>
+        <button
+          type="button"
+          className={"wb-button " + (candidates.length > 0 ? "wb-button--primary" : "wb-button--secondary")}
+          data-testid="clip-export"
+          disabled={!selected}
+          onClick={exportClip}
+        >
+         <Icon icon={Film} size={15} />
+         <span>{t("clip.export")}</span>
+       </button>
         <Popover
           align="end"
           contentTestId="clip-help-popover"
@@ -1115,8 +1128,7 @@ export function ClipPage(): ReactNode {
         </Popover>
       </div>
 
-      {message ? <div className="wb-page__notice" data-testid="clip-message">{message}</div> : null}
-      {error ? <ErrorLine message={error} /> : null}
+     {error ? <ErrorLine message={error} /> : null}
       {state.error ? <ErrorLine message={state.error} /> : null}
       {watchedJobs.length > 0 ? (
         <div className="wb-page__notice" data-testid="clip-jobs">
@@ -1277,25 +1289,22 @@ export function ClipPage(): ReactNode {
                   onBlur={saveBrief}
                 />
               </label>
-              <div className="wb-clip-times">
-                <ScrubbyNumberInput label={t("clip.field.start")} value={startMs} defaultValue={0} min={0} max={Math.max(0, durationMs)} step={10} unit="ms" onChange={setStartMs} disabled={locked} testId="clip-start" />
-                <ScrubbyNumberInput label={t("clip.field.end")} value={endMs} defaultValue={0} min={0} max={Math.max(0, durationMs)} step={10} unit="ms" onChange={setEndMs} disabled={locked} testId="clip-end" />
-              </div>
-              {/* 只留标题 + 帧率后缀：「1 帧约 40 毫秒」是算得出来的废话，占一行还让人以为有讲究。 */}
-              <p className="wb-clip-hint">
-                {t("clip.frame.hint")}
-                <span className="wb-clip-hint__meta">{payload.fps} fps</span>
-              </p>
-              <div className="wb-clip-frame-row">
+              {/* 起终点各自与同名的帧微调并排成一行；数值框兼任拖拽 / 双击复原手柄（showLabel=false）。 */}
+              <div className="wb-clip-boundaries">
                 <span className="wb-field__label">{t("clip.field.start")}</span>
+                <ScrubbyNumberInput label={t("clip.field.start")} showLabel={false} value={startMs} defaultValue={0} min={0} max={Math.max(0, durationMs)} step={10} unit="ms" onChange={setStartMs} disabled={locked} testId="clip-start" />
                 <button type="button" className="wb-button wb-button--secondary" data-testid="clip-frame-start-prev" disabled={locked} onClick={() => nudge("start", -1)}>{t("clip.frame.prev")}</button>
                 <button type="button" className="wb-button wb-button--secondary" data-testid="clip-frame-start-next" disabled={locked} onClick={() => nudge("start", 1)}>{t("clip.frame.next")}</button>
-              </div>
-              <div className="wb-clip-frame-row">
                 <span className="wb-field__label">{t("clip.field.end")}</span>
+                <ScrubbyNumberInput label={t("clip.field.end")} showLabel={false} value={endMs} defaultValue={0} min={0} max={Math.max(0, durationMs)} step={10} unit="ms" onChange={setEndMs} disabled={locked} testId="clip-end" />
                 <button type="button" className="wb-button wb-button--secondary" data-testid="clip-frame-end-prev" disabled={locked} onClick={() => nudge("end", -1)}>{t("clip.frame.prev")}</button>
                 <button type="button" className="wb-button wb-button--secondary" data-testid="clip-frame-end-next" disabled={locked} onClick={() => nudge("end", 1)}>{t("clip.frame.next")}</button>
               </div>
+             {/* 只留标题 + 帧率后缀：「1 帧约 40 毫秒」是算得出来的废话，占一行还让人以为有讲究。 */}
+             <p className="wb-clip-hint">
+               {t("clip.frame.hint")}
+               <span className="wb-clip-hint__meta">{payload.fps} fps</span>
+             </p>
               {ranges.length > 1 || droppedRanges.length > 0 || Boolean(selected?.compacted) ? (
                 <SubRangesPanel
                   ranges={ranges}
@@ -1321,7 +1330,8 @@ export function ClipPage(): ReactNode {
               <div className="wb-clip-actions">
                 {/* 脏态只提亮描边：顶栏「AI 分析」已经占了那一枚实心 accent 主按钮。 */}
                 <button type="button" className={timesDirty || briefDirty ? "wb-button wb-button--secondary wb-button--dirty" : "wb-button wb-button--secondary"} data-testid="clip-save" disabled={!selected || locked} onClick={saveTimes}>
-                  <Icon icon={Wand2} size={15} />
+                  {/* 「保存时间」是提交动作，不是 AI 生成：魔法棒图标会把它读成「一键智能处理」。 */}
+                  <Icon icon={Check} size={15} />
                   <span>{t("clip.update")}</span>
                 </button>
                 {/* 锁定是可逆切换：幽灵键；删除是破坏性动作：红字幽灵键，不占一颗实心红按钮。 */}
@@ -1378,7 +1388,7 @@ export function ClipPage(): ReactNode {
                         analyzing={focusAnalyzing}
                         onJobSubmitted={(jobId) => watchJob(jobId, "clip.focus")}
                         onFocusChanged={() => { void reloadFocus(); }}
-                        onMessage={setMessage}
+                        onMessage={pushMessage}
                         onError={setError}
                         bare
                       />
@@ -1415,17 +1425,8 @@ export function ClipPage(): ReactNode {
                       {t("clip.batch.skipExported")}
                     </label>
                   </div>
-                  <div className="wb-clip-actions">
-                    <button
-                      type="button"
-                      className="wb-button wb-button--secondary"
-                      data-testid="clip-export-single"
-                      disabled={!selected}
-                      onClick={exportClip}
-                    >
-                      {t("clip.export")}
-                    </button>
-                    {checkedIds.length > 0 ? (
+                 <div className="wb-clip-actions">
+                   {checkedIds.length > 0 ? (
                       <button
                         type="button"
                         className="wb-button wb-button--secondary"
@@ -1471,7 +1472,7 @@ export function ClipPage(): ReactNode {
                         coverPath={selected.copy.coverPath}
                         mediaReady={mediaReady}
                         onChanged={reloadCandidates}
-                        onMessage={setMessage}
+                        onMessage={pushMessage}
                         onError={setError}
                       />
                       <ClipCopySection
@@ -1479,7 +1480,7 @@ export function ClipPage(): ReactNode {
                         copy={selected.copy}
                         onJobSubmitted={(jobId) => watchJob(jobId, "clip.copy")}
                         onChanged={reloadCandidates}
-                        onMessage={setMessage}
+                        onMessage={pushMessage}
                         onError={setError}
                       />
                     </div>

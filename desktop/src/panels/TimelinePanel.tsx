@@ -46,13 +46,13 @@ import {
 import { registerTimelineCommandHandler } from "../timeline/command-bus";
 import {
   DEFAULT_FPS,
-  clampViewport,
   fitAll,
   formatClock,
   formatTimecode,
   nextShuttleRate,
   panViewport,
   parseTimecode,
+  refitOnWidthChange,
   secondsPerPixelLimits,
   stepFrame,
   timeToX,
@@ -261,6 +261,8 @@ export function TimelinePanel({
   const dragRef = useRef<DragState | null>(null);
   const playheadRef = useRef<number>(0);
   const fittedKeyRef = useRef<string>("");
+  /** 上一次 effect 看到的画布宽度：用来判断「宽度变了」并拿旧 bounds 判 full-fit。 */
+  const prevStageWidthRef = useRef<number>(0);
 
   playheadRef.current = playhead;
 
@@ -343,10 +345,18 @@ export function TimelinePanel({
     const key = projectId + ":" + String(Math.round(duration * 1000));
     if (fittedKeyRef.current !== key) {
       fittedKeyRef.current = key;
+      prevStageWidthRef.current = stageWidth;
       setViewport(fitAll(duration, stageWidth, fps));
       return;
     }
-    setViewport((current) => clampViewport(current, bounds));
+    const previousWidth = prevStageWidthRef.current;
+    prevStageWidthRef.current = stageWidth;
+    // 画布宽度变了（窗口缩放 / 右栏折叠）：变化前若是 100% 满屏贴合就必须重新贴合。
+    // 只 clampViewport 是不够的 —— 宽度变窄时 max 变大，旧 spp 落在 [min,max] 内部原样放行，
+    // 时间轴会被锁在 119% / 136% 并凭空多出横向滚动。
+    setViewport((current) =>
+      refitOnWidthChange(current, { duration, width: Math.max(1, previousWidth || stageWidth), fps }, bounds),
+    );
   }, [bounds, duration, fps, projectId, stageWidth]);
 
   /* --------------------------------------------------------- 切片候选（后端真模型） */
@@ -1502,34 +1512,34 @@ export function TimelinePanel({
               <Icon icon={X} size={12} />
             </button>
           ) : null}
-          {rangeEditing ? (
-            <>
-              <button
-                type="button"
-                className="wb-button wb-button--ghost wb-timeline__range-btn"
-                data-testid="timeline-range-split"
-                disabled={!canSplitRange}
-                title={t("clip.subranges.splitHint")}
-                onClick={splitActiveRange}
-              >
-                {t("clip.subranges.split")}
-              </button>
-              <button
-                type="button"
-                className="wb-button wb-button--ghost wb-timeline__range-btn"
-                data-testid="timeline-range-delete"
-                disabled={!canDeleteRange}
-                title={t("clip.subranges.deleteHint")}
-                onClick={deleteActiveRange}
-              >
-                {t("clip.subranges.delete")}
-              </button>
-            </>
+          {rangeEditing && canSplitRange ? (
+            <button
+              type="button"
+              className="wb-button wb-button--ghost wb-timeline__range-btn"
+              data-testid="timeline-range-split"
+              title={t("clip.subranges.splitHint")}
+              onClick={splitActiveRange}
+            >
+              {t("clip.subranges.split")}
+            </button>
+          ) : null}
+          {rangeEditing && canDeleteRange ? (
+            <button
+              type="button"
+              className="wb-button wb-button--ghost wb-button--ghost-danger wb-timeline__range-btn"
+              data-testid="timeline-range-delete"
+              title={t("clip.subranges.deleteHint")}
+              onClick={deleteActiveRange}
+            >
+              {t("clip.subranges.delete")}
+            </button>
           ) : null}
           <span className="wb-timeline__spacer" />
-          <span className="wb-timeline__shuttle tnum" data-testid="timeline-shuttle">
-            {shuttle === 0 ? t("timeline.shuttle.stop") : t("timeline.shuttle.rate", { rate: shuttle })}
-          </span>
+          {shuttle !== 0 ? (
+            <span className="wb-timeline__shuttle tnum" data-testid="timeline-shuttle">
+              {t("timeline.shuttle.rate", { rate: shuttle })}
+            </span>
+          ) : null}
           <button
             type="button"
             className="wb-timeline__snap"
@@ -1537,10 +1547,11 @@ export function TimelinePanel({
             data-state={snapEnabled ? "on" : "off"}
             title={snapEnabled ? t("timeline.snap.on") : t("timeline.snap.off")}
             aria-pressed={snapEnabled}
-            onClick={toggleSnap}
-          >
-            <Icon icon={Magnet} size={12} />
-          </button>
+           onClick={toggleSnap}
+         >
+           <Icon icon={Magnet} size={12} />
+            <span>{t("timeline.snap.label")}</span>
+         </button>
           <button
             type="button"
             className="wb-icon-btn wb-timeline__fit"

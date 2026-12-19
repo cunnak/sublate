@@ -603,13 +603,15 @@ function WorkbenchShellChrome(): ReactNode {
         <div className="wb-topbar__actions">
           <button
             type="button"
-            className="wb-icon-btn"
+            className="wb-icon-btn wb-topbar__palette"
             data-testid="topbar-command-palette"
             aria-label={t("palette.trigger")}
             title={t("palette.trigger")}
             onClick={() => setPaletteOpen(true)}
           >
             <Icon icon={CommandIcon} size={14} />
+            {/* ⌘K 胶囊：>1180px 显示；窄窗由 CSS 收起，只留 ⌘ 图标。 */}
+            <span className="wb-topbar__kbd" aria-hidden="true">K</span>
           </button>
           <button
             type="button"

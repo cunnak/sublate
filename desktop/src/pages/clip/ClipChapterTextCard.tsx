@@ -117,6 +117,16 @@ export function ClipChapterTextCard({
 
   const rows = data?.rows ?? [];
   const text = data?.text ?? "";
+  // 按窄栏等宽字符折行估算可见行数：中文宽字符记 2 列、ASCII 记 1 列，单行约容 30 列；
+  // 上限 5 行保住 1280×800 发布 Tab 底部按钮不溢出，避免 2 章折成 4 行时末行露半截。
+  const visualRows = text
+    ? text.split("\n").reduce((total, line) => {
+        let cols = 0;
+        for (const ch of line) cols += ch.charCodeAt(0) > 0x7f ? 2 : 1;
+        return total + Math.max(1, Math.ceil(cols / 30));
+      }, 0)
+    : rows.length;
+  const textareaRows = Math.min(5, Math.max(3, visualRows));
 
   return (
     <PageSection title={t("clip.chapters.title")} info={t("clip.chapters.hint")} testId="clip-chapters-section">
@@ -152,18 +162,13 @@ export function ClipChapterTextCard({
         ) : null}
 
         {rows.length > 0 ? (
-          <>
-            <textarea
-              className="wb-input wb-clip-chapters__text"
-              data-testid="clip-chapters-text"
-              readOnly
-              rows={Math.min(8, rows.length)}
-              value={text}
-            />
-            <p className="wb-clip-hint" data-testid="clip-chapters-count">
-              {t("clip.chapters.count", { count: rows.length })}
-            </p>
-          </>
+          <textarea
+            className="wb-input wb-clip-chapters__text"
+            data-testid="clip-chapters-text"
+            readOnly
+            rows={textareaRows}
+            value={text}
+          />
         ) : null}
 
         <div className="wb-clip-actions">
@@ -186,6 +191,11 @@ export function ClipChapterTextCard({
             <Icon icon={RefreshCw} size={14} className={refreshSpin.spinClassName} />
             <span>{t("clip.chapters.refresh")}</span>
           </button>
+          {rows.length > 0 ? (
+            <span className="wb-clip-hint" data-testid="clip-chapters-count">
+              {t("clip.chapters.count", { count: rows.length })}
+            </span>
+          ) : null}
         </div>
       </div>
     </PageSection>

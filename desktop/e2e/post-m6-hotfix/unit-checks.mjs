@@ -897,7 +897,7 @@ function runSixStageDropContract() {
   ok(clipEmptyAt > 0, "切片台仍有 !projectId 早退分支");
   const clipEmpty = clip.slice(clipEmptyAt, clip.indexOf("\n  }", clipEmptyAt));
   ok(clipEmpty.includes("<DropZone"), "空态外层也挂 DropZone");
-  ok(clipEmpty.includes('data-testid="clip-message"'), "空态仍渲染 message");
+  ok(!clipEmpty.includes('data-testid="clip-message"'), "空态不再插整行 message 横幅（反馈统一走 Toast）");
   ok(clipEmpty.includes("<ErrorLine"), "空态仍渲染 error");
   ok(clipEmpty.includes('data-testid="clip-empty"'), "空态占位仍在");
 

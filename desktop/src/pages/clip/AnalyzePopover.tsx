@@ -58,11 +58,17 @@ export interface AnalyzePopoverProps {
   defaultGranularity?: ChapterGranularity;
   /** 提交：上层补 projectId 后调 clip.analyze。 */
   onSubmit: (request: Omit<AnalyzeRequest, "projectId">) => void;
+  /**
+   * 触发器的按钮层级：无候选时是当前阶段唯一主任务（primary），
+   * 已经切出候选后让位给「导出当前」，自己降成 secondary（DESIGN.md §3 一屏一枚实心主按钮）。
+   */
+  variant?: "primary" | "secondary";
 }
 
 export function AnalyzePopover({
   disabled = false,
   defaultGranularity = "natural",
+  variant = "primary",
   onSubmit,
 }: AnalyzePopoverProps): ReactNode {
   const [open, setOpen] = useState<boolean>(false);
@@ -95,7 +101,7 @@ export function AnalyzePopover({
       <PopoverPrimitive.Trigger asChild>
         <button
           type="button"
-          className="wb-button wb-button--primary"
+          className={"wb-button " + (variant === "primary" ? "wb-button--primary" : "wb-button--secondary")}
           data-testid="clip-analyze"
           disabled={disabled}
         >

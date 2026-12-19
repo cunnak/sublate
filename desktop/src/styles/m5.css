@@ -60,15 +60,20 @@ button.wb-timeline__snap {
   display: inline-flex;
   align-items: center;
   flex: 0 0 auto;
+  gap: var(--gap-1);
+  /* 与左边的穿梭读数拉开间距：两枚同样大小的小图标贴在一起会被读成一组。 */
+  margin-inline-start: var(--gap-2);
   padding: 0 var(--gap-1);
-  border: 0;
+  border: 1px solid transparent;
   border-radius: var(--radius-sm);
   background: none;
   color: var(--muted);
+  font-size: var(--text-xs);
   cursor: var(--cursor-pointer);
 }
 
 button.wb-timeline__snap[data-state="on"] {
+  border-color: var(--line);
   color: var(--accent);
   background-color: var(--active-wash);
 }
@@ -135,10 +140,15 @@ button.wb-timeline__snap[data-state="on"] {
 .wb-timeline__minimap {
   position: relative;
   flex: 0 0 auto;
-  height: 22px;
-  border: 1px solid var(--line);
+  /*
+   * 它就是时间轴的横向滚动条：压到 14px、去掉外边框与底色，
+   * 别和下面两条轨道（4px 缓存色条 + 波形画布）抢视觉权重。
+   * 视窗滑块保留 1px --line + 极轻 wash，hover / 拖拽时才提亮。
+   */
+  height: 14px;
+  border: 0;
   border-radius: var(--radius-sm);
-  background-color: var(--panel-2);
+  background-color: transparent;
   cursor: var(--cursor-pointer);
   touch-action: none;
   overflow: hidden;
@@ -194,13 +204,18 @@ button.wb-timeline__snap[data-state="on"] {
 }
 
 /* -------------------------------------------------------------- 主画布区 */
+/*
+ * 主画布区不再自己画一圈外框：外层 dock 已经有一圈、minimap 与缓存色条各一层，
+ * 四层边框叠起来把波形挤成配角。改成 --panel-2 底 + 1 条顶部分隔线区分层次。
+ */
 .wb-timeline__stage {
   position: relative;
   flex: 1 1 auto;
   min-height: 96px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-sm);
-  background-color: var(--panel);
+  border: 0;
+  border-top: 1px solid var(--line);
+  border-radius: 0;
+  background-color: var(--panel-2);
   overflow: hidden;
   cursor: var(--cursor-ew-resize);
   touch-action: none;
@@ -284,10 +299,6 @@ button.wb-timeline__snap[data-state="on"] {
   transition: width var(--motion-base) var(--motion-ease);
 }
 
-.wb-status__progress[data-state="idle"] .wb-status__progress-fill {
-  background-color: var(--line);
-}
-
 .wb-status__progress-meta {
   display: inline-flex;
   align-items: center;
@@ -297,49 +308,29 @@ button.wb-timeline__snap[data-state="on"] {
   white-space: nowrap;
 }
 
-/* 硬件徽章组：整组是一个按钮（点击开诊断弹层），徽章本身只是读数。 */
+/*
+ * 硬件状态：纯文本只读读数，不伪装成按钮（无胶囊边框、无并排徽章）。
+ * 视频编码与语音转录各报各的 —— `硬编 NVENC · 转录 CPU`；
+ * 4 枚编码器与 CUDA 详情仍然在点击后的诊断弹层里。
+ */
 .wb-status__hw {
   display: inline-flex;
   align-items: center;
-  gap: 3px;
   flex: 0 0 auto;
   padding: 0;
   border: 0;
   background: none;
+  color: var(--dim);
+  font-size: var(--text-xs);
   cursor: var(--cursor-pointer);
 }
 
-.wb-status__badge {
-  height: 16px;
-  padding: 0 4px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-sm);
-  color: var(--dim);
-  font-family: var(--font-mono);
-  font-size: var(--text-xs);
-  line-height: 14px;
-  white-space: nowrap;
-}
-
-.wb-status__badge[data-available="true"][data-active="false"] {
+.wb-status__hw:hover {
   color: var(--text-2);
 }
 
-.wb-status__badge[data-active="true"] {
-  border-color: var(--accent);
-  /* 状态徽标只作只读信息：激活态用描边 + 语义色，绝不实心 --accent 填满。
-     DESIGN.md §3 —— 任一屏最多一枚 --accent 实心主按钮，底栏徽标不能跟「AI 分析」撞色。 */
-  background-color: var(--panel-2);
-  color: var(--accent);
-}
-
-.wb-status__badge--cuda[data-state="ready"] {
-  border-color: var(--ok);
-  color: var(--ok);
-}
-
-.wb-status__badge--cuda[data-state="unknown"] {
-  color: var(--muted);
+.wb-status__hw-text {
+  white-space: nowrap;
 }
 
 .wb-status__disk {
@@ -472,18 +463,18 @@ button.wb-timeline__snap[data-state="on"] {
     padding-inline: var(--gap-2);
   }
 
-  .wb-status__progress {
-    gap: var(--gap-1);
-  }
+ .wb-status__progress {
+   gap: var(--gap-1);
+ }
 
   .wb-status__progress-track {
     flex-basis: 32px;
   }
 
-  .wb-status__progress-meta,
-  .wb-status__panels {
-    gap: var(--gap-1);
-  }
+ .wb-status__progress-meta,
+ .wb-status__panels {
+   gap: var(--gap-1);
+ }
 
   .wb-status__cpu {
     display: none;

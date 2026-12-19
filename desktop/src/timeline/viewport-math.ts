@@ -298,3 +298,44 @@ export function stepFrame(seconds: number, direction: -1 | 1, fps: number = DEFA
   const frame = 1 / safeFps(fps);
   return Math.max(0, finiteOr(seconds, 0) + direction * frame);
 }
+
+/**
+ * 「100% 满屏贴合」的判定容差：`secondsPerPixel` 与「全片铺满」相差 ≤ 2% 即算贴合。
+ * 留 2% 是因为缩放 / 夹取都可能留下浮点尾数，写成相等会漏判。
+ */
+export const FULL_FIT_TOLERANCE = 0.02;
+
+/**
+ * 当前视口是否处于「全片正好铺满画布」（full-fit）。
+ * full-fit 的等价条件只有一条：`secondsPerPixel` 已经顶到 `secondsPerPixelLimits().max`；
+ * 此时 `visible == duration`，`clampViewport` 会把 `start` 夹回 0，所以不需要另外判 `start`。
+ */
+export function isFullFit(view: TimelineViewport, bounds: ViewportBounds): boolean {
+  const { max } = secondsPerPixelLimits(bounds);
+  if (!(max > 0)) return false;
+  return finiteOr(view.secondsPerPixel, 0) >= max * (1 - FULL_FIT_TOLERANCE);
+}
+
+/**
+ * 画布宽度变化（窗口缩放 / 右栏折叠）后的视口决策。
+ *
+ * 为什么不能只 `clampViewport`：`max = duration / width`，宽度变**窄**时 `max` 变大，
+ * 旧的 full-fit `secondsPerPixel` 落在新的 `[min, max]` 区间**内部**，夹取原样放行 ——
+ * 时间轴于是被锁在「只看得见 119% / 136% 那一段」并凭空多出横向滚动。
+ *
+ * 规则：变化前处于 full-fit ⇒ 重新贴合（用户没手动放大过，理应继续看全片）；
+ * 变化前是用户自己放大 / 平移出来的视口 ⇒ 只夹取，尊重他的操作。
+ */
+export function refitOnWidthChange(
+  current: TimelineViewport,
+  previousBounds: ViewportBounds,
+  nextBounds: ViewportBounds,
+): TimelineViewport {
+  if (safeWidth(previousBounds.width) === safeWidth(nextBounds.width)) {
+    return clampViewport(current, nextBounds);
+  }
+  if (isFullFit(current, previousBounds)) {
+    return fitAll(nextBounds.duration, nextBounds.width, nextBounds.fps);
+  }
+  return clampViewport(current, nextBounds);
+}
