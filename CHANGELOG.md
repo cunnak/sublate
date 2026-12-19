@@ -4,6 +4,36 @@ All notable changes to **Sublate** *(formerly VideoWorkbench)* are documented in
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.4.0] - 2026-12-19
+
+Feature & UX polish release introducing **Chapter HUD Overlay & Live Preview**, **EBU R128 Audio Loudness Normalization (`loudnorm`)**, **Bilibili Chapter Jump Text & MP4 Chapter Metadata**, **Merged Multi-Chapter Export**, **Global CJK/Mixed ASS Subtitle Auto-Wrapping**, and a comprehensive **ClipPage & StatusBar UI/UX Debt Cleanup**.
+
+### Added
+
+- **Chapter HUD Overlay & Live Preview (`clip.hud.preview`)**:
+  - Pillow transparent PNG + FFmpeg `overlay` rendering pipeline supporting both `chapter_card` (chapter-opening title + subtitle card) and `card_and_badge` (opening card + persistent mini corner badge), three visual themes (`dark`, `light`, `minimal`), configurable position (`top_left` / `top_right`) and display duration, and safe-zone layout for both `16:9` landscape and `9:16` portrait exports.
+  - Real-time WYSIWYG HUD card + mini badge preview inside the Clip Export tab.
+- **Merged Chapter Export, Audio Loudness Normalization & Bilibili Chapter Jump Copy (`clip.export.merged`, `clip.chapters.text`)**:
+  - Multi-chapter merged export (`整片带章导出` / `合并勾选章节导出`) with accurate multi-segment timeline remapping (accounting for audio crossfade seams), optional EBU R128 `-16 LUFS` loudness normalization (`loudnorm`), and optional MP4 `FFMETADATA1` chapter embedding; enabling HUD, loudnorm, or MP4 chapters automatically locks export mode to `precise`.
+  - Editable candidate `subtitle` (`简介 / 副标题`) wired through `clip.analyze`, `clip.create`, `clip.update`, and chapter outputs.
+  - One-click Bilibili chapter jump text generation (`MM:SS 标题｜简介`) across `project`, `candidate`, and `merged` scopes with copy feedback and `.chapters.txt` companion output.
+
+### Changed
+
+- **ClipPage 3-Tab Inspector & Single-Primary-CTA Ergonomics**:
+  - Reorganized right Inspector into `剪辑` / `导出与交付` / `封面与文案`, promoted `导出当前` + live spec summary (`16:9 · 精确 · 无字幕`) to the top bar, added `?` 3-step quick help and empty-state guidance, and enforced a dynamic single solid primary CTA (`AI 分析` when empty → `导出当前` once candidates exist).
+  - Flattened nested Inspector borders, separated focused (`--border-strong`) vs checked (`--accent`) chapter states, aligned frame-nudge controls into 2 clean rows, renamed「去水」to「去水剪辑」(`Trim Filler`), replaced mismatched `Wand2` icons with `<Play>` / `<Check>`, pushed destructive「删除」to the right edge, and moved status feedback from the 38px inline banner to non-disruptive `Toast` notifications without raw `job_xxx` IDs.
+  - Simplified `StatusBar` hardware trigger to plain text with a clean disk divider and hid idle progress tracks / `-- -- ETA --` placeholders.
+  - Improved `1100×720` narrow-viewport ergonomics: preserved full-width 16:9 video preview with zero internal scrolling, labeled collapsed Inspector toggle as「剪辑与导出」(`Edit & Export`), kept command palette (`⌘K` / `⌘`) visible, and prevented timeline zoom drift (`refitOnWidthChange`) across viewport/skin transitions.
+  - Unified all sitewide refresh buttons onto a shared 500ms spin animation honoring `prefers-reduced-motion`.
+
+### Fixed
+
+- **Global ASS Subtitle Auto-Wrapping & Bilingual Line-Height Avoidance (`video_workbench/core/subtitles.py`)**:
+  - Added CJK/mixed-language width-aware line wrapping in `format_ass` aligned with frontend `StylePreviewCanvas` width metrics and automatic bilingual secondary-track vertical clearance so 16:9 and 9:16 hardsub exports neither overflow nor overlap.
+- **Batch Download Titles, Local Model Probe Diagnostics, Settings Alignment & i18n**:
+  - Fixed `download.batch` title extraction, added localized Chinese diagnostics for local LLM probe `URLError` timeout/connection-refused failures, localized `thinking_protocol` labels, added completed checkmark icons in JobsPanel, fixed `.settings__stack .styles__cards` width alignment across all 10 Settings tabs (`820px`), tightened narrow proxy badges with tooltip + ellipsis, and fixed left-edge clipping on the video seekbar thumb at `00:00`.
+
 ## [1.3.0] - 2026-12-18
 
 Major architectural upgrade unifying the entire local ASR stack onto **CrispASR (`v0.8.60`, MIT, on-demand Vulkan/CPU runtime)** while retiring all five legacy Python/ONNX/CUDA engines (`faster-whisper`, `ctranslate2`, `sherpa-onnx`, `onnxruntime`, `tokenizers`) and the 1.1 GB CUDA installer.
