@@ -622,3 +622,207 @@ def test_clip_analyze_survives_danmaku_fetch_failure_and_reports_note(service, m
 
     notes = (job.get("result") or {}).get("notes") or []
     assert any("弹幕" in n and "失败" in n for n in notes), ("失败说明应进 notes", notes)
+
+
+# --------------------------------------------------------------------------- 4. 跨缝裁词 / 消重 / 夹紧 / 去标点 / 健康度
+
+
+def test_remap_segments_trims_words_across_seam_and_dedups_wordless():
+    # 有 words 的长句跨两个不相邻区间：各自只保留落入区间内的词
+    seg_words = {
+        "start_ms": 0,
+        "end_ms": 6000,
+        "text": "前半句内容中间水段后半句内容",
+        "words": [
+            {"text": "前半句", "start_ms": 100, "end_ms": 900},
+            {"text": "内容", "start_ms": 900, "end_ms": 1800},
+            {"text": "中间水段", "start_ms": 2200, "end_ms": 3800},
+            {"text": "后半句", "start_ms": 4200, "end_ms": 5000},
+            {"text": "内容", "start_ms": 5000, "end_ms": 5800},
+        ],
+    }
+    ranges = [{"start_ms": 0, "end_ms": 2000}, {"start_ms": 4000, "end_ms": 6000}]
+    mapped = clip_ranges.remap_segments_for_ranges([seg_words], ranges)
+    assert [m["text"] for m in mapped] == ["前半句内容", "后半句内容"]
+    assert mapped[0]["start_ms"] == 100 and mapped[0]["end_ms"] == 1800
+    assert mapped[1]["start_ms"] == 2200 and mapped[1]["end_ms"] == 3800
+    assert [w["text"] for w in mapped[1]["words"]] == ["后半句", "内容"]
+
+    # 英文无前导空格词：裁词后拉丁词间补空格
+    en_seg = {
+        "start_ms": 0,
+        "end_ms": 3000,
+        "text": "hello world again",
+        "words": [
+            {"text": "hello", "start_ms": 100, "end_ms": 500},
+            {"text": "world", "start_ms": 600, "end_ms": 1000},
+            {"text": "again", "start_ms": 2100, "end_ms": 2800},
+        ],
+    }
+    en_mapped = clip_ranges.remap_segments_for_ranges([en_seg], [{"start_ms": 0, "end_ms": 1500}])
+    assert [m["text"] for m in en_mapped] == ["hello world"]
+
+    # 无 words 跨缝段：只归属重叠最长的单个 range（绝不复制两遍）
+    wordless = {"start_ms": 1500, "end_ms": 5200, "text": "跨缝整句"}
+    # 与 range0 重叠 500ms，与 range1 重叠 1200ms -> 归属 range1
+    dedup = clip_ranges.remap_segments_for_ranges([wordless], ranges)
+    assert len(dedup) == 1
+    assert dedup[0]["text"] == "跨缝整句"
+    assert dedup[0]["start_ms"] == 2000 and dedup[0]["end_ms"] == 3200
+
+    # 平票取先者
+    tie = {"start_ms": 1500, "end_ms": 4500, "text": "平票句"}
+    tie_out = clip_ranges.remap_segments_for_ranges([tie], ranges)
+    assert len(tie_out) == 1
+    assert tie_out[0]["start_ms"] == 1500 and tie_out[0]["end_ms"] == 2000
+
+    # ① 完整落入区间内的含英文/标点段：原样保留 text，不经 _join_words_text 破坏标点/空格
+    intact_seg = {
+        "start_ms": 200,
+        "end_ms": 1800,
+        "text": "Hello, world! Don't stop (v2.0).",
+        "words": [
+            {"text": "Hello", "start_ms": 200, "end_ms": 500},
+            {"text": "world", "start_ms": 550, "end_ms": 900},
+            {"text": "Don't", "start_ms": 950, "end_ms": 1300},
+            {"text": "stop", "start_ms": 1350, "end_ms": 1800},
+        ],
+    }
+    intact_out = clip_ranges.remap_segments_for_ranges(
+        [intact_seg], [{"start_ms": 0, "end_ms": 2000}]
+    )
+    assert len(intact_out) == 1
+    assert intact_out[0]["text"] == "Hello, world! Don't stop (v2.0)."
+    assert intact_out[0]["start_ms"] == 200 and intact_out[0]["end_ms"] == 1800
+
+    # ② 带 unaligned_words（逐字估算）的英文段：走无词分支，绝不被拆成 "Y o u"
+    unaligned_en = {
+        "start_ms": 1500,
+        "end_ms": 5200,
+        "text": "You can do it",
+        "qa_flags": ["unaligned_words"],
+        "words": [
+            {"text": ch, "start_ms": 1500 + idx * 200, "end_ms": 1700 + idx * 200}
+            for idx, ch in enumerate("You can do it")
+            if ch != " "
+        ],
+    }
+    unaligned_out = clip_ranges.remap_segments_for_ranges([unaligned_en], ranges)
+    assert len(unaligned_out) == 1
+    assert unaligned_out[0]["text"] == "You can do it"
+    assert "Y o u" not in unaligned_out[0]["text"]
+
+
+def test_remap_segments_clamps_crossfade_overlap():
+    segs = [
+        {"start_ms": 0, "end_ms": 2000, "text": "前段尾句"},
+        {"start_ms": 4000, "end_ms": 6000, "text": "后段首句"},
+    ]
+    ranges = [{"start_ms": 0, "end_ms": 2000}, {"start_ms": 4000, "end_ms": 6000}]
+    mapped = clip_ranges.remap_segments_for_ranges(segs, ranges, crossfade_ms=50)
+    assert len(mapped) == 2
+    assert mapped[1]["start_ms"] == 1950
+    assert mapped[0]["end_ms"] == 1950
+    assert mapped[0]["end_ms"] <= mapped[1]["start_ms"]
+
+    # ③ 前区间尾部 2 条短句在 crossfade_ms=50 下均不重叠后区间首句
+    tail_segs = [
+        {"start_ms": 1920, "end_ms": 1970, "text": "前段倒数第二句"},
+        {"start_ms": 1970, "end_ms": 2000, "text": "前段末句"},
+        {"start_ms": 4000, "end_ms": 6000, "text": "后段首句"},
+    ]
+    tail_mapped = clip_ranges.remap_segments_for_ranges(tail_segs, ranges, crossfade_ms=50)
+    assert len(tail_mapped) == 3
+    next_start = tail_mapped[2]["start_ms"]
+    assert next_start == 1950
+    assert tail_mapped[0]["end_ms"] <= next_start
+    assert tail_mapped[1]["end_ms"] <= next_start
+    assert tail_mapped[0]["start_ms"] < tail_mapped[0]["end_ms"]
+    assert tail_mapped[1]["start_ms"] < tail_mapped[1]["end_ms"]
+
+
+def test_clip_candidates_returns_subtitle_health_and_export_strips_punctuation(service):
+    root = Path(service.cfg.media_root) / "health_punct"
+    root.mkdir(parents=True, exist_ok=True)
+    src = root / "source.mp4"
+    src.write_bytes(b"fake-video")
+    proj = service.repo.project_create(
+        title="健康度与去标点", source_kind="local", root_dir=str(root)
+    )
+    service.repo.asset_upsert(proj["id"], "source", str(src), status="ready")
+    long_line = "这是一条超过四十四字的超长字幕用于测试切片台健康度统计是否能够准确识别到长段并计入告警数量。"
+    service.repo.transcript_upsert(
+        proj["id"],
+        language="zh",
+        model="stub",
+        segments=[
+            {"id": "s1", "start_ms": 0, "end_ms": 3000, "text": "你好，世界。"},
+            {"id": "s2", "start_ms": 3000, "end_ms": 16000, "text": long_line},
+        ],
+    )
+    cand = service.repo.candidate_insert(
+        proj["id"], kind="highlight", start_ms=0, end_ms=16000, title="测试切片"
+    )
+
+    info = _call(service, "clip.candidates", {"id": proj["id"]})
+    health = info["subtitle_health"]
+    assert health["count"] == 2
+    assert health["long_count"] == 1
+    assert health["max_chars"] == len(long_line)
+    assert health["max_dur_ms"] == 13000
+
+    # _clip_style_ass 透传 strip_punctuation 并生成 .nopunct.ass
+    ass_keep = Path(
+        service._clip_style_ass(proj["id"], "default", height=1080, strip_punctuation=False)
+    )
+    ass_strip = Path(
+        service._clip_style_ass(proj["id"], "default", height=1080, strip_punctuation=True)
+    )
+    assert ass_strip.name.endswith(".nopunct.ass")
+    assert ass_keep != ass_strip
+    assert "你好，世界。" in ass_keep.read_text(encoding="utf-8")
+    stripped_body = ass_strip.read_text(encoding="utf-8")
+    assert "你好，世界" in stripped_body
+    assert "你好，世界。" not in stripped_body
+
+    # _clip_export_plan 透传 strip_punctuation 到 payload
+    service._ffmpeg._ffmpeg = "ffmpeg-fake"
+    plan = service._clip_export_plan(
+        proj["id"],
+        cand,
+        mode="precise",
+        subtitle_mode="hard",
+        strip_punctuation=True,
+    )
+    assert plan["strip_punctuation"] is True
+    assert str(plan["subtitle"]).endswith(".nopunct.ass")
+
+    # 单段软字幕 + strip_punctuation=True：保持源视频时间轴（>= 00:00:10,000）且去除行尾标点
+    service.repo.transcript_upsert(
+        proj["id"],
+        language="zh",
+        model="stub",
+        segments=[
+            {"id": "s1", "start_ms": 2000, "end_ms": 5000, "text": "区间外。"},
+            {"id": "s2", "start_ms": 10000, "end_ms": 14000, "text": "你好，世界。"},
+            {"id": "s3", "start_ms": 15000, "end_ms": 22000, "text": "再见，"},
+        ],
+    )
+    cand_soft = service.repo.candidate_insert(
+        proj["id"], kind="highlight", start_ms=10000, end_ms=20000, title="软字幕时间轴"
+    )
+    soft_plan = service._clip_export_plan(
+        proj["id"],
+        cand_soft,
+        mode="precise",
+        subtitle_mode="soft",
+        strip_punctuation=True,
+    )
+    soft_srt = Path(str(soft_plan["subtitle"]))
+    assert soft_srt.name.endswith(".nopunct.srt")
+    srt_text = soft_srt.read_text(encoding="utf-8")
+    assert "00:00:10,000 --> 00:00:14,000" in srt_text
+    assert "00:00:15,000 --> 00:00:20,000" in srt_text
+    assert "00:00:00,000" not in srt_text
+    assert "你好，世界" in srt_text and "你好，世界。" not in srt_text
+    assert "再见" in srt_text and "再见，" not in srt_text

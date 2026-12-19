@@ -18,6 +18,8 @@ import hashlib
 import json
 from typing import Any, Sequence
 
+from video_workbench.core import subtitles
+
 #: 一条区间最短也要 1ms，否则它既不能被播出、也没有任何下游意义。
 _MIN_LEN_MS = 1
 
@@ -146,6 +148,30 @@ def filter_segments_for_ranges(
     return kept
 
 
+def _join_words_text(words: Sequence[dict[str, Any]]) -> str:
+    """重构裁词后的字幕文本：CJK 间不加空格，保留原前导空格或拉丁词间补空格。"""
+    out = ""
+    for word in words:
+        piece = str(word.get("text") or "")
+        if not piece:
+            continue
+        if not out:
+            out = piece.lstrip()
+            continue
+        if piece[0].isspace() or out[-1].isspace():
+            out += piece
+        elif (
+            out[-1].isascii()
+            and (out[-1].isalnum() or out[-1] in ",.!?;:")
+            and piece[0].isascii()
+            and piece[0].isalnum()
+        ):
+            out += " " + piece
+        else:
+            out += piece
+    return out.strip()
+
+
 def remap_segments_for_ranges(
     segments: Sequence[dict[str, Any]],
     ranges: Sequence[Any],
@@ -156,7 +182,14 @@ def remap_segments_for_ranges(
 
     第 k 段的起点偏移量 = sum(L_j for j < k) - k * crossfade_ms（L_j 为第 j 段长度）。
     偏移量夹到非负，保证首段/极短段在交叉淡化下也不会算出负坐标；每条输出
-    start_ms < end_ms，并保留原字幕文本与其余字段。
+    start_ms < end_ms：
+
+    - 有 ``words`` 的字幕：仅保留中点落入 ``[clip_start, clip_end)`` 的词，平移词时间
+      并重组 ``text``，裁后为空则跳过；
+    - 无 ``words`` 的字幕：仅归属到与原段重叠时长最长的单一 ``range``（平票取先者），
+      绝不跨切点复制两遍；
+    - ``crossfade_ms > 0`` 时：跨相邻 ``range`` 交界且发生时间重叠的连续两段，
+      将前段 ``end_ms`` 夹紧到 ``max(prev.start_ms + 1, curr.start_ms)``。
     """
     norm = normalize_ranges(ranges)
     if not norm:
@@ -170,22 +203,131 @@ def remap_segments_for_ranges(
         offsets.append(max(0, offset))
         acc += int(row["end_ms"]) - int(row["start_ms"])
 
-    out: list[dict[str, Any]] = []
+    seg_list = list(segments or [])
+    # 无真实 words（含 unaligned_words 估算词）的段预先归属到重叠最长的单个 range（平票取先者）
+    best_range_for_seg: dict[int, int] = {}
+    for seg_idx, seg in enumerate(seg_list):
+        raw_words = (
+            []
+            if subtitles._has_unaligned_words(seg)
+            else [
+                w
+                for w in (seg.get("words") or [])
+                if isinstance(w, dict) and str(w.get("text") or "")
+            ]
+        )
+        if raw_words:
+            continue
+        seg_start, seg_end = _seg_span(seg)
+        best_idx = -1
+        best_overlap = 0
+        for r_idx, row in enumerate(norm):
+            overlap = min(seg_end, int(row["end_ms"])) - max(seg_start, int(row["start_ms"]))
+            if overlap >= _MIN_LEN_MS and overlap > best_overlap:
+                best_overlap = overlap
+                best_idx = r_idx
+        if best_idx >= 0:
+            best_range_for_seg[seg_idx] = best_idx
+
+    entries: list[tuple[int, dict[str, Any]]] = []
     for index, row in enumerate(norm):
         range_start = int(row["start_ms"])
         range_end = int(row["end_ms"])
         offset = offsets[index]
-        for seg in segments or []:
+        for seg_idx, seg in enumerate(seg_list):
             seg_start, seg_end = _seg_span(seg)
             clip_start = max(seg_start, range_start)
             clip_end = min(seg_end, range_end)
             if clip_end - clip_start < _MIN_LEN_MS:
                 continue
-            mapped = dict(seg)
-            mapped["start_ms"] = offset + (clip_start - range_start)
-            mapped["end_ms"] = offset + (clip_end - range_start)
-            out.append(mapped)
-    return out
+            raw_words = (
+                []
+                if subtitles._has_unaligned_words(seg)
+                else [
+                    w
+                    for w in (seg.get("words") or [])
+                    if isinstance(w, dict) and str(w.get("text") or "")
+                ]
+            )
+            if raw_words:
+                fully_inside = seg_start >= range_start and seg_end <= range_end
+                mapped_words: list[dict[str, Any]] = []
+                for word in raw_words:
+                    ws = _as_int(word.get("start_ms", word.get("start", 0)), 0)
+                    we = _as_int(word.get("end_ms", word.get("end", ws)), ws)
+                    if we < ws:
+                        we = ws
+                    mid = (ws + we) / 2.0
+                    if not fully_inside and not (clip_start <= mid < clip_end):
+                        continue
+                    w_start = offset + max(0, max(ws, range_start) - range_start)
+                    w_end = offset + max(0, min(we, range_end) - range_start)
+                    if w_end <= w_start:
+                        w_end = w_start + 1
+                    w_copy = dict(word)
+                    w_copy["start_ms"] = w_start
+                    w_copy["end_ms"] = w_end
+                    mapped_words.append(w_copy)
+                if not mapped_words:
+                    continue
+                all_kept = fully_inside or len(mapped_words) == len(raw_words)
+                mapped = dict(seg)
+                mapped["words"] = mapped_words
+                if all_kept:
+                    mapped["text"] = str(seg.get("text") or "")
+                    mapped["start_ms"] = offset + (clip_start - range_start)
+                    mapped["end_ms"] = max(
+                        mapped["start_ms"] + 1, offset + (clip_end - range_start)
+                    )
+                else:
+                    new_text = _join_words_text(mapped_words)
+                    if not new_text:
+                        continue
+                    mapped["text"] = new_text
+                    mapped["start_ms"] = min(w["start_ms"] for w in mapped_words)
+                    mapped["end_ms"] = max(
+                        mapped["start_ms"] + 1, max(w["end_ms"] for w in mapped_words)
+                    )
+                entries.append((index, mapped))
+            else:
+                if best_range_for_seg.get(seg_idx) != index:
+                    continue
+                mapped = dict(seg)
+                mapped["start_ms"] = offset + (clip_start - range_start)
+                mapped["end_ms"] = offset + (clip_end - range_start)
+                entries.append((index, mapped))
+
+    if fade > 0 and len(entries) > 1:
+        for i in range(1, len(entries)):
+            prev_range = entries[i - 1][0]
+            curr_range, curr_seg = entries[i]
+            if prev_range == curr_range:
+                continue
+            next_start = int(curr_seg["start_ms"])
+            j = i - 1
+            while j >= 0 and entries[j][0] == prev_range:
+                p_seg = entries[j][1]
+                if int(p_seg["end_ms"]) > next_start:
+                    if int(p_seg["start_ms"]) >= next_start:
+                        clamped_end = max(1, next_start)
+                        p_seg["start_ms"] = max(0, clamped_end - 1)
+                        p_seg["end_ms"] = clamped_end
+                    else:
+                        clamped_end = next_start
+                        p_seg["end_ms"] = clamped_end
+                    if p_seg.get("words"):
+                        p_start = int(p_seg["start_ms"])
+                        for word in p_seg["words"]:
+                            w_s = min(int(word.get("start_ms") or 0), max(0, clamped_end - 1))
+                            w_s = max(p_start, w_s)
+                            w_e = min(int(word.get("end_ms") or 0), clamped_end)
+                            if w_e <= w_s:
+                                w_e = w_s + 1
+                            word["start_ms"] = w_s
+                            word["end_ms"] = w_e
+                j -= 1
+
+    return [seg for _r_idx, seg in entries]
 
 
 def _merge_pair(a: dict[str, Any], b: dict[str, Any]) -> dict[str, Any]:

@@ -27,6 +27,29 @@ function readToken(name: string): string {
   return (getComputedStyle(document.documentElement).getPropertyValue(name) || "").trim();
 }
 
+function clamp01(value: number): number {
+  return Math.max(0, Math.min(1, Number.isFinite(value) ? value : 1));
+}
+
+/** 将 3/6 位十六进制色值与 [0, 1] 透明度拼成 8 位带透明通道的十六进制色值（供 shadowColor 使用）。 */
+export function withHexAlpha(hex: string, alpha: number): string {
+  const trimmed = String(hex || "").trim();
+  if (!trimmed) return "transparent";
+  const body = trimmed.startsWith("#") ? trimmed.slice(1) : trimmed;
+  let six = "";
+  if (body.length === 3) {
+    six = body[0] + body[0] + body[1] + body[1] + body[2] + body[2];
+  } else if (body.length === 6 || body.length === 8) {
+    six = body.slice(0, 6);
+  } else {
+    return trimmed;
+  }
+  const byte = Math.round(clamp01(alpha) * 255)
+    .toString(16)
+    .padStart(2, "0");
+  return "#" + six + byte;
+}
+
 function roundRect(
   context: CanvasRenderingContext2D,
   x: number,
@@ -262,13 +285,58 @@ export function StylePreviewCanvas({ style, maxHeight = 360, testId = "style-pre
           context.globalAlpha = 1;
         }
         context.fillStyle = rounded.text_color;
+        context.fillText(line, size.width / 2, y);
       } else {
-        context.lineWidth = face.outline_width * scale;
-        context.strokeStyle = face.outline_color;
-        context.fillStyle = face.color;
-        if (context.lineWidth > 0) context.strokeText(line, size.width / 2, y);
+        const textAlpha = clamp01(face.opacity);
+        const blurPx = face.blur > 0 ? face.blur * scale : 0;
+        const pad = Math.max(0, face.outline_width) * scale;
+
+        if (blurPx > 0) {
+          context.filter = `blur(${blurPx}px)`;
+        }
+
+        if (face.border_style === 3) {
+          if (face.background_opacity > 0) {
+            const boxW = measured.width + pad * 2;
+            const boxH = fontSize + pad * 2;
+            context.globalAlpha = clamp01(face.background_opacity);
+            context.fillStyle = face.background_color;
+            context.fillRect(size.width / 2 - boxW / 2, y - fontSize - pad, boxW, boxH);
+            context.globalAlpha = 1;
+          }
+          context.globalAlpha = textAlpha;
+          context.fillStyle = face.color;
+          context.fillText(line, size.width / 2, y);
+          context.globalAlpha = 1;
+        } else {
+          if (face.shadow_distance > 0 && face.shadow_opacity > 0) {
+            context.shadowColor = withHexAlpha(face.shadow_color, face.shadow_opacity);
+            context.shadowOffsetX = face.shadow_distance * scale;
+            context.shadowOffsetY = face.shadow_distance * scale;
+          }
+          if (face.outline_width > 0 && face.outline_opacity > 0) {
+            context.lineWidth = face.outline_width * scale * 2;
+            context.lineJoin = "round";
+            context.globalAlpha = clamp01(face.outline_opacity);
+            context.strokeStyle = face.outline_color;
+            context.strokeText(line, size.width / 2, y);
+            context.globalAlpha = 1;
+            context.shadowColor = "transparent";
+            context.shadowOffsetX = 0;
+            context.shadowOffsetY = 0;
+          }
+          context.globalAlpha = textAlpha;
+          context.fillStyle = face.color;
+          context.fillText(line, size.width / 2, y);
+          context.globalAlpha = 1;
+        }
+
+        context.shadowColor = "transparent";
+        context.shadowOffsetX = 0;
+        context.shadowOffsetY = 0;
+        context.globalAlpha = 1;
+        context.filter = "none";
       }
-      context.fillText(line, size.width / 2, y);
     });
   }, [style]);
 

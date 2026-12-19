@@ -104,6 +104,7 @@ from video_workbench.core.probe import make_thumbnail, probe_file
 from video_workbench.core.stages import STAGE_LABELS, STAGE_ORDER, stage_label
 from video_workbench.core.transcriber import format_srt, make_transcribe_handler
 from video_workbench.infra import cookies as cookies_mod
+from video_workbench.infra import fonts as fonts_mod
 from video_workbench.infra import languages
 from video_workbench.infra import log as log_mod
 from video_workbench.infra import models as models_mod
@@ -1004,6 +1005,7 @@ class ClipExportParams(BaseModel):
     hud_duration_sec: float = 5.0
     loudnorm: bool = False
     write_chapters: bool = False
+    strip_punctuation: bool = False
 
 
 class ClipExportMergedParams(BaseModel):
@@ -1033,6 +1035,7 @@ class ClipExportMergedParams(BaseModel):
     hud_duration_sec: float = 5.0
     loudnorm: bool = False
     write_chapters: bool = False
+    strip_punctuation: bool = False
 
 
 class ClipChaptersTextParams(BaseModel):
@@ -1129,6 +1132,7 @@ class ClipExportBatchParams(BaseModel):
     hud_duration_sec: float = 5.0
     loudnorm: bool = False
     write_chapters: bool = False
+    strip_punctuation: bool = False
 
 
 class MergeSourcesParams(BaseModel):
@@ -1574,6 +1578,7 @@ class WorkbenchService:
                 # 与上一行 ``ffmpeg_dir=lambda: ...`` 完全同构。
                 models_root=lambda: self.cfg.models_root,
                 cfg=lambda: self.cfg.transcribe,
+                subtitle_cfg=lambda: self.cfg.subtitle,
                 ff=self._ffmpeg,
             ),
             limit=1,
@@ -2933,30 +2938,8 @@ class WorkbenchService:
         }
 
     def style_fonts(self) -> dict[str, Any]:
-        """系统已装字体家族。只读注册表，不扫描字体文件（扫描要解析 TTF，慢且没必要）。"""
-        families: list[str] = []
-        try:
-            import winreg  # noqa: PLC0415 —— 只在 Windows 有，导入失败要能降级
-
-            key = winreg.OpenKey(
-                winreg.HKEY_LOCAL_MACHINE,
-                r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Fonts",
-            )
-            try:
-                count = winreg.QueryInfoKey(key)[1]
-                for index in range(count):
-                    name, _value, _kind = winreg.EnumValue(key, index)
-                    family = str(name).split("(")[0].split("&")[0].strip()
-                    if family:
-                        families.append(family)
-            finally:
-                winreg.CloseKey(key)
-        except (ImportError, OSError):
-            families = []
-        seen: dict[str, str] = {}
-        for family in families:
-            seen.setdefault(family.lower(), family)
-        fonts = sorted(seen.values(), key=str.lower)
+        """系统已装字体家族（通过 OpenType name 表提取 libass 可命中的 nameID=1）。"""
+        fonts = fonts_mod.list_font_families()
         return {
             "fonts": fonts,
             "count": len(fonts),
@@ -3005,7 +2988,9 @@ class WorkbenchService:
                 note = "这个视频还没有可用字幕，预览用的是示例文本"
             frame_path = self._style_preview_frame(pid, at_ms)
 
-        ass_body = styles_core.preview_ass(style, height=height, texts=texts)
+        ass_body = styles_core.preview_ass(
+            fonts_mod.resolve_style_fonts(style), height=height, texts=texts
+        )
         ffmpeg, _probe = self._ffmpeg.require()
         cache = Path(str(self.cfg.cache_root)) / "previews"
         cache.mkdir(parents=True, exist_ok=True)
@@ -3175,7 +3160,8 @@ class WorkbenchService:
         for key in ("primary", "secondary"):
             face = style.get(key) or {}
             wanted = str(face.get("font") or "").strip()
-            hit = available.get(wanted.lower())
+            resolved_wanted = fonts_mod.resolve_font_family(wanted) if wanted else ""
+            hit = available.get(resolved_wanted.lower()) or available.get(wanted.lower())
             if hit:
                 used[key] = hit
                 continue
@@ -3183,7 +3169,10 @@ class WorkbenchService:
             used[key] = available.get(fallback.lower(), fallback)
         rnd = style.get("rounded") or {}
         rounded_font = str(rnd.get("font") or "").strip()
-        if rounded_font and rounded_font.lower() not in available:
+        resolved_rounded = fonts_mod.resolve_font_family(rounded_font) if rounded_font else ""
+        if rounded_font and (
+            resolved_rounded.lower() not in available and rounded_font.lower() not in available
+        ):
             missing.append(rounded_font)
         return {
             "fonts": used,
@@ -5707,7 +5696,7 @@ class WorkbenchService:
                 else:
                     body = subtitles.format_ass(
                         payload_items,
-                        style=style,
+                        style=fonts_mod.resolve_style_fonts(style),
                         height=want,
                         # 竖屏源 1080×1920：只给高度会让 PlayResX 反推成 3413，
                         # 折行按假宽度算就不折了。探到真实宽度就一起给。
@@ -9328,6 +9317,18 @@ class WorkbenchService:
         sources = [item for item in self.repo.asset_list(id) if item.get("kind") == "source"]
         source = sources[0] if sources else {}
         frame_ms = self._clip_frame_ms(id)
+        long_count = 0
+        max_chars = 0
+        max_dur_ms = 0
+        for seg in segments:
+            chars = len(str(seg.get("text") or "").strip())
+            dur = max(0, int(seg.get("end_ms") or 0) - int(seg.get("start_ms") or 0))
+            if chars > max_chars:
+                max_chars = chars
+            if dur > max_dur_ms:
+                max_dur_ms = dur
+            if chars > 44 or dur > 12_000:
+                long_count += 1
         return {
             "project": decorated,
             "duration_ms": self._clip_duration(id),
@@ -9335,6 +9336,12 @@ class WorkbenchService:
             "frame_ms": frame_ms,
             "fps": round(1000.0 / frame_ms, 3) if frame_ms else 0.0,
             "has_transcript": bool(segments),
+            "subtitle_health": {
+                "count": len(segments),
+                "long_count": long_count,
+                "max_chars": max_chars,
+                "max_dur_ms": max_dur_ms,
+            },
             "danmaku_buckets_count": len(
                 danmaku_core.load_heat_buckets(str(project.get("root_dir") or ""))[0]
             ),
@@ -10285,6 +10292,7 @@ class WorkbenchService:
         ranges: list[dict[str, Any]] | None = None,
         crossfade_ms: int = 0,
         width: int = 0,
+        strip_punctuation: bool = False,
     ) -> str:
         """按指定样式把当前字幕重写成一份 ASS，返回路径。
 
@@ -10332,18 +10340,25 @@ class WorkbenchService:
         # 与整片导出同一个入口：显式 style_id > 项目覆盖 > 全局 > 内置
         style, _scope = self.effective_style(project_id=project_id, style_id=style_id)
         style, _warnings = styles_core.validate(style)
-        body = subtitles.format_ass(items, style=style, height=want, width=width)
-        # 用毫秒/区间哈希而不是秒：不同切片或不同子段组合互不覆盖
+        body = subtitles.format_ass(
+            items,
+            style=fonts_mod.resolve_style_fonts(style),
+            height=want,
+            width=width,
+            strip_punctuation=bool(strip_punctuation),
+        )
+        # 用毫秒/区间哈希而不是秒：不同切片或不同子段组合互不覆盖；开去标点附 .nopunct 防撞
+        punct_tag = ".nopunct" if strip_punctuation else ""
         if multi_range:
             name = (
                 f"subtitle.{style['id']}@{clip_ranges.ranges_hash(norm_ranges)}"
-                f"_{int(crossfade_ms or 0)}ms.ass"
+                f"_{int(crossfade_ms or 0)}ms{punct_tag}.ass"
             )
         else:
             name = (
-                f"subtitle.{style['id']}.ass"
+                f"subtitle.{style['id']}{punct_tag}.ass"
                 if not shift_ms
-                else f"subtitle.{style['id']}@{shift_ms}ms.ass"
+                else f"subtitle.{style['id']}@{shift_ms}ms{punct_tag}.ass"
             )
         target = Path(str(project["root_dir"])) / "export" / name
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -10371,6 +10386,7 @@ class WorkbenchService:
         hud_duration_sec: float = 5.0,
         loudnorm: bool = False,
         write_chapters: bool = False,
+        strip_punctuation: bool = False,
     ) -> dict[str, Any]:
         candidate = self.repo.candidate_get(candidate_id)
         if not candidate:
@@ -10399,6 +10415,7 @@ class WorkbenchService:
             hud_duration_sec=hud_duration_sec,
             loudnorm=loudnorm,
             write_chapters=write_chapters,
+            strip_punctuation=strip_punctuation,
         )
         return {"job": self.jobs.submit("clip.export", str(candidate["project_id"]), payload)}
 
@@ -10425,6 +10442,7 @@ class WorkbenchService:
         hud_duration_sec: float = 5.0,
         loudnorm: bool = False,
         write_chapters: bool = False,
+        strip_punctuation: bool = False,
     ) -> dict[str, Any]:
         """一段切片的导出计划（= 一个 ``clip.export`` 任务的 payload）。
 
@@ -10535,6 +10553,7 @@ class WorkbenchService:
                         end_ms=int(candidate["end_ms"]),
                         ranges=ranges if multi_range else None,
                         crossfade_ms=seam_crossfade_ms,
+                        strip_punctuation=bool(strip_punctuation),
                     )
                 except WBError:
                     if multi_range:
@@ -10556,11 +10575,22 @@ class WorkbenchService:
                 )
                 if not items:
                     raise WBError("CONFLICT", "多段切片范围内没有字幕，先转录或去掉软字幕")
+                if strip_punctuation:
+                    items = [
+                        {
+                            **seg,
+                            "text": subtitles.strip_trailing_punctuation(
+                                str(seg.get("text") or "")
+                            ),
+                        }
+                        for seg in items
+                    ]
+                punct_tag = ".nopunct" if strip_punctuation else ""
                 project = self.repo.project_get(project_id) or {}
                 target = (
                     Path(str(project.get("root_dir") or ""))
                     / "export"
-                    / f"subtitle@{ranges_hash}_{seam_crossfade_ms}ms.srt"
+                    / f"subtitle@{ranges_hash}_{seam_crossfade_ms}ms{punct_tag}.srt"
                 )
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_text(format_srt(items), encoding="utf-8")
@@ -10569,29 +10599,58 @@ class WorkbenchService:
                 # 软字幕优先 SRT（mov_text 不认 ASS 样式）
                 picks = [a for a in subs if str(a.get("path", "")).lower().endswith(".srt")]
                 picks = picks or subs
-                if picks:
+                if picks and not strip_punctuation:
                     subtitle = str(picks[0]["path"])
                 else:
                     # 和硬字幕一样，能从转录正文现写一份。导入视频 + 自己补转录的
                     # 项目磁盘上从来没有 srt，这里再要用户"先导出字幕"就多余了。
-                    items = subtitles.window(
-                        subtitles.normalize(
-                            list((self.repo.transcript_get(project_id) or {}).get("segments") or [])
-                        ),
-                        int(candidate["start_ms"]),
-                        int(candidate["end_ms"]),
+                    # 单段软字幕由 exporter.build_args 统一加 -itsoffset {-start/1000}，
+                    # 这里必须保持源视频时间轴（仅过滤与 [start_ms, end_ms] 有交集的段并夹紧，
+                    # 不减 start_ms），避免被双重前移导致软字幕全部消失。
+                    win_start = int(candidate["start_ms"])
+                    win_end = int(candidate["end_ms"])
+                    raw_items = subtitles.normalize(
+                        list((self.repo.transcript_get(project_id) or {}).get("segments") or [])
                     )
+                    items = []
+                    for seg in raw_items:
+                        seg_s = int(seg["start_ms"])
+                        seg_e = int(seg["end_ms"])
+                        if seg_e <= win_start or seg_s >= win_end:
+                            continue
+                        clamped_s = max(seg_s, win_start)
+                        clamped_e = min(seg_e, win_end)
+                        if clamped_e <= clamped_s:
+                            continue
+                        items.append({**seg, "start_ms": clamped_s, "end_ms": clamped_e})
                     if not items:
-                        raise WBError("CONFLICT", "这个项目还没有字幕，先转录或导出字幕再挂软字幕")
-                    project = self.repo.project_get(project_id) or {}
-                    target = (
-                        Path(str(project.get("root_dir") or ""))
-                        / "export"
-                        / f"subtitle@{int(candidate['start_ms'])}ms.srt"
-                    )
-                    target.parent.mkdir(parents=True, exist_ok=True)
-                    target.write_text(format_srt(items), encoding="utf-8")
-                    subtitle = str(target)
+                        if picks:
+                            subtitle = str(picks[0]["path"])
+                        else:
+                            raise WBError(
+                                "CONFLICT", "这个项目还没有字幕，先转录或导出字幕再挂软字幕"
+                            )
+                    else:
+                        if strip_punctuation:
+                            items = [
+                                {
+                                    **seg,
+                                    "text": subtitles.strip_trailing_punctuation(
+                                        str(seg.get("text") or "")
+                                    ),
+                                }
+                                for seg in items
+                            ]
+                        punct_tag = ".nopunct" if strip_punctuation else ""
+                        project = self.repo.project_get(project_id) or {}
+                        target = (
+                            Path(str(project.get("root_dir") or ""))
+                            / "export"
+                            / f"subtitle@{int(candidate['start_ms'])}ms{punct_tag}.srt"
+                        )
+                        target.parent.mkdir(parents=True, exist_ok=True)
+                        target.write_text(format_srt(items), encoding="utf-8")
+                        subtitle = str(target)
 
         # ---- Q8：章节卡 + 章节元数据
         #
@@ -10675,6 +10734,7 @@ class WorkbenchService:
             "loudnorm": bool(loudnorm),
             "chapters_meta": chapters_meta,
             "chapter_rows": chapter_rows,
+            "strip_punctuation": bool(strip_punctuation),
         }
         if batch_id:
             payload["batch_id"] = batch_id
@@ -10714,6 +10774,7 @@ class WorkbenchService:
             str(body.get("hud_position") or ""),
             str(bool(body.get("loudnorm"))),
             str(bool(body.get("chapters_meta"))),
+            str(bool(body.get("strip_punctuation"))),
         )
 
     def _export_estimate(self, project_id: str, candidates: list[dict[str, Any]]) -> int:
@@ -10770,6 +10831,7 @@ class WorkbenchService:
         hud_duration_sec: float = 5.0,
         loudnorm: bool = False,
         write_chapters: bool = False,
+        strip_punctuation: bool = False,
     ) -> dict[str, Any]:
         """多选切片一起导出：每条一个 ``clip.export`` 任务，共用同一个 ``batch_id``。
 
@@ -10856,6 +10918,7 @@ class WorkbenchService:
                 str(hud_position),
                 str(bool(loudnorm)),
                 str(bool(write_chapters)),
+                str(bool(strip_punctuation)),
             )
             if skip_exported and sig in done:
                 skipped.append({"candidate_id": candidate_id, "reason": "这条已经导出过（同参数）"})
@@ -10901,6 +10964,7 @@ class WorkbenchService:
                     hud_duration_sec=hud_duration_sec,
                     loudnorm=loudnorm,
                     write_chapters=write_chapters,
+                    strip_punctuation=strip_punctuation,
                 )
             )
         jobs = self.jobs.submit_batch("clip.export", project_id, payloads, batch_id=batch_id)
@@ -11477,6 +11541,7 @@ class WorkbenchService:
         hud_duration_sec: float = 5.0,
         loudnorm: bool = False,
         write_chapters: bool = False,
+        strip_punctuation: bool = False,
     ) -> dict[str, Any]:
         """把多个切片合并成**一条**成片导出（异步任务）。
 
@@ -11515,6 +11580,7 @@ class WorkbenchService:
             hud_duration_sec=hud_duration_sec,
             loudnorm=loudnorm,
             write_chapters=write_chapters,
+            strip_punctuation=strip_punctuation,
         )
         # merged_from 由 _clip_merged_candidate 算好，但 _clip_export_plan 不认
         # 这个键（它不是导出参数），所以在这里补进 payload——计划函数保持只管

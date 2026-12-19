@@ -1450,6 +1450,45 @@ textarea.wb-input {
 .wb-clip-badge[data-tone="warn"] { border-color: var(--ember); color: var(--ember); }
 .wb-clip-hint { margin: 0; color: var(--muted); font-size: var(--text-xs); line-height: 1.6; }
 .wb-clip-hint__meta { margin-left: var(--gap-2); color: var(--dim); }
+.wb-clip-option-check {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--gap-2);
+  font-size: var(--text-xs);
+  color: var(--text-2);
+  cursor: var(--cursor-pointer);
+}
+.wb-clip-warn-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--gap-2);
+  padding: var(--gap-1) var(--gap-2);
+  border: 1px solid var(--ember);
+  border-radius: var(--radius-sm);
+  background: var(--panel-2);
+  font-size: var(--text-xs);
+  line-height: 1.4;
+  color: var(--ember);
+}
+.wb-clip-warn-bar__text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wb-clip-warn-bar__action {
+  flex: 0 0 auto;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  font: inherit;
+  font-weight: var(--weight-medium);
+  cursor: var(--cursor-pointer);
+  white-space: nowrap;
+}
+.wb-clip-warn-bar__action:hover { text-decoration: underline; }
 .wb-clip-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
 .wb-clip-advanced {
   display: grid;

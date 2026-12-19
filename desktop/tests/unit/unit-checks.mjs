@@ -199,6 +199,43 @@ try {
   for (const key of clipLogic.clipSpecSummaryKeys("1x1", "precise", "soft")) {
     check("C", "规格摘要词条存在于两本字典：" + key, Object.prototype.hasOwnProperty.call(zh, key) && Object.prototype.hasOwnProperty.call(en, key), key);
   }
+  {
+    const parsed = clipLogic.toClipPayload({
+      duration_ms: 60000,
+      subtitle_health: { count: 42, long_count: 5, max_chars: 68, max_dur_ms: 15200 },
+    });
+    check(
+      "C",
+      "toClipPayload 解析 subtitle_health 四个字段",
+      parsed.subtitleHealth.count === 42
+        && parsed.subtitleHealth.longCount === 5
+        && parsed.subtitleHealth.maxChars === 68
+        && parsed.subtitleHealth.maxDurMs === 15200,
+      parsed.subtitleHealth,
+    );
+    const fallbackEmpty = clipLogic.toClipPayload({});
+    check(
+      "C",
+      "toClipPayload 缺省 subtitle_health 时回落全 0",
+      fallbackEmpty.subtitleHealth.count === 0
+        && fallbackEmpty.subtitleHealth.longCount === 0
+        && fallbackEmpty.subtitleHealth.maxChars === 0
+        && fallbackEmpty.subtitleHealth.maxDurMs === 0,
+      fallbackEmpty.subtitleHealth,
+    );
+    const fallbackBad = clipLogic.toClipPayload({
+      subtitle_health: { count: -3, long_count: "bad", max_chars: null, max_dur_ms: -100 },
+    });
+    check(
+      "C",
+      "toClipPayload 异常 subtitle_health 边界值回落全 0",
+      fallbackBad.subtitleHealth.count === 0
+        && fallbackBad.subtitleHealth.longCount === 0
+        && fallbackBad.subtitleHealth.maxChars === 0
+        && fallbackBad.subtitleHealth.maxDurMs === 0,
+      fallbackBad.subtitleHealth,
+    );
+  }
 
   // ------------------------------------------------------------------ D
   const protocol = await load("/src/components/llm-thinking-protocol.ts");

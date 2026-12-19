@@ -149,6 +149,7 @@ export function ClipPage(): ReactNode {
   const [mode, setMode] = useState<string>("precise");
   const [aspect, setAspect] = useState<string>("16x9");
   const [subtitleMode, setSubtitleMode] = useState<string>("none");
+  const [stripPunctuation, setStripPunctuation] = useState<boolean>(false);
   const [error, setError] = useState<string>("");
   const [seekRequest, setSeekRequest] = useState<VideoSeekRequest | null>(null);
   const seekSeqRef = useRef(0);
@@ -807,6 +808,7 @@ export function ClipPage(): ReactNode {
         vertical_mode: verticalMode,
         crop_x: cropX,
         style_id: styleId === STYLE_DEFAULT ? "" : styleId,
+        strip_punctuation: subtitleMode !== "none" && stripPunctuation,
         bgm,
         bgm_volume: bgmVolume / 100,
         bgm_duck: bgmDuck,
@@ -837,6 +839,7 @@ export function ClipPage(): ReactNode {
         vertical_mode: verticalMode,
         crop_x: cropX,
         style_id: styleId === STYLE_DEFAULT ? "" : styleId,
+        strip_punctuation: subtitleMode !== "none" && stripPunctuation,
         skip_exported: skipExported,
         bgm,
         bgm_volume: bgmVolume / 100,
@@ -874,6 +877,7 @@ export function ClipPage(): ReactNode {
         vertical_mode: verticalMode,
         crop_x: cropX,
         style_id: styleId === STYLE_DEFAULT ? "" : styleId,
+        strip_punctuation: subtitleMode !== "none" && stripPunctuation,
         bgm,
         bgm_volume: bgmVolume / 100,
         bgm_duck: bgmDuck,
@@ -1359,6 +1363,32 @@ export function ClipPage(): ReactNode {
                         <span className="wb-field__label">{t("clip.style.label")}</span>
                         <Select value={styleId} onValueChange={setStyleId} options={styleOptions} ariaLabel={t("clip.style.label")} triggerTestId="clip-style" />
                       </label>
+                    ) : null}
+                    {subtitleMode !== "none" ? (
+                      <label className="wb-clip-select__label wb-clip-option-check">
+                        <input
+                          type="checkbox"
+                          data-testid="clip-strip-punctuation"
+                          checked={stripPunctuation}
+                          onChange={(event) => setStripPunctuation(event.target.checked)}
+                        />
+                        {t("clip.export.stripPunctuation")}
+                      </label>
+                    ) : null}
+                    {subtitleMode === "hard" && payload.subtitleHealth.longCount > 0 ? (
+                      <div className="wb-clip-warn-bar" data-testid="clip-long-sub-warn" role="status">
+                        <span className="wb-clip-warn-bar__text">
+                          {t("clip.export.longSubWarn", { count: payload.subtitleHealth.longCount })}
+                        </span>
+                        <button
+                          type="button"
+                          className="wb-clip-warn-bar__action"
+                          data-testid="clip-long-sub-goto"
+                          onClick={() => { window.location.hash = "#/subtitle"; }}
+                        >
+                          {t("clip.export.goSplitSubtitles")}
+                        </button>
+                      </div>
                     ) : null}
                   </div>
                   <ClipHudSection

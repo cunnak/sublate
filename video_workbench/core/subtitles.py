@@ -546,11 +546,6 @@ def _face_tags(face: dict[str, Any], *, blur: float) -> list[str]:
     一律走列；**只有下面这几样**没有列，才用标签。少写一条就是「字段假支持」。
     """
     tags: list[str] = []
-    background = float(face.get("background_opacity") or 0)
-    if background > 0:
-        # 文字底下垫一块半透明色块：3a 调的是框（OutlineColour）的 alpha，
-        # 而 ASS 的 alpha 是反的（0 = 不透明），所以这里写 1-不透明度。
-        tags.append("\\3a" + f"{int(round((1.0 - background) * 255)):02X}")
     opacity = float(face.get("opacity", 1.0))
     if opacity < 1.0:
         tags.append("\\alpha" + f"{int(round((1.0 - opacity) * 255)):02X}")
@@ -570,6 +565,13 @@ def _face_record(
     outline = max(0, int(round(float(face.get("outline_width") or 0) * factor)))
     shadow = max(0, int(round(float(face.get("shadow_distance") or 0) * factor)))
     blur = round(float(face.get("blur") or 0) * factor, 2)
+    border_style = int(face.get("border_style") or 1)
+    if border_style == 3:
+        outline_color = str(face.get("background_color") or "#000000")
+        outline_alpha = float(face.get("background_opacity", 0.5))
+    else:
+        outline_color = str(face.get("outline_color") or "#000000")
+        outline_alpha = float(face.get("outline_opacity", 1.0))
     return {
         "role": role,
         "font": str(face.get("font") or ASS_DEFAULT["font"]),
@@ -577,8 +579,8 @@ def _face_record(
         "primary": str(face.get("color") or "#FFFFFF"),
         "primary_alpha": float(face.get("opacity", 1.0)),
         "secondary": str(face.get("color") or "#FFFFFF"),
-        "outline_color": str(face.get("outline_color") or "#000000"),
-        "outline_alpha": float(face.get("outline_opacity", 1.0)),
+        "outline_color": outline_color,
+        "outline_alpha": outline_alpha,
         "back_color": str(face.get("shadow_color") or "#000000"),
         "back_alpha": float(face.get("shadow_opacity", 1.0)),
         "bold": bool(face.get("bold")),
@@ -589,7 +591,7 @@ def _face_record(
         "scale_y": int(face.get("scale_y") or 100),
         "spacing": round(float(face.get("spacing") or 0) * factor, 2),
         "angle": round(float(face.get("angle") or 0), 2),
-        "border_style": int(face.get("border_style") or 1),
+        "border_style": border_style,
         "outline": outline,
         "shadow": shadow,
         "alignment": int(face.get("alignment") or 2),
@@ -666,6 +668,11 @@ def ass_style_records(
     primary = conf.get("primary") or {}
     secondary = conf.get("secondary") or {}
     want = str(layout or conf.get("layout") or "original_top").strip().lower()
+    if want == "original_only":
+        return [_face_record(primary, factor=factor, role="primary")]
+    if want == "translated_only":
+        return [_face_record(secondary, factor=factor, role="secondary")]
+
     gap = max(0, int(round(float(conf.get("vertical_gap") or 0) * factor)))
 
     up_face, down_face = primary, secondary
@@ -679,12 +686,6 @@ def ass_style_records(
     if _align_band(up["alignment"]) == _align_band(down["alignment"]):
         up["margin_v"] = max(up["margin_v"], down["margin_v"] + down["size"] + gap)
 
-    if want == "original_only":
-        record = up if up_role == "primary" else down
-        return [dict(record, role="primary")]
-    if want == "translated_only":
-        record = up if up_role == "secondary" else down
-        return [dict(record, role="secondary")]
     return [up, down]
 
 
@@ -1136,7 +1137,23 @@ def format_ass(
     推 ``PlayResX``）；竖屏 / 切片 / 硬字幕烧录这些「输出宽度不等于参考宽度」的
     调用点必须显式传，否则折行会按 16:9 的宽度算，竖屏上折得太晚、照样溢出。
     """
-    records = ass_style_records(style, height=height)
+    normalized = normalize(segments)
+    has_bilingual = any(
+        isinstance(seg.get("lines"), list) and len([x for x in seg["lines"] if str(x).strip()]) >= 2
+        for seg in normalized
+    )
+    layout_override = ""
+    conf = style or {}
+    if (
+        not has_bilingual
+        and _style_version(conf) >= 2
+        and str(conf.get("mode") or "").strip().lower() != "rounded"
+    ):
+        cur_layout = str(conf.get("layout") or "original_top").strip().lower()
+        if cur_layout in ("original_top", "translated_top"):
+            layout_override = "original_only"
+
+    records = ass_style_records(style, height=height, layout=layout_override)
     if font:
         for rec in records:
             rec["font"] = font
@@ -1156,7 +1173,7 @@ def format_ass(
     header = ASS_HEADER.format(play_x=play_x, play_y=play_y, styles=styles)
     limits = [wrap_limit_px(rec, play_x) for rec in records]
     out = [header]
-    for seg in normalize(segments):
+    for seg in normalized:
         raw = seg.get("lines")
         if isinstance(raw, list) and raw:
             parts = [str(line) for line in raw if str(line).strip()]
@@ -1238,7 +1255,8 @@ def _dialogue_body(parts: list[list[str]], names: list[str], records: list[dict[
         return ""
     if len(records) < 2 or len(groups) == 1:
         flat = [line for group in groups for line in group]
-        return "\\N".join(_ass_escape(line) for line in flat)
+        lead = _tag_block(records[0]) if records else ""
+        return lead + "\\N".join(_ass_escape(line) for line in flat)
 
     first = "\\N".join(_ass_escape(line) for line in groups[0])
     rest = "\\N".join(_ass_escape(line) for group in groups[1:] for line in group)

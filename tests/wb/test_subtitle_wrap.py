@@ -237,3 +237,77 @@ def test_legacy_v1_style_still_scales():
     segs = normalize([{"start_ms": 0, "end_ms": 2000, "text": "短"}])
     assert size_field(fa(segs, height=720)) == 54
     assert size_field(fa(segs, height=1080)) == 81
+
+
+def test_monolingual_ass_respects_primary_margin_v_and_bilingual_lifts_it():
+    """单语内容在 v2 original_top/translated_top 下严格遵守 primary.margin_v，双语仍抬高。"""
+    style = styles_core.default_preset()
+    style["primary"]["margin_v"] = 12
+    style["secondary"]["margin_v"] = 20
+    style["secondary"]["size"] = 40
+    style["vertical_gap"] = 10
+
+    mono_ass = format_ass(
+        normalize([{"start_ms": 0, "end_ms": 2000, "text": "单语字幕"}]),
+        style=style,
+        height=1080,
+    )
+    mono_styles = [line for line in mono_ass.splitlines() if line.startswith("Style:")]
+    assert len(mono_styles) == 1
+    assert int(mono_styles[0].split(",")[21]) == 12
+
+    bi_ass = format_ass(
+        normalize([{"start_ms": 0, "end_ms": 2000, "text": "中文", "lines": ["中文", "English"]}]),
+        style=style,
+        height=1080,
+    )
+    bi_styles = [line for line in bi_ass.splitlines() if line.startswith("Style:")]
+    assert len(bi_styles) == 2
+    assert int(bi_styles[0].split(",")[21]) == 20 + 40 + 10
+
+
+def test_border_style_1_vs_3_and_monolingual_blur_alpha_tags():
+    """BorderStyle=1 不发 \\3a 且用 outline_color/opacity；BorderStyle=3 用 background_*；单语保留 \\blur/\\alpha。"""
+    style_bs1 = styles_core.default_preset()
+    style_bs1["primary"]["border_style"] = 1
+    style_bs1["primary"]["outline_color"] = "#112233"
+    style_bs1["primary"]["outline_opacity"] = 1.0
+    style_bs1["primary"]["background_color"] = "#445566"
+    style_bs1["primary"]["background_opacity"] = 0.5
+    style_bs1["primary"]["opacity"] = 0.8
+    style_bs1["primary"]["blur"] = 2.0
+
+    ass_bs1 = format_ass(
+        normalize([{"start_ms": 0, "end_ms": 2000, "text": "描边模式"}]),
+        style=style_bs1,
+        height=1080,
+    )
+    style_line_1 = next(line for line in ass_bs1.splitlines() if line.startswith("Style:"))
+    cols_1 = style_line_1.split(",")
+    # OutlineColour = &H00332211 (100% 不透明，不被 background_opacity=0.5 污染)
+    assert cols_1[5] == "&H00332211"
+    assert cols_1[15] == "1"
+    dialogue_1 = next(line for line in ass_bs1.splitlines() if line.startswith("Dialogue:"))
+    assert "\\3a" not in dialogue_1
+    assert "\\alpha" in dialogue_1
+    assert "\\blur2" in dialogue_1
+
+    style_bs3 = styles_core.default_preset()
+    style_bs3["primary"]["border_style"] = 3
+    style_bs3["primary"]["background_color"] = "#112233"
+    style_bs3["primary"]["background_opacity"] = 0.6
+    style_bs3["primary"]["outline_color"] = "#FF0000"
+    style_bs3["primary"]["outline_opacity"] = 1.0
+
+    ass_bs3 = format_ass(
+        normalize([{"start_ms": 0, "end_ms": 2000, "text": "底框模式"}]),
+        style=style_bs3,
+        height=1080,
+    )
+    style_line_3 = next(line for line in ass_bs3.splitlines() if line.startswith("Style:"))
+    cols_3 = style_line_3.split(",")
+    # alpha=0.6 -> aa = round(0.4*255) = 102 = 0x66 -> &H66332211
+    assert cols_3[5] == "&H66332211"
+    assert cols_3[15] == "3"
+    dialogue_3 = next(line for line in ass_bs3.splitlines() if line.startswith("Dialogue:"))
+    assert "\\3a" not in dialogue_3

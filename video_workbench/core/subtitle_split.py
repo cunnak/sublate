@@ -22,6 +22,7 @@ from typing import Any, Callable
 
 from ..infra.llm import ChatClient, ChatError, thinking_warning
 from ..infra.subtitle_cache import SubtitleCache
+from . import subtitles
 from .subtitle_concurrency import RateLimitSignal, run_batches_concurrently
 
 PROMPT_PATH = Path(__file__).resolve().parents[1] / "resources" / "prompts" / "subtitle_split.md"
@@ -767,6 +768,64 @@ def _process_chunk(
 
 def _long_segment_count(segments: list[dict[str, Any]], *, max_cjk: int, max_en: int) -> int:
     return sum(1 for seg in segments if _is_long(str(seg.get("text") or ""), max_cjk, max_en))
+
+
+def rule_split_segments(
+    segments: list[dict[str, Any]],
+    *,
+    max_cjk: int = 22,
+    max_en: int = 16,
+    max_segment_ms: int = subtitles.MAX_SEGMENT_MS,
+) -> list[dict[str, Any]]:
+    """纯规则自动切句（零 LLM）。
+
+    逐段判定：仅对含非空真实 ``words``（不含 ``unaligned_words`` 估算词）且超长
+    （超过 ``max_cjk`` / ``max_en`` 或单段时长超过 ``max_segment_ms``）的段执行
+    规则切分；无词、估算词及短段原样保留在原位并重新编号。
+    """
+    items = subtitles.normalize(segments)
+    if not items:
+        return []
+    max_cjk = max(1, int(max_cjk or 1))
+    max_en = max(1, int(max_en or 1))
+    max_dur = max(1, int(max_segment_ms or subtitles.MAX_SEGMENT_MS))
+
+    out_raw: list[dict[str, Any]] = []
+    changed = False
+    for seg in items:
+        words = seg.get("words") or []
+        is_long = _is_long(str(seg.get("text") or ""), max_cjk, max_en) or (
+            int(seg["end_ms"]) - int(seg["start_ms"]) > max_dur
+        )
+        if not words or subtitles._has_unaligned_words(seg) or not is_long:
+            out_raw.append(dict(seg))
+            continue
+        units, stream_text, _texts = _build_stream([seg])
+        if not units:
+            out_raw.append(dict(seg))
+            continue
+        ranges = _rule_ranges(units, max_cjk=max_cjk, max_en=max_en)
+        breaks = _normalize_breaks([left for left, _ in ranges[1:]], len(stream_text))
+        pieces = _pieces_from_breaks(units, breaks)
+        if len(pieces) <= 1:
+            out_raw.append(dict(seg))
+            continue
+        changed = True
+        for piece in pieces:
+            out_raw.append(
+                {
+                    "text": piece["text"],
+                    "start_ms": int(piece["start_ms"]),
+                    "end_ms": int(piece["end_ms"]),
+                    "words": piece.get("words") or [],
+                }
+            )
+
+    if not changed:
+        return items
+    for index, seg in enumerate(out_raw, start=1):
+        seg["id"] = f"s{index}"
+    return subtitles.normalize(out_raw)
 
 
 def split_subtitles(

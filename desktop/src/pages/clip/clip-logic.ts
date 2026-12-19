@@ -96,6 +96,13 @@ export interface ClipFocusPoint {
   manual: boolean;
 }
 
+export interface ClipSubtitleHealth {
+  count: number;
+  longCount: number;
+  maxChars: number;
+  maxDurMs: number;
+}
+
 export interface ClipPayload {
   durationMs: number;
   frameMs: number;
@@ -107,6 +114,7 @@ export interface ClipPayload {
   safeArea: ClipSafeArea | null;
   focus: ClipFocusPoint[];
   candidates: ClipCandidate[];
+  subtitleHealth: ClipSubtitleHealth;
 }
 
 export interface ClipExportRow {
@@ -470,6 +478,17 @@ export function safeAreaRatios(area: ClipSafeArea | null): { top: number; bottom
   };
 }
 
+export function toClipSubtitleHealth(value: unknown): ClipSubtitleHealth {
+  const row = asRecord(value);
+  const nonNeg = (n: number | null): number => (n !== null && n > 0 ? Math.floor(n) : 0);
+  return {
+    count: nonNeg(pickNumber(row, ["count"])),
+    longCount: nonNeg(pickNumber(row, ["long_count", "longCount"])),
+    maxChars: nonNeg(pickNumber(row, ["max_chars", "maxChars"])),
+    maxDurMs: nonNeg(pickNumber(row, ["max_dur_ms", "maxDurMs"])),
+  };
+}
+
 export function toClipPayload(raw: Obj): ClipPayload {
   const frameMs = pickNumber(raw, ["frame_ms"]) ?? DEFAULT_FRAME_MS;
   const candidates = asRows(raw.candidates).map(toClipCandidate);
@@ -486,6 +505,7 @@ export function toClipPayload(raw: Obj): ClipPayload {
     safeArea: toClipSafeArea(raw.safe_area),
     focus: toClipFocusPoints(raw.focus),
     candidates,
+    subtitleHealth: toClipSubtitleHealth(raw.subtitle_health),
   };
 }
 

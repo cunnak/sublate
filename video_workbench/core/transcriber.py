@@ -45,7 +45,7 @@ from ..infra.resources import (
     low_priority_flags,
     native_thread_env,
 )
-from . import asr_router
+from . import asr_router, subtitle_split
 from .layout import find_source
 
 TRANSCRIPT_JSON = "transcript.json"
@@ -450,6 +450,7 @@ def make_transcribe_handler(
     repo: Any,
     models_root: str | os.PathLike[str] | Callable[[], Any],
     cfg: Any | Callable[[], Any],
+    subtitle_cfg: Any | Callable[[], Any] | None = None,
     ff: FFmpeg | None = None,
     runner: Runner | None = None,
     tool_version: str = __version__,
@@ -474,6 +475,7 @@ def make_transcribe_handler(
         # 语言、VAD、引擎、热词、models_root）必须来自同一份配置快照，中途再读一次
         # 会让「读 model 时是旧的、读 hotwords 时是新的」这种撕裂状态出现。
         cfg_now = cfg() if callable(cfg) else cfg
+        sub_cfg_now = subtitle_cfg() if callable(subtitle_cfg) else subtitle_cfg
         root_now = models_root() if callable(models_root) else models_root
         project_id = str(payload.get("project_id") or "")
         if not project_id:
@@ -673,18 +675,35 @@ def make_transcribe_handler(
             raise WBError("PROCESS_FAILED", "转录进程结束但没有产出 transcript.json", str(tmp_json))
 
         ctx.progress(0.97, stage="写入字幕")
-        # 到这一步才动正式文件。os.replace 在同分区上是原子的：不存在
-        # "transcript.json 写了一半"这种中间态，也不会留下下次会被误判成
-        # 缓存命中的半截结果。
-        os.replace(tmp_json, json_path)
-        data = _load_json(json_path)
+        # 先在临时文件上完成规则断句与回写，再统一 os.replace 到正式路径，
+        # 保证同分区原子落盘不变量：不存在“正式文件写到一半”的中间态。
+        data = _load_json(tmp_json)
         segments = data.get("segments") or []
         detected = str(data.get("language") or language or "")
+        split_max_cjk = int(
+            getattr(sub_cfg_now, "split_max_cjk", None)
+            or getattr(cfg_now, "split_max_cjk", None)
+            or 22
+        )
+        split_max_en = int(
+            getattr(sub_cfg_now, "split_max_en", None)
+            or getattr(cfg_now, "split_max_en", None)
+            or 16
+        )
+        before_count = len(segments)
+        split_segments = subtitle_split.rule_split_segments(
+            segments, max_cjk=split_max_cjk, max_en=split_max_en
+        )
+        if len(split_segments) != before_count:
+            segments = split_segments
+            data = {**data, "segments": segments}
+            tmp_json.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+            tmp_srt.write_text(format_srt(segments), encoding="utf-8")
+        elif not tmp_srt.is_file():  # pragma: no cover - worker 总会写 srt，这里只是不让流程断
+            tmp_srt.write_text(format_srt(segments), encoding="utf-8")
         srt_path = root / TRANSCRIPT_SRT
-        if tmp_srt.is_file():
-            os.replace(tmp_srt, srt_path)
-        else:  # pragma: no cover - worker 总会写 srt，这里只是不让流程断
-            srt_path.write_text(format_srt(segments), encoding="utf-8")
+        os.replace(tmp_json, json_path)
+        os.replace(tmp_srt, srt_path)
         write_cache(
             root,
             {
