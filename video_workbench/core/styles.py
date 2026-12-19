@@ -62,6 +62,8 @@ OPACITY_MAX = 1.0
 RADIUS_MAX = 40
 MIN_SIZE_GAP = 4
 BAR_WARN_RATIO = 0.90
+#: 横屏预设错配烧录竖屏（9:16）时的底边距保底（1920 参考高度），避开底部 UI 遮挡区。
+PORTRAIT_SAFE_MARGIN_V = 320
 
 #: 720P 基准（方案书 5.11.2）。保留给旧调用方与单测；v2 的参考高度见 REF_HEIGHT。
 BASE_HEIGHT = subtitles.ASS_BASE_HEIGHT
@@ -208,8 +210,318 @@ def rounded_preset() -> dict[str, Any]:
     return style
 
 
+def _clip_face(size: int, **overrides: Any) -> dict[str, Any]:
+    """基于 `_face` 构造切片预设的单个 face，避免手抄 25 个重复键。"""
+    face = _face(size)
+    face.update(overrides)
+    return face
+
+
+def _clip_preset(
+    style_id: str,
+    name: str,
+    orientation: str,
+    primary: dict[str, Any],
+    secondary: dict[str, Any],
+    *,
+    vertical_gap: int = 10,
+) -> dict[str, Any]:
+    style = default_preset()
+    style.update(
+        {
+            "id": style_id,
+            "name": name,
+            "mode": "ass",
+            "layout": "original_only",
+            "vertical_gap": vertical_gap,
+            "primary": primary,
+            "secondary": secondary,
+            "preview": {**_preview(), "orientation": orientation},
+        }
+    )
+    return style
+
+
+def clip_presets() -> list[dict[str, Any]]:
+    """四套横竖成对的切片内置预设（纯 Windows 系统字体，零外链依赖）。"""
+    return [
+        # 1. 清爽口播：主力通用（播客 / 访谈 / 回应信件）
+        _clip_preset(
+            "clip-clean-16x9",
+            "清爽口播（横屏）",
+            "landscape",
+            _clip_face(
+                68,
+                color="#F7F7F5",
+                outline_color="#121418",
+                outline_opacity=0.95,
+                outline_width=4,
+                bold=True,
+                spacing=1.5,
+                shadow_opacity=0.60,
+                shadow_distance=2.5,
+                margin_l=120,
+                margin_r=120,
+                margin_v=76,
+            ),
+            _clip_face(
+                46,
+                color="#D8DCE2",
+                outline_color="#121418",
+                outline_width=3,
+                bold=False,
+                spacing=0.5,
+                shadow_opacity=0.50,
+                shadow_distance=1.5,
+                margin_l=120,
+                margin_r=120,
+                margin_v=60,
+            ),
+        ),
+        _clip_preset(
+            "clip-clean-9x16",
+            "清爽口播（竖屏）",
+            "portrait",
+            _clip_face(
+                56,
+                color="#F7F7F5",
+                outline_color="#121418",
+                outline_opacity=0.95,
+                outline_width=4,
+                bold=True,
+                spacing=1.0,
+                shadow_opacity=0.62,
+                shadow_distance=2.5,
+                margin_l=90,
+                margin_r=116,
+                margin_v=380,
+            ),
+            _clip_face(
+                40,
+                color="#D8DCE2",
+                outline_color="#121418",
+                outline_width=3,
+                bold=False,
+                spacing=0.5,
+                shadow_opacity=0.50,
+                shadow_distance=1.5,
+                margin_l=90,
+                margin_r=116,
+                margin_v=360,
+            ),
+        ),
+        # 2. 暖黄高亮：前 3 秒钩子 / 观点金句
+        _clip_preset(
+            "clip-punch-16x9",
+            "暖黄高亮（横屏）",
+            "landscape",
+            _clip_face(
+                72,
+                color="#FFD84D",
+                outline_color="#11100D",
+                outline_opacity=1.0,
+                outline_width=5,
+                bold=True,
+                spacing=1.5,
+                shadow_opacity=0.68,
+                shadow_distance=3.0,
+                margin_l=120,
+                margin_r=120,
+                margin_v=78,
+            ),
+            _clip_face(
+                46,
+                color="#F5F5F2",
+                outline_color="#11100D",
+                outline_width=3,
+                bold=True,
+                spacing=0.5,
+                shadow_opacity=0.55,
+                shadow_distance=2.0,
+                margin_l=120,
+                margin_r=120,
+                margin_v=60,
+            ),
+        ),
+        _clip_preset(
+            "clip-punch-9x16",
+            "暖黄高亮（竖屏）",
+            "portrait",
+            _clip_face(
+                60,
+                color="#FFD84D",
+                outline_color="#11100D",
+                outline_opacity=1.0,
+                outline_width=5,
+                bold=True,
+                spacing=0.5,
+                shadow_opacity=0.68,
+                shadow_distance=3.0,
+                margin_l=90,
+                margin_r=116,
+                margin_v=390,
+            ),
+            _clip_face(
+                40,
+                color="#F5F5F2",
+                outline_color="#11100D",
+                outline_width=3,
+                bold=True,
+                spacing=0.5,
+                shadow_opacity=0.55,
+                shadow_distance=2.0,
+                margin_l=90,
+                margin_r=116,
+                margin_v=365,
+            ),
+        ),
+        # 3. 实底黑框：录屏 / 白底 PPT / 杂乱背景（ass + BorderStyle=3 正向透明度）
+        _clip_preset(
+            "clip-card-16x9",
+            "实底黑框（横屏）",
+            "landscape",
+            _clip_face(
+                58,
+                color="#FFFFFF",
+                bold=True,
+                spacing=1.0,
+                border_style=3,
+                outline_width=8,
+                background_color="#0F1216",
+                background_opacity=0.76,
+                shadow_distance=0.0,
+                shadow_opacity=0.0,
+                margin_l=140,
+                margin_r=140,
+                margin_v=74,
+            ),
+            _clip_face(
+                40,
+                color="#E4E7EC",
+                bold=False,
+                spacing=0.5,
+                border_style=3,
+                outline_width=6,
+                background_color="#0F1216",
+                background_opacity=0.68,
+                shadow_distance=0.0,
+                shadow_opacity=0.0,
+                margin_l=140,
+                margin_r=140,
+                margin_v=60,
+            ),
+        ),
+        _clip_preset(
+            "clip-card-9x16",
+            "实底黑框（竖屏）",
+            "portrait",
+            _clip_face(
+                54,
+                color="#FFFFFF",
+                bold=True,
+                spacing=0.5,
+                border_style=3,
+                outline_width=7,
+                background_color="#0F1216",
+                background_opacity=0.78,
+                shadow_distance=0.0,
+                shadow_opacity=0.0,
+                margin_l=96,
+                margin_r=116,
+                margin_v=380,
+            ),
+            _clip_face(
+                38,
+                color="#E4E7EC",
+                bold=False,
+                spacing=0.5,
+                border_style=3,
+                outline_width=6,
+                background_color="#0F1216",
+                background_opacity=0.70,
+                shadow_distance=0.0,
+                shadow_opacity=0.0,
+                margin_l=96,
+                margin_r=116,
+                margin_v=360,
+            ),
+        ),
+        # 4. 纪录克制：暗调访谈 / 人文长谈
+        _clip_preset(
+            "clip-minimal-16x9",
+            "纪录克制（横屏）",
+            "landscape",
+            _clip_face(
+                56,
+                color="#F2F0EB",
+                outline_color="#101114",
+                outline_opacity=0.92,
+                outline_width=2,
+                bold=False,
+                spacing=3.0,
+                blur=0.5,
+                shadow_opacity=0.88,
+                shadow_distance=3.0,
+                margin_l=140,
+                margin_r=140,
+                margin_v=80,
+            ),
+            _clip_face(
+                38,
+                color="#C8C4BC",
+                outline_color="#141414",
+                outline_opacity=0.72,
+                outline_width=2,
+                bold=False,
+                spacing=1.5,
+                blur=0.4,
+                shadow_opacity=0.65,
+                shadow_distance=1.5,
+                margin_l=140,
+                margin_r=140,
+                margin_v=64,
+            ),
+        ),
+        _clip_preset(
+            "clip-minimal-9x16",
+            "纪录克制（竖屏）",
+            "portrait",
+            _clip_face(
+                50,
+                color="#F2F0EB",
+                outline_color="#101114",
+                outline_opacity=0.92,
+                outline_width=2,
+                bold=False,
+                spacing=2.0,
+                blur=0.5,
+                shadow_opacity=0.88,
+                shadow_distance=3.0,
+                margin_l=100,
+                margin_r=116,
+                margin_v=370,
+            ),
+            _clip_face(
+                34,
+                color="#C8C4BC",
+                outline_color="#141414",
+                outline_opacity=0.72,
+                outline_width=2,
+                bold=False,
+                spacing=1.0,
+                blur=0.4,
+                shadow_opacity=0.65,
+                shadow_distance=1.5,
+                margin_l=100,
+                margin_r=116,
+                margin_v=350,
+            ),
+        ),
+    ]
+
+
 def builtin_presets() -> list[dict[str, Any]]:
-    return [default_preset(), rounded_preset()]
+    return [default_preset(), rounded_preset(), *clip_presets()]
 
 
 # ---------------------------------------------------------------- 工具
@@ -413,6 +725,48 @@ def canvas_size(style: dict[str, Any]) -> dict[str, int]:
     if orientation_of(style) == "portrait":
         return {"width": 720, "height": 1280}
     return {"width": 1280, "height": 720}
+
+
+def adapt_style_for_canvas(
+    style: dict[str, Any], *, width: int = 0, height: int = 0
+) -> dict[str, Any]:
+    """防止横竖画幅错配导致的 `1.78×` 爆框或 `0.56×` 过小（不改原字典）。
+
+    当目标画幅（如 `1080×1920` 竖屏）与预设 `preview.orientation`（如 `landscape`）
+    方向不一致时，直接按 `height / ref_height` 会把 72px 放大成 128px。把拷贝的参考
+    方向对齐目标画幅后，短边 1080 对齐 `1.0×` 基准；若横转竖且为底部对齐，再给底边距
+    保底 `PORTRAIT_SAFE_MARGIN_V`，避免压进平台底部 UI。
+    """
+    w = int(width or 0)
+    h = int(height or 0)
+    if w <= 0 or h <= 0 or w == h:
+        return style
+    target_orientation = "portrait" if h > w else "landscape"
+    if orientation_of(style) == target_orientation:
+        return style
+
+    adapted = dict(style)
+    prev = dict(style.get("preview") or {}) if isinstance(style.get("preview"), dict) else {}
+    prev["orientation"] = target_orientation
+    adapted["preview"] = prev
+
+    if target_orientation == "portrait":
+        for key in ("primary", "secondary"):
+            raw = style.get(key)
+            if isinstance(raw, dict):
+                face = dict(raw)
+                align = int(face.get("alignment") or 2)
+                margin_v = int(face.get("margin_v") or 0)
+                if align in (1, 2, 3) and margin_v < PORTRAIT_SAFE_MARGIN_V:
+                    face["margin_v"] = PORTRAIT_SAFE_MARGIN_V
+                adapted[key] = face
+        raw_rnd = style.get("rounded")
+        if isinstance(raw_rnd, dict):
+            rnd = dict(raw_rnd)
+            if int(rnd.get("margin_bottom") or 0) < PORTRAIT_SAFE_MARGIN_V:
+                rnd["margin_bottom"] = PORTRAIT_SAFE_MARGIN_V
+            adapted["rounded"] = rnd
+    return adapted
 
 
 # ---------------------------------------------------------------- 校验

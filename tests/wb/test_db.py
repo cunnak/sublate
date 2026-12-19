@@ -30,9 +30,21 @@ def test_migrate_creates_schema_and_styles(tmp_path: Path):
 
         repo = Repo(conn)
         styles = repo.style_list()
-        # P3-07 起两个内置预设：default（描边）+ rounded-default（圆角条）。
+        # default（描边）+ rounded-default（圆角条）+ 4 套横竖成对切片预设（共 10 套）。
         # 列表按 builtin DESC, name 排，所以别断言顺序。
-        assert {row["id"] for row in styles} == {"default", "rounded-default"}
+        expected = {
+            "default",
+            "rounded-default",
+            "clip-clean-16x9",
+            "clip-clean-9x16",
+            "clip-punch-16x9",
+            "clip-punch-9x16",
+            "clip-card-16x9",
+            "clip-card-9x16",
+            "clip-minimal-16x9",
+            "clip-minimal-9x16",
+        }
+        assert {row["id"] for row in styles} == expected
         assert all(row["builtin"] for row in styles)
         # 内置样式已经迁到嵌套结构（primary/secondary）；还停在平铺字段说明
         # 「样式页看到 48、导出得到 54」那个坑又回来了

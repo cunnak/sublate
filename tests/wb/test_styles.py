@@ -41,11 +41,29 @@ def err(svc, method: str, params: dict | None = None) -> dict:
 
 def test_builtin_presets_have_both_modes():
     presets = {p["id"]: p for p in styles.builtin_presets()}
-    assert set(presets) == {"default", "rounded-default"}
+    expected_clip = {
+        "clip-clean-16x9",
+        "clip-clean-9x16",
+        "clip-punch-16x9",
+        "clip-punch-9x16",
+        "clip-card-16x9",
+        "clip-card-9x16",
+        "clip-minimal-16x9",
+        "clip-minimal-9x16",
+    }
+    assert set(presets) == {"default", "rounded-default"} | expected_clip
     assert presets["default"]["mode"] == "ass"
     assert presets["rounded-default"]["mode"] == "rounded"
     # 主副字号有层级，不然圆角条和普通字幕看起来一样
     assert presets["default"]["primary"]["size"] > presets["default"]["secondary"]["size"]
+    for sid in expected_clip:
+        preset = presets[sid]
+        assert not preset["name"].startswith("切片·"), f"预设名不应带前缀: {preset['name']}"
+        assert preset["mode"] == "ass"
+        assert preset["primary"]["size"] > preset["secondary"]["size"]
+        styles.validate(preset)
+        want_orient = "portrait" if sid.endswith("9x16") else "landscape"
+        assert preset["preview"]["orientation"] == want_orient
 
 
 def test_normalize_fills_defaults_and_drops_unknown_keys():
@@ -349,3 +367,64 @@ def test_style_render_rejects_bad_config(service):
     assert (
         err(service, "style.render", {"config": {"primary": {"size": 1}}})["code"] == "VALIDATION"
     )
+
+
+def test_adapt_style_for_canvas_prevents_cross_aspect_blowup():
+    base = styles.default_preset()
+    # 横屏预设错配 9:16 竖屏：不能把 72px 放大成 128px，也不能压在底部 63px
+    adapted = styles.adapt_style_for_canvas(base, width=1080, height=1920)
+    assert adapted["preview"]["orientation"] == "portrait"
+    assert adapted["primary"]["margin_v"] == styles.PORTRAIT_SAFE_MARGIN_V
+    assert base["preview"]["orientation"] == "landscape"  # 不修改原字典
+    assert base["primary"]["margin_v"] == 63
+
+    rec_portrait = styles.to_ass_style(adapted, height=1920)
+    assert rec_portrait["size"] == 72
+    # default 为双语 original_top，to_ass_style 会把主字幕抬过副字幕高度：320 + 54 + 12 = 386
+    assert rec_portrait["margin_v"] == styles.PORTRAIT_SAFE_MARGIN_V + 54 + 12
+
+    # 720x1280 竖屏同样按短边比例缩放（72 * 1280/1920 = 48）
+    rec_720p = styles.to_ass_style(
+        styles.adapt_style_for_canvas(base, width=720, height=1280), height=1280
+    )
+    assert rec_720p["size"] == 48
+
+    # 竖屏预设错配 16:9 横屏：不能把 56px 缩成 31px
+    portrait_preset = next(p for p in styles.clip_presets() if p["id"] == "clip-clean-9x16")
+    adapted_land = styles.adapt_style_for_canvas(portrait_preset, width=1920, height=1080)
+    assert adapted_land["preview"]["orientation"] == "landscape"
+    assert styles.to_ass_style(adapted_land, height=1080)["size"] == 56
+
+    # 圆角预设横转竖同样抬高 margin_bottom
+    rnd_adapted = styles.adapt_style_for_canvas(styles.rounded_preset(), width=1080, height=1920)
+    assert rnd_adapted["rounded"]["margin_bottom"] == styles.PORTRAIT_SAFE_MARGIN_V
+
+    # 同方向或未传宽高的旧调用原样返回
+    assert styles.adapt_style_for_canvas(base, width=1920, height=1080) is base
+    assert styles.adapt_style_for_canvas(base, width=0, height=1920) is base
+    assert (
+        styles.adapt_style_for_canvas(portrait_preset, width=1080, height=1920) is portrait_preset
+    )
+
+
+def test_clip_style_ass_adapts_landscape_preset_for_9x16(service, tmp_path):
+    project = service.repo.project_create(title="竖屏防爆框", root_dir=str(tmp_path / "pj"))
+    pid = str(project["id"])
+    service.repo.transcript_upsert(
+        pid,
+        language="zh",
+        segments=[{"id": "s1", "start_ms": 0, "end_ms": 2000, "text": "横屏预设烧竖屏不爆框"}],
+    )
+    ass_path = service._clip_style_ass(
+        pid,
+        "default",
+        height=1920,
+        width=1080,
+    )
+    text = Path(ass_path).read_text(encoding="utf-8")
+    assert "PlayResX: 1080" in text
+    assert "PlayResY: 1920" in text
+    style_line = next(line for line in text.splitlines() if line.startswith("Style: Default,"))
+    cols = style_line.split(",")
+    assert int(cols[2]) == 72  # 未经适配会炸成 128
+    assert int(cols[21]) == styles.PORTRAIT_SAFE_MARGIN_V  # 底边距抬至安全区

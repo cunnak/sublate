@@ -10352,9 +10352,11 @@ class WorkbenchService:
         # 与整片导出同一个入口：显式 style_id > 项目覆盖 > 全局 > 内置
         style, _scope = self.effective_style(project_id=project_id, style_id=style_id)
         style, _warnings = styles_core.validate(style)
+        # 横竖画幅错配时对齐参考方向，避免横屏预设导 9:16 被放大 1.78× 爆框。
+        adapted = styles_core.adapt_style_for_canvas(style, width=width, height=want)
         body = subtitles.format_ass(
             items,
-            style=fonts_mod.resolve_style_fonts(style),
+            style=fonts_mod.resolve_style_fonts(adapted),
             height=want,
             width=width,
             strip_punctuation=bool(strip_punctuation),
