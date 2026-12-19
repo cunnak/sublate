@@ -4,6 +4,26 @@ All notable changes to **Sublate** *(formerly VideoWorkbench)* are documented in
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.4.2] - 2026-12-19
+
+Adds 8 built-in clip subtitle presets (4 paired 16:9 / 9:16 styles), guards cross-aspect clip hardsub exports against `1.78×` scaling blowups, introduces explicit forced re-transcription with stale cache invalidation, and improves subtitle review panel ergonomics.
+
+### Added
+
+- **8 Built-in Clip Subtitle Presets (`video_workbench/core/styles.py`)**:
+  - Added 4 paired landscape/portrait presets built purely on Windows system fonts (`Microsoft YaHei` true bold/regular) with zero external font dependencies: `清爽口播（横屏/竖屏）`, `暖黄高亮（横屏/竖屏）`, `实底黑框（横屏/竖屏）` (`ass` + `BorderStyle=3`), and `纪录克制（横屏/竖屏）`.
+  - Preserved existing `default` and `rounded-default` presets unchanged; `db.py` migration automatically seeds all 10 built-in rows on upgrade.
+- **Forced Re-Transcription & Stale ASR Cache Invalidation (`video_workbench/app/service.py`, `video_workbench/core/transcriber.py`, `desktop/src/pages/subtitle/TranscribeDialog.tsx`)**:
+  - Added optional `force` parameter on `transcribe.start` (defaulted on when re-transcribing an existing subtitle track in Subtitles) and invalidated `transcript.wb.json` whenever `transcript.json` is overwritten by edits, splits, optimizations, or imports.
+  - Included `split_max_cjk` / `split_max_en` in `transcriber.cache_key` so older caches and changed rule-split limits refresh cleanly.
+- **Subtitle Review Panel Apply-All (`desktop/src/pages/SubtitlePage.tsx`)**:
+  - Kept the review panel apply footer pinned and visible and added apply-all for pending split suggestions.
+
+### Fixed
+
+- **9:16 ↔ 16:9 Cross-Aspect Clip Hardsub Scaling Guard (`video_workbench/core/styles.py`, `video_workbench/app/service.py`)**:
+  - Added `adapt_style_for_canvas(style, width, height)` in `_clip_style_ass` so exporting a `landscape` preset onto `9:16` (`1080×1920`) aligns the copied reference orientation instead of blowing up `72px` to `128px`, and lifts bottom-aligned margins to at least `PORTRAIT_SAFE_MARGIN_V = 320` to stay clear of short-video platform UI.
+
 ## [1.4.1] - 2026-12-19
 
 Bugfix & quality release resolving clip hardsub readability, style preview fidelity, multi-range subtitle seam accuracy, and Windows font family resolution.
