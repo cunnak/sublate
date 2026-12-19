@@ -9611,6 +9611,7 @@ class WorkbenchService:
         candidate: dict[str, Any],
         *,
         ranges: list[dict[str, Any]],
+        prefer_children: bool = False,
     ) -> list[dict[str, Any]]:
         """这一条切片里出现的章节，**源片坐标**、按起点排好。
 
@@ -9646,7 +9647,7 @@ class WorkbenchService:
                 if row:
                     source_rows.append(row)
         elif str(candidate.get("kind")) == "segment":
-            source_rows = [candidate, *children]
+            source_rows = children if (prefer_children and children) else [candidate, *children]
         else:
             for row in self.repo.candidate_list(project_id):
                 if str(row.get("kind")) != "segment":
@@ -9675,6 +9676,7 @@ class WorkbenchService:
         *,
         ranges: list[dict[str, Any]],
         crossfade_ms: int,
+        prefer_children: bool = False,
     ) -> list[dict[str, Any]]:
         """这一条切片里的章节，按**成片时间轴**排好（给章节文本/元数据用）。
 
@@ -9686,49 +9688,62 @@ class WorkbenchService:
         """
         from video_workbench.core import chapters_export, hud_overlay
 
-        raw = self._clip_chapter_source_rows(project_id, candidate, ranges=ranges)
-        # 多段拼接必须走 map_chapters_to_timeline，否则第二段往后的章节卡会全部
-        # 提前到错误位置（源片时间是连续的，成片时间是累计的）。
-        if len(ranges) > 1:
-            # 必须喂**普通 dict**：`map_chapters_to_timeline` 内部的 `_coerce_chapter`
-            # 只认 dict 或 (start, end, title) 序列，`ChapterHudEntry` 是 dataclass，
-            # 会被当成不认识的东西直接丢掉 → 返回空列表，章节卡一张都出不来。
-            entries = [
-                {
-                    "start_ms": row["start_ms"],
-                    "end_ms": row["end_ms"],
-                    "title": row["title"],
-                    "subtitle": row["subtitle"],
-                }
-                for row in raw
-            ]
-            mapped = hud_overlay.map_chapters_to_timeline(
-                entries,
-                ranges,
-                crossfade_ms=crossfade_ms,
-            )
-            slots = [
-                {
-                    "title": str(slot.title),
-                    "subtitle": str(slot.subtitle),
-                    "start_ms": int(slot.start_ms),
-                    "end_ms": int(slot.start_ms) + int(slot.span_ms),
-                }
-                for slot in mapped
-            ]
-        else:
-            start0 = int(ranges[0]["start_ms"])
-            stop0 = int(ranges[0]["end_ms"])
-            slots = [
-                {
-                    "title": row["title"],
-                    "subtitle": row["subtitle"],
-                    "start_ms": max(0, row["start_ms"] - start0),
-                    "end_ms": max(0, min(row["end_ms"], stop0) - start0),
-                }
-                for row in raw
-            ]
-        slots = [slot for slot in slots if slot["end_ms"] > slot["start_ms"]]
+        def _map_rows(raw_rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+            # 多段拼接必须走 map_chapters_to_timeline，否则第二段往后的章节卡会全部
+            # 提前到错误位置（源片时间是连续的，成片时间是累计的）。
+            if len(ranges) > 1:
+                # 必须喂**普通 dict**：`map_chapters_to_timeline` 内部的 `_coerce_chapter`
+                # 只认 dict 或 (start, end, title) 序列，`ChapterHudEntry` 是 dataclass，
+                # 会被当成不认识的东西直接丢掉 → 返回空列表，章节卡一张都出不来。
+                entries = [
+                    {
+                        "start_ms": row["start_ms"],
+                        "end_ms": row["end_ms"],
+                        "title": row["title"],
+                        "subtitle": row["subtitle"],
+                    }
+                    for row in raw_rows
+                ]
+                mapped = hud_overlay.map_chapters_to_timeline(
+                    entries,
+                    ranges,
+                    crossfade_ms=crossfade_ms,
+                )
+                built = [
+                    {
+                        "title": str(slot.title),
+                        "subtitle": str(slot.subtitle),
+                        "start_ms": int(slot.start_ms),
+                        "end_ms": int(slot.start_ms) + int(slot.span_ms),
+                    }
+                    for slot in mapped
+                ]
+            else:
+                start0 = int(ranges[0]["start_ms"])
+                stop0 = int(ranges[0]["end_ms"])
+                built = [
+                    {
+                        "title": row["title"],
+                        "subtitle": row["subtitle"],
+                        "start_ms": max(0, row["start_ms"] - start0),
+                        "end_ms": max(0, min(row["end_ms"], stop0) - start0),
+                    }
+                    for row in raw_rows
+                ]
+            return [slot for slot in built if slot["end_ms"] > slot["start_ms"]]
+
+        raw = self._clip_chapter_source_rows(
+            project_id, candidate, ranges=ranges, prefer_children=prefer_children
+        )
+        slots = _map_rows(raw)
+        if not slots and prefer_children and str(candidate.get("kind")) == "segment":
+            fallback_row = {
+                "title": str(candidate.get("title") or "章节").strip()[:80] or "章节",
+                "subtitle": str(candidate.get("subtitle") or ""),
+                "start_ms": int(candidate.get("start_ms") or 0),
+                "end_ms": int(candidate.get("end_ms") or 0),
+            }
+            slots = _map_rows([fallback_row])
         return chapters_export.normalize_slots(slots)
 
     @staticmethod
@@ -11549,6 +11564,88 @@ class WorkbenchService:
         merged["end_ms"] = max(int(s["end_ms"]) for s in flat)
         return merged
 
+    def _resolve_chapter_candidate(
+        self,
+        project_id: str,
+        candidate: dict[str, Any],
+    ) -> dict[str, Any]:
+        """将当前选中候选向上追溯到所属顶层大章（用于「当前大章」章节空降简介）。
+
+        1. 沿 parent_id 向上走（带 visited 防环），取沿途遇到的最高层 segment；
+        2. 若链路里没有 segment（如无 parent_id 的孤立高光），按有效区间时间重叠
+           优先匹配顶层大章（重叠毫秒降序、起点升序），无顶层大章时退回任意重叠
+           segment；仍无匹配则保留原候选。
+        """
+        visited: set[str] = set()
+        cur: dict[str, Any] | None = candidate
+        top_segment: dict[str, Any] | None = None
+        while cur is not None:
+            cid = str(cur.get("id") or "")
+            if cid:
+                if cid in visited:
+                    break
+                visited.add(cid)
+            if str(cur.get("kind") or "") == "segment":
+                top_segment = cur
+            parent_id = cur.get("parent_id")
+            if not parent_id:
+                break
+            parent_id_str = str(parent_id)
+            if parent_id_str in visited:
+                break
+            cur = self.repo.candidate_get(parent_id_str)
+        if top_segment is not None:
+            return top_segment
+
+        target_ranges = clip_ranges.normalize_ranges(
+            candidate.get("ranges")
+            or [
+                {
+                    "start_ms": int(candidate.get("start_ms") or 0),
+                    "end_ms": int(candidate.get("end_ms") or 0),
+                }
+            ]
+        )
+        if not target_ranges:
+            return candidate
+
+        segments = [
+            row
+            for row in self.repo.candidate_list(project_id)
+            if str(row.get("kind") or "") == "segment"
+        ]
+        top_segments = [row for row in segments if not row.get("parent_id")]
+        pool = top_segments or segments
+
+        best_row: dict[str, Any] | None = None
+        best_key: tuple[int, int] | None = None
+        for row in pool:
+            row_ranges = clip_ranges.normalize_ranges(
+                row.get("ranges")
+                or [
+                    {
+                        "start_ms": int(row.get("start_ms") or 0),
+                        "end_ms": int(row.get("end_ms") or 0),
+                    }
+                ]
+            )
+            overlap_ms = 0
+            for outer in row_ranges:
+                o_start = int(outer["start_ms"])
+                o_end = int(outer["end_ms"])
+                for inner in target_ranges:
+                    left = max(o_start, int(inner["start_ms"]))
+                    right = min(o_end, int(inner["end_ms"]))
+                    if right > left:
+                        overlap_ms += right - left
+            if overlap_ms <= 0:
+                continue
+            key = (-overlap_ms, int(row.get("start_ms") or 0))
+            if best_key is None or key < best_key:
+                best_key = key
+                best_row = row
+        return best_row or candidate
+
     def clip_chapters_text(
         self,
         project_id: str = "",
@@ -11586,6 +11683,7 @@ class WorkbenchService:
                     "NOT_FOUND", "找不到这个候选", msg_code="err.CLIP_CANDIDATE_NOT_FOUND"
                 )
             pid = pid or str(candidate["project_id"])
+            candidate = self._resolve_chapter_candidate(pid, candidate)
         else:
             if not pid:
                 raise WBError("VALIDATION", "要指定项目或候选")
@@ -11602,7 +11700,13 @@ class WorkbenchService:
         if not ranges:
             raise WBError("VALIDATION", "候选没有有效的导出区间")
         seam = self._multirange_seam_ms(self._clip_source_path(pid), ranges)
-        slots = self._clip_chapter_slots(pid, candidate, ranges=ranges, crossfade_ms=seam)
+        slots = self._clip_chapter_slots(
+            pid,
+            candidate,
+            ranges=ranges,
+            crossfade_ms=seam,
+            prefer_children=bool(candidate_id and not candidate_ids),
+        )
         total = max(1, clip_ranges.effective_duration_ms(ranges))
         from video_workbench.core import chapters_export
 

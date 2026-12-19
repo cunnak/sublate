@@ -410,7 +410,8 @@ def test_chapters_text_rpc_returns_bilibili_ready_text(service, tmp_path: Path):
         {"project_id": made["project"]["id"], "candidate_id": made["first"]["id"]},
     )
     assert data["text"].startswith("00:00 ")
-    assert "先说结论" in data["text"]
+    assert [row["title"] for row in data["rows"]] == ["开场·上半"]
+    assert "两句就说清" in data["text"]
     assert [row["index"] for row in data["rows"]] == list(range(1, len(data["rows"]) + 1))
 
 
@@ -752,12 +753,12 @@ def test_chapters_text_three_scopes(service, tmp_path: Path):
     made = make_chaptered_project(service, tmp_path)
     pid = made["project"]["id"]
 
-    # ① 单候选：只有它自己（+ 子小节）
+    # ① 单候选：有子小节时优先输出子小节，避免与大章同起点双出 00:00
     one = rpc(
         service, "clip.chapters.text", {"project_id": pid, "candidate_id": made["first"]["id"]}
     )
     assert one["scope"] == "candidate"
-    assert one["rows"][0]["title"] == "开场"
+    assert [row["title"] for row in one["rows"]] == ["开场·上半"]
 
     # ② 合并范围：两章按传入顺序接起来
     merged = rpc(
@@ -933,3 +934,203 @@ def test_leaf_segment_counts_as_its_own_chapter(service, tmp_path: Path):
     )
     assert [row["title"] for row in data["rows"]] == ["正题"]
     assert data["text"] == "00:00 正题｜拆开讲机制"
+
+
+def _make_three_level_chapter_tree(service, tmp_path: Path, *, ranges=None) -> dict:
+    """构造 1 大章 + 3 子小节 + 挂在第 2 小节下的高光。"""
+    root = tmp_path / "media" / "UP" / "当前大章回归"
+    root.mkdir(parents=True, exist_ok=True)
+    project = service.repo.project_create(
+        title="当前大章回归", up_name="UP", root_dir=str(root), stage="analyzed"
+    )
+    pid = project["id"]
+    chapter = service.repo.candidate_insert(
+        pid,
+        kind="segment",
+        start_ms=100_000,
+        end_ms=700_000,
+        title="第一大章",
+        score=90,
+        source="ai",
+        ranges=ranges,
+    )
+    sec1 = service.repo.candidate_insert(
+        pid,
+        kind="segment",
+        start_ms=100_000,
+        end_ms=220_000,
+        title="小节一",
+        score=80,
+        source="ai",
+        parent_id=chapter["id"],
+    )
+    sec2 = service.repo.candidate_insert(
+        pid,
+        kind="segment",
+        start_ms=220_000,
+        end_ms=460_000,
+        title="小节二",
+        score=80,
+        source="ai",
+        parent_id=chapter["id"],
+    )
+    sec3 = service.repo.candidate_insert(
+        pid,
+        kind="segment",
+        start_ms=460_000,
+        end_ms=700_000,
+        title="小节三",
+        score=80,
+        source="ai",
+        parent_id=chapter["id"],
+    )
+    highlight = service.repo.candidate_insert(
+        pid,
+        kind="highlight",
+        start_ms=300_000,
+        end_ms=356_000,
+        title="第2小节高光",
+        score=75,
+        source="ai",
+        parent_id=sec2["id"],
+    )
+    return {
+        "project": project,
+        "chapter": chapter,
+        "sec1": sec1,
+        "sec2": sec2,
+        "sec3": sec3,
+        "highlight": highlight,
+    }
+
+
+def test_chapters_text_current_chapter_resolves_three_level_tree(service, tmp_path: Path):
+    """三级树：传大章 / 子小节 / 高光 ID 均追溯到顶层大章并输出 3 段递增小节。"""
+    tree = _make_three_level_chapter_tree(service, tmp_path)
+    pid = tree["project"]["id"]
+    chapter_id = tree["chapter"]["id"]
+
+    for target_id in (chapter_id, tree["sec2"]["id"], tree["highlight"]["id"]):
+        data = rpc(
+            service,
+            "clip.chapters.text",
+            {"project_id": pid, "candidate_id": target_id},
+        )
+        assert data["scope"] == "candidate"
+        assert data["candidate_id"] == chapter_id
+        assert len(data["rows"]) == 3
+        assert [row["timecode"] for row in data["rows"]] == ["00:00", "02:00", "06:00"]
+        assert [row["title"] for row in data["rows"]] == ["小节一", "小节二", "小节三"]
+        assert "第一大章" not in data["text"]
+
+
+def test_chapters_text_orphan_highlight_matches_top_chapter_by_overlap(service, tmp_path: Path):
+    """孤立高光（parent_id=None）按时间重叠匹配顶层大章并输出同样 3 段递增时间码。"""
+    tree = _make_three_level_chapter_tree(service, tmp_path)
+    pid = tree["project"]["id"]
+    orphan = service.repo.candidate_insert(
+        pid,
+        kind="highlight",
+        start_ms=300_000,
+        end_ms=356_000,
+        title="孤立高光",
+        score=70,
+        source="ai",
+        parent_id=None,
+    )
+    data = rpc(
+        service,
+        "clip.chapters.text",
+        {"project_id": pid, "candidate_id": orphan["id"]},
+    )
+    assert data["scope"] == "candidate"
+    assert data["candidate_id"] == tree["chapter"]["id"]
+    assert len(data["rows"]) == 3
+    assert [row["timecode"] for row in data["rows"]] == ["00:00", "02:00", "06:00"]
+    assert [row["title"] for row in data["rows"]] == ["小节一", "小节二", "小节三"]
+
+
+def test_chapters_text_dewatered_multirange_chapter_remaps_children(service, tmp_path: Path):
+    """大章带多段去水 ranges（删掉中间一段）时，子小节按成片累计时长正确重映射。"""
+    tree = _make_three_level_chapter_tree(
+        service,
+        tmp_path,
+        ranges=[
+            {"start_ms": 100_000, "end_ms": 220_000},
+            {"start_ms": 460_000, "end_ms": 700_000},
+        ],
+    )
+    pid = tree["project"]["id"]
+    data = rpc(
+        service,
+        "clip.chapters.text",
+        {"project_id": pid, "candidate_id": tree["chapter"]["id"]},
+    )
+    assert data["scope"] == "candidate"
+    assert data["candidate_id"] == tree["chapter"]["id"]
+    assert [row["title"] for row in data["rows"]] == ["小节一", "小节三"]
+    assert data["rows"][0]["start_ms"] == 0
+    assert data["rows"][0]["timecode"] == "00:00"
+    assert data["rows"][1]["start_ms"] > 0
+    assert data["rows"][1]["timecode"] != "00:00"
+    assert all(row["start_ms"] >= 0 for row in data["rows"])
+    assert [row["start_ms"] for row in data["rows"]] == sorted(
+        row["start_ms"] for row in data["rows"]
+    )
+
+
+def test_resolve_chapter_candidate_handles_parent_cycles(service, tmp_path: Path):
+    """极端脏数据（parent_id 自环或互指）时，_resolve_chapter_candidate 正常退出不死循环。"""
+    root = tmp_path / "media" / "UP" / "环引用防御"
+    root.mkdir(parents=True, exist_ok=True)
+    project = service.repo.project_create(
+        title="环引用防御", up_name="UP", root_dir=str(root), stage="analyzed"
+    )
+    pid = project["id"]
+    self_loop = service.repo.candidate_insert(
+        pid,
+        kind="segment",
+        start_ms=0,
+        end_ms=60_000,
+        title="自环节点",
+        score=80,
+        source="ai",
+    )
+    mutual_a = service.repo.candidate_insert(
+        pid,
+        kind="segment",
+        start_ms=60_000,
+        end_ms=120_000,
+        title="互指A",
+        score=80,
+        source="ai",
+    )
+    mutual_b = service.repo.candidate_insert(
+        pid,
+        kind="segment",
+        start_ms=120_000,
+        end_ms=180_000,
+        title="互指B",
+        score=80,
+        source="ai",
+        parent_id=mutual_a["id"],
+    )
+    service.repo._exec(
+        "UPDATE wb_candidate SET parent_id = ? WHERE id = ?",
+        (self_loop["id"], self_loop["id"]),
+    )
+    service.repo._exec(
+        "UPDATE wb_candidate SET parent_id = ? WHERE id = ?",
+        (mutual_b["id"], mutual_a["id"]),
+    )
+    service.repo.conn.commit()
+
+    resolved_self = service._resolve_chapter_candidate(
+        pid, service.repo.candidate_get(self_loop["id"])
+    )
+    assert resolved_self["id"] == self_loop["id"]
+
+    resolved_mutual = service._resolve_chapter_candidate(
+        pid, service.repo.candidate_get(mutual_a["id"])
+    )
+    assert resolved_mutual["id"] in {mutual_a["id"], mutual_b["id"]}
