@@ -203,3 +203,14 @@
    - #15 切片基础与 NLE（10 条）：`clip.analyze`, `clip.candidates`, `clip.create`, `clip.update`, `clip.delete`, `clip.export`, `clip.export.batch`, `clip.exports`, `clip.deliver`, `nle.info`
    - #16 成片四件套（9 条）：`clip.focus`, `clip.focus.save`, `clip.focus.analyze`, `clip.focus.subject`, `clip.copy`, `clip.copy.save`, `clip.cover`, `clip.cover.frames`, `clip.cover.upload`
    - 联动与 #20（6 条）：`style.list`, `fs.pick`, `fs.reveal`, `job.get`, `job.list`, `job.retry`（配合 `app.info`、`summary.get`、`download.resolve`、`download.start`、`task_mode.*`）
+
+---
+
+## 修订（2026-12-19）：解除批次 2 转录缓存只读限制，落地 A++ 强制重转录与缓存一致性
+
+- **背景**：批次 2 曾拍板零 Python 后端改动，导致字幕台「重新转录」在同参数下必中 `transcript.wb.json` 缓存；同时 `_store_subtitles` 覆写 `transcript.json` 不清缓存、v1.4.1 自动规则断句参数未进 `cache_key`，导致老缓存和人工改写后的字幕被误当 ASR 缓存复用。
+- **已拍板（A++）**：
+  1. `transcribe.start`（`TranscribeStartParams`、`transcribe_start`、`transcriber.py`、`ipc-contract.ts`、`subtitle-logic.ts`）新增 `force: bool = False`，默认仍命中缓存，显式 `force=True` 时忽略缓存强制重跑 ASR。
+  2. `TranscribeDialog` 新增「忽略缓存，强制重新转录」勾选框（`data-testid="transcribe-force"`），字幕台已有字幕点击「重新转录」时 `defaultForce={hasSegments}` 默认勾选，素材库默认不勾选。
+  3. `_store_subtitles` 改写 `transcript.json` 后调用 `invalidate_cache(root)` 删除旧 `transcript.wb.json`，杜绝人工编辑/智能断句/优化/外源字幕被当成 ASR 原始缓存复用。
+  4. `transcriber.cache_key` 纳入 `split_max_cjk` / `split_max_en`（缺省 `None` 时不写入以保持直接调用兼容；`make_transcribe_handler` 始终传入生效值），使未带规则断句指纹的老缓存及改过断句上限的缓存自动失效重跑。

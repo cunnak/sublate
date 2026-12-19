@@ -102,7 +102,11 @@ from video_workbench.core.importer import import_videos
 from video_workbench.core.importer import probe_drop as probe_drop_core
 from video_workbench.core.probe import make_thumbnail, probe_file
 from video_workbench.core.stages import STAGE_LABELS, STAGE_ORDER, stage_label
-from video_workbench.core.transcriber import format_srt, make_transcribe_handler
+from video_workbench.core.transcriber import (
+    format_srt,
+    invalidate_cache as invalidate_transcribe_cache,
+    make_transcribe_handler,
+)
 from video_workbench.infra import cookies as cookies_mod
 from video_workbench.infra import fonts as fonts_mod
 from video_workbench.infra import languages
@@ -417,6 +421,8 @@ class TranscribeStartParams(BaseModel):
     # 这一次的热词。None = 用配置里的；[] = 显式清空。
     # 注意 None 与 [] 的区别必须保住：用户临时关掉热词，不该被配置又补回来。
     hotwords: list[str] | str | None = None
+    # 显式强制忽略已有转录缓存，重新执行 ASR（字幕台「重新转录」默认开启）。
+    force: bool = False
 
     @field_validator("language")
     @classmethod
@@ -3704,6 +3710,7 @@ class WorkbenchService:
         word_timestamps: bool | None = None,
         engine: str = "",
         hotwords: list[str] | str | None = None,
+        force: bool = False,
     ) -> dict[str, Any]:
         """一个项目一个任务。
 
@@ -3752,6 +3759,8 @@ class WorkbenchService:
             payload_base["vad"] = bool(vad)
         if word_timestamps is not None:
             payload_base["word_timestamps"] = bool(word_timestamps)
+        if force:
+            payload_base["force"] = True
 
         jobs: list[dict[str, Any]] = []
         skipped: list[dict[str, str]] = []
@@ -5911,6 +5920,9 @@ class WorkbenchService:
                 json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8"
             )
             srt_path.write_text(format_srt(items), encoding="utf-8")
+            # transcript.json 已被编辑/断句/优化/外源字幕改写，旧 ASR 缓存标记随之失效，
+            # 避免后续转录误命中并把人工改过的字幕当成原始 ASR 缓存回写。
+            invalidate_transcribe_cache(root)
         except OSError as exc:  # pragma: no cover - 磁盘满/权限问题
             self.events.toast(f"字幕文件写入失败：{exc}", "warning")
 

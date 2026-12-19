@@ -680,3 +680,87 @@ def test_the_child_env_does_not_get_a_cuda_dll_path(monkeypatch, tmp_path):
         "子进程 PATH 被改过 ⇒ 有人把 CUDA DLL 注入加回来了；CrispASR 不需要它"
     )
     assert env["PYTHONIOENCODING"] == "utf-8", "别把既有那条编码口径挤掉"
+
+
+def test_force_bypasses_cache_and_reruns_worker(tmp_path: Path):
+    repo = make_repo(tmp_path)
+    project = make_project(repo, tmp_path)
+    models = tmp_path / "models"
+    make_model(models)
+    calls: list[dict] = []
+
+    def runner(spec, on_event, cancel):
+        calls.append(spec)
+        text = f"第 {len(calls)} 次识别"
+        segs = [{"id": "s1", "start_ms": 0, "end_ms": 1200, "text": text}]
+        return writing_runner(segments=segs)(spec, on_event, cancel)
+
+    handler = t.make_transcribe_handler(
+        repo=repo, models_root=models, cfg=_cfg(), ff=FakeFF(), runner=runner
+    )
+    first = handler(FakeCtx(), {"project_id": project["id"]})
+    assert first["cached"] is False
+    assert len(calls) == 1
+
+    second = handler(FakeCtx(), {"project_id": project["id"]})
+    assert second["cached"] is True
+    assert len(calls) == 1, "默认不传 force 仍必须命中缓存"
+
+    forced = handler(FakeCtx(), {"project_id": project["id"], "force": True})
+    assert forced["cached"] is False
+    assert len(calls) == 2, "force=True 必须忽略缓存并重新起子进程"
+    row = repo.transcript_get(project["id"])
+    assert row and row["segments"][0]["text"] == "第 2 次识别"
+
+
+def test_cache_miss_when_split_limits_change_or_legacy_cache_lacks_split_key(tmp_path: Path):
+    repo = make_repo(tmp_path)
+    project = make_project(repo, tmp_path)
+    root = Path(project["root_dir"])
+    models = tmp_path / "models"
+    make_model(models)
+    calls: list[dict] = []
+
+    def runner(spec, on_event, cancel):
+        calls.append(spec)
+        return writing_runner()(spec, on_event, cancel)
+
+    sub_state = {"cfg": type("S", (), {"split_max_cjk": 22, "split_max_en": 16})()}
+    handler = t.make_transcribe_handler(
+        repo=repo,
+        models_root=models,
+        cfg=_cfg(),
+        subtitle_cfg=lambda: sub_state["cfg"],
+        ff=FakeFF(),
+        runner=runner,
+    )
+    handler(FakeCtx(), {"project_id": project["id"]})
+    assert len(calls) == 1
+    cached = t.read_cache(root)
+    assert cached["split_max_cjk"] == 22 and cached["split_max_en"] == 16
+
+    # 模拟 1.2.0 老缓存：不带 split_max_cjk / split_max_en 的旧 key
+    legacy_key = t.cache_key(
+        t.audio_path(root),
+        model="base",
+        language="auto",
+        vad=True,
+        word_timestamps=True,
+        engine="whisper",
+    )
+    t.write_cache(root, {**cached, "cache_key": legacy_key, "tool_version": "1.2.0"})
+    rerun_legacy = handler(FakeCtx(), {"project_id": project["id"]})
+    assert rerun_legacy["cached"] is False
+    assert len(calls) == 2, "不带规则断句指纹的老缓存必须自动失效重跑"
+
+    # 同断句上限再次调用仍命中缓存
+    hit = handler(FakeCtx(), {"project_id": project["id"]})
+    assert hit["cached"] is True
+    assert len(calls) == 2
+
+    # 修改规则断句上限必须触发缓存失效重跑
+    sub_state["cfg"] = type("S", (), {"split_max_cjk": 18, "split_max_en": 16})()
+    rerun_split = handler(FakeCtx(), {"project_id": project["id"]})
+    assert rerun_split["cached"] is False
+    assert len(calls) == 3
+    assert t.read_cache(root)["split_max_cjk"] == 18

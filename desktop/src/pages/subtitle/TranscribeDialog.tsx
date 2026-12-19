@@ -58,6 +58,8 @@ export interface TranscribeDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   targets: TranscribeTarget[];
+  /** 是否默认勾选「忽略缓存，强制重新转录」（字幕台已有字幕「重新转录」入口传 true）。 */
+  defaultForce?: boolean;
   /** count = 真正提交的任务数，skipped = 后端跳过的条数（项目不存在 / 还在下载）。 */
   onStarted: (count: number, skipped: number) => void;
 }
@@ -81,6 +83,7 @@ export function TranscribeDialog({
   open,
   onOpenChange,
   targets,
+  defaultForce = false,
   onStarted,
 }: TranscribeDialogProps): ReactNode {
   const [rows, setRows] = useState<AsrModelRow[]>([]);
@@ -101,6 +104,7 @@ export function TranscribeDialog({
   const [language, setLanguage] = useState<string>("");
   const [vad, setVad] = useState<boolean>(true);
   const [words, setWords] = useState<boolean>(true);
+  const [force, setForce] = useState<boolean>(Boolean(defaultForce));
   const [hotwordsText, setHotwordsText] = useState<string>("");
   const [hotwordsIgnored, setHotwordsIgnored] = useState<boolean>(false);
   const [loading, setLoading] = useState<boolean>(false);
@@ -123,6 +127,7 @@ export function TranscribeDialog({
   useEffect(() => {
     if (!open) return;
     let alive = true;
+    setForce(Boolean(defaultForce));
     setLoading(true);
     setError("");
     void (async () => {
@@ -163,7 +168,7 @@ export function TranscribeDialog({
     return () => {
       alive = false;
     };
-  }, [open]);
+  }, [open, defaultForce]);
 
   /**
    * 引擎与模型错配会被后端 VALIDATION 拒，而且后端**不会替我们挑模型**：
@@ -312,6 +317,7 @@ export function TranscribeDialog({
           hotwords: override,
           vad,
           wordTimestamps: words,
+          force,
         });
         const raw = asRecord(await callRawRpc("transcribe.start", params));
         const count = pickNumber(raw, ["count"]) ?? projectIds.length;
@@ -395,7 +401,11 @@ export function TranscribeDialog({
                   triggerTestId="transcribe-model"
                 />
                 <span className="wb-field__hint">
-                  {engine ? t("transcribe.engine.hint") : t("transcribe.cache.hint")}
+                  {force
+                    ? t("transcribe.cache.forceHint")
+                    : engine
+                      ? t("transcribe.engine.hint")
+                      : t("transcribe.cache.hint")}
                 </span>
               </label>
 
@@ -486,6 +496,15 @@ export function TranscribeDialog({
                     data-testid="transcribe-words"
                   />
                   <span>{t("transcribe.words")}</span>
+                </label>
+                <label className="wb-check">
+                  <input
+                    type="checkbox"
+                    checked={force}
+                    onChange={(event) => setForce(event.target.checked)}
+                    data-testid="transcribe-force"
+                  />
+                  <span>{t("transcribe.force")}</span>
                 </label>
               </div>
 

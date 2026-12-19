@@ -1263,6 +1263,9 @@ export interface WbRpcMethodMap {
       compute_type?: string;
       vad?: boolean | null;
       word_timestamps?: boolean | null;
+      engine?: string;
+      hotwords?: string[] | null;
+      force?: boolean;
     };
     result: { jobs: WbJobSnapshot[]; count: number; skipped: Array<{ project_id: string; reason: string }> };
   };

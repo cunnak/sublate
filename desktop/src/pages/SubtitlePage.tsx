@@ -1664,6 +1664,7 @@ export function SubtitlePage(): ReactNode {
         open={transcribeOpen}
         onOpenChange={setTranscribeOpen}
         targets={transcribeTargets}
+        defaultForce={hasSegments}
         onStarted={(count, skipped) => {
           setMessage(
             skipped > 0

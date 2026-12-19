@@ -88,6 +88,8 @@ def cache_key(
     engine: str = "",
     hotwords: list[str] | tuple[str, ...] | None = None,
     aligner_version: str = "",
+    split_max_cjk: int | None = None,
+    split_max_en: int | None = None,
 ) -> str:
     """音频内容 + 影响输出的全部参数。参数进键的理由：换了模型结果就是另一份，
     拿旧结果冒充新的比重新算一遍更糟。
@@ -135,7 +137,28 @@ def cache_key(
     aligner_text = str(aligner_version or "").strip()
     if aligner_text:
         parts.append(f"aligner={aligner_text}")
+    if split_max_cjk is not None and int(split_max_cjk) > 0:
+        parts.append(f"split_cjk={int(split_max_cjk)}")
+    if split_max_en is not None and int(split_max_en) > 0:
+        parts.append(f"split_en={int(split_max_en)}")
     return hashlib.sha256("|".join(parts).encode("utf-8")).hexdigest()
+
+
+def invalidate_cache(root: str | os.PathLike[str]) -> bool:
+    """作废项目目录下的转录缓存标记（``transcript.wb.json``）。
+
+    字幕经人工编辑、智能断句、优化应用或外源字幕覆盖写入 ``transcript.json`` 后，
+    盘上的 ``transcript.json`` 已不再是干净的 ASR 原始结果；此时清掉缓存标记，
+    避免后续转录误命中并把人工改过的字幕当成 ASR 缓存回写。
+    """
+    path = Path(root) / CACHE_NAME
+    if not path.is_file():
+        return False
+    try:
+        path.unlink()
+        return True
+    except OSError:
+        return False
 
 
 def read_cache(root: str | os.PathLike[str]) -> dict[str, Any]:
@@ -552,6 +575,19 @@ def make_transcribe_handler(
         routing_note = str(decision.get("note") or "").strip()
         # Aligner 版本只影响词级时间轴。没有伴生对齐器时是空串（不进缓存键）。
         aligner_version = _aligner_version(root_now, model_name)
+        force = bool(payload.get("force", False))
+        # 规则断句上限在检查缓存前先算好，与后处理用同一份值，避免旧版未断句缓存
+        # 或改过断句上限后仍误命中缓存。
+        split_max_cjk = int(
+            getattr(sub_cfg_now, "split_max_cjk", None)
+            or getattr(cfg_now, "split_max_cjk", None)
+            or 22
+        )
+        split_max_en = int(
+            getattr(sub_cfg_now, "split_max_en", None)
+            or getattr(cfg_now, "split_max_en", None)
+            or 16
+        )
 
         ctx.progress(0.05, stage="检查缓存")
         key = cache_key(
@@ -563,10 +599,12 @@ def make_transcribe_handler(
             engine=engine_name,
             hotwords=hotwords,
             aligner_version=aligner_version,
+            split_max_cjk=split_max_cjk,
+            split_max_en=split_max_en,
         )
         cached = read_cache(root)
         json_path = root / TRANSCRIPT_JSON
-        if cached.get("cache_key") == key and json_path.is_file():
+        if not force and cached.get("cache_key") == key and json_path.is_file():
             data = _load_json(json_path)
             segments = data.get("segments") or []
             srt_path = root / TRANSCRIPT_SRT
@@ -680,16 +718,6 @@ def make_transcribe_handler(
         data = _load_json(tmp_json)
         segments = data.get("segments") or []
         detected = str(data.get("language") or language or "")
-        split_max_cjk = int(
-            getattr(sub_cfg_now, "split_max_cjk", None)
-            or getattr(cfg_now, "split_max_cjk", None)
-            or 22
-        )
-        split_max_en = int(
-            getattr(sub_cfg_now, "split_max_en", None)
-            or getattr(cfg_now, "split_max_en", None)
-            or 16
-        )
         before_count = len(segments)
         split_segments = subtitle_split.rule_split_segments(
             segments, max_cjk=split_max_cjk, max_en=split_max_en
@@ -715,6 +743,8 @@ def make_transcribe_handler(
                 "language": detected,
                 "vad": bool(vad),
                 "word_timestamps": bool(want_words),
+                "split_max_cjk": split_max_cjk,
+                "split_max_en": split_max_en,
                 "created_at": now_iso(),
                 "tool_version": tool_version,
                 "segments": len(segments),

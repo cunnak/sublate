@@ -595,7 +595,10 @@ check("A40 布尔只有真布尔才透传", () => {
   const params = logic.buildTranscribeStartParams({ projectIds: ["p"], vad: true, wordTimestamps: false });
   eq(params.vad, true);
   eq(params.word_timestamps, false);
+  eq(params.force, false, "缺省 force 必须为 false");
   eq(logic.buildTranscribeStartParams({ projectIds: ["p"], vad: 1 }).vad, null);
+  eq(logic.buildTranscribeStartParams({ projectIds: ["p"], force: true }).force, true);
+  eq(logic.buildTranscribeStartParams({ projectIds: ["p"], force: 1 }).force, false);
 });
 
 const ISSUES = logic.parseSubtitleQc([
@@ -1342,6 +1345,7 @@ check("D02 TranscribeDialog 保留既有 testid 并带上新增控件", () => {
     "transcribe-language",
     "transcribe-vad",
     "transcribe-words",
+    "transcribe-force",
     "transcribe-start",
     "transcribe-engine",
     "transcribe-hotwords",

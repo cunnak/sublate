@@ -424,6 +424,8 @@ export interface TranscribeStartInput {
    * 传进来的值会再过一遍 `splitHotwords`，与后端 `check_hotwords` 的切法同源。
    */
   hotwords?: readonly string[] | null;
+  /** 显式忽略已有转录缓存、强制重跑 ASR（缺省 false）。 */
+  force?: boolean;
 }
 
 export interface TranscribeStartParams {
@@ -436,6 +438,7 @@ export interface TranscribeStartParams {
   word_timestamps: boolean | null;
   engine: string;
   hotwords: string[] | null;
+  force: boolean;
 }
 
 /**
@@ -469,6 +472,7 @@ export function buildTranscribeStartParams(input: TranscribeStartInput): Transcr
     /** 空串 = 跟随全局。键必须在场：与 model / language 同一口径，不制造第二种默认。 */
     engine: toStringValue(input.engine).trim().toLowerCase(),
     hotwords,
+    force: input.force === true,
   };
 }
 

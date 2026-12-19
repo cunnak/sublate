@@ -397,3 +397,36 @@ def test_the_handler_accepts_a_plain_object_and_a_callable(monkeypatch):
     with pytest.raises(_Stop):
         fn_handler(_FakeJobContext(), {"project_id": "p1", "model": ""})
     assert seen["model"] == "large-v3-turbo", "callable 没有被现读"
+
+
+def test_transcribe_start_forwards_force_flag_only_when_true(service, spied, tmp_path):
+    project = make_project(service, tmp_path)
+    service.dispatch("transcribe.start", {"project_ids": [project["id"]]})
+    assert "force" not in spied[0][2], "默认不传 force 时不改变既有 payload 形状"
+
+    service.dispatch("transcribe.start", {"project_ids": [project["id"]], "force": True})
+    assert spied[1][2].get("force") is True, "显式 force=True 必须透传进 job payload"
+
+
+def test_subtitle_save_invalidates_transcribe_cache(service, tmp_path):
+    from video_workbench.core import transcriber as transcriber_mod
+
+    project = make_project(service, tmp_path)
+    root = Path(project["root_dir"])
+    (root / transcriber_mod.TRANSCRIPT_JSON).write_text(
+        '{"segments": [{"id": "s1", "start_ms": 0, "end_ms": 1000, "text": "原字幕"}]}',
+        encoding="utf-8",
+    )
+    transcriber_mod.write_cache(root, {"cache_key": "fake-key", "model": "base"})
+    assert (root / transcriber_mod.CACHE_NAME).is_file()
+
+    service.dispatch(
+        "subtitle.save",
+        {
+            "project_id": project["id"],
+            "segments": [{"id": "s1", "start_ms": 0, "end_ms": 1000, "text": "人工改过的字幕"}],
+        },
+    )
+    assert not (root / transcriber_mod.CACHE_NAME).exists(), (
+        "字幕经人工编辑/断句覆写 transcript.json 后，旧 transcript.wb.json 必须作废"
+    )
