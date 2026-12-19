@@ -4,6 +4,31 @@ All notable changes to **Sublate** *(formerly VideoWorkbench)* are documented in
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.4.1] - 2026-12-19
+
+Bugfix & quality release resolving clip hardsub readability, style preview fidelity, multi-range subtitle seam accuracy, and Windows font family resolution.
+
+### Added
+
+- **Automatic Zero-LLM Rule Split on Transcription (`video_workbench/core/subtitle_split.py`, `video_workbench/core/transcriber.py`)**:
+  - Exposed `rule_split_segments` reusing `_rule_ranges` so long aligned VAD chunks (e.g., `qwen3-asr` 20–30s segments) are automatically split into concise 1-line subtitle cues before atomic `os.replace` persistence, while skipping unaligned/wordless segments untouched.
+- **Clip Export Long-Subtitle Warning & Trailing Punctuation Toggle (`video_workbench/app/service.py`, `desktop/src/pages/ClipPage.tsx`)**:
+  - Added read-only `subtitle_health` summary to `clip.candidates` and a non-blocking warning bar with one-click jump to Subtitles when hardsub export detects legacy unsplit long cues.
+  - Wired optional `strip_punctuation` (default off) across `clip.export`, `clip.export.batch`, and `clip.export.merged` for both hardsub ASS and softsub SRT outputs.
+
+### Fixed
+
+- **Multi-Range Clip Subtitle Seam Trimming & Deduplication (`video_workbench/core/clip_ranges.py`)**:
+  - Upgraded `remap_segments_for_ranges` to preserve verbatim text for unclipped cues, trim by word timestamps only across range boundaries, route wordless / `unaligned_words` cues to their single longest-overlapping range without duplication, and clamp crossfade boundary overlaps across trailing cues.
+- **ASS Monolingual MarginV, BorderStyle 1/3 Split & Inline Tag Preservation (`video_workbench/core/subtitles.py`)**:
+  - Monolingual exports no longer inflate `MarginV` by bilingual secondary-line height; `BorderStyle=3` now maps `background_color`/`background_opacity` cleanly to `OutlineColour` without polluting `BorderStyle=1` outline opacity via `\3a`; monolingual dialogues now preserve `_tag_block` (`\alpha` / `\blur`).
+- **StylePreviewCanvas Fidelity (`desktop/src/pages/settings/styles/StylePreviewCanvas.tsx`)**:
+  - Aligned ASS fast preview with real FFmpeg rendering for `outline_opacity`, `border_style=3` background boxes, `shadow_*`, `opacity`, and `blur` using `globalAlpha` and `#RRGGBBAA` (zero hardcoded `rgba(` literals) while avoiding double shadow on outlined text.
+- **Windows OpenType Font Family Resolution (`video_workbench/infra/fonts.py`, `video_workbench/app/service.py`)**:
+  - Parsed OpenType `name` tables (`nameID=1`, zh-CN preferred over en-US) across both `HKLM` and `HKCU` font registries with process-level caching and automatic Full Name → Family Name fallback so custom Windows fonts (e.g., `舟方日明 不斜` → `舟方日明体`) match reliably in `libass`.
+- **Single-Range Softsub Timestamp Alignment (`video_workbench/app/service.py`)**:
+  - Kept source video timestamps on generated single-range softsub SRTs so `exporter.build_args` `-itsoffset` does not double-shift cues into negative timestamps.
+
 ## [1.4.0] - 2026-12-19
 
 Feature & UX polish release introducing **Chapter HUD Overlay & Live Preview**, **EBU R128 Audio Loudness Normalization (`loudnorm`)**, **Bilibili Chapter Jump Text & MP4 Chapter Metadata**, **Merged Multi-Chapter Export**, **Global CJK/Mixed ASS Subtitle Auto-Wrapping**, and a comprehensive **ClipPage & StatusBar UI/UX Debt Cleanup**.

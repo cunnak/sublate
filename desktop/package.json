@@ -1,6 +1,6 @@
 {
   "name": "videoworkbench-desktop",
-  "version": "1.4.0",
+  "version": "1.4.1",
   "private": true,
   "description": "VideoWorkbench professional desktop workbench (Electron + React + TypeScript)",
   "main": "dist-electron/electron/main.js",
