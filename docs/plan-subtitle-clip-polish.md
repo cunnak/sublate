@@ -132,7 +132,7 @@ npm run build
 ### Batch 3（独立可选，本机验完前两批后执行）：升版与重新打包
 
 1. 升版本号 `1.4.0 → 1.4.1`（`video_workbench/__init__.py`、`desktop/package.json` 及相关版本锁）并补写 `CHANGELOG.md`。
-2. 重编 Python sidecar 与 Electron 安装包（`npm run package:nsis`），更新安装到 `C:\Users\b1596\AppData\Local\Programs\Sublate\`，确保双击桌面快捷方式运行的是修复后的新版本。
+2. 重编 Python sidecar 与 Electron 安装包（`npm run package:nsis`），更新安装到 `%LOCALAPPDATA%\Programs\Sublate\`，确保双击桌面快捷方式运行的是修复后的新版本。
 3. 经用户确认后执行本地 `git commit`（按需建 tag/release）。
 
 ---
