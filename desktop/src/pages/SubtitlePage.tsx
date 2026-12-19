@@ -796,6 +796,7 @@ export function SubtitlePage(): ReactNode {
           }),
         );
         setSplitOutcome(null);
+        setPendingSplit(null);
         return t("subtitle.split.applied", {
           count: pickNumber(raw, ["applied", "count"]) ?? acceptedIds.length,
         });
@@ -813,6 +814,7 @@ export function SubtitlePage(): ReactNode {
         job_id: splitOutcome.jobId,
       });
       setSplitOutcome(null);
+      setPendingSplit(null);
       return t("subtitle.review.dismissed");
     });
   };
@@ -858,7 +860,28 @@ export function SubtitlePage(): ReactNode {
           }),
         );
         setPendingOptimize(null);
+        setOptimizeOutcome((current) => (current?.jobId === jobId ? null : current));
         return t("subtitle.optimize.applied", { count: pickNumber(raw, ["applied", "count"]) ?? 0 });
+      } finally {
+        setBusy(false);
+      }
+    });
+  };
+
+  /** 断句摘要条上的「全部应用」：只传 project_id + job_id，由后端直接落库全量候选段并留快照。 */
+  const applyPendingSplit = (jobId: string): void => {
+    void run(async () => {
+      setBusy(true);
+      try {
+        const raw = asRecord(
+          await callRawRpc("subtitle.split.apply", {
+            project_id: projectId,
+            job_id: jobId,
+          }),
+        );
+        setPendingSplit(null);
+        setSplitOutcome((current) => (current?.jobId === jobId ? null : current));
+        return t("subtitle.split.applied", { count: pickNumber(raw, ["applied", "count"]) ?? 0 });
       } finally {
         setBusy(false);
       }
@@ -887,8 +910,13 @@ export function SubtitlePage(): ReactNode {
         project_id: projectId,
         job_id: jobId,
       });
-      if (kind === "optimize") setPendingOptimize(null);
-      else setPendingSplit(null);
+      if (kind === "optimize") {
+        setPendingOptimize(null);
+        setOptimizeOutcome((current) => (current?.jobId === jobId ? null : current));
+      } else {
+        setPendingSplit(null);
+        setSplitOutcome((current) => (current?.jobId === jobId ? null : current));
+      }
       return t("subtitle.review.dismissed");
     });
   };
@@ -1255,6 +1283,16 @@ export function SubtitlePage(): ReactNode {
                 }}
                 data-testid="subtitle-pending-split-load"
               >{t("subtitle.pending.load")}</button>
+              <button
+                type="button"
+                className="wb-button wb-button--ghost"
+                disabled={busy}
+                onClick={() => {
+                  const jobId = pickString(pendingSplit, ["job_id"]);
+                  if (jobId) applyPendingSplit(jobId);
+                }}
+                data-testid="subtitle-pending-split-apply"
+              >{t("subtitle.pending.applyAll")}</button>
               <button
                 type="button"
                 className="wb-button wb-button--ghost"
