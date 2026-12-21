@@ -11,17 +11,20 @@ import { syncTitleBarTheme } from "../theme/titlebar-theme";
 import { callSilently } from "./shell-bridge";
 
 export type SoundMode = "all" | "background" | "muted";
+export type SoundStyle = "chime" | "marimba" | "tap";
 
 export interface DesktopShellPrefs {
   skin: SkinChoice;
   micaEnabled: boolean;
   soundMode: SoundMode;
+  soundStyle: SoundStyle;
   /** 界面语言：初值取本地存储，首帧就按它渲染；后端水合只在用户没手动改过时才覆盖。 */
   language: LocaleCode;
 }
 
 const MICA_STORAGE_KEY = "wb.desktop.mica";
 const SOUND_STORAGE_KEY = "wb.desktop.sound";
+const SOUND_STYLE_STORAGE_KEY = "wb.desktop.soundStyle";
 const LANGUAGE_STORAGE_KEY = "wb.desktop.language";
 
 function readStoredMica(): boolean {
@@ -46,6 +49,16 @@ function isSoundMode(value: unknown): value is SoundMode {
   return value === "all" || value === "background" || value === "muted";
 }
 
+function readStoredSoundStyle(): SoundStyle {
+  try {
+    const stored = window.localStorage.getItem(SOUND_STYLE_STORAGE_KEY);
+    if (stored === "chime" || stored === "marimba" || stored === "tap") return stored;
+  } catch {
+    /* 本地存储不可用时使用默认音色 */
+  }
+  return "chime";
+}
+
 function readStoredLanguage(): LocaleCode {
   try {
     const normalized = normalizeLocale(window.localStorage.getItem(LANGUAGE_STORAGE_KEY));
@@ -60,6 +73,7 @@ let state: DesktopShellPrefs = {
   skin: readStoredSkin(),
   micaEnabled: readStoredMica(),
   soundMode: readStoredSound(),
+  soundStyle: readStoredSoundStyle(),
   language: readStoredLanguage(),
 };
 
@@ -159,6 +173,16 @@ export function setSoundMode(mode: SoundMode, persist = true): void {
   if (persist) {
     callSilently(() => window.wbDesktop.rpc("app.desktop_prefs.put", { sound_mode: mode }));
   }
+}
+
+export function setSoundStyle(style: SoundStyle): void {
+  state = { ...state, soundStyle: style };
+  try {
+    window.localStorage.setItem(SOUND_STYLE_STORAGE_KEY, style);
+  } catch {
+    /* 仅当前会话生效 */
+  }
+  emit();
 }
 
 /** 启动时读取后端偏好；失败时保留 bootstrap 的本地值。 */

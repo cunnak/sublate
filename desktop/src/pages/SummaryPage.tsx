@@ -628,6 +628,15 @@ function ProjectSummary({ activeJob, onJobStarted, onJobDone }: { activeJob: Job
           </PageSection>
           )}
 
+          {content ? (
+            <PageSection title={t("summary.refine.title")} testId="summary-refine-section">
+              <div className="wb-summary-refine">
+                <input className="wb-input" value={refine} placeholder={t("summary.refine.placeholder")} onChange={(event) => setRefine(event.target.value)} data-testid="summary-refine-input" />
+                <button type="button" className="wb-button wb-button--secondary" onClick={refineNow} disabled={jobRunning || refine.trim().length < 4} data-testid="summary-refine-button">{t("summary.refine.button")}</button>
+              </div>
+            </PageSection>
+          ) : null}
+
           <div className="wb-summary-grid">
             <PageSection
               title={t("summary.editor.title")}
@@ -775,13 +784,6 @@ function ProjectSummary({ activeJob, onJobStarted, onJobDone }: { activeJob: Job
               <SummaryUsageCard summary={viewSummary} totals={totals} version={viewVersionNumber} />
             </div>
           </div>
-
-          <PageSection title={t("summary.refine.title")} testId="summary-refine-section">
-            <div className="wb-summary-refine">
-              <input className="wb-input" value={refine} placeholder={t("summary.refine.placeholder")} onChange={(event) => setRefine(event.target.value)} data-testid="summary-refine-input" />
-              <button type="button" className="wb-button wb-button--secondary" onClick={refineNow} disabled={jobRunning || refine.trim().length < 4} data-testid="summary-refine-button">{t("summary.refine.button")}</button>
-            </div>
-          </PageSection>
         </>
       )}
     </PageFrame>

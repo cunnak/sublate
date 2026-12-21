@@ -11891,6 +11891,7 @@ class WorkbenchService:
         total = max(1, clip_ranges.effective_duration_ms(ranges))
         from video_workbench.core import chapters_export
 
+        lint = chapters_export.analyze_bilibili_chapters(slots)
         return {
             # 回显范围，前端不用猜这次算的是哪一种
             "scope": "merged" if candidate_ids else ("candidate" if candidate_id else "project"),
@@ -11900,6 +11901,8 @@ class WorkbenchService:
             "total_ms": total,
             "rows": chapters_export.chapter_rows(slots, total),
             "text": chapters_export.format_bilibili_chapters(slots),
+            "truncated_count": lint["truncated_count"],
+            "short_gap_count": lint["short_gap_count"],
         }
 
     def clip_hud_preview(

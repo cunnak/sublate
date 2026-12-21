@@ -172,13 +172,55 @@ def test_timecode_rolls_over_to_hours():
     assert chapters_export.timecode(3_723_000) == "01:02:03"
 
 
-def test_bilibili_text_uses_fullwidth_bar_only_when_subtitle_exists():
+def test_bilibili_text_defaults_to_short_titles_and_supports_subtitle_mode():
     slots = [
         {"index": 1, "start_ms": 0, "end_ms": 204_000, "title": "开场", "subtitle": "先说结论"},
         {"index": 2, "start_ms": 204_000, "end_ms": 400_000, "title": "正题", "subtitle": ""},
     ]
+    # 默认适配 B 站章节文本编辑器：不拼副标题，避免超 16 字被拒收
+    assert chapters_export.format_bilibili_chapters(slots) == "00:00 开场\n03:24 正题"
+    # 显式要求带副标题时才使用全角竖线拼接，副标题为空不留尾巴
+    assert (
+        chapters_export.format_bilibili_chapters(slots, include_subtitle=True)
+        == "00:00 开场｜先说结论\n03:24 正题"
+    )
+
+
+def test_bilibili_text_truncates_overlong_titles_and_reports_short_gaps():
+    slots = [
+        {
+            "index": 1,
+            "start_ms": 0,
+            "end_ms": 3_000,
+            "title": "C站虚实场景、虚拟漫游与规模化评审",  # 17 字
+            "subtitle": "",
+        },
+        {
+            "index": 2,
+            "start_ms": 3_000,  # 与上一章仅隔 3 秒 (< 5s)
+            "end_ms": 60_000,
+            "title": "钢琴分工、工农杯赛事与AI工作室模式",  # 18 字
+            "subtitle": "",
+        },
+        {
+            "index": 3,
+            "start_ms": 60_000,
+            "end_ms": 120_000,
+            "title": "香蕉猫AI宠物硬件与感知交互系统",  # 正好 16 字，不截断
+            "subtitle": "",
+        },
+    ]
     text = chapters_export.format_bilibili_chapters(slots)
-    assert text == "00:00 开场｜先说结论\n03:24 正题"
+    lines = text.splitlines()
+    assert len(lines) == 3
+    for line in lines:
+        _, title = line.split(" ", 1)
+        assert len(title) <= chapters_export.BILIBILI_CHAPTER_TITLE_MAX
+    assert lines[2] == "01:00 香蕉猫AI宠物硬件与感知交互系统"
+    # 截断后不应残留末尾标点
+    assert not lines[0].endswith(("、", "，", "。"))
+    lint = chapters_export.analyze_bilibili_chapters(slots)
+    assert lint == {"truncated_count": 2, "short_gap_count": 1}
 
 
 def test_normalize_slots_renumbers_after_sorting():
@@ -399,7 +441,8 @@ def test_leaf_segment_gets_its_own_card(service, tmp_path: Path):
         {"project_id": made["project"]["id"], "candidate_id": leaf["id"]},
     )
     assert [row["title"] for row in data["rows"]] == ["孤立叶子"]
-    assert data["text"].startswith("00:00 孤立叶子｜就讲这一件事")
+    assert data["rows"][0]["subtitle"] == "就讲这一件事"
+    assert data["text"] == "00:00 孤立叶子"
 
 
 def test_chapters_text_rpc_returns_bilibili_ready_text(service, tmp_path: Path):
@@ -409,9 +452,9 @@ def test_chapters_text_rpc_returns_bilibili_ready_text(service, tmp_path: Path):
         "clip.chapters.text",
         {"project_id": made["project"]["id"], "candidate_id": made["first"]["id"]},
     )
-    assert data["text"].startswith("00:00 ")
+    assert data["text"] == "00:00 开场·上半"
     assert [row["title"] for row in data["rows"]] == ["开场·上半"]
-    assert "两句就说清" in data["text"]
+    assert data["rows"][0]["subtitle"] == "两句就说清"
     assert [row["index"] for row in data["rows"]] == list(range(1, len(data["rows"]) + 1))
 
 
@@ -840,7 +883,11 @@ def test_export_job_result_carries_chapters_text(service, tmp_path: Path):
     assert job["status"] == "succeeded", job.get("error")
     text = job["result"]["chapters_text"]
     assert text.startswith("00:00 ")
-    assert "｜" in text
+    assert "开场·上半" in text
+    assert all(
+        len(line.split(" ", 1)[1]) <= chapters_export.BILIBILI_CHAPTER_TITLE_MAX
+        for line in text.splitlines()
+    )
 
 
 def test_batch_export_forwards_hud_and_loudnorm(service, tmp_path: Path):
@@ -933,7 +980,8 @@ def test_leaf_segment_counts_as_its_own_chapter(service, tmp_path: Path):
         {"project_id": made["project"]["id"], "candidate_id": made["second"]["id"]},
     )
     assert [row["title"] for row in data["rows"]] == ["正题"]
-    assert data["text"] == "00:00 正题｜拆开讲机制"
+    assert data["rows"][0]["subtitle"] == "拆开讲机制"
+    assert data["text"] == "00:00 正题"
 
 
 def _make_three_level_chapter_tree(service, tmp_path: Path, *, ranges=None) -> dict:

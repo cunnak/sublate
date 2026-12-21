@@ -14,7 +14,7 @@ import { Ban, Copy, FolderOpen, Pause, Play, RefreshCw, RotateCcw, Trash2 } from
 
 import { t } from "../i18n";
 import type { ContextMenuEntry } from "../components/ui/ContextMenu";
-import { copyTextToClipboard, hasCopyTextAction, hasOpenPathAction, openWithSystemDefault, type OsActionResult } from "../system/os-actions";
+import { copyTextToClipboard, hasCopyTextAction, hasOpenOutputFolderAction, openOutputFolder, type OsActionResult } from "../system/os-actions";
 
 /** 硬编失败归因码（D9 表格）：这些才允许「改用 CPU 软解重试」。 */
 export const SOFTWARE_FALLBACK_CODES = [
@@ -116,13 +116,13 @@ export function buildJobsMenu(
   });
 
   // 打开输出目录：路径来自任务产物；桥不在或没有路径时整项隐藏。
-  if (item.outputPath && hasOpenPathAction()) {
+  if (item.outputPath && hasOpenOutputFolderAction()) {
     items.push({
       id: "jobs.openOutput",
       label: t("menu.jobs.openOutput"),
       icon: FolderOpen,
       onSelect: () => {
-        void openWithSystemDefault(item.outputPath ?? "").then((result) => deps.onResult(result));
+        void openOutputFolder(item.outputPath ?? "").then((result) => deps.onResult(result));
       },
     });
   }
@@ -207,7 +207,7 @@ export function buildExportQueueMenu(item: QueueItem, deps: QueueMenuDeps): Cont
     },
   );
 
-  if (hasOpenPathAction()) {
+  if (hasOpenOutputFolderAction()) {
     items.push({
       id: "queue.openOutput",
       label: t("menu.queue.openOutput"),
@@ -215,7 +215,7 @@ export function buildExportQueueMenu(item: QueueItem, deps: QueueMenuDeps): Cont
       disabled: !item.outputPath,
       onSelect: () => {
         if (!item.outputPath) return;
-        void openWithSystemDefault(item.outputPath).then((result) => deps.onResult(result));
+        void openOutputFolder(item.outputPath).then((result) => deps.onResult(result));
       },
     });
   }

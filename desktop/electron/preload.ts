@@ -78,6 +78,8 @@ const shell: ShellBridge = {
   // 旧 preload 取不到即静默降级，不影响上面任何既有字段。
   revealInFileManager: (absPath: string) =>
     ipcRenderer.invoke("wb:shell:reveal-in-file-manager", absPath) as Promise<{ ok: boolean }>,
+  openOutputFolder: (absPath: string) =>
+    ipcRenderer.invoke("wb:shell:open-output-folder", absPath) as Promise<{ ok: boolean; error?: string }>,
   openPath: (absPath: string) =>
     ipcRenderer.invoke("wb:shell:open-path", absPath) as Promise<{ ok: boolean; error?: string }>,
   copyText: (text: string) =>

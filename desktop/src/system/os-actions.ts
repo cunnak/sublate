@@ -31,6 +31,12 @@ export function hasRevealAction(): boolean {
   return typeof getDesktopShell()?.revealInFileManager === "function";
 }
 
+export function hasOpenOutputFolderAction(): boolean {
+  if (!shellAvailable()) return false;
+  const shell = getDesktopShell();
+  return typeof shell?.openOutputFolder === "function" || typeof shell?.revealInFileManager === "function";
+}
+
 export function hasOpenPathAction(): boolean {
   if (!shellAvailable()) return false;
   return typeof getDesktopShell()?.openPath === "function";
@@ -62,6 +68,23 @@ export async function revealInFileManager(absPath: string): Promise<OsActionResu
   } catch (caught) {
     return { status: "failed", message: caught instanceof Error ? caught.message : String(caught) };
   }
+}
+
+/** 打开输出目录：优先走主进程按文件/目录分流；旧 preload 降级到 revealInFileManager（绝不误播视频）。 */
+export async function openOutputFolder(absPath: string): Promise<OsActionResult> {
+  const path = cleanPath(absPath);
+  if (!path || !shellAvailable()) return { status: "unavailable" };
+  const shell = getDesktopShell();
+  if (typeof shell?.openOutputFolder === "function") {
+    try {
+      const result = await shell.openOutputFolder(path);
+      if (result?.ok) return { status: "ok" };
+      return { status: "failed", message: result?.error || path };
+    } catch (caught) {
+      return { status: "failed", message: caught instanceof Error ? caught.message : String(caught) };
+    }
+  }
+  return revealInFileManager(path);
 }
 
 /** 系统默认程序打开。 */

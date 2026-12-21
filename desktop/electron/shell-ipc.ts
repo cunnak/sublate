@@ -32,6 +32,7 @@ import {
   applyDynamicWindowIcon,
   copyTextToClipboard,
   disposeDynamicWindowIcon,
+  openOutputFolder,
   openWithSystemDefault,
   readTextFromClipboard,
   revealInFileManager,
@@ -642,6 +643,10 @@ export class ShellIpcController {
     ipcMain.handle("wb:shell:reveal-in-file-manager", (_event, absPath: unknown) => {
       if (typeof absPath !== "string") return { ok: false };
       return revealInFileManager(absPath);
+    });
+    ipcMain.handle("wb:shell:open-output-folder", (_event, absPath: unknown) => {
+      if (typeof absPath !== "string") return { ok: false };
+      return openOutputFolder(absPath);
     });
     ipcMain.handle("wb:shell:open-path", (_event, absPath: unknown) => {
       if (typeof absPath !== "string") return { ok: false };

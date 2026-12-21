@@ -57,6 +57,9 @@ export interface ChapterTreeListProps {
   onMerge: (sectionIds: string[], title: string) => void;
   /** 上层已渲染空态引导卡时收掉这行灰字：同一句话不该在同一个空态里说两遍。 */
   hideEmptyHint?: boolean;
+  /** 可选受控折叠清单：传入时由上层控制「全部折叠 / 全部展开」，不传则组件内部维护。 */
+  collapsed?: readonly string[];
+  onCollapsedChange?: (ids: string[]) => void;
 }
 
 interface ChapterNodeProps {
@@ -79,6 +82,21 @@ interface ChapterNodeProps {
 /** 树里是否存在带子节点的条目（决定叶子行要不要留左侧对位槽）。 */
 function treeHasChildren(nodes: readonly ClipChapterNode[]): boolean {
   return nodes.some((node) => node.children.length > 0 || treeHasChildren(node.children));
+}
+
+/** 收集整棵树中所有拥有子节点的父级候选 ID，供「全部折叠 / 全部展开」使用。 */
+export function collectCollapsibleIds(nodes: readonly ClipChapterNode[]): string[] {
+  const ids: string[] = [];
+  const walk = (list: readonly ClipChapterNode[]): void => {
+    for (const node of list) {
+      if (node.children.length > 0) {
+        ids.push(node.candidate.id);
+        walk(node.children);
+      }
+    }
+  };
+  walk(nodes);
+  return ids;
 }
 
 function ChapterNode({
@@ -314,13 +332,22 @@ export function ChapterTreeList({
   onRefine,
   onMerge,
   hideEmptyHint = false,
+  collapsed: controlledCollapsed,
+  onCollapsedChange,
 }: ChapterTreeListProps): ReactNode {
-  const [collapsed, setCollapsed] = useState<string[]>([]);
+  const [innerCollapsed, setInnerCollapsed] = useState<string[]>([]);
   const [mergeOpen, setMergeOpen] = useState<boolean>(false);
   const [mergeTitle, setMergeTitle] = useState<string>("");
 
+  const collapsed = controlledCollapsed ?? innerCollapsed;
+
   const toggleCollapsed = (id: string): void => {
-    setCollapsed((prev) => (prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]));
+    const next = collapsed.includes(id) ? collapsed.filter((item) => item !== id) : [...collapsed, id];
+    if (onCollapsedChange) {
+      onCollapsedChange(next);
+    } else {
+      setInnerCollapsed(next);
+    }
   };
 
   if (nodes.length === 0) {

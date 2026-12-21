@@ -27,7 +27,7 @@ import { Icon } from "../components/ui/Icon";
 import { ContextMenu } from "../components/ui/ContextMenu";
 import { useRefreshSpin } from "../components/ui/useRefreshSpin";
 import { callRawRpc, callRpc, hasDesktopBridge } from "../system/rpc";
-import { hasOpenPathAction, openWithSystemDefault } from "../system/os-actions";
+import { hasOpenOutputFolderAction, openOutputFolder } from "../system/os-actions";
 import { Ban, CheckCircle2, FlaskConical, FolderOpen, RefreshCw, RotateCcw } from "lucide-react";
 import { buildJobsMenu, type QueueItem } from "./queue-menu";
 import { useMenuFeedback } from "./use-menu-feedback";
@@ -480,13 +480,13 @@ export function JobsPanel(_props: JobsPanelProps): ReactNode {
                   <span>{t("menu.jobs.retry")}</span>
                 </button>
               ) : null}
-              {item.outputPath && hasOpenPathAction() ? (
+              {item.outputPath && hasOpenOutputFolderAction() ? (
                 <button
                   type="button"
                   className="wb-button wb-button--ghost"
                   data-testid={"jobs-open-" + item.id}
                   onClick={() => {
-                    void openWithSystemDefault(item.outputPath ?? "").then((result) => feedback.report(result));
+                    void openOutputFolder(item.outputPath ?? "").then((result) => feedback.report(result));
                   }}
                 >
                   <Icon icon={FolderOpen} size={13} />

@@ -117,6 +117,8 @@ export function ClipChapterTextCard({
 
   const rows = data?.rows ?? [];
   const text = data?.text ?? "";
+  const truncatedCount = data?.truncatedCount ?? 0;
+  const shortGapCount = data?.shortGapCount ?? 0;
   // 按窄栏等宽字符折行估算可见行数：中文宽字符记 2 列、ASCII 记 1 列，单行约容 30 列；
   // 上限 5 行保住 1280×800 发布 Tab 底部按钮不溢出，避免 2 章折成 4 行时末行露半截。
   const visualRows = text
@@ -169,6 +171,17 @@ export function ClipChapterTextCard({
             rows={textareaRows}
             value={text}
           />
+        ) : null}
+
+        {truncatedCount > 0 ? (
+          <p className="wb-clip-chapters__warn" data-testid="clip-chapters-truncated-warn">
+            {t("clip.chapters.truncatedHint", { count: truncatedCount })}
+          </p>
+        ) : null}
+        {shortGapCount > 0 ? (
+          <p className="wb-clip-chapters__warn" data-testid="clip-chapters-gap-warn">
+            {t("clip.chapters.shortGapHint", { count: shortGapCount })}
+          </p>
         ) : null}
 
         <div className="wb-clip-actions">

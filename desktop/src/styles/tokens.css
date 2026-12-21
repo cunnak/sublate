@@ -108,6 +108,10 @@
   --z-tooltip: 70;
   --z-toast: 80;
 
+  /* 文字框选高对比度语义：跟随当前皮肤或自定义强调色及其反色前景，满足 WCAG AA/AAA。 */
+  --selection-bg: var(--accent);
+  --selection-fg: var(--on-accent);
+
   /* Mica 开启时 BrowserWindow 的透明底色（主进程零颜色字面量，由渲染层 computed style 传入） */
   --window-bg-mica: #0000;
 

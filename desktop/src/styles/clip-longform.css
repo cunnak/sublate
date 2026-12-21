@@ -428,3 +428,29 @@
   border-top: 1px solid var(--border-strong);
   background-color: var(--panel);
 }
+
+/* 候选切片一键折叠/展开按钮与章节 16 字实时计数、B 站章节校验提示。 */
+.wb-clip-collapse-all {
+  padding: 2px 8px;
+  font-size: var(--text-xs);
+}
+.wb-clip-field-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--gap-2);
+}
+.wb-clip-title-counter {
+  color: var(--muted);
+  font-size: var(--text-xs);
+}
+.wb-clip-title-counter[data-over="true"] {
+  color: var(--danger);
+  font-weight: var(--weight-medium);
+}
+.wb-clip-chapters__warn {
+  margin: 0;
+  color: var(--ember);
+  font-size: var(--text-xs);
+  line-height: 1.45;
+}

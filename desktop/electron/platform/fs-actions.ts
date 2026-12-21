@@ -103,6 +103,29 @@ export async function revealInFileManager(absPath: string): Promise<FsActionOk> 
 }
 
 /**
+ * 打开输出目录：按路径类型分流，避免传视频文件给 `shell.openPath` 直接唤起播放器。
+ * - 目录路径 → `shell.openPath` 直接在资源管理器打开进入该目录；
+ * - 文件路径 → `shell.showItemInFolder` 打开所在文件夹并高亮选中该文件。
+ */
+export async function openOutputFolder(absPath: string): Promise<FsActionResult> {
+  if (!isExistingAbsolutePath(absPath)) return { ok: false };
+  const trimmed = absPath.trim();
+  try {
+    if (fs.statSync(trimmed).isDirectory()) {
+      const failure = await shell.openPath(trimmed);
+      if (typeof failure === "string" && failure.length > 0) {
+        return { ok: false, error: failure };
+      }
+      return { ok: true };
+    }
+    shell.showItemInFolder(trimmed);
+    return { ok: true };
+  } catch (error) {
+    return { ok: false, error: (error as Error)?.message ?? "open-output-folder-failed" };
+  }
+}
+
+/**
  * 系统默认程序打开（D14 §14.2）。
  * `shell.openPath` 的返回值是 error string：空串视为成功，非空原样透传。
  */

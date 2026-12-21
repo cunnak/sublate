@@ -20,6 +20,7 @@ export {
   isNonMacOSPlatform,
   isNonWindowsPlatform,
   isWindowsPlatform,
+  openOutputFolder,
   openWithSystemDefault,
   readTextFromClipboard,
   revealInFileManager,

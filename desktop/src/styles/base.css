@@ -73,8 +73,8 @@ a {
 }
 
 ::selection {
-  background: var(--active-wash);
-  color: var(--text);
+  background: var(--selection-bg);
+  color: var(--selection-fg);
 }
 
 /* 全站滚动条：8px 窄条、透明轨道、滑块走 --line，hover 才提亮到 --dim。

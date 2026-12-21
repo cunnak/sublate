@@ -3,7 +3,7 @@
  * 候选生成、时间微调、单段导出与 NLE 交付都走真实 clip.* / nle.info RPC。
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { Check, Film, FolderOpen, HelpCircle, PanelRightClose, PanelRightOpen, RefreshCw, X } from "lucide-react";
+import { Check, ChevronsDownUp, ChevronsUpDown, Film, FolderOpen, HelpCircle, PanelRightClose, PanelRightOpen, RefreshCw, X } from "lucide-react";
 
 import { DropZone, type DropHandled } from "../components/DropZone";
 import { Icon } from "../components/ui/Icon";
@@ -35,6 +35,7 @@ import { ClipVerticalSection } from "./clip/VerticalFocusSection";
 import { ClipBgmControls } from "./clip/BgmControls";
 import { ClipCoverSection, ClipCopySection } from "./clip/CoverCopySection";
 import {
+  BILIBILI_CHAPTER_TITLE_MAX,
   buildChapterTree,
   clampHudDurationSec,
   clipSpecSummaryKeys,
@@ -57,7 +58,7 @@ import {
 } from "./clip/clip-logic";
 import { AnalyzePopover } from "./clip/AnalyzePopover";
 import { TopicCompileDialog } from "./clip/TopicCompileDialog";
-import { ChapterTreeList } from "./clip/ChapterTreeList";
+import { ChapterTreeList, collectCollapsibleIds } from "./clip/ChapterTreeList";
 import { SubRangesPanel } from "./clip/SubRangesPanel";
 import { ClipFold } from "./clip/ClipFold";
 import { ClipHudSection } from "./clip/ClipHudSection";
@@ -294,6 +295,8 @@ export function ClipPage(): ReactNode {
   /** 多段编辑：当前激活子段下标与试看模式（去水版 / 原章）。 */
   const [activeRangeIndex, setActiveRangeIndex] = useState<number>(0);
   const [playbackMode, setPlaybackMode] = useState<"compacted" | "original">("compacted");
+  /** 候选切片章节树折叠状态（提升到此层，供「候选切片」标题栏一键折叠 / 展开按钮联动）。 */
+  const [collapsedChapterIds, setCollapsedChapterIds] = useState<string[]>([]);
 
   const reloadCandidates = useCallback((): void => { state.reload(); }, [state.reload]);
   const reloadExports = useCallback((): void => { setExportsTick((value) => value + 1); }, []);
@@ -1187,7 +1190,28 @@ export function ClipPage(): ReactNode {
             testId="clip-video"
           />
             </PageSection>
-            <PageSection className="wb-vb__pane" title={t("clip.list.title")} testId="clip-list-section">
+            <PageSection
+              className="wb-vb__pane"
+              title={t("clip.list.title")}
+              actions={(() => {
+                const collapsibleIds = collectCollapsibleIds(chapterTree);
+                if (collapsibleIds.length === 0) return undefined;
+                const allCollapsed = collapsibleIds.every((id) => collapsedChapterIds.includes(id));
+                return (
+                  <button
+                    type="button"
+                    className="wb-button wb-button--ghost wb-clip-collapse-all"
+                    data-testid="clip-toggle-collapse-all"
+                    aria-pressed={allCollapsed}
+                    onClick={() => setCollapsedChapterIds(allCollapsed ? [] : collapsibleIds)}
+                  >
+                    <Icon icon={allCollapsed ? ChevronsUpDown : ChevronsDownUp} size={13} />
+                    <span>{t(allCollapsed ? "clip.list.expandAll" : "clip.list.collapseAll")}</span>
+                  </button>
+                );
+              })()}
+              testId="clip-list-section"
+            >
           {state.loading ? <div className="wb-page__empty-inline">{t("page.loading")}</div> : null}
           <div className="wb-clip-select" data-testid="clip-multi-select-bar">
             <span className="wb-clip-select__count" data-testid="clip-multi-select-count">
@@ -1249,6 +1273,8 @@ export function ClipPage(): ReactNode {
             candidates={candidates}
             selectedId={selected?.id ?? ""}
             checkedIds={checkedIds}
+            collapsed={collapsedChapterIds}
+            onCollapsedChange={setCollapsedChapterIds}
             onSelect={selectCandidate}
             onToggleChecked={toggleChecked}
             onCompact={startCompact}
@@ -1305,8 +1331,20 @@ export function ClipPage(): ReactNode {
           {!selected ? <div className="wb-page__empty-inline">{t("clip.editor.empty")}</div> : (
             <div className="wb-clip-editor">
               <label className="wb-field">
-                <span className="wb-field__label">{t("clip.field.title")}</span>
-                <input className="wb-input" value={title} onChange={(event) => setTitle(event.target.value)} />
+                <span className="wb-clip-field-head">
+                  <span className="wb-field__label">{t("clip.field.title")}</span>
+                  <span
+                    className="wb-clip-title-counter tnum"
+                    data-testid="clip-title-counter"
+                    data-over={title.trim().length > BILIBILI_CHAPTER_TITLE_MAX ? "true" : "false"}
+                  >
+                    {t(
+                      title.trim().length > BILIBILI_CHAPTER_TITLE_MAX ? "clip.field.titleOverLimit" : "clip.field.titleCount",
+                      { count: title.trim().length, max: BILIBILI_CHAPTER_TITLE_MAX },
+                    )}
+                  </span>
+                </span>
+                <input className="wb-input" data-testid="clip-title" value={title} onChange={(event) => setTitle(event.target.value)} />
               </label>
               {/* 简介 / 副标题（Q8）：章节卡上的第二行，也是 B 站空降简介里 `｜` 后面那半句。 */}
               <label className="wb-field">

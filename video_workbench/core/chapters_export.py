@@ -14,7 +14,15 @@
 from __future__ import annotations
 
 from pathlib import Path
+import re
 from typing import Any, Sequence
+
+#: B 站「章节文本编辑器」硬性限制：章节名称不超过 16 字，相邻章节间隔不小于 5 秒。
+BILIBILI_CHAPTER_TITLE_MAX = 16
+BILIBILI_CHAPTER_MIN_GAP_MS = 5_000
+
+_TRAILING_PUNCT = "、，。；：！？,.;:!?-—–·|｜/\\([{（【「『《 "
+_WS_COLLAPSE = re.compile(r"\s+")
 
 #: 章节标题里出现这些字符时，FFMETADATA1 必须转义。
 #: `=` 和 `;` 是键值对与行内分隔，`#` 是注释首字符，反斜杠是转义符本身。
@@ -92,19 +100,66 @@ def normalize_slots(slots: Sequence[Any]) -> list[dict[str, Any]]:
     return rows
 
 
-def format_bilibili_chapters(slots: Sequence[Any]) -> str:
-    """B 站标准空降简介：每行 ``MM:SS 标题`` 或 ``MM:SS 标题｜副标题``。
+def sanitize_bilibili_title(title: str, max_len: int = BILIBILI_CHAPTER_TITLE_MAX) -> str:
+    """将章节标题规整为单行并限制在 B 站章节上限（默认 ≤ 16 字符）内。
 
-    副标题为空时**不写那个竖线**——`03:24 标题｜` 这种尾巴在 B 站会被当成
-    标题的一部分显示出来，看着像渲染坏了。
+    截断后顺手去掉末尾悬空标点（如 `、`，`，`），避免出现「虚拟漫游与、」这类半截尾巴；
+    若整段都是标点导致清理为空，则兜底取原串前 ``max_len`` 字。
+    """
+    limit = max(1, int(max_len))
+    cleaned = _WS_COLLAPSE.sub(" ", str(title or "").replace("\r", " ").replace("\n", " ")).strip()
+    if len(cleaned) <= limit:
+        return cleaned
+    clipped = cleaned[:limit].rstrip(_TRAILING_PUNCT)
+    return clipped or cleaned[:limit].strip()
+
+
+def analyze_bilibili_chapters(
+    slots: Sequence[Any],
+    *,
+    max_title_len: int = BILIBILI_CHAPTER_TITLE_MAX,
+    min_gap_ms: int = BILIBILI_CHAPTER_MIN_GAP_MS,
+) -> dict[str, int]:
+    """检查章节列表是否触碰 B 站章节编辑器规则（超长截断数、间隔不足 5 秒数）。"""
+    rows = normalize_slots(slots)
+    limit = max(1, int(max_title_len))
+    gap_floor = max(0, int(min_gap_ms))
+    truncated = 0
+    short_gaps = 0
+    prev_start: int | None = None
+    for row in rows:
+        raw_title = _WS_COLLAPSE.sub(" ", str(row["title"] or row["subtitle"] or "")).strip()
+        if len(raw_title) > limit:
+            truncated += 1
+        start = int(row["start_ms"])
+        if prev_start is not None and (start - prev_start) < gap_floor:
+            short_gaps += 1
+        prev_start = start
+    return {"truncated_count": truncated, "short_gap_count": short_gaps}
+
+
+def format_bilibili_chapters(
+    slots: Sequence[Any],
+    *,
+    include_subtitle: bool = False,
+    max_title_len: int = BILIBILI_CHAPTER_TITLE_MAX,
+) -> str:
+    """B 站章节文本编辑器可直接粘贴的格式：每行 ``MM:SS 标题``（标题严格 ≤ 16 字）。
+
+    B 站投稿页「章节文本编辑器」硬要求「章节名称字数不超过 16 字」，因此默认
+    **不拼接副标题**，且对已有超长标题按 ``max_title_len`` 安全截断（副标题仍
+    保留用于画面 HUD 卡片）。仅在调用方显式传 ``include_subtitle=True`` 时才按
+    ``MM:SS 标题｜副标题`` 输出。
 
     没有任何章节时返回空串（调用方据此不生成文件、不写返回字段）。
     """
     lines: list[str] = []
     for row in normalize_slots(slots):
         stamp = timecode(int(row["start_ms"]))
-        head = f"{stamp} {row['title']}".rstrip()
-        if row["subtitle"]:
+        raw_title = row["title"] or row["subtitle"]
+        title = sanitize_bilibili_title(raw_title, max_len=max_title_len)
+        head = f"{stamp} {title}".rstrip()
+        if include_subtitle and row["subtitle"] and row["title"]:
             head = f"{head}｜{row['subtitle']}"
         lines.append(head)
     return "\n".join(lines)

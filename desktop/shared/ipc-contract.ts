@@ -971,8 +971,12 @@ export interface ClipChaptersTextResult {
   candidate_ids: string[];
   total_ms: number;
   rows: ClipChapterRow[];
-  /** B 站空降简介可直接粘贴的纯文本；没有章节时是空串。 */
+  /** B 站章节文本编辑器可直接粘贴的纯文本（标题 ≤ 16 字）；没有章节时是空串。 */
   text: string;
+  /** 导出时因超出 16 字而被自动截断的章节条数。 */
+  truncated_count?: number;
+  /** 相邻章节起点间隔不足 5 秒的条数。 */
+  short_gap_count?: number;
 }
 
 export interface ClipHudPreviewResult {
@@ -2264,6 +2268,8 @@ export interface ShellBridge {
    * 主进程先校验绝对路径且存在，否则 `ok:false`，不抛错。
    */
   revealInFileManager?: (absPath: string) => Promise<{ ok: boolean }>;
+  /** 打开输出目录（wb:shell:open-output-folder）：文件定位高亮、目录直接进入。 */
+  openOutputFolder?: (absPath: string) => Promise<{ ok: boolean; error?: string }>;
   /** M4 / D14 §14.2：系统默认程序打开（wb:shell:open-path）。校验先行，error 透传 shell.openPath。 */
   openPath?: (absPath: string) => Promise<{ ok: boolean; error?: string }>;
   /** M4 / D14 §14.2：写剪贴板（wb:shell:copy-text），经 Electron clipboard.writeText。 */

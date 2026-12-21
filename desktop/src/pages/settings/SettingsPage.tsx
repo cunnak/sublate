@@ -36,9 +36,12 @@ import {
   setMicaEnabled,
   setSkinPreference,
   setSoundMode,
+  setSoundStyle,
   useDesktopShellPrefs,
   type SoundMode,
+  type SoundStyle,
 } from "../../system/desktop-prefs";
+import { playNotificationChime, type ChimeKind } from "../../system/sound";
 import {
   ACCENT_PRESETS,
   readCssVarColorHex,
@@ -129,6 +132,11 @@ const SOUND_OPTIONS: { value: SoundMode; labelKey: I18nKey }[] = [
   { value: "all", labelKey: "settings.sound.all" },
   { value: "background", labelKey: "settings.sound.background" },
   { value: "muted", labelKey: "settings.sound.muted" },
+];
+const SOUND_STYLE_OPTIONS: { value: SoundStyle; labelKey: I18nKey }[] = [
+  { value: "chime", labelKey: "settings.sound.style.chime" },
+  { value: "marimba", labelKey: "settings.sound.style.marimba" },
+  { value: "tap", labelKey: "settings.sound.style.tap" },
 ];
 
 /** AI 总结输出语言（llm.summary_language）；取值与后端 SUMMARY_LANGUAGES 一一对应。 */
@@ -379,22 +387,9 @@ export function SettingsPage(): ReactNode {
       .finally(() => setLegacyBusy(false));
   };
 
-  const previewSound = (): void => {
-    try {
-      const Ctor = window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-      if (!Ctor) return;
-      const context = new Ctor();
-      const oscillator = context.createOscillator();
-      const gain = context.createGain();
-      oscillator.type = "sine";
-      oscillator.frequency.value = 880;
-      gain.gain.value = 0.06;
-      oscillator.connect(gain).connect(context.destination);
-      oscillator.start();
-      oscillator.stop(context.currentTime + 0.18);
-    } catch {
-      /* 浏览器策略拦截时静默 */
-    }
+  const previewSound = (kind: ChimeKind = "success", style?: SoundStyle): void => {
+    if (prefs.soundMode === "muted") return;
+    playNotificationChime(kind, style ?? prefs.soundStyle);
   };
 
   const renderAppearance = (): ReactNode => (
@@ -560,35 +555,80 @@ export function SettingsPage(): ReactNode {
     </div>
   );
 
-  const renderNotify = (): ReactNode => (
-    <div className="styles__cards" data-testid="settings-notify">
-      <div className="styles__card styles__card--stack">
-        <span className="styles__card-text">
-          <span className="styles__card-title">{t("settings.sound.title")}</span>
-          <span className="styles__card-hint">{t("settings.sound.hint")}</span>
-        </span>
-        <div className="settings-sound" role="radiogroup" aria-label={t("settings.sound.title")}>
-          {SOUND_OPTIONS.map((option) => (
-            <button
-              key={option.value}
-              type="button"
-              role="radio"
-              aria-checked={prefs.soundMode === option.value}
-              className="settings-choice"
-              data-active={prefs.soundMode === option.value ? "true" : "false"}
-              data-testid={`settings-sound-${option.value}`}
-              onClick={() => setSoundMode(option.value)}
-            >
-              {t(option.labelKey)}
-            </button>
-          ))}
+  const renderNotify = (): ReactNode => {
+    const soundMuted = prefs.soundMode === "muted";
+    return (
+      <div className="styles__cards" data-testid="settings-notify">
+        <div className="styles__card styles__card--stack">
+          <span className="styles__card-text">
+            <span className="styles__card-title">{t("settings.sound.title")}</span>
+            <span className="styles__card-hint">{t("settings.sound.hint")}</span>
+          </span>
+          <div className="settings-sound" role="radiogroup" aria-label={t("settings.sound.title")}>
+            {SOUND_OPTIONS.map((option) => (
+              <button
+                key={option.value}
+                type="button"
+                role="radio"
+                aria-checked={prefs.soundMode === option.value}
+                className="settings-choice"
+                data-active={prefs.soundMode === option.value ? "true" : "false"}
+                data-testid={`settings-sound-${option.value}`}
+                onClick={() => setSoundMode(option.value)}
+              >
+                {t(option.labelKey)}
+              </button>
+            ))}
+          </div>
         </div>
-        <div className="settings-actions">
-          <button type="button" className="wb-button wb-button--secondary" onClick={previewSound} data-testid="settings-sound-preview"><Volume2 size={14} /> {t("settings.sound.preview")}</button>
+        <div className="styles__card styles__card--stack">
+          <span className="styles__card-text">
+            <span className="styles__card-title">{t("settings.sound.style.title")}</span>
+            <span className="styles__card-hint">{soundMuted ? t("settings.sound.mutedHint") : t("settings.sound.style.hint")}</span>
+          </span>
+          <div className="settings-sound" role="radiogroup" aria-label={t("settings.sound.style.title")}>
+            {SOUND_STYLE_OPTIONS.map((option) => (
+              <button
+                key={option.value}
+                type="button"
+                role="radio"
+                aria-checked={prefs.soundStyle === option.value}
+                className="settings-choice"
+                data-active={prefs.soundStyle === option.value ? "true" : "false"}
+                data-testid={`settings-sound-style-${option.value}`}
+                onClick={() => {
+                  setSoundStyle(option.value);
+                  if (!soundMuted) playNotificationChime("success", option.value);
+                }}
+              >
+                {t(option.labelKey)}
+              </button>
+            ))}
+          </div>
+          <div className="settings-actions">
+            <button
+              type="button"
+              className="wb-button wb-button--secondary"
+              disabled={soundMuted}
+              onClick={() => previewSound("success")}
+              data-testid="settings-sound-preview"
+            >
+              <Volume2 size={14} /> {t("settings.sound.previewSuccess")}
+            </button>
+            <button
+              type="button"
+              className="wb-button wb-button--ghost"
+              disabled={soundMuted}
+              onClick={() => previewSound("error")}
+              data-testid="settings-sound-preview-error"
+            >
+              <Volume2 size={14} /> {t("settings.sound.previewError")}
+            </button>
+          </div>
         </div>
       </div>
-    </div>
-  );
+    );
+  };
 
   const renderKeymap = (): ReactNode => (
     <div className="styles__cards" data-testid="settings-keymap">

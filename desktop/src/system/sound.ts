@@ -4,9 +4,34 @@
  * 主进程按同一份 desktop_prefs.sound_mode 做第一层门控，渲染层这里是第二层，
  * 同时保证设置页试听与本地事件都有声音。
  */
-import { getDesktopShellPrefs } from "./desktop-prefs";
+import { getDesktopShellPrefs, type SoundStyle } from "./desktop-prefs";
 
 export type ChimeKind = "success" | "error";
+
+interface ToneProfile {
+  waveform: OscillatorType;
+  notes: readonly number[];
+  stepSec: number;
+  attackSec: number;
+  decaySec: number;
+  peakGain: number;
+}
+
+/** 三套本地合成音色（成功 / 失败各自区分旋律与波形），零外链、峰值音量克制。 */
+export const SOUND_STYLE_PROFILES: Record<SoundStyle, Record<ChimeKind, ToneProfile>> = {
+  chime: {
+    success: { waveform: "sine", notes: [659.25, 987.77], stepSec: 0.13, attackSec: 0.012, decaySec: 0.17, peakGain: 0.075 },
+    error: { waveform: "sine", notes: [392, 261.63], stepSec: 0.14, attackSec: 0.012, decaySec: 0.19, peakGain: 0.075 },
+  },
+  marimba: {
+    success: { waveform: "triangle", notes: [523.25, 659.25, 783.99], stepSec: 0.085, attackSec: 0.008, decaySec: 0.14, peakGain: 0.09 },
+    error: { waveform: "triangle", notes: [349.23, 293.66], stepSec: 0.12, attackSec: 0.008, decaySec: 0.18, peakGain: 0.09 },
+  },
+  tap: {
+    success: { waveform: "sine", notes: [1046.5], stepSec: 0.07, attackSec: 0.005, decaySec: 0.075, peakGain: 0.065 },
+    error: { waveform: "sine", notes: [293.66, 220], stepSec: 0.085, attackSec: 0.006, decaySec: 0.095, peakGain: 0.07 },
+  },
+};
 
 let audioContext: AudioContext | null = null;
 
@@ -20,27 +45,28 @@ function getAudioContext(): AudioContext | null {
   return audioContext;
 }
 
-/** 两声短音：成功上行、失败下行；峰值音量克制，不抢业务音频。 */
-export function playNotificationChime(kind: ChimeKind = "success"): void {
+/** 按当前选定（或指定）提示音风格播放真实任务提示音：成功上行/清脆、失败下行/低沉。 */
+export function playNotificationChime(kind: ChimeKind = "success", style?: SoundStyle): void {
   try {
     const context = getAudioContext();
     if (!context) return;
     if (context.state === "suspended") void context.resume();
+    const resolvedStyle = style ?? getDesktopShellPrefs().soundStyle ?? "chime";
+    const profile = SOUND_STYLE_PROFILES[resolvedStyle]?.[kind] ?? SOUND_STYLE_PROFILES.chime[kind];
     const start = context.currentTime + 0.01;
-    const notes = kind === "success" ? [659.25, 987.77] : [392, 261.63];
-    notes.forEach((frequency, index) => {
-      const at = start + index * 0.13;
+    profile.notes.forEach((frequency, index) => {
+      const at = start + index * profile.stepSec;
       const oscillator = context.createOscillator();
       const gain = context.createGain();
-      oscillator.type = "sine";
+      oscillator.type = profile.waveform;
       oscillator.frequency.setValueAtTime(frequency, at);
       gain.gain.setValueAtTime(0.0001, at);
-      gain.gain.exponentialRampToValueAtTime(0.075, at + 0.012);
-      gain.gain.exponentialRampToValueAtTime(0.0001, at + 0.17);
+      gain.gain.exponentialRampToValueAtTime(profile.peakGain, at + profile.attackSec);
+      gain.gain.exponentialRampToValueAtTime(0.0001, at + profile.decaySec);
       oscillator.connect(gain);
       gain.connect(context.destination);
       oscillator.start(at);
-      oscillator.stop(at + 0.2);
+      oscillator.stop(at + profile.decaySec + 0.03);
     });
   } catch {
     /* 音频设备不可用时静默，不影响任务结果 */
