@@ -11,7 +11,9 @@
  *     拿不到桥或图片加载失败一律回落图标，零破图。
  */
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
-import { Archive, ArchiveRestore, FolderOpen, Mic, RefreshCw, Trash2, Upload, Wand2 } from "lucide-react";
+import { Archive, ArchiveRestore, FolderOpen, Mic, RefreshCw, Trash2, Upload, Wand2, Workflow } from "lucide-react";
+
+import type { TaskModeRunProjectsResult } from "../../shared/ipc-contract";
 
 import { DropZone, type DropHandled } from "../components/DropZone";
 import { Select } from "../components/ui/Select";
@@ -51,9 +53,11 @@ import {
   summarizeImportResult,
   type SourceGroup,
 } from "./library-logic";
+import { setPendingFocusMergeId } from "./capture-logic";
 import { FacetsBar, GroupTree, Pager, type FacetChip } from "./library/FacetsBar";
 import { DetailPanel } from "./library/DetailPanel";
 import { ListTable } from "./library/ListTable";
+import { RunModeDialog } from "./library/RunModeDialog";
 import { toRow, type LibraryRow } from "./library/types";
 import { TranscribeDialog, type TranscribeTarget } from "./subtitle/TranscribeDialog";
 import { useRefreshSpin } from "../components/ui/useRefreshSpin";
@@ -103,6 +107,7 @@ export function LibraryPage(): ReactNode {
   const [demoImporting, setDemoImporting] = useState<boolean>(false);
   const [transcribeTargets, setTranscribeTargets] = useState<TranscribeTarget[]>([]);
   const [transcribeOpen, setTranscribeOpen] = useState<boolean>(false);
+  const [runModeOpen, setRunModeOpen] = useState<boolean>(false);
   /** app.info 已回、media_root 已进主进程白名单；false 时缩略图走图标占位。 */
   const [mediaReady, setMediaReady] = useState<boolean>(false);
   const keymap = useKeymap();
@@ -445,6 +450,22 @@ export function LibraryPage(): ReactNode {
     onSelect: importLocal,
     testId: "library-import-local",
   };
+  const handleRunModeStarted = (result: TaskModeRunProjectsResult): void => {
+    if (result.pending_merge?.id) {
+      setPendingFocusMergeId(result.pending_merge.id);
+      window.dispatchEvent(
+        new CustomEvent("wb:capture-focus-pending", {
+          detail: { pendingId: result.pending_merge.id },
+        }),
+      );
+      window.location.hash = "#/capture";
+      return;
+    }
+    setMessage(t("library.runMode.started", { count: result.count || ids.length }));
+    listState.reload();
+    detailState.reload();
+  };
+
   const transcribeAction = {
     id: "transcribe",
     label: t("library.transcribe"),
@@ -452,6 +473,14 @@ export function LibraryPage(): ReactNode {
     onSelect: () => openTranscribe(),
     disabled: !ids.length,
     testId: "library-transcribe",
+  };
+  const runModeAction = {
+    id: "run-mode",
+    label: t("library.runMode"),
+    icon: Workflow,
+    onSelect: () => setRunModeOpen(true),
+    disabled: !ids.length,
+    testId: "library-run-mode",
   };
   const mediaAction = {
     id: "media",
@@ -531,6 +560,7 @@ export function LibraryPage(): ReactNode {
             primary={allUntranscribed ? transcribeAction : importAction}
             secondary={[
               ...(allUntranscribed ? [importAction] : [transcribeAction]),
+              runModeAction,
               archiveAction,
               refreshAction,
             ]}
@@ -648,6 +678,12 @@ export function LibraryPage(): ReactNode {
             );
             listState.reload();
           }}
+        />
+        <RunModeDialog
+          open={runModeOpen}
+          onOpenChange={setRunModeOpen}
+          projectIds={ids}
+          onStarted={handleRunModeStarted}
         />
       </PageFrame>
     </DropZone>

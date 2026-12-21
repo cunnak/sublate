@@ -244,3 +244,7 @@ export function useActiveProject(): ActiveProjectState {
   if (!value) throw new Error(t("workspace.activeProject.providerMissing"));
   return value;
 }
+
+export function useOptionalActiveProject(): ActiveProjectState | null {
+  return useContext(ActiveProjectContext);
+}

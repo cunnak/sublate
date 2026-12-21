@@ -12,9 +12,10 @@ import { Select } from "../components/ui/Select";
 import { Popover } from "../components/ui/Popover";
 import { useRefreshSpin } from "../components/ui/useRefreshSpin";
 import { ScrubbyNumberInput } from "../components/ui/ScrubbyNumberInput";
+import type { PendingClipReviewItem } from "../../shared/ipc-contract";
 import { t } from "../i18n";
 import { resolveUnknownError } from "../i18n/error-message";
-import { callRawRpc } from "../system/rpc";
+import { callRawRpc, callRpc } from "../system/rpc";
 import { useActiveProject } from "../workspace/active-project";
 import { NleDeliveryPanel } from "../panels/NleDeliveryPanel";
 import "../styles/nle-multi-select.css";
@@ -63,6 +64,7 @@ import { SubRangesPanel } from "./clip/SubRangesPanel";
 import { ClipFold } from "./clip/ClipFold";
 import { ClipHudSection } from "./clip/ClipHudSection";
 import { ClipChapterTextCard } from "./clip/ClipChapterTextCard";
+import { PendingReviewBanner } from "./clip/PendingReviewBanner";
 import {
   commitRanges,
   restoreCompact,
@@ -297,6 +299,27 @@ export function ClipPage(): ReactNode {
   const [playbackMode, setPlaybackMode] = useState<"compacted" | "original">("compacted");
   /** 候选切片章节树折叠状态（提升到此层，供「候选切片」标题栏一键折叠 / 展开按钮联动）。 */
   const [collapsedChapterIds, setCollapsedChapterIds] = useState<string[]>([]);
+  /** 流水线 `clip.review` 待人工挑片确认项。 */
+  const [pendingReviews, setPendingReviews] = useState<PendingClipReviewItem[]>([]);
+  const [reviewBusy, setReviewBusy] = useState<boolean>(false);
+
+  const reloadPendingReviews = useCallback(async (): Promise<void> => {
+    try {
+      const res = await callRpc("task_mode.pending_reviews");
+      if (Array.isArray(res?.items)) setPendingReviews(res.items);
+    } catch {
+      // 异常静默保留旧值，避免老后端或未连桥时报错。
+    }
+  }, []);
+
+  useEffect(() => {
+    void reloadPendingReviews();
+  }, [projectId, reloadPendingReviews]);
+
+  const activeReview = useMemo(
+    () => pendingReviews.find((item) => item.project_id === projectId) ?? null,
+    [pendingReviews, projectId],
+  );
 
   const reloadCandidates = useCallback((): void => { state.reload(); }, [state.reload]);
   const reloadExports = useCallback((): void => { setExportsTick((value) => value + 1); }, []);
@@ -579,6 +602,31 @@ export function ClipPage(): ReactNode {
         void syncGranularity();
         return;
       }
+      if (event.name === "task_mode.pending_reviews") {
+        const data = asRecord(event.payload);
+        if (Array.isArray(data.items)) {
+          setPendingReviews(data.items as unknown as PendingClipReviewItem[]);
+        } else {
+          void reloadPendingReviews();
+        }
+        return;
+      }
+      if (event.name === "task_mode.waiting_review") {
+        const data = asRecord(event.payload);
+        const pending = data.pending as PendingClipReviewItem | undefined;
+        if (pending && typeof pending.review_id === "string" && pending.review_id) {
+          setPendingReviews((prev) => {
+            const filtered = prev.filter((item) => item.review_id !== pending.review_id);
+            return [pending, ...filtered];
+          });
+          if (pending.project_id === projectIdRef.current) {
+            reloadCandidates();
+          }
+        } else {
+          void reloadPendingReviews();
+        }
+        return;
+      }
       if (event.name === "clip.updated") {
         const updated = asRecord(event.payload);
         const updatedProject = pickString(updated, ["project_id"]);
@@ -600,7 +648,7 @@ export function ClipPage(): ReactNode {
       onJobSettled(jobId, jobType, pickString(finished, ["status"]), pickString(finished, ["error_message"]));
     });
     return () => { off(); };
-  }, [reloadCandidates, reloadExports, reloadFocus, onJobSettled, applyGranularity, syncGranularity]);
+  }, [reloadCandidates, reloadExports, reloadFocus, onJobSettled, applyGranularity, syncGranularity, reloadPendingReviews]);
 
   const selectCandidate = (candidate: Candidate): void => {
     setSelectedId(candidate.id);
@@ -620,6 +668,50 @@ export function ClipPage(): ReactNode {
   const selectAllCandidates = (): void => setCheckedIds(candidates.map((candidate) => candidate.id));
 
   const clearChecked = (): void => setCheckedIds([]);
+
+  const confirmPendingReview = (): void => {
+    if (!activeReview || checkedIds.length === 0 || reviewBusy) return;
+    const reviewId = activeReview.review_id;
+    const pickedIds = checkedIds.slice();
+    setReviewBusy(true);
+    setError("");
+    void callRpc("task_mode.confirm_review", {
+      review_id: reviewId,
+      candidate_ids: pickedIds,
+    })
+      .then(() => {
+        setPendingReviews((prev) => prev.filter((item) => item.review_id !== reviewId));
+        pushMessage(t("clip.review.confirmed", { count: pickedIds.length }));
+      })
+      .catch((caught: unknown) => {
+        setError(resolveUnknownError(caught));
+      })
+      .finally(() => {
+        setReviewBusy(false);
+      });
+  };
+
+  const cancelPendingReview = (): void => {
+    if (!activeReview || reviewBusy) return;
+    const reviewId = activeReview.review_id;
+    setReviewBusy(true);
+    setError("");
+    void callRpc("task_mode.cancel_review", { review_id: reviewId })
+      .then((res) => {
+        if (Array.isArray(res?.items)) {
+          setPendingReviews(res.items);
+        } else {
+          setPendingReviews((prev) => prev.filter((item) => item.review_id !== reviewId));
+        }
+        pushMessage(t("clip.review.canceled"), "info");
+      })
+      .catch((caught: unknown) => {
+        setError(resolveUnknownError(caught));
+      })
+      .finally(() => {
+        setReviewBusy(false);
+      });
+  };
 
   /** 未勾选任何候选时回落当前单选；勾选后按勾选顺序作为多选清单。 */
   const deliverCandidateIds = checkedIds.length > 0 ? checkedIds : selected ? [selected.id] : [];
@@ -1213,6 +1305,13 @@ export function ClipPage(): ReactNode {
               testId="clip-list-section"
             >
           {state.loading ? <div className="wb-page__empty-inline">{t("page.loading")}</div> : null}
+          <PendingReviewBanner
+            review={activeReview}
+            selectedCount={checkedIds.length}
+            busy={reviewBusy}
+            onConfirm={confirmPendingReview}
+            onCancel={cancelPendingReview}
+          />
           <div className="wb-clip-select" data-testid="clip-multi-select-bar">
             <span className="wb-clip-select__count" data-testid="clip-multi-select-count">
               {t("clip.multi.count", { count: checkedIds.length })}

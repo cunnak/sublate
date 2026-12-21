@@ -32,6 +32,7 @@ import { Ban, CheckCircle2, FlaskConical, FolderOpen, RefreshCw, RotateCcw } fro
 import { buildJobsMenu, type QueueItem } from "./queue-menu";
 import { useMenuFeedback } from "./use-menu-feedback";
 import { setPendingFocusMergeId } from "../pages/capture-logic";
+import { useOptionalActiveProject } from "../workspace/active-project";
 import {
   countByTab,
   filterJobsByTab,
@@ -173,6 +174,7 @@ function pickResultPath(result: unknown): string {
 }
 
 export function JobsPanel(_props: JobsPanelProps): ReactNode {
+  const activeProject = useOptionalActiveProject();
   const [tab, setTab] = useState<JobTabId>("all");
   const [jobs, setJobs] = useState<JobRow[]>([]);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
@@ -249,7 +251,12 @@ export function JobsPanel(_props: JobsPanelProps): ReactNode {
         );
         return;
       }
-      if (name === "task_mode.waiting_merge" || name === "task_mode.pending_merges") {
+      if (
+        name === "task_mode.waiting_merge" ||
+        name === "task_mode.pending_merges" ||
+        name === "task_mode.waiting_review" ||
+        name === "task_mode.pending_reviews"
+      ) {
         scheduleReconcile();
       }
     });
@@ -340,6 +347,13 @@ export function JobsPanel(_props: JobsPanelProps): ReactNode {
     if (route !== "popout" && window.location.hash !== "#/capture") window.location.hash = "#/capture";
   };
 
+  const focusPendingReview = (projectId: string): void => {
+    const id = String(projectId ?? "").trim();
+    if (id) activeProject?.select(id);
+    const route = window.location.hash.replace(/^#\/?/, "").split("?")[0];
+    if (route !== "popout" && window.location.hash !== "#/clip") window.location.hash = "#/clip";
+  };
+
   const submitDemo = (): void => {
     void callRpc("job.demo.submit", { seconds: 6 })
       .then(() => {
@@ -387,7 +401,8 @@ export function JobsPanel(_props: JobsPanelProps): ReactNode {
     if (!item) return null;
     const kind = jobKind(row);
     const badge = jobStatusBadge(row);
-    const special = badge.state === "waiting_merge" || badge.state === "partial_ok";
+    const special =
+      badge.state === "waiting_merge" || badge.state === "waiting_review" || badge.state === "partial_ok";
     const running = item.status === "running" || item.status === "queued";
     /** 已完成给对勾而不是静止的刷新箭头：一行跑完的任务看上去不该还像在转。 */
     const rowIconKind = jobRowIconKind(item.status);
@@ -521,6 +536,7 @@ export function JobsPanel(_props: JobsPanelProps): ReactNode {
         onStepCancel={cancelJob}
         onStepRetry={retrySingleStep}
         onFocusPending={focusPendingMerge}
+        onFocusReview={focusPendingReview}
         menu={item ? menuFor(item) : []}
       />
     );

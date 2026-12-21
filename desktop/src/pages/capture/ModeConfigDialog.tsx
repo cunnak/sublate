@@ -14,11 +14,12 @@
  */
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import * as DialogPrimitive from "@radix-ui/react-dialog";
-import { ArrowDown, ArrowUp, Plus, RotateCcw, Save, Trash2, X } from "lucide-react";
+import { ArrowDown, ArrowUp, Plus, RotateCcw, Save, SlidersHorizontal, Trash2, X } from "lucide-react";
 
 import type {
   TaskModeMode,
   TaskModeModule,
+  TaskModeModuleGroup,
   TaskModeRole,
   TaskModeStep,
 } from "../../../shared/ipc-contract";
@@ -28,8 +29,13 @@ import { t, type I18nKey } from "../../i18n";
 import {
   addStep,
   canMoveStep,
+  countOverriddenAdvancedParams,
+  ensureFocusBeforeExport,
+  groupModules,
   indexModules,
   moveStep,
+  needsFocusHint,
+  partitionModuleParams,
   removeStep,
   resolveParamOptions,
   stepParamValue,
@@ -59,6 +65,14 @@ const STEP_HINT_KEYS: Readonly<Record<string, I18nKey>> = {
   "clip.analyze": "capture.stepHint.clip.analyze",
 };
 
+const GROUP_LABEL_KEYS: Readonly<Record<string, I18nKey>> = {
+  intake: "capture.modeDialog.group.intake",
+  subtitle: "capture.modeDialog.group.subtitle",
+  summary: "capture.modeDialog.group.summary",
+  clip: "capture.modeDialog.group.clip",
+  other: "capture.modeDialog.group.other",
+};
+
 export interface ModeConfigDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -67,6 +81,10 @@ export interface ModeConfigDialogProps {
   /** `task_mode.list` 的模块目录与角色名单。 */
   modules: TaskModeModule[];
   roles: TaskModeRole[];
+  groups?: TaskModeModuleGroup[];
+  styles?: Array<{ id: string; name: string }>;
+  models?: Array<{ id: string; label: string }>;
+  engines?: Array<{ id: string; label: string }>;
   /** 当前选中的模式；内置模式不可覆盖、不可删除。 */
   currentMode: TaskModeMode | null;
   dirty: boolean;
@@ -96,6 +114,9 @@ export function ModeConfigDialog({
   steps,
   modules,
   roles,
+  groups,
+  styles,
+  models,
   currentMode,
   dirty,
   busy,
@@ -111,19 +132,33 @@ export function ModeConfigDialog({
   const [name, setName] = useState<string>("");
   /** 删除要二次确认（旧版走 ui.confirm）：第一次点只亮出确认条，不直接删。 */
   const [deleteArmed, setDeleteArmed] = useState<boolean>(false);
+  const [expandedAdvanced, setExpandedAdvanced] = useState<Record<string, boolean>>({});
 
   // 每次打开（或切到别的模式）都把名称栏复位成当前模式名：另存为/重命名从这里取字。
   useEffect(() => {
     if (!open) return;
     setName(currentMode ? String(currentMode.name ?? "") : "");
     setDeleteArmed(false);
+    setExpandedAdvanced({});
   }, [open, currentMode]);
 
   const moduleIndex = useMemo(() => indexModules(modules), [modules]);
+  const paramCatalog = useMemo(() => ({ styles, models }), [styles, models]);
+  const availableModules = useMemo(
+    () => (modules ?? []).filter((item) => !steps.some((step) => String(step.module ?? "") === item.module)),
+    [modules, steps],
+  );
+  const groupedPool = useMemo(() => groupModules(availableModules, groups), [availableModules, groups]);
+  const showFocusHint = useMemo(() => needsFocusHint(steps), [steps]);
 
   const moduleLabel = (id: string): string => moduleIndex[id]?.label || id;
+  const groupLabel = (key: string, label: string): string => {
+    if (label && label !== key) return label;
+    const i18nKey = GROUP_LABEL_KEYS[key];
+    return i18nKey ? t(i18nKey) : key;
+  };
 
-  const setParam = (index: number, key: string, value: string): void => {
+  const setParam = (index: number, key: string, value: string | boolean): void => {
     const next = steps.map((step, at) =>
       at === index ? { ...step, params: { ...(step.params ?? {}), [key]: value } } : step,
     );
@@ -138,6 +173,18 @@ export function ModeConfigDialog({
   const handleAdd = (moduleId: string): void => {
     if (!moduleId || steps.some((step) => String(step.module ?? "") === moduleId)) return;
     const result = addStep(steps, moduleId, modules);
+    onStepsChange(result.steps, true);
+    if (result.auto_added.length) {
+      onNotice(
+        t("capture.mode.autoAdded", {
+          modules: result.auto_added.map(moduleLabel).join(t("common.enumSep")),
+        }),
+      );
+    }
+  };
+
+  const handleEnsureFocus = (): void => {
+    const result = ensureFocusBeforeExport(steps, modules);
     onStepsChange(result.steps, true);
     if (result.auto_added.length) {
       onNotice(
@@ -171,7 +218,7 @@ export function ModeConfigDialog({
       <DialogPrimitive.Portal>
         <DialogPrimitive.Overlay className="wb-dialog__overlay" />
         <DialogPrimitive.Content
-          className="wb-dialog__content wb-dialog__content--wide"
+          className="wb-dialog__content wb-dialog__content--wide wb-dialog__content--mode-config"
           data-testid="capture-mode-dialog"
         >
           <div className="wb-dialog__header">
@@ -193,7 +240,9 @@ export function ModeConfigDialog({
               {steps.map((step, index) => {
                 const moduleId = String(step.module ?? "");
                 const meta = moduleIndex[moduleId];
-                const params = meta?.params ?? {};
+                const { primary, advanced } = partitionModuleParams(meta?.params);
+                const overriddenCount = countOverriddenAdvancedParams(step, meta);
+                const advOpen = expandedAdvanced[moduleId] === true;
                 const hintKey = STEP_HINT_KEYS[moduleId];
                 return (
                   <div
@@ -202,65 +251,158 @@ export function ModeConfigDialog({
                     data-step-module={moduleId}
                     data-testid={"capture-mode-step-" + moduleId}
                   >
-                    <div className="wb-capture-mode-step__text">
-                      <span className="wb-capture-mode-step__title">
-                        {index + 1 + ". " + moduleLabel(moduleId)}
-                        {moduleId === "merge.run" ? t("capture.modeDialog.manualNode") : ""}
-                      </span>
-                      {hintKey ? (
-                        <span className="wb-capture-mode-step__hint">{t(hintKey)}</span>
-                      ) : null}
+                    <div className="wb-capture-mode-step__main">
+                      <div className="wb-capture-mode-step__text">
+                        <span className="wb-capture-mode-step__title">
+                          {index + 1 + ". " + moduleLabel(moduleId)}
+                          {meta?.manual === true ? t("capture.modeDialog.manualNode") : ""}
+                        </span>
+                        {hintKey ? (
+                          <span className="wb-capture-mode-step__hint">{t(hintKey)}</span>
+                        ) : null}
+                      </div>
+                      <div className="wb-capture-mode-step__control">
+                        {primary.map(([key, spec]) => {
+                          if (spec.kind === "bool") {
+                            const checked = stepParamValue(step, key, spec) === "true";
+                            return (
+                              <label key={key} className="wb-check wb-capture-mode-step__check">
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  data-testid={"capture-step-param-" + moduleId + "-" + key}
+                                  onChange={(event) => setParam(index, key, event.target.checked)}
+                                />
+                                <span>{spec.label || key}</span>
+                              </label>
+                            );
+                          }
+                          const options = resolveParamOptions(moduleId, key, spec, roles, paramCatalog);
+                          // 认不出的参数不渲染下拉：画一个空下拉等于骗用户说「有得选」。
+                          if (!options.length) return null;
+                          return (
+                            <Select
+                              key={key}
+                              value={toSelectValue(stepParamValue(step, key, spec))}
+                              onValueChange={(value) => setParam(index, key, fromSelectValue(value))}
+                              options={options.map((option) => ({
+                                value: toSelectValue(option.value),
+                                label: optionLabel(option),
+                              }))}
+                              ariaLabel={spec?.label || key}
+                              triggerTestId={"capture-step-param-" + moduleId + "-" + key}
+                            />
+                          );
+                        })}
+                        {advanced.length > 0 ? (
+                          <button
+                            type="button"
+                            className="wb-button wb-button--ghost"
+                            data-testid={"capture-step-advanced-toggle-" + moduleId}
+                            aria-expanded={advOpen}
+                            onClick={() =>
+                              setExpandedAdvanced((prev) => ({ ...prev, [moduleId]: !prev[moduleId] }))
+                            }
+                          >
+                            <Icon icon={SlidersHorizontal} size={13} />
+                            <span>
+                              {overriddenCount > 0
+                                ? t("capture.modeDialog.advancedCount", { count: overriddenCount })
+                                : t("capture.modeDialog.advanced")}
+                            </span>
+                          </button>
+                        ) : null}
+                        <button
+                          type="button"
+                          className="wb-button wb-button--ghost"
+                          data-testid={"capture-step-up-" + moduleId}
+                          disabled={!canMoveStep(steps, index, -1, modules)}
+                          onClick={() => handleMove(index, -1)}
+                        >
+                          <Icon icon={ArrowUp} size={14} />
+                          <span>{t("capture.modeDialog.up")}</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="wb-button wb-button--ghost"
+                          data-testid={"capture-step-down-" + moduleId}
+                          disabled={!canMoveStep(steps, index, 1, modules)}
+                          onClick={() => handleMove(index, 1)}
+                        >
+                          <Icon icon={ArrowDown} size={14} />
+                          <span>{t("capture.modeDialog.down")}</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="wb-button wb-button--ghost"
+                          data-testid={"capture-step-remove-" + moduleId}
+                          onClick={() => handleRemove(index)}
+                        >
+                          <Icon icon={Trash2} size={14} />
+                          <span>{t("capture.modeDialog.remove")}</span>
+                        </button>
+                      </div>
                     </div>
-                    <div className="wb-capture-mode-step__control">
-                      {Object.keys(params).map((key) => {
-                        const spec = params[key];
-                        const options = resolveParamOptions(moduleId, key, spec, roles);
-                        // 认不出的参数不渲染下拉：画一个空下拉等于骗用户说「有得选」。
-                        if (!options.length) return null;
-                        return (
-                          <Select
-                            key={key}
-                            value={toSelectValue(stepParamValue(step, key, spec))}
-                            onValueChange={(value) => setParam(index, key, fromSelectValue(value))}
-                            options={options.map((option) => ({
-                              value: toSelectValue(option.value),
-                              label: optionLabel(option),
-                            }))}
-                            ariaLabel={spec?.label || key}
-                            triggerTestId={"capture-step-param-" + moduleId + "-" + key}
-                          />
-                        );
-                      })}
-                      <button
-                        type="button"
-                        className="wb-button wb-button--ghost"
-                        data-testid={"capture-step-up-" + moduleId}
-                        disabled={!canMoveStep(steps, index, -1, modules)}
-                        onClick={() => handleMove(index, -1)}
+
+                    {advanced.length > 0 && advOpen ? (
+                      <div
+                        className="wb-capture-mode-step__advanced"
+                        data-testid={"capture-step-advanced-" + moduleId}
                       >
-                        <Icon icon={ArrowUp} size={14} />
-                        <span>{t("capture.modeDialog.up")}</span>
-                      </button>
-                      <button
-                        type="button"
-                        className="wb-button wb-button--ghost"
-                        data-testid={"capture-step-down-" + moduleId}
-                        disabled={!canMoveStep(steps, index, 1, modules)}
-                        onClick={() => handleMove(index, 1)}
-                      >
-                        <Icon icon={ArrowDown} size={14} />
-                        <span>{t("capture.modeDialog.down")}</span>
-                      </button>
-                      <button
-                        type="button"
-                        className="wb-button wb-button--ghost"
-                        data-testid={"capture-step-remove-" + moduleId}
-                        onClick={() => handleRemove(index)}
-                      >
-                        <Icon icon={Trash2} size={14} />
-                        <span>{t("capture.modeDialog.remove")}</span>
-                      </button>
-                    </div>
+                        {advanced.map(([key, spec]) => {
+                          if (spec.kind === "bool") {
+                            const checked = stepParamValue(step, key, spec) === "true";
+                            return (
+                              <div key={key} className="wb-capture-mode-step__adv-field wb-capture-mode-step__adv-field--check">
+                                <label className="wb-check">
+                                  <input
+                                    type="checkbox"
+                                    checked={checked}
+                                    data-testid={"capture-step-param-" + moduleId + "-" + key}
+                                    onChange={(event) => setParam(index, key, event.target.checked)}
+                                  />
+                                  <span>{spec.label || key}</span>
+                                </label>
+                              </div>
+                            );
+                          }
+                          const options = resolveParamOptions(moduleId, key, spec, roles, paramCatalog);
+                          if (!options.length) return null;
+                          return (
+                            <div key={key} className="wb-capture-mode-step__adv-field">
+                              <span className="wb-capture-mode-step__adv-label">{spec.label || key}</span>
+                              <Select
+                                value={toSelectValue(stepParamValue(step, key, spec))}
+                                onValueChange={(value) => setParam(index, key, fromSelectValue(value))}
+                                options={options.map((option) => ({
+                                  value: toSelectValue(option.value),
+                                  label: optionLabel(option),
+                                }))}
+                                ariaLabel={spec?.label || key}
+                                triggerTestId={"capture-step-param-" + moduleId + "-" + key}
+                              />
+                            </div>
+                          );
+                        })}
+                      </div>
+                    ) : null}
+
+                    {moduleId === "clip.export" && showFocusHint ? (
+                      <div className="wb-capture-mode-step__guard" data-testid="capture-focus-hint">
+                        <span className="wb-capture-mode-step__guard-text">
+                          {t("capture.modeDialog.focusHint")}
+                        </span>
+                        <button
+                          type="button"
+                          className="wb-button wb-button--ghost"
+                          data-testid="capture-focus-hint-add"
+                          onClick={handleEnsureFocus}
+                        >
+                          <Icon icon={Plus} size={13} />
+                          <span>{t("capture.modeDialog.focusHintAdd")}</span>
+                        </button>
+                      </div>
+                    ) : null}
                   </div>
                 );
               })}
@@ -268,23 +410,28 @@ export function ModeConfigDialog({
 
             <div className="wb-capture-mode-editor__pool" data-testid="capture-mode-pool">
               <strong>{t("capture.modeDialog.poolTitle")}</strong>
-              <div className="wb-capture-mode-editor__pool-items">
-                {(modules ?? [])
-                  .filter((item) => !steps.some((step) => String(step.module ?? "") === item.module))
-                  .map((item) => (
-                    <button
-                      key={item.module}
-                      type="button"
-                      className="wb-button wb-button--ghost"
-                      data-add-module={item.module}
-                      data-testid={"capture-mode-add-" + item.module}
-                      onClick={() => handleAdd(item.module)}
-                    >
-                      <Icon icon={Plus} size={14} />
-                      <span>{t("capture.modeDialog.add", { label: moduleLabel(item.module) })}</span>
-                    </button>
-                  ))}
-              </div>
+              {groupedPool.map((group) => (
+                <div key={group.key} className="wb-capture-mode-pool-group" data-group={group.key}>
+                  <span className="wb-capture-mode-pool-group__title">
+                    {groupLabel(group.key, group.label)}
+                  </span>
+                  <div className="wb-capture-mode-editor__pool-items">
+                    {group.modules.map((item) => (
+                      <button
+                        key={item.module}
+                        type="button"
+                        className="wb-button wb-button--ghost"
+                        data-add-module={item.module}
+                        data-testid={"capture-mode-add-" + item.module}
+                        onClick={() => handleAdd(item.module)}
+                      >
+                        <Icon icon={Plus} size={13} />
+                        <span>{t("capture.modeDialog.add", { label: moduleLabel(item.module) })}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              ))}
             </div>
 
             <label className="wb-field">

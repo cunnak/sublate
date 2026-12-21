@@ -421,7 +421,39 @@ function runAddStep(capture) {
   for (const produced of structural) {
     mirrorValidateSteps(produced.steps, MODULES);
   }
-  return { detail: { cases: 12, structural: structural.length } };
+
+  // v2: clip.review 不置顶、不作锚点，自动补齐 transcribe + clip.analyze
+  const v2Modules = [
+    ...MODULES.filter((m) => m.module !== "clip.analyze"),
+    {
+      module: "clip.analyze",
+      label: "切片候选生成",
+      desc: "",
+      group: "clip",
+      requires: ["transcribe"],
+      manual: false,
+      params: {},
+      default_params: {},
+    },
+    {
+      module: "clip.review",
+      label: "人工挑片确认",
+      desc: "",
+      group: "clip",
+      requires: ["transcribe", "clip.analyze"],
+      manual: true,
+      params: {},
+      default_params: {},
+    },
+  ];
+  const addedReview = add([], "clip.review", v2Modules);
+  eq(addedReview.steps.map((s) => s.module), ["transcribe", "clip.analyze", "clip.review"], "clip.review auto-adds transcribe + clip.analyze and does not unshift");
+  eq(addedReview.auto_added, ["transcribe", "clip.analyze"], "clip.review auto_added order");
+  const afterReview = add(addedReview.steps, "summary.run", v2Modules);
+  eq(afterReview.steps.map((s) => s.module), ["transcribe", "clip.analyze", "clip.review", "summary.run"], "summary.run after clip.review reuses transcribe (clip.review is not an anchor)");
+  eq(afterReview.auto_added, [], "clip.review does not reset prerequisites");
+
+  return { detail: { cases: 14, structural: structural.length } };
 }
 
 function runRemoveStep(capture) {
@@ -504,8 +536,176 @@ function runResolveParamOptions(capture) {
   eq(resolve("summary.run", "nope", undefined, ROLES), [], "unknown spec -> empty");
   eq(resolve("transcribe", "x", index["transcribe"].params.x, ROLES), [], "module without params -> empty");
 
+  // v2: kind=style / model / bool
+  const catalog = {
+    styles: [{ id: "st_1", name: "字幕样式 A" }, { id: "st_2", name: "" }],
+    models: [{ id: "m_1", label: "DeepSeek V3" }, { id: "m_2", label: "" }],
+  };
+  const styleOptions = resolve("clip.export", "subtitle_style", { kind: "style", default: "", label: "样式" }, ROLES, catalog);
+  eq(styleOptions.map((o) => o.value), ["", "st_1", "st_2"], "style options = follow + catalog.styles");
+  eq(styleOptions[0].labelKey, "capture.style.follow", "style follow uses i18n key");
+  eq(styleOptions[1].label, "字幕样式 A", "style label from catalog");
+  eq(styleOptions[2].label, "st_2", "empty style name falls back to id");
+
+  const modelOptions = resolve("summary.run", "model", { kind: "model", default: "", label: "模型" }, ROLES, catalog);
+  eq(modelOptions.map((o) => o.value), ["", "m_1", "m_2"], "model options = follow + catalog.models");
+  eq(modelOptions[0].labelKey, "capture.model.follow", "model follow uses i18n key");
+  eq(modelOptions[1].label, "DeepSeek V3", "model label from catalog");
+  eq(modelOptions[2].label, "m_2", "empty model label falls back to id");
+
+  const boolOptions = resolve("clip.export", "burn_sub", { kind: "bool", default: false, label: "烧录" }, ROLES);
+  eq(boolOptions.map((o) => o.value), ["false", "true"], "bool options values");
+  eq(boolOptions.map((o) => o.labelKey), ["capture.bool.off", "capture.bool.on"], "bool options i18n keys");
+
   // 导出常量覆盖全部兜底 key
-  eq([...capture.CAPTURE_LOGIC_I18N_KEYS], ["capture.role.follow", "capture.allowNoWords.follow", "capture.allowNoWords.skip", "capture.allowNoWords.estimate"], "i18n key contract");
+  eq(
+    [...capture.CAPTURE_LOGIC_I18N_KEYS],
+    [
+      "capture.role.follow",
+      "capture.style.follow",
+      "capture.model.follow",
+      "capture.bool.off",
+      "capture.bool.on",
+      "capture.allowNoWords.follow",
+      "capture.allowNoWords.skip",
+      "capture.allowNoWords.estimate",
+    ],
+    "i18n key contract",
+  );
+
+  // partitionModuleParams + countOverriddenAdvancedParams
+  const tieredModule = {
+    module: "clip.export",
+    label: "导出切片",
+    desc: "",
+    group: "clip",
+    requires: [],
+    manual: false,
+    params: {
+      aspect: { kind: "select", default: "16x9", label: "画幅", tier: "primary" },
+      legacy: { kind: "select", default: "a", label: "旧参数" },
+      vertical_mode: { kind: "select", default: "center", label: "构图", tier: "advanced" },
+      burn_sub: { kind: "bool", default: false, label: "烧录", tier: "advanced" },
+    },
+    default_params: { aspect: "16x9", vertical_mode: "center", burn_sub: false },
+  };
+  const part = capture.partitionModuleParams(tieredModule.params);
+  eq(part.primary.map(([k]) => k), ["aspect", "legacy"], "primary + untiered params");
+  eq(part.advanced.map(([k]) => k), ["vertical_mode", "burn_sub"], "advanced params");
+  eq(capture.countOverriddenAdvancedParams(step("clip.export", { aspect: "9x16" }), tieredModule), 0, "primary override does not count as advanced");
+  eq(capture.countOverriddenAdvancedParams(step("clip.export", { vertical_mode: "follow", burn_sub: true }), tieredModule), 2, "two advanced overrides counted");
+
+  // groupModules
+  const grouped = capture.groupModules(
+    [
+      { module: "transcribe", label: "转录", desc: "", group: "intake", requires: [], manual: false, params: {}, default_params: {} },
+      { module: "clip.export", label: "导出", desc: "", group: "clip", requires: [], manual: false, params: {}, default_params: {} },
+      { module: "custom.x", label: "未知", desc: "", requires: [], manual: false, params: {}, default_params: {} },
+    ],
+    [
+      { key: "intake", label: "采集" },
+      { key: "subtitle", label: "字幕" },
+      { key: "summary", label: "总结" },
+      { key: "clip", label: "切片" },
+    ],
+  );
+  eq(grouped.map((g) => g.key), ["intake", "clip"], "empty groups filtered and order preserved");
+  eq(grouped[1].modules.map((m) => m.module), ["clip.export", "custom.x"], "unknown group falls back to last group");
+
+  // needsFocusHint + ensureFocusBeforeExport
+  eq(capture.needsFocusHint([step("clip.export", { aspect: "9x16", vertical_mode: "follow" })]), true, "9x16 + follow without clip.focus triggers hint");
+  eq(capture.needsFocusHint([step("clip.focus", {}), step("clip.export", { aspect: "9x16", vertical_mode: "follow" })]), false, "with clip.focus suppresses hint");
+  eq(capture.needsFocusHint([step("clip.export", { aspect: "16x9", vertical_mode: "follow" })]), false, "16x9 does not trigger hint");
+  eq(capture.needsFocusHint([step("clip.export", { aspect: "9x16", vertical_mode: "center" })]), false, "center mode does not trigger hint");
+  eq(
+    capture.needsFocusHint([
+      step("transcribe"),
+      step("clip.analyze"),
+      step("clip.export", { aspect: "9x16", vertical_mode: "follow" }),
+      step("clip.focus"),
+    ]),
+    true,
+    "clip.focus after clip.export still triggers hint",
+  );
+  eq(
+    capture.needsFocusHint([
+      step("transcribe"),
+      step("clip.analyze"),
+      step("clip.focus"),
+      step("clip.export", { aspect: "9x16", vertical_mode: "follow" }),
+    ]),
+    false,
+    "clip.focus before clip.export suppresses hint",
+  );
+
+  const v2Modules = [
+    ...MODULES.filter((m) => m.module !== "clip.analyze" && m.module !== "clip.focus"),
+    {
+      module: "clip.analyze",
+      label: "切片候选生成",
+      desc: "",
+      group: "clip",
+      requires: ["transcribe"],
+      manual: false,
+      params: {},
+      default_params: {},
+    },
+    {
+      module: "clip.focus",
+      label: "主体检测",
+      desc: "",
+      group: "clip",
+      requires: ["transcribe"],
+      manual: false,
+      params: {},
+      default_params: {},
+    },
+    {
+      module: "clip.export",
+      label: "导出切片",
+      desc: "",
+      group: "clip",
+      requires: ["transcribe", "clip.analyze"],
+      manual: false,
+      params: {},
+      default_params: {},
+    },
+  ];
+  const ensuredMissing = capture.ensureFocusBeforeExport(
+    [
+      step("transcribe"),
+      step("clip.analyze"),
+      step("clip.export", { aspect: "9x16", vertical_mode: "follow" }),
+    ],
+    v2Modules,
+  );
+  const ensuredMissingIds = ensuredMissing.steps.map((s) => s.module);
+  eq(
+    ensuredMissingIds.indexOf("clip.focus") >= 0 &&
+      ensuredMissingIds.indexOf("clip.focus") < ensuredMissingIds.indexOf("clip.export"),
+    true,
+    "ensureFocusBeforeExport places clip.focus strictly before clip.export",
+  );
+  eq(capture.needsFocusHint(ensuredMissing.steps), false, "ensureFocusBeforeExport clears needsFocusHint");
+  mirrorValidateSteps(ensuredMissing.steps, v2Modules);
+
+  const ensuredReordered = capture.ensureFocusBeforeExport(
+    [
+      step("transcribe"),
+      step("clip.analyze"),
+      step("clip.export", { aspect: "9x16", vertical_mode: "follow" }),
+      step("clip.focus"),
+    ],
+    v2Modules,
+  );
+  eq(
+    ensuredReordered.steps.map((s) => s.module),
+    ["transcribe", "clip.analyze", "clip.focus", "clip.export"],
+    "ensureFocusBeforeExport moves existing trailing clip.focus before clip.export",
+  );
+  eq(ensuredReordered.auto_added, [], "reordering existing clip.focus reports empty auto_added");
+  eq(capture.needsFocusHint(ensuredReordered.steps), false, "reordered steps clear needsFocusHint");
+  mirrorValidateSteps(ensuredReordered.steps, v2Modules);
 
   // stepParamValue 三档
   const stepValue = capture.stepParamValue;
@@ -889,6 +1089,18 @@ function runJobStatusBadge(jobs) {
   // result 是字符串也要认
   eq(badge({ id: "j", status: "running", result: JSON.stringify({ waiting_merge: true }) }).state, "waiting_merge", "string result parsed");
 
+  // waiting_review 优先级高于「进行中」，次于 waiting_merge
+  eq(
+    badge({ id: "h2", status: "running", result: { waiting_review: true } }),
+    { key: "jobs.status.waitingReview", tone: "warn", state: "waiting_review" },
+    "waiting_review wins over running",
+  );
+  eq(
+    badge({ id: "h3", status: "succeeded", result: { waiting_review: true } }).state,
+    "succeeded",
+    "waiting_review ignored when not running",
+  );
+
   // partial_ok 只在 failed 时生效
   eq(
     badge({ id: "k", status: "failed", result: { partial_ok: true } }),
@@ -909,6 +1121,7 @@ function runJobStatusBadge(jobs) {
   // 步骤 7 态
   const stepBadge = jobs.stepStatusBadge;
   eq(stepBadge("waiting_merge"), { key: "jobs.step.waitingMerge", tone: "warn", state: "waiting_merge" }, "step waiting_merge");
+  eq(stepBadge("waiting_review"), { key: "jobs.step.waitingReview", tone: "warn", state: "waiting_review" }, "step waiting_review");
   eq(stepBadge("succeeded"), { key: "jobs.step.succeeded", tone: "ok", state: "succeeded" }, "step succeeded");
   eq(stepBadge("running"), { key: "jobs.step.running", tone: "ok", state: "running" }, "step running");
   eq(stepBadge("failed"), { key: "jobs.step.failed", tone: "danger", state: "failed" }, "step failed");
@@ -920,8 +1133,8 @@ function runJobStatusBadge(jobs) {
   eq(stepBadge("").state, "pending", "empty step -> pending");
 
   // i18n key 合同
-  eq([...jobs.JOBS_LOGIC_I18N_KEYS].length, 10, "i18n key contract size");
-  return { detail: { cases: 23 } };
+  eq([...jobs.JOBS_LOGIC_I18N_KEYS].length, 12, "i18n key contract size");
+  return { detail: { cases: 26 } };
 }
 
 function runCollectPipelineGroups(jobs) {
@@ -988,6 +1201,7 @@ function runCollectPipelineGroups(jobs) {
   eq(jobs.stepActionOf({ status: "waiting_merge" }), "merge", "waiting_merge action");
   eq(jobs.stepActionOf({ status: "running", job_id: "j" }), "cancel", "running action");
   eq(jobs.stepActionOf({ status: "queued", job_id: "j" }), "cancel", "queued action");
+  eq(jobs.stepActionOf({ status: "waiting_review" }), "review", "waiting_review action");
   eq(jobs.stepActionOf({ status: "failed", job_id: "j" }), "retry-step", "failed action");
   eq(jobs.stepActionOf({ status: "canceled", job_id: "j" }), "retry-step", "canceled action");
   eq(jobs.stepActionOf({ status: "failed" }), null, "failed without job_id has no action");
@@ -1033,13 +1247,24 @@ function runContractSource() {
     "task_mode.pending_merges",
     "task_mode.confirm_merge",
     "task_mode.cancel_merge",
+    "task_mode.run_projects",
+    "task_mode.pending_reviews",
+    "task_mode.confirm_review",
+    "task_mode.cancel_review",
     "download.retry_failed",
   ];
   for (const key of RPC_KEYS) {
     ok(code.includes('"' + key + '":'), "WbRpcMethodMap has " + key);
   }
 
-  const EVENT_KEYS = ["job.finished", "task_mode.progress", "task_mode.waiting_merge", "task_mode.pending_merges"];
+  const EVENT_KEYS = [
+    "job.finished",
+    "task_mode.progress",
+    "task_mode.waiting_merge",
+    "task_mode.pending_merges",
+    "task_mode.waiting_review",
+    "task_mode.pending_reviews",
+  ];
   for (const key of EVENT_KEYS) {
     ok(code.includes('"' + key + '":'), "WbEventMap has " + key);
   }

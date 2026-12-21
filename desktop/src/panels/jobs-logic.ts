@@ -368,11 +368,13 @@ export interface JobStatusBadge {
  */
 export const JOBS_LOGIC_I18N_KEYS = [
   "jobs.status.waitingMerge",
+  "jobs.status.waitingReview",
   "jobs.status.partialOk",
   "jobs.step.pending",
   "jobs.step.queued",
   "jobs.step.skipped",
   "jobs.step.waitingMerge",
+  "jobs.step.waitingReview",
   "jobs.step.running",
   "jobs.step.succeeded",
   "jobs.step.failed",
@@ -399,6 +401,9 @@ export function jobStatusBadge(job: JobRow | null | undefined): JobStatusBadge {
   if (status === "running" && result.waiting_merge === true) {
     return { key: "jobs.status.waitingMerge", tone: "warn", state: "waiting_merge" };
   }
+  if (status === "running" && result.waiting_review === true) {
+    return { key: "jobs.status.waitingReview", tone: "warn", state: "waiting_review" };
+  }
   if (status === "failed" && result.partial_ok === true) {
     return { key: "jobs.status.partialOk", tone: "warn", state: "partial_ok" };
   }
@@ -422,6 +427,7 @@ export function jobStatusBadge(job: JobRow | null | undefined): JobStatusBadge {
 export function stepStatusBadge(status: string | null | undefined): JobStatusBadge {
   const value = String(status ?? "pending");
   if (value === "waiting_merge") return { key: "jobs.step.waitingMerge", tone: "warn", state: "waiting_merge" };
+  if (value === "waiting_review") return { key: "jobs.step.waitingReview", tone: "warn", state: "waiting_review" };
   if (value === "succeeded") return { key: "jobs.step.succeeded", tone: "ok", state: "succeeded" };
   if (value === "running") return { key: "jobs.step.running", tone: "ok", state: "running" };
   if (value === "failed") return { key: "jobs.step.failed", tone: "danger", state: "failed" };
@@ -546,10 +552,11 @@ export function pipelineStats(job: JobRow | null | undefined): PipelineStats {
  */
 export function stepActionOf(
   step: PipelineStepSlot | null | undefined,
-): "merge" | "cancel" | "retry-step" | null {
+): "merge" | "review" | "cancel" | "retry-step" | null {
   if (!step) return null;
   const status = String(step.status ?? "pending");
   if (status === "waiting_merge") return "merge";
+  if (status === "waiting_review") return "review";
   const hasJob = Boolean(step.job_id);
   if ((status === "running" || status === "queued") && hasJob) return "cancel";
   if ((status === "failed" || status === "canceled") && hasJob) return "retry-step";

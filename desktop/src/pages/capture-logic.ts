@@ -21,6 +21,7 @@ import type {
   PendingMergeItem,
   PendingMergeSegment,
   TaskModeModule,
+  TaskModeModuleGroup,
   TaskModeModuleParam,
   TaskModeRole,
   TaskModeStep,
@@ -311,6 +312,17 @@ export const ALLOW_NO_WORDS_VALUES = ["", "skip", "estimate"] as const;
 
 /** 角色下拉的「跟随设置默认」项：后端模块目录里没有它，前端也不该写死中文。 */
 const ROLE_FOLLOW_OPTION: ParamOption = { value: "", label: "", labelKey: "capture.role.follow" };
+const STYLE_FOLLOW_OPTION: ParamOption = { value: "", label: "", labelKey: "capture.style.follow" };
+const MODEL_FOLLOW_OPTION: ParamOption = { value: "", label: "", labelKey: "capture.model.follow" };
+const BOOL_OPTIONS: readonly ParamOption[] = [
+  { value: "false", label: "", labelKey: "capture.bool.off" },
+  { value: "true", label: "", labelKey: "capture.bool.on" },
+];
+
+export interface ParamCatalog {
+  styles?: ReadonlyArray<{ id: string; name: string }>;
+  models?: ReadonlyArray<{ id: string; label: string }>;
+}
 
 /** 三态兜底时每档对应的 i18n 词条 key（后端已给选项时不会用到）。 */
 const ALLOW_NO_WORDS_KEYS: Readonly<Record<string, string>> = {
@@ -322,13 +334,17 @@ const ALLOW_NO_WORDS_KEYS: Readonly<Record<string, string>> = {
 /**
  * 本模块要求 i18n 字典提供、但**后端载荷里没有**的词条 key。
  *
- * 为什么把它导出来：纯逻辑层不许写界面文案，可这四档标签确实没有后端来源
- * （后端 `MODULE_SPECS` 只给 `kind:"role"` 不给选项；三态兜底是给老后端的）。
+ * 为什么把它导出来：纯逻辑层不许写界面文案，可这几档标签确实没有后端来源
+ * （后端 `MODULE_SPECS` 只给 `kind:"role"/"style"/"model"/"bool"` 不给选项；三态兜底是给老后端的）。
  * 把它做成导出常量，界面侧 `import` 后照着补齐字典，就不会出现「谁记得住有
  * 哪几个 key」的漂移。缺词条时 `t()` 会返回 undefined，那是显式红，不是静默空串。
  */
 export const CAPTURE_LOGIC_I18N_KEYS = [
   "capture.role.follow",
+  "capture.style.follow",
+  "capture.model.follow",
+  "capture.bool.off",
+  "capture.bool.on",
   "capture.allowNoWords.follow",
   "capture.allowNoWords.skip",
   "capture.allowNoWords.estimate",
@@ -338,11 +354,11 @@ export const CAPTURE_LOGIC_I18N_KEYS = [
  * 某模块某参数的候选项。
  *
  * - `kind === "role"`：用 `task_mode.list` 的 `roles` 现填，**首项是「跟随设置」**（`""`）。
- *   后端模块目录只给 `kind:"role"` 不给 `options`，照 `options` 渲染会得到一个空下拉；
+ * - `kind === "style"`：首项是「跟随设置」，其余取 `catalog.styles`。
+ * - `kind === "model"`：首项是「跟随设置」，其余取 `catalog.models`。
+ * - `kind === "bool"`：返回 `false` / `true` 两档词条 key。
  * - 其余（`kind === "select"`）：原样用后端的 `options`，不重排、不改写；
- * - `subtitle.split` 的 `allow_no_words` 额外兜一层三态：后端已有选项时按后端走
- *   （旧版 `newtask.js` 还会把标签改写成更短的说法，新版直接吃后端的），
- *   没有时补 `'' / skip / estimate` 三档词条 key。
+ * - `subtitle.split` 的 `allow_no_words` 额外兜一层三态。
  *
  * 认不出的参数返回空数组（页面据此不渲染下拉，而不是渲染一个假的）。
  */
@@ -351,6 +367,7 @@ export function resolveParamOptions(
   paramKey: string,
   spec: TaskModeModuleParam | undefined,
   roles: readonly TaskModeRole[],
+  catalog?: ParamCatalog,
 ): ParamOption[] {
   if (!spec) return [];
   if (spec.kind === "role") {
@@ -361,6 +378,27 @@ export function resolveParamOptions(
       options.push({ value: key, label: String(role?.name ?? "") || key });
     }
     return options;
+  }
+  if (spec.kind === "style") {
+    const options: ParamOption[] = [{ ...STYLE_FOLLOW_OPTION }];
+    for (const style of catalog?.styles ?? []) {
+      const id = String(style?.id ?? "");
+      if (!id) continue;
+      options.push({ value: id, label: String(style?.name ?? "") || id });
+    }
+    return options;
+  }
+  if (spec.kind === "model") {
+    const options: ParamOption[] = [{ ...MODEL_FOLLOW_OPTION }];
+    for (const model of catalog?.models ?? []) {
+      const id = String(model?.id ?? "");
+      if (!id) continue;
+      options.push({ value: id, label: String(model?.label ?? "") || id });
+    }
+    return options;
+  }
+  if (spec.kind === "bool") {
+    return BOOL_OPTIONS.map((option) => ({ ...option }));
   }
   const fromSpec: ParamOption[] = (spec.options ?? []).map((option) => ({
     value: String(option?.value ?? ""),
@@ -375,6 +413,152 @@ export function resolveParamOptions(
     }));
   }
   return [];
+}
+
+/**
+ * 把模块参数分成主参数（行内常驻）与高级参数（折叠抽屉内展示）。
+ * `spec.tier === "advanced"` 归 `advanced`，其余（含未标 `tier` 的老后端参数）归 `primary`。
+ */
+export function partitionModuleParams(
+  params: Record<string, TaskModeModuleParam> | undefined,
+): {
+  primary: Array<[string, TaskModeModuleParam]>;
+  advanced: Array<[string, TaskModeModuleParam]>;
+} {
+  const primary: Array<[string, TaskModeModuleParam]> = [];
+  const advanced: Array<[string, TaskModeModuleParam]> = [];
+  if (!params || typeof params !== "object") return { primary, advanced };
+  for (const [key, spec] of Object.entries(params)) {
+    if (!spec) continue;
+    if (spec.tier === "advanced") advanced.push([key, spec]);
+    else primary.push([key, spec]);
+  }
+  return { primary, advanced };
+}
+
+/** 统计某步骤的高级参数中，与默认值不同的个数（供「高级 (N)」角标计数）。 */
+export function countOverriddenAdvancedParams(
+  step: TaskModeStep | undefined,
+  moduleMeta: TaskModeModule | undefined,
+): number {
+  const { advanced } = partitionModuleParams(moduleMeta?.params);
+  let count = 0;
+  for (const [key, spec] of advanced) {
+    const current = stepParamValue(step, key, spec);
+    const fallback = String(spec.default ?? "");
+    if (current !== fallback) count += 1;
+  }
+  return count;
+}
+
+const DEFAULT_MODULE_GROUP_ORDER = ["intake", "subtitle", "summary", "clip"] as const;
+
+export interface ModuleGroupBucket {
+  key: string;
+  label: string;
+  modules: TaskModeModule[];
+}
+
+/**
+ * 按给定分组顺序归类模块并过滤空分组；未传 `groups` 时按默认 4 分组顺序归类。
+ * 未知 `group` 归入最后一个分组（若不存在声明分组则归入 `"other"`）。
+ */
+export function groupModules(
+  modules: readonly TaskModeModule[],
+  groups?: readonly TaskModeModuleGroup[],
+): ModuleGroupBucket[] {
+  const list = Array.isArray(modules) ? modules : [];
+  if (!list.length) return [];
+  const declared: Array<{ key: string; label: string }> =
+    Array.isArray(groups) && groups.length
+      ? groups
+          .filter((g) => g && typeof g.key === "string" && g.key)
+          .map((g) => ({ key: g.key, label: String(g.label ?? "") || g.key }))
+      : DEFAULT_MODULE_GROUP_ORDER.map((key) => ({ key, label: key }));
+
+  const buckets = new Map<string, ModuleGroupBucket>();
+  for (const g of declared) {
+    if (!buckets.has(g.key)) {
+      buckets.set(g.key, { key: g.key, label: g.label, modules: [] });
+    }
+  }
+  const fallbackKey = declared.length ? declared[declared.length - 1].key : "other";
+  for (const mod of list) {
+    if (!mod || !mod.module) continue;
+    const key = typeof mod.group === "string" && buckets.has(mod.group) ? mod.group : fallbackKey;
+    let bucket = buckets.get(key);
+    if (!bucket) {
+      bucket = { key, label: key, modules: [] };
+      buckets.set(key, bucket);
+    }
+    bucket.modules.push(mod);
+  }
+  const out: ModuleGroupBucket[] = [];
+  for (const bucket of buckets.values()) {
+    if (bucket.modules.length > 0) out.push(bucket);
+  }
+  return out;
+}
+
+/**
+ * D7 联动护栏：取最后一个 `merge.run` 之后的有效区间（无 `merge.run` 则从下标 0 起），
+ * 若存在 `clip.export` 且 `aspect === "9x16"` 且 `vertical_mode === "follow"`，
+ * 仅当该区间内存在 `clip.focus` 且严格排在该 `clip.export` 之前时返回 `false`，否则返回 `true`。
+ */
+export function needsFocusHint(steps: readonly TaskModeStep[]): boolean {
+  if (!Array.isArray(steps) || !steps.length) return false;
+  let start = 0;
+  for (let i = steps.length - 1; i >= 0; i -= 1) {
+    if (String(steps[i]?.module ?? "") === MERGE_MODULE) {
+      start = i + 1;
+      break;
+    }
+  }
+  const active = steps.slice(start);
+  const exportIdx = active.findIndex((step) => {
+    if (String(step?.module ?? "") !== "clip.export") return false;
+    const aspect = String(step?.params?.aspect ?? "16x9");
+    const verticalMode = String(step?.params?.vertical_mode ?? "");
+    return aspect === "9x16" && verticalMode === "follow";
+  });
+  if (exportIdx < 0) return false;
+  const focusIdx = active.findIndex((step) => String(step?.module ?? "") === "clip.focus");
+  return !(focusIdx >= 0 && focusIdx < exportIdx);
+}
+
+/**
+ * D7 一键补齐主体检测：确保 `clip.focus` 存在且在有效区间内排在第一个 `clip.export` 之前。
+ * - 若 `clip.focus` 不存在，先调 `addStep(steps, "clip.focus", modules)` 补齐它及其前置；
+ * - 再检查有效区间内 `focusIdx` 与 `exportIdx`（第一个 `clip.export`），若 `focusIdx > exportIdx`
+ *   则把 `clip.focus` 节点原地挪到 `exportIdx` 之前。
+ */
+export function ensureFocusBeforeExport(
+  steps: readonly TaskModeStep[],
+  modules: readonly TaskModeModule[],
+): { steps: TaskModeStep[]; auto_added: string[] } {
+  const current = Array.isArray(steps) ? steps.slice() : [];
+  const hasFocus = current.some((step) => String(step?.module ?? "") === "clip.focus");
+  const base = hasFocus
+    ? { steps: current, auto_added: [] as string[] }
+    : addStep(current, "clip.focus", modules);
+  const next = base.steps.slice();
+  let start = 0;
+  for (let i = next.length - 1; i >= 0; i -= 1) {
+    if (String(next[i]?.module ?? "") === MERGE_MODULE) {
+      start = i + 1;
+      break;
+    }
+  }
+  const active = next.slice(start);
+  const focusRel = active.findIndex((step) => String(step?.module ?? "") === "clip.focus");
+  const exportRel = active.findIndex((step) => String(step?.module ?? "") === "clip.export");
+  if (focusRel >= 0 && exportRel >= 0 && focusRel > exportRel) {
+    const focusIdx = start + focusRel;
+    const exportIdx = start + exportRel;
+    const [focusStep] = next.splice(focusIdx, 1);
+    next.splice(exportIdx, 0, focusStep);
+  }
+  return { steps: next, auto_added: base.auto_added };
 }
 
 /**

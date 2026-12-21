@@ -12,6 +12,7 @@ import type {
   TaskModeListResult,
   TaskModeMode,
   TaskModeModule,
+  TaskModeModuleGroup,
   TaskModeRole,
   TaskModeStep,
   WbJobSnapshot,
@@ -150,6 +151,10 @@ export function CapturePage(): ReactNode {
   const [modes, setModes] = useState<TaskModeMode[]>([]);
   const [modules, setModules] = useState<TaskModeModule[]>([]);
   const [roles, setRoles] = useState<TaskModeRole[]>([]);
+  const [groups, setGroups] = useState<TaskModeModuleGroup[]>([]);
+  const [styles, setStyles] = useState<Array<{ id: string; name: string }>>([]);
+  const [models, setModels] = useState<Array<{ id: string; label: string }>>([]);
+  const [engines, setEngines] = useState<Array<{ id: string; label: string }>>([]);
   const [modeId, setModeId] = useState<string>("");
   const [steps, setSteps] = useState<TaskModeStep[]>([]);
   const [modeDirty, setModeDirty] = useState<boolean>(false);
@@ -344,11 +349,19 @@ export function CapturePage(): ReactNode {
     const nextModes = Array.isArray(data?.modes) ? data.modes : [];
     const nextModules = Array.isArray(data?.modules) ? data.modules : [];
     const nextRoles = Array.isArray(data?.roles) ? data.roles : [];
+    const nextGroups = Array.isArray(data?.groups) ? data.groups : [];
+    const nextStyles = Array.isArray(data?.styles) ? data.styles : [];
+    const nextModels = Array.isArray(data?.models) ? data.models : [];
+    const nextEngines = Array.isArray(data?.engines) ? data.engines : [];
     const wanted = String(data?.active_id || fallbackId || "");
     const mode = nextModes.find((item) => String(item?.id ?? "") === wanted) ?? nextModes[0] ?? null;
     setModes(nextModes);
     setModules(nextModules);
     setRoles(nextRoles);
+    setGroups(nextGroups);
+    setStyles(nextStyles);
+    setModels(nextModels);
+    setEngines(nextEngines);
     setModeId(mode ? String(mode.id ?? "") : "");
     handleStepsChange(cloneSteps(mode?.steps ?? []), false);
     setModeError("");
@@ -458,6 +471,10 @@ export function CapturePage(): ReactNode {
       setModes([]);
       setModules([]);
       setRoles([]);
+      setGroups([]);
+      setStyles([]);
+      setModels([]);
+      setEngines([]);
       handleStepsChange([], false);
       setModeError(t("capture.mode.loadFailed"));
       setModesLoading(false);
@@ -1043,6 +1060,10 @@ export function CapturePage(): ReactNode {
           steps={steps}
           modules={modules}
           roles={roles}
+          groups={groups}
+          styles={styles}
+          models={models}
+          engines={engines}
           currentMode={currentMode}
           dirty={modeDirty}
           busy={busy}

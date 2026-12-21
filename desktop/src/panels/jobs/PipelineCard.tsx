@@ -10,7 +10,7 @@
  * 这里只负责把语义键渲染成界面。
  */
 import { type ReactNode } from "react";
-import { Ban, ChevronDown, ChevronRight, GitMerge, RotateCcw, Workflow } from "lucide-react";
+import { Ban, ChevronDown, ChevronRight, GitMerge, RotateCcw, Scissors, Workflow } from "lucide-react";
 
 import { ContextMenu, type ContextMenuEntry } from "../../components/ui/ContextMenu";
 import { Icon } from "../../components/ui/Icon";
@@ -81,6 +81,7 @@ function pipelineSummary(job: JobRow, stats: PipelineStats): string {
   const total = stats.total || Number(asRecord(result.summary).total ?? 0) || 0;
   const status = String(job.status ?? "");
   if (result.waiting_merge === true) return t("job.stage.waiting_merge");
+  if (result.waiting_review === true) return t("job.stage.waiting_review");
   if (stats.running) {
     const percent = Math.round((Number(stats.running.progress) || 0) * 100);
     if (isMultiVideo(job)) return t("jobs.pipeline.runningMulti", { done: stats.done, total });
@@ -123,9 +124,18 @@ interface StepRowProps {
   onCancel: (jobId: string) => void;
   onRetry: (jobId: string) => void;
   onFocusPending: (pendingId: string) => void;
+  onFocusReview: (projectId: string) => void;
 }
 
-function PipelineStepRow({ step, stepKey, pendingId, onCancel, onRetry, onFocusPending }: StepRowProps): ReactNode {
+function PipelineStepRow({
+  step,
+  stepKey,
+  pendingId,
+  onCancel,
+  onRetry,
+  onFocusPending,
+  onFocusReview,
+}: StepRowProps): ReactNode {
   const badge = stepStatusBadge(step.status);
   const action = stepActionOf(step);
   const percent = Math.round((Number(step.progress) || 0) * 100);
@@ -157,6 +167,18 @@ function PipelineStepRow({ step, stepKey, pendingId, onCancel, onRetry, onFocusP
           >
             <Icon icon={GitMerge} size={13} />
             <span>{t("jobs.action.merge")}</span>
+          </button>
+        ) : null}
+        {action === "review" ? (
+          <button
+            type="button"
+            className="wb-button wb-button--ghost"
+            data-testid={"jobs-pipe-step-review-" + stepKey}
+            title={t("jobs.action.reviewHint")}
+            onClick={() => onFocusReview(String(step.project_id ?? ""))}
+          >
+            <Icon icon={Scissors} size={13} />
+            <span>{t("jobs.action.review")}</span>
           </button>
         ) : null}
         {action === "cancel" ? (
@@ -206,6 +228,7 @@ export interface PipelineCardProps {
   onStepCancel: (jobId: string) => void;
   onStepRetry: (jobId: string) => void;
   onFocusPending: (pendingId: string) => void;
+  onFocusReview: (projectId: string) => void;
   menu: ContextMenuEntry[];
 }
 
@@ -218,6 +241,7 @@ export function PipelineCard({
   onStepCancel,
   onStepRetry,
   onFocusPending,
+  onFocusReview,
   menu,
 }: PipelineCardProps): ReactNode {
   const kind = jobKind(job);
@@ -334,6 +358,7 @@ export function PipelineCard({
                       onCancel={onStepCancel}
                       onRetry={onStepRetry}
                       onFocusPending={onFocusPending}
+                      onFocusReview={onFocusReview}
                     />
                   );
                 })}
