@@ -4,6 +4,22 @@ All notable changes to **Sublate** *(formerly VideoWorkbench)* are documented in
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.4.4] - 2026-12-21
+
+聚焦日常桌面体验与 B 站章节规范对齐，完成 6 项修复与体验改进。
+
+### Fixed
+
+- **任务/导出队列「打开输出目录」误调播放器问题（`desktop/electron/platform/fs-actions.ts`, `desktop/src/panels/JobsPanel.tsx`, `desktop/src/panels/queue-menu.ts`）**：修复点击「打开输出目录」时误用系统播放器直接打开视频的问题，现改为文件在资源管理器中定位高亮、目录直接进入。
+- **全站文字框选（`::selection`）对比度（`desktop/src/styles/base.css`, `desktop/src/styles/tokens.css`）**：提升全站文字选中高亮对比度，确保全皮肤与自定义强调色均满足 WCAG AA/AAA。
+- **B 站章节文本 16 字上限严格对齐（`video_workbench/core/chapters_export.py`, `video_workbench/app/service.py`, `video_workbench/resources/prompts/clip_candidates.md`, `video_workbench/resources/prompts/clip_chapters.md`, `desktop/src/pages/clip/ClipChapterTextCard.tsx`, `desktop/src/pages/clip/clip-logic.ts`）**：收紧 AI 章节生成提示词，导出自动裁剪并默认不拼接副标题，剪辑标题新增实时字数计数与 `< 5s` 章节间隔提醒。
+
+### Changed
+
+- **切片台「候选切片」一键折叠/展开（`desktop/src/pages/clip/ChapterTreeList.tsx`, `desktop/src/pages/ClipPage.tsx`）**：标题栏新增「全部折叠 / 全部展开」按钮。
+- **总结台「继续打磨」输入栏布局优化（`desktop/src/pages/SummaryPage.tsx`）**：将「继续打磨」输入栏上移至草稿/发布切换栏下方、总结正文正上方。
+- **设置页「通知」与提示音风格重构（`desktop/src/pages/settings/SettingsPage.tsx`, `desktop/src/system/desktop-prefs.ts`, `desktop/src/system/sound.ts`）**：拆分通知触发时机与「提示音风格」（清脆双音 / 柔和木琴 / 极简轻响），接入真实成功/失败合成音且静音时严格禁播。
+
 ## [1.4.3] - 2026-12-21
 
 Fixes Windows `WinError 206` failures on long-form exports with dozens of chapter HUD cards, normalizes clip export filenames with a 240-character Windows path budget, and adds optional custom filename and output folder selection to the Clip workbench.
