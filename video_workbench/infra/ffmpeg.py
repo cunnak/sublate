@@ -15,6 +15,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from dataclasses import dataclass
@@ -380,6 +381,130 @@ def detect_encoder(ffmpeg_bin: str | Path) -> str:
     return picked
 
 
+#: `-filter_complex` 超过此字符数（或整条命令行超过 `CMDLINE_SCRIPT_THRESHOLD`）时，
+#: 自动落成临时 UTF-8 文件并改用 FFmpeg 的脚本载入参数（`-/filter_complex` 或
+#: `-filter_complex_script`），绕开 Windows `CreateProcessW` 的 32,767 字符上限。
+FILTER_COMPLEX_FILE_THRESHOLD = 2048
+CMDLINE_SCRIPT_THRESHOLD = 8192
+#: Windows `CreateProcessW` 上限为 32,767 字符；留足余量作为硬熔断阈值。
+WIN_CMDLINE_SAFE_LIMIT = 30_000
+#: FFmpeg 7.0+ 通用语法 `-/filter_complex`（8/9 已移除 `-filter_complex_script`），
+#: FFmpeg 4–6 使用旧参数 `-filter_complex_script`；按真机探测结果缓存，不猜版本号。
+_FILTER_SCRIPT_FLAGS: tuple[str, ...] = ("-/filter_complex", "-filter_complex_script")
+
+
+def detect_filter_complex_file_flag(ffmpeg_bin: str | Path) -> str | None:
+    """探测该 FFmpeg 支持从文件读 filter_complex 的哪个参数，均不支持返回 None。"""
+    key = (str(ffmpeg_bin), "filter_complex_file_flag")
+    with _ENCODER_LOCK:
+        if key in _ENCODER_CACHE:
+            cached = _ENCODER_CACHE[key]
+            return str(cached) if cached else None
+    picked: str | None = None
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            prefix="wb-fc-probe-",
+            suffix=".txt",
+            delete=False,
+        ) as fh:
+            fh.write("[0:v]null[vout]")
+            tmp_path = Path(fh.name)
+        for flag in _FILTER_SCRIPT_FLAGS:
+            try:
+                done = subprocess.run(  # noqa: S603 —— 参数为列表，不经 shell
+                    [
+                        str(ffmpeg_bin),
+                        "-hide_banner",
+                        "-loglevel",
+                        "error",
+                        "-nostdin",
+                        "-f",
+                        "lavfi",
+                        "-i",
+                        "color=c=black:s=64x64:r=1:d=0.1",
+                        flag,
+                        str(tmp_path),
+                        "-map",
+                        "[vout]",
+                        "-f",
+                        "null",
+                        "-",
+                    ],
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=10,
+                    creationflags=_LOW_PRIORITY_FLAGS,
+                    check=False,
+                )
+            except Exception:  # noqa: BLE001
+                continue
+            if done.returncode == 0:
+                picked = flag
+                break
+    finally:
+        if tmp_path is not None:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+    with _ENCODER_LOCK:
+        _ENCODER_CACHE[key] = picked or ""
+    return picked
+
+
+def estimate_cmdline_length(args: Sequence[str], *, externalize_filter_complex: bool = True) -> int:
+    """估算命令行传给 Windows CreateProcess 的字符长度。
+
+    ``externalize_filter_complex=True`` 时模拟执行层把长 ``-filter_complex``
+    置换成临时脚本路径后的真实长度，供 Step A 开跑前做 0 秒前置熔断。
+    """
+    items = [str(item) for item in args]
+    if externalize_filter_complex and "-filter_complex" in items:
+        idx = items.index("-filter_complex")
+        if idx + 1 < len(items):
+            graph = items[idx + 1]
+            raw_len = len(subprocess.list2cmdline(items))
+            if len(graph) >= FILTER_COMPLEX_FILE_THRESHOLD or raw_len >= CMDLINE_SCRIPT_THRESHOLD:
+                placeholder = str(Path(tempfile.gettempdir()) / "wb-fc-placeholder-00000000.txt")
+                items = [*items[:idx], "-/filter_complex", placeholder, *items[idx + 2 :]]
+    return len(subprocess.list2cmdline(items))
+
+
+def _prepare_filter_complex_script(
+    args: Sequence[str],
+) -> tuple[list[str], Path | None]:
+    """长 ``-filter_complex`` 自动外置到临时 UTF-8 文件，返回 ``(新参数, 临时文件路径)``。"""
+    run_args = [str(item) for item in args]
+    if not run_args or "-filter_complex" not in run_args:
+        return run_args, None
+    idx = run_args.index("-filter_complex")
+    if idx + 1 >= len(run_args):
+        return run_args, None
+    graph = run_args[idx + 1]
+    raw_len = len(subprocess.list2cmdline(run_args))
+    if len(graph) < FILTER_COMPLEX_FILE_THRESHOLD and raw_len < CMDLINE_SCRIPT_THRESHOLD:
+        return run_args, None
+    flag = detect_filter_complex_file_flag(run_args[0])
+    if not flag:
+        return run_args, None
+    with tempfile.NamedTemporaryFile(
+        mode="w",
+        encoding="utf-8",
+        prefix="wb-fc-",
+        suffix=".txt",
+        delete=False,
+    ) as fh:
+        fh.write(graph)
+        script_path = Path(fh.name)
+    replaced = [*run_args[:idx], flag, str(script_path), *run_args[idx + 2 :]]
+    return replaced, script_path
+
+
 def clear_encoder_cache() -> None:
     """清空探测缓存（测试用，也给"换了显卡想重测"留一个入口）。"""
     with _ENCODER_LOCK:
@@ -530,73 +655,98 @@ class FFmpeg:
         from video_workbench.core.downloader import kill_tree
 
         limit = float(timeout if timeout is not None else self.timeout)
-        popen_kwargs: dict[str, Any] = {}
-        if _WIN:
-            popen_kwargs["creationflags"] = low_priority_flags()
-        if on_progress is not None:
-            popen_kwargs["bufsize"] = 1
-        proc = subprocess.Popen(  # noqa: S603 —— 参数为列表，不经 shell
-            list(args),
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            **popen_kwargs,
-        )
-        if on_proc is not None:
+        run_args, script_path = _prepare_filter_complex_script(args)
+        try:
+            if _WIN:
+                cmdline_len = len(subprocess.list2cmdline(run_args))
+                if cmdline_len > WIN_CMDLINE_SAFE_LIMIT:
+                    raise WBError(
+                        "VALIDATION",
+                        f"导出命令参数过长（{cmdline_len} 字符，超出 Windows 安全上限 {WIN_CMDLINE_SAFE_LIMIT}）",
+                        f"args={len(run_args)}",
+                    )
+            popen_kwargs: dict[str, Any] = {}
+            if _WIN:
+                popen_kwargs["creationflags"] = low_priority_flags()
+            if on_progress is not None:
+                popen_kwargs["bufsize"] = 1
             try:
-                on_proc(proc)
-            except Exception:  # noqa: BLE001 - 登记失败不该让命令跑不起来
-                pass
-        deadline = time.monotonic() + limit if limit > 0 else None
-
-        if on_progress is not None:
-            return self._run_streaming(
-                proc,
-                args,
-                limit=limit,
-                deadline=deadline,
-                should_cancel=should_cancel,
-                on_progress=on_progress,
-                kill_tree=kill_tree,
-            )
-
-        stdout = ""
-        stderr = ""
-        while True:
-            try:
-                stdout, stderr = proc.communicate(timeout=0.2)
-                break
-            except subprocess.TimeoutExpired:
-                canceled = False
-                if should_cancel is not None:
-                    try:
-                        canceled = bool(should_cancel())
-                    except Exception:  # noqa: BLE001 - 判取消出岔子就当没取消
-                        canceled = False
-                if canceled:
-                    kill_tree(proc.pid)
-                    self._reap(proc)
-                    raise WBError("CANCELED", "任务已取消")
-                if deadline is not None and time.monotonic() > deadline:
-                    kill_tree(proc.pid)
-                    self._reap(proc)
+                proc = subprocess.Popen(  # noqa: S603 —— 参数为列表，不经 shell
+                    run_args,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    **popen_kwargs,
+                )
+            except OSError as exc:
+                if getattr(exc, "winerror", None) == 206:
                     raise WBError(
                         "PROCESS_FAILED",
-                        f"{Path(args[0]).name} 超时（{int(limit)} 秒）",
-                        retryable=True,
-                        timed_out=True,
-                    )
-        if proc.returncode != 0:
-            tail = (stderr or stdout or "").strip().splitlines()[-15:]
-            raise WBError(
-                "PROCESS_FAILED",
-                f"{Path(args[0]).name} 执行失败（exit {proc.returncode}）",
-                "\n".join(tail),
-                retryable=True,
-            )
-        return stdout
+                        "路径或导出命令超出 Windows 长度限制（WinError 206）",
+                        str(exc),
+                    ) from exc
+                raise
+            if on_proc is not None:
+                try:
+                    on_proc(proc)
+                except Exception:  # noqa: BLE001 - 登记失败不该让命令跑不起来
+                    pass
+            deadline = time.monotonic() + limit if limit > 0 else None
+
+            if on_progress is not None:
+                return self._run_streaming(
+                    proc,
+                    run_args,
+                    limit=limit,
+                    deadline=deadline,
+                    should_cancel=should_cancel,
+                    on_progress=on_progress,
+                    kill_tree=kill_tree,
+                )
+
+            stdout = ""
+            stderr = ""
+            while True:
+                try:
+                    stdout, stderr = proc.communicate(timeout=0.2)
+                    break
+                except subprocess.TimeoutExpired:
+                    canceled = False
+                    if should_cancel is not None:
+                        try:
+                            canceled = bool(should_cancel())
+                        except Exception:  # noqa: BLE001 - 判取消出岔子就当没取消
+                            canceled = False
+                    if canceled:
+                        kill_tree(proc.pid)
+                        self._reap(proc)
+                        raise WBError("CANCELED", "任务已取消")
+                    if deadline is not None and time.monotonic() > deadline:
+                        kill_tree(proc.pid)
+                        self._reap(proc)
+                        raise WBError(
+                            "PROCESS_FAILED",
+                            f"{Path(run_args[0]).name} 超时（{int(limit)} 秒）",
+                            retryable=True,
+                            timed_out=True,
+                        )
+            if proc.returncode != 0:
+                tail = (stderr or stdout or "").strip().splitlines()[-15:]
+                raise WBError(
+                    "PROCESS_FAILED",
+                    f"{Path(run_args[0]).name} 执行失败（exit {proc.returncode}）",
+                    "\n".join(tail),
+                    retryable=True,
+                )
+            return stdout
+        finally:
+            if script_path is not None:
+                try:
+                    script_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
 
     def _run_streaming(
         self,

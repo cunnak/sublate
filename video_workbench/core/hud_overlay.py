@@ -940,19 +940,13 @@ def map_chapters_to_timeline(
     return slots
 
 
+#: 单个导出里 HUD 事件数超过此阈值时，改用 ``movie=`` 滤镜从 filter_complex 内部加载 PNG，
+#: 不再往命令行追加海量 ``-loop 1 -i`` 参数（彻底解除 Windows 32,767 字符命令行上限与并发句柄压力）。
+#: 小规模（≤16 张）维持 ``-loop 1 -i`` 以兼容既有命令形状。
+MOVIE_SOURCE_THRESHOLD = 16
+
+
 # ------------------------------------------------------------------ 事件生成
-
-
-def _slug(text: str, fallback: str) -> str:
-    """文件名安全化：中文保留（Windows/NTFS 没问题），只替换路径分隔与保留字符。"""
-    keep: list[str] = []
-    for char in str(text or ""):
-        if char in '\\/:*?"<>|' or char.isspace():
-            keep.append("_")
-        else:
-            keep.append(char)
-    out = "".join(keep).strip("._")
-    return (out or fallback)[:40]
 
 
 def remap_chapters_to_timeline(
@@ -1010,7 +1004,7 @@ def remap_chapters_to_timeline(
         card, card_x, card_y = render_chapter_card(
             entry, width=width, height=height, style=style, position=position
         )
-        card_path = directory / f"{order + 1:02d}_card_{_slug(slot.title, 'chapter')}.png"
+        card_path = directory / f"{order + 1:03d}_card.png"
         render_overlay_png(card_path, card)
 
         # 大卡时长：不超过这一章的实际长度（短章夹紧），也不越过下一章。
@@ -1041,7 +1035,7 @@ def remap_chapters_to_timeline(
         pill, pill_x, pill_y = render_mini_pill(
             entry, width=width, height=height, style=style, position=position
         )
-        pill_path = directory / f"{order + 1:02d}_pill_{_slug(slot.title, 'chapter')}.png"
+        pill_path = directory / f"{order + 1:03d}_pill.png"
         render_overlay_png(pill_path, pill)
         events.append(
             OverlayEvent(
@@ -1098,6 +1092,43 @@ def _overlay_input_args(event: OverlayEvent, *, fps: float) -> list[str]:
     ]
 
 
+def _overlay_fade_and_shift_steps(event: OverlayEvent) -> list[str]:
+    """淡入淡出 + 时间平移：与输入来源（``-i`` 或 ``movie=``）无关的公共尾部。"""
+    fade_in = max(0, int(event.fade_in_ms)) / 1000.0
+    fade_out = max(0, int(event.fade_out_ms)) / 1000.0
+    span = max(0.001, event.span_ms / 1000.0)
+    start = max(0, int(event.start_ms)) / 1000.0
+
+    steps: list[str] = []
+    if fade_in > 0:
+        steps.append(f"fade=t=in:st=0:d={fade_in:.3f}:alpha=1")
+    if fade_out > 0:
+        # 淡出从「总时长 - 淡出长度」开始；两者相加超过总长时夹到 0。
+        out_start = max(0.0, span - fade_out)
+        steps.append(f"fade=t=out:st={out_start:.3f}:d={fade_out:.3f}:alpha=1")
+    steps.append(f"setpts=PTS+{start:.3f}/TB")
+    return steps
+
+
+def _overlay_apply_chain(
+    event: OverlayEvent,
+    *,
+    index: int,
+    base_label: str,
+) -> tuple[str, str, str]:
+    start = max(0, int(event.start_ms)) / 1000.0
+    end = max(start + 0.001, int(event.end_ms) / 1000.0)
+    ov_label = f"[ov{index}]"
+    next_label = f"[vhud{index}]"
+    window = "between(t," + f"{start:.3f}" + "," + f"{end:.3f}" + ")"
+    overlay_line = (
+        f"{base_label}{ov_label}overlay="
+        f"x={int(event.x)}:y={int(event.y)}"
+        f":eof_action=pass:enable='" + window + "'" + next_label
+    )
+    return ov_label, next_label, overlay_line
+
+
 def _overlay_event_chain(
     event: OverlayEvent,
     *,
@@ -1116,30 +1147,45 @@ def _overlay_event_chain(
     ``setpts`` 的配合在某些 FFmpeg 版本上表现不同，``enable`` 也保证这张图只在
     自己的窗口内被画上去。两道保险同时失效的概率极低，代价只是多一个表达式。
     """
-    fade_in = max(0, int(event.fade_in_ms)) / 1000.0
-    fade_out = max(0, int(event.fade_out_ms)) / 1000.0
-    span = max(0.001, event.span_ms / 1000.0)
-    start = max(0, int(event.start_ms)) / 1000.0
-    end = max(start + 0.001, int(event.end_ms) / 1000.0)
-
-    steps = ["format=rgba"]
-    if fade_in > 0:
-        steps.append(f"fade=t=in:st=0:d={fade_in:.3f}:alpha=1")
-    if fade_out > 0:
-        # 淡出从「总时长 - 淡出长度」开始；两者相加超过总长时夹到 0。
-        out_start = max(0.0, span - fade_out)
-        steps.append(f"fade=t=out:st={out_start:.3f}:d={fade_out:.3f}:alpha=1")
-    steps.append(f"setpts=PTS+{start:.3f}/TB")
-
-    ov_label = f"[ov{index}]"
-    next_label = f"[vhud{index}]"
-    chains = [f"[{input_index}:v]" + ",".join(steps) + ov_label]
-    window = "between(t," + f"{start:.3f}" + "," + f"{end:.3f}" + ")"
-    chains.append(
-        f"{base_label}{ov_label}overlay="
-        f"x={int(event.x)}:y={int(event.y)}"
-        f":eof_action=pass:enable='" + window + "'" + next_label
+    steps = ["format=rgba", *_overlay_fade_and_shift_steps(event)]
+    ov_label, next_label, overlay_line = _overlay_apply_chain(
+        event, index=index, base_label=base_label
     )
+    chains = [f"[{input_index}:v]" + ",".join(steps) + ov_label, overlay_line]
+    return chains, next_label
+
+
+def _overlay_movie_event_chain(
+    event: OverlayEvent,
+    *,
+    index: int,
+    base_label: str,
+    fps: float,
+) -> tuple[list[str], str]:
+    """用 ``movie=`` 源滤镜在 filter_complex 内部加载单张 PNG（不占命令行 ``-i``）。
+
+    大章长录播往往有几十到上百张章节卡/角标：全走 ``-loop 1 -i`` 会把 FFmpeg 命令行
+    撑爆 Windows 32,767 字符硬上限（``WinError 206``），同时并发打开几十上百路输入。
+    走 ``movie=`` + ``loop=loop=N-1:size=1`` 配合执行层外置 filtergraph 脚本：
+    无论 88 张还是 500 张卡，命令行长度恒定在几百字符，且只缓存单帧内存。
+    """
+    from ..infra.ffmpeg import filter_path
+
+    safe_fps = max(1.0, float(fps or 0.0) or 30.0)
+    span = max(0.001, event.span_ms / 1000.0)
+    frame_count = max(1, int(round(span * safe_fps)))
+    steps = [
+        f"movie={filter_path(event.image_path)}",
+        "format=rgba",
+        f"loop=loop={frame_count - 1}:size=1:start=0",
+        "settb=AVTB",
+        f"setpts=N/({safe_fps:.6f}*TB)",
+        *_overlay_fade_and_shift_steps(event),
+    ]
+    ov_label, next_label, overlay_line = _overlay_apply_chain(
+        event, index=index, base_label=base_label
+    )
+    chains = [",".join(steps) + ov_label, overlay_line]
     return chains, next_label
 
 
@@ -1150,6 +1196,7 @@ def build_overlay_filter_chains(
     *,
     fps: float = 30.0,
     output_label: str = "[vhud]",
+    use_movie_source: bool | None = None,
 ) -> tuple[list[str], list[str], str]:
     """把事件列表翻成 ``(额外输入参数, 滤镜链列表, 输出标签)``。
 
@@ -1158,6 +1205,8 @@ def build_overlay_filter_chains(
     半透明卡底会把字幕染灰；若在画幅裁剪之前叠，9:16 裁切会把卡片裁掉一半。
 
     没有事件时返回 ``([], [], base_video_label)``——调用方可以无脑拼，不必先判空。
+    事件数超过 :data:`MOVIE_SOURCE_THRESHOLD` 时默认切到 ``movie=`` 源滤镜，避免
+    海量 ``-i`` 撑爆 Windows 命令行。
     """
     items = [item for item in (events or []) if item.span_ms > 0 and item.image_path]
     if not items:
@@ -1166,18 +1215,29 @@ def build_overlay_filter_chains(
     # 按层 + 时间排序：同一时刻多个 overlay 时，先画的在下面。目前只有 hud 一层，
     # 但排序规则先定好，Phase 3 加注释层时不用改这里。
     items = sorted(items, key=lambda item: (item.layer, item.start_ms, item.end_ms))
+    via_movie = (
+        len(items) > MOVIE_SOURCE_THRESHOLD if use_movie_source is None else bool(use_movie_source)
+    )
 
     input_args: list[str] = []
     chains: list[str] = []
     label = base_video_label
     for order, event in enumerate(items):
-        input_args += _overlay_input_args(event, fps=fps)
-        event_chains, label = _overlay_event_chain(
-            event,
-            index=order + 1,
-            base_label=label,
-            input_index=first_input_index + order,
-        )
+        if via_movie:
+            event_chains, label = _overlay_movie_event_chain(
+                event,
+                index=order + 1,
+                base_label=label,
+                fps=fps,
+            )
+        else:
+            input_args += _overlay_input_args(event, fps=fps)
+            event_chains, label = _overlay_event_chain(
+                event,
+                index=order + 1,
+                base_label=label,
+                input_index=first_input_index + order,
+            )
         chains += event_chains
     if output_label and label != base_video_label:
         chains.append(f"{label}null{output_label}")

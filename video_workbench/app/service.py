@@ -9840,7 +9840,8 @@ class WorkbenchService:
             {
                 # 大卡与角标是两种东西，前端/结果统计必须能分开数：
                 # card_and_badge 下一章会出 2 个事件，混成一个数看不出对不对。
-                "kind": "badge" if "_pill_" in str(event.image_path) else "card",
+                # 兼容新短名（001_pill.png）与历史缓存名（01_pill_标题.png）。
+                "kind": "badge" if "_pill" in Path(str(event.image_path)).stem else "card",
                 "image_path": str(event.image_path),
                 "x": int(event.x),
                 "y": int(event.y),
@@ -11097,6 +11098,16 @@ class WorkbenchService:
             path = str(row.get("image_path") or "")
             if not path or not Path(path).is_file():
                 continue
+            fade_in_ms = (
+                int(row["fade_in_ms"])
+                if row.get("fade_in_ms") is not None
+                else hud_overlay.HUD_FADE_MS
+            )
+            fade_out_ms = (
+                int(row["fade_out_ms"])
+                if row.get("fade_out_ms") is not None
+                else hud_overlay.HUD_FADE_MS
+            )
             events.append(
                 hud_overlay.OverlayEvent(
                     image_path=path,
@@ -11104,6 +11115,8 @@ class WorkbenchService:
                     y=int(row.get("y") or 0),
                     start_ms=int(row.get("start_ms") or 0),
                     end_ms=int(row.get("end_ms") or 0),
+                    fade_in_ms=max(0, fade_in_ms),
+                    fade_out_ms=max(0, fade_out_ms),
                     layer=str(row.get("layer") or "hud"),
                 )
             )
@@ -11135,9 +11148,53 @@ class WorkbenchService:
             fps = float(info.fps or 0.0) or 30.0
             has_audio = bool(info.has_audio)
             applied_seam = seam_ms if (has_audio and seam_ms > 0 and len(ranges) > 1) else 0
+            total = len(ranges)
+            # Step A 开跑前先对 Step B 拼接命令做一次 0 秒前置熔断：
+            # 若目标环境 Windows 命令行仍会超限（例如老旧 FFmpeg 既不支持 `-/filter_complex`
+            # 也不支持 `-filter_complex_script`），立刻报错而不是白跑十几分钟切完所有子段再炸。
+            if os.name == "nt":
+                from video_workbench.infra.ffmpeg import (
+                    WIN_CMDLINE_SAFE_LIMIT,
+                    detect_filter_complex_file_flag,
+                    estimate_cmdline_length,
+                )
+
+                ffmpeg_bin = self._ffmpeg.ffmpeg or "ffmpeg"
+                can_externalize = bool(detect_filter_complex_file_flag(ffmpeg_bin))
+                probe_seg_paths = [str(tmp_dir / f"seg_{idx:02d}.mp4") for idx in range(total)]
+                probe_seg_durs = [
+                    max(1, int(row["end_ms"]) - int(row["start_ms"])) for row in ranges
+                ]
+                probe_args = exporter.build_multirange_concat_args(
+                    ffmpeg_bin,
+                    seg_paths=probe_seg_paths,
+                    seg_durations_ms=probe_seg_durs,
+                    dest=output,
+                    seam_crossfade_ms=applied_seam,
+                    has_audio=has_audio,
+                    subtitle=str(payload.get("subtitle") or ""),
+                    subtitle_mode=subtitle_mode,
+                    bgm=str(payload.get("bgm") or ""),
+                    bgm_volume=float(payload.get("bgm_volume") or audio_mix.BGM_VOLUME),
+                    bgm_duck=bool(payload.get("bgm_duck", True)),
+                    fade_ms=int(payload.get("fade_ms") or 0),
+                    hud_events=self._hud_overlay_events(payload),
+                    loudnorm=bool(payload.get("loudnorm")),
+                    chapters_meta=str(payload.get("chapters_meta") or ""),
+                    fps=fps,
+                    encoder=self._encoder_name(),
+                )
+                est_len = estimate_cmdline_length(
+                    probe_args, externalize_filter_complex=can_externalize
+                )
+                if est_len > WIN_CMDLINE_SAFE_LIMIT:
+                    raise WBError(
+                        "VALIDATION",
+                        f"拼接导出命令超出 Windows 长度上限（预估 {est_len} 字符），已提前终止以避免耗时白跑",
+                        f"segments={total}, externalize={can_externalize}",
+                    )
             segment_paths: list[str] = []
             segment_durations: list[int] = []
-            total = len(ranges)
             for index, row in enumerate(ranges):
                 ctx.check_cancel()
                 seg_start = int(row["start_ms"])

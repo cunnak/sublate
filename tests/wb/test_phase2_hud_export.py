@@ -1134,3 +1134,150 @@ def test_resolve_chapter_candidate_handles_parent_cycles(service, tmp_path: Path
         pid, service.repo.candidate_get(mutual_a["id"])
     )
     assert resolved_mutual["id"] in {mutual_a["id"], mutual_b["id"]}
+
+
+def test_multirange_export_88_hud_cards_runs_real_ffmpeg_without_winerror_206(
+    service, tmp_path: Path
+):
+    """88 张 HUD 卡片 + 多段拼接真机 FFmpeg 闭环：自动 movie= + 外置 filter_complex 脚本，零 WinError 206 且清理临时脚本。"""
+    import tempfile
+
+    made = make_chaptered_project(service, tmp_path)
+    card_img, x, y = hud_overlay.render_chapter_card(
+        hud_overlay.ChapterHudEntry(1, "第1章 长录播测试", "验证 88 张卡片不再触发 WinError 206"),
+        width=640,
+        height=360,
+    )
+    hud_dir = tmp_path / "hud_88"
+    hud_dir.mkdir()
+    card_path = hud_dir / "001_card.png"
+    card_img.save(card_path)
+
+    hud_events = [
+        {
+            "kind": "card",
+            "image_path": str(card_path),
+            "x": x,
+            "y": y,
+            "start_ms": idx * 500,
+            "end_ms": idx * 500 + 400,
+            "fade_in_ms": 100,
+            "fade_out_ms": 100,
+            "layer": "hud",
+        }
+        for idx in range(88)
+    ]
+    out_file = made["root"] / "export" / "multirange_88_hud.mp4"
+    out_file.parent.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "project_id": made["project"]["id"],
+        "candidate_id": made["first"]["id"],
+        "source": str(made["source"]),
+        "output": str(out_file),
+        "start_ms": 0,
+        "end_ms": 4_000,
+        "ranges": [{"start_ms": 0, "end_ms": 2_000}, {"start_ms": 4_000, "end_ms": 6_000}],
+        "effective_ms": 4_000,
+        "seam_crossfade_ms": 50,
+        "mode": "precise",
+        "subtitle": "",
+        "subtitle_mode": "none",
+        "aspect": "16x9",
+        "vertical_mode": "center",
+        "crop_x": 0.5,
+        "fade_ms": 200,
+        "hud_events": hud_events,
+    }
+    before_scripts = set(Path(tempfile.gettempdir()).glob("wb-fc-*.txt"))
+    job = service.jobs.submit("clip.export", made["project"]["id"], payload)
+    done = wait_job(service, job["id"], timeout=120.0)
+    assert done["status"] == "succeeded", done
+    assert out_file.is_file() and out_file.stat().st_size > 0
+    probed = probe_streams(service, out_file)
+    assert any(s.get("codec_type") == "video" for s in probed.get("streams") or [])
+    after_scripts = set(Path(tempfile.gettempdir()).glob("wb-fc-*.txt"))
+    assert after_scripts - before_scripts == set()
+
+
+def test_multirange_export_fails_fast_before_step_a_when_cmdline_exceeds_limit(
+    service, tmp_path: Path, monkeypatch
+):
+    """无法外置脚本且 Step B 命令超限时，在 Step A 第 1 段开切前 0 秒熔断。"""
+    import os
+
+    from video_workbench.infra import ffmpeg as ffmpeg_mod
+
+    if os.name != "nt":
+        return
+
+    made = make_chaptered_project(service, tmp_path)
+    card_path = tmp_path / "c.png"
+    card_path.write_bytes(b"png")
+    # 模拟探测不到脚本标志且命令行估算超限，验证 Step A 一次都不跑
+    monkeypatch.setattr(ffmpeg_mod, "detect_filter_complex_file_flag", lambda _b: None)
+    monkeypatch.setattr(ffmpeg_mod, "estimate_cmdline_length", lambda *_a, **_kw: 99_999)
+    step_a_calls: list[int] = []
+    orig_fallback = service._ffmpeg._run_with_fallback
+
+    def spy_fallback(*args, **kwargs):
+        step_a_calls.append(1)
+        return orig_fallback(*args, **kwargs)
+
+    monkeypatch.setattr(service._ffmpeg, "_run_with_fallback", spy_fallback)
+
+    payload = {
+        "project_id": made["project"]["id"],
+        "candidate_id": made["first"]["id"],
+        "source": str(made["source"]),
+        "output": str(made["root"] / "export" / "abort_early.mp4"),
+        "start_ms": 0,
+        "end_ms": 4_000,
+        "ranges": [{"start_ms": 0, "end_ms": 2_000}, {"start_ms": 4_000, "end_ms": 6_000}],
+        "effective_ms": 4_000,
+        "seam_crossfade_ms": 50,
+        "mode": "precise",
+        "subtitle": "",
+        "subtitle_mode": "none",
+        "aspect": "16x9",
+        "vertical_mode": "center",
+        "crop_x": 0.5,
+        "hud_events": [
+            {
+                "kind": "card",
+                "image_path": str(card_path),
+                "x": 10,
+                "y": 10,
+                "start_ms": 0,
+                "end_ms": 1_000,
+            }
+        ],
+    }
+    job = service.jobs.submit("clip.export", made["project"]["id"], payload)
+    done = wait_job(service, job["id"], timeout=30.0)
+    assert done["status"] == "failed"
+    assert done["error_code"] == "VALIDATION"
+    assert "Windows 长度上限" in (done.get("error_message") or "")
+    assert step_a_calls == [], "熔断必须在 Step A 之前触发，不许先切分段"
+
+
+def test_ffmpeg_run_translates_winerror_206_into_structured_error(monkeypatch):
+    """Popen 抛出 WinError 206 时转为 PROCESS_FAILED 而非透传成模糊的 INTERNAL。"""
+    import subprocess as sp
+
+    from video_workbench.app.errors import WBError
+    from video_workbench.infra.ffmpeg import FFmpeg
+
+    def boom(*_args, **_kwargs):
+        exc = FileNotFoundError(2, "文件名或扩展名太长。")
+        exc.winerror = 206
+        raise exc
+
+    monkeypatch.setattr(sp, "Popen", boom)
+    ff = FFmpeg()
+    try:
+        ff.run(["ffmpeg", "-version"])
+    except WBError as exc:
+        assert exc.code == "PROCESS_FAILED"
+        assert "WinError 206" in exc.message
+    else:  # pragma: no cover
+        raise AssertionError("必须抛出 WBError")
