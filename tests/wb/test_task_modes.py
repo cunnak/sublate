@@ -112,6 +112,9 @@ def test_builtin_modes_are_the_five_documented_ones():
         "refine_sub_summary",
         "summary_clips",
         "merge_full",
+        "longform_to_nle",
+        "bilingual_hardsub",
+        "knowledge_obsidian",
     ]
     assert names == [
         "仅下载 / 导入",
@@ -119,6 +122,9 @@ def test_builtin_modes_are_the_five_documented_ones():
         "精修字幕与总结",
         "总结与切片候选",
         "合并片段并全套处理",
+        "长录播分章进剪映",
+        "外语双语硬字幕出片",
+        "知识视频出笔记包",
     ]
     assert all(mode["builtin"] is True for mode in task_modes.BUILTIN_TASK_MODES)
     assert task_modes.DEFAULT_TASK_MODE_ID == "transcribe_summary"
@@ -126,18 +132,22 @@ def test_builtin_modes_are_the_five_documented_ones():
 
 def test_module_catalog_is_ordered_and_marks_manual_modules():
     view = task_modes.modules_view()
+    assert len(view) == 22
     assert [item["module"] for item in view] == list(task_modes.MODULE_ORDER)
+    groups = task_modes.groups_view()
+    assert [g["key"] for g in groups] == ["intake", "subtitle", "summary", "clip"]
     merge = task_modes.MODULE_SPECS["merge.run"]
     assert merge["manual"] is True
     assert merge["requires"] == []
-    assert task_modes.MODULE_SPECS["clip.analyze"]["requires"] == ["transcribe", "summary.run"]
+    assert task_modes.MODULE_SPECS["clip.review"]["manual"] is True
+    assert task_modes.MODULE_SPECS["clip.analyze"]["requires"] == ["transcribe"]
 
 
 def test_module_label_and_default_params():
     assert task_modes.module_label("transcribe") == "语音转录"
-    assert task_modes.default_params("transcribe") == {}
+    assert task_modes.default_params("transcribe") == {"engine": "", "language": ""}
     assert task_modes.default_params("merge.run") == {"mode": "auto"}
-    assert task_modes.default_params("subtitle.translate") == {"target": ""}
+    assert task_modes.default_params("subtitle.translate") == {"target": "", "mode": "standard"}
     with pytest.raises(WBError) as info:
         task_modes.default_params("nope")
     assert info.value.code == "VALIDATION"
@@ -150,7 +160,16 @@ def test_normalize_steps_fills_module_and_default_params():
     )
     assert steps == [
         {"module": "merge.run", "params": {"mode": "auto"}},
-        {"module": "clip.analyze", "params": {"kinds": "all", "count": 3}},
+        {
+            "module": "clip.analyze",
+            "params": {
+                "stage": "full",
+                "chapter_granularity": "",
+                "mode": "",
+                "kinds": "all",
+                "count": 3,
+            },
+        },
     ]
 
 
@@ -177,7 +196,7 @@ def test_validate_steps_requires_prerequisites_in_order():
     assert info.value.message == "「内容总结」需要先执行「语音转录」（且排在它前面）"
     with pytest.raises(WBError) as info2:
         task_modes.validate_steps(_steps("clip.analyze", "transcribe", "summary.run"))
-    assert "「切片候选生成」需要先执行「语音转录」" in info2.value.message
+    assert "「AI 章节 / 切片分析」需要先执行「语音转录」" in info2.value.message
 
 
 def test_validate_steps_rejects_duplicate_module():
@@ -198,10 +217,18 @@ def test_ensure_prerequisites_adds_missing_modules_in_order():
     assert [item["module"] for item in out["steps"]] == [
         "merge.run",
         "transcribe",
-        "summary.run",
         "clip.analyze",
     ]
-    assert out["auto_added"] == ["transcribe", "summary.run"]
+    assert out["auto_added"] == ["transcribe"]
+
+    out_pub = task_modes.ensure_prerequisites(_steps("merge.run"), "publish.note")
+    assert [item["module"] for item in out_pub["steps"]] == [
+        "merge.run",
+        "transcribe",
+        "summary.run",
+        "publish.note",
+    ]
+    assert out_pub["auto_added"] == ["transcribe", "summary.run"]
 
 
 def test_ensure_prerequisites_appends_new_module_last():
@@ -282,10 +309,17 @@ def test_task_mode_list_returns_builtins_and_module_catalog(service):
         "refine_sub_summary",
         "summary_clips",
         "merge_full",
+        "longform_to_nle",
+        "bilingual_hardsub",
+        "knowledge_obsidian",
     ]
     assert data["active_id"] == "transcribe_summary"
     assert [item["module"] for item in data["modules"]] == list(task_modes.MODULE_ORDER)
+    assert [g["key"] for g in data["groups"]] == ["intake", "subtitle", "summary", "clip"]
     assert data["roles"]
+    assert isinstance(data["styles"], list)
+    assert isinstance(data["models"], list)
+    assert [e["id"] for e in data["engines"]] == ["auto", "whisper", "parakeet", "qwen3-asr"]
 
 
 def test_task_mode_save_creates_custom_mode_and_persists(service, cfg_path):
@@ -1461,3 +1495,695 @@ def test_attach_retried_child_rebinds_without_running_downstream(service, tmp_pa
     assert {job["id"] for job in service.repo.job_list(limit=200)} - before == {new_job["id"]}
     assert service.pipelines.get_run(run.pipeline_id) is None
     assert service.jobs.get(run.pipeline_id)["status"] == "succeeded"
+
+
+# ---------------------------------------------------------------------------
+# 5. 处理模式 v2 Batch 1：22 模块目录、D5 解绑、作用域解析、单条隔离容错与新执行器
+# ---------------------------------------------------------------------------
+
+
+def _fake_job(
+    service, job_id: str, status: str = "succeeded", result=None, error_message: str = ""
+):
+    return {
+        "id": job_id,
+        "status": status,
+        "result": result or {},
+        "error_message": error_message,
+    }
+
+
+def _seed_candidates(service, project_id: str, rows: list[dict]) -> list[dict]:
+    inserted: list[dict] = []
+    for row in rows:
+        inserted.append(
+            service.repo.candidate_insert(
+                project_id,
+                kind=row.get("kind", "segment"),
+                start_ms=int(row.get("start_ms", 0)),
+                end_ms=int(row.get("end_ms", 10_000)),
+                score=int(row.get("score", 80)),
+                title=str(row.get("title", "")),
+                parent_id=row.get("parent_id"),
+            )
+        )
+    return inserted
+
+
+def test_v2_module_catalog_groups_tiers_and_kinds():
+    from video_workbench.core import nle
+
+    view = task_modes.modules_view()
+    assert len(view) == 22
+    group_keys = {g["key"] for g in task_modes.groups_view()}
+    assert group_keys == {"intake", "subtitle", "summary", "clip"}
+    assert task_modes.MODULE_ORDER.index("subtitle.split") == (
+        task_modes.MODULE_ORDER.index("transcribe") + 1
+    )
+    assert {"publish.note", "summary.export", "clip.chapters.text", "clip.cover"} <= set(
+        task_modes._SYNC_MODULES
+    )
+    assert task_modes._slot_kind("clip.review") == "manual_review"
+    assert task_modes._slot_kind("summary.export") == "sync"
+    assert task_modes._slot_kind("clip.chapters.text") == "sync"
+    assert task_modes._slot_kind("clip.cover") == "sync"
+
+    allowed_kinds = {"select", "role", "style", "model", "bool"}
+    for item in view:
+        assert item["group"] in group_keys
+        normalized = task_modes.normalize_steps([item["module"]])
+        assert normalized[0]["module"] == item["module"]
+        primary_count = 0
+        for pkey, pspec in (item["params"] or {}).items():
+            assert pspec.get("tier") in ("primary", "advanced"), (item["module"], pkey)
+            assert pspec.get("kind") in allowed_kinds, (item["module"], pkey)
+            assert "default" in pspec
+            assert pspec.get("label")
+            if pspec["tier"] == "primary":
+                primary_count += 1
+        assert primary_count <= 2, item["module"]
+
+    assert "bgm_enabled" not in task_modes.MODULE_SPECS["clip.export"]["params"]
+    deliver_channels = [
+        opt["value"]
+        for opt in task_modes.MODULE_SPECS["clip.deliver"]["params"]["channel"]["options"]
+    ]
+    assert set(deliver_channels) == set(nle.CHANNELS)
+
+
+def test_clip_review_does_not_reset_done_or_act_as_anchor():
+    task_modes.validate_steps(
+        _steps("transcribe", "clip.analyze", "clip.review", "clip.compact", "clip.deliver")
+    )
+    task_modes.validate_steps(_steps("transcribe", "clip.analyze", "clip.review", "summary.run"))
+
+    added = task_modes.ensure_prerequisites([], "clip.deliver")
+    assert [s["module"] for s in added["steps"]] == ["transcribe", "clip.analyze", "clip.deliver"]
+    assert added["auto_added"] == ["transcribe", "clip.analyze"]
+
+    keep = task_modes.ensure_prerequisites(
+        _steps("transcribe", "clip.analyze", "clip.review"), "summary.run"
+    )
+    assert [s["module"] for s in keep["steps"]] == [
+        "transcribe",
+        "clip.analyze",
+        "clip.review",
+        "summary.run",
+    ]
+    assert keep["auto_added"] == []
+
+
+def test_clip_analyze_d5_soft_reference_without_summary(service, monkeypatch):
+    project = _project(service, with_transcript=True)
+    captured: list[dict] = []
+
+    def fake_clip_analyze(**kwargs):
+        captured.append(dict(kwargs))
+        return {"job": {"id": "jb_an"}}
+
+    monkeypatch.setattr(service, "clip_analyze", fake_clip_analyze)
+    monkeypatch.setattr(
+        service.pipelines,
+        "_wait_job",
+        lambda jid: _fake_job(service, jid, "succeeded"),
+    )
+    state = service.pipelines._run_project(
+        project["id"],
+        [
+            {
+                "module": "clip.analyze",
+                "params": {
+                    "stage": "chapters",
+                    "chapter_granularity": "compact",
+                    "mode": "chunked",
+                    "kinds": "segment",
+                },
+            }
+        ],
+        mode_id="longform_to_nle",
+        collection_title="",
+        return_state=True,
+    )
+    assert state is not None
+    assert state["skipped"] == []
+    assert state["failed"] == []
+    assert captured == [
+        {
+            "project_id": project["id"],
+            "kinds": ["segment"],
+            "require_summary": False,
+            "stage": "chapters",
+            "chapter_granularity": "compact",
+            "mode": "chunked",
+        }
+    ]
+
+
+def test_summary_export_and_clip_chapters_text_write_real_files(service, tmp_path):
+    project = _project(service, with_transcript=True)
+    service.repo.summary_insert(
+        project["id"],
+        content={"one_line": "测试总结", "summary_md": "这里是正文内容。"},
+        content_md="# 测试总结\n\n这里是正文内容。\n",
+        role="general",
+        model="stub",
+    )
+    _seed_candidates(
+        service,
+        project["id"],
+        [
+            {
+                "id": "ch1",
+                "kind": "segment",
+                "start_ms": 0,
+                "end_ms": 60_000,
+                "title": "开场白",
+                "score": 85,
+            },
+            {
+                "id": "ch2",
+                "kind": "segment",
+                "start_ms": 60_000,
+                "end_ms": 120_000,
+                "title": "核心观点",
+                "score": 90,
+            },
+        ],
+    )
+    out_dir = tmp_path / "exported_out"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    state = service.pipelines._run_project(
+        project["id"],
+        [
+            {"module": "summary.export", "params": {"format": "folder", "include_frames": False}},
+            {"module": "clip.chapters.text", "params": {}},
+        ],
+        mode_id="knowledge_obsidian",
+        collection_title="",
+        out_dir=str(out_dir),
+        return_state=True,
+    )
+    assert state is not None
+    assert state["failed"] == []
+    assert state["skipped"] == []
+    chapters_path = Path(state["last_chapters_path"])
+    assert chapters_path.is_file()
+    chapters_content = chapters_path.read_text(encoding="utf-8")
+    assert "00:00" in chapters_content
+    assert "开场白" in chapters_content
+    exported_md = list(out_dir.rglob("*.md"))
+    assert exported_md
+    assert any("这里是正文内容" in p.read_text(encoding="utf-8") for p in exported_md)
+
+
+def test_clip_highlights_auto_merges_into_downstream_scope(service, monkeypatch):
+    project = _project(service, with_transcript=True)
+    seeded = _seed_candidates(
+        service,
+        project["id"],
+        [
+            {
+                "kind": "segment",
+                "start_ms": 0,
+                "end_ms": 180_000,
+                "title": "第一章",
+                "score": 80,
+            },
+            {
+                "kind": "segment",
+                "start_ms": 180_000,
+                "end_ms": 360_000,
+                "title": "第二章",
+                "score": 70,
+            },
+        ],
+    )
+    ch1 = seeded[0]["id"]
+    created_hl_ids: list[str] = []
+
+    def fake_clip_highlights(candidate_id=""):
+        hl = service.repo.candidate_insert(
+            project["id"],
+            kind="highlight",
+            parent_id=candidate_id,
+            start_ms=10_000,
+            end_ms=40_000,
+            title="新提取高光",
+            score=95,
+        )
+        created_hl_ids.append(hl["id"])
+        return {"job": {"id": f"jb_hl_{candidate_id}"}}
+
+    copy_seen: list[str] = []
+    export_seen: list[list[str]] = []
+
+    def fake_clip_copy(candidate_id="", regenerate=False):
+        copy_seen.append(candidate_id)
+        return {"candidate_id": candidate_id, "reused": True}
+
+    def fake_clip_export_batch(**kwargs):
+        export_seen.append(list(kwargs.get("candidate_ids") or []))
+        return {"jobs": [{"job_id": "jb_exp_1"}]}
+
+    monkeypatch.setattr(service, "clip_highlights", fake_clip_highlights)
+    monkeypatch.setattr(service, "clip_copy", fake_clip_copy)
+    monkeypatch.setattr(service, "clip_export_batch", fake_clip_export_batch)
+    monkeypatch.setattr(
+        service.pipelines,
+        "_wait_job",
+        lambda jid: _fake_job(service, jid, "succeeded"),
+    )
+
+    state: dict = {
+        "project_id": project["id"],
+        "has_source": True,
+        "has_transcript": True,
+        "has_summary": False,
+        "translated_lang": "",
+        "last_video_path": "",
+        "out_dir": "",
+        "skipped": [],
+        "failed": [],
+        "selected_candidate_ids": [ch1],
+        "generated_highlight_ids": [],
+        "partial_failures": [],
+        "notes": [],
+        "last_chapters_path": "",
+    }
+    assert (
+        service.pipelines._run_step(project["id"], "clip.highlights", {"scope": "chapters"}, state)
+        == "succeeded"
+    )
+    hl_new = created_hl_ids[0]
+    assert state["generated_highlight_ids"] == [hl_new]
+    assert (
+        service.pipelines._run_step(project["id"], "clip.copy", {"scope": "all"}, state)
+        == "succeeded"
+    )
+    assert (
+        service.pipelines._run_step(
+            project["id"], "clip.export", {"scope": "all", "output_mode": "batch"}, state
+        )
+        == "succeeded"
+    )
+    assert copy_seen == [ch1, hl_new]
+    assert export_seen == [[ch1, hl_new]]
+
+
+def test_batch_isolated_partial_failure_and_all_failure(service, monkeypatch):
+    project = _project(service, with_transcript=True)
+    seeded = _seed_candidates(
+        service,
+        project["id"],
+        [
+            {
+                "kind": "segment",
+                "start_ms": i * 30_000,
+                "end_ms": (i + 1) * 30_000,
+                "title": f"章{i}",
+                "score": 80 + i,
+            }
+            for i in range(1, 6)
+        ],
+    )
+    fail_cid = seeded[2]["id"]
+
+    def fake_compact(candidate_id="", level=""):
+        return {"job": {"id": f"jb_cmp_{candidate_id}"}}
+
+    copy_called: list[str] = []
+
+    def fake_copy(candidate_id="", regenerate=False):
+        copy_called.append(candidate_id)
+        return {"candidate_id": candidate_id, "reused": True}
+
+    def fake_wait(jid):
+        if jid == f"jb_cmp_{fail_cid}":
+            return _fake_job(service, jid, "failed", error_message="第3条超时")
+        return _fake_job(service, jid, "succeeded")
+
+    monkeypatch.setattr(service, "clip_compact", fake_compact)
+    monkeypatch.setattr(service, "clip_copy", fake_copy)
+    monkeypatch.setattr(service.pipelines, "_wait_job", fake_wait)
+
+    steps = [
+        {"module": "clip.compact", "params": {"compact_level": "light", "scope": "chapters"}},
+        {"module": "clip.copy", "params": {"scope": "all"}},
+    ]
+    run = service.pipelines.create_pipeline(
+        mode_id="longform_to_nle",
+        source_kind="local",
+        title="部分失败测试",
+        steps=steps,
+        project_ids=[project["id"]],
+    )
+    assert run is not None
+    monkeypatch.setattr(service.pipelines, "_current_run", lambda: run)
+    state = service.pipelines._run_project(
+        project["id"],
+        steps,
+        mode_id="longform_to_nle",
+        collection_title="",
+        return_state=True,
+    )
+    monkeypatch.setattr(service.pipelines, "_current_run", lambda: None)
+
+    assert state is not None
+    assert state["failed"] == []
+    assert len(state["partial_failures"]) == 1
+    assert state["partial_failures"][0]["module"] == "clip.compact"
+    assert state["partial_failures"][0]["succeeded"] == 4
+    assert state["partial_failures"][0]["failed"] == 1
+    assert run.partial_ok is True
+    slot = run.find_slot(project["id"], "clip.compact")
+    assert slot is not None
+    assert "部分完成：4/5 条成功，1 条失败" in slot["stage"]
+    assert len(copy_called) == 5
+
+    # clip.export 批量 1 失败 4 成功同样容错
+    monkeypatch.setattr(
+        service,
+        "clip_export_batch",
+        lambda **_kw: {"jobs": [{"job_id": f"jb_ex_{i}"} for i in range(1, 6)]},
+    )
+    monkeypatch.setattr(
+        service.pipelines,
+        "_wait_job",
+        lambda jid: _fake_job(
+            service, jid, "failed" if jid == "jb_ex_2" else "succeeded", error_message="导出失败"
+        ),
+    )
+    exp_state = service.pipelines._run_project(
+        project["id"],
+        [{"module": "clip.export", "params": {"output_mode": "batch", "scope": "all"}}],
+        mode_id="longform_to_nle",
+        collection_title="",
+        return_state=True,
+    )
+    assert exp_state is not None
+    assert exp_state["failed"] == []
+    assert exp_state["partial_failures"][0]["succeeded"] == 4
+    assert exp_state["partial_failures"][0]["failed"] == 1
+
+    # 5 条全失败：抛 WBError("CONFLICT") 并记录 failed
+    monkeypatch.setattr(
+        service.pipelines,
+        "_wait_job",
+        lambda jid: _fake_job(service, jid, "failed", error_message="全部炸了"),
+    )
+    all_fail_state = service.pipelines._run_project(
+        project["id"],
+        [{"module": "clip.compact", "params": {"scope": "chapters"}}],
+        mode_id="longform_to_nle",
+        collection_title="",
+        return_state=True,
+    )
+    assert all_fail_state is not None
+    assert len(all_fail_state["failed"]) == 1
+    assert "全部失败（5 条）" in all_fail_state["failed"][0]["reason"]
+
+
+def test_clip_deliver_channel_routing_and_isolation(service, monkeypatch):
+    project = _project(service, with_transcript=True)
+    seeded = _seed_candidates(
+        service,
+        project["id"],
+        [
+            {
+                "kind": "segment",
+                "start_ms": 0,
+                "end_ms": 60_000,
+                "title": "章1",
+                "score": 80,
+            },
+            {
+                "kind": "segment",
+                "start_ms": 60_000,
+                "end_ms": 120_000,
+                "title": "章2",
+                "score": 85,
+            },
+        ],
+    )
+    ch1, ch2 = seeded[0]["id"], seeded[1]["id"]
+    calls: list[dict] = []
+
+    def fake_deliver(**kwargs):
+        calls.append(dict(kwargs))
+        cid = kwargs.get("candidate_id") or "multi"
+        return {"job": {"id": f"jb_del_{cid}"}}
+
+    monkeypatch.setattr(service, "clip_deliver", fake_deliver)
+    monkeypatch.setattr(
+        service.pipelines,
+        "_wait_job",
+        lambda jid: _fake_job(service, jid, "succeeded"),
+    )
+
+    state_fcpx = service.pipelines._run_project(
+        project["id"],
+        [
+            {
+                "module": "clip.deliver",
+                "params": {"channel": "fcpxml", "order_mode": "selection", "scope": "chapters"},
+            }
+        ],
+        mode_id="longform_to_nle",
+        collection_title="",
+        return_state=True,
+    )
+    assert state_fcpx is not None
+    assert state_fcpx["failed"] == []
+    assert len(calls) == 1
+    assert calls[0]["candidate_ids"] == [ch1, ch2]
+    assert calls[0]["channel"] == "fcpxml"
+    assert calls[0]["order_mode"] == "selection"
+
+    # jianying multi_clip=False：拆成逐条且支持单条容错
+    calls.clear()
+    monkeypatch.setattr(
+        service.pipelines,
+        "_wait_job",
+        lambda jid: _fake_job(
+            service,
+            jid,
+            "failed" if jid == f"jb_del_{ch2}" else "succeeded",
+            error_message="草稿写入失败",
+        ),
+    )
+    state_jy = service.pipelines._run_project(
+        project["id"],
+        [{"module": "clip.deliver", "params": {"channel": "jianying", "scope": "chapters"}}],
+        mode_id="longform_to_nle",
+        collection_title="",
+        return_state=True,
+    )
+    assert state_jy is not None
+    assert state_jy["failed"] == []
+    assert [c["candidate_id"] for c in calls] == [ch1, ch2]
+    assert len(state_jy["partial_failures"]) == 1
+    assert state_jy["partial_failures"][0]["succeeded"] == 1
+    assert state_jy["partial_failures"][0]["failed"] == 1
+
+
+def test_clip_export_9x16_follow_focus_guardrail(service, monkeypatch):
+    project = _project(service, with_transcript=True)
+    _seed_candidates(
+        service,
+        project["id"],
+        [
+            {
+                "kind": "segment",
+                "start_ms": 0,
+                "end_ms": 30_000,
+                "title": "章1",
+                "score": 80,
+            }
+        ],
+    )
+    service.cfg.clip.vertical_mode = "follow"
+    seen_export: list[dict] = []
+    warnings: list[str] = []
+    monkeypatch.setattr(service, "clip_focus", lambda _pid: {"project_id": _pid, "focus": []})
+    monkeypatch.setattr(
+        service,
+        "clip_export_batch",
+        lambda **kw: (seen_export.append(dict(kw)), {"jobs": [{"job_id": "jb_e1"}]})[1],
+    )
+    monkeypatch.setattr(
+        service.pipelines,
+        "_wait_job",
+        lambda jid: _fake_job(service, jid, "succeeded"),
+    )
+    monkeypatch.setattr(
+        task_modes.logger,
+        "warning",
+        lambda msg, *args: warnings.append(msg % args if args else str(msg)),
+    )
+
+    state = service.pipelines._run_project(
+        project["id"],
+        [
+            {
+                "module": "clip.export",
+                "params": {"output_mode": "batch", "aspect": "9x16", "vertical_mode": ""},
+            }
+        ],
+        mode_id="longform_to_nle",
+        collection_title="",
+        return_state=True,
+    )
+    assert state is not None
+    assert state["failed"] == []
+    assert seen_export[0]["vertical_mode"] == "follow"
+    assert state["notes"]
+    assert "主体检测" in state["notes"][0]
+    assert any("主体轨迹缓存" in w for w in warnings)
+
+
+def test_upgraded_module_param_passthrough(service, tmp_path, monkeypatch):
+    project_id = _project_with_source(service, tmp_path, "passthrough")
+    service.repo.transcript_upsert(
+        project_id,
+        language="zh",
+        model="stub",
+        segments=[{"id": "s1", "start_ms": 0, "end_ms": 20_000, "text": "第一句"}],
+    )
+    seeded = _seed_candidates(
+        service,
+        project_id,
+        [
+            {
+                "kind": "segment",
+                "start_ms": 0,
+                "end_ms": 20_000,
+                "title": "章1",
+                "score": 80,
+            }
+        ],
+    )
+    c1 = seeded[0]["id"]
+
+    recorded: dict[str, list] = {
+        "proxy": [],
+        "transcribe": [],
+        "translate": [],
+        "export": [],
+        "summary": [],
+        "cover": [],
+        "cover_frames": [],
+        "wait": [],
+    }
+
+    monkeypatch.setattr(
+        service,
+        "media_proxy_ensure",
+        lambda **kw: (recorded["proxy"].append(kw), {"job_id": ""})[1],
+    )
+    monkeypatch.setattr(
+        service,
+        "transcribe_start",
+        lambda **kw: (recorded["transcribe"].append(kw), {"jobs": []})[1],
+    )
+    monkeypatch.setattr(
+        service,
+        "subtitle_translate",
+        lambda pid, **kw: (recorded["translate"].append(kw), {"job": {"id": "jb_tr"}})[1],
+    )
+    monkeypatch.setattr(service, "subtitle_translation_apply", lambda *_a, **_kw: None)
+    monkeypatch.setattr(
+        service,
+        "subtitle_export",
+        lambda pid, **kw: (recorded["export"].append(kw), {"job": {"id": "jb_ex"}})[1],
+    )
+    monkeypatch.setattr(
+        service,
+        "summary_start",
+        lambda **kw: (recorded["summary"].append(kw), {"job": {"id": "jb_sm"}})[1],
+    )
+    monkeypatch.setattr(
+        service,
+        "clip_copy",
+        lambda **kw: {"candidate_id": kw["candidate_id"], "reused": True},
+    )
+    monkeypatch.setattr(
+        service,
+        "clip_cover",
+        lambda **kw: (recorded["cover"].append(kw), {"candidate_id": kw["candidate_id"]})[1],
+    )
+    monkeypatch.setattr(
+        service,
+        "clip_cover_frames",
+        lambda **kw: (recorded["cover_frames"].append(kw), {"frames": ["a.jpg"]})[1],
+    )
+    monkeypatch.setattr(
+        service.pipelines,
+        "_wait_job",
+        lambda jid: (recorded["wait"].append(jid), _fake_job(service, jid, "succeeded"))[1],
+    )
+
+    state = service.pipelines._run_project(
+        project_id,
+        [
+            {"module": "media.proxy", "params": {}},
+            {"module": "transcribe", "params": {"engine": "parakeet", "language": "ja"}},
+            {"module": "subtitle.translate", "params": {"target": "en", "mode": "reflect"}},
+            {
+                "module": "video.export",
+                "params": {
+                    "export_mode": "hard",
+                    "style_id": "st_1",
+                    "height": "720",
+                    "strip_punctuation": "on",
+                    "formats": "all",
+                },
+            },
+            {
+                "module": "summary.run",
+                "params": {"role": "tech", "model": "p1/m1", "use_danmaku": "on"},
+            },
+            {"module": "clip.copy", "params": {"scope": "all"}},
+            {"module": "clip.cover", "params": {"count": "1", "scope": "all"}},
+        ],
+        mode_id="bilingual_hardsub",
+        collection_title="",
+        return_state=True,
+    )
+    assert state is not None
+    assert state["failed"] == []
+    assert recorded["proxy"] == [{"project_id": project_id}]
+    assert recorded["transcribe"] == [
+        {"project_ids": [project_id], "engine": "parakeet", "language": "ja"}
+    ]
+    assert recorded["translate"] == [{"target": "en", "mode": "reflect"}]
+    assert recorded["export"] == [
+        {
+            "formats": ["srt", "ass", "vtt"],
+            "mode": "hard",
+            "height": 720,
+            "style_id": "st_1",
+            "language": "en",
+            "out_dir": "",
+            "strip_punctuation": True,
+        }
+    ]
+    assert recorded["summary"] == [
+        {
+            "project_id": project_id,
+            "role": "tech",
+            "model": "p1/m1",
+            "use_danmaku": True,
+        }
+    ]
+    assert recorded["cover"] == [{"candidate_id": c1}]
+    assert "jb_copy" not in recorded["wait"]
+
+    # count="4" 走 clip_cover_frames
+    service.pipelines._run_project(
+        project_id,
+        [{"module": "clip.cover", "params": {"count": "4", "scope": "all"}}],
+        mode_id="bilingual_hardsub",
+        collection_title="",
+        return_state=True,
+    )
+    assert recorded["cover_frames"] == [{"candidate_id": c1, "count": 4}]

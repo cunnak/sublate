@@ -27,6 +27,7 @@ from typing import Any
 
 from video_workbench.app.errors import WBError
 from video_workbench.app.jobs import PIPELINE_JOB_TYPE
+from video_workbench.infra.files import atomic_write_text, sanitize_name
 from video_workbench.infra.repo import new_id
 
 logger = logging.getLogger(__name__)
@@ -35,77 +36,181 @@ logger = logging.getLogger(__name__)
 # 1. 模块目录
 # ---------------------------------------------------------------------------
 
+# 有序模块分组：前端按此顺序渲染分组折叠区。
+MODULE_GROUPS: tuple[dict[str, str], ...] = (
+    {"key": "intake", "label": "素材与准备"},
+    {"key": "subtitle", "label": "字幕"},
+    {"key": "summary", "label": "总结与发布"},
+    {"key": "clip", "label": "切片与交付"},
+)
+
+
+def groups_view() -> list[dict[str, str]]:
+    return [dict(g) for g in MODULE_GROUPS]
+
+
 # 顺序即界面上的默认展示顺序：先取素材，再转录，再派生一切。
 MODULE_ORDER: tuple[str, ...] = (
     "merge.run",
+    "media.proxy",
     "transcribe",
     "subtitle.split",
     "subtitle.optimize",
     "subtitle.translate",
     "video.export",
     "summary.run",
+    "summary.export",
     "publish.note",
     "summary.collection",
-    "clip.analyze",
     "clip.focus",
+    "clip.analyze",
+    "clip.review",
+    "clip.compact",
+    "clip.highlights",
+    "clip.refine",
+    "clip.copy",
+    "clip.cover",
+    "clip.chapters.text",
+    "clip.export",
+    "clip.deliver",
 )
 
 
-def _select(options: list[tuple[str, str]], default: str) -> dict[str, Any]:
+def _select(
+    options: list[tuple[str, str]],
+    default: str,
+    *,
+    label: str = "",
+    tier: str = "primary",
+) -> dict[str, Any]:
     return {
         "kind": "select",
         "default": default,
-        "options": [{"value": value, "label": label} for value, label in options],
+        "label": label,
+        "tier": tier,
+        "options": [{"value": value, "label": label_} for value, label_ in options],
     }
+
+
+def _bool(default: bool, *, label: str, tier: str = "advanced") -> dict[str, Any]:
+    return {
+        "kind": "bool",
+        "default": bool(default),
+        "label": label,
+        "tier": tier,
+    }
+
+
+def _to_bool(value: Any, default: bool = False) -> bool:
+    if isinstance(value, bool):
+        return value
+    if value is None:
+        return default
+    if isinstance(value, str):
+        raw = value.strip().lower()
+        if raw == "":
+            return default
+        if raw in ("1", "true", "on", "yes"):
+            return True
+        if raw in ("0", "false", "off", "no"):
+            return False
+        return default
+    return bool(value)
+
+
+def _tri_bool(value: Any, default: bool | None = None) -> bool | None:
+    if isinstance(value, bool):
+        return value
+    raw = str(value or "").strip().lower()
+    if raw in ("on", "true", "1", "yes"):
+        return True
+    if raw in ("off", "false", "0", "no"):
+        return False
+    return default
 
 
 MODULE_SPECS: dict[str, dict[str, Any]] = {
     "merge.run": {
+        "group": "intake",
         "label": "合并片段",
         "desc": "把多段素材按顺序拼成一条视频，作为后续所有模块的源。",
         "requires": [],
         "manual": True,
         "params": {
-            "mode": {
-                **_select(
-                    [
-                        ("auto", "自动识别（推荐）"),
-                        ("quick", "快速（直接拼接）"),
-                        ("precise", "精确（重新编码）"),
-                    ],
-                    "auto",
-                ),
-                "label": "合并方式",
-            }
+            "mode": _select(
+                [
+                    ("auto", "自动识别（推荐）"),
+                    ("quick", "快速（直接拼接）"),
+                    ("precise", "精确（重新编码）"),
+                ],
+                "auto",
+                label="合并方式",
+                tier="primary",
+            ),
         },
     },
-    "transcribe": {
-        "label": "语音转录",
-        "desc": "识别语音生成字幕，是字幕、总结、切片等模块的共同前置。",
+    "media.proxy": {
+        "group": "intake",
+        "label": "生成编辑代理",
+        "desc": "为源视频生成低码率编辑代理，加快时间轴预览与挑片流畅度。",
         "requires": [],
         "manual": False,
         "params": {},
     },
+    "transcribe": {
+        "group": "subtitle",
+        "label": "语音转录",
+        "desc": "识别语音生成字幕，是字幕、总结、切片等模块的共同前置。",
+        "requires": [],
+        "manual": False,
+        "params": {
+            "engine": _select(
+                [
+                    ("", "跟随设置"),
+                    ("auto", "自动路由"),
+                    ("whisper", "Whisper"),
+                    ("parakeet", "Parakeet"),
+                    ("qwen3-asr", "Qwen3-ASR"),
+                ],
+                "",
+                label="转录引擎",
+                tier="primary",
+            ),
+            "language": _select(
+                [
+                    ("", "跟随设置"),
+                    ("auto", "自动检测"),
+                    ("zh", "中文"),
+                    ("en", "英文"),
+                    ("ja", "日文"),
+                ],
+                "",
+                label="音频语言",
+                tier="primary",
+            ),
+        },
+    },
     "subtitle.split": {
+        "group": "subtitle",
         "label": "智能断句",
         "desc": "把过长字幕按语义重新断句，词级时间戳优先，没有时按字数估算。",
         "requires": ["transcribe"],
         "manual": False,
         "params": {
-            "allow_no_words": {
-                **_select(
-                    [
-                        ("", "跟随设置（默认）"),
-                        ("skip", "仅含词级时间戳时执行"),
-                        ("estimate", "无词级时按字数估算切分"),
-                    ],
-                    "",
-                ),
-                "label": "无词级时间戳时",
-            }
+            "allow_no_words": _select(
+                [
+                    ("", "跟随设置（默认）"),
+                    ("skip", "仅含词级时间戳时执行"),
+                    ("estimate", "无词级时按字数估算切分"),
+                ],
+                "",
+                label="无词级时间戳时",
+                tier="primary",
+            ),
         },
     },
     "subtitle.optimize": {
+        "group": "subtitle",
         "label": "字幕优化",
         "desc": "调用模型校对断句与错别字，产出可应用的修改建议。",
         "requires": ["transcribe"],
@@ -113,42 +218,79 @@ MODULE_SPECS: dict[str, dict[str, Any]] = {
         "params": {},
     },
     "subtitle.translate": {
+        "group": "subtitle",
         "label": "字幕翻译",
         "desc": "把字幕翻译成目标语言，导出时可直接使用译文字幕。",
         "requires": ["transcribe"],
         "manual": False,
         "params": {
-            "target": {
-                **_select(
-                    [("", "跟随设置"), ("zh", "中文"), ("en", "英文"), ("ja", "日文")],
-                    "",
-                ),
-                "label": "目标语言",
-            }
+            "target": _select(
+                [("", "跟随设置"), ("zh", "中文"), ("en", "英文"), ("ja", "日文")],
+                "",
+                label="目标语言",
+                tier="primary",
+            ),
+            "mode": _select(
+                [("standard", "标准翻译"), ("reflect", "反思精译")],
+                "standard",
+                label="翻译模式",
+                tier="primary",
+            ),
         },
     },
     "video.export": {
+        "group": "subtitle",
         "label": "字幕 / 视频导出",
         "desc": "导出字幕文件，或把字幕烧进视频 / 生成软字幕视频。",
         "requires": ["transcribe"],
         "manual": False,
         "params": {
-            "export_mode": {
-                **_select(
-                    [
-                        ("hard", "硬字幕视频"),
-                        ("soft", "软字幕视频"),
-                        ("subtitles_only", "仅字幕文件"),
-                    ],
-                    "hard",
-                ),
-                "label": "导出形式",
-            }
+            "export_mode": _select(
+                [
+                    ("hard", "硬字幕视频"),
+                    ("soft", "软字幕视频"),
+                    ("subtitles_only", "仅字幕文件"),
+                ],
+                "hard",
+                label="导出形式",
+                tier="primary",
+            ),
+            "style_id": {
+                "kind": "style",
+                "default": "",
+                "label": "字幕样式",
+                "tier": "primary",
+            },
+            "height": _select(
+                [("", "跟随原画"), ("1080", "1080p"), ("720", "720p")],
+                "",
+                label="视频分辨率",
+                tier="advanced",
+            ),
+            "strip_punctuation": _select(
+                [("", "跟随设置"), ("on", "开"), ("off", "关")],
+                "",
+                label="去除末尾标点",
+                tier="advanced",
+            ),
+            "formats": _select(
+                [
+                    ("srt+ass", "SRT + ASS"),
+                    ("srt", "仅 SRT"),
+                    ("ass", "仅 ASS"),
+                    ("vtt", "仅 VTT"),
+                    ("all", "全部（SRT+ASS+VTT）"),
+                ],
+                "srt+ass",
+                label="字幕格式",
+                tier="advanced",
+            ),
         },
     },
     "summary.run": {
+        "group": "summary",
         "label": "内容总结",
-        "desc": "按角色提示词生成内容总结，切片候选会拿它当挑选依据。",
+        "desc": "按角色提示词生成内容总结，可作为发布草稿与笔记包的基础。",
         "requires": ["transcribe"],
         "manual": False,
         "params": {
@@ -156,10 +298,40 @@ MODULE_SPECS: dict[str, dict[str, Any]] = {
                 "kind": "role",
                 "default": "",
                 "label": "总结角色",
-            }
+                "tier": "primary",
+            },
+            "model": {
+                "kind": "model",
+                "default": "",
+                "label": "指定模型",
+                "tier": "advanced",
+            },
+            "use_danmaku": _select(
+                [("", "跟随设置"), ("on", "开"), ("off", "关")],
+                "",
+                label="附带弹幕",
+                tier="advanced",
+            ),
+        },
+    },
+    "summary.export": {
+        "group": "summary",
+        "label": "导出 Obsidian 笔记包",
+        "desc": "把总结内容打包导出为 Obsidian 笔记文件夹或压缩包。",
+        "requires": ["transcribe", "summary.run"],
+        "manual": False,
+        "params": {
+            "format": _select(
+                [("folder", "文件夹"), ("zip", "压缩包")],
+                "folder",
+                label="导出格式",
+                tier="primary",
+            ),
+            "include_frames": _bool(True, label="含关键帧截图", tier="advanced"),
         },
     },
     "publish.note": {
+        "group": "summary",
         "label": "生成发布草稿",
         "desc": "用总结内容生成标题、简介与标签草稿，可直接进发布页。",
         "requires": ["transcribe", "summary.run"],
@@ -167,33 +339,274 @@ MODULE_SPECS: dict[str, dict[str, Any]] = {
         "params": {},
     },
     "summary.collection": {
+        "group": "summary",
         "label": "合集总览",
         "desc": "多条视频共用合集时，额外生成一篇跨视频的合集总览。",
         "requires": ["transcribe", "summary.run"],
         "manual": False,
         "params": {},
     },
-    "clip.analyze": {
-        "label": "切片候选生成",
-        "desc": "结合内容总结大纲挑选高光/片段候选，产出可剪辑的切片建议。",
-        "requires": ["transcribe", "summary.run"],
-        "manual": False,
-        "params": {
-            "kinds": {
-                **_select(
-                    [("all", "高光 + 片段"), ("highlight", "只要高光"), ("segment", "只要片段")],
-                    "all",
-                ),
-                "label": "候选类型",
-            }
-        },
-    },
     "clip.focus": {
+        "group": "clip",
         "label": "主体检测",
         "desc": "检测画面主体位置，供竖屏裁切与封面取景使用。",
         "requires": [],
         "manual": False,
         "params": {},
+    },
+    "clip.analyze": {
+        "group": "clip",
+        "label": "AI 章节 / 切片分析",
+        "desc": "基于字幕分析章节结构与高光片段，有内容总结时自动作为软参考。",
+        "requires": ["transcribe"],
+        "manual": False,
+        "params": {
+            "stage": _select(
+                [("chapters", "仅章节树"), ("full", "全片含高光")],
+                "full",
+                label="分析阶段",
+                tier="primary",
+            ),
+            "chapter_granularity": _select(
+                [
+                    ("", "跟随设置"),
+                    ("compact", "紧凑（15-30m）"),
+                    ("long", "长章（30-60m）"),
+                    ("natural", "按主题自然分章"),
+                ],
+                "",
+                label="章节粒度",
+                tier="primary",
+            ),
+            "mode": _select(
+                [("", "跟随设置"), ("auto", "自动"), ("single", "单次"), ("chunked", "分块")],
+                "",
+                label="分析方式",
+                tier="advanced",
+            ),
+            "kinds": _select(
+                [("all", "高光 + 片段"), ("highlight", "只要高光"), ("segment", "只要片段")],
+                "all",
+                label="候选类型",
+                tier="advanced",
+            ),
+        },
+    },
+    "clip.review": {
+        "group": "clip",
+        "label": "人工挑片确认",
+        "desc": "在切片精加工或导出前预留人工挑片确认节点。",
+        "requires": ["transcribe", "clip.analyze"],
+        "manual": True,
+        "params": {},
+    },
+    "clip.compact": {
+        "group": "clip",
+        "label": "章节自动去水",
+        "desc": "按强度自动删去章节中的口水段与长时间停顿。",
+        "requires": ["transcribe", "clip.analyze"],
+        "manual": False,
+        "params": {
+            "compact_level": _select(
+                [
+                    ("", "跟随设置"),
+                    ("light", "轻度"),
+                    ("standard", "标准"),
+                    ("aggressive", "强力"),
+                ],
+                "",
+                label="去水强度",
+                tier="primary",
+            ),
+            "scope": _select(
+                [
+                    ("chapters", "顶层大章"),
+                    ("sections", "小节"),
+                    ("all_segments", "全部章节"),
+                ],
+                "chapters",
+                label="作用范围",
+                tier="advanced",
+            ),
+        },
+    },
+    "clip.highlights": {
+        "group": "clip",
+        "label": "提取短高光",
+        "desc": "在已分好的章节内进一步提取适合短视频传播的精彩高光。",
+        "requires": ["transcribe", "clip.analyze"],
+        "manual": False,
+        "params": {
+            "scope": _select(
+                [("chapters", "顶层大章"), ("all_segments", "全部章节")],
+                "chapters",
+                label="作用范围",
+                tier="advanced",
+            ),
+        },
+    },
+    "clip.refine": {
+        "group": "clip",
+        "label": "视觉精析",
+        "desc": "调用视觉模型检查切片画面，微调入出点与看点。",
+        "requires": ["transcribe", "clip.analyze"],
+        "manual": False,
+        "params": {
+            "scope": _select(
+                [("highlights", "仅高光"), ("short", "短候选"), ("all", "全部")],
+                "highlights",
+                label="作用范围",
+                tier="advanced",
+            ),
+        },
+    },
+    "clip.copy": {
+        "group": "clip",
+        "label": "生成切片文案",
+        "desc": "为选定切片批量生成标题、简介与发布文案。",
+        "requires": ["transcribe", "clip.analyze"],
+        "manual": False,
+        "params": {
+            "scope": _select(
+                [
+                    ("chapters", "顶层大章"),
+                    ("highlights", "仅高光"),
+                    ("all", "全部"),
+                    ("top_5", "评分前 5"),
+                ],
+                "all",
+                label="作用范围",
+                tier="advanced",
+            ),
+        },
+    },
+    "clip.cover": {
+        "group": "clip",
+        "label": "抽取封面候选帧",
+        "desc": "为切片候选抽取封面图或一组候选帧供后续挑选。",
+        "requires": ["transcribe", "clip.analyze"],
+        "manual": False,
+        "params": {
+            "count": _select(
+                [("4", "4 帧候选"), ("6", "6 帧候选"), ("1", "默认首帧")],
+                "4",
+                label="候选帧数",
+                tier="primary",
+            ),
+            "scope": _select(
+                [
+                    ("chapters", "顶层大章"),
+                    ("highlights", "仅高光"),
+                    ("all", "全部"),
+                    ("top_5", "评分前 5"),
+                ],
+                "all",
+                label="作用范围",
+                tier="advanced",
+            ),
+        },
+    },
+    "clip.chapters.text": {
+        "group": "clip",
+        "label": "导出章节时间轴文本",
+        "desc": "生成可直接粘贴到视频简介的章节时间戳文本文件。",
+        "requires": ["transcribe", "clip.analyze"],
+        "manual": False,
+        "params": {},
+    },
+    "clip.export": {
+        "group": "clip",
+        "label": "切片视频导出",
+        "desc": "按所选比例、字幕与编码选项批量或合并导出切片成片。",
+        "requires": ["transcribe", "clip.analyze"],
+        "manual": False,
+        "params": {
+            "output_mode": _select(
+                [("batch", "逐条批量"), ("merged", "合并为一条")],
+                "batch",
+                label="输出方式",
+                tier="primary",
+            ),
+            "aspect": _select(
+                [("16x9", "横屏 16:9"), ("9x16", "竖屏 9:16"), ("1x1", "方形 1:1")],
+                "16x9",
+                label="画面比例",
+                tier="primary",
+            ),
+            "mode": _select(
+                [("precise", "精确重编码"), ("fast", "快速直剪")],
+                "precise",
+                label="剪辑方式",
+                tier="advanced",
+            ),
+            "subtitle_mode": _select(
+                [("none", "不带字幕"), ("soft", "软字幕"), ("hard", "硬字幕")],
+                "none",
+                label="字幕嵌入",
+                tier="advanced",
+            ),
+            "style_id": {
+                "kind": "style",
+                "default": "",
+                "label": "字幕样式",
+                "tier": "advanced",
+            },
+            "vertical_mode": _select(
+                [("", "跟随设置"), ("center", "居中裁切"), ("follow", "主体跟随")],
+                "",
+                label="竖屏构图",
+                tier="advanced",
+            ),
+            "strip_punctuation": _bool(False, label="去除末尾标点", tier="advanced"),
+            "loudnorm": _bool(False, label="响度归一化", tier="advanced"),
+            "hud_enabled": _bool(False, label="显示章节标题条", tier="advanced"),
+            "write_chapters": _bool(False, label="写入视频章节标记", tier="advanced"),
+            "scope": _select(
+                [
+                    ("chapters", "顶层大章"),
+                    ("highlights", "仅高光"),
+                    ("all", "全部"),
+                    ("top_5", "评分前 5"),
+                ],
+                "all",
+                label="作用范围",
+                tier="advanced",
+            ),
+        },
+    },
+    "clip.deliver": {
+        "group": "clip",
+        "label": "交付剪辑软件 (NLE)",
+        "desc": "导出为剪映草稿、达芬奇 OTIO、FCPXML、Premiere XML 或通用包。",
+        "requires": ["transcribe", "clip.analyze"],
+        "manual": False,
+        "params": {
+            "channel": _select(
+                [
+                    ("jianying", "剪映草稿"),
+                    ("otio", "达芬奇 OTIO"),
+                    ("fcpxml", "FCPXML 工程"),
+                    ("premiere_xml", "Premiere XML"),
+                    ("bundle", "通用降级包"),
+                ],
+                "jianying",
+                label="目标软件",
+                tier="primary",
+            ),
+            "place_in_app": _bool(False, label="放入软件草稿目录", tier="advanced"),
+            "order_mode": _select(
+                [("timeline", "按原片时间"), ("selection", "按勾选顺序")],
+                "timeline",
+                label="片段顺序",
+                tier="advanced",
+            ),
+            "scope": _select(
+                [("chapters", "顶层大章"), ("highlights", "仅高光"), ("all", "全部")],
+                "chapters",
+                label="作用范围",
+                tier="advanced",
+            ),
+        },
     },
 }
 
@@ -384,7 +797,7 @@ BUILTIN_TASK_MODES: list[dict[str, Any]] = [
         "steps": [
             {"module": "transcribe", "params": {}},
             {"module": "summary.run", "params": {"role": ""}},
-            {"module": "clip.analyze", "params": {"kinds": "all"}},
+            {"module": "clip.analyze", "params": {"stage": "full", "kinds": "all"}},
         ],
         "builtin": True,
     },
@@ -396,7 +809,50 @@ BUILTIN_TASK_MODES: list[dict[str, Any]] = [
             {"module": "merge.run", "params": {"mode": "auto"}},
             {"module": "transcribe", "params": {}},
             {"module": "summary.run", "params": {"role": ""}},
-            {"module": "clip.analyze", "params": {"kinds": "all"}},
+            {"module": "clip.analyze", "params": {"stage": "full", "kinds": "all"}},
+        ],
+        "builtin": True,
+    },
+    {
+        "id": "longform_to_nle",
+        "name": "长录播分章进剪映",
+        "desc": "生成代理、转录、分章挑片、轻度去水并交付剪映草稿。",
+        "steps": [
+            {"module": "media.proxy", "params": {}},
+            {"module": "transcribe", "params": {}},
+            {"module": "clip.analyze", "params": {"stage": "chapters"}},
+            {"module": "clip.review", "params": {}},
+            {"module": "clip.compact", "params": {"compact_level": "light"}},
+            {"module": "clip.deliver", "params": {"channel": "jianying"}},
+        ],
+        "builtin": True,
+    },
+    {
+        "id": "bilingual_hardsub",
+        "name": "外语双语硬字幕出片",
+        "desc": "转录、断句、优化、翻译成中文并烧录硬字幕视频。",
+        "steps": [
+            {"module": "transcribe", "params": {}},
+            {"module": "subtitle.split", "params": {}},
+            {"module": "subtitle.optimize", "params": {}},
+            {"module": "subtitle.translate", "params": {"target": "zh", "mode": "standard"}},
+            {"module": "video.export", "params": {"export_mode": "hard"}},
+        ],
+        "builtin": True,
+    },
+    {
+        "id": "knowledge_obsidian",
+        "name": "知识视频出笔记包",
+        "desc": "转录、字幕优化、内容总结、导出 Obsidian 笔记包并生成发布草稿。",
+        "steps": [
+            {"module": "transcribe", "params": {}},
+            {"module": "subtitle.optimize", "params": {}},
+            {"module": "summary.run", "params": {"role": ""}},
+            {
+                "module": "summary.export",
+                "params": {"format": "folder", "include_frames": True},
+            },
+            {"module": "publish.note", "params": {}},
         ],
         "builtin": True,
     },
@@ -437,6 +893,7 @@ def modules_view() -> list[dict[str, Any]]:
         out.append(
             {
                 "module": module,
+                "group": spec["group"],
                 "label": spec["label"],
                 "desc": spec["desc"],
                 "requires": list(spec["requires"]),
@@ -463,7 +920,7 @@ _PIPELINE_PUSH_SECONDS = 0.5
 #: **summary.collection 不在这一组**：它现在真的会派一条 summary.collection
 #: 子任务，槽必须按 job 走 _wait_job 拿真实进度；标成 sync 等于替它宣布
 #: 「当场就完成了」，而实际那一步可能要跑几分钟。
-_SYNC_MODULES = frozenset({"publish.note"})
+_SYNC_MODULES = frozenset({"publish.note", "summary.export", "clip.chapters.text", "clip.cover"})
 
 #: 共享分组的键名。**这几个字符串同时是 group_key 与前端分组的识别依据**，别就地改名。
 _SHARED_DOWNLOAD_KEY = "shared_download"
@@ -581,6 +1038,8 @@ def _slot_kind(module: str, params: dict[str, Any] | None = None) -> str:
     """
     if module == "merge.run":
         return "manual_merge"
+    if module == "clip.review":
+        return "manual_review"
     if module in _SYNC_MODULES:
         return "sync"
     if module == "video.export":
@@ -2640,6 +3099,11 @@ class PipelineCoordinator:
             "out_dir": str(out_dir or "").strip(),
             "skipped": [],
             "failed": [],
+            "selected_candidate_ids": [],
+            "generated_highlight_ids": [],
+            "partial_failures": [],
+            "notes": [],
+            "last_chapters_path": "",
         }
         try:
             state["has_transcript"] = bool(self.service.repo.transcript_get(project_id))
@@ -2705,11 +3169,17 @@ class PipelineCoordinator:
             # 合并由 _launch 在批次层处理；单项目线程里出现说明配置有病，直接跳过。
             state["skipped"].append({"module": module, "reason": "合并步骤需要整批处理"})
             return "skipped"
+        if module == "media.proxy":
+            if not state["has_source"]:
+                state["skipped"].append({"module": module, "reason": "没有可生成代理的源视频"})
+                return "skipped"
+            self._media_proxy(project_id)
+            return "succeeded"
         if module == "transcribe":
             if not state["has_source"]:
                 state["skipped"].append({"module": module, "reason": "没有可转录的源视频"})
                 return "skipped"
-            self._transcribe(project_id)
+            self._transcribe(project_id, params)
             state["has_transcript"] = True
             return "succeeded"
         if module in (
@@ -2718,11 +3188,21 @@ class PipelineCoordinator:
             "subtitle.translate",
             "video.export",
             "summary.run",
+            "clip.analyze",
+            "clip.review",
+            "clip.compact",
+            "clip.highlights",
+            "clip.refine",
+            "clip.copy",
+            "clip.cover",
+            "clip.chapters.text",
+            "clip.export",
+            "clip.deliver",
         ):
             if not state["has_transcript"]:
                 state["skipped"].append({"module": module, "reason": "前置语音转录未完成，已跳过"})
                 return "skipped"
-        if module in ("publish.note", "summary.collection", "clip.analyze"):
+        if module in ("publish.note", "summary.collection", "summary.export"):
             if not state["has_summary"]:
                 state["skipped"].append({"module": module, "reason": "前置内容总结未完成，已跳过"})
                 return "skipped"
@@ -2742,42 +3222,79 @@ class PipelineCoordinator:
         elif module == "summary.run":
             self._summarize(project_id, params)
             state["has_summary"] = True
+        elif module == "summary.export":
+            self._summary_export(project_id, params, state.get("out_dir", ""))
         elif module == "publish.note":
             self.service.publish_note(project_id=project_id)
         elif module == "summary.collection":
             return "succeeded"  # 跨项目，由批次尾部统一处理
-        elif module == "clip.analyze":
-            self._analyze_clips(project_id, params)
         elif module == "clip.focus":
             self._focus(project_id, params)
+        elif module == "clip.analyze":
+            self._analyze_clips(project_id, params)
+        elif module == "clip.review":
+            return "succeeded"  # Batch 1 占位，真正挂起态留 Batch 2
+        elif module == "clip.compact":
+            return self._clip_compact_batch(project_id, params, state)
+        elif module == "clip.highlights":
+            return self._clip_highlights_batch(project_id, params, state)
+        elif module == "clip.refine":
+            return self._clip_refine_batch(project_id, params, state)
+        elif module == "clip.copy":
+            return self._clip_copy_batch(project_id, params, state)
+        elif module == "clip.cover":
+            return self._clip_cover_batch(project_id, params, state)
+        elif module == "clip.chapters.text":
+            return self._clip_chapters_text(project_id, params, state)
+        elif module == "clip.export":
+            return self._clip_export_step(project_id, params, state)
+        elif module == "clip.deliver":
+            return self._clip_deliver_step(project_id, params, state)
         else:
             raise WBError("VALIDATION", f"未知模块「{module}」")
         return "succeeded"
 
     # -- 各模块落地 -------------------------------------------------------
 
-    def _transcribe(self, project_id: str) -> None:
+    def _media_proxy(self, project_id: str) -> None:
+        result = self.service.media_proxy_ensure(project_id=project_id)
+        jid = _job_id(result.get("job_id") if isinstance(result, dict) else result)
+        if not jid:
+            return
+        done = self._wait_job(jid)
+        if str(done.get("status")) != "succeeded":
+            raise WBError("CONFLICT", "生成编辑代理失败")
+
+    def _transcribe(self, project_id: str, params: dict[str, Any] | None = None) -> None:
+        params = params or {}
         service = self.service
-        target = str(service.cfg.transcribe.model or "") or None
-        found = _model_spec(target)
-        if found is not None and not _model_ready(service, found):
-            job = service.jobs.submit("model.download", None, {"name": found})
-            model_job_id = _job_id(job)
-            run = self._current_run()
-            # 模型下载不是「语音转录」这一步的产物：它一跑，槽上就会挂出
-            # 一个跟转录无关的 job_id，取消时也会被当成转录任务去 cancel。
-            # 所以先 blur 摘掉漏斗，只把任务号并进 child_job_ids（取消要能追到它）。
-            slot_key = run.blur() if run is not None else ""
-            if run is not None:
-                run.note_extra_job(model_job_id)
-            try:
-                done = self._wait_job(model_job_id)
-            finally:
+        engine = str(params.get("engine") or "").strip()
+        language = str(params.get("language") or "").strip()
+        if engine in ("", "auto", "whisper"):
+            target = str(service.cfg.transcribe.model or "") or None
+            found = _model_spec(target)
+            if found is not None and not _model_ready(service, found):
+                job = service.jobs.submit("model.download", None, {"name": found})
+                model_job_id = _job_id(job)
+                run = self._current_run()
+                # 模型下载不是「语音转录」这一步的产物：它一跑，槽上就会挂出
+                # 一个跟转录无关的 job_id，取消时也会被当成转录任务去 cancel。
+                # 所以先 blur 摘掉漏斗，只把任务号并进 child_job_ids（取消要能追到它）。
+                slot_key = run.blur() if run is not None else ""
                 if run is not None:
-                    run.refocus(slot_key)
-            if str(done.get("status")) != "succeeded":
-                raise WBError("CONFLICT", "语音模型下载失败，转录没有开始")
-        result = service.transcribe_start(project_ids=[project_id])
+                    run.note_extra_job(model_job_id)
+                try:
+                    done = self._wait_job(model_job_id)
+                finally:
+                    if run is not None:
+                        run.refocus(slot_key)
+                if str(done.get("status")) != "succeeded":
+                    raise WBError("CONFLICT", "语音模型下载失败，转录没有开始")
+        result = service.transcribe_start(
+            project_ids=[project_id],
+            engine=engine,
+            language=language,
+        )
         jobs = result.get("jobs") if isinstance(result, dict) else None
         if not jobs:
             # 已有字幕时 transcribe_start 会走 skipped，这算达成目标。
@@ -2834,7 +3351,8 @@ class PipelineCoordinator:
         target = str(params.get("target") or "") or str(
             service.cfg.subtitle.translate.target or "auto"
         )
-        result = service.subtitle_translate(project_id, target=target)
+        mode = str(params.get("mode") or "standard")
+        result = service.subtitle_translate(project_id, target=target, mode=mode)
         job = result.get("job") if isinstance(result, dict) else result
         done = self._wait_job(_job_id(job))
         if str(done.get("status")) != "succeeded":
@@ -2849,25 +3367,37 @@ class PipelineCoordinator:
         service = self.service
         mode = str(params.get("export_mode") or "hard")
         effective_out_dir = str(params.get("out_dir") or out_dir or "").strip()
+        fmt_map = {
+            "srt+ass": ["srt", "ass"],
+            "srt": ["srt"],
+            "ass": ["ass"],
+            "vtt": ["vtt"],
+            "all": ["srt", "ass", "vtt"],
+        }
+        formats = list(fmt_map.get(str(params.get("formats") or "srt+ass"), ["srt", "ass"]))
+        style_id = str(params.get("style_id") or "")
+        strip_punctuation = bool(_tri_bool(params.get("strip_punctuation"), False))
         if mode == "subtitles_only":
             service.subtitle_export(
                 project_id,
-                formats=["srt", "ass"],
+                formats=formats,
                 mode="none",
+                style_id=style_id,
                 language=language,
                 out_dir=effective_out_dir,
+                strip_punctuation=strip_punctuation,
             )
             return ""
-        height = 0
-        if mode == "hard":
-            height = int(params.get("height") or 0)
+        height = int(params.get("height") or 0) if mode == "hard" else 0
         result = service.subtitle_export(
             project_id,
-            formats=["srt", "ass"],
+            formats=formats,
             mode=mode,
             height=height,
+            style_id=style_id,
             language=language,
             out_dir=effective_out_dir,
+            strip_punctuation=strip_punctuation,
         )
         job = result.get("job") if isinstance(result, dict) else result
         done = self._wait_job(_job_id(job))
@@ -2877,11 +3407,26 @@ class PipelineCoordinator:
 
     def _summarize(self, project_id: str, params: dict[str, Any]) -> None:
         service = self.service
-        result = service.summary_start(project_id=project_id, role=str(params.get("role") or ""))
+        use_danmaku = _tri_bool(params.get("use_danmaku"), None)
+        result = service.summary_start(
+            project_id=project_id,
+            role=str(params.get("role") or ""),
+            model=str(params.get("model") or ""),
+            use_danmaku=use_danmaku,
+        )
         job = result.get("job") if isinstance(result, dict) else result
         done = self._wait_job(_job_id(job))
         if str(done.get("status")) != "succeeded":
             raise WBError("CONFLICT", "内容总结失败")
+
+    def _summary_export(self, project_id: str, params: dict[str, Any], out_dir: str = "") -> None:
+        effective_out_dir = str(params.get("out_dir") or out_dir or "").strip()
+        self.service.summary_export(
+            project_id=project_id,
+            format=str(params.get("format") or "folder"),
+            include_frames=_to_bool(params.get("include_frames"), True),
+            out_dir=effective_out_dir,
+        )
 
     def _analyze_clips(self, project_id: str, params: dict[str, Any]) -> None:
         service = self.service
@@ -2894,7 +3439,10 @@ class PipelineCoordinator:
         result = service.clip_analyze(
             project_id=project_id,
             kinds=mapping.get(kinds, ["highlight", "segment"]),
-            require_summary=True,
+            require_summary=False,
+            stage=str(params.get("stage") or "full"),
+            chapter_granularity=str(params.get("chapter_granularity") or ""),
+            mode=str(params.get("mode") or ""),
         )
         job = result.get("job") if isinstance(result, dict) else result
         done = self._wait_job(_job_id(job))
@@ -2910,6 +3458,465 @@ class PipelineCoordinator:
         done = self._wait_job(_job_id(job))
         if str(done.get("status")) != "succeeded":
             raise WBError("CONFLICT", "主体检测失败")
+
+    # -- 切片作用域与单条隔离容错（D8） -----------------------------------
+
+    def _resolve_clip_scope(
+        self,
+        project_id: str,
+        params: dict[str, Any],
+        state: dict[str, Any],
+        *,
+        default_scope: str,
+        eligible_kinds: set[str] | None = None,
+    ) -> list[str]:
+        raw_rows = list(self.service.repo.candidate_list(project_id) or [])
+        raw_rows.sort(key=lambda c: (int(c.get("start_ms") or 0), str(c.get("id") or "")))
+        by_id = {str(c.get("id") or ""): c for c in raw_rows if c.get("id")}
+        scope = str(params.get("scope") or default_scope).strip() or default_scope
+
+        selected = list(state.get("selected_candidate_ids") or [])
+        if selected:
+            picked = [str(cid) for cid in selected if str(cid) in by_id]
+            if (
+                (eligible_kinds is None or "highlight" in eligible_kinds)
+                and scope not in ("chapters", "sections", "all_segments")
+                and state.get("generated_highlight_ids")
+            ):
+                for hid in state["generated_highlight_ids"]:
+                    hid_s = str(hid)
+                    if hid_s in by_id and hid_s not in picked:
+                        picked.append(hid_s)
+            if eligible_kinds is not None:
+                picked = [
+                    cid for cid in picked if str(by_id[cid].get("kind") or "") in eligible_kinds
+                ]
+            return picked
+
+        segments = [c for c in raw_rows if str(c.get("kind") or "") == "segment"]
+        highlights = [c for c in raw_rows if str(c.get("kind") or "") == "highlight"]
+        if scope == "chapters":
+            chosen = [c for c in segments if not c.get("parent_id")] or segments
+        elif scope == "sections":
+            chosen = [c for c in segments if bool(c.get("parent_id"))] or segments
+        elif scope == "all_segments":
+            chosen = segments
+        elif scope == "highlights":
+            chosen = highlights
+        elif scope == "short":
+            chosen = [
+                c
+                for c in raw_rows
+                if str(c.get("kind") or "") == "highlight"
+                or (int(c.get("end_ms") or 0) - int(c.get("start_ms") or 0)) <= 120_000
+            ]
+        elif scope == "top_5":
+            ranked = sorted(
+                raw_rows,
+                key=lambda c: (
+                    -int(c.get("score") or 0),
+                    int(c.get("start_ms") or 0),
+                    str(c.get("id") or ""),
+                ),
+            )
+            chosen = ranked[:5]
+        else:
+            chosen = raw_rows
+
+        if eligible_kinds is not None:
+            chosen = [c for c in chosen if str(c.get("kind") or "") in eligible_kinds]
+        return [str(c["id"]) for c in chosen if c.get("id")]
+
+    def _run_batch_isolated(
+        self,
+        project_id: str,
+        items: list[Any],
+        fn: Any,
+        *,
+        module: str,
+        label: str,
+        state: dict[str, Any],
+    ) -> str:
+        run = self._current_run()
+        succeeded = 0
+        failures: list[dict[str, Any]] = []
+        for item in items:
+            if run is not None and run.is_canceled():
+                raise WBError("CANCELED", "流水线已取消")
+            try:
+                fn(item)
+                succeeded += 1
+            except Exception as exc:  # noqa: BLE001 - 单条容错：记录后继续下一条
+                if isinstance(exc, WBError) and exc.code == "CANCELED":
+                    raise
+                failures.append({"item": item, "reason": _err_text(exc)})
+        if succeeded == 0 and failures:
+            raise WBError(
+                "CONFLICT",
+                f"{label}全部失败（{len(failures)} 条）：{failures[0]['reason']}",
+            )
+        if succeeded > 0 and failures:
+            state["partial_failures"].append(
+                {
+                    "module": module,
+                    "succeeded": succeeded,
+                    "failed": len(failures),
+                    "errors": failures,
+                }
+            )
+            if run is not None:
+                run.partial_ok = True
+                run.mark(
+                    run.group_key_for(project_id),
+                    module,
+                    stage=f"部分完成：{succeeded}/{succeeded + len(failures)} 条成功，{len(failures)} 条失败",
+                )
+        return "succeeded"
+
+    def _clip_compact_batch(
+        self, project_id: str, params: dict[str, Any], state: dict[str, Any]
+    ) -> str:
+        scope_ids = self._resolve_clip_scope(
+            project_id,
+            params,
+            state,
+            default_scope="chapters",
+            eligible_kinds={"segment"},
+        )
+        if not scope_ids:
+            state["skipped"].append(
+                {"module": "clip.compact", "reason": "没有符合作用域的切片候选，已跳过"}
+            )
+            return "skipped"
+        level = str(params.get("compact_level") or "")
+
+        def _one(cid: str) -> None:
+            res = self.service.clip_compact(candidate_id=cid, level=level)
+            job = res.get("job") if isinstance(res, dict) else res
+            done = self._wait_job(_job_id(job))
+            if str(done.get("status")) != "succeeded":
+                raise WBError("CONFLICT", str(done.get("error_message") or "章节自动去水失败"))
+
+        return self._run_batch_isolated(
+            project_id,
+            scope_ids,
+            _one,
+            module="clip.compact",
+            label="章节自动去水",
+            state=state,
+        )
+
+    def _clip_highlights_batch(
+        self, project_id: str, params: dict[str, Any], state: dict[str, Any]
+    ) -> str:
+        scope_ids = self._resolve_clip_scope(
+            project_id,
+            params,
+            state,
+            default_scope="chapters",
+            eligible_kinds={"segment"},
+        )
+        if not scope_ids:
+            state["skipped"].append(
+                {"module": "clip.highlights", "reason": "没有符合作用域的切片候选，已跳过"}
+            )
+            return "skipped"
+
+        def _one(cid: str) -> None:
+            res = self.service.clip_highlights(candidate_id=cid)
+            job = res.get("job") if isinstance(res, dict) else res
+            done = self._wait_job(_job_id(job))
+            if str(done.get("status")) != "succeeded":
+                raise WBError("CONFLICT", str(done.get("error_message") or "提取短高光失败"))
+            rows = list(self.service.repo.candidate_list(project_id) or [])
+            gen = state["generated_highlight_ids"]
+            for row in rows:
+                rid = str(row.get("id") or "")
+                if (
+                    rid
+                    and str(row.get("kind") or "") == "highlight"
+                    and str(row.get("parent_id") or "") == cid
+                    and rid not in gen
+                ):
+                    gen.append(rid)
+
+        return self._run_batch_isolated(
+            project_id,
+            scope_ids,
+            _one,
+            module="clip.highlights",
+            label="提取短高光",
+            state=state,
+        )
+
+    def _clip_refine_batch(
+        self, project_id: str, params: dict[str, Any], state: dict[str, Any]
+    ) -> str:
+        scope_ids = self._resolve_clip_scope(project_id, params, state, default_scope="highlights")
+        if not scope_ids:
+            state["skipped"].append(
+                {"module": "clip.refine", "reason": "没有符合作用域的切片候选，已跳过"}
+            )
+            return "skipped"
+
+        def _one(cid: str) -> None:
+            res = self.service.clip_refine(candidate_id=cid)
+            job = res.get("job") if isinstance(res, dict) else res
+            done = self._wait_job(_job_id(job))
+            if str(done.get("status")) != "succeeded":
+                raise WBError("CONFLICT", str(done.get("error_message") or "视觉精析失败"))
+
+        return self._run_batch_isolated(
+            project_id,
+            scope_ids,
+            _one,
+            module="clip.refine",
+            label="视觉精析",
+            state=state,
+        )
+
+    def _clip_copy_batch(
+        self, project_id: str, params: dict[str, Any], state: dict[str, Any]
+    ) -> str:
+        scope_ids = self._resolve_clip_scope(project_id, params, state, default_scope="all")
+        if not scope_ids:
+            state["skipped"].append(
+                {"module": "clip.copy", "reason": "没有符合作用域的切片候选，已跳过"}
+            )
+            return "skipped"
+
+        def _one(cid: str) -> None:
+            res = self.service.clip_copy(candidate_id=cid, regenerate=False)
+            if isinstance(res, dict) and (res.get("reused") or not res.get("job")):
+                return
+            job = res.get("job") if isinstance(res, dict) else res
+            done = self._wait_job(_job_id(job))
+            if str(done.get("status")) != "succeeded":
+                raise WBError("CONFLICT", str(done.get("error_message") or "生成切片文案失败"))
+
+        return self._run_batch_isolated(
+            project_id,
+            scope_ids,
+            _one,
+            module="clip.copy",
+            label="生成切片文案",
+            state=state,
+        )
+
+    def _clip_cover_batch(
+        self, project_id: str, params: dict[str, Any], state: dict[str, Any]
+    ) -> str:
+        scope_ids = self._resolve_clip_scope(project_id, params, state, default_scope="all")
+        if not scope_ids:
+            state["skipped"].append(
+                {"module": "clip.cover", "reason": "没有符合作用域的切片候选，已跳过"}
+            )
+            return "skipped"
+        count = int(params.get("count") or 4)
+
+        def _one(cid: str) -> None:
+            if count <= 1:
+                self.service.clip_cover(candidate_id=cid)
+            else:
+                self.service.clip_cover_frames(candidate_id=cid, count=count)
+
+        return self._run_batch_isolated(
+            project_id,
+            scope_ids,
+            _one,
+            module="clip.cover",
+            label="抽取封面候选帧",
+            state=state,
+        )
+
+    def _clip_chapters_text(
+        self, project_id: str, params: dict[str, Any], state: dict[str, Any]
+    ) -> str:
+        service = self.service
+        selected = list(state.get("selected_candidate_ids") or [])
+        if selected:
+            res = service.clip_chapters_text(candidate_ids=selected)
+        else:
+            res = service.clip_chapters_text(project_id=project_id)
+        text = str((res or {}).get("text") or "")
+        out_path, is_custom = service._resolve_export_out_dir(state.get("out_dir", ""))
+        if not is_custom:
+            root_dir = str(self._project(project_id).get("root_dir") or "").strip()
+            target_dir = Path(root_dir) / "export" if root_dir else out_path
+        else:
+            target_dir = out_path
+        title = str(self._project(project_id).get("title") or "").strip() or project_id
+        dest = target_dir / f"{sanitize_name(title)}.chapters.txt"
+        atomic_write_text(dest, text)
+        state["last_chapters_path"] = str(dest)
+        run = self._current_run()
+        if run is not None:
+            run.mark(
+                run.group_key_for(project_id),
+                "clip.chapters.text",
+                stage=f"已导出：{dest.name}",
+            )
+        return "succeeded"
+
+    def _clip_export_step(
+        self, project_id: str, params: dict[str, Any], state: dict[str, Any]
+    ) -> str:
+        scope_ids = self._resolve_clip_scope(project_id, params, state, default_scope="all")
+        if not scope_ids:
+            state["skipped"].append(
+                {"module": "clip.export", "reason": "没有符合作用域的切片候选，已跳过"}
+            )
+            return "skipped"
+        service = self.service
+        output_mode = str(params.get("output_mode") or "batch")
+        aspect = str(params.get("aspect") or "16x9")
+        mode = str(params.get("mode") or "precise")
+        subtitle_mode = str(params.get("subtitle_mode") or "none")
+        style_id = str(params.get("style_id") or "")
+        raw_vm = str(params.get("vertical_mode") or "").strip()
+        vertical_mode = raw_vm or str(
+            getattr(service.cfg.clip, "vertical_mode", "center") or "center"
+        )
+        strip_punctuation = _to_bool(params.get("strip_punctuation"), False)
+        loudnorm = _to_bool(params.get("loudnorm"), False)
+        hud_enabled = _to_bool(params.get("hud_enabled"), False)
+        write_chapters = _to_bool(params.get("write_chapters"), False)
+        effective_out_dir = str(params.get("out_dir") or state.get("out_dir", "") or "").strip()
+
+        if aspect == "9x16" and vertical_mode == "follow":
+            try:
+                focus_res = service.clip_focus(project_id)
+            except Exception:  # noqa: BLE001
+                focus_res = {}
+            if not bool((focus_res or {}).get("focus")):
+                note = "切片视频导出（9:16 主体跟随）未检测到主体轨迹缓存，建议先执行「主体检测」"
+                logger.warning("project=%s %s", project_id, note)
+                state["notes"].append(note)
+
+        if output_mode == "merged":
+            res = service.clip_export_merged(
+                project_id=project_id,
+                candidate_ids=scope_ids,
+                mode=mode,
+                subtitle_mode=subtitle_mode,
+                aspect=aspect,
+                vertical_mode=vertical_mode,
+                style_id=style_id,
+                strip_punctuation=strip_punctuation,
+                loudnorm=loudnorm,
+                hud_enabled=hud_enabled,
+                write_chapters=write_chapters,
+                out_dir=effective_out_dir,
+            )
+            job = res.get("job") if isinstance(res, dict) else res
+            done = self._wait_job(_job_id(job))
+            if str(done.get("status")) != "succeeded":
+                raise WBError("CONFLICT", str(done.get("error_message") or "切片视频导出失败"))
+            return "succeeded"
+
+        res = service.clip_export_batch(
+            project_id=project_id,
+            candidate_ids=scope_ids,
+            mode=mode,
+            subtitle_mode=subtitle_mode,
+            aspect=aspect,
+            vertical_mode=vertical_mode,
+            style_id=style_id,
+            strip_punctuation=strip_punctuation,
+            loudnorm=loudnorm,
+            hud_enabled=hud_enabled,
+            write_chapters=write_chapters,
+            out_dir=effective_out_dir,
+        )
+        jobs = list((res or {}).get("jobs") or []) if isinstance(res, dict) else []
+        if not jobs:
+            return "succeeded"
+
+        def _wait_one(item: Any) -> None:
+            done = self._wait_job(_job_id(item))
+            if str(done.get("status")) != "succeeded":
+                raise WBError("CONFLICT", str(done.get("error_message") or "切片视频导出失败"))
+
+        return self._run_batch_isolated(
+            project_id,
+            jobs,
+            _wait_one,
+            module="clip.export",
+            label="切片视频导出",
+            state=state,
+        )
+
+    def _clip_deliver_step(
+        self, project_id: str, params: dict[str, Any], state: dict[str, Any]
+    ) -> str:
+        scope_ids = self._resolve_clip_scope(project_id, params, state, default_scope="chapters")
+        if not scope_ids:
+            state["skipped"].append(
+                {"module": "clip.deliver", "reason": "没有符合作用域的切片候选，已跳过"}
+            )
+            return "skipped"
+        channel = str(params.get("channel") or "jianying")
+        place_in_app = _to_bool(params.get("place_in_app"), False)
+        order_mode = str(params.get("order_mode") or "timeline")
+
+        from video_workbench.core import nle
+
+        multi_clip = bool(
+            (nle.CHANNEL_CAPABILITIES.get(channel) or {}).get("capabilities", {}).get("multi_clip")
+        )
+        if multi_clip:
+            res = self.service.clip_deliver(
+                project_id=project_id,
+                candidate_ids=scope_ids,
+                channel=channel,
+                place_in_app=place_in_app,
+                order_mode=order_mode,
+            )
+            job = res.get("job") if isinstance(res, dict) else res
+            done = self._wait_job(_job_id(job))
+            if str(done.get("status")) != "succeeded":
+                raise WBError(
+                    "CONFLICT", str(done.get("error_message") or "交付剪辑软件 (NLE) 失败")
+                )
+            return "succeeded"
+
+        if len(scope_ids) == 1:
+            res = self.service.clip_deliver(
+                project_id=project_id,
+                candidate_id=scope_ids[0],
+                channel=channel,
+                place_in_app=place_in_app,
+            )
+            job = res.get("job") if isinstance(res, dict) else res
+            done = self._wait_job(_job_id(job))
+            if str(done.get("status")) != "succeeded":
+                raise WBError(
+                    "CONFLICT", str(done.get("error_message") or "交付剪辑软件 (NLE) 失败")
+                )
+            return "succeeded"
+
+        def _one(cid: str) -> None:
+            res = self.service.clip_deliver(
+                project_id=project_id,
+                candidate_id=cid,
+                channel=channel,
+                place_in_app=place_in_app,
+            )
+            job = res.get("job") if isinstance(res, dict) else res
+            done = self._wait_job(_job_id(job))
+            if str(done.get("status")) != "succeeded":
+                raise WBError(
+                    "CONFLICT", str(done.get("error_message") or "交付剪辑软件 (NLE) 失败")
+                )
+
+        return self._run_batch_isolated(
+            project_id,
+            scope_ids,
+            _one,
+            module="clip.deliver",
+            label="交付剪辑软件 (NLE)",
+            state=state,
+        )
 
     # -- 小工具 -----------------------------------------------------------
 

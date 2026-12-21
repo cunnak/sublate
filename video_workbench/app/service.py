@@ -13586,12 +13586,36 @@ class WorkbenchService:
     # ------------------------------------------------------------------
 
     def task_mode_list(self) -> dict[str, Any]:
-        """处理模式清单：内置 + 自定义 + 可选模块目录 + 总结角色。"""
+        """处理模式清单：内置 + 自定义 + 可选模块目录 + 分组 + 总结角色 + 样式/模型/引擎。"""
+        engine_labels = {
+            "auto": "自动路由",
+            "whisper": "Whisper",
+            "parakeet": "Parakeet",
+            "qwen3-asr": "Qwen3-ASR",
+        }
         return {
             "modes": task_modes_mod.all_modes(self.cfg.app.task_modes),
             "active_id": self.cfg.app.active_task_mode,
             "modules": task_modes_mod.modules_view(),
+            "groups": task_modes_mod.groups_view(),
             "roles": summarizer.roles_view(),
+            "styles": [
+                {"id": str(s.get("id") or ""), "name": str(s.get("name") or "")}
+                for s in self.style_list()
+            ],
+            "models": [
+                {
+                    "id": str(m.get("spec") or ""),
+                    "label": (
+                        f"{m.get('provider_name') or m.get('provider') or ''}"
+                        f" / {m.get('model') or ''}"
+                    ).strip(" /"),
+                }
+                for m in (self.summary_models().get("items") or [])
+            ],
+            "engines": [
+                {"id": name, "label": engine_labels.get(name, name)} for name in ASR_ENGINES
+            ],
         }
 
     def task_mode_select(self, mode_id: str = "") -> dict[str, Any]:

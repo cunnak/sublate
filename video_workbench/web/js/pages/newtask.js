@@ -39,6 +39,8 @@
     modes: [],
     modules: [],
     roles: [],
+    styles: [],
+    models: [],
     steps: [],
     editorOpen: false,
     modeDirty: false,
@@ -328,6 +330,8 @@
     if (Array.isArray(data.modes)) state.modes = data.modes;
     if (Array.isArray(data.modules)) state.modules = data.modules;
     if (Array.isArray(data.roles)) state.roles = data.roles;
+    if (Array.isArray(data.styles)) state.styles = data.styles;
+    if (Array.isArray(data.models)) state.models = data.models;
     var wanted = String(data.active_id || fallbackId || state.modeId || "");
     var mode = null;
     (state.modes || []).forEach(function (item) {
@@ -390,6 +394,8 @@
       state.modes = [];
       state.modules = [];
       state.roles = [];
+      state.styles = [];
+      state.models = [];
       state.steps = [];
       modeError = (err && err.message) || "处理模式读取失败";
       refreshModeUI();
@@ -497,6 +503,7 @@
       var params = meta.params || {};
       Object.keys(params).forEach(function (key) {
         var spec = params[key] || {};
+        if (spec.tier === "advanced") return;
         var sel = ui.h("select", { class: "select" });
         // 角色型参数的真源是 task_mode.list 的 roles（后端 rolesPayload），
         // 模块目录里只给 kind:"role" 不给 options —— 照 spec.options 渲染会得到一个空下拉。
@@ -522,7 +529,21 @@
           options = [{ value: "", label: "角色：跟随设置默认" }].concat((state.roles || []).map(function (role) {
             return { value: String(role.key || ""), label: String(role.name || role.key || "") };
           }));
+        } else if (spec.kind === "style") {
+          options = [{ value: "", label: "样式：跟随默认" }].concat((state.styles || []).map(function (style) {
+            return { value: String(style.id || ""), label: String(style.name || style.id || "") };
+          }));
+        } else if (spec.kind === "model") {
+          options = [{ value: "", label: "模型：跟随默认" }].concat((state.models || []).map(function (model) {
+            return { value: String(model.id || ""), label: String(model.label || model.id || "") };
+          }));
+        } else if (spec.kind === "bool") {
+          options = [
+            { value: "false", label: "否" },
+            { value: "true", label: "是" }
+          ];
         }
+        if (!options.length) return;
         options.forEach(function (opt) {
           var value = String(opt.value == null ? "" : opt.value);
           sel.appendChild(ui.h("option", {
@@ -533,7 +554,7 @@
         });
         sel.addEventListener("change", function () {
           step.params = step.params || {};
-          step.params[key] = sel.value;
+          step.params[key] = spec.kind === "bool" ? (sel.value === "true") : sel.value;
           state.modeDirty = true;
           if (step.module === "merge.run" && key === "mode") {
             state.mergeMode = sel.value;
