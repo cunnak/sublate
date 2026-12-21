@@ -1012,6 +1012,8 @@ class ClipExportParams(BaseModel):
     loudnorm: bool = False
     write_chapters: bool = False
     strip_punctuation: bool = False
+    output_name: str = ""
+    out_dir: str = ""
 
 
 class ClipExportMergedParams(BaseModel):
@@ -1042,6 +1044,8 @@ class ClipExportMergedParams(BaseModel):
     loudnorm: bool = False
     write_chapters: bool = False
     strip_punctuation: bool = False
+    output_name: str = ""
+    out_dir: str = ""
 
 
 class ClipChaptersTextParams(BaseModel):
@@ -1139,6 +1143,7 @@ class ClipExportBatchParams(BaseModel):
     loudnorm: bool = False
     write_chapters: bool = False
     strip_punctuation: bool = False
+    out_dir: str = ""
 
 
 class MergeSourcesParams(BaseModel):
@@ -10263,6 +10268,8 @@ class WorkbenchService:
         subtitle_mode: str = "none",
         aspect: str = "16x9",
         vertical_mode: str = "",
+        output_name: str = "",
+        out_dir: str = "",
     ) -> dict[str, Any]:
         """导出一段要准备的东西：源文件、字幕、输出路径、文件名。"""
         project = self.repo.project_get(project_id)
@@ -10272,26 +10279,37 @@ class WorkbenchService:
         if not sources:
             raise WBError("CONFLICT", "这个项目还没有源视频，先下载或导入再导出")
         root = Path(str(project["root_dir"]))
-        out_dir = root / "export"
-        out_dir.mkdir(parents=True, exist_ok=True)
+        custom_out_dir = ""
+        if str(out_dir or "").strip():
+            target_dir = self._resolve_manual_out_dir(out_dir)
+            custom_out_dir = os.path.normcase(str(target_dir))
+        else:
+            target_dir = root / "export"
+            target_dir.mkdir(parents=True, exist_ok=True)
         suffix = exporter.mode_suffix(mode, subtitle_mode)
         if aspect == "9x16":
             # 竖屏要看得出是哪种出法：居中/模糊/跟随三选一，事后从文件名能认出来
             suffix += "-" + (vertical_mode or "center")
-        name = exporter.clip_filename(
-            project_title=project.get("title"),
-            candidate_title=candidate.get("title"),
-            start_ms=int(candidate["start_ms"]),
-            end_ms=int(candidate["end_ms"]),
-            aspect=aspect,
-            suffix=suffix,
-        )
+        try:
+            name = exporter.clip_filename(
+                project_title=project.get("title"),
+                candidate_title=candidate.get("title"),
+                start_ms=int(candidate["start_ms"]),
+                end_ms=int(candidate["end_ms"]),
+                aspect=aspect,
+                suffix=suffix,
+                output_name=output_name,
+                out_dir=target_dir,
+            )
+        except ValueError as exc:
+            raise WBError("VALIDATION", str(exc)) from exc
         # 同参数再导一次不覆盖：文件名已经带上模式，重名就加 " (2)"
         return {
             "project": project,
             "source": str(sources[0]["path"]),
-            "output": str(unique_path(out_dir / name)),
-            "dir": str(out_dir),
+            "output": str(unique_path(target_dir / name)),
+            "dir": str(target_dir),
+            "custom_out_dir": custom_out_dir,
         }
 
     def _clip_style_ass(
@@ -10402,6 +10420,8 @@ class WorkbenchService:
         loudnorm: bool = False,
         write_chapters: bool = False,
         strip_punctuation: bool = False,
+        output_name: str = "",
+        out_dir: str = "",
     ) -> dict[str, Any]:
         candidate = self.repo.candidate_get(candidate_id)
         if not candidate:
@@ -10431,6 +10451,8 @@ class WorkbenchService:
             loudnorm=loudnorm,
             write_chapters=write_chapters,
             strip_punctuation=strip_punctuation,
+            output_name=output_name,
+            out_dir=out_dir,
         )
         return {"job": self.jobs.submit("clip.export", str(candidate["project_id"]), payload)}
 
@@ -10458,6 +10480,8 @@ class WorkbenchService:
         loudnorm: bool = False,
         write_chapters: bool = False,
         strip_punctuation: bool = False,
+        output_name: str = "",
+        out_dir: str = "",
     ) -> dict[str, Any]:
         """一段切片的导出计划（= 一个 ``clip.export`` 任务的 payload）。
 
@@ -10526,6 +10550,8 @@ class WorkbenchService:
             subtitle_mode=subtitle_mode,
             aspect=aspect,
             vertical_mode=vertical_mode,
+            output_name=output_name,
+            out_dir=out_dir,
         )
         if self._ffmpeg.ffmpeg is None:
             raise WBError(
@@ -10750,6 +10776,8 @@ class WorkbenchService:
             "chapters_meta": chapters_meta,
             "chapter_rows": chapter_rows,
             "strip_punctuation": bool(strip_punctuation),
+            "output_name": str(output_name or "").strip(),
+            "out_dir": str(planned.get("custom_out_dir") or ""),
         }
         if batch_id:
             payload["batch_id"] = batch_id
@@ -10790,6 +10818,7 @@ class WorkbenchService:
             str(bool(body.get("loudnorm"))),
             str(bool(body.get("chapters_meta"))),
             str(bool(body.get("strip_punctuation"))),
+            str(body.get("out_dir") or ""),
         )
 
     def _export_estimate(self, project_id: str, candidates: list[dict[str, Any]]) -> int:
@@ -10847,6 +10876,7 @@ class WorkbenchService:
         loudnorm: bool = False,
         write_chapters: bool = False,
         strip_punctuation: bool = False,
+        out_dir: str = "",
     ) -> dict[str, Any]:
         """多选切片一起导出：每条一个 ``clip.export`` 任务，共用同一个 ``batch_id``。
 
@@ -10856,6 +10886,10 @@ class WorkbenchService:
         project = self.repo.project_get(project_id)
         if not project:
             raise WBError("NOT_FOUND", "找不到这个项目")
+        custom_dir_path = (
+            self._resolve_manual_out_dir(out_dir) if str(out_dir or "").strip() else None
+        )
+        out_dir_sig = os.path.normcase(str(custom_dir_path)) if custom_dir_path is not None else ""
         ids: list[str] = []
         for raw in candidate_ids or []:
             text = str(raw or "").strip()
@@ -10934,6 +10968,7 @@ class WorkbenchService:
                 str(bool(loudnorm)),
                 str(bool(write_chapters)),
                 str(bool(strip_punctuation)),
+                out_dir_sig,
             )
             if skip_exported and sig in done:
                 skipped.append({"candidate_id": candidate_id, "reason": "这条已经导出过（同参数）"})
@@ -10948,11 +10983,15 @@ class WorkbenchService:
                 "estimate_bytes": 0,
             }
 
-        out_dir = Path(str(project["root_dir"])) / "export"
-        # 磁盘守卫（方案书 §6.9）：2 倍预估 + 2GB，不够就不开工
+        target_dir = (
+            custom_dir_path
+            if custom_dir_path is not None
+            else Path(str(project["root_dir"])) / "export"
+        )
+        # 磁盘守卫（方案书 §6.9）：2 倍预估 + 2GB，不够就不开工（查实际目标目录所在盘）
         estimate = self._export_estimate(project_id, picked)
         need = estimate * 2 + 2 * 1024**3 if estimate else 2 * 1024**3
-        ensure_free_space(out_dir, need)
+        ensure_free_space(target_dir, need)
 
         payloads: list[dict[str, Any]] = []
         batch_id = new_id("batch")
@@ -10980,6 +11019,7 @@ class WorkbenchService:
                     loudnorm=loudnorm,
                     write_chapters=write_chapters,
                     strip_punctuation=strip_punctuation,
+                    out_dir=out_dir,
                 )
             )
         jobs = self.jobs.submit_batch("clip.export", project_id, payloads, batch_id=batch_id)
@@ -11613,6 +11653,8 @@ class WorkbenchService:
         loudnorm: bool = False,
         write_chapters: bool = False,
         strip_punctuation: bool = False,
+        output_name: str = "",
+        out_dir: str = "",
     ) -> dict[str, Any]:
         """把多个切片合并成**一条**成片导出（异步任务）。
 
@@ -11652,6 +11694,8 @@ class WorkbenchService:
             loudnorm=loudnorm,
             write_chapters=write_chapters,
             strip_punctuation=strip_punctuation,
+            output_name=output_name,
+            out_dir=out_dir,
         )
         # merged_from 由 _clip_merged_candidate 算好，但 _clip_export_plan 不认
         # 这个键（它不是导出参数），所以在这里补进 payload——计划函数保持只管

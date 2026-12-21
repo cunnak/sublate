@@ -90,7 +90,9 @@ export function ClipExportQueue({ rows, loading, onChanged }: ClipExportQueuePro
     if (!path) return;
     setError("");
     try {
-      await callRawRpc("fs.reveal", { path });
+      // 走 subtitle.reveal_export（放行工作区 + 已登记 export 资产 + fs.pick 外部目录），
+      // 避免自定义输出目录在工作区外时被 fs.reveal 白名单拒绝。
+      await callRawRpc("subtitle.reveal_export", { path });
     } catch (caught: unknown) {
       setError(resolveUnknownError(caught));
     }

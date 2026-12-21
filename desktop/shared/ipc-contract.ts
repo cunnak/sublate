@@ -1694,6 +1694,8 @@ export interface WbRpcMethodMap {
       bgm_volume?: number;
       bgm_duck?: boolean | null;
       fade_ms?: number;
+      output_name?: string;
+      out_dir?: string;
     } & ClipHudExportParams;
     result: { job: WbJobSnapshot };
   };
@@ -1712,6 +1714,7 @@ export interface WbRpcMethodMap {
       bgm_volume?: number;
       bgm_duck?: boolean | null;
       fade_ms?: number;
+      out_dir?: string;
     } & ClipHudExportParams;
     result: { batch_id: string; jobs: Array<{ candidate_id: string; job_id: string; name: string }>; skipped: Array<{ candidate_id: string; reason: string }>; submitted: number; estimate_bytes: number };
   };
@@ -1734,6 +1737,8 @@ export interface WbRpcMethodMap {
       bgm_volume?: number;
       bgm_duck?: boolean | null;
       fade_ms?: number;
+      output_name?: string;
+      out_dir?: string;
     } & ClipHudExportParams;
     result: { job: WbJobSnapshot; merged_from: string[] };
   };

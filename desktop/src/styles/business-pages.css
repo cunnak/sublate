@@ -1380,6 +1380,22 @@ textarea.wb-input {
   text-overflow: ellipsis;
 }
 .wb-clip-options > .wb-field--inline > .wb-select__trigger { width: 100%; min-width: 0; }
+.wb-clip-options > .wb-field--inline > .wb-input { width: 100%; min-width: 0; }
+.wb-clip-options > .wb-field--inline > .wb-clip-outdir {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-1);
+  width: 100%;
+  min-width: 0;
+}
+.wb-clip-outdir > .wb-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  width: 0;
+  cursor: pointer;
+  text-overflow: ellipsis;
+}
+.wb-clip-outdir > .wb-button--icon { flex: 0 0 auto; }
 .wb-clip-options > .wb-field--inline > .wb-scrubby { width: 100%; min-width: 0; }
 .wb-clip-options > .wb-field--inline > .wb-scrubby .wb-scrubby__value,
 .wb-clip-options > .wb-field--inline > .wb-scrubby .wb-scrubby__input {

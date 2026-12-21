@@ -780,3 +780,200 @@ def test_export_signature_counts_bgm_and_fade():
     )
     assert plain != with_bgm
     assert with_bgm != with_other_bgm
+
+
+def test_filename_deduplicates_identical_project_and_candidate_title():
+    """整片/合并导出或同名切片不再拼出 `标题_标题_...` 重复前缀。"""
+    name = exporter.clip_filename(
+        project_title="[未明子]2026年12月20日21时录播",
+        candidate_title="[未明子]2026年12月20日21时录播",
+        start_ms=190,
+        end_ms=6_786_240,
+        aspect="16x9",
+        suffix="precise-hard",
+    )
+    assert name.count("[未明子]2026年12月20日21时录播") == 1
+    assert name == "[未明子]2026年12月20日21时录播_00m00.190-113m06.240_16x9_precise-hard.mp4"
+
+
+def test_filename_enforces_windows_path_budget_while_keeping_suffix():
+    """超深目录 + 超长标题下，总路径硬封顶 ≤ 240 字符且保留时间码/模式后缀与 .mp4。"""
+    deep_dir = Path(
+        "C:/Users/example/AppData/Roaming/VideoWorkbench/media/长名称UP主/" + "长" * 90 + "/export"
+    )
+    name = exporter.clip_filename(
+        project_title="项目" * 40,
+        candidate_title="候选章节" * 40,
+        start_ms=12_400,
+        end_ms=34_800,
+        aspect="16x9",
+        suffix="precise-hard",
+        out_dir=deep_dir,
+    )
+    full = str(deep_dir / name)
+    assert len(full) <= exporter.WIN_SAFE_PATH_LIMIT, f"路径长度超限：{len(full)}"
+    assert name.endswith("_00m12.400-00m34.800_16x9_precise-hard.mp4")
+
+
+def test_custom_clip_filename_normalizes_extension_and_rejects_invalid():
+    assert exporter.custom_clip_filename("  20261220_未明子精剪  ") == "20261220_未明子精剪.mp4"
+    assert exporter.custom_clip_filename("20261220_未明子精剪.MP4") == "20261220_未明子精剪.mp4"
+    assert exporter.custom_clip_filename("a/b:c*d?e") == "abcde.mp4"
+    with pytest.raises(ValueError):
+        exporter.custom_clip_filename("///:***")
+    with pytest.raises(ValueError):
+        exporter.custom_clip_filename("   ")
+
+
+def test_clip_export_and_merged_accept_custom_output_name(service, tmp_path, monkeypatch):
+    """单条与合并导出均消费自定义 output_name，重名自动 (2)，全非法字符返回 VALIDATION。"""
+    made = make_project(service, tmp_path)
+    use_ffmpeg(service, monkeypatch, FakeFFmpeg())
+
+    # 1. 单条导出使用自定义文件名，并自动补 .mp4
+    first = rpc(
+        service,
+        "clip.export",
+        {
+            "project_id": made["project"]["id"],
+            "candidate_id": made["candidate"]["id"],
+            "output_name": "自定义成片.mp4",
+        },
+    )
+    job1 = wait_job(service, first["job"]["id"])
+    assert job1["status"] == "succeeded", job1
+    path1 = Path(job1["result"]["path"])
+    assert path1.name == "自定义成片.mp4"
+    assert path1.is_file()
+
+    # 2. 同名再次导出不覆盖，自动顺延 (2)
+    second = rpc(
+        service,
+        "clip.export",
+        {
+            "project_id": made["project"]["id"],
+            "candidate_id": made["candidate"]["id"],
+            "output_name": "自定义成片",
+        },
+    )
+    job2 = wait_job(service, second["job"]["id"])
+    assert job2["status"] == "succeeded", job2
+    assert Path(job2["result"]["path"]).name == "自定义成片 (2).mp4"
+
+    # 3. 合并导出同样消费自定义文件名
+    merged = rpc(
+        service,
+        "clip.export.merged",
+        {
+            "project_id": made["project"]["id"],
+            "candidate_ids": [made["candidate"]["id"]],
+            "output_name": "合片成品",
+        },
+    )
+    job3 = wait_job(service, merged["job"]["id"])
+    assert job3["status"] == "succeeded", job3
+    assert Path(job3["result"]["path"]).name == "合片成品.mp4"
+
+    # 4. 纯非法字符被拒，返回结构化 VALIDATION
+    bad = service.dispatch(
+        "clip.export",
+        {
+            "project_id": made["project"]["id"],
+            "candidate_id": made["candidate"]["id"],
+            "output_name": "///:***",
+        },
+    )
+    assert bad["ok"] is False
+    assert bad["error"]["code"] == "VALIDATION"
+
+
+def test_clip_exports_respect_picked_out_dir_and_reject_unpicked_outside(
+    cfg_path, tmp_path, monkeypatch
+):
+    """自定义输出目录：未选过的外部目录拒绝；经 fs.pick(kind='dir') 选取后，单条/批量/合并均落盘该目录，且换目录不误触发 skip_exported。"""
+    outside = tmp_path.parent / f"wb_clip_outside_{tmp_path.name}"
+    outside.mkdir(parents=True, exist_ok=True)
+    svc = WorkbenchService(config_path=str(cfg_path), picker=lambda _kind: str(outside))
+    try:
+        made = make_project(svc, tmp_path)
+        use_ffmpeg(svc, monkeypatch, FakeFFmpeg())
+
+        # 1. 未经对话框选过的外部目录必须被安全白名单拒绝
+        denied = svc.dispatch(
+            "clip.export",
+            {
+                "project_id": made["project"]["id"],
+                "candidate_id": made["candidate"]["id"],
+                "out_dir": str(outside),
+            },
+        )
+        assert denied["ok"] is False
+        assert denied["error"]["code"] == "VALIDATION"
+
+        # 2. 经 fs.pick(kind="dir") 选一次后放行
+        picked = rpc(svc, "fs.pick", {"kind": "dir"})
+        assert Path(picked["path"]) == outside
+
+        # 3. 单条导出落到自定义目录 + 自定义文件名
+        res1 = rpc(
+            svc,
+            "clip.export",
+            {
+                "project_id": made["project"]["id"],
+                "candidate_id": made["candidate"]["id"],
+                "out_dir": str(outside),
+                "output_name": "外部目录成片",
+            },
+        )
+        j1 = wait_job(svc, res1["job"]["id"])
+        assert j1["status"] == "succeeded", j1
+        p1 = Path(j1["result"]["path"])
+        assert p1.parent == outside and p1.name == "外部目录成片.mp4" and p1.is_file()
+
+        # 4. 合并导出落到自定义目录
+        res2 = rpc(
+            svc,
+            "clip.export.merged",
+            {
+                "project_id": made["project"]["id"],
+                "candidate_ids": [made["candidate"]["id"]],
+                "out_dir": str(outside),
+                "output_name": "外部合片",
+            },
+        )
+        j2 = wait_job(svc, res2["job"]["id"])
+        assert j2["status"] == "succeeded", j2
+        p2 = Path(j2["result"]["path"])
+        assert p2.parent == outside and p2.name == "外部合片.mp4" and p2.is_file()
+
+        # 5. 批量导出到自定义目录，且换回默认目录时 skip_exported 不会误跳过
+        batch_out = rpc(
+            svc,
+            "clip.export.batch",
+            {
+                "project_id": made["project"]["id"],
+                "candidate_ids": [made["candidate"]["id"]],
+                "out_dir": str(outside),
+                "skip_exported": True,
+            },
+        )
+        assert batch_out["submitted"] == 0  # 已在 outside 导过同规格
+        batch_default = rpc(
+            svc,
+            "clip.export.batch",
+            {
+                "project_id": made["project"]["id"],
+                "candidate_ids": [made["candidate"]["id"]],
+                "out_dir": "",
+                "skip_exported": True,
+            },
+        )
+        assert batch_default["submitted"] == 1
+        jb = wait_job(svc, batch_default["jobs"][0]["job_id"])
+        assert jb["status"] == "succeeded", jb
+        assert Path(jb["result"]["path"]).parent == Path(made["project"]["root_dir"]) / "export"
+    finally:
+        svc.close()
+        import shutil
+
+        shutil.rmtree(outside, ignore_errors=True)

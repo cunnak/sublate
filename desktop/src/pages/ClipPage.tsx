@@ -3,7 +3,7 @@
  * 候选生成、时间微调、单段导出与 NLE 交付都走真实 clip.* / nle.info RPC。
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { Check, Film, HelpCircle, PanelRightClose, PanelRightOpen, RefreshCw } from "lucide-react";
+import { Check, Film, FolderOpen, HelpCircle, PanelRightClose, PanelRightOpen, RefreshCw, X } from "lucide-react";
 
 import { DropZone, type DropHandled } from "../components/DropZone";
 import { Icon } from "../components/ui/Icon";
@@ -189,7 +189,13 @@ export function ClipPage(): ReactNode {
   */
   useEffect(() => {
     setError("");
+    setOutputName("");
+    setOutDir("");
   }, [projectId]);
+
+  useEffect(() => {
+    setOutputName("");
+  }, [selected?.id]);
 
   useEffect(() => {
     if (!selected) return;
@@ -233,6 +239,10 @@ export function ClipPage(): ReactNode {
   const [styleId, setStyleId] = useState<string>(STYLE_DEFAULT);
   const [styleOptions, setStyleOptions] = useState<Array<{ value: string; label: string }>>([]);
   const [skipExported, setSkipExported] = useState<boolean>(false);
+  /** 可选自定义导出文件名（留空走后端规范自动命名，仅作用于单条与合并导出）。 */
+  const [outputName, setOutputName] = useState<string>("");
+  /** 可选自定义输出文件夹（经系统目录框 fs.pick 选取，留空写项目 export/；切候选不清空）。 */
+  const [outDir, setOutDir] = useState<string>("");
   const [bgm, setBgm] = useState<string>("");
   const [bgmVolume, setBgmVolume] = useState<number>(25);
   const [bgmDuck, setBgmDuck] = useState<boolean>(true);
@@ -796,6 +806,18 @@ export function ClipPage(): ReactNode {
   /** 全站共享的刷新旋转：点一下至少转满一圈，reload 没回来就继续转。 */
   const refreshSpin = useRefreshSpin();
 
+  const pickOutDir = (): void => {
+    void (async () => {
+      try {
+        const raw = asRecord(await callRawRpc("fs.pick", { kind: "dir" }));
+        const picked = pickString(raw, ["path"]);
+        if (picked) setOutDir(picked);
+      } catch (caught: unknown) {
+        setError(resolveUnknownError(caught));
+      }
+    })();
+  };
+
   const exportClip = (): void => {
     if (!selected) return;
     void run(async () => {
@@ -813,6 +835,8 @@ export function ClipPage(): ReactNode {
         bgm_volume: bgmVolume / 100,
         bgm_duck: bgmDuck,
         fade_ms: fadeMs,
+        ...(outputName.trim() ? { output_name: outputName.trim() } : {}),
+        ...(outDir.trim() ? { out_dir: outDir.trim() } : {}),
         ...hudExportParams,
       }));
       const job = asRecord(asRecord(raw).job);
@@ -845,6 +869,7 @@ export function ClipPage(): ReactNode {
         bgm_volume: bgmVolume / 100,
         bgm_duck: bgmDuck,
         fade_ms: fadeMs,
+        ...(outDir.trim() ? { out_dir: outDir.trim() } : {}),
         ...hudExportParams,
       }));
       const jobs = asRows(raw.jobs);
@@ -882,6 +907,8 @@ export function ClipPage(): ReactNode {
         bgm_volume: bgmVolume / 100,
         bgm_duck: bgmDuck,
         fade_ms: fadeMs,
+        ...(outputName.trim() ? { output_name: outputName.trim() } : {}),
+        ...(outDir.trim() ? { out_dir: outDir.trim() } : {}),
         ...hudExportParams,
       }));
       const jobId = pickString(asRecord(raw.job), ["id"]);
@@ -1390,6 +1417,54 @@ export function ClipPage(): ReactNode {
                         </button>
                       </div>
                     ) : null}
+                    <div className="wb-field wb-field--inline" title={outDir || t("clip.field.outDirHint")}>
+                      <span className="wb-field__label">{t("clip.field.outDir")}</span>
+                      <div className="wb-clip-outdir">
+                        <input
+                          className="wb-input"
+                          data-testid="clip-out-dir"
+                          aria-label={t("clip.field.outDir")}
+                          placeholder={t("clip.field.outDirPlaceholder")}
+                          value={outDir}
+                          readOnly
+                          onClick={pickOutDir}
+                        />
+                        <button
+                          type="button"
+                          className="wb-button wb-button--secondary wb-button--icon"
+                          data-testid="clip-pick-outdir"
+                          aria-label={t("clip.field.outDirPick")}
+                          title={t("clip.field.outDirPick")}
+                          onClick={pickOutDir}
+                        >
+                          <Icon icon={FolderOpen} size={14} />
+                        </button>
+                        {outDir ? (
+                          <button
+                            type="button"
+                            className="wb-button wb-button--ghost wb-button--icon"
+                            data-testid="clip-clear-outdir"
+                            aria-label={t("clip.field.outDirReset")}
+                            title={t("clip.field.outDirReset")}
+                            onClick={() => setOutDir("")}
+                          >
+                            <Icon icon={X} size={14} />
+                          </button>
+                        ) : null}
+                      </div>
+                    </div>
+                    <label className="wb-field wb-field--inline" title={t("clip.field.outputNameHint")}>
+                      <span className="wb-field__label">{t("clip.field.outputName")}</span>
+                      <input
+                        className="wb-input"
+                        data-testid="clip-output-name"
+                        aria-label={t("clip.field.outputName")}
+                        placeholder={t("clip.field.outputNamePlaceholder")}
+                        value={outputName}
+                        maxLength={120}
+                        onChange={(event) => setOutputName(event.target.value)}
+                      />
+                    </label>
                   </div>
                   <ClipHudSection
                     projectId={projectId}

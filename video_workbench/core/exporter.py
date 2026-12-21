@@ -63,6 +63,13 @@ AUDIO_KBPS = 192
 SAMPLE_RATE = 48000
 #: 文件名里各段最多留多少字（Windows 全路径 260 的老账，宁短不长）
 NAME_LIMIT = 48
+#: 完整输出路径（含目录与 `.mp4`）的安全上限：Windows 默认 `MAX_PATH = 260`，
+#: 预留 20 字符给 `unique_path` 的 `" (99)"` 与临时文件后缀，避免真撞 260 字符限制。
+WIN_SAFE_PATH_LIMIT = 240
+#: 极端超深目录时的最低主干预算，保证至少留出可辨识的主干。
+MIN_NAME_BUDGET = 12
+#: 自定义文件名的主干上限（未传 `out_dir` 时的默认上限）。
+CUSTOM_NAME_MAX_LEN = 120
 
 
 def clean_title(text: object, fallback: str = "未命名") -> str:
@@ -72,6 +79,26 @@ def clean_title(text: object, fallback: str = "未命名") -> str:
         return fallback
     # 先按 NAME_LIMIT 截，再走 sanitize_name：反过来的话截断点可能落在被清洗的字符上
     return sanitize_name(raw[: NAME_LIMIT * 2], max_len=NAME_LIMIT) or fallback
+
+
+def custom_clip_filename(raw_name: object, *, max_len: int = CUSTOM_NAME_MAX_LEN) -> str:
+    """清洗用户自定义导出文件名，返回带 ``.mp4`` 的安全单级文件名。
+
+    用户手填 ``我的成片`` 或 ``我的成片.mp4`` 都合法，统一补单份 ``.mp4``；
+    全是非法字符（如 ``///`` 或 ``***``）时抛 ``ValueError``，避免静默产出 ``untitled.mp4``。
+    """
+    text = str(raw_name or "").strip()
+    if not text:
+        raise ValueError("文件名不能为空")
+    if text.lower().endswith(".mp4"):
+        text = text[:-4].strip()
+    # 先校验是否至少保留了一个合法字符（sanitize_name 空串会回退 "untitled"，这里不能静默吞错）
+    probe = "".join(ch for ch in text if ch not in '<>:"/\\|?*' and ord(ch) >= 32).strip(" .")
+    if not probe:
+        raise ValueError('文件名不能只包含非法字符（<>:"/\\|?*）或空白')
+    limit = max(MIN_NAME_BUDGET, int(max_len or CUSTOM_NAME_MAX_LEN))
+    stem = sanitize_name(text, max_len=limit)
+    return stem + ".mp4"
 
 
 def _stamp(ms: int) -> str:
@@ -106,17 +133,59 @@ def clip_filename(
     end_ms: int,
     aspect: str = "16x9",
     suffix: str = "",
+    output_name: object = "",
+    out_dir: str | Path | None = None,
 ) -> str:
-    """`{项目}_{候选}_{start}-{end}_{aspect}[_{模式}].mp4`。"""
-    parts = [
-        clean_title(project_title, "项目"),
-        clean_title(candidate_title, "切片"),
+    """生成导出文件名：支持自定义名、同名去重、按 ``out_dir`` 倒扣 Windows 260 路径预算。
+
+    1. 传入非空 ``output_name``：按用户自定义名清洗并补 ``.mp4``（同样受 ``out_dir`` 预算保护）；
+    2. 留空自动命名：``{项目}[_{候选}]_{start}-{end}_{aspect}[_{模式}].mp4``；
+       项目名与候选名一致时自动去重，不再拼成 ``标题_标题_...``；
+    3. 传入 ``out_dir`` 时，自动按 :data:`WIN_SAFE_PATH_LIMIT` 倒扣目录与固定尾巴长度，
+       优先裁剪标题段以保全时间码、画幅/模式后缀与 ``.mp4``。
+    """
+    dir_len = (len(str(out_dir)) + 1) if out_dir is not None and str(out_dir) else 0
+    custom_raw = str(output_name or "").strip()
+    if custom_raw:
+        max_stem = (
+            max(MIN_NAME_BUDGET, WIN_SAFE_PATH_LIMIT - dir_len - len(".mp4"))
+            if dir_len
+            else CUSTOM_NAME_MAX_LEN
+        )
+        return custom_clip_filename(custom_raw, max_len=max_stem)
+
+    proj = clean_title(project_title, "项目")
+    cand = clean_title(candidate_title, "切片")
+    same_title = cand == proj
+
+    tail_parts = [
         f"{_stamp(start_ms)}-{_stamp(end_ms)}",
         aspect if aspect in ASPECTS else "16x9",
     ]
     if suffix:
-        parts.append(clean_title(suffix, "out"))
-    return "_".join(parts) + ".mp4"
+        tail_parts.append(clean_title(suffix, "out"))
+
+    head_parts = [proj] if same_title else [proj, cand]
+    if dir_len:
+        # 固定尾部（含与标题段之间的 `_`、各尾段间 `_` 与 `.mp4`）
+        tail_len = len("_".join(tail_parts)) + 1 + len(".mp4")
+        title_budget = max(MIN_NAME_BUDGET, WIN_SAFE_PATH_LIMIT - dir_len - tail_len)
+        joined_head = "_".join(head_parts)
+        if len(joined_head) > title_budget:
+            if len(head_parts) == 1:
+                head_parts = [sanitize_name(proj, max_len=title_budget) or "项目"]
+            elif title_budget < 16:
+                # 极窄预算下只保留更有区分度的候选标题
+                head_parts = [sanitize_name(cand, max_len=title_budget) or "切片"]
+            else:
+                # 双段优先给候选标题留 2/3 预算，项目名留 1/3
+                cand_budget = max(8, (title_budget - 1) * 2 // 3)
+                proj_budget = max(4, title_budget - 1 - cand_budget)
+                head_parts = [
+                    sanitize_name(proj, max_len=proj_budget) or "项目",
+                    sanitize_name(cand, max_len=cand_budget) or "切片",
+                ]
+    return "_".join([*head_parts, *tail_parts]) + ".mp4"
 
 
 def _hud_chains(lines: Sequence[str], base_label: str) -> list[str]:
