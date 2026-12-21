@@ -4,6 +4,26 @@ All notable changes to **Sublate** *(formerly VideoWorkbench)* are documented in
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.4.3] - 2026-12-21
+
+Fixes Windows `WinError 206` failures on long-form exports with dozens of chapter HUD cards, normalizes clip export filenames with a 240-character Windows path budget, and adds optional custom filename and output folder selection to the Clip workbench.
+
+### Added
+
+- **Custom Output Filename & Folder Picker in Clip Workbench (`video_workbench/core/exporter.py`, `video_workbench/app/service.py`, `desktop/src/pages/ClipPage.tsx`)**:
+  - Added optional `output_name` to `clip.export` and `clip.export.merged` (auto-strips duplicate `.mp4`, sanitizes illegal Windows characters, rejects all-illegal names with `VALIDATION`, and preserves `(2)` deduplication).
+  - Added optional `out_dir` across `clip.export`, `clip.export.batch`, and `clip.export.merged`, reusing the existing `_resolve_manual_out_dir` + `fs.pick(kind="dir")` allowlist, checking free disk space against the real target drive, including `out_dir` in `skip_exported` signatures, and routing export-history reveal through `subtitle.reveal_export` so custom external folders open cleanly.
+  - Added aligned **Folder** (`clip-out-dir`) and **File name** (`clip-output-name`) fields in the Clip Export inspector with one-click reset; switching clips clears custom filename while keeping the chosen output folder.
+
+### Fixed
+
+- **Windows `WinError 206` on Large Multi-Range / Chapter-HUD Exports (`video_workbench/core/hud_overlay.py`, `video_workbench/infra/ffmpeg.py`, `video_workbench/app/service.py`)**:
+  - Switched large HUD overlays (>16 cards) from repeating `-loop 1 -i <path>` CLI flags to `movie=` filtergraph sources (`MOVIE_SOURCE_THRESHOLD = 16`) with short cache filenames (`001_card.png` / `001_pill.png`).
+  - Auto-externalized long `-filter_complex` graphs into temporary UTF-8 files via runtime-probed `-/filter_complex` (FFmpeg 7–9) or `-filter_complex_script` (FFmpeg 4–6) with guaranteed cleanup, slashing an 88-HUD multi-range export command from 33,278 chars down to ~760 chars.
+  - Added 0-second pre-flight command-length guard before Step A segment encoding and translated `OSError(winerror=206)` into structured `PROCESS_FAILED` errors instead of opaque `INTERNAL`.
+- **Clip Filename Duplication & Windows `MAX_PATH` Budget (`video_workbench/core/exporter.py`)**:
+  - Deduplicated `clip_filename` when project title and candidate title match (eliminating `Title_Title_...` repeats on whole-video / merged exports) and capped full output paths at `WIN_SAFE_PATH_LIMIT = 240` while preserving timecodes, mode suffixes, and `.mp4`.
+
 ## [1.4.2] - 2026-12-19
 
 Adds 8 built-in clip subtitle presets (4 paired 16:9 / 9:16 styles), guards cross-aspect clip hardsub exports against `1.78×` scaling blowups, introduces explicit forced re-transcription with stale cache invalidation, and improves subtitle review panel ergonomics.
