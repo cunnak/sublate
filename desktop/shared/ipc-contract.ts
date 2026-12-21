@@ -473,14 +473,22 @@ export interface DemoImportResult {
  * - `kind: "role"`：总结角色，`options` 一定没有值（后端只给 `kind:"role"`），
  *   选项必须由调用方拿 `task_mode.list` 的 `roles` 现填，见 `capture-logic.resolveParamOptions`。
  */
+export type TaskModeModuleGroupKey = "intake" | "subtitle" | "summary" | "clip";
+
+export interface TaskModeModuleGroup {
+  key: TaskModeModuleGroupKey;
+  label: string;
+}
+
 export interface TaskModeModuleParam {
-  kind: "select" | "role";
+  kind: "select" | "role" | "style" | "model" | "bool";
   /** 参数的默认值；缺省表示该参数没有默认值（不是空串）。 */
   default?: JsonPrimitive;
   /** `kind==="select"` 的选项表。`kind==="role"` 时后端不产出这个键。 */
   options?: Array<{ value: string; label: string }>;
   /** 参数的中文标题（后端 `MODULE_SPECS` 里逐字写着）。 */
   label: string;
+  tier?: "primary" | "advanced";
 }
 
 /** 模块目录的一条（`task_modes.modules_view()` 的逐字段投影）。 */
@@ -489,9 +497,10 @@ export interface TaskModeModule {
   module: string;
   label: string;
   desc: string;
+  group?: TaskModeModuleGroupKey;
   /** 硬前置模块 id 列表；顺序即插入顺序，**不许在前端重排或推断**。 */
   requires: string[];
-  /** `true` 表示这一步要用户手动确认（当前只有 `merge.run`）。 */
+  /** `true` 表示这一步要用户手动确认（当前只有 `merge.run` / `clip.review`）。 */
   manual: boolean;
   params: Record<string, TaskModeModuleParam>;
   /** `default_params(module)` 的结果：只含有默认值的键。 */
@@ -552,6 +561,42 @@ export interface TaskModeListResult {
   /** 模块目录，顺序即后端 `MODULE_ORDER`。 */
   modules: TaskModeModule[];
   roles: TaskModeRole[];
+  groups?: TaskModeModuleGroup[];
+  styles?: Array<{ id: string; name: string }>;
+  models?: Array<{ id: string; label: string }>;
+  engines?: Array<{ id: string; label: string }>;
+}
+
+export interface PendingClipReviewItem {
+  review_id: string;
+  pipeline_id: string;
+  project_id: string;
+  project_title: string;
+  candidate_count: number;
+  remaining_steps: string[];
+  remaining_labels: string[];
+  mode_id: string;
+  created_at: string;
+}
+
+export interface PendingClipReviewsResult {
+  items: PendingClipReviewItem[];
+  count: number;
+}
+
+export interface TaskModeRunProjectsResult {
+  pipeline_id?: string;
+  job?: WbJobSnapshot;
+  pending_merge?: PendingMergeItem;
+  count: number;
+}
+
+export interface TaskModeConfirmReviewResult {
+  review_id: string;
+  pipeline_id: string;
+  project_id: string;
+  selected_count: number;
+  resumed: boolean;
 }
 
 /** 待合并片段（`_register_pending` 里的 `segments` 一条）。 */
@@ -1126,6 +1171,28 @@ export interface WbRpcMethodMap {
   "task_mode.cancel_merge": {
     params: { pending_id: string };
     result: PendingMergesResult & { canceled: string };
+  };
+  "task_mode.run_projects": {
+    params: {
+      project_ids: string[];
+      mode_id?: string;
+      steps?: TaskModeStep[] | null;
+      out_dir?: string;
+      force_rerun?: boolean;
+    };
+    result: TaskModeRunProjectsResult;
+  };
+  "task_mode.pending_reviews": {
+    params: undefined;
+    result: PendingClipReviewsResult;
+  };
+  "task_mode.confirm_review": {
+    params: { review_id: string; candidate_ids: string[] };
+    result: TaskModeConfirmReviewResult;
+  };
+  "task_mode.cancel_review": {
+    params: { review_id: string };
+    result: PendingClipReviewsResult & { canceled: string };
   };
   /**
    * 只重跑失败项（`service.download_retry_failed`）。
@@ -2082,6 +2149,10 @@ export interface WbEventMap {
   "task_mode.waiting_merge": { pending: PendingMergeItem };
   /** 待合并队列整份快照（新增/确认/取消后各推一次）。 */
   "task_mode.pending_merges": PendingMergesResult;
+  /** 流水线停在「等用户人工挑片确认」。 */
+  "task_mode.waiting_review": { pending: PendingClipReviewItem };
+  /** 待挑片确认队列整份快照。 */
+  "task_mode.pending_reviews": PendingClipReviewsResult;
 }
 
 export type WbEventName = keyof WbEventMap;

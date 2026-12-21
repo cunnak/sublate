@@ -142,10 +142,14 @@ summary.start
 summary.versions
 system.hardware.summary
 task_mode.cancel_merge
+task_mode.cancel_review
 task_mode.confirm_merge
+task_mode.confirm_review
 task_mode.delete
 task_mode.list
 task_mode.pending_merges
+task_mode.pending_reviews
+task_mode.run_projects
 task_mode.save
 task_mode.select
 transcribe.cancel

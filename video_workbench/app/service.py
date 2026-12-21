@@ -1208,6 +1208,23 @@ class TaskModeCancelMergeParams(BaseModel):
     pending_id: str = ""
 
 
+class TaskModeRunProjectsParams(BaseModel):
+    project_ids: list[str] = Field(default_factory=list)
+    mode_id: str = ""
+    steps: list[dict[str, Any]] | None = None
+    out_dir: str = ""
+    force_rerun: bool = False
+
+
+class TaskModeConfirmReviewParams(BaseModel):
+    review_id: str = ""
+    candidate_ids: list[str] = Field(default_factory=list)
+
+
+class TaskModeCancelReviewParams(BaseModel):
+    review_id: str = ""
+
+
 class TaskModeConfirmMergeParams(BaseModel):
     """用户点「确认合并」。
 
@@ -1812,6 +1829,14 @@ class WorkbenchService:
         r.add("task_mode.pending_merges", self.task_mode_pending_merges)
         r.add("task_mode.confirm_merge", self.task_mode_confirm_merge, TaskModeConfirmMergeParams)
         r.add("task_mode.cancel_merge", self.task_mode_cancel_merge, TaskModeCancelMergeParams)
+        r.add("task_mode.run_projects", self.task_mode_run_projects, TaskModeRunProjectsParams)
+        r.add("task_mode.pending_reviews", self.task_mode_pending_reviews)
+        r.add(
+            "task_mode.confirm_review",
+            self.task_mode_confirm_review,
+            TaskModeConfirmReviewParams,
+        )
+        r.add("task_mode.cancel_review", self.task_mode_cancel_review, TaskModeCancelReviewParams)
         r.add("publish.resolve_video", self.publish_resolve_video, PublishResolveVideoParams)
         r.add("publish.preview", self.publish_preview, PublishPreviewParams)
         r.add("publish.note", self.publish_note, PublishNoteParams)
@@ -13717,6 +13742,33 @@ class WorkbenchService:
 
     def task_mode_cancel_merge(self, pending_id: str = "") -> dict[str, Any]:
         return self.pipelines.cancel_merge(pending_id)
+
+    def task_mode_run_projects(
+        self,
+        project_ids: list[str] | None = None,
+        mode_id: str = "",
+        steps: list[dict[str, Any]] | None = None,
+        out_dir: str = "",
+        force_rerun: bool = False,
+    ) -> dict[str, Any]:
+        return self.pipelines.run_for_existing_projects(
+            project_ids or [],
+            mode_id=mode_id,
+            steps=steps,
+            out_dir=out_dir,
+            force_rerun=force_rerun,
+        )
+
+    def task_mode_pending_reviews(self) -> dict[str, Any]:
+        return self.pipelines.pending_reviews()
+
+    def task_mode_confirm_review(
+        self, review_id: str = "", candidate_ids: list[str] | None = None
+    ) -> dict[str, Any]:
+        return self.pipelines.confirm_review(review_id=review_id, candidate_ids=candidate_ids)
+
+    def task_mode_cancel_review(self, review_id: str = "") -> dict[str, Any]:
+        return self.pipelines.cancel_review(review_id=review_id)
 
     def _merge_job(self, ctx: Any, payload: dict[str, Any]) -> dict[str, Any]:
         """合并本体：快速拼接优先，失败自动切精确重编码（只切一次），全程可取消。

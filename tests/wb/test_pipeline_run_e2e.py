@@ -529,3 +529,222 @@ def test_e4_cancel_merge_also_cancels_the_parent_pipeline(service, monkeypatch, 
     assert _slot(after["result"]["groups"], "merge.run")["status"] == "canceled"
     assert service.pipelines.pending_merges()["count"] == 0
     assert service.pipelines.get_run(pipeline_id) is None
+
+
+# ---------------------------------------------------------------------------
+# E5：多集 clip.review 独立挂起与放行闭环（D4-2A + D8-1A）
+# ---------------------------------------------------------------------------
+
+
+def test_e5_multi_episode_clip_review_independent_suspend_and_resume(
+    service, monkeypatch, tmp_path
+):
+    """E5：2 集走 transcribe → clip.analyze → clip.review → clip.compact → clip.deliver，
+    各自独立挂起、先放行第 1 集、再取消第 2 集，父卡全程状态机闭合。"""
+    p1 = _project(service, tmp_path, "e5a")
+    p2 = _project(service, tmp_path, "e5b")
+    monkeypatch.setattr(service.pipelines, "POLL_SECONDS", 0.02)
+    monkeypatch.setattr(task_modes, "_model_ready", lambda _svc, _name: True)
+
+    compact_seen: list[str] = []
+    deliver_seen: list[tuple[str, list[str]]] = []
+    seeded_by_project: dict[str, list[str]] = {}
+
+    def _stub_transcribe(ctx, payload):
+        _transcript(service, str(payload["project_id"]))
+        return {"project_id": payload["project_id"]}
+
+    def _stub_analyze(ctx, payload):
+        pid = str(payload["project_id"])
+        rows = [
+            service.repo.candidate_insert(
+                pid,
+                kind="segment",
+                start_ms=i * 30_000,
+                end_ms=(i + 1) * 30_000,
+                title=f"片段{i}",
+                score=80 + i,
+            )
+            for i in range(1, 4)
+        ]
+        seeded_by_project[pid] = [str(r["id"]) for r in rows]
+        return {"count": len(rows)}
+
+    def _stub_compact(ctx, payload):
+        compact_seen.append(str(payload["candidate_id"]))
+        return {"candidate_id": payload["candidate_id"]}
+
+    def _stub_deliver(ctx, payload):
+        cids = list(payload.get("candidate_ids") or [])
+        if not cids and payload.get("candidate_id"):
+            cids = [str(payload["candidate_id"])]
+        deliver_seen.append((str(payload.get("project_id") or ctx.project_id or ""), cids))
+        return {"delivered": len(cids)}
+
+    monkeypatch.setitem(service.jobs._handlers, "transcribe", _stub_transcribe)
+    monkeypatch.setitem(service.jobs._handlers, "clip.analyze", _stub_analyze)
+    monkeypatch.setitem(service.jobs._handlers, "clip.compact", _stub_compact)
+    monkeypatch.setitem(service.jobs._handlers, "clip.deliver", _stub_deliver)
+
+    steps = _steps(
+        "transcribe",
+        "clip.analyze",
+        "clip.review",
+        ("clip.compact", {"compact_level": "light", "scope": "chapters"}),
+        ("clip.deliver", {"channel": "jianying", "scope": "chapters"}),
+    )
+    out = service.pipelines.start_for_projects([p1, p2], steps, "e2e_review")
+    pipeline_id = out["pipeline_id"]
+
+    def _both_waiting():
+        res = service.dispatch("task_mode.pending_reviews", {})
+        assert res.get("ok"), res
+        items = [it for it in res["data"]["items"] if it["pipeline_id"] == pipeline_id]
+        return items if len(items) == 2 else None
+
+    reviews = _wait_until(_both_waiting, what="两集各自进入 waiting_review")
+    by_pid = {it["project_id"]: it for it in reviews}
+    assert set(by_pid) == {p1, p2}
+    assert by_pid[p1]["candidate_count"] == 3
+    assert by_pid[p1]["remaining_steps"] == ["clip.compact", "clip.deliver"]
+
+    waiting_row = _row(service, pipeline_id)
+    assert waiting_row["status"] == "running", waiting_row
+    assert waiting_row["result"]["waiting_review"] is True, waiting_row["result"]
+    assert waiting_row["result"]["summary"]["waiting_review"] == 2
+    assert _slot(waiting_row["result"]["groups"], "clip.review", group_key=p1)["can_cancel"] is (
+        False
+    )
+
+    # 空 candidate_ids 与非法候选 ID 均应被 VALIDATION 拦截
+    empty_res = service.dispatch(
+        "task_mode.confirm_review",
+        {"review_id": by_pid[p1]["review_id"], "candidate_ids": []},
+    )
+    assert not empty_res.get("ok") and empty_res["error"]["code"] == "VALIDATION", empty_res
+
+    bad_res = service.dispatch(
+        "task_mode.confirm_review",
+        {"review_id": by_pid[p1]["review_id"], "candidate_ids": ["cand_not_exist"]},
+    )
+    assert not bad_res.get("ok") and bad_res["error"]["code"] == "VALIDATION", bad_res
+
+    # 放行第 1 集（仅勾选前 2 条候选），第 2 集应继续挂起互不阻塞
+    chosen_p1 = seeded_by_project[p1][:2]
+    confirm_res = service.dispatch(
+        "task_mode.confirm_review",
+        {"review_id": by_pid[p1]["review_id"], "candidate_ids": chosen_p1},
+    )
+    assert confirm_res.get("ok"), confirm_res
+    assert confirm_res["data"]["selected_count"] == 2
+    assert confirm_res["data"]["resumed"] is True
+
+    def _p1_delivered():
+        groups = _groups(service, pipeline_id)
+        return _slot(groups, "clip.deliver", group_key=p1)["status"] == "succeeded"
+
+    _wait_until(_p1_delivered, what="第 1 集续跑完成 clip.compact 与 clip.deliver")
+    assert compact_seen == chosen_p1
+    assert all(pid == p1 for pid, _ in deliver_seen)
+    assert [cid for _, cids in deliver_seen for cid in cids] == chosen_p1
+
+    mid_row = _row(service, pipeline_id)
+    assert mid_row["status"] == "running", mid_row
+    assert mid_row["result"]["waiting_review"] is True
+    assert _slot(mid_row["result"]["groups"], "clip.review", group_key=p2)["status"] == (
+        "waiting_review"
+    )
+
+    # 取消第 2 集的挑片确认 → 第 2 集后续步骤标 skipped，父卡正常收尾为 succeeded
+    cancel_res = service.dispatch("task_mode.cancel_review", {"review_id": by_pid[p2]["review_id"]})
+    assert cancel_res.get("ok"), cancel_res
+    assert cancel_res["data"]["canceled"] == by_pid[p2]["review_id"]
+    assert cancel_res["data"]["count"] == 0
+
+    _drain(service.pipelines)
+    done_row = _row(service, pipeline_id)
+    assert done_row["status"] == "succeeded", done_row
+    assert done_row["result"]["waiting_review"] is False
+    assert done_row["result"]["pending_reviews"] == []
+    done_groups = done_row["result"]["groups"]
+    assert _slot(done_groups, "clip.review", group_key=p1)["status"] == "succeeded"
+    assert _slot(done_groups, "clip.review", group_key=p2)["status"] == "skipped"
+    assert _slot(done_groups, "clip.compact", group_key=p2)["status"] == "skipped"
+    assert _slot(done_groups, "clip.deliver", group_key=p2)["status"] == "skipped"
+
+
+# ---------------------------------------------------------------------------
+# E6：重启中断后断点续跑原地回到 waiting_review（D4-3A）
+# ---------------------------------------------------------------------------
+
+
+def test_e6_shutdown_and_resume_returns_to_waiting_review_without_rerunning_pre_steps(
+    service, monkeypatch, tmp_path
+):
+    """E6：在 waiting_review 时 shutdown()，再 resume_pipeline 继承前置步并原地回到 waiting_review。"""
+    pid = _project(service, tmp_path, "e6")
+    monkeypatch.setattr(service.pipelines, "POLL_SECONDS", 0.02)
+    monkeypatch.setattr(task_modes, "_model_ready", lambda _svc, _name: True)
+
+    calls = {"transcribe": 0, "analyze": 0}
+
+    def _stub_transcribe(ctx, payload):
+        calls["transcribe"] += 1
+        _transcript(service, str(payload["project_id"]))
+        return {"project_id": payload["project_id"]}
+
+    def _stub_analyze(ctx, payload):
+        calls["analyze"] += 1
+        service.repo.candidate_insert(
+            str(payload["project_id"]),
+            kind="segment",
+            start_ms=0,
+            end_ms=30_000,
+            title="章1",
+            score=90,
+        )
+        return {"count": 1}
+
+    monkeypatch.setitem(service.jobs._handlers, "transcribe", _stub_transcribe)
+    monkeypatch.setitem(service.jobs._handlers, "clip.analyze", _stub_analyze)
+
+    steps = _steps("transcribe", "clip.analyze", "clip.review", "clip.deliver")
+    out = service.pipelines.start_for_projects([pid], steps, "e2e_resume_review")
+    old_pipeline_id = out["pipeline_id"]
+
+    def _find_old_review():
+        items = service.pipelines.pending_reviews()["items"]
+        return next((it for it in items if it["pipeline_id"] == old_pipeline_id), None)
+
+    old_review = _wait_until(_find_old_review, what="首轮进入 waiting_review")
+    assert calls == {"transcribe": 1, "analyze": 1}
+
+    # 模拟程序重启中断
+    service.pipelines.shutdown()
+    assert service.pipelines.pending_reviews()["count"] == 0
+    old_row = _row(service, old_pipeline_id)
+    assert old_row["status"] == "canceled", old_row
+
+    # 断点续跑：前置已成功的 transcribe 与 clip.analyze 必须被继承跳过（零重复调用）
+    calls["transcribe"] = 0
+    calls["analyze"] = 0
+    resumed = service.pipelines.resume_pipeline(old_pipeline_id)
+    new_pipeline_id = resumed["pipeline_id"]
+    inherited_modules = {item["module"] for item in resumed["inherited"]}
+    assert {"transcribe", "clip.analyze"}.issubset(inherited_modules), resumed
+
+    def _find_new_review():
+        items = service.pipelines.pending_reviews()["items"]
+        return next((it for it in items if it["pipeline_id"] == new_pipeline_id), None)
+
+    new_review = _wait_until(_find_new_review, what="续跑后原地回到 waiting_review")
+    assert new_review["review_id"].startswith("pr_")
+    assert new_review["review_id"] != old_review["review_id"]
+    assert calls == {"transcribe": 0, "analyze": 0}
+    new_row = _row(service, new_pipeline_id)
+    assert new_row["status"] == "running"
+    assert new_row["result"]["waiting_review"] is True
+
+    # 清理挂起项，避免后台残留
+    service.pipelines.cancel_review(new_review["review_id"])
+    _drain(service.pipelines)

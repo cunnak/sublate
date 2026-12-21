@@ -928,12 +928,13 @@ _SHARED_MERGE_KEY = "shared_merge"
 _SHARED_COLLECTION_KEY = "shared_collection"
 _MERGED_GROUP_KEY = "merged"
 
-#: summary 的八个状态格。顺序即前端列宽顺序，别按字母重排。
+#: summary 的九个状态格。顺序即前端列宽顺序，别按字母重排。
 _SUMMARY_KEYS = (
     "succeeded",
     "running",
     "queued",
     "waiting_merge",
+    "waiting_review",
     "failed",
     "canceled",
     "skipped",
@@ -947,7 +948,7 @@ def _slot_contribution(slot: dict[str, Any]) -> float:
     - 完成 / 跳过算满分：跳过是「这一步不必做」，不是没做；
     - 进行中按子任务真实进度；
     - 失败 / 取消**保留已到达的进度**，不退回 0——退回 0 会让父条在失败瞬间往回跳；
-    - 未开始（pending / queued / waiting_merge）是 0。
+    - 未开始（pending / queued / waiting_merge / waiting_review）是 0。
     """
     status = str(slot.get("status") or "pending")
     if status in ("succeeded", "skipped"):
@@ -980,7 +981,13 @@ def _overall_progress(slots: list[dict[str, Any]]) -> float:
     return min(0.99, max(0.0, ratio))
 
 
-def _pipeline_stage(slots: list[dict[str, Any]], *, waiting_merge: bool, canceled: bool) -> str:
+def _pipeline_stage(
+    slots: list[dict[str, Any]],
+    *,
+    waiting_merge: bool,
+    waiting_review: bool = False,
+    canceled: bool,
+) -> str:
     """收起态那行摘要，优先级见计划书 3.3-3。
 
     它是父卡唯一不展开就能看到的信息，所以「哪一步在跑」必须出现；
@@ -995,6 +1002,8 @@ def _pipeline_stage(slots: list[dict[str, Any]], *, waiting_merge: bool, cancele
     done = sum(1 for slot in slots if str(slot.get("status")) in ("succeeded", "skipped"))
     if canceled:
         return f"已取消（已完成 {done}/{total} 步）"
+    if waiting_review:
+        return "待挑片确认 · 点击前往切片台"
     running = [slot for slot in slots if str(slot.get("status")) == "running"]
     if running:
         active = running[0]
@@ -1127,6 +1136,7 @@ class PipelineRunTracker:
         self.child_job_ids: list[str] = []
         self.waiting_merge = False
         self.pending_merge_id = ""
+        self.waiting_reviews: dict[str, dict[str, Any]] = {}
         self.partial_ok = False
         self.canceled = threading.Event()
         self.inherited: dict[str, set[str]] = {}
@@ -1332,6 +1342,7 @@ class PipelineRunTracker:
                 self._started
                 and self._inflight == 0
                 and not self.waiting_merge
+                and not self.waiting_reviews
                 and not self.finished
             )
 
@@ -1355,6 +1366,7 @@ class PipelineRunTracker:
                         "queued",
                         "running",
                         "waiting_merge",
+                        "waiting_review",
                     ):
                         slot["status"] = "canceled"
                         slot["can_cancel"] = False
@@ -1458,6 +1470,7 @@ class PipelineRunTracker:
             self.finished = True
             self.waiting_merge = False
             self.pending_merge_id = ""
+            self.waiting_reviews.clear()
 
     def blur(self) -> str:
         """临时摘掉本线程的漏斗目标（下载模型之类不该记到当前步骤上的任务）。"""
@@ -1596,6 +1609,60 @@ class PipelineRunTracker:
             self.pending_merge_id = ""
         self.push(force=True)
 
+    # -- 挑片确认态 -------------------------------------------------------
+
+    def enter_waiting_review(self, project_id: str, review_item: dict[str, Any]) -> None:
+        with self._lock:
+            self.waiting_reviews[str(project_id)] = dict(review_item)
+        self._local.slot = ""
+        self.mark(
+            self.group_key_for(project_id),
+            "clip.review",
+            status="waiting_review",
+            progress=0.0,
+            stage="等待人工挑片确认",
+            can_cancel=False,
+            can_retry=False,
+        )
+
+    def leave_waiting_review(
+        self, project_id: str, *, status: str = "succeeded", stage: str = ""
+    ) -> None:
+        with self._lock:
+            self.waiting_reviews.pop(str(project_id), None)
+            slot = self.find_slot(self.group_key_for(project_id), "clip.review")
+            if slot is not None:
+                slot["status"] = str(status)
+                slot["progress"] = 1.0 if status in ("succeeded", "skipped") else 0.0
+                slot["stage"] = str(stage or "")
+                slot["can_cancel"] = False
+                slot["can_retry"] = False
+        self.push(force=True)
+
+    def skip_steps_after(self, project_id: str, after_module: str, reason: str) -> None:
+        target_group = self.group_key_for(project_id)
+        with self._lock:
+            for group in self.groups:
+                if group["group_key"] != target_group:
+                    continue
+                passed = False
+                for slot in group["steps"]:
+                    if not passed:
+                        if str(slot.get("module") or "") == str(after_module):
+                            passed = True
+                        continue
+                    if str(slot.get("status") or "") in (
+                        "pending",
+                        "queued",
+                        "running",
+                        "waiting_review",
+                    ):
+                        slot["status"] = "skipped"
+                        slot["progress"] = 1.0
+                        slot["stage"] = str(reason or "")
+                        slot["can_cancel"] = False
+        self.push(force=True)
+
     def merged_project(self, project_id: str, title: str = "") -> None:
         """合并产物导入成项目之后，把成片分组挂到真实 project_id 上。"""
         with self._lock:
@@ -1631,6 +1698,10 @@ class PipelineRunTracker:
             child_job_ids = list(dict.fromkeys(self.child_job_ids))
             waiting_merge = bool(self.waiting_merge)
             pending_merge_id = str(self.pending_merge_id or "")
+            waiting_review_items = sorted(
+                (dict(item) for item in self.waiting_reviews.values()),
+                key=lambda item: str(item.get("created_at") or ""),
+            )
             partial_ok = bool(self.partial_ok)
         slots = [slot for group in groups for slot in group["steps"]]
         return {
@@ -1639,6 +1710,8 @@ class PipelineRunTracker:
             "mode_name": self.mode_name,
             "waiting_merge": waiting_merge,
             "pending_merge_id": pending_merge_id,
+            "waiting_review": bool(waiting_review_items),
+            "pending_reviews": list(waiting_review_items),
             "partial_ok": partial_ok,
             "summary": _summary_of(slots),
             "child_job_ids": child_job_ids,
@@ -1646,8 +1719,14 @@ class PipelineRunTracker:
         }
 
     def stage_text(self) -> str:
+        with self._lock:
+            waiting_merge = bool(self.waiting_merge)
+            waiting_review = bool(self.waiting_reviews)
         return _pipeline_stage(
-            self.slots(), waiting_merge=self.waiting_merge, canceled=self.canceled.is_set()
+            self.slots(),
+            waiting_merge=waiting_merge,
+            waiting_review=waiting_review,
+            canceled=self.canceled.is_set(),
         )
 
     def progress(self) -> float:
@@ -1708,6 +1787,7 @@ class PipelineRunTracker:
             self.finished = True
             self.waiting_merge = False
             self.pending_merge_id = ""
+            self.waiting_reviews.clear()
         snapshot = self.snapshot()
         summary = snapshot["summary"]
         if status == "auto":
@@ -1788,6 +1868,7 @@ class PipelineCoordinator:
         self.service = service
         self._lock = threading.RLock()
         self._pending: dict[str, dict[str, Any]] = {}
+        self._pending_reviews: dict[str, dict[str, Any]] = {}
         self._threads: list[threading.Thread] = []
         self._collections_done: set[str] = set()
         # 活跃流水线：pipeline_id -> PipelineRunTracker。**只在内存里**：
@@ -1813,6 +1894,8 @@ class PipelineCoordinator:
         pipeline_id: str = "",
         title: str = "",
         source_kind: str = "local",
+        skip_existing: bool = False,
+        force_rerun: bool = False,
     ) -> dict[str, Any]:
         """素材已经在项目库里之后调用：按模式把每条项目跑一遍。"""
         items = self._resolve_steps(steps, mode_id)
@@ -1831,10 +1914,17 @@ class PipelineCoordinator:
             out_dir=clean_out_dir,
             steps=items,
             project_ids=ids,
+            skip_existing=bool(skip_existing),
+            force_rerun=bool(force_rerun),
         )
         pid = run.pipeline_id if run is not None else ""
+        launch_kwargs: dict[str, Any] = {}
+        if skip_existing:
+            launch_kwargs["skip_existing"] = True
+        if force_rerun:
+            launch_kwargs["force_rerun"] = True
         with self.service.jobs.bind_pipeline(pid):
-            self._launch(ids, items, mode_id, collection_title, clean_out_dir)
+            self._launch(ids, items, mode_id, collection_title, clean_out_dir, **launch_kwargs)
         out: dict[str, Any] = {
             "started": True,
             "projects": ids,
@@ -1843,6 +1933,55 @@ class PipelineCoordinator:
         }
         if pid:
             out["pipeline_id"] = pid
+        return out
+
+    def run_for_existing_projects(
+        self,
+        project_ids: list[str],
+        *,
+        mode_id: str = "",
+        steps: Any = None,
+        out_dir: str = "",
+        force_rerun: bool = False,
+    ) -> dict[str, Any]:
+        """素材库已有项目一键套跑（D1 / D6-2A）。"""
+        ids = list(
+            dict.fromkeys(str(pid).strip() for pid in (project_ids or []) if str(pid).strip())
+        )
+        if not ids:
+            raise WBError("VALIDATION", "请至少选择 1 个项目")
+        for pid in ids:
+            if not self.service.repo.project_get(pid):
+                raise WBError("NOT_FOUND", f"找不到项目：{pid}")
+        items = self._resolve_steps(steps, mode_id)
+        if not items:
+            raise WBError("VALIDATION", "该处理模式没有可执行的后续步骤")
+        has_merge = any(step["module"] == "merge.run" for step in items)
+        if has_merge and len(ids) < 2:
+            raise WBError("VALIDATION", "该处理模式包含「合并片段」，请至少选择 2 个项目")
+        started = self.start_for_projects(
+            ids,
+            items,
+            mode_id=mode_id,
+            out_dir=out_dir,
+            source_kind="library",
+            skip_existing=(not bool(force_rerun)),
+            force_rerun=bool(force_rerun),
+        )
+        pipeline_id = str(started.get("pipeline_id") or "")
+        job = self.service.jobs.get(pipeline_id) if pipeline_id else None
+        out: dict[str, Any] = {
+            "pipeline_id": pipeline_id,
+            "job": job,
+            "count": len(ids),
+        }
+        if has_merge and pipeline_id:
+            run = self.get_run(pipeline_id)
+            if run is not None and run.pending_merge_id:
+                with self._lock:
+                    pending = self._pending.get(run.pending_merge_id)
+                if pending is not None:
+                    out["pending_merge"] = _public_pending(pending)
         return out
 
     def _run_or_create(self, pipeline_id: str, **kwargs: Any) -> PipelineRunTracker | None:
@@ -2025,6 +2164,92 @@ class PipelineCoordinator:
         result.update(self.pending_merges())
         return result
 
+    def pending_reviews(self) -> dict[str, Any]:
+        with self._lock:
+            raw = list(self._pending_reviews.values())
+        raw.sort(key=lambda item: str(item.get("created_at") or ""))
+        items = [_public_review(item) for item in raw]
+        return {"items": items, "count": len(items)}
+
+    def confirm_review(
+        self, review_id: str, candidate_ids: list[str] | None = None
+    ) -> dict[str, Any]:
+        rid = str(review_id or "").strip()
+        with self._lock:
+            existing = self._pending_reviews.get(rid)
+        if existing is None:
+            raise WBError("NOT_FOUND", "待挑片确认项不存在，可能已处理或取消")
+        clean_ids = list(
+            dict.fromkeys(str(c).strip() for c in (candidate_ids or []) if str(c).strip())
+        )
+        if not clean_ids:
+            raise WBError("VALIDATION", "请至少选择 1 条切片候选")
+        project_id = str(existing.get("project_id") or "")
+        valid_ids = {
+            str(c.get("id") or "")
+            for c in (self.service.repo.candidate_list(project_id) or [])
+            if c.get("id")
+        }
+        if any(cid not in valid_ids for cid in clean_ids):
+            raise WBError("VALIDATION", "所选切片候选不存在或不属于当前项目")
+        with self._lock:
+            entry = self._pending_reviews.pop(rid, None)
+        if entry is None:
+            raise WBError("NOT_FOUND", "待挑片确认项不存在，可能已处理或取消")
+        entry["state"]["selected_candidate_ids"] = clean_ids
+        self._emit_pending_reviews()
+        pipeline_id = str(entry.get("pipeline_id") or "")
+        run = self.get_run(pipeline_id) if pipeline_id else None
+        post_steps = list(entry.get("post_steps") or [])
+        stage_msg = f"已确认 {len(clean_ids)} 条候选"
+        if run is not None:
+            if post_steps:
+                kwargs: dict[str, Any] = {"initial_state": dict(entry["state"])}
+                out_dir = str(entry.get("out_dir") or "").strip()
+                if out_dir:
+                    kwargs["out_dir"] = out_dir
+                if entry.get("skip_existing"):
+                    kwargs["skip_existing"] = True
+                if entry.get("force_rerun"):
+                    kwargs["force_rerun"] = True
+                with self.service.jobs.bind_pipeline(pipeline_id):
+                    # 先 _spawn（_inflight + 1）再 leave_waiting_review，防止父卡提前 idle() 收尾。
+                    self._spawn(
+                        self._run_project,
+                        project_id,
+                        post_steps,
+                        str(entry.get("mode_id") or ""),
+                        str(entry.get("collection_title") or ""),
+                        **kwargs,
+                    )
+                run.leave_waiting_review(project_id, status="succeeded", stage=stage_msg)
+            else:
+                run.leave_waiting_review(project_id, status="succeeded", stage=stage_msg)
+                self._maybe_finish(run)
+        return {
+            "review_id": rid,
+            "pipeline_id": pipeline_id,
+            "project_id": project_id,
+            "selected_count": len(clean_ids),
+            "resumed": True,
+        }
+
+    def cancel_review(self, review_id: str) -> dict[str, Any]:
+        rid = str(review_id or "").strip()
+        with self._lock:
+            entry = self._pending_reviews.pop(rid, None)
+        if entry is None:
+            raise WBError("NOT_FOUND", "待挑片确认项不存在，可能已处理或取消")
+        pipeline_id = str(entry.get("pipeline_id") or "")
+        project_id = str(entry.get("project_id") or "")
+        run = self.get_run(pipeline_id) if pipeline_id else None
+        if run is not None:
+            run.leave_waiting_review(project_id, status="skipped", stage="已取消人工挑片")
+            run.skip_steps_after(project_id, "clip.review", "人工挑片已取消，后续步骤已跳过")
+            self._maybe_finish(run)
+        self._emit_pending_reviews()
+        return {"canceled": str(review_id), **self.pending_reviews()}
+
     # -- 步骤解析 ---------------------------------------------------------
 
     def _resolve_steps(self, steps: Any, mode_id: str) -> list[dict[str, Any]]:
@@ -2131,6 +2356,8 @@ class PipelineCoordinator:
         download_job_id: str = "",
         resumed_from: str = "",
         mode_name: str = "",
+        skip_existing: bool = False,
+        force_rerun: bool = False,
     ) -> PipelineRunTracker | None:
         """先落库父任务，**再**派子任务。顺序反了会先闪一张孤立的子卡（D 组红线 2）。
 
@@ -2155,6 +2382,8 @@ class PipelineCoordinator:
             "download_job_id": str(download_job_id or ""),
             "project_ids": [str(pid) for pid in (project_ids or []) if str(pid).strip()],
             "resumed_from": str(resumed_from or ""),
+            "skip_existing": bool(skip_existing),
+            "force_rerun": bool(force_rerun),
         }
         run = PipelineRunTracker(
             self,
@@ -2215,6 +2444,18 @@ class PipelineCoordinator:
                 with self._lock:
                     self._pending.pop(pending_id, None)
                 self._emit_pending()
+            reviews_removed = False
+            with self._lock:
+                stale_review_ids = [
+                    rid
+                    for rid, item in self._pending_reviews.items()
+                    if str(item.get("pipeline_id") or "") == str(pipeline_id)
+                ]
+                for rid in stale_review_ids:
+                    self._pending_reviews.pop(rid, None)
+                reviews_removed = bool(stale_review_ids)
+            if reviews_removed:
+                self._emit_pending_reviews()
             snapshot = run.snapshot()
             child_ids = list(snapshot.get("child_job_ids") or [])
             for child_id in child_ids:
@@ -2299,10 +2540,18 @@ class PipelineCoordinator:
         没有便宜探针的模块（publish.note 这类）按记录继承。
         """
         try:
+            if module == "media.proxy":
+                res = self.service.media_proxy_status(project_id)
+                return str((res or {}).get("status") or "") == "ready"
             if module == "transcribe":
                 return bool(self.service.repo.transcript_get(project_id))
             if module == "summary.run":
                 return bool(self.service.repo.summary_latest(project_id))
+            if module == "clip.focus":
+                res = self.service.clip_focus(project_id)
+                return bool((res or {}).get("focus"))
+            if module == "clip.analyze":
+                return bool(self.service.repo.candidate_list(project_id))
             if module == "video.export":
                 for asset in self.service.repo.asset_list(project_id):
                     if str(asset.get("kind") or "") != "export":
@@ -2359,6 +2608,8 @@ class PipelineCoordinator:
         dead = [pid for pid in project_ids if pid not in alive]
         done = self._succeeded_steps(groups)
         merged_id, merged_title, merge_ok = self._merge_state(groups)
+        skip_existing_value = bool(payload.get("skip_existing"))
+        force_rerun_value = bool(payload.get("force_rerun"))
         run = self.create_pipeline(
             mode_id=str(payload.get("mode_id") or ""),
             mode_name=str(payload.get("mode_name") or ""),
@@ -2371,6 +2622,8 @@ class PipelineCoordinator:
             # 否则 skip_group 找不到槽，「已删」这件事在折叠栏里没有落点。
             project_ids=project_ids,
             resumed_from=str(pipeline_id),
+            skip_existing=skip_existing_value,
+            force_rerun=force_rerun_value,
         )
         if run is None:
             raise WBError("CONFLICT", "续跑没能建立父任务")
@@ -2405,6 +2658,10 @@ class PipelineCoordinator:
                 kwargs: dict[str, Any] = {}
                 if out_dir_value:
                     kwargs["out_dir"] = out_dir_value
+                if skip_existing_value:
+                    kwargs["skip_existing"] = True
+                if force_rerun_value:
+                    kwargs["force_rerun"] = True
                 self._spawn(
                     self._run_project,
                     merged_id,
@@ -2414,7 +2671,14 @@ class PipelineCoordinator:
                     **kwargs,
                 )
             else:
-                self._launch(alive, steps, mode_id_value, collection_value, out_dir_value)
+                launch_kwargs: dict[str, Any] = {}
+                if skip_existing_value:
+                    launch_kwargs["skip_existing"] = True
+                if force_rerun_value:
+                    launch_kwargs["force_rerun"] = True
+                self._launch(
+                    alive, steps, mode_id_value, collection_value, out_dir_value, **launch_kwargs
+                )
         return {
             "pipeline_id": run.pipeline_id,
             "resumed_from": str(pipeline_id),
@@ -2671,6 +2935,7 @@ class PipelineCoordinator:
             runs = list(self._runs.values())
             self._runs = {}
             self._pending = {}
+            self._pending_reviews = {}
         for run in runs:
             run.canceled.set()
             # 先冻住 run：还在轮询的线程下一圈 push() 会把 status="running"
@@ -2754,12 +3019,20 @@ class PipelineCoordinator:
         mode_id: str,
         collection_title: str,
         out_dir: str = "",
+        *,
+        skip_existing: bool = False,
+        force_rerun: bool = False,
     ) -> None:
         collection_title = self._resolve_collection_title(project_ids, steps, collection_title)
         clean_out_dir = str(out_dir or "").strip()
         merge_index = next((i for i, step in enumerate(steps) if step["module"] == "merge.run"), -1)
         if merge_index < 0:
             if self._wants_collection_overview(project_ids, steps):
+                batch_kwargs: dict[str, Any] = {}
+                if skip_existing:
+                    batch_kwargs["skip_existing"] = True
+                if force_rerun:
+                    batch_kwargs["force_rerun"] = True
                 if clean_out_dir:
                     self._spawn(
                         self._run_batch,
@@ -2768,28 +3041,45 @@ class PipelineCoordinator:
                         mode_id,
                         collection_title,
                         clean_out_dir,
+                        **batch_kwargs,
                     )
                 else:
-                    self._spawn(self._run_batch, project_ids, steps, mode_id, collection_title)
-                return
-            for project_id in project_ids:
-                if clean_out_dir:
                     self._spawn(
-                        self._run_project,
-                        project_id,
+                        self._run_batch,
+                        project_ids,
                         steps,
                         mode_id,
                         collection_title,
-                        out_dir=clean_out_dir,
+                        **batch_kwargs,
                     )
-                else:
-                    self._spawn(self._run_project, project_id, steps, mode_id, collection_title)
+                return
+            for project_id in project_ids:
+                proj_kwargs: dict[str, Any] = {}
+                if clean_out_dir:
+                    proj_kwargs["out_dir"] = clean_out_dir
+                if skip_existing:
+                    proj_kwargs["skip_existing"] = True
+                if force_rerun:
+                    proj_kwargs["force_rerun"] = True
+                self._spawn(
+                    self._run_project,
+                    project_id,
+                    steps,
+                    mode_id,
+                    collection_title,
+                    **proj_kwargs,
+                )
             return
 
         pre_steps = steps[:merge_index]
         merge_params = dict(steps[merge_index].get("params") or {})
         post_steps = steps[merge_index + 1 :]
         if pre_steps:
+            pre_kwargs: dict[str, Any] = {}
+            if skip_existing:
+                pre_kwargs["skip_existing"] = True
+            if force_rerun:
+                pre_kwargs["force_rerun"] = True
             self._spawn(
                 self._run_pre_then_queue_merge,
                 project_ids,
@@ -2799,6 +3089,7 @@ class PipelineCoordinator:
                 mode_id,
                 collection_title,
                 clean_out_dir,
+                **pre_kwargs,
             )
             return
         # 合并是第一步：素材就是各项目现有的源文件，直接进待确认队列。
@@ -2816,7 +3107,14 @@ class PipelineCoordinator:
                 }
             )
         self._register_pending(
-            segments, post_steps, merge_params, mode_id, collection_title, clean_out_dir
+            segments,
+            post_steps,
+            merge_params,
+            mode_id,
+            collection_title,
+            clean_out_dir,
+            skip_existing=skip_existing,
+            force_rerun=force_rerun,
         )
 
     @staticmethod
@@ -2851,6 +3149,9 @@ class PipelineCoordinator:
         mode_id: str,
         collection_title: str,
         out_dir: str = "",
+        *,
+        skip_existing: bool = False,
+        force_rerun: bool = False,
     ) -> None:
         """整批并行跑完再统一补合集总览：总览要求同合集每条都有总结。"""
         states: list[dict[str, Any]] = []
@@ -2861,6 +3162,10 @@ class PipelineCoordinator:
             kwargs: dict[str, Any] = {"return_state": True}
             if clean_out_dir:
                 kwargs["out_dir"] = clean_out_dir
+            if skip_existing:
+                kwargs["skip_existing"] = True
+            if force_rerun:
+                kwargs["force_rerun"] = True
             state = self._run_project(project_id, steps, mode_id, collection_title, **kwargs)
             if state is not None:
                 with guard:
@@ -2943,6 +3248,9 @@ class PipelineCoordinator:
         mode_id: str,
         collection_title: str,
         out_dir: str = "",
+        *,
+        skip_existing: bool = False,
+        force_rerun: bool = False,
     ) -> None:
         segments: list[dict[str, Any]] = []
         clean_out_dir = str(out_dir or "").strip()
@@ -2950,6 +3258,10 @@ class PipelineCoordinator:
             kwargs: dict[str, Any] = {"return_state": True}
             if clean_out_dir:
                 kwargs["out_dir"] = clean_out_dir
+            if skip_existing:
+                kwargs["skip_existing"] = True
+            if force_rerun:
+                kwargs["force_rerun"] = True
             state = self._run_project(project_id, pre_steps, mode_id, collection_title, **kwargs)
             if not state:
                 continue
@@ -2965,7 +3277,14 @@ class PipelineCoordinator:
                 }
             )
         self._register_pending(
-            segments, post_steps, merge_params, mode_id, collection_title, clean_out_dir
+            segments,
+            post_steps,
+            merge_params,
+            mode_id,
+            collection_title,
+            clean_out_dir,
+            skip_existing=skip_existing,
+            force_rerun=force_rerun,
         )
 
     def _register_pending(
@@ -2976,6 +3295,9 @@ class PipelineCoordinator:
         mode_id: str,
         collection_title: str,
         out_dir: str = "",
+        *,
+        skip_existing: bool = False,
+        force_rerun: bool = False,
     ) -> None:
         if len(segments) < 2:
             self._toast("待合并的片段不足两段，合并步骤已跳过", "warning")
@@ -2989,6 +3311,8 @@ class PipelineCoordinator:
             "post_steps": post_steps,
             "mode_id": mode_id,
             "collection_title": collection_title,
+            "skip_existing": bool(skip_existing),
+            "force_rerun": bool(force_rerun),
             "created_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
         }
         run = self._current_run()
@@ -3067,6 +3391,10 @@ class PipelineCoordinator:
             kwargs: dict[str, Any] = {}
             if eff_out_dir:
                 kwargs["out_dir"] = eff_out_dir
+            if pending.get("skip_existing"):
+                kwargs["skip_existing"] = True
+            if pending.get("force_rerun"):
+                kwargs["force_rerun"] = True
             self._run_project(
                 merged_id,
                 post_steps,
@@ -3076,6 +3404,41 @@ class PipelineCoordinator:
             )
         else:
             self._toast("合并完成", "info")
+
+    # -- 智能跳过探针（D6-1A） --------------------------------------------
+
+    def _artifact_ready(
+        self, project_id: str, module: str, params: dict[str, Any]
+    ) -> tuple[bool, str]:
+        try:
+            if module == "media.proxy":
+                res = self.service.media_proxy_status(project_id)
+                if str((res or {}).get("status") or "") == "ready":
+                    return True, "已有编辑代理，已跳过"
+                return False, ""
+            if module == "transcribe":
+                if bool(self.service.repo.transcript_get(project_id)):
+                    return True, "已有字幕，已跳过以保护既有内容"
+                return False, ""
+            if module == "summary.run":
+                latest = self.service.repo.summary_latest(project_id)
+                if latest:
+                    wanted_role = str((params or {}).get("role") or "").strip()
+                    if not wanted_role or str(latest.get("role") or "") == wanted_role:
+                        return True, "已有内容总结，已跳过"
+                return False, ""
+            if module == "clip.focus":
+                res = self.service.clip_focus(project_id)
+                if bool((res or {}).get("focus")):
+                    return True, "已有主体检测数据，已跳过"
+                return False, ""
+            if module == "clip.analyze":
+                if bool(self.service.repo.candidate_list(project_id)):
+                    return True, "已有切片候选，已跳过"
+                return False, ""
+        except Exception:  # noqa: BLE001 - 探针异常兜底不跳过
+            return False, ""
+        return False, ""
 
     # -- 单项目执行 -------------------------------------------------------
 
@@ -3088,30 +3451,55 @@ class PipelineCoordinator:
         *,
         out_dir: str = "",
         return_state: bool = False,
+        skip_existing: bool = False,
+        force_rerun: bool = False,
+        initial_state: dict[str, Any] | None = None,
     ) -> dict[str, Any] | None:
-        state: dict[str, Any] = {
-            "project_id": project_id,
-            "has_source": False,
-            "has_transcript": False,
-            "has_summary": False,
-            "translated_lang": "",
-            "last_video_path": "",
-            "out_dir": str(out_dir or "").strip(),
-            "skipped": [],
-            "failed": [],
-            "selected_candidate_ids": [],
-            "generated_highlight_ids": [],
-            "partial_failures": [],
-            "notes": [],
-            "last_chapters_path": "",
-        }
-        try:
-            state["has_transcript"] = bool(self.service.repo.transcript_get(project_id))
-            state["has_summary"] = bool(self.service.repo.summary_latest(project_id))
-            state["last_video_path"] = self._source_path(project_id)
-            state["has_source"] = bool(state["last_video_path"])
-        except Exception:  # noqa: BLE001 - 项目被删了就按空状态跑，让具体模块报错
-            pass
+        if initial_state is not None:
+            state: dict[str, Any] = dict(initial_state)
+            state["project_id"] = project_id
+            if str(out_dir or "").strip():
+                state["out_dir"] = str(out_dir or "").strip()
+            for list_key in (
+                "skipped",
+                "failed",
+                "selected_candidate_ids",
+                "generated_highlight_ids",
+                "partial_failures",
+                "notes",
+            ):
+                state[list_key] = list(state.get(list_key) or [])
+            state.setdefault("has_source", False)
+            state.setdefault("has_transcript", False)
+            state.setdefault("has_summary", False)
+            state.setdefault("translated_lang", "")
+            state.setdefault("last_video_path", "")
+            state.setdefault("out_dir", "")
+            state.setdefault("last_chapters_path", "")
+        else:
+            state = {
+                "project_id": project_id,
+                "has_source": False,
+                "has_transcript": False,
+                "has_summary": False,
+                "translated_lang": "",
+                "last_video_path": "",
+                "out_dir": str(out_dir or "").strip(),
+                "skipped": [],
+                "failed": [],
+                "selected_candidate_ids": [],
+                "generated_highlight_ids": [],
+                "partial_failures": [],
+                "notes": [],
+                "last_chapters_path": "",
+            }
+            try:
+                state["has_transcript"] = bool(self.service.repo.transcript_get(project_id))
+                state["has_summary"] = bool(self.service.repo.summary_latest(project_id))
+                state["last_video_path"] = self._source_path(project_id)
+                state["has_source"] = bool(state["last_video_path"])
+            except Exception:  # noqa: BLE001 - 项目被删了就按空状态跑，让具体模块报错
+                pass
 
         total = len(steps)
         # run 必须在**本线程**里取：_spawn 给每条线程单独 bind，父线程闭包捕获
@@ -3131,9 +3519,80 @@ class PipelineCoordinator:
                 continue
             group_key = run.group_key_for(project_id) if run is not None else ""
             slot_key = run.begin_step(group_key, module) if run is not None else ""
+            if skip_existing and not force_rerun:
+                ready, skip_reason = self._artifact_ready(project_id, module, params)
+                if ready:
+                    if module == "transcribe":
+                        state["has_transcript"] = True
+                    elif module == "summary.run":
+                        state["has_summary"] = True
+                    state["skipped"].append({"module": module, "reason": skip_reason})
+                    if run is not None:
+                        run.end_step(slot_key, "skipped")
+                        run.mark(group_key, module, stage=skip_reason)
+                    self._progress(
+                        project_id, mode_id, module, index, total, "skipped", skip_reason
+                    )
+                    continue
+            if module == "clip.review":
+                if not state["has_transcript"]:
+                    skip_reason = "前置语音转录未完成，已跳过"
+                    state["skipped"].append({"module": module, "reason": skip_reason})
+                    if run is not None:
+                        run.end_step(slot_key, "skipped")
+                        run.mark(group_key, module, stage=skip_reason)
+                    self._progress(
+                        project_id, mode_id, module, index, total, "skipped", skip_reason
+                    )
+                    continue
+                if run is not None:
+                    candidate_count = len(self.service.repo.candidate_list(project_id) or [])
+                    remaining = list(steps[index:])
+                    project_title = self._project_title(project_id)
+                    review_id = f"pr_{uuid.uuid4().hex[:10]}"
+                    entry: dict[str, Any] = {
+                        "review_id": review_id,
+                        "pipeline_id": run.pipeline_id,
+                        "project_id": project_id,
+                        "project_title": project_title,
+                        "candidate_count": candidate_count,
+                        "remaining_steps": [str(s["module"]) for s in remaining],
+                        "remaining_labels": [module_label(str(s["module"])) for s in remaining],
+                        "mode_id": str(mode_id or ""),
+                        "created_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
+                        "post_steps": remaining,
+                        "state": dict(state),
+                        "collection_title": str(collection_title or ""),
+                        "out_dir": str(out_dir or state.get("out_dir") or "").strip(),
+                        "skip_existing": bool(skip_existing),
+                        "force_rerun": bool(force_rerun),
+                    }
+                    with self._lock:
+                        self._pending_reviews[review_id] = entry
+                    pub = _public_review(entry)
+                    run.enter_waiting_review(project_id, pub)
+                    try:
+                        self.service.events.emit("task_mode.waiting_review", {"pending": pub})
+                    except Exception:  # noqa: BLE001
+                        pass
+                    self._emit_pending_reviews()
+                    self._toast(
+                        f"「{project_title}」切片分析已完成，请到切片台挑选候选并确认继续",
+                        "info",
+                    )
+                    self._progress(
+                        project_id,
+                        mode_id,
+                        module,
+                        index,
+                        total,
+                        "waiting_review",
+                        "等待人工挑片确认",
+                    )
+                    break
             self._progress(project_id, mode_id, module, index, total, "running")
             try:
-                status = self._run_step(project_id, module, params, state)
+                status = self._run_step(project_id, module, params, state, force_rerun=force_rerun)
             except Exception as exc:  # noqa: BLE001 - 单步失败不该把整条线程打死
                 text = _err_text(exc)
                 state["failed"].append({"module": module, "reason": text})
@@ -3164,6 +3623,8 @@ class PipelineCoordinator:
         module: str,
         params: dict[str, Any],
         state: dict[str, Any],
+        *,
+        force_rerun: bool = False,
     ) -> str:
         if module == "merge.run":
             # 合并由 _launch 在批次层处理；单项目线程里出现说明配置有病，直接跳过。
@@ -3179,7 +3640,7 @@ class PipelineCoordinator:
             if not state["has_source"]:
                 state["skipped"].append({"module": module, "reason": "没有可转录的源视频"})
                 return "skipped"
-            self._transcribe(project_id, params)
+            self._transcribe(project_id, params, force=force_rerun)
             state["has_transcript"] = True
             return "succeeded"
         if module in (
@@ -3265,7 +3726,9 @@ class PipelineCoordinator:
         if str(done.get("status")) != "succeeded":
             raise WBError("CONFLICT", "生成编辑代理失败")
 
-    def _transcribe(self, project_id: str, params: dict[str, Any] | None = None) -> None:
+    def _transcribe(
+        self, project_id: str, params: dict[str, Any] | None = None, *, force: bool = False
+    ) -> None:
         params = params or {}
         service = self.service
         engine = str(params.get("engine") or "").strip()
@@ -3290,11 +3753,14 @@ class PipelineCoordinator:
                         run.refocus(slot_key)
                 if str(done.get("status")) != "succeeded":
                     raise WBError("CONFLICT", "语音模型下载失败，转录没有开始")
-        result = service.transcribe_start(
-            project_ids=[project_id],
-            engine=engine,
-            language=language,
-        )
+        transcribe_kwargs: dict[str, Any] = {
+            "project_ids": [project_id],
+            "engine": engine,
+            "language": language,
+        }
+        if force:
+            transcribe_kwargs["force"] = True
+        result = service.transcribe_start(**transcribe_kwargs)
         jobs = result.get("jobs") if isinstance(result, dict) else None
         if not jobs:
             # 已有字幕时 transcribe_start 会走 skipped，这算达成目标。
@@ -4001,6 +4467,12 @@ class PipelineCoordinator:
         except Exception:  # noqa: BLE001
             pass
 
+    def _emit_pending_reviews(self) -> None:
+        try:
+            self.service.events.emit("task_mode.pending_reviews", self.pending_reviews())
+        except Exception:  # noqa: BLE001
+            pass
+
     def _toast(self, text: str, level: str = "info") -> None:
         try:
             self.service.events.toast(text, level)
@@ -4016,6 +4488,20 @@ def _job_id(job: Any) -> str:
 
 def _public_pending(pending: dict[str, Any]) -> dict[str, Any]:
     return {key: value for key, value in pending.items() if key != "post_steps"}
+
+
+def _public_review(item: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "review_id": str(item.get("review_id") or ""),
+        "pipeline_id": str(item.get("pipeline_id") or ""),
+        "project_id": str(item.get("project_id") or ""),
+        "project_title": str(item.get("project_title") or ""),
+        "candidate_count": int(item.get("candidate_count") or 0),
+        "remaining_steps": list(item.get("remaining_steps") or []),
+        "remaining_labels": list(item.get("remaining_labels") or []),
+        "mode_id": str(item.get("mode_id") or ""),
+        "created_at": str(item.get("created_at") or ""),
+    }
 
 
 def _extract_project_ids(payload: Any) -> list[str]:

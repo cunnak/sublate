@@ -1246,6 +1246,7 @@ def test_pipeline_snapshot_uses_equal_weight_continuous_progress(service, tmp_pa
         "running": 0,
         "queued": 0,
         "waiting_merge": 0,
+        "waiting_review": 0,
         "failed": 0,
         "canceled": 0,
         "skipped": 0,
@@ -2187,3 +2188,165 @@ def test_upgraded_module_param_passthrough(service, tmp_path, monkeypatch):
         return_state=True,
     )
     assert recorded["cover_frames"] == [{"candidate_id": c1, "count": 4}]
+
+
+def test_run_projects_smart_skip_and_force_rerun(service, monkeypatch, tmp_path):
+    """D1 + D6-1A：素材库已有项目套跑默认跳过已有代理与字幕、仍执行导出；force_rerun=True 强制重跑。"""
+    src = tmp_path / "lib_skip.mp4"
+    src.write_bytes(b"fake-video" * 16)
+    project = service.repo.project_create(
+        title="素材库智能跳过",
+        source_kind="local",
+        root_dir=str(tmp_path / "proj_skip"),
+    )
+    pid = project["id"]
+    service.repo.asset_upsert_singleton(pid, "source", str(src))
+    service.repo.transcript_upsert(
+        pid,
+        language="zh",
+        model="stub",
+        segments=[{"id": "s1", "start_ms": 0, "end_ms": 5000, "text": "已有字幕"}],
+    )
+
+    calls = {"proxy": [], "transcribe": [], "export": []}
+
+    def _drain_threads(coordinator) -> None:
+        while True:
+            alive = [t for t in list(coordinator._threads) if t.is_alive()]
+            if not alive:
+                return
+            for t in alive:
+                t.join(timeout=5.0)
+
+    monkeypatch.setattr(task_modes, "_model_ready", lambda _svc, _name: True)
+    monkeypatch.setattr(service, "media_proxy_status", lambda _pid: {"status": "ready"})
+    monkeypatch.setattr(
+        service,
+        "media_proxy_ensure",
+        lambda **kw: (calls["proxy"].append(kw), {"job_id": "jb_px"})[1],
+    )
+    monkeypatch.setattr(
+        service,
+        "transcribe_start",
+        lambda **kw: (calls["transcribe"].append(kw), {"jobs": [{"id": "jb_tr"}]})[1],
+    )
+    monkeypatch.setattr(
+        service,
+        "subtitle_export",
+        lambda _pid, **kw: (calls["export"].append(kw), {"files": []})[1],
+    )
+    monkeypatch.setattr(
+        service.pipelines,
+        "_wait_job",
+        lambda jid: _fake_job(service, jid, "succeeded"),
+    )
+
+    steps = [
+        {"module": "media.proxy", "params": {}},
+        {"module": "transcribe", "params": {}},
+        {"module": "video.export", "params": {"export_mode": "subtitles_only", "formats": "srt"}},
+    ]
+
+    # 1) 默认 force_rerun=False：media.proxy 与 transcribe 智能跳过，video.export 真实执行
+    res1 = service.dispatch(
+        "task_mode.run_projects",
+        {"project_ids": [pid], "steps": steps, "force_rerun": False},
+    )
+    assert res1.get("ok"), res1
+    pipeline_id_1 = res1["data"]["pipeline_id"]
+    assert res1["data"]["count"] == 1
+    _drain_threads(service.pipelines)
+
+    assert calls["proxy"] == []
+    assert calls["transcribe"] == []
+    assert len(calls["export"]) == 1
+
+    job1 = service.repo.job_get(pipeline_id_1)
+    assert job1 is not None and job1["status"] == "succeeded", job1
+    slots1 = {slot["module"]: slot for group in job1["result"]["groups"] for slot in group["steps"]}
+    assert slots1["media.proxy"]["status"] == "skipped"
+    assert slots1["transcribe"]["status"] == "skipped"
+    assert slots1["video.export"]["status"] == "succeeded"
+
+    # 2) force_rerun=True：media.proxy 与 transcribe(..., force=True) 均被真实调用
+    res2 = service.dispatch(
+        "task_mode.run_projects",
+        {"project_ids": [pid], "steps": steps, "force_rerun": True},
+    )
+    assert res2.get("ok"), res2
+    _drain_threads(service.pipelines)
+
+    assert calls["proxy"] == [{"project_id": pid}]
+    assert len(calls["transcribe"]) == 1
+    assert calls["transcribe"][0].get("force") is True
+    assert calls["transcribe"][0].get("project_ids") == [pid]
+    assert len(calls["export"]) == 2
+
+
+def test_run_projects_with_merge_validation_and_prefill(service, tmp_path):
+    """D6-2A：含 merge.run 时 1 项目抛 VALIDATION；2 项目预填待合并清单并可由 pending_merges 查到。"""
+    p1_src = tmp_path / "m1.mp4"
+    p2_src = tmp_path / "m2.mp4"
+    p1_src.write_bytes(b"video1" * 16)
+    p2_src.write_bytes(b"video2" * 16)
+    p1 = service.repo.project_create(
+        title="片段甲", source_kind="local", root_dir=str(tmp_path / "pm1")
+    )
+    p2 = service.repo.project_create(
+        title="片段乙", source_kind="local", root_dir=str(tmp_path / "pm2")
+    )
+    service.repo.asset_upsert_singleton(p1["id"], "source", str(p1_src))
+    service.repo.asset_upsert_singleton(p2["id"], "source", str(p2_src))
+
+    merge_steps = [
+        {"module": "merge.run", "params": {"mode": "auto"}},
+        {"module": "transcribe", "params": {}},
+    ]
+
+    # 单项目触发 VALIDATION
+    err_res = service.dispatch(
+        "task_mode.run_projects",
+        {"project_ids": [p1["id"]], "steps": merge_steps},
+    )
+    assert not err_res.get("ok") and err_res["error"]["code"] == "VALIDATION", err_res
+
+    # 双项目预填 pending_merge
+    ok_res = service.dispatch(
+        "task_mode.run_projects",
+        {"project_ids": [p1["id"], p2["id"]], "steps": merge_steps},
+    )
+    assert ok_res.get("ok"), ok_res
+    data = ok_res["data"]
+    assert data["count"] == 2
+    pending = data.get("pending_merge")
+    assert isinstance(pending, dict), data
+    assert [seg["path"] for seg in pending["segments"]] == [str(p1_src), str(p2_src)]
+    assert [seg["name"] for seg in pending["segments"]] == ["片段甲", "片段乙"]
+
+    listed = service.dispatch("task_mode.pending_merges", {})
+    assert listed.get("ok"), listed
+    assert any(item["id"] == pending["id"] for item in listed["data"]["items"])
+
+    # 清理待合并挂起项
+    service.dispatch("task_mode.cancel_merge", {"pending_id": pending["id"]})
+
+
+def test_batch2_rpc_baseline_sync(service):
+    """验证 Batch 2 新增 4 条 RPC 已注册进 router 且与 tests/wb/rpc_baseline.txt 完全同步。"""
+    baseline_path = Path(__file__).with_name("rpc_baseline.txt")
+    expected = sorted(
+        line.strip()
+        for line in baseline_path.read_text(encoding="utf-8").splitlines()
+        if line.strip() and not line.strip().startswith("#")
+    )
+    actual = sorted(service.router.names())
+    for rpc in (
+        "task_mode.run_projects",
+        "task_mode.pending_reviews",
+        "task_mode.confirm_review",
+        "task_mode.cancel_review",
+    ):
+        assert rpc in actual
+        assert rpc in expected
+    assert len(expected) == 169
+    assert actual == expected
