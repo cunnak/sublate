@@ -1018,6 +1018,95 @@ try {
       );
     }
   }
+  // ---------------------------------------------------- Q (Sublate v3 Batch 2 D2)
+  {
+    const captureLogic = await load("/src/pages/capture-logic.ts");
+    const look = (v) => captureLogic.looksLikeResolvableUrl(v);
+    const positives = [
+      "BV1xx411c7mD",
+      "bv1xx411c7mD",
+      "av170001",
+      "ep1001",
+      "ss4321",
+      "md2823",
+      "b23.tv/abc123",
+      "https://b23.tv/abc123",
+      "https://www.bilibili.com/video/BV1xx411c7mD/?p=3",
+      "youtube.com/watch?v=dQw4w9WgXcQ",
+      "www.youtube.com/watch?v=dQw4w9WgXcQ",
+      "m.youtube.com/shorts/dQw4w9WgXcQ",
+      "music.youtube.com/watch?v=dQw4w9WgXcQ",
+      "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+      "https://www.youtube.com/live/dQw4w9WgXcQ",
+      "https://www.youtube.com/embed/dQw4w9WgXcQ",
+      "https://www.youtube.com/playlist?list=PL123456789",
+      "youtube.com/playlist?list=PL123456789",
+      "https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ",
+      "youtu.be/dQw4w9WgXcQ",
+      "https://youtu.be/dQw4w9WgXcQ?t=42",
+      "//www.youtube.com/watch?v=dQw4w9WgXcQ",
+    ];
+    const missed = positives.filter((v) => !look(v));
+    check("Q", "looksLikeResolvableUrl 命中 B 站与 YouTube 有效链接", missed.length === 0, missed);
+
+    const negatives = [
+      "",
+      "   ",
+      "hello world",
+      "https://www.bilibili.com/video/BV123",
+      "b23.tv/",
+      "b23.tv/abc",
+      "youtube.com/watch?v=short",
+      "youtube.com/watch",
+      "https://example.com/watch?v=dQw4w9WgXcQ",
+      "http://example.com",
+      "ftp://youtube.com/watch?v=dQw4w9WgXcQ",
+      "javascript:alert(1)",
+      "https://youtube.com/watch?v=dQw4w9WgXcQ extra",
+    ];
+    const falseHits = negatives.filter((v) => look(v));
+    check("Q", "looksLikeResolvableUrl 拦截半截输入、乱码与非 http(s) 协议", falseHits.length === 0, falseHits);
+
+    const pasted = captureLogic.applyPastedText;
+    check("Q", "applyPastedText 空串追加", pasted("", "BV1xx411c7mD", 0, 0) === "BV1xx411c7mD");
+    check("Q", "applyPastedText 末尾追加", pasted("abc", "def", 3, 3) === "abcdef");
+    check("Q", "applyPastedText 中间插入", pasted("https://", "youtu.be/x", 8, 8) === "https://youtu.be/x");
+    check("Q", "applyPastedText 替换选区", pasted("old-url", "https://youtu.be/dQw4w9WgXcQ", 0, 7) === "https://youtu.be/dQw4w9WgXcQ");
+    check("Q", "applyPastedText null 选区按末尾追加", pasted("abc", "def", null, null) === "abcdef");
+    check("Q", "applyPastedText 越界选区收敛不抛错", pasted("abc", "X", 99, 120) === "abcX");
+    check("Q", "applyPastedText 反向选区收敛不抛错", pasted("abcd", "X", 3, 1) === "abcXd");
+
+    const capturePage = read("src/pages/CapturePage.tsx");
+    const sourcesPanel = read("src/panels/CaptureSourcesPanel.tsx");
+    check("Q", "CapturePage 粘贴/输入自动解析接线齐全",
+      capturePage.includes("onPaste={handleUrlPaste}") &&
+        capturePage.includes("looksLikeResolvableUrl") &&
+        capturePage.includes("applyPastedText") &&
+        capturePage.includes("RESOLVE_DEBOUNCE_MS = 500") &&
+        capturePage.includes('data-testid="capture-resolving"'),
+    );
+    check("Q", "CapturePage 解析不占用 busy（resolving 与 busy 解耦）",
+      capturePage.includes("const parse = (): void => {") &&
+        !capturePage.slice(capturePage.indexOf("const parse = (): void => {"), capturePage.indexOf("};", capturePage.indexOf("const parse = (): void => {"))).includes("run(") &&
+        capturePage.includes('callRawRpc("download.resolve"'),
+    );
+    check("Q", "CapturePage 解析按钮与开始下载在 resolving 时禁用",
+      capturePage.includes("disabled: !url.trim() || busy || resolving") &&
+        capturePage.includes("disabled: selected.size === 0 || busy || resolving"),
+    );
+    check("Q", "CaptureSourcesPanel 粘贴/防抖/加载反馈接线齐全",
+      sourcesPanel.includes("onPaste={handleUrlPaste}") &&
+        sourcesPanel.includes("looksLikeResolvableUrl") &&
+        sourcesPanel.includes('data-testid="panel-capture-resolving"') &&
+        sourcesPanel.includes("disabled={busy || resolving || !resolved}"),
+    );
+    check("Q", "capture.parsing 双语存在且不再与 capture.parse 同文案",
+      Boolean(String(zh["capture.parsing"] ?? "").trim()) &&
+        Boolean(String(en["capture.parsing"] ?? "").trim()) &&
+        zh["capture.parsing"] !== zh["capture.parse"],
+      { zh: zh["capture.parsing"], en: en["capture.parsing"], parseZh: zh["capture.parse"] },
+    );
+  }
 } finally {
   await server.close();
 }

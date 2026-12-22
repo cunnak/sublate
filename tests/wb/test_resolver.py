@@ -346,3 +346,88 @@ def test_payload_shape_is_json_ready():
         "subtitles",
         "subtitles_auto_only",
     }
+
+
+# ------------------------------------------------- Batch 2 D2：无协议头 / 协议拒绝
+
+
+class FakeYouTubeClient:
+    """只实现 resolve：验证 Resolver 把 YouTube 链接路由到它，而不是 B 站 identify。"""
+
+    def __init__(self, video_id: str = "dQw4w9WgXcQ"):
+        self.video_id = video_id
+        self.calls: list[str] = []
+
+    def resolve(self, url: str) -> dict:
+        self.calls.append(url)
+        return {
+            "kind": KIND_SINGLE,
+            "title": "示例 YouTube 视频",
+            "up_name": "示例频道",
+            "cover": "",
+            "collection_title": "",
+            "note": "",
+            "raw": "",
+            "playlist_id": "",
+            "items": [
+                {
+                    "page": 1,
+                    "title": "示例 YouTube 视频",
+                    "part_title": "",
+                    "page_count": 1,
+                    "duration_ms": 42000,
+                    "cover": "",
+                    "platform": "youtube",
+                    "external_id": self.video_id,
+                    "source_url": f"https://www.youtube.com/watch?v={self.video_id}",
+                }
+            ],
+        }
+
+
+def make_youtube_resolver():
+    client = FakeClient({})
+    gw = BiliGateway(lambda: client, cache=TtlCache())
+    fake = FakeYouTubeClient()
+    return Resolver(gw, youtube_client=fake), fake, client
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "youtube.com/watch?v=dQw4w9WgXcQ",
+        "//www.youtube.com/watch?v=dQw4w9WgXcQ",
+        "youtu.be/dQw4w9WgXcQ",
+    ],
+)
+def test_schemeless_youtube_url_routes_to_youtube_client(raw: str):
+    res, fake, client = make_youtube_resolver()
+    out = res.resolve(raw)
+    assert out.platform == "youtube"
+    assert out.items[0].external_id == "dQw4w9WgXcQ"
+    assert out.items[0].bvid == ""
+    assert fake.calls == [raw]
+    assert client.calls == []
+
+
+def test_schemeless_b23_short_link_expands_with_https():
+    res, client, _ = make_resolver({VIDEO_VIEW: SINGLE_VIEW})
+    out = res.resolve("b23.tv/abc123")
+    assert out.kind == KIND_SINGLE
+    assert client.calls[0] == ("expand", {"url": "https://b23.tv/abc123"})
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "ftp://youtube.com/watch?v=dQw4w9WgXcQ",
+        "javascript:alert(1)",
+        "ftp://www.bilibili.com/video/BV1xx411c7mD",
+    ],
+)
+def test_non_http_scheme_is_rejected_before_any_call(raw: str):
+    res, client, _ = make_resolver({})
+    with pytest.raises(WBError) as exc:
+        res.resolve(raw)
+    assert exc.value.code == "VALIDATION"
+    assert client.calls == []

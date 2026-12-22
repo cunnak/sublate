@@ -2,7 +2,7 @@
  * CapturePage.tsx —— 新建采集（M6-1）。
  * 两条真实入口：链接解析 / 本地选目录或拖入，最终都落到 sidecar 的任务队列。
  */
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ClipboardEvent, type ReactNode } from "react";
 import { Download, FolderOpen, Link2, ListPlus, RefreshCw, Trash2 } from "lucide-react";
 
 import type {
@@ -29,8 +29,10 @@ import { callRawRpc, callRpc, hasDesktopBridge } from "../system/rpc";
 import { resolvePickedPaths } from "../system/pick-result";
 import { asRecord, asRows, ErrorLine, formatBytes, formatMs, PageFrame, PageSection, PageToolbar, pickNumber, pickString, type Obj } from "./business-shared";
 import {
+  applyPastedText,
   consumePendingFocusMergeId,
   indexModules,
+  looksLikeResolvableUrl,
   MERGE_MODULE,
   normalizeQuality,
   pickPendingMerge,
@@ -58,6 +60,8 @@ const FOCUS_FLASH_MS = 1600;
 const PREFLIGHT_DEBOUNCE_MS = 200;
 /** 任务心跳会连着推一串，合并成一次重读。 */
 const RECENT_RELOAD_DEBOUNCE_MS = 400;
+/** 键盘输入自动解析防抖：与 D2 决策的 500ms 一致。 */
+const RESOLVE_DEBOUNCE_MS = 500;
 const DOWNLOAD_BATCH_TYPE = "download.batch";
 
 type CaptureTab = "link" | "local";
@@ -197,6 +201,14 @@ export function CapturePage(): ReactNode {
   const pendingMergesRef = useRef<PendingMergeItem[]>([]);
   pendingMergesRef.current = pendingMerges;
 
+  /* 自动解析（Batch 2 D2）：代际号防乱序、已解析/在途 URL 去重、防抖与粘贴标记。 */
+  const resolveReqIdRef = useRef<number>(0);
+  const lastResolvedUrlRef = useRef<string>("");
+  const lastAttemptedUrlRef = useRef<string>("");
+  const resolvingUrlRef = useRef<string>("");
+  const debounceTimerRef = useRef<number | null>(null);
+  const pasteTriggeredUrlRef = useRef<string>("");
+
   /* 最近下载批次（#19）。 */
   const [recentRows, setRecentRows] = useState<WbJobSnapshot[]>([]);
   const [recentJobs, setRecentJobs] = useState<WbJobSnapshot[]>([]);
@@ -243,20 +255,113 @@ export function CapturePage(): ReactNode {
     }
   };
 
+  /**
+   * 链接解析唯一入口（Batch 2 D2）。
+   *
+   * 与提交动作的 `busy` 彻底解耦：解析只动 `resolving`，不锁输入框与处理模式；
+   * `reqId` 递增用于丢弃乱序返回，`lastResolvedUrlRef`/`resolvingUrlRef` 用于
+   * 避免粘贴触发的请求被 500ms 防抖重复发第二次。
+   */
+  const resolveUrl = async (targetUrl: string, options?: { force?: boolean }): Promise<void> => {
+    const trimmed = targetUrl.trim();
+    if (!trimmed) return;
+    const force = options?.force === true;
+    if (!force && (trimmed === lastResolvedUrlRef.current || trimmed === resolvingUrlRef.current)) {
+      return;
+    }
+    if (debounceTimerRef.current !== null) {
+      window.clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
+    }
+    const reqId = ++resolveReqIdRef.current;
+    resolvingUrlRef.current = trimmed;
+    lastAttemptedUrlRef.current = trimmed;
+    setResolving(true);
+    setError("");
+    setMessage("");
+    try {
+      const raw = await callRawRpc("download.resolve", { url: trimmed });
+      if (reqId !== resolveReqIdRef.current) return;
+      resolvingUrlRef.current = "";
+      lastResolvedUrlRef.current = trimmed;
+      const payload = asRecord(raw);
+      setResolved(payload);
+      const items = toResolvedVideos(payload);
+      setSelected(new Set(items.map((item) => item.key)));
+      setMessage(t("capture.parse.done", { count: items.length }));
+      setResolving(false);
+    } catch (caught: unknown) {
+      if (reqId !== resolveReqIdRef.current) return;
+      resolvingUrlRef.current = "";
+      lastResolvedUrlRef.current = "";
+      setError(resolveUnknownError(caught));
+      setResolving(false);
+    }
+  };
+
   const parse = (): void => {
-    void run(async () => {
-      setResolving(true);
-      try {
-        const raw = await callRawRpc("download.resolve", { url: url.trim() });
-        const payload = asRecord(raw);
-        setResolved(payload);
-        const items = toResolvedVideos(payload);
-        setSelected(new Set(items.map((item) => item.key)));
-        return t("capture.parse.done", { count: items.length });
-      } finally {
-        setResolving(false);
-      }
-    });
+    void resolveUrl(url, { force: true });
+  };
+
+  /** 输入变化：新文本与已解析/在途 URL 不一致时立即清掉旧结果，杜绝错配提交。 */
+  const handleUrlChange = (next: string): void => {
+    setUrl(next);
+    const trimmed = next.trim();
+    if (pasteTriggeredUrlRef.current && trimmed === pasteTriggeredUrlRef.current) {
+      pasteTriggeredUrlRef.current = "";
+      return;
+    }
+    // 未命中也要清掉粘贴标记：全选粘贴同一 URL 时浏览器可能不派发 onChange，不能残留到后续编辑。
+    pasteTriggeredUrlRef.current = "";
+    // 文本已变：清掉上次尝试记录，允许新值重新走防抖；在途/已解析仍由各自 ref 拦重。
+    lastAttemptedUrlRef.current = "";
+    if (trimmed && (trimmed === lastResolvedUrlRef.current || trimmed === resolvingUrlRef.current)) {
+      return;
+    }
+    const hasState =
+      Boolean(resolved) ||
+      Boolean(error) ||
+      Boolean(message) ||
+      resolving ||
+      lastResolvedUrlRef.current !== "" ||
+      resolvingUrlRef.current !== "";
+    if (!hasState) return;
+    resolveReqIdRef.current += 1;
+    resolvingUrlRef.current = "";
+    lastResolvedUrlRef.current = "";
+    setResolving(false);
+    setResolved(null);
+    setSelected(new Set());
+    setError("");
+    setMessage("");
+  };
+
+  /** 粘贴即解析：拼接出即将落入输入框的完整文本，命中有效链接特征时立即发请求。 */
+  const handleUrlPaste = (event: ClipboardEvent<HTMLInputElement>): void => {
+    const pasted = event.clipboardData.getData("text");
+    const nextText = applyPastedText(
+      url,
+      pasted,
+      event.currentTarget.selectionStart,
+      event.currentTarget.selectionEnd,
+    );
+    const trimmed = nextText.trim();
+    if (!looksLikeResolvableUrl(trimmed)) return;
+    if (debounceTimerRef.current !== null) {
+      window.clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
+    }
+    resolveReqIdRef.current += 1;
+    resolvingUrlRef.current = "";
+    setResolving(false);
+    setResolved(null);
+    setSelected(new Set());
+    setError("");
+    setMessage("");
+    lastResolvedUrlRef.current = "";
+    lastAttemptedUrlRef.current = "";
+    pasteTriggeredUrlRef.current = trimmed;
+    void resolveUrl(trimmed);
   };
 
   const enqueueDownload = (): void => {
@@ -519,6 +624,31 @@ export function CapturePage(): ReactNode {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  /* ------------------------------------------- 链接输入防抖自动解析（D2） */
+
+  useEffect(() => {
+    const trimmed = url.trim();
+    if (!looksLikeResolvableUrl(trimmed)) return undefined;
+    if (
+      trimmed === lastResolvedUrlRef.current ||
+      trimmed === resolvingUrlRef.current ||
+      trimmed === lastAttemptedUrlRef.current
+    ) {
+      return undefined;
+    }
+    if (!hasDesktopBridge()) return undefined;
+    const timer = window.setTimeout(() => {
+      debounceTimerRef.current = null;
+      void resolveUrl(trimmed);
+    }, RESOLVE_DEBOUNCE_MS);
+    debounceTimerRef.current = timer;
+    return () => {
+      window.clearTimeout(timer);
+      if (debounceTimerRef.current === timer) debounceTimerRef.current = null;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [url]);
+
   /* ------------------------------------------- 跨页「去确认合并」聚焦（G） */
 
   // 通道②：挂载时同步消费模块级 slot（读一次即清空）。
@@ -622,6 +752,12 @@ export function CapturePage(): ReactNode {
     () => () => {
       if (highlightTimer.current !== null) window.clearTimeout(highlightTimer.current);
       if (recentTimer.current !== null) window.clearTimeout(recentTimer.current);
+      if (debounceTimerRef.current !== null) {
+        window.clearTimeout(debounceTimerRef.current);
+        debounceTimerRef.current = null;
+      }
+      // 卸载后作废在途解析：旧回调即使返回也不能再写状态。
+      resolveReqIdRef.current += 1;
     },
     [],
   );
@@ -899,12 +1035,12 @@ export function CapturePage(): ReactNode {
             /* 「开始下载」才是这一页的主动作（解析只是拿到列表）；「解析链接」降为次级。 */
             primary={
               tab === "link"
-                ? { id: "enqueue", label: t("capture.enqueue"), icon: ListPlus, onSelect: enqueueDownload, disabled: selected.size === 0 || busy, testId: "capture-enqueue" }
+                ? { id: "enqueue", label: t("capture.enqueue"), icon: ListPlus, onSelect: enqueueDownload, disabled: selected.size === 0 || busy || resolving, testId: "capture-enqueue" }
                 : { id: "import", label: t("capture.import.start"), icon: Download, onSelect: importLocal, disabled: paths.length === 0 || busy, testId: "capture-import" }
             }
             secondary={
               tab === "link"
-                ? [{ id: "parse", label: resolving ? t("capture.parsing") : t("capture.parse"), icon: Link2, onSelect: parse, disabled: !url.trim() || busy, testId: "capture-parse" }]
+                ? [{ id: "parse", label: resolving ? t("capture.parsing") : t("capture.parse"), icon: Link2, onSelect: parse, disabled: !url.trim() || busy || resolving, testId: "capture-parse" }]
                 : [
                     { id: "pick-dir", label: t("capture.pick.dir"), icon: FolderOpen, onSelect: () => pickPaths("dir"), disabled: busy, testId: "capture-pick-dir" },
                     { id: "pick-file", label: t("capture.pick.file"), icon: FolderOpen, onSelect: () => pickPaths("files"), disabled: busy, testId: "capture-pick-file" },
@@ -923,6 +1059,11 @@ export function CapturePage(): ReactNode {
         </PageToolbar>
 
         {message ? <div className="wb-page__notice" data-testid="capture-message">{message}</div> : null}
+        {resolving ? (
+          <div className="wb-page__notice" role="status" aria-live="polite" data-testid="capture-resolving">
+            {t("capture.parsing")}
+          </div>
+        ) : null}
         {error ? <ErrorLine message={error} /> : null}
 
         {tab === "link" ? (
@@ -936,7 +1077,8 @@ export function CapturePage(): ReactNode {
                     data-testid="capture-url"
                     value={url}
                     placeholder={t("capture.link.placeholder")}
-                    onChange={(event) => setUrl(event.target.value)}
+                    onChange={(event) => handleUrlChange(event.target.value)}
+                    onPaste={handleUrlPaste}
                     onKeyDown={(event) => {
                       if (event.key === "Enter" && url.trim() && !busy) parse();
                     }}

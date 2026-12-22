@@ -95,6 +95,13 @@ def test_project_find_by_external_does_not_touch_bvid(tmp_path: Path):
         ("https://www.youtube.com/shorts/dQw4w9WgXcQ", "video", "dQw4w9WgXcQ", ""),
         ("https://www.youtube.com/live/dQw4w9WgXcQ", "video", "dQw4w9WgXcQ", ""),
         ("https://www.youtube.com/playlist?list=PL123456789", "playlist", "", "PL123456789"),
+        ("youtube.com/watch?v=dQw4w9WgXcQ", "video", "dQw4w9WgXcQ", ""),
+        ("www.youtube.com/watch?v=dQw4w9WgXcQ&t=42s", "video", "dQw4w9WgXcQ", ""),
+        ("m.youtube.com/shorts/dQw4w9WgXcQ", "video", "dQw4w9WgXcQ", ""),
+        ("music.youtube.com/watch?v=dQw4w9WgXcQ", "video", "dQw4w9WgXcQ", ""),
+        ("youtu.be/dQw4w9WgXcQ", "video", "dQw4w9WgXcQ", ""),
+        ("//www.youtube.com/watch?v=dQw4w9WgXcQ", "video", "dQw4w9WgXcQ", ""),
+        ("youtube.com/playlist?list=PL123456789", "playlist", "", "PL123456789"),
     ],
 )
 def test_parse_url_recognizes_all_shapes(raw: str, kind: str, video_id: str, playlist_id: str):
@@ -102,6 +109,51 @@ def test_parse_url_recognizes_all_shapes(raw: str, kind: str, video_id: str, pla
     assert parsed["kind"] == kind
     assert parsed["video_id"] == video_id
     assert parsed["playlist_id"] == playlist_id
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "youtube.com/watch?v=dQw4w9WgXcQ",
+        "www.youtube.com/watch?v=dQw4w9WgXcQ",
+        "m.youtube.com/shorts/dQw4w9WgXcQ",
+        "youtu.be/dQw4w9WgXcQ",
+        "//www.youtube.com/watch?v=dQw4w9WgXcQ",
+        "https://music.youtube.com/watch?v=dQw4w9WgXcQ",
+    ],
+)
+def test_is_youtube_url_accepts_schemeless_and_protocol_relative(raw: str):
+    assert youtube.is_youtube_url(raw) is True
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "",
+        "   ",
+        "hello world",
+        "youtube.com/watch?v=dQw4w9WgXcQ extra",
+        "ftp://youtube.com/watch?v=dQw4w9WgXcQ",
+        "javascript:alert(1)",
+        "http://example.com/watch?v=dQw4w9WgXcQ",
+    ],
+)
+def test_is_youtube_url_rejects_text_and_non_http_schemes(raw: str):
+    assert youtube.is_youtube_url(raw) is False
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "ftp://youtube.com/watch?v=dQw4w9WgXcQ",
+        "javascript:alert(1)",
+        "youtube.com/watch?v=dQw4w9WgXcQ extra",
+    ],
+)
+def test_parse_url_rejects_non_http_and_whitespace(raw: str):
+    with pytest.raises(WBError) as exc:
+        youtube.parse_url(raw)
+    assert exc.value.code == "VALIDATION"
 
 
 def test_cover_hosts_are_normalized_to_https():

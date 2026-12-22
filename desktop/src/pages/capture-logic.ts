@@ -1098,3 +1098,62 @@ export function pipelineSummaryOf(job: WbJobSnapshot | null | undefined): Pipeli
   else if (status === "canceled" || status === "cancelled") state = "canceled";
   return { state, modeName, stepIndex, stepTotal, stepLabel, percent };
 }
+
+/* --------------------------------------------------- 链接识别 / 粘贴拼接 */
+
+const RESOLVABLE_SCHEME_RE = /^[a-z][a-z0-9+.-]*:/i;
+const BILIBILI_RESOLVABLE_PATTERNS: readonly RegExp[] = [
+  /BV[0-9A-Za-z]{10}/i,
+  /(?<![0-9A-Za-z])av\d+/i,
+  /(?<![0-9A-Za-z])ep\d+/i,
+  /(?<![0-9A-Za-z])ss\d+/i,
+  /(?<![0-9A-Za-z])md\d+/i,
+  /(?<![0-9A-Za-z.-])(?:https?:\/\/)?b23\.tv\/[0-9A-Za-z]{4,}/i,
+];
+
+const YOUTUBE_RESOLVABLE_RE =
+  /^(?:(?:www\.|m\.|music\.)?youtube\.com\/(?:watch\?(?:[^#\s]*&)?v=[0-9A-Za-z_-]{11}|(?:shorts|live|embed)\/[0-9A-Za-z_-]{11}|playlist\?(?:[^#\s]*&)?list=[0-9A-Za-z_-]{10,64})|(?:www\.)?youtube-nocookie\.com\/embed\/[0-9A-Za-z_-]{11}|(?:www\.)?youtu\.be\/[0-9A-Za-z_-]{11})/i;
+
+/**
+ * 这段文本看起来是不是一个可直接交给 download.resolve 的链接？
+ *
+ * 口径与后端 resolver.py（BV/av/ep/ss/md/b23.tv）与 youtube.py（11 位视频 ID、
+ * 10..64 位 playlist ID）对齐；半截输入、空串、含空白文本与非 http(s) 协议一律
+ * 返回 false，保证自动解析只在「确实像有效链接」时触发。
+ */
+export function looksLikeResolvableUrl(raw: string): boolean {
+  const text = String(raw ?? "").trim();
+  if (!text) return false;
+  if (/\s/.test(text)) return false;
+  if (RESOLVABLE_SCHEME_RE.test(text) && !/^https?:/i.test(text)) return false;
+  if (BILIBILI_RESOLVABLE_PATTERNS.some((pattern) => pattern.test(text))) return true;
+  const withoutScheme = text.startsWith("//")
+    ? text.slice(2)
+    : text.replace(/^https?:\/\//i, "");
+  return YOUTUBE_RESOLVABLE_RE.test(withoutScheme);
+}
+
+/**
+ * 计算把 pasted 粘贴进 current 的 [selectionStart, selectionEnd) 之后的新值。
+ *
+ * 选区缺失时默认追加到末尾；越界或被反转的选区按字符串长度收敛，不抛错。
+ */
+export function applyPastedText(
+  current: string,
+  pasted: string,
+  selectionStart: number | null,
+  selectionEnd: number | null,
+): string {
+  const base = String(current ?? "");
+  const clip = String(pasted ?? "");
+  const start =
+    typeof selectionStart === "number" && Number.isFinite(selectionStart)
+      ? Math.max(0, Math.min(base.length, Math.trunc(selectionStart)))
+      : base.length;
+  const rawEnd =
+    typeof selectionEnd === "number" && Number.isFinite(selectionEnd)
+      ? Math.trunc(selectionEnd)
+      : start;
+  const end = Math.max(start, Math.min(base.length, rawEnd));
+  return base.slice(0, start) + clip + base.slice(end);
+}

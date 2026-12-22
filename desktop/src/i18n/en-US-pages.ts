@@ -16,7 +16,7 @@ export const enUSPages = {
   "capture.tab.link": "Link Capture",
   "capture.tab.local": "Local Import",
   "capture.toolbar.label": "Capture Actions",
-  "capture.parsing": "Parsing Link",
+  "capture.parsing": "Resolving...",
   "capture.parse.done": "Parsed: {count} video items",
   "capture.link.title": "Bilibili / YouTube Link",
   "capture.link.label": "Video Link",

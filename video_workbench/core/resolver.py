@@ -37,7 +37,22 @@ _AV = re.compile(r"(?<![0-9A-Za-z])[Aa][Vv](\d+)")
 _EP = re.compile(r"(?<![0-9A-Za-z])[Ee][Pp](\d+)")
 _SS = re.compile(r"(?<![0-9A-Za-z])[Ss][Ss](\d+)")
 _MD = re.compile(r"(?<![0-9A-Za-z])[Mm][Dd](\d+)")
-_SHORT_IN_TEXT = re.compile(r"https?://b23\.tv/[0-9A-Za-z]+", re.IGNORECASE)
+_SHORT_IN_TEXT = re.compile(
+    r"(?<![0-9A-Za-z.-])(?:https?://)?b23\.tv/[0-9A-Za-z]{4,}", re.IGNORECASE
+)
+_SCHEME_PREFIX = re.compile(r"^([A-Za-z][A-Za-z0-9+.-]*):")
+
+
+def _reject_non_http_scheme(text: str) -> None:
+    """显式协议头只认 http/https，避免 ftp://、javascript: 等被当成视频链接。"""
+    match = _SCHEME_PREFIX.match(text)
+    if not match:
+        return
+    if match.group(1).lower() in {"http", "https"}:
+        return
+    raise WBError("VALIDATION", "只支持 http/https 链接", text[:200])
+
+
 _PAGE = re.compile(r"[?&]p=(\d+)", re.IGNORECASE)
 _URL_ID = re.compile(r"/(?:video|bangumi/play|bangumi/media)/([0-9A-Za-z]+)", re.IGNORECASE)
 
@@ -394,11 +409,14 @@ class Resolver:
 
     def resolve(self, raw: str) -> Resolution:
         text = _norm(raw)
+        _reject_non_http_scheme(text)
         if youtube_mod.is_youtube_url(text):
             return self._resolve_youtube(text, raw)
         short_hit = _SHORT_IN_TEXT.search(text)
         if short_hit:
             short_url = short_hit.group(0)
+            if not re.match(r"^https?://", short_url, re.IGNORECASE):
+                short_url = "https://" + short_url.lstrip("/")
             try:
                 text = self.gw.client().expand_short_link(short_url)
             except Exception as exc:  # noqa: BLE001

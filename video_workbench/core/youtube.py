@@ -74,8 +74,32 @@ class SubtitleTrack:
         }
 
 
-def is_youtube_url(raw: Any) -> bool:
+_SCHEME_PREFIX = re.compile(r"^([A-Za-z][A-Za-z0-9+.-]*):")
+
+
+def _coerce_http_url(raw: Any) -> str:
+    """把用户输入折成可交给 urlparse 的 http(s) 地址；非 URL 返回空串。
+
+    兼容无协议头（youtube.com/...、youtu.be/...）与协议相对（//youtube.com/...），
+    同时守住边界：含空白字符的文本、非 http/https 协议一律拒绝。
+    """
     text = str(raw or "").strip()
+    if not text or any(ch.isspace() for ch in text):
+        return ""
+    if text.startswith("//"):
+        return "https:" + text
+    scheme = _SCHEME_PREFIX.match(text)
+    if scheme:
+        if scheme.group(1).lower() not in {"http", "https"}:
+            return ""
+        if not re.match(r"^https?://", text, re.IGNORECASE):
+            return ""
+        return text
+    return "https://" + text
+
+
+def is_youtube_url(raw: Any) -> bool:
+    text = _coerce_http_url(raw)
     if not text:
         return False
     try:
@@ -95,8 +119,10 @@ def parse_url(raw: str) -> dict[str, Any]:
     text = str(raw or "").strip()
     if not text:
         raise WBError("VALIDATION", "请输入 YouTube 链接")
-    if not re.match(r"^https?://", text, re.IGNORECASE):
-        text = "https://" + text
+    coerced = _coerce_http_url(text)
+    if not coerced:
+        raise WBError("VALIDATION", "YouTube 链接格式不对", text[:200])
+    text = coerced
     try:
         parsed = urlparse(text)
     except ValueError as exc:

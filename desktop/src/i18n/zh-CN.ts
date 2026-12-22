@@ -645,7 +645,7 @@ export const zhCN = {
   "capture.tab.link": "链接采集",
   "capture.tab.local": "本地导入",
   "capture.toolbar.label": "采集操作",
-  "capture.parsing": "解析链接",
+  "capture.parsing": "解析中…",
   "capture.parse.done": "解析完成：{count} 个视频条目",
   "capture.link.title": "B站 / YouTube 链接",
   "capture.link.label": "视频链接",
