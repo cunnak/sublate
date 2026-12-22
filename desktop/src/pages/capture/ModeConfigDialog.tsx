@@ -118,6 +118,10 @@ export interface ModeConfigDialogProps {
    */
   feedback?: { tone: "ok" | "danger"; text: string } | null;
   onFeedbackClear?: () => void;
+  /** 弹窗意图：默认编辑当前模式；`"create"` 时使用弹窗内部独立草稿，绝不污染外部当前模式。 */
+  intent?: "edit" | "create";
+  /** 新建态提交回调（仅 `intent="create"` 时触发）。 */
+  onCreate?: (name: string, steps: TaskModeStep[]) => void;
 }
 
 const DRAG_THRESHOLD_PX = 4;
@@ -173,13 +177,20 @@ export function ModeConfigDialog({
   onNotice,
   feedback,
   onFeedbackClear,
+  intent = "edit",
+  onCreate,
 }: ModeConfigDialogProps): ReactNode {
+  const isCreate = intent === "create";
   const [name, setName] = useState<string>("");
+  const [draftSteps, setDraftSteps] = useState<TaskModeStep[]>([]);
+  const [localNotice, setLocalNotice] = useState<string | null>(null);
   /** 删除要二次确认（旧版走 ui.confirm）：第一次点只亮出确认条，不直接删。 */
   const [deleteArmed, setDeleteArmed] = useState<boolean>(false);
   const [expandedAdvanced, setExpandedAdvanced] = useState<Record<string, boolean>>({});
   const [dragFeedback, setDragFeedback] = useState<string | null>(null);
   const [dragState, setDragState] = useState<ActiveStepDrag | null>(null);
+
+  const activeSteps = isCreate ? draftSteps : steps;
 
   const editorRef = useRef<HTMLDivElement | null>(null);
   const stepRefs = useRef<Map<string, HTMLDivElement>>(new Map());
@@ -187,13 +198,32 @@ export function ModeConfigDialog({
   const pendingDragRef = useRef<PendingStepDrag | null>(null);
   const activeCleanupRef = useRef<(() => void) | null>(null);
   const autoScrollRafRef = useRef<number | null>(null);
-  const stepsRef = useRef<TaskModeStep[]>(steps);
+  const isCreateRef = useRef<boolean>(isCreate);
+  const stepsRef = useRef<TaskModeStep[]>(activeSteps);
   const modulesRef = useRef<TaskModeModule[]>(modules);
   const onStepsChangeRef = useRef(onStepsChange);
 
-  stepsRef.current = steps;
+  isCreateRef.current = isCreate;
+  stepsRef.current = activeSteps;
   modulesRef.current = modules;
   onStepsChangeRef.current = onStepsChange;
+
+  const applySteps = useCallback((next: TaskModeStep[], nextDirty: boolean): void => {
+    if (isCreateRef.current) {
+      setDraftSteps(next);
+      return;
+    }
+    onStepsChangeRef.current(next, nextDirty);
+  }, []);
+
+  const emitNotice = (text: string): void => {
+    if (isCreate) {
+      onFeedbackClear?.();
+      setLocalNotice(text);
+      return;
+    }
+    onNotice(text);
+  };
 
   const stopAutoScroll = useCallback((): void => {
     if (autoScrollRafRef.current !== null) {
@@ -208,7 +238,8 @@ export function ModeConfigDialog({
     }
   }, []);
 
-  // 每次打开（或切到别的模式）都把名称栏复位成当前模式名：另存为/重命名从这里取字。
+  // 每次打开（或切到别的模式）都把名称栏复位；新建态只重置草稿，不因背景 currentMode 变更清空输入。
+  const resetTargetMode = isCreate ? null : currentMode;
   useEffect(() => {
     if (!open) {
       activeCleanupRef.current?.();
@@ -217,13 +248,20 @@ export function ModeConfigDialog({
       clearBodyDragAttr();
       setDragState(null);
       setDragFeedback(null);
+      setLocalNotice(null);
       return;
     }
-    setName(currentMode ? String(currentMode.name ?? "") : "");
+    if (isCreate) {
+      setName("");
+      setDraftSteps([]);
+    } else {
+      setName(resetTargetMode ? String(resetTargetMode.name ?? "") : "");
+    }
     setDeleteArmed(false);
     setExpandedAdvanced({});
     setDragFeedback(null);
-  }, [open, currentMode, stopAutoScroll, clearBodyDragAttr]);
+    setLocalNotice(null);
+  }, [open, isCreate, resetTargetMode, stopAutoScroll, clearBodyDragAttr]);
 
   useEffect(() => {
     return () => {
@@ -237,11 +275,11 @@ export function ModeConfigDialog({
   const moduleIndex = useMemo(() => indexModules(modules), [modules]);
   const paramCatalog = useMemo(() => ({ styles, models }), [styles, models]);
   const availableModules = useMemo(
-    () => (modules ?? []).filter((item) => !steps.some((step) => String(step.module ?? "") === item.module)),
-    [modules, steps],
+    () => (modules ?? []).filter((item) => !activeSteps.some((step) => String(step.module ?? "") === item.module)),
+    [modules, activeSteps],
   );
   const groupedPool = useMemo(() => groupModules(availableModules, groups), [availableModules, groups]);
-  const showFocusHint = useMemo(() => needsFocusHint(steps), [steps]);
+  const showFocusHint = useMemo(() => needsFocusHint(activeSteps), [activeSteps]);
 
   const moduleLabel = useCallback((id: string): string => moduleIndex[id]?.label || id, [moduleIndex]);
   const groupLabel = (key: string, label: string): string => {
@@ -265,23 +303,23 @@ export function ModeConfigDialog({
   }, []);
 
   const canStepMove = (index: number, dir: -1 | 1): boolean => {
-    if (!canMoveStep(steps, index, dir, modules)) return false;
-    const next = moveStep(steps, index, dir, modules);
+    if (!canMoveStep(activeSteps, index, dir, modules)) return false;
+    const next = moveStep(activeSteps, index, dir, modules);
     return validateStepOrder(next, modules).ok;
   };
 
   const setParam = (index: number, key: string, value: string | boolean): void => {
-    const next = steps.map((step, at) =>
+    const next = activeSteps.map((step, at) =>
       at === index ? { ...step, params: { ...(step.params ?? {}), [key]: value } } : step,
     );
     setDragFeedback(null);
-    onStepsChange(next, true);
+    applySteps(next, true);
   };
 
   const handleMove = (index: number, dir: -1 | 1): boolean => {
     if (!canStepMove(index, dir)) return false;
     setDragFeedback(null);
-    onStepsChange(moveStep(steps, index, dir, modules), true);
+    applySteps(moveStep(activeSteps, index, dir, modules), true);
     return true;
   };
 
@@ -304,7 +342,7 @@ export function ModeConfigDialog({
     index: number,
     moduleId: string,
   ): void => {
-    if (event.button !== 0 || steps.length <= 1) return;
+    if (event.button !== 0 || activeSteps.length <= 1) return;
     const target = event.target instanceof Element ? event.target : null;
     if (target) {
       const isHandle = Boolean(target.closest(".wb-capture-mode-step__handle"));
@@ -422,7 +460,7 @@ export function ModeConfigDialog({
       if (result.ok) {
         if (result.changed) {
           setDragFeedback(null);
-          onStepsChangeRef.current(result.steps, true);
+          applySteps(result.steps, true);
         }
         return;
       }
@@ -461,12 +499,12 @@ export function ModeConfigDialog({
   };
 
   const handleAdd = (moduleId: string): void => {
-    if (!moduleId || steps.some((step) => String(step.module ?? "") === moduleId)) return;
-    const result = addStep(steps, moduleId, modules);
+    if (!moduleId || activeSteps.some((step) => String(step.module ?? "") === moduleId)) return;
+    const result = addStep(activeSteps, moduleId, modules);
     setDragFeedback(null);
-    onStepsChange(result.steps, true);
+    applySteps(result.steps, true);
     if (result.auto_added.length) {
-      onNotice(
+      emitNotice(
         t("capture.mode.autoAdded", {
           modules: result.auto_added.map(moduleLabel).join(t("common.enumSep")),
         }),
@@ -475,11 +513,11 @@ export function ModeConfigDialog({
   };
 
   const handleEnsureFocus = (): void => {
-    const result = ensureFocusBeforeExport(steps, modules);
+    const result = ensureFocusBeforeExport(activeSteps, modules);
     setDragFeedback(null);
-    onStepsChange(result.steps, true);
+    applySteps(result.steps, true);
     if (result.auto_added.length) {
-      onNotice(
+      emitNotice(
         t("capture.mode.autoAdded", {
           modules: result.auto_added.map(moduleLabel).join(t("common.enumSep")),
         }),
@@ -488,11 +526,11 @@ export function ModeConfigDialog({
   };
 
   const handleRemove = (index: number): void => {
-    const result = removeStep(steps, index, modules);
+    const result = removeStep(activeSteps, index, modules);
     setDragFeedback(null);
-    onStepsChange(result.steps, true);
+    applySteps(result.steps, true);
     if (result.removed.length > 1) {
-      onNotice(
+      emitNotice(
         t("capture.mode.cascadeRemoved", {
           modules: result.removed.slice(1).map(moduleLabel).join(t("common.enumSep")),
         }),
@@ -503,8 +541,9 @@ export function ModeConfigDialog({
   const optionLabel = (option: ParamOption): string =>
     option.labelKey ? t(option.labelKey as I18nKey) : option.label;
 
-  const builtin = currentMode?.builtin === true;
-  const canSaveAs = steps.length > 0 && !busy;
+  const builtin = !isCreate && currentMode?.builtin === true;
+  const canSaveAs = activeSteps.length > 0 && !busy;
+  const visibleFeedback = feedback ?? (isCreate && localNotice ? { tone: "ok" as const, text: localNotice } : null);
 
   return (
     <DialogPrimitive.Root open={open} onOpenChange={onOpenChange}>
@@ -516,7 +555,7 @@ export function ModeConfigDialog({
         >
           <div className="wb-dialog__header">
             <DialogPrimitive.Title className="wb-dialog__title">
-              {t("capture.modeDialog.title")}
+              {isCreate ? t("capture.modeDialog.createTitle") : t("capture.modeDialog.title")}
             </DialogPrimitive.Title>
             <DialogPrimitive.Description className="wb-dialog__description">
               {t("capture.modeDialog.description")}
@@ -527,10 +566,12 @@ export function ModeConfigDialog({
             <div className="wb-capture-mode-editor__steps" data-testid="capture-mode-steps">
               <strong>{t("capture.modeDialog.stepsTitle")}</strong>
               <span className="wb-field__hint">{t("capture.modeDialog.stepsHint")}</span>
-              {steps.length === 0 ? (
-                <div className="wb-page__empty-inline">{t("capture.modeDialog.stepsEmpty")}</div>
+              {activeSteps.length === 0 ? (
+                <div className="wb-page__empty-inline">
+                  {isCreate ? t("capture.modeDialog.createStepsEmpty") : t("capture.modeDialog.stepsEmpty")}
+                </div>
               ) : null}
-              {steps.map((step, index) => {
+              {activeSteps.map((step, index) => {
                 const moduleId = String(step.module ?? "");
                 const meta = moduleIndex[moduleId];
                 const { primary, advanced } = partitionModuleParams(meta?.params);
@@ -740,11 +781,11 @@ export function ModeConfigDialog({
                       </div>
                     ) : null}
                     </div>
-                    {index === steps.length - 1 && dragState && dragState.insertSlot === steps.length ? (
+                    {index === activeSteps.length - 1 && dragState && dragState.insertSlot === activeSteps.length ? (
                       <div
                         className="wb-capture-mode-drop-line wb-capture-mode-drop-line--end"
                         data-testid="capture-mode-drop-line"
-                        data-slot={steps.length}
+                        data-slot={activeSteps.length}
                         data-valid={dragState.valid ? "true" : "false"}
                       />
                     ) : null}
@@ -782,7 +823,9 @@ export function ModeConfigDialog({
             <label className="wb-field">
               <span className="wb-field__text">
                 <span className="wb-field__label">{t("capture.modeDialog.nameLabel")}</span>
-                <span className="wb-field__hint">{t("capture.modeDialog.nameHint")}</span>
+                <span className="wb-field__hint">
+                  {isCreate ? t("capture.modeDialog.createNameHint") : t("capture.modeDialog.nameHint")}
+                </span>
               </span>
               <span className="wb-field__control">
                 <input
@@ -795,21 +838,24 @@ export function ModeConfigDialog({
               </span>
             </label>
 
-            {builtin ? (
+            {!isCreate && builtin ? (
               <div className="wb-page__notice" data-testid="capture-mode-builtin-note">
                 {t("capture.modeDialog.builtinReadonly")}
               </div>
             ) : null}
             {/* 保存/另存为/删除的结果就地显示：弹窗盖住整页，写到背后用户看不见。 */}
-            {feedback ? (
+            {visibleFeedback ? (
               <div
                 className="wb-page__notice"
                 data-testid="capture-mode-feedback"
-                data-tone={feedback.tone}
-                role={feedback.tone === "danger" ? "alert" : "status"}
-                onClick={() => onFeedbackClear?.()}
+                data-tone={visibleFeedback.tone}
+                role={visibleFeedback.tone === "danger" ? "alert" : "status"}
+                onClick={() => {
+                  setLocalNotice(null);
+                  onFeedbackClear?.();
+                }}
               >
-                {feedback.text}
+                {visibleFeedback.text}
               </div>
             ) : null}
           </div>
@@ -827,82 +873,111 @@ export function ModeConfigDialog({
           ) : null}
 
           <div className="wb-dialog__footer wb-capture-mode-editor__foot">
-            {dirty ? (
-              <div className="wb-capture-mode-editor__status" data-testid="capture-mode-dirty">
-                {t("capture.mode.dirty")}
-              </div>
-            ) : null}
-            {!builtin ? (
-              <button
-                type="button"
-                className="wb-button wb-button--primary"
-                data-testid="capture-mode-save"
-                disabled={busy || steps.length === 0}
-                onClick={() => onSave(currentMode ? String(currentMode.id ?? "") : "", name)}
-              >
-                <Icon icon={Save} size={15} />
-                <span>{t("capture.modeDialog.save")}</span>
-              </button>
-            ) : null}
-            <button
-              type="button"
-              className="wb-button wb-button--secondary"
-              data-testid="capture-mode-saveas-inline"
-              disabled={!canSaveAs}
-              onClick={() => onSaveAs(name)}
-            >
-              <span>{t("capture.modeDialog.saveAsNew")}</span>
-            </button>
-            <button
-              type="button"
-              className="wb-button wb-button--ghost"
-              data-testid="capture-mode-reset"
-              disabled={busy || !currentMode}
-              onClick={onReset}
-            >
-              <Icon icon={RotateCcw} size={15} />
-              <span>{t("capture.modeDialog.reset")}</span>
-            </button>
-            {!builtin ? (
-              deleteArmed ? (
-                <div className="wb-capture-mode-editor__confirm" data-testid="capture-mode-delete-confirm">
-                  <span className="wb-field__hint">
-                    {t("capture.mode.deleteConfirm", { name: String(currentMode?.name ?? "") })}
-                  </span>
-                  <button
-                    type="button"
-                    className="wb-button wb-button--danger"
-                    data-testid="capture-mode-delete-yes"
-                    disabled={busy}
-                    onClick={() => {
-                      setDeleteArmed(false);
-                      onDelete();
-                    }}
-                  >
-                    <span>{t("capture.modeDialog.deleteConfirmYes")}</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="wb-button wb-button--ghost"
-                    data-testid="capture-mode-delete-no"
-                    onClick={() => setDeleteArmed(false)}
-                  >
-                    <span>{t("capture.modeDialog.deleteConfirmNo")}</span>
-                  </button>
-                </div>
-              ) : (
+            {isCreate ? (
+              <>
                 <button
                   type="button"
-                  className="wb-button wb-button--danger"
-                  data-testid="capture-mode-delete"
-                  disabled={busy || !currentMode}
-                  onClick={() => setDeleteArmed(true)}
+                  className="wb-button wb-button--ghost"
+                  data-testid="capture-mode-create-cancel"
+                  disabled={busy}
+                  onClick={() => onOpenChange(false)}
                 >
-                  <Icon icon={Trash2} size={15} />
-                  <span>{t("capture.modeDialog.delete")}</span>
+                  <span>{t("capture.modeDialog.createCancel")}</span>
                 </button>
-              )
-            ) : null}
+                <button
+                  type="button"
+                  className="wb-button wb-button--primary"
+                  data-testid="capture-mode-create-submit"
+                  disabled={busy || activeSteps.length === 0}
+                  onClick={() => {
+                    setLocalNotice(null);
+                    onCreate?.(name, activeSteps);
+                  }}
+                >
+                  <Icon icon={Plus} size={15} />
+                  <span>{t("capture.modeDialog.createSubmit")}</span>
+                </button>
+              </>
+            ) : (
+              <>
+                {dirty ? (
+                  <div className="wb-capture-mode-editor__status" data-testid="capture-mode-dirty">
+                    {t("capture.mode.dirty")}
+                  </div>
+                ) : null}
+                {!builtin ? (
+                  <button
+                    type="button"
+                    className="wb-button wb-button--primary"
+                    data-testid="capture-mode-save"
+                    disabled={busy || activeSteps.length === 0}
+                    onClick={() => onSave(currentMode ? String(currentMode.id ?? "") : "", name)}
+                  >
+                    <Icon icon={Save} size={15} />
+                    <span>{t("capture.modeDialog.save")}</span>
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  className="wb-button wb-button--secondary"
+                  data-testid="capture-mode-saveas-inline"
+                  disabled={!canSaveAs}
+                  onClick={() => onSaveAs(name)}
+                >
+                  <span>{t("capture.modeDialog.saveAsNew")}</span>
+                </button>
+                <button
+                  type="button"
+                  className="wb-button wb-button--ghost"
+                  data-testid="capture-mode-reset"
+                  disabled={busy || !currentMode}
+                  onClick={onReset}
+                >
+                  <Icon icon={RotateCcw} size={15} />
+                  <span>{t("capture.modeDialog.reset")}</span>
+                </button>
+                {!builtin ? (
+                  deleteArmed ? (
+                    <div className="wb-capture-mode-editor__confirm" data-testid="capture-mode-delete-confirm">
+                      <span className="wb-field__hint">
+                        {t("capture.mode.deleteConfirm", { name: String(currentMode?.name ?? "") })}
+                      </span>
+                      <button
+                        type="button"
+                        className="wb-button wb-button--danger"
+                        data-testid="capture-mode-delete-yes"
+                        disabled={busy}
+                        onClick={() => {
+                          setDeleteArmed(false);
+                          onDelete();
+                        }}
+                      >
+                        <span>{t("capture.modeDialog.deleteConfirmYes")}</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="wb-button wb-button--ghost"
+                        data-testid="capture-mode-delete-no"
+                        onClick={() => setDeleteArmed(false)}
+                      >
+                        <span>{t("capture.modeDialog.deleteConfirmNo")}</span>
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      className="wb-button wb-button--danger"
+                      data-testid="capture-mode-delete"
+                      disabled={busy || !currentMode}
+                      onClick={() => setDeleteArmed(true)}
+                    >
+                      <Icon icon={Trash2} size={15} />
+                      <span>{t("capture.modeDialog.delete")}</span>
+                    </button>
+                  )
+                ) : null}
+              </>
+            )}
           </div>
 
           <DialogPrimitive.Close asChild>

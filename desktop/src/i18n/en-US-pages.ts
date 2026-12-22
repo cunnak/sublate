@@ -1048,6 +1048,7 @@ export const enUSPages = {
   "capture.mode.retry": "Click to retry",
   "capture.mode.builtin": " (built-in)",
   "capture.mode.configure": "Configure Mode",
+  "capture.mode.create": "New Mode",
   "capture.mode.saveAs": "Save As",
   "capture.mode.delete": "Delete",
   "capture.mode.manualTag": " (manual confirm)",
@@ -1060,11 +1061,13 @@ export const enUSPages = {
   "capture.mode.deleteConfirm":
     "Delete \"{name}\"? Submitted jobs are unaffected, but the mode can no longer be selected.",
   "capture.mode.saved": "Processing mode saved: {name}",
+  "capture.mode.created": "Processing mode created: {name}",
   "capture.mode.deleted": "Processing mode deleted: {name}",
   "capture.mode.resetDone": "Restored the default steps of \"{name}\"",
   "capture.mode.autoAdded": "Prerequisite modules added automatically: {modules}",
   "capture.mode.cascadeRemoved": "Downstream modules removed with it: {modules}",
   "capture.modeDialog.title": "Configure Processing Mode",
+  "capture.modeDialog.createTitle": "New Processing Mode",
   "capture.modeDialog.description":
     "Steps run top to bottom; Merge Segments and Clip Review are manual confirmation nodes.",
   "capture.modeDialog.stepsTitle": "Enabled modules",
@@ -1072,6 +1075,8 @@ export const enUSPages = {
     "Subtitles, summaries, and clip candidates each depend on transcription and can be enabled independently",
   "capture.modeDialog.stepsEmpty":
     "No follow-up module is enabled (download or import the source video only). Add modules below.",
+  "capture.modeDialog.createStepsEmpty":
+    "No modules added yet. Click at least one module below to create a processing mode.",
   "capture.modeDialog.poolTitle": "Click to add a module",
   "capture.modeDialog.add": "{label}",
   "capture.modeDialog.up": "Move Up",
@@ -1095,6 +1100,9 @@ export const enUSPages = {
   "capture.modeDialog.nameLabel": "Mode Name",
   "capture.modeDialog.namePlaceholder": "e.g. My talking-head polish flow",
   "capture.modeDialog.nameHint": "\"Save Current Mode\" and \"Save as New Mode\" both use this name.",
+  "capture.modeDialog.createNameHint": "Leave blank to auto-name from the selected modules.",
+  "capture.modeDialog.createSubmit": "Create Mode",
+  "capture.modeDialog.createCancel": "Cancel",
   "capture.modeDialog.save": "Save Current Mode",
   "capture.modeDialog.saveAsNew": "Save as New Mode",
   "capture.modeDialog.reset": "Restore Mode Defaults",
@@ -2344,6 +2352,7 @@ export const enUSPages = {
   "library.runMode.targets": "{count} assets selected; steps will run in order",
   "library.runMode.modeLabel": "Processing Mode",
   "library.runMode.config": "Configure Mode",
+  "library.runMode.create": "New Mode",
   "library.runMode.stepsLabel": "Steps Preview",
   "library.runMode.emptySteps": "No steps configured in this mode. Click Configure Mode to add steps.",
   "library.runMode.outDirLabel": "Output Folder (Optional)",

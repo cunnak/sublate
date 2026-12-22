@@ -8,7 +8,7 @@
  */
 import { Fragment, useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import * as DialogPrimitive from "@radix-ui/react-dialog";
-import { ChevronRight, FolderOpen, Play, SlidersHorizontal, X } from "lucide-react";
+import { ChevronRight, FolderOpen, Play, Plus, SlidersHorizontal, X } from "lucide-react";
 
 import type {
   TaskModeListResult,
@@ -67,6 +67,7 @@ export function RunModeDialog({
   const [error, setError] = useState<string>("");
 
   const [configOpen, setConfigOpen] = useState<boolean>(false);
+  const [configIntent, setConfigIntent] = useState<"edit" | "create">("edit");
   const [configBusy, setConfigBusy] = useState<boolean>(false);
   const [configFeedback, setConfigFeedback] = useState<{ tone: "ok" | "danger"; text: string } | null>(null);
 
@@ -94,6 +95,7 @@ export function RunModeDialog({
     setForceRerun(false);
     setError("");
     setConfigOpen(false);
+    setConfigIntent("edit");
     setConfigFeedback(null);
     setLoading(true);
     void callRpc("task_mode.list")
@@ -179,6 +181,26 @@ export function RunModeDialog({
       applyListResult(res, res.mode?.id);
       return t("capture.mode.saved", { name: String(res.mode?.name ?? name ?? "") });
     });
+  };
+
+  const handleConfigCreate = (name: string, draftSteps: TaskModeStep[]): void => {
+    if (draftSteps.length === 0) return;
+    setConfigBusy(true);
+    setConfigFeedback(null);
+    void callRpc("task_mode.save", {
+      id: "",
+      name,
+      steps: cloneSteps(draftSteps),
+    })
+      .then((res) => {
+        applyListResult(res, res.mode?.id);
+        setConfigOpen(false);
+        setError("");
+      })
+      .catch((caught: unknown) => {
+        setConfigFeedback({ tone: "danger", text: resolveUnknownError(caught) });
+      })
+      .finally(() => setConfigBusy(false));
   };
 
   const handleConfigDelete = (): void => {
@@ -271,11 +293,26 @@ export function RunModeDialog({
                     disabled={loading || submitting}
                     onClick={() => {
                       setConfigFeedback(null);
+                      setConfigIntent("edit");
                       setConfigOpen(true);
                     }}
                   >
                     <Icon icon={SlidersHorizontal} size={14} />
                     <span>{t("library.runMode.config")}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="wb-button wb-button--secondary"
+                    data-testid="library-run-mode-create"
+                    disabled={loading || submitting}
+                    onClick={() => {
+                      setConfigFeedback(null);
+                      setConfigIntent("create");
+                      setConfigOpen(true);
+                    }}
+                  >
+                    <Icon icon={Plus} size={14} />
+                    <span>{t("library.runMode.create")}</span>
                   </button>
                 </div>
               </div>
@@ -403,6 +440,7 @@ export function RunModeDialog({
       <ModeConfigDialog
         open={configOpen}
         onOpenChange={setConfigOpen}
+        intent={configIntent}
         steps={steps}
         modules={modules}
         roles={roles}
@@ -419,6 +457,7 @@ export function RunModeDialog({
         }}
         onSave={handleConfigSave}
         onSaveAs={handleConfigSaveAs}
+        onCreate={handleConfigCreate}
         onDelete={handleConfigDelete}
         onReset={handleConfigReset}
         onNotice={(text) => setConfigFeedback({ tone: "ok", text })}

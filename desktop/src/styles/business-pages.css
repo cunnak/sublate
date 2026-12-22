@@ -515,6 +515,7 @@ textarea.wb-input {
 }
 .wb-capture-settings__control .wb-input { flex: 1 1 240px; min-width: 0; }
 .wb-capture-settings__control .wb-select__trigger { min-width: 200px; }
+.wb-capture-settings__control > .wb-button { flex: 0 0 auto; }
 
 .wb-capture-mode {
   display: flex;
@@ -534,7 +535,6 @@ textarea.wb-input {
 .wb-capture-mode__summary {
   flex: 1 1 240px;
   min-width: 0;
-  padding-bottom: 6px;
   overflow: hidden;
   color: var(--muted);
   font-size: var(--text-xs);
@@ -3668,6 +3668,9 @@ html[data-motion="reduced"] * { animation-duration: 0.001ms !important; transiti
 .wb-run-mode-dialog__row .wb-select__trigger {
   flex: 1 1 0;
   min-width: 0;
+}
+.wb-run-mode-dialog__row > .wb-button {
+  flex: 0 0 auto;
 }
 .wb-run-mode-dialog__steps {
   display: flex;

@@ -10,7 +10,7 @@
  * 组件本身无状态也就不会在切 Tab 时被重置。
  */
 import type { ReactNode } from "react";
-import { FolderOpen, HelpCircle, Settings2 } from "lucide-react";
+import { FolderOpen, HelpCircle, Plus, Settings2 } from "lucide-react";
 
 import { Icon } from "../../components/ui/Icon";
 import { Select } from "../../components/ui/Select";
@@ -30,6 +30,7 @@ export interface CaptureModeBarProps {
   summary: string;
   onSelectMode: (id: string) => void;
   onConfigure: () => void;
+  onCreateMode: () => void;
   onReload: () => void;
 }
 
@@ -82,6 +83,16 @@ export function CaptureModeBar(props: CaptureModeBarProps): ReactNode {
         >
           <Icon icon={Settings2} size={15} />
           <span>{t("capture.mode.configure")}</span>
+        </button>
+        <button
+          type="button"
+          className="wb-button wb-button--secondary"
+          data-testid="capture-mode-create"
+          disabled={modesLoading || modes.length === 0}
+          onClick={props.onCreateMode}
+        >
+          <Icon icon={Plus} size={15} />
+          <span>{t("capture.mode.create")}</span>
         </button>
         <span className="wb-capture-mode__summary" data-testid="capture-mode-summary">
           {summary}

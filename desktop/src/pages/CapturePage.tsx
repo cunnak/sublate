@@ -161,6 +161,7 @@ export function CapturePage(): ReactNode {
   const [modesLoading, setModesLoading] = useState<boolean>(true);
   const [modeError, setModeError] = useState<string>("");
   const [editorOpen, setEditorOpen] = useState<boolean>(false);
+  const [editorIntent, setEditorIntent] = useState<"edit" | "create">("edit");
   /** 模式配置器弹窗内的操作结果（保存/另存为/删除）——必须显示在弹窗里，见 runInDialog。 */
   const [dialogFeedback, setDialogFeedback] = useState<{ tone: "ok" | "danger"; text: string } | null>(null);
 
@@ -781,9 +782,28 @@ export function CapturePage(): ReactNode {
   const saveMode = (id: string, name: string): void => {
     runInDialog(async () => {
       const payload = await callRpc("task_mode.save", { id, name, steps: cloneSteps(steps) });
-      applyModePayload(payload, id);
+      applyModePayload(payload, payload.mode?.id || id);
       return t("capture.mode.saved", { name: String(payload.mode?.name ?? name ?? "") });
     });
+  };
+
+  const createMode = (name: string, draftSteps: TaskModeStep[]): void => {
+    if (!draftSteps.length) return;
+    setBusy(true);
+    setDialogFeedback(null);
+    void callRpc("task_mode.save", { id: "", name, steps: cloneSteps(draftSteps) })
+      .then((payload) => {
+        applyModePayload(payload, payload.mode?.id || "");
+        setEditorOpen(false);
+        setError("");
+        setMessage(t("capture.mode.created", { name: String(payload.mode?.name ?? name ?? "") }));
+      })
+      .catch((caught: unknown) => {
+        const text = resolveUnknownError(caught);
+        setDialogFeedback({ tone: "danger", text });
+        setError(text);
+      })
+      .finally(() => setBusy(false));
   };
 
   const saveAsMode = (name: string): void => {
@@ -1017,7 +1037,16 @@ export function CapturePage(): ReactNode {
           modeDirty={modeDirty}
           summary={modeSummary()}
           onSelectMode={selectMode}
-          onConfigure={() => setEditorOpen(true)}
+          onConfigure={() => {
+            setDialogFeedback(null);
+            setEditorIntent("edit");
+            setEditorOpen(true);
+          }}
+          onCreateMode={() => {
+            setDialogFeedback(null);
+            setEditorIntent("create");
+            setEditorOpen(true);
+          }}
           onReload={() => void loadAll()}
         >
           <CaptureOutDirBar outDir={outDir} busy={busy} onPick={pickOutDir} onReset={resetOutDir} />
@@ -1057,6 +1086,7 @@ export function CapturePage(): ReactNode {
         <ModeConfigDialog
           open={editorOpen}
           onOpenChange={setEditorOpen}
+          intent={editorIntent}
           steps={steps}
           modules={modules}
           roles={roles}
@@ -1070,6 +1100,7 @@ export function CapturePage(): ReactNode {
           onStepsChange={handleStepsChange}
           onSave={saveMode}
           onSaveAs={saveAsMode}
+          onCreate={createMode}
           onDelete={deleteMode}
           onReset={resetMode}
           feedback={dialogFeedback}
