@@ -258,6 +258,10 @@ function ProjectSummary({ activeJob, onJobStarted, onJobDone }: { activeJob: Job
   }, [projectId]);
 
   useEffect(() => {
+    setJobStage("");
+  }, [activeJob?.id]);
+
+  useEffect(() => {
     if (!activeJob || activeJob.projectId !== projectId) return undefined;
     let cancelled = false;
     let timer: number | null = null;
@@ -286,6 +290,8 @@ function ProjectSummary({ activeJob, onJobStarted, onJobDone }: { activeJob: Job
           }
           return;
         }
+        const nextStage = pickString(raw, ["stage"]) || pickString(raw, ["stage_code"]);
+        if (!cancelled && nextStage) setJobStage(nextStage);
       } catch {
         // 事件通道是主通道；轮询只是兜底，单次失败不打断。
       }

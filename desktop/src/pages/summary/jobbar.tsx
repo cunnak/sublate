@@ -18,7 +18,7 @@ export function SummaryJobBar({
   return (
     <div className="wb-summary-jobbar" data-testid="summary-jobbar">
       <span className="wb-summary-jobbar__stage" data-testid="summary-job-stage">
-        {t("summary.job.stage", { stage })}
+        {t("summary.job.stage", { stage: stage.trim() || t("summary.job.stageQueued") })}
       </span>
       <span className="wb-summary-jobbar__actions">
         <button type="button" className="wb-button wb-button--ghost" data-testid="summary-job-reconnect" onClick={onReconnect}>

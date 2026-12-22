@@ -134,7 +134,7 @@ export function MergeProgress({ progress, jobId }: MergeProgressProps): ReactNod
   const percent = Math.max(0, Math.min(100, progress.percent));
   return (
     <div className="wb-progress-line" data-failed={progress.failed ? "true" : "false"} data-testid="merge-progress">
-      <span className="tnum">{t("merge.job", { id: jobId })}</span>
+      <span className="tnum" title={jobId || undefined}>{t("merge.job")}</span>
       <span className="wb-progress-line__bar">
         <span className="wb-progress-line__fill" style={{ width: percent + "%" }} />
       </span>

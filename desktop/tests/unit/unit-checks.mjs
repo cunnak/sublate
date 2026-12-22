@@ -745,6 +745,48 @@ try {
     zh: zh["clip.export.hudLocked"],
     en: en["clip.export.hudLocked"],
   });
+
+  // ------------------------------------------------------------------ N
+  // 全站清理裸露 job_xxx / {id} 内部编号 + 总结台初始空阶段条回落。
+  {
+    const leakedIds = zhKeys.filter((key) => /\{id\}|job_|cand_/.test(String(zh[key]) + "\n" + String(en[key] ?? "")));
+    check("N", "全站双语词条零 {id} / job_ / cand_ 泄露", leakedIds.length === 0, leakedIds.map((key) => ({ key, zh: zh[key], en: en[key] })));
+
+    const allMismatchedPlaceholders = zhKeys.filter((key) => zhPlaceholders(key) !== enPlaceholders(key));
+    check("N", "全站双语词条占位符集合一一对应", allMismatchedPlaceholders.length === 0, allMismatchedPlaceholders.slice(0, 10).map((key) => ({
+      key,
+      zh: zhPlaceholders(key),
+      en: enPlaceholders(key),
+    })));
+
+    check("N", "summary.job.stageQueued 双语词条存在且匹配",
+      zh["summary.job.stageQueued"] === "排队中…" && en["summary.job.stageQueued"] === "Queued...",
+      { zh: zh["summary.job.stageQueued"], en: en["summary.job.stageQueued"] },
+    );
+
+    const { SummaryJobBar } = await load("/src/pages/summary/jobbar.tsx");
+    const emptyStageHtml = renderToStaticMarkup(React.createElement(SummaryJobBar, { stage: "", onReconnect: () => {} }));
+    check("N", "SummaryJobBar 空阶段回落到「排队中…」且不出现空阶段条",
+      emptyStageHtml.includes("排队中…") && !emptyStageHtml.includes("阶段：</span>"),
+      emptyStageHtml,
+    );
+    const activeStageHtml = renderToStaticMarkup(React.createElement(SummaryJobBar, { stage: "正在打磨", onReconnect: () => {} }));
+    check("N", "SummaryJobBar 有阶段时渲染「阶段：正在打磨」",
+      activeStageHtml.includes("阶段：正在打磨"),
+      activeStageHtml,
+    );
+
+    const { MergeProgress } = await load("/src/pages/merge/MergeHistory.tsx");
+    const mergeProgressHtml = renderToStaticMarkup(React.createElement(MergeProgress, {
+      jobId: "job_demo999",
+      progress: { active: true, failed: false, done: false, percent: 40, stageText: "merge.progress.reencode", params: { percent: 40 } },
+    }));
+    const mergeProgressVisibleText = mergeProgressHtml.replace(/<[^>]+>/g, " ");
+    check("N", "MergeProgress 可见文本不外露 job_demo999 且保留 title 排查属性",
+      !mergeProgressVisibleText.includes("job_demo999") && mergeProgressHtml.includes('title="job_demo999"'),
+      mergeProgressHtml,
+    );
+  }
 } finally {
   await server.close();
 }
