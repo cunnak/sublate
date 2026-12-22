@@ -12,9 +12,19 @@
  *
  * 本文件不写界面文案：标签、提示、按钮字全部走 `t()`。
  */
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
+  type ReactNode,
+} from "react";
+import { createPortal } from "react-dom";
 import * as DialogPrimitive from "@radix-ui/react-dialog";
-import { ArrowDown, ArrowUp, Plus, RotateCcw, Save, SlidersHorizontal, Trash2, X } from "lucide-react";
+import { ArrowDown, ArrowUp, GripVertical, Plus, RotateCcw, Save, SlidersHorizontal, Trash2, X } from "lucide-react";
 
 import type {
   TaskModeMode,
@@ -37,8 +47,10 @@ import {
   needsFocusHint,
   partitionModuleParams,
   removeStep,
+  reorderStepToSlot,
   resolveParamOptions,
   stepParamValue,
+  validateStepOrder,
   type ParamOption,
 } from "../capture-logic";
 
@@ -108,6 +120,39 @@ export interface ModeConfigDialogProps {
   onFeedbackClear?: () => void;
 }
 
+const DRAG_THRESHOLD_PX = 4;
+const AUTO_SCROLL_EDGE_PX = 48;
+const AUTO_SCROLL_MAX_STEP_PX = 14;
+const DRAG_IGNORE_SELECTOR =
+  '.wb-capture-mode-step__actions, .wb-capture-mode-step__control, .wb-capture-mode-step__advanced, .wb-capture-mode-step__guard, button, input, select, label, a, [role="combobox"]';
+
+interface ActiveStepDrag {
+  fromIndex: number;
+  moduleId: string;
+  label: string;
+  insertSlot: number;
+  valid: boolean;
+  x: number;
+  y: number;
+  width: number;
+}
+
+interface PendingStepDrag {
+  pointerId: number;
+  fromIndex: number;
+  moduleId: string;
+  label: string;
+  startX: number;
+  startY: number;
+  cardLeft: number;
+  offsetY: number;
+  width: number;
+  active: boolean;
+  lastClientX: number;
+  lastClientY: number;
+  insertSlot: number;
+}
+
 export function ModeConfigDialog({
   open,
   onOpenChange,
@@ -133,14 +178,61 @@ export function ModeConfigDialog({
   /** 删除要二次确认（旧版走 ui.confirm）：第一次点只亮出确认条，不直接删。 */
   const [deleteArmed, setDeleteArmed] = useState<boolean>(false);
   const [expandedAdvanced, setExpandedAdvanced] = useState<Record<string, boolean>>({});
+  const [dragFeedback, setDragFeedback] = useState<string | null>(null);
+  const [dragState, setDragState] = useState<ActiveStepDrag | null>(null);
+
+  const editorRef = useRef<HTMLDivElement | null>(null);
+  const stepRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+  const handleRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
+  const pendingDragRef = useRef<PendingStepDrag | null>(null);
+  const activeCleanupRef = useRef<(() => void) | null>(null);
+  const autoScrollRafRef = useRef<number | null>(null);
+  const stepsRef = useRef<TaskModeStep[]>(steps);
+  const modulesRef = useRef<TaskModeModule[]>(modules);
+  const onStepsChangeRef = useRef(onStepsChange);
+
+  stepsRef.current = steps;
+  modulesRef.current = modules;
+  onStepsChangeRef.current = onStepsChange;
+
+  const stopAutoScroll = useCallback((): void => {
+    if (autoScrollRafRef.current !== null) {
+      window.cancelAnimationFrame(autoScrollRafRef.current);
+      autoScrollRafRef.current = null;
+    }
+  }, []);
+
+  const clearBodyDragAttr = useCallback((): void => {
+    if (typeof document !== "undefined") {
+      delete document.body.dataset.wbStepDrag;
+    }
+  }, []);
 
   // 每次打开（或切到别的模式）都把名称栏复位成当前模式名：另存为/重命名从这里取字。
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      activeCleanupRef.current?.();
+      pendingDragRef.current = null;
+      stopAutoScroll();
+      clearBodyDragAttr();
+      setDragState(null);
+      setDragFeedback(null);
+      return;
+    }
     setName(currentMode ? String(currentMode.name ?? "") : "");
     setDeleteArmed(false);
     setExpandedAdvanced({});
-  }, [open, currentMode]);
+    setDragFeedback(null);
+  }, [open, currentMode, stopAutoScroll, clearBodyDragAttr]);
+
+  useEffect(() => {
+    return () => {
+      activeCleanupRef.current?.();
+      pendingDragRef.current = null;
+      stopAutoScroll();
+      clearBodyDragAttr();
+    };
+  }, [stopAutoScroll, clearBodyDragAttr]);
 
   const moduleIndex = useMemo(() => indexModules(modules), [modules]);
   const paramCatalog = useMemo(() => ({ styles, models }), [styles, models]);
@@ -151,28 +243,227 @@ export function ModeConfigDialog({
   const groupedPool = useMemo(() => groupModules(availableModules, groups), [availableModules, groups]);
   const showFocusHint = useMemo(() => needsFocusHint(steps), [steps]);
 
-  const moduleLabel = (id: string): string => moduleIndex[id]?.label || id;
+  const moduleLabel = useCallback((id: string): string => moduleIndex[id]?.label || id, [moduleIndex]);
   const groupLabel = (key: string, label: string): string => {
     if (label && label !== key) return label;
     const i18nKey = GROUP_LABEL_KEYS[key];
     return i18nKey ? t(i18nKey) : key;
   };
 
+  const computeInsertSlot = useCallback((clientY: number): number => {
+    const list = stepsRef.current;
+    for (let i = 0; i < list.length; i += 1) {
+      const id = String(list[i]?.module ?? "");
+      const el = stepRefs.current.get(id);
+      if (!el) continue;
+      const rect = el.getBoundingClientRect();
+      if (clientY < rect.top + rect.height / 2) {
+        return i;
+      }
+    }
+    return list.length;
+  }, []);
+
+  const canStepMove = (index: number, dir: -1 | 1): boolean => {
+    if (!canMoveStep(steps, index, dir, modules)) return false;
+    const next = moveStep(steps, index, dir, modules);
+    return validateStepOrder(next, modules).ok;
+  };
+
   const setParam = (index: number, key: string, value: string | boolean): void => {
     const next = steps.map((step, at) =>
       at === index ? { ...step, params: { ...(step.params ?? {}), [key]: value } } : step,
     );
+    setDragFeedback(null);
     onStepsChange(next, true);
   };
 
-  const handleMove = (index: number, dir: number): void => {
-    if (!canMoveStep(steps, index, dir, modules)) return;
+  const handleMove = (index: number, dir: -1 | 1): boolean => {
+    if (!canStepMove(index, dir)) return false;
+    setDragFeedback(null);
     onStepsChange(moveStep(steps, index, dir, modules), true);
+    return true;
+  };
+
+  const handleStepHandleKeyDown = (
+    event: ReactKeyboardEvent<HTMLButtonElement>,
+    index: number,
+    moduleId: string,
+  ): void => {
+    if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
+    event.preventDefault();
+    const dir: -1 | 1 = event.key === "ArrowUp" ? -1 : 1;
+    if (!handleMove(index, dir)) return;
+    window.requestAnimationFrame(() => {
+      handleRefs.current.get(moduleId)?.focus();
+    });
+  };
+
+  const handleStepPointerDown = (
+    event: ReactPointerEvent<HTMLDivElement>,
+    index: number,
+    moduleId: string,
+  ): void => {
+    if (event.button !== 0 || steps.length <= 1) return;
+    const target = event.target instanceof Element ? event.target : null;
+    if (target) {
+      const isHandle = Boolean(target.closest(".wb-capture-mode-step__handle"));
+      if (!isHandle && target.closest(DRAG_IGNORE_SELECTOR)) return;
+    }
+    activeCleanupRef.current?.();
+    const cardEl = stepRefs.current.get(moduleId);
+    const rect = cardEl?.getBoundingClientRect();
+    const startX = event.clientX;
+    const startY = event.clientY;
+    const pending: PendingStepDrag = {
+      pointerId: event.pointerId,
+      fromIndex: index,
+      moduleId,
+      label: moduleLabel(moduleId),
+      startX,
+      startY,
+      cardLeft: rect ? rect.left : startX - 16,
+      offsetY: rect ? startY - rect.top : 16,
+      width: rect ? rect.width : 360,
+      active: false,
+      lastClientX: startX,
+      lastClientY: startY,
+      insertSlot: index,
+    };
+    pendingDragRef.current = pending;
+
+    const updateDragPosition = (clientX: number, clientY: number): void => {
+      const current = pendingDragRef.current;
+      if (!current || !current.active) return;
+      current.lastClientX = clientX;
+      current.lastClientY = clientY;
+      const slot = computeInsertSlot(clientY);
+      current.insertSlot = slot;
+      const evalResult = reorderStepToSlot(stepsRef.current, current.fromIndex, slot, modulesRef.current);
+      if (typeof document !== "undefined") {
+        document.body.dataset.wbStepDrag = evalResult.ok ? "valid" : "invalid";
+      }
+      setDragState({
+        fromIndex: current.fromIndex,
+        moduleId: current.moduleId,
+        label: current.label,
+        insertSlot: slot,
+        valid: evalResult.ok,
+        x: current.cardLeft,
+        y: clientY - current.offsetY,
+        width: current.width,
+      });
+    };
+
+    const tickAutoScroll = (): void => {
+      const current = pendingDragRef.current;
+      if (!current || !current.active) {
+        autoScrollRafRef.current = null;
+        return;
+      }
+      const container = editorRef.current;
+      if (container) {
+        const rect2 = container.getBoundingClientRect();
+        let delta = 0;
+        if (current.lastClientY < rect2.top + AUTO_SCROLL_EDGE_PX) {
+          const ratio = Math.max(0, Math.min(1, (rect2.top + AUTO_SCROLL_EDGE_PX - current.lastClientY) / AUTO_SCROLL_EDGE_PX));
+          delta = -Math.ceil(ratio * AUTO_SCROLL_MAX_STEP_PX);
+        } else if (current.lastClientY > rect2.bottom - AUTO_SCROLL_EDGE_PX) {
+          const ratio = Math.max(0, Math.min(1, (current.lastClientY - (rect2.bottom - AUTO_SCROLL_EDGE_PX)) / AUTO_SCROLL_EDGE_PX));
+          delta = Math.ceil(ratio * AUTO_SCROLL_MAX_STEP_PX);
+        }
+        if (delta !== 0) {
+          const before = container.scrollTop;
+          container.scrollTop += delta;
+          if (container.scrollTop !== before) {
+            updateDragPosition(current.lastClientX, current.lastClientY);
+          }
+        }
+      }
+      autoScrollRafRef.current = window.requestAnimationFrame(tickAutoScroll);
+    };
+
+    const cleanup = (): void => {
+      window.removeEventListener("pointermove", onPointerMove);
+      window.removeEventListener("pointerup", onPointerUp);
+      window.removeEventListener("pointercancel", onPointerCancel);
+      window.removeEventListener("keydown", onKeyDown, true);
+      if (activeCleanupRef.current === cleanup) {
+        activeCleanupRef.current = null;
+      }
+      stopAutoScroll();
+      clearBodyDragAttr();
+      pendingDragRef.current = null;
+      setDragState(null);
+    };
+
+    const onPointerMove = (moveEvent: PointerEvent): void => {
+      const current = pendingDragRef.current;
+      if (!current || moveEvent.pointerId !== current.pointerId) return;
+      if (!current.active) {
+        const dist = Math.hypot(moveEvent.clientX - current.startX, moveEvent.clientY - current.startY);
+        if (dist < DRAG_THRESHOLD_PX) return;
+        current.active = true;
+        autoScrollRafRef.current = window.requestAnimationFrame(tickAutoScroll);
+      }
+      moveEvent.preventDefault();
+      updateDragPosition(moveEvent.clientX, moveEvent.clientY);
+    };
+
+    const onPointerUp = (upEvent: PointerEvent): void => {
+      const current = pendingDragRef.current;
+      if (!current || upEvent.pointerId !== current.pointerId) return;
+      const wasActive = current.active;
+      const fromIndex = current.fromIndex;
+      const finalSlot = wasActive ? computeInsertSlot(upEvent.clientY) : current.insertSlot;
+      cleanup();
+      if (!wasActive) return;
+      const result = reorderStepToSlot(stepsRef.current, fromIndex, finalSlot, modulesRef.current);
+      if (result.ok) {
+        if (result.changed) {
+          setDragFeedback(null);
+          onStepsChangeRef.current(result.steps, true);
+        }
+        return;
+      }
+      if (result.reason === "mergeMustBeFirst") {
+        setDragFeedback(t("capture.modeDialog.dragBlockedMerge"));
+      } else if (result.reason === "missingDependency") {
+        setDragFeedback(
+          t("capture.modeDialog.dragBlockedDep", {
+            module: moduleLabel(result.module ?? ""),
+            requires: moduleLabel(result.requires ?? ""),
+          }),
+        );
+      }
+    };
+
+    const onPointerCancel = (cancelEvent: PointerEvent): void => {
+      const current = pendingDragRef.current;
+      if (!current || cancelEvent.pointerId !== current.pointerId) return;
+      cleanup();
+    };
+
+    const onKeyDown = (keyEvent: KeyboardEvent): void => {
+      if (keyEvent.key !== "Escape") return;
+      const current = pendingDragRef.current;
+      if (!current || !current.active) return;
+      keyEvent.preventDefault();
+      keyEvent.stopPropagation();
+      cleanup();
+    };
+
+    activeCleanupRef.current = cleanup;
+    window.addEventListener("pointermove", onPointerMove);
+    window.addEventListener("pointerup", onPointerUp);
+    window.addEventListener("pointercancel", onPointerCancel);
+    window.addEventListener("keydown", onKeyDown, true);
   };
 
   const handleAdd = (moduleId: string): void => {
     if (!moduleId || steps.some((step) => String(step.module ?? "") === moduleId)) return;
     const result = addStep(steps, moduleId, modules);
+    setDragFeedback(null);
     onStepsChange(result.steps, true);
     if (result.auto_added.length) {
       onNotice(
@@ -185,6 +476,7 @@ export function ModeConfigDialog({
 
   const handleEnsureFocus = (): void => {
     const result = ensureFocusBeforeExport(steps, modules);
+    setDragFeedback(null);
     onStepsChange(result.steps, true);
     if (result.auto_added.length) {
       onNotice(
@@ -197,6 +489,7 @@ export function ModeConfigDialog({
 
   const handleRemove = (index: number): void => {
     const result = removeStep(steps, index, modules);
+    setDragFeedback(null);
     onStepsChange(result.steps, true);
     if (result.removed.length > 1) {
       onNotice(
@@ -230,7 +523,7 @@ export function ModeConfigDialog({
             </DialogPrimitive.Description>
           </div>
 
-          <div className="wb-dialog__body wb-capture-mode-editor">
+          <div ref={editorRef} className="wb-dialog__body wb-capture-mode-editor">
             <div className="wb-capture-mode-editor__steps" data-testid="capture-mode-steps">
               <strong>{t("capture.modeDialog.stepsTitle")}</strong>
               <span className="wb-field__hint">{t("capture.modeDialog.stepsHint")}</span>
@@ -244,58 +537,91 @@ export function ModeConfigDialog({
                 const overriddenCount = countOverriddenAdvancedParams(step, meta);
                 const advOpen = expandedAdvanced[moduleId] === true;
                 const hintKey = STEP_HINT_KEYS[moduleId];
+                const isDragging = dragState?.moduleId === moduleId;
                 return (
-                  <div
-                    key={moduleId + ":" + index}
-                    className="wb-capture-mode-step"
-                    data-step-module={moduleId}
-                    data-manual={meta?.manual === true ? "true" : undefined}
-                    data-testid={"capture-mode-step-" + moduleId}
-                  >
-                    <div className="wb-capture-mode-step__main">
-                      <div className="wb-capture-mode-step__text">
-                        <span
-                          className="wb-capture-mode-step__title"
-                          title={meta?.manual === true ? t("capture.modeDialog.manualNode") : undefined}
+                  <div key={moduleId} className="wb-capture-mode-step-slot">
+                    {dragState && dragState.insertSlot === index ? (
+                      <div
+                        className="wb-capture-mode-drop-line"
+                        data-testid="capture-mode-drop-line"
+                        data-slot={index}
+                        data-valid={dragState.valid ? "true" : "false"}
+                      />
+                    ) : null}
+                    <div
+                      ref={(el) => {
+                        if (el) stepRefs.current.set(moduleId, el);
+                        else stepRefs.current.delete(moduleId);
+                      }}
+                      className="wb-capture-mode-step"
+                      data-step-module={moduleId}
+                      data-manual={meta?.manual === true ? "true" : undefined}
+                      data-dragging={isDragging ? "true" : undefined}
+                      data-testid={"capture-mode-step-" + moduleId}
+                    >
+                      <div
+                        className="wb-capture-mode-step__main"
+                        onPointerDown={(event) => handleStepPointerDown(event, index, moduleId)}
+                      >
+                        <button
+                          type="button"
+                          ref={(el) => {
+                            if (el) handleRefs.current.set(moduleId, el);
+                            else handleRefs.current.delete(moduleId);
+                          }}
+                          className="wb-capture-mode-step__handle"
+                          data-testid={"capture-step-handle-" + moduleId}
+                          aria-label={t("capture.modeDialog.dragHandle", { label: moduleLabel(moduleId) })}
+                          title={t("capture.modeDialog.dragHandleHint")}
+                          onKeyDown={(event) => handleStepHandleKeyDown(event, index, moduleId)}
                         >
-                          {index + 1 + ". " + moduleLabel(moduleId)}
-                        </span>
-                        {hintKey ? (
-                          <span className="wb-capture-mode-step__hint">{t(hintKey)}</span>
-                        ) : null}
+                          <Icon icon={GripVertical} size={14} />
+                        </button>
+                        <div className="wb-capture-mode-step__text">
+                          <span
+                            className="wb-capture-mode-step__title"
+                            title={meta?.manual === true ? t("capture.modeDialog.manualNode") : undefined}
+                          >
+                            {index + 1 + ". " + moduleLabel(moduleId)}
+                          </span>
+                          {hintKey ? (
+                            <span className="wb-capture-mode-step__hint">{t(hintKey)}</span>
+                          ) : null}
+                        </div>
+                        <div className="wb-capture-mode-step__actions">
+                          <button
+                            type="button"
+                            className="wb-button wb-button--ghost wb-capture-mode-step__icon-btn"
+                            data-testid={"capture-step-up-" + moduleId}
+                            aria-label={t("capture.modeDialog.up")}
+                            title={t("capture.modeDialog.up")}
+                            disabled={!canStepMove(index, -1)}
+                            onClick={() => handleMove(index, -1)}
+                          >
+                            <Icon icon={ArrowUp} size={14} />
+                          </button>
+                          <button
+                            type="button"
+                            className="wb-button wb-button--ghost wb-capture-mode-step__icon-btn"
+                            data-testid={"capture-step-down-" + moduleId}
+                            aria-label={t("capture.modeDialog.down")}
+                            title={t("capture.modeDialog.down")}
+                            disabled={!canStepMove(index, 1)}
+                            onClick={() => handleMove(index, 1)}
+                          >
+                            <Icon icon={ArrowDown} size={14} />
+                          </button>
+                          <button
+                            type="button"
+                            className="wb-button wb-button--ghost"
+                            data-testid={"capture-step-remove-" + moduleId}
+                            onClick={() => handleRemove(index)}
+                          >
+                            <Icon icon={Trash2} size={14} />
+                            <span>{t("capture.modeDialog.remove")}</span>
+                          </button>
+                        </div>
                       </div>
-                      <div className="wb-capture-mode-step__actions">
-                        <button
-                          type="button"
-                          className="wb-button wb-button--ghost"
-                          data-testid={"capture-step-up-" + moduleId}
-                          disabled={!canMoveStep(steps, index, -1, modules)}
-                          onClick={() => handleMove(index, -1)}
-                        >
-                          <Icon icon={ArrowUp} size={14} />
-                          <span>{t("capture.modeDialog.up")}</span>
-                        </button>
-                        <button
-                          type="button"
-                          className="wb-button wb-button--ghost"
-                          data-testid={"capture-step-down-" + moduleId}
-                          disabled={!canMoveStep(steps, index, 1, modules)}
-                          onClick={() => handleMove(index, 1)}
-                        >
-                          <Icon icon={ArrowDown} size={14} />
-                          <span>{t("capture.modeDialog.down")}</span>
-                        </button>
-                        <button
-                          type="button"
-                          className="wb-button wb-button--ghost"
-                          data-testid={"capture-step-remove-" + moduleId}
-                          onClick={() => handleRemove(index)}
-                        >
-                          <Icon icon={Trash2} size={14} />
-                          <span>{t("capture.modeDialog.remove")}</span>
-                        </button>
-                      </div>
-                    </div>
 
                     {primary.length > 0 || advanced.length > 0 ? (
                       <div className="wb-capture-mode-step__control">
@@ -413,6 +739,15 @@ export function ModeConfigDialog({
                         </button>
                       </div>
                     ) : null}
+                    </div>
+                    {index === steps.length - 1 && dragState && dragState.insertSlot === steps.length ? (
+                      <div
+                        className="wb-capture-mode-drop-line wb-capture-mode-drop-line--end"
+                        data-testid="capture-mode-drop-line"
+                        data-slot={steps.length}
+                        data-valid={dragState.valid ? "true" : "false"}
+                      />
+                    ) : null}
                   </div>
                 );
               })}
@@ -478,6 +813,18 @@ export function ModeConfigDialog({
               </div>
             ) : null}
           </div>
+
+          {dragFeedback ? (
+            <div
+              className="wb-page__notice wb-capture-mode-editor__drag-alert"
+              data-testid="capture-mode-drag-feedback"
+              data-tone="danger"
+              role="alert"
+              onClick={() => setDragFeedback(null)}
+            >
+              {dragFeedback}
+            </div>
+          ) : null}
 
           <div className="wb-dialog__footer wb-capture-mode-editor__foot">
             {dirty ? (
@@ -570,6 +917,26 @@ export function ModeConfigDialog({
           </DialogPrimitive.Close>
         </DialogPrimitive.Content>
       </DialogPrimitive.Portal>
+      {dragState && typeof document !== "undefined"
+        ? createPortal(
+            <div
+              className="wb-capture-mode-drag-ghost"
+              data-valid={dragState.valid ? "true" : "false"}
+              aria-hidden="true"
+              style={{
+                left: dragState.x + "px",
+                top: dragState.y + "px",
+                width: dragState.width + "px",
+              }}
+            >
+              <Icon icon={GripVertical} size={14} />
+              <span className="wb-capture-mode-step__title">
+                {dragState.fromIndex + 1 + ". " + dragState.label}
+              </span>
+            </div>,
+            document.body,
+          )
+        : null}
     </DialogPrimitive.Root>
   );
 }

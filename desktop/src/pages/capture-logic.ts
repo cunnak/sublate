@@ -131,6 +131,112 @@ export function moveStep(
   return next;
 }
 
+export type StepOrderValidation =
+  | { ok: true }
+  | { ok: false; reason: "mergeMustBeFirst"; module: string }
+  | { ok: false; reason: "missingDependency"; module: string; requires: string };
+
+/**
+ * 整列步骤顺序与依赖校验（对齐后端 `task_modes.py:validate_steps`）：
+ *   1. 若存在 `merge.run`，必须排在索引 0；
+ *   2. 遍历顺序中，每个模块声明的 `requires` 必须已出现在其前面
+ *      （遇到 `merge.run` 时重置已完成集合为 `{ merge.run }`）。
+ */
+export function validateStepOrder(
+  steps: readonly TaskModeStep[],
+  modules: readonly TaskModeModule[],
+): StepOrderValidation {
+  if (!Array.isArray(steps)) return { ok: true };
+  const index = indexModules(modules);
+  const mergeIdx = steps.findIndex((step) => String(step?.module ?? "") === MERGE_MODULE);
+  if (mergeIdx > 0) {
+    return { ok: false, reason: "mergeMustBeFirst", module: MERGE_MODULE };
+  }
+  let done = new Set<string>();
+  for (const step of steps) {
+    const mod = String(step?.module ?? "");
+    if (!mod) continue;
+    if (mod === MERGE_MODULE) {
+      done = new Set([MERGE_MODULE]);
+      continue;
+    }
+    for (const req of requiresOf(index, mod)) {
+      if (!done.has(req)) {
+        return { ok: false, reason: "missingDependency", module: mod, requires: req };
+      }
+    }
+    done.add(mod);
+  }
+  return { ok: true };
+}
+
+export interface StepReorderResult {
+  ok: boolean;
+  changed: boolean;
+  steps: TaskModeStep[];
+  targetIndex: number;
+  reason?: "outOfRange" | "mergeMustBeFirst" | "missingDependency";
+  module?: string;
+  requires?: string;
+}
+
+/**
+ * 跨位重排校验：将 `fromIndex` 处步骤拖放到插入缝隙 `insertSlot`（`0 .. steps.length`）。
+ * 绝不修改原数组；原地不动或非法时原样返回原数组引用。
+ */
+export function reorderStepToSlot(
+  steps: readonly TaskModeStep[],
+  fromIndex: number,
+  insertSlot: number,
+  modules: readonly TaskModeModule[],
+): StepReorderResult {
+  if (
+    !Array.isArray(steps) ||
+    fromIndex < 0 ||
+    fromIndex >= steps.length ||
+    insertSlot < 0 ||
+    insertSlot > steps.length
+  ) {
+    return {
+      ok: false,
+      changed: false,
+      steps: steps as TaskModeStep[],
+      targetIndex: fromIndex,
+      reason: "outOfRange",
+    };
+  }
+  const targetIndex = insertSlot > fromIndex ? insertSlot - 1 : insertSlot;
+  if (targetIndex === fromIndex) {
+    return {
+      ok: true,
+      changed: false,
+      steps: steps as TaskModeStep[],
+      targetIndex: fromIndex,
+    };
+  }
+  const candidate = steps.slice();
+  const [moved] = candidate.splice(fromIndex, 1);
+  candidate.splice(targetIndex, 0, moved);
+  const check = validateStepOrder(candidate, modules);
+  if (check.ok) {
+    return {
+      ok: true,
+      changed: true,
+      steps: candidate,
+      targetIndex,
+    };
+  }
+  return {
+    ok: false,
+    changed: false,
+    steps: steps as TaskModeStep[],
+    targetIndex,
+    reason: check.reason,
+    module: check.module,
+    requires: check.reason === "missingDependency" ? check.requires : undefined,
+  };
+}
+
 /** 同名模块只留第一次出现的那条；空 module id 直接丢掉（后端也会拒）。 */
 function dedupeSteps(steps: readonly TaskModeStep[]): TaskModeStep[] {
   const out: TaskModeStep[] = [];

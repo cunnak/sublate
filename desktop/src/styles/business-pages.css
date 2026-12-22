@@ -755,6 +755,16 @@ textarea.wb-input {
   border-radius: var(--radius-pill);
   background-color: var(--ember);
 }
+.wb-capture-mode-editor__drag-alert {
+  flex: 0 0 auto;
+  cursor: var(--cursor-pointer);
+}
+.wb-capture-mode-step-slot {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
 .wb-capture-mode-step {
   display: flex;
   flex-direction: column;
@@ -769,6 +779,11 @@ textarea.wb-input {
   border-style: dashed;
   border-color: var(--ember);
 }
+.wb-capture-mode-step[data-dragging="true"] {
+  opacity: 0.38;
+  border-style: dashed;
+  border-color: var(--border-strong);
+}
 .wb-capture-mode-step__main {
   display: flex;
   align-items: center;
@@ -776,6 +791,31 @@ textarea.wb-input {
   flex-wrap: nowrap;
   gap: var(--gap-2);
   min-width: 0;
+  cursor: var(--cursor-grab);
+  user-select: none;
+}
+.wb-capture-mode-step__handle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-sm);
+  background-color: transparent;
+  color: var(--muted);
+  cursor: var(--cursor-grab);
+  touch-action: none;
+}
+.wb-capture-mode-step__handle:hover {
+  color: var(--text);
+  background-color: var(--hover-wash);
+}
+.wb-capture-mode-step__handle:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
 }
 .wb-capture-mode-step__actions {
   display: inline-flex;
@@ -784,6 +824,11 @@ textarea.wb-input {
   gap: var(--gap-1);
   margin-left: auto;
   white-space: nowrap;
+  cursor: var(--cursor-default);
+}
+.wb-capture-mode-step__icon-btn {
+  padding: 4px 6px;
+  min-width: 28px;
 }
 .wb-capture-mode-step__text {
   display: flex;
@@ -862,6 +907,51 @@ textarea.wb-input {
 .wb-capture-mode-step__guard-text {
   color: var(--text-2);
   font-size: var(--text-xs);
+}
+.wb-capture-mode-drop-line {
+  position: absolute;
+  left: 2px;
+  right: 2px;
+  top: -6px;
+  margin: 0;
+  height: 3px;
+  border-radius: var(--radius-pill);
+  background-color: var(--accent);
+  pointer-events: none;
+  z-index: 2;
+}
+.wb-capture-mode-drop-line--end {
+  top: auto;
+  bottom: -6px;
+}
+.wb-capture-mode-drop-line[data-valid="false"] {
+  background-color: var(--danger);
+}
+.wb-capture-mode-drag-ghost {
+  position: fixed;
+  display: flex;
+  align-items: center;
+  gap: var(--gap-2);
+  padding: 8px 10px;
+  pointer-events: none;
+  z-index: var(--z-floating-menu);
+  background-color: var(--panel-2);
+  border: 1px solid var(--accent);
+  border-radius: var(--radius-sm);
+  box-shadow: var(--shadow-pop);
+  opacity: 0.94;
+  color: var(--muted);
+}
+.wb-capture-mode-drag-ghost[data-valid="false"] {
+  border-color: var(--danger);
+}
+body[data-wb-step-drag="valid"] * {
+  cursor: var(--cursor-grabbing) !important;
+  user-select: none !important;
+}
+body[data-wb-step-drag="invalid"] * {
+  cursor: var(--cursor-not-allowed) !important;
+  user-select: none !important;
 }
 
 /* ---------------- 任务中心：行内动作 / 类型徽章 / 父子流水线折叠抽屉（#17） */

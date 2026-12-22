@@ -787,6 +787,135 @@ try {
       mergeProgressHtml,
     );
   }
+
+  // ------------------------------------------------------------------ O
+  // 配置处理模式 Pointer 拖拽排序（方案 A+A+B）：跨位重排校验 + 静态契约 + 双语词条。
+  {
+    const captureLogic = await load("/src/pages/capture-logic.ts");
+    const dragModules = [
+      { module: "merge.run", label: "合并片段", requires: [] },
+      { module: "proxy", label: "代理转码", requires: [] },
+      { module: "transcribe", label: "语音转录", requires: [] },
+      { module: "subtitle.optimize", label: "字幕优化", requires: ["transcribe"] },
+      { module: "video.export", label: "成片导出", requires: ["transcribe"] },
+      { module: "summary.run", label: "内容总结", requires: ["transcribe"] },
+    ];
+
+    // 1. 合法跨位拖拽：summary.run 越过 subtitle.optimize 与 video.export 拖到 transcribe 后第一位
+    const steps1 = [
+      { module: "transcribe", params: {} },
+      { module: "subtitle.optimize", params: {} },
+      { module: "video.export", params: {} },
+      { module: "summary.run", params: {} },
+    ];
+    const snapshot1 = steps1.map((s) => s.module);
+    const resValid = captureLogic.reorderStepToSlot(steps1, 3, 1, dragModules);
+    check("O", "合法跨位拖拽返回 ok=true changed=true 且顺序正确",
+      resValid.ok === true &&
+        resValid.changed === true &&
+        resValid.targetIndex === 1 &&
+        JSON.stringify(resValid.steps.map((s) => s.module)) ===
+          JSON.stringify(["transcribe", "summary.run", "subtitle.optimize", "video.export"]),
+      resValid,
+    );
+    check("O", "合法跨位拖拽不修改原数组",
+      JSON.stringify(steps1.map((s) => s.module)) === JSON.stringify(snapshot1),
+      steps1.map((s) => s.module),
+    );
+
+    // 2. 非法依赖拖拽：summary.run 拖到 transcribe 之前
+    const resDep = captureLogic.reorderStepToSlot(steps1, 3, 0, dragModules);
+    check("O", "非法依赖拖拽被拦截且返回 missingDependency 与原数组引用",
+      resDep.ok === false &&
+        resDep.changed === false &&
+        resDep.reason === "missingDependency" &&
+        resDep.module === "summary.run" &&
+        resDep.requires === "transcribe" &&
+        resDep.steps === steps1,
+      resDep,
+    );
+
+    // 3. merge.run 置顶约束
+    const stepsMerge = [
+      { module: "merge.run", params: {} },
+      { module: "proxy", params: {} },
+      { module: "transcribe", params: {} },
+    ];
+    const resBeforeMerge = captureLogic.reorderStepToSlot(stepsMerge, 1, 0, dragModules);
+    check("O", "将其他步骤拖到 merge.run 前返回 mergeMustBeFirst",
+      resBeforeMerge.ok === false &&
+        resBeforeMerge.reason === "mergeMustBeFirst" &&
+        resBeforeMerge.steps === stepsMerge,
+      resBeforeMerge,
+    );
+    const resMoveMerge = captureLogic.reorderStepToSlot(stepsMerge, 0, 2, dragModules);
+    check("O", "将 merge.run 拖到后面返回 mergeMustBeFirst",
+      resMoveMerge.ok === false &&
+        resMoveMerge.reason === "mergeMustBeFirst" &&
+        resMoveMerge.steps === stepsMerge,
+      resMoveMerge,
+    );
+    const checkOrderBad = captureLogic.validateStepOrder(
+      [{ module: "proxy", params: {} }, { module: "merge.run", params: {} }],
+      dragModules,
+    );
+    check("O", "validateStepOrder 识别 merge.run 不在首位",
+      checkOrderBad.ok === false && checkOrderBad.reason === "mergeMustBeFirst",
+      checkOrderBad,
+    );
+
+    // 4. 原地不动
+    const resSameA = captureLogic.reorderStepToSlot(steps1, 2, 2, dragModules);
+    const resSameB = captureLogic.reorderStepToSlot(steps1, 2, 3, dragModules);
+    check("O", "原地不动（insertSlot === fromIndex 或 fromIndex + 1）返回 ok=true changed=false",
+      resSameA.ok === true &&
+        resSameA.changed === false &&
+        resSameA.steps === steps1 &&
+        resSameB.ok === true &&
+        resSameB.changed === false &&
+        resSameB.steps === steps1,
+      { resSameA, resSameB },
+    );
+
+    // 5. 静态检查 ModeConfigDialog.tsx 与 business-pages.css
+    const modeDialogSrc = read("src/pages/capture/ModeConfigDialog.tsx");
+    for (const marker of [
+      "capture-step-handle-",
+      "capture-mode-drop-line",
+      "wb-capture-mode-drop-line--end",
+      "capture-mode-drag-feedback",
+      "wb-capture-mode-editor__drag-alert",
+      "cardLeft",
+      "GripVertical",
+    ]) {
+      check("O", "ModeConfigDialog.tsx 包含必需拖拽标记：" + marker, modeDialogSrc.includes(marker), marker);
+    }
+
+    const businessCss = read("src/styles/business-pages.css");
+    const colorRe = /(?<![0-9A-Za-z_-])#(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{3,4})\b|\b(?:rgba?|hsla?)\s*\(/;
+    const cssWithoutComments = businessCss.replace(/\/\*[\s\S]*?\*\//g, "");
+    check("O", "business-pages.css 零硬编码色值", !colorRe.test(cssWithoutComments));
+    check("O", "business-pages.css 插入线绝对定位零占位且含末尾修饰类",
+      businessCss.includes(".wb-capture-mode-drop-line--end") &&
+        /\.wb-capture-mode-drop-line\s*\{[^}]*position:\s*absolute/.test(businessCss),
+    );
+
+    // 6. 新增 4 条双语词条
+    const dragI18nKeys = [
+      "capture.modeDialog.dragHandle",
+      "capture.modeDialog.dragHandleHint",
+      "capture.modeDialog.dragBlockedMerge",
+      "capture.modeDialog.dragBlockedDep",
+    ];
+    for (const key of dragI18nKeys) {
+      check("O", "双语词条存在、非空且占位符一致：" + key,
+        Boolean(String(zh[key] ?? "").trim()) &&
+          Boolean(String(en[key] ?? "").trim()) &&
+          zhPlaceholders(key) === enPlaceholders(key),
+        { zh: zh[key], en: en[key] },
+      );
+    }
+  }
 } finally {
   await server.close();
 }
