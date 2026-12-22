@@ -4,6 +4,22 @@ All notable changes to **Sublate** *(formerly VideoWorkbench)* are documented in
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.5.1] - 2026-12-22
+
+聚焦「配置处理模式」交互打磨与任务提示文案清理，包含 2 项改动。
+
+### Added
+
+- **「配置处理模式」Pointer Events 拖拽排序与依赖护栏（`desktop/src/pages/capture/ModeConfigDialog.tsx`, `desktop/src/pages/capture-logic.ts`, `desktop/src/styles/business-pages.css`, `desktop/src/i18n/zh-CN.ts`, `desktop/src/i18n/en-US-pages.ts`）**：
+  - 支持 Pointer Events 拖拽调整工作流步骤顺序，拖拽过程中实时校验整列前置依赖与 `merge.run`（合并片段）置顶规则，遇非法落点在弹窗固定警示条即时提示拦截原因。
+  - 保留紧凑纯图标上/下移按钮，新增拖拽手柄并支持聚焦后键盘 `↑` / `↓` 微调顺序，同步补充单元测试。
+
+### Fixed
+
+- **清理全站用户提示中的裸露 `job_xxx` 编号并修复总结台初始空阶段条（`desktop/src/i18n/zh-CN.ts`, `desktop/src/i18n/en-US-pages.ts`, `desktop/src/i18n/en-US-shell.ts`, `desktop/src/pages/merge/MergeHistory.tsx`, `desktop/src/pages/SummaryPage.tsx`, `desktop/src/pages/summary/jobbar.tsx`）**：
+  - 清理总结台及全站 21 处用户可见提示中的原始 `job_xxx` 编号；合并进度条不再直出编号（保留于 `title` 悬停提示供排查）。
+  - 总结台任务阶段条在切换任务时重置并从轮询同步 `stage` / `stage_code`，阶段为空时回落显示「排队中…」。
+
 ## [1.5.0] - 2026-12-22
 
 「处理模式 v2」里程碑版本：全面升级为 22 模块 4 分组工作流编排、8 套内置预设、切片人工挑片确认节点与素材库全站复用。
