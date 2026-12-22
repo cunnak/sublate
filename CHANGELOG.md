@@ -4,6 +4,22 @@ All notable changes to **Sublate** *(formerly VideoWorkbench)* are documented in
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.5.2] - 2026-12-22
+
+补齐「新建处理模式」显式入口与独立草稿新建态，覆盖采集设置与素材库「运行处理模式」两端。
+
+### Added
+
+- **「新建处理模式」显式入口与独立草稿新建态（`desktop/src/pages/capture/CaptureModeBar.tsx`, `desktop/src/pages/capture/ModeConfigDialog.tsx`, `desktop/src/pages/CapturePage.tsx`, `desktop/src/pages/library/RunModeDialog.tsx`, `desktop/src/i18n/zh-CN.ts`, `desktop/src/i18n/en-US-pages.ts`, `desktop/src/styles/business-pages.css`）**：
+  - 在采集设置「处理模式」行及素材库「运行处理模式」弹窗并列新增 `+ 新建模式` 次级按钮。
+  - `ModeConfigDialog` 新增 `intent="create"` 独立草稿态：从空白步骤起步、取消不污染当前已选模式、自动补前置/级联删除提示弹窗内就地显示、底部按钮互斥收敛为「取消 / + 创建模式」，创建成功后自动关闭弹窗并立即切换至新模式落盘。
+
+### Fixed
+
+- **采集页模式保存回选与摘要垂直居中（`desktop/src/pages/CapturePage.tsx`, `desktop/src/styles/business-pages.css`）**：
+  - `saveMode` 改用 `payload.mode?.id || id` 明确回选保存后的模式，避免仅依赖后端 `active_id` 兜底。
+  - 固定模式栏按钮 `flex: 0 0 auto` 防止窄窗挤压，移除 `.wb-capture-mode__summary` 遗留 `padding-bottom: 6px` 恢复垂直居中对齐。
+
 ## [1.5.1] - 2026-12-22
 
 聚焦「配置处理模式」交互打磨与任务提示文案清理，包含 2 项改动。
