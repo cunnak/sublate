@@ -4,6 +4,31 @@ All notable changes to **Sublate** *(formerly VideoWorkbench)* are documented in
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.5.0] - 2026-12-22
+
+「处理模式 v2」里程碑版本：全面升级为 22 模块 4 分组工作流编排、8 套内置预设、切片人工挑片确认节点与素材库全站复用。
+
+### Added
+
+- **22 模块 4 分组工作流编排与 8 套内置预设（`video_workbench/core/task_modes.py`, `desktop/src/pages/capture/ModeConfigDialog.tsx`, `desktop/src/pages/capture-logic.ts`）**：
+  - 扩充至 4 分组（`intake` / `subtitle` / `summary` / `clip`）共 22 个可组合模块，拆分独立 `clip.compact`、`clip.highlights`、`clip.refine`、`clip.copy`、`clip.cover`、`clip.chapters.text`、`clip.deliver`、`media.proxy`、`summary.export` 等能力，行内保留核心形态参数、其余折叠至高级参数抽屉，默认跟随全局设置。
+  - 100% 兼容既有 5 套内置模式 ID（`download_only`、`transcribe_summary`、`refine_sub_summary`、`summary_clips`、`merge_full`），新增 3 套高频预设：`longform_to_nle`（长录播分章进剪映）、`bilingual_hardsub`（外语双语硬字幕出片）、`knowledge_obsidian`（知识视频出笔记包）。
+  - 补齐 `clip.export` 选 `9:16 + 主体跟随` 时缺少 `clip.focus` 的自动联动提示与一键补齐护栏；`clip.chapters.text` 落盘写出 `.chapters.txt` 到输出目录。
+- **切片人工挑片确认节点 `clip.review`（`video_workbench/core/task_modes.py`, `desktop/src/pages/clip/PendingReviewBanner.tsx`, `desktop/src/pages/ClipPage.tsx`, `desktop/src/panels/jobs/PipelineCard.tsx`）**：
+  - 支持在流水线中显式插入 `clip.review` 手动确认门禁，多项目各自独立挂起、逐集放行（零 DB schema 迁移）；切片台新增待确认横幅，确认后将勾选的 `selected_candidate_ids` 向下游透传并续跑（含 `clip.highlights` 产出自动并入下游作用域）。
+  - 批量切片下游步骤启用单条隔离容错，部分成功落 `partial_ok` 不阻断整批流程，仅 0 条成功时阻断。
+- **素材库全站复用与智能跳过（`video_workbench/core/task_modes.py`, `desktop/src/pages/library/RunModeDialog.tsx`, `desktop/src/pages/LibraryPage.tsx`）**：
+  - 支持从素材库对已有单/多个项目一键套用处理模式，默认智能跳过已有前置产物（代理、字幕、总结、候选）以保护人工成果，并提供「强制重跑已有步骤」（`force_rerun`）勾选项；含 `merge.run` 时自动预填 ≥2 项待合并清单、单项目明确拦截。
+- **4 条新增 RPC 与实时事件契约（`video_workbench/app/service.py`, `desktop/shared/ipc-contract.ts`, `tests/wb/rpc_baseline.txt`）**：
+  - 新增 `task_mode.run_projects`、`task_mode.pending_reviews`、`task_mode.confirm_review`、`task_mode.cancel_review`（RPC 基线 165 → 169），扩展 `task_mode.list` 返回分组/样式/模型/引擎列表，新增 `task_mode.waiting_review` 与 `task_mode.pending_reviews` 事件。
+- **真实 4 闭环 E2E 脚本（`desktop/e2e/task-modes-v2/run.py`）**：
+  - 覆盖 4 条端到端业务闭环及三皮肤（`studio` / `ark` / `exhibition`）双语界面核验。
+
+### Changed
+
+- **解除 `clip.analyze` 对 `summary.run` 的硬依赖（D5，`video_workbench/core/task_modes.py`）**：`clip.analyze` 仅硬依赖 `transcribe`，`summary.run` 降为软参考（有则注入，无则独立分章），老自定义模式仍完全兼容。
+- **三皮肤语义色与双盲审 UI 收口（`desktop/src/styles/business-pages.css`, `desktop/src/styles/tokens.css`, `desktop/src/i18n/zh-CN.ts`, `desktop/src/i18n/en-US-pages.ts`）**：统一使用语义 token、收紧文案与交互细节，旧 `video_workbench/web/js/pages/newtask.js` 对新参数 `kind` 优雅降级。
+
 ## [1.4.4] - 2026-12-21
 
 聚焦日常桌面体验与 B 站章节规范对齐，完成 6 项修复与体验改进。
