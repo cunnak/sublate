@@ -42,6 +42,7 @@ export function PendingReviewBanner({
     >
       <div className="wb-clip-review-banner__info">
         <span className="wb-clip-review-banner__title">{t("clip.review.bannerTitle")}</span>
+        <span className="wb-clip-review-banner__sep" aria-hidden="true">·</span>
         <span className="wb-clip-review-banner__meta">
           {t("clip.review.selectedCount", { count: selectedCount })}
           {remainingText ? ` · ${t("clip.review.remaining", { steps: remainingText })}` : ""}

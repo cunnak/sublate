@@ -291,6 +291,7 @@ export function RunModeDialog({
                     steps.map((step, index) => {
                       const id = String(step.module ?? "");
                       const label = moduleIndex[id]?.label || id;
+                      const isManual = moduleIndex[id]?.manual === true;
                       return (
                         <Fragment key={id + ":" + index}>
                           {index > 0 ? (
@@ -298,7 +299,13 @@ export function RunModeDialog({
                               <Icon icon={ChevronRight} size={12} />
                             </span>
                           ) : null}
-                          <span className="wb-run-mode-dialog__step">{label}</span>
+                          <span
+                            className={"wb-run-mode-dialog__step" + (isManual ? " wb-run-mode-dialog__step--manual" : "")}
+                            data-manual={isManual ? "true" : undefined}
+                            title={isManual ? t("capture.modeDialog.manualNode") : undefined}
+                          >
+                            {label}
+                          </span>
                         </Fragment>
                       );
                     })

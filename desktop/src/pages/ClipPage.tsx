@@ -1220,7 +1220,7 @@ export function ClipPage(): ReactNode {
        <span className="wb-clip-spec" data-testid="clip-spec-summary" title={t("clip.specSummary.label")}>{specSummary}</span>
         <button
           type="button"
-          className={"wb-button " + (candidates.length > 0 ? "wb-button--primary" : "wb-button--secondary")}
+          className={"wb-button " + (candidates.length > 0 && !activeReview ? "wb-button--primary" : "wb-button--secondary")}
           data-testid="clip-export"
           disabled={!selected}
           onClick={exportClip}

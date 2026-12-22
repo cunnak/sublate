@@ -1067,7 +1067,7 @@ export const enUSPages = {
   "capture.modeDialog.title": "Configure Processing Mode",
   "capture.modeDialog.description":
     "Steps run top to bottom; Merge Segments and Clip Review are manual confirmation nodes.",
-  "capture.modeDialog.stepsTitle": "Enabled modules (executed top to bottom)",
+  "capture.modeDialog.stepsTitle": "Enabled modules",
   "capture.modeDialog.stepsHint":
     "Subtitles, summaries, and clip candidates each depend on transcription and can be enabled independently",
   "capture.modeDialog.stepsEmpty":
@@ -1108,8 +1108,8 @@ export const enUSPages = {
   "capture.stepHint.clip.analyze":
     "Picks clip candidates from the transcript (and uses the summary outline when available)",
   "capture.role.follow": "Role: follow the setting default",
-  "capture.style.follow": "Subtitle style: follow settings",
-  "capture.model.follow": "Model: follow settings",
+  "capture.style.follow": "Follow settings",
+  "capture.model.follow": "Follow settings",
   "capture.bool.off": "Off",
   "capture.bool.on": "On",
   "capture.allowNoWords.follow": "Follow settings",
@@ -2353,7 +2353,7 @@ export const enUSPages = {
   "library.runMode.started": "Started processing mode for {count} assets",
 
   "clip.review.bannerTitle": "Pipeline awaiting clip selection",
-  "clip.review.selectedCount": "{count} selected",
+  "clip.review.selectedCount": "{count} clips selected",
   "clip.review.remaining": "Next: {steps}",
   "clip.review.confirm": "Confirm & Continue",
   "clip.review.cancel": "Cancel Remaining",

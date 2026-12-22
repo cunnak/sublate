@@ -1,7 +1,7 @@
 # 处理模式 v2（22 模块工作流编排、切片人工确认与全站复用）· 施工计划书
 
 > 依据决策档：[decisions-task-modes-v2.md](./decisions-task-modes-v2.md)（D0–D9 已全部封板）
-> 基线状态：仓库 `c:\Users\b1596\Desktop\videoworkbench（dsh）\repo`，分支 `main` @ `056da68`（`v1.4.4`）
+> 基线状态：仓库 `<repo>`，分支 `main` @ `056da68`（`v1.4.4`）
 > **工作区基线提醒**：开工前先核 `git status --short`（当前存在若干 `desktop/e2e/*/evidence/`、`video-workbench.log`、`wb-desktop-accept-*/` 等未跟踪临时目录，严禁 `git add -A`，所有 `git commit` 必须使用显式 `-- <pathspec>`）。建议从 `main` 切出独立特性分支 `feat/task-modes-v2` 施工。
 > **协作模式**：新 AGY 会话担任总控指挥 + 唯一本地写入/测试/审查/Git 提交责任人；外部施工端（Gemini 网页端）按批次接收自包含上下文包产出代码方案与完整补丁；AGY 落盘后必须**独立审查 diff + 实跑后端/前端/真业务闭环门禁**，发现缺陷打回重改，每批交付实测证据并**等用户明确确认后**再 `git commit`。
 

@@ -76,12 +76,12 @@ function firstFailedStep(job: JobRow): PipelineStepSlot | null {
 }
 
 /** 父卡副行：与 `app.js:pipelineSummaryText` 逐支对齐。 */
-function pipelineSummary(job: JobRow, stats: PipelineStats): string {
+function pipelineSummary(job: JobRow, stats: PipelineStats, expanded: boolean): string {
   const result = asRecord(job.result);
   const total = stats.total || Number(asRecord(result.summary).total ?? 0) || 0;
   const status = String(job.status ?? "");
-  if (result.waiting_merge === true) return t("job.stage.waiting_merge");
-  if (result.waiting_review === true) return t("job.stage.waiting_review");
+  if (result.waiting_merge === true) return expanded ? "" : t("job.stage.waiting_merge");
+  if (result.waiting_review === true) return expanded ? "" : t("job.stage.waiting_review");
   if (stats.running) {
     const percent = Math.round((Number(stats.running.progress) || 0) * 100);
     if (isMultiVideo(job)) return t("jobs.pipeline.runningMulti", { done: stats.done, total });
@@ -136,27 +136,37 @@ function PipelineStepRow({
   onFocusPending,
   onFocusReview,
 }: StepRowProps): ReactNode {
+  const status = String(step.status ?? "pending");
+  const isSkipped = status === "skipped";
+  const isPending = status === "pending";
+  const isWaitingReview = status === "waiting_review";
+  const showStepBar = !isSkipped && !isPending && !isWaitingReview;
   const badge = stepStatusBadge(step.status);
   const action = stepActionOf(step);
   const percent = Math.round((Number(step.progress) || 0) * 100);
   const label =
     String(step.label || "") || t(jobKindKey(String(step.module ?? ""))) || String(step.module ?? "") || t("jobs.pipeline.stepFallback");
-  const note = String(step.error_message || step.stage || "");
+  const note = isWaitingReview ? String(step.error_message || "") : String(step.error_message || step.stage || "");
+  const showStatusPill = !(isSkipped && note) && !isWaitingReview;
   return (
     <div
       className="wb-jobs-pipe__step"
       data-step-key={stepKey}
-      data-status={String(step.status ?? "pending")}
+      data-status={status}
       data-testid={"jobs-pipe-step-" + stepKey}
     >
       <div className="wb-jobs-pipe__step-row">
         <span className="wb-jobs-pipe__step-name" title={label}>
           {label}
         </span>
-        <span className="wb-status-pill" data-tone={badge.tone} data-status={badge.state}>
-          {t(badge.key as I18nKey)}
-        </span>
-        <span className="wb-jobs-pipe__step-pct tnum">{percent}%</span>
+        {showStatusPill ? (
+          <span className="wb-status-pill" data-tone={badge.tone} data-status={badge.state}>
+            {t(badge.key as I18nKey)}
+          </span>
+        ) : null}
+        {!isSkipped && !isWaitingReview ? (
+          <span className="wb-jobs-pipe__step-pct tnum">{percent + "%"}</span>
+        ) : null}
         {action === "merge" ? (
           <button
             type="button"
@@ -172,7 +182,7 @@ function PipelineStepRow({
         {action === "review" ? (
           <button
             type="button"
-            className="wb-button wb-button--ghost"
+            className="wb-button wb-button--primary"
             data-testid={"jobs-pipe-step-review-" + stepKey}
             title={t("jobs.action.reviewHint")}
             onClick={() => onFocusReview(String(step.project_id ?? ""))}
@@ -206,9 +216,11 @@ function PipelineStepRow({
           </button>
         ) : null}
       </div>
-      <div className="wb-jobs-pipe__step-bar">
-        <div className="wb-jobs-pipe__step-bar-fill" style={{ width: percent + "%" }} />
-      </div>
+      {showStepBar ? (
+        <div className="wb-jobs-pipe__step-bar">
+          <div className="wb-jobs-pipe__step-bar-fill" style={{ width: percent + "%" }} />
+        </div>
+      ) : null}
       {note ? (
         <span className="wb-jobs-pipe__step-note" title={note}>
           {note}
@@ -252,7 +264,7 @@ export function PipelineCard({
   const pendingId = pendingMergeIdOf(job);
   const percent = Math.round((Number(job.progress) || 0) * 100);
   const title = String(job.target_title ?? "").trim() || t(jobKindKey(kind)) || String(job.id);
-  const summary = pipelineSummary(job, stats);
+  const summary = pipelineSummary(job, stats, expanded);
 
   return (
     <li className="wb-jobs-pipe" data-testid={"jobs-pipe-" + job.id}>
@@ -270,9 +282,11 @@ export function PipelineCard({
             <span className="wb-queue__title" title={title}>
               {title}
             </span>
-            <span className="wb-queue__stage wb-muted" data-testid="jobs-stage" title={summary}>
-              {summary}
-            </span>
+            {summary ? (
+              <span className="wb-queue__stage wb-muted" data-testid="jobs-stage" title={summary}>
+                {summary}
+              </span>
+            ) : null}
           </span>
           <span className="wb-jobs__type" data-testid="jobs-pipe-type">
             {t(jobKindKey(kind))}

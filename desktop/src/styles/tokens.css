@@ -205,9 +205,9 @@
   --dim: #828D88;
   --accent: #CFE83E;
   --on-accent: #090A08;
-  --ember: #FF7A45;
+  --ember: #F0883E;
   --danger: #FF7070;
-  --ok: #CFE83E;
+  --ok: #46B87A;
 
   --accent-hover: #DCF25E;
   --shell-bg: rgba(17, 19, 21, 0.72);
@@ -238,7 +238,7 @@
   --dim: #5F6965;
   --accent: #485E00;
   --on-accent: #FFFFFF;
-  --ember: #C4186F;
+  --ember: #A14B08;
   --danger: #B42318;
   --ok: #2E7D32;
 
@@ -310,7 +310,7 @@
     --dim: #5F6965;
     --accent: #485E00;
     --on-accent: #FFFFFF;
-    --ember: #C4186F;
+    --ember: #A14B08;
     --danger: #B42318;
     --ok: #2E7D32;
 

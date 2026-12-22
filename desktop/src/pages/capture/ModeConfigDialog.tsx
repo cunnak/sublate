@@ -249,69 +249,22 @@ export function ModeConfigDialog({
                     key={moduleId + ":" + index}
                     className="wb-capture-mode-step"
                     data-step-module={moduleId}
+                    data-manual={meta?.manual === true ? "true" : undefined}
                     data-testid={"capture-mode-step-" + moduleId}
                   >
                     <div className="wb-capture-mode-step__main">
                       <div className="wb-capture-mode-step__text">
-                        <span className="wb-capture-mode-step__title">
+                        <span
+                          className="wb-capture-mode-step__title"
+                          title={meta?.manual === true ? t("capture.modeDialog.manualNode") : undefined}
+                        >
                           {index + 1 + ". " + moduleLabel(moduleId)}
-                          {meta?.manual === true ? t("capture.modeDialog.manualNode") : ""}
                         </span>
                         {hintKey ? (
                           <span className="wb-capture-mode-step__hint">{t(hintKey)}</span>
                         ) : null}
                       </div>
-                      <div className="wb-capture-mode-step__control">
-                        {primary.map(([key, spec]) => {
-                          if (spec.kind === "bool") {
-                            const checked = stepParamValue(step, key, spec) === "true";
-                            return (
-                              <label key={key} className="wb-check wb-capture-mode-step__check">
-                                <input
-                                  type="checkbox"
-                                  checked={checked}
-                                  data-testid={"capture-step-param-" + moduleId + "-" + key}
-                                  onChange={(event) => setParam(index, key, event.target.checked)}
-                                />
-                                <span>{spec.label || key}</span>
-                              </label>
-                            );
-                          }
-                          const options = resolveParamOptions(moduleId, key, spec, roles, paramCatalog);
-                          // 认不出的参数不渲染下拉：画一个空下拉等于骗用户说「有得选」。
-                          if (!options.length) return null;
-                          return (
-                            <Select
-                              key={key}
-                              value={toSelectValue(stepParamValue(step, key, spec))}
-                              onValueChange={(value) => setParam(index, key, fromSelectValue(value))}
-                              options={options.map((option) => ({
-                                value: toSelectValue(option.value),
-                                label: optionLabel(option),
-                              }))}
-                              ariaLabel={spec?.label || key}
-                              triggerTestId={"capture-step-param-" + moduleId + "-" + key}
-                            />
-                          );
-                        })}
-                        {advanced.length > 0 ? (
-                          <button
-                            type="button"
-                            className="wb-button wb-button--ghost"
-                            data-testid={"capture-step-advanced-toggle-" + moduleId}
-                            aria-expanded={advOpen}
-                            onClick={() =>
-                              setExpandedAdvanced((prev) => ({ ...prev, [moduleId]: !prev[moduleId] }))
-                            }
-                          >
-                            <Icon icon={SlidersHorizontal} size={13} />
-                            <span>
-                              {overriddenCount > 0
-                                ? t("capture.modeDialog.advancedCount", { count: overriddenCount })
-                                : t("capture.modeDialog.advanced")}
-                            </span>
-                          </button>
-                        ) : null}
+                      <div className="wb-capture-mode-step__actions">
                         <button
                           type="button"
                           className="wb-button wb-button--ghost"
@@ -343,6 +296,63 @@ export function ModeConfigDialog({
                         </button>
                       </div>
                     </div>
+
+                    {primary.length > 0 || advanced.length > 0 ? (
+                      <div className="wb-capture-mode-step__control">
+                        {primary.map(([key, spec]) => {
+                          if (spec.kind === "bool") {
+                            const checked = stepParamValue(step, key, spec) === "true";
+                            return (
+                              <label key={key} className="wb-check wb-capture-mode-step__check">
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  data-testid={"capture-step-param-" + moduleId + "-" + key}
+                                  onChange={(event) => setParam(index, key, event.target.checked)}
+                                />
+                                <span>{spec.label || key}</span>
+                              </label>
+                            );
+                          }
+                          const options = resolveParamOptions(moduleId, key, spec, roles, paramCatalog);
+                          // 认不出的参数不渲染下拉：画一个空下拉等于骗用户说「有得选」。
+                          if (!options.length) return null;
+                          return (
+                            <div key={key} className="wb-capture-mode-step__param">
+                              <span className="wb-capture-mode-step__param-label">{spec.label || key}</span>
+                              <Select
+                                value={toSelectValue(stepParamValue(step, key, spec))}
+                                onValueChange={(value) => setParam(index, key, fromSelectValue(value))}
+                                options={options.map((option) => ({
+                                  value: toSelectValue(option.value),
+                                  label: optionLabel(option),
+                                }))}
+                                ariaLabel={spec?.label || key}
+                                triggerTestId={"capture-step-param-" + moduleId + "-" + key}
+                              />
+                            </div>
+                          );
+                        })}
+                        {advanced.length > 0 ? (
+                          <button
+                            type="button"
+                            className="wb-button wb-button--ghost"
+                            data-testid={"capture-step-advanced-toggle-" + moduleId}
+                            aria-expanded={advOpen}
+                            onClick={() =>
+                              setExpandedAdvanced((prev) => ({ ...prev, [moduleId]: !prev[moduleId] }))
+                            }
+                          >
+                            <Icon icon={SlidersHorizontal} size={13} />
+                            <span>
+                              {overriddenCount > 0
+                                ? t("capture.modeDialog.advancedCount", { count: overriddenCount })
+                                : t("capture.modeDialog.advanced")}
+                            </span>
+                          </button>
+                        ) : null}
+                      </div>
+                    ) : null}
 
                     {advanced.length > 0 && advOpen ? (
                       <div
@@ -394,7 +404,7 @@ export function ModeConfigDialog({
                         </span>
                         <button
                           type="button"
-                          className="wb-button wb-button--ghost"
+                          className="wb-button wb-button--secondary"
                           data-testid="capture-focus-hint-add"
                           onClick={handleEnsureFocus}
                         >
@@ -420,7 +430,7 @@ export function ModeConfigDialog({
                       <button
                         key={item.module}
                         type="button"
-                        className="wb-button wb-button--ghost"
+                        className="wb-button wb-button--ghost wb-capture-mode-pool__btn"
                         data-add-module={item.module}
                         data-testid={"capture-mode-add-" + item.module}
                         onClick={() => handleAdd(item.module)}
@@ -455,11 +465,6 @@ export function ModeConfigDialog({
                 {t("capture.modeDialog.builtinReadonly")}
               </div>
             ) : null}
-            {dirty ? (
-              <div className="wb-page__notice" data-testid="capture-mode-dirty">
-                {t("capture.mode.dirty")}
-              </div>
-            ) : null}
             {/* 保存/另存为/删除的结果就地显示：弹窗盖住整页，写到背后用户看不见。 */}
             {feedback ? (
               <div
@@ -475,6 +480,11 @@ export function ModeConfigDialog({
           </div>
 
           <div className="wb-dialog__footer wb-capture-mode-editor__foot">
+            {dirty ? (
+              <div className="wb-capture-mode-editor__status" data-testid="capture-mode-dirty">
+                {t("capture.mode.dirty")}
+              </div>
+            ) : null}
             {!builtin ? (
               <button
                 type="button"
