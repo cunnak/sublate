@@ -28,6 +28,7 @@ import {
   Scissors,
   Trash2,
   Wand2,
+  Workflow,
 } from "lucide-react";
 
 import type { StageKey } from "../../shared/ipc-contract";
@@ -71,6 +72,8 @@ export interface LibraryMenuDeps {
    * 而不是给一个点了没反应的菜单行。
    */
   onTranscribe?: (projectId: string) => void;
+  /** 运行处理模式（D3 入口）：宿主不传就没有这一项。 */
+  onRunMode?: (projectId: string) => void;
   onResult: (result: OsActionResult, successText?: string) => void;
   /** 当前方案映射，用于给「打开字幕工作区」等项配角标。 */
   bindings: PresetBindings;
@@ -100,6 +103,15 @@ export function buildLibraryMenu(
       label: t("menu.library.transcribe"),
       icon: Mic,
       onSelect: () => transcribe(target.id),
+    });
+  }
+  const runMode = deps.onRunMode;
+  if (runMode) {
+    items.push({
+      id: "library.runMode",
+      label: t("library.runMode"),
+      icon: Workflow,
+      onSelect: () => runMode(target.id),
     });
   }
   items.push(

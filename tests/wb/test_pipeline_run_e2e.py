@@ -748,3 +748,364 @@ def test_e6_shutdown_and_resume_returns_to_waiting_review_without_rerunning_pre_
     # 清理挂起项，避免后台残留
     service.pipelines.cancel_review(new_review["review_id"])
     _drain(service.pipelines)
+
+
+# ---------------------------------------------------------------------------
+# E3（Sublate v3 Batch 1 · D3）：下载接续的四个边界与 retry_failed 续跑
+# ---------------------------------------------------------------------------
+
+
+def test_e3b_new_download_success_runs_the_following_step(service, monkeypatch, tmp_path):
+    """新下载（reused=False）不能被 skip_existing 误伤：后续步骤要真的跑。"""
+    pid = _project(service, tmp_path, "e3b")
+    calls = []
+
+    def _transcribe(ctx, payload):
+        calls.append(str(payload.get("project_id") or ""))
+        return {"ok": True}
+
+    monkeypatch.setitem(service.jobs._handlers, "transcribe", _transcribe)
+    monkeypatch.setitem(service.jobs._handlers, "model.download", lambda ctx, payload: {"path": ""})
+    monkeypatch.setitem(
+        service.jobs._handlers,
+        "download.batch",
+        lambda ctx, payload: {
+            "items": [{"project_id": pid, "status": "succeeded", "reused": False}]
+        },
+    )
+    out = service.dispatch(
+        "download.start",
+        {
+            "url": "BV1xx411c7mD",
+            "items": [{"bvid": "BV1xx411c7mD", "cid": 1, "title": "t1"}],
+            "steps": _steps("transcribe"),
+        },
+    )
+    assert out.get("ok"), out
+    pipeline_id = out["data"]["pipeline"]["pipeline_id"]
+    _drain(service.pipelines)
+    row = _row(service, pipeline_id)
+    assert row["status"] == "succeeded", row
+    groups = _groups(service, pipeline_id)
+    assert _slot(groups, "transcribe")["status"] == "succeeded", _slot(groups, "transcribe")
+    assert calls == [pid], calls
+
+
+def test_e3c_reused_download_skips_only_the_old_project(service, monkeypatch, tmp_path):
+    """D7-6b：同批旧项目按项目粒度 skip；新项目照常跑（不能把全批一起跳过）。"""
+    old_pid = _project(service, tmp_path, "e3c_old")
+    new_pid = _project(service, tmp_path, "e3c_new")
+    _transcript(service, old_pid)
+    calls = []
+
+    def _transcribe(ctx, payload):
+        calls.append(str(payload.get("project_id") or ""))
+        return {"ok": True}
+
+    monkeypatch.setitem(service.jobs._handlers, "transcribe", _transcribe)
+    monkeypatch.setitem(service.jobs._handlers, "model.download", lambda ctx, payload: {"path": ""})
+    monkeypatch.setitem(
+        service.jobs._handlers,
+        "download.batch",
+        lambda ctx, payload: {
+            "items": [
+                {"project_id": old_pid, "status": "succeeded", "reused": True},
+                {"project_id": new_pid, "status": "succeeded", "reused": False},
+            ]
+        },
+    )
+    out = service.dispatch(
+        "download.start",
+        {
+            "url": "BV1xx411c7mD",
+            "items": [
+                {"bvid": "BV1xx411c7mD", "cid": 1, "title": "t1"},
+                {"bvid": "BV1xx411c7mD", "cid": 2, "title": "t2"},
+            ],
+            "steps": _steps("transcribe"),
+        },
+    )
+    assert out.get("ok"), out
+    pipeline_id = out["data"]["pipeline"]["pipeline_id"]
+    _drain(service.pipelines)
+    groups = _groups(service, pipeline_id)
+    old_group = next(g for g in groups if g.get("group_key") == old_pid)
+    new_group = next(g for g in groups if g.get("group_key") == new_pid)
+    assert _slot([old_group], "transcribe")["status"] == "skipped", old_group
+    assert _slot([new_group], "transcribe")["status"] == "succeeded", new_group
+    assert calls == [new_pid], calls
+
+
+def test_e3d_partial_download_only_runs_the_successful_projects(service, monkeypatch, tmp_path):
+    """下载批次部分失败：失败条目不能带 project_id 混进后续流水线。"""
+    good = _project(service, tmp_path, "e3d_good")
+    calls = []
+
+    def _transcribe(ctx, payload):
+        calls.append(str(payload.get("project_id") or ""))
+        return {"ok": True}
+
+    monkeypatch.setitem(service.jobs._handlers, "transcribe", _transcribe)
+    monkeypatch.setitem(service.jobs._handlers, "model.download", lambda ctx, payload: {"path": ""})
+    monkeypatch.setitem(
+        service.jobs._handlers,
+        "download.batch",
+        lambda ctx, payload: {
+            "items": [
+                {"project_id": good, "status": "succeeded", "reused": False},
+                {"project_id": "p_ghost_failed", "status": "failed", "reused": False},
+            ]
+        },
+    )
+    out = service.dispatch(
+        "download.start",
+        {
+            "url": "BV1xx411c7mD",
+            "items": [
+                {"bvid": "BV1xx411c7mD", "cid": 1, "title": "ok"},
+                {"bvid": "BV1xx411c7mD", "cid": 2, "title": "bad"},
+            ],
+            "steps": _steps("transcribe"),
+        },
+    )
+    assert out.get("ok"), out
+    pipeline_id = out["data"]["pipeline"]["pipeline_id"]
+    _drain(service.pipelines)
+    groups = _groups(service, pipeline_id)
+    keys = [g.get("group_key") for g in groups]
+    assert good in keys and "p_ghost_failed" not in keys, keys
+    assert calls == [good], calls
+
+
+def test_e3e_download_success_with_zero_valid_project_ids_fails_pipeline(
+    service, monkeypatch, tmp_path
+):
+    """下载说成功、却没有任何可用 project_id：pipeline.run 必须明确 failed，不能假 succeeded。"""
+    monkeypatch.setitem(
+        service.jobs._handlers,
+        "download.batch",
+        lambda ctx, payload: {
+            "items": [{"bvid": "BV1xx411c7mD", "status": "succeeded", "project_id": ""}]
+        },
+    )
+    out = service.dispatch(
+        "download.start",
+        {
+            "url": "BV1xx411c7mD",
+            "items": [{"bvid": "BV1xx411c7mD", "cid": 1, "title": "t1"}],
+            "steps": _steps("transcribe"),
+        },
+    )
+    assert out.get("ok"), out
+    pipeline_id = out["data"]["pipeline"]["pipeline_id"]
+    _drain(service.pipelines)
+    row = _row(service, pipeline_id)
+    assert row["status"] == "failed", row
+    slot = _slot(_groups(service, pipeline_id), "download.batch", group_key="shared_download")
+    assert slot["status"] == "failed", slot
+    assert "0 个有效 project_id" in str(slot.get("error_message") or ""), slot
+
+
+def test_e3f_retry_failed_resumes_the_original_download_pipeline(service, monkeypatch, tmp_path):
+    """D3：真 batch_worker 全灭（ALL_FAILED）与部分失败后，download.retry_failed 均接续原处理模式。"""
+    from video_workbench.core.downloader import DownloadResult
+    from video_workbench.workers import download_worker as W
+
+    out_dir = str(Path(service.cfg.storage.media_root) / "e3f-out")
+    Path(out_dir).mkdir(parents=True, exist_ok=True)
+    fail_bvids = {"BV1all411c7mD", "BV1bad411c7mD"}
+    transcribed: list[str] = []
+
+    def fake_download(**kwargs):
+        url = str(kwargs.get("url") or "")
+        if any(b in url for b in fail_bvids):
+            raise RuntimeError(f"simulated failure for {url}")
+        target = Path(kwargs["home"]) / "source.mp4"
+        target.write_bytes(b"x" * (W.MIN_REUSE_BYTES + 1))
+        return DownloadResult(
+            path=target, height=1080, format_id="137+140", quality_requested="1080P"
+        )
+
+    dl_handler = W.make_download_handler(
+        repo=service.repo, media_root=tmp_path / "media", downloader=fake_download
+    )
+    monkeypatch.setitem(service.jobs._handlers, "download.item", dl_handler)
+    monkeypatch.setitem(
+        service.jobs._handlers,
+        "transcribe",
+        lambda ctx, payload: (
+            transcribed.append(str(payload.get("project_id") or "")),
+            {"ok": True},
+        )[1],
+    )
+    monkeypatch.setitem(service.jobs._handlers, "model.download", lambda ctx, payload: {"path": ""})
+
+    # 1) 单集全灭（真实 ALL_FAILED）：result_json 必须保留 items，retry_failed 可接续原模式
+    first_all_fail = service.dispatch(
+        "download.start",
+        {
+            "url": "BV1all411c7mD",
+            "items": [
+                {
+                    "bvid": "BV1all411c7mD",
+                    "cid": 3001,
+                    "title": "全灭集",
+                    "part_title": "",
+                    "page": 1,
+                    "aid": 301,
+                }
+            ],
+            "steps": _steps("transcribe"),
+            "out_dir": out_dir,
+        },
+    )
+    assert first_all_fail.get("ok"), first_all_fail
+    all_fail_batch_id = first_all_fail["data"]["job"]["id"]
+    all_fail_pipe_id = first_all_fail["data"]["pipeline"]["pipeline_id"]
+    _drain(service.pipelines)
+    failed_batch_row = service.jobs.get(all_fail_batch_id)
+    assert failed_batch_row["status"] == "failed", failed_batch_row
+    assert failed_batch_row["error_code"] == "ALL_FAILED", failed_batch_row
+    assert failed_batch_row["result"] and len(failed_batch_row["result"]["items"]) == 1, (
+        failed_batch_row
+    )
+    assert _row(service, all_fail_pipe_id)["status"] == "failed"
+
+    fail_bvids.discard("BV1all411c7mD")
+    retry_all = service.download_retry_failed(all_fail_batch_id)
+    assert retry_all["count"] == 1
+    retry_all_pipe_id = retry_all["pipeline"]["pipeline_id"]
+    assert retry_all_pipe_id != all_fail_pipe_id
+    _drain(service.pipelines)
+    retry_all_row = _row(service, retry_all_pipe_id)
+    assert retry_all_row["status"] == "succeeded", retry_all_row
+    assert [s["module"] for s in retry_all_row["payload"]["steps"]] == ["transcribe"]
+    assert retry_all_row["payload"]["out_dir"] == str(Path(out_dir).resolve())
+    assert _slot(_groups(service, retry_all_pipe_id), "transcribe")["status"] == "succeeded"
+
+    # 2) 部分失败（1 成功 + 1 失败）：retry_failed 只重跑失败那 1 集并接续原模式
+    partial_start = service.dispatch(
+        "download.start",
+        {
+            "url": "BV1ok411c7mD",
+            "items": [
+                {
+                    "bvid": "BV1ok411c7mD",
+                    "cid": 4001,
+                    "title": "成功集",
+                    "part_title": "",
+                    "page": 1,
+                    "aid": 401,
+                },
+                {
+                    "bvid": "BV1bad411c7mD",
+                    "cid": 4002,
+                    "title": "部分失败集",
+                    "part_title": "",
+                    "page": 2,
+                    "aid": 402,
+                },
+            ],
+            "steps": _steps("transcribe"),
+            "out_dir": out_dir,
+        },
+    )
+    assert partial_start.get("ok"), partial_start
+    partial_batch_id = partial_start["data"]["job"]["id"]
+    partial_pipe_id = partial_start["data"]["pipeline"]["pipeline_id"]
+    _drain(service.pipelines)
+    assert len(transcribed) == 2
+
+    fail_bvids.discard("BV1bad411c7mD")
+    retry_partial = service.download_retry_failed(partial_batch_id)
+    assert retry_partial["count"] == 1
+    retry_partial_pipe_id = retry_partial["pipeline"]["pipeline_id"]
+    assert retry_partial_pipe_id != partial_pipe_id
+    _drain(service.pipelines)
+    assert _row(service, retry_partial_pipe_id)["status"] == "succeeded"
+    assert _slot(_groups(service, retry_partial_pipe_id), "transcribe")["status"] == "succeeded"
+    assert len(transcribed) == 3
+
+
+def test_e3g_legacy_1x1_clip_export_aspect_falls_back_to_16x9(service, monkeypatch, tmp_path):
+    """已下线的 1x1 假选项留在老配置里：clip.export 不炸，按 16x9 传给导出服务。"""
+    pid = _project(service, tmp_path, "e3g")
+    _transcript(service, pid)
+    service.repo.candidate_insert(
+        pid, kind="segment", start_ms=0, end_ms=30_000, score=80, title="章1"
+    )
+    seen = []
+    monkeypatch.setattr(
+        service,
+        "clip_export_batch",
+        lambda **kw: (seen.append(dict(kw)), {"jobs": [{"job_id": "jb_aspect"}]})[1],
+    )
+    monkeypatch.setattr(
+        service.pipelines, "_wait_job", lambda jid: {"id": jid, "status": "succeeded", "result": {}}
+    )
+    state = service.pipelines._run_project(
+        pid,
+        [{"module": "clip.export", "params": {"output_mode": "batch", "aspect": "1x1"}}],
+        "e3g_mode",
+        "",
+        return_state=True,
+    )
+    assert state is not None and state["failed"] == [], state
+    assert seen and seen[0]["aspect"] == "16x9", (
+        seen,
+        state.get("skipped"),
+        state.get("notes"),
+        state.get("failed"),
+    )
+
+
+def test_e3h_real_download_batch_handler_hands_off_to_the_pipeline(service, monkeypatch, tmp_path):
+    """不替换 download.batch：真 batch 步+真 download.item（只假底层 downloader）接续成功。"""
+    from video_workbench.core.downloader import DownloadResult
+    from video_workbench.workers import download_worker as W
+
+    calls = []
+
+    def fake_download(**kwargs):
+        calls.append(kwargs)
+        target = Path(kwargs["home"]) / "source.mp4"
+        target.write_bytes(b"x" * (W.MIN_REUSE_BYTES + 1))
+        return DownloadResult(
+            path=target, height=1080, format_id="137+140", quality_requested="1080P"
+        )
+
+    handler = W.make_download_handler(
+        repo=service.repo, media_root=tmp_path / "media", downloader=fake_download
+    )
+    monkeypatch.setitem(service.jobs._handlers, "download.item", handler)
+    monkeypatch.setitem(service.jobs._handlers, "transcribe", lambda ctx, payload: {"ok": True})
+    monkeypatch.setitem(service.jobs._handlers, "model.download", lambda ctx, payload: {"path": ""})
+    out = service.dispatch(
+        "download.start",
+        {
+            "url": "BV1xx411c7mD",
+            "items": [
+                {
+                    "bvid": "BV1xx411c7mD",
+                    "cid": 1001,
+                    "title": "第一讲 · 引论",
+                    "part_title": "",
+                    "page": 1,
+                    "aid": 42,
+                }
+            ],
+            "steps": _steps("transcribe"),
+        },
+    )
+    assert out.get("ok"), out
+    pipeline_id = out["data"]["pipeline"]["pipeline_id"]
+    _drain(service.pipelines)
+    row = _row(service, pipeline_id)
+    assert row["status"] == "succeeded", row
+    groups = _groups(service, pipeline_id)
+    assert _slot(groups, "download.batch", group_key="shared_download")["status"] == "succeeded"
+    assert _slot(groups, "transcribe")["status"] == "succeeded"
+    assert len(calls) == 1
+    assert any(
+        group.get("project_id") for group in groups if group.get("group_key") != "shared_download"
+    )

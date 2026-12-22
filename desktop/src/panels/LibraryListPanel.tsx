@@ -27,6 +27,7 @@ import { tKey } from "../pages/business-shared";
 import { buildLibraryMenu, type LibraryMenuTarget } from "./library-menu";
 import { useMenuFeedback } from "./use-menu-feedback";
 import { TranscribeDialog, type TranscribeTarget } from "../pages/subtitle/TranscribeDialog";
+import { RunModeDialog } from "../pages/library/RunModeDialog";
 
 export interface LibraryListPanelProps {
   /** 打开某阶段（右键菜单的第一组动作）。 */
@@ -58,6 +59,9 @@ export function LibraryListPanel({
    */
   const [transcribeTargets, setTranscribeTargets] = useState<TranscribeTarget[]>([]);
   const [transcribeOpen, setTranscribeOpen] = useState<boolean>(false);
+  /** 运行处理模式（D3）：右键只带被点的那个项目。 */
+  const [runModeIds, setRunModeIds] = useState<string[]>([]);
+  const [runModeOpen, setRunModeOpen] = useState<boolean>(false);
 
   const rows = useMemo<LibraryMenuTarget[]>(
     () =>
@@ -89,6 +93,10 @@ export function LibraryListPanel({
             { id: hit.id, title: hit.title, hasTranscript: Boolean(source?.hasTranscript) },
           ]);
           setTranscribeOpen(true);
+        },
+        onRunMode: (projectId) => {
+          setRunModeIds([projectId]);
+          setRunModeOpen(true);
         },
         onProxyCreate: (projectId) => onProxy(projectId, "create"),
         onProxyClear: (projectId) => onProxy(projectId, "clear"),
@@ -207,6 +215,14 @@ export function LibraryListPanel({
               : t("transcribe.started", { count }),
             "ok",
           );
+        }}
+      />
+      <RunModeDialog
+        open={runModeOpen}
+        onOpenChange={setRunModeOpen}
+        projectIds={runModeIds}
+        onStarted={(result) => {
+          feedback.reportText(t("library.runMode.started", { count: result.count ?? runModeIds.length }), "ok");
         }}
       />
     </div>

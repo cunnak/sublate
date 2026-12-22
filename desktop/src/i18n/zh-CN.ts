@@ -933,7 +933,6 @@ export const zhCN = {
   "clip.mode.fast": "快速",
   "clip.aspect.16x9": "16:9 横屏",
   "clip.aspect.9x16": "9:16 竖屏",
-  "clip.aspect.1x1": "1:1 方形",
   "clip.subtitle.none": "不带字幕",
   "clip.subtitle.soft": "软字幕",
   "clip.subtitle.hard": "硬字幕",
@@ -1025,7 +1024,6 @@ export const zhCN = {
   "clip.specSummary.label": "当前生效的导出规格",
   "clip.specSummary.aspect.16x9": "16:9",
   "clip.specSummary.aspect.9x16": "9:16",
-  "clip.specSummary.aspect.1x1": "1:1",
   "clip.specSummary.subtitle.none": "无字幕",
   "clip.specSummary.subtitle.soft": "软字幕",
   "clip.specSummary.subtitle.hard": "硬字幕",
@@ -1897,7 +1895,7 @@ export const zhCN = {
   /* ------------------------------------------- #2 输出目录（仅本次任务生效） */
   "capture.outDir.title": "输出目录",
   "capture.outDir.label": "输出文件夹",
-  "capture.outDir.hint": "仅作用于本次任务的合并成片与字幕/视频导出，不改变全局设置。",
+  "capture.outDir.hint": "仅本次任务生效：作用于本次任务的合并成片与字幕/视频导出，不改变全局设置。",
   "capture.outDir.placeholder": "留空沿用默认",
   "capture.outDir.pick": "选择文件夹",
   "capture.outDir.reset": "恢复默认",
@@ -1961,6 +1959,18 @@ export const zhCN = {
   "capture.recent.status.unknown": "未知状态",
   /* 后端没给 target_title 时的兜底：绝不把 job_xxx 裸显出来。 */
   "capture.recent.batchFallback": "下载批次",
+  "capture.recent.pipeline.fallbackMode": "处理模式",
+  "capture.recent.pipeline.running": "{mode} · 第 {index}/{total} 步 {label} {percent}%",
+  "capture.recent.pipeline.runningNoStep": "{mode} · 运行中 {percent}%",
+  "capture.recent.pipeline.waitingReview": "{mode} · 待挑片确认",
+  "capture.recent.pipeline.waitingMerge": "{mode} · 待确认合并",
+  "capture.recent.pipeline.succeeded": "{mode} · 已完成",
+  "capture.recent.pipeline.failed": "{mode} · 失败",
+  "capture.recent.pipeline.canceled": "{mode} · 已取消",
+  "capture.recent.pipeline.queued": "{mode} · 排队中",
+  "capture.recent.pipeline.unknown": "{mode} · 未知状态",
+  "capture.recent.runMode": "运行处理模式",
+  "capture.recent.runModeHint": "只带入本批下载成功的项目；已有产物默认跳过。",
 
   /* ================ Sublate Parity 批次 1 · #17 任务中心（折叠抽屉 / 行内动作 / 真 Demo） */
   "jobs.status.waitingMerge": "待确认合并",

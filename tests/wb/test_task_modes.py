@@ -2350,3 +2350,10 @@ def test_batch2_rpc_baseline_sync(service):
         assert rpc in expected
     assert len(expected) == 169
     assert actual == expected
+
+
+def test_clip_export_aspect_options_drop_the_removed_1x1_value():
+    """1x1 是已下线的假选项：模块参数目录里不许再拿它骗用户选。"""
+    aspect = task_modes.MODULE_SPECS["clip.export"]["params"]["aspect"]
+    values = [opt["value"] for opt in aspect["options"]]
+    assert values == ["16x9", "9x16"], values

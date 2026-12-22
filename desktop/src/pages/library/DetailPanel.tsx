@@ -5,7 +5,7 @@
  * 探过的磁盘事实，不能只显示路径让人以为文件在。
  * 代理状态用 `library.proxy.state.*` 键，未知状态回落 none，绝不回显裸英文。
  */
-import { Mic } from "lucide-react";
+import { Mic, Workflow } from "lucide-react";
 import type { ReactNode } from "react";
 
 import { normalizeDisplayPath, pathBasename, pathDirname } from "../../../shared/path-utils";
@@ -20,6 +20,7 @@ export interface DetailPanelProps {
   proxy: Obj | null;
   onOpenStage: (stage: "subtitle" | "summary" | "clip") => void;
   onTranscribe: () => void;
+  onRunMode: () => void;
   onSetActive: () => void;
 }
 
@@ -39,7 +40,7 @@ function tailPath(raw: string): string {
 /** 后端 proxy.status_payload 只产出这五种状态；其它一律按 none，绝不回显裸英文。 */
 const PROXY_STATES = new Set(["none", "queued", "building", "ready", "error"]);
 
-export function DetailPanel({ detail, proxy, onOpenStage, onTranscribe, onSetActive }: DetailPanelProps): ReactNode {
+export function DetailPanel({ detail, proxy, onOpenStage, onTranscribe, onRunMode, onSetActive }: DetailPanelProps): ReactNode {
   const assets = asRows(detail.assets);
   const transcript = asRecord(detail.transcript);
   const proxyData: Obj = proxy ?? {};
@@ -88,6 +89,10 @@ export function DetailPanel({ detail, proxy, onOpenStage, onTranscribe, onSetAct
         <button type="button" className="wb-button wb-button--secondary" onClick={onTranscribe} data-testid="library-transcribe-detail">
           <Icon icon={Mic} size={15} />
           <span>{t("library.transcribe")}</span>
+        </button>
+        <button type="button" className="wb-button wb-button--secondary" onClick={onRunMode} data-testid="library-run-mode-detail">
+          <Icon icon={Workflow} size={15} />
+          <span>{t("library.runMode")}</span>
         </button>
         {/* 三个跳转是导航不是动作：幽灵键，和上面两颗真动作拉开层级。 */}
         <button type="button" className="wb-button wb-button--ghost" onClick={() => onOpenStage("subtitle")}>

@@ -10,14 +10,21 @@
  * **换后端是用户手动点的兜底，页面不会因为 yt-dlp 失败就自动切。**
  */
 import { type ReactNode } from "react";
-import { RefreshCw, RotateCcw, Wrench } from "lucide-react";
+import { RefreshCw, RotateCcw, Workflow, Wrench } from "lucide-react";
 
 import type { DownloadBackendsResult, WbJobSnapshot } from "../../../shared/ipc-contract";
 import { Icon } from "../../components/ui/Icon";
 import { useRefreshSpin } from "../../components/ui/useRefreshSpin";
 import { LoadingLine, PageSection } from "../business-shared";
 import { t, type I18nKey } from "../../i18n";
-import { backendReady, failedItemsOf } from "../capture-logic";
+import {
+  backendReady,
+  failedItemsOf,
+  pipelineForBatch,
+  pipelineSummaryOf,
+  succeededProjectIdsOf,
+  type PipelineSummary,
+} from "../capture-logic";
 
 /** 批次状态 → 徽章词条与色调（后端枚举是英文，界面不许直接显示）。 */
 const STATUS_MAP: Readonly<Record<string, { key: I18nKey; tone: "ok" | "warn" | "danger" | "muted" }>> = {
@@ -52,6 +59,33 @@ export interface RecentDownloadsSectionProps {
   busyId: string;
   onRetry: (jobId: string, backend: string) => void;
   onRefresh: () => void;
+  /** 完整 job.list：用来找每条下载批次关联的 pipeline.run 快照（旧调用不传就没有摘要）。 */
+  jobs?: WbJobSnapshot[];
+  /** 有成功下载项目时的「运行处理模式」入口；不传就不出按钮。 */
+  onRunMode?: (projectIds: string[]) => void;
+}
+
+function pipelineSummaryText(summary: PipelineSummary): string {
+  const mode = summary.modeName || t("capture.recent.pipeline.fallbackMode");
+  if (summary.state === "waiting_review") return t("capture.recent.pipeline.waitingReview", { mode });
+  if (summary.state === "waiting_merge") return t("capture.recent.pipeline.waitingMerge", { mode });
+  if (summary.state === "succeeded") return t("capture.recent.pipeline.succeeded", { mode });
+  if (summary.state === "failed") return t("capture.recent.pipeline.failed", { mode });
+  if (summary.state === "canceled") return t("capture.recent.pipeline.canceled", { mode });
+  if (summary.state === "queued") return t("capture.recent.pipeline.queued", { mode });
+  if (summary.state === "running") {
+    if (summary.stepIndex > 0 && summary.stepTotal > 0 && summary.stepLabel) {
+      return t("capture.recent.pipeline.running", {
+        mode,
+        index: summary.stepIndex,
+        total: summary.stepTotal,
+        label: summary.stepLabel,
+        percent: summary.percent,
+      });
+    }
+    return t("capture.recent.pipeline.runningNoStep", { mode, percent: summary.percent });
+  }
+  return t("capture.recent.pipeline.unknown", { mode });
 }
 
 export function RecentDownloadsSection({
@@ -61,6 +95,8 @@ export function RecentDownloadsSection({
   busyId,
   onRetry,
   onRefresh,
+  jobs = [],
+  onRunMode,
 }: RecentDownloadsSectionProps): ReactNode {
   /** 全站共享的刷新旋转：点一下至少转满一圈，onRefresh 没回来就继续转。 */
   const refreshSpin = useRefreshSpin();
@@ -98,6 +134,8 @@ export function RecentDownloadsSection({
         const status = String(job.status ?? "");
         const badge = STATUS_MAP[status] ?? { key: "capture.recent.status.unknown" as I18nKey, tone: "muted" as const };
         const jobId = String(job.id ?? "");
+        const succeededIds = succeededProjectIdsOf(resultOf(job));
+        const summary = pipelineSummaryOf(pipelineForBatch(jobs, jobId));
         /** 后端没给 target_title 时回落到中文「下载批次」——绝不把 job_xxx 裸显给用户。 */
         const batchTitle = String(job.target_title ?? "").trim() || t("capture.recent.batchFallback");
         const busy = busyId === jobId;
@@ -115,11 +153,22 @@ export function RecentDownloadsSection({
               <span className="wb-status-pill" data-tone={badge.tone}>
                 {t(badge.key)}
               </span>
-              <span className="wb-capture-recent__note wb-muted">
-                {failed.length
-                  ? t("capture.recent.failed", { count: failed.length, titles })
-                  : t("capture.recent.complete")}
-              </span>
+              {failed.length ? (
+                <span className="wb-capture-recent__note wb-muted">
+                  {t("capture.recent.failed", { count: failed.length, titles })}
+                </span>
+              ) : status === "succeeded" ? (
+                <span className="wb-capture-recent__note wb-muted">{t("capture.recent.complete")}</span>
+              ) : null}
+              {summary ? (
+                <span
+                  className="wb-capture-recent__pipeline wb-muted"
+                  data-testid={"capture-recent-pipeline-" + job.id}
+                  data-state={summary.state}
+                >
+                  {pipelineSummaryText(summary)}
+                </span>
+              ) : null}
             </div>
             <div className="wb-capture-recent__actions">
               {failed.length ? (
@@ -144,6 +193,18 @@ export function RecentDownloadsSection({
                 >
                   <Icon icon={Wrench} size={14} />
                   <span>{t("capture.recent.retryBbdown")}</span>
+                </button>
+              ) : null}
+              {succeededIds.length && onRunMode ? (
+                <button
+                  type="button"
+                  className="wb-button wb-button--secondary"
+                  data-testid={"capture-recent-runmode-" + job.id}
+                  title={t("capture.recent.runModeHint")}
+                  onClick={() => onRunMode(succeededIds)}
+                >
+                  <Icon icon={Workflow} size={14} />
+                  <span>{t("capture.recent.runMode")}</span>
                 </button>
               ) : null}
             </div>

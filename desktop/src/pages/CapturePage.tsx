@@ -14,6 +14,7 @@ import type {
   TaskModeModule,
   TaskModeModuleGroup,
   TaskModeRole,
+  TaskModeRunProjectsResult,
   TaskModeStep,
   WbJobSnapshot,
 } from "../../shared/ipc-contract";
@@ -43,6 +44,7 @@ import { CaptureModeBar, CaptureOutDirBar } from "./capture/CaptureModeBar";
 import { ModeConfigDialog } from "./capture/ModeConfigDialog";
 import { PendingMergeSection } from "./capture/PendingMergeSection";
 import { RecentDownloadsSection } from "./capture/RecentDownloadsSection";
+import { RunModeDialog } from "./library/RunModeDialog";
 import { useRefreshSpin } from "../components/ui/useRefreshSpin";
 
 /** 画质下拉选项：顺序即 `capture-logic.QUALITY_VALUES`（从高到低，1080P 居中）。 */
@@ -197,10 +199,14 @@ export function CapturePage(): ReactNode {
 
   /* 最近下载批次（#19）。 */
   const [recentRows, setRecentRows] = useState<WbJobSnapshot[]>([]);
+  const [recentJobs, setRecentJobs] = useState<WbJobSnapshot[]>([]);
   const [backends, setBackends] = useState<DownloadBackendsResult | null>(null);
   const [recentLoading, setRecentLoading] = useState<boolean>(true);
   const [recentBusyId, setRecentBusyId] = useState<string>("");
   const recentTimer = useRef<number | null>(null);
+  /* 最近下载 → 运行处理模式（Batch 1 D3）：只带该批成功的 project_id。 */
+  const [runModeOpen, setRunModeOpen] = useState<boolean>(false);
+  const [runModeIds, setRunModeIds] = useState<string[]>([]);
 
   const videos = useMemo(() => (resolved ? toResolvedVideos(resolved) : []), [resolved]);
   const moduleIndex = useMemo(() => indexModules(modules), [modules]);
@@ -275,6 +281,7 @@ export function CapturePage(): ReactNode {
       }
       if (outDir) params.out_dir = outDir;
       const raw = await callRawRpc("download.start", params);
+      setOutDir("");
       const job = asRecord(asRecord(raw).job);
       return t("capture.enqueue.done", { id: pickString(job, ["id"]) });
     });
@@ -315,6 +322,7 @@ export function CapturePage(): ReactNode {
       }
       if (outDir) params.out_dir = outDir;
       const raw = await callRawRpc("import.local", params);
+      setOutDir("");
       // `import.local` 是**同步导入**（service.import_local → core.importer.import_paths），
       // 返回 { imported, skipped, failed, total, pipeline? }，**没有顶层 job 字段**。
       // 以前按 `raw.job.id` 取，恒为空串，用户只看到「已加入队列：」后面什么都没有。
@@ -404,7 +412,9 @@ export function CapturePage(): ReactNode {
       return;
     }
     try {
-      setRecentRows(pickDownloadBatches(await callRpc("job.list")));
+      const jobs = await callRpc("job.list");
+      setRecentJobs(jobs);
+      setRecentRows(pickDownloadBatches(jobs));
     } catch {
       /* 保留上一批读数：把「读取失败」画成「没有记录」是更坏的结果 */
     }
@@ -450,6 +460,18 @@ export function CapturePage(): ReactNode {
       .finally(() => setRecentBusyId(""));
   };
 
+  const openRunMode = (projectIds: string[]): void => {
+    const next = Array.from(new Set((projectIds ?? []).map((id) => String(id)).filter(Boolean)));
+    if (!next.length) return;
+    setRunModeIds(next);
+    setRunModeOpen(true);
+  };
+
+  const handleRunModeStarted = (result: TaskModeRunProjectsResult): void => {
+    setMessage(t("library.runMode.started", { count: result.count || runModeIds.length }));
+    scheduleRecentReload();
+  };
+
   /* ------------------------------------------------------ 挂载并发读取（A） */
 
   const loadAll = async (): Promise<void> => {
@@ -487,6 +509,7 @@ export function CapturePage(): ReactNode {
     const rawQuality = pickString(download, ["quality"]);
     if (rawQuality) setQuality(normalizeQuality(rawQuality));
     setBackends(backendInfo);
+    setRecentJobs(jobs);
     setRecentRows(pickDownloadBatches(jobs));
     setRecentLoading(false);
   };
@@ -1076,11 +1099,13 @@ export function CapturePage(): ReactNode {
 
         <RecentDownloadsSection
           rows={recentRows}
+          jobs={recentJobs}
           backends={backends}
           loading={recentLoading}
           busyId={recentBusyId}
           onRetry={retryFailed}
           onRefresh={() => void refreshRecent(true)}
+          onRunMode={openRunMode}
         />
 
         <ModeConfigDialog
@@ -1106,6 +1131,13 @@ export function CapturePage(): ReactNode {
           feedback={dialogFeedback}
           onFeedbackClear={() => setDialogFeedback(null)}
           onNotice={(text) => setMessage(text)}
+        />
+
+        <RunModeDialog
+          open={runModeOpen}
+          onOpenChange={setRunModeOpen}
+          projectIds={runModeIds}
+          onStarted={handleRunModeStarted}
         />
       </PageFrame>
     </DropZone>

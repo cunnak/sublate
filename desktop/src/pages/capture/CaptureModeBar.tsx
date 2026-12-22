@@ -138,7 +138,7 @@ export function CaptureOutDirBar(props: CaptureOutDirBarProps): ReactNode {
           data-testid="capture-outdir"
           readOnly
           value={outDir}
-          title={outDir || t("capture.outDir.hint")}
+          title={outDir ? outDir + " — " + t("capture.outDir.hint") : t("capture.outDir.hint")}
           placeholder={t("capture.outDir.placeholder")}
         />
         <button

@@ -528,7 +528,7 @@ MODULE_SPECS: dict[str, dict[str, Any]] = {
                 tier="primary",
             ),
             "aspect": _select(
-                [("16x9", "横屏 16:9"), ("9x16", "竖屏 9:16"), ("1x1", "方形 1:1")],
+                [("16x9", "横屏 16:9"), ("9x16", "竖屏 9:16")],
                 "16x9",
                 label="画面比例",
                 tier="primary",
@@ -1140,6 +1140,9 @@ class PipelineRunTracker:
         self.partial_ok = False
         self.canceled = threading.Event()
         self.inherited: dict[str, set[str]] = {}
+        # D7-6b：下载复用（reused=True）的项目才按项目粒度跳过已有产物，
+        # 同批新下载的项目照常执行。_watch_download 在 add_projects 后填入。
+        self.skip_existing_project_ids: set[str] = set()
         self._lock = threading.RLock()
         self._local = threading.local()
         self._last_push = 0.0
@@ -2983,14 +2986,33 @@ class PipelineCoordinator:
                 run.end_step(slot_key, "failed", text)
             return
         result = job.get("result") if isinstance(job.get("result"), dict) else {}
+        # 防御兜底：旧版 batch_worker 没把子任务 result 里的 project_id 提上来时，
+        # 用 job_id 再问一次子任务的 result（单一真源仍是 download.item 的返回）。
+        items = result.get("items") if isinstance(result.get("items"), list) else []
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            if not item.get("project_id") and item.get("job_id"):
+                try:
+                    child = self.service.jobs.get(str(item.get("job_id")))
+                except Exception:  # noqa: BLE001 - 兜底读不到不影响正常路径
+                    child = {}
+                child_result = child.get("result") if isinstance(child.get("result"), dict) else {}
+                if child_result.get("project_id"):
+                    item["project_id"] = child_result.get("project_id")
+                if not item.get("reused") and child_result.get("reused"):
+                    item["reused"] = True
         ids = _extract_project_ids(result)
         if not ids:
-            text = "下载完成但没找到项目"
-            self._toast(f"{text}，处理模式已跳过", "warning")
+            text = "下载完成但没有成功的项目（0 个有效 project_id）"
+            self._toast(f"{text}，处理模式启动失败", "error")
             if run is not None:
-                run.end_step(slot_key, "skipped", text)
+                run.end_step(slot_key, "failed", text)
             return
         if run is not None:
+            # D7-6b：只对 reused=True 的旧项目按项目粒度 skip_existing，
+            # 同批新下载的项目不受影响（集合在 _run_project 里按 project_id 判）。
+            run.skip_existing_project_ids.update(_extract_reused_project_ids(result))
             run.end_step(slot_key, "succeeded")
             run.add_projects(ids)
         try:
@@ -3506,6 +3528,10 @@ class PipelineCoordinator:
         # 的那份是父线程的绑定（甚至可能是 None）。
         run = self._current_run()
         inherited = run.inherited_for(project_id) if run is not None else set()
+        # D7-6b：下载复用的项目才按项目粒度 skip_existing（同批新下载的照常执行）。
+        skip_this_project = bool(skip_existing) or (
+            run is not None and project_id in run.skip_existing_project_ids
+        )
         for index, step in enumerate(steps, start=1):
             module = step["module"]
             params = dict(step.get("params") or {})
@@ -3519,7 +3545,7 @@ class PipelineCoordinator:
                 continue
             group_key = run.group_key_for(project_id) if run is not None else ""
             slot_key = run.begin_step(group_key, module) if run is not None else ""
-            if skip_existing and not force_rerun:
+            if skip_this_project and not force_rerun:
                 ready, skip_reason = self._artifact_ready(project_id, module, params)
                 if ready:
                     if module == "transcribe":
@@ -3564,7 +3590,7 @@ class PipelineCoordinator:
                         "state": dict(state),
                         "collection_title": str(collection_title or ""),
                         "out_dir": str(out_dir or state.get("out_dir") or "").strip(),
-                        "skip_existing": bool(skip_existing),
+                        "skip_existing": bool(skip_this_project),
                         "force_rerun": bool(force_rerun),
                     }
                     with self._lock:
@@ -4236,6 +4262,10 @@ class PipelineCoordinator:
         service = self.service
         output_mode = str(params.get("output_mode") or "batch")
         aspect = str(params.get("aspect") or "16x9")
+        if aspect == "1x1":
+            # 老配置可能还存着已下线的 1x1 假选项：不炸，归一化回落 16x9。
+            logger.warning("project=%s clip.export 的 aspect=1x1 已下线，按 16x9 处理", project_id)
+            aspect = "16x9"
         mode = str(params.get("mode") or "precise")
         subtitle_mode = str(params.get("subtitle_mode") or "none")
         style_id = str(params.get("style_id") or "")
@@ -4504,6 +4534,25 @@ def _public_review(item: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _extract_reused_project_ids(payload: Any) -> set[str]:
+    """结果 items 里 reused=True 的成功项目 id（D7-6b 的按项目粒度 skip_existing）。"""
+    out: set[str] = set()
+    if not isinstance(payload, dict):
+        return out
+    items = payload.get("items")
+    if not isinstance(items, list):
+        return out
+    for item in items:
+        if not isinstance(item, dict) or item.get("reused") is not True:
+            continue
+        if item.get("status") is not None and str(item.get("status")) != "succeeded":
+            continue
+        pid = item.get("project_id")
+        if pid:
+            out.add(str(pid))
+    return out
+
+
 def _extract_project_ids(payload: Any) -> list[str]:
     """从下载/导入的返回里挖出项目 id，兼容几种历史形状。"""
     if not isinstance(payload, dict):
@@ -4517,6 +4566,11 @@ def _extract_project_ids(payload: Any) -> list[str]:
             if isinstance(item, str):
                 out.append(item)
             elif isinstance(item, dict):
+                # 部分失败的下载批次里，失败项也带 project_id（可能是空壳）。
+                # 只认真正成功的条目，别把没下完的项目塞给后续流水线。
+                status = item.get("status")
+                if status is not None and str(status) != "succeeded":
+                    continue
                 pid = item.get("id") or item.get("project_id")
                 if pid:
                     out.append(str(pid))

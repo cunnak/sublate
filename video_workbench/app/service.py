@@ -3614,19 +3614,69 @@ class WorkbenchService:
                 payload = json.loads(payload)
             except ValueError:
                 payload = {}
-        new_job = self.jobs.submit(
-            BATCH_TYPE,
-            None,
-            {
-                "items": todo,
-                "quality": payload.get("quality", "1080P"),
-                "up_name": payload.get("up_name", ""),
-                "collection_title": payload.get("collection_title", ""),
-                "page_count": len(todo),
-                "backend": backend or str(payload.get("backend") or ""),
-            },
-        )
-        return {"job": new_job, "count": len(todo)}
+        # D3：原下载批次若挂在处理模式流水线上，重试成功后接着原模式跑。
+        old_pipeline_id = str(payload.get("pipeline_id") or "").strip()
+        old_pipeline_payload: dict[str, Any] = {}
+        if old_pipeline_id:
+            try:
+                old_pipeline = self.jobs.get(old_pipeline_id) or {}
+            except Exception:  # noqa: BLE001 - 原流水线读不到就当没有
+                old_pipeline = {}
+            raw_old_payload = old_pipeline.get("payload") or {}
+            if isinstance(raw_old_payload, str):
+                try:
+                    raw_old_payload = json.loads(raw_old_payload)
+                except ValueError:
+                    raw_old_payload = {}
+            if isinstance(raw_old_payload, dict):
+                old_pipeline_payload = raw_old_payload
+        retry_steps = list(old_pipeline_payload.get("steps") or [])
+        retry_mode_id = str(old_pipeline_payload.get("mode_id") or "")
+        retry_out_dir = str(old_pipeline_payload.get("out_dir") or "")
+        retry_run = None
+        if retry_steps:
+            retry_run = self.pipelines.create_pipeline(
+                mode_id=retry_mode_id,
+                source_kind="download",
+                title=str(old_pipeline_payload.get("title") or ""),
+                collection_title=str(
+                    old_pipeline_payload.get("collection_title")
+                    or payload.get("collection_title")
+                    or ""
+                ),
+                out_dir=retry_out_dir,
+                steps=retry_steps,
+            )
+        with self.jobs.bind_pipeline(retry_run.pipeline_id if retry_run is not None else ""):
+            new_job = self.jobs.submit(
+                BATCH_TYPE,
+                None,
+                {
+                    "items": todo,
+                    "quality": payload.get("quality", "1080P"),
+                    "up_name": payload.get("up_name", ""),
+                    "collection_title": payload.get("collection_title", ""),
+                    "page_count": len(todo),
+                    "backend": backend or str(payload.get("backend") or ""),
+                    "use_auto_subtitle": bool(payload.get("use_auto_subtitle")),
+                },
+            )
+        out: dict[str, Any] = {"job": new_job, "count": len(todo)}
+        if retry_run is not None:
+            out["pipeline"] = self.pipelines.start_for_download(
+                new_job["id"],
+                steps=retry_steps,
+                mode_id=retry_mode_id,
+                out_dir=retry_out_dir,
+                pipeline_id=retry_run.pipeline_id,
+                title=str(old_pipeline_payload.get("title") or ""),
+                collection_title=str(
+                    old_pipeline_payload.get("collection_title")
+                    or payload.get("collection_title")
+                    or ""
+                ),
+            )
+        return out
 
     def import_local(
         self,

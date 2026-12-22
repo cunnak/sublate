@@ -98,7 +98,6 @@ const EXPORT_MODES = [
 const ASPECTS = [
   { value: "16x9", labelKey: "clip.aspect.16x9" },
   { value: "9x16", labelKey: "clip.aspect.9x16" },
-  { value: "1x1", labelKey: "clip.aspect.1x1" },
 ] as const;
 const SUBTITLE_MODES = [
   { value: "none", labelKey: "clip.subtitle.none" },

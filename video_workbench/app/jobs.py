@@ -684,7 +684,10 @@ class JobManager:
                 self._finish(job_id, "succeeded", None, result=result)
         except WBError as exc:
             status = "canceled" if exc.code == "CANCELED" else "failed"
-            self._finish(job_id, status, exc.to_payload())
+            partial_result = (
+                exc.detail if exc.code == "ALL_FAILED" and isinstance(exc.detail, dict) else None
+            )
+            self._finish(job_id, status, exc.to_payload(), result=partial_result)
         except Exception as exc:  # noqa: BLE001 - 任何未捕获异常都必须落到任务状态上
             detail = traceback.format_exc()
             self._finish(

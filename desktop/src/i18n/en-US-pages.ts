@@ -315,7 +315,6 @@ export const enUSPages = {
   "clip.mode.fast": "Fast",
   "clip.aspect.16x9": "16:9 landscape",
   "clip.aspect.9x16": "9:16 vertical",
-  "clip.aspect.1x1": "1:1 square",
   "clip.subtitle.none": "No subtitles",
   "clip.subtitle.soft": "Soft subs",
   "clip.subtitle.hard": "Burned-in subs",
@@ -406,7 +405,6 @@ export const enUSPages = {
   "clip.specSummary.label": "Active export spec",
   "clip.specSummary.aspect.16x9": "16:9",
   "clip.specSummary.aspect.9x16": "9:16",
-  "clip.specSummary.aspect.1x1": "1:1",
   "clip.specSummary.subtitle.none": "No subtitles",
   "clip.specSummary.subtitle.soft": "Soft subtitles",
   "clip.specSummary.subtitle.hard": "Hard subtitles",
@@ -1132,7 +1130,7 @@ export const enUSPages = {
   "capture.outDir.title": "Output Folder",
   "capture.outDir.label": "Output Folder",
   "capture.outDir.hint":
-    "Applies to this job's merged output and subtitle / video exports only; global settings are untouched.",
+    "Applies to this task only: this task's merged output and subtitle / video exports; global settings are untouched.",
   "capture.outDir.placeholder":
     "Leave empty for the default (exports follow settings, merges land in merge/ next to the source)",
   "capture.outDir.pick": "Choose Folder",
@@ -1204,6 +1202,18 @@ export const enUSPages = {
   "capture.recent.status.unknown": "Unknown",
   /* Fallback when the backend gives no target_title: never show a raw job_xxx id. */
   "capture.recent.batchFallback": "Download Batch",
+  "capture.recent.pipeline.fallbackMode": "Processing Mode",
+  "capture.recent.pipeline.running": "{mode} · Step {index}/{total} {label} {percent}%",
+  "capture.recent.pipeline.runningNoStep": "{mode} · Running {percent}%",
+  "capture.recent.pipeline.waitingReview": "{mode} · Awaiting clip review",
+  "capture.recent.pipeline.waitingMerge": "{mode} · Awaiting merge confirmation",
+  "capture.recent.pipeline.succeeded": "{mode} · Completed",
+  "capture.recent.pipeline.failed": "{mode} · Failed",
+  "capture.recent.pipeline.canceled": "{mode} · Canceled",
+  "capture.recent.pipeline.queued": "{mode} · Queued",
+  "capture.recent.pipeline.unknown": "{mode} · Unknown",
+  "capture.recent.runMode": "Run Mode",
+  "capture.recent.runModeHint": "Uses only the projects that succeeded in this batch; existing outputs are skipped by default.",
 
   /* ================ Sublate Parity batch 1 · #17 Jobs panel */
   "job.stage.waiting_review": "Awaiting clip review · click to expand",

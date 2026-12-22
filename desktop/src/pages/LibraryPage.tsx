@@ -108,6 +108,7 @@ export function LibraryPage(): ReactNode {
   const [transcribeTargets, setTranscribeTargets] = useState<TranscribeTarget[]>([]);
   const [transcribeOpen, setTranscribeOpen] = useState<boolean>(false);
   const [runModeOpen, setRunModeOpen] = useState<boolean>(false);
+  const [runModeIds, setRunModeIds] = useState<string[]>([]);
   /** app.info 已回、media_root 已进主进程白名单；false 时缩略图走图标占位。 */
   const [mediaReady, setMediaReady] = useState<boolean>(false);
   const keymap = useKeymap();
@@ -282,6 +283,14 @@ export function LibraryPage(): ReactNode {
     [checked, selectedId],
   );
 
+  /** 打开「运行处理模式」并锁定本次目标（右键入口只带被点的那个项目）。 */
+  const openRunMode = (projectIds: string[]): void => {
+    const next = Array.from(new Set((projectIds ?? []).map((id) => String(id)).filter(Boolean)));
+    if (!next.length) return;
+    setRunModeIds(next);
+    setRunModeOpen(true);
+  };
+
   /** 作用范围（勾选优先、否则单选）里在当前页能读到行的那些。 */
   const selectedRows = useMemo(
     () => ids.map((id) => rows.find((row) => row.id === id)).filter((row): row is LibraryRow => Boolean(row)),
@@ -416,6 +425,7 @@ export function LibraryPage(): ReactNode {
             });
           },
           onTranscribe: (projectId) => openTranscribe([projectId]),
+          onRunMode: (projectId) => openRunMode([projectId]),
           onProxyCreate: (projectId) => proxyFor("ensure", projectId),
           onProxyClear: (projectId) => proxyFor("clear", projectId),
           onResult: feedback.report,
@@ -461,7 +471,7 @@ export function LibraryPage(): ReactNode {
       window.location.hash = "#/capture";
       return;
     }
-    setMessage(t("library.runMode.started", { count: result.count || ids.length }));
+    setMessage(t("library.runMode.started", { count: result.count || runModeIds.length }));
     listState.reload();
     detailState.reload();
   };
@@ -478,7 +488,7 @@ export function LibraryPage(): ReactNode {
     id: "run-mode",
     label: t("library.runMode"),
     icon: Workflow,
-    onSelect: () => setRunModeOpen(true),
+    onSelect: () => openRunMode(ids),
     disabled: !ids.length,
     testId: "library-run-mode",
   };
@@ -658,6 +668,7 @@ export function LibraryPage(): ReactNode {
                 proxy={proxyState.data}
                 onOpenStage={openStage}
                 onTranscribe={() => openTranscribe([selectedId])}
+                onRunMode={() => openRunMode([selectedId])}
                 onSetActive={() => {
                   if (!selectedId) return;
                   select(selectedId);
@@ -682,7 +693,7 @@ export function LibraryPage(): ReactNode {
         <RunModeDialog
           open={runModeOpen}
           onOpenChange={setRunModeOpen}
-          projectIds={ids}
+          projectIds={runModeIds.length ? runModeIds : ids}
           onStarted={handleRunModeStarted}
         />
       </PageFrame>

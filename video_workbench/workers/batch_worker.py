@@ -96,7 +96,11 @@ def make_batch_handler(
                     child["status"] = "failed"
                     continue
                 child["status"] = str(job.get("status") or "queued")
-                child["project_id"] = job.get("project_id")
+                child_result = job.get("result") if isinstance(job.get("result"), dict) else {}
+                child["project_id"] = (
+                    job.get("project_id") or child_result.get("project_id") or None
+                )
+                child["reused"] = bool(child_result.get("reused"))
                 child["error"] = job.get("error_message") or ""
                 if child["status"] in TERMINAL:
                     done += 1
@@ -125,18 +129,7 @@ def make_batch_handler(
             "ok": len(ok),
             "failed": len(failed),
             "quality": quality,
-            "items": [
-                {
-                    "bvid": c["item"].get("bvid", ""),
-                    "title": c["item"].get("title", ""),
-                    "page": c["item"].get("page", 1),
-                    "job_id": c["job_id"],
-                    "project_id": c.get("project_id"),
-                    "status": c["status"],
-                    "error": c.get("error", ""),
-                }
-                for c in children
-            ],
+            "items": [_build_batch_result_item(c) for c in children],
         }
         ctx.progress(1.0, stage=f"完成 {len(ok)}/{total}")
         if not ok:
@@ -147,17 +140,48 @@ def make_batch_handler(
     return handler
 
 
+_ITEM_META_KEYS = ("cid", "aid", "part_title", "external_id", "platform", "source_url")
+
+
+def _with_item_meta(base: dict[str, Any], source: dict[str, Any]) -> dict[str, Any]:
+    for key in _ITEM_META_KEYS:
+        value = source.get(key)
+        if value not in (None, ""):
+            base[key] = value
+    return base
+
+
+def _build_batch_result_item(child: dict[str, Any]) -> dict[str, Any]:
+    item = child["item"]
+    return _with_item_meta(
+        {
+            "bvid": item.get("bvid", ""),
+            "title": item.get("title", ""),
+            "page": item.get("page", 1),
+            "job_id": child["job_id"],
+            "project_id": child.get("project_id"),
+            "status": child["status"],
+            "error": child.get("error", ""),
+            "reused": bool(child.get("reused")),
+        },
+        item,
+    )
+
+
 def failed_items(result: dict[str, Any]) -> list[dict[str, Any]]:
     """从父任务的 result 里捞出失败项，供"只重试失败项"使用。"""
     out = []
     for row in (result or {}).get("items") or []:
         if isinstance(row, dict) and row.get("status") != "succeeded":
             out.append(
-                {
-                    "bvid": row.get("bvid", ""),
-                    "title": row.get("title", ""),
-                    "page": row.get("page", 1),
-                    "page_count": (result or {}).get("total", 0),
-                }
+                _with_item_meta(
+                    {
+                        "bvid": row.get("bvid", ""),
+                        "title": row.get("title", ""),
+                        "page": row.get("page", 1),
+                        "page_count": (result or {}).get("total", 0),
+                    },
+                    row,
+                )
             )
     return out

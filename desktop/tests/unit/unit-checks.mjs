@@ -196,9 +196,13 @@ try {
       === JSON.stringify(["clip.specSummary.aspect.16x9", "clip.spec.precise", "clip.specSummary.subtitle.none"]),
     clipLogic.clipSpecSummaryKeys("bogus", "bogus", "bogus"),
   );
-  for (const key of clipLogic.clipSpecSummaryKeys("1x1", "precise", "soft")) {
-    check("C", "规格摘要词条存在于两本字典：" + key, Object.prototype.hasOwnProperty.call(zh, key) && Object.prototype.hasOwnProperty.call(en, key), key);
-  }
+  check(
+    "C",
+    "历史 1x1 归一化为 16x9 摘要词条",
+    clipLogic.normalizeClipAspect("1x1") === "16x9"
+      && clipLogic.clipSpecSummaryKeys("1x1", "fast", "soft")[0] === "clip.specSummary.aspect.16x9",
+    clipLogic.clipSpecSummaryKeys("1x1", "fast", "soft"),
+  );
   {
     const parsed = clipLogic.toClipPayload({
       duration_ms: 60000,
@@ -912,6 +916,104 @@ try {
         Boolean(String(zh[key] ?? "").trim()) &&
           Boolean(String(en[key] ?? "").trim()) &&
           zhPlaceholders(key) === enPlaceholders(key),
+        { zh: zh[key], en: en[key] },
+      );
+    }
+  }
+
+  // ---------------------------------------------------- P (Sublate v3 Batch 1)
+  {
+    const captureLogic = await load("/src/pages/capture-logic.ts");
+    const okResult = {
+      items: [
+        { status: "succeeded", project_id: "p1" },
+        { status: "failed", project_id: "p2" },
+        { status: "succeeded", project_id: "p1" },
+        { status: "succeeded" },
+      ],
+    };
+    check("P", "succeededProjectIdsOf 只取成功且有 project_id 的条目并去重", JSON.stringify(captureLogic.succeededProjectIdsOf(okResult)) === JSON.stringify(["p1"]), captureLogic.succeededProjectIdsOf(okResult));
+
+    const batch = { id: "b1", type: "download.batch", status: "succeeded", payload: {}, result: okResult };
+    const pipe = {
+      id: "pipe1",
+      type: "pipeline.run",
+      status: "running",
+      payload: { download_job_id: "b1" },
+      result: {
+        mode_name: "切片",
+        groups: [{ steps: [{ status: "running", step_index: 2, step_total: 10, label: "语音转录", progress: 0.45 }] }],
+      },
+    };
+    check("P", "pipelineForBatch 按 download_job_id 找到关联流水线", captureLogic.pipelineForBatch([batch, pipe], "b1")?.id === "pipe1");
+    check("P", "pipelineForBatch 也认 child_job_ids", captureLogic.pipelineForBatch([batch, { ...pipe, payload: {}, result: { ...pipe.result, child_job_ids: ["b1"] } }], "b1")?.id === "pipe1");
+    const summary = captureLogic.pipelineSummaryOf(pipe);
+    check(
+      "P",
+      "pipelineSummaryOf 取运行步的序号/步数/标签/百分比",
+      summary?.state === "running" && summary.stepIndex === 2 && summary.stepTotal === 10 && summary.stepLabel === "语音转录" && summary.percent === 45,
+      summary,
+    );
+    const waiting = captureLogic.pipelineSummaryOf({ ...pipe, status: "running", result: { ...pipe.result, waiting_review: true } });
+    check("P", "pipelineSummaryOf 等待确认状态优先于 running", waiting?.state === "waiting_review", waiting);
+    const pendingFallback = captureLogic.pipelineSummaryOf({
+      ...pipe,
+      status: "running",
+      progress: 0.35,
+      result: {
+        mode_name: "切片",
+        groups: [{ steps: [{ status: "pending", step_index: 1, step_total: 4, label: "语音转录", progress: 0 }] }],
+      },
+    });
+    check(
+      "P",
+      "pipelineSummaryOf 兼容 pending 槽并回落读 job.progress",
+      pendingFallback?.state === "running" && pendingFallback.stepIndex === 1 && pendingFallback.percent === 35,
+      pendingFallback,
+    );
+    check("P", "pipelineSummaryOf 空任务返回 null", captureLogic.pipelineSummaryOf(null) === null);
+    const recentSec = read("src/pages/capture/RecentDownloadsSection.tsx");
+    check("P", "RecentDownloadsSection 仅在 status === succeeded 时显示全部完成", recentSec.includes('status === "succeeded"'));
+
+    const clipPage = read("src/pages/ClipPage.tsx");
+    check("P", "ClipPage 的 ASPECTS 已删 1x1 选项", !clipPage.includes('clip.aspect.1x1') && !clipPage.includes('value: "1x1"'));
+
+    const menu = await load("/src/panels/library-menu.ts");
+    const target = { id: "p1", title: "t", rootPath: "C:\\tmp", sourcePath: "" };
+    const baseDeps = {
+      onOpenStage() {},
+      onArchive() {},
+      onDelete() {},
+      onProxyCreate() {},
+      onProxyClear() {},
+      onResult() {},
+      bindings: {},
+    };
+    const plain = menu.buildLibraryMenu(target, baseDeps);
+    check("P", "buildLibraryMenu 不传 onRunMode 就没有 library.runMode 项", !plain.some((item) => item.id === "library.runMode"));
+    let called = [];
+    const withRun = menu.buildLibraryMenu(target, { ...baseDeps, onRunMode: (id) => called.push(id) });
+    const runItem = withRun.find((item) => item.id === "library.runMode");
+    if (runItem?.onSelect) runItem.onSelect();
+    check("P", "buildLibraryMenu 传 onRunMode 出菜单项并回调该项目 id", Boolean(runItem) && called.length === 1 && called[0] === "p1", { called });
+
+    const capturePage = read("src/pages/CapturePage.tsx");
+    const startAt = capturePage.indexOf('callRawRpc("download.start"');
+    const importAt = capturePage.indexOf('callRawRpc("import.local"');
+    check("P", "download.start 成功后清空 outDir（单次生效）", startAt > 0 && capturePage.slice(startAt, startAt + 300).includes('setOutDir("")'));
+    check("P", "import.local 成功后清空 outDir（单次生效）", importAt > 0 && capturePage.slice(importAt, importAt + 300).includes('setOutDir("")'));
+
+    const pipelineKeys = [
+      "capture.recent.pipeline.running",
+      "capture.recent.pipeline.waitingReview",
+      "capture.recent.pipeline.succeeded",
+      "capture.recent.pipeline.failed",
+      "capture.recent.pipeline.queued",
+      "capture.recent.runMode",
+    ];
+    for (const key of pipelineKeys) {
+      check("P", "新双语词条存在且占位符一致：" + key,
+        Boolean(String(zh[key] ?? "").trim()) && Boolean(String(en[key] ?? "").trim()) && zhPlaceholders(key) === enPlaceholders(key),
         { zh: zh[key], en: en[key] },
       );
     }

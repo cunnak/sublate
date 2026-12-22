@@ -664,8 +664,12 @@ export function joinTagList(tags: string[]): string {
 const SPEC_ASPECT_KEYS: Record<string, I18nKey> = {
   "16x9": "clip.specSummary.aspect.16x9",
   "9x16": "clip.specSummary.aspect.9x16",
-  "1x1": "clip.specSummary.aspect.1x1",
 };
+
+/** 已下线的旧值 1x1 归一化回后端真实支持的 16x9；其他值原样当作 16x9。 */
+export function normalizeClipAspect(aspect: string): "16x9" | "9x16" {
+  return String(aspect ?? "") === "9x16" ? "9x16" : "16x9";
+}
 const SPEC_MODE_KEYS: Record<string, I18nKey> = {
   precise: "clip.spec.precise",
   fast: "clip.spec.fast",
@@ -678,7 +682,7 @@ const SPEC_SUBTITLE_KEYS: Record<string, I18nKey> = {
 
 export function clipSpecSummaryKeys(aspect: string, mode: string, subtitleMode: string): I18nKey[] {
   return [
-    SPEC_ASPECT_KEYS[aspect] ?? "clip.specSummary.aspect.16x9",
+    SPEC_ASPECT_KEYS[normalizeClipAspect(aspect)] ?? "clip.specSummary.aspect.16x9",
     SPEC_MODE_KEYS[mode] ?? "clip.spec.precise",
     SPEC_SUBTITLE_KEYS[subtitleMode] ?? "clip.specSummary.subtitle.none",
   ];
@@ -747,7 +751,7 @@ export function hudLocksPrecise(settings: ClipHudSettings): boolean {
  * 导出画幅里的 `1x1` 原样透传会被判 VALIDATION。
  */
 export function hudPreviewAspect(aspect: string): "16x9" | "9x16" {
-  return aspect === "9x16" ? "9x16" : "16x9";
+  return normalizeClipAspect(aspect);
 }
 
 /** 章节卡只能挂在章节（segment）上：高光 / 自定义主题没有章节结构，后端会判 VALIDATION。 */

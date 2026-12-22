@@ -25,6 +25,7 @@ import type {
   TaskModeModuleParam,
   TaskModeRole,
   TaskModeStep,
+  WbJobSnapshot,
 } from "../../shared/ipc-contract";
 
 /* ------------------------------------------------------------------ 画质 */
@@ -966,4 +967,134 @@ export function backendReady(backends: unknown, name: string): boolean {
   const entry = record[name];
   if (!entry || typeof entry !== "object") return false;
   return (entry as Record<string, unknown>).found === true;
+}
+
+/* --------------------------------------------------- 最近下载 → 流水线 */
+
+/** 老任务把 result/payload 存成 JSON 串，阅读前统一折成对象。 */
+function objectRecord(value: unknown): Record<string, unknown> {
+  if (value && typeof value === "object" && !Array.isArray(value)) return value as Record<string, unknown>;
+  if (typeof value === "string" && value.trim()) {
+    try {
+      const parsed: unknown = JSON.parse(value);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return parsed as Record<string, unknown>;
+    } catch {
+      return {};
+    }
+  }
+  return {};
+}
+
+/** 下载批次里真正成功且带 project_id 的条目（去重保序）。 */
+export function succeededProjectIdsOf(result: unknown): string[] {
+  const record = objectRecord(result);
+  const rows = Array.isArray(record.items) ? record.items : [];
+  const out: string[] = [];
+  for (const row of rows) {
+    const item = objectRecord(row);
+    if (String(item.status ?? "") !== "succeeded") continue;
+    const pid = String(item.project_id ?? "").trim();
+    if (pid && !out.includes(pid)) out.push(pid);
+  }
+  return out;
+}
+
+/**
+ * 在 job.list 里找某条 download.batch 关联的 pipeline.run（没有就 null）。
+ *
+ * 关联有三条路，都是只读快照：child_job_ids 含批号、快照某步的 job_id
+ * 等于批号、批次的 payload.pipeline_id 就是流水线 id。
+ */
+export function pipelineForBatch(jobs: unknown, downloadJobId: string): WbJobSnapshot | null {
+  const rows = Array.isArray(jobs) ? (jobs as WbJobSnapshot[]) : [];
+  const wanted = String(downloadJobId ?? "");
+  if (!wanted) return null;
+  const batch = rows.find((job) => String(job?.id ?? "") === wanted);
+  const batchPipelineId = String(objectRecord(batch?.payload).pipeline_id ?? "");
+  for (const job of rows) {
+    if (!job || String(job?.type ?? "") !== "pipeline.run") continue;
+    const result = objectRecord(job.result);
+    const childIds = Array.isArray(result.child_job_ids) ? result.child_job_ids.map((id) => String(id)) : [];
+    if (childIds.includes(wanted)) return job;
+    const groups = Array.isArray(result.groups) ? result.groups : [];
+    for (const rawGroup of groups) {
+      const group = objectRecord(rawGroup);
+      const steps = Array.isArray(group.steps) ? group.steps : [];
+      for (const rawStep of steps) {
+        if (String(objectRecord(rawStep).job_id ?? "") === wanted) return job;
+      }
+    }
+    if (batchPipelineId && String(job.id ?? "") === batchPipelineId) return job;
+    if (String(objectRecord(job.payload).download_job_id ?? "") === wanted) return job;
+  }
+  return null;
+}
+
+export type PipelineSummaryState =
+  | "queued"
+  | "running"
+  | "waiting_review"
+  | "waiting_merge"
+  | "succeeded"
+  | "failed"
+  | "canceled"
+  | "unknown";
+
+export interface PipelineSummary {
+  state: PipelineSummaryState;
+  modeName: string;
+  stepIndex: number;
+  stepTotal: number;
+  stepLabel: string;
+  percent: number;
+}
+
+/** 从 pipeline.run 快照抽一份能直接渲染的摘要状态（只吐语义，不拼界面文案）。 */
+export function pipelineSummaryOf(job: WbJobSnapshot | null | undefined): PipelineSummary | null {
+  if (!job) return null;
+  const result = objectRecord(job.result);
+  const modeName = String(result.mode_name ?? objectRecord(job.payload).mode_name ?? "").trim();
+  const groups = Array.isArray(result.groups) ? result.groups : [];
+  let active: Record<string, unknown> | null = null;
+  for (const rawGroup of groups) {
+    const group = objectRecord(rawGroup);
+    const steps = Array.isArray(group.steps) ? group.steps : [];
+    for (const rawStep of steps) {
+      const step = objectRecord(rawStep);
+      if (!active && String(step.status ?? "") === "running") active = step;
+    }
+  }
+  if (!active) {
+    for (const rawGroup of groups) {
+      const group = objectRecord(rawGroup);
+      const steps = Array.isArray(group.steps) ? group.steps : [];
+      for (const rawStep of steps) {
+        const step = objectRecord(rawStep);
+        const stepStatus = String(step.status ?? "");
+        if (!active && (stepStatus === "queued" || stepStatus === "pending")) active = step;
+      }
+    }
+  }
+  const stepIndex = Number(active?.step_index ?? 0) || 0;
+  const stepTotal = Number(active?.step_total ?? 0) || 0;
+  const stepLabel = String(active?.label ?? active?.module ?? "").trim();
+  const activeProgress = Number(active?.progress ?? 0);
+  const jobProgress = Number(job.progress ?? 0);
+  const rawPercent =
+    Number.isFinite(activeProgress) && activeProgress > 0
+      ? activeProgress
+      : Number.isFinite(jobProgress) && jobProgress > 0
+        ? jobProgress
+        : 0;
+  const percent = Math.max(0, Math.min(100, Math.round(rawPercent * 100)));
+  const status = String(job.status ?? "");
+  let state: PipelineSummaryState = "unknown";
+  if (result.waiting_review === true) state = "waiting_review";
+  else if (result.waiting_merge === true) state = "waiting_merge";
+  else if (status === "queued" || status === "pending") state = "queued";
+  else if (status === "running") state = "running";
+  else if (status === "succeeded" || status === "success" || status === "done") state = "succeeded";
+  else if (status === "failed" || status === "error") state = "failed";
+  else if (status === "canceled" || status === "cancelled") state = "canceled";
+  return { state, modeName, stepIndex, stepTotal, stepLabel, percent };
 }

@@ -7,6 +7,8 @@
 
 from __future__ import annotations
 
+import time
+
 import pytest
 
 from video_workbench.app.errors import WBError
@@ -149,3 +151,67 @@ def test_failed_items_extracts_only_failures():
     }
     todo = batch_worker.failed_items(result)
     assert len(todo) == 1 and todo[0]["bvid"] == "BV2" and todo[0]["page"] == 3
+
+
+def _wait_job(service, job_id, timeout=20.0):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        row = service.jobs.get(job_id)
+        if str(row.get("status") or "") in ("succeeded", "failed", "canceled"):
+            return row
+        time.sleep(0.02)
+    raise AssertionError(f"job {job_id} 没在 {timeout}s 内到终态")
+
+
+def test_download_batch_propagates_project_id_and_reused(service, monkeypatch, tmp_path):
+    """真 JobManager + 真 download_worker：batch result 的 project_id/reused 不再是空。"""
+    from pathlib import Path
+
+    from video_workbench.core.downloader import DownloadResult
+    from video_workbench.workers import download_worker as W
+
+    calls = []
+
+    def fake_download(**kwargs):
+        calls.append(kwargs)
+        target = Path(kwargs["home"]) / "source.mp4"
+        target.write_bytes(b"x" * (W.MIN_REUSE_BYTES + 1))
+        return DownloadResult(
+            path=target, height=1080, format_id="137+140", quality_requested="1080P"
+        )
+
+    handler = W.make_download_handler(
+        repo=service.repo, media_root=tmp_path / "media", downloader=fake_download
+    )
+    monkeypatch.setitem(service.jobs._handlers, batch_worker.CHILD_TYPE, handler)
+    body = {
+        "items": [
+            {
+                "bvid": "BV1xx411c7mD",
+                "cid": 1001,
+                "page": 1,
+                "title": "第一讲 · 引论",
+                "part_title": "",
+                "aid": 42,
+            }
+        ],
+        "up_name": "示例UP",
+        "collection_title": "方法论合集",
+        "quality": "1080P",
+    }
+
+    first = service.jobs.submit(batch_worker.BATCH_TYPE, None, body)
+    row = _wait_job(service, first["id"])
+    assert row["status"] == "succeeded", row
+    first_item = row["result"]["items"][0]
+    assert first_item["project_id"], row["result"]
+    assert first_item["reused"] is False, first_item
+
+    # 同一 payload 再提交一次：download_worker 复用旧项目，batch 的 item 必须带上 reused=True。
+    second = service.jobs.submit(batch_worker.BATCH_TYPE, None, body)
+    row2 = _wait_job(service, second["id"])
+    assert row2["status"] == "succeeded", row2
+    second_item = row2["result"]["items"][0]
+    assert second_item["project_id"] == first_item["project_id"], (first_item, second_item)
+    assert second_item["reused"] is True, second_item
+    assert len(calls) == 1, "第二次该复用，不该再调 downloader"

@@ -656,6 +656,17 @@ textarea.wb-input {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.wb-capture-recent__pipeline {
+  min-width: 0;
+  overflow: hidden;
+  font-size: var(--text-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wb-capture-recent__pipeline[data-state="failed"] { color: var(--danger); }
+.wb-capture-recent__pipeline[data-state="waiting_review"],
+.wb-capture-recent__pipeline[data-state="waiting_merge"] { color: var(--ember); }
+.wb-capture-recent__pipeline[data-state="succeeded"] { color: var(--ok); }
 .wb-capture-recent__actions { display: flex; align-items: center; gap: var(--gap-2); }
 
 /* 宽对话框仅调整宽度，保留 .wb-dialog__content 默认的 overflow: auto（如 TranscribeDialog）。 */
