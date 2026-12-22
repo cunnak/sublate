@@ -11,6 +11,7 @@ import * as DialogPrimitive from "@radix-ui/react-dialog";
 import { ChevronRight, FolderOpen, Play, Plus, SlidersHorizontal, X } from "lucide-react";
 
 import type {
+  ClipExportPreset,
   TaskModeListResult,
   TaskModeMode,
   TaskModeModule,
@@ -57,6 +58,7 @@ export function RunModeDialog({
   const [models, setModels] = useState<Array<{ id: string; label: string }> | undefined>(undefined);
   const [engines, setEngines] = useState<Array<{ id: string; label: string }> | undefined>(undefined);
 
+  const [exportPresets, setExportPresets] = useState<ClipExportPreset[]>([]);
   const [modeId, setModeId] = useState<string>("");
   const [steps, setSteps] = useState<TaskModeStep[]>([]);
   const [dirty, setDirty] = useState<boolean>(false);
@@ -80,6 +82,8 @@ export function RunModeDialog({
     setStyles(res.styles);
     setModels(res.models);
     setEngines(res.engines);
+    // save/delete 的返回里没有 export_presets，只有 list 才有；缺键时保留上一份，避免清空。
+    if (Array.isArray(res.export_presets)) setExportPresets(res.export_presets);
 
     const wantedId = preferredId || res.active_id || "";
     const matched = nextModes.find((item) => item.id === wantedId) ?? nextModes[0] ?? null;
@@ -448,6 +452,8 @@ export function RunModeDialog({
         styles={styles}
         models={models}
         engines={engines}
+        exportPresets={exportPresets}
+        onExportPresetsChange={setExportPresets}
         currentMode={currentMode}
         dirty={dirty}
         busy={configBusy}

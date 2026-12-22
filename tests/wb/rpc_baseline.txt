@@ -35,6 +35,9 @@ clip.deliver
 clip.export
 clip.export.batch
 clip.export.merged
+clip.export_preset.delete
+clip.export_preset.list
+clip.export_preset.save
 clip.exports
 clip.focus
 clip.focus.analyze

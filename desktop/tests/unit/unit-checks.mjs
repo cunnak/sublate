@@ -1107,6 +1107,400 @@ try {
       { zh: zh["capture.parsing"], en: en["capture.parsing"], parseZh: zh["capture.parse"] },
     );
   }
+
+  // ---------------------------------------------------- R (Sublate v3 Batch 3B)
+  {
+    const logic = await load("/src/pages/capture-logic.ts");
+    const KEYS = logic.CLIP_EXPORT_PRESET_KEYS;
+    const pick = (config) => KEYS.map((key) => config[key]);
+
+    check("R", "CLIP_EXPORT_PRESET_KEYS 恰为 18 项且顺序与后端一致",
+      KEYS.length === 18 &&
+        JSON.stringify(KEYS) ===
+          JSON.stringify([
+            "aspect", "vertical_mode", "crop_x", "mode", "subtitle_mode", "style_id",
+            "strip_punctuation", "hud_enabled", "hud_mode", "hud_style", "hud_position",
+            "hud_duration_sec", "loudnorm", "write_chapters", "bgm", "bgm_volume",
+            "bgm_duck", "fade_ms",
+          ]),
+      KEYS,
+    );
+
+    const DEFAULTS = logic.DEFAULT_CLIP_EXPORT_CONFIG;
+    const presetA = {
+      id: "p-vertical",
+      name: "竖屏口播",
+      desc: "",
+      builtin: false,
+      config: { ...DEFAULTS, aspect: "9x16", vertical_mode: "follow", mode: "fast", crop_x: 30, hud_enabled: true },
+    };
+    const presets = [presetA];
+
+    // 1. 默认基线
+    const baseCfg = logic.resolveEffectiveClipExportConfig({}, []);
+    check("R", "无预设无覆写时 18 项全取默认基线",
+      JSON.stringify(pick(baseCfg)) === JSON.stringify(pick(DEFAULTS)),
+      pick(baseCfg),
+    );
+    check("R", "未知预设 id 回落默认基线（不抛）",
+      JSON.stringify(pick(logic.resolveEffectiveClipExportConfig({ export_preset_id: "nope" }, presets))) ===
+        JSON.stringify(pick(DEFAULTS)),
+    );
+
+    // 2. 预设 < 显式覆写
+    const bound = logic.resolveEffectiveClipExportConfig({ export_preset_id: "p-vertical" }, presets);
+    check("R", "命中预设时 18 项取预设值",
+      bound.aspect === "9x16" &&
+        bound.vertical_mode === "follow" &&
+        bound.mode === "fast" &&
+        bound.crop_x === 30 &&
+        bound.hud_enabled === true &&
+        bound.subtitle_mode === DEFAULTS.subtitle_mode,
+      bound,
+    );
+    const overridden = logic.resolveEffectiveClipExportConfig(
+      { export_preset_id: "p-vertical", aspect: "16x9", crop_x: 80 },
+      presets,
+    );
+    check("R", "步骤显式覆写压过预设且其余项仍跟预设",
+      overridden.aspect === "16x9" &&
+        overridden.crop_x === 80 &&
+        overridden.vertical_mode === "follow" &&
+        overridden.hud_enabled === true,
+      overridden,
+    );
+    const viaBag = logic.resolveEffectiveClipExportConfig(
+      { export_preset_id: "p-vertical", preset_overrides: { bgm_volume: 60 } },
+      presets,
+    );
+    check("R", "preset_overrides 袋子同样算显式覆写",
+      viaBag.bgm_volume === 60 && viaBag.aspect === "9x16",
+      viaBag,
+    );
+
+    // 3. 画幅安全归一化
+    const aspectCases = [
+      ["9x16", "9x16"], ["9:16", "9x16"], ["16x9", "16x9"],
+      ["1x1", "16x9"], ["1:1", "16x9"], ["", "16x9"], [null, "16x9"], ["garbage", "16x9"],
+    ];
+    const aspectMissed = aspectCases.filter(
+      ([raw, want]) => logic.normalizeClipExportAspect(raw) !== want,
+    );
+    check("R", "normalizeClipExportAspect 把 1x1 与未知值一律归到 16x9", aspectMissed.length === 0, aspectMissed);
+    check("R", "预设里的 1x1 生效时被归一为 16x9",
+      logic.resolveEffectiveClipExportConfig(
+        { export_preset_id: "p-square" },
+        [{ id: "p-square", name: "n", desc: "", builtin: false, config: { ...DEFAULTS, aspect: "1x1" } }],
+      ).aspect === "16x9",
+    );
+
+    // 4. 单字段收敛：非法回落默认、越界夹回区间、永不抛
+    const coerceCases = [
+      ["aspect", "1x1", "16x9"],
+      ["crop_x", 150, 100],
+      ["crop_x", -20, 0],
+      ["crop_x", "abc", DEFAULTS.crop_x],
+      ["bgm_volume", "60", 60],
+      ["hud_duration_sec", 99, 10],
+      ["hud_duration_sec", 4.3, 4.5],
+      ["fade_ms", 1234, 1250],
+      ["mode", "bogus", DEFAULTS.mode],
+      ["hud_enabled", "yes", true],
+      ["bgm_duck", "off", false],
+      ["style_id", null, ""],
+    ];
+    const coerceMissed = coerceCases.filter(
+      ([key, raw, want]) => logic.coerceClipExportField(key, raw) !== want,
+    );
+    check("R", "coerceClipExportField 收敛非法值与越界值", coerceMissed.length === 0, coerceMissed);
+    let coerceThrew = false;
+    try {
+      for (const key of KEYS) logic.coerceClipExportField(key, { weird: true });
+    } catch {
+      coerceThrew = true;
+    }
+    check("R", "coerceClipExportField 对怪输入永不抛", coerceThrew === false);
+
+    // 5. precise 锁定
+    check("R", "默认基线不锁 precise", logic.isClipExportPreciseLocked(DEFAULTS) === false);
+    check("R", "null 配置不锁 precise", logic.isClipExportPreciseLocked(null) === false);
+    const lockKeys = [
+      ["hud_enabled", true], ["loudnorm", true], ["write_chapters", true],
+      ["subtitle_mode", "hard"], ["aspect", "9x16"], ["bgm", "/tmp/a.mp3"],
+    ];
+    const lockMissed = lockKeys.filter(
+      ([key, value]) => logic.isClipExportPreciseLocked({ ...DEFAULTS, [key]: value }) !== true,
+    );
+    check("R", "HUD/响度/章节/硬字幕/9:16/BGM 任一开启即锁 precise", lockMissed.length === 0, lockMissed);
+
+    // 6. 局部覆写键
+    check("R", "没绑预设时覆写键恒为空",
+      logic.listPresetOverrideKeys({ aspect: "9x16" }, undefined).length === 0,
+    );
+    check("R", "绑预设且无显式覆写时覆写键为空",
+      logic.listPresetOverrideKeys({ export_preset_id: "p-vertical" }, presetA).length === 0,
+    );
+    const overrideList = logic.listPresetOverrideKeys(
+      { export_preset_id: "p-vertical", crop_x: 80, aspect: "9x16", mode: "precise" },
+      presetA,
+    );
+    check("R", "覆写键按 18 项字段顺序且只算与预设不同的键",
+      JSON.stringify(overrideList) === JSON.stringify(["crop_x", "mode"]),
+      overrideList,
+    );
+
+    // 7. 往返：去覆写 / 回填
+    const stripped = logic.withoutClipExportOverrides({
+      export_preset_id: "p-vertical",
+      output_mode: "batch",
+      aspect: "9x16",
+      crop_x: 80,
+      preset_overrides: { bgm_volume: 60 },
+    });
+    check("R", "withoutClipExportOverrides 去掉 18 项与 preset_overrides、保留其余键",
+      JSON.stringify(stripped) === JSON.stringify({ export_preset_id: "p-vertical", output_mode: "batch" }),
+      stripped,
+    );
+    const free = logic.withClipExportConfig({ output_mode: "batch", aspect: "9x16" }, DEFAULTS, "");
+    check("R", "withClipExportConfig 切回自由配置时回填 18 项并清空预设 id",
+      free.export_preset_id === "" &&
+        free.output_mode === "batch" &&
+        JSON.stringify(pick(free)) === JSON.stringify(pick(DEFAULTS)),
+      free,
+    );
+    const rebound = logic.withClipExportConfig({ output_mode: "batch", aspect: "9x16" }, DEFAULTS, "p-vertical");
+    check("R", "withClipExportConfig 绑预设时只留预设 id（保持动态引用）",
+      JSON.stringify(rebound) === JSON.stringify({ output_mode: "batch", export_preset_id: "p-vertical" }),
+      rebound,
+    );
+
+    // 8. 护栏按生效配置判（绑预设时步骤参数里没有 aspect/vertical_mode 也能判）
+    const exportOnly = [{ module: "clip.export", params: { export_preset_id: "p-vertical" } }];
+    const withFocus = [
+      { module: "clip.focus", params: {} },
+      { module: "clip.export", params: { export_preset_id: "p-vertical" } },
+    ];
+    check("R", "9:16+主体跟随缺 clip.focus 时护栏亮",
+      logic.needsFocusHintWithConfig(exportOnly, bound) === true,
+    );
+    check("R", "clip.focus 严格排在 clip.export 之前时护栏灭",
+      logic.needsFocusHintWithConfig(withFocus, bound) === false,
+    );
+    check("R", "非 9:16 或非主体跟随时护栏灭",
+      logic.needsFocusHintWithConfig(exportOnly, DEFAULTS) === false &&
+        logic.needsFocusHintWithConfig(exportOnly, { ...DEFAULTS, aspect: "9x16" }) === false,
+    );
+    check("R", "null 配置或空步骤时护栏灭",
+      logic.needsFocusHintWithConfig(exportOnly, null) === false &&
+        logic.needsFocusHintWithConfig([], bound) === false,
+    );
+
+    // 9. 新增双语词条
+    const newI18nKeys = [
+      "capture.modeDialog.stepsCount",
+      "capture.modeDialog.addStep",
+      "capture.modeDialog.addStepPresent",
+      "capture.modeDialog.addStepAdd",
+      "capture.modeDialog.addStepAdded",
+      "capture.modeDialog.manualTag",
+      "capture.modeDialog.inspectorEmpty",
+      "capture.inspector.group.all",
+      "capture.inspector.group.main",
+      "capture.inspector.group.advanced",
+      "capture.inspector.group.compactGuard",
+      "capture.inspector.noParamsNote",
+      "capture.inspector.manualNote",
+      "capture.inspector.fileNone",
+      "capture.inspector.filePick",
+      "capture.inspector.fileReplace",
+      "capture.inspector.fileClear",
+      "capture.exportPreset.title",
+      "capture.exportPreset.label",
+      "capture.exportPreset.hint",
+      "capture.exportPreset.free",
+      "capture.exportPreset.overridden",
+      "capture.exportPreset.reset",
+      "capture.exportPreset.nameLabel",
+      "capture.exportPreset.namePlaceholder",
+      "capture.exportPreset.saveNew",
+      "capture.exportPreset.update",
+      "capture.exportPreset.builtinReadonly",
+      "capture.exportPreset.saved",
+      "capture.exportPreset.saveFailed",
+      "capture.exportPreset.group.basic",
+      "capture.exportPreset.group.vertical",
+      "capture.exportPreset.group.subtitle",
+      "capture.exportPreset.group.hud",
+      "capture.exportPreset.group.bgm",
+      "capture.exportPreset.aspectHint",
+      "capture.exportPreset.preciseLocked",
+      "capture.exportPreset.cropHint",
+      "capture.exportPreset.focusGuard",
+      "capture.exportPreset.focusGuardAdd",
+      "capture.exportPreset.hudExpandHint",
+      "capture.exportPreset.hudPreviewTitle",
+      "capture.exportPreset.hudPreviewCard",
+      "capture.exportPreset.hudPreviewBadge",
+      "capture.exportPreset.loudnormHint",
+      "capture.exportPreset.writeChaptersHint",
+      "capture.exportPreset.bgmNone",
+      "capture.exportPreset.bgmPick",
+      "capture.exportPreset.bgmReplace",
+      "capture.exportPreset.bgmClear",
+      "capture.exportPreset.duckHint",
+      "clip.preset.label",
+      "clip.preset.free",
+      "clip.preset.tweaked",
+      "clip.preset.saveNew",
+      "clip.preset.nameLabel",
+      "clip.preset.namePlaceholder",
+      "clip.preset.confirmSave",
+      "clip.preset.cancel",
+      "clip.preset.update",
+      "clip.preset.delete",
+      "clip.preset.deleteConfirm",
+      "clip.preset.deleteYes",
+      "clip.preset.deleteNo",
+      "clip.preset.saved",
+      "clip.preset.deleted",
+      "clip.preset.migrated",
+      "clip.preset.builtinReadonly",
+      "clip.preset.saveFailed",
+      "clip.preset.deleteFailed",
+    ];
+    const badI18n = newI18nKeys.filter(
+      (key) =>
+        !Boolean(String(zh[key] ?? "").trim()) ||
+        !Boolean(String(en[key] ?? "").trim()) ||
+        zhPlaceholders(key) !== enPlaceholders(key),
+    );
+    check("R", "Batch 3B 新增词条双语非空且占位符同名", badI18n.length === 0, badI18n);
+
+    // 10. 组件接线（静态）
+    const dialogSrc = read("src/pages/capture/ModeConfigDialog.tsx");
+    const addStepSrc = read("src/pages/capture/AddStepPopover.tsx");
+    const inspectorSrc = read("src/pages/capture/StepInspector.tsx");
+    const exportFormSrc = read("src/pages/capture/ClipExportStepForm.tsx");
+    const paramFieldSrc = read("src/pages/capture/param-field.tsx");
+    const presetBarSrc = read("src/pages/clip/ClipExportPresetBar.tsx");
+    const clipPageSrc = read("src/pages/ClipPage.tsx");
+    const capturePageSrc = read("src/pages/CapturePage.tsx");
+    const runModeSrc = read("src/pages/library/RunModeDialog.tsx");
+    const contractSrc = read("shared/ipc-contract.ts");
+
+    check("R", "ModeConfigDialog 走左右分栏并接上三个新组件",
+      dialogSrc.includes("wb-capture-mode-layout") &&
+        dialogSrc.includes("wb-capture-mode-rail") &&
+        dialogSrc.includes("wb-capture-mode-inspector") &&
+        dialogSrc.includes("AddStepPopover") &&
+        dialogSrc.includes("StepInspector") &&
+        dialogSrc.includes("exportPresets") &&
+        dialogSrc.includes("onExportPresetsChange"),
+    );
+    check("R", "AddStepPopover 三件套 testid 齐全且已在流程中的模块禁用",
+      addStepSrc.includes("capture-add-step-trigger") &&
+        addStepSrc.includes("capture-add-step-popover") &&
+        addStepSrc.includes("capture-add-step-item-") &&
+        addStepSrc.includes("disabled={added}"),
+    );
+    check("R", "StepInspector 把 clip.export 委托给导出表单",
+      inspectorSrc.includes("ClipExportStepForm") &&
+        inspectorSrc.includes("capture-inspector-note") &&
+        inspectorSrc.includes("capture-step-advanced-toggle-"),
+    );
+    check("R", "ClipExportStepForm 预设条与护栏 testid 齐全",
+      exportFormSrc.includes("capture-export-preset-select") &&
+        exportFormSrc.includes("capture-export-preset-override") &&
+        exportFormSrc.includes("capture-export-preset-reset") &&
+        exportFormSrc.includes("capture-export-preset-save") &&
+        exportFormSrc.includes("capture-export-preset-update") &&
+        exportFormSrc.includes("capture-focus-hint") &&
+        exportFormSrc.includes("capture-export-hud-preview") &&
+        exportFormSrc.includes('callRpc("clip.export_preset.save"'),
+    );
+    check("R", "param-field 不画空下拉（export_preset 与无选项 select 返回 null）",
+      paramFieldSrc.includes("export_preset") &&
+        paramFieldSrc.includes("if (!options.length) return null;") &&
+        paramFieldSrc.includes("capture-step-param-"),
+    );
+    check("R", "ClipExportPresetBar 三个 RPC 与删除二次确认齐全",
+      presetBarSrc.includes('callRpc("clip.export_preset.list")') &&
+        presetBarSrc.includes('callRpc("clip.export_preset.save"') &&
+        presetBarSrc.includes('callRpc("clip.export_preset.delete"') &&
+        presetBarSrc.includes("clip-export-preset-bar") &&
+        presetBarSrc.includes("clip-export-preset-delete-confirm"),
+    );
+    check("R", "ClipPage 挂上预设条并回填 18 项",
+      clipPageSrc.includes("ClipExportPresetBar") &&
+        clipPageSrc.includes("applyExportPreset") &&
+        clipPageSrc.includes("currentExportConfig"),
+    );
+    check("R", "CapturePage 与 RunModeDialog 都把预设喂给配置器",
+      capturePageSrc.includes("exportPresets") &&
+        capturePageSrc.includes("onExportPresetsChange") &&
+        runModeSrc.includes("exportPresets") &&
+        runModeSrc.includes("onExportPresetsChange"),
+    );
+    check("R", "契约登记三条 clip.export_preset RPC 且 task_mode.list 带 export_presets",
+      contractSrc.includes("clip.export_preset.list") &&
+        contractSrc.includes("clip.export_preset.save") &&
+        contractSrc.includes("clip.export_preset.delete") &&
+        contractSrc.includes("export_presets"),
+    );
+
+    // 11. withClipExportField：改偏 → 改回预设原值不留残留覆写键
+    const fieldPreset = {
+      id: "p-field",
+      name: "n",
+      desc: "",
+      builtin: false,
+      config: { ...DEFAULTS, aspect: "9x16", mode: "fast" },
+    };
+    const drifted = logic.withClipExportField({ export_preset_id: "p-field" }, "aspect", "16x9", fieldPreset);
+    check("R", "withClipExportField 值与预设不同则写入该键",
+      drifted.aspect === "16x9" && drifted.export_preset_id === "p-field",
+      drifted,
+    );
+    const reverted = logic.withClipExportField(drifted, "aspect", "9x16", fieldPreset);
+    check("R", "withClipExportField 改回预设原值则删除该键",
+      !Object.prototype.hasOwnProperty.call(reverted, "aspect") &&
+        reverted.export_preset_id === "p-field",
+      reverted,
+    );
+    const bagged = logic.withClipExportField(
+      { export_preset_id: "p-field", preset_overrides: { aspect: "16x9", bgm_volume: 60 } },
+      "aspect",
+      "9x16",
+      fieldPreset,
+    );
+    check("R", "withClipExportField 同步清掉 preset_overrides 同名键并保留其余",
+      Boolean(bagged.preset_overrides) &&
+        !("aspect" in bagged.preset_overrides) &&
+        bagged.preset_overrides.bgm_volume === 60,
+      bagged,
+    );
+    const emptied = logic.withClipExportField(
+      { export_preset_id: "p-field", preset_overrides: { aspect: "16x9" } },
+      "aspect",
+      "9x16",
+      fieldPreset,
+    );
+    check("R", "withClipExportField 袋子清空后连 preset_overrides 一起去掉",
+      !Object.prototype.hasOwnProperty.call(emptied, "preset_overrides"),
+      emptied,
+    );
+    const unbound = logic.withClipExportField({ output_mode: "batch" }, "aspect", "9x16", undefined);
+    check("R", "withClipExportField 未绑预设时一律写入",
+      unbound.aspect === "9x16" && unbound.output_mode === "batch",
+      unbound,
+    );
+    const bumped = { ...fieldPreset, config: { ...fieldPreset.config, aspect: "16x9", mode: "precise" } };
+    const afterBump = logic.resolveEffectiveClipExportConfig(reverted, [bumped]);
+    check("R", "清掉残留覆写键后预设后续改动能穿透到步骤",
+      afterBump.aspect === "16x9" && afterBump.mode === "precise",
+      afterBump,
+    );
+  }
 } finally {
   await server.close();
 }

@@ -481,7 +481,17 @@ export interface TaskModeModuleGroup {
 }
 
 export interface TaskModeModuleParam {
-  kind: "select" | "role" | "style" | "model" | "bool";
+  kind:
+    | "select"
+    | "role"
+    | "style"
+    | "model"
+    | "bool"
+    | "number"
+    | "range"
+    | "text"
+    | "file_audio"
+    | "export_preset";
   /** 参数的默认值；缺省表示该参数没有默认值（不是空串）。 */
   default?: JsonPrimitive;
   /** `kind==="select"` 的选项表。`kind==="role"` 时后端不产出这个键。 */
@@ -489,6 +499,84 @@ export interface TaskModeModuleParam {
   /** 参数的中文标题（后端 `MODULE_SPECS` 里逐字写着）。 */
   label: string;
   tier?: "primary" | "advanced";
+  /** `number` / `range` 的取值下界（后端 `_number` / `_range` 透出）。 */
+  min?: number;
+  /** `number` / `range` 的取值上界。 */
+  max?: number;
+  /** `number` / `range` 的步进。 */
+  step?: number;
+  /** 数值单位（`%` / `秒` / `ms`）；只用于展示，不参与换算。 */
+  unit?: string;
+  /** `text` / `file_audio` 的输入占位文案（后端给的字面串）。 */
+  placeholder?: string;
+  /** 允许空值（`style_id` / `bgm` / `vertical_mode` 这类）。 */
+  nullable?: boolean;
+}
+
+/* ---------------- Sublate v3 · 共享导出规格预设（clip.export_preset.*） ---------------- */
+
+/**
+ * 切片导出规格的 18 项字段（真源 `video_workbench/core/clip_presets.py` 的
+ * `CLIP_EXPORT_PRESET_FIELDS`）。单位口径与后端逐字一致：`crop_x` / `bgm_volume`
+ * 都是 0..100 的百分比数值，`hud_duration_sec` 是秒，`fade_ms` 是毫秒——
+ * **前端不做任何 100 倍换算**。
+ */
+export interface ClipExportPresetConfig {
+  aspect: "16x9" | "9x16";
+  vertical_mode: "" | "center" | "follow" | "blur";
+  crop_x: number;
+  mode: "precise" | "fast";
+  subtitle_mode: "none" | "soft" | "hard";
+  style_id: string;
+  strip_punctuation: boolean;
+  hud_enabled: boolean;
+  hud_mode: "chapter_card" | "card_and_badge";
+  hud_style: "dark" | "light" | "minimal";
+  hud_position: "top_left" | "top_right";
+  hud_duration_sec: number;
+  loudnorm: boolean;
+  write_chapters: boolean;
+  bgm: string;
+  bgm_volume: number;
+  bgm_duck: boolean;
+  fade_ms: number;
+}
+
+export interface ClipExportPreset {
+  id: string;
+  name: string;
+  desc: string;
+  /** 内置预设只读：不能覆盖、不能删除。 */
+  builtin: boolean;
+  config: ClipExportPresetConfig;
+}
+
+export interface ClipExportPresetListResult {
+  presets: ClipExportPreset[];
+}
+
+export interface ClipExportPresetSaveParams {
+  /** 留空 = 新建；非空 = 覆盖那条自定义预设（内置预设会被后端拒）。 */
+  id?: string;
+  name: string;
+  desc?: string;
+  config: ClipExportPresetConfig;
+}
+
+export interface ClipExportPresetSaveResult {
+  preset: ClipExportPreset;
+  presets: ClipExportPreset[];
+}
+
+export interface ClipExportPresetDeleteParams {
+  id: string;
+}
+
+export interface ClipExportPresetDeleteResult {
+  deleted_id: string;
+  presets: ClipExportPreset[];
+  /** 引用了被删预设的自定义模式：后端已就地固化为解析后的 18 项。 */
+  migrated_modes: Array<{ id: string; name: string }>;
 }
 
 /** 模块目录的一条（`task_modes.modules_view()` 的逐字段投影）。 */
@@ -565,6 +653,8 @@ export interface TaskModeListResult {
   styles?: Array<{ id: string; name: string }>;
   models?: Array<{ id: string; label: string }>;
   engines?: Array<{ id: string; label: string }>;
+  /** 共享导出规格预设（内置 + 自定义），与 `clip.export_preset.list` 同一份。 */
+  export_presets?: ClipExportPreset[];
 }
 
 export interface PendingClipReviewItem {
@@ -1841,6 +1931,15 @@ export interface WbRpcMethodMap {
     result: ClipHudPreviewResult;
   };
   "clip.exports": { params: { project_id?: string }; result: JsonObject };
+  /** 共享导出规格预设：内置（只读）+ 自定义。 */
+  "clip.export_preset.list": { params: undefined; result: ClipExportPresetListResult };
+  /** 保存自定义预设：名称非空且唯一，18 项字段严格校验。 */
+  "clip.export_preset.save": { params: ClipExportPresetSaveParams; result: ClipExportPresetSaveResult };
+  /** 删除自定义预设；引用它的自定义模式就地固化为解析后的 18 项。 */
+  "clip.export_preset.delete": {
+    params: ClipExportPresetDeleteParams;
+    result: ClipExportPresetDeleteResult;
+  };
   "clip.deliver": {
     params: {
       project_id?: string;

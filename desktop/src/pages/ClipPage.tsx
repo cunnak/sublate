@@ -12,7 +12,7 @@ import { Select } from "../components/ui/Select";
 import { Popover } from "../components/ui/Popover";
 import { useRefreshSpin } from "../components/ui/useRefreshSpin";
 import { ScrubbyNumberInput } from "../components/ui/ScrubbyNumberInput";
-import type { PendingClipReviewItem } from "../../shared/ipc-contract";
+import type { ClipExportPresetConfig, PendingClipReviewItem } from "../../shared/ipc-contract";
 import { t } from "../i18n";
 import { resolveUnknownError } from "../i18n/error-message";
 import { callRawRpc, callRpc } from "../system/rpc";
@@ -63,6 +63,7 @@ import { ChapterTreeList, collectCollapsibleIds } from "./clip/ChapterTreeList";
 import { SubRangesPanel } from "./clip/SubRangesPanel";
 import { ClipFold } from "./clip/ClipFold";
 import { ClipHudSection } from "./clip/ClipHudSection";
+import { ClipExportPresetBar } from "./clip/ClipExportPresetBar";
 import { ClipChapterTextCard } from "./clip/ClipChapterTextCard";
 import { PendingReviewBanner } from "./clip/PendingReviewBanner";
 import {
@@ -878,6 +879,52 @@ export function ClipPage(): ReactNode {
   /** 多段候选只走精确重编码：即便状态还没被 effect 同步过来，这里也再兜一次。 */
   const exportMode = preciseLocked ? "precise" : mode;
 
+  /** 切片台当前导出参数的 18 项快照（给共享预设条用）。 */
+  const currentExportConfig = useMemo<ClipExportPresetConfig>(() => ({
+    aspect: aspect === "9x16" ? "9x16" : "16x9",
+    vertical_mode: (verticalMode || "center") as ClipExportPresetConfig["vertical_mode"],
+    crop_x: Math.round(Math.max(0, Math.min(1, cropX)) * 100),
+    mode: exportMode as ClipExportPresetConfig["mode"],
+    subtitle_mode: subtitleMode as ClipExportPresetConfig["subtitle_mode"],
+    style_id: styleId === STYLE_DEFAULT ? "" : styleId,
+    strip_punctuation: stripPunctuation,
+    hud_enabled: hud.enabled,
+    hud_mode: hud.mode,
+    hud_style: hud.style,
+    hud_position: hud.position,
+    hud_duration_sec: clampHudDurationSec(hud.durationSec),
+    loudnorm: hud.loudnorm,
+    write_chapters: hud.writeChapters,
+    bgm,
+    bgm_volume: bgmVolume,
+    bgm_duck: bgmDuck,
+    fade_ms: fadeMs,
+  }), [aspect, verticalMode, cropX, exportMode, subtitleMode, styleId, stripPunctuation, hud, bgm, bgmVolume, bgmDuck, fadeMs]);
+
+  /** 选预设：把 18 项同步填进切片台状态（crop_x 百分比 → 0..1，style_id 空 → STYLE_DEFAULT）。 */
+  const applyExportPreset = useCallback((config: ClipExportPresetConfig): void => {
+    setAspect(config.aspect);
+    setVerticalMode(config.vertical_mode || "center");
+    setCropX(Math.max(0, Math.min(1, config.crop_x / 100)));
+    setMode(config.mode);
+    setSubtitleMode(config.subtitle_mode);
+    setStyleId(config.style_id || STYLE_DEFAULT);
+    setStripPunctuation(config.strip_punctuation);
+    setHud({
+      enabled: config.hud_enabled,
+      mode: config.hud_mode,
+      style: config.hud_style,
+      position: config.hud_position,
+      durationSec: clampHudDurationSec(config.hud_duration_sec),
+      loudnorm: config.loudnorm,
+      writeChapters: config.write_chapters,
+    });
+    setBgm(config.bgm);
+    setBgmVolume(config.bgm_volume);
+    setBgmDuck(config.bgm_duck);
+    setFadeMs(config.fade_ms);
+  }, []);
+
   /**
    * 三个导出入口共用的 Phase 2 参数面。后端三项任一为真都会把模式静默升级到 precise，
    * 所以这里的 mode 一律走已经锁过的 `exportMode`。
@@ -1515,12 +1562,18 @@ export function ClipPage(): ReactNode {
               ) : null}
               {inspectorTab === "export" ? (
                 <div className="wb-inspector__panel" data-testid="clip-export-section">
+                  <ClipExportPresetBar
+                    value={currentExportConfig}
+                    onApply={applyExportPreset}
+                    onMessage={(text) => pushMessage(text)}
+                    onError={setError}
+                  />
                   <div className="wb-clip-options">
+                    <label className="wb-field wb-field--inline"><span className="wb-field__label">{t("clip.field.aspect")}</span><Select value={aspect} onValueChange={setAspect} options={ASPECTS.map((item) => ({ value: item.value, label: t(item.labelKey) }))} ariaLabel={t("clip.field.aspect")} triggerTestId="clip-aspect" /></label>
+                    <label className="wb-field wb-field--inline"><span className="wb-field__label">{t("clip.field.subtitle")}</span><Select value={subtitleMode} onValueChange={setSubtitleMode} options={SUBTITLE_MODES.map((item) => ({ value: item.value, label: t(item.labelKey) }))} ariaLabel={t("clip.field.subtitle")} triggerTestId="clip-subtitle" /></label>
                     <label className="wb-field wb-field--inline"><span className="wb-field__label">{t("clip.field.mode")}</span><Select value={mode} onValueChange={setMode} options={EXPORT_MODES.map((item) => ({ value: item.value, label: t(item.labelKey), disabled: preciseLocked && item.value === "fast" }))} ariaLabel={t("clip.field.mode")} triggerTestId="clip-mode" /></label>
                     {multiRangeLocked ? <p className="wb-clip-hint" data-testid="clip-mode-multi-hint">{t("clip.export.multiRangeLocked")}</p> : null}
                     {hudLocked ? <p className="wb-clip-hint" data-testid="clip-mode-hud-hint">{t("clip.export.hudLocked")}</p> : null}
-                    <label className="wb-field wb-field--inline"><span className="wb-field__label">{t("clip.field.aspect")}</span><Select value={aspect} onValueChange={setAspect} options={ASPECTS.map((item) => ({ value: item.value, label: t(item.labelKey) }))} ariaLabel={t("clip.field.aspect")} triggerTestId="clip-aspect" /></label>
-                    <label className="wb-field wb-field--inline"><span className="wb-field__label">{t("clip.field.subtitle")}</span><Select value={subtitleMode} onValueChange={setSubtitleMode} options={SUBTITLE_MODES.map((item) => ({ value: item.value, label: t(item.labelKey) }))} ariaLabel={t("clip.field.subtitle")} triggerTestId="clip-subtitle" /></label>
                     {subtitleMode === "hard" ? (
                       <label className="wb-field wb-field--inline">
                         <span className="wb-field__label">{t("clip.style.label")}</span>

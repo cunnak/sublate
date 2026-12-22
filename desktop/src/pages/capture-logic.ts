@@ -18,6 +18,9 @@
  * 语义键（`tone` / `blocked` / `reason`），文案由页面按 i18n 字典渲染。
  */
 import type {
+  ClipExportPreset,
+  ClipExportPresetConfig,
+  JsonPrimitive,
   PendingMergeItem,
   PendingMergeSegment,
   TaskModeModule,
@@ -1156,4 +1159,343 @@ export function applyPastedText(
       : start;
   const end = Math.max(start, Math.min(base.length, rawEnd));
   return base.slice(0, start) + clip + base.slice(end);
+}
+
+/* ------------------------------------------- 共享导出规格预设（纯逻辑） */
+
+/**
+ * 切片导出规格的 18 项字段（真源 `video_workbench/core/clip_presets.py` 的
+ * `CLIP_EXPORT_PRESET_FIELDS`，顺序与后端逐字一致）。
+ *
+ * 单位口径：`crop_x` / `bgm_volume` 是 0..100 的百分比数值，`hud_duration_sec`
+ * 是秒（0.5 步进），`fade_ms` 是毫秒（50 步进）。**这里不做任何 100 倍换算**。
+ */
+export const CLIP_EXPORT_PRESET_KEYS = [
+  "aspect",
+  "vertical_mode",
+  "crop_x",
+  "mode",
+  "subtitle_mode",
+  "style_id",
+  "strip_punctuation",
+  "hud_enabled",
+  "hud_mode",
+  "hud_style",
+  "hud_position",
+  "hud_duration_sec",
+  "loudnorm",
+  "write_chapters",
+  "bgm",
+  "bgm_volume",
+  "bgm_duck",
+  "fade_ms",
+] as const;
+
+export type ClipExportPresetKey = (typeof CLIP_EXPORT_PRESET_KEYS)[number];
+
+/** 18 项的默认基线（后端 `CLIP_EXPORT_DEFAULTS` 的同一份）。 */
+export const DEFAULT_CLIP_EXPORT_CONFIG: ClipExportPresetConfig = {
+  aspect: "16x9",
+  vertical_mode: "center",
+  crop_x: 50,
+  mode: "precise",
+  subtitle_mode: "none",
+  style_id: "",
+  strip_punctuation: false,
+  hud_enabled: false,
+  hud_mode: "chapter_card",
+  hud_style: "dark",
+  hud_position: "top_left",
+  hud_duration_sec: 4,
+  loudnorm: false,
+  write_chapters: false,
+  bgm: "",
+  bgm_volume: 25,
+  bgm_duck: true,
+  fade_ms: 200,
+};
+
+const CLIP_EXPORT_SELECT_OPTIONS: Readonly<Partial<Record<ClipExportPresetKey, readonly string[]>>> = {
+  aspect: ["16x9", "9x16"],
+  vertical_mode: ["", "center", "follow", "blur"],
+  mode: ["precise", "fast"],
+  subtitle_mode: ["none", "soft", "hard"],
+  hud_mode: ["chapter_card", "card_and_badge"],
+  hud_style: ["dark", "light", "minimal"],
+  hud_position: ["top_left", "top_right"],
+};
+
+const CLIP_EXPORT_BOOL_KEYS: readonly ClipExportPresetKey[] = [
+  "strip_punctuation",
+  "hud_enabled",
+  "loudnorm",
+  "write_chapters",
+  "bgm_duck",
+];
+
+const CLIP_EXPORT_TEXT_KEYS: readonly ClipExportPresetKey[] = ["style_id", "bgm"];
+
+const CLIP_EXPORT_PERCENT_KEYS: readonly ClipExportPresetKey[] = ["crop_x", "bgm_volume"];
+
+function asFiniteNumber(value: unknown): number | null {
+  if (typeof value === "number") return Number.isFinite(value) ? value : null;
+  if (typeof value === "string") {
+    const text = value.trim();
+    if (!text) return null;
+    const parsed = Number(text);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  return null;
+}
+
+function asLooseBool(value: unknown, fallback: boolean): boolean {
+  if (typeof value === "boolean") return value;
+  if (value === null || value === undefined) return fallback;
+  if (typeof value === "string") {
+    const raw = value.trim().toLowerCase();
+    if (raw === "1" || raw === "true" || raw === "on" || raw === "yes") return true;
+    if (raw === "0" || raw === "false" || raw === "off" || raw === "no") return false;
+    return fallback;
+  }
+  return Boolean(value);
+}
+
+function clampNumber(value: number, low: number, high: number): number {
+  return Math.min(high, Math.max(low, value));
+}
+
+/**
+ * 画幅安全归一化：`1x1` / `1:1` 已下线，一律回落 `16x9`（后端 `_ASPECT_ALIASES`
+ * 的同一口径），其余认不出的值同样回落 `16x9`，**永不抛**。
+ */
+export function normalizeClipExportAspect(raw: unknown): "16x9" | "9x16" {
+  const text = String(raw ?? "").trim().toLowerCase();
+  if (text === "9x16" || text === "9:16") return "9x16";
+  return "16x9";
+}
+
+/**
+ * 把单个字段值收敛到规范形态（后端 `_coerce_field(strict=False)` 的同一口径）：
+ * 非法值回落默认、越界值夹回区间，**永不抛**。
+ */
+export function coerceClipExportField(key: ClipExportPresetKey, value: unknown): JsonPrimitive {
+  const fallback = DEFAULT_CLIP_EXPORT_CONFIG[key];
+  if (key === "aspect") return normalizeClipExportAspect(value);
+  const options = CLIP_EXPORT_SELECT_OPTIONS[key];
+  if (options) {
+    if (value === null || value === undefined) return fallback;
+    const text = String(value).trim();
+    return options.includes(text) ? text : fallback;
+  }
+  if (CLIP_EXPORT_BOOL_KEYS.includes(key)) return asLooseBool(value, Boolean(fallback));
+  if (CLIP_EXPORT_TEXT_KEYS.includes(key)) {
+    return value === null || value === undefined ? "" : String(value).trim();
+  }
+  if (CLIP_EXPORT_PERCENT_KEYS.includes(key)) {
+    const number = asFiniteNumber(value);
+    if (number === null) return fallback;
+    return Math.round(clampNumber(number, 0, 100));
+  }
+  if (key === "hud_duration_sec") {
+    const number = asFiniteNumber(value);
+    if (number === null) return fallback;
+    const rounded = Math.round(clampNumber(number, 3, 10) * 2) / 2;
+    return clampNumber(rounded, 3, 10);
+  }
+  if (key === "fade_ms") {
+    const number = asFiniteNumber(value);
+    if (number === null) return fallback;
+    const rounded = Math.round(clampNumber(number, 0, 3000) / 50) * 50;
+    return clampNumber(rounded, 0, 3000);
+  }
+  return fallback;
+}
+
+/** 按 id 找预设；空 id 一律 undefined。 */
+export function findClipExportPreset(
+  presets: readonly ClipExportPreset[] | null | undefined,
+  presetId: string,
+): ClipExportPreset | undefined {
+  const wanted = String(presetId ?? "").trim();
+  if (!wanted) return undefined;
+  return (presets ?? []).find((item) => Boolean(item) && String(item.id ?? "") === wanted);
+}
+
+/** 步骤相对默认基线的显式覆写（`preset_overrides` 与直接参数键都算，后端口径）。 */
+function stepExportOverrides(
+  params: Record<string, JsonPrimitive>,
+): Partial<Record<ClipExportPresetKey, unknown>> {
+  const out: Partial<Record<ClipExportPresetKey, unknown>> = {};
+  const raw = params.preset_overrides;
+  if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+    const record = raw as Record<string, unknown>;
+    for (const key of CLIP_EXPORT_PRESET_KEYS) {
+      const value = record[key];
+      if (value !== undefined && value !== null) out[key] = value;
+    }
+  }
+  for (const key of CLIP_EXPORT_PRESET_KEYS) {
+    const value = params[key];
+    if (value !== undefined && value !== null) out[key] = value;
+  }
+  return out;
+}
+
+/**
+ * 步骤的 18 项生效值：默认基线 < 命中的 `export_preset_id` 预设 < 步骤显式覆写。
+ * 命中预设里的 `1x1` 走 `normalizeClipExportAspect` 安全归一化。
+ */
+export function resolveEffectiveClipExportConfig(
+  stepParams: Record<string, JsonPrimitive> | null | undefined,
+  presets: readonly ClipExportPreset[] | null | undefined,
+): ClipExportPresetConfig {
+  const params = stepParams && typeof stepParams === "object" ? stepParams : {};
+  const out: Record<string, JsonPrimitive> = {};
+  for (const key of CLIP_EXPORT_PRESET_KEYS) out[key] = DEFAULT_CLIP_EXPORT_CONFIG[key];
+  const hit = findClipExportPreset(presets, String(params.export_preset_id ?? ""));
+  if (hit && hit.config) {
+    const config = hit.config as unknown as Record<string, unknown>;
+    for (const key of CLIP_EXPORT_PRESET_KEYS) out[key] = coerceClipExportField(key, config[key]);
+  }
+  const overrides = stepExportOverrides(params);
+  for (const key of CLIP_EXPORT_PRESET_KEYS) {
+    if (!Object.prototype.hasOwnProperty.call(overrides, key)) continue;
+    out[key] = coerceClipExportField(key, overrides[key]);
+  }
+  return out as unknown as ClipExportPresetConfig;
+}
+
+/**
+ * 导出模式是否被锁成 `precise`（后端 `resolve_clip_export_params` 末尾那条判据）：
+ * HUD / 响度 / 章节标记 / 硬字幕 / 9:16 / 挂了 BGM 任一成立即锁定。
+ */
+export function isClipExportPreciseLocked(config: ClipExportPresetConfig | null | undefined): boolean {
+  if (!config) return false;
+  return (
+    config.hud_enabled === true ||
+    config.loudnorm === true ||
+    config.write_chapters === true ||
+    config.subtitle_mode === "hard" ||
+    config.aspect === "9x16" ||
+    Boolean(String(config.bgm ?? "").trim())
+  );
+}
+
+/**
+ * 步骤相对所选预设的局部覆写键（按 18 项字段顺序）。
+ * 只统计「步骤显式给了值、且归一后与预设不同」的键；没绑预设时恒为空数组。
+ */
+export function listPresetOverrideKeys(
+  stepParams: Record<string, JsonPrimitive> | null | undefined,
+  preset: ClipExportPreset | null | undefined,
+): ClipExportPresetKey[] {
+  if (!preset || !preset.config) return [];
+  const params = stepParams && typeof stepParams === "object" ? stepParams : {};
+  const overrides = stepExportOverrides(params);
+  const config = preset.config as unknown as Record<string, unknown>;
+  const out: ClipExportPresetKey[] = [];
+  for (const key of CLIP_EXPORT_PRESET_KEYS) {
+    if (!Object.prototype.hasOwnProperty.call(overrides, key)) continue;
+    const current = coerceClipExportField(key, overrides[key]);
+    const base = coerceClipExportField(key, config[key]);
+    if (current !== base) out.push(key);
+  }
+  return out;
+}
+
+/** 去掉 18 项覆写键与 `preset_overrides`（绑定预设时用，保持真正动态引用）。 */
+export function withoutClipExportOverrides(
+  params: Record<string, JsonPrimitive> | null | undefined,
+): Record<string, JsonPrimitive> {
+  const source = params && typeof params === "object" ? params : {};
+  const out: Record<string, JsonPrimitive> = {};
+  for (const [key, value] of Object.entries(source)) {
+    if ((CLIP_EXPORT_PRESET_KEYS as readonly string[]).includes(key)) continue;
+    if (key === "preset_overrides") continue;
+    out[key] = value;
+  }
+  return out;
+}
+
+/** 把 18 项回填进步骤参数（切回「自由配置」时用），并写好 `export_preset_id`。 */
+export function withClipExportConfig(
+  params: Record<string, JsonPrimitive> | null | undefined,
+  config: ClipExportPresetConfig,
+  presetId: string,
+): Record<string, JsonPrimitive> {
+  const out = withoutClipExportOverrides(params);
+  out.export_preset_id = String(presetId ?? "");
+  if (!presetId) {
+    for (const key of CLIP_EXPORT_PRESET_KEYS) {
+      out[key] = config[key] as JsonPrimitive;
+    }
+  }
+  return out;
+}
+
+/**
+ * D7 联动护栏（按**生效** 18 项判）：`9x16` + 主体跟随，且有效区间内 `clip.focus`
+ * 没有严格排在 `clip.export` 之前。绑定预设时步骤参数里可能根本没有 `aspect` /
+ * `vertical_mode` 这两个键，所以不能只看原始 params。
+ */
+export function needsFocusHintWithConfig(
+  steps: readonly TaskModeStep[],
+  config: ClipExportPresetConfig | null | undefined,
+): boolean {
+  if (!Array.isArray(steps) || !steps.length) return false;
+  if (!config) return false;
+  if (config.aspect !== "9x16" || config.vertical_mode !== "follow") return false;
+  let start = 0;
+  for (let i = steps.length - 1; i >= 0; i -= 1) {
+    if (String(steps[i]?.module ?? "") === MERGE_MODULE) {
+      start = i + 1;
+      break;
+    }
+  }
+  const active = steps.slice(start);
+  const exportIdx = active.findIndex((step) => String(step?.module ?? "") === "clip.export");
+  if (exportIdx < 0) return false;
+  const focusIdx = active.findIndex((step) => String(step?.module ?? "") === "clip.focus");
+  return !(focusIdx >= 0 && focusIdx < exportIdx);
+}
+
+/**
+ * 单字段写入：绑了预设时，若归一后的值与预设原值一致，就把该键从步骤里删掉
+ * （`preset_overrides` 里的同名键一并清掉），否则正常写入。
+ * 这样「改偏 → 改回原值」不会留下残留覆写键，预设后续改动仍能穿透到步骤。
+ */
+export function withClipExportField(
+  params: Record<string, JsonPrimitive> | null | undefined,
+  key: ClipExportPresetKey,
+  value: unknown,
+  preset: ClipExportPreset | null | undefined,
+): Record<string, JsonPrimitive> {
+  const source = params && typeof params === "object" ? params : {};
+  const out: Record<string, JsonPrimitive> = { ...source };
+  const bagRaw = out.preset_overrides;
+  const bag: Record<string, unknown> | null =
+    bagRaw !== null && typeof bagRaw === "object" && !Array.isArray(bagRaw)
+      ? { ...(bagRaw as unknown as Record<string, unknown>) }
+      : null;
+
+  const matchesPreset =
+    Boolean(preset && preset.config) &&
+    coerceClipExportField(key, value) ===
+      coerceClipExportField(key, (preset as ClipExportPreset).config[key]);
+
+  if (matchesPreset) {
+    delete out[key];
+    if (bag) {
+      delete bag[key];
+      if (Object.keys(bag).length) {
+        out.preset_overrides = bag as unknown as JsonPrimitive;
+      } else {
+        delete out.preset_overrides;
+      }
+    }
+    return out;
+  }
+
+  out[key] = value as JsonPrimitive;
+  return out;
 }

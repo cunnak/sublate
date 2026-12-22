@@ -420,20 +420,26 @@ def _capture_screenshots(
                 page.get_by_test_id("capture-mode-configure").click()
                 page.get_by_test_id("capture-mode-dialog").wait_for(state="visible", timeout=10_000)
                 if page.get_by_test_id("capture-mode-step-clip.export").count() == 0:
-                    page.get_by_test_id("capture-mode-add-clip.export").click()
-                adv_btn = page.get_by_test_id("capture-step-advanced-toggle-clip.export")
-                if adv_btn.get_attribute("aria-expanded") != "true":
-                    adv_btn.click()
+                    page.get_by_test_id("capture-add-step-trigger").click()
+                    page.get_by_test_id("capture-add-step-popover").wait_for(
+                        state="visible", timeout=10_000
+                    )
+                    page.get_by_test_id("capture-add-step-item-clip.export").click()
+                page.get_by_test_id("capture-mode-step-clip.export").locator(
+                    ".wb-capture-mode-step__title"
+                ).click()
                 _select_radix_option(page, "capture-step-param-clip.export-aspect", "竖屏 9:16")
                 _select_radix_option(
                     page, "capture-step-param-clip.export-vertical_mode", "主体跟随"
                 )
                 page.get_by_test_id("capture-focus-hint").wait_for(state="visible", timeout=10_000)
-                editor = page.locator(".wb-capture-mode-editor")
-                editor.evaluate("(el) => { el.scrollTop = 0; }")
+                rail = page.locator(".wb-capture-mode-rail__list")
+                inspector = page.locator(".wb-capture-mode-inspector__body")
+                rail.evaluate("(el) => { el.scrollTop = 0; }")
+                inspector.evaluate("(el) => { el.scrollTop = 0; }")
                 page.wait_for_timeout(120)
                 page.screenshot(path=str(shots_dir / f"01a_mode_config_top_{skin}_{w}x{h}.png"))
-                editor.evaluate("(el) => { el.scrollTop = el.scrollHeight; }")
+                inspector.evaluate("(el) => { el.scrollTop = el.scrollHeight; }")
                 page.wait_for_timeout(120)
                 page.screenshot(path=str(shots_dir / f"01b_mode_config_pool_{skin}_{w}x{h}.png"))
 
@@ -646,11 +652,20 @@ def run_e2e(shots_dir: Path | None = None) -> None:
                 cfg_btn.click()
                 page.get_by_test_id("capture-mode-dialog").wait_for(state="visible", timeout=10_000)
 
-                pool_groups = page.locator(".wb-capture-mode-pool-group")
+                page.get_by_test_id("capture-add-step-trigger").click()
+                popover = page.get_by_test_id("capture-add-step-popover")
+                popover.wait_for(state="visible", timeout=10_000)
+                pool_groups = popover.locator(".wb-capture-add-step__group")
                 assert pool_groups.count() == 4, f"期望 4 个模块分组，实际 {pool_groups.count()}"
 
-                page.get_by_test_id("capture-mode-add-clip.export").click()
-                page.get_by_test_id("capture-step-advanced-toggle-clip.export").click()
+                if page.get_by_test_id("capture-mode-step-clip.export").count() == 0:
+                    page.get_by_test_id("capture-add-step-item-clip.export").click()
+                else:
+                    page.keyboard.press("Escape")
+                    popover.wait_for(state="hidden", timeout=10_000)
+                page.get_by_test_id("capture-mode-step-clip.export").locator(
+                    ".wb-capture-mode-step__title"
+                ).click()
                 _select_radix_option(page, "capture-step-param-clip.export-aspect", "竖屏 9:16")
                 _select_radix_option(
                     page, "capture-step-param-clip.export-vertical_mode", "主体跟随"

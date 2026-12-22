@@ -19,6 +19,8 @@ export interface SelectProps {
   options: SelectOption[];
   placeholder?: string;
   disabled?: boolean;
+  /** 触发器的原生提示：长选项被省略号截断时靠它兜住完整文本。 */
+  title?: string;
   id?: string;
   name?: string;
   ariaLabel?: string;
@@ -43,6 +45,7 @@ export function Select({
   options,
   placeholder = t("common.selectPlaceholder"),
   disabled = false,
+  title,
   id,
   name,
   ariaLabel,
@@ -73,6 +76,7 @@ export function Select({
         id={id}
         className={["wb-select__trigger", className].filter(Boolean).join(" ")}
         aria-label={ariaLabel}
+        title={title}
         data-testid={triggerTestId}
       >
         <SelectPrimitive.Value placeholder={placeholder} className="wb-select__value" />

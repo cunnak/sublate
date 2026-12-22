@@ -6,6 +6,7 @@ import { useEffect, useMemo, useRef, useState, type ClipboardEvent, type ReactNo
 import { Download, FolderOpen, Link2, ListPlus, RefreshCw, Trash2 } from "lucide-react";
 
 import type {
+  ClipExportPreset,
   DownloadBackendsResult,
   PendingMergeItem,
   StageKey,
@@ -161,6 +162,8 @@ export function CapturePage(): ReactNode {
   const [styles, setStyles] = useState<Array<{ id: string; name: string }>>([]);
   const [models, setModels] = useState<Array<{ id: string; label: string }>>([]);
   const [engines, setEngines] = useState<Array<{ id: string; label: string }>>([]);
+  /** 共享导出规格预设（内置 + 自定义）：与切片台同源，弹窗里增删改后实时回写。 */
+  const [exportPresets, setExportPresets] = useState<ClipExportPreset[]>([]);
   const [modeId, setModeId] = useState<string>("");
   const [steps, setSteps] = useState<TaskModeStep[]>([]);
   const [modeDirty, setModeDirty] = useState<boolean>(false);
@@ -476,6 +479,8 @@ export function CapturePage(): ReactNode {
     setStyles(nextStyles);
     setModels(nextModels);
     setEngines(nextEngines);
+    // save/delete 的返回里没有 export_presets，只有 list 才有；缺键时保留上一份，避免清空。
+    if (Array.isArray(data?.export_presets)) setExportPresets(data.export_presets);
     setModeId(mode ? String(mode.id ?? "") : "");
     handleStepsChange(cloneSteps(mode?.steps ?? []), false);
     setModeError("");
@@ -603,6 +608,7 @@ export function CapturePage(): ReactNode {
       setStyles([]);
       setModels([]);
       setEngines([]);
+      setExportPresets([]);
       handleStepsChange([], false);
       setModeError(t("capture.mode.loadFailed"));
       setModesLoading(false);
@@ -1261,6 +1267,8 @@ export function CapturePage(): ReactNode {
           styles={styles}
           models={models}
           engines={engines}
+          exportPresets={exportPresets}
+          onExportPresetsChange={setExportPresets}
           currentMode={currentMode}
           dirty={modeDirty}
           busy={busy}

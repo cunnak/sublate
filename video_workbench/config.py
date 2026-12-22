@@ -34,6 +34,7 @@ import yaml
 
 from video_workbench.app.errors import WBError
 from video_workbench.core import task_modes as task_modes_mod
+from video_workbench.core import clip_presets as clip_presets_mod
 
 logger = logging.getLogger(__name__)
 
@@ -591,6 +592,9 @@ class ClipConfig:
     bgm_volume: float = 0.25
     bgm_duck: bool = True
     fade_ms: int = 0
+    # --- v3 新增：切片共享导出规格预设（Sublate Batch 3 · 1c）---
+    # 只存用户自定义预设；内置 2 套在 core/clip_presets.py 里只读。
+    export_presets: list[dict[str, Any]] = field(default_factory=list)
 
 
 @dataclass
@@ -1118,6 +1122,8 @@ class WorkbenchConfig:
         # 再折一次——那正是「一张表抄三遍，早晚有一份不一样」的开端。
         # 归一函数是幂等的：对已是规范名的配置再跑一遍不改任何值。
         _check_transcribe_compat(cfg.transcribe)
+        # v3：自定义导出预设读旧配置当场归一（丢弃脏项，绝不阻断启动）。
+        cfg.clip.export_presets = clip_presets_mod.validate_custom_presets(cfg.clip.export_presets)
         # 一次性内存迁移：把既有自定义处理模式里的 merge.run 迁成 auto。
         if not cfg.app.task_modes_merge_auto_migrated:
             for mode in cfg.app.task_modes or []:
@@ -1839,6 +1845,8 @@ def validate(cfg: WorkbenchConfig) -> None:
     if not isinstance(cfg.clip.bgm_duck, bool):
         raise WBError("VALIDATION", "clip.bgm_duck 只能是 true/false")
     _range(cfg.clip.fade_ms, 0, 3000, "clip.fade_ms")
+    # v3：自定义导出预设严格校验（id/名称唯一、内置只读、18 项字段合法）。
+    clip_presets_mod.check_custom_presets(cfg.clip.export_presets)
 
     for name in ("source_days", "audio_days", "frames_days", "subtitle_days", "export_days"):
         _range(getattr(cfg.storage.retention, name), 0, None, f"storage.retention.{name}")

@@ -168,6 +168,7 @@ def test_normalize_steps_fills_module_and_default_params():
                 "mode": "",
                 "kinds": "all",
                 "count": 3,
+                "refine": "",
             },
         },
     ]
@@ -1549,7 +1550,18 @@ def test_v2_module_catalog_groups_tiers_and_kinds():
     assert task_modes._slot_kind("clip.chapters.text") == "sync"
     assert task_modes._slot_kind("clip.cover") == "sync"
 
-    allowed_kinds = {"select", "role", "style", "model", "bool"}
+    allowed_kinds = {
+        "select",
+        "role",
+        "style",
+        "model",
+        "bool",
+        "number",
+        "range",
+        "text",
+        "file_audio",
+        "export_preset",
+    }
     for item in view:
         assert item["group"] in group_keys
         normalized = task_modes.normalize_steps([item["module"]])
@@ -1632,6 +1644,8 @@ def test_clip_analyze_d5_soft_reference_without_summary(service, monkeypatch):
         {
             "project_id": project["id"],
             "kinds": ["segment"],
+            "count": None,
+            "refine": None,
             "require_summary": False,
             "stage": "chapters",
             "chapter_granularity": "compact",
@@ -1722,7 +1736,7 @@ def test_clip_highlights_auto_merges_into_downstream_scope(service, monkeypatch)
     ch1 = seeded[0]["id"]
     created_hl_ids: list[str] = []
 
-    def fake_clip_highlights(candidate_id=""):
+    def fake_clip_highlights(candidate_id="", **_kwargs):
         hl = service.repo.candidate_insert(
             project["id"],
             kind="highlight",
@@ -1809,7 +1823,7 @@ def test_batch_isolated_partial_failure_and_all_failure(service, monkeypatch):
     )
     fail_cid = seeded[2]["id"]
 
-    def fake_compact(candidate_id="", level=""):
+    def fake_compact(candidate_id="", level="", **_kwargs):
         return {"job": {"id": f"jb_cmp_{candidate_id}"}}
 
     copy_called: list[str] = []
@@ -2345,10 +2359,13 @@ def test_batch2_rpc_baseline_sync(service):
         "task_mode.pending_reviews",
         "task_mode.confirm_review",
         "task_mode.cancel_review",
+        "clip.export_preset.list",
+        "clip.export_preset.save",
+        "clip.export_preset.delete",
     ):
         assert rpc in actual
         assert rpc in expected
-    assert len(expected) == 169
+    assert len(expected) == 172
     assert actual == expected
 
 

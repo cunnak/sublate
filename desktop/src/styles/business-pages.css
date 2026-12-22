@@ -801,6 +801,7 @@ textarea.wb-input {
   justify-content: space-between;
   flex-wrap: nowrap;
   gap: var(--gap-2);
+  width: 100%;
   min-width: 0;
   cursor: var(--cursor-grab);
   user-select: none;
@@ -3790,4 +3791,674 @@ html[data-motion="reduced"] * { animation-duration: 0.001ms !important; transiti
   padding-inline: var(--gap-2);
   font-size: var(--text-xs);
 }
+
+/* ============================================================ Sublate v3 · Batch 3B
+ * 方案 A 左右分栏的模式配置器 + 检查器 + 导出预设条 + 迷你 HUD 预览。
+ * 颜色 100% 走 tokens.css 语义变量；字号最小 12px。 */
+
+/* 模式配置器专用尺寸：两栏各自独立纵向滚动，整窗零横向溢出（1100×720 下亦成立）。 */
+.wb-dialog__content--mode-config {
+  width: min(960px, calc(100vw - 48px));
+  max-width: none;
+  height: min(680px, calc(100vh - 56px));
+  max-height: none;
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  overflow: hidden;
+  padding: 0;
+}
+.wb-dialog__content--mode-config > .wb-dialog__header {
+  flex: 0 0 auto;
+  padding: var(--gap-4) var(--gap-5) var(--gap-3);
+  border-bottom: 1px solid var(--line);
+}
+.wb-dialog__content--mode-config > .wb-dialog__footer {
+  flex: 0 0 auto;
+  padding: var(--gap-3) var(--gap-5);
+  border-top: 1px solid var(--line);
+}
+
+.wb-capture-mode-layout {
+  display: grid;
+  grid-template-columns: minmax(280px, 41%) minmax(0, 59%);
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+}
+.wb-capture-mode-rail {
+  display: flex;
+  flex-direction: column;
+  min-width: 280px;
+  min-height: 0;
+  border-right: 1px solid var(--line);
+}
+/* 弹出菜单的定位锚点放在这里：菜单左右用 --gap-3 与左栏步骤卡严格齐宽。 */
+.wb-capture-mode-rail__head {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--gap-2);
+  flex: 0 0 auto;
+  height: 44px;
+  min-height: 44px;
+  padding: 0 var(--gap-3);
+  border-bottom: 1px solid var(--line);
+}
+.wb-capture-mode-rail__title {
+  color: var(--text);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+}
+.wb-capture-mode-rail__list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-2);
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  padding: var(--gap-3);
+  scrollbar-gutter: stable;
+}
+.wb-capture-mode-rail__list::-webkit-scrollbar { width: 8px; height: 8px; }
+.wb-capture-mode-rail__list::-webkit-scrollbar-track {
+  background-color: var(--panel-2);
+  border-radius: var(--radius-pill);
+}
+.wb-capture-mode-rail__list::-webkit-scrollbar-thumb {
+  border-radius: var(--radius-pill);
+  background-color: var(--border-strong);
+}
+.wb-capture-mode-rail__list::-webkit-scrollbar-thumb:hover { background-color: var(--muted); }
+
+.wb-capture-mode-inspector {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+.wb-capture-mode-inspector__head {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-3);
+  flex: 0 0 auto;
+  height: 44px;
+  min-height: 44px;
+  padding: 0 var(--gap-4);
+  border-bottom: 1px solid var(--line);
+}
+.wb-capture-mode-inspector__title {
+  color: var(--text);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+}
+.wb-capture-mode-inspector__body {
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  padding: var(--gap-3) var(--gap-4) var(--gap-4);
+  scrollbar-gutter: stable;
+}
+.wb-capture-mode-inspector__body::-webkit-scrollbar { width: 8px; height: 8px; }
+.wb-capture-mode-inspector__body::-webkit-scrollbar-track {
+  background-color: var(--panel-2);
+  border-radius: var(--radius-pill);
+}
+.wb-capture-mode-inspector__body::-webkit-scrollbar-thumb {
+  border-radius: var(--radius-pill);
+  background-color: var(--border-strong);
+}
+.wb-capture-mode-inspector__body::-webkit-scrollbar-thumb:hover { background-color: var(--muted); }
+.wb-capture-mode-inspector__empty {
+  padding: var(--gap-5);
+  color: var(--muted);
+  font-size: var(--text-xs);
+}
+
+/* 步骤卡：定高、选中态只提亮描边与底色，不加彩色竖条。
+   align-items:center 让无摘要的卡（1. 语音转录 / 3. 内容总结）标题与手柄、图标同一条中线。 */
+.wb-capture-mode-step {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 52px;
+  cursor: var(--cursor-pointer);
+}
+.wb-capture-mode-step[data-selected="true"] {
+  border-color: var(--accent);
+  background-color: var(--active-wash);
+}
+.wb-capture-mode-step__text {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  gap: 2px;
+  min-width: 0;
+}
+.wb-capture-mode-step__title {
+  overflow: hidden;
+  color: var(--text);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wb-capture-mode-step__manual {
+  flex: 0 0 auto;
+  color: var(--ember);
+  font-size: var(--text-xs);
+}
+.wb-capture-mode-step__summary {
+  overflow: hidden;
+  color: var(--muted);
+  font-size: var(--text-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wb-capture-mode-step__icon-btn {
+  width: 24px;
+  min-width: 24px;
+  height: 24px;
+  padding: 0;
+}
+
+/* 「+ 添加步骤」分类弹出菜单 */
+.wb-capture-add-step { position: static; }
+.wb-capture-add-step__trigger {
+  height: 26px;
+  padding-inline: var(--gap-2);
+}
+.wb-capture-add-step__trigger[data-open="true"] {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.wb-capture-add-step__popover {
+  position: absolute;
+  top: calc(100% + var(--gap-1));
+  left: var(--gap-3);
+  right: var(--gap-3);
+  z-index: var(--z-popover);
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0;
+  width: auto;
+  max-height: min(460px, calc(100vh - 160px));
+  overflow-x: hidden;
+  overflow-y: auto;
+  padding: var(--gap-3) 0;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  background-color: var(--panel);
+  box-shadow: var(--shadow-pop);
+}
+.wb-capture-add-step__col {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-3);
+  min-width: 0;
+  padding: 0 var(--gap-2);
+}
+.wb-capture-add-step__col + .wb-capture-add-step__col {
+  border-left: 1px solid var(--line);
+}
+/* 菜单被截断时必须看得见滚动条（与 rail / inspector 同一套细滚动条）。 */
+.wb-capture-add-step__popover::-webkit-scrollbar { width: 8px; height: 8px; }
+.wb-capture-add-step__popover::-webkit-scrollbar-track {
+  background-color: var(--panel-2);
+  border-radius: var(--radius-pill);
+}
+.wb-capture-add-step__popover::-webkit-scrollbar-thumb {
+  border-radius: var(--radius-pill);
+  background-color: var(--border-strong);
+}
+.wb-capture-add-step__popover::-webkit-scrollbar-thumb:hover { background-color: var(--muted); }
+.wb-capture-add-step__group {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+.wb-capture-add-step__group-title {
+  padding: 2px 6px 4px;
+  color: var(--muted);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-semibold);
+  letter-spacing: 0.02em;
+}
+.wb-capture-add-step__item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--gap-2);
+  width: 100%;
+  padding: 3px 8px;
+  border: none;
+  border-radius: calc(var(--radius) - var(--gap-1));
+  background-color: transparent;
+  color: var(--text);
+  font-size: var(--text-xs);
+  text-align: left;
+  cursor: var(--cursor-pointer);
+}
+.wb-capture-add-step__item:hover:not(:disabled) { background-color: var(--hover-wash); }
+.wb-capture-add-step__item:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+.wb-capture-add-step__item:disabled {
+  color: var(--dim);
+  opacity: 0.72;
+  cursor: var(--cursor-not-allowed);
+}
+.wb-capture-add-step__item-label {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-1);
+  min-width: 0;
+}
+.wb-capture-add-step__item-action {
+  flex: 0 0 auto;
+  color: var(--dim);
+  font-size: var(--text-xs);
+}
+/* 「人工确认」占右侧动作位：未添加时琥珀色提示，已添加时让位给静音的「已添加」。 */
+.wb-capture-add-step__item-action.wb-capture-add-step__manual { color: var(--ember); }
+
+/* 检查器通用行（param-field.tsx） */
+.wb-capture-inspector {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-3);
+}
+.wb-capture-inspector__group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-1);
+  min-width: 0;
+}
+.wb-capture-inspector__group-title {
+  color: var(--dim);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-medium);
+}
+.wb-capture-inspector__box {
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background-color: var(--panel-2);
+}
+.wb-capture-inspector__row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--gap-3);
+  min-width: 0;
+  padding: var(--gap-2) var(--gap-3);
+}
+.wb-capture-inspector__row + .wb-capture-inspector__row { border-top: 1px solid var(--line); }
+.wb-capture-inspector__row-text {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+.wb-capture-inspector__row-title { color: var(--text); font-size: var(--text-sm); }
+.wb-capture-inspector__row-hint {
+  color: var(--muted);
+  font-size: var(--text-xs);
+  line-height: 1.5;
+}
+.wb-capture-inspector__row-control {
+  display: flex;
+  align-items: center;
+  flex: 0 0 auto;
+  gap: var(--gap-2);
+}
+/* 右栏控件列定宽：下拉固定 176px 且贴右缘，长选项走省略号，整列左边缘垂直对齐。 */
+.wb-capture-inspector__row-control .wb-select__trigger {
+  box-sizing: border-box;
+  width: 176px;
+  min-width: 176px;
+  max-width: 176px;
+  overflow: hidden;
+}
+.wb-capture-inspector__row-control .wb-select__trigger .wb-select__value {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.wb-capture-inspector__row-control .wb-input { width: 176px; min-width: 0; }
+.wb-capture-inspector__num { width: 96px; }
+/* 数字框收敛到 96px（DESIGN.md §2.2），单位跟在右侧，不再拉满 176px 留白。 */
+.wb-capture-inspector__row-control .wb-input.wb-capture-inspector__num {
+  width: 96px;
+  min-width: 96px;
+  max-width: 96px;
+  font-variant-numeric: tabular-nums;
+}
+.wb-capture-inspector__num-wrap {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-2);
+}
+.wb-capture-inspector__unit { color: var(--muted); font-size: var(--text-xs); }
+.wb-capture-inspector__check { cursor: var(--cursor-pointer); }
+/* 滑块行与下拉同宽，右栏控件列左边缘才能真正垂直对齐。 */
+.wb-capture-inspector__range {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-2);
+  width: 176px;
+}
+.wb-capture-inspector__range .wb-clip-slider { flex: 1 1 auto; width: auto; min-width: 0; }
+.wb-capture-inspector__range-value {
+  min-width: 40px;
+  color: var(--muted);
+  font-size: var(--text-xs);
+  text-align: right;
+}
+.wb-capture-inspector__file {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-2);
+}
+.wb-capture-inspector__file-name {
+  max-width: 160px;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: var(--text-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wb-capture-inspector__note {
+  padding: var(--gap-3);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background-color: var(--panel-2);
+  color: var(--text-2);
+  font-size: var(--text-xs);
+  line-height: 1.6;
+}
+.wb-capture-inspector__note--manual {
+  border-color: var(--ember);
+  color: var(--text);
+}
+.wb-capture-inspector__advanced {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--gap-2);
+  min-width: 0;
+}
+
+/* clip.export 导出表单（ClipExportStepForm.tsx） */
+.wb-capture-export {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-3);
+  min-width: 0;
+}
+.wb-capture-export__preset-row { align-items: flex-start; }
+.wb-capture-export__preset-row .wb-button {
+  height: 28px;
+  padding-inline: var(--gap-2);
+  font-size: var(--text-xs);
+}
+.wb-capture-export__override {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--gap-2);
+  padding: var(--gap-2) var(--gap-3);
+  border-top: 1px solid var(--line);
+}
+.wb-capture-export__badge {
+  color: var(--ember);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-medium);
+}
+.wb-capture-export__save {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-2);
+  padding: var(--gap-2) var(--gap-3);
+  border-top: 1px solid var(--line);
+}
+.wb-capture-export__save .wb-input { flex: 1 1 120px; min-width: 0; }
+.wb-capture-export__feedback {
+  padding: var(--gap-2) var(--gap-3);
+  border-top: 1px solid var(--line);
+  font-size: var(--text-xs);
+  cursor: var(--cursor-pointer);
+}
+.wb-capture-export__feedback[data-tone="ok"] { color: var(--ok); }
+.wb-capture-export__feedback[data-tone="danger"] { color: var(--danger); }
+.wb-capture-export__guard {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--gap-3);
+  padding: var(--gap-2) var(--gap-3);
+  border-top: 1px solid var(--line);
+}
+.wb-capture-export__guard-text { color: var(--ember); font-size: var(--text-xs); }
+.wb-capture-export__hud-detail {
+  display: flex;
+  flex-direction: column;
+  border-top: 1px solid var(--line);
+}
+
+/* 单层 16:9 微缩视频画幅舞台：真实体现左上/右上方位与三态样式，不再用纯黑砖块或复述参数。 */
+.wb-capture-hud-mini {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  width: 176px;
+  min-width: 176px;
+  max-width: 176px;
+  aspect-ratio: 16 / 9;
+  padding: var(--gap-2);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background-color: var(--sub-preview-backdrop-image-b);
+}
+.wb-capture-hud-mini__card,
+.wb-capture-hud-mini__card[data-style="dark"] {
+  display: inline-flex;
+  align-items: center;
+  max-width: 66%;
+  padding: 4px 8px;
+  border-radius: calc(var(--radius-sm) - 2px);
+  background-color: var(--sub-preview-backdrop-dark);
+  color: var(--ink-light);
+}
+.wb-capture-hud-mini__card[data-pos="top_right"] { margin-left: auto; }
+.wb-capture-hud-mini__card[data-style="light"] {
+  background-color: var(--sub-preview-backdrop-light);
+  color: var(--ink-dark);
+}
+.wb-capture-hud-mini__card[data-style="minimal"] {
+  padding: 2px 0;
+  border-bottom: 1px solid var(--clean-feed-safe);
+  border-radius: 0;
+  background-color: transparent;
+  color: var(--ink-light);
+}
+.wb-capture-hud-mini__title {
+  overflow: hidden;
+  font-size: var(--text-xs);
+  font-weight: var(--weight-medium);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wb-capture-hud-mini__badge {
+  width: 28px;
+  height: 4px;
+  margin-top: auto;
+  border-radius: var(--radius-pill);
+  background-color: var(--clean-feed-safe);
+}
+.wb-capture-hud-mini__badge[data-pos="top_right"] { margin-left: auto; }
+.wb-capture-hud-mini__badge[data-style="light"] { background-color: var(--sub-preview-backdrop-light); }
+
+/* 切片台共享导出预设条（ClipExportPresetBar.tsx） */
+.wb-clip-preset-bar {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-2);
+  margin-bottom: var(--gap-2);
+  padding-bottom: var(--gap-2);
+  border-bottom: 1px solid var(--line);
+}
+/* 切片台预设条：紧凑两行头部（上行标题 + 存为预设；下行全宽下拉），长预设名零截断。 */
+.wb-clip-preset-bar__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--gap-2);
+}
+.wb-clip-preset-bar__title {
+  color: var(--text);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+}
+.wb-clip-preset-bar__control {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-2);
+  min-width: 0;
+  width: 100%;
+}
+/* 只摆位，不改底色 / 边框 / 内边距：下拉必须 100% 继承全站 .wb-select__trigger 的默认样式。 */
+.wb-clip-preset-bar__control > .wb-select__trigger {
+  flex: 1 1 auto;
+  width: 100%;
+  min-width: 0;
+}
+.wb-clip-preset-bar .wb-button {
+  height: 28px;
+  padding-inline: var(--gap-2);
+  font-size: var(--text-xs);
+}
+/* 值（下拉）与动作（另存）拉开半级明度：Exhibition 浅色下不再糊成一片。 */
+.wb-clip-preset-bar .wb-button--secondary { background-color: var(--panel-2); }
+.wb-clip-preset-bar__actions .wb-clip-hint { flex: 1 1 100%; }
+.wb-clip-preset-bar__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--gap-2);
+}
+.wb-clip-preset-bar__confirm {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--gap-2);
+}
+.wb-clip-preset-bar [data-testid="clip-export-preset-status"][data-tone="ok"] { color: var(--ok); }
+.wb-clip-preset-bar [data-testid="clip-export-preset-status"][data-tone="danger"] { color: var(--danger); }
+
+/* 弹窗底栏：模式名称占剩余宽度，按钮靠右。 */
+.wb-capture-mode-editor__name {
+  flex: 1 1 240px;
+  min-width: 0;
+  margin-right: auto;
+}
+.wb-capture-mode-editor__name .wb-input { flex: 1 1 auto; min-width: 0; }
+
+/* 弹窗标题行：标题与「未保存」提示同行。 */
+.wb-capture-mode-header-row {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-3);
+}
+/* 底栏那条规则带 margin-right:auto，进标题行要撤掉，否则「未保存」会被推到最右。 */
+.wb-capture-mode-header-row .wb-capture-mode-editor__status { margin-right: 0; }
+
+/* 破坏性操作默认中性，hover / focus 才显红：4 张步骤卡上不再排 4 枚刺眼红图标。 */
+.wb-capture-mode-step__icon-btn.wb-button--ghost-danger { color: var(--muted); }
+.wb-capture-mode-step__icon-btn.wb-button--ghost-danger:hover:not(:disabled),
+.wb-capture-mode-step__icon-btn.wb-button--ghost-danger:focus-visible { color: var(--danger); }
+
+/* 底栏辅助动作：中性「恢复默认」保持次级可读（--text-2），hover 升到 --text。 */
+.wb-capture-mode-editor__foot .wb-button--ghost { color: var(--text-2); }
+.wb-capture-mode-editor__foot .wb-button--ghost:hover:not(:disabled),
+.wb-capture-mode-editor__foot .wb-button--ghost:focus-visible { color: var(--text); }
+/* 破坏性「删除」常态就用克制危险色（0.78 不透明度），与旁边的中性动作一眼分得开；
+   声明在 ghost 规则之后，同特异性下后写者胜。 */
+.wb-capture-mode-editor__foot .wb-button--ghost-danger {
+  color: var(--danger);
+  opacity: 0.78;
+}
+.wb-capture-mode-editor__foot .wb-button--ghost-danger:hover:not(:disabled),
+.wb-capture-mode-editor__foot .wb-button--ghost-danger:focus-visible {
+  opacity: 1;
+  background-color: var(--hover-wash);
+}
+/* [恢复默认 / 删除] 与 [另存为… / 保存] 之间的竖向分割线，防误触。 */
+.wb-capture-mode-editor__divider {
+  flex: 0 0 auto;
+  align-self: center;
+  width: 1px;
+  height: 16px;
+  background-color: var(--line);
+}
+
+/* 禁用态不用 opacity 漂白：浅色 Exhibition 下 0.55 会把灰字压到读不清。
+   但只有带描边的次级按钮才该留可见边框；无框幽灵按钮禁用时必须仍是透明边框 + 透明底，
+   否则不可点的 ↑/↓ 会反过来比可点的多出一个圆角矩形框（视觉倒挂）。 */
+.wb-dialog__content--mode-config .wb-button--secondary:disabled {
+  opacity: 1;
+  color: var(--dim);
+  border-color: var(--line);
+}
+.wb-dialog__content--mode-config .wb-button--ghost:disabled {
+  opacity: 1;
+  color: var(--dim);
+  border-color: transparent;
+  background-color: transparent;
+}
+.wb-capture-mode-step__icon-btn,
+.wb-dialog__content--mode-config .wb-capture-mode-step__icon-btn:disabled {
+  border-color: transparent;
+  background-color: transparent;
+}
+.wb-dialog__content--mode-config .wb-capture-mode-step__icon-btn:disabled {
+  color: var(--dim);
+  opacity: 0.28;
+  cursor: var(--cursor-not-allowed);
+}
+.wb-capture-mode-step__handle[data-locked="true"] {
+  visibility: hidden;
+  pointer-events: none;
+}
+/* 锁定态下拉保持清晰可读的生效值（如精确重编码），用实线弱边、沉底与变淡箭头一眼表达锁定。 */
+.wb-dialog__content--mode-config .wb-select__trigger:disabled {
+  opacity: 1;
+  color: var(--muted);
+  border-color: var(--line);
+  border-style: solid;
+  background-color: var(--panel-3);
+  cursor: var(--cursor-not-allowed);
+}
+.wb-dialog__content--mode-config .wb-select__trigger:disabled .wb-select__icon {
+  opacity: 0.3;
+}
+.wb-inspector__panel .wb-clip-hud {
+  margin-top: var(--gap-2);
+  gap: var(--gap-2);
+}
+.wb-clip-export-sticky .wb-clip-select__label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-2);
+  font-size: var(--text-sm);
+}
+
 

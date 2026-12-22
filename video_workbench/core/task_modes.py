@@ -27,6 +27,7 @@ from typing import Any
 
 from video_workbench.app.errors import WBError
 from video_workbench.app.jobs import PIPELINE_JOB_TYPE
+from video_workbench.core import clip_presets
 from video_workbench.infra.files import atomic_write_text, sanitize_name
 from video_workbench.infra.repo import new_id
 
@@ -99,6 +100,115 @@ def _bool(default: bool, *, label: str, tier: str = "advanced") -> dict[str, Any
         "label": label,
         "tier": tier,
     }
+
+
+def _number(
+    default: int | float | str,
+    *,
+    label: str,
+    tier: str = "advanced",
+    min: float | None = None,
+    max: float | None = None,
+    step: float | None = None,
+    unit: str = "",
+) -> dict[str, Any]:
+    meta: dict[str, Any] = {
+        "kind": "number",
+        "default": default,
+        "label": label,
+        "tier": tier,
+    }
+    if min is not None:
+        meta["min"] = min
+    if max is not None:
+        meta["max"] = max
+    if step is not None:
+        meta["step"] = step
+    if unit:
+        meta["unit"] = unit
+    return meta
+
+
+def _range(
+    default: int | float,
+    *,
+    label: str,
+    min: float,
+    max: float,
+    step: float = 1,
+    unit: str = "",
+    tier: str = "advanced",
+) -> dict[str, Any]:
+    return {
+        "kind": "range",
+        "default": default,
+        "label": label,
+        "tier": tier,
+        "min": min,
+        "max": max,
+        "step": step,
+        "unit": unit,
+    }
+
+
+def _text(
+    default: str = "",
+    *,
+    label: str,
+    tier: str = "advanced",
+    placeholder: str = "",
+) -> dict[str, Any]:
+    meta: dict[str, Any] = {
+        "kind": "text",
+        "default": default,
+        "label": label,
+        "tier": tier,
+    }
+    if placeholder:
+        meta["placeholder"] = placeholder
+    return meta
+
+
+def _file_audio(
+    default: str = "",
+    *,
+    label: str,
+    tier: str = "advanced",
+    placeholder: str = "",
+) -> dict[str, Any]:
+    meta: dict[str, Any] = {
+        "kind": "file_audio",
+        "default": default,
+        "label": label,
+        "tier": tier,
+    }
+    if placeholder:
+        meta["placeholder"] = placeholder
+    return meta
+
+
+def _export_preset(default: str = "", *, label: str, tier: str = "primary") -> dict[str, Any]:
+    return {
+        "kind": "export_preset",
+        "default": default,
+        "label": label,
+        "tier": tier,
+    }
+
+
+def _seconds_to_ms(value: Any) -> int | None:
+    """把秒（数字或数字串）换成毫秒；空 / 非法返回 None（交给调用方回落）。"""
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, str) and not value.strip():
+        return None
+    try:
+        seconds = float(value)
+    except (TypeError, ValueError):
+        return None
+    if seconds != seconds:  # NaN
+        return None
+    return int(round(seconds * 1000))
 
 
 def _to_bool(value: Any, default: bool = False) -> bool:
@@ -352,7 +462,10 @@ MODULE_SPECS: dict[str, dict[str, Any]] = {
         "desc": "检测画面主体位置，供竖屏裁切与封面取景使用。",
         "requires": [],
         "manual": False,
-        "params": {},
+        "params": {
+            "enhance": _bool(True, label="主体增强", tier="primary"),
+            "subject": _text("", label="跟随对象", tier="advanced"),
+        },
     },
     "clip.analyze": {
         "group": "clip",
@@ -388,6 +501,13 @@ MODULE_SPECS: dict[str, dict[str, Any]] = {
                 [("all", "高光 + 片段"), ("highlight", "只要高光"), ("segment", "只要片段")],
                 "all",
                 label="候选类型",
+                tier="advanced",
+            ),
+            "count": _number("", label="候选数量", min=1, max=50, step=1, tier="advanced"),
+            "refine": _select(
+                [("", "跟随设置"), ("on", "开"), ("off", "关")],
+                "",
+                label="视觉精修",
                 tier="advanced",
             ),
         },
@@ -428,6 +548,12 @@ MODULE_SPECS: dict[str, dict[str, Any]] = {
                 label="作用范围",
                 tier="advanced",
             ),
+            "min_keep_sec": _number(
+                "", label="最小保留时长", min=1, max=300, step=1, unit="秒", tier="advanced"
+            ),
+            "min_cut_gap_sec": _number(
+                "", label="最小合并间隔", min=0, max=60, step=1, unit="秒", tier="advanced"
+            ),
         },
     },
     "clip.highlights": {
@@ -437,10 +563,17 @@ MODULE_SPECS: dict[str, dict[str, Any]] = {
         "requires": ["transcribe", "clip.analyze"],
         "manual": False,
         "params": {
+            "count": _number(5, label="高光数量", min=1, max=10, step=1, tier="primary"),
             "scope": _select(
                 [("chapters", "顶层大章"), ("all_segments", "全部章节")],
                 "chapters",
                 label="作用范围",
+                tier="advanced",
+            ),
+            "refine": _select(
+                [("", "跟随设置"), ("on", "开"), ("off", "关")],
+                "",
+                label="视觉精修",
                 tier="advanced",
             ),
         },
@@ -478,6 +611,7 @@ MODULE_SPECS: dict[str, dict[str, Any]] = {
                 label="作用范围",
                 tier="advanced",
             ),
+            "regenerate": _bool(False, label="重新生成已有文案", tier="advanced"),
         },
     },
     "clip.cover": {
@@ -521,6 +655,7 @@ MODULE_SPECS: dict[str, dict[str, Any]] = {
         "requires": ["transcribe", "clip.analyze"],
         "manual": False,
         "params": {
+            "export_preset_id": _export_preset("", label="导出规格预设", tier="primary"),
             "output_mode": _select(
                 [("batch", "逐条批量"), ("merged", "合并为一条")],
                 "batch",
@@ -531,12 +666,12 @@ MODULE_SPECS: dict[str, dict[str, Any]] = {
                 [("16x9", "横屏 16:9"), ("9x16", "竖屏 9:16")],
                 "16x9",
                 label="画面比例",
-                tier="primary",
+                tier="advanced",
             ),
             "mode": _select(
                 [("precise", "精确重编码"), ("fast", "快速直剪")],
                 "precise",
-                label="剪辑方式",
+                label="导出模式",
                 tier="advanced",
             ),
             "subtitle_mode": _select(
@@ -552,15 +687,56 @@ MODULE_SPECS: dict[str, dict[str, Any]] = {
                 "tier": "advanced",
             },
             "vertical_mode": _select(
-                [("", "跟随设置"), ("center", "居中裁切"), ("follow", "主体跟随")],
+                [
+                    ("", "跟随设置"),
+                    ("center", "居中裁切"),
+                    ("follow", "主体跟随"),
+                    ("blur", "背景模糊"),
+                ],
                 "",
                 label="竖屏构图",
                 tier="advanced",
             ),
+            "crop_x": _range(
+                50, label="竖屏裁切横坐标", min=0, max=100, step=1, unit="%", tier="advanced"
+            ),
+            "hud_mode": _select(
+                [("chapter_card", "开场章节卡"), ("card_and_badge", "开场卡 + 常驻角标")],
+                "chapter_card",
+                label="章节卡模式",
+                tier="advanced",
+            ),
+            "hud_style": _select(
+                [("dark", "深色磨砂"), ("light", "浅色磨砂"), ("minimal", "极简细线")],
+                "dark",
+                label="章节卡样式",
+                tier="advanced",
+            ),
+            "hud_position": _select(
+                [("top_left", "左上角"), ("top_right", "右上角")],
+                "top_left",
+                label="章节卡位置",
+                tier="advanced",
+            ),
+            "hud_duration_sec": _number(
+                4, label="章节卡时长", min=3, max=10, step=0.5, unit="秒", tier="advanced"
+            ),
+            "bgm": _file_audio(
+                "", label="背景音乐", tier="advanced", placeholder="本地音频文件路径"
+            ),
+            "bgm_volume": _range(
+                25, label="背景音乐音量", min=0, max=100, step=1, unit="%", tier="advanced"
+            ),
+            "bgm_duck": _bool(True, label="人声闪避", tier="advanced"),
+            "fade_ms": _number(
+                200, label="BGM 淡入淡出", min=0, max=3000, step=50, unit="ms", tier="advanced"
+            ),
+            "skip_exported": _bool(False, label="跳过已导出", tier="advanced"),
+            "output_name": _text("", label="合并输出文件名", tier="advanced"),
             "strip_punctuation": _bool(False, label="去除末尾标点", tier="advanced"),
-            "loudnorm": _bool(False, label="响度归一化", tier="advanced"),
-            "hud_enabled": _bool(False, label="显示章节标题条", tier="advanced"),
-            "write_chapters": _bool(False, label="写入视频章节标记", tier="advanced"),
+            "loudnorm": _bool(False, label="音频响度均衡", tier="advanced"),
+            "hud_enabled": _bool(False, label="开启章节 HUD", tier="advanced"),
+            "write_chapters": _bool(False, label="写入 MP4 章节标记", tier="advanced"),
             "scope": _select(
                 [
                     ("chapters", "顶层大章"),
@@ -650,8 +826,13 @@ def normalize_steps(steps: Any) -> list[dict[str, Any]]:
             raise WBError("VALIDATION", "处理步骤里有空模块")
         if module not in MODULE_SPECS:
             raise WBError("VALIDATION", f"未知模块「{module}」")
-        merged = default_params(module)
-        merged.update(params)
+        if module == "clip.export" and str(params.get("export_preset_id") or "").strip():
+            # 绑定了导出规格预设的 clip.export：只保留显式给出的键，不注入默认值。
+            # 否则预设里被用户改过的项会被默认值盖掉（例如 fade_ms 默认 200）。
+            merged = dict(params)
+        else:
+            merged = default_params(module)
+            merged.update(params)
         out.append({"module": module, "params": merged})
     return out
 
@@ -3928,9 +4109,20 @@ class PipelineCoordinator:
             "highlight": ["highlight"],
             "segment": ["segment"],
         }
+        count: int | None = None
+        raw_count = params.get("count")
+        if raw_count is not None and not isinstance(raw_count, bool):
+            try:
+                if str(raw_count).strip() != "":
+                    count = max(1, min(50, int(float(raw_count))))
+            except (TypeError, ValueError):
+                count = None
+        refine = _tri_bool(params.get("refine"), None)
         result = service.clip_analyze(
             project_id=project_id,
             kinds=mapping.get(kinds, ["highlight", "segment"]),
+            count=count,
+            refine=refine,
             require_summary=False,
             stage=str(params.get("stage") or "full"),
             chapter_granularity=str(params.get("chapter_granularity") or ""),
@@ -3944,7 +4136,9 @@ class PipelineCoordinator:
     def _focus(self, project_id: str, params: dict[str, Any]) -> None:
         service = self.service
         result = service.clip_focus_analyze(
-            project_id=project_id, subject=str(params.get("subject") or "")
+            project_id=project_id,
+            enhance=_to_bool(params.get("enhance"), True),
+            subject=str(params.get("subject") or ""),
         )
         job = result.get("job") if isinstance(result, dict) else result
         done = self._wait_job(_job_id(job))
@@ -4081,9 +4275,16 @@ class PipelineCoordinator:
             )
             return "skipped"
         level = str(params.get("compact_level") or "")
+        min_keep_ms = _seconds_to_ms(params.get("min_keep_sec"))
+        min_cut_gap_ms = _seconds_to_ms(params.get("min_cut_gap_sec"))
 
         def _one(cid: str) -> None:
-            res = self.service.clip_compact(candidate_id=cid, level=level)
+            res = self.service.clip_compact(
+                candidate_id=cid,
+                level=level,
+                min_keep_ms=min_keep_ms,
+                min_cut_gap_ms=min_cut_gap_ms,
+            )
             job = res.get("job") if isinstance(res, dict) else res
             done = self._wait_job(_job_id(job))
             if str(done.get("status")) != "succeeded":
@@ -4114,8 +4315,18 @@ class PipelineCoordinator:
             )
             return "skipped"
 
+        raw_count = params.get("count")
+        count = 5
+        if raw_count is not None and not isinstance(raw_count, bool):
+            try:
+                if str(raw_count).strip():
+                    count = max(1, min(10, int(float(raw_count))))
+            except (TypeError, ValueError):
+                count = 5
+        refine = _tri_bool(params.get("refine"), None)
+
         def _one(cid: str) -> None:
-            res = self.service.clip_highlights(candidate_id=cid)
+            res = self.service.clip_highlights(candidate_id=cid, count=count, refine=refine)
             job = res.get("job") if isinstance(res, dict) else res
             done = self._wait_job(_job_id(job))
             if str(done.get("status")) != "succeeded":
@@ -4177,8 +4388,10 @@ class PipelineCoordinator:
             )
             return "skipped"
 
+        regenerate = _to_bool(params.get("regenerate"), False)
+
         def _one(cid: str) -> None:
-            res = self.service.clip_copy(candidate_id=cid, regenerate=False)
+            res = self.service.clip_copy(candidate_id=cid, regenerate=regenerate)
             if isinstance(res, dict) and (res.get("reused") or not res.get("job")):
                 return
             job = res.get("job") if isinstance(res, dict) else res
@@ -4261,23 +4474,43 @@ class PipelineCoordinator:
             return "skipped"
         service = self.service
         output_mode = str(params.get("output_mode") or "batch")
-        aspect = str(params.get("aspect") or "16x9")
-        if aspect == "1x1":
-            # 老配置可能还存着已下线的 1x1 假选项：不炸，归一化回落 16x9。
-            logger.warning("project=%s clip.export 的 aspect=1x1 已下线，按 16x9 处理", project_id)
-            aspect = "16x9"
-        mode = str(params.get("mode") or "precise")
-        subtitle_mode = str(params.get("subtitle_mode") or "none")
-        style_id = str(params.get("style_id") or "")
-        raw_vm = str(params.get("vertical_mode") or "").strip()
-        vertical_mode = raw_vm or str(
-            getattr(service.cfg.clip, "vertical_mode", "center") or "center"
-        )
-        strip_punctuation = _to_bool(params.get("strip_punctuation"), False)
-        loudnorm = _to_bool(params.get("loudnorm"), False)
-        hud_enabled = _to_bool(params.get("hud_enabled"), False)
-        write_chapters = _to_bool(params.get("write_chapters"), False)
         effective_out_dir = str(params.get("out_dir") or state.get("out_dir", "") or "").strip()
+        presets = clip_presets.all_presets(getattr(service.cfg.clip, "export_presets", None))
+        try:
+            valid_style_ids: set[str] | None = {
+                str(row.get("id") or "") for row in service.style_list()
+            }
+        except Exception:  # noqa: BLE001
+            valid_style_ids = None
+        resolved, notes = clip_presets.resolve_clip_export_params(
+            params,
+            presets,
+            service.cfg.clip,
+            valid_style_ids=valid_style_ids,
+        )
+        for note in notes:
+            logger.warning("project=%s %s", project_id, note)
+            state["notes"].append(note)
+        aspect = str(resolved["aspect"])
+        mode = str(resolved["mode"])
+        subtitle_mode = str(resolved["subtitle_mode"])
+        style_id = str(resolved["style_id"])
+        vertical_mode = str(resolved["vertical_mode"])
+        crop_x = float(resolved["crop_x"]) / 100.0
+        bgm = str(resolved["bgm"])
+        bgm_volume = float(resolved["bgm_volume"]) / 100.0
+        bgm_duck = bool(resolved["bgm_duck"])
+        fade_ms = int(resolved["fade_ms"]) if bgm else -1
+        hud_enabled = bool(resolved["hud_enabled"])
+        hud_mode = str(resolved["hud_mode"])
+        hud_style = str(resolved["hud_style"])
+        hud_position = str(resolved["hud_position"])
+        hud_duration_sec = float(resolved["hud_duration_sec"])
+        loudnorm = bool(resolved["loudnorm"])
+        write_chapters = bool(resolved["write_chapters"])
+        strip_punctuation = bool(resolved["strip_punctuation"])
+        skip_exported = _to_bool(params.get("skip_exported"), False)
+        output_name = str(params.get("output_name") or "").strip()
 
         if aspect == "9x16" and vertical_mode == "follow":
             try:
@@ -4297,11 +4530,21 @@ class PipelineCoordinator:
                 subtitle_mode=subtitle_mode,
                 aspect=aspect,
                 vertical_mode=vertical_mode,
+                crop_x=crop_x,
                 style_id=style_id,
+                bgm=bgm,
+                bgm_volume=bgm_volume,
+                bgm_duck=bgm_duck,
+                fade_ms=fade_ms,
+                hud_enabled=hud_enabled,
+                hud_mode=hud_mode,
+                hud_style=hud_style,
+                hud_position=hud_position,
+                hud_duration_sec=hud_duration_sec,
                 strip_punctuation=strip_punctuation,
                 loudnorm=loudnorm,
-                hud_enabled=hud_enabled,
                 write_chapters=write_chapters,
+                output_name=output_name,
                 out_dir=effective_out_dir,
             )
             job = res.get("job") if isinstance(res, dict) else res
@@ -4317,10 +4560,20 @@ class PipelineCoordinator:
             subtitle_mode=subtitle_mode,
             aspect=aspect,
             vertical_mode=vertical_mode,
+            crop_x=crop_x,
             style_id=style_id,
+            skip_exported=skip_exported,
+            bgm=bgm,
+            bgm_volume=bgm_volume,
+            bgm_duck=bgm_duck,
+            fade_ms=fade_ms,
+            hud_enabled=hud_enabled,
+            hud_mode=hud_mode,
+            hud_style=hud_style,
+            hud_position=hud_position,
+            hud_duration_sec=hud_duration_sec,
             strip_punctuation=strip_punctuation,
             loudnorm=loudnorm,
-            hud_enabled=hud_enabled,
             write_chapters=write_chapters,
             out_dir=effective_out_dir,
         )

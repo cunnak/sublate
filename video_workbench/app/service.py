@@ -58,6 +58,7 @@ from video_workbench.core import (
     audio_mix,
     chapters_export,
     clip_longform,
+    clip_presets,
     clip_refine,
     clip_ranges,
     clipper,
@@ -1204,6 +1205,19 @@ class TaskModeDeleteParams(BaseModel):
     id: str = ""
 
 
+class ClipExportPresetSaveParams(BaseModel):
+    """保存自定义导出规格预设。id 为空 = 新建；非空 = 覆盖那条自定义预设。"""
+
+    id: str = ""
+    name: str = ""
+    desc: str = ""
+    config: dict[str, Any] | None = None
+
+
+class ClipExportPresetDeleteParams(BaseModel):
+    id: str = ""
+
+
 class TaskModeCancelMergeParams(BaseModel):
     pending_id: str = ""
 
@@ -1801,6 +1815,17 @@ class WorkbenchService:
         r.add("clip.export", self.clip_export, ClipExportParams)
         r.add("clip.export.batch", self.clip_export_batch, ClipExportBatchParams)
         r.add("clip.export.merged", self.clip_export_merged, ClipExportMergedParams)
+        r.add("clip.export_preset.list", self.clip_export_preset_list)
+        r.add(
+            "clip.export_preset.save",
+            self.clip_export_preset_save,
+            ClipExportPresetSaveParams,
+        )
+        r.add(
+            "clip.export_preset.delete",
+            self.clip_export_preset_delete,
+            ClipExportPresetDeleteParams,
+        )
         r.add("clip.chapters.text", self.clip_chapters_text, ClipChaptersTextParams)
         r.add("clip.hud.preview", self.clip_hud_preview, ClipHudPreviewParams)
         r.add("clip.exports", self.clip_exports, ClipExportsParams)
@@ -13691,6 +13716,123 @@ class WorkbenchService:
             "engines": [
                 {"id": name, "label": engine_labels.get(name, name)} for name in ASR_ENGINES
             ],
+            "export_presets": clip_presets.all_presets(self.cfg.clip.export_presets),
+        }
+
+    # ------------------------------------------------- 切片导出规格预设（v3）
+
+    def clip_export_preset_list(self) -> dict[str, Any]:
+        """内置（只读）+ 自定义导出规格预设。"""
+        return {"presets": clip_presets.all_presets(self.cfg.clip.export_presets)}
+
+    def clip_export_preset_save(
+        self,
+        id: str = "",
+        name: str = "",
+        desc: str = "",
+        config: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """保存自定义导出规格预设：名称非空且唯一，18 项字段严格校验。"""
+        clean_name = str(name or "").strip()
+        if not clean_name:
+            raise WBError("VALIDATION", "导出预设必须有名称")
+        if len(clean_name) > 40:
+            raise WBError("VALIDATION", "导出预设名称最多 40 个字符")
+        clean_config = clip_presets.normalize_preset_config(
+            config if config is not None else {}, strict=True
+        )
+        wanted = str(id or "").strip()
+        if wanted and wanted in clip_presets.BUILTIN_CLIP_EXPORT_PRESET_IDS:
+            raise WBError("VALIDATION", "内置导出预设只读，不能覆盖")
+        items = [dict(item) for item in self.cfg.clip.export_presets if isinstance(item, dict)]
+        target_id = wanted
+        if not target_id:
+            taken = {str(item.get("id") or "").strip() for item in items}
+            taken |= set(clip_presets.BUILTIN_CLIP_EXPORT_PRESET_IDS)
+            target_id = clip_presets.new_preset_id()
+            while target_id in taken:
+                target_id = clip_presets.new_preset_id()
+        builtin_names = {
+            str(item.get("name") or "").strip() for item in clip_presets.BUILTIN_CLIP_EXPORT_PRESETS
+        }
+        if clean_name in builtin_names:
+            raise WBError("VALIDATION", f"已有同名导出预设：{clean_name}")
+        for item in items:
+            if str(item.get("id") or "").strip() == target_id:
+                continue
+            if str(item.get("name") or "").strip() == clean_name:
+                raise WBError("VALIDATION", f"已有同名导出预设：{clean_name}")
+        saved = {
+            "id": target_id,
+            "name": clean_name,
+            "desc": str(desc or "").strip(),
+            "builtin": False,
+            "config": clean_config,
+        }
+        replaced = False
+        for index, item in enumerate(items):
+            if str(item.get("id") or "").strip() == target_id:
+                items[index] = saved
+                replaced = True
+                break
+        if not replaced:
+            items.append(saved)
+        self.cfg.clip.export_presets = clip_presets.validate_custom_presets(items)
+        self.cfg.save()
+        return {
+            "preset": saved,
+            "presets": clip_presets.all_presets(self.cfg.clip.export_presets),
+        }
+
+    def clip_export_preset_delete(self, id: str = "") -> dict[str, Any]:
+        """删除自定义导出预设；引用了它的自定义模式就地固化为解析后的 18 项。"""
+        target_id = str(id or "").strip()
+        if target_id in clip_presets.BUILTIN_CLIP_EXPORT_PRESET_IDS:
+            raise WBError("VALIDATION", "内置导出预设只读，不能删除")
+        items = [dict(item) for item in self.cfg.clip.export_presets if isinstance(item, dict)]
+        remaining = [item for item in items if str(item.get("id") or "").strip() != target_id]
+        if len(remaining) == len(items):
+            raise WBError("NOT_FOUND", "找不到这个导出预设", target_id)
+        presets_before = clip_presets.all_presets(items)
+        migrated: list[dict[str, str]] = []
+        for mode in self.cfg.app.task_modes or []:
+            if not isinstance(mode, dict):
+                continue
+            steps = mode.get("steps")
+            if not isinstance(steps, list):
+                continue
+            hit = False
+            for step in steps:
+                if not isinstance(step, dict) or step.get("module") != "clip.export":
+                    continue
+                params = step.get("params")
+                if not isinstance(params, dict):
+                    continue
+                if str(params.get("export_preset_id") or "").strip() != target_id:
+                    continue
+                resolved, _notes = clip_presets.resolve_clip_export_params(
+                    params,
+                    presets_before,
+                    self.cfg.clip,
+                    check_bgm_exists=False,
+                )
+                params.update(resolved)
+                params["export_preset_id"] = ""
+                params.pop("preset_overrides", None)
+                hit = True
+            if hit:
+                migrated.append(
+                    {
+                        "id": str(mode.get("id") or ""),
+                        "name": str(mode.get("name") or ""),
+                    }
+                )
+        self.cfg.clip.export_presets = clip_presets.validate_custom_presets(remaining)
+        self.cfg.save()
+        return {
+            "deleted_id": target_id,
+            "presets": clip_presets.all_presets(self.cfg.clip.export_presets),
+            "migrated_modes": migrated,
         }
 
     def task_mode_select(self, mode_id: str = "") -> dict[str, Any]:

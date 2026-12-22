@@ -41,6 +41,7 @@
     roles: [],
     styles: [],
     models: [],
+    exportPresets: [],
     steps: [],
     editorOpen: false,
     modeDirty: false,
@@ -332,6 +333,7 @@
     if (Array.isArray(data.roles)) state.roles = data.roles;
     if (Array.isArray(data.styles)) state.styles = data.styles;
     if (Array.isArray(data.models)) state.models = data.models;
+    if (Array.isArray(data.export_presets)) state.exportPresets = data.export_presets;
     var wanted = String(data.active_id || fallbackId || state.modeId || "");
     var mode = null;
     (state.modes || []).forEach(function (item) {
@@ -504,6 +506,33 @@
       Object.keys(params).forEach(function (key) {
         var spec = params[key] || {};
         if (spec.tier === "advanced") return;
+        var kind = String(spec.kind || "");
+        // 数字 / 文本 / 音频文件路径：模块目录里只给 kind 与范围，不抄第二份控件表。
+        if (kind === "number" || kind === "range" || kind === "text" || kind === "file_audio") {
+          var input = ui.h("input", {
+            class: "input",
+            type: kind === "number" || kind === "range" ? "number" : "text",
+            value: stepParam(step, key, spec),
+            placeholder: String(spec.placeholder || spec.label || "")
+          });
+          if (spec.min != null) input.min = String(spec.min);
+          if (spec.max != null) input.max = String(spec.max);
+          if (spec.step != null) input.step = String(spec.step);
+          input.addEventListener("change", function () {
+            step.params = step.params || {};
+            var raw = String(input.value || "").trim();
+            if (kind === "number" || kind === "range") {
+              var num = raw === "" ? NaN : Number(raw);
+              step.params[key] = raw === "" || isNaN(num) ? "" : num;
+            } else {
+              // text / file_audio：路径与标题原样存字符串，不能过 Number。
+              step.params[key] = raw;
+            }
+            state.modeDirty = true;
+          });
+          control.appendChild(input);
+          return;
+        }
         var sel = ui.h("select", { class: "select" });
         // 角色型参数的真源是 task_mode.list 的 roles（后端 rolesPayload），
         // 模块目录里只给 kind:"role" 不给 options —— 照 spec.options 渲染会得到一个空下拉。
@@ -536,6 +565,10 @@
         } else if (spec.kind === "model") {
           options = [{ value: "", label: "模型：跟随默认" }].concat((state.models || []).map(function (model) {
             return { value: String(model.id || ""), label: String(model.label || model.id || "") };
+          }));
+        } else if (spec.kind === "export_preset") {
+          options = [{ value: "", label: "导出规格：跟随步骤参数" }].concat((state.exportPresets || []).map(function (preset) {
+            return { value: String(preset.id || ""), label: String(preset.name || preset.id || "") };
           }));
         } else if (spec.kind === "bool") {
           options = [
