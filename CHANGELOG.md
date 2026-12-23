@@ -4,6 +4,36 @@ All notable changes to **Sublate** *(formerly VideoWorkbench)* are documented in
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.6.0] - 2026-12-23
+
+「体验优化与自动化补全 v3」里程碑版本：修复链接下载接续处理模式断链、补齐采集页链接自动解析、重构处理模式配置器为左右分栏并打通切片台与处理模式共享导出规格预设，新增零外部运行时依赖的轻量自研 Electron 更新器。
+
+### Added
+
+- **轻量自研 Electron 检查更新与自动更新（`desktop/electron/updater.ts`, `desktop/electron/shell-ipc.ts`, `desktop/electron/preload.ts`, `desktop/electron/main.ts`, `desktop/electron/i18n.ts`, `desktop/src/system/updater.ts`, `desktop/src/pages/settings/UpdateCard.tsx`, `desktop/src/workspace/WorkbenchShell.tsx`, `desktop/src/pages/settings/SettingsPage.tsx`, `video_workbench/config.py`, `video_workbench/app/service.py`）**：
+  - 零新增 `dependencies` 运行时依赖，直连 GitHub Releases API（自动复用应用设置中的 `download.proxy` 代理），支持 24 小时节流启动静默检查与实时进度/取消。
+  - 强制拉取并核验 `SHA256SUMS.txt`（缺失或不匹配立即删除坏文件拒装）；NSIS 安装版经独立退出等待脚本在主进程与 sidecar 全退后拉起标准安装向导，便携版自动定位已校验 ZIP；开发态允许检查但拦截原地自覆盖安装。
+  - 顶栏 `(i)` 图标新增克制语义微提示点，关于页新增「软件更新」完整卡片（结构化更新日志、活跃长任务二次确认、失败态一键打开发布页兜底），设置页通知区与关于页共享「启动时自动检查更新」持久化开关（落 `desktop.auto_check_updates`，零 DB 迁移）。
+- **共享导出规格预设与切片全量参数对齐（`video_workbench/core/clip_presets.py`, `video_workbench/core/task_modes.py`, `video_workbench/app/service.py`, `video_workbench/config.py`, `desktop/src/pages/clip/ClipExportPresetBar.tsx`, `desktop/src/pages/capture/ClipExportStepForm.tsx`）**：
+  - 新增 `clip.export_preset.list / save / delete` 3 条 RPC（基线 169 → 172），含 2 套只读内置预设与用户自定义预设（18 项跨视频导出规格落盘 `workbench.json`，支持动态引用、单步局部覆写、删除引用预设自动回填快照防损坏）。
+  - 处理模式 `clip.*` 补齐切片台后端已支持的全部参数（HUD 4 项、BGM 4 项、竖屏 `blur` 与 `crop_x`、`clip.focus.enhance`、`clip.highlights.count/refine`、`clip.analyze.count/refine`、`clip.compact` 底层微调、`clip.copy.regenerate`、`clip.export.skip_exported/output_name`），`ModeConfigDialog` 接入真实 `clip.hud.preview` PNG 实时预览。
+- **采集页链接粘贴/输入自动解析（`desktop/src/pages/capture-logic.ts`, `desktop/src/pages/CapturePage.tsx`, `desktop/src/panels/CaptureSourcesPanel.tsx`, `video_workbench/core/youtube.py`）**：
+  - 粘贴即触发解析、键盘输入命中有效链接特征后 500ms 防抖自动解析，带 `reqId` 竞态防乱序与改输入即清空旧解析结果，修复无协议头 `youtube.com` / `youtu.be` 链接识别，保留「解析链接」按钮用于手动刷新。
+- **已下载项目与素材库「运行处理模式」续跑入口（`desktop/src/pages/capture/RecentDownloadsSection.tsx`, `desktop/src/pages/LibraryPage.tsx`, `desktop/src/panels/library-menu.ts`, `desktop/src/panels/DetailPanel.tsx`）**：
+  - 最近下载卡片实时关联展示对应 `pipeline.run` 流水线进度/状态，并对已完成下载项提供一键「运行处理模式」入口；素材库右键菜单与项目详情面板同步补齐入口。
+
+### Changed
+
+- **`ModeConfigDialog` 方案 A 左右分栏重构（`desktop/src/pages/capture/ModeConfigDialog.tsx`, `desktop/src/pages/capture/AddStepPopover.tsx`, `desktop/src/pages/capture/StepInspector.tsx`, `desktop/src/pages/capture/param-field.tsx`, `desktop/src/styles/business-pages.css`）**：
+  - 左侧固定流程轨（拖拽/键盘排序 + 实时摘要 + `+ 添加步骤` 分类弹出菜单取代常驻按钮墙），右侧独立滚动检查器配合条件显隐与 9:16 主体跟随前置护栏。
+- **清理 `1x1` 假画幅选项与单次输出目录自动重置（`desktop/src/pages/ClipPage.tsx`, `video_workbench/core/task_modes.py`, `desktop/src/pages/CapturePage.tsx`）**：
+  - 切片台与处理模式统一收敛至后端真实支持的 `16x9` / `9x16`（老配置含 `1x1` 自动安全归一为 `16x9`）；采集页自定义输出目录仅对本次提交生效，提交成功后自动清空恢复默认。
+
+### Fixed
+
+- **修复链接下载接续处理模式断链与失败重试续跑（`video_workbench/workers/batch_worker.py`, `video_workbench/core/task_modes.py`, `video_workbench/app/service.py`）**：
+  - 修复 `batch_worker.py` 轮询子任务仅读顶层 `project_id` 导致链接下载发起的处理模式被静默跳过的 P0 缺陷，改由 `result.project_id` 回退提取并过滤失败子项；对重复视频下载（`reused=True`）自动按 `skip_existing=True` 保护既有字幕与切片成果；`download.retry_failed` 补齐接续原处理模式。
+
 ## [1.5.2] - 2026-12-22
 
 补齐「新建处理模式」显式入口与独立草稿新建态，覆盖采集设置与素材库「运行处理模式」两端。
