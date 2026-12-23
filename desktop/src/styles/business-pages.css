@@ -4252,59 +4252,69 @@ html[data-motion="reduced"] * { animation-duration: 0.001ms !important; transiti
   border-top: 1px solid var(--line);
 }
 
-/* 单层 16:9 微缩视频画幅舞台：真实体现左上/右上方位与三态样式，不再用纯黑砖块或复述参数。 */
-.wb-capture-hud-mini {
-  position: relative;
+/* 真实 clip.hud.preview PNG 叠加预览舞台：与切片台和成片逐像素一致，随 16:9 / 9:16、左上 / 右上、章首卡 / 角标真实切换。 */
+.wb-capture-hud-preview-row {
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--gap-2);
+}
+.wb-capture-hud-preview__head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--gap-2);
+}
+.wb-capture-hud-preview__meta {
+  color: var(--muted);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+}
+.wb-capture-hud-preview__stage {
   display: flex;
   flex-direction: column;
+  align-items: flex-start;
+  gap: var(--gap-2);
   box-sizing: border-box;
-  width: 176px;
-  min-width: 176px;
-  max-width: 176px;
-  aspect-ratio: 16 / 9;
-  padding: var(--gap-2);
+  width: 100%;
+  min-height: 112px;
+  padding: var(--gap-3);
   border: 1px solid var(--line);
   border-radius: var(--radius-sm);
   background-color: var(--sub-preview-backdrop-image-b);
+  transition: opacity var(--t-fast);
 }
-.wb-capture-hud-mini__card,
-.wb-capture-hud-mini__card[data-style="dark"] {
-  display: inline-flex;
-  align-items: center;
-  max-width: 66%;
-  padding: 4px 8px;
-  border-radius: calc(var(--radius-sm) - 2px);
-  background-color: var(--sub-preview-backdrop-dark);
+.wb-capture-hud-preview__stage[data-pos="top_right"] {
+  align-items: flex-end;
+}
+.wb-capture-hud-preview__stage[data-aspect="9x16"] {
+  width: 240px;
+  max-width: 100%;
+  min-height: 156px;
+  margin-inline: auto;
+  padding-top: var(--gap-5);
+}
+.wb-capture-hud-preview__stage[data-busy="true"] {
+  opacity: 0.72;
+}
+.wb-capture-hud-preview__card,
+.wb-capture-hud-preview__badge {
+  display: block;
+  width: auto;
+  max-width: 100%;
+  height: auto;
+  object-fit: contain;
+}
+.wb-capture-hud-preview__card {
+  max-height: 82px;
+}
+.wb-capture-hud-preview__badge {
+  max-height: 26px;
+}
+.wb-capture-hud-preview__status {
   color: var(--ink-light);
-}
-.wb-capture-hud-mini__card[data-pos="top_right"] { margin-left: auto; }
-.wb-capture-hud-mini__card[data-style="light"] {
-  background-color: var(--sub-preview-backdrop-light);
-  color: var(--ink-dark);
-}
-.wb-capture-hud-mini__card[data-style="minimal"] {
-  padding: 2px 0;
-  border-bottom: 1px solid var(--clean-feed-safe);
-  border-radius: 0;
-  background-color: transparent;
-  color: var(--ink-light);
-}
-.wb-capture-hud-mini__title {
-  overflow: hidden;
   font-size: var(--text-xs);
-  font-weight: var(--weight-medium);
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  line-height: 1.45;
 }
-.wb-capture-hud-mini__badge {
-  width: 28px;
-  height: 4px;
-  margin-top: auto;
-  border-radius: var(--radius-pill);
-  background-color: var(--clean-feed-safe);
-}
-.wb-capture-hud-mini__badge[data-pos="top_right"] { margin-left: auto; }
-.wb-capture-hud-mini__badge[data-style="light"] { background-color: var(--sub-preview-backdrop-light); }
 
 /* 切片台共享导出预设条（ClipExportPresetBar.tsx） */
 .wb-clip-preset-bar {

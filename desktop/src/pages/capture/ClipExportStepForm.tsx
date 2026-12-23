@@ -5,7 +5,7 @@
  * 绑定预设时步骤只存 export_preset_id + 被改动的覆写键——真正动态引用，
  * 预设改了步骤跟着变；切回「自由配置」才把 18 项回填进步骤参数。
  */
-import { useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 
 import type {
   ClipExportPreset,
@@ -37,6 +37,21 @@ import {
 import { InspectorSection, optionLabel, ParamField } from "./param-field";
 
 const EXPORT_MODULE = "clip.export";
+
+interface ExportHudPreview {
+  /** 破缓存用的版本戳：后端按固定文件名写 cache_root/hud/preview/，不带戳会命中旧图。 */
+  stamp: number;
+  path: string;
+  badgePath: string;
+}
+
+/** `wb-media://local?path=…` 已经带一个 query，版本戳接 `&`。 */
+function hudPreviewUrl(path: string, stamp: number): string {
+  if (!path) return "";
+  const bridge = window.wbDesktop;
+  const base = bridge && typeof bridge.mediaUrl === "function" ? bridge.mediaUrl(path) : "";
+  return base ? base + "&v=" + stamp : "";
+}
 
 
 export interface ClipExportStepFormProps {
@@ -231,6 +246,10 @@ export function ClipExportStepForm({
   const [naming, setNaming] = useState<boolean>(false);
   const [busy, setBusy] = useState<boolean>(false);
   const [feedback, setFeedback] = useState<{ tone: "ok" | "danger"; text: string } | null>(null);
+  const [hudPreview, setHudPreview] = useState<ExportHudPreview | null>(null);
+  const [hudPreviewBusy, setHudPreviewBusy] = useState<boolean>(false);
+  const [hudPreviewError, setHudPreviewError] = useState<string>("");
+  const hudPreviewSeqRef = useRef<number>(0);
 
   const params = step.params ?? {};
   const presetId = String(params.export_preset_id ?? "").trim();
@@ -328,6 +347,57 @@ export function ClipExportStepForm({
   const hudOn = config.hud_enabled === true;
   const hasBgm = Boolean(String(config.bgm ?? "").trim());
   const outputMode = String(params.output_mode ?? "batch");
+  const hudAspect: "16x9" | "9x16" = isVertical ? "9x16" : "16x9";
+
+  useEffect(() => {
+    if (!hudOn) {
+      hudPreviewSeqRef.current += 1;
+      setHudPreview(null);
+      setHudPreviewError("");
+      setHudPreviewBusy(false);
+      return;
+    }
+    const seq = hudPreviewSeqRef.current + 1;
+    hudPreviewSeqRef.current = seq;
+    let cancelled = false;
+    setHudPreviewBusy(true);
+    void (async () => {
+      try {
+        const res = await callRpc("clip.hud.preview", {
+          index: 1,
+          title: t("capture.exportPreset.hudPreviewTitle"),
+          subtitle: t("capture.exportPreset.hudPreviewSubtitle"),
+          hud_mode: config.hud_mode,
+          hud_style: config.hud_style,
+          hud_position: config.hud_position,
+          aspect: hudAspect,
+        });
+        if (cancelled || seq !== hudPreviewSeqRef.current) return;
+        setHudPreview({
+          stamp: Date.now(),
+          path: String(res.path ?? ""),
+          badgePath: String(res.badge_path ?? ""),
+        });
+        setHudPreviewError("");
+      } catch (caught: unknown) {
+        if (cancelled || seq !== hudPreviewSeqRef.current) return;
+        setHudPreview(null);
+        setHudPreviewError(resolveUnknownError(caught));
+      } finally {
+        if (!cancelled && seq === hudPreviewSeqRef.current) setHudPreviewBusy(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [hudOn, config.hud_mode, config.hud_style, config.hud_position, hudAspect]);
+
+  const hudCardUrl = hudPreview ? hudPreviewUrl(hudPreview.path, hudPreview.stamp) : "";
+  const hudBadgeUrl = hudPreview ? hudPreviewUrl(hudPreview.badgePath, hudPreview.stamp) : "";
+  const hudPositionLabel = t(
+    config.hud_position === "top_right" ? "clip.hud.position.top_right" : "clip.hud.position.top_left",
+  );
+  const hudMetaLabel = (isVertical ? "9:16" : "16:9") + " · " + hudPositionLabel;
 
   return (
     <div className="wb-capture-export">
@@ -479,24 +549,48 @@ export function ClipExportStepForm({
             {exportField("hud_style")}
             {exportField("hud_position")}
             {exportField("hud_duration_sec")}
-            <div className="wb-capture-inspector__row">
-              <div className="wb-capture-inspector__row-text">
+            <div className="wb-capture-inspector__row wb-capture-hud-preview-row">
+              <div className="wb-capture-hud-preview__head">
                 <span className="wb-capture-inspector__row-title">
                   {t("capture.exportPreset.hudPreviewLabel")}
                 </span>
+                <span className="wb-capture-hud-preview__meta">{hudMetaLabel}</span>
               </div>
-              <div className="wb-capture-inspector__row-control">
-                <div className="wb-capture-hud-mini" data-testid="capture-export-hud-preview">
-                  <div
-                    className="wb-capture-hud-mini__card"
-                    data-pos={config.hud_position}
-                    data-style={config.hud_style}
-                  >
-                    <span className="wb-capture-hud-mini__title">
-                      {"01 " + t("capture.exportPreset.hudPreviewTitle")}
-                    </span>
-                  </div>
-                </div>
+              <div
+                className="wb-capture-hud-preview__stage"
+                data-testid="capture-export-hud-preview"
+                data-aspect={hudAspect}
+                data-pos={config.hud_position}
+                data-mode={config.hud_mode}
+                data-style={config.hud_style}
+                data-busy={hudPreviewBusy ? "true" : "false"}
+              >
+                {hudCardUrl ? (
+                  <img
+                    className="wb-capture-hud-preview__card"
+                    src={hudCardUrl}
+                    alt={t("clip.hud.preview")}
+                    data-testid="capture-export-hud-preview-card"
+                  />
+                ) : null}
+                {hudBadgeUrl ? (
+                  <img
+                    className="wb-capture-hud-preview__badge"
+                    src={hudBadgeUrl}
+                    alt={t("clip.hud.previewBadge")}
+                    data-testid="capture-export-hud-preview-badge"
+                  />
+                ) : null}
+                {!hudCardUrl && hudPreviewBusy ? (
+                  <span className="wb-capture-hud-preview__status" data-testid="capture-export-hud-preview-loading">
+                    {t("clip.hud.previewLoading")}
+                  </span>
+                ) : null}
+                {!hudCardUrl && hudPreviewError ? (
+                  <span className="wb-capture-hud-preview__status" data-testid="capture-export-hud-preview-error">
+                    {t("clip.hud.previewFailed", { message: hudPreviewError })}
+                  </span>
+                ) : null}
               </div>
             </div>
           </div>

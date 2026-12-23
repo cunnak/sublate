@@ -1339,6 +1339,7 @@ try {
       "capture.exportPreset.focusGuardAdd",
       "capture.exportPreset.hudExpandHint",
       "capture.exportPreset.hudPreviewTitle",
+      "capture.exportPreset.hudPreviewSubtitle",
       "capture.exportPreset.hudPreviewCard",
       "capture.exportPreset.hudPreviewBadge",
       "capture.exportPreset.loudnormHint",
@@ -1408,7 +1409,7 @@ try {
         inspectorSrc.includes("capture-inspector-note") &&
         inspectorSrc.includes("capture-step-advanced-toggle-"),
     );
-    check("R", "ClipExportStepForm 预设条与护栏 testid 齐全",
+    check("R", "ClipExportStepForm 预设条、护栏与真实 HUD 预览 RPC 接线齐全",
       exportFormSrc.includes("capture-export-preset-select") &&
         exportFormSrc.includes("capture-export-preset-override") &&
         exportFormSrc.includes("capture-export-preset-reset") &&
@@ -1416,7 +1417,16 @@ try {
         exportFormSrc.includes("capture-export-preset-update") &&
         exportFormSrc.includes("capture-focus-hint") &&
         exportFormSrc.includes("capture-export-hud-preview") &&
+        exportFormSrc.includes("capture-export-hud-preview-card") &&
+        exportFormSrc.includes("capture-export-hud-preview-badge") &&
+        exportFormSrc.includes('callRpc("clip.hud.preview"') &&
         exportFormSrc.includes('callRpc("clip.export_preset.save"'),
+    );
+    const shellIpcSrc = read("electron/shell-ipc.ts");
+    check("R", "shell-ipc 白名单放行 clip.hud.preview 返回的大卡与角标路径",
+      shellIpcSrc.includes('method === "clip.hud.preview"') &&
+        shellIpcSrc.includes("allowFileValue(media, payload.path)") &&
+        shellIpcSrc.includes("allowFileValue(media, payload.badge_path)"),
     );
     check("R", "param-field 不画空下拉（export_preset 与无选项 select 返回 null）",
       paramFieldSrc.includes("export_preset") &&

@@ -235,6 +235,11 @@ export function allowMediaPathsFromRpc(
   if (method === "media.proxy.status") {
     allowFileValue(media, payload.proxy_path);
     allowFileValue(media, payload.source_path);
+    return;
+  }
+  if (method === "clip.hud.preview") {
+    allowFileValue(media, payload.path);
+    allowFileValue(media, payload.badge_path);
   }
 }
 
