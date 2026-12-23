@@ -1,4 +1,4 @@
-import { app, BrowserWindow, Menu, nativeTheme, powerSaveBlocker, screen } from "electron";
+import { app, BrowserWindow, Menu, nativeTheme, powerSaveBlocker, screen, shell as electronShell } from "electron";
 import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -15,6 +15,7 @@ import { PowerSaveController } from "./power-save";
 import { SidecarClient, resolveBundledFfmpegDir, resolveSidecarExecutable } from "./sidecar-client";
 import { ShellIpcController, type ShellRunMode } from "./shell-ipc";
 import { runHold, runSmoke, type SmokeContext } from "./smoke-runner";
+import { AppUpdater } from "./updater";
 
 // Must run before app.whenReady(): wb-media is a privileged, secure, streaming
 // scheme with fetch support. bypassCSP stays false — the renderer CSP in
@@ -79,6 +80,8 @@ let cleanFeed: CleanFeedManager | null = null;
 let popout: PopoutWindowManager | null = null;
 let powerSave: PowerSaveController | null = null;
 let shell: ShellIpcController | null = null;
+let updater: AppUpdater | null = null;
+let updaterStartupScheduled = false;
 let secondInstanceCount = 0;
 
 // M2-2: requestSingleInstanceLock must run before app.whenReady(). Smoke/hold
@@ -340,7 +343,16 @@ async function startSidecar(waitForReady: boolean): Promise<void> {
       jobKeeper.assignTree(child.pid);
       log("info", `job object process tree assigned for pid ${child.pid}`);
     }
-    void shell?.refreshDesktopPrefs();
+    // refreshDesktopPrefs is the single owner of app.desktop_prefs.get (it also
+    // pushes auto_check_updates into the updater), so wait for it before arming
+    // the startup check; otherwise the silent check could run on a stale flag.
+    const prefsReady = shell?.refreshDesktopPrefs() ?? Promise.resolve();
+    void prefsReady.finally(() => {
+      if (runMode === "app" && updater && !updaterStartupScheduled) {
+        updaterStartupScheduled = true;
+        updater.scheduleStartupCheck(5_000);
+      }
+    });
     void shell?.hydrateJobs();
   });
   sidecar.start();
@@ -370,6 +382,8 @@ function shutdown(): Promise<void> {
   shuttingDown = true;
   shutdownPromise = (async () => {
     log("info", "shutting down");
+    updater?.dispose();
+    updater = null;
     powerSave?.dispose();
     powerSave = null;
     shell?.dispose();
@@ -799,6 +813,7 @@ async function boot(): Promise<void> {
     getMedia: () => media,
     getPowerSave: () => powerSave,
     getCleanFeed: () => cleanFeed,
+    getUpdater: () => updater,
     log,
     getMcpConfigOptions: () => ({
       isPackaged: app.isPackaged,
@@ -815,6 +830,29 @@ async function boot(): Promise<void> {
       }),
   });
   powerSave = new PowerSaveController(powerSaveBlocker, () => shell?.jobTracker.hasHeavyActive() ?? false);
+  updater = new AppUpdater({
+    currentVersion: app.getVersion(),
+    isPackaged: app.isPackaged,
+    execPath: process.execPath,
+    userDataDir: app.getPath("userData"),
+    getProxyUrl: async () => {
+      const client = sidecar;
+      if (!client?.isConnected) return "";
+      try {
+        const settings = await client.request<{ download?: { proxy?: unknown } }>("app.settings.get");
+        return typeof settings?.download?.proxy === "string" ? settings.download.proxy : "";
+      } catch {
+        return "";
+      }
+    },
+    openExternal: async (url: string) => {
+      await electronShell.openExternal(url);
+    },
+    showItemInFolder: (filePath: string) => electronShell.showItemInFolder(filePath),
+    requestQuit: () => app.quit(),
+    onStateChange: (state) => shell?.broadcastUpdaterState(state),
+    log,
+  });
   shell.register();
   registerPopoutIpc({ getPopout: () => popout, log });
   installNativeThemeWatcher();

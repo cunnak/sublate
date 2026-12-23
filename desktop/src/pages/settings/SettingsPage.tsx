@@ -32,6 +32,7 @@ import { resolveUnknownError } from "../../i18n/error-message";
 import { callRawRpc } from "../../system/rpc";
 import { resolvePickedPaths } from "../../system/pick-result";
 import {
+  setAutoCheckUpdates,
   setLanguagePreference,
   setMicaEnabled,
   setSkinPreference,
@@ -206,6 +207,17 @@ export function SettingsPage(): ReactNode {
   const [legacyResult, setLegacyResult] = useState<Obj | null>(null);
   const [downloadDraft, setDownloadDraft] = useState<Obj>({ quality: "1080P", proxy: "", youtube_cookies_file: "", yt_dlp_path: "" });
   const [providersVersion, setProvidersVersion] = useState<number>(0);
+
+  /** 已在设置页时跳 #/settings?tab=<id> 也要跟着切 Tab。 */
+  useEffect(() => {
+    const onHashChange = (): void => {
+      setTab(readInitialTab());
+    };
+    window.addEventListener("hashchange", onHashChange);
+    return () => {
+      window.removeEventListener("hashchange", onHashChange);
+    };
+  }, []);
 
   const settingsState = useAsyncData(async () => asRecord(await callRawRpc("app.settings.get")), []);
   const prefsState = useAsyncData(async () => asRecord(await callRawRpc("app.desktop_prefs.get")), []);
@@ -626,6 +638,18 @@ export function SettingsPage(): ReactNode {
             </button>
           </div>
         </div>
+        <PrefRow title={t("settings.autoCheckUpdates.title")} hint={t("settings.autoCheckUpdates.hint")}>
+          <label className="wb-switch">
+            <input
+              type="checkbox"
+              data-testid="settings-auto-check-updates"
+              aria-label={t("settings.autoCheckUpdates.title")}
+              checked={prefs.autoCheckUpdates}
+              onChange={(event) => setAutoCheckUpdates(event.target.checked)}
+            />
+            <span className="wb-switch__track" aria-hidden="true"><span className="wb-switch__thumb" /></span>
+          </label>
+        </PrefRow>
       </div>
     );
   };

@@ -38,6 +38,7 @@ import {
   revealInFileManager,
 } from "./platform";
 import type { PowerSaveController } from "./power-save";
+import type { AppUpdater, UpdaterState } from "./updater";
 import { resolveSidecarExecutable, type SidecarClient } from "./sidecar-client";
 import {
   emptyTitleBarOverlay,
@@ -154,6 +155,7 @@ export interface ShellIpcHost {
   getMedia(): MediaProtocol | null;
   getPowerSave(): PowerSaveController | null;
   getCleanFeed(): CleanFeedManager | null;
+  getUpdater?(): AppUpdater | null;
   log(level: "info" | "warn" | "error", message: string): void;
   /** S3-A：外部 MCP 接线信息需要的只读环境；缺省时按当前进程环境兜底。 */
   getMcpConfigOptions?(): McpConfigOptions;
@@ -486,10 +488,20 @@ export class ShellIpcController {
     const sidecar = this.host.getSidecar();
     if (!sidecar?.isConnected) return;
     try {
-      const prefs = await sidecar.request<{ sound_mode?: unknown }>("app.desktop_prefs.get");
+      const prefs = await sidecar.request<{ sound_mode?: unknown; auto_check_updates?: unknown }>(
+        "app.desktop_prefs.get",
+      );
       const value = prefs?.sound_mode;
       if (value === "all" || value === "background" || value === "muted") {
         this.soundMode = value;
+      }
+      // Batch 4A: keep the main-process updater's auto-check flag in step with
+      // desktop_prefs (the single source of truth persisted in workbench.json).
+      const updater = this.host.getUpdater?.() ?? null;
+      if (updater && typeof prefs?.auto_check_updates === "boolean") {
+        if (updater.getState().autoCheckUpdates !== prefs.auto_check_updates) {
+          await updater.setAutoCheck(prefs.auto_check_updates);
+        }
       }
     } catch (error) {
       this.host.log("warn", `desktop prefs unavailable; keeping sound mode=${this.soundMode}: ${(error as Error).message}`);
@@ -662,6 +674,40 @@ export class ShellIpcController {
       return copyTextToClipboard(text);
     });
     ipcMain.handle("wb:shell:read-text", () => readTextFromClipboard());
+
+    // Batch 4A: lightweight in-house updater (main-process owner: updater.ts).
+    ipcMain.handle("wb:updater:get-state", () => this.requireUpdater().getState());
+    ipcMain.handle("wb:updater:check", (_event, options: unknown) => {
+      const manual = !(
+        options &&
+        typeof options === "object" &&
+        (options as { manual?: unknown }).manual === false
+      );
+      return this.requireUpdater().check({ manual });
+    });
+    ipcMain.handle("wb:updater:download", () => this.requireUpdater().download());
+    ipcMain.handle("wb:updater:cancel-download", () => this.requireUpdater().cancelDownload());
+    ipcMain.handle("wb:updater:install-and-restart", () => this.requireUpdater().installAndRestart());
+    ipcMain.handle("wb:updater:open-release-page", async () => {
+      await this.requireUpdater().openReleasePage();
+    });
+    ipcMain.handle("wb:updater:reveal-downloaded", async () => {
+      await this.requireUpdater().revealDownloaded();
+    });
+    ipcMain.handle("wb:updater:set-auto-check", (_event, enabled: unknown) =>
+      this.requireUpdater().setAutoCheck(Boolean(enabled)),
+    );
+  }
+
+  /** Batch 4A: broadcast updater.state over the existing wb:event channel. */
+  broadcastUpdaterState(state: UpdaterState): void {
+    broadcastEvent("updater.state", state);
+  }
+
+  private requireUpdater(): AppUpdater {
+    const updater = this.host.getUpdater?.() ?? null;
+    if (!updater) throw new Error("updater is not initialized");
+    return updater;
   }
 
   private async dispatchRpc(

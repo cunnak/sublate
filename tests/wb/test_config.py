@@ -588,3 +588,54 @@ def test_a_retired_engine_value_survives_a_save_roundtrip_as_the_new_name(
     cfg.save()
     saved = json.loads(path.read_text(encoding="utf-8"))
     assert saved["transcribe"]["engine"] == "whisper"
+
+
+# --------------------------------------------------------------- Batch 4A：desktop_prefs 更新偏好
+
+
+def test_auto_check_updates_defaults_true(cfg_path: Path):
+    """desktop_prefs 新字段默认开启自动检查更新。"""
+    cfg = WorkbenchConfig.load(cfg_path)
+    assert cfg.desktop.auto_check_updates is True
+    assert cfg.desktop_prefs_view()["auto_check_updates"] is True
+    validate(cfg)
+
+
+def test_auto_check_updates_can_be_partially_disabled_and_persisted(cfg_path: Path):
+    """局部更新为 False 只改这一个字段，并随 workbench.json 落盘。"""
+    cfg = WorkbenchConfig.load(cfg_path)
+    before = cfg.desktop_prefs_view()
+    updated = cfg.apply_desktop_prefs({"auto_check_updates": False})
+    assert updated["auto_check_updates"] is False
+    assert updated == {**before, "auto_check_updates": False}
+    cfg.save()
+    payload = json.loads(cfg_path.read_text(encoding="utf-8"))
+    assert payload["desktop"]["auto_check_updates"] is False
+    assert WorkbenchConfig.load(cfg_path).desktop.auto_check_updates is False
+
+
+def test_old_config_without_auto_check_updates_falls_back_true(tmp_path: Path):
+    """老配置缺 auto_check_updates 键：加载不报错，安全回落 True，且不改写原文件。"""
+    path = tmp_path / "workbench.json"
+    path.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "desktop": {
+                    "skin": "studio",
+                    "mica_enabled": False,
+                    "sound_mode": "background",
+                    "keymap_preset": "resolve",
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    before = path.read_bytes()
+    cfg = WorkbenchConfig.load(path)
+    assert cfg.desktop.auto_check_updates is True
+    assert cfg.desktop.mica_enabled is False
+    assert cfg.desktop.sound_mode == "background"
+    assert cfg.desktop.keymap_preset == "resolve"
+    validate(cfg)
+    assert path.read_bytes() == before

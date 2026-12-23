@@ -33,6 +33,7 @@ DEFAULTS = {
     "saved_layouts": [],
     "dev_tools_visible": False,
     "language": "zh-CN",
+    "auto_check_updates": True,
 }
 
 

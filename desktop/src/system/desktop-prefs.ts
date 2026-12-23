@@ -20,12 +20,15 @@ export interface DesktopShellPrefs {
   soundStyle: SoundStyle;
   /** 界面语言：初值取本地存储，首帧就按它渲染；后端水合只在用户没手动改过时才覆盖。 */
   language: LocaleCode;
+  /** Batch 4B：启动后自动检查更新（默认开启；与关于页更新卡、设置页通知页签共用）。 */
+  autoCheckUpdates: boolean;
 }
 
 const MICA_STORAGE_KEY = "wb.desktop.mica";
 const SOUND_STORAGE_KEY = "wb.desktop.sound";
 const SOUND_STYLE_STORAGE_KEY = "wb.desktop.soundStyle";
 const LANGUAGE_STORAGE_KEY = "wb.desktop.language";
+const AUTO_CHECK_STORAGE_KEY = "wb.desktop.autoCheckUpdates";
 
 function readStoredMica(): boolean {
   try {
@@ -59,6 +62,16 @@ function readStoredSoundStyle(): SoundStyle {
   return "chime";
 }
 
+/** 自动检查开关只存 on / off；读不到或读脏一律按默认开启。 */
+function readStoredAutoCheckUpdates(): boolean {
+  try {
+    return window.localStorage.getItem(AUTO_CHECK_STORAGE_KEY) !== "off";
+  } catch {
+    /* 本地存储不可用时使用默认档 */
+  }
+  return true;
+}
+
 function readStoredLanguage(): LocaleCode {
   try {
     const normalized = normalizeLocale(window.localStorage.getItem(LANGUAGE_STORAGE_KEY));
@@ -75,6 +88,7 @@ let state: DesktopShellPrefs = {
   soundMode: readStoredSound(),
   soundStyle: readStoredSoundStyle(),
   language: readStoredLanguage(),
+  autoCheckUpdates: readStoredAutoCheckUpdates(),
 };
 
 let skinTouched = false;
@@ -185,6 +199,24 @@ export function setSoundStyle(style: SoundStyle): void {
   emit();
 }
 
+/**
+ * 切换「启动时自动检查更新」：先改本地状态与 localStorage，再同步后端偏好与主进程更新器。
+ * persist=false 时只改当前会话（与其它偏好同一套语义）。
+ */
+export function setAutoCheckUpdates(enabled: boolean, persist = true): void {
+  state = { ...state, autoCheckUpdates: enabled };
+  try {
+    window.localStorage.setItem(AUTO_CHECK_STORAGE_KEY, enabled ? "on" : "off");
+  } catch {
+    /* 仅当前会话生效 */
+  }
+  emit();
+  if (persist) {
+    callSilently(() => window.wbDesktop.rpc("app.desktop_prefs.put", { auto_check_updates: enabled }));
+    callSilently(() => window.wbDesktop?.updater?.setAutoCheck?.(enabled));
+  }
+}
+
 /** 启动时读取后端偏好；失败时保留 bootstrap 的本地值。 */
 export async function hydrateDesktopShellPrefs(): Promise<void> {
   applyMicaAttribute(state.micaEnabled);
@@ -198,6 +230,14 @@ export async function hydrateDesktopShellPrefs(): Promise<void> {
     if (isSkinChoice(prefs.skin)) next.skin = prefs.skin;
     if (typeof prefs.mica_enabled === "boolean") next.micaEnabled = prefs.mica_enabled;
     if (isSoundMode(prefs.sound_mode)) next.soundMode = prefs.sound_mode;
+    if (typeof prefs.auto_check_updates === "boolean") {
+      next.autoCheckUpdates = prefs.auto_check_updates;
+      try {
+        window.localStorage.setItem(AUTO_CHECK_STORAGE_KEY, prefs.auto_check_updates ? "on" : "off");
+      } catch {
+        /* 仅当前会话生效 */
+      }
+    }
     prefLanguage = normalizeLocale(prefs.language);
     if (prefLanguage) next.language = prefLanguage;
     state = next;

@@ -6,6 +6,7 @@ import type { ReactNode } from "react";
 import { ExternalLink, Heart, RotateCcw } from "lucide-react";
 
 import { SublateMark } from "../../components/SublateMark";
+import { UpdateCard } from "./UpdateCard";
 import { t } from "../../i18n";
 import { useAsyncData } from "../../pages/business-shared";
 import { callRawRpc } from "../../system/rpc";
@@ -28,6 +29,8 @@ export function AboutSection(): ReactNode {
           <p className="about__tagline">{t("about.tagline")}</p>
         </div>
       </section>
+
+      <UpdateCard fallbackVersion={version} />
 
       <section className="about__card" data-testid="about-license">
         <h2 className="about__card-title">{t("about.license.title")}</h2>

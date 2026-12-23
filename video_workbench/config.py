@@ -376,6 +376,7 @@ class DesktopPrefs:
     saved_layouts: list[dict[str, Any]] = field(default_factory=list)
     dev_tools_visible: bool = False
     language: str = "zh-CN"
+    auto_check_updates: bool = True
 
 
 DESKTOP_PREFS_FIELDS = tuple(f.name for f in dataclasses.fields(DesktopPrefs))
@@ -1684,7 +1685,7 @@ def validate(cfg: WorkbenchConfig) -> None:
     _enum(cfg.desktop.language, APP_LANGUAGES, "desktop.language")
     _enum(cfg.desktop.sound_mode, DESKTOP_SOUND_MODES, "desktop.sound_mode")
     _enum(cfg.desktop.keymap_preset, DESKTOP_KEYMAP_PRESETS, "desktop.keymap_preset")
-    for flag in ("mica_enabled", "dev_tools_visible"):
+    for flag in ("mica_enabled", "dev_tools_visible", "auto_check_updates"):
         if not isinstance(getattr(cfg.desktop, flag), bool):
             raise WBError("VALIDATION", f"desktop.{flag} 只能是 true/false")
     if not isinstance(cfg.desktop.active_layout, str):

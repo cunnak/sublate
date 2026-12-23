@@ -269,6 +269,7 @@ class DesktopPrefsPutParams(BaseModel):
     saved_layouts: list[dict[str, Any]] | None = None
     dev_tools_visible: bool | None = None
     language: Literal["zh-CN", "en-US"] | None = None
+    auto_check_updates: bool | None = None
 
 
 class RailParams(BaseModel):

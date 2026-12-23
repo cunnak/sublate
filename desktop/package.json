@@ -20,7 +20,7 @@
     "package:release": "npm run build && npm run strip:smoke-runner && electron-builder --win nsis zip dir",
     "test:m2": "npm run build:electron && node electron/m2-selftest.cjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "node tests/unit/unit-checks.mjs"
+    "test": "node tests/unit/unit-checks.mjs && node tests/unit/updater.test.mjs"
   },
   "dependencies": {},
   "devDependencies": {

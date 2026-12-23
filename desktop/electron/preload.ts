@@ -21,6 +21,9 @@ import type {
   ShellWindowState,
   TaskbarProgressMode,
   TitleBarTheme,
+  UpdaterBridge,
+  UpdaterInstallResult,
+  UpdaterState,
 } from "../shared/ipc-contract";
 
 export interface WbRpcEvent {
@@ -142,6 +145,26 @@ const layout: LayoutBridge = {
   getDisplays: () => ipcRenderer.invoke("wb:layout:displays") as Promise<DisplayInfo[]>,
 };
 
+// Batch 4A: main-process lightweight updater. State snapshots are also pushed
+// through the existing wb:event channel as { name: "updater.state" }.
+const updater: UpdaterBridge = {
+  getState: () => ipcRenderer.invoke("wb:updater:get-state") as Promise<UpdaterState>,
+  check: (options?: { manual?: boolean }) =>
+    ipcRenderer.invoke("wb:updater:check", options ?? {}) as Promise<UpdaterState>,
+  download: () => ipcRenderer.invoke("wb:updater:download") as Promise<UpdaterState>,
+  cancelDownload: () => ipcRenderer.invoke("wb:updater:cancel-download") as Promise<UpdaterState>,
+  installAndRestart: () =>
+    ipcRenderer.invoke("wb:updater:install-and-restart") as Promise<UpdaterInstallResult>,
+  openReleasePage: async () => {
+    await ipcRenderer.invoke("wb:updater:open-release-page");
+  },
+  revealDownloaded: async () => {
+    await ipcRenderer.invoke("wb:updater:reveal-downloaded");
+  },
+  setAutoCheck: (enabled: boolean) =>
+    ipcRenderer.invoke("wb:updater:set-auto-check", enabled) as Promise<UpdaterState>,
+};
+
 /** 主进程 RPC 信封里的错误字段（wb:rpc 失败分支）。 */
 interface RpcErrorEnvelope {
   name?: string;
@@ -192,6 +215,7 @@ const bridge = {
   powerSave,
   popout,
   layout,
+  updater,
 };
 
 contextBridge.exposeInMainWorld("wbDesktop", bridge);

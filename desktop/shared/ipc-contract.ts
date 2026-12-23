@@ -180,6 +180,8 @@ export interface DesktopPrefs {
   dev_tools_visible: boolean;
   /** 界面语言（Phase 0 增量；缺省视为 zh-CN）。 */
   language?: "zh-CN" | "en-US";
+  /** Batch 4A：启动后自动检查更新（默认开启；缺省视为 true）。 */
+  auto_check_updates?: boolean;
 }
 
 export interface WorkspaceLayoutPreset {
@@ -2539,6 +2541,59 @@ export interface LayoutBridge {
   getDisplays: () => Promise<DisplayInfo[]>;
 }
 
+/* ------------------------------------------------- Batch 4A updater surface */
+
+/** 更新器状态机取值（主进程 updater.ts 是唯一 owner）。 */
+export type UpdaterStatus =
+  | "idle"
+  | "checking"
+  | "up_to_date"
+  | "available"
+  | "downloading"
+  | "ready"
+  | "error";
+
+/** 当前运行形态对应的安装包类型：NSIS 安装版或便携 ZIP。 */
+export type UpdaterAssetKind = "nsis" | "portable";
+
+/** 主进程更新器对外广播的状态快照（事件 updater.state 的 payload）。 */
+export interface UpdaterState {
+  status: UpdaterStatus;
+  currentVersion: string;
+  latestVersion: string;
+  releaseNotes: string;
+  releaseUrl: string;
+  assetName: string;
+  assetKind: UpdaterAssetKind;
+  progress: number;
+  bytesDownloaded: number;
+  bytesTotal: number;
+  downloadedPath: string;
+  sha256Verified: boolean;
+  isPackaged: boolean;
+  autoCheckUpdates: boolean;
+  errorMessage: string;
+  checkedAt: number | null;
+}
+
+/** installAndRestart 的结构化结果：started=false 时 reason 说明被拦原因。 */
+export interface UpdaterInstallResult {
+  started: boolean;
+  reason?: string;
+}
+
+/** Batch 4A：Electron 主进程轻量更新器桥（零 sidecar RPC，全走 shell IPC）。 */
+export interface UpdaterBridge {
+  getState(): Promise<UpdaterState>;
+  check(options?: { manual?: boolean }): Promise<UpdaterState>;
+  download(): Promise<UpdaterState>;
+  cancelDownload(): Promise<UpdaterState>;
+  installAndRestart(): Promise<UpdaterInstallResult>;
+  openReleasePage(): Promise<void>;
+  revealDownloaded(): Promise<void>;
+  setAutoCheck(enabled: boolean): Promise<UpdaterState>;
+}
+
 export interface WbDesktopBridge {
   rpc<M extends WbRpcMethod>(method: M, params?: WbRpcParams<M>): Promise<WbRpcResult<M>>;
   rpc(method: string, params?: JsonValue): Promise<JsonValue>;
@@ -2551,6 +2606,8 @@ export interface WbDesktopBridge {
   popout: PopoutBridge;
   /** M3: 断屏坐标回笼的权威计算与显示器清单。 */
   layout: LayoutBridge;
+  /** Batch 4A: 轻量自研更新器（主进程 updater.ts）。 */
+  updater?: UpdaterBridge;
 }
 
 declare global {

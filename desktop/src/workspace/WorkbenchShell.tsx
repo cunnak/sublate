@@ -35,6 +35,7 @@ import { registerStagePanelHandlers } from "./WorkspaceDock";
 import { archiveLibraryItem } from "../panels/library-menu";
 import { setPendingFocusMergeId } from "../pages/capture-logic";
 import { callRawRpc } from "../system/rpc";
+import { hasUpdateNotice, useUpdaterState } from "../system/updater";
 import { asRecord, pickNumber } from "../pages/business-shared";
 import {
   DEFAULT_FLOAT_BOUNDS,
@@ -125,6 +126,11 @@ function WorkbenchShellChrome(): ReactNode {
   /** 工作区视图（Batch C · C2）：业务页 / 自由分屏布局，唯一 owner 在外壳。 */
   const [workspaceView, setWorkspaceView] = useState<"page" | "layout">("page");
   const activity = usePanelActivity();
+  /** Batch 4B：顶栏 ⓘ 的更新微提示点与关于页更新卡共用同一份更新器快照。 */
+  const updater = useUpdaterState();
+  const updateHint = hasUpdateNotice(updater)
+    ? t("updater.topbarHint", { version: updater.latestVersion })
+    : null;
   /** 递增即要求当前阶段的 Dockview 重放分割树（应用预设 / 恢复自定义布局）。 */
   const [applyToken, setApplyToken] = useState<number>(0);
   const [message, setMessage] = useState<string | null>(null);
@@ -637,11 +643,14 @@ function WorkbenchShellChrome(): ReactNode {
             type="button"
             className="wb-icon-btn"
             data-testid="topbar-about"
-            aria-label={t("about.open")}
-            title={t("about.open")}
+            aria-label={updateHint ?? t("about.open")}
+            title={updateHint ?? t("about.open")}
             onClick={() => { window.location.hash = "#/about"; }}
           >
             <Icon icon={Info} size={14} />
+            {hasUpdateNotice(updater) ? (
+              <span className="wb-topbar__update-dot" data-testid="topbar-update-dot" aria-hidden="true" />
+            ) : null}
           </button>
           <span className="wb-topbar__divider" aria-hidden="true" />
           {workspaceView === "layout" ? (

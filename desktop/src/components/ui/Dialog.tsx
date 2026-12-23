@@ -6,7 +6,11 @@ import { t } from "../../i18n";
 import { Icon } from "./Icon";
 
 export interface DialogProps {
-  trigger: ReactElement;
+  /** 触发元素；受控用法（open 由外部决定）可以不给。 */
+  trigger?: ReactElement;
+  /** 受控开合；两个都不给时保持既有的非受控行为。 */
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
   title: string;
   description?: string;
   children?: ReactNode;
@@ -17,6 +21,8 @@ export interface DialogProps {
 
 export function Dialog({
   trigger,
+  open,
+  onOpenChange,
   title,
   description,
   children,
@@ -25,10 +31,12 @@ export function Dialog({
   contentTestId,
 }: DialogProps) {
   return (
-    <DialogPrimitive.Root>
-      <DialogPrimitive.Trigger asChild data-testid={triggerTestId}>
-        {trigger}
-      </DialogPrimitive.Trigger>
+    <DialogPrimitive.Root open={open} onOpenChange={onOpenChange}>
+      {trigger ? (
+        <DialogPrimitive.Trigger asChild data-testid={triggerTestId}>
+          {trigger}
+        </DialogPrimitive.Trigger>
+      ) : null}
       <DialogPrimitive.Portal>
         <DialogPrimitive.Overlay className="wb-dialog__overlay" />
         <DialogPrimitive.Content className="wb-dialog__content" data-testid={contentTestId}>

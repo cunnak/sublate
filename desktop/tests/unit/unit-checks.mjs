@@ -1511,6 +1511,201 @@ try {
       afterBump,
     );
   }
+
+  // ------------------------------------------------------------------ S
+  // Sublate v3 Batch 4B：检查更新与自动更新的前端 UI。
+  //   1. updater.ts 三个纯函数（顶栏提示 / 字节格式化 / 活跃任务计数）；
+  //   2. 本轮新增双语词条齐全、插值变量双语同名；
+  //   3. 顶栏微提示点 / 关于页更新卡 / 设置页开关 / 偏好落盘四处接线都在。
+  {
+    const updater = await load("/src/system/updater.ts");
+    const idleState = { ...updater.INITIAL_UPDATER_STATE };
+
+    check("S", "INITIAL_UPDATER_STATE 是 idle 且默认开自动检查",
+      updater.INITIAL_UPDATER_STATE.status === "idle" &&
+        updater.INITIAL_UPDATER_STATE.autoCheckUpdates === true,
+      updater.INITIAL_UPDATER_STATE);
+
+    check("S", "hasUpdateNotice 只在 available / ready 为真",
+      updater.hasUpdateNotice({ ...idleState, status: "available" }) === true &&
+        updater.hasUpdateNotice({ ...idleState, status: "ready" }) === true &&
+        updater.hasUpdateNotice({ ...idleState, status: "idle" }) === false &&
+        updater.hasUpdateNotice({ ...idleState, status: "checking" }) === false &&
+        updater.hasUpdateNotice({ ...idleState, status: "downloading" }) === false &&
+        updater.hasUpdateNotice({ ...idleState, status: "error" }) === false);
+
+    const bytesProbe = [0, -1, Number.NaN, 512, 1024, 1536, 1048576];
+    check("S", "formatUpdaterBytes 归零与分档",
+      updater.formatUpdaterBytes(0) === "0 B" &&
+        updater.formatUpdaterBytes(-1) === "0 B" &&
+        updater.formatUpdaterBytes(Number.NaN) === "0 B" &&
+        updater.formatUpdaterBytes(512) === "512 B" &&
+        updater.formatUpdaterBytes(1024) === "1.0 KB" &&
+        updater.formatUpdaterBytes(1536) === "1.5 KB" &&
+        updater.formatUpdaterBytes(1048576) === "1.0 MB" &&
+        updater.formatUpdaterBytes(Math.round(53.3 * 1048576)) === "53.3 MB" &&
+        updater.formatUpdaterBytes(86 * 1048576) === "86.0 MB",
+      bytesProbe.map((n) => updater.formatUpdaterBytes(n)));
+
+    const parsedNotes = updater.parseReleaseNotes(
+      "### Sublate v1.6.0 更新说明\n\n## 新增\n- 支持断点续传\n* 稳定性优化\n一段说明\n# v1.5.0\n",
+      "1.6.0",
+    );
+    check("S", "parseReleaseNotes 剔除重复版本标题并解析 heading/item/text、过滤空行",
+      JSON.stringify(parsedNotes) === JSON.stringify([
+        { kind: "heading", text: "新增" },
+        { kind: "item", text: "支持断点续传" },
+        { kind: "item", text: "稳定性优化" },
+        { kind: "text", text: "一段说明" },
+        { kind: "heading", text: "v1.5.0" },
+      ]) && updater.parseReleaseNotes("\n\n", "1.6.0").length === 0 &&
+        updater.parseReleaseNotes("# v1.6.0\n- a", "v1.6.0")[0]?.text === "a",
+      parsedNotes);
+
+    check("S", "countActiveJobsFromList 只数 queued/pending/running/paused，脏输入归零",
+      updater.countActiveJobsFromList([
+        { status: "queued" }, { status: "pending" }, { status: "running" }, { status: "paused" },
+        { status: "succeeded" }, { status: "failed" }, { status: "canceled" }, {}, null, "x",
+      ]) === 4 &&
+        updater.countActiveJobsFromList([]) === 0 &&
+        updater.countActiveJobsFromList(null) === 0 &&
+        updater.countActiveJobsFromList({ jobs: [] }) === 0);
+
+    const updaterKeys = [
+      "updater.topbarHint",
+      "updater.card.title",
+      "updater.status.idle",
+      "updater.status.checking",
+      "updater.status.up_to_date",
+      "updater.status.available",
+      "updater.status.downloading",
+      "updater.status.ready",
+      "updater.status.error",
+      "updater.currentVersion",
+      "updater.lastChecked",
+      "updater.neverChecked",
+      "updater.check",
+      "updater.asset.portable",
+      "updater.asset.nsis",
+      "updater.download",
+      "updater.openRelease",
+      "updater.progress.percent",
+      "updater.progress.bytes",
+      "updater.cancelDownload",
+      "updater.shaVerified",
+      "updater.devBlocked",
+      "updater.reveal",
+      "updater.portableHint",
+      "updater.install",
+      "updater.error.openRelease",
+      "updater.retry",
+      "updater.recheck",
+      "updater.autoCheck.title",
+      "updater.autoCheck.hint",
+      "updater.activeJobs.title",
+      "updater.activeJobs.body",
+      "updater.activeJobs.later",
+      "updater.activeJobs.confirm",
+      "settings.autoCheckUpdates.title",
+      "settings.autoCheckUpdates.hint",
+    ];
+    const sMissingZh = updaterKeys.filter((key) => !Object.prototype.hasOwnProperty.call(zh, key));
+    const sMissingEn = updaterKeys.filter((key) => !Object.prototype.hasOwnProperty.call(en, key));
+    check("S", "Batch 4B 词条 zh-CN 全部存在", sMissingZh.length === 0, sMissingZh);
+    check("S", "Batch 4B 词条 en-US 全部存在", sMissingEn.length === 0, sMissingEn);
+    check("S", "Batch 4B 词条没有空文案",
+      updaterKeys.every((key) => String(zh[key] ?? "").trim() && String(en[key] ?? "").trim()),
+      updaterKeys.filter((key) => !String(zh[key] ?? "").trim() || !String(en[key] ?? "").trim()));
+    const sPh = (dict, key) => (String(dict[key]).match(new RegExp("[{][a-zA-Z_]+[}]", "g")) || []).sort().join(",");
+    const sMismatch = updaterKeys.filter((key) => sPh(zh, key) !== sPh(en, key));
+    check("S", "Batch 4B 词条插值变量双语同名", sMismatch.length === 0,
+      sMismatch.map((key) => ({ key, zh: sPh(zh, key), en: sPh(en, key) })));
+
+    const shellSrc = read("src/workspace/WorkbenchShell.tsx");
+    check("S", "顶栏 ⓘ 挂上更新微提示点并与更新器快照同源",
+      shellSrc.includes("useUpdaterState") &&
+        shellSrc.includes("hasUpdateNotice") &&
+        shellSrc.includes("updater.topbarHint") &&
+        shellSrc.includes("className=\"wb-topbar__update-dot\"") &&
+        shellSrc.includes("data-testid=\"topbar-update-dot\""),
+      shellSrc.slice(shellSrc.indexOf("topbar-about") - 200, shellSrc.indexOf("topbar-about") + 500));
+
+    const aboutSrc = read("src/pages/settings/AboutSection.tsx");
+    check("S", "关于页在 license 卡之前挂上 UpdateCard",
+      aboutSrc.includes("import { UpdateCard } from \"./UpdateCard\";") &&
+        aboutSrc.indexOf("<UpdateCard fallbackVersion={version} />") > -1 &&
+        aboutSrc.indexOf("<UpdateCard fallbackVersion={version} />") < aboutSrc.indexOf("data-testid=\"about-license\""),
+      aboutSrc.slice(0, 400));
+
+    const cardSrc = read("src/pages/settings/UpdateCard.tsx");
+    const cardTestIds = [
+      "about-update-card",
+      "updater-status-badge",
+      "updater-checked-at",
+      "updater-check-btn",
+      "updater-release-notes",
+      "updater-download-btn",
+      "updater-open-release-btn",
+      "updater-cancel-btn",
+      "updater-sha-verified",
+      "updater-dev-blocked",
+      "updater-reveal-btn",
+      "updater-install-btn",
+      "updater-error",
+      "updater-retry-btn",
+      "updater-auto-check-toggle",
+      "updater-active-jobs-dialog",
+      "updater-confirm-later-btn",
+      "updater-confirm-install-btn",
+    ];
+    const cardMissingIds = cardTestIds.filter((id) => !cardSrc.includes(id));
+    check("S", "UpdateCard 的 testid 齐全", cardMissingIds.length === 0, cardMissingIds);
+    check("S", "UpdateCard 安装前数活跃任务并走受控二次确认",
+      cardSrc.includes("callRawRpc(\"job.list\")") &&
+        cardSrc.includes("countActiveJobsFromList") &&
+        cardSrc.includes("open={confirmOpen}") &&
+        cardSrc.includes("onOpenChange={setConfirmOpen}") &&
+        cardSrc.includes("installUpdateAndRestart"));
+
+    const settingsSrc = read("src/pages/settings/SettingsPage.tsx");
+    check("S", "设置页通知页签有自动检查开关且 hashchange 会切 Tab",
+      settingsSrc.includes("data-testid=\"settings-auto-check-updates\"") &&
+        settingsSrc.includes("setAutoCheckUpdates") &&
+        settingsSrc.includes("prefs.autoCheckUpdates") &&
+        settingsSrc.includes("window.addEventListener(\"hashchange\"") &&
+        settingsSrc.includes("setTab(readInitialTab())"));
+
+    const prefsSrc = read("src/system/desktop-prefs.ts");
+    check("S", "desktop-prefs 落地自动检查开关（本地 + 后端 + 主进程三处）",
+      prefsSrc.includes("autoCheckUpdates: boolean") &&
+        prefsSrc.includes("\"wb.desktop.autoCheckUpdates\"") &&
+        prefsSrc.includes("export function setAutoCheckUpdates") &&
+        prefsSrc.includes("auto_check_updates") &&
+        prefsSrc.includes("updater?.setAutoCheck?.(enabled)"));
+
+    const dialogSrc = read("src/components/ui/Dialog.tsx");
+    check("S", "Dialog 支持受控开合且 trigger 变可选",
+      dialogSrc.includes("trigger?: ReactElement") &&
+        dialogSrc.includes("open?: boolean") &&
+        dialogSrc.includes("onOpenChange?: (open: boolean) => void"));
+
+    const workspaceCss = read("src/styles/workspace.css");
+    const dotAt = workspaceCss.indexOf(".wb-topbar__update-dot");
+    const dotCss = dotAt < 0 ? "" : workspaceCss.slice(dotAt, dotAt + 400);
+    check("S", "顶栏微提示点颜色走 token 且零动画",
+      dotCss.includes("background-color: var(--accent)") &&
+        dotCss.includes("border-radius: var(--radius-pill)") &&
+        !new RegExp("animation|transition|gradient|backdrop-filter").test(dotCss),
+      dotCss);
+
+    const businessCss = read("src/styles/business-pages.css");
+    const updateCss = businessCss.split("\n").filter((line) => line.includes("about-update")).join("\n");
+    check("S", "更新卡样式零硬编码色、零渐变/毛玻璃/动画且全走 token",
+      updateCss.length > 0 &&
+        updateCss.includes("var(--") &&
+        !new RegExp("#[0-9a-fA-F]{3,8}|rgba?[(]|hsla?[(]|gradient|backdrop-filter|animation").test(updateCss),
+      updateCss.slice(0, 600));
+  }
 } finally {
   await server.close();
 }

@@ -27,6 +27,17 @@ const ZH = {
   "notify.mockSucceeded.body": "Mock {id} 已完成",
   "notify.mockFailed.body": "Mock {id} 失败",
   "notify.locatedJob": "已定位到任务",
+  "updater.error.network": "检查更新失败：网络请求失败",
+  "updater.error.timeout": "检查更新超时，请稍后重试",
+  "updater.error.http": "更新服务器返回错误（HTTP {status}）",
+  "updater.error.invalidResponse": "更新服务器返回了无法识别的数据",
+  "updater.error.noRelease": "暂无可用的正式版本",
+  "updater.error.noAsset": "当前版本没有可用的安装包",
+  "updater.error.shaMissing": "SHA-256 校验信息缺失，已拒绝安装",
+  "updater.error.shaMismatch": "SHA-256 校验失败，安装包已删除",
+  "updater.error.downloadFailed": "下载安装包失败",
+  "updater.error.cancelled": "下载已取消",
+  "updater.error.badUrl": "更新地址无效（仅允许 HTTPS）",
 } as const;
 
 export type MainI18nKey = keyof typeof ZH;
@@ -46,6 +57,17 @@ const EN: Record<MainI18nKey, string> = {
   "notify.mockSucceeded.body": "Mock {id} completed",
   "notify.mockFailed.body": "Mock {id} failed",
   "notify.locatedJob": "Located job",
+  "updater.error.network": "Update check failed: network request failed",
+  "updater.error.timeout": "Update request timed out, please try again later",
+  "updater.error.http": "Update server returned an error (HTTP {status})",
+  "updater.error.invalidResponse": "Update server returned an unrecognized response",
+  "updater.error.noRelease": "No official release is available yet",
+  "updater.error.noAsset": "No installable asset is available for this release",
+  "updater.error.shaMissing": "SHA-256 checksum information is missing; installation refused",
+  "updater.error.shaMismatch": "SHA-256 verification failed; the installer was removed",
+  "updater.error.downloadFailed": "Failed to download the installer",
+  "updater.error.cancelled": "Download cancelled",
+  "updater.error.badUrl": "Invalid update URL (HTTPS only)",
 };
 
 const DICTS: Record<MainLocale, Record<MainI18nKey, string>> = {

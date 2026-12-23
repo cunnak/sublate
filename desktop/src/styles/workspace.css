@@ -101,6 +101,19 @@
 .wb-topbar__actions .wb-icon-btn {
   width: 26px;
   height: 26px;
+  /* Batch 4B：更新微提示点绝对定位在 ⓘ 按钮右上角，这里给它一个定位上下文。 */
+  position: relative;
+}
+
+/* Batch 4B 顶栏更新微提示点：只提示状态，不挤布局、无动画、无横幅。 */
+.wb-topbar__update-dot {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 6px;
+  height: 6px;
+  border-radius: var(--radius-pill);
+  background-color: var(--accent);
 }
 
 .wb-topbar__actions .wb-topbar__divider {
