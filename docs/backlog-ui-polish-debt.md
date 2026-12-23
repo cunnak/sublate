@@ -1,6 +1,6 @@
 # Sublate (VideoWorkbench) 既有 UI / 交互历史债清单
 
-> 来源：2026-12-23 `workbuddy/kimi-k3.2-flash` 两轮空白上下文盲审（含真机启动 Electron 45 + Python sidecar 实测）中发现的**非 Batch 1/2 引入的既有界面与交互历史债**。
+> 来源：2026-12-23 独立视觉模型两轮空白上下文盲审（含真机启动 Electron 45 + Python sidecar 实测）中发现的**非 Batch 1/2 引入的既有界面与交互历史债**。
 > 用途：独立沉淀，供后续逐项拍板并排期专项 UI 精修；本清单条目不在 Batch 1/2 范围内擅自大改。
 
 ---
