@@ -28,6 +28,7 @@ export const enUSShell = {
   "topbar.project.badge.resolution": "Resolution",
   "topbar.search.placeholder": "Search projects and commands",
   "topbar.search.hint": "Global search (command palette lands in M4)",
+  "topbar.clipReview.badgeHint": "{count} project(s) awaiting clip selection; click to open Clip Bench",
 
   /* ------------------------------------------------------------ 外壳通用文案 */
   "titlebar.context.default": "Design System Showcase",

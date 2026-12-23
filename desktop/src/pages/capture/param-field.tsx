@@ -73,6 +73,7 @@ export interface ParamFieldProps {
   step: TaskModeStep;
   roles: readonly TaskModeRole[];
   catalog?: ParamCatalog;
+  afterReview?: boolean;
   disabled?: boolean;
   onChange: (value: JsonPrimitive) => void;
   onError?: (message: string) => void;
@@ -91,6 +92,7 @@ export function ParamField({
   step,
   roles,
   catalog,
+  afterReview = false,
   disabled = false,
   onChange,
   onError,
@@ -227,7 +229,7 @@ export function ParamField({
   } else if (spec.kind === "export_preset") {
     return null;
   } else {
-    const options = resolveParamOptions(moduleId, paramKey, spec, roles, catalog);
+    const options = resolveParamOptions(moduleId, paramKey, spec, roles, catalog, { afterReview });
     if (!options.length) return null;
     control = (
       <Select

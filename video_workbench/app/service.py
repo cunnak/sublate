@@ -1684,6 +1684,8 @@ class WorkbenchService:
         # 自定义处理模式的流水线编排。它只借 jobs/repo/events，不持有自己的队列：
         # 任务终态仍由 JobManager 唯一说了算，这里只负责「按顺序把它们串起来」。
         self.pipelines = task_modes_mod.PipelineCoordinator(self)
+        # D4：自动恢复上次退出/崩溃前处于人工挑片挂起态（waiting_review=True）的流水线。
+        self.pipelines.restore_waiting_reviews()
 
         self.router = Router()
         self._register_rpc()

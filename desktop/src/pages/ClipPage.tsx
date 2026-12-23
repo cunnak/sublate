@@ -302,6 +302,10 @@ export function ClipPage(): ReactNode {
   /** 流水线 `clip.review` 待人工挑片确认项。 */
   const [pendingReviews, setPendingReviews] = useState<PendingClipReviewItem[]>([]);
   const [reviewBusy, setReviewBusy] = useState<boolean>(false);
+  /** 挑片核对模式：仅看已勾候选（离开挑片或切项目自动复位）。 */
+  const [onlyChecked, setOnlyChecked] = useState<boolean>(false);
+  /** 多集连挑引导：确认/取消当前条后若还有其他项目待挑，弹出非侵入式跳转条。 */
+  const [nextReviewPrompt, setNextReviewPrompt] = useState<PendingClipReviewItem | null>(null);
 
   const reloadPendingReviews = useCallback(async (): Promise<void> => {
     try {
@@ -320,6 +324,28 @@ export function ClipPage(): ReactNode {
     () => pendingReviews.find((item) => item.project_id === projectId) ?? null,
     [pendingReviews, projectId],
   );
+  const reviewQueueIndex = useMemo(
+    () => (activeReview ? pendingReviews.findIndex((item) => item.review_id === activeReview.review_id) : -1),
+    [pendingReviews, activeReview],
+  );
+  const otherPendingReviews = useMemo(
+    () => pendingReviews.filter((item) => item.project_id !== projectId),
+    [pendingReviews, projectId],
+  );
+
+  useEffect(() => {
+    if (!activeReview) setOnlyChecked(false);
+  }, [activeReview, projectId]);
+
+  useEffect(() => {
+    setNextReviewPrompt(null);
+  }, [projectId]);
+
+  useEffect(() => {
+    if (!nextReviewPrompt) return;
+    const stillExists = pendingReviews.some((item) => item.review_id === nextReviewPrompt.review_id);
+    if (!stillExists) setNextReviewPrompt(null);
+  }, [pendingReviews, nextReviewPrompt]);
 
   const reloadCandidates = useCallback((): void => { state.reload(); }, [state.reload]);
   const reloadExports = useCallback((): void => { setExportsTick((value) => value + 1); }, []);
@@ -399,6 +425,23 @@ export function ClipPage(): ReactNode {
   /* ------------------------------------------------ 长录播 B+C 派生数据（Batch 5） */
 
   const chapterTree = useMemo(() => buildChapterTree(candidates), [candidates]);
+  const visibleCandidates = useMemo(() => {
+    if (!activeReview || !onlyChecked) return candidates;
+    const checkedSet = new Set(checkedIds);
+    return candidates.filter((item) => checkedSet.has(item.id));
+  }, [activeReview, onlyChecked, candidates, checkedIds]);
+  const visibleChapterTree = useMemo(() => buildChapterTree(visibleCandidates), [visibleCandidates]);
+  const selectedBreakdown = useMemo(() => {
+    const checkedSet = new Set(checkedIds);
+    let segmentCount = 0;
+    let highlightCount = 0;
+    for (const item of candidates) {
+      if (!checkedSet.has(item.id)) continue;
+      if (item.kind === "segment") segmentCount += 1;
+      else highlightCount += 1;
+    }
+    return { segmentCount, highlightCount };
+  }, [candidates, checkedIds]);
   /** 主题聚合可点名的章节（后端只认 segment）。 */
   const chapterOptions = useMemo(
     () => candidates.filter((item) => item.kind === "segment"),
@@ -673,6 +716,9 @@ export function ClipPage(): ReactNode {
     if (!activeReview || checkedIds.length === 0 || reviewBusy) return;
     const reviewId = activeReview.review_id;
     const pickedIds = checkedIds.slice();
+    const remainingOther = pendingReviews.filter(
+      (item) => item.review_id !== reviewId && item.project_id !== projectId,
+    );
     setReviewBusy(true);
     setError("");
     void callRpc("task_mode.confirm_review", {
@@ -681,6 +727,8 @@ export function ClipPage(): ReactNode {
     })
       .then(() => {
         setPendingReviews((prev) => prev.filter((item) => item.review_id !== reviewId));
+        setOnlyChecked(false);
+        setNextReviewPrompt(remainingOther[0] ?? null);
         pushMessage(t("clip.review.confirmed", { count: pickedIds.length }));
       })
       .catch((caught: unknown) => {
@@ -698,11 +746,13 @@ export function ClipPage(): ReactNode {
     setError("");
     void callRpc("task_mode.cancel_review", { review_id: reviewId })
       .then((res) => {
-        if (Array.isArray(res?.items)) {
-          setPendingReviews(res.items);
-        } else {
-          setPendingReviews((prev) => prev.filter((item) => item.review_id !== reviewId));
-        }
+        const nextItems = Array.isArray(res?.items)
+          ? res.items
+          : pendingReviews.filter((item) => item.review_id !== reviewId);
+        setPendingReviews(nextItems);
+        setOnlyChecked(false);
+        const remainingOther = nextItems.filter((item) => item.project_id !== projectId);
+        setNextReviewPrompt(remainingOther[0] ?? null);
         pushMessage(t("clip.review.canceled"), "info");
       })
       .catch((caught: unknown) => {
@@ -852,6 +902,13 @@ export function ClipPage(): ReactNode {
   const create = (): void => {
     void run(async () => {
       const raw = asRecord(await callRawRpc("clip.create", { project_id: projectId, kind: "highlight", start_ms: startMs, end_ms: endMs, title }));
+      const newId = pickString(asRecord(raw.candidate), ["id"]) || pickString(raw, ["id"]);
+      if (newId) {
+        setSelectedId(newId);
+        if (activeReview) {
+          setCheckedIds((prev) => (prev.includes(newId) ? prev : [...prev, newId]));
+        }
+      }
       return t("clip.create.done");
     });
   };
@@ -1354,10 +1411,57 @@ export function ClipPage(): ReactNode {
           <PendingReviewBanner
             review={activeReview}
             selectedCount={checkedIds.length}
+            segmentCount={selectedBreakdown.segmentCount}
+            highlightCount={selectedBreakdown.highlightCount}
+            onlyChecked={onlyChecked}
+            onToggleOnlyChecked={() => setOnlyChecked((prev) => !prev)}
+            queueIndex={reviewQueueIndex >= 0 ? reviewQueueIndex : 0}
+            queueTotal={pendingReviews.length}
+            onSelectNextReview={
+              otherPendingReviews.length > 0
+                ? () => {
+                    const nextItem = otherPendingReviews[0];
+                    if (nextItem) select(nextItem.project_id);
+                  }
+                : undefined
+            }
             busy={reviewBusy}
             onConfirm={confirmPendingReview}
             onCancel={cancelPendingReview}
           />
+          {!activeReview && nextReviewPrompt ? (
+            <div className="wb-clip-review-next" data-testid="clip-review-next-bar" role="status">
+              <span className="wb-clip-review-next__text">
+                {t("clip.review.nextPendingTitle", {
+                  count: Math.max(1, otherPendingReviews.length),
+                  title: nextReviewPrompt.project_title || nextReviewPrompt.project_id,
+                })}
+              </span>
+              <div className="wb-clip-review-next__actions">
+                <button
+                  type="button"
+                  className="wb-button wb-button--secondary"
+                  data-testid="clip-review-next-btn"
+                  onClick={() => {
+                    const targetProjectId = nextReviewPrompt.project_id;
+                    setNextReviewPrompt(null);
+                    select(targetProjectId);
+                  }}
+                >
+                  {t("clip.review.nextPendingAction")}
+                </button>
+                <button
+                  type="button"
+                  className="wb-button wb-button--ghost wb-button--icon"
+                  aria-label={t("clip.review.nextPendingDismiss")}
+                  title={t("clip.review.nextPendingDismiss")}
+                  onClick={() => setNextReviewPrompt(null)}
+                >
+                  <Icon icon={X} size={14} />
+                </button>
+              </div>
+            </div>
+          ) : null}
           <div className="wb-clip-select" data-testid="clip-multi-select-bar">
             <span className="wb-clip-select__count" data-testid="clip-multi-select-count">
               {t("clip.multi.count", { count: checkedIds.length })}
@@ -1414,7 +1518,7 @@ export function ClipPage(): ReactNode {
             </div>
           ) : null}
           <ChapterTreeList
-            nodes={chapterTree}
+            nodes={visibleChapterTree}
             candidates={candidates}
             selectedId={selected?.id ?? ""}
             checkedIds={checkedIds}

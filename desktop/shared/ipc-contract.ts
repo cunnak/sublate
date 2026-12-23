@@ -659,6 +659,13 @@ export interface TaskModeListResult {
   export_presets?: ClipExportPreset[];
 }
 
+export interface PendingReviewStepDetail {
+  module: string;
+  label: string;
+  scope: string;
+  eligible_kinds?: Array<"segment" | "highlight">;
+}
+
 export interface PendingClipReviewItem {
   review_id: string;
   pipeline_id: string;
@@ -667,6 +674,7 @@ export interface PendingClipReviewItem {
   candidate_count: number;
   remaining_steps: string[];
   remaining_labels: string[];
+  remaining_step_details?: PendingReviewStepDetail[];
   mode_id: string;
   created_at: string;
 }

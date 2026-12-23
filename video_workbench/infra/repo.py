@@ -571,15 +571,34 @@ class Repo:
 
         不标的话它们会永远停在"处理中"，而用户看到的表现是"进度条卡住"，
         没有任何地方能点重试。
+
+        D4 豁免：``type == 'pipeline.run'`` 且 ``result_json`` 中
+        ``waiting_review`` 为 ``True`` 的父任务处于人工挑片挂起态，
+        留给启动后的 ``PipelineCoordinator.restore_waiting_reviews()`` 自动恢复。
         """
         stamp = now_iso()
-        cur = self._exec(
-            "UPDATE wb_job SET status='failed', error_code='INTERRUPTED',"
-            " error_message='上次退出时这个任务还没跑完（可以重试）', finished_at=?"
-            " WHERE status IN ('running','queued')",
-            (stamp,),
-        )
-        return cur.rowcount or 0
+        with DB_LOCK:
+            self._guard()
+            rows = self.conn.execute(
+                "SELECT id, type, result_json FROM wb_job WHERE status IN ('running','queued')"
+            ).fetchall()
+            to_mark: list[str] = []
+            for row in rows:
+                if str(row["type"] or "") == "pipeline.run":
+                    parsed = _loads(row["result_json"])
+                    if isinstance(parsed, dict) and parsed.get("waiting_review") is True:
+                        continue
+                to_mark.append(str(row["id"]))
+            if not to_mark:
+                return 0
+            marks = ",".join("?" for _ in to_mark)
+            cur = self.conn.execute(
+                f"UPDATE wb_job SET status='failed', error_code='INTERRUPTED',"
+                f" error_message='上次退出时这个任务还没跑完（可以重试）', finished_at=?"
+                f" WHERE id IN ({marks})",
+                [stamp, *to_mark],
+            )
+            return int(cur.rowcount or 0)
 
     # ------------------------------------------------------------- 项目
 

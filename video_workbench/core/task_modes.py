@@ -18,6 +18,7 @@
 
 from __future__ import annotations
 
+import copy
 import logging
 import threading
 import time
@@ -237,6 +238,98 @@ def _tri_bool(value: Any, default: bool | None = None) -> bool | None:
     if raw in ("off", "false", "0", "no"):
         return False
     return default
+
+
+#: 支持显式 ``picked`` 作用域的切片下游模块。
+_PICKED_SCOPE_MODULES: frozenset[str] = frozenset(
+    {
+        "clip.compact",
+        "clip.highlights",
+        "clip.refine",
+        "clip.copy",
+        "clip.cover",
+        "clip.chapters.text",
+        "clip.export",
+        "clip.deliver",
+    }
+)
+
+#: 仅支持章节（segment）类型的切片下游模块（不支持 highlight）。
+_SEGMENT_ONLY_CLIP_MODULES: frozenset[str] = frozenset(
+    {
+        "clip.compact",
+        "clip.highlights",
+        "clip.chapters.text",
+    }
+)
+
+_PICKED_SCOPE_OPTION: tuple[str, str] = ("picked", "跟随人工挑片（仅已选）")
+_PICKED_WITH_HL_SCOPE_OPTION: tuple[str, str] = (
+    "picked_with_highlights",
+    "跟随人工挑片（含派生高光）",
+)
+
+
+def _eligible_kinds_for(module: str) -> list[str]:
+    if module in _SEGMENT_ONLY_CLIP_MODULES:
+        return ["segment"]
+    return ["segment", "highlight"]
+
+
+def _build_remaining_step_details(post_steps: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    details: list[dict[str, Any]] = []
+    for step in post_steps or []:
+        if not isinstance(step, dict):
+            continue
+        mod_id = str(step.get("module") or "").strip()
+        if not mod_id:
+            continue
+        params = step.get("params") if isinstance(step.get("params"), dict) else {}
+        spec = MODULE_SPECS.get(mod_id) or {}
+        scope_spec = (spec.get("params") or {}).get("scope")
+        default_scope = str(scope_spec.get("default") or "") if isinstance(scope_spec, dict) else ""
+        resolved_scope = str(params.get("scope") or default_scope).strip()
+        details.append(
+            {
+                "module": mod_id,
+                "label": module_label(mod_id),
+                "scope": resolved_scope,
+                "eligible_kinds": _eligible_kinds_for(mod_id),
+            }
+        )
+    return details
+
+
+def _serialize_review_context(entry: dict[str, Any]) -> dict[str, Any]:
+    """把待挑片上下文收敛成纯 JSON 可落盘结构，供跨重启原样恢复（D4）。"""
+    post_steps = [
+        {"module": str(s.get("module") or ""), "params": copy.deepcopy(dict(s.get("params") or {}))}
+        for s in (entry.get("post_steps") or [])
+        if isinstance(s, dict) and str(s.get("module") or "").strip()
+    ]
+    raw_state = entry.get("state") if isinstance(entry.get("state"), dict) else {}
+    details = entry.get("remaining_step_details")
+    if not isinstance(details, list):
+        details = _build_remaining_step_details(post_steps)
+    return {
+        "review_id": str(entry.get("review_id") or ""),
+        "pipeline_id": str(entry.get("pipeline_id") or ""),
+        "project_id": str(entry.get("project_id") or ""),
+        "project_title": str(entry.get("project_title") or ""),
+        "post_steps": post_steps,
+        "state": copy.deepcopy(raw_state),
+        "mode_id": str(entry.get("mode_id") or ""),
+        "mode_name": str(entry.get("mode_name") or ""),
+        "collection_title": str(entry.get("collection_title") or ""),
+        "out_dir": str(entry.get("out_dir") or ""),
+        "skip_existing": bool(entry.get("skip_existing")),
+        "force_rerun": bool(entry.get("force_rerun")),
+        "created_at": str(entry.get("created_at") or ""),
+        "candidate_count": int(entry.get("candidate_count") or 0),
+        "remaining_steps": [str(s) for s in (entry.get("remaining_steps") or [])],
+        "remaining_labels": [str(s) for s in (entry.get("remaining_labels") or [])],
+        "remaining_step_details": [dict(d) for d in details if isinstance(d, dict)],
+    }
 
 
 MODULE_SPECS: dict[str, dict[str, Any]] = {
@@ -540,6 +633,7 @@ MODULE_SPECS: dict[str, dict[str, Any]] = {
             ),
             "scope": _select(
                 [
+                    _PICKED_SCOPE_OPTION,
                     ("chapters", "顶层大章"),
                     ("sections", "小节"),
                     ("all_segments", "全部章节"),
@@ -565,7 +659,11 @@ MODULE_SPECS: dict[str, dict[str, Any]] = {
         "params": {
             "count": _number(5, label="高光数量", min=1, max=10, step=1, tier="primary"),
             "scope": _select(
-                [("chapters", "顶层大章"), ("all_segments", "全部章节")],
+                [
+                    _PICKED_SCOPE_OPTION,
+                    ("chapters", "顶层大章"),
+                    ("all_segments", "全部章节"),
+                ],
                 "chapters",
                 label="作用范围",
                 tier="advanced",
@@ -586,7 +684,13 @@ MODULE_SPECS: dict[str, dict[str, Any]] = {
         "manual": False,
         "params": {
             "scope": _select(
-                [("highlights", "仅高光"), ("short", "短候选"), ("all", "全部")],
+                [
+                    _PICKED_SCOPE_OPTION,
+                    _PICKED_WITH_HL_SCOPE_OPTION,
+                    ("highlights", "仅高光"),
+                    ("short", "短候选"),
+                    ("all", "全部"),
+                ],
                 "highlights",
                 label="作用范围",
                 tier="advanced",
@@ -602,6 +706,8 @@ MODULE_SPECS: dict[str, dict[str, Any]] = {
         "params": {
             "scope": _select(
                 [
+                    _PICKED_SCOPE_OPTION,
+                    _PICKED_WITH_HL_SCOPE_OPTION,
                     ("chapters", "顶层大章"),
                     ("highlights", "仅高光"),
                     ("all", "全部"),
@@ -629,6 +735,8 @@ MODULE_SPECS: dict[str, dict[str, Any]] = {
             ),
             "scope": _select(
                 [
+                    _PICKED_SCOPE_OPTION,
+                    _PICKED_WITH_HL_SCOPE_OPTION,
                     ("chapters", "顶层大章"),
                     ("highlights", "仅高光"),
                     ("all", "全部"),
@@ -646,7 +754,17 @@ MODULE_SPECS: dict[str, dict[str, Any]] = {
         "desc": "生成可直接粘贴到视频简介的章节时间戳文本文件。",
         "requires": ["transcribe", "clip.analyze"],
         "manual": False,
-        "params": {},
+        "params": {
+            "scope": _select(
+                [
+                    _PICKED_SCOPE_OPTION,
+                    ("all", "全部"),
+                ],
+                "all",
+                label="作用范围",
+                tier="primary",
+            ),
+        },
     },
     "clip.export": {
         "group": "clip",
@@ -739,6 +857,8 @@ MODULE_SPECS: dict[str, dict[str, Any]] = {
             "write_chapters": _bool(False, label="写入 MP4 章节标记", tier="advanced"),
             "scope": _select(
                 [
+                    _PICKED_SCOPE_OPTION,
+                    _PICKED_WITH_HL_SCOPE_OPTION,
                     ("chapters", "顶层大章"),
                     ("highlights", "仅高光"),
                     ("all", "全部"),
@@ -777,7 +897,14 @@ MODULE_SPECS: dict[str, dict[str, Any]] = {
                 tier="advanced",
             ),
             "scope": _select(
-                [("chapters", "顶层大章"), ("highlights", "仅高光"), ("all", "全部")],
+                [
+                    _PICKED_SCOPE_OPTION,
+                    _PICKED_WITH_HL_SCOPE_OPTION,
+                    ("chapters", "顶层大章"),
+                    ("highlights", "仅高光"),
+                    ("all", "全部"),
+                    ("top_5", "评分前 5"),
+                ],
                 "chapters",
                 label="作用范围",
                 tier="advanced",
@@ -813,6 +940,7 @@ def normalize_steps(steps: Any) -> list[dict[str, Any]]:
     if not isinstance(steps, list):
         raise WBError("VALIDATION", "处理步骤必须是数组")
     out: list[dict[str, Any]] = []
+    seen_review = False
     for item in steps:
         if isinstance(item, str):
             module, params = item, {}
@@ -826,13 +954,23 @@ def normalize_steps(steps: Any) -> list[dict[str, Any]]:
             raise WBError("VALIDATION", "处理步骤里有空模块")
         if module not in MODULE_SPECS:
             raise WBError("VALIDATION", f"未知模块「{module}」")
+        if module == "merge.run":
+            seen_review = False
+        explicit_scope = str(params.get("scope") or "").strip()
         if module == "clip.export" and str(params.get("export_preset_id") or "").strip():
             # 绑定了导出规格预设的 clip.export：只保留显式给出的键，不注入默认值。
             # 否则预设里被用户改过的项会被默认值盖掉（例如 fade_ms 默认 200）。
             merged = dict(params)
+            if seen_review and not explicit_scope:
+                merged["scope"] = "picked"
         else:
             merged = default_params(module)
             merged.update(params)
+            if seen_review and module in _PICKED_SCOPE_MODULES and not explicit_scope:
+                # 兼容老自定义模式：位于 clip.review 之后且未显式指定 scope 的下游步骤默认跟随人工挑片。
+                merged["scope"] = "picked"
+        if module == "clip.review":
+            seen_review = True
         out.append({"module": module, "params": merged})
     return out
 
@@ -899,7 +1037,12 @@ def ensure_prerequisites(steps: Any, new_module: str) -> dict[str, Any]:
         items.insert(insert_at, {"module": module, "params": default_params(module)})
         insert_at += 1
         auto_added.append(module)
-    items.append({"module": new_module, "params": default_params(new_module)})
+    new_params = default_params(new_module)
+    if new_module in _PICKED_SCOPE_MODULES and any(
+        item["module"] == "clip.review" for item in items[anchor:]
+    ):
+        new_params["scope"] = "picked"
+    items.append({"module": new_module, "params": new_params})
     return {"steps": items, "auto_added": auto_added}
 
 
@@ -1003,8 +1146,8 @@ BUILTIN_TASK_MODES: list[dict[str, Any]] = [
             {"module": "transcribe", "params": {}},
             {"module": "clip.analyze", "params": {"stage": "chapters"}},
             {"module": "clip.review", "params": {}},
-            {"module": "clip.compact", "params": {"compact_level": "light"}},
-            {"module": "clip.deliver", "params": {"channel": "jianying"}},
+            {"module": "clip.compact", "params": {"compact_level": "light", "scope": "picked"}},
+            {"module": "clip.deliver", "params": {"channel": "jianying", "scope": "picked"}},
         ],
         "builtin": True,
     },
@@ -1318,6 +1461,7 @@ class PipelineRunTracker:
         self.waiting_merge = False
         self.pending_merge_id = ""
         self.waiting_reviews: dict[str, dict[str, Any]] = {}
+        self.review_contexts: dict[str, dict[str, Any]] = {}
         self.partial_ok = False
         self.canceled = threading.Event()
         self.inherited: dict[str, set[str]] = {}
@@ -1644,17 +1788,25 @@ class PipelineRunTracker:
             self.partial_ok = False
         self.push(force=True)
 
-    def freeze(self) -> None:
+    def has_only_waiting_reviews(self) -> bool:
+        with self._lock:
+            return bool(self.waiting_reviews) and not bool(self.waiting_merge)
+
+    def freeze(self, *, preserve_waiting_review: bool = False) -> None:
         """退出路径：把 run 标成已收尾。
 
-        为什么需要这一手：shutdown() 写完 canceled 之后，还在轮询的线程下一次
+        为什么需要这一手：shutdown() 写完终态之后，还在轮询的线程下一次
         push() 会把 status="running" 再写回去，那张卡就永远停在「进行中」。
+        D4 跨重启恢复：当存在待人工挑片项时，允许保留 waiting_reviews /
+        review_contexts 供重启后原样恢复。
         """
         with self._lock:
             self.finished = True
             self.waiting_merge = False
             self.pending_merge_id = ""
-            self.waiting_reviews.clear()
+            if not preserve_waiting_review:
+                self.waiting_reviews.clear()
+                self.review_contexts.clear()
 
     def blur(self) -> str:
         """临时摘掉本线程的漏斗目标（下载模型之类不该记到当前步骤上的任务）。"""
@@ -1795,9 +1947,18 @@ class PipelineRunTracker:
 
     # -- 挑片确认态 -------------------------------------------------------
 
-    def enter_waiting_review(self, project_id: str, review_item: dict[str, Any]) -> None:
+    def enter_waiting_review(
+        self,
+        project_id: str,
+        review_item: dict[str, Any],
+        review_context: dict[str, Any] | None = None,
+    ) -> None:
         with self._lock:
             self.waiting_reviews[str(project_id)] = dict(review_item)
+            if review_context is not None:
+                rid = str(review_context.get("review_id") or review_item.get("review_id") or "")
+                if rid:
+                    self.review_contexts[rid] = _serialize_review_context(review_context)
         self._local.slot = ""
         self.mark(
             self.group_key_for(project_id),
@@ -1810,10 +1971,23 @@ class PipelineRunTracker:
         )
 
     def leave_waiting_review(
-        self, project_id: str, *, status: str = "succeeded", stage: str = ""
+        self,
+        project_id: str,
+        *,
+        status: str = "succeeded",
+        stage: str = "",
+        review_id: str = "",
     ) -> None:
         with self._lock:
             self.waiting_reviews.pop(str(project_id), None)
+            if review_id:
+                self.review_contexts.pop(str(review_id), None)
+            for rid in [
+                key
+                for key, ctx in self.review_contexts.items()
+                if str(ctx.get("project_id") or "") == str(project_id)
+            ]:
+                self.review_contexts.pop(rid, None)
             slot = self.find_slot(self.group_key_for(project_id), "clip.review")
             if slot is not None:
                 slot["status"] = str(status)
@@ -1822,6 +1996,43 @@ class PipelineRunTracker:
                 slot["can_cancel"] = False
                 slot["can_retry"] = False
         self.push(force=True)
+
+    def restore_from_snapshot(self, snapshot: dict[str, Any]) -> None:
+        """从落库的 result_json 快照重建内存分组与槽位索引（D4 跨重启恢复）。"""
+        raw_groups = snapshot.get("groups")
+        with self._lock:
+            if isinstance(raw_groups, list) and raw_groups:
+                restored_groups: list[dict[str, Any]] = []
+                restored_index: dict[str, dict[str, Any]] = {}
+                for group in raw_groups:
+                    if not isinstance(group, dict):
+                        continue
+                    group_key = str(group.get("group_key") or "")
+                    slots: list[dict[str, Any]] = []
+                    for raw_slot in group.get("steps") or []:
+                        if not isinstance(raw_slot, dict):
+                            continue
+                        slot = copy.deepcopy(raw_slot)
+                        module = str(slot.get("module") or "")
+                        slot["_key"] = f"{group_key}|{module}"
+                        slots.append(slot)
+                        restored_index[slot["_key"]] = slot
+                    restored_groups.append(
+                        {
+                            "group_key": group_key,
+                            "title": str(group.get("title") or group_key),
+                            "project_id": str(group.get("project_id") or ""),
+                            "steps": slots,
+                        }
+                    )
+                if restored_groups:
+                    self.groups = restored_groups
+                    self._index = restored_index
+            self.child_job_ids = list(
+                dict.fromkeys(str(cid) for cid in (snapshot.get("child_job_ids") or []) if str(cid))
+            )
+            self.partial_ok = bool(snapshot.get("partial_ok"))
+            self._started = True
 
     def skip_steps_after(self, project_id: str, after_module: str, reason: str) -> None:
         target_group = self.group_key_for(project_id)
@@ -1886,6 +2097,11 @@ class PipelineRunTracker:
                 (dict(item) for item in self.waiting_reviews.values()),
                 key=lambda item: str(item.get("created_at") or ""),
             )
+            review_contexts = {
+                str(rid): _serialize_review_context(ctx)
+                for rid, ctx in self.review_contexts.items()
+                if str(rid)
+            }
             partial_ok = bool(self.partial_ok)
         slots = [slot for group in groups for slot in group["steps"]]
         return {
@@ -1896,6 +2112,7 @@ class PipelineRunTracker:
             "pending_merge_id": pending_merge_id,
             "waiting_review": bool(waiting_review_items),
             "pending_reviews": list(waiting_review_items),
+            "review_contexts": review_contexts,
             "partial_ok": partial_ok,
             "summary": _summary_of(slots),
             "child_job_ids": child_job_ids,
@@ -1972,6 +2189,7 @@ class PipelineRunTracker:
             self.waiting_merge = False
             self.pending_merge_id = ""
             self.waiting_reviews.clear()
+            self.review_contexts.clear()
         snapshot = self.snapshot()
         summary = snapshot["summary"]
         if status == "auto":
@@ -2406,9 +2624,13 @@ class PipelineCoordinator:
                         str(entry.get("collection_title") or ""),
                         **kwargs,
                     )
-                run.leave_waiting_review(project_id, status="succeeded", stage=stage_msg)
+                run.leave_waiting_review(
+                    project_id, status="succeeded", stage=stage_msg, review_id=rid
+                )
             else:
-                run.leave_waiting_review(project_id, status="succeeded", stage=stage_msg)
+                run.leave_waiting_review(
+                    project_id, status="succeeded", stage=stage_msg, review_id=rid
+                )
                 self._maybe_finish(run)
         return {
             "review_id": rid,
@@ -2428,11 +2650,221 @@ class PipelineCoordinator:
         project_id = str(entry.get("project_id") or "")
         run = self.get_run(pipeline_id) if pipeline_id else None
         if run is not None:
-            run.leave_waiting_review(project_id, status="skipped", stage="已取消人工挑片")
+            run.leave_waiting_review(
+                project_id, status="skipped", stage="已取消人工挑片", review_id=rid
+            )
             run.skip_steps_after(project_id, "clip.review", "人工挑片已取消，后续步骤已跳过")
             self._maybe_finish(run)
         self._emit_pending_reviews()
         return {"canceled": str(review_id), **self.pending_reviews()}
+
+    def restore_waiting_reviews(self) -> int:
+        """启动恢复（D4）：把上次退出/重启前停在 waiting_review 的流水线原样重建回内存。
+
+        只扫描 ``type == 'pipeline.run'`` 且 ``status IN ('running', 'queued')``、
+        ``result.waiting_review == True`` 的父任务（它们已在 ``job_mark_interrupted()``
+        中被豁免）。若某个待挑片项对应的源项目已被删除，则跳过恢复并标 skipped；
+        若整条流水线已无任何存活的待挑片项，则当场收尾，绝不永久挂死。
+        """
+        try:
+            rows = self.service.repo.job_list(statuses=["running", "queued"], limit=500)
+        except Exception as exc:  # noqa: BLE001 - 启动恢复失败不该阻断服务启动
+            logger.warning("扫描待恢复挑片流水线失败：%s", _err_text(exc))
+            return 0
+
+        restored_count = 0
+        for row in rows or []:
+            if str(row.get("type") or "") != PIPELINE_JOB_TYPE:
+                continue
+            result = row.get("result")
+            if not isinstance(result, dict) or result.get("waiting_review") is not True:
+                continue
+            pipeline_id = str(row.get("id") or "")
+            if not pipeline_id:
+                continue
+            with self._lock:
+                if pipeline_id in self._runs:
+                    continue
+
+            payload = row.get("payload") if isinstance(row.get("payload"), dict) else {}
+            raw_steps = [
+                dict(step) for step in (payload.get("steps") or []) if isinstance(step, dict)
+            ]
+            project_ids = [str(pid) for pid in (payload.get("project_ids") or []) if str(pid)]
+            if not project_ids:
+                project_ids = [
+                    str(g.get("project_id") or "")
+                    for g in (result.get("groups") or [])
+                    if isinstance(g, dict) and str(g.get("project_id") or "")
+                ]
+                project_ids = list(dict.fromkeys(project_ids))
+
+            mode_id = str(result.get("mode_id") or payload.get("mode_id") or "")
+            mode_name = str(result.get("mode_name") or payload.get("mode_name") or "")
+            run = PipelineRunTracker(
+                self,
+                pipeline_id,
+                mode_id=mode_id,
+                mode_name=mode_name,
+                source_kind=str(payload.get("source_kind") or ""),
+                title=str(payload.get("title") or ""),
+                collection_title=str(payload.get("collection_title") or ""),
+                out_dir=str(payload.get("out_dir") or ""),
+                steps=raw_steps,
+                project_ids=project_ids,
+                download_job_id=str(payload.get("download_job_id") or ""),
+                resumed_from=str(payload.get("resumed_from") or ""),
+            )
+            run.restore_from_snapshot(result)
+
+            # 同批次里若有其它项目在崩溃前仍停留在 running/queued 槽，
+            # 它们的子任务已被 job_mark_interrupted 标失败，同步收口槽状态以免永远 running。
+            for slot in run.slots():
+                if str(slot.get("status") or "") in ("running", "queued"):
+                    slot["status"] = "failed"
+                    slot["error_message"] = (
+                        str(slot.get("error_message") or "") or "上次退出时这个步骤还没跑完"
+                    )
+                    slot["can_cancel"] = False
+                    slot["can_retry"] = bool(slot.get("job_id"))
+
+            raw_contexts = result.get("review_contexts")
+            contexts: dict[str, dict[str, Any]] = {}
+            if isinstance(raw_contexts, dict) and raw_contexts:
+                for rid, ctx in raw_contexts.items():
+                    if isinstance(ctx, dict) and str(rid).strip():
+                        contexts[str(rid).strip()] = dict(ctx)
+            else:
+                # 兜底兼容：老快照仅有 pending_reviews 而无 review_contexts 时按 payload 重建。
+                review_idx = next(
+                    (i for i, s in enumerate(raw_steps) if str(s.get("module")) == "clip.review"),
+                    -1,
+                )
+                fallback_post = raw_steps[review_idx + 1 :] if review_idx >= 0 else []
+                for item in result.get("pending_reviews") or []:
+                    if not isinstance(item, dict):
+                        continue
+                    rid = str(item.get("review_id") or "").strip()
+                    pid = str(item.get("project_id") or "").strip()
+                    if not rid or not pid:
+                        continue
+                    contexts[rid] = {
+                        **dict(item),
+                        "pipeline_id": pipeline_id,
+                        "post_steps": copy.deepcopy(fallback_post),
+                        "state": {
+                            "project_id": pid,
+                            "has_source": bool(self._source_path(pid)),
+                            "has_transcript": bool(self.service.repo.transcript_get(pid)),
+                            "has_summary": bool(self.service.repo.summary_latest(pid)),
+                            "translated_lang": "",
+                            "last_video_path": self._source_path(pid),
+                            "out_dir": str(payload.get("out_dir") or ""),
+                            "skipped": [],
+                            "failed": [],
+                            "selected_candidate_ids": [],
+                            "generated_highlight_ids": [],
+                            "partial_failures": [],
+                            "notes": [],
+                            "last_chapters_path": "",
+                        },
+                        "mode_id": mode_id,
+                        "mode_name": mode_name,
+                        "collection_title": str(payload.get("collection_title") or ""),
+                        "out_dir": str(payload.get("out_dir") or ""),
+                        "skip_existing": bool(payload.get("skip_existing")),
+                        "force_rerun": bool(payload.get("force_rerun")),
+                    }
+
+            for rid, ctx in contexts.items():
+                pid = str(ctx.get("project_id") or "").strip()
+                if not pid:
+                    continue
+                project = self._project(pid)
+                if not project:
+                    # 孤儿保护：源项目已删除，标 skipped 避免永久挂死。
+                    orphan_reason = "源项目已删除，待挑片任务已关闭"
+                    review_slot = run.find_slot(run.group_key_for(pid), "clip.review")
+                    if review_slot is not None:
+                        review_slot["status"] = "skipped"
+                        review_slot["progress"] = 1.0
+                        review_slot["stage"] = orphan_reason
+                        review_slot["can_cancel"] = False
+                        review_slot["can_retry"] = False
+                    target_group = run.group_key_for(pid)
+                    for group in run.groups:
+                        if group["group_key"] != target_group:
+                            continue
+                        passed = False
+                        for slot in group["steps"]:
+                            if not passed:
+                                if str(slot.get("module") or "") == "clip.review":
+                                    passed = True
+                                continue
+                            if str(slot.get("status") or "") in (
+                                "pending",
+                                "queued",
+                                "running",
+                                "waiting_review",
+                            ):
+                                slot["status"] = "skipped"
+                                slot["progress"] = 1.0
+                                slot["stage"] = orphan_reason
+                                slot["can_cancel"] = False
+                    continue
+
+                post_steps = [
+                    {
+                        "module": str(s.get("module") or ""),
+                        "params": copy.deepcopy(dict(s.get("params") or {})),
+                    }
+                    for s in (ctx.get("post_steps") or [])
+                    if isinstance(s, dict) and str(s.get("module") or "").strip()
+                ]
+                live_candidates = list(self.service.repo.candidate_list(pid) or [])
+                live_title = str(project.get("title") or ctx.get("project_title") or pid)
+                details = _build_remaining_step_details(post_steps)
+                entry: dict[str, Any] = {
+                    "review_id": rid,
+                    "pipeline_id": pipeline_id,
+                    "project_id": pid,
+                    "project_title": live_title,
+                    "candidate_count": len(live_candidates),
+                    "remaining_steps": [str(s["module"]) for s in post_steps],
+                    "remaining_labels": [module_label(str(s["module"])) for s in post_steps],
+                    "remaining_step_details": details,
+                    "mode_id": str(ctx.get("mode_id") or mode_id),
+                    "mode_name": str(ctx.get("mode_name") or mode_name),
+                    "created_at": str(ctx.get("created_at") or ""),
+                    "post_steps": post_steps,
+                    "state": copy.deepcopy(
+                        ctx.get("state") if isinstance(ctx.get("state"), dict) else {}
+                    ),
+                    "collection_title": str(
+                        ctx.get("collection_title") or payload.get("collection_title") or ""
+                    ),
+                    "out_dir": str(ctx.get("out_dir") or payload.get("out_dir") or "").strip(),
+                    "skip_existing": bool(ctx.get("skip_existing")),
+                    "force_rerun": bool(ctx.get("force_rerun")),
+                }
+                pub = _public_review(entry)
+                with self._lock:
+                    self._pending_reviews[rid] = entry
+                run.waiting_reviews[pid] = pub
+                run.review_contexts[rid] = _serialize_review_context(entry)
+                restored_count += 1
+
+            if run.waiting_reviews:
+                with self._lock:
+                    self._runs[pipeline_id] = run
+                run.push(force=True)
+            else:
+                # 所有待挑片项目均已删除：当场收尾，不留僵尸 running 父卡。
+                run.finish()
+
+        if restored_count:
+            self._emit_pending_reviews()
+        return restored_count
 
     # -- 步骤解析 ---------------------------------------------------------
 
@@ -3113,7 +3545,13 @@ class PipelineCoordinator:
             logger.warning("清除部分完成状态失败（%s）：%s", pipeline_id, _err_text(exc))
 
     def shutdown(self) -> None:
-        """退出：让所有流水线停手。**不 join** —— 退出路径上不该等几小时的转录。"""
+        """退出：让所有流水线停手。**不 join** —— 退出路径上不该等几小时的转录。
+
+        D4 跨重启恢复：处于人工挑片挂起态（``waiting_reviews`` 非空且不在等合并）的
+        流水线在库中保留 ``status="running"`` 与 ``waiting_review=True``（含
+        ``review_contexts``），供下次启动由 ``restore_waiting_reviews()`` 原样恢复；
+        其余运行中流水线照旧标 ``canceled``。
+        """
         with self._lock:
             self._closed = True
             runs = list(self._runs.values())
@@ -3122,6 +3560,20 @@ class PipelineCoordinator:
             self._pending_reviews = {}
         for run in runs:
             run.canceled.set()
+            preserve_review = run.has_only_waiting_reviews()
+            if preserve_review:
+                run.freeze(preserve_waiting_review=True)
+                try:
+                    self.service.repo.job_update(
+                        run.pipeline_id,
+                        status="running",
+                        stage=run.stage_text(),
+                        progress=run.progress(),
+                        result=run.snapshot(),
+                    )
+                except Exception:  # noqa: BLE001 - 关库竞态里写不进去时库里已有上一份 waiting_review 快照
+                    pass
+                continue
             # 先冻住 run：还在轮询的线程下一圈 push() 会把 status="running"
             # 再写回去，那张卡就永远停在「进行中」。freeze 顺手把
             # waiting_merge 也清掉——程序都退出了，没有「等人确认合并」这回事。
@@ -3757,6 +4209,7 @@ class PipelineCoordinator:
                     remaining = list(steps[index:])
                     project_title = self._project_title(project_id)
                     review_id = f"pr_{uuid.uuid4().hex[:10]}"
+                    step_details = _build_remaining_step_details(remaining)
                     entry: dict[str, Any] = {
                         "review_id": review_id,
                         "pipeline_id": run.pipeline_id,
@@ -3765,10 +4218,12 @@ class PipelineCoordinator:
                         "candidate_count": candidate_count,
                         "remaining_steps": [str(s["module"]) for s in remaining],
                         "remaining_labels": [module_label(str(s["module"])) for s in remaining],
+                        "remaining_step_details": step_details,
                         "mode_id": str(mode_id or ""),
+                        "mode_name": str(run.mode_name or ""),
                         "created_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
                         "post_steps": remaining,
-                        "state": dict(state),
+                        "state": copy.deepcopy(state),
                         "collection_title": str(collection_title or ""),
                         "out_dir": str(out_dir or state.get("out_dir") or "").strip(),
                         "skip_existing": bool(skip_this_project),
@@ -3777,7 +4232,7 @@ class PipelineCoordinator:
                     with self._lock:
                         self._pending_reviews[review_id] = entry
                     pub = _public_review(entry)
-                    run.enter_waiting_review(project_id, pub)
+                    run.enter_waiting_review(project_id, pub, review_context=entry)
                     try:
                         self.service.events.emit("task_mode.waiting_review", {"pending": pub})
                     except Exception:  # noqa: BLE001
@@ -4145,7 +4600,7 @@ class PipelineCoordinator:
         if str(done.get("status")) != "succeeded":
             raise WBError("CONFLICT", "主体检测失败")
 
-    # -- 切片作用域与单条隔离容错（D8） -----------------------------------
+    # -- 切片作用域与单条隔离容错（D1 / D5 / D8） -------------------------
 
     def _resolve_clip_scope(
         self,
@@ -4161,23 +4616,22 @@ class PipelineCoordinator:
         by_id = {str(c.get("id") or ""): c for c in raw_rows if c.get("id")}
         scope = str(params.get("scope") or default_scope).strip() or default_scope
 
-        selected = list(state.get("selected_candidate_ids") or [])
-        if selected:
-            picked = [str(cid) for cid in selected if str(cid) in by_id]
-            if (
-                (eligible_kinds is None or "highlight" in eligible_kinds)
-                and scope not in ("chapters", "sections", "all_segments")
-                and state.get("generated_highlight_ids")
-            ):
-                for hid in state["generated_highlight_ids"]:
-                    hid_s = str(hid)
-                    if hid_s in by_id and hid_s not in picked:
-                        picked.append(hid_s)
-            if eligible_kinds is not None:
-                picked = [
-                    cid for cid in picked if str(by_id[cid].get("kind") or "") in eligible_kinds
-                ]
-            return picked
+        selected = [str(cid) for cid in (state.get("selected_candidate_ids") or []) if str(cid)]
+        if scope in ("picked", "picked_with_highlights"):
+            if selected:
+                picked = [cid for cid in selected if cid in by_id]
+                if scope == "picked_with_highlights":
+                    for hid in state.get("generated_highlight_ids") or []:
+                        hid_s = str(hid)
+                        if hid_s in by_id and hid_s not in picked:
+                            picked.append(hid_s)
+                if eligible_kinds is not None:
+                    picked = [
+                        cid for cid in picked if str(by_id[cid].get("kind") or "") in eligible_kinds
+                    ]
+                return picked
+            # 显式配置了 picked 但未经过人工挑片（无已选集合）：优雅回退到该模块默认范围。
+            scope = default_scope
 
         segments = [c for c in raw_rows if str(c.get("kind") or "") == "segment"]
         highlights = [c for c in raw_rows if str(c.get("kind") or "") == "highlight"]
@@ -4212,6 +4666,23 @@ class PipelineCoordinator:
         if eligible_kinds is not None:
             chosen = [c for c in chosen if str(c.get("kind") or "") in eligible_kinds]
         return [str(c["id"]) for c in chosen if c.get("id")]
+
+    @staticmethod
+    def _empty_scope_reason(
+        module: str,
+        params: dict[str, Any],
+        state: dict[str, Any],
+        *,
+        default_scope: str,
+        eligible_kinds: set[str] | None = None,
+    ) -> str:
+        scope = str(params.get("scope") or default_scope).strip() or default_scope
+        if scope in ("picked", "picked_with_highlights") and state.get("selected_candidate_ids"):
+            label = module_label(module)
+            if eligible_kinds == {"segment"}:
+                return f"已挑片段不含章节，{label}已跳过"
+            return f"已挑片段不含可处理类型，{label}已跳过"
+        return "没有符合作用域的切片候选，已跳过"
 
     def _run_batch_isolated(
         self,
@@ -4270,9 +4741,14 @@ class PipelineCoordinator:
             eligible_kinds={"segment"},
         )
         if not scope_ids:
-            state["skipped"].append(
-                {"module": "clip.compact", "reason": "没有符合作用域的切片候选，已跳过"}
+            reason = self._empty_scope_reason(
+                "clip.compact",
+                params,
+                state,
+                default_scope="chapters",
+                eligible_kinds={"segment"},
             )
+            state["skipped"].append({"module": "clip.compact", "reason": reason})
             return "skipped"
         level = str(params.get("compact_level") or "")
         min_keep_ms = _seconds_to_ms(params.get("min_keep_sec"))
@@ -4310,9 +4786,14 @@ class PipelineCoordinator:
             eligible_kinds={"segment"},
         )
         if not scope_ids:
-            state["skipped"].append(
-                {"module": "clip.highlights", "reason": "没有符合作用域的切片候选，已跳过"}
+            reason = self._empty_scope_reason(
+                "clip.highlights",
+                params,
+                state,
+                default_scope="chapters",
+                eligible_kinds={"segment"},
             )
+            state["skipped"].append({"module": "clip.highlights", "reason": reason})
             return "skipped"
 
         raw_count = params.get("count")
@@ -4355,11 +4836,22 @@ class PipelineCoordinator:
     def _clip_refine_batch(
         self, project_id: str, params: dict[str, Any], state: dict[str, Any]
     ) -> str:
-        scope_ids = self._resolve_clip_scope(project_id, params, state, default_scope="highlights")
+        scope_ids = self._resolve_clip_scope(
+            project_id,
+            params,
+            state,
+            default_scope="highlights",
+            eligible_kinds={"segment", "highlight"},
+        )
         if not scope_ids:
-            state["skipped"].append(
-                {"module": "clip.refine", "reason": "没有符合作用域的切片候选，已跳过"}
+            reason = self._empty_scope_reason(
+                "clip.refine",
+                params,
+                state,
+                default_scope="highlights",
+                eligible_kinds={"segment", "highlight"},
             )
+            state["skipped"].append({"module": "clip.refine", "reason": reason})
             return "skipped"
 
         def _one(cid: str) -> None:
@@ -4381,11 +4873,22 @@ class PipelineCoordinator:
     def _clip_copy_batch(
         self, project_id: str, params: dict[str, Any], state: dict[str, Any]
     ) -> str:
-        scope_ids = self._resolve_clip_scope(project_id, params, state, default_scope="all")
+        scope_ids = self._resolve_clip_scope(
+            project_id,
+            params,
+            state,
+            default_scope="all",
+            eligible_kinds={"segment", "highlight"},
+        )
         if not scope_ids:
-            state["skipped"].append(
-                {"module": "clip.copy", "reason": "没有符合作用域的切片候选，已跳过"}
+            reason = self._empty_scope_reason(
+                "clip.copy",
+                params,
+                state,
+                default_scope="all",
+                eligible_kinds={"segment", "highlight"},
             )
+            state["skipped"].append({"module": "clip.copy", "reason": reason})
             return "skipped"
 
         regenerate = _to_bool(params.get("regenerate"), False)
@@ -4411,11 +4914,22 @@ class PipelineCoordinator:
     def _clip_cover_batch(
         self, project_id: str, params: dict[str, Any], state: dict[str, Any]
     ) -> str:
-        scope_ids = self._resolve_clip_scope(project_id, params, state, default_scope="all")
+        scope_ids = self._resolve_clip_scope(
+            project_id,
+            params,
+            state,
+            default_scope="all",
+            eligible_kinds={"segment", "highlight"},
+        )
         if not scope_ids:
-            state["skipped"].append(
-                {"module": "clip.cover", "reason": "没有符合作用域的切片候选，已跳过"}
+            reason = self._empty_scope_reason(
+                "clip.cover",
+                params,
+                state,
+                default_scope="all",
+                eligible_kinds={"segment", "highlight"},
             )
+            state["skipped"].append({"module": "clip.cover", "reason": reason})
             return "skipped"
         count = int(params.get("count") or 4)
 
@@ -4438,9 +4952,26 @@ class PipelineCoordinator:
         self, project_id: str, params: dict[str, Any], state: dict[str, Any]
     ) -> str:
         service = self.service
-        selected = list(state.get("selected_candidate_ids") or [])
-        if selected:
-            res = service.clip_chapters_text(candidate_ids=selected)
+        scope = str(params.get("scope") or "all").strip() or "all"
+        if scope == "picked" and state.get("selected_candidate_ids"):
+            scope_ids = self._resolve_clip_scope(
+                project_id,
+                params,
+                state,
+                default_scope="all",
+                eligible_kinds={"segment"},
+            )
+            if not scope_ids:
+                reason = self._empty_scope_reason(
+                    "clip.chapters.text",
+                    params,
+                    state,
+                    default_scope="all",
+                    eligible_kinds={"segment"},
+                )
+                state["skipped"].append({"module": "clip.chapters.text", "reason": reason})
+                return "skipped"
+            res = service.clip_chapters_text(project_id=project_id, candidate_ids=scope_ids)
         else:
             res = service.clip_chapters_text(project_id=project_id)
         text = str((res or {}).get("text") or "")
@@ -4466,11 +4997,22 @@ class PipelineCoordinator:
     def _clip_export_step(
         self, project_id: str, params: dict[str, Any], state: dict[str, Any]
     ) -> str:
-        scope_ids = self._resolve_clip_scope(project_id, params, state, default_scope="all")
+        scope_ids = self._resolve_clip_scope(
+            project_id,
+            params,
+            state,
+            default_scope="all",
+            eligible_kinds={"segment", "highlight"},
+        )
         if not scope_ids:
-            state["skipped"].append(
-                {"module": "clip.export", "reason": "没有符合作用域的切片候选，已跳过"}
+            reason = self._empty_scope_reason(
+                "clip.export",
+                params,
+                state,
+                default_scope="all",
+                eligible_kinds={"segment", "highlight"},
             )
+            state["skipped"].append({"module": "clip.export", "reason": reason})
             return "skipped"
         service = self.service
         output_mode = str(params.get("output_mode") or "batch")
@@ -4598,11 +5140,22 @@ class PipelineCoordinator:
     def _clip_deliver_step(
         self, project_id: str, params: dict[str, Any], state: dict[str, Any]
     ) -> str:
-        scope_ids = self._resolve_clip_scope(project_id, params, state, default_scope="chapters")
+        scope_ids = self._resolve_clip_scope(
+            project_id,
+            params,
+            state,
+            default_scope="chapters",
+            eligible_kinds={"segment", "highlight"},
+        )
         if not scope_ids:
-            state["skipped"].append(
-                {"module": "clip.deliver", "reason": "没有符合作用域的切片候选，已跳过"}
+            reason = self._empty_scope_reason(
+                "clip.deliver",
+                params,
+                state,
+                default_scope="chapters",
+                eligible_kinds={"segment", "highlight"},
             )
+            state["skipped"].append({"module": "clip.deliver", "reason": reason})
             return "skipped"
         channel = str(params.get("channel") or "jianying")
         place_in_app = _to_bool(params.get("place_in_app"), False)
@@ -4774,6 +5327,11 @@ def _public_pending(pending: dict[str, Any]) -> dict[str, Any]:
 
 
 def _public_review(item: dict[str, Any]) -> dict[str, Any]:
+    raw_details = item.get("remaining_step_details")
+    if isinstance(raw_details, list):
+        details = [dict(d) for d in raw_details if isinstance(d, dict)]
+    else:
+        details = _build_remaining_step_details(list(item.get("post_steps") or []))
     return {
         "review_id": str(item.get("review_id") or ""),
         "pipeline_id": str(item.get("pipeline_id") or ""),
@@ -4782,6 +5340,7 @@ def _public_review(item: dict[str, Any]) -> dict[str, Any]:
         "candidate_count": int(item.get("candidate_count") or 0),
         "remaining_steps": list(item.get("remaining_steps") or []),
         "remaining_labels": list(item.get("remaining_labels") or []),
+        "remaining_step_details": details,
         "mode_id": str(item.get("mode_id") or ""),
         "created_at": str(item.get("created_at") or ""),
     }

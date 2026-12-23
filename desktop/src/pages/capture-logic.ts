@@ -87,8 +87,105 @@ function requiresOf(index: Record<string, TaskModeModule>, module: string): stri
   return Array.isArray(meta?.requires) ? meta.requires : [];
 }
 
-/** `merge.run` 是唯一的手动确认节点，也是插入锚点（后端 `anchor` 同理）。 */
+/** `merge.run` 是唯一的合并手动确认节点，也是插入锚点（后端 `anchor` 同理）。 */
 export const MERGE_MODULE = "merge.run";
+/** `clip.review` 是切片人工挑片暂停节点。 */
+export const CLIP_REVIEW_MODULE = "clip.review";
+export const PICKED_SCOPE_VALUES = ["picked", "picked_with_highlights"] as const;
+
+export function isPickedScope(value: unknown): boolean {
+  return value === "picked" || value === "picked_with_highlights";
+}
+
+/** 判断下标 `index` 处的步骤是否严格排在 `clip.review` 之后。 */
+export function isStepAfterReview(steps: readonly TaskModeStep[], index: number): boolean {
+  if (!Array.isArray(steps) || index < 0 || index >= steps.length) return false;
+  const reviewIdx = steps.findIndex((step) => String(step?.module ?? "") === CLIP_REVIEW_MODULE);
+  return reviewIdx >= 0 && index > reviewIdx;
+}
+
+export interface SyncPickedScopesOptions {
+  /** 用户在当前编辑会话中手动改过 scope 的模块 id，自动联动不得覆盖。 */
+  manualScopeModules?: ReadonlySet<string>;
+}
+
+export interface SyncPickedScopesResult {
+  steps: TaskModeStep[];
+  changed: boolean;
+  linkedModules: string[];
+  revertedModules: string[];
+}
+
+/**
+ * 同步 `clip.review` 与下游切片步骤的显式 `picked` 作用域（D1 + D5-1a）：
+ *   - 排在 `clip.review` 之后、支持 `picked`、未被用户手动覆写、且当前 scope 缺省或仍等于模块默认值
+ *     → 自动设为 `"picked"`（记入 `linkedModules`）；
+ *   - 不再排在 `clip.review` 之后（删除 `clip.review` 或步骤移至其前）、且当前 scope 为
+ *     `"picked"` / `"picked_with_highlights"` → 自动回退为模块默认 scope（记入 `revertedModules`）。
+ */
+export function syncPickedScopes(
+  steps: readonly TaskModeStep[],
+  modules: readonly TaskModeModule[],
+  options?: SyncPickedScopesOptions,
+): SyncPickedScopesResult {
+  if (!Array.isArray(steps) || !steps.length) {
+    return { steps: Array.isArray(steps) ? (steps as TaskModeStep[]) : [], changed: false, linkedModules: [], revertedModules: [] };
+  }
+  const index = indexModules(modules);
+  const reviewIdx = steps.findIndex((step) => String(step?.module ?? "") === CLIP_REVIEW_MODULE);
+  const manual = options?.manualScopeModules;
+  const linkedModules: string[] = [];
+  const revertedModules: string[] = [];
+  let changed = false;
+
+  const next = steps.map((step, at) => {
+    const modId = String(step?.module ?? "");
+    const scopeSpec = index[modId]?.params?.scope;
+    if (!scopeSpec) return step;
+
+    const supportsPicked = Array.isArray(scopeSpec.options)
+      && scopeSpec.options.some((opt) => String(opt?.value ?? "") === "picked");
+    const defaultScope = String(scopeSpec.default ?? "all");
+    const rawScope = step?.params?.scope;
+    const hasExplicitScope = rawScope !== undefined && rawScope !== null && String(rawScope) !== "";
+    const currentScope = hasExplicitScope ? String(rawScope) : defaultScope;
+    const afterReview = reviewIdx >= 0 && at > reviewIdx;
+
+    if (afterReview) {
+      if (
+        supportsPicked
+        && !manual?.has(modId)
+        && !isPickedScope(currentScope)
+        && (!hasExplicitScope || currentScope === defaultScope)
+      ) {
+        changed = true;
+        linkedModules.push(modId);
+        return {
+          ...step,
+          params: { ...(step.params ?? {}), scope: "picked" },
+        };
+      }
+      return step;
+    }
+
+    if (isPickedScope(currentScope)) {
+      changed = true;
+      revertedModules.push(modId);
+      return {
+        ...step,
+        params: { ...(step.params ?? {}), scope: defaultScope },
+      };
+    }
+    return step;
+  });
+
+  return {
+    steps: changed ? next : (steps as TaskModeStep[]),
+    changed,
+    linkedModules,
+    revertedModules,
+  };
+}
 
 /* ------------------------------------------------------------ 步骤排序 */
 
@@ -472,12 +569,18 @@ export const CAPTURE_LOGIC_I18N_KEYS = [
  *
  * 认不出的参数返回空数组（页面据此不渲染下拉，而不是渲染一个假的）。
  */
+export interface ResolveParamOptionsContext {
+  /** 当前步骤是否排在 `clip.review` 之后；仅此时展示并置顶 `picked` / `picked_with_highlights`。 */
+  afterReview?: boolean;
+}
+
 export function resolveParamOptions(
   module: string,
   paramKey: string,
   spec: TaskModeModuleParam | undefined,
   roles: readonly TaskModeRole[],
   catalog?: ParamCatalog,
+  context?: ResolveParamOptionsContext,
 ): ParamOption[] {
   if (!spec) return [];
   if (spec.kind === "role") {
@@ -514,7 +617,17 @@ export function resolveParamOptions(
     value: String(option?.value ?? ""),
     label: String(option?.label ?? "") || String(option?.value ?? ""),
   }));
-  if (fromSpec.length) return fromSpec;
+  if (fromSpec.length) {
+    if (paramKey === "scope") {
+      if (context?.afterReview) {
+        const pickedOpts = fromSpec.filter((opt) => isPickedScope(opt.value));
+        const otherOpts = fromSpec.filter((opt) => !isPickedScope(opt.value));
+        return [...pickedOpts, ...otherOpts];
+      }
+      return fromSpec.filter((opt) => !isPickedScope(opt.value));
+    }
+    return fromSpec;
+  }
   if (module === "subtitle.split" && paramKey === "allow_no_words") {
     return ALLOW_NO_WORDS_VALUES.map((value) => ({
       value,

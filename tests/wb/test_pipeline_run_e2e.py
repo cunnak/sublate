@@ -590,8 +590,8 @@ def test_e5_multi_episode_clip_review_independent_suspend_and_resume(
         "transcribe",
         "clip.analyze",
         "clip.review",
-        ("clip.compact", {"compact_level": "light", "scope": "chapters"}),
-        ("clip.deliver", {"channel": "jianying", "scope": "chapters"}),
+        ("clip.compact", {"compact_level": "light", "scope": "picked"}),
+        ("clip.deliver", {"channel": "jianying", "scope": "picked"}),
     )
     out = service.pipelines.start_for_projects([p1, p2], steps, "e2e_review")
     pipeline_id = out["pipeline_id"]
@@ -674,14 +674,14 @@ def test_e5_multi_episode_clip_review_independent_suspend_and_resume(
 
 
 # ---------------------------------------------------------------------------
-# E6：重启中断后断点续跑原地回到 waiting_review（D4-3A）
+# E6：重启后原样自动恢复 waiting_review（D4 跨重启恢复）
 # ---------------------------------------------------------------------------
 
 
 def test_e6_shutdown_and_resume_returns_to_waiting_review_without_rerunning_pre_steps(
     service, monkeypatch, tmp_path
 ):
-    """E6：在 waiting_review 时 shutdown()，再 resume_pipeline 继承前置步并原地回到 waiting_review。"""
+    """E6：在 waiting_review 时正常退出 shutdown() 并重启恢复，保留原待挑片项且不重跑前置步。"""
     pid = _project(service, tmp_path, "e6")
     monkeypatch.setattr(service.pipelines, "POLL_SECONDS", 0.02)
     monkeypatch.setattr(task_modes, "_model_ready", lambda _svc, _name: True)
@@ -719,35 +719,34 @@ def test_e6_shutdown_and_resume_returns_to_waiting_review_without_rerunning_pre_
     old_review = _wait_until(_find_old_review, what="首轮进入 waiting_review")
     assert calls == {"transcribe": 1, "analyze": 1}
 
-    # 模拟程序重启中断
+    # 模拟程序正常退出并重启（D4：waiting_review 在库中保留，不被 shutdown/job_mark_interrupted 杀掉）
     service.pipelines.shutdown()
     assert service.pipelines.pending_reviews()["count"] == 0
     old_row = _row(service, old_pipeline_id)
-    assert old_row["status"] == "canceled", old_row
+    assert old_row["status"] == "running", old_row
+    assert old_row["result"]["waiting_review"] is True, old_row["result"]
 
-    # 断点续跑：前置已成功的 transcribe 与 clip.analyze 必须被继承跳过（零重复调用）
+    # 模拟重开软件启动扫描：job_mark_interrupted 豁免该父任务，新协调器原样恢复
+    assert service.repo.job_mark_interrupted() == 0
     calls["transcribe"] = 0
     calls["analyze"] = 0
-    resumed = service.pipelines.resume_pipeline(old_pipeline_id)
-    new_pipeline_id = resumed["pipeline_id"]
-    inherited_modules = {item["module"] for item in resumed["inherited"]}
-    assert {"transcribe", "clip.analyze"}.issubset(inherited_modules), resumed
+    reloaded = task_modes.PipelineCoordinator(service)
+    reloaded.POLL_SECONDS = 0.02
+    restored = reloaded.restore_waiting_reviews()
+    assert restored >= 1
 
-    def _find_new_review():
-        items = service.pipelines.pending_reviews()["items"]
-        return next((it for it in items if it["pipeline_id"] == new_pipeline_id), None)
-
-    new_review = _wait_until(_find_new_review, what="续跑后原地回到 waiting_review")
-    assert new_review["review_id"].startswith("pr_")
-    assert new_review["review_id"] != old_review["review_id"]
+    items = reloaded.pending_reviews()["items"]
+    restored_review = next((it for it in items if it["pipeline_id"] == old_pipeline_id), None)
+    assert restored_review is not None
+    assert restored_review["review_id"] == old_review["review_id"]
     assert calls == {"transcribe": 0, "analyze": 0}
-    new_row = _row(service, new_pipeline_id)
-    assert new_row["status"] == "running"
-    assert new_row["result"]["waiting_review"] is True
+    row_after = _row(service, old_pipeline_id)
+    assert row_after["status"] == "running"
+    assert row_after["result"]["waiting_review"] is True
 
     # 清理挂起项，避免后台残留
-    service.pipelines.cancel_review(new_review["review_id"])
-    _drain(service.pipelines)
+    reloaded.cancel_review(restored_review["review_id"])
+    _drain(reloaded)
 
 
 # ---------------------------------------------------------------------------

@@ -1786,23 +1786,46 @@ def test_clip_highlights_auto_merges_into_downstream_scope(service, monkeypatch)
         "last_chapters_path": "",
     }
     assert (
-        service.pipelines._run_step(project["id"], "clip.highlights", {"scope": "chapters"}, state)
+        service.pipelines._run_step(project["id"], "clip.highlights", {"scope": "picked"}, state)
         == "succeeded"
     )
     hl_new = created_hl_ids[0]
     assert state["generated_highlight_ids"] == [hl_new]
+
+    # D5-3a：picked 严格只处理已选（不混入派生高光）；picked_with_highlights 显式并入派生高光；
+    # 显式 all 则按全片规则运行（不再被 selected_candidate_ids 静默覆盖）。
     assert (
-        service.pipelines._run_step(project["id"], "clip.copy", {"scope": "all"}, state)
+        service.pipelines._run_step(project["id"], "clip.copy", {"scope": "picked"}, state)
         == "succeeded"
     )
+    assert copy_seen == [ch1]
+
+    copy_seen.clear()
     assert (
         service.pipelines._run_step(
-            project["id"], "clip.export", {"scope": "all", "output_mode": "batch"}, state
+            project["id"], "clip.copy", {"scope": "picked_with_highlights"}, state
         )
         == "succeeded"
     )
     assert copy_seen == [ch1, hl_new]
+
+    assert (
+        service.pipelines._run_step(
+            project["id"],
+            "clip.export",
+            {"scope": "picked_with_highlights", "output_mode": "batch"},
+            state,
+        )
+        == "succeeded"
+    )
     assert export_seen == [[ch1, hl_new]]
+
+    copy_seen.clear()
+    assert (
+        service.pipelines._run_step(project["id"], "clip.copy", {"scope": "all"}, state)
+        == "succeeded"
+    )
+    assert set(copy_seen) == {ch1, seeded[1]["id"], hl_new}
 
 
 def test_batch_isolated_partial_failure_and_all_failure(service, monkeypatch):

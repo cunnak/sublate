@@ -16,9 +16,16 @@ import type {
 } from "../../../shared/ipc-contract";
 import { Icon } from "../../components/ui/Icon";
 import { t, type I18nKey } from "../../i18n";
-import { partitionModuleParams, type ParamCatalog } from "../capture-logic";
+import {
+  CLIP_REVIEW_MODULE,
+  isPickedScope,
+  partitionModuleParams,
+  resolveParamOptions,
+  stepParamValue,
+  type ParamCatalog,
+} from "../capture-logic";
 import { ClipExportStepForm } from "./ClipExportStepForm";
-import { InspectorSection, ParamField } from "./param-field";
+import { InspectorSection, optionLabel, ParamField } from "./param-field";
 
 interface InspectorLayout {
   main: readonly string[];
@@ -44,7 +51,11 @@ const LAYOUTS: Readonly<Record<string, InspectorLayout>> = {
     advancedTitle: "capture.inspector.group.compactGuard",
   },
   "clip.highlights": { main: ["count", "scope", "refine"], advanced: [] },
+  "clip.refine": { main: ["scope"], advanced: [] },
   "clip.copy": { main: ["scope", "regenerate"], advanced: [] },
+  "clip.cover": { main: ["count", "scope"], advanced: [] },
+  "clip.chapters.text": { main: ["scope"], advanced: [] },
+  "clip.deliver": { main: ["channel", "place_in_app", "scope"], advanced: [] },
 };
 
 export interface StepInspectorProps {
@@ -53,6 +64,9 @@ export interface StepInspectorProps {
   roles: readonly TaskModeRole[];
   catalog?: ParamCatalog;
   presets: readonly ClipExportPreset[];
+  allSteps?: readonly TaskModeStep[];
+  moduleIndex?: Record<string, TaskModeModule>;
+  afterReview?: boolean;
   /** 9:16 + 主体跟随时前置缺 clip.focus（只对 clip.export 有意义）。 */
   showFocusGuard: boolean;
   onEnsureFocus: () => void;
@@ -67,6 +81,9 @@ export function StepInspector({
   roles,
   catalog,
   presets,
+  allSteps = [],
+  moduleIndex = {},
+  afterReview = false,
   showFocusGuard,
   onEnsureFocus,
   onParamsChange,
@@ -90,6 +107,7 @@ export function StepInspector({
         step={step}
         roles={roles}
         catalog={catalog}
+        afterReview={afterReview}
         onChange={(value) => onParamsChange({ ...params, [key]: value })}
         onError={onError}
       />
@@ -104,12 +122,83 @@ export function StepInspector({
         roles={roles}
         catalog={catalog}
         presets={presets}
+        afterReview={afterReview}
         showFocusGuard={showFocusGuard}
         onEnsureFocus={onEnsureFocus}
         onParamsChange={onParamsChange}
         onPresetsChange={onPresetsChange}
         onError={onError}
       />
+    );
+  }
+
+  if (moduleId === CLIP_REVIEW_MODULE) {
+    const reviewIdx = allSteps.findIndex((item) => String(item?.module ?? "") === CLIP_REVIEW_MODULE);
+    const downstream = reviewIdx >= 0 ? allSteps.slice(reviewIdx + 1) : [];
+    const following: Array<{ moduleId: string; label: string; scope: string }> = [];
+    const independent: Array<{ moduleId: string; label: string; scopeLabel: string }> = [];
+    for (const item of downstream) {
+      const id = String(item?.module ?? "");
+      const meta = moduleIndex[id];
+      const scopeSpec = meta?.params?.scope;
+      if (!scopeSpec) continue;
+      const scopeVal = stepParamValue(item, "scope", scopeSpec);
+      const label = meta?.label || id;
+      if (isPickedScope(scopeVal)) {
+        following.push({ moduleId: id, label, scope: scopeVal });
+      } else {
+        const opts = resolveParamOptions(id, "scope", scopeSpec, roles, catalog, { afterReview: true });
+        const hit = opts.find((opt) => opt.value === scopeVal);
+        independent.push({
+          moduleId: id,
+          label,
+          scopeLabel: hit ? optionLabel(hit) : scopeVal,
+        });
+      }
+    }
+    return (
+      <div className="wb-capture-inspector wb-capture-inspector--review" data-testid="capture-inspector-review">
+        <div
+          className="wb-capture-inspector__note wb-capture-inspector__note--manual"
+          data-testid="capture-inspector-note"
+        >
+          {t("capture.inspector.review.summary")}
+        </div>
+        <InspectorSection title={t("capture.inspector.review.followingTitle", { count: following.length })}>
+          {following.length === 0 ? (
+            <div className="wb-capture-inspector__review-empty">
+              {t("capture.inspector.review.followingEmpty")}
+            </div>
+          ) : (
+            <ul className="wb-capture-inspector__review-list" data-testid="capture-review-following-list">
+              {following.map((item) => (
+                <li key={item.moduleId} className="wb-capture-inspector__review-item">
+                  <span className="wb-capture-inspector__review-name">{item.label}</span>
+                  <span className="wb-capture-mode-step__scope-tag">
+                    {t(
+                      item.scope === "picked_with_highlights"
+                        ? "capture.inspector.review.scopePickedWithHighlights"
+                        : "capture.inspector.review.scopePicked",
+                    )}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </InspectorSection>
+        {independent.length > 0 ? (
+          <InspectorSection title={t("capture.inspector.review.independentTitle", { count: independent.length })}>
+            <ul className="wb-capture-inspector__review-list" data-testid="capture-review-independent-list">
+              {independent.map((item) => (
+                <li key={item.moduleId} className="wb-capture-inspector__review-item">
+                  <span className="wb-capture-inspector__review-name">{item.label}</span>
+                  <span className="wb-capture-inspector__review-scope">{item.scopeLabel}</span>
+                </li>
+              ))}
+            </ul>
+          </InspectorSection>
+        ) : null}
+      </div>
     );
   }
 

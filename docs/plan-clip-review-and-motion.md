@@ -1,8 +1,8 @@
 # 切片人工挑片闭环与全站柔和动效体系 · 分批施工计划
 
 > 依据封板决策：[decisions-clip-review-and-motion.md](./decisions-clip-review-and-motion.md)（D0–D8）
-> 参考交互 Demo（已获用户确认 3 档曲线，默认 260ms）：`C:\Users\b1596\.gemini\antigravity\brain\74e4b009-e8ce-43f7-9bc6-2f1290dc6a26\sublate-motion-demo.html`
-> 仓库路径：`c:\Users\b1596\Desktop\videoworkbench（dsh）\repo`
+> 参考交互 Demo（已获用户确认 3 档曲线，默认 260ms）：`sublate-motion-demo.html`（已确认 3 档 `linear()` 弹簧参数）
+> 仓库路径：`<repo>`
 > 协作模式：AGY 原生 `/swarm`（主控 **Gemini Neon (High)** + **Helium / Neon** 分工子代理，兼顾效果与 token 消耗）
 
 ---

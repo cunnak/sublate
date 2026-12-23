@@ -232,7 +232,7 @@ export function GlobalPanelHost({
             ref={drawerRef}
             className="wb-panel-drawer"
             data-state={drawerState}
-            data-testid={drawerState === "closing" ? undefined : "wb-panel-drawer"}
+            data-testid="wb-panel-drawer"
             data-docked-panel={renderedPanel}
             aria-hidden={drawerState === "closing" ? true : undefined}
             onTransitionEnd={(event) => {

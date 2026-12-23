@@ -6,7 +6,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ArrowLeft, Command as CommandIcon, Info, Keyboard, Settings } from "lucide-react";
 
-import type { StageKey, WorkspaceLayoutPreset } from "../../shared/ipc-contract";
+import type { PendingClipReviewItem, StageKey, WorkspaceLayoutPreset } from "../../shared/ipc-contract";
 import { t } from "../i18n";
 import { resolveUnknownError } from "../i18n/error-message";
 import { Icon } from "../components/ui/Icon";
@@ -34,7 +34,7 @@ import { STAGES, STAGE_KEYS, readStageFromHash, readStageRoute } from "./stages"
 import { registerStagePanelHandlers } from "./WorkspaceDock";
 import { archiveLibraryItem } from "../panels/library-menu";
 import { setPendingFocusMergeId } from "../pages/capture-logic";
-import { callRawRpc } from "../system/rpc";
+import { callRawRpc, callRpc } from "../system/rpc";
 import { hasUpdateNotice, useUpdaterState } from "../system/updater";
 import { asRecord, pickNumber } from "../pages/business-shared";
 import {
@@ -135,6 +135,57 @@ function WorkbenchShellChrome(): ReactNode {
   const [applyToken, setApplyToken] = useState<number>(0);
   const [message, setMessage] = useState<string | null>(null);
   const appliedRef = useRef<string>("");
+  /** 全局待挑片队列（D6-1）：用于在顶栏「切片台」导航项显示克制数字角标并一键直达。 */
+  const [pendingReviews, setPendingReviews] = useState<PendingClipReviewItem[]>([]);
+
+  useEffect(() => {
+    let alive = true;
+    const loadPending = async (): Promise<void> => {
+      try {
+        const res = await callRpc("task_mode.pending_reviews");
+        if (alive && Array.isArray(res?.items)) {
+          setPendingReviews(res.items);
+        }
+      } catch {
+        // 老后端或离线时静默忽略。
+      }
+    };
+    void loadPending();
+
+    const bridge = window.wbDesktop;
+    if (!bridge || typeof bridge.onEvent !== "function") {
+      return () => {
+        alive = false;
+      };
+    }
+    const off = bridge.onEvent((event) => {
+      if (event.name === "task_mode.pending_reviews") {
+        const data = asRecord(event.payload);
+        if (Array.isArray(data.items)) {
+          setPendingReviews(data.items as unknown as PendingClipReviewItem[]);
+        } else {
+          void loadPending();
+        }
+        return;
+      }
+      if (event.name === "task_mode.waiting_review") {
+        const data = asRecord(event.payload);
+        const pending = data.pending as PendingClipReviewItem | undefined;
+        if (pending && typeof pending.review_id === "string" && pending.review_id) {
+          setPendingReviews((prev) => {
+            const filtered = prev.filter((item) => item.review_id !== pending.review_id);
+            return [pending, ...filtered];
+          });
+        } else {
+          void loadPending();
+        }
+      }
+    });
+    return () => {
+      alive = false;
+      off();
+    };
+  }, []);
 
   /* 顶栏阶段滑块（Batch 1 动效体系）：首帧无过渡定位，后续跟随弹簧滑行。 */
   const stageNavRef = useRef<HTMLElement | null>(null);
@@ -180,7 +231,7 @@ function WorkbenchShellChrome(): ReactNode {
       observer?.disconnect();
       window.removeEventListener("resize", measure);
     };
-  }, [stage]);
+  }, [stage, pendingReviews.length]);
 
   /* ------------------------------------------------------ M4 键鼠生态状态 */
   const keymap = useKeymap();
@@ -653,20 +704,41 @@ function WorkbenchShellChrome(): ReactNode {
                 : { opacity: 0 }
             }
           />
-          {STAGES.map((item) => (
-            <button
-              key={item.key}
-              type="button"
-              role="tab"
-              aria-selected={stage === item.key}
-              data-stage-tab={item.key}
-              className="wb-stage-tab"
-              onClick={() => changeStage(item.key)}
-            >
-              <Icon icon={item.icon} size={13} />
-              <span className="wb-stage-tab__label">{t(item.titleKey)}</span>
-            </button>
-          ))}
+          {STAGES.map((item) => {
+            const showReviewBadge = item.key === "clip" && pendingReviews.length > 0;
+            return (
+              <button
+                key={item.key}
+                type="button"
+                role="tab"
+                aria-selected={stage === item.key}
+                data-stage-tab={item.key}
+                className="wb-stage-tab"
+                onClick={() => {
+                  if (showReviewBadge) {
+                    const currentId = activeProjectRef.current.project?.id ?? "";
+                    const alreadyPending = pendingReviews.some((entry) => entry.project_id === currentId);
+                    if (!alreadyPending && pendingReviews[0]?.project_id) {
+                      activeProjectRef.current.select(pendingReviews[0].project_id);
+                    }
+                  }
+                  changeStage(item.key);
+                }}
+              >
+                <Icon icon={item.icon} size={13} />
+                <span className="wb-stage-tab__label">{t(item.titleKey)}</span>
+                {showReviewBadge ? (
+                  <span
+                    className="wb-stage-tab__badge"
+                    data-testid="topbar-clip-review-badge"
+                    title={t("topbar.clipReview.badgeHint", { count: pendingReviews.length })}
+                  >
+                    {pendingReviews.length}
+                  </span>
+                ) : null}
+              </button>
+            );
+          })}
         </nav>
         <span className="wb-topbar__divider" aria-hidden="true" />
         <ProjectCapsule />

@@ -41,6 +41,8 @@ import {
   findClipExportPreset,
   indexModules,
   isClipExportPreciseLocked,
+  isPickedScope,
+  isStepAfterReview,
   moveStep,
   needsFocusHintWithConfig,
   partitionModuleParams,
@@ -48,6 +50,7 @@ import {
   resolveEffectiveClipExportConfig,
   resolveParamOptions,
   stepParamValue,
+  syncPickedScopes,
   validateStepOrder,
   type ParamCatalog,
 } from "../capture-logic";
@@ -132,6 +135,8 @@ export function ModeConfigDialog({
 
   const railRef = useRef<HTMLDivElement | null>(null);
   const handleRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
+  /** 当前弹窗会话中，用户在 clip.review 之后手动覆写过 scope 的模块集合。 */
+  const manualScopeModulesRef = useRef<Set<string>>(new Set());
   const isCreateRef = useRef<boolean>(isCreate);
   const modulesRef = useRef<TaskModeModule[]>(modules);
   const onStepsChangeRef = useRef(onStepsChange);
@@ -148,14 +153,10 @@ export function ModeConfigDialog({
     onStepsChangeRef.current(next, nextDirty);
   }, []);
 
-  const emitNotice = (text: string): void => {
-    if (isCreate) {
-      onFeedbackClear?.();
-      setLocalNotice(text);
-      return;
-    }
-    onNotice(text);
-  };
+  const emitNotice = useCallback((text: string): void => {
+    onFeedbackClear?.();
+    setLocalNotice(text);
+  }, [onFeedbackClear]);
 
   const clearBodyDragAttr = useCallback((): void => {
     if (typeof document !== "undefined") {
@@ -168,6 +169,39 @@ export function ModeConfigDialog({
   const moduleLabel = useCallback((id: string): string => moduleIndex[id]?.label || id, [moduleIndex]);
   const moduleLabelRef = useRef(moduleLabel);
   moduleLabelRef.current = moduleLabel;
+  const emitNoticeRef = useRef(emitNotice);
+  emitNoticeRef.current = emitNotice;
+
+  const applySyncedSteps = useCallback(
+    (next: TaskModeStep[], nextDirty: boolean, extraNotices?: string[]): void => {
+      const synced = syncPickedScopes(next, modulesRef.current, {
+        manualScopeModules: manualScopeModulesRef.current,
+      });
+      for (const modId of synced.revertedModules) {
+        manualScopeModulesRef.current.delete(modId);
+      }
+      applySteps(synced.steps, nextDirty);
+      const notices = [...(extraNotices ?? [])];
+      if (synced.revertedModules.length > 0) {
+        notices.push(
+          t("capture.mode.scopeReverted", {
+            modules: synced.revertedModules.map((id) => moduleLabelRef.current(id)).join(t("common.enumSep")),
+          }),
+        );
+      }
+      if (synced.linkedModules.length > 0) {
+        notices.push(
+          t("capture.mode.scopeLinked", {
+            modules: synced.linkedModules.map((id) => moduleLabelRef.current(id)).join(t("common.enumSep")),
+          }),
+        );
+      }
+      if (notices.length > 0) {
+        emitNoticeRef.current(notices.join(" · "));
+      }
+    },
+    [applySteps],
+  );
 
   const {
     registerItem,
@@ -199,7 +233,7 @@ export function ModeConfigDialog({
     },
     onReorder: (nextItems) => {
       setDragFeedback(null);
-      applySteps(nextItems, true);
+      applySyncedSteps(nextItems, true);
     },
     onInvalidFeedback: (reason) => {
       setDragFeedback(reason);
@@ -223,10 +257,12 @@ export function ModeConfigDialog({
     if (!open) {
       cancelDrag();
       clearBodyDragAttr();
+      manualScopeModulesRef.current.clear();
       setDragFeedback(null);
       setLocalNotice(null);
       return;
     }
+    manualScopeModulesRef.current.clear();
     if (isCreate) {
       setName("");
       setDraftSteps([]);
@@ -281,7 +317,7 @@ export function ModeConfigDialog({
     if (!canStepMove(index, dir)) return false;
     setDragFeedback(null);
     prepareFlip();
-    applySteps(moveStep(activeSteps, index, dir, modules), true);
+    applySyncedSteps(moveStep(activeSteps, index, dir, modules), true);
     return true;
   };
 
@@ -304,65 +340,94 @@ export function ModeConfigDialog({
     const result = addStep(activeSteps, moduleId, modules);
     setDragFeedback(null);
     prepareFlip();
-    applySteps(result.steps, true);
+    const extraNotices = result.auto_added.length
+      ? [
+          t("capture.mode.autoAdded", {
+            modules: result.auto_added.map(moduleLabel).join(t("common.enumSep")),
+          }),
+        ]
+      : undefined;
+    applySyncedSteps(result.steps, true, extraNotices);
     setSelectedModule(moduleId);
-    if (result.auto_added.length) {
-      emitNotice(
-        t("capture.mode.autoAdded", {
-          modules: result.auto_added.map(moduleLabel).join(t("common.enumSep")),
-        }),
-      );
-    }
   };
 
   const handleEnsureFocus = (): void => {
     const result = ensureFocusBeforeExport(activeSteps, modules);
     setDragFeedback(null);
     prepareFlip();
-    applySteps(result.steps, true);
-    if (result.auto_added.length) {
-      emitNotice(
-        t("capture.mode.autoAdded", {
-          modules: result.auto_added.map(moduleLabel).join(t("common.enumSep")),
-        }),
-      );
-    }
+    const extraNotices = result.auto_added.length
+      ? [
+          t("capture.mode.autoAdded", {
+            modules: result.auto_added.map(moduleLabel).join(t("common.enumSep")),
+          }),
+        ]
+      : undefined;
+    applySyncedSteps(result.steps, true, extraNotices);
   };
 
   const handleRemove = (index: number): void => {
     const result = removeStep(activeSteps, index, modules);
+    for (const removedId of result.removed) {
+      manualScopeModulesRef.current.delete(removedId);
+    }
     setDragFeedback(null);
     prepareFlip();
-    applySteps(result.steps, true);
-    if (result.removed.length > 1) {
-      emitNotice(
-        t("capture.mode.cascadeRemoved", {
-          modules: result.removed.slice(1).map(moduleLabel).join(t("common.enumSep")),
-        }),
-      );
-    }
+    const extraNotices =
+      result.removed.length > 1
+        ? [
+            t("capture.mode.cascadeRemoved", {
+              modules: result.removed.slice(1).map(moduleLabel).join(t("common.enumSep")),
+            }),
+          ]
+        : undefined;
+    applySyncedSteps(result.steps, true, extraNotices);
   };
 
   const handleParamsChange = (index: number, params: Record<string, JsonPrimitive>): void => {
+    const target = activeSteps[index];
+    if (target) {
+      const modId = String(target.module ?? "");
+      const prevScope = target.params?.scope;
+      const nextScope = params.scope;
+      if (isStepAfterReview(activeSteps, index) && prevScope !== nextScope) {
+        if (isPickedScope(nextScope)) {
+          manualScopeModulesRef.current.delete(modId);
+        } else if (nextScope !== undefined) {
+          manualScopeModulesRef.current.add(modId);
+        }
+      }
+    }
     const next = activeSteps.map((step, at) => (at === index ? { ...step, params } : step));
     setDragFeedback(null);
     applySteps(next, true);
   };
 
   /** 一行实时规格摘要：只露关键几项，其余进右栏细调。 */
-  const summarizeStep = (step: TaskModeStep, meta: TaskModeModule | undefined): string => {
+  const summarizeStep = (step: TaskModeStep, meta: TaskModeModule | undefined, afterReview: boolean): string => {
     const moduleId = String(step.module ?? "");
     const params = step.params ?? {};
     if (moduleId === "clip.export") {
       const config = resolveEffectiveClipExportConfig(params, exportPresets);
       const effectiveMode = isClipExportPreciseLocked(config) ? "precise" : config.mode;
       const preset = findClipExportPreset(exportPresets, String(params.export_preset_id ?? ""));
-      if (preset) return preset.name;
       const parts: string[] = [];
+      const scopeSpec = meta?.params?.scope;
+      if (scopeSpec) {
+        const scopeVal = stepParamValue(step, "scope", scopeSpec);
+        if (isPickedScope(scopeVal)) {
+          const scopeOpts = resolveParamOptions(moduleId, "scope", scopeSpec, roles, paramCatalog, { afterReview });
+          const hit = scopeOpts.find((option) => option.value === scopeVal);
+          if (hit) parts.push((scopeSpec.label || "scope") + " " + optionLabel(hit));
+        }
+      }
+      if (preset) {
+        parts.push(preset.name);
+        return parts.join(" · ");
+      }
       for (const key of ["aspect", "mode", "subtitle_mode"] as const) {
         const spec = meta?.params?.[key];
         if (!spec) continue;
-        const options = resolveParamOptions(moduleId, key, spec, roles, paramCatalog);
+        const options = resolveParamOptions(moduleId, key, spec, roles, paramCatalog, { afterReview });
         const shown = key === "mode" ? effectiveMode : config[key];
         const hit = options.find((option) => option.value === String(shown ?? ""));
         const text = hit ? optionLabel(hit) : String(shown ?? "");
@@ -377,7 +442,7 @@ export function ModeConfigDialog({
       if (spec.kind === "export_preset") continue;
       const value = stepParamValue(step, key, spec);
       if (!value) continue;
-      const options = resolveParamOptions(moduleId, key, spec, roles, paramCatalog);
+      const options = resolveParamOptions(moduleId, key, spec, roles, paramCatalog, { afterReview });
       const hit = options.find((option) => option.value === value);
       parts.push((spec.label || key) + " " + (hit ? optionLabel(hit) : value));
     }
@@ -386,7 +451,7 @@ export function ModeConfigDialog({
 
   const builtin = !isCreate && currentMode?.builtin === true;
   const canSaveAs = activeSteps.length > 0 && !busy;
-  const visibleFeedback = feedback ?? (isCreate && localNotice ? { tone: "ok" as const, text: localNotice } : null);
+  const visibleFeedback = feedback ?? (localNotice ? { tone: "ok" as const, text: localNotice } : null);
 
   return (
     <DialogPrimitive.Root open={open} onOpenChange={onOpenChange}>
@@ -442,7 +507,9 @@ export function ModeConfigDialog({
                   const isSelected = moduleId === selectedModuleId;
                   const isDragging = drag?.id === moduleId;
                   const isShaking = shakingId === moduleId;
-                  const summary = summarizeStep(step, meta);
+                  const stepAfterReview = isStepAfterReview(activeSteps, index);
+                  const stepScope = meta?.params?.scope ? stepParamValue(step, "scope", meta.params.scope) : "";
+                  const summary = summarizeStep(step, meta, stepAfterReview);
                   return (
                     <div key={moduleId} className="wb-capture-mode-step-slot">
                       {drag && drag.invalid && drag.invalidSlot === index ? (
@@ -495,6 +562,18 @@ export function ModeConfigDialog({
                             {meta?.manual === true ? (
                               <span className="wb-capture-mode-step__manual">
                                 {t("capture.modeDialog.manualTag")}
+                              </span>
+                            ) : null}
+                            {isPickedScope(stepScope) ? (
+                              <span
+                                className="wb-capture-mode-step__scope-tag"
+                                data-testid={"capture-step-scope-tag-" + moduleId}
+                              >
+                                {t(
+                                  stepScope === "picked_with_highlights"
+                                    ? "capture.modeDialog.scopePickedWithHighlightsTag"
+                                    : "capture.modeDialog.scopePickedTag",
+                                )}
                               </span>
                             ) : null}
                             {/* 空摘要不渲染节点：无摘要的步骤卡标题才能真正垂直居中。 */}
@@ -583,6 +662,9 @@ export function ModeConfigDialog({
                         roles={roles}
                         catalog={paramCatalog}
                         presets={exportPresets}
+                        allSteps={activeSteps}
+                        moduleIndex={moduleIndex}
+                        afterReview={isStepAfterReview(activeSteps, selectedIndex)}
                         showFocusGuard={showFocusGuard}
                         onEnsureFocus={handleEnsureFocus}
                         onParamsChange={(params) => handleParamsChange(selectedIndex, params)}
@@ -705,7 +787,10 @@ export function ModeConfigDialog({
                   className="wb-button wb-button--ghost"
                   data-testid="capture-mode-reset"
                   disabled={busy || !currentMode || !dirty}
-                  onClick={onReset}
+                  onClick={() => {
+                    manualScopeModulesRef.current.clear();
+                    onReset();
+                  }}
                 >
                   <Icon icon={RotateCcw} size={15} />
                   <span>{builtin ? t("capture.modeDialog.reset") : t("capture.modeDialog.revert")}</span>

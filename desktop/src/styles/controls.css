@@ -52,6 +52,13 @@
   background-color: var(--accent-hover);
 }
 
+.wb-button--primary:disabled {
+  border-color: var(--line);
+  background-color: var(--panel-3);
+  color: var(--dim);
+  opacity: 1;
+}
+
 .wb-button--secondary {
   background-color: var(--panel-2);
   color: var(--text);

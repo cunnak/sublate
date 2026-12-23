@@ -60,6 +60,7 @@ export interface ClipExportStepFormProps {
   roles: readonly TaskModeRole[];
   catalog?: ParamCatalog;
   presets: readonly ClipExportPreset[];
+  afterReview?: boolean;
   /** 9:16 + 主体跟随时前置缺 clip.focus。 */
   showFocusGuard: boolean;
   onEnsureFocus: () => void;
@@ -235,6 +236,7 @@ export function ClipExportStepForm({
   roles,
   catalog,
   presets,
+  afterReview = false,
   showFocusGuard,
   onEnsureFocus,
   onParamsChange,
@@ -316,6 +318,7 @@ export function ClipExportStepForm({
         step={step}
         roles={roles}
         catalog={catalog}
+        afterReview={afterReview}
         onChange={(value) => onParamsChange({ ...params, [key]: value })}
         onError={onError}
       />
@@ -508,10 +511,10 @@ export function ClipExportStepForm({
       </div>
 
       <InspectorSection title={t("capture.exportPreset.group.basic")}>
+        {stepField("scope")}
         {stepField("output_mode")}
         {exportField("aspect")}
         {exportField("mode", preciseLocked ? t("capture.exportPreset.preciseLocked") : undefined, preciseLocked)}
-        {stepField("scope")}
         {outputMode === "batch" ? stepField("skip_exported") : stepField("output_name")}
       </InspectorSection>
 

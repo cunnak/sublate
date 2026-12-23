@@ -1831,6 +1831,265 @@ try {
       motionKeys.every((key) => String(zh[key] ?? "").trim() && String(en[key] ?? "").trim()),
       motionKeys.filter((key) => !String(zh[key] ?? "").trim() || !String(en[key] ?? "").trim()));
   }
+
+  // ------------------------------------------------------------------ U
+  // Batch 2：切片人工挑片闭环（配置器 picked 联动、scope 过滤、挑片条预计跳过、顶栏角标与多集引导）
+  {
+    const captureLogic = await load("/src/pages/capture-logic.ts");
+    const reviewBanner = await load("/src/pages/clip/PendingReviewBanner.tsx");
+
+    const sampleModules = [
+      {
+        module: "clip.analyze",
+        label: "AI 候选分析",
+        desc: "",
+        requires: ["transcribe"],
+        manual: false,
+        params: {},
+        default_params: {},
+      },
+      {
+        module: "clip.review",
+        label: "人工挑片",
+        desc: "",
+        requires: ["clip.analyze"],
+        manual: true,
+        params: {},
+        default_params: {},
+      },
+      {
+        module: "clip.compact",
+        label: "章节自动去水",
+        desc: "",
+        requires: ["clip.analyze"],
+        manual: false,
+        params: {
+          scope: {
+            kind: "select",
+            label: "作用范围",
+            default: "all",
+            options: [
+              { value: "all", label: "全部章节" },
+              { value: "picked", label: "跟随人工挑片（仅已选）" },
+            ],
+          },
+        },
+        default_params: { scope: "all" },
+      },
+      {
+        module: "clip.export",
+        label: "导出成片",
+        desc: "",
+        requires: ["clip.analyze"],
+        manual: false,
+        params: {
+          scope: {
+            kind: "select",
+            label: "作用范围",
+            default: "all",
+            options: [
+              { value: "all", label: "全部候选" },
+              { value: "highlights", label: "仅高光" },
+              { value: "picked", label: "跟随人工挑片（仅已选）" },
+              { value: "picked_with_highlights", label: "跟随人工挑片（含派生高光）" },
+            ],
+          },
+        },
+        default_params: { scope: "all" },
+      },
+    ];
+
+    // U1: clip.review 之后默认/未设 scope 自动联动为 picked
+    {
+      const synced = captureLogic.syncPickedScopes(
+        [
+          { module: "clip.analyze", params: {} },
+          { module: "clip.review", params: {} },
+          { module: "clip.compact", params: { scope: "all" } },
+          { module: "clip.export", params: {} },
+        ],
+        sampleModules,
+      );
+      check("U", "syncPickedScopes 将 clip.review 后默认/未设 scope 的下游步骤设为 picked",
+        synced.changed === true
+        && synced.steps[2].params.scope === "picked"
+        && synced.steps[3].params.scope === "picked"
+        && synced.linkedModules.join(",") === "clip.compact,clip.export"
+        && synced.revertedModules.length === 0,
+        synced);
+    }
+
+    // U2: 手动覆写保护（非默认 scope 与 manualScopeModules 均不被覆盖）
+    {
+      const synced = captureLogic.syncPickedScopes(
+        [
+          { module: "clip.analyze", params: {} },
+          { module: "clip.review", params: {} },
+          { module: "clip.compact", params: { scope: "all" } },
+          { module: "clip.export", params: { scope: "highlights" } },
+        ],
+        sampleModules,
+        { manualScopeModules: new Set(["clip.compact"]) },
+      );
+      check("U", "syncPickedScopes 尊重手动覆写（manualScopeModules 与非默认 scope 均不被覆盖）",
+        synced.changed === false
+        && synced.steps[2].params.scope === "all"
+        && synced.steps[3].params.scope === "highlights"
+        && synced.linkedModules.length === 0,
+        synced);
+    }
+
+    // U3: 步骤移到 clip.review 之前时自动回退默认 scope
+    {
+      const synced = captureLogic.syncPickedScopes(
+        [
+          { module: "clip.analyze", params: {} },
+          { module: "clip.compact", params: { scope: "picked" } },
+          { module: "clip.review", params: {} },
+          { module: "clip.export", params: { scope: "picked_with_highlights" } },
+        ],
+        sampleModules,
+      );
+      check("U", "syncPickedScopes 将移到 clip.review 前方的 picked 回退为默认，后方保持不变",
+        synced.changed === true
+        && synced.steps[1].params.scope === "all"
+        && synced.steps[3].params.scope === "picked_with_highlights"
+        && synced.revertedModules.join(",") === "clip.compact",
+        synced);
+    }
+
+    // U4: 删除 clip.review 后所有 picked / picked_with_highlights 全部回退默认
+    {
+      const synced = captureLogic.syncPickedScopes(
+        [
+          { module: "clip.analyze", params: {} },
+          { module: "clip.compact", params: { scope: "picked" } },
+          { module: "clip.export", params: { scope: "picked_with_highlights" } },
+        ],
+        sampleModules,
+      );
+      check("U", "syncPickedScopes 移除 clip.review 后将所有 picked/picked_with_highlights 回退默认",
+        synced.changed === true
+        && synced.steps[1].params.scope === "all"
+        && synced.steps[2].params.scope === "all"
+        && synced.revertedModules.join(",") === "clip.compact,clip.export",
+        synced);
+    }
+
+    // U5: resolveParamOptions 按 afterReview 显示/置顶或隐藏 picked 选项
+    {
+      const exportScopeSpec = sampleModules[3].params.scope;
+      const beforeOpts = captureLogic.resolveParamOptions("clip.export", "scope", exportScopeSpec, [], undefined, { afterReview: false });
+      const defaultOpts = captureLogic.resolveParamOptions("clip.export", "scope", exportScopeSpec, []);
+      const afterOpts = captureLogic.resolveParamOptions("clip.export", "scope", exportScopeSpec, [], undefined, { afterReview: true });
+      check("U", "resolveParamOptions 未在 clip.review 后时隐藏 picked/picked_with_highlights",
+        beforeOpts.every((o) => o.value !== "picked" && o.value !== "picked_with_highlights")
+        && defaultOpts.every((o) => o.value !== "picked" && o.value !== "picked_with_highlights"),
+        { beforeOpts, defaultOpts });
+      check("U", "resolveParamOptions 在 clip.review 后时将 picked 与 picked_with_highlights 置顶",
+        afterOpts[0]?.value === "picked"
+        && afterOpts[1]?.value === "picked_with_highlights"
+        && afterOpts.length === 4,
+        afterOpts);
+    }
+
+    // U6: evaluateReviewStepPreview 预计跳过纯函数校验
+    {
+      const sampleReview = {
+        remaining_steps: ["clip.compact", "clip.copy", "clip.export"],
+        remaining_labels: ["章节自动去水", "生成文案", "导出成片"],
+        remaining_step_details: [
+          { module: "clip.compact", label: "章节自动去水", scope: "picked", eligible_kinds: ["segment"] },
+          { module: "clip.copy", label: "生成文案", scope: "picked", eligible_kinds: ["segment", "highlight"] },
+          { module: "clip.export", label: "导出成片", scope: "picked_with_highlights", eligible_kinds: ["segment", "highlight"] },
+        ],
+      };
+      const hlOnly = reviewBanner.evaluateReviewStepPreview(sampleReview, { segmentCount: 0, highlightCount: 1 });
+      check("U", "仅勾高光时 clip.compact 标预计跳过，clip.copy/clip.export 保持执行",
+        hlOnly.skippedSteps.length === 1
+        && hlOnly.skippedSteps[0].module === "clip.compact"
+        && hlOnly.activeSteps.map((s) => s.module).join(",") === "clip.copy,clip.export",
+        hlOnly);
+
+      const hasSeg = reviewBanner.evaluateReviewStepPreview(sampleReview, { segmentCount: 1, highlightCount: 0 });
+      check("U", "勾选至少 1 个章节时无步骤跳过",
+        hasSeg.skippedSteps.length === 0 && hasSeg.activeSteps.length === 3,
+        hasSeg);
+
+      const allScopeReview = {
+        remaining_steps: ["clip.compact"],
+        remaining_labels: ["章节自动去水"],
+        remaining_step_details: [
+          { module: "clip.compact", label: "章节自动去水", scope: "all", eligible_kinds: ["segment"] },
+        ],
+      };
+      const allScopeRes = reviewBanner.evaluateReviewStepPreview(allScopeReview, { segmentCount: 0, highlightCount: 2 });
+      check("U", "scope=all 的步骤不受 0 章节影响，不标跳过",
+        allScopeRes.skippedSteps.length === 0 && allScopeRes.activeSteps.length === 1,
+        allScopeRes);
+
+      const legacyReview = {
+        remaining_steps: ["clip.export"],
+        remaining_labels: ["导出成片"],
+      };
+      const legacyRes = reviewBanner.evaluateReviewStepPreview(legacyReview, { segmentCount: 0, highlightCount: 1 });
+      check("U", "无 remaining_step_details 时安全回落 remaining_labels",
+        legacyRes.skippedSteps.length === 0 && legacyRes.activeSteps[0]?.label === "导出成片",
+        legacyRes);
+    }
+
+    // U7: 静态接线检查
+    const shellSrc = read("src/workspace/WorkbenchShell.tsx");
+    const bannerSrc = read("src/pages/clip/PendingReviewBanner.tsx");
+    const clipPageSrc = read("src/pages/ClipPage.tsx");
+    const modeDialogSrc = read("src/pages/capture/ModeConfigDialog.tsx");
+    const inspectorSrc = read("src/pages/capture/StepInspector.tsx");
+    check("U", "WorkbenchShell 接入顶栏待挑片角标与事件订阅",
+      shellSrc.includes('data-testid="topbar-clip-review-badge"')
+      && shellSrc.includes("task_mode.pending_reviews")
+      && shellSrc.includes("task_mode.waiting_review"));
+    check("U", "PendingReviewBanner 暴露 breakdown / skip-preview / only-checked 控件",
+      bannerSrc.includes('data-testid="clip-review-breakdown"')
+      && bannerSrc.includes('data-testid="clip-review-skip-preview"')
+      && bannerSrc.includes('data-testid="clip-review-only-checked"'));
+    check("U", "ClipPage 接入多集下一条引导条与跳转按钮",
+      clipPageSrc.includes('data-testid="clip-review-next-bar"')
+      && clipPageSrc.includes('data-testid="clip-review-next-btn"'));
+    check("U", "ModeConfigDialog 与 StepInspector 接入 syncPickedScopes 与下游跟随链",
+      modeDialogSrc.includes("syncPickedScopes")
+      && modeDialogSrc.includes("wb-capture-mode-step__scope-tag")
+      && inspectorSrc.includes('data-testid="capture-inspector-review"')
+      && inspectorSrc.includes('data-testid="capture-review-following-list"'));
+
+    // U8: Batch 2 新增双语词条齐全且非空
+    const batch2Keys = [
+      "topbar.clipReview.badgeHint",
+      "capture.mode.scopeLinked",
+      "capture.mode.scopeReverted",
+      "capture.modeDialog.scopePickedTag",
+      "capture.modeDialog.scopePickedWithHighlightsTag",
+      "capture.inspector.review.summary",
+      "capture.inspector.review.followingTitle",
+      "capture.inspector.review.followingEmpty",
+      "capture.inspector.review.independentTitle",
+      "capture.inspector.review.scopePicked",
+      "capture.inspector.review.scopePickedWithHighlights",
+      "clip.review.queueCount",
+      "clip.review.switchNext",
+      "clip.review.breakdownEmpty",
+      "clip.review.breakdownSegments",
+      "clip.review.breakdownHighlights",
+      "clip.review.breakdownBoth",
+      "clip.review.skipExpected",
+      "clip.review.onlyChecked",
+      "clip.review.nextPendingTitle",
+      "clip.review.nextPendingAction",
+      "clip.review.nextPendingDismiss",
+    ];
+    check("U", "Batch 2 新增双语词条在 zh-CN 与 en-US 中齐全且非空",
+      batch2Keys.every((key) => String(zh[key] ?? "").trim() && String(en[key] ?? "").trim()),
+      batch2Keys.filter((key) => !String(zh[key] ?? "").trim() || !String(en[key] ?? "").trim()));
+  }
 } finally {
   await server.close();
 }
