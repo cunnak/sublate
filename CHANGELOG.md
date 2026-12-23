@@ -4,6 +4,35 @@ All notable changes to **Sublate** *(formerly VideoWorkbench)* are documented in
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.7.0] - 2026-12-23
+
+「全站柔和微弹动效体系 & 切片人工挑片闭环」里程碑版本：落地 3 档零依赖弹簧动效系统与 FLIP 物理拖拽重排，重构 `clip.review` 显式挑片作用域契约、跨重启待挑片自动恢复与切片台挑片工作条，并修复批量多集确认收尾并发覆写缺陷。
+
+### Added
+
+- **3 档 `linear()` 弹簧动效系统与全站微弹物理交互（`desktop/src/styles/tokens.css`, `desktop/src/styles/motion.css`, `desktop/src/system/desktop-prefs.ts`, `desktop/src/pages/settings/SettingsPage.tsx`, `desktop/src/components/ui/use-flip-reorder.ts`, `desktop/src/workspace/WorkbenchShell.tsx`, `desktop/src/panels/GlobalPanelHost.tsx`, `desktop/src/panels/jobs/PipelineCard.tsx`, `desktop/src/pages/capture/StepInspector.tsx`, `desktop/src/pages/clip/ClipFold.tsx`）**：
+  - 设置页「外观」新增「动效手感」3 档下拉：`crisp`（超克制 210ms）/ `balanced`（推荐微弹 260ms，默认）/ `bouncy`（稍柔 Q 弹 330ms），与「减弱动效」并列持久化，统一收口到 `desktop-prefs.ts` 开机首帧同步 `data-motion-preset`、`data-motion` 与 `data-reduce-motion`。
+  - 新增零外部依赖 `useFlipReorder` Hook（原生 Pointer Events + FLIP 弹簧让位 + 非法依赖拒绝让位回弹轻颤 + 键盘 `↑`/`↓` 补位），接入 `ModeConfigDialog` 步骤轨、`MergePage` 合并序列与 `PendingMergeSection` 待合并清单。
+  - 升级右侧全局工具抽屉 `GlobalPanelHost` 平滑滑入收起、`PipelineCard` / `StepInspector` / `ClipFold` 平滑高度开合、顶栏阶段导航弹簧滑块跟随、浮层微弹曲线与按钮轻按压反馈，同时严守视频播放/波形拖动/字幕编辑零动画禁区。
+- **显式 `picked` / `picked_with_highlights` 切片作用域契约与跨重启自动恢复（`video_workbench/core/task_modes.py`, `video_workbench/infra/repo.py`, `video_workbench/app/service.py`, `desktop/shared/ipc-contract.ts`, `desktop/src/pages/capture-logic.ts`, `desktop/src/pages/capture/ModeConfigDialog.tsx`, `desktop/src/pages/capture/StepInspector.tsx`）**：
+  - 下游切片模块新增显式 `scope` 选项 `picked`（跟随人工挑片，仅已选）与 `picked_with_highlights`（跟随人工挑片，含派生高光）；不再静默覆盖用户显式指定的 `all` / `chapters` / `highlights` 等全片范围。
+  - 类型不匹配非阻断跳过：例如仅勾高光而下游含 `clip.compact`（仅支持 `segment`）时标 `skipped` 并写明原因，不阻断后续精析/文案/导出。
+  - 待人工挑片上下文持久化落入现有 `wb_job.result_json`（零 DB schema 迁移、零新增 RPC），启动恢复豁免 `waiting_review` 父任务并自动重建内存待挑片队列与 `PipelineRunTracker`。
+  - 配置器新增 `syncPickedScopes` 自动联动（插入 `clip.review` 自动设为 `picked`，移出/删除自动回退并提示），右栏检查器展示 `clip.review` 即将接管的下游步骤链。
+- **顶栏待挑片角标与升级版切片台挑片工作条（`desktop/src/workspace/WorkbenchShell.tsx`, `desktop/src/pages/clip/PendingReviewBanner.tsx`, `desktop/src/pages/ClipPage.tsx`）**：
+  - 顶栏「切片台」导航按钮实时展示待挑片数量角标，点击直达首个待挑片项目。
+  - 升级 `PendingReviewBanner` 为完整挑片工作条：实时统计「已勾 X 章 + Y 高光」、展示后续步骤链与预计跳过提示、提供「仅看已勾」筛选开关、支持多集连续挑片确认后一键切往下一条待挑片项目。
+
+### Fixed
+
+- **修复 `PipelineRunTracker.push()` 与 `finish()` 并发写库 TOCTOU 覆写及 `confirm_review` 提前结束竞态（`video_workbench/core/task_modes.py`）**：
+  - 新增 `PipelineRunTracker._write_lock` 串行化 `self.finished` 判定、快照构建与 `repo.job_update()` 落盘（`events.emit` 留在锁外避免死锁），防止进行中快照晚提交把已完成的 `succeeded` 终态覆写回 `running`。
+  - 在 `confirm_review` 的 `post_steps` 分支 `leave_waiting_review()` 后补调 `self._maybe_finish(run)`，消除快线程早于 `leave_waiting_review` 退出导致父任务永久挂死在 `running` 的边界竞态。
+- **修复既有减弱动效 CSS 标记脱节与外观皮肤预览色块（`desktop/src/system/desktop-prefs.ts`, `desktop/src/pages/settings/SettingsPage.tsx`, `desktop/src/styles/business-pages.css`）**：
+  - 修复旧设置页只写 `data-motion="reduced"` 而 `motion.css` 监听 `data-reduce-motion="true"` 的脱节问题，并修正皮肤预览色块显示与视觉细节。
+- **清理文档中的内部工具名以满足隐私扫描闸门（`docs/backlog-ui-polish-debt.md`）**：
+  - 替换来源说明中的内部工具/模型标识，全仓 `test_privacy_scanner.py` 恢复 0 违规。
+
 ## [1.6.0] - 2026-12-23
 
 「体验优化与自动化补全 v3」里程碑版本：修复链接下载接续处理模式断链、补齐采集页链接自动解析、重构处理模式配置器为左右分栏并打通切片台与处理模式共享导出规格预设，新增零外部运行时依赖的轻量自研 Electron 更新器。
