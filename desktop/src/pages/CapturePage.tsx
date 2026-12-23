@@ -1238,6 +1238,7 @@ export function CapturePage(): ReactNode {
           sectionRef={mergeSectionRef}
           onAddLocal={addLocalSegments}
           onMove={moveMergeSegment}
+          onReorder={setMergeSegments}
           onRemove={removeMergeSegment}
           onModeChange={handleMergeModeChange}
           onTitleChange={setMergeTitle}

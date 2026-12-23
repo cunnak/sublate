@@ -3,7 +3,7 @@
  * 组合：顶栏（阶段切换 + 项目胶囊 + 布局菜单 + 皮肤）+ 阶段工作区 +
  * 三大全局活面板三态宿主 + 状态条。
  */
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ArrowLeft, Command as CommandIcon, Info, Keyboard, Settings } from "lucide-react";
 
 import type { StageKey, WorkspaceLayoutPreset } from "../../shared/ipc-contract";
@@ -135,6 +135,52 @@ function WorkbenchShellChrome(): ReactNode {
   const [applyToken, setApplyToken] = useState<number>(0);
   const [message, setMessage] = useState<string | null>(null);
   const appliedRef = useRef<string>("");
+
+  /* 顶栏阶段滑块（Batch 1 动效体系）：首帧无过渡定位，后续跟随弹簧滑行。 */
+  const stageNavRef = useRef<HTMLElement | null>(null);
+  const stageIndicatorReadyRef = useRef<boolean>(false);
+  const [stageIndicator, setStageIndicator] = useState<{
+    left: number;
+    width: number;
+    visible: boolean;
+    ready: boolean;
+  }>({ left: 0, width: 0, visible: false, ready: false });
+
+  useLayoutEffect(() => {
+    const nav = stageNavRef.current;
+    if (!nav) return;
+    const activeTab = nav.querySelector<HTMLElement>(`[data-stage-tab="${stage}"]`);
+    if (!activeTab) return;
+
+    const measure = (): void => {
+      const left = activeTab.offsetLeft;
+      const width = activeTab.offsetWidth;
+      setStageIndicator((prev) =>
+        prev.left === left && prev.width === width && prev.visible
+          ? prev
+          : { ...prev, left, width, visible: true },
+      );
+    };
+
+    measure();
+    let rafId: number | null = null;
+    if (!stageIndicatorReadyRef.current) {
+      rafId = window.requestAnimationFrame(() => {
+        stageIndicatorReadyRef.current = true;
+        setStageIndicator((prev) => (prev.ready ? prev : { ...prev, ready: true }));
+      });
+    }
+
+    const observer = typeof ResizeObserver !== "undefined" ? new ResizeObserver(measure) : null;
+    observer?.observe(nav);
+    observer?.observe(activeTab);
+    window.addEventListener("resize", measure);
+    return () => {
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
+      observer?.disconnect();
+      window.removeEventListener("resize", measure);
+    };
+  }, [stage]);
 
   /* ------------------------------------------------------ M4 键鼠生态状态 */
   const keymap = useKeymap();
@@ -587,7 +633,26 @@ function WorkbenchShellChrome(): ReactNode {
           <span>{t("app.name")}</span>
         </span>
         <span className="wb-topbar__divider" aria-hidden="true" />
-        <nav className="wb-topbar__stages" role="tablist" aria-label={t("topbar.stage.rail")} data-testid="wb-stage-tabs">
+        <nav
+          ref={stageNavRef}
+          className="wb-topbar__stages"
+          role="tablist"
+          aria-label={t("topbar.stage.rail")}
+          data-testid="wb-stage-tabs"
+        >
+          <span
+            className="wb-topbar__stage-indicator"
+            aria-hidden="true"
+            data-ready={stageIndicator.ready ? "true" : "false"}
+            style={
+              stageIndicator.visible
+                ? {
+                    transform: `translateX(${stageIndicator.left}px)`,
+                    width: `${stageIndicator.width}px`,
+                  }
+                : { opacity: 0 }
+            }
+          />
           {STAGES.map((item) => (
             <button
               key={item.key}

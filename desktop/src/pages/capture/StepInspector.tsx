@@ -163,11 +163,16 @@ export function StepInspector({
             <Icon icon={SlidersHorizontal} size={13} />
             <span>{t(layout?.advancedTitle ?? "capture.inspector.group.advanced")}</span>
           </button>
-          {advancedOpen ? (
-            <div className="wb-capture-inspector__box" data-testid={"capture-step-advanced-" + moduleId}>
-              {advancedKeys.map(field)}
+          <div className="wb-accordion" data-open={advancedOpen ? "true" : "false"} aria-hidden={!advancedOpen}>
+            <div className="wb-accordion__inner">
+              <div
+                className="wb-capture-inspector__box"
+                data-testid={advancedOpen ? "capture-step-advanced-" + moduleId : undefined}
+              >
+                {advancedKeys.map(field)}
+              </div>
             </div>
-          ) : null}
+          </div>
         </div>
       ) : null}
     </div>

@@ -9,12 +9,13 @@
  * 显示条件由父组件给：`steps[0].module === "merge.run"`、后端真有待确认队列、
  * 或用户手里已经有本地片段——三者任一成立才长出这一块。
  */
-import { type ReactNode, type RefObject } from "react";
-import { ArrowDown, ArrowUp, FolderPlus, Play, Trash2, XCircle } from "lucide-react";
+import { useMemo, type ReactNode, type RefObject } from "react";
+import { ArrowDown, ArrowUp, FolderPlus, GripVertical, Play, Trash2, XCircle } from "lucide-react";
 
 import { truncatePathMiddle } from "../../../shared/path-utils";
 import { Select } from "../../components/ui/Select";
 import { Icon } from "../../components/ui/Icon";
+import { useFlipReorder } from "../../components/ui/use-flip-reorder";
 import { PageSection } from "../business-shared";
 import { t, type I18nKey } from "../../i18n";
 import {
@@ -49,6 +50,7 @@ export interface PendingMergeSectionProps {
   sectionRef: RefObject<HTMLDivElement | null>;
   onAddLocal: () => void;
   onMove: (index: number, dir: number) => void;
+  onReorder?: (nextSegments: MergeSegmentView[]) => void;
   onRemove: (index: number) => void;
   onModeChange: (mode: string) => void;
   onTitleChange: (title: string) => void;
@@ -114,12 +116,33 @@ export function PendingMergeSection({
   sectionRef,
   onAddLocal,
   onMove,
+  onReorder,
   onRemove,
   onModeChange,
   onTitleChange,
   onConfirm,
   onCancel,
 }: PendingMergeSectionProps): ReactNode {
+  const rowIds = useMemo(() => {
+    const counts = new Map<string, number>();
+    return segments.map((seg) => {
+      const seen = counts.get(seg.path) ?? 0;
+      counts.set(seg.path, seen + 1);
+      return seen === 0 ? seg.path : `${seg.path}#${seen}`;
+    });
+  }, [segments]);
+
+  const { registerItem, onItemPointerDown, prepareFlip, drag } = useFlipReorder<MergeSegmentView>({
+    items: segments,
+    getId: (_seg, idx) => rowIds[idx] ?? String(idx),
+    onReorder: (nextItems) => {
+      onReorder?.(nextItems);
+    },
+    handleSelector: ".wb-capture-merge__handle",
+    ignoreSelector: "button, input, a",
+    disabled: !onReorder || segments.length <= 1,
+  });
+
   if (!visible) return null;
 
   const verdict = evaluateMergePreflight(preflight, {
@@ -183,10 +206,20 @@ export function PendingMergeSection({
 
         <ul className="wb-capture-merge__list" data-testid="capture-merge-list">
           {segments.map((segment, index) => {
+            const rowId = rowIds[index] ?? String(index);
             const item = items[index] as Record<string, unknown> | undefined;
             const bad = item?.ok === false;
             return (
-              <li key={segment.path + ":" + index} className="wb-capture-merge__row">
+              <li
+                key={rowId}
+                ref={(el) => registerItem(rowId, el)}
+                className="wb-capture-merge__row"
+                data-flip-placeholder={drag?.id === rowId ? "true" : undefined}
+                onPointerDown={(event) => onItemPointerDown(event, index, rowId)}
+              >
+                <span className="wb-capture-merge__handle" aria-hidden="true">
+                  <Icon icon={GripVertical} size={13} />
+                </span>
                 <span className="wb-capture-merge__no">{index + 1}</span>
                 <span className="wb-capture-merge__name">
                   <span className="wb-mono" title={segment.path}>
@@ -203,7 +236,10 @@ export function PendingMergeSection({
                   className="wb-button wb-button--ghost"
                   data-testid={"capture-merge-up-" + index}
                   disabled={index === 0}
-                  onClick={() => onMove(index, -1)}
+                  onClick={() => {
+                    prepareFlip();
+                    onMove(index, -1);
+                  }}
                 >
                   <Icon icon={ArrowUp} size={14} />
                   <span>{t("merge.up")}</span>
@@ -213,7 +249,10 @@ export function PendingMergeSection({
                   className="wb-button wb-button--ghost"
                   data-testid={"capture-merge-down-" + index}
                   disabled={index >= segments.length - 1}
-                  onClick={() => onMove(index, 1)}
+                  onClick={() => {
+                    prepareFlip();
+                    onMove(index, 1);
+                  }}
                 >
                   <Icon icon={ArrowDown} size={14} />
                   <span>{t("merge.down")}</span>
@@ -222,7 +261,10 @@ export function PendingMergeSection({
                   type="button"
                   className="wb-button wb-button--ghost"
                   data-testid={"capture-merge-remove-" + index}
-                  onClick={() => onRemove(index)}
+                  onClick={() => {
+                    prepareFlip();
+                    onRemove(index);
+                  }}
                 >
                   <Icon icon={Trash2} size={14} />
                   <span>{t("merge.remove")}</span>

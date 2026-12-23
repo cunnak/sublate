@@ -10,11 +10,13 @@
  *
  * 同一时刻只允许一个面板处于 popout（主进程侧同样只保留一个副窗）。
  */
-import type { ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Activity, Download, ExternalLink, History, Maximize2, X, type LucideIcon } from "lucide-react";
 
 import { t } from "../i18n";
 import { Icon } from "../components/ui/Icon";
+import { prefersReducedMotion } from "../components/ui/refresh-spin";
+import { parseCssDurationMs } from "../components/ui/use-flip-reorder";
 import { FloatingPanel, type FloatRect } from "./FloatingPanel";
 import { PanelBody } from "./PanelBody";
 import { PANEL_IDS, PANEL_MODE_KEYS, PANEL_TITLE_KEYS, type PanelId, type PanelMode } from "./types";
@@ -131,6 +133,12 @@ function DrawerHead({
   );
 }
 
+function readDrawerDurMs(): number {
+  if (typeof window === "undefined" || typeof document === "undefined") return 240;
+  const raw = window.getComputedStyle(document.documentElement).getPropertyValue("--motion-drawer-dur").trim();
+  return parseCssDurationMs(raw, 240);
+}
+
 export function GlobalPanelHost({
   modes,
   bounds,
@@ -144,6 +152,52 @@ export function GlobalPanelHost({
 }: GlobalPanelHostProps): ReactNode {
   const floating = PANEL_IDS.filter((panel) => modes[panel] === "floating");
   const drawerPanel = openPanel && modes[openPanel] === "docked" ? openPanel : null;
+
+  const [renderedPanel, setRenderedPanel] = useState<PanelId | null>(drawerPanel);
+  const [drawerState, setDrawerState] = useState<"entering" | "open" | "closing">(
+    drawerPanel ? "open" : "closing",
+  );
+  const drawerRef = useRef<HTMLElement | null>(null);
+  const renderedPanelRef = useRef<PanelId | null>(renderedPanel);
+  renderedPanelRef.current = renderedPanel;
+
+  useEffect(() => {
+    let raf1: number | null = null;
+    let raf2: number | null = null;
+    let timer: number | null = null;
+
+    if (drawerPanel) {
+      const wasClosed = renderedPanelRef.current === null;
+      setRenderedPanel(drawerPanel);
+      if (!wasClosed || prefersReducedMotion()) {
+        setDrawerState("open");
+      } else {
+        setDrawerState("entering");
+        raf1 = window.requestAnimationFrame(() => {
+          raf2 = window.requestAnimationFrame(() => {
+            setDrawerState("open");
+          });
+        });
+      }
+    } else if (renderedPanelRef.current !== null) {
+      if (prefersReducedMotion()) {
+        setRenderedPanel(null);
+        setDrawerState("open");
+      } else {
+        setDrawerState("closing");
+        timer = window.setTimeout(() => {
+          setRenderedPanel(null);
+        }, readDrawerDurMs() + 50);
+      }
+    }
+
+    return () => {
+      if (raf1 !== null) window.cancelAnimationFrame(raf1);
+      if (raf2 !== null) window.cancelAnimationFrame(raf2);
+      if (timer !== null) window.clearTimeout(timer);
+    };
+  }, [drawerPanel]);
+
   return (
     <>
       <div className="wb-panel-host" data-testid="wb-panel-dock">
@@ -173,16 +227,32 @@ export function GlobalPanelHost({
             );
           })}
         </aside>
-        {drawerPanel ? (
-          <section className="wb-panel-drawer" data-testid="wb-panel-drawer" data-docked-panel={drawerPanel}>
+        {renderedPanel ? (
+          <section
+            ref={drawerRef}
+            className="wb-panel-drawer"
+            data-state={drawerState}
+            data-testid={drawerState === "closing" ? undefined : "wb-panel-drawer"}
+            data-docked-panel={renderedPanel}
+            aria-hidden={drawerState === "closing" ? true : undefined}
+            onTransitionEnd={(event) => {
+              if (
+                drawerState === "closing" &&
+                event.target === drawerRef.current &&
+                event.propertyName === "transform"
+              ) {
+                setRenderedPanel(null);
+              }
+            }}
+          >
             <DrawerHead
-              panel={drawerPanel}
+              panel={renderedPanel}
               popoutAvailable={popoutAvailable}
-              onMode={(next) => onMode(drawerPanel, next)}
+              onMode={(next) => onMode(renderedPanel, next)}
               onClose={onCloseDrawer}
             />
             <div className="wb-panel__body wb-panel__body--flush">
-              <PanelBody panel={drawerPanel} />
+              <PanelBody panel={renderedPanel} />
             </div>
           </section>
         ) : null}

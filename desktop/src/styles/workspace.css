@@ -41,6 +41,7 @@
 }
 
 .wb-topbar__stages {
+  position: relative;
   display: flex;
   align-items: center;
   gap: var(--gap-0);
@@ -52,7 +53,29 @@
   -webkit-app-region: no-drag;
 }
 
+.wb-topbar__stage-indicator {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 0;
+  box-sizing: border-box;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background-color: var(--active-wash);
+  box-shadow: var(--shadow-pill);
+  pointer-events: none;
+}
+
+.wb-topbar__stage-indicator[data-ready="true"] {
+  transition:
+    transform var(--motion-spring-dur) var(--motion-spring-ease),
+    width var(--motion-spring-dur) var(--motion-spring-ease);
+}
+
 .wb-stage-tab {
+  position: relative;
+  z-index: 1;
   display: inline-flex;
   align-items: center;
   gap: var(--gap-1);
@@ -66,7 +89,10 @@
   font-size: var(--text-xs);
   white-space: nowrap;
   cursor: var(--cursor-pointer);
-  transition: background-color var(--motion-fast) var(--motion-ease), color var(--motion-fast) var(--motion-ease);
+  transition:
+    transform var(--motion-press-dur) var(--motion-soft-ease),
+    background-color var(--motion-fast) var(--motion-ease),
+    color var(--motion-fast) var(--motion-ease);
 }
 
 .wb-stage-tab__label {
@@ -81,8 +107,9 @@
 }
 
 .wb-stage-tab[aria-selected="true"] {
-  background-color: var(--panel-3);
+  background-color: transparent;
   color: var(--text);
+  font-weight: var(--weight-medium);
 }
 
 .wb-topbar__spacer {
@@ -663,6 +690,22 @@
   background-color: var(--panel);
   box-shadow: var(--shadow-pop);
   overflow: hidden;
+  transform: translateX(0);
+  opacity: 1;
+  transition:
+    transform var(--motion-drawer-dur) var(--motion-spring-ease),
+    opacity var(--motion-soft-dur) ease;
+  will-change: transform, opacity;
+}
+
+.wb-panel-drawer[data-state="entering"],
+.wb-panel-drawer[data-state="closing"] {
+  transform: translateX(100%);
+  opacity: 0;
+}
+
+.wb-panel-drawer[data-state="closing"] {
+  pointer-events: none;
 }
 
 /* 顶栏「返回业务页」逃生按钮（决策 #12）：只在自定义分屏布局态出现。 */

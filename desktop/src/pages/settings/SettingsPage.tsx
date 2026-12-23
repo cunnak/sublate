@@ -32,13 +32,17 @@ import { resolveUnknownError } from "../../i18n/error-message";
 import { callRawRpc } from "../../system/rpc";
 import { resolvePickedPaths } from "../../system/pick-result";
 import {
+  MOTION_PRESETS,
   setAutoCheckUpdates,
   setLanguagePreference,
   setMicaEnabled,
+  setMotionPreset,
+  setReducedMotion,
   setSkinPreference,
   setSoundMode,
   setSoundStyle,
   useDesktopShellPrefs,
+  type MotionPreset,
   type SoundMode,
   type SoundStyle,
 } from "../../system/desktop-prefs";
@@ -148,7 +152,11 @@ const SUMMARY_LANGUAGE_OPTIONS: { value: string; labelKey: I18nKey }[] = [
   { value: "en-US", labelKey: "settings.llm.summaryLanguage.en-US" },
 ];
 
-const REDUCED_MOTION_KEY = "wb.desktop.reduced-motion";
+const MOTION_PRESET_LABEL_KEYS: Record<MotionPreset, I18nKey> = {
+  crisp: "settings.motionPreset.crisp",
+  balanced: "settings.motionPreset.balanced",
+  bouncy: "settings.motionPreset.bouncy",
+};
 
 const SKIN_LABEL_KEYS: Record<SkinChoice, I18nKey> = {
   studio: "settings.skin.studio",
@@ -183,21 +191,12 @@ function PrefRow({ title, hint, children }: { title: string; hint?: string; chil
   );
 }
 
-function readReducedMotion(): boolean {
-  try {
-    return window.localStorage.getItem(REDUCED_MOTION_KEY) === "on";
-  } catch {
-    return false;
-  }
-}
-
 export function SettingsPage(): ReactNode {
   const prefs = useDesktopShellPrefs();
   const customAccent = useAccentPreference();
   const [tab, setTab] = useState<TabId>(() => readInitialTab());
   const [devTools, setDevTools] = useState<boolean>(false);
   const [keymap, setKeymap] = useState<string>("premiere");
-  const [reducedMotion, setReducedMotion] = useState<boolean>(() => readReducedMotion());
   const [splashEnabled, setSplashEnabled] = useState<boolean>(() => readSplashEnabled());
   const [previewSplash, setPreviewSplash] = useState<boolean>(false);
   const [message, setMessage] = useState<string>("");
@@ -239,15 +238,6 @@ export function SettingsPage(): ReactNode {
     const preset = pickString(prefsState.data, ["keymap_preset"]);
     if (preset) setKeymap(preset);
   }, [prefsState.data]);
-
-  useEffect(() => {
-    document.documentElement.dataset.motion = reducedMotion ? "reduced" : "full";
-    try {
-      window.localStorage.setItem(REDUCED_MOTION_KEY, reducedMotion ? "on" : "off");
-    } catch {
-      /* 仅当前会话 */
-    }
-  }, [reducedMotion]);
 
   const settings = settingsState.data ?? {};
   const storage = asRecord(settings.storage);
@@ -544,9 +534,18 @@ export function SettingsPage(): ReactNode {
           <span className="wb-switch__track" aria-hidden="true"><span className="wb-switch__thumb" /></span>
         </label>
       </PrefRow>
+      <PrefRow title={t("settings.motionPreset.title")} hint={t("settings.motionPreset.hint")}>
+        <Select
+          value={prefs.motionPreset}
+          onValueChange={(value) => setMotionPreset(value as MotionPreset)}
+          options={MOTION_PRESETS.map((value) => ({ value, label: t(MOTION_PRESET_LABEL_KEYS[value]) }))}
+          ariaLabel={t("settings.motionPreset.title")}
+          triggerTestId="settings-motion-preset"
+        />
+      </PrefRow>
       <PrefRow title={t("settings.motion.title")} hint={t("settings.motion.hint")}>
         <label className="wb-switch">
-          <input type="checkbox" data-testid="settings-motion" checked={reducedMotion} onChange={(event) => setReducedMotion(event.target.checked)} />
+          <input type="checkbox" data-testid="settings-motion" checked={prefs.reducedMotion} onChange={(event) => setReducedMotion(event.target.checked)} />
           <span className="wb-switch__track" aria-hidden="true"><span className="wb-switch__thumb" /></span>
         </label>
       </PrefRow>

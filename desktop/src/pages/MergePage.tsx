@@ -352,6 +352,7 @@ export function MergePage(): ReactNode {
               paths={paths}
               specs={specs}
               onMove={(index, delta) => setPaths((current) => moveItem(current, index, delta))}
+              onReorder={setPaths}
               onRemove={(index) => setPaths((current) => removeItem(current, index))}
             />
 

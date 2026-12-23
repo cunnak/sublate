@@ -10,7 +10,7 @@
  * 这里只负责把语义键渲染成界面。
  */
 import { type ReactNode } from "react";
-import { Ban, ChevronDown, ChevronRight, GitMerge, RotateCcw, Scissors, Workflow } from "lucide-react";
+import { Ban, ChevronRight, GitMerge, RotateCcw, Scissors, Workflow } from "lucide-react";
 
 import { ContextMenu, type ContextMenuEntry } from "../../components/ui/ContextMenu";
 import { Icon } from "../../components/ui/Icon";
@@ -263,7 +263,9 @@ export function PipelineCard({
   const action = pipelineActionOf(job);
   const pendingId = pendingMergeIdOf(job);
   const percent = Math.round((Number(job.progress) || 0) * 100);
-  const title = String(job.target_title ?? "").trim() || t(jobKindKey(kind)) || String(job.id);
+  const kindLabel = t(jobKindKey(kind));
+  const title = String(job.target_title ?? "").trim() || kindLabel || String(job.id);
+  const showKindBadge = Boolean(kindLabel && kindLabel !== title);
   const summary = pipelineSummary(job, stats, expanded);
 
   return (
@@ -288,9 +290,11 @@ export function PipelineCard({
               </span>
             ) : null}
           </span>
-          <span className="wb-jobs__type" data-testid="jobs-pipe-type">
-            {t(jobKindKey(kind))}
-          </span>
+          {showKindBadge ? (
+            <span className="wb-jobs__type" data-testid="jobs-pipe-type">
+              {kindLabel}
+            </span>
+          ) : null}
           <span
             className="wb-status-pill wb-queue__status"
             data-tone={badge.tone}
@@ -314,7 +318,9 @@ export function PipelineCard({
             aria-expanded={expanded}
             onClick={onToggle}
           >
-            <Icon icon={expanded ? ChevronDown : ChevronRight} size={14} />
+            <span className="wb-jobs-pipe__chevron" data-open={expanded ? "true" : "false"} aria-hidden="true">
+              <Icon icon={ChevronRight} size={14} />
+            </span>
             <span>
               {t(expanded ? "jobs.collapseSteps" : "jobs.expandSteps", { done: stats.done, total: stats.total })}
             </span>
@@ -344,43 +350,48 @@ export function PipelineCard({
         </div>
       </ContextMenu>
 
-      {expanded ? (
-        <div className="wb-jobs-pipe__drawer" data-testid={"jobs-pipe-drawer-" + job.id}>
-          {groups.length === 0 ? (
-            <span className="wb-muted">{t("jobs.pipeline.emptySteps")}</span>
-          ) : (
-            groups.map((group) => (
-              <div key={group.key} className="wb-jobs-pipe__group" data-group-key={group.key}>
-                {group.showHead ? (
-                  <div className="wb-jobs-pipe__group-head">
-                    <span className="wb-jobs-pipe__group-title" title={group.title}>
-                      {group.title}
-                    </span>
-                    <span className="wb-jobs-pipe__group-count tnum">
-                      {group.doneCount + "/" + group.steps.length}
-                    </span>
-                  </div>
-                ) : null}
-                {group.steps.map((step, index) => {
-                  const stepKey = String(step.step_key || "") || String(step.module || "step") + ":" + index;
-                  return (
-                    <PipelineStepRow
-                      key={stepKey}
-                      step={step}
-                      stepKey={stepKey}
-                      pendingId={pendingId}
-                      onCancel={onStepCancel}
-                      onRetry={onStepRetry}
-                      onFocusPending={onFocusPending}
-                      onFocusReview={onFocusReview}
-                    />
-                  );
-                })}
-              </div>
-            ))
-          )}
+      <div className="wb-accordion" data-open={expanded ? "true" : "false"} aria-hidden={!expanded}>
+        <div className="wb-accordion__inner">
+          <div
+            className="wb-jobs-pipe__drawer"
+            data-testid={expanded ? "jobs-pipe-drawer-" + job.id : undefined}
+          >
+            {groups.length === 0 ? (
+              <span className="wb-muted">{t("jobs.pipeline.emptySteps")}</span>
+            ) : (
+              groups.map((group) => (
+                <div key={group.key} className="wb-jobs-pipe__group" data-group-key={group.key}>
+                  {group.showHead ? (
+                    <div className="wb-jobs-pipe__group-head">
+                      <span className="wb-jobs-pipe__group-title" title={group.title}>
+                        {group.title}
+                      </span>
+                      <span className="wb-jobs-pipe__group-count tnum">
+                        {group.doneCount + "/" + group.steps.length}
+                      </span>
+                    </div>
+                  ) : null}
+                  {group.steps.map((step, index) => {
+                    const stepKey = String(step.step_key || "") || String(step.module || "step") + ":" + index;
+                    return (
+                      <PipelineStepRow
+                        key={stepKey}
+                        step={step}
+                        stepKey={stepKey}
+                        pendingId={pendingId}
+                        onCancel={onStepCancel}
+                        onRetry={onStepRetry}
+                        onFocusPending={onFocusPending}
+                        onFocusReview={onFocusReview}
+                      />
+                    );
+                  })}
+                </div>
+              ))
+            )}
+          </div>
         </div>
-      ) : null}
+      </div>
     </li>
   );
 }

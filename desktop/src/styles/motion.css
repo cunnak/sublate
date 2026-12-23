@@ -1,5 +1,5 @@
 /* ============================================================================
- * motion.css —— 120–160ms 克制动效与减弱动效开关
+ * motion.css —— 弹簧微弹动效体系与减弱动效开关（零硬编码颜色，纯 token 着色）
  * 动效只用于反馈与层级切换；播放、帧步进、时间线拖动不引用本文件动画。
  * ========================================================================= */
 
@@ -15,7 +15,7 @@
 @keyframes wb-pop-in {
   from {
     opacity: 0;
-    transform: translateY(4px) scale(0.98);
+    transform: translateY(6px) scale(0.96);
   }
   to {
     opacity: 1;
@@ -23,10 +23,21 @@
   }
 }
 
+@keyframes wb-pop-out {
+  from {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(4px) scale(0.98);
+  }
+}
+
 @keyframes wb-dialog-in {
   from {
     opacity: 0;
-    transform: translate(-50%, -48%) scale(0.98);
+    transform: translate(-50%, -48%) scale(0.96);
   }
   to {
     opacity: 1;
@@ -37,11 +48,11 @@
 @keyframes wb-toast-in {
   from {
     opacity: 0;
-    transform: translateX(12px);
+    transform: translateX(16px) scale(0.97);
   }
   to {
     opacity: 1;
-    transform: translateX(0);
+    transform: translateX(0) scale(1);
   }
 }
 
@@ -56,45 +67,128 @@
   }
 }
 
+@keyframes wb-reject-shake {
+  0% {
+    transform: translateX(0);
+  }
+  22% {
+    transform: translateX(-5px);
+  }
+  50% {
+    transform: translateX(4px);
+  }
+  78% {
+    transform: translateX(-2px);
+  }
+  100% {
+    transform: translateX(0);
+  }
+}
+
+@keyframes wb-inspector-in {
+  from {
+    opacity: 0;
+    transform: translateY(5px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
 .wb-motion-fade {
-  animation: wb-fade-in var(--motion-base) var(--motion-ease);
+  animation: wb-fade-in var(--motion-soft-dur) var(--motion-soft-ease);
 }
 
 .wb-motion-pop {
-  animation: wb-pop-in var(--motion-fast) var(--motion-ease);
+  animation: wb-pop-in var(--motion-spring-dur) var(--motion-spring-ease);
 }
 
 .wb-motion-slide {
-  animation: wb-pop-in var(--motion-base) var(--motion-ease);
+  animation: wb-pop-in var(--motion-spring-dur) var(--motion-spring-ease);
 }
 
-/* Radix 弹层统一 120–160ms 轻位移 + 透明度 */
+/* FLIP 拖拽浮动卡片、占位态与拒绝轻颤 */
+.wb-flip-floating {
+  position: fixed;
+  z-index: var(--z-toast);
+  pointer-events: none;
+  will-change: transform;
+  border: 1px solid var(--accent) !important;
+  background-color: var(--panel-2);
+  box-shadow: var(--shadow-drag);
+  transform-origin: center center;
+}
+
+.wb-flip-floating[data-invalid="true"] {
+  border-style: solid !important;
+  border-color: var(--danger) !important;
+}
+
+[data-flip-placeholder="true"] {
+  opacity: 0.28;
+  border-style: dashed !important;
+  background-color: transparent !important;
+}
+
+.wb-reject-shake {
+  animation: wb-reject-shake 240ms var(--motion-soft-ease);
+}
+
+/* 平滑折叠（0fr -> 1fr，支持动态高度） */
+.wb-accordion {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition:
+    grid-template-rows var(--motion-spring-dur) var(--motion-soft-ease),
+    opacity var(--motion-soft-dur) ease;
+}
+
+.wb-accordion[data-open="true"] {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+
+.wb-accordion__inner {
+  overflow: hidden;
+  min-height: 0;
+}
+
+/* 检查器内容切换轻柔入场 */
+.wb-inspector-enter {
+  animation: wb-inspector-in var(--motion-soft-dur) var(--motion-soft-ease);
+}
+
+/* Radix 弹层统一微弹入场与柔和退场 */
 .wb-popover__content[data-state="open"],
 .wb-select__content[data-state="open"],
+.wb-menu__content[data-state="open"],
 .wb-tooltip__content[data-state="delayed-open"],
 .wb-tooltip__content[data-state="instant-open"] {
-  animation: wb-pop-in var(--motion-base) var(--motion-ease);
+  animation: wb-pop-in var(--motion-spring-dur) var(--motion-spring-ease);
 }
 
 .wb-popover__content[data-state="closed"],
-.wb-select__content[data-state="closed"] {
-  animation: wb-fade-in var(--motion-fast) var(--motion-ease) reverse;
+.wb-select__content[data-state="closed"],
+.wb-menu__content[data-state="closed"] {
+  animation: wb-pop-out var(--motion-soft-dur) var(--motion-soft-ease);
 }
 
 .wb-dialog__overlay[data-state="open"] {
-  animation: wb-fade-in var(--motion-fast) var(--motion-ease);
+  animation: wb-fade-in var(--motion-soft-dur) var(--motion-soft-ease);
 }
 
 .wb-dialog__content[data-state="open"] {
-  animation: wb-dialog-in var(--motion-base) var(--motion-ease);
+  animation: wb-dialog-in var(--motion-spring-dur) var(--motion-spring-ease);
 }
 
 .wb-toast[data-state="open"] {
-  animation: wb-toast-in var(--motion-base) var(--motion-ease);
+  animation: wb-toast-in var(--motion-spring-dur) var(--motion-spring-ease);
 }
 
 .wb-toast[data-state="closed"] {
-  animation: wb-toast-out var(--motion-fast) var(--motion-ease);
+  animation: wb-toast-out var(--motion-soft-dur) var(--motion-soft-ease);
 }
 
 /* 系统级减弱动效 */
@@ -109,10 +203,13 @@
   }
 }
 
-/* 设置页「减弱动效」手动开关：与系统偏好同一效果 */
+/* 设置页「减弱动效」手动开关：同时兼容 data-reduce-motion 与 data-motion 两种契约 */
 :root[data-reduce-motion="true"] *,
 :root[data-reduce-motion="true"] *::before,
-:root[data-reduce-motion="true"] *::after {
+:root[data-reduce-motion="true"] *::after,
+:root[data-motion="reduced"] *,
+:root[data-motion="reduced"] *::before,
+:root[data-motion="reduced"] *::after {
   animation-duration: 0.01ms !important;
   animation-iteration-count: 1 !important;
   transition-duration: 0.01ms !important;

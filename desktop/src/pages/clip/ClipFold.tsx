@@ -2,12 +2,12 @@
  * pages/clip/ClipFold.tsx —— 导出参数区里的折叠块。
  * ---------------------------------------------------------------------------
  * 竖屏构图追踪与 BGM 属于「导出一条成片时才用得上」的参数：铺成常驻长墙会把
- * 导出规格挤到屏幕外，收进折叠块后默认收起、点一下就开。
- *
- * 故意用原生 `<details>`：开合状态不需要进 React 状态，也就不会在父组件重渲染时
- * 被意外重置；标题只留一行，说明走 `title` 悬停。
+ * 导出规格挤到屏幕外，收进折叠块后默认收起、点一下平滑展开。
  */
-import { type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
+import { ChevronRight } from "lucide-react";
+
+import { Icon } from "../../components/ui/Icon";
 
 export interface ClipFoldProps {
   title: string;
@@ -19,12 +19,27 @@ export interface ClipFoldProps {
 }
 
 export function ClipFold({ title, hint, testId, defaultOpen = false, children }: ClipFoldProps): ReactNode {
+  const [open, setOpen] = useState<boolean>(defaultOpen);
+
   return (
-    <details className="wb-clip-fold" data-testid={testId} open={defaultOpen}>
-      <summary className="wb-clip-fold__summary" title={hint}>
+    <div className="wb-clip-fold" data-testid={testId} data-open={open ? "true" : "false"}>
+      <button
+        type="button"
+        className="wb-clip-fold__summary"
+        title={hint}
+        aria-expanded={open}
+        onClick={() => setOpen((prev) => !prev)}
+      >
+        <span className="wb-clip-fold__chevron" data-open={open ? "true" : "false"} aria-hidden="true">
+          <Icon icon={ChevronRight} size={14} />
+        </span>
         <span className="wb-clip-fold__title">{title}</span>
-      </summary>
-      <div className="wb-clip-fold__body">{children}</div>
-    </details>
+      </button>
+      <div className="wb-accordion" data-open={open ? "true" : "false"} aria-hidden={!open}>
+        <div className="wb-accordion__inner">
+          <div className="wb-clip-fold__body">{children}</div>
+        </div>
+      </div>
+    </div>
   );
 }

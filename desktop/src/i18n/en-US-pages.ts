@@ -654,6 +654,12 @@ export const enUSPages = {
   "settings.motion.title": "Reduce Motion",
   "settings.motion.hint":
     "Turns off transitions and movement animations; good for long editing sessions.",
+  "settings.motionPreset.title": "Motion feel",
+  "settings.motionPreset.hint":
+    "Controls spring damping for drag reorder, drawers, and popovers.",
+  "settings.motionPreset.crisp": "Crisp (210ms)",
+  "settings.motionPreset.balanced": "Balanced (260ms)",
+  "settings.motionPreset.bouncy": "Bouncy (330ms)",
   "settings.dev.title": "Developer Tools",
   "settings.dev.hint": "Off by default; when on, demo buttons appear in the job panel.",
   "settings.sound.title": "Notification Sound",

@@ -12,6 +12,13 @@ import { callSilently } from "./shell-bridge";
 
 export type SoundMode = "all" | "background" | "muted";
 export type SoundStyle = "chime" | "marimba" | "tap";
+export type MotionPreset = "crisp" | "balanced" | "bouncy";
+
+export const MOTION_PRESETS: readonly MotionPreset[] = ["crisp", "balanced", "bouncy"];
+
+export function isMotionPreset(value: unknown): value is MotionPreset {
+  return value === "crisp" || value === "balanced" || value === "bouncy";
+}
 
 export interface DesktopShellPrefs {
   skin: SkinChoice;
@@ -22,6 +29,10 @@ export interface DesktopShellPrefs {
   language: LocaleCode;
   /** Batch 4B：启动后自动检查更新（默认开启；与关于页更新卡、设置页通知页签共用）。 */
   autoCheckUpdates: boolean;
+  /** Batch 1 动效手感预设：仅本地持久化，不发往后端 app.desktop_prefs.put（strict=True）。 */
+  motionPreset: MotionPreset;
+  /** 减弱动效开关：仅本地持久化，同步写 data-motion 与 data-reduce-motion。 */
+  reducedMotion: boolean;
 }
 
 const MICA_STORAGE_KEY = "wb.desktop.mica";
@@ -29,6 +40,8 @@ const SOUND_STORAGE_KEY = "wb.desktop.sound";
 const SOUND_STYLE_STORAGE_KEY = "wb.desktop.soundStyle";
 const LANGUAGE_STORAGE_KEY = "wb.desktop.language";
 const AUTO_CHECK_STORAGE_KEY = "wb.desktop.autoCheckUpdates";
+const MOTION_PRESET_STORAGE_KEY = "wb.desktop.motionPreset";
+const REDUCED_MOTION_STORAGE_KEY = "wb.desktop.reduced-motion";
 
 function readStoredMica(): boolean {
   try {
@@ -82,6 +95,25 @@ function readStoredLanguage(): LocaleCode {
   return "zh-CN";
 }
 
+function readStoredMotionPreset(): MotionPreset {
+  try {
+    const stored = window.localStorage.getItem(MOTION_PRESET_STORAGE_KEY);
+    if (isMotionPreset(stored)) return stored;
+  } catch {
+    /* 本地存储不可用时使用默认预设 */
+  }
+  return "balanced";
+}
+
+function readStoredReducedMotion(): boolean {
+  try {
+    return window.localStorage.getItem(REDUCED_MOTION_STORAGE_KEY) === "on";
+  } catch {
+    /* 本地存储不可用时使用默认关闭 */
+  }
+  return false;
+}
+
 let state: DesktopShellPrefs = {
   skin: readStoredSkin(),
   micaEnabled: readStoredMica(),
@@ -89,6 +121,8 @@ let state: DesktopShellPrefs = {
   soundStyle: readStoredSoundStyle(),
   language: readStoredLanguage(),
   autoCheckUpdates: readStoredAutoCheckUpdates(),
+  motionPreset: readStoredMotionPreset(),
+  reducedMotion: readStoredReducedMotion(),
 };
 
 let skinTouched = false;
@@ -106,7 +140,15 @@ function emit(): void {
 }
 
 function applyMicaAttribute(enabled: boolean): void {
+  if (typeof document === "undefined" || !document.documentElement) return;
   document.documentElement.dataset.mica = enabled ? "on" : "off";
+}
+
+export function applyMotionAttributes(preset: MotionPreset, reduced: boolean): void {
+  if (typeof document === "undefined" || !document.documentElement) return;
+  document.documentElement.dataset.motionPreset = preset;
+  document.documentElement.dataset.motion = reduced ? "reduced" : "full";
+  document.documentElement.dataset.reduceMotion = reduced ? "true" : "false";
 }
 
 export function getDesktopShellPrefs(): DesktopShellPrefs {
@@ -124,10 +166,36 @@ export function useDesktopShellPrefs(): DesktopShellPrefs {
   return useSyncExternalStore(subscribeDesktopShellPrefs, getDesktopShellPrefs, getDesktopShellPrefs);
 }
 
-/** 首帧前应用 data-mica 与界面语言，避免浅色闪烁与首帧语言跳变。 */
+/** 首帧前应用 data-mica、动效预设 / 减弱动效与界面语言，避免闪烁与首帧跳变。 */
 export function bootstrapDesktopShell(): void {
   applyMicaAttribute(state.micaEnabled);
+  applyMotionAttributes(state.motionPreset, state.reducedMotion);
   setLocale(state.language);
+}
+
+/** 切换动效手感预设（仅本地持久化，避免向 strict=True 后端发送未知字段）。 */
+export function setMotionPreset(preset: MotionPreset): void {
+  if (!isMotionPreset(preset)) return;
+  state = { ...state, motionPreset: preset };
+  applyMotionAttributes(state.motionPreset, state.reducedMotion);
+  try {
+    window.localStorage.setItem(MOTION_PRESET_STORAGE_KEY, preset);
+  } catch {
+    /* 仅当前会话生效 */
+  }
+  emit();
+}
+
+/** 切换减弱动效开关（仅本地持久化，同步写 data-motion 与 data-reduce-motion）。 */
+export function setReducedMotion(reduced: boolean): void {
+  state = { ...state, reducedMotion: reduced };
+  applyMotionAttributes(state.motionPreset, state.reducedMotion);
+  try {
+    window.localStorage.setItem(REDUCED_MOTION_STORAGE_KEY, reduced ? "on" : "off");
+  } catch {
+    /* 仅当前会话生效 */
+  }
+  emit();
 }
 
 /**
@@ -220,6 +288,7 @@ export function setAutoCheckUpdates(enabled: boolean, persist = true): void {
 /** 启动时读取后端偏好；失败时保留 bootstrap 的本地值。 */
 export async function hydrateDesktopShellPrefs(): Promise<void> {
   applyMicaAttribute(state.micaEnabled);
+  applyMotionAttributes(state.motionPreset, state.reducedMotion);
   const bridge = window.wbDesktop;
   if (!bridge?.rpc) return;
   /** desktop_prefs 已经给过合法语言时就不必再问一次 app.info（那发是冗余 RPC）。 */

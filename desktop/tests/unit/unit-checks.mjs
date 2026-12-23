@@ -1706,6 +1706,131 @@ try {
         !new RegExp("#[0-9a-fA-F]{3,8}|rgba?[(]|hsla?[(]|gradient|backdrop-filter|animation").test(updateCss),
       updateCss.slice(0, 600));
   }
+
+  // ------------------------------------------------------------------ T
+  // Batch 1 核心动效体系：FLIP 重排纯函数 / 3 档弹簧预设 / desktop-prefs DOM 同步 /
+  // SettingsPage 动效手感下拉 / 双语词条。
+  {
+    const flip = await load("/src/components/ui/use-flip-reorder.ts");
+    const prefsMod = await load("/src/system/desktop-prefs.ts");
+
+    // moveArrayItem 纯函数（不修改原数组 + 越界安全）
+    const orig = ["a", "b", "c", "d"];
+    const movedDown = flip.moveArrayItem(orig, 1, 3);
+    const movedUp = flip.moveArrayItem(orig, 3, 0);
+    const sameIdx = flip.moveArrayItem(orig, 2, 2);
+    const outOfBounds = flip.moveArrayItem(orig, 0, 99);
+    check("T", "moveArrayItem 下移不改原数组",
+      JSON.stringify(movedDown) === JSON.stringify(["a", "c", "d", "b"])
+      && JSON.stringify(orig) === JSON.stringify(["a", "b", "c", "d"]),
+      movedDown);
+    check("T", "moveArrayItem 上移与边界保护",
+      JSON.stringify(movedUp) === JSON.stringify(["d", "a", "b", "c"])
+      && JSON.stringify(sameIdx) === JSON.stringify(orig)
+      && JSON.stringify(outOfBounds) === JSON.stringify(orig));
+
+    // computeReorderTargetIndex 纯函数
+    const rects = [
+      { top: 0, height: 40 },   // mid 20
+      { top: 50, height: 40 },  // mid 70
+      { top: 100, height: 40 }, // mid 120
+      { top: 150, height: 40 }, // mid 170
+    ];
+    check("T", "computeReorderTargetIndex 向下越过中线",
+      flip.computeReorderTargetIndex(130, 1, rects) === 2
+      && flip.computeReorderTargetIndex(180, 1, rects) === 3);
+    check("T", "computeReorderTargetIndex 向上越过中线",
+      flip.computeReorderTargetIndex(10, 2, rects) === 0
+      && flip.computeReorderTargetIndex(60, 2, rects) === 1);
+    check("T", "computeReorderTargetIndex 未越过保持原位",
+      flip.computeReorderTargetIndex(72, 1, rects) === 1
+      && flip.computeReorderTargetIndex(50, 0, []) === 0);
+
+    // parseCssDurationMs 同时兼容 ms 与 Vite/LightningCSS 压缩后的 s 单位
+    check("T", "parseCssDurationMs 正确解析 ms 与压缩后的 s 单位",
+      flip.parseCssDurationMs("260ms", 200) === 260
+      && flip.parseCssDurationMs(".26s", 200) === 260
+      && flip.parseCssDurationMs("0.24s", 200) === 240
+      && flip.parseCssDurationMs("bad", 200) === 200
+      && flip.parseCssDurationMs("", 240) === 240);
+
+    // isMotionPreset 与 MOTION_PRESETS
+    check("T", "MOTION_PRESETS 含三档且 isMotionPreset 严格校验",
+      JSON.stringify([...prefsMod.MOTION_PRESETS]) === JSON.stringify(["crisp", "balanced", "bouncy"])
+      && prefsMod.isMotionPreset("crisp") === true
+      && prefsMod.isMotionPreset("balanced") === true
+      && prefsMod.isMotionPreset("bouncy") === true
+      && prefsMod.isMotionPreset("fast") === false
+      && prefsMod.isMotionPreset(null) === false);
+
+    // tokens.css 三档预设与 --shadow-drag / --shadow-pill 全皮肤覆盖
+    const tokensCss = read("src/styles/tokens.css");
+    check("T", "tokens.css 保留既有动效 token 并定义三档预设",
+      tokensCss.includes("--motion-fast: 120ms;")
+      && tokensCss.includes("--motion-base: 160ms;")
+      && tokensCss.includes("--motion-ease:")
+      && tokensCss.includes(':root[data-motion-preset="crisp"]')
+      && tokensCss.includes(':root[data-motion-preset="balanced"]')
+      && tokensCss.includes(':root[data-motion-preset="bouncy"]')
+      && tokensCss.includes("--motion-spring-dur: 210ms;")
+      && tokensCss.includes("--motion-spring-dur: 260ms;")
+      && tokensCss.includes("--motion-spring-dur: 330ms;"));
+    const dragShadowCount = (tokensCss.match(/--shadow-drag:/g) || []).length;
+    const pillShadowCount = (tokensCss.match(/--shadow-pill:/g) || []).length;
+    check("T", "tokens.css 在所有 5 个皮肤块定义 --shadow-drag 与 --shadow-pill",
+      dragShadowCount === 5 && pillShadowCount === 5,
+      { dragShadowCount, pillShadowCount });
+
+    // motion.css 核心类与三路减弱动效覆盖
+    const motionCss = read("src/styles/motion.css");
+    check("T", "motion.css 定义 FLIP 拖拽、折叠、检查器与三路减弱动效",
+      motionCss.includes(".wb-flip-floating")
+      && motionCss.includes('[data-flip-placeholder="true"]')
+      && motionCss.includes("@keyframes wb-reject-shake")
+      && motionCss.includes(".wb-reject-shake")
+      && motionCss.includes(".wb-accordion")
+      && motionCss.includes(".wb-accordion__inner")
+      && motionCss.includes("@keyframes wb-inspector-in")
+      && motionCss.includes(".wb-inspector-enter")
+      && motionCss.includes('.wb-menu__content[data-state="open"]')
+      && motionCss.includes('@media (prefers-reduced-motion: reduce)')
+      && motionCss.includes(':root[data-reduce-motion="true"]')
+      && motionCss.includes(':root[data-motion="reduced"]'));
+
+    // desktop-prefs.ts 同步 dataset 且不向 strict=True 后端发未知字段
+    const prefsSrc = read("src/system/desktop-prefs.ts");
+    check("T", "desktop-prefs.ts 同步 motionPreset/reducedMotion 到 dataset 且不污染后端 RPC",
+      prefsSrc.includes("\"wb.desktop.motionPreset\"")
+      && prefsSrc.includes("\"wb.desktop.reduced-motion\"")
+      && prefsSrc.includes("applyMotionAttributes")
+      && prefsSrc.includes("dataset.motionPreset")
+      && prefsSrc.includes("dataset.motion")
+      && prefsSrc.includes("dataset.reduceMotion")
+      && !prefsSrc.includes("motion_preset")
+      && !prefsSrc.includes("reduced_motion"));
+
+    // SettingsPage.tsx 接入 prefs 与 settings-motion-preset Select
+    const settingsSrc = read("src/pages/settings/SettingsPage.tsx");
+    check("T", "SettingsPage 接入统一 prefs 并提供 settings-motion-preset 下拉",
+      !settingsSrc.includes("REDUCED_MOTION_KEY")
+      && settingsSrc.includes('triggerTestId="settings-motion-preset"')
+      && settingsSrc.includes("setMotionPreset")
+      && settingsSrc.includes("setReducedMotion")
+      && settingsSrc.includes("prefs.reducedMotion")
+      && settingsSrc.includes("prefs.motionPreset"));
+
+    // 双语词条
+    const motionKeys = [
+      "settings.motionPreset.title",
+      "settings.motionPreset.hint",
+      "settings.motionPreset.crisp",
+      "settings.motionPreset.balanced",
+      "settings.motionPreset.bouncy",
+    ];
+    check("T", "motionPreset 双语词条齐全且非空",
+      motionKeys.every((key) => String(zh[key] ?? "").trim() && String(en[key] ?? "").trim()),
+      motionKeys.filter((key) => !String(zh[key] ?? "").trim() || !String(en[key] ?? "").trim()));
+  }
 } finally {
   await server.close();
 }
