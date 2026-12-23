@@ -1106,16 +1106,16 @@ export function pipelineSummaryOf(job: WbJobSnapshot | null | undefined): Pipeli
 
 const RESOLVABLE_SCHEME_RE = /^[a-z][a-z0-9+.-]*:/i;
 const BILIBILI_RESOLVABLE_PATTERNS: readonly RegExp[] = [
-  /BV[0-9A-Za-z]{10}/i,
-  /(?<![0-9A-Za-z])av\d+/i,
-  /(?<![0-9A-Za-z])ep\d+/i,
-  /(?<![0-9A-Za-z])ss\d+/i,
-  /(?<![0-9A-Za-z])md\d+/i,
-  /(?<![0-9A-Za-z.-])(?:https?:\/\/)?b23\.tv\/[0-9A-Za-z]{4,}/i,
+  /BV[0-9a-z]{10}/i,
+  /(?<![0-9a-z])av\d+/i,
+  /(?<![0-9a-z])ep\d+/i,
+  /(?<![0-9a-z])ss\d+/i,
+  /(?<![0-9a-z])md\d+/i,
+  /(?<![0-9a-z.-])(?:https?:\/\/)?b23\.tv\/[0-9a-z]{4,}/i,
 ];
 
 const YOUTUBE_RESOLVABLE_RE =
-  /^(?:(?:www\.|m\.|music\.)?youtube\.com\/(?:watch\?(?:[^#\s]*&)?v=[0-9A-Za-z_-]{11}|(?:shorts|live|embed)\/[0-9A-Za-z_-]{11}|playlist\?(?:[^#\s]*&)?list=[0-9A-Za-z_-]{10,64})|(?:www\.)?youtube-nocookie\.com\/embed\/[0-9A-Za-z_-]{11}|(?:www\.)?youtu\.be\/[0-9A-Za-z_-]{11})/i;
+  /^(?:(?:www\.|m\.|music\.)?youtube\.com\/(?:watch\?(?:[^#\s]*&)?v=[0-9a-z_-]{11}|(?:shorts|live|embed)\/[0-9a-z_-]{11}|playlist\?(?:[^#\s]*&)?list=[0-9a-z_-]{10,64})|(?:www\.)?youtube-nocookie\.com\/embed\/[0-9a-z_-]{11}|(?:www\.)?youtu\.be\/[0-9a-z_-]{11})/i;
 
 /**
  * 这段文本看起来是不是一个可直接交给 download.resolve 的链接？

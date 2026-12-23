@@ -1,13 +1,13 @@
 # Sublate 体验优化与自动化补全 v3 · 四批施工计划书
 
 > 依据决策档：[decisions-sublate-ux-polish-v3.md](./decisions-sublate-ux-polish-v3.md)（D0–D9 已全部封板）
-> 基线状态：仓库 `c:\Users\b1596\Desktop\videoworkbench（dsh）\repo`，分支 `main` @ `fbe1e6f`（`v1.5.2`）
+> 基线状态：主仓库 `main` @ `fbe1e6f`（`v1.5.2`）
 > **工作区基线提醒**：开工前先核 `git status --short`（当前存在 `desktop/e2e/*/evidence/`、`video-workbench.log`、`wb-desktop-accept-*/` 等未跟踪临时目录，严禁 `git add -A`，所有 `git commit` 必须带显式 `-- <pathspec>`）。建议从 `main` 切出特性分支 `feat/sublate-ux-polish-v3` 施工。
-> **协作分工（D9 + `~/.agents/team.md`）**：
-> - **AGY 主控**：读取决策/计划、给 DSH 下发自包含任务单、每批独立审查 `git diff` + 实跑端到端业务闭环门禁、发现缺陷打回 DSH 重修、获用户确认后执行本地 `git commit`。
-> - **DSH 后端施工**：`provider: "magpie"`, `model: "trae-cn/deepseek-v4.1-flash-max"`（备胎 `workbuddy/deepseek-v4.1-flash`），`reasoningEffort: "high"`（复杂改法 `max`）。
-> - **DSH 前端与三皮肤盲审**：`provider: "magpie"`, `model: "trae-cn/minimax-m4"`（备胎 `workbuddy/minimax-m4`），UI 盲审必须用**全新空白只读上下文**（`permissionPreset: "read-only"`, `ephemeral: true`）只看渲染截图 + `DESIGN.md` 打分（目标 ≥ 9/10）。
-> - **禁止在 DSH 内部再叠一层常规交叉互审**（AGY 主控已构成异构终审）。
+> **协作分工（D9）**：
+> - **主控端**：读取决策/计划、下发自包含任务单、每批独立审查 `git diff` + 实跑端到端业务闭环门禁、发现缺陷打回重修、获用户确认后执行本地 `git commit`。
+> - **后端施工**：DeepSeek 主力编码模型负责后端与主进程逻辑实现及单测。
+> - **前端施工与三皮肤盲审**：前端视觉主力模型负责 UI 实现；UI 盲审使用**全新空白只读上下文**只看渲染截图 + `DESIGN.md` 打分（目标 ≥ 9/10）。
+> - **防重复互审**：由主控端异构终审即可，不再在执行端内部叠一层常规交叉互审。
 
 ---
 
