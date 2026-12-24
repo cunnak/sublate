@@ -5,6 +5,7 @@ import { t } from "../i18n";
 import { resolveUnknownError } from "../i18n/error-message";
 import { callRawRpc } from "../system/rpc";
 import { Icon } from "./ui/Icon";
+import { RefreshButton } from "./ui/RefreshButton";
 import { ErrorLine, StatusPill } from "../pages/business-shared";
 
 export interface BiliAuthStatus {
@@ -255,16 +256,15 @@ export function BiliAccountCard({ mode = "settings", onStatusChange }: BiliAccou
             ) : null}
           </div>
           <div className="settings-actions">
-            <button
-              type="button"
+            <RefreshButton
               className="wb-button wb-button--secondary"
               disabled={busy !== "" || loading}
-              onClick={() => void refreshStatus()}
+              onRefresh={refreshStatus}
+              iconSize={14}
               data-testid="bili-auth-refresh"
             >
-              <Icon icon={RefreshCw} size={14} />
               {t("bili.auth.refreshStatus")}
-            </button>
+            </RefreshButton>
             <button
               type="button"
               className="wb-button wb-button--ghost"
@@ -292,16 +292,17 @@ export function BiliAccountCard({ mode = "settings", onStatusChange }: BiliAccou
               </div>
             ) : null}
             <div className="settings-actions">
-              <button
-                type="button"
+              <RefreshButton
                 className="wb-button wb-button--secondary"
                 disabled={busy !== ""}
-                onClick={() => void generateQr()}
+                onRefresh={generateQr}
+                icon={qr ? RefreshCw : QrCode}
+                spin={Boolean(qr)}
+                iconSize={14}
                 data-testid="bili-qr-generate"
               >
-                {qr ? <Icon icon={RefreshCw} size={14} /> : <Icon icon={QrCode} size={14} />}
                 {qr ? t("bili.auth.refreshQr") : t("bili.auth.getQr")}
-              </button>
+              </RefreshButton>
             </div>
             {qr ? (
               <span className="wb-bili-card__qr-status" data-testid="bili-qr-status">

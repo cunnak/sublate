@@ -31,7 +31,7 @@ export interface DesktopShellPrefs {
   autoCheckUpdates: boolean;
   /** Batch 1 动效手感预设：仅本地持久化，不发往后端 app.desktop_prefs.put（strict=True）。 */
   motionPreset: MotionPreset;
-  /** 减弱动效开关：仅本地持久化，同步写 data-motion 与 data-reduce-motion。 */
+  /** 减弱动效开关：仅本地持久化，同步写唯一权威属性 data-motion。 */
   reducedMotion: boolean;
 }
 
@@ -148,7 +148,6 @@ export function applyMotionAttributes(preset: MotionPreset, reduced: boolean): v
   if (typeof document === "undefined" || !document.documentElement) return;
   document.documentElement.dataset.motionPreset = preset;
   document.documentElement.dataset.motion = reduced ? "reduced" : "full";
-  document.documentElement.dataset.reduceMotion = reduced ? "true" : "false";
 }
 
 export function getDesktopShellPrefs(): DesktopShellPrefs {
@@ -186,7 +185,7 @@ export function setMotionPreset(preset: MotionPreset): void {
   emit();
 }
 
-/** 切换减弱动效开关（仅本地持久化，同步写 data-motion 与 data-reduce-motion）。 */
+/** 切换减弱动效开关（仅本地持久化，同步写 data-motion）。 */
 export function setReducedMotion(reduced: boolean): void {
   state = { ...state, reducedMotion: reduced };
   applyMotionAttributes(state.motionPreset, state.reducedMotion);

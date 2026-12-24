@@ -667,11 +667,7 @@
   border: 2px solid var(--line);
   border-top-color: var(--accent);
   border-radius: var(--radius-pill);
-  animation: wb-rail-spin 900ms linear infinite;
-}
-
-@keyframes wb-rail-spin {
-  to { transform: rotate(360deg); }
+  animation: wb-rotate-360 900ms linear infinite;
 }
 
 .wb-panel-rail__count {

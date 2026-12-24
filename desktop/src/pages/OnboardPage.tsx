@@ -491,7 +491,7 @@ export function OnboardPage(): ReactNode {
           <button
             type="button"
             className="wb-button wb-button--ghost"
-            onClick={() => void load()}
+            onClick={() => refreshSpin.trigger(load)}
             disabled={loading}
             data-testid="onboard-retry"
           >

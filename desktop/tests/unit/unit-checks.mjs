@@ -158,8 +158,33 @@ try {
 
   check("A", "prefersReducedMotion 认系统偏好", spin.prefersReducedMotion({ matches: (q) => q.includes("reduce"), rootDataset: {} }) === true);
   check("A", "prefersReducedMotion 认 data-motion=reduced", spin.prefersReducedMotion({ matches: () => false, rootDataset: { motion: "reduced" } }) === true);
-  check("A", "prefersReducedMotion 认 data-reduce-motion=true", spin.prefersReducedMotion({ matches: () => false, rootDataset: { reduceMotion: "true" } }) === true);
-  check("A", "prefersReducedMotion 三条腿都没命中为 false", spin.prefersReducedMotion({ matches: () => false, rootDataset: {} }) === false);
+  check("A", "prefersReducedMotion 忽略旧属性 data-reduce-motion / reduceMotion", spin.prefersReducedMotion({ matches: () => false, rootDataset: { reduceMotion: "true" } }) === false);
+  check("A", "prefersReducedMotion 两条腿都没命中为 false", spin.prefersReducedMotion({ matches: () => false, rootDataset: {} }) === false);
+  {
+    const prevMatchMedia = globalThis.window?.matchMedia;
+    const prevDataset = globalThis.document?.documentElement?.dataset;
+    try {
+      globalThis.document = { documentElement: { dataset: { motion: "reduced" } } };
+      globalThis.window = { matchMedia: () => ({ matches: false }) };
+      check("A", "data-motion=reduced 下 prefersReducedMotion 默认环境返回 true", spin.prefersReducedMotion() === true);
+      let reducedCalls = 0;
+      let reducedSpinning = null;
+      const reducedSpinner = spin.createRefreshSpinner({
+        isReducedMotion: () => spin.prefersReducedMotion(),
+        setSpinning: (v) => { reducedSpinning = v; },
+      });
+      reducedSpinner.trigger(() => { reducedCalls += 1; });
+      check("A", "data-motion=reduced 下 createRefreshSpinner 动作执行且不挂旋转", reducedCalls === 1 && reducedSpinning === null);
+      reducedSpinner.dispose();
+      globalThis.document.documentElement.dataset.motion = "full";
+      check("A", "切回 data-motion=full 后恢复未减弱状态", spin.prefersReducedMotion() === false);
+    } finally {
+      if (prevDataset === undefined) { try { delete globalThis.document; } catch {} }
+      else globalThis.document.documentElement.dataset = prevDataset;
+      if (prevMatchMedia === undefined) { try { delete globalThis.window; } catch {} }
+      else globalThis.window.matchMedia = prevMatchMedia;
+    }
+  }
 
   // ------------------------------------------------------------------ B
   const zh = (await load("/src/i18n/zh-CN.ts")).zhCN;
@@ -332,7 +357,9 @@ try {
   check("G", "business-pages 用后代选择器 .settings__stack .styles__cards", business.includes(".settings__stack .styles__cards,"));
   check("G", "business-pages 已移除直接子代 .settings__stack > .styles__cards", !business.includes(".settings__stack > .styles__cards"));
   check("G", "business-pages 统一 .settings__body 直接子卡片列到 820px", business.includes(".settings__body > .styles__cards,") && business.includes(".settings__body > .about {"));
-  check("G", "business-pages 定义 .wb-refresh-spin 关键帧", business.includes(".wb-refresh-spin") && business.includes("@keyframes wb-refresh-spin"));
+  const motionCssG = read("src/styles/motion.css");
+  check("G", "business-pages 定义 .wb-refresh-spin 并统一引用 wb-rotate-360", business.includes(".wb-refresh-spin") && business.includes("animation: wb-rotate-360 500ms linear infinite") && !business.includes("@keyframes wb-refresh-spin"));
+  check("G", "全站只有 motion.css 一处旋转 360 度 keyframes", motionCssG.includes("@keyframes wb-rotate-360") && ["src/styles/business-pages.css", "src/styles/m4.css", "src/styles/workspace.css"].every((f) => !read(f).includes("@keyframes wb-")) && (read("src/styles/m4.css").includes("animation: wb-rotate-360 900ms linear infinite")) && (read("src/styles/workspace.css").includes("animation: wb-rotate-360 900ms linear infinite")));
 
   const videoPlayer = read("src/components/VideoPlayer.tsx");
   check("G", "代理提示胶囊带 title 兜底", videoPlayer.includes('data-testid="wb-player-proxy-hint"') && videoPlayer.includes('title={t("player.segment.proxyHint.title")}'));
@@ -1794,8 +1821,8 @@ try {
       && motionCss.includes(".wb-inspector-enter")
       && motionCss.includes('.wb-menu__content[data-state="open"]')
       && motionCss.includes('@media (prefers-reduced-motion: reduce)')
-      && motionCss.includes(':root[data-reduce-motion="true"]')
-      && motionCss.includes(':root[data-motion="reduced"]'));
+      && motionCss.includes(':root[data-motion="reduced"]')
+      && !motionCss.includes("data-reduce-motion"));
 
     // desktop-prefs.ts 同步 dataset 且不向 strict=True 后端发未知字段
     const prefsSrc = read("src/system/desktop-prefs.ts");
@@ -1805,7 +1832,7 @@ try {
       && prefsSrc.includes("applyMotionAttributes")
       && prefsSrc.includes("dataset.motionPreset")
       && prefsSrc.includes("dataset.motion")
-      && prefsSrc.includes("dataset.reduceMotion")
+      && !prefsSrc.includes("dataset.reduceMotion")
       && !prefsSrc.includes("motion_preset")
       && !prefsSrc.includes("reduced_motion"));
 
@@ -2229,7 +2256,7 @@ try {
       cardSrc.includes('disabled={busy !== "" || !sessdata.trim() || !biliJct.trim()}') &&
       cardSrc.includes('className="wb-button wb-button--ghost"') &&
       cardSrc.includes('<StatusPill tone="muted">{status.vip_label}</StatusPill>') &&
-      cardSrc.includes('{qr ? <Icon icon={RefreshCw} size={14} /> : <Icon icon={QrCode} size={14} />}') &&
+      cardSrc.includes("icon={qr ? RefreshCw : QrCode}") && cardSrc.includes("spin={Boolean(qr)}") &&
       !("bili.auth.qr.idle" in zh) && !("onboard.bili.skipStep" in zh) &&
       zh["bili.auth.cookie.toggle"] === "手动填写 Cookie" && en["bili.auth.cookie.toggle"] === "Sign in with cookies");
     check("B2", "ipc-contract 收录 5 条 bili.auth.* 方法类型",
@@ -2336,6 +2363,61 @@ try {
       !String(zh["settings.download.bbdown.failed"]).includes("选择本地 BBDown 可执行文件") &&
       Object.keys(zh).length === Object.keys(en).length &&
       Object.keys(zh).every((k) => Object.prototype.hasOwnProperty.call(en, k)));
+  }
+  // ---------------------------------------------------------------- R1 Batch 1 防复发守卫
+  {
+    const uiIndex = read("src/components/ui/index.ts");
+    const refreshBtnSrc = read("src/components/ui/RefreshButton.tsx");
+    check("R1", "RefreshButton 已导出且内置 useRefreshSpin + trigger + Icon",
+      uiIndex.includes("RefreshButton") && refreshBtnSrc.includes("useRefreshSpin(minMs)") && refreshBtnSrc.includes("<Icon icon={icon} size={iconSize} className={iconSpinClass} />"));
+    check("R1", "RefreshButton 在 spin=false 时不启动 spinner 且暴露 data-spinning",
+      refreshBtnSrc.includes("if (spin) {") && refreshBtnSrc.includes("void onRefresh?.();") && refreshBtnSrc.includes('data-spinning={iconSpinClass ? "true" : undefined}'));
+    const bsSrc = read("src/pages/business-shared.tsx");
+    check("R1", "useAsyncData reload 类型为 Promise<void> 且 settle/取消安全 resolve",
+      bsSrc.includes("reload: () => Promise<void>;") && bsSrc.includes("const reload = useCallback((): Promise<void>") && bsSrc.includes("resolveVersionWaiters"));
+
+    const REFRESH_ICON_WHITELIST = new Set([
+      // 非按钮只读状态图标 / 安装态常驻 spinner（本文件内其余刷新按钮仍必须接 hook 或 RefreshButton）
+      "src/panels/JobsPanel.tsx",
+      "src/pages/settings/DownloadAdvancedSection.tsx",
+    ]);
+    function auditRefreshSource(rel, src) {
+      const problems = [];
+      const usesHook = /\buseRefreshSpin\s*\(/.test(src);
+      const hasTrigger = /\.trigger\s*\(/.test(src);
+      const usesRefreshButton = /<RefreshButton\b/.test(src);
+      if (usesHook && !hasTrigger) problems.push(rel + ": 调用了 useRefreshSpin 但缺少 .trigger(");
+      if (/(^|[^A-Za-z0-9_])RefreshCw([^A-Za-z0-9_]|$)/m.test(src) || /\bRefreshCw\b/.test(src)) {
+        if (!usesRefreshButton && !(usesHook && hasTrigger) && !REFRESH_ICON_WHITELIST.has(rel)) {
+          problems.push(rel + ": 使用 RefreshCw 但未通过 <RefreshButton> 或 useRefreshSpin + trigger 接入");
+        }
+      }
+      return problems;
+    }
+    // 负向自检：空壳 hook 与裸 RefreshCw 必须被拦截
+    check("R1", "静态守卫负向自检能拦截空壳 hook 与漏接 RefreshCw",
+      auditRefreshSource("src/__bad1.tsx", "const r = useRefreshSpin();").length === 1 &&
+      auditRefreshSource("src/__bad2.tsx", "<button><Icon icon={RefreshCw} /></button>").length === 1);
+    const allTsx = walk(path.join(CWD, "src"), []).filter((f) => f.endsWith(".tsx"));
+    const guardProblems = [];
+    for (const abs of allTsx) {
+      const rel = path.relative(CWD, abs).replace(/\\/g, "/");
+      guardProblems.push(...auditRefreshSource(rel, fs.readFileSync(abs, "utf8")));
+    }
+    check("R1", "desktop/src 全部 .tsx 通过刷新动画防复发守卫", guardProblems.length === 0, guardProblems);
+    for (const rel of ["src/components/BiliAccountCard.tsx", "src/pages/SubtitlePage.tsx", "src/pages/OnboardPage.tsx"]) {
+      const txt = read(rel);
+      check("R1", rel + " 单独通过刷新守卫", auditRefreshSource(rel, txt).length === 0);
+    }
+    const subtitleTxt = read("src/pages/SubtitlePage.tsx");
+    check("R1", "SubtitlePage 两处 subtitle-refresh 都走 refreshSpin.trigger(state.reload)",
+      (subtitleTxt.match(/onClick=\{\(\) => refreshSpin\.trigger\(state\.reload\)\}/g) || []).length === 2);
+    const onboardTxt = read("src/pages/OnboardPage.tsx");
+    check("R1", "OnboardPage onboard-retry 走 refreshSpin.trigger(load)", onboardTxt.includes("onClick={() => refreshSpin.trigger(load)}"));
+
+    const srcAllFiles = walk(path.join(CWD, "src"), []);
+    const legacyMotionHits = srcAllFiles.filter((f) => /data-reduce-motion|reduceMotion/.test(fs.readFileSync(f, "utf8")));
+    check("R1", "desktop/src 不再残留 data-reduce-motion / reduceMotion", legacyMotionHits.length === 0, legacyMotionHits);
   }
 } finally {
   await server.close();

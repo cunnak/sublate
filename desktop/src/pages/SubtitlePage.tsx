@@ -1183,7 +1183,7 @@ export function SubtitlePage(): ReactNode {
               <button type="button" className="wb-popover__item" disabled={busy} onClick={rollback} data-testid="subtitle-rollback">
                 <span className="wb-popover__item-label">{t("subtitle.rollback")}</span>
               </button>
-             <button type="button" className="wb-popover__item" disabled={busy} onClick={state.reload} data-testid="subtitle-refresh">
+             <button type="button" className="wb-popover__item" disabled={busy} onClick={() => refreshSpin.trigger(state.reload)} data-testid="subtitle-refresh">
                 <Icon
                   icon={RefreshCw}
                   size={14}
@@ -1386,7 +1386,7 @@ export function SubtitlePage(): ReactNode {
                 type="button"
                 className="wb-button wb-button--secondary"
                 disabled={busy}
-               onClick={state.reload}
+               onClick={() => refreshSpin.trigger(state.reload)}
                data-testid="subtitle-refresh"
              >
                 <Icon icon={RefreshCw} size={15} className={refreshSpin.spinClassName} />

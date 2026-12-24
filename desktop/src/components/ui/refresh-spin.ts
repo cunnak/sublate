@@ -7,14 +7,14 @@
  * 契约：
  *   · 点击即开始旋转；动作同步返回时也要转满 `REFRESH_SPIN_MIN_MS`（一圈）；
  *   · 动作返回 Promise 时，等它 settle 之后再停 —— 请求慢就一直转，不会卡死；
- *   · 减少动态效果（系统偏好 / `data-motion="reduced"` / `data-reduce-motion`）下不强制旋转；
+ *   · 减少动态效果（系统偏好 / `data-motion="reduced"`）下不强制旋转；
  *   · `dispose()` 清掉所有在飞 timer，卸载后不再回调 `setSpinning`。
  */
 
 /** 一圈的时长：既是动画周期，也是「至少转多久」的下限。 */
 export const REFRESH_SPIN_MIN_MS = 500;
 
-/** 旋转期间挂到图标上的类名（关键帧定义在 business-pages.css）。 */
+/** 旋转期间挂到图标上的类名（关键帧 `wb-rotate-360` 定义在 motion.css）。 */
 export const REFRESH_SPIN_CLASS = "wb-refresh-spin";
 
 /** 距离转满一圈还差多少毫秒；已经超时则为 0。时钟回拨按「还没转」处理。 */
@@ -32,9 +32,7 @@ export interface MotionEnv {
 }
 
 /**
- * 是否处于「减少动态效果」：系统偏好与两个手动开关任一命中即为真。
- * 三条腿都查，是因为 `business-pages.css` 守的是 `data-motion="reduced"`、
- * `motion.css` 守的是 `data-reduce-motion="true"`，两处都得尊重。
+ * 是否处于「减少动态效果」：系统偏好或唯一权威属性 `data-motion="reduced"` 命中即为真。
  */
 export function prefersReducedMotion(env: MotionEnv = {}): boolean {
   const matches = env.matches
@@ -46,9 +44,7 @@ export function prefersReducedMotion(env: MotionEnv = {}): boolean {
   const root = env.rootDataset
     ?? (typeof document !== "undefined" && document.documentElement ? document.documentElement.dataset : {});
   if (matches("(prefers-reduced-motion: reduce)")) return true;
-  if (root.motion === "reduced") return true;
-  if (root.reduceMotion === "true") return true;
-  return false;
+  return root.motion === "reduced";
 }
 
 export interface RefreshSpinnerOptions {

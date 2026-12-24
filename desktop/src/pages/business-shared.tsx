@@ -86,7 +86,7 @@ export interface AsyncState<T> {
   data: T | null;
   loading: boolean;
   error: string | null;
-  reload: () => void;
+  reload: () => Promise<void>;
 }
 
 export function useAsyncData<T>(loader: () => Promise<T>, deps: unknown[]): AsyncState<T> {
@@ -95,13 +95,41 @@ export function useAsyncData<T>(loader: () => Promise<T>, deps: unknown[]): Asyn
   const [error, setError] = useState<string | null>(null);
   const tick = useRef(0);
   const [version, setVersion] = useState(0);
+  const versionRef = useRef(0);
+  const reloadWaitersRef = useRef(new Map<number, Array<() => void>>());
   const loaderRef = useRef(loader);
   loaderRef.current = loader;
 
-  const reload = useCallback((): void => setVersion((v) => v + 1), []);
+  const resolveVersionWaiters = useCallback((targetVersion: number): void => {
+    const waiters = reloadWaitersRef.current.get(targetVersion);
+    if (!waiters) return;
+    reloadWaitersRef.current.delete(targetVersion);
+    for (const resolve of waiters) resolve();
+  }, []);
+
+  const reload = useCallback((): Promise<void> => {
+    const nextVersion = versionRef.current + 1;
+    versionRef.current = nextVersion;
+    const pending = new Promise<void>((resolve) => {
+      const waiters = reloadWaitersRef.current.get(nextVersion) ?? [];
+      waiters.push(resolve);
+      reloadWaitersRef.current.set(nextVersion, waiters);
+    });
+    setVersion(nextVersion);
+    return pending;
+  }, []);
+
+  useEffect(() => () => {
+    for (const pendingVersion of Array.from(reloadWaitersRef.current.keys())) {
+      resolveVersionWaiters(pendingVersion);
+    }
+  }, [resolveVersionWaiters]);
 
   useEffect(() => {
     const current = ++tick.current;
+    for (const staleVersion of Array.from(reloadWaitersRef.current.keys())) {
+      if (staleVersion < version) resolveVersionWaiters(staleVersion);
+    }
     setLoading(true);
     loaderRef.current().then(
       (result) => {
@@ -115,12 +143,14 @@ export function useAsyncData<T>(loader: () => Promise<T>, deps: unknown[]): Asyn
       },
     ).finally(() => {
       if (current === tick.current) setLoading(false);
+      resolveVersionWaiters(version);
     });
     return () => {
       tick.current += 1;
+      resolveVersionWaiters(version);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [...deps, version]);
+  }, [...deps, version, resolveVersionWaiters]);
 
   return { data, loading, error, reload };
 }

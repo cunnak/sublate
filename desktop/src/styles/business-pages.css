@@ -165,13 +165,12 @@
   color: var(--muted);
   font-size: var(--text-xs);
 }
-.wb-page__spin { animation: wb-page-spin 900ms linear infinite; }
-@keyframes wb-page-spin { to { transform: rotate(360deg); } }
+.wb-page__spin { animation: wb-rotate-360 900ms linear infinite; }
 /* 刷新按钮共享的「至少转满一圈」：周期与 useRefreshSpin 的 500ms 下限同值，
    所以转满 500ms 正好是完整的一圈，不会只转半圈就停。 */
-.wb-refresh-spin { animation: wb-refresh-spin 500ms linear infinite; }
-.wb-spin { animation: wb-refresh-spin 900ms linear infinite; }
-@keyframes wb-refresh-spin { to { transform: rotate(360deg); } }
+.wb-refresh-spin { animation: wb-rotate-360 500ms linear infinite; }
+.wb-button:disabled:has(.wb-refresh-spin) { opacity: 0.82; }
+.wb-spin { animation: wb-rotate-360 900ms linear infinite; }
 
 /* ------------------------------------------------------------------ 表单 */
 .wb-input,

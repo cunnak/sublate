@@ -3,6 +3,12 @@
  * 动效只用于反馈与层级切换；播放、帧步进、时间线拖动不引用本文件动画。
  * ========================================================================= */
 
+@keyframes wb-rotate-360 {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
 @keyframes wb-fade-in {
   from {
     opacity: 0;
@@ -203,10 +209,7 @@
   }
 }
 
-/* 设置页「减弱动效」手动开关：同时兼容 data-reduce-motion 与 data-motion 两种契约 */
-:root[data-reduce-motion="true"] *,
-:root[data-reduce-motion="true"] *::before,
-:root[data-reduce-motion="true"] *::after,
+/* 设置页「减弱动效」手动开关：唯一权威属性 data-motion="reduced" */
 :root[data-motion="reduced"] *,
 :root[data-motion="reduced"] *::before,
 :root[data-motion="reduced"] *::after {
