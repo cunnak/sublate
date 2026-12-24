@@ -287,10 +287,19 @@ export interface DownloadBackendInfo {
   module?: boolean;
 }
 
+export interface BbdownManagedInfo {
+  dir: string;
+  installed: boolean;
+  version: string;
+  path: string;
+  exe_name: string;
+}
+
 export interface DownloadBackendsResult {
   default: string;
   ytdlp: DownloadBackendInfo;
   bbdown: DownloadBackendInfo;
+  bbdown_managed?: BbdownManagedInfo;
 }
 
 /** YouTube 字幕轨（download.resolve 的 subtitles 增量）。 */
@@ -1242,6 +1251,10 @@ export interface WbRpcMethodMap {
 
   // ---- 采集 / 导入 / 任务
   "download.backends": { params: undefined; result: DownloadBackendsResult };
+  "download.bbdown.install": {
+    params: { force?: boolean };
+    result: Record<string, unknown>;
+  };
   "download.resolve": { params: { url: string }; result: DownloadResolveResult };
   "download.start": {
     params: {

@@ -272,6 +272,7 @@ def make_download_handler(
     bili_subtitle_fetcher: BiliSubtitleFetcher | None = None,
     quality_downgrade_policy: str = "block",
     bili_subtitle_mode: str = "human_then_ai",
+    managed_dir: str | Path | None = None,
 ) -> Callable[[JobContext, dict[str, Any]], dict[str, Any]]:
     """装配一个 handler。依赖全部在这里注入，测试时换成假的即可。"""
     media_root = str(media_root)
@@ -290,6 +291,16 @@ def make_download_handler(
             live_ytdlp = str(getattr(live_cfg, "yt_dlp_path", "") or "")
         else:
             live_ytdlp = yt_dlp_path
+        # bbdown_path / bbdown_args 同理每任务现读：清成空串即回到托管目录自动探测，
+        # 让刚一键安装完的 BBDown 无需重启就能在后台下载任务里生效。
+        if live_cfg is not None and hasattr(live_cfg, "bbdown_path"):
+            live_bbdown_path = str(getattr(live_cfg, "bbdown_path", "") or "")
+        else:
+            live_bbdown_path = bbdown_path
+        if live_cfg is not None and hasattr(live_cfg, "bbdown_args"):
+            live_bbdown_args = str(getattr(live_cfg, "bbdown_args", "") or "")
+        else:
+            live_bbdown_args = bbdown_args
         # FFmpeg 目录同理现读；可传 getter 是为了让设置页改完立刻生效。
         raw_ffmpeg_dir = ffmpeg_dir() if callable(ffmpeg_dir) else str(ffmpeg_dir or "")
         item = payload.get("item") or {}
@@ -495,6 +506,10 @@ def make_download_handler(
         extra: dict[str, Any] = {}
         if live_ytdlp:
             extra["yt_dlp_path"] = live_ytdlp
+        # 与 yt_dlp_path / ffmpeg_dir 一致：仅在非空时传托管目录，避免改变显式签名
+        # fake downloader 的调用形状（test_download_backend_service 用 _Repo/显式参数）。
+        if managed_dir is not None:
+            extra["bbdown_managed_dir"] = managed_dir
         # FFmpeg 只在配置里真的指了目录时才传：空目录交给 downloader 自己按
         # bundled → PATH 兜底，别用空串把它那条兜底链堵死。
         if raw_ffmpeg_dir:
@@ -522,8 +537,8 @@ def make_download_handler(
                 cancel=ctx.should_cancel,
                 need_bytes=int(payload.get("need_bytes") or 0),
                 backend=use_backend,
-                bbdown_bin=bbdown_path,
-                bbdown_args=bbdown_args,
+                bbdown_bin=live_bbdown_path,
+                bbdown_args=live_bbdown_args,
                 **extra,
             )
         except WBError as exc:
@@ -800,7 +815,8 @@ _DOWNSTREAM_STAGES = {"transcribed", "subtitle", "summarized", "clipped", "merge
 
 def _fail_quality_project(repo: Any, project_id: str, message: str) -> None:
     """画质拦截报错：标记失败，但绝不把已进入下游阶段的 stage 倒退回 new。"""
-    cur = (repo.project_get(project_id) or {}).get("stage")
+    getter = getattr(repo, "project_get", None)
+    cur = (getter(project_id) or {}).get("stage") if callable(getter) else None
     fields: dict[str, Any] = {"status": "failed", "error": message}
     if str(cur or "") not in _DOWNSTREAM_STAGES:
         fields["stage"] = "new"
@@ -813,7 +829,8 @@ def _fail_quality_project(repo: Any, project_id: str, message: str) -> None:
 def _finish_project(repo: Any, project_id: str, *, stage: str) -> None:
     if not project_id:
         return
-    cur = (repo.project_get(project_id) or {}).get("stage")
+    getter = getattr(repo, "project_get", None)
+    cur = (getter(project_id) or {}).get("stage") if callable(getter) else None
     if str(cur or "") in _DOWNSTREAM_STAGES:
         repo.project_update(project_id, status="ready", error=None)
         return

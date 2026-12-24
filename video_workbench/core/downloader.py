@@ -320,11 +320,12 @@ BBDOWN_NAMES = ("BBDown.exe", "BBDown")
 BACKENDS = ("ytdlp", "bbdown")
 
 
-def _bbdown_candidates(configured: str | Path | None = None) -> list[Path]:
+def _bbdown_candidates(
+    configured: str | Path | None = None, *, managed_dir: str | Path | None = None
+) -> list[Path]:
     """BBDown 的可能位置，按可信度排序。
 
-    配置里写的路径排第一（用户显式指定就该优先），然后是 PATH、工具目录、当前目录。
-    只找文件，不看它能不能跑——能不能跑由真起进程时决定。
+    配置路径 > 托管目录 tools/bbdown > PATH > 项目 tools/ 与当前目录。只找文件。
     """
     out: list[Path] = []
     seen: set[str] = set()
@@ -339,7 +340,12 @@ def _bbdown_candidates(configured: str | Path | None = None) -> list[Path]:
         seen.add(key)
         out.append(path)
 
+    from .bbdown_installer import managed_bbdown_dir
+
     push(configured)
+    managed_root = managed_bbdown_dir(managed_dir)
+    for name in BBDOWN_NAMES:
+        push(managed_root / name)
     for name in BBDOWN_NAMES:
         found = shutil.which(name)
         if found:
@@ -455,9 +461,11 @@ def ytdlp_argv(binary: str) -> list[str]:
     return text.split()
 
 
-def find_bbdown(configured: str | Path | None = None) -> str:
+def find_bbdown(
+    configured: str | Path | None = None, *, managed_dir: str | Path | None = None
+) -> str:
     """找到可用的 BBDown，找不到返回空串。**不抛异常**——探测不该让界面报错。"""
-    for path in _bbdown_candidates(configured):
+    for path in _bbdown_candidates(configured, managed_dir=managed_dir):
         try:
             if path.is_file():
                 return str(path)
@@ -466,9 +474,11 @@ def find_bbdown(configured: str | Path | None = None) -> str:
     return ""
 
 
-def bbdown_info(configured: str | Path | None = None) -> dict[str, Any]:
+def bbdown_info(
+    configured: str | Path | None = None, *, managed_dir: str | Path | None = None
+) -> dict[str, Any]:
     """给设置页和 ``download.backends`` 用的探测结果。"""
-    path = find_bbdown(configured)
+    path = find_bbdown(configured, managed_dir=managed_dir)
     return {
         "found": bool(path),
         "path": path,
@@ -476,7 +486,7 @@ def bbdown_info(configured: str | Path | None = None) -> dict[str, Any]:
         "configured": str(configured or ""),
         "hint": ""
         if path
-        else "没检测到 BBDown：把 BBDown.exe 放进 tools/ 目录，或在设置里填它的绝对路径",
+        else "未检测到 BBDown：请在「设置 → 下载与网络」一键下载安装，或手动选择本地可执行文件",
     }
 
 
@@ -567,12 +577,12 @@ def _normalize_bbdown_output(home: Path, produced: Path | None) -> Path | None:
     return target
 
 
-def _resolve_bbdown(bbdown_bin: str | Path | None) -> str:
-    binary = find_bbdown(bbdown_bin)
+def _resolve_bbdown(bbdown_bin: str | Path | None, *, managed_dir: str | Path | None = None) -> str:
+    binary = find_bbdown(bbdown_bin, managed_dir=managed_dir)
     if not binary:
         raise WBError(
             "DEPENDENCY_MISSING",
-            "没检测到 BBDown：把 BBDown.exe 放进 tools/ 目录，或在设置里填它的绝对路径",
+            "未检测到 BBDown：请在「设置 → 下载与网络」一键下载安装，或手动选择本地可执行文件",
         )
     return binary
 
@@ -631,6 +641,7 @@ def download(
     backend: str = "ytdlp",
     bbdown_bin: str | None = None,
     bbdown_args: str = "",
+    bbdown_managed_dir: str | Path | None = None,
 ) -> DownloadResult:
     """下载一集到 ``home/source.<ext>``——这是**暂存名**，不是最终文件名。
 
@@ -659,7 +670,7 @@ def download(
 
     if chosen == "bbdown":
         # 兜底后端：只在用户明确要求时走这里，绝不自动切换（P1-08 的验收口径）。
-        bbdown = _resolve_bbdown(bbdown_bin)
+        bbdown = _resolve_bbdown(bbdown_bin, managed_dir=bbdown_managed_dir)
         argv = build_bbdown_command(
             binary=bbdown,
             url=url,

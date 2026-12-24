@@ -124,6 +124,7 @@ export function jobBucket(job: JobRow | null | undefined): Exclude<JobTabId, "al
   if (kind === "subtitle.export") return "export";
   if (kind === "model.download") return "system";
   if (kind === "runtime.install") return "system";
+  if (kind === "bbdown.install") return "download";
   if (kind === "cuda.install") return "system";
   if (kind === "transcribe.cuda.install") return "system";
   if (kind === "dev.demo") return "system";

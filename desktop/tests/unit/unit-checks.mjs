@@ -2255,6 +2255,88 @@ try {
       b3Keys.every((k) => String(zh[k] ?? "").trim() && String(en[k] ?? "").trim()) &&
       Object.keys(zh).length === Object.keys(en).length);
   }
+  // ---------------------------------------------------------------- B4 Batch 4（BBDown 一键下载安装 + 盲审视觉返修）
+  {
+    const dlAdvSrc = read("src/pages/settings/DownloadAdvancedSection.tsx");
+    const bizCssB4 = read("src/styles/business-pages.css");
+    const contractB4 = read("shared/ipc-contract.ts");
+    const b4Keys = [
+      "settings.download.bbdown.install", "settings.download.bbdown.update",
+      "settings.download.bbdown.installing", "settings.download.bbdown.managedHint",
+      "settings.download.bbdown.versionLine", "settings.download.bbdown.progress",
+      "settings.download.bbdown.success", "settings.download.bbdown.successFallback",
+      "settings.download.bbdown.latestVersion", "settings.download.bbdown.failed",
+      "settings.download.bbdown.canceled", "settings.download.backends.notInstalled",
+      "settings.download.backends.manualPathHint", "jobs.kind.bbdown.install",
+      "settings.download.backends.installing", "settings.download.bbdown.retry",
+    ];
+    const cardIdxStart = dlAdvSrc.indexOf('data-testid="settings-download-backends"');
+    const cardIdxEnd = dlAdvSrc.indexOf('triggerTestId="settings-download-backend"');
+    const backendCardSlice = cardIdxStart >= 0 && cardIdxEnd > cardIdxStart
+      ? dlAdvSrc.slice(cardIdxStart, cardIdxEnd) : "";
+    check("B4", "标题栏 + 两条结构化后端行，默认后端显示可读名而非 ytdlp 裸枚举",
+      dlAdvSrc.includes("dl-backends__head") && dlAdvSrc.includes("dl-backends__rows") &&
+      dlAdvSrc.includes("dl-backends__row") && dlAdvSrc.includes('<strong className="dl-backends__name">yt-dlp</strong>') &&
+      dlAdvSrc.includes('<strong className="dl-backends__name">BBDown</strong>') &&
+      dlAdvSrc.includes("backend: defaultBackendLabel") &&
+      backendCardSlice.length > 0 && !backendCardSlice.includes("settings-actions"));
+    check("B4", "BBDown 未装用中性 muted 徽标与 notInstalled，按钮 secondary 且无无主红框混排栏",
+      dlAdvSrc.includes('data-tone={installing ? "warn" : bbdownFound ? "ok" : "muted"}') &&
+      dlAdvSrc.includes("settings.download.backends.installing") &&
+      dlAdvSrc.includes('data-tone={ytdlpFound ? "ok" : "danger"}') &&
+      dlAdvSrc.includes("settings.download.backends.notInstalled") &&
+      dlAdvSrc.includes('data-testid="settings-download-bbdown-install"') &&
+      dlAdvSrc.includes('data-testid="settings-download-backends-refresh"') &&
+      dlAdvSrc.includes("wb-button--secondary") && !dlAdvSrc.includes("wb-button--primary"));
+    check("B4", "后端行分隔线与名称字号/字重纯 token 样式落盘",
+      bizCssB4.includes(".dl-backends__row + .dl-backends__row") &&
+      bizCssB4.includes("border-top: 1px solid var(--line)") &&
+      bizCssB4.includes(".dl-backends__name { font-size: 13px; font-weight: 600; color: var(--text); }") &&
+      bizCssB4.includes(".dl-backends__bar") && bizCssB4.includes(".dl-backends__bar-fill") &&
+      bizCssB4.includes("height: 3px") && bizCssB4.includes("background-color: var(--accent)") &&
+      bizCssB4.includes("background-color: var(--line)") &&
+      bizCssB4.includes("font-variant-numeric: tabular-nums") && bizCssB4.includes(".wb-spin"));
+    check("B4", "安装反馈收进卡片内独立提示条并与 settings.saved 槽位分离",
+      dlAdvSrc.includes('className="dl-backends__feedback"') &&
+      dlAdvSrc.includes("installFeedback.tone") &&
+      dlAdvSrc.includes("setInstallFeedback") && !dlAdvSrc.includes("setInstallProgress(1)") &&
+      dlAdvSrc.includes("settings-download-bbdown-error") &&
+      dlAdvSrc.includes("settings-download-advanced-message") &&
+      dlAdvSrc.includes("settings-download-save-message") &&
+      bizCssB4.includes(".dl-backends__feedback") &&
+      bizCssB4.includes("border-left: 3px solid var(--ok)") &&
+      bizCssB4.includes('border-left-color: var(--danger)') &&
+      bizCssB4.includes("color: var(--text)") && bizCssB4.includes("background-color: var(--panel)"));
+    check("B4", "前端接入 download.bbdown.install、三态文案与受控进度/150ms 兜底",
+      dlAdvSrc.includes("download.bbdown.install") &&
+      dlAdvSrc.includes("settings.download.bbdown.update") &&
+      dlAdvSrc.includes("settings.download.bbdown.installing") &&
+      dlAdvSrc.includes('className="wb-spin"') &&
+      dlAdvSrc.includes("settings.download.bbdown.retry") &&
+      dlAdvSrc.includes("dl-backends__bar-fill") &&
+      dlAdvSrc.includes("{installing ? (") && !dlAdvSrc.includes("installing || installProgress > 0") &&
+      dlAdvSrc.includes("window.setTimeout(tick, 150)") && dlAdvSrc.includes("setInstallProgress(0)") &&
+      contractB4.includes('"download.bbdown.install"'));
+    check("B4", "BBDown 行下排不再回显自指文案，capture.recent.noBbdown 中英不含 tools/",
+      !dlAdvSrc.includes("bbdownHint") &&
+      !String(zh["settings.download.bbdown.managedHint"]).includes("设置 →") &&
+      String(zh["capture.recent.noBbdown"] ?? "").length > 0 &&
+      !String(zh["capture.recent.noBbdown"]).includes("tools/") &&
+      !String(en["capture.recent.noBbdown"] ?? "").includes("tools/"));
+    check("B4", "Batch 4 新词条中英全非空、成功/未安装/托管提示口径精确且 zh/en 键集严格相等",
+      b4Keys.every((k) => String(zh[k] ?? "").trim() && String(en[k] ?? "").trim()) &&
+      zh["settings.download.backends.notInstalled"] === "未安装" && en["settings.download.backends.notInstalled"] === "Not installed" &&
+      zh["settings.download.bbdown.success"] === "BBDown v{version} 已安装，无需重启即可使用。" && en["settings.download.bbdown.success"] === "BBDown v{version} installed and ready to use without restarting." &&
+      zh["settings.download.bbdown.install"] === "一键安装 BBDown" && en["settings.download.bbdown.install"] === "Install BBDown" &&
+      zh["settings.download.bbdown.update"] === "更新 BBDown" && en["settings.download.bbdown.update"] === "Update BBDown" &&
+      zh["settings.download.bbdown.installing"] === "正在安装…" && en["settings.download.bbdown.installing"] === "Installing…" &&
+      zh["settings.download.backends.installing"] === "安装中" && en["settings.download.backends.installing"] === "Installing" &&
+      zh["settings.download.bbdown.retry"] === "重试安装" && en["settings.download.bbdown.retry"] === "Retry install" &&
+      zh["settings.download.bbdown.progress"] === "下载安装中 {percent}% · 可在任务中心取消" && en["settings.download.bbdown.progress"] === "Installing {percent}% · Cancel in Jobs" &&
+      !String(zh["settings.download.bbdown.failed"]).includes("选择本地 BBDown 可执行文件") &&
+      Object.keys(zh).length === Object.keys(en).length &&
+      Object.keys(zh).every((k) => Object.prototype.hasOwnProperty.call(en, k)));
+  }
 } finally {
   await server.close();
 }

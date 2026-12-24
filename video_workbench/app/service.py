@@ -79,6 +79,7 @@ from video_workbench.core import (
 )
 from video_workbench.core import bili_subs as bili_subs_core
 from video_workbench.core import cover as cover_core
+from video_workbench.core import bbdown_installer as bbdown_installer_mod
 from video_workbench.core import downloader as downloader_mod
 from video_workbench.core import ffmpeg_errors as ffmpeg_errors_core
 from video_workbench.core import frames as frames_core
@@ -452,6 +453,10 @@ class TranscribeStartParams(BaseModel):
 
 class ModelParams(BaseModel):
     name: str = ""
+
+
+class BbdownInstallParams(BaseModel):
+    force: bool = False
 
 
 class RuntimeInstallParams(BaseModel):
@@ -1619,6 +1624,7 @@ class WorkbenchService:
                 # 只有这一格时 yt-dlp 才拿得到 --ffmpeg-location，否则合并音视频流会失败，
                 # 而设置页/诊断里 ffmpeg 却显示「找到了」——那种自相矛盾最难排查。
                 ffmpeg_dir=lambda: str(self.cfg.ffmpeg_dir or ""),
+                managed_dir=self._data_dir(),
             ),
             limit=max(1, int(self.cfg.download.concurrency)),
         )
@@ -1650,6 +1656,7 @@ class WorkbenchService:
         self.jobs.register("cuda.install", self._cuda_install_job, limit=1, pool="heavy")
         # 底座安装是重任务（要下 36.4 MB 再解压、探活），与 CUDA 那条同一个池。
         self.jobs.register("runtime.install", self._runtime_install_job, limit=1, pool="heavy")
+        self.jobs.register("bbdown.install", self._bbdown_install_job, limit=1)
         # 断句要打外部 LLM（长字幕分块并发），同样进队列；与优化/翻译共用字幕池串行。
         self.jobs.register("subtitle.split", self._split_job, limit=1)
         # 字幕优化要走外部 LLM，一次几分钟是常态，所以也进任务队列而不是堵 RPC。
@@ -1754,6 +1761,7 @@ class WorkbenchService:
         r.add("download.start", self.download_start, DownloadParams)
         r.add("download.retry_failed", self.download_retry_failed, DownloadRetryParams)
         r.add("download.backends", self.download_backends, NoParams)
+        r.add("download.bbdown.install", self.download_bbdown_install, BbdownInstallParams)
         r.add("import.local", self.import_local, ImportParams)
         # 拖拽探测（D14 §14.1）：只读、幂等、容忍缺失路径，绝不抛 RPC 错误。
         r.add("fs.probe_drop", self.fs_probe_drop, FsProbeDropParams)
@@ -3832,12 +3840,58 @@ class WorkbenchService:
         起子进程太贵。真跑的时候找不到会抛 ``DEPENDENCY_MISSING``。
         """
         cfg = self.cfg.download
-        bbdown = downloader_mod.bbdown_info(cfg.bbdown_path)
+        data_dir = self._data_dir()
+        bbdown = downloader_mod.bbdown_info(cfg.bbdown_path, managed_dir=data_dir)
         return {
             "default": str(cfg.backend or "ytdlp"),
             "ytdlp": downloader_mod.ytdlp_info(cfg.yt_dlp_path),
             "bbdown": bbdown,
+            "bbdown_managed": bbdown_installer_mod.managed_info(data_dir),
         }
+
+    def download_bbdown_install(self, force: bool = False) -> dict[str, Any]:
+        """后台一键下载安装官方托管 BBDown（D7）。不阻塞 RPC，进度走 job 事件。
+
+        连点/重入时若已有 queued 或 running 的同类型任务，直接复用而不重复入队。
+        """
+        for row in self.jobs.list(limit=100):
+            if row.get("type") == "bbdown.install" and str(row.get("status")) in (
+                "queued",
+                "running",
+            ):
+                job_id = str(row.get("id") or "")
+                if job_id:
+                    return {"job": row, "job_id": job_id}
+        job = self.jobs.submit("bbdown.install", None, {"force": bool(force)})
+        return {"job": job, "job_id": job["id"]}
+
+    def _bbdown_install_job(self, ctx: JobContext, payload: dict[str, Any]) -> dict[str, Any]:
+        """在后台任务里执行 BBDown 下载安装，代理取 ``download.proxy``。"""
+        ctx.check_cancel()
+        proxy = str(getattr(self.cfg.download, "proxy", "") or "")
+
+        def progress(*args: Any) -> None:
+            ratio = float(args[0]) if args else 0.5
+            stage = str(args[1]) if len(args) > 1 and args[1] else "下载安装 BBDown"
+            ctx.progress(max(0.0, min(1.0, ratio)), stage=stage)
+
+        result = bbdown_installer_mod.install_bbdown(
+            self._data_dir(),
+            proxy=proxy,
+            force=bool(payload.get("force")),
+            progress=progress,
+            cancel=ctx.should_cancel,
+        )
+        ctx.progress(1.0, stage="BBDown 已就绪")
+        self.events.emit_now(
+            "download.backends.changed",
+            {
+                "found": True,
+                "version": str(result.get("version") or ""),
+                "path": str(result.get("path") or ""),
+            },
+        )
+        return dict(result)
 
     def download_retry_failed(self, id: str, backend: str = "") -> dict[str, Any]:
         """只重跑失败项。失败项从父任务的 result 里捞，不重下已经成功的。

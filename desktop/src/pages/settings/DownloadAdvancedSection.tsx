@@ -3,6 +3,7 @@
  * ---------------------------------------------------------------------------
  * 真实消费的 RPC：
  *   - download.backends → yt-dlp / BBDown 的**活体探测**（found/path/name/module/hint）
+ *   - download.bbdown.install → 后台 job 下载安装官方托管 BBDown（job.updated / job.finished 事件 + job.get 兜底）
  *   - app.settings.put  → download.{backend,codec,concurrency,dir_template,
  *                          bbdown_path,bbdown_args,yt_dlp_path,cookies_from}
  *   - fs.pick           → 两个可执行文件的路径选择
@@ -12,8 +13,8 @@
  * 与两个二进制路径。**cookies_from 的浏览器选项里不写任何「从浏览器取 cookie」的
  * 命令行字面量**：取值只作为配置枚举透传，命令拼装归后端。
  */
-import { useState, type ReactNode } from "react";
-import { FolderOpen, RefreshCw, Save } from "lucide-react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { Download, FolderOpen, RefreshCw, Save } from "lucide-react";
 
 import { t, type I18nKey } from "../../i18n";
 import { resolveUnknownError } from "../../i18n/error-message";
@@ -55,6 +56,35 @@ function Row({ title, hint, children }: { title: string; hint?: string; children
 }
 
 const BACKEND_OPTIONS = ["ytdlp", "bbdown"];
+
+interface BbdownJobSnapshot {
+  id: string;
+  type: string;
+  status: string;
+  progress: number | null;
+  result: Obj;
+  message: string;
+}
+
+/** 兼容 job.created/updated/finished 事件载荷与 job.get 行对象：抽出统一快照。 */
+function normalizeBbdownJob(raw: Obj): BbdownJobSnapshot {
+  const nested = asRecord(raw.job);
+  const merged: Obj = { ...nested, ...raw };
+  const errObj = asRecord(merged.error);
+  const errText = typeof merged.error === "string" ? merged.error : "";
+  return {
+    id: pickString(merged, ["id"]) || pickString(nested, ["id"]),
+    type: pickString(merged, ["type"]) || pickString(nested, ["type"]),
+    status: pickString(merged, ["status"]) || pickString(nested, ["status"]),
+    progress: pickNumber(merged, ["progress"]) ?? pickNumber(nested, ["progress"]),
+    result: Object.keys(asRecord(merged.result)).length > 0 ? asRecord(merged.result) : asRecord(nested.result),
+    message:
+      pickString(errObj, ["message"]) ||
+      pickString(merged, ["error_message"]) ||
+      pickString(nested, ["error_message"]) ||
+      errText,
+  };
+}
 const CODEC_OPTIONS = ["h264", "hevc", "av1"];
 const COOKIES_FROM_OPTIONS = ["local", "auto", "none", "brave", "chrome", "chromium", "edge", "firefox", "opera", "safari", "vivaldi", "whale"];
 
@@ -69,6 +99,13 @@ export function DownloadAdvancedSection(): ReactNode {
   const [showPaths, setShowPaths] = useState<boolean>(false);
   const [templateDraft, setTemplateDraft] = useState<string>("");
   const [templateDirty, setTemplateDirty] = useState<boolean>(false);
+  const [bbdownJobId, setBbdownJobId] = useState<string>("");
+  const [installing, setInstalling] = useState<boolean>(false);
+  const [installProgress, setInstallProgress] = useState<number>(0);
+  const [installFeedback, setInstallFeedback] = useState<{ tone: "ok" | "error"; text: string } | null>(null);
+  const bbdownJobRef = useRef<string>("");
+  const applyJobRef = useRef<(snap: BbdownJobSnapshot) => void>(() => undefined);
+  const reloadBackendsRef = useRef<() => void>(() => undefined);
 
   const download = asRecord((settingsState.data ?? {}).download);
 
@@ -116,7 +153,10 @@ export function DownloadAdvancedSection(): ReactNode {
   const ytdlpPath = pickString(ytdlp, ["path"]);
   const bbdownPath = pickString(bbdown, ["path"]);
   const ytdlpHint = pickString(ytdlp, ["hint"]);
-  const bbdownHint = pickString(bbdown, ["hint"]);
+  const managedBbdown = asRecord(backends.bbdown_managed);
+  const managedVersion = pickString(managedBbdown, ["version"]);
+  const managedVersionClean = managedVersion.replace(/^v/i, "");
+  const defaultBackendLabel = defaultBackend === "bbdown" ? "BBDown" : "yt-dlp";
 
   const backendValue = pickString(download, ["backend"]) || "ytdlp";
   const codecValue = pickString(download, ["codec"]) || "h264";
@@ -127,6 +167,116 @@ export function DownloadAdvancedSection(): ReactNode {
 
   const templateText = templateDirty ? templateDraft : dirTemplate;
 
+  const applyJobSnapshot = (snap: BbdownJobSnapshot): void => {
+    if (snap.type && snap.type !== "bbdown.install") return;
+    const tracked = bbdownJobRef.current;
+    if (!tracked || snap.id !== tracked) return;
+    if (snap.status === "succeeded") {
+      bbdownJobRef.current = "";
+      setBbdownJobId("");
+      setInstalling(false);
+      setInstallProgress(0);
+      const verRaw = pickString(snap.result, ["version"]).replace(/^v/i, "");
+      setInstallFeedback({
+        tone: "ok",
+        text: verRaw
+          ? t("settings.download.bbdown.success", { version: verRaw })
+          : t("settings.download.bbdown.successFallback", {
+              version: t("settings.download.bbdown.latestVersion"),
+            }),
+      });
+      backendsState.reload();
+      return;
+    }
+    if (snap.status === "failed" || snap.status === "canceled") {
+      bbdownJobRef.current = "";
+      setBbdownJobId("");
+      setInstalling(false);
+      setInstallProgress(0);
+      setInstallFeedback({
+        tone: "error",
+        text:
+          snap.message ||
+          (snap.status === "canceled"
+            ? t("settings.download.bbdown.canceled")
+            : t("settings.download.bbdown.failed")),
+      });
+      backendsState.reload();
+      return;
+    }
+    setInstalling(true);
+    if (snap.progress !== null && Number.isFinite(snap.progress)) {
+      const ratio = snap.progress > 1 ? snap.progress / 100 : snap.progress;
+      setInstallProgress(Math.max(0, Math.min(1, ratio)));
+    }
+  };
+
+  useEffect(() => {
+    applyJobRef.current = applyJobSnapshot;
+    reloadBackendsRef.current = () => backendsState.reload();
+  });
+
+  useEffect(() => {
+    const bridge = window.wbDesktop;
+    if (!bridge?.onEvent) return undefined;
+    const off = bridge.onEvent((event) => {
+      const name = String(event.name);
+      if (name !== "job.updated" && name !== "job.finished") return;
+      const snap = normalizeBbdownJob(asRecord(event.payload));
+      if (name === "job.finished" && snap.type === "bbdown.install" && snap.id !== bbdownJobRef.current) {
+        reloadBackendsRef.current();
+        return;
+      }
+      applyJobRef.current(snap);
+    });
+    return () => {
+      if (typeof off === "function") off();
+    };
+  }, []);
+
+  // job.finished 是主通道；job.get 低频轮询兜底（事件漏发或窗口未订阅推送时仍能收尾）。
+  useEffect(() => {
+    if (!bbdownJobId) return undefined;
+    let stopped = false;
+    const tick = (): void => {
+      void callRawRpc("job.get", { id: bbdownJobId })
+        .then((row) => {
+          if (!stopped) applyJobRef.current(normalizeBbdownJob(asRecord(row)));
+        })
+        .catch(() => undefined);
+    };
+    const first = window.setTimeout(tick, 150);
+    const timer = window.setInterval(tick, 2000);
+    return () => {
+      stopped = true;
+      window.clearTimeout(first);
+      window.clearInterval(timer);
+    };
+  }, [bbdownJobId]);
+
+  const startBbdownInstall = (): void => {
+    if (installing) return;
+    setInstalling(true);
+    setInstallProgress(0);
+    setInstallFeedback(null);
+    void callRawRpc("download.bbdown.install", { force: false })
+      .then((res) => {
+        const rec = asRecord(res);
+        const id = pickString(rec, ["job_id"]) || pickString(asRecord(rec.job), ["id"]);
+        if (!id) {
+          setInstalling(false);
+          setInstallFeedback({ tone: "error", text: t("settings.download.bbdown.failed") });
+          return;
+        }
+        bbdownJobRef.current = id;
+        setBbdownJobId(id);
+      })
+      .catch((caught: unknown) => {
+        setInstalling(false);
+        setInstallFeedback({ tone: "error", text: resolveUnknownError(caught) });
+      });
+  };
+
   const saveTemplate = (): void => {
     setTemplateDirty(false);
     patch({ dir_template: templateText.trim() });
@@ -134,44 +284,137 @@ export function DownloadAdvancedSection(): ReactNode {
 
   return (
     <div className="settings__stack" data-testid="settings-download-advanced">
-      {message ? <span className="settings__saved" data-testid="settings-download-advanced-message">{message}</span> : null}
+      {message ? <span className="settings__saved" data-testid="settings-download-save-message">{message}</span> : null}
       {error ? <ErrorLine message={error} /> : null}
 
       <div className="styles__cards">
         <div className="styles__card styles__card--stack" data-testid="settings-download-backends">
-          <span className="styles__card-text">
-            <span className="styles__card-title">{t("settings.download.backends.title")}</span>
-            <span className="styles__card-hint">
-              {t("settings.download.backends.default", { backend: defaultBackend || "ytdlp" })}
-            </span>
-          </span>
-          <div className="styles__card-text">
-            <span className="styles__card-hint">
-              {t("settings.download.backends.ytdlp", {
-                state: ytdlpFound ? t("settings.download.backends.found") : t("settings.download.backends.missing"),
-                path: ytdlpPath ? truncatePathMiddle(ytdlpPath, 56) : ytdlpHint || "—",
-              })}
-            </span>
-            <span className="styles__card-hint">
-              {t("settings.download.backends.bbdown", {
-                state: bbdownFound ? t("settings.download.backends.found") : t("settings.download.backends.missing"),
-                path: bbdownPath ? truncatePathMiddle(bbdownPath, 56) : bbdownHint || "—",
-              })}
-            </span>
-          </div>
-          <div className="settings-actions">
-            <span className="wb-status-pill" data-tone={ytdlpFound ? "ok" : "danger"}>
-              {ytdlpFound ? t("settings.download.backends.found") : t("settings.download.backends.missing")}
+          <div className="dl-backends__head">
+            <span className="styles__card-text">
+              <span className="styles__card-title">{t("settings.download.backends.title")}</span>
+              <span className="styles__card-hint">
+                {t("settings.download.backends.default", { backend: defaultBackendLabel })}
+              </span>
             </span>
             <button
               type="button"
               className="wb-button wb-button--secondary"
               onClick={() => refreshSpin.trigger(backendsState.reload)}
-             data-testid="settings-download-backends-refresh"
-           >
+              data-testid="settings-download-backends-refresh"
+            >
               <RefreshCw size={14} className={refreshSpin.spinClassName} /> {t("settings.download.backends.refresh")}
             </button>
           </div>
+          <div className="dl-backends__rows">
+            <div className="dl-backends__row">
+              <div className="dl-backends__info">
+                <div className="dl-backends__meta">
+                  <strong className="dl-backends__name">yt-dlp</strong>
+                  <span className="wb-status-pill" data-tone={ytdlpFound ? "ok" : "danger"}>
+                    {ytdlpFound ? t("settings.download.backends.found") : t("settings.download.backends.missing")}
+                  </span>
+                </div>
+                <div className="dl-backends__detail">
+                  {ytdlpPath ? (
+                    <span className="wb-mono dl-backends__path" title={ytdlpPath}>
+                      {truncatePathMiddle(ytdlpPath, 56)}
+                    </span>
+                  ) : (
+                    <span className="dl-backends__hint" title={ytdlpHint || undefined}>
+                      {t("settings.download.backends.manualPathHint")}
+                    </span>
+                  )}
+                </div>
+              </div>
+            </div>
+            <div className="dl-backends__row">
+              <div className="dl-backends__info">
+                <div className="dl-backends__meta">
+                  <strong className="dl-backends__name">BBDown</strong>
+                  <span
+                    className="wb-status-pill"
+                    data-tone={installing ? "warn" : bbdownFound ? "ok" : "muted"}
+                  >
+                    {installing
+                      ? t("settings.download.backends.installing")
+                      : bbdownFound
+                        ? t("settings.download.backends.found")
+                        : t("settings.download.backends.notInstalled")}
+                  </span>
+                  {managedVersion ? (
+                    <span className="wb-mono dl-backends__ver">v{managedVersionClean}</span>
+                  ) : null}
+                </div>
+                <div className="dl-backends__detail" data-testid="settings-download-bbdown-managed">
+                  {bbdownFound && bbdownPath ? (
+                    <span className="wb-mono dl-backends__path" title={bbdownPath}>
+                      {truncatePathMiddle(bbdownPath, 56)}
+                    </span>
+                  ) : (
+                    <span className="dl-backends__hint">{t("settings.download.bbdown.managedHint")}</span>
+                  )}
+                </div>
+                {installing ? (
+                  <div className="dl-backends__progress" data-testid="settings-download-bbdown-progress">
+                    <span>
+                      {t("settings.download.bbdown.progress", {
+                        percent: Math.round(installProgress * 100),
+                      })}
+                    </span>
+                    <div
+                      className="dl-backends__bar"
+                      role="progressbar"
+                      aria-valuemin={0}
+                      aria-valuemax={100}
+                      aria-valuenow={Math.round(installProgress * 100)}
+                    >
+                      <div
+                        className="dl-backends__bar-fill"
+                        style={{ width: `${Math.max(4, Math.round(installProgress * 100))}%` }}
+                      />
+                    </div>
+                  </div>
+                ) : null}
+              </div>
+              <div className="dl-backends__actions">
+                <button
+                  type="button"
+                  className="wb-button wb-button--secondary"
+                  disabled={installing}
+                  onClick={startBbdownInstall}
+                  data-testid="settings-download-bbdown-install"
+                >
+                  {installing ? (
+                    <RefreshCw size={14} className="wb-spin" />
+                  ) : (
+                    <Download size={14} />
+                  )}
+                  {" "}
+                  {installing
+                    ? t("settings.download.bbdown.installing")
+                    : bbdownFound
+                      ? t("settings.download.bbdown.update")
+                      : installFeedback?.tone === "error"
+                        ? t("settings.download.bbdown.retry")
+                        : t("settings.download.bbdown.install")}
+                </button>
+              </div>
+            </div>
+          </div>
+          {installFeedback ? (
+            <div
+              className="dl-backends__feedback"
+              data-tone={installFeedback.tone}
+              data-testid={
+                installFeedback.tone === "ok"
+                  ? "settings-download-advanced-message"
+                  : "settings-download-bbdown-error"
+              }
+              role="status"
+            >
+              {installFeedback.text}
+            </div>
+          ) : null}
         </div>
 
         <Row title={t("settings.download.backend.title")} hint={t("settings.download.backend.hint")}>

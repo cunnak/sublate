@@ -55,6 +55,7 @@ clip.topic.compile
 clip.update
 collection.list
 download.backends
+download.bbdown.install
 download.resolve
 download.retry_failed
 download.start

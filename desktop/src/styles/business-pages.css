@@ -170,6 +170,7 @@
 /* 刷新按钮共享的「至少转满一圈」：周期与 useRefreshSpin 的 500ms 下限同值，
    所以转满 500ms 正好是完整的一圈，不会只转半圈就停。 */
 .wb-refresh-spin { animation: wb-refresh-spin 500ms linear infinite; }
+.wb-spin { animation: wb-refresh-spin 900ms linear infinite; }
 @keyframes wb-refresh-spin { to { transform: rotate(360deg); } }
 
 /* ------------------------------------------------------------------ 表单 */
@@ -4871,4 +4872,35 @@ button.wb-clip-fold__summary:hover {
 .wb-bili-card__cookie-chevron { transition: transform 180ms ease; }
 .wb-bili-card__cookie-toggle[aria-expanded="true"] .wb-bili-card__cookie-chevron { transform: rotate(180deg); }
 .wb-bili-card__cookie-form { display: flex; flex-direction: column; gap: var(--gap-3); max-width: 360px; width: 100%; }
+
+/* Batch 4 视觉返修：下载后端检测卡片逐行结构与卡内高对比反馈条（纯 tokens 变量） */
+.dl-backends__head { display: flex; align-items: center; justify-content: space-between; gap: var(--gap-3); width: 100%; }
+.dl-backends__rows { display: flex; flex-direction: column; width: 100%; border-top: 1px solid var(--line); }
+.dl-backends__row { display: flex; align-items: center; justify-content: space-between; gap: var(--gap-3); width: 100%; padding: var(--gap-2) 0; }
+.dl-backends__row + .dl-backends__row { border-top: 1px solid var(--line); }
+.dl-backends__info { display: flex; flex: 1; flex-direction: column; gap: var(--gap-1); min-width: 0; }
+.dl-backends__meta { display: flex; align-items: center; gap: var(--gap-2); }
+.dl-backends__name { font-size: 13px; font-weight: 600; color: var(--text); }
+.dl-backends__ver { font-size: var(--text-xs); color: var(--muted); }
+.dl-backends__detail { display: flex; flex-wrap: wrap; align-items: center; gap: var(--gap-2); min-width: 0; }
+.dl-backends__path { font-size: var(--text-xs); color: var(--muted); overflow-wrap: anywhere; }
+.dl-backends__hint { font-size: var(--text-xs); color: var(--muted); line-height: 1.5; }
+.dl-backends__progress { display: flex; flex-direction: column; gap: var(--gap-1); font-size: var(--text-xs); color: var(--text); line-height: 1.5; font-variant-numeric: tabular-nums; }
+.dl-backends__bar { width: 100%; height: 3px; border-radius: var(--radius-pill); background-color: var(--line); overflow: hidden; }
+.dl-backends__bar-fill { height: 100%; background-color: var(--accent); transition: width 200ms ease; }
+.dl-backends__actions { flex-shrink: 0; }
+.dl-backends__feedback {
+  width: 100%;
+  padding: var(--gap-2) var(--gap-3);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--ok);
+  border-radius: var(--radius-xs, var(--radius-sm));
+  background-color: var(--panel);
+  color: var(--text);
+  font-size: var(--text-xs);
+  line-height: 1.5;
+}
+.dl-backends__feedback[data-tone="error"] {
+  border-left-color: var(--danger);
+}
 

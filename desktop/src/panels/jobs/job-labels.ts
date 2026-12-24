@@ -41,6 +41,7 @@ const KIND_KEYS: Readonly<Record<string, I18nKey>> = {
   "pipeline.run": "jobs.kind.pipeline.run",
   "model.download": "jobs.kind.model.download",
   "runtime.install": "jobs.kind.runtime.install",
+  "bbdown.install": "jobs.kind.bbdown.install",
   "cuda.install": "jobs.kind.cuda.install",
   "transcribe.cuda.install": "jobs.kind.cuda.install",
   "dev.demo": "jobs.kind.dev.demo",

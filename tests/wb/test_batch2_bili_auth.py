@@ -380,14 +380,14 @@ def test_bili_auth_qr_poll_non_confirmed_skips_status_and_identity(service, fake
     assert fake_client.save_session_calls == 0
 
 
-def test_rpc_baseline_has_exactly_177_sorted_methods(service):
+def test_rpc_baseline_has_exactly_178_sorted_methods(service):
     baseline_path = Path(__file__).with_name("rpc_baseline.txt")
     lines = [
         line.strip()
         for line in baseline_path.read_text(encoding="utf-8").splitlines()
         if line.strip() and not line.startswith("#")
     ]
-    assert len(lines) == 177 and lines == sorted(lines)
+    assert len(lines) == 178 and lines == sorted(lines)
     assert service.router.names() == lines
     for rpc in (
         "bili.auth.status",
