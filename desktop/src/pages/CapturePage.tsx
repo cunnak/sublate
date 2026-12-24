@@ -948,7 +948,10 @@ export function CapturePage(): ReactNode {
     runInDialog(async () => {
       const payload = await callRpc("task_mode.save", { id, name, steps: cloneSteps(steps) });
       applyModePayload(payload, payload.mode?.id || id);
-      return t("capture.mode.saved", { name: String(payload.mode?.name ?? name ?? "") });
+      const savedText = t("capture.mode.saved", { name: String(payload.mode?.name ?? name ?? "") });
+      setEditorOpen(false);
+      setMessage(savedText);
+      return "";
     });
   };
 

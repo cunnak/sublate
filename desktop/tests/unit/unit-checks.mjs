@@ -2419,6 +2419,121 @@ try {
     const legacyMotionHits = srcAllFiles.filter((f) => /data-reduce-motion|reduceMotion/.test(fs.readFileSync(f, "utf8")));
     check("R1", "desktop/src 不再残留 data-reduce-motion / reduceMotion", legacyMotionHits.length === 0, legacyMotionHits);
   }
+  // ------------------------------------------------------------- UI2 (Route B Batch 2)
+  {
+    const jl = await load("/src/panels/jobs-logic.ts");
+    const cl = await load("/src/pages/clip/clip-logic.ts");
+    const capLogic = await load("/src/pages/capture-logic.ts");
+    const bsMod = await load("/src/pages/business-shared.tsx");
+
+    const primary = Array.from(jl.JOB_PRIMARY_TAB_IDS);
+    const more = Array.from(jl.JOB_MORE_TAB_IDS);
+    const union = Array.from(new Set([...primary, ...more])).sort();
+    check("UI2", "D3 高频 4 Tab + 更多 5 Tab（transcribe 入 More）无交集且并集为全部 9 个分类",
+      JSON.stringify(primary) === JSON.stringify(["all", "download", "clip", "export"]) &&
+      JSON.stringify(more) === JSON.stringify(["transcribe", "subtitle", "summary", "merge", "system"]) &&
+      primary.length + more.length === 9 &&
+      JSON.stringify(union) === JSON.stringify(["all", "clip", "download", "export", "merge", "subtitle", "summary", "system", "transcribe"]));
+    check("UI2", "isJobMoreTab 覆盖全部低频 Tab 且排除高频 Tab",
+      more.every((id) => jl.isJobMoreTab(id) === true) && primary.every((id) => jl.isJobMoreTab(id) === false));
+
+    const jpSrc = read("src/panels/JobsPanel.tsx");
+    check("UI2", "JobsPanel More 触发器回显低频选中分类与计数并保留 data-tab/jobs-count 契约",
+      jpSrc.includes("moreTabActive") && jpSrc.includes("activeMoreItem") &&
+      jpSrc.includes("data-more-active") && jpSrc.includes('data-testid="jobs-more"') &&
+      jpSrc.includes("data-tab={item.id}") && jpSrc.includes("jobs-count-") &&
+      jpSrc.includes("<RefreshButton") && !jpSrc.includes("useRefreshSpin"));
+
+    const multiJob = {
+      id: "job_multi",
+      type: "pipeline",
+      target_title: "长录播分章进剪映 · 第01期 完整项目名",
+      payload: { mode_name: "长录播分章进剪映", project_ids: ["p1", "p2"] },
+      result: { groups: [
+        { group_key: "pj_1", title: "第01期", project_id: "p1", steps: [] },
+        { group_key: "pj_2", title: "第02期", project_id: "p2", steps: [] },
+      ] },
+    };
+    const singleJob = {
+      id: "job_single",
+      type: "pipeline",
+      target_title: "单期标题 · 完整保留",
+      payload: { mode_name: "单期标题", project_ids: ["p1"] },
+      result: { groups: [{ group_key: "pj_1", title: "第01期", project_id: "p1", steps: [] }] },
+    };
+    check("UI2", "多项目流水线父卡标题只回模式名且项目数正确",
+      jl.isMultiProjectPipeline(multiJob) === true &&
+      jl.pipelineProjectCount(multiJob) === 2 &&
+      jl.pipelineParentTitle(multiJob) === "长录播分章进剪映");
+    check("UI2", "无 mode_name 多项目回退到分隔符前段且不包含项目名",
+      jl.pipelineParentTitle({ ...multiJob, payload: { project_ids: ["p1", "p2"] } }) === "长录播分章进剪映");
+    check("UI2", "单项目流水线父卡标题保留完整 target_title",
+      jl.isMultiProjectPipeline(singleJob) === false &&
+      jl.pipelineParentTitle(singleJob) === "单期标题 · 完整保留");
+
+    const pcSrc = read("src/panels/jobs/PipelineCard.tsx");
+    const reviewIdx = pcSrc.indexOf("wb-jobs-pipe__review-btn");
+    const reviewBlock = reviewIdx >= 0 ? pcSrc.slice(Math.max(0, reviewIdx - 140), reviewIdx + 60) : "";
+    const bcss = read("src/styles/business-pages.css");
+    check("UI2", "复核按钮降为次级样式且流水线区不换行样式落盘",
+      reviewBlock.includes("wb-button--secondary") && !reviewBlock.includes("wb-button--primary") &&
+      bcss.includes(".wb-jobs-pipe__review-btn") &&
+      bcss.includes('.wb-panel[data-panel="jobs"] .wb-tabs') && bcss.includes("flex-wrap: nowrap"));
+
+    check("UI2", "B 站 16 字上限只作用于 segment 不作用于 highlight",
+      cl.shouldEnforceBiliChapterTitleLimit({ kind: "segment" }) === true &&
+      cl.shouldEnforceBiliChapterTitleLimit({ kind: "highlight" }) === false &&
+      cl.shouldEnforceBiliChapterTitleLimit(null) === false &&
+      cl.shouldEnforceBiliChapterTitleLimit(undefined) === false);
+    const clipSrc = read("src/pages/ClipPage.tsx");
+    const multiCountIdx = clipSrc.indexOf('data-testid="clip-multi-select-count"');
+    check("UI2", "ClipPage 计数器按类型门控且挑片工作条激活时不重复显示多选计数",
+      clipSrc.includes("shouldEnforceBiliChapterTitleLimit(selected)") &&
+      multiCountIdx > 0 && clipSrc.slice(Math.max(0, multiCountIdx - 120), multiCountIdx).includes("!activeReview"));
+
+    check("UI2", "shouldConfirmModeClose 编辑态看 dirty、新建态看草稿非空",
+      capLogic.shouldConfirmModeClose(false, true, 0) === true &&
+      capLogic.shouldConfirmModeClose(false, false, 5) === false &&
+      capLogic.shouldConfirmModeClose(true, false, 2) === true &&
+      capLogic.shouldConfirmModeClose(true, false, 0) === false);
+    const mcdSrc = read("src/pages/capture/ModeConfigDialog.tsx");
+    const capSrc = read("src/pages/CapturePage.tsx");
+    const saveIdx = capSrc.indexOf("const saveMode");
+    const saveBlock = saveIdx >= 0 ? capSrc.slice(saveIdx, capSrc.indexOf("const createMode", saveIdx)) : "";
+    check("UI2", "ModeConfigDialog 统一 requestClose 拦截并提供确认/回源/保留/取消四分支",
+      mcdSrc.includes('data-testid="capture-mode-close-confirm"') &&
+      mcdSrc.includes('data-testid="capture-mode-close-discard"') &&
+      mcdSrc.includes('data-testid="capture-mode-close-keep"') &&
+      mcdSrc.includes('data-testid="capture-mode-close-cancel"') &&
+      mcdSrc.includes("onClick={requestClose}") && mcdSrc.includes("onEscapeKeyDown") &&
+      mcdSrc.includes("onReset()") && mcdSrc.includes("shouldConfirmModeClose(isCreate, dirty, draftSteps.length)"));
+    const keepBtnIdx = mcdSrc.indexOf('data-testid="capture-mode-close-keep"');
+    const keepGuardBefore = keepBtnIdx >= 0 ? mcdSrc.slice(Math.max(0, keepBtnIdx - 200), keepBtnIdx) : "";
+    check("UI2", "保留临时流程按钮仅编辑态渲染且新建态副说明独立",
+      keepBtnIdx > 0 && keepGuardBefore.includes("{!isCreate ? (") &&
+      mcdSrc.includes('data-testid="capture-mode-close-confirm-desc"') &&
+      mcdSrc.includes("capture.mode.closeConfirmDescCreate"));
+    check("UI2", "More 标签省略号与刷新按钮防挤出 CSS 落盘",
+      bcss.includes(".wb-jobs-more__label") && bcss.includes("text-overflow: ellipsis") &&
+      bcss.includes("flex: 0 1 auto") && bcss.includes("flex: 0 0 auto; margin-left: auto") &&
+      bcss.includes("width: min(480px, calc(100% - 32px))") && bcss.includes("flex-wrap: nowrap"));
+    check("UI2", "saveMode 与另存为成功后自动关闭弹窗且接线 resetMode",
+      saveBlock.includes("applyModePayload(payload, payload.mode?.id || id);") &&
+      saveBlock.includes("setEditorOpen(false);") && capSrc.includes("onReset={resetMode}"));
+
+    const projA = { durationMs: 120000 };
+    const entryA = { value: projA, deps: ["p1"] };
+    check("UI2", "useAsyncData 纯函数按 deps 隔离旧项目载荷且同 deps reload 保留数据引用",
+      bsMod.sameAsyncDeps(["p1", 1], ["p1", 1]) === true &&
+      bsMod.sameAsyncDeps(["p1"], ["p2"]) === false &&
+      bsMod.sameAsyncDeps([NaN], [NaN]) === true &&
+      bsMod.selectAsyncDataForDeps(entryA, ["p1"]) === projA &&
+      bsMod.selectAsyncDataForDeps(entryA, ["p2"]) === null &&
+      bsMod.selectAsyncDataForDeps(null, ["p1"]) === null);
+    const bsSrc = read("src/pages/business-shared.tsx");
+    check("UI2", "useAsyncData 渲染期通过 selectAsyncDataForDeps 隔离 data 与 error",
+      bsSrc.includes("selectAsyncDataForDeps(entry, deps)") && bsSrc.includes("setEntry({ value: result, deps: [...deps] })"));
+  }
 } finally {
   await server.close();
 }

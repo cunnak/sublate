@@ -784,6 +784,11 @@ export interface ClipChapterRow {
 /** B 站「章节文本编辑器」单条章节名硬上限（字符数）。 */
 export const BILIBILI_CHAPTER_TITLE_MAX = 16;
 
+/** B 站 16 字章节上限只约束正片章节（segment），高光（highlight）不受此限。 */
+export function shouldEnforceBiliChapterTitleLimit(candidate: { kind?: string | null } | null | undefined): boolean {
+  return candidate?.kind === "segment";
+}
+
 export interface ClipChaptersText {
   /** 后端回显这次算的是哪一种范围；认不出来就留空串。 */
   scope: "merged" | "candidate" | "project" | "";

@@ -18,6 +18,7 @@
  * 切换分类不得改变面板外框尺寸（M3 门禁，M4 不放松）。
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import * as PopoverPrimitive from "@radix-ui/react-popover";
 
 import { t, type I18nKey } from "../i18n";
 import { resolveRpcError, resolveUnknownError } from "../i18n/error-message";
@@ -25,10 +26,10 @@ import { localizeJobStage, type JsonPrimitive } from "../i18n/semantics";
 import { truncatePathMiddle } from "../../shared/path-utils";
 import { Icon } from "../components/ui/Icon";
 import { ContextMenu } from "../components/ui/ContextMenu";
-import { useRefreshSpin } from "../components/ui/useRefreshSpin";
+import { RefreshButton } from "../components/ui/RefreshButton";
 import { callRawRpc, callRpc, hasDesktopBridge } from "../system/rpc";
 import { hasOpenOutputFolderAction, openOutputFolder } from "../system/os-actions";
-import { Ban, CheckCircle2, FlaskConical, FolderOpen, RefreshCw, RotateCcw } from "lucide-react";
+import { Ban, Check, CheckCircle2, ChevronDown, FlaskConical, FolderOpen, RefreshCw, RotateCcw } from "lucide-react";
 import { buildJobsMenu, type QueueItem } from "./queue-menu";
 import { useMenuFeedback } from "./use-menu-feedback";
 import { setPendingFocusMergeId } from "../pages/capture-logic";
@@ -36,6 +37,9 @@ import { useOptionalActiveProject } from "../workspace/active-project";
 import {
   countByTab,
   filterJobsByTab,
+  isJobMoreTab,
+  JOB_MORE_TAB_IDS,
+  JOB_PRIMARY_TAB_IDS,
   jobKind,
   jobRowIconKind,
   jobStatusBadge,
@@ -183,8 +187,7 @@ export function JobsPanel(_props: JobsPanelProps): ReactNode {
   const [error, setError] = useState<string | null>(null);
   const feedback = useMenuFeedback();
   const reconcileTimer = useRef<number | null>(null);
-  /** 全站共享的刷新旋转：点一下至少转满一圈，job.list 没回来就继续转。 */
-  const refreshSpin = useRefreshSpin();
+  const [moreOpen, setMoreOpen] = useState<boolean>(false);
 
   const load = useCallback(async (): Promise<void> => {
     if (!hasDesktopBridge()) {
@@ -367,6 +370,10 @@ export function JobsPanel(_props: JobsPanelProps): ReactNode {
 
   const counts = useMemo(() => countByTab(jobs), [jobs]);
   const filtered = useMemo(() => filterJobsByTab(jobs, tab), [jobs, tab]);
+  const primaryTabs = useMemo(() => JOB_TABS.filter((item) => JOB_PRIMARY_TAB_IDS.includes(item.id as JobTabId)), []);
+  const moreTabs = useMemo(() => JOB_TABS.filter((item) => JOB_MORE_TAB_IDS.includes(item.id as JobTabId)), []);
+  const moreTabActive = isJobMoreTab(tab);
+  const activeMoreItem = moreTabActive ? moreTabs.find((item) => item.id === tab) ?? null : null;
 
   const menuFor = (item: QueueItem) =>
     buildJobsMenu(
@@ -545,7 +552,7 @@ export function JobsPanel(_props: JobsPanelProps): ReactNode {
   return (
     <div className="wb-panel" data-panel="jobs">
       <div className="wb-tabs" role="tablist" aria-label={t("panel.jobs.title")} data-testid="jobs-tabs">
-        {JOB_TABS.map((item) => (
+        {primaryTabs.map((item) => (
           <button
             key={item.id}
             type="button"
@@ -561,19 +568,67 @@ export function JobsPanel(_props: JobsPanelProps): ReactNode {
             </span>
           </button>
         ))}
-        <button
-          type="button"
-          className="wb-tabs__item wb-job-dev"
-          data-testid="jobs-refresh"
-          onClick={() => refreshSpin.trigger(load)}
-        >
-          <RefreshCw size={12} className={refreshSpin.spinClassName} /> {t("jobs.refresh")}
-        </button>
+        <PopoverPrimitive.Root open={moreOpen} onOpenChange={setMoreOpen}>
+          <PopoverPrimitive.Trigger asChild data-testid="jobs-more">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={moreTabActive}
+              data-more-active={moreTabActive ? "true" : "false"}
+              className="wb-tabs__item wb-jobs-more"
+              title={activeMoreItem ? t(activeMoreItem.key) : t("jobs.moreTabs")}
+            >
+              <span className="wb-jobs-more__label">{activeMoreItem ? t(activeMoreItem.key) : t("jobs.moreTabs")}</span>
+              {activeMoreItem ? (
+                <span className="wb-tabs__count tnum">{counts[tab] ?? 0}</span>
+              ) : null}
+              <ChevronDown size={12} aria-hidden="true" />
+            </button>
+          </PopoverPrimitive.Trigger>
+          <PopoverPrimitive.Portal>
+            <PopoverPrimitive.Content className="wb-popover__content wb-jobs-more__menu" align="start" sideOffset={4}>
+              {moreTabs.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  data-tab={item.id}
+                  data-selected={tab === item.id ? "true" : "false"}
+                  className="wb-popover__item"
+                  onClick={() => {
+                    setTab(item.id as JobTabId);
+                    setMoreOpen(false);
+                  }}
+                >
+                  <span className="wb-popover__item-label">{t(item.key)}</span>
+                  <span className="wb-tabs__count tnum" data-testid={"jobs-count-" + item.id}>
+                    {counts[item.id as JobTabId] ?? 0}
+                  </span>
+                  {tab === item.id ? <Icon icon={Check} size={13} /> : null}
+                </button>
+              ))}
+            </PopoverPrimitive.Content>
+          </PopoverPrimitive.Portal>
+        </PopoverPrimitive.Root>
         {devTools ? (
-          <button type="button" className="wb-tabs__item wb-job-dev" data-testid="jobs-demo" onClick={submitDemo}>
-            <FlaskConical size={12} /> {t("jobs.demo")}
+          <button
+            type="button"
+            className="wb-tabs__item wb-jobs-icon-tab"
+            data-testid="jobs-demo"
+            aria-label={t("jobs.demo")}
+            title={t("jobs.demo")}
+            onClick={submitDemo}
+          >
+            <FlaskConical size={12} />
           </button>
         ) : null}
+        <RefreshButton
+          className="wb-tabs__item wb-jobs-icon-tab wb-jobs-refresh"
+          onRefresh={load}
+          iconSize={12}
+          aria-label={t("jobs.refresh")}
+          title={t("jobs.refresh")}
+          data-testid="jobs-refresh"
+        />
       </div>
       <div className="wb-panel__body">
         {error ? <p className="wb-muted" data-testid="jobs-error">{error}</p> : null}

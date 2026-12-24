@@ -50,6 +50,7 @@ import {
   resolveEffectiveClipExportConfig,
   resolveParamOptions,
   stepParamValue,
+  shouldConfirmModeClose,
   syncPickedScopes,
   validateStepOrder,
   type ParamCatalog,
@@ -128,6 +129,7 @@ export function ModeConfigDialog({
   const [localNotice, setLocalNotice] = useState<string | null>(null);
   /** 删除要二次确认：第一次点只亮出确认条，不直接删。 */
   const [deleteArmed, setDeleteArmed] = useState<boolean>(false);
+  const [closeConfirmOpen, setCloseConfirmOpen] = useState<boolean>(false);
   const [selectedModule, setSelectedModule] = useState<string>("");
   const [dragFeedback, setDragFeedback] = useState<string | null>(null);
 
@@ -270,6 +272,7 @@ export function ModeConfigDialog({
       setName(resetTargetMode ? String(resetTargetMode.name ?? "") : "");
     }
     setDeleteArmed(false);
+    setCloseConfirmOpen(false);
     setDragFeedback(null);
     setLocalNotice(null);
     setSelectedModule("");
@@ -453,13 +456,53 @@ export function ModeConfigDialog({
   const canSaveAs = activeSteps.length > 0 && !busy;
   const visibleFeedback = feedback ?? (localNotice ? { tone: "ok" as const, text: localNotice } : null);
 
+  const requestClose = useCallback((): void => {
+    if (closeConfirmOpen) return;
+    if (shouldConfirmModeClose(isCreate, dirty, draftSteps.length)) {
+      setCloseConfirmOpen(true);
+      return;
+    }
+    onOpenChange(false);
+  }, [closeConfirmOpen, isCreate, dirty, draftSteps.length, onOpenChange]);
+
+  const handleCloseDiscard = (): void => {
+    setCloseConfirmOpen(false);
+    manualScopeModulesRef.current.clear();
+    if (isCreate) {
+      setDraftSteps([]);
+    } else {
+      onReset();
+      if (currentMode) setName(String(currentMode.name ?? ""));
+    }
+    onOpenChange(false);
+  };
+
+  const handleCloseKeep = (): void => {
+    // 仅编辑态提供：草稿已同步在 CapturePage.steps 中（保留 modeDirty=true），直接关窗即保留为本次临时流程。
+    setCloseConfirmOpen(false);
+    onOpenChange(false);
+  };
+
+  const handleCloseCancel = (): void => {
+    setCloseConfirmOpen(false);
+  };
+
   return (
-    <DialogPrimitive.Root open={open} onOpenChange={onOpenChange}>
+    <DialogPrimitive.Root open={open} onOpenChange={(nextOpen) => { if (nextOpen) onOpenChange(true); else requestClose(); }}>
       <DialogPrimitive.Portal>
         <DialogPrimitive.Overlay className="wb-dialog__overlay" />
         <DialogPrimitive.Content
           className="wb-dialog__content wb-dialog__content--mode-config"
           data-testid="capture-mode-dialog"
+          onEscapeKeyDown={(event) => {
+            if (closeConfirmOpen) {
+              event.preventDefault();
+              setCloseConfirmOpen(false);
+            }
+          } }
+          onPointerDownOutside={(event) => {
+            if (closeConfirmOpen) event.preventDefault();
+          }}
         >
           <div className="wb-dialog__header">
             <div className="wb-capture-mode-header-row">
@@ -720,7 +763,7 @@ export function ModeConfigDialog({
                   className="wb-button wb-button--ghost"
                   data-testid="capture-mode-create-cancel"
                   disabled={busy}
-                  onClick={() => onOpenChange(false)}
+                  onClick={requestClose}
                 >
                   <span>{t("capture.modeDialog.createCancel")}</span>
                 </button>
@@ -819,16 +862,46 @@ export function ModeConfigDialog({
             )}
           </div>
 
-          <DialogPrimitive.Close asChild>
-            <button
-              type="button"
-              className="wb-icon-button wb-dialog__close"
-              aria-label={t("dialog.close.label")}
-              title={t("dialog.close.label")}
+          <button
+            type="button"
+            className="wb-icon-button wb-dialog__close"
+            aria-label={t("dialog.close.label")}
+            title={t("dialog.close.label")}
+            data-testid="capture-mode-close"
+            onClick={requestClose}
+          >
+            <Icon icon={X} size={16} />
+          </button>
+          {closeConfirmOpen ? (
+            <div
+              className="wb-capture-mode-close-confirm"
+              data-testid="capture-mode-close-confirm"
+              role="alertdialog"
+              aria-modal="true"
+              aria-label={t("capture.mode.closeConfirmTitle")}
+              onClick={(event) => { if (event.target === event.currentTarget) setCloseConfirmOpen(false); }}
             >
-              <Icon icon={X} size={16} />
-            </button>
-          </DialogPrimitive.Close>
+              <div className="wb-capture-mode-close-confirm__card">
+                <div className="wb-capture-mode-close-confirm__title">{t("capture.mode.closeConfirmTitle")}</div>
+                <p className="wb-capture-mode-close-confirm__desc" data-testid="capture-mode-close-confirm-desc">
+                  {isCreate ? t("capture.mode.closeConfirmDescCreate") : t("capture.mode.closeConfirmDesc")}
+                </p>
+                <div className="wb-capture-mode-close-confirm__actions">
+                  <button type="button" className="wb-button wb-button--ghost" data-testid="capture-mode-close-cancel" onClick={handleCloseCancel}>
+                    {t("capture.mode.closeCancel")}
+                  </button>
+                  {!isCreate ? (
+                    <button type="button" className="wb-button wb-button--secondary" data-testid="capture-mode-close-keep" onClick={handleCloseKeep}>
+                      {t("capture.mode.closeKeep")}
+                    </button>
+                  ) : null}
+                  <button type="button" className="wb-button wb-button--secondary" data-testid="capture-mode-close-discard" onClick={handleCloseDiscard}>
+                    {t("capture.mode.closeDiscard")}
+                  </button>
+                </div>
+              </div>
+            </div>
+          ) : null}
         </DialogPrimitive.Content>
       </DialogPrimitive.Portal>
     </DialogPrimitive.Root>

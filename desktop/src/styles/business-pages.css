@@ -4903,3 +4903,52 @@ button.wb-clip-fold__summary:hover {
   border-left-color: var(--danger);
 }
 
+/* Batch 2 D3：任务中心 340px 抽屉内 Tab 强制单行不换行 */
+.wb-panel[data-panel="jobs"] .wb-tabs {
+  flex-wrap: nowrap;
+  align-items: center;
+  height: 28px;
+  min-height: 28px;
+  overflow: hidden;
+}
+.wb-panel[data-panel="jobs"] .wb-tabs__item {
+  flex: 0 0 auto;
+  padding-inline: 5px;
+}
+.wb-panel[data-panel="jobs"] .wb-tabs__item .wb-tabs__count { margin-left: 3px; }
+.wb-panel[data-panel="jobs"] .wb-jobs-more { gap: 2px; flex: 0 1 auto; min-width: 44px; max-width: 104px; overflow: hidden; }
+.wb-panel[data-panel="jobs"] .wb-jobs-more__label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wb-panel[data-panel="jobs"] .wb-jobs-more > svg { flex: 0 0 auto; }
+.wb-panel[data-panel="jobs"] .wb-jobs-more[data-more-active="true"] { color: var(--text); border-bottom-color: var(--accent); }
+.wb-panel[data-panel="jobs"] .wb-jobs-icon-tab { justify-content: center; padding-inline: 5px; color: var(--muted); }
+.wb-panel[data-panel="jobs"] .wb-jobs-refresh { flex: 0 0 auto; margin-left: auto; }
+.wb-jobs-more__menu { min-width: 132px; }
+.wb-jobs-more__menu .wb-popover__item[data-selected="true"] { color: var(--accent); font-weight: var(--weight-medium); }
+.wb-jobs-pipe__review-btn { border-color: var(--accent); color: var(--accent); }
+
+/* Batch 2 D4：模式配置弹窗未保存关闭确认 */
+.wb-capture-mode-close-confirm {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background-color: var(--scrim);
+  border-radius: inherit;
+}
+.wb-capture-mode-close-confirm__card {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-2);
+  width: min(480px, calc(100% - 32px));
+  padding: var(--gap-4);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background-color: var(--panel);
+}
+.wb-capture-mode-close-confirm__title { font-size: var(--text-sm); font-weight: var(--weight-medium); color: var(--text); }
+.wb-capture-mode-close-confirm__desc { margin: 0 0 var(--gap-2); font-size: var(--text-xs); color: var(--muted); line-height: 1.5; }
+.wb-capture-mode-close-confirm__actions { display: flex; flex-wrap: nowrap; justify-content: flex-end; gap: var(--gap-2); }
+.wb-capture-mode-close-confirm__actions .wb-button { white-space: nowrap; flex: 0 0 auto; }

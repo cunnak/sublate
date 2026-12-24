@@ -47,6 +47,7 @@ import {
   hudLocksPrecise,
   isCandidateLocked,
   requiresPreciseExport,
+  shouldEnforceBiliChapterTitleLimit,
   safeAreaRatios,
   toClipExportRows,
   toClipFocusState,
@@ -1463,9 +1464,11 @@ export function ClipPage(): ReactNode {
             </div>
           ) : null}
           <div className="wb-clip-select" data-testid="clip-multi-select-bar">
-            <span className="wb-clip-select__count" data-testid="clip-multi-select-count">
-              {t("clip.multi.count", { count: checkedIds.length })}
-            </span>
+            {!activeReview ? (
+              <span className="wb-clip-select__count" data-testid="clip-multi-select-count">
+                {t("clip.multi.count", { count: checkedIds.length })}
+              </span>
+            ) : null}
             <button
               type="button"
               className="wb-button wb-button--ghost wb-clip-select__button"
@@ -1582,16 +1585,18 @@ export function ClipPage(): ReactNode {
               <label className="wb-field">
                 <span className="wb-clip-field-head">
                   <span className="wb-field__label">{t("clip.field.title")}</span>
-                  <span
-                    className="wb-clip-title-counter tnum"
-                    data-testid="clip-title-counter"
-                    data-over={title.trim().length > BILIBILI_CHAPTER_TITLE_MAX ? "true" : "false"}
-                  >
-                    {t(
-                      title.trim().length > BILIBILI_CHAPTER_TITLE_MAX ? "clip.field.titleOverLimit" : "clip.field.titleCount",
-                      { count: title.trim().length, max: BILIBILI_CHAPTER_TITLE_MAX },
-                    )}
-                  </span>
+                  {shouldEnforceBiliChapterTitleLimit(selected) ? (
+                    <span
+                      className="wb-clip-title-counter tnum"
+                      data-testid="clip-title-counter"
+                      data-over={title.trim().length > BILIBILI_CHAPTER_TITLE_MAX ? "true" : "false"}
+                    >
+                      {t(
+                        title.trim().length > BILIBILI_CHAPTER_TITLE_MAX ? "clip.field.titleOverLimit" : "clip.field.titleCount",
+                        { count: title.trim().length, max: BILIBILI_CHAPTER_TITLE_MAX },
+                      )}
+                    </span>
+                  ) : null}
                 </span>
                 <input className="wb-input" data-testid="clip-title" value={title} onChange={(event) => setTitle(event.target.value)} />
               </label>

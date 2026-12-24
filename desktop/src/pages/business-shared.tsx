@@ -89,10 +89,27 @@ export interface AsyncState<T> {
   reload: () => Promise<void>;
 }
 
+export function sameAsyncDeps(a: readonly unknown[], b: readonly unknown[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (!Object.is(a[i], b[i])) return false;
+  }
+  return true;
+}
+
+/** 只有载荷所属 deps 与当前 deps 一致才返回数据；同 deps 的 reload 不清空旧数据。 */
+export function selectAsyncDataForDeps<T>(
+  entry: { value: T; deps: readonly unknown[] } | null,
+  currentDeps: readonly unknown[],
+): T | null {
+  if (!entry || !sameAsyncDeps(entry.deps, currentDeps)) return null;
+  return entry.value;
+}
+
 export function useAsyncData<T>(loader: () => Promise<T>, deps: unknown[]): AsyncState<T> {
-  const [data, setData] = useState<T | null>(null);
+  const [entry, setEntry] = useState<{ value: T; deps: unknown[] } | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
-  const [error, setError] = useState<string | null>(null);
+  const [errorEntry, setErrorEntry] = useState<{ message: string; deps: unknown[] } | null>(null);
   const tick = useRef(0);
   const [version, setVersion] = useState(0);
   const versionRef = useRef(0);
@@ -134,12 +151,12 @@ export function useAsyncData<T>(loader: () => Promise<T>, deps: unknown[]): Asyn
     loaderRef.current().then(
       (result) => {
         if (current !== tick.current) return;
-        setData(result);
-        setError(null);
+        setEntry({ value: result, deps: [...deps] });
+        setErrorEntry(null);
       },
       (caught: unknown) => {
         if (current !== tick.current) return;
-        setError(resolveUnknownError(caught));
+        setErrorEntry({ message: resolveUnknownError(caught), deps: [...deps] });
       },
     ).finally(() => {
       if (current === tick.current) setLoading(false);
@@ -152,7 +169,11 @@ export function useAsyncData<T>(loader: () => Promise<T>, deps: unknown[]): Asyn
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [...deps, version, resolveVersionWaiters]);
 
-  return { data, loading, error, reload };
+  const depsCurrent = entry !== null && sameAsyncDeps(entry.deps, deps);
+  const data = selectAsyncDataForDeps(entry, deps);
+  const error = errorEntry && sameAsyncDeps(errorEntry.deps, deps) ? errorEntry.message : null;
+  const effectiveLoading = loading || (entry !== null && !depsCurrent);
+  return { data, loading: effectiveLoading, error, reload };
 }
 
 export function PageFrame({ testId, className, children }: { testId: string; className?: string; children: ReactNode }): ReactNode {

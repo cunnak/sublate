@@ -68,6 +68,15 @@ export const JOB_SINGLE_TABS: readonly Exclude<JobTabId, "all">[] = [
   "system",
 ];
 
+/** 抽屉顶部直接展示的高频 Tab（顺序即界面顺序）。 */
+export const JOB_PRIMARY_TAB_IDS: readonly JobTabId[] = ["all", "download", "clip", "export"];
+/** 收进「更多」Popover 的低频分类 Tab。 */
+export const JOB_MORE_TAB_IDS: readonly JobTabId[] = ["transcribe", "subtitle", "summary", "merge", "system"];
+
+/** 判断某个 Tab 是否收在「更多」菜单里（选中态回显据此判定）。 */
+export function isJobMoreTab(tab: string): boolean {
+  return (JOB_MORE_TAB_IDS as readonly string[]).includes(tab);
+}
 /** 流水线父任务的 job type。 */
 export const PIPELINE_JOB_TYPE = "pipeline.run";
 
@@ -518,6 +527,38 @@ export function collectPipelineGroups(job: JobRow | null | undefined): PipelineG
   return rows;
 }
 
+/** 多项目/多集流水线：存在多个分组或 pj_* 组、多 project_ids 或 batch_total>1。 */
+export function isMultiProjectPipeline(job: JobRow | null | undefined): boolean {
+  if (!job) return false;
+  const groups = collectPipelineGroups(job);
+  if (groups.length > 1) return true;
+  if (groups.filter((g) => g.key.startsWith("pj_")).length > 1) return true;
+  const payload = asRecord(job.payload);
+  if (Array.isArray(payload.project_ids) && payload.project_ids.length > 1) return true;
+  return Number(job.batch_total) > 1;
+}
+
+/** 流水线覆盖的项目/集数规模（多项目时 >1，未知时兜底 1）。 */
+export function pipelineProjectCount(job: JobRow | null | undefined): number {
+  const groups = collectPipelineGroups(job);
+  if (groups.length > 1) return groups.length;
+  const payload = asRecord(job?.payload);
+  if (Array.isArray(payload.project_ids) && payload.project_ids.length > 1) return payload.project_ids.length;
+  if (Number(job?.batch_total) > 1) return Number(job?.batch_total);
+  return groups.length || 1;
+}
+
+/** 父卡头主标题：多项目流水线去掉拼接的单个项目名后缀，只留模式名；单项目保留完整标题。 */
+export function pipelineParentTitle(job: JobRow | null | undefined, fallbackLabel = ""): string {
+  const rawTitle = String(job?.target_title ?? "").trim();
+  if (!isMultiProjectPipeline(job)) return rawTitle || fallbackLabel;
+  const payload = asRecord(job?.payload);
+  const result = asRecord(job?.result);
+  const modeName = String(payload.mode_name ?? result.mode_name ?? "").trim();
+  if (modeName) return modeName;
+  if (rawTitle.includes(" · ")) return rawTitle.split(" · ")[0].trim() || fallbackLabel;
+  return rawTitle || fallbackLabel;
+}
 /** 流水线整体进度读数（`app.js:pipelineStats` 的等价物）。 */
 export interface PipelineStats {
   total: number;

@@ -1612,3 +1612,9 @@ export function withClipExportField(
   out[key] = value as JsonPrimitive;
   return out;
 }
+
+/** 模式配置弹窗关闭是否需要轻量二次确认：编辑态看 dirty；新建态看草稿是否已有步骤。 */
+export function shouldConfirmModeClose(isCreate: boolean, dirty: boolean, createDraftStepCount = 0): boolean {
+  if (isCreate) return createDraftStepCount > 0;
+  return dirty;
+}

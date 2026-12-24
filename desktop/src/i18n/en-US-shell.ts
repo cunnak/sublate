@@ -230,6 +230,7 @@ export const enUSShell = {
   "jobs.tab.merge": "Merge",
   "jobs.tab.export": "Export",
   "jobs.tab.system": "System",
+  "jobs.moreTabs": "More",
   "jobs.placeholder": "No jobs in this category yet.",
   "jobs.demo": "Demo Job",
   "jobs.summary": "{duration} · artifact {artifact}",

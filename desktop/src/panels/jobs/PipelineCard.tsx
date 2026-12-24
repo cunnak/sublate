@@ -17,10 +17,13 @@ import { Icon } from "../../components/ui/Icon";
 import { t, type I18nKey } from "../../i18n";
 import {
   collectPipelineGroups,
+  isMultiProjectPipeline,
   jobKind,
   jobStatusBadge,
   pendingMergeIdOf,
   pipelineActionOf,
+  pipelineParentTitle,
+  pipelineProjectCount,
   pipelineStats,
   stepActionOf,
   stepStatusBadge,
@@ -182,7 +185,7 @@ function PipelineStepRow({
         {action === "review" ? (
           <button
             type="button"
-            className="wb-button wb-button--primary"
+            className="wb-button wb-button--secondary wb-jobs-pipe__review-btn"
             data-testid={"jobs-pipe-step-review-" + stepKey}
             title={t("jobs.action.reviewHint")}
             onClick={() => onFocusReview(String(step.project_id ?? ""))}
@@ -264,7 +267,11 @@ export function PipelineCard({
   const pendingId = pendingMergeIdOf(job);
   const percent = Math.round((Number(job.progress) || 0) * 100);
   const kindLabel = t(jobKindKey(kind));
-  const title = String(job.target_title ?? "").trim() || kindLabel || String(job.id);
+  const rawTitle = String(job.target_title ?? "").trim() || kindLabel || String(job.id);
+  const isMulti = isMultiProjectPipeline(job);
+  const title = isMulti
+    ? t("jobs.pipeline.multiTitle", { name: pipelineParentTitle(job, kindLabel), count: pipelineProjectCount(job) })
+    : rawTitle || String(job.id);
   const showKindBadge = Boolean(kindLabel && kindLabel !== title);
   const summary = pipelineSummary(job, stats, expanded);
 
