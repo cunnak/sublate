@@ -97,7 +97,7 @@ def _ensure_http_proxy(proxy: str) -> None:
         raise WBError(
             "NETWORK",
             f"BBDown 一键下载安装暂不支持 SOCKS 代理（{scheme}://）：当前仅支持 http:// 或 https:// 代理"
-            "（例如 http://127.0.0.1:7897）。请改用 HTTP 代理后重试，也可展开「工具路径」手动选择本地 BBDown。",
+            "（例如 http://127.0.0.1:8080）。请改用 HTTP 代理后重试，也可展开「工具路径」手动选择本地 BBDown。",
         )
 
 

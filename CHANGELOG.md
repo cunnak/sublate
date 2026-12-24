@@ -4,6 +4,35 @@ All notable changes to **Sublate** *(formerly VideoWorkbench)* are documented in
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.7.1] - 2026-12-24
+
+「v1.7.x 缺陷修复与体验闭环（v4）」版本：补齐软件内 B 站扫码/Cookie 登录、画质降级防线与复用校验、B 站逐句原始字幕复用、BBDown 软件内一键下载安装，并解决视觉精析默认模型回落、流水线子任务通知刷屏、`waiting_review` 待挑片强提醒与配置模式下拉框排版缺陷。
+
+### Added
+
+- **B 站扫码与 Cookie 登录闭环（`video_workbench/core/qrcode_local.py`, `video_workbench/app/service.py`, `desktop/src/components/BiliAccountCard.tsx`, `desktop/src/pages/settings/SettingsPage.tsx`, `desktop/src/pages/OnboardPage.tsx`, `desktop/shared/ipc-contract.ts`）**：
+  - 新增纯 Python 零依赖本地二维码编码器（严格满足 `connect-src 'none'` CSP）与 5 条 B 站账号 RPC（`bili.auth.status / qr.generate / qr.poll / cookies / logout`），凭据加密落盘 `~/.video-workbench/wb.db` + `key.bin`。
+  - 实现统一的 `BiliAccountCard` 组件（扫码主路径 + 折叠手动 Cookie 兜底 + 昵称/退出管理），挂载于「设置 → 下载与网络」顶部并作为首启向导可选步骤（可跳过）。
+- **B 站画质降级防线、复用校验与高画质覆盖联动（`video_workbench/core/quality_guard.py`, `video_workbench/workers/download_worker.py`, `video_workbench/app/service.py`, `video_workbench/config.py`, `video_workbench/app/errors.py`, `desktop/src/pages/settings/SettingsPage.tsx`）**：
+  - 新增下载前 `playurl` 探测与下载后三态裁决：可避免降级（如未登录 480P / 非大会员高档位）默认阻断并引导登录（新增 `QUALITY_DOWNGRADED` 错误码），片源原生封顶（如老视频最高 480P）自动标 `source_capped: true` 放行防止重跑死循环；兼容横屏、电影宽银幕、竖屏与 `1080P+` 高码率识别，设置页提供「可避免降级时阻断 / 仅告警继续」开关。
+  - 修复 `_existing_is_same()` 画质校验盲区；高画质重下覆盖自动清理旧编辑代理与不同扩展名残留旧源片、刷新 `source` 资产宽高/时长，同时完整保留已有字幕、笔记、切片候选与下游项目阶段。
+- **B 站下载复用逐句原始平台字幕（`video_workbench/core/bili_subs.py`, `video_workbench/workers/download_worker.py`, `video_workbench/core/task_modes.py`, `video_workbench/app/service.py`）**：
+  - 新增 `fetch_raw_segments` 走 `_parse_subtitle()` 原始逐句时间戳（零 15 秒/90 字聚合），保留 `bili_human` / `bili_ai` 来源与语言信息；默认「优先人工，无人工用 AI」（设置页支持切换仅人工 / 关闭），失败静默回落本机 ASR，成功复用后流水线自动跳过本机转录。
+- **BBDown 软件内一键下载安装与托管发现（`video_workbench/core/bbdown_installer.py`, `video_workbench/core/downloader.py`, `video_workbench/workers/download_worker.py`, `video_workbench/app/service.py`, `desktop/src/pages/settings/DownloadAdvancedSection.tsx`, `desktop/shared/ipc-contract.ts`）**：
+  - 新增 `download.bbdown.install` RPC 与 `bbdown.install` 后台任务（RPC 基线 172 → 178）：支持 GitHub API 与 `expanded_assets` 页面双路径容错、复用代理设置、防 zip-slip 安全解压与原子替换回滚，安装至 `~/.video-workbench/tools/bbdown/` 并纳入 `find_bbdown()` 默认查找链（优先级仅次于用户手动指定路径）。
+  - 重构设置页「下载后端检测」卡片为结构化逐后端行与卡内语义反馈条，补齐安装中进度条/状态药丸/失败重试，并清理前后端过时的「手动放进 `tools/` 目录」提示文案。
+- **待人工挑片强提醒与独立 `action` 提示音（`desktop/src/system/sound.ts`, `desktop/src/workspace/WaitingReviewCards.tsx`, `desktop/src/workspace/waiting-review-alert.ts`, `desktop/src/pages/settings/SettingsPage.tsx`）**：
+  - 流水线进入 `waiting_review` 时右下角弹出常驻卡片（带「去切片台挑选」主操作，进入处理或恢复/取消后自动消退），后台失焦时同步发系统通知并闪烁任务栏；3 套音色均新增区分于成功/失败的第 3 种 `action` 提示音与设置页试听按钮。
+
+### Fixed
+
+- **修复配置模式右栏下拉框长选项折行居中挤压（`desktop/src/components/ui/Select.tsx`, `desktop/src/styles/controls.css`, `desktop/src/styles/business-pages.css`, `desktop/src/pages/capture/param-field.tsx`）**：
+  - 触发器内文字强制单行左对齐 + 省略号截断，检查器下拉宽放宽至 `208px`，并补齐 `title` 悬浮完整文案。
+- **修复视觉精析留空无法跟随默认多模态模型（`video_workbench/app/service.py`, `video_workbench/core/task_modes.py`, `desktop/src/pages/settings/LlmAdvancedSection.tsx`, `desktop/src/pages/capture/StepInspector.tsx`）**：
+  - 显式执行 `clip.refine` / 手动精析且 `llm.tasks.vision` 留空时直接回落默认模型；若默认模型为纯文本拒收图像，精准归因报错指路；隐式 `clip_analyze` 保持仅显式配置时触发，统一三处文案口径。
+- **修复流水线子步骤乱弹「任务完成」通知（`video_workbench/app/jobs.py`, `video_workbench/infra/repo.py`, `video_workbench/core/task_modes.py`, `desktop/electron/job-activity.ts`, `desktop/electron/shell-ipc.ts`）**：
+  - 作业事件附带 `pipeline_id` 与 `type`，主进程静默过滤流水线子任务通知与提示音，统一归口至父流水线终态与 `waiting_review`。
+
 ## [1.7.0] - 2026-12-23
 
 「全站柔和微弹动效体系 & 切片人工挑片闭环」里程碑版本：落地 3 档零依赖弹簧动效系统与 FLIP 物理拖拽重排，重构 `clip.review` 显式挑片作用域契约、跨重启待挑片自动恢复与切片台挑片工作条，并修复批量多集确认收尾并发覆写缺陷。

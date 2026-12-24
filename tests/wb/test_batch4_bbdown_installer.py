@@ -215,7 +215,7 @@ def test_non_official_asset_url_rejected_as_validation(bad_url):
 def test_proxy_handler_local_opener_does_not_pollute_env(monkeypatch):
     monkeypatch.setenv("HTTP_PROXY", "http://env-sentinel:1111")
     monkeypatch.setenv("HTTPS_PROXY", "http://env-sentinel:2222")
-    proxy = "http://127.0.0.1:7897"
+    proxy = "http://127.0.0.1:8080"
     op = bi.build_opener(proxy)
     ph = [h for h in op.handlers if isinstance(h, urllib.request.ProxyHandler)]
     assert ph and ph[0].proxies == {"http": proxy, "https": proxy}
@@ -456,7 +456,7 @@ def test_service_rpc_installs_offline_via_queue_and_updates_backends(service, mo
     zip_blob = _zip_bytes({EXE_NAME: b"MZ-INSTALLED-VIA-SERVICE"})
     seen_proxy: list[str] = []
 
-    service.cfg.download.proxy = "http://127.0.0.1:7897"
+    service.cfg.download.proxy = "http://127.0.0.1:8080"
 
     def fake_resolve(*, proxy: str = "", opener=None, release_fetcher=None, asset_suffix=None):
         seen_proxy.append(proxy)
@@ -470,7 +470,7 @@ def test_service_rpc_installs_offline_via_queue_and_updates_backends(service, mo
 
     def fake_zip_dl(url, dest_part, *, proxy: str = "", opener=None, progress=None, cancel=None):
         assert url == ZIP_URL
-        assert proxy == "http://127.0.0.1:7897"
+        assert proxy == "http://127.0.0.1:8080"
         Path(dest_part).write_bytes(zip_blob)
         if progress:
             progress(1.0)
@@ -495,7 +495,7 @@ def test_service_rpc_installs_offline_via_queue_and_updates_backends(service, mo
         final.get("error"),
         final.get("result"),
     )
-    assert seen_proxy == ["http://127.0.0.1:7897"]
+    assert seen_proxy == ["http://127.0.0.1:8080"]
 
     after = service.dispatch("download.backends", {})
     assert after["ok"] is True
@@ -582,7 +582,7 @@ def test_worker_reads_live_bbdown_path_and_args_without_restart(service, tmp_pat
 
 @pytest.mark.parametrize(
     "proxy_url",
-    ["socks5://127.0.0.1:7897", "socks5h://127.0.0.1:7897", "socks4://127.0.0.1:7897"],
+    ["socks5://127.0.0.1:8080", "socks5h://127.0.0.1:8080", "socks4://127.0.0.1:8080"],
 )
 def test_socks_proxy_rejected_with_clear_http_guidance(proxy_url, tmp_path):
     for call in (
@@ -600,7 +600,7 @@ def test_socks_proxy_rejected_with_clear_http_guidance(proxy_url, tmp_path):
         assert "http://" in msg and "https://" in msg and "工具路径" in msg
         assert "选择本地 BBDown 可执行文件" not in msg and "设置 → 下载与网络" not in msg
     assert not (tmp_path / "s.zip.part").exists()
-    assert bi.build_opener("http://127.0.0.1:7897") is not None
+    assert bi.build_opener("http://127.0.0.1:8080") is not None
 
 
 def test_download_bbdown_install_dedup_active_jobs_in_real_queue(service, monkeypatch):
