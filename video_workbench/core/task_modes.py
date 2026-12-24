@@ -679,7 +679,7 @@ MODULE_SPECS: dict[str, dict[str, Any]] = {
     "clip.refine": {
         "group": "clip",
         "label": "视觉精析",
-        "desc": "调用视觉模型检查切片画面，微调入出点与看点。",
+        "desc": "用视觉模型检查画面并微调分数与标题；未单独指定时跟随默认模型（需支持看图）。",
         "requires": ["transcribe", "clip.analyze"],
         "manual": False,
         "params": {
@@ -2164,6 +2164,8 @@ class PipelineRunTracker:
     ) -> None:
         payload = {
             "id": self.pipeline_id,
+            "type": PIPELINE_JOB_TYPE,
+            "pipeline_id": self.pipeline_id,
             "status": status,
             "stage": stage,
             "progress": progress,
@@ -2250,6 +2252,8 @@ class PipelineRunTracker:
                 "job.finished",
                 {
                     "id": self.pipeline_id,
+                    "type": PIPELINE_JOB_TYPE,
+                    "pipeline_id": self.pipeline_id,
                     "status": status,
                     "stage": stage,
                     "progress": progress,

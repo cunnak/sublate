@@ -231,12 +231,15 @@ export function ParamField({
   } else {
     const options = resolveParamOptions(moduleId, paramKey, spec, roles, catalog, { afterReview });
     if (!options.length) return null;
+    const selectOptions = options.map((option) => ({ value: option.value, label: optionLabel(option) }));
+    const currentLabel = selectOptions.find((option) => option.value === raw)?.label;
     control = (
       <Select
         value={raw}
         onValueChange={(value) => onChange(value)}
-        options={options.map((option) => ({ value: option.value, label: optionLabel(option) }))}
+        options={selectOptions}
         ariaLabel={label}
+        title={currentLabel}
         triggerTestId={testId}
         disabled={disabled}
       />

@@ -79,7 +79,9 @@ export function Select({
         title={title}
         data-testid={triggerTestId}
       >
-        <SelectPrimitive.Value placeholder={placeholder} className="wb-select__value" />
+        <span className="wb-select__value">
+          <SelectPrimitive.Value placeholder={placeholder} />
+        </span>
         <SelectPrimitive.Icon asChild>
           <Icon icon={ChevronDown} size={14} className="wb-select__icon" />
         </SelectPrimitive.Icon>

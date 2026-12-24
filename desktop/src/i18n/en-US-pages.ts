@@ -663,7 +663,7 @@ export const enUSPages = {
   "settings.dev.title": "Developer Tools",
   "settings.dev.hint": "Off by default; when on, demo buttons appear in the job panel.",
   "settings.sound.title": "Notification Sound",
-  "settings.sound.hint": "Controls when chimes play on job completion or failure.",
+  "settings.sound.hint": "Controls when chimes play on job completion, failure, or when waiting for manual clip review.",
   "settings.sound.all": "All notifications",
   "settings.sound.background": "Background jobs only",
   "settings.sound.muted": "Muted",
@@ -675,6 +675,7 @@ export const enUSPages = {
   "settings.sound.style.tap": "Minimal Tap",
   "settings.sound.previewSuccess": "Preview Success",
   "settings.sound.previewError": "Preview Failure",
+  "settings.sound.previewAction": "Preview review alert",
   "settings.sound.mutedHint": "Sound is muted; switch to another mode to preview.",
   "settings.keymap.title": "Shortcut Scheme",
   "settings.keymap.hint": "Maps play, cut and mark keys the way your editing app does.",
@@ -1076,6 +1077,8 @@ export const enUSPages = {
   "capture.modeDialog.createTitle": "New Processing Mode",
   "capture.modeDialog.description":
     "Steps run top to bottom; Merge Segments and Clip Review are manual confirmation nodes.",
+  "capture.module.clip.refine.desc":
+    "Uses a vision model to check frames and refine scores and titles. Follows the default model when not set separately (must support image input).",
   "capture.modeDialog.stepsTitle": "Enabled modules",
   "capture.modeDialog.stepsHint":
     "Subtitles, summaries, and clip candidates each depend on transcription and can be enabled independently",
@@ -1843,8 +1846,8 @@ export const enUSPages = {
   "settings.llm.task.summary.hint": "Video and collection summaries.",
   "settings.llm.task.translate": "Subtitle translation",
   "settings.llm.task.translate.hint": "Segment-by-segment subtitle translation.",
-  "settings.llm.task.vision": "Vision",
-  "settings.llm.task.vision.hint": "Frame understanding; needs a multimodal model.",
+  "settings.llm.task.vision": "Image understanding (visual refine)",
+  "settings.llm.task.vision.hint": "Select \"Follow default\" to use the default model (must support image input); text-only models cannot run visual refine.",
   "settings.llm.tasks.hint": "Leave empty to follow the default model.",
   "settings.llm.tasks.title": "Per-task models",
   "settings.llm.temperature.hint": "Higher is more varied, 0-2; around 0.7 suits writing.",

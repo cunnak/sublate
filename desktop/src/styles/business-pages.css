@@ -2243,7 +2243,7 @@ body[data-wb-step-drag="invalid"] * {
   font-size: var(--text-xs);
   cursor: var(--cursor-pointer);
 }
-.settings-choice[data-active="true"] { border-color: var(--ember); background-color: var(--active-wash); color: var(--text); }
+.settings-choice[data-active="true"] { border-color: var(--accent); background-color: var(--active-wash); color: var(--text); }
 .settings-actions { display: flex; gap: var(--gap-2); }
 /* MCP 接入卡片的 JSON 预览：等宽、只读、可横向滚动，颜色全走语义令牌。 */
 .settings-mcp__code {
@@ -4394,6 +4394,12 @@ button.wb-clip-fold__summary:hover {
   min-width: 0;
 }
 .wb-capture-inspector__row-title { color: var(--text); font-size: var(--text-sm); }
+.wb-capture-inspector__module-hint {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--text-xs);
+  line-height: 1.5;
+}
 .wb-capture-inspector__row-hint {
   color: var(--muted);
   font-size: var(--text-xs);
@@ -4405,21 +4411,25 @@ button.wb-clip-fold__summary:hover {
   flex: 0 0 auto;
   gap: var(--gap-2);
 }
-/* 右栏控件列定宽：下拉固定 176px 且贴右缘，长选项走省略号，整列左边缘垂直对齐。 */
+/* 右栏控件列定宽：下拉固定 208px 且贴右缘，长选项单行左对齐走省略号，整列左右边缘对齐。 */
 .wb-capture-inspector__row-control .wb-select__trigger {
   box-sizing: border-box;
-  width: 176px;
-  min-width: 176px;
-  max-width: 176px;
+  width: 208px;
+  min-width: 208px;
+  max-width: 208px;
   overflow: hidden;
+  text-align: left;
 }
 .wb-capture-inspector__row-control .wb-select__trigger .wb-select__value {
   flex: 1 1 auto;
   min-width: 0;
+  text-align: left;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
-.wb-capture-inspector__row-control .wb-input { width: 176px; min-width: 0; }
+.wb-capture-inspector__row-control .wb-input { width: 208px; min-width: 0; }
 .wb-capture-inspector__num { width: 96px; }
-/* 数字框收敛到 96px（DESIGN.md §2.2），单位跟在右侧，不再拉满 176px 留白。 */
+/* 数字框收敛到 96px（DESIGN.md §2.2），单位跟在右侧，不再拉满 208px 留白。 */
 .wb-capture-inspector__row-control .wb-input.wb-capture-inspector__num {
   width: 96px;
   min-width: 96px;
@@ -4438,7 +4448,7 @@ button.wb-clip-fold__summary:hover {
   display: flex;
   align-items: center;
   gap: var(--gap-2);
-  width: 176px;
+  width: 208px;
 }
 .wb-capture-inspector__range .wb-clip-slider { flex: 1 1 auto; width: auto; min-width: 0; }
 .wb-capture-inspector__range-value {
@@ -4796,5 +4806,3 @@ button.wb-clip-fold__summary:hover {
   color: var(--text-2);
   font-size: var(--text-sm);
 }
-
-

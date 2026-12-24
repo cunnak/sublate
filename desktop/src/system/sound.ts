@@ -6,7 +6,7 @@
  */
 import { getDesktopShellPrefs, type SoundStyle } from "./desktop-prefs";
 
-export type ChimeKind = "success" | "error";
+export type ChimeKind = "success" | "error" | "action";
 
 interface ToneProfile {
   waveform: OscillatorType;
@@ -17,19 +17,22 @@ interface ToneProfile {
   peakGain: number;
 }
 
-/** 三套本地合成音色（成功 / 失败各自区分旋律与波形），零外链、峰值音量克制。 */
+/** 三套本地合成音色（成功上行、失败下行、人工待处理为往复/重复动机），零外链、峰值音量克制。 */
 export const SOUND_STYLE_PROFILES: Record<SoundStyle, Record<ChimeKind, ToneProfile>> = {
   chime: {
     success: { waveform: "sine", notes: [659.25, 987.77], stepSec: 0.13, attackSec: 0.012, decaySec: 0.17, peakGain: 0.075 },
     error: { waveform: "sine", notes: [392, 261.63], stepSec: 0.14, attackSec: 0.012, decaySec: 0.19, peakGain: 0.075 },
+    action: { waveform: "sine", notes: [783.99, 587.33, 783.99], stepSec: 0.15, attackSec: 0.01, decaySec: 0.17, peakGain: 0.08 },
   },
   marimba: {
     success: { waveform: "triangle", notes: [523.25, 659.25, 783.99], stepSec: 0.085, attackSec: 0.008, decaySec: 0.14, peakGain: 0.09 },
     error: { waveform: "triangle", notes: [349.23, 293.66], stepSec: 0.12, attackSec: 0.008, decaySec: 0.18, peakGain: 0.09 },
+    action: { waveform: "triangle", notes: [587.33, 440, 587.33], stepSec: 0.13, attackSec: 0.008, decaySec: 0.17, peakGain: 0.095 },
   },
   tap: {
     success: { waveform: "sine", notes: [1046.5], stepSec: 0.07, attackSec: 0.005, decaySec: 0.075, peakGain: 0.065 },
     error: { waveform: "sine", notes: [293.66, 220], stepSec: 0.085, attackSec: 0.006, decaySec: 0.095, peakGain: 0.07 },
+    action: { waveform: "sine", notes: [880, 880], stepSec: 0.12, attackSec: 0.005, decaySec: 0.09, peakGain: 0.075 },
   },
 };
 
@@ -45,7 +48,7 @@ function getAudioContext(): AudioContext | null {
   return audioContext;
 }
 
-/** 按当前选定（或指定）提示音风格播放真实任务提示音：成功上行/清脆、失败下行/低沉。 */
+/** 按当前选定（或指定）提示音风格播放真实任务提示音：成功上行、失败下行、人工待处理往复/重复。 */
 export function playNotificationChime(kind: ChimeKind = "success", style?: SoundStyle): void {
   try {
     const context = getAudioContext();
@@ -93,8 +96,10 @@ export function initNotificationSounds(): () => void {
   const off = bridge.onEvent((event) => {
     if (event.name !== "app.sound") return;
     const payload = event.payload as { kind?: string } | null | undefined;
-    if (payload?.kind === "success" || payload?.kind === "failure") {
-      playIfAllowed(payload.kind === "failure" ? "error" : "success");
+    if (payload?.kind === "success" || payload?.kind === "failure" || payload?.kind === "action") {
+      playIfAllowed(
+        payload.kind === "failure" ? "error" : payload.kind === "action" ? "action" : "success",
+      );
     }
   });
   return off;

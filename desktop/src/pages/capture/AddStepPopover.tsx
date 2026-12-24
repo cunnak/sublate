@@ -96,7 +96,7 @@ export function AddStepPopover({
                           data-testid={"capture-add-step-item-" + item.module}
                           data-module={item.module}
                           disabled={added}
-                          title={added ? t("capture.modeDialog.addStepPresent") : item.desc}
+                          title={added ? t("capture.modeDialog.addStepPresent") : item.module === "clip.refine" ? t("capture.module.clip.refine.desc") : item.desc}
                           onClick={() => {
                             setOpen(false);
                             onAdd(item.module);

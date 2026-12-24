@@ -317,6 +317,21 @@ function WorkbenchShellChrome(): ReactNode {
     changeStageRef.current(next as StageKey);
   }, []);
 
+  const openClipReview = useCallback(
+    (projectId: string) => openStageFromMenu("clip", projectId),
+    [openStageFromMenu],
+  );
+
+  useEffect(() => {
+    const onOpenClipReview = (event: Event): void => {
+      const detail = asRecord((event as CustomEvent).detail);
+      const projectId = typeof detail.projectId === "string" ? detail.projectId : "";
+      if (projectId) openClipReview(projectId);
+    };
+    window.addEventListener("wb:open-clip-review", onOpenClipReview);
+    return () => window.removeEventListener("wb:open-clip-review", onOpenClipReview);
+  }, [openClipReview]);
+
   useEffect(
     () =>
       registerStagePanelHandlers({

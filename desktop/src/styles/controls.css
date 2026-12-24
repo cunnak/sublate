@@ -171,6 +171,7 @@ input[type="radio"] { accent-color: var(--accent); }
   justify-content: space-between;
   gap: var(--gap-2);
   min-width: 148px;
+  max-width: 100%;
   height: var(--control-h);
   padding: 0 var(--gap-2);
   border: 1px solid var(--line);
@@ -178,6 +179,8 @@ input[type="radio"] { accent-color: var(--accent); }
   background-color: var(--panel-2);
   color: var(--text);
   font-size: var(--text-sm);
+  text-align: left;
+  overflow: hidden;
   cursor: var(--cursor-pointer);
   transition: border-color var(--motion-fast) var(--motion-ease);
 }
@@ -192,12 +195,29 @@ input[type="radio"] { accent-color: var(--accent); }
 }
 
 .wb-select__value {
+  display: block;
+  flex: 1 1 auto;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  text-align: left;
 }
 
-.wb-select__value[data-placeholder] {
+.wb-select__value > span,
+.wb-select__trigger > span:first-child {
+  display: block;
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: left;
+}
+
+.wb-select__value[data-placeholder],
+.wb-select__value > span[data-placeholder] {
   color: var(--muted);
 }
 

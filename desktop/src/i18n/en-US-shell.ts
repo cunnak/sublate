@@ -29,6 +29,12 @@ export const enUSShell = {
   "topbar.search.placeholder": "Search projects and commands",
   "topbar.search.hint": "Global search (command palette lands in M4)",
   "topbar.clipReview.badgeHint": "{count} project(s) awaiting clip selection; click to open Clip Bench",
+  "reviewReminder.title": "Waiting for clip review",
+  "reviewReminder.hint": "{count} candidates ready for review",
+  "reviewReminder.hintGeneric": "Pick candidates to resume",
+  "reviewReminder.projectFallback": "Current video project",
+  "reviewReminder.openClip": "Pick in Clip stage",
+  "reviewReminder.dismissLabel": "Hide reminder for now",
 
   /* ------------------------------------------------------------ 外壳通用文案 */
   "titlebar.context.default": "Design System Showcase",

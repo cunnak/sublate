@@ -16,6 +16,7 @@ export interface JobSnapshot {
   type: string;
   projectId: string;
   title: string;
+  pipelineId?: string;
 }
 
 export type TaskbarMode = "none" | "normal" | "paused" | "error";
@@ -136,6 +137,14 @@ function pickString(...values: unknown[]): string {
   return "";
 }
 
+/** Pipeline child jobs (non-null pipelineId and type !== "pipeline.run") stay silent. */
+export function isPipelineChildJob(
+  job: Pick<JobSnapshot, "pipelineId" | "type"> | null | undefined,
+): boolean {
+  if (!job) return false;
+  return Boolean(String(job.pipelineId ?? "").trim()) && job.type !== "pipeline.run";
+}
+
 export function snapshotFromJobRecord(value: unknown, previous?: JobSnapshot): JobSnapshot | null {
   const job = asRecord(value);
   const id = pickString(job.id, job.job_id);
@@ -158,6 +167,7 @@ export function snapshotFromJobRecord(value: unknown, previous?: JobSnapshot): J
     type,
     projectId: pickString(job.project_id, payload.project_id) || previous?.projectId || "",
     title,
+    pipelineId: pickString(job.pipeline_id, job.pipelineId, payload.pipeline_id) || previous?.pipelineId || "",
   };
 }
 
@@ -179,24 +189,39 @@ export class JobActivityTracker {
       // Pipeline terminal payloads can omit the full job row. Keep the last
       // known title/type/project so the completion Toast can still identify
       // the task and route clicks back to its project.
-      const record = body.job ?? body;
-      const id = pickString(asRecord(record).id, asRecord(record).job_id, body.id);
+      const record = asRecord(body.job ?? body);
+      const merged: Record<string, unknown> = { ...record };
+      if (!pickString(merged.pipeline_id, merged.pipelineId)) merged.pipeline_id = body.pipeline_id;
+      if (!pickString(merged.type)) merged.type = body.type;
+      if (!pickString(merged.project_id)) merged.project_id = body.project_id;
+      const id = pickString(merged.id, merged.job_id, body.id);
       const previous = id ? this.jobs.get(id) : undefined;
-      const job = snapshotFromJobRecord(record, previous);
+      const job = snapshotFromJobRecord(merged, previous);
       if (job) this.jobs.set(job.id, job);
       return;
     }
     if (name === "job.updated") {
-      const id = pickString(body.id, body.job_id);
+      const nestedJob = asRecord(body.job);
+      const nestedPayload = asRecord(nestedJob.payload);
+      const id = pickString(body.id, body.job_id, nestedJob.id);
       if (!id) return;
       const previous = this.jobs.get(id);
       const next: JobSnapshot = {
         id,
-        status: normalizeJobStatus(body.status ?? previous?.status ?? "running"),
+        status: normalizeJobStatus(body.status ?? nestedJob.status ?? previous?.status ?? "running"),
         progress: body.progress === undefined || body.progress === null ? previous?.progress ?? 0 : clampProgress(body.progress),
-        type: previous?.type ?? pickString(body.type),
-        projectId: previous?.projectId ?? pickString(body.project_id),
+        type: pickString(previous?.type, body.type, nestedJob.type),
+        projectId: pickString(previous?.projectId, body.project_id, nestedJob.project_id, nestedPayload.project_id),
         title: previous?.title ?? pickString(body.target_title, body.title, body.type, id),
+        pipelineId:
+          pickString(
+            body.pipeline_id,
+            body.pipelineId,
+            nestedJob.pipeline_id,
+            nestedPayload.pipeline_id,
+          ) ||
+          previous?.pipelineId ||
+          "",
       };
       this.jobs.set(id, next);
     }
@@ -205,7 +230,13 @@ export class JobActivityTracker {
   /** 启动时从 job.list / app.bootstrap 的既有任务回填，避免看不到已在跑的任务。 */
   hydrate(value: unknown): void {
     const body = asRecord(value);
-    const list = Array.isArray(value) ? value : Array.isArray(body.jobs) ? body.jobs : [];
+    const list = Array.isArray(value)
+      ? value
+      : Array.isArray(body.jobs)
+        ? body.jobs
+        : Array.isArray(body.items)
+          ? body.items
+          : [];
     for (const item of list) {
       const job = snapshotFromJobRecord(item);
       // Only live rows matter on startup; job.list is a history feed and old
@@ -242,5 +273,115 @@ export class JobActivityTracker {
 
   clear(): void {
     this.jobs.clear();
+  }
+}
+
+export interface WaitingReviewAlert {
+  pipelineId: string;
+  projectId: string;
+  projectTitle: string;
+  pendingCount: number;
+}
+
+function reviewKey(item: Record<string, unknown>): string {
+  const rid = pickString(item.review_id, item.reviewId);
+  if (rid) return rid;
+  const pid = pickString(item.project_id, item.projectId);
+  return pid ? "project:" + pid : "";
+}
+
+function reviewAlertFromItem(item: Record<string, unknown>, pipelineId: string, pendingCount: number): WaitingReviewAlert {
+  return {
+    pipelineId,
+    projectId: pickString(item.project_id, item.projectId),
+    projectTitle: pickString(item.project_title, item.title),
+    pendingCount: Math.max(1, pendingCount),
+  };
+}
+
+/**
+ * Edge detector for pipeline waiting_review notifications:
+ * fires only on first entry into waiting_review or when new review items appear.
+ * Subsequent job.updated progress refreshes with the same review set stay silent.
+ */
+export class WaitingReviewAlertTracker {
+  private readonly active = new Map<string, Set<string>>();
+
+  observeJobUpdated(payload: unknown): WaitingReviewAlert | null {
+    const body = asRecord(payload);
+    const bodyType = pickString(body.type, asRecord(body.job).type);
+    if (bodyType && bodyType !== "pipeline.run") return null;
+    const result = body.result && typeof body.result === "object" ? asRecord(body.result) : null;
+    const id = pickString(body.id, body.job_id, result?.pipeline_id);
+    if (!id) return null;
+    const status = normalizeJobStatus(body.status);
+    const waiting = result?.waiting_review === true || status === "waiting_review";
+    if (!waiting) {
+      if (result && "waiting_review" in result) this.active.delete(id);
+      if (status === "succeeded" || status === "failed" || status === "canceled") this.active.delete(id);
+      return null;
+    }
+    const rawItems = result && Array.isArray(result.pending_reviews) ? result.pending_reviews : [];
+    const items = rawItems.map(asRecord);
+    const keys = items.length
+      ? items.map((item, index) => reviewKey(item) || "item:" + index)
+      : ["__pending__"];
+    const prev = this.active.get(id);
+    this.active.set(id, new Set(keys));
+    const freshKeys = prev ? keys.filter((key) => !prev.has(key)) : keys;
+    if (prev && freshKeys.length === 0) return null;
+    const chosen =
+      items.find((item, index) => freshKeys.includes(reviewKey(item) || "item:" + index)) ??
+      items[0] ??
+      {};
+    const alert = reviewAlertFromItem(chosen, id, items.length);
+    if (!alert.projectId) {
+      alert.projectId = pickString(body.project_id);
+    }
+    if (!alert.projectTitle) {
+      alert.projectTitle = pickString(body.project_title, body.target_title);
+    }
+    return alert;
+  }
+
+  observeTaskModeWaitingReview(payload: unknown): WaitingReviewAlert | null {
+    const body = asRecord(payload);
+    const item = body.pending && typeof body.pending === "object" ? asRecord(body.pending) : body;
+    const pipelineId = pickString(item.pipeline_id);
+    const key = reviewKey(item);
+    if (!pipelineId || !key) return null;
+    const prev = this.active.get(pipelineId);
+    if (prev && prev.has(key)) return null;
+    const next = new Set(prev ?? []);
+    next.add(key);
+    this.active.set(pipelineId, next);
+    return reviewAlertFromItem(item, pipelineId, next.size);
+  }
+
+  /** Record already-waiting pipelines from job.list at startup without firing alerts. */
+  seedFromJobs(value: unknown): void {
+    const body = asRecord(value);
+    const list = Array.isArray(value)
+      ? value
+      : Array.isArray(body.jobs)
+        ? body.jobs
+        : Array.isArray(body.items)
+          ? body.items
+          : [];
+    for (const raw of list) {
+      const row = asRecord(raw);
+      if (pickString(row.type) !== "pipeline.run") continue;
+      const result = asRecord(row.result);
+      if (result.waiting_review !== true) continue;
+      const id = pickString(row.id, row.job_id);
+      if (!id) continue;
+      const rawItems = Array.isArray(result.pending_reviews) ? result.pending_reviews : [];
+      const keys = rawItems.map((item, index) => reviewKey(asRecord(item)) || "item:" + index);
+      this.active.set(id, new Set(keys.length ? keys : ["__pending__"]));
+    }
+  }
+
+  clear(pipelineId: string): void {
+    if (pipelineId) this.active.delete(pipelineId);
   }
 }

@@ -19,12 +19,16 @@ import * as path from "node:path";
 import { CleanFeedManager } from "./clean-feed";
 import {
   JobActivityTracker,
+  isPipelineChildJob,
   normalizeJobStatus,
   shouldFlashFrame,
   shouldPlayJobSound,
+  shouldPlaySound,
   shouldShowJobNotification,
+  WaitingReviewAlertTracker,
   type SoundMode,
   type TaskbarState,
+  type WaitingReviewAlert,
 } from "./job-activity";
 import { mt, normalizeMainLocale, setMainLocale, type MainLocale } from "./i18n";
 import type { MediaProtocol } from "./media-protocol";
@@ -80,6 +84,13 @@ const LOCALE_SYNC_METHODS = new Set([
 
 function asPlainObject(value: unknown): Record<string, unknown> | null {
   return value && typeof value === "object" ? (value as Record<string, unknown>) : null;
+}
+
+function pickFirstString(...values: unknown[]): string {
+  for (const value of values) {
+    if (typeof value === "string" && value.trim()) return value.trim();
+  }
+  return "";
 }
 
 /**
@@ -403,6 +414,7 @@ function listDisplays(): DisplayInfo[] {
 
 export class ShellIpcController {
   readonly jobTracker = new JobActivityTracker();
+  private readonly reviewAlerts = new WaitingReviewAlertTracker();
   private mainWindow: BrowserWindow | null = null;
   private readonly titleBarThemeByWindow = new Map<number, TitleBarTheme>();
   private lastTaskbar: TaskbarState = { mode: "none", progress: -1 };
@@ -514,6 +526,7 @@ export class ShellIpcController {
     try {
       const jobs = await sidecar.request<unknown>("job.list");
       this.jobTracker.hydrate(jobs);
+      this.reviewAlerts.seedFromJobs(jobs);
       this.applyTaskbar(this.jobTracker.aggregate());
       this.host.getPowerSave()?.refresh("startup-hydrate");
       this.host.log("info", `job hydration complete: ${Array.isArray(jobs) ? jobs.length : 0} job(s)`);
@@ -528,18 +541,37 @@ export class ShellIpcController {
     this.jobTracker.handleEvent(name, payload);
     this.applyTaskbar(this.jobTracker.aggregate());
     this.host.getPowerSave()?.refresh(this.jobTracker.hasHeavyActive() ? "heavy-jobs-active" : "idle");
+
+    const body = asPlainObject(payload) ?? {};
+    if (name === "job.updated") {
+      this.handleWaitingReviewAlert(this.reviewAlerts.observeJobUpdated(body));
+    } else if (name === "task_mode.waiting_review") {
+      this.handleWaitingReviewAlert(this.reviewAlerts.observeTaskModeWaitingReview(body));
+    }
     if (name !== "job.finished") return;
-    const body = payload && typeof payload === "object" ? (payload as Record<string, unknown>) : {};
-    const status = normalizeJobStatus(body.status ?? (body.job as Record<string, unknown> | undefined)?.status);
-    const id = typeof body.id === "string" ? body.id : "";
+
+    const jobRecord = asPlainObject(body.job) ?? {};
+    const jobPayload = asPlainObject(jobRecord.payload) ?? {};
+    const id = pickFirstString(body.id, body.job_id, jobRecord.id);
+    const status = normalizeJobStatus(body.status ?? jobRecord.status);
+    this.reviewAlerts.clear(id);
+    const tracked = id ? this.jobTracker.get(id) : undefined;
+    const pipelineId =
+      pickFirstString(jobRecord.pipeline_id, jobPayload.pipeline_id, body.pipeline_id) ||
+      tracked?.pipelineId ||
+      "";
+    const jobType = pickFirstString(jobRecord.type, body.type) || tracked?.type || "";
+    // Pipeline child steps never notify/flash/chime on their own; the parent owns it.
+    if (isPipelineChildJob({ pipelineId, type: jobType })) return;
+
     const focused = this.mainWindow?.isFocused() ?? false;
     if (shouldFlashFrame(status, focused)) {
       this.flashFrameState = true;
       this.mainWindow?.flashFrame(true);
     }
     if (shouldShowJobNotification(status, focused)) {
-      const job = id ? this.jobTracker.get(id) : undefined;
-      const title = job?.title || job?.type || id || mt("notify.jobFallback");
+      const title = tracked?.title || jobType || id || mt("notify.jobFallback");
+      const projectId = pickFirstString(tracked?.projectId, jobRecord.project_id, body.project_id);
       this.showNotification(
         {
           title: status === "failed" ? mt("notify.jobFailed.title") : mt("notify.jobSucceeded.title"),
@@ -548,7 +580,7 @@ export class ShellIpcController {
               ? mt("notify.jobFailed.body", { title })
               : mt("notify.jobSucceeded.body", { title }),
           ...(id ? { jobId: id } : {}),
-          ...(job?.projectId ? { projectId: job.projectId } : {}),
+          ...(projectId ? { projectId } : {}),
           silent: true,
         },
         true,
@@ -556,6 +588,31 @@ export class ShellIpcController {
     }
     if (shouldPlayJobSound(this.soundMode, focused, status)) {
       this.emitSound(status === "failed" ? "failure" : "success");
+    }
+  }
+
+  private handleWaitingReviewAlert(alert: WaitingReviewAlert | null): void {
+    if (!alert) return;
+    const focused = this.mainWindow?.isFocused() ?? false;
+    if (shouldPlaySound(this.soundMode, focused)) {
+      this.emitSound("action");
+    }
+    if (!focused) {
+      this.flashFrameState = true;
+      const win = this.mainWindow;
+      if (win && !win.isDestroyed()) win.flashFrame(true);
+      const projectTitle = alert.projectTitle || mt("notify.jobFallback");
+      this.showNotification(
+        {
+          title: mt("notify.waitingReview.title"),
+          body: mt("notify.waitingReview.body", { title: projectTitle }),
+          jobId: alert.pipelineId,
+          ...(alert.projectId ? { projectId: alert.projectId } : {}),
+          action: "clip_review",
+          silent: true,
+        },
+        true,
+      );
     }
   }
 
@@ -974,13 +1031,18 @@ export class ShellIpcController {
     win.setProgressBar(Math.max(0, Math.min(1, state.progress)), { mode: state.mode });
   }
 
-  private emitSound(kind: "success" | "failure"): void {
+  private emitSound(kind: "success" | "failure" | "action"): void {
     const payload = { mode: this.soundMode, kind };
     broadcast("wb:sound", payload);
     broadcastEvent("app.sound", payload);
   }
 
-  private handleNotificationClick(payload: { jobId?: string; projectId?: string; focus: true }): void {
+  private handleNotificationClick(payload: {
+    jobId?: string;
+    projectId?: string;
+    action?: string;
+    focus: true;
+  }): void {
     const win = this.mainWindow;
     if (win && !win.isDestroyed()) {
       if (win.isMinimized()) win.restore();
@@ -1010,6 +1072,7 @@ export class ShellIpcController {
       body,
       ...(request.jobId ? { jobId: request.jobId } : {}),
       ...(request.projectId ? { projectId: request.projectId } : {}),
+      ...(request.action ? { action: request.action } : {}),
       silent: request.silent ?? true,
       at: Date.now(),
       shown: false,
@@ -1027,6 +1090,7 @@ export class ShellIpcController {
           this.handleNotificationClick({
             ...(record.jobId ? { jobId: record.jobId } : {}),
             ...(record.projectId ? { projectId: record.projectId } : {}),
+            ...(record.action ? { action: record.action } : {}),
             focus: true,
           });
         });

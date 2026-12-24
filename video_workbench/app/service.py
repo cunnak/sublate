@@ -8236,11 +8236,10 @@ class WorkbenchService:
             return _UnconfiguredClient(), ""
 
     def _vision_client(self) -> tuple[Any, str]:
-        """给 P6-01 画面精析用的 vision 客户端。
+        """返回显式配置的 `llm.tasks.vision` 客户端；未单独配置时返回 `(None, "")`。
 
-        与 `_clip_client` 不同，这里**没配就返回 (None, "")**、由上层直接跳过：
-        "精析"是加分项，没配 vision 模型时它应该安静地不工作，而不是拿一个
-        纯文本模型去猜画面（那只会给出比字幕层更差的分数）。
+        需要「留空回落默认模型」的显式精析由 `_explicit_vision_client` 负责；
+        这里保持只看 `tasks.vision`，供隐式附带精析与主体跟随增强复用。
         """
         model = str(getattr(self.cfg.llm.tasks, "vision", "") or "").strip()
         if not model:
@@ -8248,11 +8247,45 @@ class WorkbenchService:
         try:
             client = self._llm_client("vision")
             client.require()
-            return client, model
+            return client, str(getattr(client, "model", "") or model)
         except WBError as exc:
             if exc.code != "LLM_NOT_CONFIGURED":
                 raise
             return None, ""
+
+    def _explicit_vision_client(self) -> tuple[Any, str, str]:
+        """显式视觉精析的客户端路由：优先 `tasks.vision`，留空则跟随当前默认通用模型。
+
+        返回 `(client, model_name, vision_source)`，`vision_source` 为 `"task"` 或 `"default"`。
+        """
+        configured = str(getattr(self.cfg.llm.tasks, "vision", "") or "").strip()
+        if configured:
+            client, model = self._vision_client()
+            if client is None:
+                raise WBError(
+                    "LLM_NOT_CONFIGURED",
+                    "已配置的图像理解模型尚未填齐地址、密钥或模型名，请在「设置 → 模型 → "
+                    "按任务指定模型 → 图像理解（视觉精析）」中检查配置",
+                    msg_code="err.VISION_TASK_MODEL_NOT_CONFIGURED",
+                )
+            return client, model, "task"
+        try:
+            client = self._llm_client("vision")
+            client.require()
+        except WBError as exc:
+            if exc.code != "LLM_NOT_CONFIGURED":
+                raise
+            raise WBError(
+                "LLM_NOT_CONFIGURED",
+                "默认模型尚未配置完整，无法执行视觉精析；请在「设置 → 模型」中配置默认模型，"
+                "或为「图像理解（视觉精析）」指定多模态模型",
+                msg_code="err.VISION_DEFAULT_MODEL_NOT_CONFIGURED",
+            ) from exc
+        resolved = (
+            str(getattr(client, "model", "") or "").strip()
+            or resolve_task_model(self.cfg.llm, "vision")[1]
+        )
+        return client, resolved, "default"
 
     def clip_analyze(
         self,
@@ -8572,10 +8605,13 @@ class WorkbenchService:
                 f"{len(long_rows)} 个长章节（>180 秒）默认跳过画面精析，需要时可对单条手动精析"
             )
         want = bool(str(getattr(self.cfg.llm.tasks, "vision", "") or "").strip())
+        explicit = bool(manual or flag is True)
         if flag is False:
             notes.append("按本次请求跳过了画面精析")
             return notes, 0, "", 0
-        if flag is None and not want:
+        if not explicit and not want:
+            # 隐式附带精析（clip_analyze 的 flag=None 且非 manual）只在显式配置
+            # tasks.vision 时触发；纯文本默认模型不应在每次分析时白撞一次 400。
             notes.append("没配 vision 模型，跳过画面精析（分数只按字幕与弹幕热度算）")
             return notes, 0, "", 0
         subset = (
@@ -8587,7 +8623,16 @@ class WorkbenchService:
         )
         if not subset:
             return notes, 0, "", 0
-        client_v, vision_model = self._vision_client()
+        if want:
+            client_v, vision_model = self._vision_client()
+            vision_source = "task"
+            if client_v is None:
+                if explicit:
+                    client_v, vision_model, vision_source = self._explicit_vision_client()
+                else:
+                    return notes, 0, "", 0
+        else:
+            client_v, vision_model, vision_source = self._explicit_vision_client()
         source = next(
             (a for a in self.repo.asset_list(project_id) if a.get("kind") == "source"), {}
         )
@@ -8601,6 +8646,7 @@ class WorkbenchService:
             source_path=str(source.get("path") or ""),
             work_dir=Path(self.cfg.cache_root) / "tmp" / ctx.job_id,
             model=vision_model,
+            vision_source=vision_source,
             on_progress=ctx.log,
             should_cancel=ctx.should_cancel,
         )
@@ -9389,8 +9435,8 @@ class WorkbenchService:
         target = self.repo.candidate_get(candidate_id)
         if not target:
             raise WBError("NOT_FOUND", "找不到这个候选")
-        if not str(getattr(self.cfg.llm.tasks, "vision", "") or "").strip():
-            raise WBError("LLM_NOT_CONFIGURED", "还没有配置 vision 模型，无法做画面精析")
+        # 显式手动精析：tasks.vision 留空时直接回落当前默认模型（需支持看图）。
+        self._explicit_vision_client()
         job = self.jobs.submit(
             "clip.refine",
             str(target["project_id"]),

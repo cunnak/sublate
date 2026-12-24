@@ -25,11 +25,17 @@ import { SettingsPage } from "./pages/settings/SettingsPage";
 import { TitleBar } from "./components/TitleBar";
 import { LaunchSplash } from "./components/LaunchSplash";
 import { GlobalEditContextMenu } from "./components/ui/GlobalEditContextMenu";
+import { WaitingReviewCards } from "./components/WaitingReviewCards";
 import { t, useLocale } from "./i18n";
 import { PopoutHost } from "./panels/PopoutHost";
 import { callRawRpc, hasDesktopBridge } from "./system/rpc";
 import { asRecord } from "./pages/business-shared";
-import { ActiveProjectProvider } from "./workspace/active-project";
+import {
+  ActiveProjectProvider,
+  readActiveProjectId,
+  storeActiveProjectId,
+} from "./workspace/active-project";
+import { readStageFromHash } from "./workspace/stages";
 import { WorkbenchShell } from "./workspace/WorkbenchShell";
 
 export type AppRoute = "workbench" | "showcase" | "clean-feed" | "popout" | "settings" | "about" | "onboard";
@@ -53,9 +59,13 @@ export default function App() {
    */
   useLocale();
   const [route, setRoute] = useState<AppRoute>(readRoute);
+  const [hash, setHash] = useState<string>(() => window.location.hash);
 
   useEffect(() => {
-    const onHashChange = (): void => setRoute(readRoute());
+    const onHashChange = (): void => {
+      setRoute(readRoute());
+      setHash(window.location.hash);
+    };
     window.addEventListener("hashchange", onHashChange);
     return () => window.removeEventListener("hashchange", onHashChange);
   }, []);
@@ -63,6 +73,21 @@ export default function App() {
   useEffect(() => {
     document.documentElement.dataset.route = route;
   }, [route]);
+
+  // Clicking a "Waiting for clip review" system notification jumps straight to that project in Clip.
+  useEffect(() => {
+    const bridge = typeof window !== "undefined" ? window.wbDesktop : undefined;
+    if (!bridge || typeof bridge.onEvent !== "function") return undefined;
+    return bridge.onEvent((event) => {
+      if (event.name !== "app.notification-click") return;
+      const payload = asRecord(event.payload);
+      const projectId = typeof payload.projectId === "string" ? payload.projectId : "";
+      if (payload.action !== "clip_review" || !projectId) return;
+      storeActiveProjectId(projectId);
+      window.dispatchEvent(new CustomEvent("wb:open-clip-review", { detail: { projectId } }));
+      window.location.hash = "#/clip";
+    });
+  }, []);
 
   /**
    * 首启自动进向导。
@@ -152,10 +177,26 @@ export default function App() {
     );
   };
 
+  const showReviewReminders =
+    route === "workbench" || route === "settings" || route === "about";
+
+  const openClipReviewFromReminder = (projectId: string): void => {
+    storeActiveProjectId(projectId);
+    window.dispatchEvent(new CustomEvent("wb:open-clip-review", { detail: { projectId } }));
+    window.location.hash = "#/clip";
+  };
+
   return (
     <>
       <GlobalEditContextMenu />
       {renderRouteView()}
+      {showReviewReminders ? (
+        <WaitingReviewCards
+          stage={route === "workbench" ? readStageFromHash(hash) : ""}
+          activeProjectId={route === "workbench" ? readActiveProjectId() : ""}
+          onOpenClipReview={openClipReviewFromReminder}
+        />
+      ) : null}
     </>
   );
 }

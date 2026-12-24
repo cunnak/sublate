@@ -368,6 +368,8 @@ class JobContext:
             eta,
             stage_code=stage_code,
             stage_params=stage_params,
+            job_type=self.job_type,
+            pipeline_id=str(self.payload.get("pipeline_id") or ""),
         )
 
     def log(self, line: str) -> None:
@@ -567,7 +569,11 @@ class JobManager:
         )
         # 事件必须在 start() 之前发（界面靠它插第一行），但不能在 _lock 里发：
         # emit_now 会走到 EventBus 自己的锁，两把锁叠在一起是白送的死锁面。
-        self.events.emit_now("job.created", {"job": job})
+        created_row = dict(job)
+        pipeline_id_text = str(body.get("pipeline_id") or "").strip()
+        if pipeline_id_text:
+            created_row["pipeline_id"] = pipeline_id_text
+        self.events.emit_now("job.created", {"job": created_row})
 
         # 登记与 start() 必须在同一个临界区：shutdown() 也在这把锁里拍快照。
         # 拆成两段就会出现「已登记、没起来」的线程被 join（RuntimeError），
@@ -672,7 +678,14 @@ class JobManager:
                 return
             self.events.emit_now(
                 "job.updated",
-                {"id": job_id, "status": "running", "stage": None, "progress": 0},
+                {
+                    "id": job_id,
+                    "status": "running",
+                    "type": job_type,
+                    "pipeline_id": str((payload or {}).get("pipeline_id") or ""),
+                    "stage": None,
+                    "progress": 0,
+                },
             )
 
             handler = self._handlers[job_type]
@@ -777,10 +790,16 @@ class JobManager:
             )
         # 完成是状态跃迁，必须立即发，不节流
         self._clean_tmp(job_id)
-        self.events.emit_now(
-            "job.finished",
-            {"id": job_id, "status": status, "result": result, "error": error, "job": job},
-        )
+        finished_payload: dict[str, Any] = {
+            "id": job_id,
+            "status": status,
+            "type": str(job.get("type") or ""),
+            "pipeline_id": str(job.get("pipeline_id") or ""),
+            "result": result,
+            "error": error,
+            "job": job,
+        }
+        self.events.emit_now("job.finished", finished_payload)
 
     def _clean_tmp(self, job_id: str) -> None:
         """删这个任务自己的临时目录。
@@ -809,6 +828,8 @@ class JobManager:
         *,
         stage_code: str | None = None,
         stage_params: dict[str, Any] | None = None,
+        job_type: str = "",
+        pipeline_id: str = "",
     ) -> None:
         progress = None if value is None else max(0.0, min(1.0, float(value)))
         # 语义码与阶段原文是两件事：原文照旧落 stage 那一列（界面按它显示），
@@ -838,6 +859,8 @@ class JobManager:
         self.events.emit(
             "job.updated",
             {
+                "type": job_type,
+                "pipeline_id": pipeline_id,
                 "id": job_id,
                 "status": "running",
                 "stage": stage,

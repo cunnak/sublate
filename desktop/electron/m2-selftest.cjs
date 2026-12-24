@@ -12,6 +12,8 @@ const {
   shouldPlaySound,
   shouldPlayJobSound,
   JobActivityTracker,
+  isPipelineChildJob,
+  WaitingReviewAlertTracker,
 } = require("../dist-electron/electron/job-activity.js");
 const { PowerSaveController } = require("../dist-electron/electron/power-save.js");
 const { normalizeTitleBarTheme, resolveEffectiveSkin, nativeThemeSourceForSkin, isValidCssColor } = require("../dist-electron/electron/titlebar-theme.js");
@@ -148,6 +150,59 @@ assert.ok(moved.bounds.x >= 0 && moved.bounds.y >= 0);
 const kept = clampBoundsToDisplays({ x: 10, y: 10, width: 400, height: 300 }, [primary], primary);
 assert.equal(kept.moved, false);
 
+
+// Batch 1 (#2 + #3): pipeline child silence & waiting_review edge alerts
+assert.equal(isPipelineChildJob({ pipelineId: 'p1', type: 'transcribe' }), true);
+assert.equal(isPipelineChildJob({ pipelineId: '  p1  ', type: 'clip.refine' }), true);
+assert.equal(isPipelineChildJob({ pipelineId: 'p1', type: 'pipeline.run' }), false);
+assert.equal(isPipelineChildJob({ pipelineId: '', type: 'transcribe' }), false);
+assert.equal(isPipelineChildJob({ type: 'transcribe' }), false);
+assert.equal(isPipelineChildJob(null), false);
+
+const childTracker = new JobActivityTracker();
+childTracker.handleEvent('job.created', { job: { id: 'child-1', status: 'running', progress: 0.1, type: 'transcribe', pipeline_id: 'pipe-1' } });
+childTracker.handleEvent('job.updated', { id: 'child-1', status: 'running', progress: 0.5 });
+childTracker.handleEvent('job.finished', { id: 'child-1', status: 'succeeded', job: { id: 'child-1', status: 'succeeded', type: 'transcribe', payload: { pipeline_id: 'pipe-1' } } });
+assert.equal(childTracker.get('child-1').pipelineId, 'pipe-1');
+assert.equal(isPipelineChildJob(childTracker.get('child-1')), true);
+
+function reviewItem(reviewId, projectId, title) {
+  return { review_id: reviewId, pipeline_id: 'pipe-wr', project_id: projectId, project_title: title, candidate_count: 4 };
+}
+function wrUpdate(items, waiting) {
+  return { id: 'pipe-wr', type: 'pipeline.run', status: 'running', result: { waiting_review: waiting, pending_reviews: items || [] } };
+}
+
+const edge = new WaitingReviewAlertTracker();
+const firstAlert = edge.observeJobUpdated(wrUpdate([reviewItem('rev-1', 'proj-1', '片 A')], true));
+assert.ok(firstAlert);
+assert.equal(firstAlert.projectId, 'proj-1');
+assert.equal(firstAlert.pipelineId, 'pipe-wr');
+assert.equal(edge.observeJobUpdated(wrUpdate([reviewItem('rev-1', 'proj-1', '片 A')], true)), null);
+const secondAlert = edge.observeJobUpdated(wrUpdate([reviewItem('rev-1', 'proj-1', '片 A'), reviewItem('rev-2', 'proj-2', '片 B')], true));
+assert.ok(secondAlert && secondAlert.projectId === 'proj-2');
+assert.equal(edge.observeTaskModeWaitingReview({ pending: reviewItem('rev-2', 'proj-2', '片 B') }), null);
+assert.equal(edge.observeJobUpdated(wrUpdate([reviewItem('rev-1', 'proj-1', '片 A'), reviewItem('rev-2', 'proj-2', '片 B')], true)), null);
+
+// Reverse cross-event order: task_mode first, then job.updated with same review_id.
+const cross = new WaitingReviewAlertTracker();
+const crossFirst = cross.observeTaskModeWaitingReview({ pending: reviewItem('rev-x', 'proj-x', '片 X') });
+assert.ok(crossFirst && crossFirst.projectId === 'proj-x');
+assert.equal(cross.observeJobUpdated({ id: 'pipe-wr', result: { waiting_review: true, pending_reviews: [reviewItem('rev-x', 'proj-x', '片 X')] } }), null);
+
+// Startup hydration seeds without firing and suppresses immediate duplicate refresh.
+const hydrated = new WaitingReviewAlertTracker();
+hydrated.seedFromJobs([{ id: 'pipe-wr', type: 'pipeline.run', status: 'running', result: { waiting_review: true, pending_reviews: [reviewItem('rev-h', 'proj-h', '恢复片')] } }]);
+assert.equal(hydrated.observeJobUpdated(wrUpdate([reviewItem('rev-h', 'proj-h', '恢复片')], true)), null);
+assert.ok(hydrated.observeJobUpdated(wrUpdate([reviewItem('rev-h', 'proj-h', '恢复片'), reviewItem('rev-h2', 'proj-h2', '新片')], true)));
+
+// Leaving waiting_review resets edge; re-entry triggers again. Same for clear().
+const leaving = new WaitingReviewAlertTracker();
+assert.ok(leaving.observeJobUpdated(wrUpdate([reviewItem('rev-1', 'proj-1', '片 A')], true)));
+assert.equal(leaving.observeJobUpdated(wrUpdate([], false)), null);
+assert.ok(leaving.observeJobUpdated(wrUpdate([reviewItem('rev-1', 'proj-1', '片 A')], true)));
+leaving.clear('pipe-wr');
+assert.ok(leaving.observeJobUpdated(wrUpdate([reviewItem('rev-1', 'proj-1', '片 A')], true)));
 console.log(JSON.stringify({
   ok: true,
   aggregate: { empty: empty.mode, single: single.mode, multi: multi.mode, failed: "error", paused: "paused" },

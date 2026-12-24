@@ -628,12 +628,21 @@ export function SettingsPage(): ReactNode {
             </button>
             <button
               type="button"
-              className="wb-button wb-button--ghost"
+              className="wb-button wb-button--secondary"
               disabled={soundMuted}
               onClick={() => previewSound("error")}
               data-testid="settings-sound-preview-error"
             >
               <Volume2 size={14} /> {t("settings.sound.previewError")}
+            </button>
+            <button
+              type="button"
+              className="wb-button wb-button--secondary"
+              disabled={soundMuted}
+              onClick={() => previewSound("action")}
+              data-testid="settings-sound-preview-action"
+            >
+              <Volume2 size={14} /> {t("settings.sound.previewAction")}
             </button>
           </div>
         </div>

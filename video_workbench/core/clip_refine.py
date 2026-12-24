@@ -59,6 +59,133 @@ SILENCE_DBFS = -45.0
 
 SYSTEM = "你是严谨的短视频编导，只输出 JSON。"
 
+#: 明确不是图像能力问题的上游错误（鉴权、限流、超时、断网、5xx、未配置）。
+_NON_IMAGE_ERROR_CODES = frozenset(
+    {
+        "LLM_AUTH",
+        "LLM_FORBIDDEN",
+        "LLM_RATE_LIMIT",
+        "LLM_TIMEOUT",
+        "NETWORK",
+        "LLM_UPSTREAM",
+        "LLM_NOT_CONFIGURED",
+        "CANCELED",
+    }
+)
+_NON_IMAGE_STATUSES = frozenset({401, 403, 404, 408, 429})
+_IMAGE_TOKENS = (
+    "image_url",
+    "input_image",
+    "image content",
+    "image input",
+    "image block",
+    "images",
+    "image",
+    "multimodal",
+    "vision",
+    "多模态",
+    "图像",
+    "图片",
+)
+_NEGATIVE_MARKERS = (
+    "not support",
+    "unsupported",
+    "does not support",
+    "do not support",
+    "doesn't support",
+    "not accept",
+    "cannot process",
+    "can't process",
+    "only support text",
+    "text-only",
+    "text only",
+    "invalid content type",
+    "unsupported content type",
+    "input should be a valid string",
+    "不支持",
+    "仅支持文本",
+    "只支持文本",
+    "纯文本模型",
+    "不接受图片",
+    "无法处理图像",
+)
+_IMAGE_ERROR_RE = re.compile(
+    r"(?:image_url|input_image|images?|multimodal|vision|多模态|图像|图片)"
+    r"[\s\S]{0,80}(?:not support|unsupported|does not support|do not support|doesn't support|"
+    r"not accept|cannot process|can't process|text-only|text only|only support text|"
+    r"invalid content type|unsupported content type|input should be a valid string|extra_forbidden|"
+    r"不支持|仅支持文本|只支持文本|纯文本模型)"
+    r"|(?:not support|unsupported|invalid content type|unsupported content type|"
+    r"input should be a valid string|extra_forbidden|不支持|仅支持|只支持)"
+    r"[\s\S]{0,80}(?:image_url|input_image|images?|multimodal|vision|多模态|图像|图片)"
+    r"|image_url[\s\S]{0,60}(?:invalid value|invalid_request_error)",
+    re.IGNORECASE,
+)
+
+
+def is_image_unsupported_error(exc: BaseException) -> bool:
+    """精准判定上游拒绝图像输入，绝不把 401 / 超时 / 限流 / 5xx 误判成不支持看图。"""
+    code = str(getattr(exc, "code", "") or "")
+    if code in _NON_IMAGE_ERROR_CODES:
+        return False
+    status = int(getattr(exc, "status", 0) or 0)
+    if status in _NON_IMAGE_STATUSES or status >= 500:
+        return False
+    if status and status not in (400, 422):
+        return False
+    message = str(getattr(exc, "message", "") or "") or str(exc or "")
+    detail = str(getattr(exc, "detail", "") or "")
+    text = (message + " " + detail).strip().lower()
+    if not text or not any(token in text for token in _IMAGE_TOKENS):
+        return False
+    if ("timeout" in text or "timed out" in text or "rate limit" in text) and status not in (
+        400,
+        422,
+    ):
+        return False
+    # 模型名本身含 image/vision 但报「模型不存在」时，不是图像输入问题。
+    if (
+        "image_url" not in text
+        and "multimodal" not in text
+        and "input_image" not in text
+        and ("model not found" in text or "no such model" in text or "model does not exist" in text)
+    ):
+        return False
+    return bool(_IMAGE_ERROR_RE.search(text)) or (
+        status in (400, 422)
+        and any(marker in text for marker in _NEGATIVE_MARKERS)
+        and (
+            "image_url" in text
+            or "multimodal" in text
+            or "不支持图像" in text
+            or "not support image" in text
+        )
+    )
+
+
+def build_image_input_error(model: str, *, used_default: bool) -> WBError:
+    """构造带 msg_code / msg_params 与纯中文指路的「模型不支持看图」错误。"""
+    model_name = str(model or "").strip() or "未知模型"
+    if used_default:
+        msg_code = "err.VISION_DEFAULT_MODEL_NOT_MULTIMODAL"
+        message = (
+            f"当前默认模型（{model_name}）不支持图像输入，请在「设置 → 模型 → "
+            "按任务指定模型 → 图像理解（视觉精析）」中指定多模态模型"
+        )
+    else:
+        msg_code = "err.VISION_TASK_MODEL_NOT_MULTIMODAL"
+        message = (
+            f"图像理解模型（{model_name}）不支持图像输入，请在「设置 → 模型 → "
+            "按任务指定模型 → 图像理解（视觉精析）」中更换为多模态模型"
+        )
+    return WBError(
+        "LLM_BAD_REQUEST",
+        message,
+        retryable=False,
+        msg_code=msg_code,
+        msg_params={"model": model_name},
+    )
+
 
 # ----------------------------------------------------------------- 小工具
 
@@ -449,6 +576,7 @@ def refine_candidates(
     source_path: str | Path = "",
     work_dir: str | Path = "",
     model: str = "",
+    vision_source: str = "task",
     prompt_template: str | None = None,
     topn: int = VISION_TOPN,
     temperature: float = 0.2,
@@ -457,9 +585,9 @@ def refine_candidates(
 ) -> dict[str, Any]:
     """对 Top N 候选做一次视觉精析。
 
-    这个函数**不抛**（除了被取消）：抽帧失败、模型抽风、没有源文件，都退化成
-    "这条没精析"，把原因写进 ``notes``。理由是一条候选的图看不清，不该让整批
-    候选作废——用户要的是能用的候选，不是一次完美调用。
+    这个函数**不抛**（除了被取消或模型明确不支持图像输入）：抽帧失败、模型抽风、
+    没有源文件，都退化成"这条没精析"，把原因写进 notes。理由是一条候选的图看不清，
+    不该让整批候选作废；但模型根本不吃图时继续刷 N 次请求没有意义，直接精准归因报错。
 
     返回 ``{"candidates", "refined", "failed", "notes", "model", "audio"}``。
     """
@@ -566,10 +694,18 @@ def refine_candidates(
             try:
                 reply = client.chat(messages)
             except Exception as exc:  # noqa: BLE001
+                if is_image_unsupported_error(exc):
+                    raise build_image_input_error(
+                        model, used_default=(vision_source == "default")
+                    ) from exc
                 failed += 1
                 notes.append(f"「{item.get('title') or stem}」精析请求失败：{type(exc).__name__}")
                 continue
-        except Exception as exc:  # noqa: BLE001 - 网络/鉴权
+        except Exception as exc:  # noqa: BLE001 - 网络/鉴权/非多模态拒收
+            if is_image_unsupported_error(exc):
+                raise build_image_input_error(
+                    model, used_default=(vision_source == "default")
+                ) from exc
             failed += 1
             notes.append(f"「{item.get('title') or stem}」精析请求失败：{type(exc).__name__}")
             continue

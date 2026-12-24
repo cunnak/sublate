@@ -2301,6 +2301,8 @@ export interface ShellNotificationRequest {
   body: string;
   jobId?: string;
   projectId?: string;
+  /** Optional click routing action, e.g. "clip_review" jumps straight to Clip stage. */
+  action?: string;
   /** Automatic job notifications stay silent; renderer owns the three-tier sound. */
   silent?: boolean;
 }
@@ -2430,7 +2432,7 @@ export interface ShellBridge {
   getWindowState: () => Promise<ShellWindowState>;
   onWindowFocusChanged: (listener: (state: { focused: boolean }) => void) => () => void;
   onNativeThemeUpdated: (listener: (state: { shouldUseDarkColors: boolean; themeSource: string }) => void) => () => void;
-  onNotificationClick: (listener: (payload: { jobId?: string; projectId?: string; focus: true }) => void) => () => void;
+  onNotificationClick: (listener: (payload: { jobId?: string; projectId?: string; action?: string; focus: true }) => void) => () => void;
   getDisplays: () => Promise<DisplayInfo[]>;
   onDisplaysChanged: (listener: (displays: DisplayInfo[]) => void) => () => void;
   /** Test hook used by the Showcase M2 acceptance panel; routes through the real job pipeline. */

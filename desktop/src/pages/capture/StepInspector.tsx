@@ -235,6 +235,11 @@ export function StepInspector({
 
   return (
     <div className="wb-capture-inspector" data-testid="capture-inspector">
+      {moduleId === "clip.refine" ? (
+        <p className="wb-capture-inspector__module-hint" data-testid="capture-inspector-desc-clip.refine">
+          {t("capture.module.clip.refine.desc")}
+        </p>
+      ) : null}
       {mainKeys.length ? (
         <InspectorSection title={t(layout ? "capture.inspector.group.main" : "capture.inspector.group.all")}>
           {mainKeys.map(field)}

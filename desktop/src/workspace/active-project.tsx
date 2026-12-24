@@ -59,12 +59,26 @@ function readStoredId(): string {
   }
 }
 
+export const ACTIVE_PROJECT_CHANGED_EVENT = "wb:active-project-changed";
+
 function storeId(id: string): void {
   try {
     window.localStorage.setItem(STORAGE_KEY, id);
   } catch {
     /* 本地存储不可用时仅当前会话生效 */
   }
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent(ACTIVE_PROJECT_CHANGED_EVENT, { detail: { projectId: id } }));
+  }
+}
+
+/** Persist the active project id before navigating to a workbench stage from outside. */
+export function storeActiveProjectId(id: string): void {
+  storeId(id);
+}
+
+export function readActiveProjectId(): string {
+  return readStoredId();
 }
 
 function pickNumber(source: Record<string, unknown>, keys: string[]): number | null {

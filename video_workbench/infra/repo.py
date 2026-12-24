@@ -302,6 +302,10 @@ def _decorate_job(row: dict[str, Any], project_titles: dict[str, str]) -> dict[s
     title = _job_target_title(row, project_titles)
     if title:
         row["target_title"] = title
+    job_payload = row.get("payload") if isinstance(row.get("payload"), dict) else {}
+    pipeline_id = str(job_payload.get("pipeline_id") or "").strip()
+    if pipeline_id:
+        row["pipeline_id"] = pipeline_id
     total = _job_batch_total(row)
     if total:
         row["batch_total"] = total

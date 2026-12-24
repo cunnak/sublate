@@ -2090,6 +2090,88 @@ try {
       batch2Keys.every((key) => String(zh[key] ?? "").trim() && String(en[key] ?? "").trim()),
       batch2Keys.filter((key) => !String(zh[key] ?? "").trim() || !String(en[key] ?? "").trim()));
   }
+
+  // ---------------------------------------------------------------- V Batch 1 (#1 + #3 + #4)
+  {
+    const controlsCss = read("src/styles/controls.css");
+    const businessCss = read("src/styles/business-pages.css");
+    const workspaceCss = read("src/styles/workspace.css");
+    const paramFieldSrc = read("src/pages/capture/param-field.tsx");
+    const selectSrc = read("src/components/ui/Select.tsx");
+    check("V", "#1 Select 用 wb-select__value 显式包裹真实文案 span 且 CSS 命中子 span",
+      selectSrc.includes('<span className="wb-select__value">') &&
+      selectSrc.includes("<SelectPrimitive.Value placeholder={placeholder} />") &&
+      controlsCss.includes(".wb-select__value > span"), selectSrc.slice(0, 0));
+    const valueBlock = (controlsCss.match(/\.wb-select__value\s*\{[^}]*\}/) || [""])[0];
+    check("V", "#1 .wb-select__value 单行左对齐省略号且可收缩",
+      valueBlock.includes("white-space: nowrap") &&
+      valueBlock.includes("overflow: hidden") &&
+      valueBlock.includes("text-overflow: ellipsis") &&
+      valueBlock.includes("text-align: left") &&
+      valueBlock.includes("min-width: 0"), valueBlock);
+    const inspectorSelectBlock = (businessCss.match(/\.wb-capture-inspector__row-control \.wb-select__trigger\s*\{[^}]*\}/) || [""])[0];
+    check("V", "#1 检查器下拉宽度放宽至 208px",
+      inspectorSelectBlock.includes("width: 208px") && inspectorSelectBlock.includes("min-width: 208px"), inspectorSelectBlock);
+    check("V", "#1 param-field 向 Select 传入当前选中项 title",
+      paramFieldSrc.includes("title={currentLabel}") && paramFieldSrc.includes("optionLabel(option)"));
+
+    const rr = await load("/src/system/review-reminder.ts");
+    const rawItems = { items: [
+      { review_id: "r1", pipeline_id: "p1", project_id: "proj-a", project_title: "视频 A", candidate_count: 5 },
+      { review_id: "r1b", pipeline_id: "p1", project_id: "proj-a", project_title: "视频 A", candidate_count: 2 },
+      { review_id: "r2", pipeline_id: "p2", project_id: "proj-b", project_title: "视频 B", candidate_count: 0 },
+    ] };
+    let srcs = rr.reviewItemsFromPayload(rawItems);
+    check("V", "#3 reviewItemsFromPayload 解析待挑片列表", srcs.length === 3 && srcs[0].projectTitle === "视频 A");
+    let visible = rr.buildVisibleReviewCards(srcs, new Set(), "capture", "");
+    check("V", "#3 同项目多张待挑片合并去重为一张卡片", visible.length === 2 && visible[0].candidateCount === 7, visible);
+    const inClipVisible = rr.buildVisibleReviewCards(srcs, new Set(), "clip", "proj-a");
+    check("V", "#3 进入该项目切片台时对应卡片消退", inClipVisible.length === 1 && inClipVisible[0].projectId === "proj-b");
+    const sigA = visible[0].signature;
+    check("V", "#3 手动关闭 dismiss 后卡片不再出现",
+      rr.buildVisibleReviewCards(srcs, new Set([sigA]), "capture", "").length === 1);
+
+    srcs = rr.reduceReviewEvent(srcs, "job.updated", { id: "p1", result: { waiting_review: false, pending_reviews: [] } });
+    check("V", "#3 离开 waiting_review 后该流水线卡片清理", srcs.every((row) => row.pipelineId !== "p1") && srcs.length === 1);
+    srcs = rr.reduceReviewEvent(srcs, "job.finished", { id: "p2", status: "canceled" });
+    check("V", "#3 job.finished 后对应流水线卡片清理", srcs.length === 0);
+
+    const soundMod = await load("/src/system/sound.ts");
+    const profiles = soundMod.SOUND_STYLE_PROFILES;
+    const actionOk = ["chime", "marimba", "tap"].every((style) => {
+      const p = profiles[style];
+      if (!p || !p.action || !Array.isArray(p.action.notes) || !p.action.notes.length) return false;
+      return p.action.notes.join(",") !== p.success.notes.join(",") &&
+        p.action.notes.join(",") !== p.error.notes.join(",");
+    });
+    check("V", "#3 三套音色均含区别于 success/error 的 action 音型", actionOk);
+    const settingsSrc = read("src/pages/settings/SettingsPage.tsx");
+    check("V", "#3 设置页通知分区提供 action 试听按钮", settingsSrc.includes('data-testid="settings-sound-preview-action"'));
+    check("V", "常驻卡片避让右侧轨道与底栏且使用 --shadow-pop",
+      workspaceCss.includes("box-shadow: var(--shadow-pop)") && workspaceCss.includes(':root[data-route="workbench"] .wb-review-reminders'));
+    const reviewCardSrc = read("src/components/WaitingReviewCards.tsx");
+    check("V", "紧凑 3 行卡片移除稍后按钮且保留 dismissLabel",
+      !reviewCardSrc.includes("waiting-review-later") &&
+      !Object.prototype.hasOwnProperty.call(zh, "reviewReminder.later") &&
+      reviewCardSrc.includes("reviewReminder.dismissLabel") &&
+      reviewCardSrc.includes("wb-review-reminder__footer") &&
+      workspaceCss.includes(".wb-review-reminder__footer"));
+
+    const visionKeys = [
+      "err.VISION_DEFAULT_MODEL_NOT_MULTIMODAL",
+      "err.VISION_TASK_MODEL_NOT_MULTIMODAL",
+      "err.VISION_DEFAULT_MODEL_NOT_CONFIGURED",
+      "err.VISION_TASK_MODEL_NOT_CONFIGURED",
+      "capture.module.clip.refine.desc",
+      "reviewReminder.hintGeneric",
+      "reviewReminder.dismissLabel",
+      "settings.sound.previewAction",
+    ];
+    check("V", "#4/#3 新增词条中英双语齐全且键集一致",
+      visionKeys.every((k) => String(zh[k] ?? "").trim() && String(en[k] ?? "").trim()) &&
+      Object.keys(zh).length === Object.keys(en).length &&
+      Object.keys(zh).every((k) => Object.prototype.hasOwnProperty.call(en, k)));
+  }
 } finally {
   await server.close();
 }
