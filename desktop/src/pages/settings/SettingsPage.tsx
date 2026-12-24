@@ -26,6 +26,7 @@ import {
 import { truncatePathMiddle } from "../../../shared/path-utils";
 import { LaunchSplash, readSplashEnabled, writeSplashEnabled } from "../../components/LaunchSplash";
 import { LlmProviderToolkit } from "../../components/LlmProviderToolkit";
+import { BiliAccountCard } from "../../components/BiliAccountCard";
 import { Select } from "../../components/ui/Select";
 import { t, type I18nKey } from "../../i18n";
 import { resolveUnknownError } from "../../i18n/error-message";
@@ -784,6 +785,7 @@ export function SettingsPage(): ReactNode {
 
   const renderDownload = (): ReactNode => (
     <div className="styles__cards" data-testid="settings-download">
+      <BiliAccountCard mode="settings" />
       <PrefRow title={t("settings.download.quality")} hint={t("settings.download.quality.hint")}>
         <Select
           value={(() => {

@@ -4806,3 +4806,69 @@ button.wb-clip-fold__summary:hover {
   color: var(--text-2);
   font-size: var(--text-sm);
 }
+
+/* Bilibili account card (Batch 2 / D4) */
+.wb-bili-card__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--gap-3);
+  width: 100%;
+}
+.wb-bili-card__signed-in {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--gap-3);
+  width: 100%;
+}
+.wb-bili-card__identity {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--gap-2);
+}
+.wb-bili-card__uname { color: var(--text); font-size: var(--text-sm); font-weight: var(--weight-semibold); }
+.wb-bili-card__uid { color: var(--muted); font-size: var(--text-xs); }
+.wb-bili-card__login {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: var(--gap-4);
+  align-items: start;
+  width: 100%;
+}
+.wb-bili-card__qr-col {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--gap-2);
+  min-width: 144px;
+}
+.wb-bili-card__qr-col--active {
+  align-items: center;
+}
+.wb-bili-card__qr-frame {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.wb-bili-card__qr-img {
+  display: block;
+  width: 144px;
+  height: 144px;
+  border-radius: var(--radius-sm);
+}
+.wb-bili-card__qr-status {
+  color: var(--muted);
+  font-size: var(--text-xs);
+  text-align: center;
+}
+.wb-bili-card__cookie { display: flex; flex-direction: column; gap: var(--gap-2); min-width: 0; }
+.wb-bili-card--inline { display: flex; flex-direction: column; align-items: stretch; gap: var(--gap-3); }
+.wb-bili-card__status-line { display: flex; align-items: center; width: 100%; }
+.wb-bili-card__cookie-toggle { justify-content: flex-start; align-self: flex-start; gap: var(--gap-2); padding-left: 0; margin-top: 0; font-weight: var(--weight-medium); }
+.wb-bili-card__cookie-chevron { transition: transform 180ms ease; }
+.wb-bili-card__cookie-toggle[aria-expanded="true"] .wb-bili-card__cookie-chevron { transform: rotate(180deg); }
+.wb-bili-card__cookie-form { display: flex; flex-direction: column; gap: var(--gap-3); max-width: 360px; width: 100%; }
+

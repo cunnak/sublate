@@ -1147,7 +1147,36 @@ export interface ClipHudPreviewResult {
   description: string;
 }
 
+export interface BiliAuthStatusResult {
+  logged_in: boolean;
+  mid: string;
+  uname: string;
+  face: string;
+  vip_status: number;
+  vip_label: string;
+}
+
+export interface BiliAuthQrGenerateResult {
+  key: string;
+  url: string;
+  qr_data_url: string;
+}
+
+export interface BiliAuthQrPollResult extends BiliAuthStatusResult {
+  status: "waiting" | "scanned" | "expired" | "confirmed" | "unknown";
+  code: number;
+  message: string;
+}
+
 export interface WbRpcMethodMap {
+  "bili.auth.status": { params?: { verify?: boolean }; result: BiliAuthStatusResult };
+  "bili.auth.qr.generate": { params?: Record<string, never>; result: BiliAuthQrGenerateResult };
+  "bili.auth.qr.poll": { params: { key: string }; result: BiliAuthQrPollResult };
+  "bili.auth.cookies": {
+    params: { sessdata: string; bili_jct: string; dedeuserid?: string };
+    result: BiliAuthStatusResult;
+  };
+  "bili.auth.logout": { params?: Record<string, never>; result: { logged_in: false } };
   /** M0: implemented in video_workbench/app/sidecar.py. */
   "app.info": { params: undefined; result: AppInfo };
   "app.bootstrap": { params: undefined; result: AppBootstrap };

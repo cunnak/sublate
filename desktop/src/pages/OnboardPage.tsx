@@ -41,6 +41,7 @@ import {
 } from "./business-shared";
 import { AsrModelManager } from "../components/AsrModelManager";
 import { LlmProviderToolkit } from "../components/LlmProviderToolkit";
+import { BiliAccountCard } from "../components/BiliAccountCard";
 import { Icon } from "../components/ui/Icon";
 import { useRefreshSpin } from "../components/ui/useRefreshSpin";
 import { parseRuntimeHardware } from "./asr-capabilities";
@@ -66,6 +67,7 @@ const STEPS: WizardStep[] = [
   { key: "ffmpeg", titleKey: "onboard.step.ffmpeg", stepId: "ffmpeg" },
   { key: "asr", titleKey: "onboard.step.asr", stepId: "model" },
   { key: "llm", titleKey: "onboard.step.llm", stepId: "llm" },
+  { key: "bili", titleKey: "onboard.step.bili", stepId: "bili" },
   { key: "done", titleKey: "onboard.step.done", stepId: "" },
 ];
 
@@ -74,6 +76,7 @@ const STATUS_TONE: Record<string, "ok" | "warn" | "danger" | "muted"> = {
   todo: "warn",
   missing: "danger",
   skipped: "muted",
+  optional: "muted",
 };
 
 function readStepParams(raw: unknown): Record<string, JsonPrimitive> | null {
@@ -104,6 +107,7 @@ const STATUS_KEY: Record<string, I18nKey> = {
   todo: "onboard.status.todo",
   missing: "onboard.status.missing",
   skipped: "onboard.status.skipped",
+  optional: "onboard.status.optional",
 };
 
 function statusOf(step: Obj | null): string {
@@ -405,6 +409,7 @@ export function OnboardPage(): ReactNode {
   }
 
   function renderStep3(): ReactNode {
+    const llmPos = STEPS.findIndex((step) => step.key === "llm");
     return (
       <>
         <p className="onboard__lead">{t("onboard.llm.hint")}</p>
@@ -413,12 +418,21 @@ export function OnboardPage(): ReactNode {
           <button
             type="button"
             className="wb-button wb-button--ghost"
-            onClick={() => setIndex(STEPS.length - 1)}
+            onClick={() => setIndex(Math.min(STEPS.length - 1, llmPos + 1))}
             data-testid="onboard-llm-skip"
           >
             {t("onboard.llm.skipNoKey")}
           </button>
         </div>
+      </>
+    );
+  }
+
+  function renderBiliStep(): ReactNode {
+    return (
+      <>
+        <p className="onboard__lead">{t("onboard.bili.hint")}</p>
+        <BiliAccountCard mode="onboard" onStatusChange={() => void load()} />
       </>
     );
   }
@@ -453,6 +467,7 @@ export function OnboardPage(): ReactNode {
     if (current.key === "ffmpeg") return renderStep1();
     if (current.key === "asr") return renderStep2();
     if (current.key === "llm") return renderStep3();
+    if (current.key === "bili") return renderBiliStep();
     return renderStep4();
   }
 
@@ -513,7 +528,8 @@ export function OnboardPage(): ReactNode {
         <nav className="onboard__rail" aria-label={t("onboard.wizard.title")}>
           {STEPS.map((step, position) => {
             const stepObj = stepById(step.stepId);
-            const status = stepObj ? statusOf(stepObj) : "todo";
+            const rawStatus = stepObj ? statusOf(stepObj) : "todo";
+            const status = step.key === "bili" && rawStatus === "missing" ? "optional" : rawStatus;
             return (
               <button
                 key={step.key}

@@ -18,6 +18,11 @@ app.settings.get
 app.settings.put
 app.skin.set
 audio.peaks
+bili.auth.cookies
+bili.auth.logout
+bili.auth.qr.generate
+bili.auth.qr.poll
+bili.auth.status
 clip.analyze
 clip.candidates
 clip.chapter.merge

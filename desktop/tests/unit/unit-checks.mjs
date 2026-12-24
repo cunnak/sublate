@@ -2172,6 +2172,70 @@ try {
       Object.keys(zh).length === Object.keys(en).length &&
       Object.keys(zh).every((k) => Object.prototype.hasOwnProperty.call(en, k)));
   }
+
+  // ---------------------------------------------------------------- B2 Batch 2（#7 + #5 B 站账号登录）
+  {
+    const cardSrc = read("src/components/BiliAccountCard.tsx");
+    const settingsSrc = read("src/pages/settings/SettingsPage.tsx");
+    const onboardSrc = read("src/pages/OnboardPage.tsx");
+    const contractSrc2 = read("shared/ipc-contract.ts");
+    check("B2", "Settings 下载与网络分区顶部挂载 BiliAccountCard 且保留 YouTube cookies.txt 选择器",
+      settingsSrc.includes('import { BiliAccountCard } from "../../components/BiliAccountCard"') &&
+      settingsSrc.indexOf('<BiliAccountCard mode="settings" />') < settingsSrc.indexOf('data-testid="settings-download-cookies-pick"') &&
+      settingsSrc.includes('data-testid="settings-download-cookies-pick"') && settingsSrc.includes("youtube_cookies_file"));
+    check("B2", "OnboardPage 在 llm 与 done 之间挂载扁平化 bili 步骤且无双跳过按钮",
+      onboardSrc.includes('{ key: "bili", titleKey: "onboard.step.bili", stepId: "bili" }') &&
+      onboardSrc.includes('<BiliAccountCard mode="onboard"') &&
+      !onboardSrc.includes('data-testid="onboard-bili-skip"') &&
+      onboardSrc.indexOf('key: "llm"') < onboardSrc.indexOf('key: "bili"') &&
+      onboardSrc.indexOf('key: "bili"') < onboardSrc.indexOf('key: "done"'));
+    const testIds = [
+      "bili-auth-status", "bili-auth-uname", "bili-auth-logout",
+      "bili-qr-image", "bili-cookie-toggle", "bili-cookie-submit",
+      "bili-qr-generate", "bili-auth-refresh",
+    ];
+    check("B2", "BiliAccountCard 关键 data-testid 齐全",
+      testIds.every((id) => cardSrc.includes('data-testid="' + id + '"')), testIds);
+    check("B2", "扫码定时器按 2 秒轮询并在卸载/停轮询时 clearInterval 清理",
+      cardSrc.includes("POLL_INTERVAL_MS = 2000") && cardSrc.includes("window.clearInterval(timer)") &&
+      cardSrc.includes("mounted.current = false"));
+    check("B2", "Bili 卡片单主按钮约束：二维码按钮恒为 secondary 且已展示时切刷新文案",
+      cardSrc.includes('className="wb-button wb-button--secondary"') &&
+      !cardSrc.includes("wb-button--primary") &&
+      cardSrc.includes('qr ? t("bili.auth.refreshQr") : t("bili.auth.getQr")'));
+    check("B2", "向导导语为五步、LLM 跳过只进下一步、bili 未登录显示中性可选",
+      zh["onboard.wizard.hint"].includes("五步") && en["onboard.wizard.hint"].includes("Five steps") &&
+      onboardSrc.includes("Math.min(STEPS.length - 1, llmPos + 1)") &&
+      onboardSrc.includes('step.key === "bili" && rawStatus === "missing" ? "optional"') &&
+      onboardSrc.includes('optional: "muted"'));
+    check("B2", "SESSDATA 与 bili_jct 输入框均为 password 类型且后端 QR 走本地 data URL",
+      cardSrc.includes('type="password"') && cardSrc.includes('src={qr.qrDataUrl}') &&
+      cardSrc.includes("width={144}") && cardSrc.includes("height={144}"));
+    const biliKeys = [
+      "settings.bili.title", "settings.bili.subtitle",
+      "bili.auth.loggedIn", "bili.auth.notLoggedIn", "bili.auth.uid",
+      "bili.auth.refreshStatus", "bili.auth.logout",
+      "bili.auth.getQr", "bili.auth.refreshQr", "bili.auth.qrAlt",
+      "bili.auth.qr.waiting", "bili.auth.qr.scanned", "bili.auth.qr.expired",
+      "bili.auth.cookie.toggle", "bili.auth.cookie.hint", "bili.auth.cookie.submit", "bili.auth.cookie.dedeuserid",
+      "onboard.bili.hint", "onboard.step.bili", "onboard.status.optional",
+    ];
+    check("B2", "Batch 2 全部新词条中英双语齐备且键集完全相等",
+      biliKeys.every((k) => String(zh[k] ?? "").trim() && String(en[k] ?? "").trim()) &&
+      Object.keys(zh).length === Object.keys(en).length &&
+      Object.keys(zh).every((k) => Object.prototype.hasOwnProperty.call(en, k)));
+    check("B2", "A 轮精修：扁平内嵌态、禁用空表单、幽灵退出/刷新分层、退役键彻底移除",
+      cardSrc.includes("wb-bili-card--inline") && cardSrc.includes('mode !== "onboard" && !status.logged_in') &&
+      cardSrc.includes('disabled={busy !== "" || !sessdata.trim() || !biliJct.trim()}') &&
+      cardSrc.includes('className="wb-button wb-button--ghost"') &&
+      cardSrc.includes('<StatusPill tone="muted">{status.vip_label}</StatusPill>') &&
+      cardSrc.includes('{qr ? <Icon icon={RefreshCw} size={14} /> : <Icon icon={QrCode} size={14} />}') &&
+      !("bili.auth.qr.idle" in zh) && !("onboard.bili.skipStep" in zh) &&
+      zh["bili.auth.cookie.toggle"] === "手动填写 Cookie" && en["bili.auth.cookie.toggle"] === "Sign in with cookies");
+    check("B2", "ipc-contract 收录 5 条 bili.auth.* 方法类型",
+      ["bili.auth.status", "bili.auth.qr.generate", "bili.auth.qr.poll", "bili.auth.cookies", "bili.auth.logout"]
+        .every((m) => contractSrc2.includes('"' + m + '"')));
+  }
 } finally {
   await server.close();
 }
