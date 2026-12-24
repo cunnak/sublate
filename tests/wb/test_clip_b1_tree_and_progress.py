@@ -680,7 +680,7 @@ def test_rpc_baseline_has_the_merge_method() -> None:
     ]
     assert "clip.chapter.merge" in baseline
     assert baseline == sorted(baseline), "基线必须保持字母序"
-    assert len(baseline) == 172, f"基线应为 172 条，实际 {len(baseline)}"
+    assert len(baseline) == 178, f"基线应为 178 条，实际 {len(baseline)}"
 
 
 # ------------------------------------------- 9 429 重试耗尽只跳过、不炸任务

@@ -1,7 +1,7 @@
 # Sublate UI 历史债清零与防复发原语（Route B）· 3 批施工计划
 
 > 依据决策：[decisions-ui-polish-debt-v1.md](./decisions-ui-polish-debt-v1.md)（D0–D6）
-> 协作分工：AGY 主控（规划 / 独立代码审查 / 真实业务闭环与看图复核 / 确认后提交）+ DSH 单智能体串行施工（`reuseKey: "sublate-ui-debt-v1"`，`magpie` / `group/kimi-k32-main`，`reasoningEffort: "high"`）。
+> 协作分工：主控负责规划、独立代码审查、Playwright 真实业务闭环与视觉复核，单智能体串行分 3 批落地。
 
 ---
 

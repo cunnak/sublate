@@ -11,7 +11,7 @@
 
 from __future__ import annotations
 
-__version__ = "1.7.1"
+__version__ = "1.7.2"
 APP_NAME = "VideoWorkbench"
 
 __all__ = ["__version__", "APP_NAME"]

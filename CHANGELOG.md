@@ -4,6 +4,33 @@ All notable changes to **Sublate** *(formerly VideoWorkbench)* are documented in
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.7.2] - 2026-12-24
+
+「UI 历史债清零与交互体验精修（Route B）」版本：封装全站刷新动效防复发原语、清零 6 项既有 UI/交互历史债与两轮空白盲审发现的细节缺陷，统一三皮肤规范与动效单一属性。
+
+### Added
+
+- **全站刷新按钮防复发原语与静态守卫（`desktop/src/components/ui/RefreshButton.tsx`, `desktop/src/components/ui/index.ts`, `desktop/src/pages/business-shared.tsx`, `desktop/tests/unit/unit-checks.mjs`）**：
+  - 新增共享 `<RefreshButton>` 组件（内置 `useRefreshSpin`、旋转图标、禁用旋转态清晰度 `:has(.wb-refresh-spin)` 与 `spin=false` 防误转分流），`useAsyncData.reload()` 升级为返回 `Promise<void>` 以便慢请求持续旋转直至完成。
+  - 在 `unit-checks.mjs` 新增全站 `.tsx` 刷新动画静态守卫，拦截空壳 hook 与漏接旋转动画的新增按钮。
+- **模式配置弹窗未保存关闭二次确认（`desktop/src/pages/capture/ModeConfigDialog.tsx`, `desktop/src/pages/CapturePage.tsx`, `desktop/src/pages/capture-logic.ts`）**：
+  - 编辑态存在未保存改动时点击 `×` / ESC / 遮罩关闭弹出单行三选一确认层：「继续编辑 / 保留为临时流程 / 放弃改动（危险态回退源模式）」；新建态草稿非空关闭仅展示「继续编辑 / 放弃改动」，保存/另存为成功后自动关窗。
+- **设置项统一分组容器 `.styles__group`（`desktop/src/pages/settings/SettingsPage.tsx`, `desktop/src/styles/business-pages.css`, `desktop/src/styles/tokens.css`）**：
+  - 将「外观」与「下载与网络」同类设置项合并进统一分组容器并以 `1px solid var(--line)` 内分隔（严格对齐 `DESIGN.md §2`），收紧纵高使「保存下载设置」落入首屏；增强 `exhibition` 与浅色 `system` 皮肤边框/输入框层次。
+
+### Fixed
+
+- **修复全站 3 处刷新键无动画缺陷与动效冗余（`desktop/src/components/BiliAccountCard.tsx`, `desktop/src/pages/SubtitlePage.tsx`, `desktop/src/pages/OnboardPage.tsx`, `desktop/src/system/desktop-prefs.ts`, `desktop/src/styles/motion.css`）**：
+  - B 站账号卡片「刷新状态」与「刷新二维码」接入 `<RefreshButton>`；补齐字幕台 2 处 `subtitle-refresh` 与首启向导 `onboard-retry` 遗漏的 `refreshSpin.trigger(...)` 调用。
+  - 减弱动效唯一权威属性收口为 `data-motion="reduced"`（移除冗余 `data-reduce-motion` 双写），4 份重复旋转动画合并为单一 `@keyframes wb-rotate-360`。
+- **修复任务中心抽屉 Tab 折行、溢出与层级失衡（`desktop/src/panels/JobsPanel.tsx`, `desktop/src/panels/jobs-logic.ts`, `desktop/src/panels/jobs/PipelineCard.tsx`）**：
+  - 340px 抽屉顶部收口为 4 项高频 Tab（全部/下载/切片/导出）+「更多」Popover（支持选中回显）+ 右侧固定刷新图标键，中英双语均单行零裁切；多集流水线父卡头去重为「模式名 · 共 N 个项目」；步骤内「去切片台挑选」降级为次级强调描边按钮。
+- **修复切片台跨项目片长滞留、高光 16 字误报与导出/时间码细节（`desktop/src/pages/ClipPage.tsx`, `desktop/src/pages/clip/clip-logic.ts`, `desktop/src/pages/clip/BgmControls.tsx`, `desktop/src/panels/NleDeliveryPanel.tsx`, `desktop/src/panels/TimelinePanel.tsx`）**：
+  - `useAsyncData` 按 `deps` 同步隔离旧项目载荷，杜绝跨项目切入切片台残留上一项目片长；16 字 B 站章节上限红字仅作用于 `kind === "segment"`；挑片工作条激活时收敛下方重复多选计数。
+  - 非 9:16 竖屏构图收窄为 29px 紧凑单行提示；NLE 全列表仅保留 1 枚主「推荐」徽标；精简文件名 placeholder 为「留空自动命名 .mp4」，清除 BGM 改为 `secondary` 描边按钮；源片总长统一 `mm:ss`，`fps <= 0` 时隐藏 `0 fps` 并禁用帧微调；时间轴最右端刻度右对齐防裁切，弱化「吸附」按钮视觉权重。
+- **修复跨页视觉与交互细节（`desktop/src/components/VideoPlayer.tsx`, `desktop/src/components/WaitingReviewCards.tsx`, `desktop/src/App.tsx`, `desktop/src/workspace/active-project.tsx`, `desktop/src/workspace/WorkbenchShell.tsx`, `desktop/src/pages/OnboardPage.tsx`, `desktop/src/pages/library/DetailPanel.tsx`, `desktop/src/pages/merge/SequenceList.tsx`）**：
+  - 修复无视频源预览区叠框与字幕叠字碰撞；修复用户已在切片台查看待挑片项目时右下角提醒卡未及时隐身；修复 Studio 皮肤选中卡暖橙色描边（改回 `var(--accent)`）与下载页「清空/清除」混用；修复首启向导右栏过度撑空并补齐 FFmpeg 缺失卡内快捷「选择目录」按钮；修复 Windows/Linux 顶栏命令面板显示 `⌘ K`（改为 `Ctrl K` + 窄窗 Search 图标）、素材库右栏统一 2×3 按钮网格、合并页副行去重文件名，以及字幕台操作列防截断省略号。
+
 ## [1.7.1] - 2026-12-24
 
 「v1.7.x 缺陷修复与体验闭环（v4）」版本：补齐软件内 B 站扫码/Cookie 登录、画质降级防线与复用校验、B 站逐句原始字幕复用、BBDown 软件内一键下载安装，并解决视觉精析默认模型回落、流水线子任务通知刷屏、`waiting_review` 待挑片强提醒与配置模式下拉框排版缺陷。
