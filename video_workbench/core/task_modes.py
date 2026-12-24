@@ -19,6 +19,7 @@
 from __future__ import annotations
 
 import copy
+import json
 import logging
 import threading
 import time
@@ -4291,6 +4292,23 @@ class PipelineCoordinator:
             return state
         return None
 
+    def _has_reused_platform_subtitle(self, project_id: str) -> bool:
+        """项目已有非空 wb_transcript 且 transcript.json 来源为平台字幕时为真（绝不触发 ASR）。"""
+        try:
+            row = self.service.repo.transcript_get(project_id)
+            if not row or not (row.get("segments") or []):
+                return False
+            proj = self.service.repo.project_get(project_id) or {}
+            root = Path(str(proj.get("root_dir") or ""))
+            json_path = root / "transcript.json"
+            if not root or not json_path.is_file():
+                return False
+            data = json.loads(json_path.read_text(encoding="utf-8"))
+            origin = str(data.get("origin") or "")
+            return origin in {"bili_human", "bili_ai", "youtube_human", "youtube_auto"}
+        except Exception:  # noqa: BLE001 —— 读不到就按普通路径转录
+            return False
+
     def _run_step(
         self,
         project_id: str,
@@ -4313,6 +4331,12 @@ class PipelineCoordinator:
         if module == "transcribe":
             if not state["has_source"]:
                 state["skipped"].append({"module": module, "reason": "没有可转录的源视频"})
+                return "skipped"
+            if not force_rerun and self._has_reused_platform_subtitle(project_id):
+                state["has_transcript"] = True
+                state["skipped"].append(
+                    {"module": "transcribe", "reason": "已复用平台字幕，跳过本机转录"}
+                )
                 return "skipped"
             self._transcribe(project_id, params, force=force_rerun)
             state["has_transcript"] = True

@@ -205,7 +205,7 @@ export function SettingsPage(): ReactNode {
   const [legacyBusy, setLegacyBusy] = useState<boolean>(false);
   const [legacyIncludeCredential, setLegacyIncludeCredential] = useState<boolean>(false);
   const [legacyResult, setLegacyResult] = useState<Obj | null>(null);
-  const [downloadDraft, setDownloadDraft] = useState<Obj>({ quality: "1080P", proxy: "", youtube_cookies_file: "", yt_dlp_path: "" });
+  const [downloadDraft, setDownloadDraft] = useState<Obj>({ quality: "1080P", proxy: "", youtube_cookies_file: "", yt_dlp_path: "", quality_downgrade_policy: "block", bili_subtitle_mode: "human_then_ai" });
   const [providersVersion, setProvidersVersion] = useState<number>(0);
 
   /** 已在设置页时跳 #/settings?tab=<id> 也要跟着切 Tab。 */
@@ -230,6 +230,8 @@ export function SettingsPage(): ReactNode {
       proxy: pickString(download, ["proxy"]),
       youtube_cookies_file: pickString(download, ["youtube_cookies_file"]),
       yt_dlp_path: pickString(download, ["yt_dlp_path"]),
+      quality_downgrade_policy: pickString(download, ["quality_downgrade_policy"]) || "block",
+      bili_subtitle_mode: pickString(download, ["bili_subtitle_mode"]) || "human_then_ai",
     });
   }, [settingsState.data]);
 
@@ -796,6 +798,34 @@ export function SettingsPage(): ReactNode {
           options={QUALITY_OPTIONS.map((value) => ({ value, label: value }))}
           ariaLabel={t("settings.download.quality")}
           triggerTestId="settings-download-quality"
+        />
+      </PrefRow>
+      <PrefRow title={t("settings.download.qualityPolicy")} hint={t("settings.download.qualityPolicy.hint")}>
+        <Select
+          value={pickString(downloadDraft, ["quality_downgrade_policy"]) === "warn" ? "warn" : "block"}
+          onValueChange={(value) => saveDownload({ quality_downgrade_policy: value })}
+          options={[
+            { value: "block", label: t("settings.download.qualityPolicy.block") },
+            { value: "warn", label: t("settings.download.qualityPolicy.warn") },
+          ]}
+          ariaLabel={t("settings.download.qualityPolicy")}
+          triggerTestId="settings-download-quality-policy"
+        />
+      </PrefRow>
+      <PrefRow title={t("settings.download.biliSubs")} hint={t("settings.download.biliSubs.hint")}>
+        <Select
+          value={(() => {
+            const raw = pickString(downloadDraft, ["bili_subtitle_mode"]);
+            return raw === "human_only" || raw === "off" ? raw : "human_then_ai";
+          })()}
+          onValueChange={(value) => saveDownload({ bili_subtitle_mode: value })}
+          options={[
+            { value: "human_then_ai", label: t("settings.download.biliSubs.humanThenAi") },
+            { value: "human_only", label: t("settings.download.biliSubs.humanOnly") },
+            { value: "off", label: t("settings.download.biliSubs.off") },
+          ]}
+          ariaLabel={t("settings.download.biliSubs")}
+          triggerTestId="settings-download-bili-subs"
         />
       </PrefRow>
       <PrefRow title={t("settings.download.proxy")} hint={t("settings.download.proxy.hint")}>

@@ -36,6 +36,7 @@ ERROR_CODES: dict[str, str] = {
     "LLM_TIMEOUT": "大模型响应超时",
     "LLM_FAILED": "大模型调用失败",
     "BILI_ERROR": "B站接口返回错误",
+    "QUALITY_DOWNGRADED": "画质低于请求档位",
     "GEO_BLOCKED": "地区限制，当前网络不可用",
     "RATE_LIMITED": "触发限流，稍后再试",
     "NETWORK": "网络不通或超时",

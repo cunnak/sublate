@@ -2236,6 +2236,25 @@ try {
       ["bili.auth.status", "bili.auth.qr.generate", "bili.auth.qr.poll", "bili.auth.cookies", "bili.auth.logout"]
         .every((m) => contractSrc2.includes('"' + m + '"')));
   }
+  // ---------------------------------------------------------------- B3 Batch 3（画质防线 + B 站字幕复用开关）
+  {
+    const settingsSrc3 = read("src/pages/settings/SettingsPage.tsx");
+    const b3Keys = [
+      "settings.download.qualityPolicy", "settings.download.qualityPolicy.hint",
+      "settings.download.qualityPolicy.block", "settings.download.qualityPolicy.warn",
+      "settings.download.biliSubs", "settings.download.biliSubs.hint",
+      "settings.download.biliSubs.humanThenAi", "settings.download.biliSubs.humanOnly",
+      "settings.download.biliSubs.off",
+    ];
+    check("B3", "设置页下载分区挂载画质策略与 B 站字幕复用两个下拉并接 app.settings.put",
+      settingsSrc3.includes('triggerTestId="settings-download-quality-policy"') &&
+      settingsSrc3.includes('triggerTestId="settings-download-bili-subs"') &&
+      settingsSrc3.includes("saveDownload({ quality_downgrade_policy: value })") &&
+      settingsSrc3.includes("saveDownload({ bili_subtitle_mode: value })"));
+    check("B3", "Batch 3 新词条中英齐备、键集相等",
+      b3Keys.every((k) => String(zh[k] ?? "").trim() && String(en[k] ?? "").trim()) &&
+      Object.keys(zh).length === Object.keys(en).length);
+  }
 } finally {
   await server.close();
 }

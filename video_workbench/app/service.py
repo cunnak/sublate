@@ -156,6 +156,7 @@ from video_workbench.workers.batch_worker import (
     make_batch_handler,
 )
 from video_workbench.workers.download_worker import make_download_handler
+from video_workbench.core.quality_guard import PLAYURL_ENDPOINT, parse_playurl_quality
 
 #: NLE 专业通道「选路径 + 写工程 + 写伴生 SRT」的进程内临界区。
 _NLE_EXPORT_LOCK = threading.Lock()
@@ -1606,6 +1607,9 @@ class WorkbenchService:
                 proxy=str(self.cfg.download.proxy or ""),
                 download_settings=lambda: self.cfg.download,
                 youtube_subtitle_fetcher=self._fetch_youtube_subtitles,
+                quality_prober=self._probe_bili_quality,
+                proxy_cleaner=self._clean_bili_overwrite_proxy,
+                bili_subtitle_fetcher=self._fetch_bili_subtitles,
                 # 配置里的 download.yt_dlp_path 原样透传（不是解析好的 exe）：
                 # handler 里两个名字不是同义词，只有原始值才会走 expanduser/expandvars，
                 # 填错的路径也才能带着「你填的那格有问题」失败，而不是静默回落到 PATH。
@@ -6211,7 +6215,12 @@ class WorkbenchService:
         }
 
     def _store_subtitles(
-        self, project_id: str, items: list[dict[str, Any]], *, origin: str = ""
+        self,
+        project_id: str,
+        items: list[dict[str, Any]],
+        *,
+        origin: str = "",
+        language: str = "",
     ) -> None:
         """写三处：数据库、``transcript.json``、``transcript.srt``。
 
@@ -6237,7 +6246,7 @@ class WorkbenchService:
                 payload = {}
         payload["segments"] = items
         payload["duration_ms"] = items[-1]["end_ms"] if items else 0
-        payload.setdefault("language", row.get("language") or "")
+        payload["language"] = str(language or payload.get("language") or row.get("language") or "")
         payload.setdefault("model", row.get("model") or "")
         # 来源跟着字幕走：显式给了就用新的，没给就保住盘上那份（老项目没有这个键 ⇒ asr）
         payload["origin"] = (
@@ -6260,13 +6269,104 @@ class WorkbenchService:
         self.repo.transcript_upsert(
             project_id,
             segments=items,
-            language=str(row.get("language") or ""),
+            language=str(language or row.get("language") or ""),
             model=str(row.get("model") or ""),
             srt_path=str(srt_path),
         )
         if self.repo.project_get(project_id):
             self.repo.project_update(project_id, stage="transcribed")
         self.events.emit_now("library.changed", {"project_id": project_id, "reason": "subtitle"})
+
+    def _probe_bili_quality(self, bvid: str, cid: int | None = None) -> dict[str, Any]:
+        """下载前 playurl 画质探测（供 download_worker 注入的 quality_prober）。
+
+        返回 ``source_max_quality`` / ``available_max_quality`` / ``logged_in``；失败返回空 dict，
+        由 worker 容错不阻塞下载。
+        """
+        if not bvid or not cid:
+            return {}
+        params = {
+            "bvid": str(bvid),
+            "cid": int(cid),
+            "qn": 120,
+            "fnval": 4048,
+            "fourk": 1,
+        }
+        data: dict[str, Any] | None = None
+        for signed in (True, False):
+            try:
+                data = self._gateway.get_data(
+                    PLAYURL_ENDPOINT, params, action="探测画质", signed=signed
+                )
+                break
+            except Exception:  # noqa: BLE001 —— 签名失败回落不签名再试一次
+                continue
+        if not isinstance(data, dict):
+            return {}
+        try:
+            logged_in = bool(self._gateway.is_logged_in())
+        except Exception:  # noqa: BLE001
+            logged_in = False
+        return parse_playurl_quality(data, logged_in=logged_in)
+
+    def _clean_bili_overwrite_proxy(self, project_id: str) -> None:
+        """高画质重下覆盖后清旧编辑代理（磁盘产物 + 状态 + DB proxy 资产记录），容错不抛。"""
+        try:
+            self._proxy.clear(project_id)
+        except Exception as exc:  # noqa: BLE001
+            self.logger.warning("代理文件清理失败（不影响下载）：%s", exc)
+        try:
+            for row in self.repo.asset_list(project_id):
+                if (
+                    str(row.get("kind") or "") == "proxy"
+                    and str(row.get("status") or "") != "deleted"
+                ):
+                    self.repo.asset_set_status(str(row.get("id") or ""), "deleted")
+        except Exception as exc:  # noqa: BLE001
+            self.logger.warning("代理资产记录清理失败（不影响下载）：%s", exc)
+
+    def _fetch_bili_subtitles(
+        self,
+        project_id: str,
+        aid: Any,
+        cid: Any,
+        mode: str = "human_then_ai",
+        duration_ms: int = 0,
+    ) -> dict[str, Any] | None:
+        """下载复用 B 站逐句原始字幕：写库与 transcript.json/srt，保留 origin 与语言。"""
+        try:
+            aid_i, cid_i = int(aid), int(cid)
+        except (TypeError, ValueError):
+            return None
+        prefer = list(getattr(self.cfg.collect, "prefer_subtitle_lang", None) or []) or [
+            "zh-CN",
+            "ai-zh",
+        ]
+        got = bili_subs_core.fetch_raw_segments(
+            self._gateway,
+            aid_i,
+            cid_i,
+            prefer,
+            mode=mode,
+            duration_ms=int(duration_ms or 0),
+        )
+        if not got:
+            return None
+        segments = list(got.get("segments") or [])
+        if not segments:
+            return None
+        origin = str(got.get("origin") or "bili_human")
+        lang = str(got.get("lang") or "")
+        self._store_subtitles(project_id, segments, origin=origin, language=lang)
+        return {
+            "origin": origin,
+            "language": lang,
+            "lang": lang,
+            "lang_doc": str(got.get("lang_doc") or ""),
+            "is_ai": bool(got.get("is_ai")),
+            "segments": len(segments),
+            "line_count": int(got.get("line_count") or len(segments)),
+        }
 
     def _fetch_youtube_subtitles(
         self, project_id: str, url: str, allow_auto: bool = False

@@ -411,6 +411,20 @@ _QUALITY_ALIASES = {
 }
 
 
+QUALITY_DOWNGRADE_POLICIES = ("block", "warn")
+BILI_SUBTITLE_MODES = ("human_then_ai", "human_only", "off")
+
+
+def normalize_quality_downgrade_policy(value: Any) -> str:
+    text = str(value or "").strip().lower()
+    return text if text in QUALITY_DOWNGRADE_POLICIES else "block"
+
+
+def normalize_bili_subtitle_mode(value: Any) -> str:
+    text = str(value or "").strip().lower()
+    return text if text in BILI_SUBTITLE_MODES else "human_then_ai"
+
+
 def normalize_quality(value: Any) -> str:
     """任意历史画质值 → 规范值。认不出返回默认 1080P，不抛。"""
     text = str(value or "").strip()
@@ -439,6 +453,10 @@ class DownloadConfig:
     # 自定义 yt-dlp 可执行文件路径。留空 = 沿用内置/PATH/模块探测。
     # 填了就必须真存在，写错路径会抛 DEPENDENCY_MISSING 而不是静默回落。
     yt_dlp_path: str = ""
+    # 画质降级策略：block=可避免降级时阻断（片源原生封顶放行）；warn=仅告警继续。
+    quality_downgrade_policy: str = "block"
+    # B 站平台字幕复用：human_then_ai=优先人工无人工用 AI；human_only=仅人工；off=不复用。
+    bili_subtitle_mode: str = "human_then_ai"
 
 
 @dataclass
@@ -1123,6 +1141,12 @@ class WorkbenchConfig:
         # 再折一次——那正是「一张表抄三遍，早晚有一份不一样」的开端。
         # 归一函数是幂等的：对已是规范名的配置再跑一遍不改任何值。
         _check_transcribe_compat(cfg.transcribe)
+        cfg.download.quality_downgrade_policy = normalize_quality_downgrade_policy(
+            cfg.download.quality_downgrade_policy
+        )
+        cfg.download.bili_subtitle_mode = normalize_bili_subtitle_mode(
+            cfg.download.bili_subtitle_mode
+        )
         # v3：自定义导出预设读旧配置当场归一（丢弃脏项，绝不阻断启动）。
         cfg.clip.export_presets = clip_presets_mod.validate_custom_presets(cfg.clip.export_presets)
         # 一次性内存迁移：把既有自定义处理模式里的 merge.run 迁成 auto。
@@ -1209,6 +1233,12 @@ class WorkbenchConfig:
             # 避免把 test_config_single_json 的 720p 透传语义变成另一条规则。
             if isinstance(values.get("download"), dict):
                 self.download.quality = normalize_quality(self.download.quality)
+            self.download.quality_downgrade_policy = normalize_quality_downgrade_policy(
+                self.download.quality_downgrade_policy
+            )
+            self.download.bili_subtitle_mode = normalize_bili_subtitle_mode(
+                self.download.bili_subtitle_mode
+            )
             # 语言字段有两个入口（设置页走 app 段、桌面壳走 desktop 段）。
             # 顺序必须是：先校验显式值，再按"谁真的变了"决定同步方向；判不出来
             # 就抛错走外层 except 的整体回滚。
@@ -1764,6 +1794,10 @@ def validate(cfg: WorkbenchConfig) -> None:
     _range(cfg.download.concurrency, 1, 8, "download.concurrency")
     _enum(cfg.download.backend, ("ytdlp", "bbdown"), "download.backend")
     _enum(cfg.download.cookies_from, COOKIES_FROM_VALUES, "download.cookies_from")
+    cfg.download.quality_downgrade_policy = normalize_quality_downgrade_policy(
+        cfg.download.quality_downgrade_policy
+    )
+    cfg.download.bili_subtitle_mode = normalize_bili_subtitle_mode(cfg.download.bili_subtitle_mode)
     # 归一成字符串：设置页可能提交 null，dataclass 默认值是 ""。
     if cfg.download.yt_dlp_path is None:
         cfg.download.yt_dlp_path = ""

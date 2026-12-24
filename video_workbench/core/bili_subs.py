@@ -159,3 +159,69 @@ def fetch(
         "line_count": len(merged),
         "raw_segments": len(lines),
     }
+
+
+def fetch_raw_segments(
+    gateway: BiliGateway,
+    aid: int,
+    cid: int,
+    prefer: list[str] | tuple[str, ...],
+    *,
+    mode: str = "human_then_ai",
+    duration_ms: int = 0,
+) -> dict[str, Any] | None:
+    """下载复用专用：拉逐句原始字幕（绝不做 15 秒 / 90 字聚合），无轨或失败返回 None。
+
+    - ``human_then_ai``：先非 AI 轨选轨，无人工轨才在 AI 轨里选；
+    - ``human_only``：只在非 AI 轨里选；
+    - ``off`` 或未登录：直接返回 ``None``（不发起请求），静默回落本机转录。
+    """
+    mode_norm = str(mode or "").strip().lower()
+    if mode_norm not in ("human_then_ai", "human_only", "off"):
+        mode_norm = "human_then_ai"
+    if mode_norm == "off" or not aid or not cid:
+        return None
+    if not _logged_in(gateway):
+        return None
+    try:
+        raw_tracks = _raw_tracks(gateway, aid, cid)
+        tracks: list[dict[str, Any]] = []
+        for item in raw_tracks:
+            lan = str(item.get("lan") or "")
+            is_ai = bool(item.get("is_ai")) if "is_ai" in item else ("ai" in lan.lower())
+            tracks.append(
+                {
+                    "lan": lan,
+                    "lan_doc": str(item.get("lan_doc") or ""),
+                    "is_ai": is_ai,
+                    "subtitle_url": str(item.get("subtitle_url") or ""),
+                }
+            )
+        human = [t for t in tracks if not t["is_ai"]]
+        ai = [t for t in tracks if t["is_ai"]]
+        chosen: dict[str, Any] | None = None
+        if human:
+            chosen = pick_track(human, prefer)
+        if chosen is None and mode_norm == "human_then_ai" and ai:
+            chosen = pick_track(ai, prefer)
+        if not chosen or not chosen.get("subtitle_url"):
+            return None
+        payload = gateway.client().get_json_url(chosen["subtitle_url"])
+        lines = _parse_subtitle(payload)
+        if not lines:
+            return None
+        segments = segments_from_pairs(lines, duration_ms=duration_ms)
+        if not segments:
+            return None
+        lan = str(chosen.get("lan") or "")
+        is_ai = bool(chosen.get("is_ai"))
+        return {
+            "origin": "bili_ai" if is_ai else "bili_human",
+            "lang": lan,
+            "lang_doc": str(chosen.get("lan_doc") or ""),
+            "is_ai": is_ai,
+            "segments": segments,
+            "line_count": len(segments),
+        }
+    except Exception:  # noqa: BLE001 —— 字幕复用失败一律静默回落本机转录
+        return None

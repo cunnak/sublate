@@ -36,6 +36,13 @@ from ..core.layout import (
     source_stem,
     write_sidecar,
 )
+from ..core.quality_guard import (
+    evaluate_post_download,
+    evaluate_pre_download,
+    label_from_resolution,
+    normalize_quality_label,
+    quality_rank,
+)
 from ..infra.db import now_iso
 
 # 复用门槛：太小说明上次下到一半（或者文件被截断），不能当"已下载"
@@ -46,6 +53,11 @@ Prober = Callable[[Path], Any]
 # YouTube 字幕复用回调：(project_id, url, allow_auto) -> 结果摘要或 None。
 # 由 service 注入真实 YouTubeClient + _store_subtitles；worker 只负责在正确的时机调用。
 YouTubeSubtitleFetcher = Callable[[str, str, bool], dict[str, Any] | None]
+# B 站字幕复用回调：(project_id, aid, cid, mode, duration_ms) -> 摘要或 None。
+BiliSubtitleFetcher = Callable[..., dict[str, Any] | None]
+QualityProber = Callable[[str, int | None], dict[str, Any]]
+ProxyCleaner = Callable[[str], Any]
+_VIDEO_EXTS = {".mp4", ".mkv", ".flv", ".webm", ".avi", ".mov", ".ts", ".m4v"}
 
 QUALITY_LABELS = {"480P", "720P", "1080P", "1080P+", "4K"}
 
@@ -93,11 +105,15 @@ def _existing_is_same(
     *,
     platform: str = "bilibili",
     external_id: str = "",
+    quality_requested: str = "",
+    prober: Prober | None = None,
 ) -> bool:
-    """目录里那一份是不是就是这一集，且文件确实在。
+    """目录里那一份是不是就是这一集、文件确实在，且画质满足本次请求（若指定）。
 
-    判据是**侧车里的 bvid+cid（YouTube 是 platform+external_id）**，不是文件名——
-    所以文件名换成视频标题之后，续传命中同一集这件事不受影响。
+    身份判据是**侧车里的 bvid+cid（YouTube 是 platform+external_id）**；传入
+    「quality_requested」时还要过画质关：达标（>=请求且未标 quality_downgraded）
+    或显式 source_capped=True 且实得不低于片源上限才复用，旧侧车缺画质字段时
+    用「prober(source)」实测宽高兜底推算。
     """
     if source is None or not source.is_file() or source.stat().st_size < MIN_REUSE_BYTES:
         return False
@@ -105,14 +121,80 @@ def _existing_is_same(
         return False
     data = read_sidecar(sidecar_path)
     if str(platform or "").lower() == "youtube" or external_id:
-        return str(data.get("platform") or "").lower() == "youtube" and str(
+        matched = str(data.get("platform") or "").lower() == "youtube" and str(
             data.get("external_id") or ""
         ) == str(external_id or "")
-    if not data or data.get("bvid") != bvid:
+    else:
+        matched = bool(data) and data.get("bvid") == bvid
+        if matched and cid is not None:
+            matched = int(data.get("cid") or 0) == int(cid)
+    if not matched:
         return False
-    if cid is not None and int(data.get("cid") or 0) != int(cid):
+    if not str(quality_requested or "").strip():
+        return True
+    return _reuse_quality_ok(data, source, quality_requested, prober)
+
+
+def _info_value(info: Any, key: str) -> Any:
+    if isinstance(info, dict):
+        return info.get(key)
+    return getattr(info, key, None)
+
+
+def _reuse_quality_ok(
+    data: dict[str, Any],
+    source: Path,
+    quality_requested: str,
+    prober: Prober | None,
+) -> bool:
+    req_rank = quality_rank(quality_requested)
+    if req_rank <= 0:
+        return True
+    act_label = normalize_quality_label(data.get("quality_actual"))
+    act_rank = quality_rank(act_label)
+    if act_rank <= 0 and prober is not None:
+        try:
+            info = prober(source)
+            act_label = label_from_resolution(
+                _info_value(info, "width"), _info_value(info, "height")
+            )
+            act_rank = quality_rank(act_label)
+        except Exception:  # noqa: BLE001 —— 实测失败不当成达标
+            act_rank = 0
+    if data.get("source_capped") is True:
+        src_max = str(data.get("source_max_quality") or "")
+        src_rank = quality_rank(src_max)
+        if not src_max or src_rank <= 0 or act_rank <= 0:
+            return True
+        return act_rank >= src_rank
+    if data.get("quality_downgraded") is True:
         return False
-    return True
+    return act_rank >= req_rank
+
+
+def _reuse_bili_subtitles(
+    ctx: JobContext,
+    fetcher: BiliSubtitleFetcher | None,
+    project_id: str,
+    aid: Any,
+    cid: Any,
+    mode: str,
+    duration_ms: int,
+) -> dict[str, Any] | None:
+    """B 站下载/复用后尝试拉取平台逐句字幕；任何异常只记日志不判下载失败。"""
+    if fetcher is None or mode == "off" or not aid or not cid:
+        return None
+    try:
+        result = fetcher(project_id, aid, cid, mode, int(duration_ms or 0))
+    except Exception as exc:  # noqa: BLE001 —— 字幕失败不能把下载判负
+        ctx.log(f"[bili-sub] 复用平台字幕失败（视频已保留，回落本机转录）：{exc}")
+        return None
+    if result:
+        origin = str(result.get("origin") or "")
+        ctx.log(f"[bili-sub] 已复用 B 站平台逐句字幕（{origin}），跳过后续本机转录")
+    else:
+        ctx.log("[bili-sub] 没有可复用的 B 站平台字幕轨，后续走本机转录")
+    return result
 
 
 def _youtube_target_url(
@@ -184,6 +266,12 @@ def make_download_handler(
     # --ffmpeg-location，交给 downloader 自己按 bundled → PATH 兜底。
     # 同样放最后，理由同上。
     ffmpeg_dir: str | Callable[[], str] = "",
+    # Batch 3：B 站画质探测（playurl）与策略/字幕复用开关；均可注入替身离线测试。
+    quality_prober: QualityProber | None = None,
+    proxy_cleaner: ProxyCleaner | None = None,
+    bili_subtitle_fetcher: BiliSubtitleFetcher | None = None,
+    quality_downgrade_policy: str = "block",
+    bili_subtitle_mode: str = "human_then_ai",
 ) -> Callable[[JobContext, dict[str, Any]], dict[str, Any]]:
     """装配一个 handler。依赖全部在这里注入，测试时换成假的即可。"""
     media_root = str(media_root)
@@ -275,6 +363,23 @@ def make_download_handler(
         )
         project_id = str(project.get("id") or "")
 
+        policy_raw = (
+            getattr(live_cfg, "quality_downgrade_policy", quality_downgrade_policy)
+            if live_cfg is not None
+            else quality_downgrade_policy
+        )
+        live_policy = str(policy_raw or "block").strip().lower()
+        if live_policy not in ("block", "warn"):
+            live_policy = "block"
+        mode_raw = (
+            getattr(live_cfg, "bili_subtitle_mode", bili_subtitle_mode)
+            if live_cfg is not None
+            else bili_subtitle_mode
+        )
+        sub_mode = str(mode_raw or "human_then_ai").strip().lower()
+        if sub_mode not in ("human_then_ai", "human_only", "off"):
+            sub_mode = "human_then_ai"
+
         existing = _existing_source(repo, project_id, layout.root, stem=stem)
         if _existing_is_same(
             existing,
@@ -283,6 +388,8 @@ def make_download_handler(
             cid,
             platform=platform,
             external_id=external_id,
+            quality_requested=quality if platform == "bilibili" else "",
+            prober=prober,
         ):
             ctx.log(f"[reuse] 已存在同集文件，跳过下载：{existing.name}")
             _finish_project(repo, project_id, stage="downloaded")
@@ -301,12 +408,24 @@ def make_download_handler(
                     ),
                     bool(payload.get("use_auto_subtitle")),
                 )
+            elif platform == "bilibili" and not (layout.root / "transcript.json").is_file():
+                _reuse_bili_subtitles(
+                    ctx,
+                    bili_subtitle_fetcher,
+                    project_id,
+                    item.get("aid") or payload.get("aid") or project.get("aid"),
+                    cid or item.get("cid") or project.get("cid"),
+                    sub_mode,
+                    0,
+                )
             return {
                 "project_id": project_id,
                 "path": str(existing),
                 "reused": True,
                 "quality_actual": read_sidecar(layout.sidecar).get("quality_actual", ""),
             }
+        had_existing = existing is not None and existing.is_file()
+        old_source_path = existing
 
         cookie_file = None
         if platform == "youtube":
@@ -320,6 +439,29 @@ def make_download_handler(
                 cookie_file = cookie_provider()
             except Exception as exc:  # noqa: BLE001 —— 拿不到 Cookie 也要能下低清
                 ctx.log(f"[cookie] 登录态不可用，按游客下载：{exc}")
+
+        probe_info: dict[str, Any] = {}
+        if platform == "bilibili" and quality_prober is not None:
+            try:
+                raw_probe = quality_prober(bvid, cid)
+                if isinstance(raw_probe, dict):
+                    probe_info = raw_probe
+            except Exception as exc:  # noqa: BLE001 —— 探测失败容错不阻塞下载
+                ctx.log(f"[quality] 下载前画质探测失败（容错继续）：{exc}")
+                probe_info = {}
+        if platform == "bilibili":
+            pre_decision = evaluate_pre_download(
+                requested=quality,
+                source_max=str(probe_info.get("source_max_quality") or ""),
+                available_max=str(probe_info.get("available_max_quality") or ""),
+                policy=live_policy,
+                logged_in=bool(probe_info.get("logged_in")) or bool(cookie_file),
+            )
+            if not pre_decision["allowed"]:
+                msg = str(pre_decision["message"])
+                ctx.log(f"[quality] 下载前拦截可避免降级（不白下糊片）：{msg}")
+                _fail_quality_project(repo, project_id, msg)
+                raise WBError(str(pre_decision["code"]), msg, retryable=False)
 
         ctx.progress(0.05, stage="下载中")
         last_reported = 0.0
@@ -399,9 +541,67 @@ def make_download_handler(
         # .part 名要稳定），下完之后换成视频标题。**以 result.path 为唯一真相**，
         # 不按 mtime / 体积去猜产物——名字跟标题走之后，那些启发式会从兜底变成主路径，
         # 有把 B 视频记到 A 项目名下且不报错的风险。
-        source_path = finalize_source(layout.root, result.path, stem=stem)
-        if source_path.name != Path(str(result.path)).name:
+        raw_path = Path(str(result.path))
+        asset_fields: dict[str, Any] = {"bytes": raw_path.stat().st_size}
+        probed_w = probed_h = 0
+        if prober is not None:
+            try:
+                info = prober(raw_path)
+                asset_fields.update(_probe_fields(info))
+                probed_w = int(asset_fields.get("width") or 0)
+                probed_h = int(asset_fields.get("height") or 0)
+            except Exception as exc:  # noqa: BLE001 —— 元信息失败不该让下载判负
+                ctx.log(f"[probe] 读取视频信息失败（不影响下载）：{exc}")
+
+        # 实测宽高优先：宽银幕 1920x720 不能被 yt-dlp 的 height=720 误压成 720P。
+        if probed_w > 0 and probed_h > 0:
+            actual_label = label_from_resolution(probed_w, probed_h)
+        else:
+            actual_label = normalize_quality_label(getattr(result, "quality_actual", ""))
+        source_max_label = str(probe_info.get("source_max_quality") or "")
+        if platform == "bilibili":
+            decision = evaluate_post_download(
+                requested=quality,
+                actual=actual_label,
+                source_max=source_max_label,
+                available_max=str(probe_info.get("available_max_quality") or ""),
+                format_id=str(getattr(result, "format_id", "") or ""),
+                policy=live_policy,
+                logged_in=bool(probe_info.get("logged_in")) or bool(cookie_file),
+            )
+        else:
+            decision = {
+                "allowed": True,
+                "kind": "ok",
+                "source_capped": False,
+                "quality_downgraded": False,
+                "source_max_quality": "",
+                "quality_actual": actual_label,
+                "code": "",
+                "message": "",
+            }
+        if not decision["allowed"]:
+            msg = str(decision["message"])
+            ctx.log(f"[quality] 下载后拦截可避免降级，仅删除本次临时下载文件：{msg}")
+            try:
+                raw_path.unlink(missing_ok=True)
+            except OSError as exc:
+                ctx.log(f"[quality] 删除本次临时文件失败：{raw_path}（{exc}）")
+            if not had_existing or old_source_path is None or not old_source_path.is_file():
+                try:
+                    layout.sidecar.unlink(missing_ok=True)
+                except OSError as exc:
+                    ctx.log(f"[quality] 清理侧车失败：{exc}")
+            _fail_quality_project(repo, project_id, msg)
+            raise WBError(str(decision["code"]), msg, retryable=False)
+
+        # 确认放行后再正式命名落位（拦截路径不触碰旧源片与旧侧车）。
+        source_path = finalize_source(layout.root, raw_path, stem=stem)
+        if source_path.name != raw_path.name:
             ctx.log(f"[name] 源文件命名为：{source_path.name}")
+        if decision.get("message"):
+            ctx.log(f"[quality] {decision['message']}")
+
         sidecar = build_sidecar(
             bvid=bvid,
             platform=platform,
@@ -415,7 +615,7 @@ def make_download_handler(
             up=str(payload.get("up_name") or item.get("up_name") or ""),
             collection=str(payload.get("collection_title") or ""),
             quality_requested=quality,
-            quality_actual=getattr(result, "quality_actual", "") or "",
+            quality_actual=str(decision.get("quality_actual") or actual_label or ""),
             url=str(
                 payload.get("url")
                 or item.get("source_url")
@@ -424,15 +624,34 @@ def make_download_handler(
             downloaded_at=now_iso(),
             tool_version=tool_version,
         )
+        sidecar["source_capped"] = bool(decision.get("source_capped"))
+        sidecar["source_max_quality"] = str(decision.get("source_max_quality") or "")
+        sidecar["quality_downgraded"] = bool(decision.get("quality_downgraded"))
         write_sidecar(layout, sidecar)
 
-        asset_fields: dict[str, Any] = {"bytes": source_path.stat().st_size}
-        if prober is not None:
-            try:
-                info = prober(source_path)
-                asset_fields.update(_probe_fields(info))
-            except Exception as exc:  # noqa: BLE001 —— 元信息失败不该让下载判负
-                ctx.log(f"[probe] 读取视频信息失败（不影响下载）：{exc}")
+        # 高画质覆盖联动：清旧编辑代理 + 清扩展名不同的旧源视频残留（绝不碰字幕/笔记/候选）。
+        if had_existing:
+            if proxy_cleaner is not None:
+                try:
+                    proxy_cleaner(project_id)
+                except Exception as exc:  # noqa: BLE001 —— 清代理失败不判下载失败
+                    ctx.log(f"[proxy] 清理旧代理失败（不影响下载结果）：{exc}")
+            new_resolved = source_path.resolve()
+            for old_file in list(layout.root.iterdir()):
+                try:
+                    if not old_file.is_file() or old_file.suffix.lower() not in _VIDEO_EXTS:
+                        continue
+                    if old_file.resolve() == new_resolved:
+                        continue
+                    is_old_source = (
+                        old_source_path is not None
+                        and old_file.resolve() == old_source_path.resolve()
+                    ) or old_file.stem in {stem, "source", source_stem(source_title, source_part)}
+                    if is_old_source:
+                        old_file.unlink(missing_ok=True)
+                        ctx.log(f"[source] 已清理覆盖后的旧源视频残留：{old_file.name}")
+                except OSError as exc:
+                    ctx.log(f"[source] 清理旧源视频失败（不影响下载）：{old_file.name}（{exc}）")
 
         # 单例 kind：身份键不含 path，改名不会留下第二行指向死文件的"原始视频"。
         repo.asset_upsert_singleton(project_id, "source", str(source_path), **asset_fields)
@@ -470,13 +689,23 @@ def make_download_handler(
                 ),
                 bool(payload.get("use_auto_subtitle")),
             )
+        elif platform == "bilibili" and not (layout.root / "transcript.json").is_file():
+            subtitle_result = _reuse_bili_subtitles(
+                ctx,
+                bili_subtitle_fetcher,
+                project_id,
+                item.get("aid") or payload.get("aid") or project.get("aid"),
+                cid or item.get("cid") or project.get("cid"),
+                sub_mode,
+                int(asset_fields.get("duration_ms") or 0),
+            )
         ctx.progress(1.0, stage="完成")
         return {
             "project_id": project_id,
             "path": str(source_path),
             "reused": False,
             "quality_requested": quality,
-            "quality_actual": getattr(result, "quality_actual", "") or "",
+            "quality_actual": str(decision.get("quality_actual") or actual_label or ""),
             "elapsed_s": getattr(result, "elapsed_s", None),
             "batch_id": payload.get("batch_id"),
             "subtitle": subtitle_result,
@@ -526,7 +755,7 @@ def _probe_fields(info: Any) -> dict[str, Any]:
         "acodec": "acodec",
     }
     for attr, column in mapping.items():
-        value = getattr(info, attr, None)
+        value = _info_value(info, attr)
         if value not in (None, ""):
             fields[column] = value
     return fields
@@ -566,8 +795,27 @@ def _upsert_project(repo: Any, **fields: Any) -> dict[str, Any]:
     return repo.project_create(**fields)
 
 
+_DOWNSTREAM_STAGES = {"transcribed", "subtitle", "summarized", "clipped", "merged", "published"}
+
+
+def _fail_quality_project(repo: Any, project_id: str, message: str) -> None:
+    """画质拦截报错：标记失败，但绝不把已进入下游阶段的 stage 倒退回 new。"""
+    cur = (repo.project_get(project_id) or {}).get("stage")
+    fields: dict[str, Any] = {"status": "failed", "error": message}
+    if str(cur or "") not in _DOWNSTREAM_STAGES:
+        fields["stage"] = "new"
+    try:
+        repo.project_update(project_id, **fields)
+    except Exception:  # noqa: BLE001
+        _mark_failed(repo, project_id, message)
+
+
 def _finish_project(repo: Any, project_id: str, *, stage: str) -> None:
     if not project_id:
+        return
+    cur = (repo.project_get(project_id) or {}).get("stage")
+    if str(cur or "") in _DOWNSTREAM_STAGES:
+        repo.project_update(project_id, status="ready", error=None)
         return
     repo.project_update(project_id, stage=stage, status="ready", error=None)
 
