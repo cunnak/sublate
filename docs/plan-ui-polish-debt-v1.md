@@ -59,11 +59,13 @@
   - 「界面语言」分段按钮右对齐；
   - `.settings-skin[data-active="true"]` 改为 `border-color: var(--accent)`（修复 Studio 暖橙色描边）；
   - 增强 `exhibition` 浅色皮肤输入框背景/描边对比度（仍守 WCAG AA ≥ 4.5:1 与纯 token）。
-- `desktop/src/pages/SubtitlePage.tsx`、`desktop/src/panels/TimelinePanel.tsx`、`desktop/src/pages/OnboardPage.tsx`、`desktop/src/styles/onboard.css`、`desktop/src/styles/timeline.css`（2026-12-24 盲审补录）：
+- `desktop/src/pages/SubtitlePage.tsx`、`desktop/src/panels/TimelinePanel.tsx`、`desktop/src/pages/OnboardPage.tsx`、`desktop/src/styles/onboard.css`、`desktop/src/styles/timeline.css`、`desktop/src/components/WaitingReviewCards.tsx`、`desktop/src/App.tsx`、`desktop/src/pages/capture/ModeConfigDialog.tsx`（2026-12-24 两轮盲审补录 7 项）：
   - 时间轴右端增加内边距，防末端刻度（如 `30:00`）裁切为 `30`；
   - 弱化时间轴「吸附」toggle 视觉权重，不与右栏实心蓝「开始导出」争单屏主按钮；
   - 精简无视频源预览区的嵌套边框；优化右侧 Inspector 展开时字幕「文本」列宽度占比防过早截断；
-  - 首次启动向导右栏按内容收高减少大块留白，缺失依赖时提供显式修复按钮（不再仅藏在「高级」纯文本链中）。
+  - 首次启动向导右栏按内容收高减少大块留白，缺失依赖时提供显式修复按钮（不再仅藏在「高级」纯文本链中）；
+  - 修复 `WaitingReviewCards`：当用户已在 `#/clip` 查看当前待挑片项目时自动隐身，不再在右下角挂「去切片台挑选」遮挡时间轴；
+  - `ModeConfigDialog` 关闭确认卡「放弃改动」改用危险态按钮样式与「保留为临时流程」拉开破坏性操作层级。
 - `desktop/src/pages/ClipPage.tsx`、`desktop/src/pages/clip/BgmControls.tsx`、`desktop/src/panels/NleDeliveryPanel.tsx`、`desktop/src/i18n/{zh-CN,en-US-pages}.ts`：
   - 非 9:16 时「竖屏构图」折叠头置灰或单行轻量提示，取消 86px 空占位；
   - NLE 通道仅保留 1 枚主「推荐」徽标；

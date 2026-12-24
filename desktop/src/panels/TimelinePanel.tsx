@@ -1280,7 +1280,15 @@ export function TimelinePanel({
       context.moveTo(x, 0);
       context.lineTo(x, RULER_HEIGHT);
       context.stroke();
-      context.fillText(rulerLabel(time), x + 4, 3);
+      const label = rulerLabel(time);
+      const labelWidth = context.measureText(label).width;
+      if (x + 4 + labelWidth > width - 2) {
+        context.textAlign = "right";
+        context.fillText(label, Math.min(width - 2, Math.max(labelWidth + 2, x)), 3);
+        context.textAlign = "left";
+      } else {
+        context.fillText(label, x + 4, 3);
+      }
     }
 
     // 波形

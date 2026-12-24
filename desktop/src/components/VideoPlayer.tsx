@@ -599,7 +599,7 @@ export function VideoPlayer({
         </div>
       </div>
 
-      <div className="wb-player__stage">
+      <div className="wb-player__stage" data-empty-source={!media.activePath ? "true" : "false"}>
         <video
           ref={videoRef}
           className="wb-player__video"
@@ -636,7 +636,7 @@ export function VideoPlayer({
             />
           </>
         ) : null}
-        {activeLine ? (
+        {media.activePath && !mediaError && activeLine ? (
           <div className="wb-player__subtitle" data-testid="wb-video-subtitle-overlay">
             <span>{activeLine}</span>
           </div>

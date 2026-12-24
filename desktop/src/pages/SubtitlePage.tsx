@@ -1469,6 +1469,7 @@ export function SubtitlePage(): ReactNode {
                   <td>
                     <input
                       className="wb-input wb-input--block"
+                      title={segment.text}
                       value={segment.text}
                       onChange={(event) => {
                         const value = event.target.value;

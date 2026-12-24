@@ -285,12 +285,12 @@ textarea.wb-input {
  * 时间列只留起点（区间在悬停 title 里），162 → 94px，这 68px 全给文本列。
  * 固定列合计 30+28+94+92 = 244px；表自身 min-width 420px 保证文本列 >= 176px。 */
 .wb-table--subtitle { table-layout: fixed; width: 100%; min-width: 420px; }
-.wb-table--subtitle th:nth-child(1) { width: 30px; }
-.wb-table--subtitle th:nth-child(2) { width: 28px; padding-inline: 2px; text-align: center; }
+.wb-table--subtitle th:nth-child(1) { width: 28px; }
+.wb-table--subtitle th:nth-child(2) { width: 24px; padding-inline: 2px; text-align: center; }
 .wb-table--subtitle td:nth-child(2) { padding-inline: 2px; text-align: center; }
-.wb-table--subtitle th:nth-child(3) { width: 94px; }
-.wb-table--subtitle th:nth-child(5) { width: 92px; padding-inline: 4px; }
-.wb-table--subtitle td:nth-child(5) { padding-inline: 4px; }
+.wb-table--subtitle th:nth-child(3) { width: 86px; }
+.wb-table--subtitle th:nth-child(5) { width: 96px; padding-inline: 4px; }
+.wb-table--subtitle td:nth-child(5) { padding-inline: 4px; overflow: visible; text-overflow: clip; }
 .wb-table--subtitle td { height: 34px; padding: 0 8px; }
 .wb-table--subtitle th:nth-child(3),
 .wb-table--subtitle td:nth-child(3) { padding-inline: 6px; }
@@ -301,7 +301,7 @@ textarea.wb-input {
  * 这里把勾选列内边距归零、省略号关掉，让复选框居中且不出现任何截断。 */
 .wb-table--subtitle th.wb-table__check,
 .wb-table--subtitle td.wb-table__check {
-  width: 32px;
+  width: 28px;
   padding-inline: 0;
   overflow: visible;
   text-align: center;
@@ -1200,7 +1200,6 @@ body[data-wb-step-drag="invalid"] * {
   gap: var(--gap-2);
 }
 .wb-detail__actions > .wb-button { grid-column: span 2; min-width: 0; }
-.wb-detail__actions > .wb-button:nth-child(-n + 2) { grid-column: span 3; }
 .wb-detail__params {
   margin-top: var(--gap-3);
   padding: 10px 12px;
@@ -2120,6 +2119,25 @@ body[data-wb-step-drag="invalid"] * {
 .settings__section { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 
 .styles__cards { display: flex; flex-direction: column; gap: var(--gap-3); max-width: 720px; }
+/* 设置项同组容器：外框一圈 + 内部相邻卡 1px var(--line) 分隔（DESIGN.md §2）。 */
+.styles__group {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background-color: var(--panel-2);
+  overflow: hidden;
+}
+.styles__group > .styles__card {
+  border: 0;
+  border-radius: 0;
+  background-color: transparent;
+  padding: var(--gap-2) var(--gap-3);
+}
+.styles__group > .styles__card + .styles__card { border-top: 1px solid var(--line); }
+.settings-download-save { justify-content: flex-end; }
 /* 语音识别五项设置并成一张表：每项一张卡会把同一组设置切成五个独立块。 */
 .settings-asr__rows {
   display: flex;
@@ -2193,7 +2211,7 @@ body[data-wb-step-drag="invalid"] * {
   color: var(--text);
   cursor: var(--cursor-pointer);
 }
-.settings-skin[data-active="true"] { border-color: var(--ember); }
+.settings-skin[data-active="true"] { border-color: var(--accent); background-color: var(--active-wash); }
 .settings-skin__swatch {
   position: relative;
   height: 34px;
@@ -4952,3 +4970,13 @@ button.wb-clip-fold__summary:hover {
 .wb-capture-mode-close-confirm__desc { margin: 0 0 var(--gap-2); font-size: var(--text-xs); color: var(--muted); line-height: 1.5; }
 .wb-capture-mode-close-confirm__actions { display: flex; flex-wrap: nowrap; justify-content: flex-end; gap: var(--gap-2); }
 .wb-capture-mode-close-confirm__actions .wb-button { white-space: nowrap; flex: 0 0 auto; }
+
+/* Exhibition / 浅色 System：输入控件用 --panel 填充与加深的 --line 拉开卡片底色层次。 */
+:root[data-skin="exhibition"] .wb-input,
+:root[data-skin="exhibition"] .wb-textarea,
+:root[data-skin="exhibition"] .wb-select__trigger { background-color: var(--panel); }
+@media (prefers-color-scheme: light) {
+  :root[data-skin="system"] .wb-input,
+  :root[data-skin="system"] .wb-textarea,
+  :root[data-skin="system"] .wb-select__trigger { background-color: var(--panel); }
+}

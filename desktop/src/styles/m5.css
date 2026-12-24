@@ -73,8 +73,8 @@ button.wb-timeline__snap {
 }
 
 button.wb-timeline__snap[data-state="on"] {
-  border-color: var(--line);
-  color: var(--accent);
+  border-color: var(--accent);
+  color: var(--text);
   background-color: var(--active-wash);
 }
 

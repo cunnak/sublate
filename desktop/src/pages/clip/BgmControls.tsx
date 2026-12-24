@@ -75,7 +75,7 @@ export function ClipBgmControls({
           </button>
           <button
             type="button"
-            className="wb-button wb-button--ghost"
+            className="wb-button wb-button--secondary"
             data-testid="clip-bgm-clear"
             disabled={busy || !bgm}
             onClick={() => onBgmChange("")}

@@ -7,7 +7,7 @@
 import { ArrowDown, ArrowUp, Eraser, GripVertical, Trash2 } from "lucide-react";
 import { useMemo, type ReactNode } from "react";
 
-import { pathBasename, truncatePathMiddle } from "../../../shared/path-utils";
+import { pathBasename, pathDirname, truncatePathMiddle } from "../../../shared/path-utils";
 import { useFlipReorder } from "../../components/ui/use-flip-reorder";
 import { t } from "../../i18n";
 import type { PreflightItem } from "./types";
@@ -68,7 +68,7 @@ export function SequenceList({ paths, specs, onMove, onReorder, onRemove }: Sequ
               <span className="wb-merge-list__name" data-testid="merge-row-name">
                 {spec?.name || pathBasename(path) || path}
               </span>
-              <span className="wb-merge-list__dir wb-mono">{truncatePathMiddle(path, 56)}</span>
+              <span className="wb-merge-list__dir wb-mono">{truncatePathMiddle(pathDirname(path), 56)}</span>
             </span>
             <span className="wb-merge-list__meta">{specText(spec)}</span>
             {spec && !spec.ok && spec.reason ? (

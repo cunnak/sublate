@@ -317,6 +317,18 @@ export function OnboardPage(): ReactNode {
         <div className="onboard__fact" data-testid="onboard-ffmpeg-source">
           <span className="onboard__fact-text">{ffmpegSourceText(source)}</span>
           <StatusPill tone={STATUS_TONE[statusOf(step)]}>{t(STATUS_KEY[statusOf(step)])}</StatusPill>
+          {source === "missing" || statusOf(step) !== "ok" ? (
+            <button
+              type="button"
+              className="wb-button wb-button--secondary"
+              onClick={() => void pickFfmpegDir()}
+              disabled={busy === "ffmpeg"}
+              data-testid="onboard-ffmpeg-quick-pick"
+            >
+              <Icon icon={FolderOpen} size={14} />
+              {t("onboard.ffmpeg.pickDir")}
+            </button>
+          ) : null}
         </div>
         {path ? <span className="onboard__path wb-mono">{t("onboard.ffmpeg.source.path", { path })}</span> : null}
         <div className="onboard__actions">

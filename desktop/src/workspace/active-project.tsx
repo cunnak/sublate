@@ -245,6 +245,12 @@ export function ActiveProjectProvider({ children }: { children: ReactNode }): Re
     return projects.find((item) => item.id === activeId) ?? projects[0];
   }, [projects, activeId]);
 
+  // 兜底选中 projects[0]（activeId 为空或已失效）时同步回写 localStorage 并广播，
+  // 否则顶栏胶囊已是该项目、而 WaitingReviewCards 仍拿空 activeProjectId 在 #/clip 常驻。
+  useEffect(() => {
+    if (project?.id && readStoredId() !== project.id) storeId(project.id);
+  }, [project?.id]);
+
   const value = useMemo<ActiveProjectState>(
     () => ({ project, projects, loading, offline, error, select, refresh }),
     [project, projects, loading, offline, error, select, refresh],

@@ -2534,6 +2534,131 @@ try {
     check("UI2", "useAsyncData 渲染期通过 selectAsyncDataForDeps 隔离 data 与 error",
       bsSrc.includes("selectAsyncDataForDeps(entry, deps)") && bsSrc.includes("setEntry({ value: result, deps: [...deps] })"));
   }
+  // ------------------------------------------------------------- UI3 (Route B Batch 3)
+  {
+    const settingsSrc3 = read('src/pages/settings/SettingsPage.tsx');
+    const bcss3 = read('src/styles/business-pages.css');
+    const tokens3 = read('src/styles/tokens.css');
+    const m5Css3 = read('src/styles/m5.css');
+    const tcss3 = read('src/styles/timeline.css');
+    const onboardCss3 = read('src/styles/onboard.css');
+    const clipFoldCss3 = read('src/styles/clip-longform.css');
+    check('UI3', '设置页同组容器 .styles__group 使用 1px var(--line) 分隔且外观/下载均挂载',
+      bcss3.includes('.styles__group {') &&
+      bcss3.includes('.styles__group > .styles__card + .styles__card { border-top: 1px solid var(--line); }') &&
+      settingsSrc3.split('className="styles__group"').length - 1 >= 3 &&
+      settingsSrc3.slice(settingsSrc3.indexOf('data-testid="settings-download"'), settingsSrc3.indexOf('data-testid="settings-download-save"')).includes('className="styles__group"'));
+    check('UI3', '界面语言为单行标准卡且控件右对齐、不再 --stack 竖排',
+      settingsSrc3.includes('<div className="styles__card" data-testid="settings-language">') &&
+      settingsSrc3.slice(settingsSrc3.indexOf('data-testid="settings-language"'), settingsSrc3.indexOf('settings-skin')).includes('styles__card-control'));
+    const skinIdx3 = bcss3.indexOf('.settings-skin[data-active="true"]');
+    const skinActiveRule = bcss3.slice(skinIdx3, bcss3.indexOf('}', skinIdx3));
+    check('UI3', '皮肤选中卡描边走 --accent + --active-wash 且不残留 --ember',
+      skinActiveRule.includes('border-color: var(--accent);') && skinActiveRule.includes('background-color: var(--active-wash);') && !skinActiveRule.includes('var(--ember)'));
+    check('UI3', '下载清理文案中英统一为「清除」/ Clear',
+      zh['settings.download.clear'] === '清除' && zh['settings.download.ytdlp.clear'] === '清除' &&
+      en['settings.download.clear'] === 'Clear' && en['settings.download.ytdlp.clear'] === 'Clear');
+    check('UI3', 'Exhibition 与浅色 System 边框加深且输入控件填充 --panel',
+      tokens3.includes('--line: rgba(0, 0, 0, 0.2);') && !tokens3.includes('--line: rgba(0, 0, 0, 0.12);') &&
+      bcss3.includes(':root[data-skin="exhibition"] .wb-input'));
+    const tp3 = read('src/panels/TimelinePanel.tsx');
+    check('UI3', '时间轴末端刻度测量宽度并右对齐防裁切且保留 --text-2 字色',
+      tp3.includes('context.measureText(label).width') && tp3.includes('context.textAlign = "right";') &&
+      tp3.includes('const rulerText = readToken(styles, "--text-2")') && tp3.includes('context.fillStyle = rulerText'));
+    const snapIdx3 = m5Css3.indexOf('button.wb-timeline__snap[data-state="on"]');
+    const snapRule3 = m5Css3.slice(snapIdx3, m5Css3.indexOf('}', snapIdx3));
+    check('UI3', '吸附开启态弱化：accent 描边 + active-wash 浅底 + --text 字色',
+      snapRule3.includes('border-color: var(--accent);') && snapRule3.includes('background-color: var(--active-wash);') && snapRule3.includes('color: var(--text);') && !/(?<!border-)color: var\(--accent\);/.test(snapRule3));
+    check('UI3', '播放器空态去叠框且字幕正文输入框补 title 全文提示',
+      read('src/components/VideoPlayer.tsx').includes('data-empty-source={!media.activePath ? "true" : "false"}') &&
+      tcss3.includes('.wb-player__stage[data-empty-source="true"]') &&
+      read('src/pages/SubtitlePage.tsx').includes('title={segment.text}') && bcss3.includes('.wb-table--subtitle th:nth-child(3) { width: 86px; }'));
+    const obSrc3 = read('src/pages/OnboardPage.tsx');
+    const obMainIdx3 = onboardCss3.indexOf('.onboard__body-main {');
+    const obMainRule3 = onboardCss3.slice(obMainIdx3, onboardCss3.indexOf('}', obMainIdx3));
+    check('UI3', '向导按内容收高且 FFmpeg 缺失时事实卡内直接给显式选目录次级按钮',
+      obSrc3.includes('source === "missing"') && obSrc3.includes('data-testid="onboard-ffmpeg-quick-pick"') &&
+      obMainRule3.includes('flex: 0 0 auto;') && !obMainRule3.includes('overflow-y: auto'));
+    const rr3 = await load('/src/system/review-reminder.ts');
+    const wrcSrc3 = read('src/components/WaitingReviewCards.tsx');
+    const apSrc3 = read('src/workspace/active-project.tsx');
+    const appSrc3 = read('src/App.tsx');
+    const sampleReview = [{ projectId: 'p1', projectTitle: 'A', pipelineId: 'pl1', candidateCount: 2 }];
+    check('UI3', '当前项目进入 #/clip 时待审卡片即时隐藏、他项目仍显示',
+      rr3.buildVisibleReviewCards(sampleReview, new Set(), 'clip', 'p1').length === 0 &&
+      rr3.buildVisibleReviewCards(sampleReview, new Set(), 'clip', 'p2').length === 1);
+    check('UI3', 'WaitingReviewCards 渲染期合并最新 prop、App 订阅事件、Provider 兜底选中回写广播',
+      wrcSrc3.includes('const currentProjectId = activeProjectId || eventProjectId;') && !wrcSrc3.includes('setCurrentProjectId') &&
+      appSrc3.includes('ACTIVE_PROJECT_CHANGED_EVENT') && appSrc3.includes('activeProjectId={route === "workbench" ? activeProjectId : ""}') &&
+      apSrc3.includes('storeId(project.id)'));
+    const mcd3 = read('src/pages/capture/ModeConfigDialog.tsx');
+    const discardIdx3 = mcd3.indexOf('data-testid="capture-mode-close-discard"');
+    check('UI3', '关闭确认「放弃改动」为 wb-button--danger 危险态',
+      discardIdx3 > 0 && mcd3.slice(discardIdx3 - 160, discardIdx3).includes('wb-button wb-button--danger'));
+    const nleMod3 = await load('/src/panels/NleDeliveryPanel.tsx');
+    const nleChannels3 = [{ key: 'fcpxml', tier: 'recommended' }, { key: 'otio', tier: 'recommended' }, { key: 'bundle', tier: 'recommended' }];
+    const pk3 = nleMod3.primaryRecommendChannelKey(nleChannels3, 'fcpxml');
+    check('UI3', 'NLE 多 recommended 通道只渲染 1 枚推荐徽标且落在默认主通道',
+      pk3 === 'fcpxml' && nleChannels3.filter((c) => nleMod3.shouldRenderRecommendedTier(c, pk3) && c.tier === 'recommended').length === 1 &&
+      nleMod3.primaryRecommendChannelKey(nleChannels3, 'otio') === 'otio' &&
+      read('src/panels/NleDeliveryPanel.tsx').includes('shouldRenderRecommendedTier(channel, primaryRecommendKey)'));
+    const cpSrc3 = read('src/pages/ClipPage.tsx');
+    const cl3 = await load('/src/pages/clip/clip-logic.ts');
+    check('UI3', '非 9:16 竖屏块为紧凑单行提示且保留 testid',
+      cpSrc3.includes('wb-clip-fold--compact') && cpSrc3.includes('data-testid="clip-vertical-fold-empty"') &&
+      clipFoldCss3.includes('.wb-clip-fold--compact'));
+    const bgmSrc3 = read('src/pages/clip/BgmControls.tsx');
+    const bgmClearIdx3 = bgmSrc3.indexOf('data-testid="clip-bgm-clear"');
+    check('UI3', '输出文件名 placeholder 精简且清除 BGM 为 secondary 描边按钮',
+      zh['clip.field.outputNamePlaceholder'] === '留空自动命名 .mp4' && en['clip.field.outputNamePlaceholder'] === 'Auto name (.mp4)' &&
+      bgmClearIdx3 > 0 && bgmSrc3.slice(bgmClearIdx3 - 160, bgmClearIdx3).includes('wb-button wb-button--secondary'));
+    check('UI3', 'fps=0 禁用帧微调并隐藏 0 fps 标签，源片总长为整秒 mm:ss / hh:mm:ss',
+      cpSrc3.split('disabled={locked || payload.fps <= 0}').length - 1 === 4 &&
+      cpSrc3.includes('{payload.fps > 0 ? <span className="wb-clip-hint__meta">') &&
+      cl3.formatSourceDurationLabel(95000) === '01:35' && cl3.formatSourceDurationLabel(3661000) === '01:01:01' && cl3.formatSourceDurationLabel(0) === '00:00');
+    const sbMod3 = await load('/src/system/shell-bridge.ts');
+    const wsSrc3 = read('src/workspace/WorkbenchShell.tsx');
+    check('UI3', '非 macOS 顶栏快捷键显示 Ctrl K、macOS 显示 ⌘ K',
+      sbMod3.isMacPlatform('win32') === false && sbMod3.isMacPlatform('linux') === false &&
+      sbMod3.isMacPlatform('darwin') === true && sbMod3.isMacPlatform('MacIntel') === true &&
+      wsSrc3.includes('>Ctrl K</span>') && wsSrc3.includes('getDesktopShell()?.platform'));
+    const pu3 = await load('/shared/path-utils.ts');
+    const seqSrc3 = read('src/pages/merge/SequenceList.tsx');
+    const sep3 = String.fromCharCode(92);
+    const winP3 = 'D:' + sep3 + 'episodes' + sep3 + 'ep1.mp4';
+    const winRootP3 = 'C:' + sep3 + 'ep1.mp4';
+    check('UI3', '合并页副行只显父目录不重复文件名（Win / POSIX 根兼容）',
+      pu3.pathDirname(winP3) === 'D:' + sep3 + 'episodes' &&
+      pu3.pathDirname(winRootP3) === 'C:' + sep3 && pu3.pathDirname('/a/b/ep1.mp4') === '/a/b' &&
+      seqSrc3.includes('truncatePathMiddle(pathDirname(path), 56)') && !seqSrc3.includes('truncatePathMiddle(path, 56)'));
+    check('UI3', '素材库右栏按钮统一 secondary 且 2×3 网格无孤行',
+      !read('src/pages/library/DetailPanel.tsx').includes('wb-button wb-button--ghost') &&
+      bcss3.includes('.wb-detail__actions > .wb-button { grid-column: span 2; min-width: 0; }') &&
+      !bcss3.includes('.wb-detail__actions > .wb-button:nth-child(-n + 2)'));
+    const backlog3 = fs.readFileSync(path.join(CWD, "../docs/backlog-ui-polish-debt.md"), "utf8");
+    check('UI3', '历史债清单 6 项全部标记销账并含 Batch 3 记录',
+      backlog3.split('【已销账').length - 1 === 6 && backlog3.includes('Batch 3'));
+  }
+  {
+    const wsFix = read('src/workspace/WorkbenchShell.tsx');
+    const wcssFix = read('src/styles/workspace.css');
+    const narrowMedia = wcssFix.slice(wcssFix.indexOf('@media (max-width: 1180px)'));
+    check('UI3', '窄窗 ≤1180px 非 mac 命令面板保留 Search 图标不留空盒',
+      wsFix.includes('icon={Search} size={13} className="wb-topbar__palette-icon"') &&
+      wsFix.includes('>Ctrl K</span>') && narrowMedia.includes('.wb-topbar__kbd'));
+    const obCssFix = read('src/styles/onboard.css');
+    const obBodyRule = obCssFix.slice(obCssFix.indexOf('.onboard__body {'), obCssFix.indexOf('}', obCssFix.indexOf('.onboard__body {')));
+    const obLayoutRule = obCssFix.slice(obCssFix.indexOf('.onboard__layout {'), obCssFix.indexOf('}', obCssFix.indexOf('.onboard__layout {')));
+    check('UI3', '向导右栏横向 flex: 1 1 auto 吃满剩余宽且纵向按内容收高',
+      obBodyRule.includes('flex: 1 1 auto;') && obLayoutRule.includes('align-items: flex-start;') &&
+      read('src/pages/OnboardPage.tsx').includes('source === "missing" || statusOf(step) !== "ok"'));
+    const bcFix = read('src/styles/business-pages.css');
+    check('UI3', '字幕台操作列 96px 且不截省略号',
+      bcFix.includes('.wb-table--subtitle th:nth-child(5) { width: 96px; padding-inline: 4px; }') &&
+      bcFix.includes('overflow: visible; text-overflow: clip;'));
+    check('UI3', '播放器无视频源或出错时不渲染字幕叠层（杜绝叠字）',
+      read('src/components/VideoPlayer.tsx').includes('{media.activePath && !mediaError && activeLine ? ('));
+  }
 } finally {
   await server.close();
 }

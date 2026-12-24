@@ -895,7 +895,7 @@ export function ModeConfigDialog({
                       {t("capture.mode.closeKeep")}
                     </button>
                   ) : null}
-                  <button type="button" className="wb-button wb-button--secondary" data-testid="capture-mode-close-discard" onClick={handleCloseDiscard}>
+                  <button type="button" className="wb-button wb-button--danger" data-testid="capture-mode-close-discard" onClick={handleCloseDiscard}>
                     {t("capture.mode.closeDiscard")}
                   </button>
                 </div>

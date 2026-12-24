@@ -95,13 +95,13 @@ export function DetailPanel({ detail, proxy, onOpenStage, onTranscribe, onRunMod
           <span>{t("library.runMode")}</span>
         </button>
         {/* 三个跳转是导航不是动作：幽灵键，和上面两颗真动作拉开层级。 */}
-        <button type="button" className="wb-button wb-button--ghost" onClick={() => onOpenStage("subtitle")}>
+        <button type="button" className="wb-button wb-button--secondary" onClick={() => onOpenStage("subtitle")}>
           {t("library.open.subtitle")}
         </button>
-        <button type="button" className="wb-button wb-button--ghost" onClick={() => onOpenStage("summary")}>
+        <button type="button" className="wb-button wb-button--secondary" onClick={() => onOpenStage("summary")}>
           {t("library.open.summary")}
         </button>
-        <button type="button" className="wb-button wb-button--ghost" onClick={() => onOpenStage("clip")}>
+        <button type="button" className="wb-button wb-button--secondary" onClick={() => onOpenStage("clip")}>
           {t("library.open.clip")}
         </button>
       </div>

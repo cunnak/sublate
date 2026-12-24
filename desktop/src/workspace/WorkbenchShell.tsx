@@ -4,7 +4,7 @@
  * 三大全局活面板三态宿主 + 状态条。
  */
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { ArrowLeft, Command as CommandIcon, Info, Keyboard, Settings } from "lucide-react";
+import { ArrowLeft, Command as CommandIcon, Info, Keyboard, Search, Settings } from "lucide-react";
 
 import type { PendingClipReviewItem, StageKey, WorkspaceLayoutPreset } from "../../shared/ipc-contract";
 import { t } from "../i18n";
@@ -16,7 +16,7 @@ import { KeymapModal } from "../components/KeymapModal";
 import { CommandPalette, useCommandPaletteHotkey } from "../components/CommandPalette";
 import { GlobalDropLayer } from "../components/DropZone";
 import { TITLEBAR_HEIGHT, readTitleBarTheme } from "../theme/titlebar-theme";
-import { getPopoutBridge, getDesktopShell, callSilently } from "../system/shell-bridge";
+import { getPopoutBridge, getDesktopShell, callSilently, isMacPlatform } from "../system/shell-bridge";
 import { attachKeymapListener, scopesForStage } from "../keymap/engine";
 import { hydrateKeymap, registerCommandRunner, runCommand, useKeymap } from "../keymap/store";
 import { GlobalPanelHost } from "../panels/GlobalPanelHost";
@@ -767,9 +767,17 @@ function WorkbenchShellChrome(): ReactNode {
             title={t("palette.trigger")}
             onClick={() => setPaletteOpen(true)}
           >
-            <Icon icon={CommandIcon} size={14} />
-            {/* ⌘K 胶囊：>1180px 显示；窄窗由 CSS 收起，只留 ⌘ 图标。 */}
-            <span className="wb-topbar__kbd" aria-hidden="true">K</span>
+            {isMacPlatform(getDesktopShell()?.platform ?? (typeof navigator !== "undefined" ? navigator.platform : "")) ? (
+              <>
+                <Icon icon={CommandIcon} size={14} />
+                <span className="wb-topbar__kbd" aria-hidden="true">K</span>
+              </>
+            ) : (
+              <>
+                <Icon icon={Search} size={13} className="wb-topbar__palette-icon" />
+                <span className="wb-topbar__kbd" aria-hidden="true">Ctrl K</span>
+              </>
+            )}
           </button>
           <button
             type="button"

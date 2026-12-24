@@ -148,6 +148,14 @@
   overflow-wrap: anywhere;
 }
 
+.wb-player__stage[data-empty-source="true"] {
+  border-color: transparent;
+  background-color: transparent;
+}
+.wb-player__stage[data-empty-source="true"] .wb-player__overlay {
+  background-color: transparent;
+}
+
 .wb-player__overlay {
   position: absolute;
   inset: 0;

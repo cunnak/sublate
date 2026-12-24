@@ -171,7 +171,7 @@
  */
 .wb-topbar__actions .wb-icon-btn.wb-topbar__palette {
   width: auto;
-  gap: var(--gap-0);
+  gap: var(--gap-1);
   padding-inline: var(--gap-1);
 }
 

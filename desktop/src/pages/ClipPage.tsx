@@ -40,6 +40,7 @@ import {
   buildChapterTree,
   clampHudDurationSec,
   clipSpecSummaryKeys,
+  formatSourceDurationLabel,
   countMergedChapters,
   DEFAULT_CLIP_HUD_SETTINGS,
   hasChildCandidates,
@@ -1188,7 +1189,7 @@ export function ClipPage(): ReactNode {
 
   /** 按帧微调：步长用后端给的 frame_ms（探不到就 40ms），切点由后端再对齐一次。 */
   const nudge = (edge: "start" | "end", direction: number): void => {
-    if (!selected || isCandidateLocked(selected)) return;
+    if (!selected || isCandidateLocked(selected) || payload.fps <= 0) return;
     const step = payload.frameMs * direction;
     const nextStart = edge === "start" ? Math.max(0, startMs + step) : startMs;
     const nextEnd = edge === "end" ? Math.max(0, endMs + step) : endMs;
@@ -1289,7 +1290,7 @@ export function ClipPage(): ReactNode {
     <PageFrame testId="clip-page" className="wb-page--clip wb-page--fixed">
       {/* Batch C · C3：顶栏压回单层主操作条；编辑 / 导出参数 / 成片套件全部收进右侧 Inspector。 */}
       <div className="wb-page__toolbar wb-page__toolbar--dense" role="toolbar" aria-label={t("clip.toolbar.label")} data-testid="clip-toolbar">
-       <span className="wb-page__stat" data-testid="clip-meta">{t("clip.meta", { count: candidates.length, duration: formatTime(durationMs) })}</span>
+       <span className="wb-page__stat" data-testid="clip-meta">{t("clip.meta", { count: candidates.length, duration: formatSourceDurationLabel(durationMs) })}</span>
        <span className="wb-page__spacer" />
         {/* 唯一实心主按钮按阶段让位：无候选时给「AI 分析」，切出候选后给「导出当前」。 */}
         <AnalyzePopover
@@ -1616,17 +1617,17 @@ export function ClipPage(): ReactNode {
               <div className="wb-clip-boundaries">
                 <span className="wb-field__label">{t("clip.field.start")}</span>
                 <ScrubbyNumberInput label={t("clip.field.start")} showLabel={false} value={startMs} defaultValue={0} min={0} max={Math.max(0, durationMs)} step={10} unit="ms" onChange={setStartMs} disabled={locked} testId="clip-start" />
-                <button type="button" className="wb-button wb-button--secondary" data-testid="clip-frame-start-prev" disabled={locked} onClick={() => nudge("start", -1)}>{t("clip.frame.prev")}</button>
-                <button type="button" className="wb-button wb-button--secondary" data-testid="clip-frame-start-next" disabled={locked} onClick={() => nudge("start", 1)}>{t("clip.frame.next")}</button>
+                <button type="button" className="wb-button wb-button--secondary" data-testid="clip-frame-start-prev" disabled={locked || payload.fps <= 0} onClick={() => nudge("start", -1)}>{t("clip.frame.prev")}</button>
+                <button type="button" className="wb-button wb-button--secondary" data-testid="clip-frame-start-next" disabled={locked || payload.fps <= 0} onClick={() => nudge("start", 1)}>{t("clip.frame.next")}</button>
                 <span className="wb-field__label">{t("clip.field.end")}</span>
                 <ScrubbyNumberInput label={t("clip.field.end")} showLabel={false} value={endMs} defaultValue={0} min={0} max={Math.max(0, durationMs)} step={10} unit="ms" onChange={setEndMs} disabled={locked} testId="clip-end" />
-                <button type="button" className="wb-button wb-button--secondary" data-testid="clip-frame-end-prev" disabled={locked} onClick={() => nudge("end", -1)}>{t("clip.frame.prev")}</button>
-                <button type="button" className="wb-button wb-button--secondary" data-testid="clip-frame-end-next" disabled={locked} onClick={() => nudge("end", 1)}>{t("clip.frame.next")}</button>
+                <button type="button" className="wb-button wb-button--secondary" data-testid="clip-frame-end-prev" disabled={locked || payload.fps <= 0} onClick={() => nudge("end", -1)}>{t("clip.frame.prev")}</button>
+                <button type="button" className="wb-button wb-button--secondary" data-testid="clip-frame-end-next" disabled={locked || payload.fps <= 0} onClick={() => nudge("end", 1)}>{t("clip.frame.next")}</button>
               </div>
              {/* 只留标题 + 帧率后缀：「1 帧约 40 毫秒」是算得出来的废话，占一行还让人以为有讲究。 */}
              <p className="wb-clip-hint">
                {t("clip.frame.hint")}
-               <span className="wb-clip-hint__meta">{payload.fps} fps</span>
+               {payload.fps > 0 ? <span className="wb-clip-hint__meta">{payload.fps} fps</span> : null}
              </p>
               {ranges.length > 1 || droppedRanges.length > 0 || Boolean(selected?.compacted) ? (
                 <SubRangesPanel
@@ -1776,8 +1777,8 @@ export function ClipPage(): ReactNode {
                     onChange={setHud}
                   />
                   {/* 竖屏构图追踪与 BGM 只在导出时用得上：收进折叠块，别铺成一堵长墙。 */}
+                  {aspect === "9x16" ? (
                   <ClipFold title={t("clip.vertical.title")} hint={t("clip.vertical.hint")} testId="clip-fold-vertical">
-                    {aspect === "9x16" ? (
                       <ClipVerticalSection
                         projectId={projectId}
                         verticalMode={verticalMode}
@@ -1795,10 +1796,15 @@ export function ClipPage(): ReactNode {
                         onError={setError}
                         bare
                       />
-                    ) : (
-                      <p className="wb-clip-hint" data-testid="clip-vertical-fold-empty">{t("clip.vertical.foldHint")}</p>
-                    )}
                   </ClipFold>
+                  ) : (
+                    <div className="wb-clip-fold wb-clip-fold--compact" data-testid="clip-fold-vertical" data-open="false">
+                      <div className="wb-clip-fold__compact-row">
+                        <span className="wb-clip-fold__title">{t("clip.vertical.title")}</span>
+                        <span className="wb-clip-hint" data-testid="clip-vertical-fold-empty">{t("clip.vertical.foldHint")}</span>
+                      </div>
+                    </div>
+                  )}
                   <ClipFold title={t("clip.bgm.title")} hint={t("clip.bgm.hint")} testId="clip-fold-bgm">
                     <ClipBgmControls
                       bgm={bgm}

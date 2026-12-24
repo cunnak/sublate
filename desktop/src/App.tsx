@@ -31,6 +31,7 @@ import { PopoutHost } from "./panels/PopoutHost";
 import { callRawRpc, hasDesktopBridge } from "./system/rpc";
 import { asRecord } from "./pages/business-shared";
 import {
+  ACTIVE_PROJECT_CHANGED_EVENT,
   ActiveProjectProvider,
   readActiveProjectId,
   storeActiveProjectId,
@@ -60,6 +61,16 @@ export default function App() {
   useLocale();
   const [route, setRoute] = useState<AppRoute>(readRoute);
   const [hash, setHash] = useState<string>(() => window.location.hash);
+  const [activeProjectId, setActiveProjectId] = useState<string>(() => readActiveProjectId());
+
+  useEffect(() => {
+    const onActiveProjectChange = (event: Event): void => {
+      const detail = (event as CustomEvent<{ projectId?: unknown }>).detail;
+      setActiveProjectId(typeof detail?.projectId === "string" ? detail.projectId : readActiveProjectId());
+    };
+    window.addEventListener(ACTIVE_PROJECT_CHANGED_EVENT, onActiveProjectChange);
+    return () => window.removeEventListener(ACTIVE_PROJECT_CHANGED_EVENT, onActiveProjectChange);
+  }, []);
 
   useEffect(() => {
     const onHashChange = (): void => {
@@ -193,7 +204,7 @@ export default function App() {
       {showReviewReminders ? (
         <WaitingReviewCards
           stage={route === "workbench" ? readStageFromHash(hash) : ""}
-          activeProjectId={route === "workbench" ? readActiveProjectId() : ""}
+          activeProjectId={route === "workbench" ? activeProjectId : ""}
           onOpenClipReview={openClipReviewFromReminder}
         />
       ) : null}

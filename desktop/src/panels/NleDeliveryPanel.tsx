@@ -61,6 +61,17 @@ export function orderNleChannels(input: NleChannel[]): NleChannel[] {
   return input.length ? input.slice() : fallbackChannels();
 }
 
+/** 多通道被后端同时标 recommended 时，全列表只保留一枚「推荐」徽标的主通道 key。 */
+export function primaryRecommendChannelKey(channels: readonly NleChannel[], defaultChannel: string): string {
+  if (channels.some((item) => item.key === defaultChannel)) return defaultChannel;
+  const rec = channels.find((item) => item.tier === "recommended");
+  return rec?.key ?? defaultChannel;
+}
+
+export function shouldRenderRecommendedTier(channel: NleChannel, primaryKey: string): boolean {
+  return channel.tier !== "recommended" || channel.key === primaryKey;
+}
+
 /** default_channel 缺失或空串时回落 fcpxml。 */
 export function resolveDefaultChannel(value: unknown): string {
   return typeof value === "string" && value.trim() ? value : "fcpxml";
@@ -353,6 +364,7 @@ export function NleDeliveryPanel({
   }
 
   const ordered = channels.length ? channels : fallbackChannels();
+  const primaryRecommendKey = primaryRecommendChannelKey(ordered, defaultChannel);
   const selectedChannel = ordered.find((item) => item.key === selected);
   const jianying = ordered.find((item) => item.key === "jianying");
   const selectedCompat = readCompat(rawInfo, ordered, selected);
@@ -384,7 +396,7 @@ export function NleDeliveryPanel({
           const labelKey = channelLabelKey(channel.key);
           const label = labelKey && hasI18nKey(labelKey) ? t(labelKey) : channel.label;
           const noteText = resolveChannelNote(channel);
-          const tierText = tierLabel(channel.tier);
+          const tierText = shouldRenderRecommendedTier(channel, primaryRecommendKey) ? tierLabel(channel.tier) : "";
           const statusText = compatStatusLabel(channel.compat_status);
           const active = selected === channel.key;
           return (

@@ -277,7 +277,7 @@
   --panel: #FFFFFF;
   --panel-2: #F2F2EE;
   --panel-3: #E8E8E3;
-  --line: rgba(0, 0, 0, 0.12);
+  --line: rgba(0, 0, 0, 0.2);
   --text: #141716;
   --text-2: #333A37;
   --muted: #56605C;
@@ -353,7 +353,7 @@
     --panel: #FFFFFF;
     --panel-2: #F2F2EE;
     --panel-3: #E8E8E3;
-    --line: rgba(0, 0, 0, 0.12);
+    --line: rgba(0, 0, 0, 0.2);
     --text: #141716;
     --text-2: #333A37;
     --muted: #56605C;

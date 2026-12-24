@@ -933,7 +933,7 @@ export const zhCN = {
   "clip.field.outDirPick": "选择输出文件夹",
   "clip.field.outDirReset": "恢复默认输出目录",
   "clip.field.outputName": "文件名",
-  "clip.field.outputNamePlaceholder": "留空自动命名（自动补 .mp4）",
+  "clip.field.outputNamePlaceholder": "留空自动命名 .mp4",
   "clip.field.outputNameHint": "用于「导出当前」与「合并导出」；留空按规范自动命名，批量导出不适用",
   "clip.field.brief": "简介 / 副标题",
   "clip.field.briefPlaceholder": "一句补充说明，用于章节卡与 B 站空降简介（可选）",
@@ -1036,7 +1036,7 @@ export const zhCN = {
   "clip.specSummary.subtitle.soft": "软字幕",
   "clip.specSummary.subtitle.hard": "硬字幕",
   /* 导出参数区的折叠块：画幅不是 9:16 时，竖屏构图整块不参与导出。 */
-  "clip.vertical.foldHint": "当前画幅不是 9:16，竖屏构图不参与这次导出。",
+  "clip.vertical.foldHint": "非 9:16 画幅 · 竖屏构图不参与导出",
 
   /* ---------------------------------------- 批次 6 · #16 切片台高级成片 */
   "clip.vertical.title": "竖屏构图",
@@ -1313,7 +1313,7 @@ export const zhCN = {
   "settings.download.youtubeCookies": "YouTube cookies.txt",
   "settings.download.youtubeCookies.hint": "Netscape 格式的 cookies.txt；仅用于 YouTube，绝不读取浏览器登录态。",
   "settings.download.browse": "选择文件",
-  "settings.download.clear": "清空",
+  "settings.download.clear": "清除",
   "settings.download.unset": "未选择（游客下载）",
   "settings.download.save": "保存下载设置",
   "settings.storage.media": "素材根目录",

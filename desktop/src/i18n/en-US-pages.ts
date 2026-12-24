@@ -307,7 +307,7 @@ export const enUSPages = {
   "clip.field.outDirPick": "Choose output folder",
   "clip.field.outDirReset": "Reset to default folder",
   "clip.field.outputName": "File name",
-  "clip.field.outputNamePlaceholder": "Auto-named if empty (.mp4 added)",
+  "clip.field.outputNamePlaceholder": "Auto name (.mp4)",
   "clip.field.outputNameHint": "Used for Export Current and Merge Export; auto-named if empty (not used for batch export)",
   "clip.field.brief": "Summary / Subtitle",
   "clip.field.briefPlaceholder": "One extra line for the chapter card and the Bilibili chapter list (optional)",
@@ -409,7 +409,7 @@ export const enUSPages = {
   "clip.specSummary.subtitle.soft": "Soft subtitles",
   "clip.specSummary.subtitle.hard": "Hard subtitles",
   /* Fold inside the export parameters: vertical framing is unused unless the aspect is 9:16. */
-  "clip.vertical.foldHint": "Current aspect is not 9:16, so vertical framing is not used for this export.",
+  "clip.vertical.foldHint": "Non-9:16 aspect · vertical framing off",
 
   /* ---------------------------------------- Batch 6 / #16 advanced clip finishing */
   "clip.vertical.title": "Vertical framing",

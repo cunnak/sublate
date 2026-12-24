@@ -10,6 +10,8 @@
 /* ------------------------------------------------------------------ 向导骨架 */
 .onboard {
   gap: var(--gap-3);
+  height: auto;
+  min-height: 100%;
 }
 
 .onboard__head {
@@ -62,10 +64,10 @@
 /* 左轨 + 右内容：导轨宽度固定，内容吃满剩余 */
 .onboard__layout {
   display: flex;
-  flex: 1 1 auto;
+  flex: 0 0 auto;
+  align-items: flex-start;
   gap: var(--gap-3);
   min-width: 0;
-  min-height: 0;
 }
 
 .onboard__rail {
@@ -74,6 +76,7 @@
   flex-direction: column;
   gap: var(--gap-1);
   width: 224px;
+  max-height: calc(100vh - 260px);
   padding: var(--gap-2);
   border: 1px solid var(--line);
   border-radius: var(--radius-sm);
@@ -167,13 +170,11 @@
 }
 .onboard__body-main {
   display: flex;
-  flex: 1 1 auto;
+  flex: 0 0 auto;
   flex-direction: column;
   /* 与卡间同为 --gap-3：原先事实条到首卡 8px、卡与卡 12px，同一列里两种间距读起来像漏排。 */
   gap: var(--gap-3);
   min-width: 0;
-  min-height: 0;
-  overflow-y: auto;
 }
 /* 向导右栏内容统一吃满面板宽度，避免右侧留出 240px 空走廊。 */
 .onboard__body-main > * { max-width: none; width: 100%; }

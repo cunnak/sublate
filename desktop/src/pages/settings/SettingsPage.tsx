@@ -399,12 +399,13 @@ export function SettingsPage(): ReactNode {
 
   const renderAppearance = (): ReactNode => (
     <div className="styles__cards" data-testid="settings-appearance">
-      <div className="styles__card styles__card--stack" data-testid="settings-language">
+      <div className="styles__group">
+      <div className="styles__card" data-testid="settings-language">
         <span className="styles__card-text">
           <span className="styles__card-title">{t("settings.language.title")}</span>
           <span className="styles__card-hint">{t("settings.language.hint")}</span>
         </span>
-        <div className="settings-sound" role="radiogroup" aria-label={t("settings.language.title")}>
+        <span className="styles__card-control"><span className="settings-sound" role="radiogroup" aria-label={t("settings.language.title")}>
           <button
             type="button"
             role="radio"
@@ -427,7 +428,7 @@ export function SettingsPage(): ReactNode {
           >
             {t("settings.language.enUS")}
           </button>
-        </div>
+        </span></span>
       </div>
       <div className="styles__card styles__card--stack">
         <span className="styles__card-text">
@@ -506,6 +507,8 @@ export function SettingsPage(): ReactNode {
           ) : null}
         </div>
       </div>
+      </div>
+      <div className="styles__group">
       <PrefRow title={t("settings.splash.title")} hint={t("settings.splash.hint")}>
         <div className="settings-splash-controls">
           <button
@@ -566,6 +569,7 @@ export function SettingsPage(): ReactNode {
           <span className="wb-switch__track" aria-hidden="true"><span className="wb-switch__thumb" /></span>
         </label>
       </PrefRow>
+      </div>
     </div>
   );
 
@@ -788,6 +792,7 @@ export function SettingsPage(): ReactNode {
   const renderDownload = (): ReactNode => (
     <div className="styles__cards" data-testid="settings-download">
       <BiliAccountCard mode="settings" />
+      <div className="styles__group">
       <PrefRow title={t("settings.download.quality")} hint={t("settings.download.quality.hint")}>
         <Select
           value={(() => {
@@ -863,7 +868,8 @@ export function SettingsPage(): ReactNode {
           </button>
         </span>
       </PrefRow>
-      <div className="settings-actions">
+      </div>
+      <div className="settings-actions settings-download-save">
         <button type="button" className="wb-button wb-button--primary" onClick={() => saveDownload({})} data-testid="settings-download-save">
           <Save size={14} /> {t("settings.download.save")}
         </button>

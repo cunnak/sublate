@@ -30,16 +30,14 @@ export function WaitingReviewCards({
 }: WaitingReviewCardsProps): ReactNode {
   const [sources, setSources] = useState<ReviewReminderSource[]>([]);
   const [dismissed, setDismissed] = useState<ReadonlySet<string>>(() => new Set());
-  const [currentProjectId, setCurrentProjectId] = useState<string>(activeProjectId);
-
-  useEffect(() => {
-    setCurrentProjectId(activeProjectId);
-  }, [activeProjectId]);
+  const [eventProjectId, setEventProjectId] = useState<string>("");
+  // 渲染期直接合并最新 prop 与事件推送，杜绝 effect 同步造成的一帧滞后。
+  const currentProjectId = activeProjectId || eventProjectId;
 
   useEffect(() => {
     const onActiveChange = (event: Event): void => {
       const detail = (event as CustomEvent).detail as { projectId?: unknown } | undefined;
-      if (detail && typeof detail.projectId === "string") setCurrentProjectId(detail.projectId);
+      if (detail && typeof detail.projectId === "string") setEventProjectId(detail.projectId);
     };
     window.addEventListener(ACTIVE_PROJECT_CHANGED_EVENT, onActiveChange);
     return () => window.removeEventListener(ACTIVE_PROJECT_CHANGED_EVENT, onActiveChange);

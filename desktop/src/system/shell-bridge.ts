@@ -88,3 +88,9 @@ export function requestCloseCleanFeed(): void {
     callSilently(() => shell.closeCleanFeed?.());
   }
 }
+
+
+/** 命令面板快捷键提示：仅 macOS 使用 ⌘，Windows / Linux 显示 Ctrl K。 */
+export function isMacPlatform(platform: string): boolean {
+  return platform === "darwin" || /^mac/i.test(platform);
+}

@@ -828,3 +828,14 @@ export function countMergedChapters(raw: unknown): number {
   if (!Array.isArray(raw)) return 0;
   return raw.filter((item) => typeof item === "string" && item.trim().length > 0).length;
 }
+
+
+/** 源片总长读数：四舍五入到整秒，mm:ss（≥1h 用 hh:mm:ss），与精确毫秒区间 / 帧时间码分层。 */
+export function formatSourceDurationLabel(ms: number): string {
+  const total = Math.max(0, Math.round(Number.isFinite(ms) ? ms / 1000 : 0));
+  const hours = Math.floor(total / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  const secs = total % 60;
+  const pad = (value: number): string => String(value).padStart(2, "0");
+  return hours > 0 ? pad(hours) + ":" + pad(minutes) + ":" + pad(secs) : pad(minutes) + ":" + pad(secs);
+}

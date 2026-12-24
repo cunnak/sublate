@@ -336,6 +336,14 @@
   border-radius: var(--radius-sm);
   background-color: var(--panel-2);
 }
+.wb-clip-fold--compact .wb-clip-fold__compact-row {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-2);
+  min-height: 28px;
+  padding: 2px var(--gap-3);
+}
+.wb-clip-fold--compact .wb-clip-fold__title { color: var(--muted); font-size: var(--text-xs); }
 /* summary 保持 list-item：一旦改成 flex，Chrome 会把原生三角标记吃掉。 */
 .wb-clip-fold__summary {
   padding: var(--gap-2) var(--gap-3);
