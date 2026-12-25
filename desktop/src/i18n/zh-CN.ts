@@ -3041,6 +3041,11 @@ export const zhCN = {
   "clip.chapters.copy": "一键复制简介",
   "clip.chapters.copiedShort": "已复制",
   "clip.chapters.copyFailed": "复制失败：{message}",
+  "clip.chapters.overLimitWarn": "当前 {current} 章，超出 B 站 {max} 章上限（多出 {over} 章）",
+  "clip.chapters.compact": "一键合并至 ≤{max} 章",
+  "clip.chapters.compacting": "正在合并章节…",
+  "clip.chapters.compactDone": "已合并 {merged} 对相邻章节，现已不超过上限",
+  "clip.chapters.compactPartial": "已合并 {merged} 对相邻章节，仍有 {remaining} 章超出上限（锁定或跨父大章节需手动处理）",
   "clip.chapters.failed": "生成简介失败：{message}",
   /* 顶栏 ? 引导与空候选态引导卡共用同一组三步文案，不写两遍。 */
   "clip.help.label": "切片台工作流提示",

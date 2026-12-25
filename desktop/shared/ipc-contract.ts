@@ -1131,6 +1131,24 @@ export interface ClipChaptersTextResult {
   truncated_count?: number;
   /** 相邻章节起点间隔不足 5 秒的条数。 */
   short_gap_count?: number;
+  /** 超出 B 站章节数量上限（默认 10 章）的章数。 */
+  over_limit_count?: number;
+  /** 本次检查的章节数量上限（默认 10）。 */
+  max_count?: number;
+}
+
+/** `clip.chapters.compact` 的返回：一键合并相邻短章后的收敛统计。 */
+export interface ClipChaptersCompactResult {
+  scope: "merged" | "candidate" | "project";
+  project_id: string;
+  max_count: number;
+  before_count: number;
+  after_count: number;
+  merged_pairs: number;
+  remaining_over_limit: number;
+  deleted_ids?: string[];
+  survivor_candidate_id?: string;
+  survivor_candidate_ids?: string[];
 }
 
 export interface ClipHudPreviewResult {
@@ -1962,6 +1980,11 @@ export interface WbRpcMethodMap {
   "clip.chapters.text": {
     params: { project_id?: string; candidate_id?: string; candidate_ids?: string[] };
     result: ClipChaptersTextResult;
+  };
+  /** 一键合并相邻短章至 ≤max_count（默认 10），不静默丢弃任何章节内容。 */
+  "clip.chapters.compact": {
+    params: { project_id?: string; candidate_id?: string; candidate_ids?: string[]; max_count?: number };
+    result: ClipChaptersCompactResult;
   };
   /**
    * 只读：渲一张章节卡 PNG 落 `cache_root/hud/preview/`，返回路径与尺寸。

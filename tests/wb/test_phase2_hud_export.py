@@ -220,7 +220,12 @@ def test_bilibili_text_truncates_overlong_titles_and_reports_short_gaps():
     # 截断后不应残留末尾标点
     assert not lines[0].endswith(("、", "，", "。"))
     lint = chapters_export.analyze_bilibili_chapters(slots)
-    assert lint == {"truncated_count": 2, "short_gap_count": 1}
+    assert lint == {
+        "truncated_count": 2,
+        "short_gap_count": 1,
+        "max_count": 10,
+        "over_limit_count": 0,
+    }
 
 
 def test_normalize_slots_renumbers_after_sorting():

@@ -128,10 +128,10 @@ def test_the_control_command_does_not_touch_the_rpc_baseline(service) -> None:
         for line in baseline_path.read_text(encoding="utf-8").splitlines()
         if line.strip() and not line.startswith("#")
     ]
-    assert len(baseline) == 178, f"基线名单应为 178 条，实际 {len(baseline)} 条"
+    assert len(baseline) == 179, f"基线名单应为 179 条，实际 {len(baseline)} 条"
 
     names = set(service.router.names())
-    assert len(names) == 178, f"RPC 总数应为 178，实际 {len(names)}"
+    assert len(names) == 179, f"RPC 总数应为 179，实际 {len(names)}"
     assert "sidecar.register_picked_dir" not in names, "传输层控制命令不许进 RPC 路由表"
     leaked = sorted(name for name in names if name.startswith("sidecar."))
     assert not leaked, f"路由表里出现了 sidecar.* 传输层命令：{leaked}"

@@ -789,6 +789,8 @@ export function shouldEnforceBiliChapterTitleLimit(candidate: { kind?: string | 
   return candidate?.kind === "segment";
 }
 
+export const BILIBILI_CHAPTER_MAX_COUNT = 10;
+
 export interface ClipChaptersText {
   /** 后端回显这次算的是哪一种范围；认不出来就留空串。 */
   scope: "merged" | "candidate" | "project" | "";
@@ -800,6 +802,10 @@ export interface ClipChaptersText {
   truncatedCount: number;
   /** 相邻章节起点间隔小于 5 秒的处数。 */
   shortGapCount: number;
+  /** 超出 B 站章节上限（默认 10 章）的章数。 */
+  overLimitCount: number;
+  /** B 站章节数量上限（默认 10）。 */
+  maxCount: number;
 }
 
 /** 投影 `clip.chapters.text` 的返回；字段缺失一律给安全默认值，绝不抛。 */
@@ -820,6 +826,8 @@ export function toClipChaptersText(raw: Obj): ClipChaptersText {
     text: pickString(raw, ["text"]),
     truncatedCount: pickNumber(raw, ["truncated_count"]) ?? 0,
     shortGapCount: pickNumber(raw, ["short_gap_count"]) ?? 0,
+    overLimitCount: pickNumber(raw, ["over_limit_count"]) ?? 0,
+    maxCount: pickNumber(raw, ["max_count"]) ?? BILIBILI_CHAPTER_MAX_COUNT,
   };
 }
 

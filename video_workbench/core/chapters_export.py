@@ -20,6 +20,7 @@ from typing import Any, Sequence
 #: B 站「章节文本编辑器」硬性限制：章节名称不超过 16 字，相邻章节间隔不小于 5 秒。
 BILIBILI_CHAPTER_TITLE_MAX = 16
 BILIBILI_CHAPTER_MIN_GAP_MS = 5_000
+BILIBILI_CHAPTER_MAX_COUNT = 10
 
 _TRAILING_PUNCT = "、，。；：！？,.;:!?-—–·|｜/\\([{（【「『《 "
 _WS_COLLAPSE = re.compile(r"\s+")
@@ -119,11 +120,13 @@ def analyze_bilibili_chapters(
     *,
     max_title_len: int = BILIBILI_CHAPTER_TITLE_MAX,
     min_gap_ms: int = BILIBILI_CHAPTER_MIN_GAP_MS,
+    max_count: int = BILIBILI_CHAPTER_MAX_COUNT,
 ) -> dict[str, int]:
-    """检查章节列表是否触碰 B 站章节编辑器规则（超长截断数、间隔不足 5 秒数）。"""
+    """检查章节列表是否触碰 B 站规则（超长截断数、间隔不足 5 秒数、超限章数）。"""
     rows = normalize_slots(slots)
     limit = max(1, int(max_title_len))
     gap_floor = max(0, int(min_gap_ms))
+    count_limit = max(1, int(max_count))
     truncated = 0
     short_gaps = 0
     prev_start: int | None = None
@@ -135,7 +138,12 @@ def analyze_bilibili_chapters(
         if prev_start is not None and (start - prev_start) < gap_floor:
             short_gaps += 1
         prev_start = start
-    return {"truncated_count": truncated, "short_gap_count": short_gaps}
+    return {
+        "truncated_count": truncated,
+        "short_gap_count": short_gaps,
+        "max_count": count_limit,
+        "over_limit_count": max(0, len(rows) - count_limit),
+    }
 
 
 def format_bilibili_chapters(

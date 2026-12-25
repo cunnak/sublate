@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any, Callable, Sequence
 
 from video_workbench.app.errors import WBError
-from video_workbench.core import clip_ranges, clipper
+from video_workbench.core import chapters_export, clip_ranges, clipper
 from video_workbench.core.subtitle_concurrency import RateLimitSignal, run_batches_concurrently
 from video_workbench.infra.jsonfix import parse_json
 
@@ -652,6 +652,81 @@ def _finalize_chapters(
     return out, dropped
 
 
+def _compact_top_chapters(
+    chapters: Sequence[dict[str, Any]],
+    *,
+    max_count: int = chapters_export.BILIBILI_CHAPTER_MAX_COUNT,
+) -> tuple[list[dict[str, Any]], int]:
+    """REDUCE 后置兜底：顶层大章超过 B 站上限时，按最短相邻跨度确定性合并。
+
+    反复挑选「合并后包络总时长最短」的相邻一对大章归并（下标平局取靠前者），
+    `section_indexes` 取并集、score 取较高值、标题保留较长有效标题并截到 ≤16 字，
+    直到大章数 ≤ max_count，绝不丢弃任何小节下标。
+    """
+    limit = max(1, int(max_count))
+    ordered = sorted(
+        (dict(item) for item in chapters or []),
+        key=lambda item: (int(item.get("start_ms") or 0), int(item.get("end_ms") or 0)),
+    )
+    merged_pairs = 0
+    while len(ordered) > limit and len(ordered) >= 2:
+        best_idx = 0
+        best_key: tuple[int, int] | None = None
+        for idx in range(len(ordered) - 1):
+            left, right = ordered[idx], ordered[idx + 1]
+            span = max(int(left["end_ms"]), int(right["end_ms"])) - min(
+                int(left["start_ms"]), int(right["start_ms"])
+            )
+            key = (span, idx)
+            if best_key is None or key < best_key:
+                best_key = key
+                best_idx = idx
+        a, b = ordered[best_idx], ordered[best_idx + 1]
+        ta = str(a.get("title") or "").strip()
+        tb = str(b.get("title") or "").strip()
+        raw_title = ta if ta and len(ta) >= len(tb) else (tb or ta or "章节")
+        title = (
+            chapters_export.sanitize_bilibili_title(
+                raw_title, max_len=chapters_export.BILIBILI_CHAPTER_TITLE_MAX
+            )
+            or "章节"
+        )
+        indexes = sorted(
+            {int(i) for i in (a.get("section_indexes") or [])}
+            | {int(i) for i in (b.get("section_indexes") or [])}
+        )
+        tags = list(dict.fromkeys(list(a.get("tags") or []) + list(b.get("tags") or [])))[:8]
+        thesis_parts = [
+            str(item.get("thesis") or "").strip()
+            for item in (a, b)
+            if str(item.get("thesis") or "").strip()
+        ]
+        subtitle = str(a.get("subtitle") or "").strip() or str(b.get("subtitle") or "").strip()
+        merged = {
+            **a,
+            "start_ms": min(int(a["start_ms"]), int(b["start_ms"])),
+            "end_ms": max(int(a["end_ms"]), int(b["end_ms"])),
+            "title": title,
+            "thesis": "；".join(dict.fromkeys(thesis_parts))[:300],
+            "subtitle": subtitle,
+            "tags": tags,
+            "score": max(int(a.get("score") or 0), int(b.get("score") or 0)),
+            "section_indexes": indexes,
+        }
+        ordered[best_idx : best_idx + 2] = [merged]
+        merged_pairs += 1
+    for key, item in enumerate(ordered):
+        item["chapter_key"] = key
+        item["title"] = (
+            chapters_export.sanitize_bilibili_title(
+                str(item.get("title") or "").strip(),
+                max_len=chapters_export.BILIBILI_CHAPTER_TITLE_MAX,
+            )
+            or "章节"
+        )
+    return ordered, merged_pairs
+
+
 def analyze_chapters(
     segments: Sequence[dict[str, Any]],
     *,
@@ -885,6 +960,11 @@ def analyze_chapters(
         raise WBError("LLM_BAD_RESPONSE", "分块分章没有产出任何有效章节")
     # 大章的起止必须跟着**吸附后**的小节走，否则父子坐标会在吸附处错位。
     chapters = _realign_chapters(chapters, candidates)
+    chapters, reduce_merged_pairs = _compact_top_chapters(chapters)
+    if reduce_merged_pairs:
+        notes.append(
+            f"大章数超 B 站 10 章上限，已确定性合并 {reduce_merged_pairs} 对相邻大章收敛至 ≤10 章"
+        )
     _emit_ratio(1.0, "分章完成")
     return {
         "candidates": candidates,

@@ -226,6 +226,15 @@ export function ClipPage(): ReactNode {
   }, [pendingSelectId, candidates, state.loading, state.error]);
 
   useEffect(() => {
+    if (state.loading) return;
+    const validIds = new Set(candidates.map((candidate) => candidate.id));
+    setCheckedIds((prev) => {
+      const next = prev.filter((id) => validIds.has(id));
+      return next.length === prev.length ? prev : next;
+    });
+  }, [candidates, state.loading]);
+
+  useEffect(() => {
     setOutputName("");
   }, [selected?.id]);
 
@@ -1906,6 +1915,18 @@ export function ClipPage(): ReactNode {
                     candidateId={selected?.id ?? ""}
                     checkedIds={checkedIds}
                     onError={setError}
+                    onCompacted={({ deletedIds, survivorCandidateId, survivorCandidateIds }) => {
+                      if (survivorCandidateIds.length > 0) {
+                        setCheckedIds(survivorCandidateIds);
+                      } else if (deletedIds.length > 0) {
+                        setCheckedIds((prev) => prev.filter((id) => !deletedIds.includes(id)));
+                      }
+                      if (survivorCandidateId) {
+                        setSelectedId((prev) => (
+                          deletedIds.includes(prev) ? survivorCandidateId : prev
+                        ));
+                      }
+                    }}
                   />
                   {selected ? (
                     <div className="wb-clip-advanced">

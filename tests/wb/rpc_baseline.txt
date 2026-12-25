@@ -26,6 +26,7 @@ bili.auth.status
 clip.analyze
 clip.candidates
 clip.chapter.merge
+clip.chapters.compact
 clip.chapters.text
 clip.compact
 clip.compact.restore

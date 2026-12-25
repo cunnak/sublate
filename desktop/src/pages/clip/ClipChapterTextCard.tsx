@@ -19,7 +19,7 @@ import { resolveUnknownError } from "../../i18n/error-message";
 import { copyTextToClipboard } from "../../system/os-actions";
 import { callRawRpc } from "../../system/rpc";
 import { asRecord, PageSection } from "../business-shared";
-import { toClipChaptersText, type ClipChaptersText } from "./clip-logic";
+import { BILIBILI_CHAPTER_MAX_COUNT, toClipChaptersText, type ClipChaptersText } from "./clip-logic";
 
 type Scope = "project" | "candidate" | "merged";
 
@@ -39,6 +39,11 @@ export interface ClipChapterTextCardProps {
   /** 多选勾选清单；长度 0 时「已勾选合并」不可用。 */
   checkedIds: readonly string[];
   onError: (message: string) => void;
+  onCompacted?: (info: {
+    deletedIds: string[];
+    survivorCandidateId: string;
+    survivorCandidateIds: string[];
+  }) => void;
 }
 
 export function ClipChapterTextCard({
@@ -46,12 +51,19 @@ export function ClipChapterTextCard({
   candidateId,
   checkedIds,
   onError,
+  onCompacted,
 }: ClipChapterTextCardProps): ReactNode {
-  const [scope, setScope] = useState<Scope>("project");
+  const [scope, setScopeState] = useState<Scope>("project");
+  const setScope = (next: Scope): void => {
+    setCompactNote("");
+    setScopeState(next);
+  };
   const [data, setData] = useState<ClipChaptersText | null>(null);
   const [loading, setLoading] = useState<boolean>(false);
   const [failed, setFailed] = useState<string>("");
   const [copied, setCopied] = useState<boolean>(false);
+  const [compactBusy, setCompactBusy] = useState<boolean>(false);
+  const [compactNote, setCompactNote] = useState<string>("");
   const copiedTimerRef = useRef<number | null>(null);
   const refreshSpin = useRefreshSpin();
   const [clipTick, setClipTick] = useState<number>(0);
@@ -80,7 +92,10 @@ export function ClipChapterTextCard({
     if (copiedTimerRef.current !== null) window.clearTimeout(copiedTimerRef.current);
   }, []);
 
-  const load = useCallback(async (): Promise<void> => {
+  const load = useCallback(async (
+    overrideCandidateId?: string,
+    overrideCheckedIds?: readonly string[],
+  ): Promise<void> => {
     if (!projectId) {
       setData(null);
       setFailed("");
@@ -89,8 +104,10 @@ export function ClipChapterTextCard({
     setLoading(true);
     try {
       const params: Record<string, unknown> = { project_id: projectId };
-      if (scope === "merged") params.candidate_ids = [...checkedIds];
-      else if (scope === "candidate") params.candidate_id = candidateId;
+      const effCandidateId = overrideCandidateId ?? candidateId;
+      const effCheckedIds = overrideCheckedIds ?? checkedIds;
+      if (scope === "merged") params.candidate_ids = [...effCheckedIds];
+      else if (scope === "candidate") params.candidate_id = effCandidateId;
       setData(toClipChaptersText(asRecord(await callRawRpc("clip.chapters.text", params))));
       setFailed("");
     } catch (caught: unknown) {
@@ -103,10 +120,53 @@ export function ClipChapterTextCard({
 
   useEffect(() => { void load(); }, [load]);
 
+  useEffect(() => {
+    setCompactNote("");
+  }, [projectId, candidateId, scope]);
+
   /**
    * 成功只在按钮自身给反馈（「已复制」），不推顶部提示条：那条会把整个三栏工作区
    * 下推 43px，而且换到别的 Tab 还挂在那儿。失败才走 onError，因为那时按钮上没东西可看。
    */
+  const compactChapters = useCallback((): void => {
+    if (compactBusy || !projectId) return;
+    void (async () => {
+      setCompactBusy(true);
+      try {
+        const params: Record<string, unknown> = { project_id: projectId };
+        if (scope === "merged") params.candidate_ids = [...checkedIds];
+        else if (scope === "candidate") params.candidate_id = candidateId;
+        const raw = asRecord(await callRawRpc("clip.chapters.compact", params));
+        const mergedPairs = Number(raw.merged_pairs ?? 0);
+        const remainingOver = Number(raw.remaining_over_limit ?? 0);
+        const deletedIds = Array.isArray(raw.deleted_ids) ? raw.deleted_ids.map(String) : [];
+        const survivorCandidateId = String(raw.survivor_candidate_id ?? "");
+        const survivorCandidateIds = Array.isArray(raw.survivor_candidate_ids)
+          ? raw.survivor_candidate_ids.map(String)
+          : [];
+        onCompacted?.({ deletedIds, survivorCandidateId, survivorCandidateIds });
+        const nextCandidateId = scope === "candidate" && survivorCandidateId
+          ? survivorCandidateId
+          : candidateId;
+        const nextCheckedIds = scope === "merged"
+          ? (survivorCandidateIds.length > 0
+              ? survivorCandidateIds
+              : checkedIds.filter((id) => !deletedIds.includes(id)))
+          : checkedIds;
+        await load(nextCandidateId, nextCheckedIds);
+        setCompactNote(
+          remainingOver > 0
+            ? t("clip.chapters.compactPartial", { merged: mergedPairs, remaining: remainingOver })
+            : t("clip.chapters.compactDone", { merged: mergedPairs })
+        );
+      } catch (caught: unknown) {
+        onError(resolveUnknownError(caught));
+      } finally {
+        setCompactBusy(false);
+      }
+    })();
+  }, [compactBusy, projectId, scope, checkedIds, candidateId, load, onError, onCompacted]);
+
   const copy = useCallback((): void => {
     const text = data?.text ?? "";
     if (!text) return;
@@ -131,6 +191,8 @@ export function ClipChapterTextCard({
   const text = data?.text ?? "";
   const truncatedCount = data?.truncatedCount ?? 0;
   const shortGapCount = data?.shortGapCount ?? 0;
+  const overLimitCount = data?.overLimitCount ?? 0;
+  const maxCount = data?.maxCount ?? BILIBILI_CHAPTER_MAX_COUNT;
   // 按窄栏等宽字符折行估算可见行数：中文宽字符记 2 列、ASCII 记 1 列，单行约容 30 列；
   // 上限 5 行保住 1280×800 发布 Tab 底部按钮不溢出，避免 2 章折成 4 行时末行露半截。
   const visualRows = text
@@ -194,6 +256,27 @@ export function ClipChapterTextCard({
           <p className="wb-clip-chapters__warn" data-testid="clip-chapters-gap-warn">
             {t("clip.chapters.shortGapHint", { count: shortGapCount })}
           </p>
+        ) : null}
+        {overLimitCount > 0 ? (
+          <>
+            <p className="wb-clip-chapters__warn" data-testid="clip-chapters-overlimit-warn">
+              {t("clip.chapters.overLimitWarn", { current: rows.length, max: maxCount, over: overLimitCount })}
+            </p>
+            <div className="wb-clip-actions">
+              <button
+                type="button"
+                className="wb-button wb-button--secondary"
+                data-testid="clip-chapters-compact"
+                disabled={compactBusy || !projectId || loading}
+                onClick={compactChapters}
+              >
+                {compactBusy ? t("clip.chapters.compacting") : t("clip.chapters.compact", { max: maxCount })}
+              </button>
+            </div>
+          </>
+        ) : null}
+        {compactNote ? (
+          <p className="wb-clip-hint" data-testid="clip-chapters-compact-note">{compactNote}</p>
         ) : null}
 
         <div className="wb-clip-actions">
