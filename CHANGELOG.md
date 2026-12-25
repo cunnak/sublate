@@ -4,6 +4,34 @@ All notable changes to **Sublate** *(formerly VideoWorkbench)* are documented in
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.7.3] - 2026-12-26
+
+「切片 HUD 序号、合并大章、B 站十章规范与视觉精析 v2」版本：对齐 HUD 首卡 `01` 与空降章节、展平合并大章树并保留去水区间、落地 B 站 ≤10 章全链路规范与一键合并，重构视觉精析 v2（动作型输出、整片版式缓存避让与本地帧差/清晰度门控），并同步动态采集主按钮文案。
+
+### Added
+
+- **B 站 ≤10 章全链路规范与一键合并（`video_workbench/core/chapters_export.py`, `video_workbench/core/clip_longform.py`, `video_workbench/resources/prompts/clip_chapters.md`, `video_workbench/resources/prompts/clip_candidates.md`, `video_workbench/app/service.py`, `desktop/shared/ipc-contract.ts`, `desktop/src/pages/clip/ClipChapterTextCard.tsx`, `desktop/src/pages/ClipPage.tsx`, `desktop/src/pages/clip/clip-logic.ts`）**：
+  - 在分章 Prompt 与 REDUCE 阶段增加确定性上限兜底，避免源头产出超出 B 站 10 章限制的章节结构；`chapters_export.py` 新增超限校验（绝不静默丢弃第 11 章及之后内容）。
+  - 新增 `clip.chapters.compact` RPC，前端 `ClipChapterTextCard` 超限时显示红标告警并提供一键合并相邻短章至 ≤10 章，同时保留合并说明（`compactNote`）与刷新联动。
+- **视觉精析 v2：动作型输出、整片版式感知缓存与本地门控（`video_workbench/core/clip_refine.py`, `video_workbench/core/cover.py`, `video_workbench/core/copywriter.py`, `video_workbench/resources/prompts/clip_refine.md`, `video_workbench/app/service.py`, `video_workbench/infra/repo.py`, `desktop/shared/ipc-contract.ts`, `desktop/src/pages/ClipPage.tsx`, `desktop/src/pages/clip/ChapterTreeList.tsx`, `desktop/src/pages/clip/ClipHudSection.tsx`, `desktop/src/pages/clip/clip-logic.ts`）**：
+  - 新增 `clip.visual.layout` RPC 与项目根 `visual_layout.json` 整片版式缓存，自动识别固定水印/原生字幕/遮挡区域并用于 HUD 与硬字幕默认避让（用户手动调整始终优先）。
+  - 引入本地帧差/清晰度轻量门控，纯固定口播段跳过无效 VLM 复核并落盘状态标记，画面切换段抽取清晰稳定帧，精析完成后自动清理临时目录。
+  - 输出动作型结果并打通消费闭环：封面推荐（`best_cover_ms`）接入 `cover.py`、画面实体词与摘要接入检查器展示、切片文案与空降副标题兜底，并补齐高光精析入口与 ≤16 字标题保护。
+
+### Changed
+
+- **新建采集与 Dock 主按钮随处理模式动态切换（`desktop/src/pages/CapturePage.tsx`, `desktop/src/panels/CaptureSourcesPanel.tsx`, `desktop/src/i18n/zh-CN.ts`, `desktop/src/i18n/en-US.ts`）**：
+  - 选中处理模式后，链接采集主按钮动态切换为「下载并处理」、本地导入切换为「导入并处理」，结果反馈文案与中英双语同步对齐；未选模式保持原「开始下载 / 导入素材库」。
+- **MP4 章节元数据与 HUD 统一使用子小节口径（`video_workbench/app/service.py`）**：
+  - 切片 HUD 事件与 MP4 章节元数据对齐 `prefer_children=True`，有子小节的大章只输出子小节条目，与 B 站空降简介严格同源。
+
+### Fixed
+
+- **修复切片 HUD 首卡跳过 `01` 与合并大章丢小节/吞水段/选区竞态（`video_workbench/app/service.py`, `desktop/src/pages/ClipPage.tsx`, `desktop/src/pages/clip/ClipChapterTextCard.tsx`）**：
+  - 修复大章与首子小节同处 `00:00` 导致 HUD 首卡 `01` 被吞、从 `02` 起跳的问题。
+  - 合并带子小节的大章时展平子小节以维持严格 2 级树（不再产生导致丢孙节点的 3 级结构），保留原有有效去水 `ranges` 区间；临时合并空降/导出自动展开子小节。
+  - 修复合并后前端等待 `reload()` 前被旧 `candidates` 回退覆盖选区的竞态、`ClipChapterTextCard` 监听变更自动刷新以及 `clip_chapters_text` 返回 `candidate_ids` 的字段笔误。
+
 ## [1.7.2] - 2026-12-24
 
 「UI 历史债清零与交互体验精修（Route B）」版本：封装全站刷新动效防复发原语、清零 6 项既有 UI/交互历史债与两轮空白盲审发现的细节缺陷，统一三皮肤规范与动效单一属性。
