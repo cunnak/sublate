@@ -531,6 +531,7 @@ def strip_driver(browser, web_base_url, monkeypatch):
     base = web_base_url.split("#")[0]
     services = []
     opened = []
+    homes = []
 
     def open_strip(viewport, shape):
         vw, vh = viewport
@@ -539,6 +540,7 @@ def strip_driver(browser, web_base_url, monkeypatch):
         # mkdir 就抛 FileExistsError；独立库同时堵住「读到上一次运行的 failed 行」。
         SVC_HOME.mkdir(parents=True, exist_ok=True)
         home = Path(tempfile.mkdtemp(prefix=f"{shape}-{vw}-", dir=str(SVC_HOME)))
+        homes.append(home)
         cfg = _write_cfg(home, "http://127.0.0.1:9/v1")
         patch = SHAPE_PATCH[shape]
         if patch is not None:
@@ -634,6 +636,8 @@ def strip_driver(browser, web_base_url, monkeypatch):
             pass
     for svc in services:
         svc.close()
+    for home in homes:
+        shutil.rmtree(home, ignore_errors=True)
 
 
 def _baseline_doc(page) -> int:

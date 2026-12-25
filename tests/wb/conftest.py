@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
+import stat
 import sys
 from pathlib import Path
 
@@ -83,3 +85,46 @@ def has_pywebview() -> bool:
 
 requires_webview = pytest.mark.skipif(not has_pywebview(), reason="本机没装 pywebview（桌面外壳）")
 windows_only = pytest.mark.skipif(os.name != "nt", reason="路径行为只在 Windows 上成立")
+
+
+def _force_remove_readonly(func, path, _exc):
+    """Windows 下清理 `.git/objects` 等只读文件时先去掉只读位再重试。"""
+    try:
+        os.chmod(path, stat.S_IWRITE | stat.S_IREAD)
+        func(path)
+    except OSError:
+        pass
+
+
+def _is_safe_basetemp(base: Path) -> bool:
+    """只允许删 pytest 自己建出的临时根；绝不删仓根、盘根、祖先目录或 `.dsh`。"""
+    try:
+        resolved = base.resolve()
+        repo_root = ROOT.resolve()
+    except OSError:
+        return False
+    if resolved == Path(resolved.anchor):
+        return False
+    if resolved == repo_root or resolved in repo_root.parents:
+        return False
+    if any(part.lower() == ".dsh" for part in resolved.parts):
+        return False
+    return base.exists() and not base.is_symlink()
+
+
+@pytest.hookimpl(trylast=True)
+def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
+    """全绿退出时回收本轮 `basetemp`（含显式 `--basetemp`）；失败或设 `WB_KEEP_BASETEMP=1` 时保留排查。"""
+    if exitstatus != 0 or os.environ.get("WB_KEEP_BASETEMP") == "1":
+        return
+    tpf = getattr(session.config, "_tmp_path_factory", None)
+    base = getattr(tpf, "_basetemp", None)
+    if base is None:
+        return
+    base_path = Path(base)
+    if not _is_safe_basetemp(base_path):
+        return
+    if sys.version_info >= (3, 12):
+        shutil.rmtree(base_path, onexc=lambda f, p, e: _force_remove_readonly(f, p, e))
+    else:
+        shutil.rmtree(base_path, onerror=_force_remove_readonly)
