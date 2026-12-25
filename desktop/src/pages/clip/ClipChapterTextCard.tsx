@@ -64,6 +64,7 @@ export function ClipChapterTextCard({
   const [copied, setCopied] = useState<boolean>(false);
   const [compactBusy, setCompactBusy] = useState<boolean>(false);
   const [compactNote, setCompactNote] = useState<string>("");
+  const preserveCompactNoteRef = useRef<boolean>(false);
   const copiedTimerRef = useRef<number | null>(null);
   const refreshSpin = useRefreshSpin();
   const [clipTick, setClipTick] = useState<number>(0);
@@ -121,6 +122,10 @@ export function ClipChapterTextCard({
   useEffect(() => { void load(); }, [load]);
 
   useEffect(() => {
+    if (preserveCompactNoteRef.current) {
+      preserveCompactNoteRef.current = false;
+      return;
+    }
     setCompactNote("");
   }, [projectId, candidateId, scope]);
 
@@ -144,10 +149,13 @@ export function ClipChapterTextCard({
         const survivorCandidateIds = Array.isArray(raw.survivor_candidate_ids)
           ? raw.survivor_candidate_ids.map(String)
           : [];
-        onCompacted?.({ deletedIds, survivorCandidateId, survivorCandidateIds });
         const nextCandidateId = scope === "candidate" && survivorCandidateId
           ? survivorCandidateId
           : candidateId;
+        if (scope === "candidate" && nextCandidateId !== candidateId) {
+          preserveCompactNoteRef.current = true;
+        }
+        onCompacted?.({ deletedIds, survivorCandidateId, survivorCandidateIds });
         const nextCheckedIds = scope === "merged"
           ? (survivorCandidateIds.length > 0
               ? survivorCandidateIds

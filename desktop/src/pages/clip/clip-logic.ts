@@ -64,6 +64,12 @@ export interface ClipCandidate {
   status: string;
   kind: string;
   reason: string;
+  /** 视觉精析状态（notes.refine_status：vision / skipped_static，未精析为空串）。 */
+  refined: boolean;
+  refineStatus: string;
+  bestCoverMs: number | null;
+  visualTerms: string[];
+  visualSummary: string;
   notes: ClipNotes;
   copy: ClipCopy;
   /** highlight 挂靠的章节 id；顶层候选为 null。 */
@@ -103,6 +109,29 @@ export interface ClipSubtitleHealth {
   maxDurMs: number;
 }
 
+export interface ClipVisualLayout {
+  recommendedHudPosition: string;
+  occupiedCorners: string[];
+  hasBottomHardsub: boolean;
+  safeSubtitleMarginV: number | null;
+  summary: string;
+}
+
+export function toClipVisualLayout(raw: unknown): ClipVisualLayout | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const obj = asRecord(raw);
+  const pos = pickString(obj, ["recommended_hud_position"]);
+  if (!pos) return null;
+  const margin = pickNumber(obj, ["safe_subtitle_margin_v"]);
+  return {
+    recommendedHudPosition: pos,
+    occupiedCorners: toStringList(obj.occupied_corners),
+    hasBottomHardsub: toBoolean(obj.has_bottom_hardsub, false),
+    safeSubtitleMarginV: margin,
+    summary: pickString(obj, ["summary"]),
+  };
+}
+
 export interface ClipPayload {
   durationMs: number;
   frameMs: number;
@@ -115,6 +144,7 @@ export interface ClipPayload {
   focus: ClipFocusPoint[];
   candidates: ClipCandidate[];
   subtitleHealth: ClipSubtitleHealth;
+  visualLayout: ClipVisualLayout | null;
 }
 
 export interface ClipExportRow {
@@ -212,6 +242,11 @@ export function toClipCandidate(raw: Obj, index: number): ClipCandidate {
     status: pickString(raw, ["status"]) || "draft",
     kind: pickString(raw, ["kind"]) || "highlight",
     reason: pickString(raw, ["reason"]),
+    refined: toBoolean(notes.refined, false) || Boolean(pickString(notes, ["refine_status"])),
+    refineStatus: pickString(notes, ["refine_status"]),
+    bestCoverMs: pickNumber(notes, ["best_cover_ms"]),
+    visualTerms: toStringList(notes.visual_terms),
+    visualSummary: pickString(notes, ["visual_summary"]),
     notes: {
       origin: pickString(notes, ["origin"]),
       boundary: toBoolean(notes.boundary, false),
@@ -506,6 +541,7 @@ export function toClipPayload(raw: Obj): ClipPayload {
     focus: toClipFocusPoints(raw.focus),
     candidates,
     subtitleHealth: toClipSubtitleHealth(raw.subtitle_health),
+    visualLayout: toClipVisualLayout(raw.visual_layout),
   };
 }
 

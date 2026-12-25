@@ -27,12 +27,13 @@ import base64
 import json
 import math
 import re
+import shutil
 import wave
 from pathlib import Path
 from typing import Any, Callable, Sequence
 
 from video_workbench.app.errors import WBError
-from video_workbench.core import clip_ranges
+from video_workbench.core import chapters_export, clip_ranges
 from video_workbench.infra.jsonfix import parse_json
 
 PROMPT_PATH = Path(__file__).resolve().parent.parent / "resources" / "prompts" / "clip_refine.md"
@@ -47,8 +48,15 @@ FRAME_WIDTH = 480
 FRAME_QUALITY = 6
 #: 单次最多精析几个候选。按分数取 Top N——低分候选本来就要被删，不值得再花一次请求。
 VISION_TOPN = 6
-#: 标题上限，与 prompt 里说的 20 字一致。
-TITLE_MAX = 20
+#: 标题上限，与 B 站章节标题上限一致（16 字）。
+TITLE_MAX = chapters_export.BILIBILI_CHAPTER_TITLE_MAX
+#: 相邻帧平均灰度差（0–1）低于该阈值视为纯固定画面，本地跳过 VLM 复核。
+STATIC_CHANGE_THRESHOLD = 0.045
+#: 过暗/过曝帧不作为封面首选。
+DARK_LUMA = 15.0
+BRIGHT_LUMA = 245.0
+VISUAL_TERMS_MAX = 8
+VISUAL_SUMMARY_MAX = 120
 #: 单帧 base64 超过这个大小就丢弃（真实 480px JPEG 约 30–60KB，1.5MB 是异常值）。
 MAX_IMAGE_BYTES = 1_500_000
 #: 音频片段：单声道 16k，最多截 20 秒，只用来算响度/静音比例。
@@ -259,6 +267,82 @@ def _first_json(text: str) -> str:
 # ----------------------------------------------------------------- 抽帧
 
 
+def candidate_frame_offsets(
+    start_ms: int,
+    end_ms: int,
+    *,
+    count: int = FRAME_COUNT,
+    ranges: Sequence[dict[str, Any]] | None = None,
+) -> list[int]:
+    """候选实际抽帧的绝对毫秒点（多段只取保留子段中点）。"""
+    multi_ranges = [
+        r for r in (ranges or []) if int(r.get("end_ms") or 0) > int(r.get("start_ms") or 0)
+    ]
+    if len(multi_ranges) > 1:
+        return frame_offsets_for_ranges(multi_ranges, count=count)
+    return frame_offsets(start_ms, end_ms, count)
+
+
+def analyze_frames_local(
+    paths: Sequence[str | Path],
+    offsets_ms: Sequence[int] = (),
+) -> dict[str, Any]:
+    """本地零成本预筛：灰度帧差 + 拉普拉斯清晰度，不调模型。
+
+    相邻帧最大平均灰度差低于 STATIC_CHANGE_THRESHOLD（且可解码帧 ≥2）判为纯静态。
+    过暗（luma<15）/过曝（luma>245）帧不作封面首选；全黑白或全不可解码时回退中间帧。
+    """
+    fallback_ms = int(offsets_ms[len(offsets_ms) // 2]) if offsets_ms else 0
+    result: dict[str, Any] = {
+        "is_static": False,
+        "best_cover_ms": fallback_ms,
+        "decoded_count": 0,
+        "max_change": 0.0,
+    }
+    try:
+        import numpy as np  # noqa: PLC0415 - 本地轻量门控按需加载
+        from PIL import Image  # noqa: PLC0415
+    except Exception:  # noqa: BLE001 - 缺图像库时退化为不跳过的原精析
+        return result
+
+    items: list[tuple[int, float, float, Any]] = []
+    for index, raw_path in enumerate(paths or []):
+        try:
+            with Image.open(raw_path) as im:
+                gray = im.convert("L").resize((160, 90))
+                arr = np.asarray(gray, dtype=np.float32)
+        except Exception:  # noqa: BLE001 - 假字节/坏帧不计入可解码帧
+            continue
+        at_ms = int(offsets_ms[index]) if index < len(offsets_ms) else fallback_ms
+        luma = float(np.mean(arr))
+        lap = (
+            arr[1:-1, 1:-1] * -4.0 + arr[:-2, 1:-1] + arr[2:, 1:-1] + arr[1:-1, :-2] + arr[1:-1, 2:]
+        )
+        sharpness = float(np.var(lap))
+        items.append((at_ms, luma, sharpness, arr))
+
+    if not items:
+        return result
+    changes = [
+        float(np.mean(np.abs(items[i + 1][3] - items[i][3]))) / 255.0 for i in range(len(items) - 1)
+    ]
+    max_change = max(changes) if changes else 0.0
+    decent = [it for it in items if DARK_LUMA <= it[1] <= BRIGHT_LUMA]
+    if decent:
+        best_ms = max(decent, key=lambda it: it[2])[0]
+    else:
+        best_ms = items[len(items) // 2][0]
+    result.update(
+        {
+            "is_static": bool(len(items) >= 2 and max_change < STATIC_CHANGE_THRESHOLD),
+            "best_cover_ms": int(best_ms),
+            "decoded_count": len(items),
+            "max_change": round(max_change, 5),
+        }
+    )
+    return result
+
+
 def extract_frames(
     ffmpeg: Any,
     source: str | Path,
@@ -274,14 +358,7 @@ def extract_frames(
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
     paths: list[Path] = []
-    multi_ranges = [
-        r for r in (ranges or []) if int(r.get("end_ms") or 0) > int(r.get("start_ms") or 0)
-    ]
-    offsets = (
-        frame_offsets_for_ranges(multi_ranges, count=count)
-        if len(multi_ranges) > 1
-        else frame_offsets(start_ms, end_ms, count)
-    )
+    offsets = candidate_frame_offsets(start_ms, end_ms, count=count, ranges=ranges)
     for index, at_ms in enumerate(offsets):
         dest = out / f"{stem}_{index}.jpg"
         try:
@@ -469,6 +546,11 @@ def item_block(
     return "\n".join(lines)
 
 
+def _frame_legend_label(ms: int) -> str:
+    total = max(0, int(ms))
+    return f"{total // 60000:02d}:{(total % 60000) / 1000.0:04.1f}"
+
+
 def build_messages(
     candidate: dict[str, Any],
     images: Sequence[str],
@@ -476,6 +558,7 @@ def build_messages(
     *,
     prompt_template: str | None = None,
     audio: dict[str, float] | None = None,
+    frame_offsets_ms: Sequence[int] | None = None,
 ) -> list[dict[str, Any]]:
     """一个候选一条 user 消息：文字在前、图在后。
 
@@ -484,6 +567,11 @@ def build_messages(
     """
     template = prompt_template if prompt_template is not None else load_prompt()
     text = template.replace("$item", item_block(candidate, segments, audio))
+    if frame_offsets_ms:
+        legend = "、".join(
+            f"[帧 {i} | {_frame_legend_label(ms)}]" for i, ms in enumerate(frame_offsets_ms)
+        )
+        text += f"\n\n抽帧图例（按下面图片先后顺序对应）：{legend}"
     parts: list[dict[str, Any]] = [{"type": "text", "text": text}]
     for url in images:
         if url:
@@ -522,10 +610,34 @@ def parse_reply(raw: str) -> dict[str, Any]:
         out["score"] = int(round(max(0.0, min(100.0, score))))
     title = str(payload.get("title") or "").strip()
     if title:
-        out["title"] = title[:TITLE_MAX]
+        cleaned = chapters_export.sanitize_bilibili_title(title, max_len=TITLE_MAX)
+        if cleaned:
+            out["title"] = cleaned
     reason = str(payload.get("reason") or "").strip()
     if reason:
         out["reason"] = reason[:200]
+    raw_terms = payload.get("visual_terms")
+    if isinstance(raw_terms, str):
+        term_items: list[Any] = re.split(r"[,，、\s]+", raw_terms)
+    elif isinstance(raw_terms, (list, tuple)):
+        term_items = list(raw_terms)
+    else:
+        term_items = []
+    terms: list[str] = []
+    for term in term_items:
+        text_term = str(term or "").strip().lstrip("#＃")
+        if text_term and text_term not in terms:
+            terms.append(text_term[:24])
+        if len(terms) >= VISUAL_TERMS_MAX:
+            break
+    if terms:
+        out["visual_terms"] = terms
+    visual_summary = str(payload.get("visual_summary") or "").strip()
+    if visual_summary:
+        out["visual_summary"] = visual_summary[:VISUAL_SUMMARY_MAX]
+    raw_best = payload.get("best_frame_index")
+    if isinstance(raw_best, int) and not isinstance(raw_best, bool) and raw_best >= 0:
+        out["best_frame_index"] = raw_best
     if not out:
         raise WBError("LLM_BAD_RESPONSE", "精析没给出 score/title/reason 中的任何一项")
     return out
@@ -550,9 +662,15 @@ def apply(
             if "score" in patch and int(patch["score"]) != int(row.get("score") or 0):
                 row["score"] = int(patch["score"])
                 touched = True
-            if patch.get("title") and str(patch["title"]) != str(row.get("title") or ""):
-                row["title"] = str(patch["title"])
-                touched = True
+            old_title = str(row.get("title") or "").strip()
+            new_title = str(patch.get("title") or "").strip()
+            if new_title and (not old_title or len(old_title) > TITLE_MAX):
+                cleaned_title = chapters_export.sanitize_bilibili_title(
+                    new_title, max_len=TITLE_MAX
+                )
+                if cleaned_title and cleaned_title != old_title:
+                    row["title"] = cleaned_title
+                    touched = True
             if patch.get("reason") and str(patch["reason"]) != str(row.get("reason") or ""):
                 row["reason"] = str(patch["reason"])
                 touched = True
@@ -636,64 +754,108 @@ def refine_candidates(
     root = Path(work_dir or ".") / "refine"
     picked = min(len(rows), max(1, int(topn)))
     results: list[dict[str, Any] | None] = [None] * len(rows)
+    meta: dict[int, dict[str, Any]] = {}
     failed = 0
     audio_used = 0
 
-    for index in range(picked):
-        if should_cancel is not None and should_cancel():
-            raise WBError("CANCELED", "任务已取消")
-        item = rows[index]
-        start = int(item.get("start_ms") or 0)
-        end = int(item.get("end_ms") or 0)
-        stem = f"c{index:02d}"
-        if on_progress:
-            on_progress(f"精析第 {index + 1}/{picked} 个候选：{stamp(start)}–{stamp(end)}")
-        frames = extract_frames(
-            ffmpeg,
-            source_path,
-            start_ms=start,
-            end_ms=end,
-            out_dir=root,
-            stem=stem,
-            ranges=item.get("ranges"),
-        )
-        images = [url for url in (data_url(path) for path in frames) if url]
-        audio: dict[str, float] = {}
-        audio_start, audio_end = start, end
-        multi_ranges = [
-            r
-            for r in (item.get("ranges") or [])
-            if int(r.get("end_ms") or 0) > int(r.get("start_ms") or 0)
-        ]
-        if len(multi_ranges) > 1:
-            longest = max(multi_ranges, key=lambda r: int(r["end_ms"]) - int(r["start_ms"]))
-            audio_start = int(longest["start_ms"])
-            audio_end = int(longest["end_ms"])
-        wav = extract_audio_snippet(
-            ffmpeg,
-            source_path,
-            root / f"{stem}.wav",
-            start_ms=audio_start,
-            end_ms=audio_end,
-        )
-        if wav is not None:
-            audio = audio_features(wav)
-            if audio:
-                audio_used += 1
-        if not images:
-            failed += 1
-            notes.append(f"「{item.get('title') or stem}」抽不到画面，这条保持原样")
-            continue
-        messages = build_messages(
-            item, images, segments, prompt_template=prompt_template, audio=audio
-        )
-        try:
-            reply = client.chat(messages, temperature=temperature)
-        except TypeError:
-            # 客户端不认 temperature（早期桩）→ 裸调用一次
+    try:
+        for index in range(picked):
+            if should_cancel is not None and should_cancel():
+                raise WBError("CANCELED", "任务已取消")
+            item = rows[index]
+            start = int(item.get("start_ms") or 0)
+            end = int(item.get("end_ms") or 0)
+            stem = f"c{index:02d}"
+            if on_progress:
+                on_progress(f"精析第 {index + 1}/{picked} 个候选：{stamp(start)}–{stamp(end)}")
+            offsets = candidate_frame_offsets(
+                start, end, count=FRAME_COUNT, ranges=item.get("ranges")
+            )
+            frames = extract_frames(
+                ffmpeg,
+                source_path,
+                start_ms=start,
+                end_ms=end,
+                out_dir=root,
+                stem=stem,
+                ranges=item.get("ranges"),
+            )
+            paired_offsets: list[int] = []
+            paired_paths: list[Path] = []
+            images: list[str] = []
+            for seq, path in enumerate(frames):
+                try:
+                    off_idx = int(path.stem.rsplit("_", 1)[1])
+                except (ValueError, IndexError):
+                    off_idx = seq
+                url = data_url(path)
+                if not url:
+                    continue
+                paired_paths.append(path)
+                paired_offsets.append(offsets[off_idx] if 0 <= off_idx < len(offsets) else start)
+                images.append(url)
+            local = analyze_frames_local(paired_paths, paired_offsets)
+            if not images:
+                failed += 1
+                notes.append(f"「{item.get('title') or stem}」抽不到画面，这条保持原样")
+                continue
+            if local["is_static"]:
+                meta[index] = {
+                    "refine_status": "skipped_static",
+                    "best_cover_ms": int(local["best_cover_ms"]),
+                    "visual_terms": [],
+                    "visual_summary": "",
+                }
+                notes.append(
+                    f"「{item.get('title') or stem}」画面静止，本地跳过 VLM 复核（已选封面帧）"
+                )
+                continue
+            audio: dict[str, float] = {}
+            audio_start, audio_end = start, end
+            multi_ranges = [
+                r
+                for r in (item.get("ranges") or [])
+                if int(r.get("end_ms") or 0) > int(r.get("start_ms") or 0)
+            ]
+            if len(multi_ranges) > 1:
+                longest = max(multi_ranges, key=lambda r: int(r["end_ms"]) - int(r["start_ms"]))
+                audio_start = int(longest["start_ms"])
+                audio_end = int(longest["end_ms"])
+            wav = extract_audio_snippet(
+                ffmpeg,
+                source_path,
+                root / f"{stem}.wav",
+                start_ms=audio_start,
+                end_ms=audio_end,
+            )
+            if wav is not None:
+                audio = audio_features(wav)
+                if audio:
+                    audio_used += 1
+            messages = build_messages(
+                item,
+                images,
+                segments,
+                prompt_template=prompt_template,
+                audio=audio,
+                frame_offsets_ms=paired_offsets,
+            )
             try:
-                reply = client.chat(messages)
-            except Exception as exc:  # noqa: BLE001
+                reply = client.chat(messages, temperature=temperature)
+            except TypeError:
+                try:
+                    reply = client.chat(messages)
+                except Exception as exc:  # noqa: BLE001
+                    if is_image_unsupported_error(exc):
+                        raise build_image_input_error(
+                            model, used_default=(vision_source == "default")
+                        ) from exc
+                    failed += 1
+                    notes.append(
+                        f"「{item.get('title') or stem}」精析请求失败：{type(exc).__name__}"
+                    )
+                    continue
+            except Exception as exc:  # noqa: BLE001 - 网络/鉴权/非多模态拒收
                 if is_image_unsupported_error(exc):
                     raise build_image_input_error(
                         model, used_default=(vision_source == "default")
@@ -701,22 +863,36 @@ def refine_candidates(
                 failed += 1
                 notes.append(f"「{item.get('title') or stem}」精析请求失败：{type(exc).__name__}")
                 continue
-        except Exception as exc:  # noqa: BLE001 - 网络/鉴权/非多模态拒收
-            if is_image_unsupported_error(exc):
-                raise build_image_input_error(
-                    model, used_default=(vision_source == "default")
-                ) from exc
-            failed += 1
-            notes.append(f"「{item.get('title') or stem}」精析请求失败：{type(exc).__name__}")
-            continue
-        try:
-            results[index] = parse_reply(reply if isinstance(reply, str) else str(reply))
-        except WBError as exc:
-            failed += 1
-            notes.append(f"「{item.get('title') or stem}」{exc.message}")
+            try:
+                parsed = parse_reply(reply if isinstance(reply, str) else str(reply))
+                results[index] = parsed
+                best_idx = parsed.get("best_frame_index")
+                if isinstance(best_idx, int) and 0 <= best_idx < len(paired_offsets):
+                    best_ms = paired_offsets[best_idx]
+                else:
+                    best_ms = int(local["best_cover_ms"])
+                meta[index] = {
+                    "refine_status": "vision",
+                    "best_cover_ms": int(best_ms),
+                    "visual_terms": list(parsed.get("visual_terms") or []),
+                    "visual_summary": str(parsed.get("visual_summary") or ""),
+                }
+            except WBError as exc:
+                failed += 1
+                notes.append(f"「{item.get('title') or stem}」{exc.message}")
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
 
+    for idx in meta:
+        rows[idx]["_refine_pos"] = idx
     packed = apply(rows, results)
-    if not packed["changed"]:
+    for row in packed["candidates"]:
+        pos = row.pop("_refine_pos", None)
+        if pos is not None and int(pos) in meta:
+            row.update(meta[int(pos)])
+    if not packed["changed"] and not any(
+        m["refine_status"] == "skipped_static" for m in meta.values()
+    ):
         notes.append("精析没有改动任何候选（模型给的分和标题与现状一致）")
     return {
         "candidates": packed["candidates"],
@@ -726,3 +902,182 @@ def refine_candidates(
         "model": model,
         "audio": audio_used,
     }
+
+
+# ----------------------------------------------------------------- 整片版式与遮挡感知
+
+LAYOUT_CORNERS = ("top_left", "top_right", "bottom_left", "bottom_right")
+VISUAL_LAYOUT_FILENAME = "visual_layout.json"
+
+
+def read_visual_layout(root_dir: str | Path) -> dict[str, Any] | None:
+    """读取项目缓存的版式 JSON；文件不存在或内容损坏时返回 None。"""
+    target = Path(root_dir or ".") / VISUAL_LAYOUT_FILENAME
+    if not target.is_file():
+        return None
+    try:
+        data = json.loads(target.read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001 - 坏 JSON 视为无缓存
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _source_fingerprint(source_path: str | Path) -> dict[str, int]:
+    st = Path(source_path).stat()
+    return {"size": int(st.st_size), "mtime_ns": int(st.st_mtime_ns)}
+
+
+def normalize_visual_layout(payload: dict[str, Any]) -> dict[str, Any]:
+    """把模型回的版式 JSON 收敛到安全白名单内。"""
+    from video_workbench.core import hud_overlay  # noqa: PLC0415 - 避免顶层耦合
+
+    raw_corners = payload.get("occupied_corners")
+    corners: list[str] = []
+    if isinstance(raw_corners, list):
+        for c in raw_corners:
+            name = str(c or "").strip()
+            if name in LAYOUT_CORNERS and name not in corners:
+                corners.append(name)
+    allowed_hud = [str(p) for p in hud_overlay.HUD_POSITIONS]
+    pos = str(payload.get("recommended_hud_position") or "").strip()
+    if pos not in allowed_hud or pos in corners:
+        free = [p for p in allowed_hud if p not in corners]
+        pos = free[0] if free else (allowed_hud[0] if allowed_hud else "top_left")
+    has_hardsub = payload.get("has_bottom_hardsub") is True
+    margin_v: int | None = None
+    if has_hardsub:
+        raw_margin = payload.get("safe_subtitle_margin_v")
+        try:
+            m_val = int(raw_margin)  # type: ignore[arg-type]
+            margin_v = max(36, min(160, m_val))
+        except (TypeError, ValueError):
+            margin_v = 80
+    summary = str(payload.get("summary") or "").strip()[:200]
+    return {
+        "recommended_hud_position": pos,
+        "occupied_corners": corners,
+        "has_bottom_hardsub": has_hardsub,
+        "safe_subtitle_margin_v": margin_v,
+        "summary": summary,
+    }
+
+
+def analyze_video_layout(
+    client: Any,
+    ffmpeg: Any,
+    source_path: str | Path,
+    *,
+    duration_ms: int = 0,
+    cache_path: str | Path = "",
+    force: bool = False,
+    model: str = "",
+    work_dir: str | Path = "",
+    temperature: float = 0.2,
+    vision_source: str = "task",
+) -> tuple[dict[str, Any], bool]:
+    """抽 20%/50%/80% 三帧识别固定遮挡、推荐 HUD 位置与字幕安全底距。
+
+    返回 ``(layout_dict, cache_hit)``。缓存写入 ``<root>/visual_layout.json``（``cache_path``
+    给定时以它为准），带源文件 size/mtime_ns 指纹；命中缓存或 force=False 且指纹一致时不再调 VLM。
+    """
+    if client is None:
+        raise WBError("LLM_NOT_CONFIGURED", "没有可用的视觉模型，无法检测画面避让")
+    src = Path(str(source_path or ""))
+    if not src.is_file():
+        raise WBError("NOT_FOUND", "找不到源视频文件，无法检测画面避让")
+    cache_file = Path(cache_path) if str(cache_path or "") else None
+    fingerprint = _source_fingerprint(src)
+    if not force and cache_file is not None and cache_file.is_file():
+        cached = (
+            read_visual_layout(cache_file.parent)
+            if cache_file.name == VISUAL_LAYOUT_FILENAME
+            else None
+        )
+        if cached is None:
+            try:
+                raw_cached = json.loads(cache_file.read_text(encoding="utf-8"))
+                cached = raw_cached if isinstance(raw_cached, dict) else None
+            except Exception:  # noqa: BLE001
+                cached = None
+        if (
+            cached
+            and cached.get("source_fingerprint") == fingerprint
+            and str(cached.get("recommended_hud_position") or "")
+        ):
+            return cached, True
+
+    total_ms = int(duration_ms or 0)
+    if total_ms <= 0:
+        try:
+            probe = ffmpeg.probe(str(src))
+            total_ms = int(getattr(probe, "duration_ms", 0) or 0)
+        except Exception:  # noqa: BLE001
+            total_ms = 0
+    if total_ms <= 0:
+        total_ms = 60_000
+    offsets = [max(0, min(total_ms - 1, int(total_ms * ratio))) for ratio in (0.2, 0.5, 0.8)]
+    base_tmp = (
+        Path(work_dir)
+        if str(work_dir or "")
+        else Path(cache_file.parent if cache_file else src.parent) / "_layout_tmp"
+    )
+    tmp_dir = base_tmp / "layout_frames"
+    prompt = (
+        "请观察这三张按时间顺序（20%/50%/80%）抽出的视频画面，判断画面固定遮挡与原生字幕位置。"
+        '只输出 JSON：{"occupied_corners": ["top_right"], "recommended_hud_position": "top_left", '
+        '"has_bottom_hardsub": true, "safe_subtitle_margin_v": 80, "summary": "一句话说明画面遮挡与避让理由"}。'
+        "occupied_corners 只能从 top_left/top_right/bottom_left/bottom_right 里选（水印、固定logo、窗栏、人像常驻区）；"
+        "recommended_hud_position 只能从 top_left/top_right 里选且避开 occupied_corners；"
+        "has_bottom_hardsub 表示画面底部是否已有烧录字幕或字幕条；"
+        "safe_subtitle_margin_v 是避免压住原生底部字幕所需的安全底边像素（36-160 的整数，无底部遮挡也填 60）。"
+    )
+    parts: list[dict[str, Any]] = [{"type": "text", "text": prompt}]
+    try:
+        tmp_dir.mkdir(parents=True, exist_ok=True)
+        for i, ms in enumerate(offsets):
+            dest = tmp_dir / f"layout_{i}.jpg"
+            try:
+                ffmpeg.thumbnail(src, dest, at=ms / 1000.0, width=480, quality=6)
+            except Exception:  # noqa: BLE001 - 单帧失败跳过
+                continue
+            url = data_url(dest)
+            if url:
+                parts.append({"type": "image_url", "image_url": {"url": url}})
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+        try:
+            if base_tmp.name == "_layout_tmp":
+                shutil.rmtree(base_tmp, ignore_errors=True)
+            else:
+                base_tmp.rmdir()
+        except OSError:
+            pass
+    if len(parts) < 2:
+        raise WBError("PROCESS_FAILED", "版式检测抽帧全部失败")
+    messages = [
+        {"role": "system", "content": SYSTEM},
+        {"role": "user", "content": parts},
+    ]
+    try:
+        try:
+            reply = client.chat(messages, temperature=temperature)
+        except TypeError:
+            reply = client.chat(messages)
+    except Exception as exc:
+        if is_image_unsupported_error(exc):
+            raise build_image_input_error(
+                str(model or getattr(client, "model", "") or ""),
+                used_default=(vision_source == "default"),
+            ) from exc
+        raise
+    text = reply if isinstance(reply, str) else str(getattr(reply, "text", "") or "")
+    data = parse_json(text)
+    if not isinstance(data, dict):
+        raise WBError("LLM_BAD_RESPONSE", "版式检测返回的不是合法 JSON")
+    layout = normalize_visual_layout(data)
+    layout["source_fingerprint"] = fingerprint
+    layout["model"] = str(model or getattr(client, "model", "") or "")
+    if cache_file is not None:
+        cache_file.parent.mkdir(parents=True, exist_ok=True)
+        cache_file.write_text(json.dumps(layout, ensure_ascii=False, indent=2), encoding="utf-8")
+    return layout, False

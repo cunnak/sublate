@@ -54,6 +54,7 @@ clip.hud.preview
 clip.refine
 clip.topic.compile
 clip.update
+clip.visual.layout
 collection.list
 download.backends
 download.bbdown.install

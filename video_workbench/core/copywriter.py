@@ -182,6 +182,21 @@ def build_prompt(
         ("$tags_max", str(TAGS_MAX)),
     ):
         text = text.replace(key, value)
+    notes = candidate.get("notes") if isinstance(candidate.get("notes"), dict) else {}
+    raw_terms = notes.get("visual_terms")
+    terms = (
+        [str(t).strip() for t in raw_terms if str(t or "").strip()]
+        if isinstance(raw_terms, list)
+        else []
+    )
+    summary = squeeze(notes.get("visual_summary"))
+    if terms or summary:
+        extra: list[str] = []
+        if summary:
+            extra.append("画面摘要：" + summary)
+        if terms:
+            extra.append("画面实体：" + "、".join(terms))
+        text += "\n\n视觉精析看到的画面信息（可融入简介与标签）：\n" + "\n".join(extra)
     return text
 
 
@@ -257,10 +272,20 @@ def rule_copy(candidate: dict[str, Any], *, project_title: str = "") -> dict[str
         or cut(project_title, TITLE_MAX)
         or "未命名切片"
     )
+    notes = candidate.get("notes") if isinstance(candidate.get("notes"), dict) else {}
+    raw_terms = notes.get("visual_terms")
+    visual_terms = (
+        [str(t).strip() for t in raw_terms if str(t or "").strip()]
+        if isinstance(raw_terms, list)
+        else []
+    )
+    visual_summary = squeeze(notes.get("visual_summary"))
     quote = squeeze(candidate.get("quote"))
     reason = squeeze(candidate.get("reason"))
-    description = cut(" ".join(part for part in (reason, quote) if part), DESC_MAX)
-    tags = normalize_tags(candidate.get("tags"), fallback=keyword_tags(quote or reason or title))
+    desc_parts = [part for part in (reason, quote, visual_summary) if part]
+    description = cut(" ".join(desc_parts), DESC_MAX)
+    fallback_tags = [*visual_terms, *keyword_tags(quote or reason or title)]
+    tags = normalize_tags(candidate.get("tags"), fallback=fallback_tags)
     return {"title": title, "description": description, "tags": tags}
 
 

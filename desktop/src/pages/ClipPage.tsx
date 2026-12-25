@@ -58,6 +58,7 @@ import {
   type ClipFocusState,
   type ClipHudSettings,
   type ClipPayload,
+  toClipVisualLayout,
 } from "./clip/clip-logic";
 import { AnalyzePopover } from "./clip/AnalyzePopover";
 import { TopicCompileDialog } from "./clip/TopicCompileDialog";
@@ -154,6 +155,9 @@ export function ClipPage(): ReactNode {
   const [brief, setBrief] = useState<string>("");
   /** 章节 HUD / 响度均衡 / MP4 章节那一组开关；唯一 owner 在页面。 */
   const [hud, setHud] = useState<ClipHudSettings>(DEFAULT_CLIP_HUD_SETTINGS);
+  /** 用户手动改过 HUD 位置后，版式推荐永远不再覆写。 */
+  const hudPositionTouchedRef = useRef(false);
+  const [layoutBusy, setLayoutBusy] = useState<boolean>(false);
   const [mode, setMode] = useState<string>("precise");
   const [aspect, setAspect] = useState<string>("16x9");
   const [subtitleMode, setSubtitleMode] = useState<string>("none");
@@ -189,6 +193,39 @@ export function ClipPage(): ReactNode {
 
   const payload: ClipPayload = useMemo(() => toClipPayload(asRecord(state.data)), [state.data]);
   const candidates = payload.candidates;
+  const recommendedHudPosition = payload.visualLayout?.recommendedHudPosition ?? "";
+  useEffect(() => {
+    if (hudPositionTouchedRef.current) return;
+    if (recommendedHudPosition !== "top_left" && recommendedHudPosition !== "top_right") return;
+    setHud((prev) => (prev.position === recommendedHudPosition ? prev : { ...prev, position: recommendedHudPosition }));
+  }, [projectId, recommendedHudPosition]);
+  const handleDetectLayout = async (): Promise<void> => {
+    if (!projectId || layoutBusy) return;
+    setLayoutBusy(true);
+    try {
+      const res = asRecord(await callRawRpc("clip.visual.layout", { project_id: projectId, force: true }));
+      const detected = toClipVisualLayout(res.visual_layout);
+      if (detected) {
+        const pos = detected.recommendedHudPosition;
+        if (pos === "top_left" || pos === "top_right") {
+          setHud((prev) => ({ ...prev, position: pos }));
+          hudPositionTouchedRef.current = false;
+        }
+        pushMessage(
+          detected.summary
+            ? t("clip.hud.detectDone", { summary: detected.summary })
+            : t("clip.hud.detectDonePlain"),
+        );
+      } else {
+        pushMessage(t("clip.hud.detectDonePlain"));
+      }
+      state.reload();
+    } catch (caught) {
+      setError(resolveUnknownError(caught));
+    } finally {
+      setLayoutBusy(false);
+    }
+  };
   const selected =
     candidates.find((candidate) => candidate.id === selectedId) ??
     (pendingSelectId ? null : candidates[0] ?? null);
@@ -199,6 +236,7 @@ export function ClipPage(): ReactNode {
   */
   useEffect(() => {
     pendingSawLoadingRef.current = false;
+    hudPositionTouchedRef.current = false;
     setPendingSelectId("");
     setError("");
     setOutputName("");
@@ -1655,6 +1693,35 @@ export function ClipPage(): ReactNode {
                   onBlur={saveBrief}
                 />
               </label>
+              {selected && (selected.refineStatus || selected.refined || selected.visualSummary || selected.visualTerms.length > 0) ? (
+                <div className="wb-field" data-testid="clip-refine-info">
+                  <span className="wb-field__label" data-testid="clip-refine-status">
+                    {selected.refineStatus === "skipped_static"
+                      ? t("clip.refineInfo.statusStatic")
+                      : selected.refineStatus === "vision" || selected.refined
+                        ? t("clip.refineInfo.statusVision")
+                        : t("clip.refineInfo.statusNone")}
+                  </span>
+                  {selected.bestCoverMs !== null ? (
+                    <p className="wb-clip-hint" data-testid="clip-refine-cover">
+                      {t("clip.refineInfo.bestCover", { time: formatTime(selected.bestCoverMs) })}
+                    </p>
+                  ) : null}
+                  {selected.visualTerms.length > 0 ? (
+                    <p className="wb-clip-hint" data-testid="clip-refine-terms">
+                      {t("clip.refineInfo.terms", { terms: selected.visualTerms.join("、") })}
+                    </p>
+                  ) : null}
+                  {selected.visualSummary ? (
+                    <p className="wb-clip-hint" data-testid="clip-refine-summary">
+                      {t("clip.refineInfo.summary", { summary: selected.visualSummary })}
+                    </p>
+                  ) : null}
+                  {selected.reason ? (
+                    <p className="wb-clip-hint" data-testid="clip-refine-reason">{selected.reason}</p>
+                  ) : null}
+                </div>
+              ) : null}
               {/* 起终点各自与同名的帧微调并排成一行；数值框兼任拖拽 / 双击复原手柄（showLabel=false）。 */}
               <div className="wb-clip-boundaries">
                 <span className="wb-field__label">{t("clip.field.start")}</span>
@@ -1816,7 +1883,13 @@ export function ClipPage(): ReactNode {
                     mediaReady={mediaReady}
                     blocked={hudBlocked}
                     value={hud}
-                    onChange={setHud}
+                    onChange={(next) => {
+                      if (next.position !== hud.position) hudPositionTouchedRef.current = true;
+                      setHud(next);
+                    }}
+                    visualLayoutSummary={payload.visualLayout?.summary ?? ""}
+                    onDetectLayout={() => { void handleDetectLayout(); }}
+                    layoutBusy={layoutBusy}
                   />
                   {/* 竖屏构图追踪与 BGM 只在导出时用得上：收进折叠块，别铺成一堵长墙。 */}
                   {aspect === "9x16" ? (

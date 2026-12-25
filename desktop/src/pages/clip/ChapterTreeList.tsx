@@ -148,6 +148,22 @@ function ChapterNode({
       </span>,
     );
   }
+  if (candidate.refineStatus === "vision" || candidate.refineStatus === "skipped_static") {
+    badges.push(
+      <span
+        key="refine"
+        className="wb-clip-badge"
+        data-tone={candidate.refineStatus === "vision" ? "accent" : "muted"}
+        data-testid="clip-chapter-refine-badge"
+      >
+        {t(
+          candidate.refineStatus === "skipped_static"
+            ? "clip.refine.statusStaticShort"
+            : "clip.refine.statusVisionShort",
+        )}
+      </span>,
+    );
+  }
   return (
     <li
       className="wb-chapter"
@@ -282,6 +298,19 @@ function ChapterNode({
           >
             {t("clip.chapter.highlights")}
           </button>
+          <button
+            type="button"
+            className="wb-button wb-button--ghost wb-chapter__action"
+            data-testid="clip-chapter-refine"
+            data-candidate-id={candidate.id}
+            onClick={() => onRefine(candidate.id)}
+          >
+            {t("clip.chapter.refine")}
+          </button>
+        </div>
+      ) : null}
+      {!isSegment && isSelected ? (
+        <div className="wb-chapter__actions" data-testid="clip-chapter-actions">
           <button
             type="button"
             className="wb-button wb-button--ghost wb-chapter__action"

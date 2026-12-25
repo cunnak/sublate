@@ -81,10 +81,10 @@ def _candidate_row(row: dict[str, Any]) -> dict[str, Any]:
     #
     # 只有章节类候选才有，其它候选（高光/自定义主题）返回空串而不是抛 KeyError
     # ——前端和导出侧都按「空串 = 没有副标题」处理，不需要判 None。
-    # 三级回退：subtitle → summary → description，都是模型可能写进 notes 的键。
+    # 回退链：subtitle → summary → description → visual_summary（视觉精析摘要兜底）。
     subtitle = ""
     if isinstance(notes, dict):
-        for key in ("subtitle", "summary", "description"):
+        for key in ("subtitle", "summary", "description", "visual_summary"):
             value = notes.get(key)
             if isinstance(value, str) and value.strip():
                 subtitle = value.strip()

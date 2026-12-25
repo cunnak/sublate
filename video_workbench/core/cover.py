@@ -33,6 +33,15 @@ def cover_path(root: str | Path, candidate_id: str) -> Path:
     return cover_dir(root) / f"{safe}.jpg"
 
 
+def recommended_cover_ms(candidate: dict[str, Any]) -> int | None:
+    """视觉精析推荐的封面毫秒点（notes.best_cover_ms），非数值视为无。"""
+    notes = candidate.get("notes")
+    raw = notes.get("best_cover_ms") if isinstance(notes, dict) else None
+    if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+        return int(raw)
+    return None
+
+
 def default_at(start_ms: int, end_ms: int, *, offset_ms: int = DEFAULT_OFFSET_MS) -> int:
     """默认抽帧位置：起点 + 1 秒，但不能越过终点。
 
@@ -132,13 +141,16 @@ def grab_frame(
 ) -> dict[str, Any]:
     """抽帧写封面，返回 `{path, at_ms, bytes}`。
 
-    `at_ms` 为空时用默认位置（起点 +1s）。抽帧失败由 ffmpeg 层抛 PROCESS_FAILED，
+    `at_ms` 为空时优先用 `notes.best_cover_ms`（夹进保留区间），否则用默认位置（起点 +1s）。抽帧失败由 ffmpeg 层抛 PROCESS_FAILED，
     这一层不吞——封面没出来就得让人看见。
     """
     start = int(candidate.get("start_ms") or 0)
     end = int(candidate.get("end_ms") or 0)
     ranges = clip_ranges.normalize_ranges(candidate.get("ranges") or [])
-    if len(ranges) > 1:
+    rec_ms = recommended_cover_ms(candidate)
+    if at_ms is None and rec_ms is not None:
+        at = clamp_to_ranges(ranges, rec_ms) if ranges else clamp_at(start, end, rec_ms)
+    elif len(ranges) > 1:
         if at_ms is None:
             at = default_at(int(ranges[0]["start_ms"]), int(ranges[0]["end_ms"]))
         else:
@@ -167,14 +179,28 @@ def frames_for(
                 "end_ms": int(candidate.get("end_ms") or 0),
             }
         ]
-    picks = sample_points_for_ranges(ranges, max(1, int(count)))
+    limit = max(1, int(count))
+    picks = sample_points_for_ranges(ranges, limit)
+    rec_ms = recommended_cover_ms(candidate)
+    has_rec = rec_ms is not None
+    if has_rec:
+        first = clamp_to_ranges(ranges, int(rec_ms))
+        picks = [first] + [p for p in picks if p != first]
+        picks = picks[:limit]
     out: list[dict[str, Any]] = []
     base = cover_dir(root) / "frames"
     for index, at in enumerate(picks):
         dest = unique_path(base / f"{sanitize_name(str(candidate.get('id') or 'c'))}-{index}.jpg")
         ffmpeg.thumbnail(source, dest, at=at / 1000.0, width=COVER_WIDTH, quality=COVER_QUALITY)
         if dest.is_file() and dest.stat().st_size > 0:
-            out.append({"at_ms": at, "path": str(dest), "bytes": dest.stat().st_size})
+            out.append(
+                {
+                    "at_ms": at,
+                    "path": str(dest),
+                    "bytes": dest.stat().st_size,
+                    "recommended": bool(has_rec and index == 0),
+                }
+            )
     return {"frames": out, "count": len(out)}
 
 

@@ -177,9 +177,13 @@ class FakeFFmpeg:
 
     def __init__(self):
         self.frames: list[float] = []
+        self.layout_frames: list[float] = []
 
     def thumbnail(self, _source, dest, *, at, width=480, quality=6):
-        self.frames.append(float(at))
+        if "layout_frames" in Path(dest).parts:
+            self.layout_frames.append(float(at))
+        else:
+            self.frames.append(float(at))
         Path(dest).write_bytes(b"\xff\xd8\xff")
 
 
@@ -470,6 +474,7 @@ def test_multi_range_refine_frames_and_text_and_bounds(service, monkeypatch):
         f"手动精析却回报默认跳过：{done['result']['notes']}"
     )
     assert 0 < len(fake.frames) <= 6
+    assert len(fake.layout_frames) == 3, "手动精析首次自动做整片版式抽帧，与候选抽帧分开记录"
     midpoints = {int((r["start_ms"] + r["end_ms"]) // 2) for r in ranges}
     for at in fake.frames:
         assert int(at * 1000) in midpoints, f"抽帧点 {at}s 不在任何保留子段中点"

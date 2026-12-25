@@ -1094,6 +1094,13 @@ class ClipChaptersCompactParams(BaseModel):
     max_count: int = chapters_export.BILIBILI_CHAPTER_MAX_COUNT
 
 
+class ClipVisualLayoutParams(BaseModel):
+    """整片级版式与遮挡感知：抽 3 帧识别水印/原生字幕并缓存。"""
+
+    project_id: str = ""
+    force: bool = False
+
+
 class ClipHudPreviewParams(BaseModel):
     """只读：渲一张章节卡 PNG 看效果，不导出成片。"""
 
@@ -1871,6 +1878,7 @@ class WorkbenchService:
         )
         r.add("clip.chapters.text", self.clip_chapters_text, ClipChaptersTextParams)
         r.add("clip.chapters.compact", self.clip_chapters_compact, ClipChaptersCompactParams)
+        r.add("clip.visual.layout", self.clip_visual_layout, ClipVisualLayoutParams)
         r.add("clip.hud.preview", self.clip_hud_preview, ClipHudPreviewParams)
         r.add("clip.exports", self.clip_exports, ClipExportsParams)
         r.add("clip.deliver", self.clip_deliver, ClipDeliverParams)
@@ -9023,6 +9031,26 @@ class WorkbenchService:
         source = next(
             (a for a in self.repo.asset_list(project_id) if a.get("kind") == "source"), {}
         )
+        source_path = str(source.get("path") or "")
+        project_row = self.repo.project_get(project_id) or {}
+        project_root = str(project_row.get("root_dir") or "")
+        if source_path and Path(source_path).is_file() and project_root:
+            try:
+                cached_layout = clip_refine.read_visual_layout(project_root)
+                fingerprint = clip_refine._source_fingerprint(source_path)
+                if not cached_layout or cached_layout.get("source_fingerprint") != fingerprint:
+                    clip_refine.analyze_video_layout(
+                        client_v,
+                        getattr(self, "_ffmpeg", None),
+                        source_path,
+                        duration_ms=self._clip_duration(project_id),
+                        cache_path=Path(project_root) / clip_refine.VISUAL_LAYOUT_FILENAME,
+                        model=vision_model,
+                        vision_source=vision_source,
+                        work_dir=Path(self.cfg.cache_root) / "tmp" / ctx.job_id,
+                    )
+            except Exception as exc:  # noqa: BLE001 - 版式检测失败不阻断候选精析
+                notes.append(f"整片版式检测未完成，已跳过自动避让：{type(exc).__name__}")
         if window is not None:
             window.report(0.0, "画面精析")
         packed = clip_refine.refine_candidates(
@@ -9041,6 +9069,7 @@ class WorkbenchService:
             window.report(1.0, "画面精析")
         notes.extend(packed["notes"])
         original = {str(row["id"]): row for row in subset if row.get("id")}
+        wrote_any = False
         for new in packed["candidates"]:
             row = original.get(str(new.get("id")))
             if not row:
@@ -9048,15 +9077,42 @@ class WorkbenchService:
             patch: dict[str, Any] = {}
             if int(new.get("score") or 0) != int(row.get("score") or 0):
                 patch["score"] = int(new.get("score") or 0)
-            if new.get("title") and str(new["title"]) != str(row.get("title") or ""):
-                patch["title"] = str(new["title"])[:80]
+            old_title = str(row.get("title") or "").strip()
+            new_title = str(new.get("title") or "").strip()
+            if new_title and (
+                not old_title or len(old_title) > chapters_export.BILIBILI_CHAPTER_TITLE_MAX
+            ):
+                clean_title = chapters_export.sanitize_bilibili_title(
+                    new_title, max_len=chapters_export.BILIBILI_CHAPTER_TITLE_MAX
+                )
+                if clean_title and clean_title != old_title:
+                    patch["title"] = clean_title
             if new.get("reason") and str(new["reason"]) != str(row.get("reason") or ""):
                 patch["reason"] = str(new["reason"])[:200]
+            note_data = dict(row.get("notes") or {}) if isinstance(row.get("notes"), dict) else {}
+            status = new.get("refine_status")
+            if status in ("vision", "skipped_static"):
+                note_data["refined"] = True
+                note_data["refine_status"] = str(status)
+                best_cover = new.get("best_cover_ms")
+                if isinstance(best_cover, (int, float)) and not isinstance(best_cover, bool):
+                    note_data["best_cover_ms"] = int(best_cover)
+                note_data["visual_terms"] = list(new.get("visual_terms") or [])
+                note_data["visual_summary"] = str(new.get("visual_summary") or "")
+                note_data["visual_model"] = vision_model
+                patch["notes"] = note_data
+            elif new.get("refined") or "score" in patch or "title" in patch:
+                note_data["refined"] = True
+                note_data.setdefault("refine_status", "vision")
+                patch["notes"] = note_data
             if patch:
                 try:
                     self.repo.candidate_update(str(new["id"]), **patch)
+                    wrote_any = True
                 except WBError:
                     pass
+        if wrote_any:
+            self.events.emit_now("clip.updated", {"project_id": project_id, "reason": "refine"})
         return notes, int(packed["refined"]), vision_model, int(packed["audio"])
 
     def clip_highlights(
@@ -9857,6 +9913,27 @@ class WorkbenchService:
             "notes": list(ok),
         }
 
+    def clip_visual_layout(self, project_id: str = "", force: bool = False) -> dict[str, Any]:
+        project = self.repo.project_get(project_id)
+        if not project:
+            raise WBError("NOT_FOUND", "找不到这个项目")
+        root_dir = str(project.get("root_dir") or "")
+        source_path = self._source_file(project_id)
+        client_v, vision_model, vision_source = self._explicit_vision_client()
+        layout, cache_hit = clip_refine.analyze_video_layout(
+            client_v,
+            getattr(self, "_ffmpeg", None),
+            source_path,
+            duration_ms=self._clip_duration(project_id),
+            cache_path=Path(root_dir) / clip_refine.VISUAL_LAYOUT_FILENAME,
+            force=bool(force),
+            model=vision_model,
+            work_dir=Path(self.cfg.cache_root) / "tmp" / f"layout-{project_id}",
+            vision_source=vision_source,
+        )
+        self.events.emit_now("clip.updated", {"project_id": project_id, "reason": "visual_layout"})
+        return {"visual_layout": layout, "cache_hit": bool(cache_hit)}
+
     def clip_candidates(self, id: str = "") -> dict[str, Any]:
         project = self.repo.project_get(id)
         if not project:
@@ -9911,6 +9988,7 @@ class WorkbenchService:
             "safe_area": reframe.safe_area(),
             "focus": self._load_focus(id),
             "candidates": self.repo.candidate_list(id),
+            "visual_layout": clip_refine.read_visual_layout(str(project.get("root_dir") or "")),
         }
 
     def _clip_frame_ms(self, project_id: str) -> int:
@@ -10849,6 +10927,14 @@ class WorkbenchService:
             project = self.repo.project_get(project_id)
             if not project:
                 return {}
+            old_cover = (candidate.get("copy") or {}).get("cover")
+            if (
+                at_ms is None
+                and isinstance(old_cover, dict)
+                and str(old_cover.get("source") or "") in ("upload", "manual")
+                and old_cover.get("path")
+            ):
+                return dict(old_cover)
             info = cover_core.grab_frame(
                 self._ffmpeg,
                 self._source_file(project_id),
@@ -11070,6 +11156,22 @@ class WorkbenchService:
         style, _warnings = styles_core.validate(style)
         # 横竖画幅错配时对齐参考方向，避免横屏预设导 9:16 被放大 1.78× 爆框。
         adapted = styles_core.adapt_style_for_canvas(style, width=width, height=want)
+        vlayout = clip_refine.read_visual_layout(str(project.get("root_dir") or ""))
+        if (
+            vlayout
+            and vlayout.get("has_bottom_hardsub") is True
+            and isinstance(vlayout.get("safe_subtitle_margin_v"), int)
+        ):
+            safe_v = int(vlayout["safe_subtitle_margin_v"])
+            adapted = copy.deepcopy(adapted)
+            for face_key in ("primary", "secondary"):
+                face = adapted.get(face_key)
+                if isinstance(face, dict) and int(face.get("alignment") or 2) in (1, 2, 3):
+                    if int(face.get("margin_v") or 0) < safe_v:
+                        face["margin_v"] = safe_v
+            rnd_cfg = adapted.get("rounded")
+            if isinstance(rnd_cfg, dict) and int(rnd_cfg.get("margin_bottom") or 0) < safe_v:
+                rnd_cfg["margin_bottom"] = safe_v
         body = subtitles.format_ass(
             items,
             style=fonts_mod.resolve_style_fonts(adapted),
@@ -11404,6 +11506,7 @@ class WorkbenchService:
                 candidate,
                 ranges=ranges,
                 crossfade_ms=seam_crossfade_ms,
+                prefer_children=True,
             )
         if hud_enabled:
             if not chapter_rows:
@@ -12740,6 +12843,8 @@ class WorkbenchService:
                 for leaf in _sort_rows(self._clip_leaf_segments(pid, chapter_row))
                 if str(leaf.get("id") or "") != section_parent_id
             ]
+            if not items and str(chapter_row.get("kind") or "") == "segment":
+                items = [chapter_row]
         else:
             if not pid:
                 raise WBError("VALIDATION", "要指定项目")

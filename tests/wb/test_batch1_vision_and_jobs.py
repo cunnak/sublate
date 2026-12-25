@@ -189,7 +189,9 @@ def test_manual_clip_refine_rpc_end_to_end_with_default_model_and_empty_vision(
     assert done["result"]["vision_model"] == "default-vl-7b"
     assert done["result"]["refined"] == 1
     updated = service.repo.candidate_get(cand["id"])
-    assert updated["score"] == 88 and updated["title"] == "看图后的标题"
+    assert updated["score"] == 88 and updated["title"] == "旧标题", (
+        "原标题已合规（≤16 字），精析只改分不改标题"
+    )
     assert "vision" in calls and llm_client.seen_messages
 
 

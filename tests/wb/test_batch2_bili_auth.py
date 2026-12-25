@@ -387,7 +387,7 @@ def test_rpc_baseline_has_exactly_178_sorted_methods(service):
         for line in baseline_path.read_text(encoding="utf-8").splitlines()
         if line.strip() and not line.startswith("#")
     ]
-    assert len(lines) == 179 and lines == sorted(lines)
+    assert len(lines) == 180 and lines == sorted(lines)
     assert service.router.names() == lines
     for rpc in (
         "bili.auth.status",

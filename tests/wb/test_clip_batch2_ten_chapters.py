@@ -611,3 +611,14 @@ def test_compact_merged_absorbed_checked_ids_survive_reload(service, tmp_path):
     )
     assert text["over_limit_count"] == 0 and len(text["rows"]) == 10
     assert len(text["text"].splitlines()) == 10
+
+
+def test_compact_candidate_scope_leafless_chapter_reports_before_count_one(service, tmp_path):
+    project, _source = _make_project(service, tmp_path, "leafless", seconds=12)
+    pid = project["id"]
+    solo = _seg(service, pid, 0, 10_000, "独立大章", notes={"tier": "chapter"})
+    text = rpc(service, "clip.chapters.text", {"project_id": pid, "candidate_id": solo["id"]})
+    assert len(text["rows"]) == 1
+    out = rpc(service, "clip.chapters.compact", {"project_id": pid, "candidate_id": solo["id"]})
+    assert out["before_count"] == 1 and out["after_count"] == 1 and out["merged_pairs"] == 0
+    assert out["survivor_candidate_id"] == solo["id"]

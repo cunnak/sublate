@@ -159,9 +159,15 @@ def test_parse_reply_truncates_long_title():
 
 
 def test_apply_sorts_by_new_score_and_counts_changes():
-    rows = [_cand(score=80, title="A"), _cand(start=8000, end=15000, score=40, title="B")]
+    rows = [
+        _cand(score=80, title="原章节甲的标题长度已经超过十六个汉字啦"),
+        _cand(start=8000, end=15000, score=40, title="原章节乙的标题长度也超过了十六个字啦"),
+    ]
     packed = cr.apply(rows, [{"score": 30}, {"score": 95, "title": "B 新标题"}])
-    assert [r["title"] for r in packed["candidates"]] == ["B 新标题", "A"]
+    assert [r["title"] for r in packed["candidates"]] == [
+        "B 新标题",
+        "原章节甲的标题长度已经超过十六个汉字啦",
+    ]
     assert packed["changed"] == 2
     assert packed["candidates"][0]["refined"] is True
 
@@ -195,7 +201,7 @@ def _refine(cands, **kwargs):
 
 
 def test_refine_happy_path_rewrites_score_and_title(tmp_path):
-    out = _refine([_cand()], work_dir=str(tmp_path))
+    out = _refine([_cand(title="旧章节原始标题长度已经超过十六个汉字")], work_dir=str(tmp_path))
     assert out["refined"] == 1
     assert out["candidates"][0]["score"] == 90
     assert out["candidates"][0]["title"] == "新标题"

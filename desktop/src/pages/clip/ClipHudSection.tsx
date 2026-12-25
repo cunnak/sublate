@@ -75,6 +75,11 @@ export interface ClipHudSectionProps {
   blocked: boolean;
   value: ClipHudSettings;
   onChange: (next: ClipHudSettings) => void;
+  /** 整片版式检测结果的一句话说明（缓存自 visual_layout.json）。 */
+  visualLayoutSummary?: string;
+  /** 触发整片画面避让检测；不传则不渲染按钮。 */
+  onDetectLayout?: () => void;
+  layoutBusy?: boolean;
 }
 
 export function ClipHudSection({
@@ -86,6 +91,9 @@ export function ClipHudSection({
   mediaReady,
   blocked,
   value,
+  visualLayoutSummary,
+  onDetectLayout,
+  layoutBusy = false,
   onChange,
 }: ClipHudSectionProps): ReactNode {
   const [preview, setPreview] = useState<HudPreview | null>(null);
@@ -209,6 +217,22 @@ export function ClipHudSection({
                 triggerTestId="clip-hud-position"
               />
             </label>
+            {onDetectLayout ? (
+              <div className="wb-field wb-field--inline" data-testid="clip-hud-layout-block">
+                <button
+                  type="button"
+                  className="wb-button wb-button--ghost"
+                  data-testid="clip-hud-detect-layout"
+                  disabled={layoutBusy}
+                  onClick={onDetectLayout}
+                >
+                  {layoutBusy ? t("clip.hud.detectingLayout") : t("clip.hud.detectLayout")}
+                </button>
+                {visualLayoutSummary ? (
+                  <span className="wb-clip-hint" data-testid="clip-hud-layout-summary">{visualLayoutSummary}</span>
+                ) : null}
+              </div>
+            ) : null}
             <label className="wb-field wb-field--inline">
               <span className="wb-field__label">{t("clip.hud.style")}</span>
               <Select

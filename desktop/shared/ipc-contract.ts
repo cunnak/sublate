@@ -1151,6 +1151,21 @@ export interface ClipChaptersCompactResult {
   survivor_candidate_ids?: string[];
 }
 
+export interface ClipVisualLayout {
+  recommended_hud_position: string;
+  occupied_corners: string[];
+  has_bottom_hardsub: boolean;
+  safe_subtitle_margin_v: number | null;
+  summary: string;
+  source_fingerprint?: { size: number; mtime_ns: number };
+  model?: string;
+}
+
+export interface ClipVisualLayoutResult {
+  visual_layout: ClipVisualLayout;
+  cache_hit: boolean;
+}
+
 export interface ClipHudPreviewResult {
   /** 大卡 PNG 的绝对路径（落在 `cache_root/hud/preview/`）。 */
   path: string;
@@ -1985,6 +2000,11 @@ export interface WbRpcMethodMap {
   "clip.chapters.compact": {
     params: { project_id?: string; candidate_id?: string; candidate_ids?: string[]; max_count?: number };
     result: ClipChaptersCompactResult;
+  };
+  /** 整片版式与遮挡感知（决策 Q5-1A）：缓存于项目根 visual_layout.json，缓存命中不重跑 VLM。 */
+  "clip.visual.layout": {
+    params: { project_id?: string; force?: boolean };
+    result: ClipVisualLayoutResult;
   };
   /**
    * 只读：渲一张章节卡 PNG 落 `cache_root/hud/preview/`，返回路径与尺寸。

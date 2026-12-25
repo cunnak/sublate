@@ -246,3 +246,32 @@ def test_legacy_three_level_tree_expands_and_merges_to_leaves(service, tmp_path:
     assert len(mid_sec_ids) == 3 and all(sid in live_ids for sid in mid_sec_ids)
     rows = rpc(service, "clip.chapters.text", {"project_id": pid, "candidate_id": mid})
     assert [r["title"] for r in rows["rows"]] == ["孙小节X1a", "孙小节X1b", "叶子大章Y"]
+
+
+def test_export_plan_mp4_chapters_match_hud_children_without_parent_duplicate(
+    service, tmp_path: Path
+) -> None:
+    """MP4 章节元数据与 HUD 必须共用 prefer_children=True，避免 MP4 多出父大章错位 1 章。"""
+    project, _source = _make_source_project(service, tmp_path, title="MP4对齐")
+    pid = project["id"]
+    parent = _seg(service, pid, 0, 12_000, "父大章", notes={"tier": "chapter"})
+    titles = ["子节一", "子节二", "子节三"]
+    for i, name in enumerate(titles):
+        _seg(service, pid, i * 4_000, (i + 1) * 4_000, name, parent_id=parent["id"])
+
+    plan = service._clip_export_plan(
+        pid,
+        parent,
+        mode="precise",
+        hud_enabled=True,
+        hud_mode="chapter_card",
+        write_chapters=True,
+    )
+    assert [r["title"] for r in plan["chapter_rows"]] == titles
+    assert len(plan["hud_events"]) == len(plan["chapter_rows"]) == 3
+    meta_path = Path(str(plan["chapters_meta"]))
+    assert meta_path.is_file()
+    meta_text = meta_path.read_text(encoding="utf-8")
+    assert "title=父大章" not in meta_text
+    for name in titles:
+        assert f"title={name}" in meta_text

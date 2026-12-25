@@ -120,13 +120,13 @@ def test_existing_rpc_table_is_not_reduced(service) -> None:
         for line in baseline_path.read_text(encoding="utf-8").splitlines()
         if line.strip() and not line.startswith("#")
     }
-    assert len(baseline) == 179, f"基线名单应为 179 条，实际 {len(baseline)} 条"
+    assert len(baseline) == 180, f"基线名单应为 180 条，实际 {len(baseline)} 条"
     names = set(service.router.names())
     missing = sorted(baseline - names)
     added = sorted(names - baseline)
     assert not missing, f"既有 RPC 被删：{missing}"
     assert not added, f"出现未登记的新 RPC：{added}"
-    assert len(names) == 179, f"RPC 总数应为 179，实际 {len(names)}"
+    assert len(names) == 180, f"RPC 总数应为 180，实际 {len(names)}"
 
 
 def test_main_dispatches_sidecar_before_opening_a_window(monkeypatch, tmp_path) -> None:

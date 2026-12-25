@@ -2388,7 +2388,7 @@ def test_batch2_rpc_baseline_sync(service):
     ):
         assert rpc in actual
         assert rpc in expected
-    assert len(expected) == 179
+    assert len(expected) == 180
     assert actual == expected
 
 

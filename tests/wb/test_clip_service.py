@@ -309,8 +309,11 @@ def test_analyze_runs_vision_when_configured(service, monkeypatch):
     assert Path(seen["work_dir"]).name == job["id"], "临时目录要按 job 分，取消时才好整块清"
     assert job["result"]["refined"] == seen["count"]
     assert job["result"]["audio_analyzed"] == 1
-    titles = [c["title"] for c in service.repo.candidate_list(row["id"])]
-    assert titles == ["精析过的"], "精析结果必须落库，不能只停在返回值里"
+    saved_rows = service.repo.candidate_list(row["id"])
+    titles = [c["title"] for c in saved_rows]
+    assert titles == ["第一段"], "原题 ≤16 字保护保留，score 仍须落库"
+    assert [c["score"] for c in saved_rows] == [99]
+    assert saved_rows[0]["notes"].get("refined") is True
 
 
 def test_analyze_refine_false_overrides_config(service, monkeypatch):
