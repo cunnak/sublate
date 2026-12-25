@@ -1709,7 +1709,7 @@ export function ClipPage(): ReactNode {
                   ) : null}
                   {selected.visualTerms.length > 0 ? (
                     <p className="wb-clip-hint" data-testid="clip-refine-terms">
-                      {t("clip.refineInfo.terms", { terms: selected.visualTerms.join("、") })}
+                      {t("clip.refineInfo.terms", { terms: selected.visualTerms.join(t("common.enumSep")) })}
                     </p>
                   ) : null}
                   {selected.visualSummary ? (
