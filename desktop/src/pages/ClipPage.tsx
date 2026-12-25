@@ -141,6 +141,9 @@ export function ClipPage(): ReactNode {
   const { project, select, refresh } = useActiveProject();
   const projectId = project?.id ?? "";
   const [selectedId, setSelectedId] = useState<string>("");
+  /** 合并后待选中的新大章 id：列表未包含该 id 且仍在加载期间，禁止回退到 candidates[0] 覆写选中态。 */
+  const [pendingSelectId, setPendingSelectId] = useState<string>("");
+  const pendingSawLoadingRef = useRef<boolean>(false);
   /** 多选勾选清单（唯一 owner 在页面）；勾选不改变 selectedId，预览与单段编辑不受影响。 */
   const [checkedIds, setCheckedIds] = useState<string[]>([]);
   const [orderMode, setOrderMode] = useState<"timeline" | "selection">("timeline");
@@ -186,17 +189,41 @@ export function ClipPage(): ReactNode {
 
   const payload: ClipPayload = useMemo(() => toClipPayload(asRecord(state.data)), [state.data]);
   const candidates = payload.candidates;
-  const selected = candidates.find((candidate) => candidate.id === selectedId) ?? candidates[0] ?? null;
+  const selected =
+    candidates.find((candidate) => candidate.id === selectedId) ??
+    (pendingSelectId ? null : candidates[0] ?? null);
 
   /**
    * 切项目即清场：上一条项目留下的「已保存 / 已导出」提示与报错都属于那个项目，
    * 留在新项目顶上会与下面的空态自相矛盾。
   */
   useEffect(() => {
+    pendingSawLoadingRef.current = false;
+    setPendingSelectId("");
     setError("");
     setOutputName("");
     setOutDir("");
   }, [projectId]);
+
+  useEffect(() => {
+    if (!pendingSelectId) {
+      pendingSawLoadingRef.current = false;
+      return;
+    }
+    if (candidates.some((candidate) => candidate.id === pendingSelectId)) {
+      pendingSawLoadingRef.current = false;
+      setPendingSelectId("");
+      return;
+    }
+    if (state.loading) {
+      pendingSawLoadingRef.current = true;
+      return;
+    }
+    if (pendingSawLoadingRef.current || Boolean(state.error)) {
+      pendingSawLoadingRef.current = false;
+      setPendingSelectId("");
+    }
+  }, [pendingSelectId, candidates, state.loading, state.error]);
 
   useEffect(() => {
     setOutputName("");
@@ -696,6 +723,8 @@ export function ClipPage(): ReactNode {
   }, [reloadCandidates, reloadExports, reloadFocus, onJobSettled, applyGranularity, syncGranularity, reloadPendingReviews]);
 
   const selectCandidate = (candidate: Candidate): void => {
+    pendingSawLoadingRef.current = false;
+    setPendingSelectId("");
     setSelectedId(candidate.id);
     seekSeqRef.current += 1;
     setSeekRequest({
@@ -1181,7 +1210,11 @@ export function ClipPage(): ReactNode {
       const newId = pickString(asRecord(raw.chapter), ["id"]) || pickString(asRecord(raw.candidate), ["id"]);
       const merged = pickNumber(raw, ["merged"]) ?? sectionIds.length;
       setCheckedIds([]);
-      if (newId) setSelectedId(newId);
+      if (newId) {
+        pendingSawLoadingRef.current = false;
+        setPendingSelectId(newId);
+        setSelectedId(newId);
+      }
       const text = t("clip.chapter.merge.done", { count: merged });
       return text;
     });

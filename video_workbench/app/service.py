@@ -10155,6 +10155,41 @@ class WorkbenchService:
             "cascade": bool(cascade),
         }
 
+    def _clip_leaf_segments(
+        self,
+        project_id: str,
+        row: dict[str, Any],
+        *,
+        _seen: set[str] | None = None,
+    ) -> list[dict[str, Any]]:
+        """递归展平出 row 下的叶子 segment（无子 segment 的 segment 自身）。
+
+        严格 2 级树下叶子就是子小节；历史遗留 3 级树也能拿到孙节点而不丢章。
+        叶子按 start_ms 稳定排序，按 id 去重。
+        """
+        seen = _seen if _seen is not None else set()
+        row_id = str(row.get("id") or "")
+        if not row_id or row_id in seen:
+            return []
+        seen.add(row_id)
+        sub_segments = [
+            child
+            for child in self._clip_children(project_id, row_id)
+            if str(child.get("kind")) == "segment"
+        ]
+        if not sub_segments:
+            return [row]
+        sub_segments.sort(key=lambda r: (int(r.get("start_ms") or 0), int(r.get("end_ms") or 0)))
+        leaves: list[dict[str, Any]] = []
+        out_seen: set[str] = set()
+        for child in sub_segments:
+            for leaf in self._clip_leaf_segments(project_id, child, _seen=seen):
+                lid = str(leaf.get("id") or "")
+                if lid and lid not in out_seen:
+                    out_seen.add(lid)
+                    leaves.append(leaf)
+        return leaves
+
     def _clip_chapter_source_rows(
         self,
         project_id: str,
@@ -10167,20 +10202,25 @@ class WorkbenchService:
 
         三种来源，语义完全不同：
 
-        1. 合并导出（候选带 merged_from）→ 章节就是被合并的那几条候选本身；
-           它们的子小节区间已经摊进 flat ranges，再算一遍会重复出卡。
-        2. 候选本身是 segment（章节/小节）→ 它自己 + 它下面的子小节。
+        1. 合并导出（候选带 merged_from）→ 有子 segment 的源候选展平取其叶子
+           子小节，无子 segment 的取源候选自身，按 id 去重；
+        2. 候选本身是 segment（章节/小节）→ 它自己 + 它的叶子子小节（或仅叶子）。
         3. 候选是 highlight / 自定义主题 → 它本身没有章节语义，取时间上覆盖到的。
 
         这里只回源片坐标，**不做时间轴映射**：映射有两种用途（HUD 事件走
         remap_chapters_to_timeline、章节文本走 map_chapters_to_timeline），
         两者对短章的处理不同，所以映射交给各自的调用方。
         """
-        children = [
+        child_segments = [
             row
             for row in self._clip_children(project_id, str(candidate["id"]))
             if str(row.get("kind")) == "segment"
         ]
+        children = [
+            row
+            for row in (self._clip_leaf_segments(project_id, candidate) if child_segments else [])
+            if str(row.get("id") or "") != str(candidate.get("id") or "")
+        ] or child_segments
         source_rows: list[dict[str, Any]] = []
         merged_from = [str(x) for x in (candidate.get("merged_from") or [])]
         if str(candidate.get("chapter_scope") or "") == "project":
@@ -10192,10 +10232,23 @@ class WorkbenchService:
             ]
             source_rows.sort(key=lambda r: int(r.get("start_ms") or 0))
         elif merged_from:
+            added: set[str] = set()
             for cid in merged_from:
                 row = self.repo.candidate_get(cid)
-                if row:
-                    source_rows.append(row)
+                if not row:
+                    continue
+                row_pid = str(row.get("project_id") or project_id)
+                sub_segments = [
+                    child
+                    for child in self._clip_children(row_pid, cid)
+                    if str(child.get("kind")) == "segment"
+                ]
+                expanded = self._clip_leaf_segments(row_pid, row) if sub_segments else [row]
+                for item in expanded or [row]:
+                    iid = str(item.get("id") or "")
+                    if iid and iid not in added:
+                        added.add(iid)
+                        source_rows.append(item)
         elif str(candidate.get("kind")) == "segment":
             source_rows = children if (prefer_children and children) else [candidate, *children]
         else:
@@ -10341,32 +10394,53 @@ class WorkbenchService:
         """
         from video_workbench.core import hud_overlay
 
-        rows = self._clip_chapter_source_rows(project_id, candidate, ranges=ranges)
-        if not rows:
-            return []
+        rows = self._clip_chapter_source_rows(
+            project_id, candidate, ranges=ranges, prefer_children=True
+        )
         out_dir = Path(self.cfg.cache_root) / "hud" / str(candidate["id"])
         out_dir.mkdir(parents=True, exist_ok=True)
         width, height = self._clip_hud_frame_size(aspect, source)
-        events = hud_overlay.remap_chapters_to_timeline(
-            [
-                {
-                    "start_ms": row["start_ms"],
-                    "end_ms": row["end_ms"],
-                    "title": row["title"],
-                    "subtitle": row["subtitle"],
-                }
-                for row in rows
-            ],
-            ranges,
-            crossfade_ms=crossfade_ms,
-            mode=hud_mode,
-            duration_ms=int(max(1.0, float(duration_sec)) * 1000),
-            style=hud_style,
-            position=hud_position,
-            width=width,
-            height=height,
-            out_dir=out_dir,
-        )
+
+        def _render(source_rows: list[dict[str, Any]]) -> list[Any]:
+            if not source_rows:
+                return []
+            return hud_overlay.remap_chapters_to_timeline(
+                [
+                    {
+                        "start_ms": row["start_ms"],
+                        "end_ms": row["end_ms"],
+                        "title": row["title"],
+                        "subtitle": row["subtitle"],
+                    }
+                    for row in source_rows
+                ],
+                ranges,
+                crossfade_ms=crossfade_ms,
+                mode=hud_mode,
+                duration_ms=int(max(1.0, float(duration_sec)) * 1000),
+                style=hud_style,
+                position=hud_position,
+                width=width,
+                height=height,
+                out_dir=out_dir,
+            )
+
+        events = _render(rows)
+        # 子小节被去水剪空（或被 prefer_children 全部滤掉）时回落父大章自身出 01，
+        # 与 _clip_chapter_slots 的 fallback 口径一致，绝不空卡或跳号。
+        if not events and str(candidate.get("kind")) == "segment":
+            events = _render(
+                [
+                    {
+                        "title": str(candidate.get("title") or "章节").strip()[:80] or "章节",
+                        "subtitle": str(candidate.get("subtitle") or ""),
+                        "start_ms": int(candidate.get("start_ms") or 0),
+                        "end_ms": int(candidate.get("end_ms") or 0),
+                    }
+                ]
+            )
+        if not events:
+            return []
         return [
             {
                 # 大卡与角标是两种东西，前端/结果统计必须能分开数：
@@ -10448,8 +10522,10 @@ class WorkbenchService:
 
         约束：至少 2 条、同项目、全部是 ``segment``、不许重复 id、不许把某条的祖先
         也一起并进来（会成环）。新大章 ``parent_id=None``、``notes.tier="chapter"``，
-        起止取被并小节的 min/max，然后把它们的 ``parent_id`` 指向新大章并标
-        ``notes.tier="section"``。父子 ``ranges`` 各自独立，这里不改任何小节自己的区间。
+        ``ranges`` 取各源有效去水区间的并集（保留水段空洞），起止取区间首尾。
+        叶子小节直接回挂为 ``notes.tier="section"``；带子小节的源大章展平其叶子
+        子小节挂到新大章下（严格 2 级树）并删除中间空壳，高光等非 segment 子节点
+        一并迁到新大章。
         """
         project = self.repo.project_get(project_id)
         if not project:
@@ -10485,10 +10561,20 @@ class WorkbenchService:
                 parent = self.repo.candidate_get(cursor)
                 cursor = str((parent or {}).get("parent_id") or "")
         rows.sort(key=lambda r: (int(r.get("start_ms") or 0), int(r.get("end_ms") or 0)))
-        start = min(int(row.get("start_ms") or 0) for row in rows)
-        end = max(int(row.get("end_ms") or start) for row in rows)
-        if end <= start:
+        raw_ranges: list[dict[str, Any]] = []
+        for row in rows:
+            row_ranges = row.get("ranges") or [
+                {"start_ms": int(row.get("start_ms") or 0), "end_ms": int(row.get("end_ms") or 0)}
+            ]
+            raw_ranges.extend(
+                {"start_ms": int(seg["start_ms"]), "end_ms": int(seg["end_ms"])}
+                for seg in row_ranges
+            )
+        merged_ranges = clip_ranges.normalize_ranges(raw_ranges)
+        if not merged_ranges:
             raise WBError("VALIDATION", "这些小节的区间没有有效时长")
+        start = int(merged_ranges[0]["start_ms"])
+        end = int(merged_ranges[-1]["end_ms"])
         merged_title = str(title or "").strip()[:80]
         if not merged_title:
             first = str(rows[0].get("title") or "").strip()
@@ -10513,17 +10599,75 @@ class WorkbenchService:
                 "mode": "manual_merge",
                 "section_ids": [str(row["id"]) for row in rows],
             },
-            ranges=[{"start_ms": start, "end_ms": end}],
+            ranges=merged_ranges,
         )
         updated: list[dict[str, Any]] = []
-        for row in rows:
-            notes = dict(row.get("notes") or {})
+        updated_ids: set[str] = set()
+        shell_ids: set[str] = set()
+        new_chapter_id = str(chapter["id"])
+
+        def _promote_segment(node: dict[str, Any]) -> None:
+            nid = str(node["id"])
+            if nid in updated_ids:
+                return
+            updated_ids.add(nid)
+            notes = dict(node.get("notes") or {})
             notes["tier"] = "section"
             notes.pop("chapter_key", None)
-            fresh = self.repo.candidate_update(
-                str(row["id"]), parent_id=str(chapter["id"]), notes=notes
-            )
-            updated.append(fresh or row)
+            fresh = self.repo.candidate_update(nid, parent_id=new_chapter_id, notes=notes)
+            updated.append(fresh or node)
+
+        for row in rows:
+            row_pid = str(row.get("project_id") or project_id)
+            direct = self._clip_children(row_pid, str(row["id"]))
+            sub_segments = [c for c in direct if str(c.get("kind")) == "segment"]
+            if not sub_segments:
+                # 被合并节点本身是叶子小节：直接保留为 M 下的直接子 section。
+                _promote_segment(row)
+                continue
+            # 大章带下级 segment：先在原树上收集全部空壳，再把叶子挂到 M（若先迁走
+            # 叶子，BFS 会因查不到子节点把中间壳误判成叶子而残留孤儿）。
+            frontier = [str(c["id"]) for c in sub_segments]
+            visited: set[str] = {str(row["id"])}
+            row_shells: set[str] = {str(row["id"])}
+            while frontier:
+                next_frontier = []
+                for cid in frontier:
+                    if cid in visited:
+                        continue
+                    visited.add(cid)
+                    kids = [
+                        k
+                        for k in self._clip_children(row_pid, cid)
+                        if str(k.get("kind")) == "segment"
+                    ]
+                    if kids:
+                        row_shells.add(cid)
+                        next_frontier.extend(str(k["id"]) for k in kids)
+                frontier = next_frontier
+            shell_ids.update(row_shells)
+            for leaf in self._clip_leaf_segments(row_pid, row):
+                if str(leaf["id"]) not in row_shells:
+                    _promote_segment(leaf)
+
+        # 迁移所有仍挂在待删壳上的非 segment 子节点（如 highlight），防孤儿或误删。
+        for candidate_row in self.repo.candidate_list(project_id):
+            parent_id = str(candidate_row.get("parent_id") or "")
+            cid = str(candidate_row.get("id") or "")
+            if (
+                parent_id in shell_ids
+                and cid not in shell_ids
+                and str(candidate_row.get("kind")) != "segment"
+            ):
+                self.repo.candidate_update(cid, parent_id=new_chapter_id)
+
+        updated.sort(key=lambda r: (int(r.get("start_ms") or 0), int(r.get("end_ms") or 0)))
+        chapter_notes = dict(chapter.get("notes") or {})
+        chapter_notes["section_ids"] = [str(r["id"]) for r in updated]
+        self.repo.candidate_update(new_chapter_id, notes=chapter_notes)
+        for shell_id in sorted(shell_ids):
+            self.repo.candidate_delete(shell_id)
+        chapter = self.repo.candidate_get(new_chapter_id) or chapter
         self.events.emit_now("clip.updated", {"project_id": project_id, "reason": "chapter_merge"})
         return {
             "candidate": chapter,
@@ -12423,7 +12567,7 @@ class WorkbenchService:
             "scope": "merged" if candidate_ids else ("candidate" if candidate_id else "project"),
             "project_id": pid,
             "candidate_id": str(candidate["id"]),
-            "candidate_ids": [str(candidate["id"]) for cid in (candidate_ids or [])] or [],
+            "candidate_ids": [str(cid) for cid in (candidate_ids or [])],
             "total_ms": total,
             "rows": chapters_export.chapter_rows(slots, total),
             "text": chapters_export.format_bilibili_chapters(slots),

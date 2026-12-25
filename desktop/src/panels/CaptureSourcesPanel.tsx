@@ -31,6 +31,7 @@ export interface CaptureSourcesPanelProps {
 interface TaskModeOption {
   id: string;
   name: string;
+  steps?: unknown[];
 }
 
 /** 键盘输入自动解析防抖：与 D2 决策的 500ms 一致。 */
@@ -60,7 +61,11 @@ export function CaptureSourcesPanel({ panelId }: CaptureSourcesPanelProps): Reac
     try {
       const raw = asRecord(await callRawRpc("task_mode.list", {}));
       const rows = asRows(raw.modes)
-        .map((row) => ({ id: pickString(row, ["id"]), name: pickString(row, ["name"]) || pickString(row, ["id"]) }))
+        .map((row) => ({
+          id: pickString(row, ["id"]),
+          name: pickString(row, ["name"]) || pickString(row, ["id"]),
+          steps: Array.isArray(row.steps) ? row.steps : [],
+        }))
         .filter((row) => Boolean(row.id));
       setModes(rows);
       setActiveModeId(pickString(raw, ["active_id"]) || (rows[0] ? rows[0].id : ""));
@@ -90,6 +95,11 @@ export function CaptureSourcesPanel({ panelId }: CaptureSourcesPanelProps): Reac
   }, []);
 
   /** 链接解析唯一入口：只动 resolving，不占 guard 的 busy，避免锁住无关操作。 */
+  const activeMode = modes.find((mode) => mode.id === activeModeId);
+  const hasModeSteps = (activeMode?.steps?.length ?? 0) > 0;
+  const hasModeStepsRef = useRef<boolean>(hasModeSteps);
+  hasModeStepsRef.current = hasModeSteps;
+
   const resolveUrl = useCallback(
     async (targetUrl: string, options?: { force?: boolean }): Promise<void> => {
       const trimmed = targetUrl.trim();
@@ -117,7 +127,7 @@ export function CaptureSourcesPanel({ panelId }: CaptureSourcesPanelProps): Reac
         resolvingUrlRef.current = "";
         lastResolvedUrlRef.current = trimmed;
         setResolved(payload);
-        setMessage(t("dock.sources.parsed"));
+        setMessage(t(hasModeStepsRef.current ? "dock.sources.parsedWithMode" : "dock.sources.parsed"));
         setResolving(false);
       } catch (caught: unknown) {
         if (reqId !== resolveReqIdRef.current) return;
@@ -237,7 +247,7 @@ export function CaptureSourcesPanel({ panelId }: CaptureSourcesPanelProps): Reac
       const target = url.trim();
       if (!target) return t("dock.sources.needUrl");
       if (!resolved || target !== lastResolvedUrlRef.current) {
-        return t("dock.sources.needResolve");
+        return t(hasModeSteps ? "dock.sources.needResolveWithMode" : "dock.sources.needResolve");
       }
       const params: Record<string, unknown> = {
         url: target,
@@ -254,7 +264,9 @@ export function CaptureSourcesPanel({ panelId }: CaptureSourcesPanelProps): Reac
       };
       if (activeModeId) params.mode_id = activeModeId;
       const raw = asRecord(await callRawRpc("download.start", params));
-      return t("dock.sources.started", { id: pickString(asRecord(raw.job), ["id"]) });
+      return hasModeSteps
+        ? t("capture.enqueue.doneWithMode", { mode: activeMode?.name || activeModeId })
+        : t("dock.sources.started", { id: pickString(asRecord(raw.job), ["id"]) });
     });
   };
 
@@ -265,11 +277,16 @@ export function CaptureSourcesPanel({ panelId }: CaptureSourcesPanelProps): Reac
       const params: Record<string, unknown> = { paths: picked };
       if (activeModeId) params.mode_id = activeModeId;
       const raw = asRecord(await callRawRpc("import.local", params));
-      return t("dock.sources.imported", {
+      const counts = {
         imported: asRows(raw.imported).length,
         skipped: asRows(raw.skipped).length,
         failed: asRows(raw.failed).length,
-      });
+      };
+      if (asRecord(raw.pipeline).started === true) {
+        const modeName = activeMode?.name.trim() || t("capture.modeLabel.custom");
+        return t("dock.sources.importedWithMode", { ...counts, mode: modeName });
+      }
+      return t("dock.sources.imported", counts);
     });
   };
 
@@ -311,11 +328,11 @@ export function CaptureSourcesPanel({ panelId }: CaptureSourcesPanelProps): Reac
             </button>
             <button type="button" className="wb-button wb-button--primary" data-testid="panel-capture-start" disabled={busy || resolving || !resolved} onClick={start}>
               <Icon icon={Download} size={14} />
-              <span>{t("dock.sources.start")}</span>
+              <span>{hasModeSteps ? t("capture.enqueueAndProcess") : t("dock.sources.start")}</span>
             </button>
             <button type="button" className="wb-button wb-button--ghost" data-testid="panel-capture-import" disabled={busy} onClick={importLocal}>
               <Icon icon={FolderOpen} size={14} />
-              <span>{t("dock.sources.importLocal")}</span>
+              <span>{hasModeSteps ? t("capture.import.startAndProcess") : t("dock.sources.importLocal")}</span>
             </button>
           </div>
           {resolved ? (

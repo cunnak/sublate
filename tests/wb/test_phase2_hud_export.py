@@ -812,7 +812,7 @@ def test_chapters_text_three_scopes(service, tmp_path: Path):
     assert merged["scope"] == "merged"
     assert merged["total_ms"] == 12_000
     titles = [row["title"] for row in merged["rows"]]
-    assert titles[0] == "开场"
+    assert titles[0] == "开场·上半", "勾选合并带子小节的大章应展开子小节（Q4 2B）"
     assert "正题" in titles
     assert merged["text"].startswith("00:00 ")
 

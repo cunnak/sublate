@@ -230,6 +230,16 @@ export function CapturePage(): ReactNode {
     () => modes.find((item) => String(item?.id ?? "") === modeId) ?? null,
     [modes, modeId],
   );
+  const hasModeSteps = steps.length > 0;
+  const activeModeName = String(currentMode?.name ?? "");
+  const modeHasOwnSteps = (currentMode?.steps?.length ?? 0) > 0;
+  const baseFeedbackModeName =
+    modeHasOwnSteps && activeModeName.trim()
+      ? activeModeName.trim()
+      : t("capture.modeLabel.custom");
+  const feedbackModeName = modeDirty
+    ? t("capture.modeLabel.dirty", { mode: baseFeedbackModeName })
+    : baseFeedbackModeName;
   const mergeFirst = steps.length > 0 && String(steps[0]?.module ?? "") === MERGE_MODULE;
   const mergeVisible = mergeFirst || pendingMerges.length > 0 || mergeSegments.length > 0;
 
@@ -391,7 +401,9 @@ export function CapturePage(): ReactNode {
       const raw = await callRawRpc("download.start", params);
       setOutDir("");
       const job = asRecord(asRecord(raw).job);
-      return t("capture.enqueue.done", { id: pickString(job, ["id"]) });
+      return hasModeSteps
+        ? t("capture.enqueue.doneWithMode", { mode: feedbackModeName })
+        : t("capture.enqueue.done", { id: pickString(job, ["id"]) });
     });
   };
 
@@ -1044,8 +1056,8 @@ export function CapturePage(): ReactNode {
             /* 「开始下载」才是这一页的主动作（解析只是拿到列表）；「解析链接」降为次级。 */
             primary={
               tab === "link"
-                ? { id: "enqueue", label: t("capture.enqueue"), icon: ListPlus, onSelect: enqueueDownload, disabled: selected.size === 0 || busy || resolving, testId: "capture-enqueue" }
-                : { id: "import", label: t("capture.import.start"), icon: Download, onSelect: importLocal, disabled: paths.length === 0 || busy, testId: "capture-import" }
+                ? { id: "enqueue", label: hasModeSteps ? t("capture.enqueueAndProcess") : t("capture.enqueue"), icon: ListPlus, onSelect: enqueueDownload, disabled: selected.size === 0 || busy || resolving, testId: "capture-enqueue" }
+                : { id: "import", label: hasModeSteps ? t("capture.import.startAndProcess") : t("capture.import.start"), icon: Download, onSelect: importLocal, disabled: paths.length === 0 || busy, testId: "capture-import" }
             }
             secondary={
               tab === "link"

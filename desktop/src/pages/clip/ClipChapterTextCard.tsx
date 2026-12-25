@@ -54,6 +54,18 @@ export function ClipChapterTextCard({
   const [copied, setCopied] = useState<boolean>(false);
   const copiedTimerRef = useRef<number | null>(null);
   const refreshSpin = useRefreshSpin();
+  const [clipTick, setClipTick] = useState<number>(0);
+
+  useEffect(() => {
+    const bridge = window.wbDesktop;
+    if (!bridge || typeof bridge.onEvent !== "function") return undefined;
+    const off = bridge.onEvent((event) => {
+      if (event.name !== "clip.updated") return;
+      const pid = String(asRecord(event.payload).project_id ?? "");
+      if (!pid || pid === projectId) setClipTick((value) => value + 1);
+    });
+    return typeof off === "function" ? off : undefined;
+  }, [projectId]);
 
   const mergedAvailable = checkedIds.length > 0;
   const candidateAvailable = Boolean(candidateId);
@@ -87,7 +99,7 @@ export function ClipChapterTextCard({
     } finally {
       setLoading(false);
     }
-  }, [projectId, candidateId, checkedIds, scope]);
+  }, [projectId, candidateId, checkedIds, scope, clipTick]);
 
   useEffect(() => { void load(); }, [load]);
 
