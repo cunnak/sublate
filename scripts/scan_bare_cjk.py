@@ -31,8 +31,8 @@ scan_preburial.py 的 P1 只查「t("...") 的键在 zh-CN.ts 里存不存在」
 S2 开工时 desktop/src 里已有 96 条裸中文，全在 4 个 M2 时代就存在的文件里：
   src/Showcase.tsx 48 / src/components/M2AcceptancePanel.tsx 43 /
   src/panels/NleDeliveryPanel.tsx 4 / src/workspace/ProjectCapsule.tsx 1
-这些文件与 S2 的四项交付无关（Showcase 是 M2 验收控制区），把它们一并 i18n 化是
-另一笔改动，不是 S2 的范围。
+截至 M2 Showcase 退役后，上述历史债已全部清零，`desktop/src` 达到 0 条，
+`bare_cjk_baseline.txt` 保持为空（保留路径兼容 build-windows.yml 预检），`--strict` 已通过。
 
 硬断言 0 的后果只有两种，都不好：Gate 3 永远红（交付被历史债堵死），或者有人为了让
 闸变绿而把扫描域缩窄（假闸）。所以用棘轮：

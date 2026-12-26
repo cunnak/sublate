@@ -13,9 +13,8 @@ import "./styles/tokens.css";
 import "./styles/base.css";
 import "./styles/motion.css";
 import "./styles/controls.css";
+import "./styles/shared-cards.css";
 import "./styles/titlebar.css";
-import "./styles/m2.css";
-import "./styles/showcase.css";
 // M4 键鼠生态：右键菜单 / Keymap 弹窗 / 命令面板 / 拖拽遮罩 / Scrubby。
 import "./styles/context-menu.css";
 import "./styles/m4.css";

@@ -222,10 +222,9 @@ async function captureAppShell(
   }
   const win = createAppShellWindow(appRoot);
   try {
-    // M3 起 #/ 是 7 阶段工作台；设计系统陈列退到显式 hash。
-    // 这条冒烟检查验的是「渲染端 → 主进程 → sidecar → 渲染端」的 RPC 往返，
-    // 载荷（.facts--backend / rpc-button）仍在陈列页上，所以显式打开 #/showcase。
-    await win.loadFile(indexHtml, { hash: "/showcase" });
+    // M3+: #/ is the main workbench; probe #/about to verify the real
+    // renderer -> main -> sidecar (app.info over Named Pipe) -> renderer roundtrip.
+    await win.loadFile(indexHtml, { hash: "/about" });
     const details = (await win.webContents.executeJavaScript(
       `(async () => {
         const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -238,11 +237,24 @@ async function captureAppShell(
           }
           throw new Error("timeout waiting for " + selector);
         };
-        const button = await waitFor('[data-testid="rpc-button"]');
-        button.click();
-        const facts = await waitFor(".facts--backend");
+        const section = await waitFor('[data-testid="about-section"]');
+        const versionEl = await waitFor(".about__version");
+        const started = Date.now();
+        while (Date.now() - started < 20000) {
+          const text = (versionEl.textContent || "").trim();
+          if (text.startsWith("v") && text !== "v\\u2014") break;
+          await sleep(100);
+        }
+        const versionText = (versionEl.textContent || "").trim();
+        if (!versionText.startsWith("v") || versionText === "v\\u2014") {
+          throw new Error("about version did not load from app.info: " + versionText);
+        }
+        const fontEl = await waitFor('[data-testid="about-font-statement"]');
+        if (!(fontEl.textContent || "").trim()) {
+          throw new Error("about-font-statement is empty");
+        }
         await sleep(300);
-        return { backendText: facts.innerText, appTitle: document.title };
+        return { backendText: section.innerText, appTitle: document.title };
       })()`,
       true,
     )) as { backendText: string; appTitle: string };
@@ -505,12 +517,7 @@ export async function runSmoke(context: SmokeContext): Promise<{ exitCode: numbe
       ),
       appShellRendered: Boolean(
         appShell &&
-          (appShell.backendText.includes("产品名称") || appShell.backendText.includes("Product")) &&
-          appShell.backendText.includes("VideoWorkbench") &&
-          // 不写死版本号：抬版本时这条不该跟着改。改判「后端报的版本与 Electron 自己
-          // 的 app.getVersion() 同源，且页面真的把它渲染出来了」。
-          // 兼容真实 sidecar（1.0.0）与 stub sidecar（1.0.0-stub）：两者都以
-          // app.getVersion() 为前缀；真漂移（页面渲染的是另一版）仍然会红。
+          (appShell.backendText.includes("Sublate") || appShell.backendText.includes("VideoWorkbench")) &&
           typeof infoForChecks?.version === "string" &&
           infoForChecks.version.startsWith(app.getVersion()) &&
           appShell.backendText.includes(infoForChecks.version),

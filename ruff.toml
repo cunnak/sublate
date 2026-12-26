@@ -1,15 +1,18 @@
-# Ruff 配置 —— bili-scribe
+# Ruff 配置 —— Sublate (VideoWorkbench)
 #
-# 跑法：
-#   .venv/Scripts/ruff.exe check bili_scribe tests scripts run.py
-#   .venv/Scripts/ruff.exe format --check --diff bili_scribe tests scripts run.py
+# 跑法（不可省去 --force-exclude 与三条字节锁 --extend-exclude）：
+#   .venv/Scripts/ruff.exe check --force-exclude \
+#     --extend-exclude video_workbench/core/summary/roles.py \
+#     --extend-exclude video_workbench/core/summary/summarizer.py \
+#     --extend-exclude video_workbench/infra/notecache.py \
+#     video_workbench scripts tests/wb
 #
-# 验收时显式传路径，不依赖全仓扫描；这样历史产物与本地旧产品副本不会被误扫。
+# 验收时显式传路径，不依赖全仓扫描；请勿对字节锁文件加 # noqa。
 
 line-length = 100
 target-version = "py310"
 
-# 本地旧产品副本只留磁盘，不参与 BiliScribe 验收扫描
+# 构建产物、虚拟环境与临时目录不参与静态检查
 exclude = [
   ".venv",
   "build",
@@ -18,11 +21,6 @@ exclude = [
   "docs/screenshots",
   "_tmp_imgs",
   "tests/w?",
-  "scripts/accept_*.py",
-  "scripts/backfill_collection_index.py",
-  "scripts/build_wb.py",
-  "scripts/check_colors.py",
-  "scripts/dirty_report.py"
 ]
 
 [lint]

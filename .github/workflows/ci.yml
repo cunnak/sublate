@@ -136,6 +136,18 @@ jobs:
           if ($LASTEXITCODE -ne 0) { Write-Host '::error::前端构建失败'; exit $LASTEXITCODE }
           Write-Host '[ok] build'
 
+      - name: 前端单测与契约门禁
+        working-directory: desktop
+        run: |
+          $ErrorActionPreference = 'Stop'
+          npm test
+          if ($LASTEXITCODE -ne 0) { Write-Host '::error::npm test 失败'; exit $LASTEXITCODE }
+          npm run test:m2
+          if ($LASTEXITCODE -ne 0) { Write-Host '::error::npm run test:m2 失败'; exit $LASTEXITCODE }
+          npm run test:contracts
+          if ($LASTEXITCODE -ne 0) { Write-Host '::error::npm run test:contracts 失败'; exit $LASTEXITCODE }
+          Write-Host '[ok] 前端单测与契约门禁通过'
+
       - name: 静态守卫 —— 零裸中文（desktop/src）
         run: |
           $ErrorActionPreference = 'Stop'
@@ -146,6 +158,26 @@ jobs:
             Write-Host '::error::输出里没有 BARE_CJK_NEW=0，判据本身可能失效了'
             exit 1
           }
+          $strict = python scripts/scan_bare_cjk.py --root desktop --strict 2>&1 | Out-String
+          Write-Host $strict
+          if ($LASTEXITCODE -ne 0) { Write-Host '::error::desktop/src --strict 出现裸中文，M2 Showcase 历史债已归零，必须保持硬零'; exit $LASTEXITCODE }
+          if ($strict -notmatch 'BARE_CJK_VERDICT=PASS') {
+            Write-Host '::error::输出里没有 BARE_CJK_VERDICT=PASS，判据本身可能失效了'
+            exit 1
+          }
+          Write-Host '[ok] desktop/src 零裸中文（baseline + strict）'
+
+      - name: 静态守卫 —— 文件体积棘轮
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $out = python scripts/check_file_sizes.py 2>&1 | Out-String
+          Write-Host $out
+          if ($LASTEXITCODE -ne 0) { Write-Host '::error::文件体积棘轮判红'; exit $LASTEXITCODE }
+          if ($out -notmatch 'FILE_SIZE_RATCHET_VERDICT=PASS') {
+            Write-Host '::error::输出里没有 FILE_SIZE_RATCHET_VERDICT=PASS，判据本身可能失效了'
+            exit 1
+          }
+          Write-Host '[ok] FILE_SIZE_RATCHET_VERDICT=PASS'
 
       - name: 静态守卫 —— 零裸中文（electron 主进程）
         run: |

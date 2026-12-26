@@ -50,7 +50,7 @@ export const zhCN = {
   "reviewReminder.dismissLabel": "本次隐藏提醒",
 
   /* ------------------------------------------------------------ 外壳通用文案 */
-  "titlebar.context.default": "设计系统陈列",
+  "titlebar.context.default": "工作台",
   "theme.menu.label": "皮肤",
   "theme.menu.trigger": "切换皮肤，当前为{skin}",
   "theme.accent.title": "程序强调色",

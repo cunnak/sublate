@@ -33,7 +33,7 @@ export default function CleanFeed() {
   useEffect(() => {
     document.documentElement.dataset.route = "clean-feed";
     return () => {
-      document.documentElement.dataset.route = "showcase";
+      delete document.documentElement.dataset.route;
     };
   }, []);
 

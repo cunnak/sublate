@@ -4,7 +4,6 @@
  * #/            工作台（M3 起唯一生产主界面，D17.1 起为 6 阶段工作台）
  * #/<stage>     工作台 + 指定阶段（capture/library/subtitle/summary/clip/merge；#/publish 兼容归一 summary）
  * #/popout      独立 OS 副窗（?panel=jobs|history|exportQueue）
- * #/showcase    M1/M2 设计系统陈列（仅显式 hash 可达，不在主界面提供入口）
  * #/clean-feed  纯净预览副窗
  *
  * ActiveProjectProvider 挂在这一层而不是 WorkbenchShell 内部：
@@ -12,13 +11,12 @@
  * 命令总线都要用项目上下文），provider 若写在它的 return JSX 里，hook 就落在了
  * provider 之上，首次 render 必抛「useActiveProject 必须在 ActiveProjectProvider
  * 内使用」并把整棵树卸载成白屏。挂在这里 provider 在 WorkbenchShell 之外，
- * hook 自然在作用域内；且只有 `workbench` 分支需要它，其余三条路由（clean-feed /
- * popout / showcase）保持原样不包 provider。
+ * hook 自然在作用域内；且只有 `workbench` 分支需要它，其余路由（clean-feed /
+ * popout / settings / about / onboard）保持原样不包 provider。
  */
 import { useEffect, useState } from "react";
 
 import CleanFeed from "./CleanFeed";
-import Showcase from "./Showcase";
 import { OnboardPage } from "./pages/OnboardPage";
 import { RouteAbout } from "./pages/RouteAbout";
 import { SettingsPage } from "./pages/settings/SettingsPage";
@@ -39,13 +37,12 @@ import {
 import { readStageFromHash } from "./workspace/stages";
 import { WorkbenchShell } from "./workspace/WorkbenchShell";
 
-export type AppRoute = "workbench" | "showcase" | "clean-feed" | "popout" | "settings" | "about" | "onboard";
+export type AppRoute = "workbench" | "clean-feed" | "popout" | "settings" | "about" | "onboard";
 
 export function readRoute(): AppRoute {
   const raw = window.location.hash.replace(/^#\/?/, "");
   const [path] = raw.split("?");
   if (path === "clean-feed") return "clean-feed";
-  if (path === "showcase") return "showcase";
   if (path === "popout") return "popout";
   if (path === "settings") return "settings";
   if (path === "about") return "about";
@@ -103,8 +100,8 @@ export default function App() {
   /**
    * 首启自动进向导。
    *
-   * 只在工作台路由上判断：陈列页（#/showcase）、纯净副窗、Popout 都是显式入口，
-   * 把人拽去向导等于把它们弄坏；smoke 的壳探针也是走 #/showcase 与裸 index.html。
+   * 只在工作台路由上判断：纯净副窗、Popout、关于、设置都是显式入口，
+   * 把人拽去向导等于把它们弄坏；smoke 的壳探针也是走 #/about 与裸 index.html。
    * first_run 由后端给（app.onboard 的附加键，读 cfg.ui.onboarded 的反面），
    * 走完或跳过向导都会把它写成 false，所以这里不需要另存标记。
    */
@@ -131,17 +128,6 @@ export default function App() {
 
     if (route === "popout") {
       return <PopoutHost />;
-    }
-
-    if (route === "showcase") {
-      return (
-        <div className="app-shell">
-          <TitleBar />
-          <div className="app-shell__content">
-            <Showcase />
-          </div>
-        </div>
-      );
     }
 
     if (route === "settings") {

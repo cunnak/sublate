@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import stat
 import sys
@@ -85,6 +86,55 @@ def has_pywebview() -> bool:
 
 requires_webview = pytest.mark.skipif(not has_pywebview(), reason="本机没装 pywebview（桌面外壳）")
 windows_only = pytest.mark.skipif(os.name != "nt", reason="路径行为只在 Windows 上成立")
+
+_PLAYWRIGHT_FIXTURES = frozenset({"playwright"})
+_PLAYWRIGHT_IMPORT_RE = re.compile(r"^\s*(?:from\s+playwright|import\s+playwright)\b", re.MULTILINE)
+_FFMPEG_HEAVY_MODULES = frozenset(
+    {
+        "test_media_guardrails.py",
+        "test_phase2_s1_gate_proxy_bitrate_fallback.py",
+        "test_phase2_s1_render_fallback.py",
+        "test_proxy_and_hwenc.py",
+        "test_reframe.py",
+        "test_waveform.py",
+        "test_waveform_b3.py",
+    }
+)
+
+
+def _file_imports_playwright(path: Path, cache: dict[Path, bool]) -> bool:
+    hit = cache.get(path)
+    if hit is None:
+        try:
+            text = path.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            hit = False
+        else:
+            hit = bool(_PLAYWRIGHT_IMPORT_RE.search(text))
+        cache[path] = hit
+    return hit
+
+
+def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
+    """Auto-tag UI/E2E/live-process/Playwright/FFmpeg tests for fast local filtering."""
+    pw_cache: dict[Path, bool] = {}
+    for item in items:
+        path = Path(item.path)
+        name = path.name
+        fixtures = set(getattr(item, "fixturenames", ()))
+        is_pw = (
+            name.endswith("_ui.py")
+            or bool(fixtures & _PLAYWRIGHT_FIXTURES)
+            or _file_imports_playwright(path, pw_cache)
+        )
+        if is_pw:
+            item.add_marker(pytest.mark.playwright)
+            item.add_marker(pytest.mark.slow)
+        elif name.endswith(("_e2e.py", "_live_process.py")):
+            item.add_marker(pytest.mark.slow)
+        if name in _FFMPEG_HEAVY_MODULES:
+            item.add_marker(pytest.mark.ffmpeg)
+            item.add_marker(pytest.mark.slow)
 
 
 def _force_remove_readonly(func, path, _exc):

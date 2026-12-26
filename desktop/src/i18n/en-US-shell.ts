@@ -37,7 +37,7 @@ export const enUSShell = {
   "reviewReminder.dismissLabel": "Hide reminder for now",
 
   /* ------------------------------------------------------------ 外壳通用文案 */
-  "titlebar.context.default": "Design System Showcase",
+  "titlebar.context.default": "Workbench",
   "theme.menu.label": "Theme",
   "theme.menu.trigger": "Switch theme, current: {skin}",
   "theme.accent.title": "Accent Color",

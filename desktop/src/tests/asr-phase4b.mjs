@@ -1233,13 +1233,10 @@ check("B04 语义键与实际会被用到的键对得上", () => {
 /* ============================== C. 裸中文闸 ============================== */
 
 /**
- * 冻结白名单：这两个文件是既有的 `#/showcase` 设计系统陈列页（仅显式 hash 可达），
- * 裸中文是历史存量，不在 Phase 4B 范围。**任何新文件出现裸中文都必须红。**
+ * 冻结白名单：Showcase 与 M2AcceptancePanel 已退役，desktop/src 达到零裸中文。
+ * **任何文件出现裸中文都必须红。**
  */
-const FROZEN_ALLOW = new Set([
-  join("components", "M2AcceptancePanel.tsx"),
-  "Showcase.tsx",
-]);
+const FROZEN_ALLOW = new Set();
 /** 字典目录整体豁免：zh-CN 按设计就是中文；en-US 另有一条更严的专用闸（见 C03）。 */
 const I18N_DIR = join("i18n") + sep;
 /** 本文件自己住在 src/tests/，它不是界面源码。 */
@@ -1252,12 +1249,11 @@ for (const full of sourceFiles) {
   perFile.set(rel, chineseStrings(readFileSync(full, "utf8"), full));
 }
 
-check("C00 扫描器自证：已知有裸中文的两个冻结文件必须被数出来", () => {
-  for (const rel of FROZEN_ALLOW) {
-    const hits = perFile.get(rel);
-    if (!hits) throw new Error("冻结白名单里的文件找不到：" + rel);
-    ok(hits.length > 0, rel + " 应有裸中文，实际 0 —— 扫描器可能坏了");
-  }
+check("C00 扫描器自证：zh-CN 词典必须被数出且冻结白名单已清零", () => {
+  eq(FROZEN_ALLOW.size, 0, "FROZEN_ALLOW 必须为空");
+  const zhHits = perFile.get(join("i18n", "zh-CN.ts"));
+  if (!zhHits) throw new Error("i18n/zh-CN.ts 不在扫描域里");
+  ok(zhHits.length > 100, "i18n/zh-CN.ts 应有 >100 条中文，实际 " + zhHits.length + " —— 扫描器可能坏了");
 });
 check("C00b 扫描器自证：合成样本必须被命中", () => {
   const hits = chineseStrings(
@@ -1560,15 +1556,27 @@ const jobLabelsText = readFileSync(join(SRC, "panels", "jobs", "job-labels.ts"),
 const jobsLogicText = readFileSync(join(SRC, "panels", "jobs-logic.ts"), "utf8");
 const statusBarText = readFileSync(join(SRC, "components", "StatusBar.tsx"), "utf8");
 
-check("G04 向导缩成四步，CUDA 那一步连根拔掉", () => {
-  const steps = onboardText.match(/\{ key: "[a-z]+", titleKey: "[^"]+"/g) ?? [];
-  eq(steps.length, 4, "STEPS 必须是 4 项: " + JSON.stringify(steps));
+check("G04 向导与当前五步一致，CUDA 那一步连根拔掉", () => {
+  const stepKeys = Array.from(
+    onboardText.matchAll(/\{ key: "([a-z]+)", titleKey: "[^"]+"/g),
+    (m) => m[1],
+  );
+  eq(
+    stepKeys,
+    ["ffmpeg", "asr", "llm", "bili", "done"],
+    "STEPS 必须是当前 5 项: " + JSON.stringify(stepKeys),
+  );
+  ok(!stepKeys.includes("cuda"), "STEPS 里不许再有 cuda");
   ok(!onboardText.includes('key: "cuda"'), "STEPS 里不许再有 cuda");
   ok(!onboardText.includes("transcribe.cuda.install"), "不许再调旧 RPC");
   ok(!onboardText.includes("installCuda") && !onboardText.includes("skipCuda"), "旧动作函数必须删干净");
-  ok(!onboardText.includes("renderStep3") || !onboardText.includes("renderStep5"), "不允许留五步的残余函数");
+  ok(!onboardText.includes("renderStep3") || !onboardText.includes("renderStep5"), "不允许留旧分步的残余函数");
   ok(!/setIndex\(4\)/.test(onboardText), "硬编码 setIndex(4) 会越界");
-  ok(onboardText.includes("setIndex(STEPS.length - 1)"), "跳转必须按 STEPS 长度算");
+  ok(
+    onboardText.includes("setIndex(STEPS.length - 1)") ||
+      onboardText.includes("Math.min(STEPS.length - 1,"),
+    "跳转必须按 STEPS 长度算",
+  );
   ok(onboardText.includes("parseRuntimeHardware"), "加速现状必须读 backend_mode");
   ok(onboardText.includes('data-testid="onboard-asr-accel"'), "加速现状那一行必须可测");
 });

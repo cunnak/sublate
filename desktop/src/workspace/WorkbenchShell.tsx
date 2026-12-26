@@ -106,7 +106,7 @@ function clampFloatRect(rect: FloatRect): FloatRect {
  * 首次 render 直接抛「useActiveProject 必须在 ActiveProjectProvider 内使用」，
  * React 树卸载 ⇒ 整页白屏（M4 P0 回归）。
  *
- * 拆两层的另一个好处：Provider 挂在路由层后，clean-feed / popout / showcase 三条
+ * 拆两层的另一个好处：Provider 挂在路由层后，clean-feed / popout 等独立
  * 路由不会多跑一份 `library.list` 拉取与事件订阅。
  */
 export function WorkbenchShell(): ReactNode {

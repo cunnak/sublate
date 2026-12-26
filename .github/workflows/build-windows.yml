@@ -92,6 +92,8 @@ jobs:
             'desktop/electron-builder.yml',
             'scripts/scan_bare_cjk.py',
             'scripts/bare_cjk_baseline.txt',
+            'scripts/check_file_sizes.py',
+            'scripts/file_size_baseline.txt',
             'desktop/resources-extra/videoworkbench-mcp.cmd',
             'desktop/build/icon.ico',
             'scripts/scan_preburial.py',
@@ -222,14 +224,21 @@ jobs:
       - name: 静态扫描 —— 裸中文 / 预埋 / 硬编码色值
         run: |
           $ErrorActionPreference = 'Stop'
-          # 走 baseline 棘轮模式，不用 --strict：desktop/src 里现有 96 条是 M2 时代的历史债
-          # （Showcase.tsx 48 / M2AcceptancePanel.tsx 43 / NleDeliveryPanel.tsx 4 / ProjectCapsule.tsx 1），
-          # --strict 是硬断言 0，CI 第一天就会红。这里要守的是「新代码不许新增」，即 BARE_CJK_NEW=0。
-          # 判据必须读那一行读数，不能只看退出码：棘轮模式历史债不减也会红，但红的原因不同。
+          # M2 Showcase 历史债已随 Wave 1 退役清零，baseline 保持 0 条空表（保留文件以兼容 preflight）。
+          # 先跑 baseline 棘轮核验 BARE_CJK_NEW=0，再跑 --strict 硬断言 desktop/src 全量硬零。
           $bare = (python scripts/scan_bare_cjk.py --root desktop 2>&1 | Out-String)
           Write-Host $bare
           if ($LASTEXITCODE -ne 0) { Write-Host '::error::scan_bare_cjk 棘轮判红（新增裸中文或历史债反涨）'; exit $LASTEXITCODE }
           if ($bare -notmatch 'BARE_CJK_NEW=0') { Write-Host '::error::scan_bare_cjk 读数里没有 BARE_CJK_NEW=0'; exit 1 }
+          $bareStrict = (python scripts/scan_bare_cjk.py --root desktop --strict 2>&1 | Out-String)
+          Write-Host $bareStrict
+          if ($LASTEXITCODE -ne 0) { Write-Host '::error::scan_bare_cjk --strict 有裸中文'; exit $LASTEXITCODE }
+          if ($bareStrict -notmatch 'BARE_CJK_VERDICT=PASS') { Write-Host '::error::scan_bare_cjk --strict 读数里没有 BARE_CJK_VERDICT=PASS'; exit 1 }
+          # 文件体积棘轮：守住「新文件不超上限、存量超限文件只降不涨」。
+          $ratchet = (python scripts/check_file_sizes.py 2>&1 | Out-String)
+          Write-Host $ratchet
+          if ($LASTEXITCODE -ne 0) { Write-Host '::error::check_file_sizes 棘轮判红'; exit $LASTEXITCODE }
+          if ($ratchet -notmatch 'FILE_SIZE_RATCHET_VERDICT=PASS') { Write-Host '::error::check_file_sizes 读数里没有 FILE_SIZE_RATCHET_VERDICT=PASS'; exit 1 }
           # 主进程（desktop/electron/**/*.ts）是硬零，不看 baseline。这条一直缺，等于
           # 「零裸中文」只守了渲染层一半：主进程里新写一句中文没人拦。空扫描域 fail-closed，
           # 所以判据必须读 VERDICT 那一行，不能只看退出码。

@@ -2520,7 +2520,7 @@ export interface ShellBridge {
   onNotificationClick: (listener: (payload: { jobId?: string; projectId?: string; action?: string; focus: true }) => void) => () => void;
   getDisplays: () => Promise<DisplayInfo[]>;
   onDisplaysChanged: (listener: (displays: DisplayInfo[]) => void) => () => void;
-  /** Test hook used by the Showcase M2 acceptance panel; routes through the real job pipeline. */
+  /** Test hook used by the Electron smoke-runner M2 taskbar probe; routes through the real job pipeline. */
   mockJob: (request: MockJobRequest) => Promise<ShellWindowState>;
   openCleanFeed: (options?: CleanFeedOpenOptions) => Promise<CleanFeedStatus>;
   closeCleanFeed: () => Promise<CleanFeedStatus>;

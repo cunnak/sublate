@@ -1,0 +1,91 @@
+/* ============================================================================
+ * shared-cards.css —— 共享进度条与设置卡片原语（纯 token 着色，零硬编码色值）
+ * ========================================================================= */
+
+.m2-progress {
+  position: relative;
+  width: 100%;
+  height: 6px;
+  overflow: hidden;
+  border-radius: var(--radius-pill);
+  background-color: var(--panel-3);
+}
+
+.m2-progress__fill {
+  display: block;
+  height: 100%;
+  border-radius: var(--radius-pill);
+  background-color: var(--accent);
+  transition: width var(--motion-fast) var(--motion-ease);
+}
+
+.m2-progress[data-state="completed"] .m2-progress__fill {
+  background-color: var(--ok);
+}
+
+.m2-progress[data-state="failed"] .m2-progress__fill {
+  background-color: var(--danger);
+}
+
+.m2-progress[data-state="idle"] .m2-progress__fill {
+  background-color: transparent;
+}
+
+/* --------------------------------------------------------- 设置卡片（DESIGN） */
+.styles__card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--gap-3);
+  padding: var(--gap-3) var(--gap-4);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background-color: var(--panel-2);
+  cursor: var(--cursor-default);
+}
+
+.styles__card--about {
+  align-items: flex-start;
+}
+
+/* 当前项只留左侧 2px 竖条：强调色是全屏最贵的那颗子弹，不用来画整圈描边。 */
+.styles__card[data-current="true"] {
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+
+.styles__card-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.styles__card-title {
+  font-size: var(--text-sm);
+  color: var(--text);
+}
+
+.styles__card-hint {
+  font-size: var(--text-xs);
+  color: var(--muted);
+  line-height: 1.5;
+}
+
+.styles__card-control {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--gap-2);
+}
+
+.styles__card-version {
+  font-size: var(--text-xs);
+  color: var(--muted);
+}
+
+.about__notice {
+  margin-top: var(--gap-2);
+  font-size: var(--text-xs);
+  line-height: 1.7;
+  color: var(--text-2);
+}
