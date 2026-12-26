@@ -3220,7 +3220,18 @@ class PipelineCoordinator:
                 if str(group.get("group_key") or "") not in (_MERGED_GROUP_KEY,)
             ]
             project_ids = [pid for pid in dict.fromkeys(project_ids) if pid]
-        if not project_ids:
+        merged_id, merged_title, merge_ok = self._merge_state(groups)
+        merge_index = next((i for i, step in enumerate(steps) if step["module"] == "merge.run"), -1)
+        post_steps = steps[merge_index + 1 :] if merge_index >= 0 else []
+        can_resume_merged = bool(merge_ok and merged_id and post_steps)
+        has_merged_group_pid = any(
+            str(group.get("group_key") or "") == _MERGED_GROUP_KEY
+            and str(group.get("project_id") or "").strip()
+            for group in groups
+        )
+        if not project_ids and not can_resume_merged:
+            if merge_ok and merged_id and not post_steps:
+                raise WBError("CONFLICT", "这条流水线没有可续跑的步骤")
             if str(payload.get("source_kind") or "") == "download":
                 # 下载那一格没成功过，所以连项目都没有：这不是「素材被删」，
                 # 报 NOT_FOUND 会把人引去素材库找一个根本不存在的项目。
@@ -3228,15 +3239,21 @@ class PipelineCoordinator:
                     "CONFLICT",
                     "这次下载还没产出项目，无法续跑；请重新发起下载",
                 )
+            if str(payload.get("source_kind") or "") == "merge" and not has_merged_group_pid:
+                # 直接从本地片段合并发起的流水线在合并完成前没有项目号；
+                # 合并失败或中断于合并阶段时同样没有可续跑的项目，给清晰提示。
+                raise WBError(
+                    "CONFLICT",
+                    "这次合并还没产出成片项目，无法续跑；请重新发起合并",
+                )
             raise WBError("NOT_FOUND", "项目或源视频已删除，无法续跑")
         alive = [pid for pid in project_ids if self._project_alive(pid)]
-        if not alive:
+        if not alive and not can_resume_merged:
             # D12 上半：单项目、或全部失效 —— 什么都不建，连 job.created 都不发。
             # 发了会先闪一张永远跑不起来的卡，用户还得自己删。
             raise WBError("NOT_FOUND", "项目或源视频已删除，无法续跑")
         dead = [pid for pid in project_ids if pid not in alive]
         done = self._succeeded_steps(groups)
-        merged_id, merged_title, merge_ok = self._merge_state(groups)
         skip_existing_value = bool(payload.get("skip_existing"))
         force_rerun_value = bool(payload.get("force_rerun"))
         run = self.create_pipeline(
@@ -3277,11 +3294,7 @@ class PipelineCoordinator:
         collection_value = str(payload.get("collection_title") or "")
         out_dir_value = str(payload.get("out_dir") or "")
         with self.service.jobs.bind_pipeline(run.pipeline_id):
-            merge_index = next(
-                (i for i, step in enumerate(steps) if step["module"] == "merge.run"), -1
-            )
-            post_steps = steps[merge_index + 1 :] if merge_index >= 0 else []
-            if merge_ok and merged_id and post_steps:
+            if can_resume_merged:
                 # 合并已经成过了：别再把用户丢回「待确认合并」那一页让他点第二次。
                 # 直接从成片项目的下一个未完成步接着跑。
                 kwargs: dict[str, Any] = {}
@@ -3308,10 +3321,11 @@ class PipelineCoordinator:
                 self._launch(
                     alive, steps, mode_id_value, collection_value, out_dir_value, **launch_kwargs
                 )
+        resumed_projects = alive if alive else ([merged_id] if can_resume_merged else [])
         return {
             "pipeline_id": run.pipeline_id,
             "resumed_from": str(pipeline_id),
-            "projects": alive,
+            "projects": resumed_projects,
             "skipped": dead,
             "inherited": inherited,
         }

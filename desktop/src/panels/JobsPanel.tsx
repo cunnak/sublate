@@ -675,6 +675,7 @@ export function JobsPanel(_props: JobsPanelProps): ReactNode {
           data-testid="jobs-refresh"
         />
       </div>
+      {feedback.node}
       <div className="wb-panel__body">
         {error ? <p className="wb-muted" data-testid="jobs-error">{error}</p> : null}
         {loading && !filtered.length ? (
@@ -703,7 +704,6 @@ export function JobsPanel(_props: JobsPanelProps): ReactNode {
             {filtered.map((row) => renderJob(row))}
           </ul>
         )}
-        {feedback.node}
       </div>
     </div>
   );

@@ -152,6 +152,12 @@
   word-break: break-all;
 }
 
+/* 挂在 .wb-panel 非滚动区的反馈条：长列表不把它顶出视口。 */
+.wb-panel > .wb-menu-feedback {
+  flex: 0 0 auto;
+  margin: var(--gap-2) var(--gap-3) 0;
+}
+
 .wb-menu-feedback[data-tone="ok"] {
   border-color: var(--ok);
   color: var(--ok);

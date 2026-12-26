@@ -1108,3 +1108,159 @@ def test_e3h_real_download_batch_handler_hands_off_to_the_pipeline(service, monk
     assert any(
         group.get("project_id") for group in groups if group.get("group_key") != "shared_download"
     )
+
+
+# ---------------------------------------------------------------------------
+# E4b：直接本地合并发起（source_kind="merge"）的流水线中断后，从失败处续跑
+# ---------------------------------------------------------------------------
+
+
+def test_e4b_merge_initiated_pipeline_resumes_from_merged_project(service, monkeypatch, tmp_path):
+    """直接合并本地片段发起的流水线 payload.project_ids 为空，真实项目号只挂在 merged 组。
+
+    重启中断（status=failed, error_code=INTERRUPTED，无单步 failed、剩余步均为 pending）后，
+    点「从失败处续跑」必须从 merged 组取回成片项目，继承已成功步，并只跑剩余步骤；
+    续跑再次失败时二次续跑也必须畅通。
+    """
+    merged_id = _project(service, tmp_path, "merged_rec")
+    _transcript(service, merged_id)
+    calls: list[tuple[str, str]] = []
+    fail_split = {"flag": False}
+
+    def _stub_transcribe(ctx, payload):
+        calls.append(("transcribe", str(payload.get("project_id") or "")))
+        return {"ok": True}
+
+    def _stub_opt(ctx, payload):
+        calls.append(("subtitle.optimize", str(payload.get("project_id") or "")))
+        return {"ok": True}
+
+    def _stub_split(ctx, payload):
+        calls.append(("subtitle.split", str(payload.get("project_id") or "")))
+        if fail_split["flag"]:
+            raise WBError("CONFLICT", "模拟断句失败")
+        return {"ok": True}
+
+    monkeypatch.setattr(service, "_llm_client", lambda task="subtitle": _StubLLM())
+    monkeypatch.setattr(service, "subtitle_split_apply", lambda project_id, job_id="": {"ok": True})
+    monkeypatch.setitem(service.jobs._handlers, "model.download", lambda ctx, payload: {"path": ""})
+    monkeypatch.setitem(service.jobs._handlers, "transcribe", _stub_transcribe)
+    monkeypatch.setitem(service.jobs._handlers, "subtitle.optimize", _stub_opt)
+    monkeypatch.setitem(service.jobs._handlers, "subtitle.split", _stub_split)
+
+    steps = _steps("merge.run", "transcribe", "subtitle.optimize", "subtitle.split")
+    run = service.pipelines.create_pipeline(
+        mode_id="record_mode",
+        mode_name="录播",
+        source_kind="merge",
+        title="录播成片",
+        steps=steps,
+        project_ids=[],
+    )
+    assert run is not None
+    run.merged_project(merged_id, "录播成片")
+    run.mark("merged", "transcribe", status="succeeded", progress=1.0, stage="写入字幕")
+    run.mark("merged", "subtitle.optimize", status="succeeded", progress=1.0, stage="优化中 55/55")
+    run.push(force=True)
+    # 模拟进程异常退出：内存 run 消失，父卡由 job_mark_interrupted 标 failed，剩余步仍为 pending。
+    service.pipelines._runs.pop(run.pipeline_id, None)
+    service.repo.job_update(
+        run.pipeline_id,
+        status="failed",
+        error_code="INTERRUPTED",
+        error_message="上次退出时这个任务还没跑完（可以重试）",
+        result=run.snapshot(),
+    )
+
+    # 第一次续跑：先让 subtitle.split 失败，验证已继承步绝不重跑。
+    fail_split["flag"] = True
+    resumed1 = service.dispatch("job.retry", {"id": run.pipeline_id})
+    assert resumed1.get("ok"), resumed1
+    data1 = resumed1["data"]
+    assert data1["projects"] == [merged_id], data1
+    assert data1["resumed_from"] == run.pipeline_id
+    inherited_mods = {(item["project_id"], item["module"]) for item in data1["inherited"]}
+    assert (merged_id, "transcribe") in inherited_mods
+    assert (merged_id, "subtitle.optimize") in inherited_mods
+    _drain(service.pipelines)
+    assert calls == [("subtitle.split", merged_id)], calls
+    row1 = _row(service, data1["pipeline_id"])
+    assert row1["status"] == "failed", row1
+    assert (
+        _slot(row1["result"]["groups"], "merge.run", group_key="shared_merge")["status"]
+        == "succeeded"
+    )
+    assert (
+        _slot(row1["result"]["groups"], "transcribe", group_key="merged")["stage"] == "上次已完成"
+    )
+
+    # 第二次续跑（source_kind 已变为 "resume"，project_ids 仍为空）：恢复正常并跑完。
+    calls.clear()
+    fail_split["flag"] = False
+    resumed2 = service.dispatch("job.retry", {"id": data1["pipeline_id"]})
+    assert resumed2.get("ok"), resumed2
+    data2 = resumed2["data"]
+    assert data2["projects"] == [merged_id], data2
+    _drain(service.pipelines)
+    assert calls == [("subtitle.split", merged_id)], calls
+    row2 = _row(service, data2["pipeline_id"])
+    assert row2["status"] == "succeeded", row2
+    assert (
+        _slot(row2["result"]["groups"], "subtitle.split", group_key="merged")["status"]
+        == "succeeded"
+    )
+
+
+def test_e4c_merge_initiated_pipeline_resume_rejects_unmerged_or_deleted(service, tmp_path):
+    """合并未产出项目报 CONFLICT；成片源被删报 NOT_FOUND；仅 merge.run 无后续步报 CONFLICT。"""
+    # 1. 合并未产出项目
+    steps = _steps("merge.run", "transcribe")
+    unmerged = service.pipelines.create_pipeline(
+        mode_id="record_mode",
+        source_kind="merge",
+        title="未成片",
+        steps=steps,
+        project_ids=[],
+    )
+    assert unmerged is not None
+    service.pipelines._runs.pop(unmerged.pipeline_id, None)
+    service.repo.job_update(unmerged.pipeline_id, status="failed", error_code="INTERRUPTED")
+    err1 = service.dispatch("job.retry", {"id": unmerged.pipeline_id})
+    assert not err1.get("ok"), err1
+    assert err1["error"]["code"] == "CONFLICT", err1
+    assert "合并还没产出成片项目" in err1["error"]["message"]
+
+    # 2. 成片项目/源视频已被删除
+    deleted_run = service.pipelines.create_pipeline(
+        mode_id="record_mode",
+        source_kind="merge",
+        title="已删成片",
+        steps=steps,
+        project_ids=[],
+    )
+    assert deleted_run is not None
+    deleted_run.merged_project("pj_deleted_merged", "已删成片")
+    deleted_run.push(force=True)
+    service.pipelines._runs.pop(deleted_run.pipeline_id, None)
+    service.repo.job_update(deleted_run.pipeline_id, status="failed", error_code="INTERRUPTED")
+    err2 = service.dispatch("job.retry", {"id": deleted_run.pipeline_id})
+    assert not err2.get("ok"), err2
+    assert err2["error"]["code"] == "NOT_FOUND", err2
+
+    # 3. 仅有 merge.run 且已成，无后续步骤可续跑
+    merged_id = _project(service, tmp_path, "merge_only")
+    only_merge = service.pipelines.create_pipeline(
+        mode_id="merge_only",
+        source_kind="merge",
+        title="仅合并",
+        steps=_steps("merge.run"),
+        project_ids=[],
+    )
+    assert only_merge is not None
+    only_merge.merged_project(merged_id, "仅合并")
+    only_merge.push(force=True)
+    service.pipelines._runs.pop(only_merge.pipeline_id, None)
+    service.repo.job_update(only_merge.pipeline_id, status="failed", error_code="INTERRUPTED")
+    err3 = service.dispatch("job.retry", {"id": only_merge.pipeline_id})
+    assert not err3.get("ok"), err3
+    assert err3["error"]["code"] == "CONFLICT", err3

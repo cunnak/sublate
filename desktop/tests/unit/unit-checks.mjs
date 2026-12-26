@@ -3223,6 +3223,13 @@ try {
     const jobPs1 = read("electron/job-object.ps1");
     check("B3-electron-static", "job-object UTF-8 编码设置与 shell-ipc 单一 app.sound 广播落盘",
       jobPs1.includes("[Console]::OutputEncoding") && jobPs1.charCodeAt(0) === 0xFEFF && !shellIpcSrc.includes('broadcast("wb:sound"') && shellIpcSrc.includes('method === "clip.cover.frames"'));
+
+    const jobsPanelSrc = read("src/panels/JobsPanel.tsx");
+    const ctxMenuCss = read("src/styles/context-menu.css");
+    check("Jobs-feedback-pinned", "JobsPanel 反馈条固定在滚动区 .wb-panel__body 之外，避免被长列表顶出视口",
+      jobsPanelSrc.indexOf("{feedback.node}") > 0 &&
+      jobsPanelSrc.indexOf("{feedback.node}") < jobsPanelSrc.indexOf('<div className="wb-panel__body">') &&
+      ctxMenuCss.includes(".wb-panel > .wb-menu-feedback"));
   }
 } finally {
   await server.close();
