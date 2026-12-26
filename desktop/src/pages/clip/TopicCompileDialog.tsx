@@ -8,7 +8,7 @@
  * chapter_ids（空 = 全片检索）。本组件不发 RPC，只把选好的值交给上层。
  */
 import * as DialogPrimitive from "@radix-ui/react-dialog";
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { Layers } from "lucide-react";
 
 import { Icon } from "../../components/ui/Icon";
@@ -20,16 +20,38 @@ export interface TopicCompileDialogProps {
   chapters: readonly ClipCandidate[];
   /** 提交：上层补 projectId 后调 clip.topic.compile。 */
   onSubmit: (topic: string, maxDurationSec: number, chapterIds: string[] | null) => void;
+  projectId?: string;
 }
 
 const DEFAULT_DURATION_SEC = 600;
 
-export function TopicCompileDialog({ chapters, onSubmit }: TopicCompileDialogProps): ReactNode {
+export function TopicCompileDialog({ chapters, onSubmit, projectId }: TopicCompileDialogProps): ReactNode {
   const [open, setOpen] = useState<boolean>(false);
   const [topic, setTopic] = useState<string>("");
   const [durationSec, setDurationSec] = useState<number>(DEFAULT_DURATION_SEC);
   const [chapterIds, setChapterIds] = useState<string[]>([]);
   const [invalid, setInvalid] = useState<boolean>(false);
+
+  useEffect(() => {
+    setTopic("");
+    setChapterIds([]);
+    setInvalid(false);
+  }, [projectId]);
+
+  useEffect(() => {
+    if (!open) {
+      setChapterIds([]);
+      setInvalid(false);
+    }
+  }, [open]);
+
+  const handleOpenChange = (next: boolean): void => {
+    if (!next) {
+      setChapterIds([]);
+      setInvalid(false);
+    }
+    setOpen(next);
+  };
 
   const toggleChapter = (id: string): void => {
     setChapterIds((prev) => (prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]));
@@ -49,7 +71,7 @@ export function TopicCompileDialog({ chapters, onSubmit }: TopicCompileDialogPro
   };
 
   return (
-    <DialogPrimitive.Root open={open} onOpenChange={setOpen}>
+    <DialogPrimitive.Root open={open} onOpenChange={handleOpenChange}>
       <DialogPrimitive.Trigger asChild>
         <button
           type="button"

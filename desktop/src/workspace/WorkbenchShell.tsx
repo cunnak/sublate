@@ -57,6 +57,7 @@ import {
   upsertLayout,
   type LayoutSnapshot,
 } from "../layout/store";
+import { restoreRecoveryNavigation } from "../recovery/auto-save";
 
 const ALL_DOCKED: Record<PanelId, PanelMode> = {
   jobs: "docked",
@@ -344,6 +345,11 @@ function WorkbenchShellChrome(): ReactNode {
       }
       if (action.kind === "focus-pending-review") {
         openClipReview(action.projectId);
+        return;
+      }
+      if (action.kind === "restore-recovery") {
+        activeProjectRef.current.select(action.projectId);
+        restoreRecoveryNavigation(action.snapshot ?? { stage: action.stage }, action.projectId);
       }
     });
     return typeof stop === "function" ? stop : undefined;

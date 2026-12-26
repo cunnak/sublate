@@ -15,6 +15,7 @@ import type {
 import { pathBasename } from "../../../shared/path-utils";
 import { Select } from "../../components/ui/Select";
 import { t, type I18nKey } from "../../i18n";
+import { localizeParamText } from "../../i18n/param-labels";
 import { resolveUnknownError } from "../../i18n/error-message";
 import { resolvePickedPaths } from "../../system/pick-result";
 import { callRawRpc } from "../../system/rpc";
@@ -35,14 +36,16 @@ export const GROUP_LABEL_KEYS: Readonly<Record<string, I18nKey>> = {
 };
 
 /** 下拉项的显示名：后端给了字面标签就用它，否则查 i18n。 */
+export { localizeParamText };
+
 export function optionLabel(option: ParamOption): string {
-  return option.labelKey ? t(option.labelKey as I18nKey) : option.label;
+  return option.labelKey ? t(option.labelKey as I18nKey) : localizeParamText(option.label);
 }
 
 export function groupLabel(key: string, label: string): string {
-  if (label && label !== key) return label;
+  if (label && label !== key) return localizeParamText(label);
   const i18nKey = GROUP_LABEL_KEYS[key];
-  return i18nKey ? t(i18nKey) : key;
+  return i18nKey ? t(i18nKey) : localizeParamText(key);
 }
 
 /** 检查器里的一个分组：标题 + 单层卡片容器。 */
@@ -62,7 +65,7 @@ function rangeHint(spec: TaskModeModuleParam): string {
   if (typeof spec.min === "number" && typeof spec.max === "number") {
     parts.push(String(spec.min) + " .. " + String(spec.max));
   }
-  if (spec.unit) parts.push(spec.unit);
+  if (spec.unit) parts.push(localizeParamText(spec.unit));
   return parts.join(" · ");
 }
 
@@ -102,7 +105,7 @@ export function ParamField({
 
   const testId = "capture-step-param-" + moduleId + "-" + paramKey;
   const raw = stepParamValue(step, paramKey, spec);
-  const label = spec.label || paramKey;
+  const label = localizeParamText(spec.label || paramKey);
   const hint = rangeHint(spec);
 
   let control: ReactNode = null;
@@ -146,7 +149,7 @@ export function ParamField({
     control = spec.unit ? (
       <div className="wb-capture-inspector__num-wrap">
         {numberInput}
-        <span className="wb-capture-inspector__unit">{spec.unit}</span>
+        <span className="wb-capture-inspector__unit">{localizeParamText(spec.unit)}</span>
       </div>
     ) : (
       numberInput
@@ -169,7 +172,7 @@ export function ParamField({
           disabled={disabled}
           onChange={(event) => onChange(Number(event.target.value))}
         />
-        <span className="wb-capture-inspector__range-value">{value + (spec.unit ?? "")}</span>
+        <span className="wb-capture-inspector__range-value">{value + (spec.unit ? localizeParamText(spec.unit) : "")}</span>
       </div>
     );
   } else if (spec.kind === "text") {

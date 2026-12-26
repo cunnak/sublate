@@ -5,6 +5,8 @@ import { Readable } from "node:stream";
 
 import { WB_MEDIA_SCHEME } from "../shared/ipc-contract";
 import { isWindowsPlatform } from "./platform";
+import { isInside } from "./media-paths";
+export { isInside } from "./media-paths";
 
 export const MEDIA_SCHEME = WB_MEDIA_SCHEME;
 
@@ -79,12 +81,6 @@ function normalizePath(input: string): string {
   return isWindowsPlatform() ? resolved.toLowerCase() : resolved;
 }
 
-function isInside(child: string, parent: string): boolean {
-  const normalizedChild = normalizePath(child);
-  const normalizedParent = normalizePath(parent);
-  if (normalizedChild === normalizedParent) return true;
-  return normalizedChild.startsWith(normalizedParent + path.sep);
-}
 
 export function mimeForFile(filePath: string): string {
   return MIME_BY_EXT[path.extname(filePath).toLowerCase()] ?? "application/octet-stream";
@@ -132,7 +128,7 @@ export class MediaProtocol {
     if (!filePath || !path.isAbsolute(filePath)) return false;
     const normalized = normalizePath(filePath);
     if (this.importedFiles.has(normalized)) return true;
-    return this.roots.some((root) => isInside(filePath, root));
+    return this.roots.some((root) => isInside(normalized, root));
   }
 
   install(): void {

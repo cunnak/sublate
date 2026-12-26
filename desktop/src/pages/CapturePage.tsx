@@ -929,6 +929,7 @@ export function CapturePage(): ReactNode {
   /* -------------------------------------------------------------- 模式操作 */
 
   const selectMode = (id: string): void => {
+    if (modeDirty && id !== modeId && !window.confirm(t("capture.mode.switchDirtyConfirm"))) return;
     void run(async () => {
       const payload = await callRpc("task_mode.select", { mode_id: id });
       applyModePayload(payload, id);
@@ -1103,6 +1104,7 @@ export function CapturePage(): ReactNode {
                     onChange={(event) => handleUrlChange(event.target.value)}
                     onPaste={handleUrlPaste}
                     onKeyDown={(event) => {
+                      if (event.nativeEvent.isComposing || event.keyCode === 229) return;
                       if (event.key === "Enter" && url.trim() && !busy) parse();
                     }}
                   />

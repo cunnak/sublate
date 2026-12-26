@@ -75,6 +75,7 @@ import {
 import { buildTimelineMenu, snapToNearestBoundary } from "./timeline-menu";
 import { useMenuFeedback } from "./use-menu-feedback";
 import { Magnet, Maximize2, Scissors, X } from "lucide-react";
+import { formatRulerLabel, placeRulerLabel } from "./timeline-ruler";
 
 /** 主画布 CSS 高度（px）：刻度尺 18 + 波形 44 + 入出点带 24 + 余量。 */
 const STAGE_HEIGHT = 96;
@@ -142,17 +143,6 @@ export interface TimelinePanelProps {
   onSelectRange?: (index: number, startMs: number) => void;
   /** 拖把手 / 切开 / 删除产出的新 ranges：交给上层落 clip.update 并进撤销栈。 */
   onRangesChange?: (next: ClipRange[]) => void;
-}
-
-/** 刻度尺文案：小时级带小时，否则 mm:ss。 */
-function rulerLabel(seconds: number): string {
-  const total = Math.max(0, Math.round(seconds));
-  const secs = total % 60;
-  const minutes = Math.floor(total / 60) % 60;
-  const hours = Math.floor(total / 3600);
-  const pad = (value: number, width: number): string => String(value).padStart(width, "0");
-  if (hours > 0) return pad(hours, 2) + ":" + pad(minutes, 2) + ":" + pad(secs, 2);
-  return pad(minutes, 2) + ":" + pad(secs, 2);
 }
 
 /** 读语义 Token（canvas 必须走 computed style，见 AGENTS §7.1 第 2 条）。 */
@@ -1321,6 +1311,7 @@ export function TimelinePanel({
     context.lineWidth = 1;
     context.font = rulerFontPx + " " + readToken(styles, "--font-mono").replace(/"/g, "");
     context.textBaseline = "top";
+    let lastLabelRightX = -Infinity;
     for (let time = firstTick; time <= viewport.start + width * viewport.secondsPerPixel + step; time += step) {
       const x = Math.round(timeToX(viewport, time)) + 0.5;
       if (x < -1 || x > width + 1) continue;
@@ -1328,15 +1319,14 @@ export function TimelinePanel({
       context.moveTo(x, 0);
       context.lineTo(x, RULER_HEIGHT);
       context.stroke();
-      const label = rulerLabel(time);
+      const label = formatRulerLabel(time, step);
       const labelWidth = context.measureText(label).width;
-      if (x + 4 + labelWidth > width - 2) {
-        context.textAlign = "right";
-        context.fillText(label, Math.min(width - 2, Math.max(labelWidth + 2, x)), 3);
-        context.textAlign = "left";
-      } else {
-        context.fillText(label, x + 4, 3);
-      }
+      const placement = placeRulerLabel(x, labelWidth, width, lastLabelRightX);
+      if (!placement.draw) continue;
+      lastLabelRightX = placement.nextLastRightX;
+      context.textAlign = placement.alignRight ? "right" : "left";
+      context.fillText(label, placement.leftX, 3);
+      context.textAlign = "left";
     }
 
     // 波形

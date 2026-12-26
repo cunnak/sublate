@@ -44,6 +44,7 @@ export interface UseFlipReorderOptions<T> {
   handleSelector?: string;
   disabled?: boolean;
   onDragStart?: (id: string, index: number) => void;
+  onRevert?: (preDragItems: T[]) => void;
   onDragEnd?: (id: string, info: { committed: boolean; hadInvalid: boolean }) => void;
 }
 
@@ -137,7 +138,7 @@ export function useFlipReorder<T>(options: UseFlipReorderOptions<T>): UseFlipReo
   const elementsRef = useRef<Map<string, HTMLElement>>(new Map());
   const pendingFlipRef = useRef<PendingFlipSnapshot | null>(null);
   const flipCleanupRef = useRef<Map<HTMLElement, () => void>>(new Map());
-  const cleanupDragRef = useRef<(() => void) | null>(null);
+  const cleanupDragRef = useRef<((restoreItems?: boolean) => void) | null>(null);
   const shakeTimerRef = useRef<number | null>(null);
   const landTimerRef = useRef<number | null>(null);
   const ghostRef = useRef<HTMLElement | null>(null);
@@ -235,14 +236,14 @@ export function useFlipReorder<T>(options: UseFlipReorderOptions<T>): UseFlipReo
 
   const cancelDrag = useCallback((): void => {
     if (cleanupDragRef.current) {
-      cleanupDragRef.current();
+      cleanupDragRef.current(false);
     }
   }, []);
 
   useEffect(() => {
     return () => {
       if (cleanupDragRef.current) {
-        cleanupDragRef.current();
+        cleanupDragRef.current(false);
       }
       flipCleanupRef.current.forEach((dispose) => dispose());
       flipCleanupRef.current.clear();
@@ -462,7 +463,7 @@ export function useFlipReorder<T>(options: UseFlipReorderOptions<T>): UseFlipReo
         rafId = window.requestAnimationFrame(tickAutoScroll);
       };
 
-      const cancelAndRevert = (): void => {
+      const cancelAndRevert = (restoreItems = true): void => {
         if (finished) return;
         finished = true;
         removeListeners();
@@ -474,10 +475,14 @@ export function useFlipReorder<T>(options: UseFlipReorderOptions<T>): UseFlipReo
         }
         if (started) {
           const curOpts = optionsRef.current;
-          if (committed) {
+          if (committed && restoreItems) {
             const currentIdx = curOpts.items.findIndex((item, i) => curOpts.getId(item, i) === id);
             prepareFlip(null);
-            curOpts.onReorder(preDragItems, currentIdx >= 0 ? currentIdx : startIndex, startIndex);
+            if (curOpts.onRevert) {
+              curOpts.onRevert(preDragItems);
+            } else {
+              curOpts.onReorder(preDragItems, currentIdx >= 0 ? currentIdx : startIndex, startIndex);
+            }
           }
           curOpts.onInvalidFeedback?.(null, null);
           setDrag(null);
@@ -533,9 +538,8 @@ export function useFlipReorder<T>(options: UseFlipReorderOptions<T>): UseFlipReo
               setShakingId((prev) => (prev === id ? null : prev));
               shakeTimerRef.current = null;
             }, SHAKE_CLEAR_MS);
-          } else if (!rejectedAtDrop) {
-            curOpts.onInvalidFeedback?.(null, null);
           }
+          curOpts.onInvalidFeedback?.(null, null);
           curOpts.onDragEnd?.(id, { committed, hadInvalid: rejectedAtDrop });
         };
 

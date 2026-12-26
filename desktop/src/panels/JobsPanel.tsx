@@ -27,7 +27,7 @@ import { Icon } from "../components/ui/Icon";
 import { ContextMenu } from "../components/ui/ContextMenu";
 import { RefreshButton } from "../components/ui/RefreshButton";
 import { callRawRpc, callRpc, hasDesktopBridge } from "../system/rpc";
-import { hasOpenOutputFolderAction, openOutputFolder } from "../system/os-actions";
+import { copyTextToClipboard, hasOpenOutputFolderAction, openOutputFolder } from "../system/os-actions";
 import { Ban, Check, CheckCircle2, ChevronDown, FlaskConical, FolderOpen, RefreshCw, RotateCcw } from "lucide-react";
 import { buildJobsMenu, type QueueItem } from "./queue-menu";
 import { useMenuFeedback } from "./use-menu-feedback";
@@ -189,6 +189,7 @@ export function JobsPanel(_props: JobsPanelProps): ReactNode {
   const feedback = useMenuFeedback();
   const reconcileTimer = useRef<number | null>(null);
   const [moreOpen, setMoreOpen] = useState<boolean>(false);
+  const [errorExpanded, setErrorExpanded] = useState<Record<string, boolean>>({});
 
   const load = useCallback(async (): Promise<void> => {
     if (!hasDesktopBridge()) {
@@ -469,7 +470,35 @@ export function JobsPanel(_props: JobsPanelProps): ReactNode {
                 </span>
               ) : null}
               {errorText ? (
-                <span className="wb-queue__error" title={errorText}>{errorText}</span>
+                <span className="wb-queue__error-row">
+                  <span
+                    className={
+                      "wb-queue__error" +
+                      (errorExpanded[item.id] ? " wb-queue__error--expanded" : "")
+                    }
+                    title={errorText}
+                  >
+                    {errorText}
+                  </span>
+                  {errorText.length > 48 || errorText.includes("\n") ? (
+                    <button
+                      type="button"
+                      className="wb-button wb-button--ghost wb-queue__error-btn"
+                      onClick={() => setErrorExpanded((prev) => ({ ...prev, [item.id]: !prev[item.id] }))}
+                    >
+                      {t(errorExpanded[item.id] ? "jobs.error.collapse" : "jobs.error.expand")}
+                    </button>
+                  ) : null}
+                  <button
+                    type="button"
+                    className="wb-button wb-button--ghost wb-queue__error-btn"
+                    onClick={() => {
+                      void copyTextToClipboard(errorText).then((res) => feedback.report(res));
+                    }}
+                  >
+                    {t("jobs.error.copy")}
+                  </button>
+                </span>
               ) : item.outputPath ? (
                 <span className="wb-queue__path tnum" title={item.outputPath}>{item.outputPath}</span>
               ) : null}

@@ -76,7 +76,7 @@ export function Select({
         id={id}
         className={["wb-select__trigger", className].filter(Boolean).join(" ")}
         aria-label={ariaLabel}
-        title={title}
+        title={title ?? (options.find((item) => item.value === value)?.label || undefined)}
         data-testid={triggerTestId}
       >
         <span className="wb-select__value">

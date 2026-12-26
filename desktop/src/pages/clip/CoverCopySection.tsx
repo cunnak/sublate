@@ -7,7 +7,7 @@
  * 上传封面必须用 fs.pick({ kind: "file" })：主进程 buildOpenDialogOptions 只认
  * files / audio / subtitle / file / dir，没有 image 这一档，写 image 会静默退化成「选目录」。
  */
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 
 import { t } from "../../i18n";
 import { resolveUnknownError } from "../../i18n/error-message";
@@ -47,9 +47,15 @@ export function ClipCoverSection({
 }: ClipCoverSectionProps): ReactNode {
   const [frames, setFrames] = useState<CoverFrame[]>([]);
   const [busy, setBusy] = useState<boolean>(false);
+  const framesSeqRef = useRef(0);
+  const candidateIdRef = useRef(candidateId);
+  candidateIdRef.current = candidateId;
 
-  // 换候选时上一条抽出来的帧不该留着。
-  useEffect(() => { setFrames([]); }, [candidateId]);
+  useEffect(() => {
+    framesSeqRef.current += 1;
+    setFrames([]);
+    setBusy(false);
+  }, [candidateId]);
 
   const guard = useCallback(async (task: () => Promise<void>): Promise<void> => {
     setBusy(true);
@@ -63,16 +69,26 @@ export function ClipCoverSection({
   }, [onError]);
 
   const pullFrames = useCallback((): void => {
-    void guard(async () => {
-      const raw = asRecord(await callRawRpc("clip.cover.frames", { candidate_id: candidateId, count: 4 }));
-      setFrames(
-        asRows(raw.frames)
-          .map((row) => ({ atMs: pickNumber(row, ["at_ms"]) ?? 0, path: pickString(row, ["path"]) }))
-          .filter((frame) => Boolean(frame.path)),
-      );
-    });
-  }, [guard, candidateId]);
-
+    const cid = candidateId;
+    const seq = ++framesSeqRef.current;
+    setBusy(true);
+    void (async () => {
+      try {
+        const raw = asRecord(await callRawRpc("clip.cover.frames", { candidate_id: cid, count: 4 }));
+        if (seq !== framesSeqRef.current || candidateIdRef.current !== cid) return;
+        setFrames(
+          asRows(raw.frames)
+            .map((row) => ({ atMs: pickNumber(row, ["at_ms"]) ?? 0, path: pickString(row, ["path"]) }))
+            .filter((frame) => Boolean(frame.path)),
+        );
+      } catch (caught: unknown) {
+        if (seq !== framesSeqRef.current || candidateIdRef.current !== cid) return;
+        onError(resolveUnknownError(caught));
+      } finally {
+        if (seq === framesSeqRef.current && candidateIdRef.current === cid) setBusy(false);
+      }
+    })();
+  }, [candidateId, onError]);
   const useFrame = useCallback((atMs: number): void => {
     void guard(async () => {
       await callRawRpc("clip.cover", { candidate_id: candidateId, at_ms: atMs });

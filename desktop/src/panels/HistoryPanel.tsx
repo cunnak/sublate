@@ -13,7 +13,8 @@ import { t } from "../i18n";
 import { resolveUnknownError } from "../i18n/error-message";
 import { Icon } from "../components/ui/Icon";
 import { RecoveryModal } from "../components/RecoveryModal";
-import { storeActiveProjectId, useActiveProject } from "../workspace/active-project";
+import { storeActiveProjectId, useOptionalActiveProject } from "../workspace/active-project";
+import { getPopoutBridge } from "../system/shell-bridge";
 import {
   AutoSaveController,
   bindRecoveryLifecycle,
@@ -51,7 +52,8 @@ function readString(source: JsonObject, key: string): string {
 
 export function HistoryPanel(): ReactNode {
   const history = useHistory();
-  const { project, select } = useActiveProject();
+  const activeProjectContext = useOptionalActiveProject();
+  const project = activeProjectContext?.project ?? null;
   const [envelope, setEnvelope] = useState<RecoveryEnvelope | null>(null);
   const [recoveryBusy, setRecoveryBusy] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
@@ -118,9 +120,28 @@ export function HistoryPanel(): ReactNode {
     const projectId = readString(snapshot, "project_id").trim();
     if (projectId) {
       storeActiveProjectId(projectId);
-      select(projectId);
     }
-    restoreRecoveryNavigation(snapshot, projectId);
+    if (activeProjectContext) {
+      if (projectId) activeProjectContext.select(projectId);
+      restoreRecoveryNavigation(snapshot, projectId);
+    } else {
+      const popoutBridge = getPopoutBridge();
+      if (popoutBridge?.dispatchAction && projectId) {
+        void popoutBridge
+          .dispatchAction({
+            kind: "restore-recovery",
+            projectId,
+            stage: readString(snapshot, "stage") || "capture",
+            snapshot,
+          })
+          .then(() => clearRecoveryEnvelope())
+          .then(() => setEnvelope(null))
+          .catch((caught: unknown) => setError(resolveUnknownError(caught)))
+          .finally(() => setRecoveryBusy(false));
+        return;
+      }
+      restoreRecoveryNavigation(snapshot, projectId);
+    }
     void clearRecoveryEnvelope()
       .then(() => setEnvelope(null))
       .catch((caught: unknown) => setError(resolveUnknownError(caught)))

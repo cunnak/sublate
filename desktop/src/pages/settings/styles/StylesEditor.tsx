@@ -1273,7 +1273,7 @@ export function StylesEditor({
           </span>
           <button
             type="button"
-            className="wb-button wb-button--primary"
+            className="wb-button wb-button--danger"
             disabled={Boolean(currentRow?.builtin)}
             onClick={removePreset}
             data-testid="sub-style-delete-confirm"

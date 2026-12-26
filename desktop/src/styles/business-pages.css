@@ -4646,7 +4646,7 @@ button.wb-clip-fold__summary:hover {
   border: 1px solid var(--line);
   border-radius: var(--radius-sm);
   background-color: var(--sub-preview-backdrop-image-b);
-  transition: opacity var(--t-fast);
+  transition: opacity var(--motion-fast);
 }
 .wb-capture-hud-preview__stage[data-pos="top_right"] {
   align-items: flex-end;
@@ -4922,7 +4922,7 @@ button.wb-clip-fold__summary:hover {
   padding: var(--gap-2) var(--gap-3);
   border: 1px solid var(--line);
   border-left: 3px solid var(--ok);
-  border-radius: var(--radius-xs, var(--radius-sm));
+  border-radius: var(--radius-sm);
   background-color: var(--panel);
   color: var(--text);
   font-size: var(--text-xs);
@@ -4990,4 +4990,18 @@ button.wb-clip-fold__summary:hover {
   :root[data-skin="system"] .wb-input,
   :root[data-skin="system"] .wb-textarea,
   :root[data-skin="system"] .wb-select__trigger { background-color: var(--panel); }
+}
+
+.wb-merge-missing-badge {
+  display: inline-block;
+  margin-left: 6px;
+  font-size: 12px;
+  color: var(--danger);
+}
+.wb-table tr[data-missing="true"] td {
+  color: var(--danger);
+}
+
+.wb-popover__item:focus-visible {
+  box-shadow: inset 0 0 0 1px var(--focus-ring);
 }

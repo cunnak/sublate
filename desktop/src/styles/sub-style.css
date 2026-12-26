@@ -30,7 +30,7 @@
   align-self: flex-start;
   align-items: center;
   color: var(--muted);
-  cursor: var(--cursor-help);
+  cursor: help;
 }
 
 .sub-style {
@@ -81,7 +81,7 @@
   display: inline-flex;
   align-items: center;
   color: var(--muted);
-  cursor: var(--cursor-help);
+  cursor: help;
 }
 
 /* 作用域标注：中性事实（全局 / 继承 / 项目），12px 灰字、无边框无底色。 */

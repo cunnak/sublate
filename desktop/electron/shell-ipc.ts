@@ -254,6 +254,28 @@ export function allowMediaPathsFromRpc(
     allowFileValue(media, payload.path);
     allowFileValue(media, payload.badge_path);
   }
+  if (
+    method === "clip.cover" ||
+    method === "clip.cover.frames" ||
+    method === "clip.cover.upload"
+  ) {
+    const containers: unknown[] = [payload, payload.data, payload.payload];
+    for (const entry of containers) {
+      if (!entry || typeof entry !== "object") continue;
+      const rec = entry as Record<string, unknown>;
+      allowFileValue(media, rec.path);
+      if (rec.cover && typeof rec.cover === "object") {
+        allowFileValue(media, (rec.cover as Record<string, unknown>).path);
+      }
+      if (Array.isArray(rec.frames)) {
+        for (const frame of rec.frames) {
+          if (frame && typeof frame === "object") {
+            allowFileValue(media, (frame as Record<string, unknown>).path);
+          }
+        }
+      }
+    }
+  }
 }
 
 /* ------------------------------------------------- D17.3 fs.pick / 内部方法 */
@@ -1033,7 +1055,6 @@ export class ShellIpcController {
 
   private emitSound(kind: "success" | "failure" | "action"): void {
     const payload = { mode: this.soundMode, kind };
-    broadcast("wb:sound", payload);
     broadcastEvent("app.sound", payload);
   }
 

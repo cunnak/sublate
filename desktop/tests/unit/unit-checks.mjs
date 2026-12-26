@@ -2506,7 +2506,7 @@ try {
       mcdSrc.includes('data-testid="capture-mode-close-keep"') &&
       mcdSrc.includes('data-testid="capture-mode-close-cancel"') &&
       mcdSrc.includes("onClick={requestClose}") && mcdSrc.includes("onEscapeKeyDown") &&
-      mcdSrc.includes("onReset()") && mcdSrc.includes("shouldConfirmModeClose(isCreate, dirty, draftSteps.length)"));
+      mcdSrc.includes("onReset()") && mcdSrc.includes("shouldConfirmModeClose(isCreate, dirty, draftSteps.length, nameDirty)"));
     const keepBtnIdx = mcdSrc.indexOf('data-testid="capture-mode-close-keep"');
     const keepGuardBefore = keepBtnIdx >= 0 ? mcdSrc.slice(Math.max(0, keepBtnIdx - 200), keepBtnIdx) : "";
     check("UI2", "保留临时流程按钮仅编辑态渲染且新建态副说明独立",
@@ -2563,7 +2563,7 @@ try {
       bcss3.includes(':root[data-skin="exhibition"] .wb-input'));
     const tp3 = read('src/panels/TimelinePanel.tsx');
     check('UI3', '时间轴末端刻度测量宽度并右对齐防裁切且保留 --text-2 字色',
-      tp3.includes('context.measureText(label).width') && tp3.includes('context.textAlign = "right";') &&
+      tp3.includes('context.measureText(label).width') && tp3.includes('context.textAlign = placement.alignRight ? "right" : "left";') &&
       tp3.includes('const rulerText = readToken(styles, "--text-2")') && tp3.includes('context.fillStyle = rulerText'));
     const snapIdx3 = m5Css3.indexOf('button.wb-timeline__snap[data-state="on"]');
     const snapRule3 = m5Css3.slice(snapIdx3, m5Css3.indexOf('}', snapIdx3));
@@ -3150,6 +3150,79 @@ try {
       clipCardSrc.includes("if (pid && pid === projectId)") &&
       clipCardSrc.includes("scopeRef.current === scope") &&
       read("src/pages/ClipPage.tsx").includes('compactScope === "merged"'));
+  }
+  // ---------------------------------------------- B3 additional batch 3 checks
+  {
+    const ruler = await load("/src/panels/timeline-ruler.ts");
+    check("B3-ruler", "formatRulerLabel 按 step 输出十分位与常规秒",
+      ruler.formatRulerLabel(65.2, 0.5) === "01:05.2" && ruler.formatRulerLabel(65.4, 1) === "01:05" && ruler.formatRulerLabel(3661, 1) === "01:01:01");
+    const endPlace = ruler.placeRulerLabel(995, 40, 1000, 100);
+    const overlap = ruler.placeRulerLabel(60, 40, 1000, 72);
+    check("B3-ruler", "末端刻度右对齐且与前一标签重叠时跳过绘制",
+      endPlace.draw === true && endPlace.alignRight === true && endPlace.leftX <= 998 && endPlace.leftX - 40 >= 0 && overlap.draw === false && ruler.shouldDrawRulerLabel(20, 40, 30, 8) === false);
+
+    const mergeLogic = await load("/src/pages/merge-logic.ts");
+    const oneMode = mergeLogic.decideMode({ count: 1, canQuick: true });
+    const est = mergeLogic.formatEstimate("quick", { quick: { size_text: "12 MB", seconds: 18, seconds_text: "18" } });
+    check("B3-merge", "片段少于 2 个强制 precise 且秒数展示为纯数字",
+      oneMode.mode === "precise" && oneMode.reason === "merge.mode.reason.tooFew" && est.params.seconds === "18" && est.params.seconds === String(est.seconds));
+    check("B3-merge", "时间戳格式化兼容 epoch 秒/毫秒/ISO 且拒绝空串",
+      /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(mergeLogic.formatMergeTimestamp(1700000000)) &&
+      mergeLogic.formatMergeTimestamp(1700000000000) === mergeLogic.formatMergeTimestamp(1700000000) && mergeLogic.formatMergeTimestamp("") === "");
+
+    const i18nIdx = await load("/src/i18n/index.ts");
+    const prevLoc = i18nIdx.getLocale();
+    const mergeNoticeMod = await load("/src/i18n/merge-notices.ts");
+    const paramLabels = await load("/src/i18n/param-labels.ts");
+    try {
+      i18nIdx.setLocale("en-US");
+      const notice = mergeNoticeMod.localizeMergeNotice("2 个文件不在了");
+      check("B3-merge-i18n", "en-US 下合并通知翻译为英文且无中文残留",
+        !/[\u4e00-\u9fff]/.test(notice) && notice.includes("2"), notice);
+      check("B3-merge-i18n", "en-US 参数 label/unit 中文真值映射为英文",
+        paramLabels.localizeParamText("分析方式") === "Analysis method",
+        paramLabels.localizeParamText("分析方式"));
+    } finally {
+      i18nIdx.setLocale(prevLoc);
+    }
+
+    const clipLogic = await load("/src/pages/clip/clip-logic.ts");
+    const node = (id, startMs, children = []) => ({ candidate: { id, startMs }, chapter: { id, startMs }, tier: "section", children });
+    const tree = [node("p1", 9000, [node("c2", 5000), node("c1", 1000)]), node("p0", 100)];
+    const sortedTree = clipLogic.sortChapterChildrenByStart(tree);
+    check("B3-clip-tree", "sortChapterChildrenByStart 仅排序子节点不改顶层顺序",
+      sortedTree[0].candidate.id === "p1" && sortedTree[0].children[0].candidate.id === "c1" && sortedTree[0].children[1].candidate.id === "c2" && tree[0].children[0].candidate.id === "c2");
+
+    const capLogic = await load("/src/pages/capture-logic.ts");
+    check("B3-capture-dirty", "isModeNameDirty 与新建名草稿脏判定生效",
+      capLogic.isModeNameDirty(false, "A", "A") === false && capLogic.isModeNameDirty(false, "B", "A") === true && capLogic.isModeNameDirty(true, "My", "X") === true && capLogic.isModeNameDirty(true, "", "X") === false && capLogic.shouldConfirmModeClose(true, false, 0, true) === true);
+
+    const mp = await load("/electron/media-paths.ts");
+    const driveRootOk = mp.isInside("D:\\videos\\a.mp4", "D:\\") && !mp.isInside("D:\\other\\a.mp4", "D:\\videos") && mp.isInside("/srv/media/a.mp4", "/") && !mp.isInside("../escape.mp4", process.cwd());
+    check("B3-media-paths", "isInside 盘符根与文件系统根边界正确", driveRootOk);
+    const mpProtoSrc = read("electron/media-protocol.ts");
+    check("B3-media-paths", "isAllowed 传经 realpathSync 归一化的 normalized 给 isInside 而非原始 filePath",
+      mpProtoSrc.includes("isInside(normalized, root)") && !mpProtoSrc.includes("isInside(filePath, root)"));
+
+    const zhKeys = Object.keys((await load("/src/i18n/zh-CN.ts")).zhCN);
+    const enKeys = Object.keys((await load("/src/i18n/en-US.ts")).enUS);
+    check("B3-i18n-keys", "新增复数/合并/弹窗 key 中英文齐全且集合相等",
+      zhKeys.length === enKeys.length && ["merge.mode.reason.tooFew", "library.missing.badge.one", "subtitle.stats.one", "jobs.error.copy"].every((k) => zhKeys.includes(k) && enKeys.includes(k)));
+
+    const ipc = await load("/shared/ipc-contract.ts");
+    const act = ipc.normalizePopoutAction({ kind: "restore-recovery", projectId: "pj1", stage: "clip", snapshot: { a: 1 } });
+    const badAct = ipc.normalizePopoutAction({ kind: "restore-recovery", projectId: "" });
+    check("B3-popout-action", "normalizePopoutAction 保留合法 restore-recovery 并拒绝空 projectId",
+      act && act.kind === "restore-recovery" && act.projectId === "pj1" && act.stage === "clip" && badAct === null, act);
+
+    const motionCss = read("src/styles/motion.css");
+    const ctlCss = read("src/styles/controls.css");
+    check("B3-css-motion", "reduced-motion 带 delay 归零、instant 类存在且无未用 wb-motion-* 类",
+      motionCss.includes("animation-delay: 0.01ms !important") && motionCss.includes("transition-delay: 0.01ms !important") && ctlCss.includes(".wb-button--instant") && !motionCss.includes(".wb-motion-fade"));
+    const shellIpcSrc = read("electron/shell-ipc.ts");
+    const jobPs1 = read("electron/job-object.ps1");
+    check("B3-electron-static", "job-object UTF-8 编码设置与 shell-ipc 单一 app.sound 广播落盘",
+      jobPs1.includes("[Console]::OutputEncoding") && jobPs1.charCodeAt(0) === 0xFEFF && !shellIpcSrc.includes('broadcast("wb:sound"') && shellIpcSrc.includes('method === "clip.cover.frames"'));
   }
 } finally {
   await server.close();

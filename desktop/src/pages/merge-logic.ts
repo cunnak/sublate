@@ -1,3 +1,4 @@
+export { localizeMergeNotice, matchMergeNoticeKey } from "../i18n/merge-notices";
 /**
  * merge-logic.ts —— 合并页的纯逻辑层（Sublate Parity 批次 3 / #1 #7 #14）。
  * ---------------------------------------------------------------------------
@@ -84,6 +85,7 @@ export interface DecideModeInput {
   differencesCount?: unknown;
   /** 用户在下拉里手选的模式；未选传 undefined/null/"auto"。 */
   userPicked?: unknown;
+  count?: unknown;
 }
 
 export interface DecideModeResult {
@@ -108,6 +110,12 @@ export function decideMode(input?: DecideModeInput | null): DecideModeResult {
   const picked = text(src.userPicked);
   if (picked === "quick" || picked === "precise") {
     return { mode: picked, reason: "merge.mode.reason.userPicked", params: {}, byUser: true };
+  }
+  if (src.count !== undefined && src.count !== null && src.count !== "") {
+    const count = Number(src.count);
+    if (Number.isFinite(count) && count >= 0 && count < 2) {
+      return { mode: "precise", reason: "merge.mode.reason.tooFew", params: { count }, byUser: false };
+    }
   }
   const diffs = Math.max(0, Math.trunc(num(src.differencesCount)));
   if (diffs > 0) {
@@ -234,10 +242,7 @@ export function formatEstimate(mode: MergeMode, estimate: unknown): MergeEstimat
   const sizeText = text(branch.size_text);
   const secondsText = text(branch.seconds_text);
   const seconds = Math.trunc(num(branch.seconds));
-  // 秒数展示值以 merger.estimate 的 seconds_text 为准：它自己就带「约 1 秒」这种
-  // 完整说法，字典里若再补单位就会拼成「约 约 1 秒 秒」。后端只给裸数字时
-  // 退一步用 Ns，保证这一格永远不空。
-  const secondsDisplay = secondsText || (seconds > 0 ? String(seconds) + "s" : "");
+  const secondsDisplay = seconds > 0 ? String(seconds) : "";
   const hasAny = sizeText.length > 0 || secondsDisplay.length > 0;
   return {
     text: hasAny ? "merge.preflight.estimate" : "merge.preflight.estimatePending",
@@ -355,4 +360,37 @@ export function jobProgressText(job?: MergeJobLike | null): JobProgressText {
   if (!key) key = failed ? MERGE_STAGE_LABELS.failed : active ? MERGE_STAGE_LABELS.queued : MERGE_STAGE_LABELS.done;
   if (done) key = MERGE_STAGE_LABELS.done;
   return { active, failed, done, percent, stageText: key, params: { percent } };
+}
+
+/** 兼容 epoch 秒 / 毫秒与 ISO 时间串，输出本地 YYYY-MM-DD HH:mm:ss。 */
+export function formatMergeTimestamp(raw: unknown): string {
+  if (raw === null || raw === undefined || raw === "") return "";
+  let d: Date | null = null;
+  if (typeof raw === "number" && Number.isFinite(raw)) {
+    d = new Date(raw < 1e12 ? raw * 1000 : raw);
+  } else {
+    const str = String(raw).trim();
+    if (!str) return "";
+    const asNum = Number(str);
+    if (/^\d+(\.\d+)?$/.test(str) && Number.isFinite(asNum)) {
+      d = new Date(asNum < 1e12 ? asNum * 1000 : asNum);
+    } else {
+      const ms = Date.parse(str);
+      d = Number.isFinite(ms) ? new Date(ms) : null;
+    }
+  }
+  if (!d || !Number.isFinite(d.getTime())) return String(raw);
+  const pad = (n: number): string => String(n).padStart(2, "0");
+  return (
+    `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ` +
+    `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`
+  );
+}
+
+export function formatMergeStamp(now: Date = new Date()): string {
+  const pad = (n: number): string => String(n).padStart(2, "0");
+  return (
+    `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}` +
+    `_${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`
+  );
 }

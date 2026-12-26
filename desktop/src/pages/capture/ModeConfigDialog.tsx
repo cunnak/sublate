@@ -50,13 +50,14 @@ import {
   resolveEffectiveClipExportConfig,
   resolveParamOptions,
   stepParamValue,
+  isModeNameDirty,
   shouldConfirmModeClose,
   syncPickedScopes,
   validateStepOrder,
   type ParamCatalog,
 } from "../capture-logic";
 import { AddStepPopover } from "./AddStepPopover";
-import { optionLabel } from "./param-field";
+import { optionLabel , localizeParamText} from "./param-field";
 import { StepInspector } from "./StepInspector";
 import { localizeModuleLabel } from "../../i18n/catalog-labels";
 
@@ -126,6 +127,7 @@ export function ModeConfigDialog({
 }: ModeConfigDialogProps): ReactNode {
   const isCreate = intent === "create";
   const [name, setName] = useState<string>("");
+  const dirtyAtDragStartRef = useRef(false);
   const [draftSteps, setDraftSteps] = useState<TaskModeStep[]>([]);
   const [localNotice, setLocalNotice] = useState<string | null>(null);
   /** 删除要二次确认：第一次点只亮出确认条，不直接删。 */
@@ -238,10 +240,14 @@ export function ModeConfigDialog({
       setDragFeedback(null);
       applySyncedSteps(nextItems, true);
     },
+    onRevert: (preItems) => {
+      applySteps(preItems, dirtyAtDragStartRef.current);
+    },
     onInvalidFeedback: (reason) => {
       setDragFeedback(reason);
     },
     onDragStart: () => {
+      dirtyAtDragStartRef.current = dirty;
       setDragFeedback(null);
     },
   });
@@ -421,7 +427,7 @@ export function ModeConfigDialog({
         if (isPickedScope(scopeVal)) {
           const scopeOpts = resolveParamOptions(moduleId, "scope", scopeSpec, roles, paramCatalog, { afterReview });
           const hit = scopeOpts.find((option) => option.value === scopeVal);
-          if (hit) parts.push((scopeSpec.label || "scope") + " " + optionLabel(hit));
+          if (hit) parts.push(localizeParamText(scopeSpec.label || "scope") + " " + optionLabel(hit));
         }
       }
       if (preset) {
@@ -448,7 +454,7 @@ export function ModeConfigDialog({
       if (!value) continue;
       const options = resolveParamOptions(moduleId, key, spec, roles, paramCatalog, { afterReview });
       const hit = options.find((option) => option.value === value);
-      parts.push((spec.label || key) + " " + (hit ? optionLabel(hit) : value));
+      parts.push(localizeParamText(spec.label || key) + " " + (hit ? optionLabel(hit) : localizeParamText(value)));
     }
     return parts.join(" · ");
   };
@@ -457,23 +463,28 @@ export function ModeConfigDialog({
   const canSaveAs = activeSteps.length > 0 && !busy;
   const visibleFeedback = feedback ?? (localNotice ? { tone: "ok" as const, text: localNotice } : null);
 
+  const initialName = currentMode ? String(currentMode.name ?? "") : "";
+  const nameDirty = isModeNameDirty(isCreate, name, initialName);
+  const effectiveDirty = !isCreate && (dirty || nameDirty);
+
   const requestClose = useCallback((): void => {
     if (closeConfirmOpen) return;
-    if (shouldConfirmModeClose(isCreate, dirty, draftSteps.length)) {
+    if (shouldConfirmModeClose(isCreate, dirty, draftSteps.length, nameDirty)) {
       setCloseConfirmOpen(true);
       return;
     }
     onOpenChange(false);
-  }, [closeConfirmOpen, isCreate, dirty, draftSteps.length, onOpenChange]);
+  }, [closeConfirmOpen, isCreate, dirty, draftSteps.length, nameDirty, onOpenChange]);
 
   const handleCloseDiscard = (): void => {
     setCloseConfirmOpen(false);
     manualScopeModulesRef.current.clear();
     if (isCreate) {
       setDraftSteps([]);
+      setName("");
     } else {
       onReset();
-      if (currentMode) setName(String(currentMode.name ?? ""));
+      setName(initialName);
     }
     onOpenChange(false);
   };
@@ -496,10 +507,12 @@ export function ModeConfigDialog({
           className="wb-dialog__content wb-dialog__content--mode-config"
           data-testid="capture-mode-dialog"
           onEscapeKeyDown={(event) => {
+            event.preventDefault();
             if (closeConfirmOpen) {
-              event.preventDefault();
               setCloseConfirmOpen(false);
+              return;
             }
+            requestClose();
           } }
           onPointerDownOutside={(event) => {
             if (closeConfirmOpen) event.preventDefault();
@@ -510,7 +523,7 @@ export function ModeConfigDialog({
               <DialogPrimitive.Title className="wb-dialog__title">
                 {isCreate ? t("capture.modeDialog.createTitle") : t("capture.modeDialog.title")}
               </DialogPrimitive.Title>
-              {!isCreate && dirty ? (
+              {effectiveDirty ? (
                 <div className="wb-capture-mode-editor__status" data-testid="capture-mode-dirty">
                   {t("capture.mode.dirty")}
                 </div>
@@ -834,6 +847,7 @@ export function ModeConfigDialog({
                   onClick={() => {
                     manualScopeModulesRef.current.clear();
                     onReset();
+                    setName(initialName);
                   }}
                 >
                   <Icon icon={RotateCcw} size={15} />

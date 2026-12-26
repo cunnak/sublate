@@ -35,7 +35,7 @@ export const STATUS_LABELS: Record<string, string> = {
 
 export function statusLabel(status: unknown): string {
   const raw = typeof status === "string" ? status.trim() : "";
-  return STATUS_LABELS[raw] || "merge.status.running";
+  return STATUS_LABELS[raw] || "merge.status.unknown";
 }
 
 export interface SourceRow {
@@ -46,6 +46,7 @@ export interface SourceRow {
   bytes: number | null;
   durationMs: number | null;
   origin: string;
+  exists: boolean;
 }
 
 export function toSource(raw: Obj): SourceRow {
@@ -57,6 +58,7 @@ export function toSource(raw: Obj): SourceRow {
     bytes: pickNumber(raw, ["bytes"]),
     durationMs: pickNumber(raw, ["duration_ms"]),
     origin: pickString(raw, ["origin"]),
+    exists: raw.exists !== false,
   };
 }
 
@@ -72,6 +74,7 @@ export interface PreflightItem {
   codec: string;
   durationMs: number;
   bytes: number | null;
+  exists: boolean;
 }
 
 export function toPreflightItem(raw: Obj): PreflightItem {
@@ -86,6 +89,7 @@ export function toPreflightItem(raw: Obj): PreflightItem {
     codec: pickString(raw, ["codec"]),
     durationMs: pickNumber(raw, ["duration_ms"]) ?? 0,
     bytes: pickNumber(raw, ["bytes"]),
+    exists: raw.exists !== false,
   };
 }
 

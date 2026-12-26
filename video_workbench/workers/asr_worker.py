@@ -218,11 +218,13 @@ def transcribe(spec: dict[str, Any]) -> dict[str, Any]:
 def format_srt(segments: Iterable[dict[str, Any]]) -> str:
     """标准 SRT。时间码用逗号，且必须 ``HH:MM:SS,mmm``——写成点会被不少播放器拒。"""
     lines: list[str] = []
-    for index, seg in enumerate(segments, start=1):
+    index = 1
+    for seg in segments:
         text = str(seg.get("text") or "").strip()
         if not text:
             continue
         lines.append(str(index))
+        index += 1
         lines.append(f"{_ts(seg.get('start_ms'))} --> {_ts(seg.get('end_ms'))}")
         lines.append(text)
         lines.append("")
@@ -261,27 +263,38 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 1
 
-    segments = result.get("segments") or []
-    out_json = spec.get("out_json")
-    out_srt = spec.get("out_srt")
-    if out_json:
-        payload = {
-            "language": result.get("language"),
-            "language_probability": result.get("language_probability", 0.0),
-            "duration_ms": result.get("duration_ms", 0),
-            "model": spec.get("model"),
-            "device": result.get("device"),
-            "compute_type": result.get("compute_type"),
-            "notes": result.get("notes") or [],
-            "segments": segments,
-        }
-        Path(out_json).parent.mkdir(parents=True, exist_ok=True)
-        Path(out_json).write_text(
-            json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8"
+    try:
+        segments = result.get("segments") or []
+        out_json = spec.get("out_json")
+        out_srt = spec.get("out_srt")
+        if out_json:
+            payload = {
+                "language": result.get("language"),
+                "language_probability": result.get("language_probability", 0.0),
+                "duration_ms": result.get("duration_ms", 0),
+                "model": spec.get("model"),
+                "device": result.get("device"),
+                "compute_type": result.get("compute_type"),
+                "notes": result.get("notes") or [],
+                "segments": segments,
+            }
+            Path(out_json).parent.mkdir(parents=True, exist_ok=True)
+            Path(out_json).write_text(
+                json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8"
+            )
+        if out_srt:
+            Path(out_srt).parent.mkdir(parents=True, exist_ok=True)
+            Path(out_srt).write_text(format_srt(segments), encoding="utf-8")
+    except BaseException as exc:  # noqa: BLE001 —— 写盘失败也要以结构化错误事件退出
+        emit(
+            {
+                "event": "error",
+                "code": str(getattr(exc, "code", "") or "IO"),
+                "message": f"字幕文件写入失败：{exc}",
+                "detail": traceback.format_exc()[-4000:],
+            }
         )
-    if out_srt:
-        Path(out_srt).parent.mkdir(parents=True, exist_ok=True)
-        Path(out_srt).write_text(format_srt(segments), encoding="utf-8")
+        return 1
 
     emit({"event": "progress", "progress": 1.0, "stage": "完成"})
     emit(

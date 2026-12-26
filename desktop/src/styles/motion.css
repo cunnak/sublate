@@ -102,17 +102,8 @@
   }
 }
 
-.wb-motion-fade {
-  animation: wb-fade-in var(--motion-soft-dur) var(--motion-soft-ease);
-}
 
-.wb-motion-pop {
-  animation: wb-pop-in var(--motion-spring-dur) var(--motion-spring-ease);
-}
 
-.wb-motion-slide {
-  animation: wb-pop-in var(--motion-spring-dur) var(--motion-spring-ease);
-}
 
 /* FLIP 拖拽浮动卡片、占位态与拒绝轻颤 */
 .wb-flip-floating {
@@ -203,8 +194,10 @@
   *::before,
   *::after {
     animation-duration: 0.01ms !important;
+    animation-delay: 0.01ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
+    transition-delay: 0.01ms !important;
     scroll-behavior: auto !important;
   }
 }
@@ -214,7 +207,14 @@
 :root[data-motion="reduced"] *::before,
 :root[data-motion="reduced"] *::after {
   animation-duration: 0.01ms !important;
+  animation-delay: 0.01ms !important;
   animation-iteration-count: 1 !important;
   transition-duration: 0.01ms !important;
+  transition-delay: 0.01ms !important;
   scroll-behavior: auto !important;
+}
+
+:root[data-motion="reduced"] {
+  --motion-fast: 0.01ms;
+  --motion-base: 0.01ms;
 }

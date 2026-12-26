@@ -176,6 +176,8 @@
 
 /* ----------------------------------------------------------- 动效手感预设 */
 :root[data-motion-preset="crisp"] {
+  --motion-fast: 100ms;
+  --motion-base: 210ms;
   --motion-spring-dur: 210ms;
   --motion-spring-ease: linear(0, 0.018, 0.071 4%, 0.25 9.5%, 0.65 19%, 0.855 27%, 0.962 35%, 1.011 43%, 1.015 51%, 1.005 66%, 1);
   --motion-soft-dur: 160ms;
@@ -183,6 +185,8 @@
 }
 
 :root[data-motion-preset="balanced"] {
+  --motion-fast: 120ms;
+  --motion-base: 260ms;
   --motion-spring-dur: 260ms;
   --motion-spring-ease: linear(0, 0.014, 0.054 3.6%, 0.194 8.2%, 0.562 17.5%, 0.779 24.4%, 0.922 31.3%, 0.996 37.9%, 1.028 44.5%, 1.033 50.8%, 1.016 62.6%, 1.002 77.6%, 1);
   --motion-soft-dur: 200ms;
@@ -190,6 +194,8 @@
 }
 
 :root[data-motion-preset="bouncy"] {
+  --motion-fast: 150ms;
+  --motion-base: 330ms;
   --motion-spring-dur: 330ms;
   --motion-spring-ease: linear(0, 0.012, 0.048 3.2%, 0.185 7.5%, 0.575 16%, 0.84 23%, 1.01 30%, 1.068 37%, 1.062 44%, 1.022 55%, 0.994 67%, 1.003 82%, 1);
   --motion-soft-dur: 240ms;

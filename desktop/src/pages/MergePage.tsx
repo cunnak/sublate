@@ -36,6 +36,8 @@ import {
 import {
   clearList,
   decideMode,
+  formatMergeStamp,
+  localizeMergeNotice,
   jobProgressText,
   moveItem,
   removeItem,
@@ -116,6 +118,7 @@ export function MergePage(): ReactNode {
       decideMode({
         canQuick: summary ? summary.canQuick : undefined,
         differencesCount: summary ? summary.differencesCount : 0,
+        count: summary ? summary.count : undefined,
         userPicked: pickedMode === "auto" ? "" : pickedMode,
       }),
     [summary, pickedMode],
@@ -132,6 +135,9 @@ export function MergePage(): ReactNode {
    * 否则界面会拿着旧 can_quick 说"可快速拼接"。依赖键表由 merge-logic 提供，
    * 保证"改了哪些字段"只有一处定义。
    */
+  const autoNamePlaceholder =
+    outputHint.name ||
+    t("merge.outputNameAuto", { count: paths.length || (summary ? summary.count : 0), stamp: formatMergeStamp() });
   const staleValues: Record<string, unknown> = { paths, size, customWidth, customHeight, fps, outDir, outName };
   useEffect(() => {
     setPreflight(null);
@@ -184,12 +190,17 @@ export function MergePage(): ReactNode {
     try {
       setMessage(await task());
     } catch (caught) {
-      setError(resolveUnknownError(caught));
+      setError(localizeMergeNotice(resolveUnknownError(caught)));
     }
   };
 
   const add = (path: string): void => {
     if (!path) return;
+    const known = [...clips, ...library].find((row) => row.path === path);
+    if (known && !known.exists) {
+      setError(t("merge.sources.missing"));
+      return;
+    }
     setPaths((current) => (current.includes(path) ? current : [...current, path]));
   };
 
@@ -338,8 +349,8 @@ export function MergePage(): ReactNode {
             {message}
           </div>
         ) : null}
-        {error ? <ErrorLine message={error} /> : null}
-        {sourcesState.error ? <ErrorLine message={sourcesState.error} /> : null}
+        {error ? <ErrorLine message={localizeMergeNotice(error)} /> : null}
+        {sourcesState.error ? <ErrorLine message={localizeMergeNotice(sourcesState.error)} /> : null}
 
         <div className="wb-merge-grid">
           <PageSection title={t("merge.sequence.title")} testId="merge-sequence-section">
@@ -450,7 +461,7 @@ export function MergePage(): ReactNode {
                 <input
                   className="wb-input"
                   value={outName}
-                  placeholder={outputHint.name}
+                  placeholder={autoNamePlaceholder}
                   onChange={(event) => {
                     setOutName(event.target.value);
                     setOutNameManual(true);
@@ -475,11 +486,17 @@ export function MergePage(): ReactNode {
                 {clips.map((row) => (
                   <li key={row.path} className="wb-source-list__item">
                     <span className="wb-source-list__name" title={row.path}>
-                      {row.name}
+                      {row.projectTitle ? row.projectTitle + " · " + row.name : row.name}
+                      {!row.exists ? <span className="wb-merge-missing-badge">{t("merge.sources.missing")}</span> : null}
                     </span>
                     <span className="wb-mono">{formatMs(row.durationMs)}</span>
                     <span className="wb-mono">{formatBytes(row.bytes)}</span>
-                    <button type="button" className="wb-button wb-button--secondary" onClick={() => add(row.path)}>
+                    <button
+                      type="button"
+                      className="wb-button wb-button--secondary"
+                      disabled={!row.exists}
+                      onClick={() => add(row.path)}
+                    >
                       {t("merge.add")}
                     </button>
                   </li>
@@ -493,11 +510,17 @@ export function MergePage(): ReactNode {
                 {library.map((row) => (
                   <li key={row.path} className="wb-source-list__item">
                     <span className="wb-source-list__name" title={row.path}>
-                      {row.name}
+                      {row.projectTitle ? row.projectTitle + " · " + row.name : row.name}
+                      {!row.exists ? <span className="wb-merge-missing-badge">{t("merge.sources.missing")}</span> : null}
                     </span>
                     <span className="wb-mono">{formatMs(row.durationMs)}</span>
                     <span className="wb-mono">{formatBytes(row.bytes)}</span>
-                    <button type="button" className="wb-button wb-button--secondary" onClick={() => add(row.path)}>
+                    <button
+                      type="button"
+                      className="wb-button wb-button--secondary"
+                      disabled={!row.exists}
+                      onClick={() => add(row.path)}
+                    >
                       {t("merge.add")}
                     </button>
                   </li>

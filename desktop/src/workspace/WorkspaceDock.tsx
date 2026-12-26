@@ -168,6 +168,7 @@ function restoreLayout(
       /* 坏 JSON 回落到默认分割 */
     }
   }
+  api.clear();
   buildDefaultLayout(api, stage);
 }
 

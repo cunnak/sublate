@@ -177,6 +177,8 @@ export function ActiveProjectProvider({ children }: { children: ReactNode }): Re
   const mounted = useRef(true);
   const projectsRef = useRef<ActiveProject[]>([]);
   projectsRef.current = projects;
+  const activeIdRef = useRef<string>(activeId);
+  activeIdRef.current = activeId;
 
   const load = useCallback(async (): Promise<void> => {
     if (!hasDesktopBridge()) {
@@ -195,6 +197,18 @@ export function ActiveProjectProvider({ children }: { children: ReactNode }): Re
       const mapped = items
         .map(toActiveProject)
         .filter((item): item is ActiveProject => item !== null);
+      const wantedId = activeIdRef.current;
+      if (wantedId && !mapped.some((item) => item.id === wantedId)) {
+        try {
+          const detail = await callRpc("library.get", { id: wantedId });
+          const payload = detail && typeof detail === "object" && "project" in (detail as object) ? (detail as { project?: unknown }).project : detail;
+          const extra = toActiveProject(payload);
+          if (extra) mapped.push(extra);
+        } catch {
+          /* detail fallback is best-effort */
+        }
+      }
+      if (!mounted.current) return;
       setProjects(mapped);
       setOffline(false);
       setError(null);
@@ -224,6 +238,7 @@ export function ActiveProjectProvider({ children }: { children: ReactNode }): Re
 
   const select = useCallback(
     (id: string): void => {
+      activeIdRef.current = id;
       setActiveId(id);
       storeId(id);
       // 新导入的项目若未触发 library.changed 事件，本地 projects 列表里还没有它；
@@ -242,14 +257,22 @@ export function ActiveProjectProvider({ children }: { children: ReactNode }): Re
 
   const project = useMemo(() => {
     if (!projects.length) return null;
-    return projects.find((item) => item.id === activeId) ?? projects[0];
-  }, [projects, activeId]);
+    if (activeId) {
+      const found = projects.find((item) => item.id === activeId) ?? null;
+      if (found) return found;
+      if (loading) return null;
+    }
+    return projects[0] ?? null;
+  }, [projects, activeId, loading]);
 
-  // 兜底选中 projects[0]（activeId 为空或已失效）时同步回写 localStorage 并广播，
-  // 否则顶栏胶囊已是该项目、而 WaitingReviewCards 仍拿空 activeProjectId 在 #/clip 常驻。
+  // 仅在非加载态（含项目被删或失效 ID）回落 projects[0] 并回写，避免覆盖首屏外的真项目。
   useEffect(() => {
-    if (project?.id && readStoredId() !== project.id) storeId(project.id);
-  }, [project?.id]);
+    if (!loading && project?.id && activeId !== project.id) {
+      activeIdRef.current = project.id;
+      setActiveId(project.id);
+      storeId(project.id);
+    }
+  }, [activeId, loading, project?.id]);
 
   const value = useMemo<ActiveProjectState>(
     () => ({ project, projects, loading, offline, error, select, refresh }),

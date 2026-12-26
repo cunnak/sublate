@@ -1615,8 +1615,19 @@ export function withClipExportField(
   return out;
 }
 
-/** 模式配置弹窗关闭是否需要轻量二次确认：编辑态看 dirty；新建态看草稿是否已有步骤。 */
-export function shouldConfirmModeClose(isCreate: boolean, dirty: boolean, createDraftStepCount = 0): boolean {
-  if (isCreate) return createDraftStepCount > 0;
-  return dirty;
+export function isModeNameDirty(isCreate: boolean, name: string, initialName: string): boolean {
+  const current = String(name ?? "");
+  const initial = String(initialName ?? "");
+  return isCreate ? current.trim().length > 0 && current !== initial : current !== initial;
+}
+
+/** 模式配置弹窗关闭是否需要轻量二次确认：名称草稿或步骤草稿有改动均需确认。 */
+export function shouldConfirmModeClose(
+  isCreate: boolean,
+  dirty: boolean,
+  createDraftStepCount = 0,
+  nameDraftDirty = false,
+): boolean {
+  if (isCreate) return createDraftStepCount > 0 || nameDraftDirty;
+  return dirty || nameDraftDirty;
 }

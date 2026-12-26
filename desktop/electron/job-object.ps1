@@ -1,6 +1,9 @@
-param(
+﻿param(
     [Parameter(Mandatory = $true)][int]$TargetPid
 )
+
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+$OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 
 $ErrorActionPreference = 'Stop'
 

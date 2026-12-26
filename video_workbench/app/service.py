@@ -1591,6 +1591,9 @@ class WorkbenchService:
             # 任务日志同时落盘（界面抽屉关掉之后还得留得住）
             logger=log_mod.log_line,
         )
+        self._export_output_lock = threading.Lock()
+        self._export_reserved_outputs: set[str] = set()
+        self.jobs.add_finish_listener(self._on_job_finished_release_outputs)
         self.jobs.register("dev.demo", self._demo_job)
         # 上次崩/被杀留下的临时目录在这里清掉（`JobManager` 已把残留任务标失败，
         # 所以此刻 cache/tmp 里的一切都是垃圾）
@@ -9050,7 +9053,10 @@ class WorkbenchService:
                         work_dir=Path(self.cfg.cache_root) / "tmp" / ctx.job_id,
                     )
             except Exception as exc:  # noqa: BLE001 - 版式检测失败不阻断候选精析
-                notes.append(f"整片版式检测未完成，已跳过自动避让：{type(exc).__name__}")
+                if isinstance(exc, WBError) and str(getattr(exc, "code", "")) == "LLM_BAD_REQUEST":
+                    notes.append(f"整片版式检测未完成：{exc.message}")
+                else:
+                    notes.append(f"整片版式检测未完成，已跳过自动避让：{type(exc).__name__}: {exc}")
         if window is not None:
             window.report(0.0, "画面精析")
         packed = clip_refine.refine_candidates(
@@ -9070,6 +9076,7 @@ class WorkbenchService:
         notes.extend(packed["notes"])
         original = {str(row["id"]): row for row in subset if row.get("id")}
         wrote_any = False
+        refined_written = 0
         for new in packed["candidates"]:
             row = original.get(str(new.get("id")))
             if not row:
@@ -9109,11 +9116,20 @@ class WorkbenchService:
                 try:
                     self.repo.candidate_update(str(new["id"]), **patch)
                     wrote_any = True
-                except WBError:
-                    pass
+                    refined_written += 1
+                except WBError as exc:
+                    notes.append(f"候选 {new.get('id')} 精析结果写库失败：{exc.message}")
         if wrote_any:
             self.events.emit_now("clip.updated", {"project_id": project_id, "reason": "refine"})
-        return notes, int(packed["refined"]), vision_model, int(packed["audio"])
+        job_id_text = str(getattr(ctx, "job_id", "") or "").strip()
+        if job_id_text:
+            job_tmp = Path(self.cfg.cache_root) / "tmp" / job_id_text
+            for tmp_dir in (job_tmp / "layout_frames", job_tmp):
+                try:
+                    tmp_dir.rmdir()
+                except OSError:
+                    pass
+        return notes, refined_written, vision_model, int(packed["audio"])
 
     def clip_highlights(
         self, candidate_id: str = "", count: int = 3, refine: bool | None = None
@@ -10627,6 +10643,7 @@ class WorkbenchService:
         title: str,
         *,
         emit_event: bool = True,
+        reason: str = "",
     ) -> dict[str, Any]:
         """clip_chapter_merge 的内部实现：emit_event=False 供批量收敛时抑制逐对事件。"""
         project = self.repo.project_get(project_id)
@@ -10693,7 +10710,7 @@ class WorkbenchService:
             end_ms=end,
             score=max(scores) if scores else 0,
             title=merged_title,
-            reason=f"手工合并 {len(rows)} 个小节",
+            reason=str(reason or "").strip() or f"手工合并 {len(rows)} 个小节",
             source="manual",
             notes={
                 "origin": "manual",
@@ -10933,6 +10950,7 @@ class WorkbenchService:
                 and isinstance(old_cover, dict)
                 and str(old_cover.get("source") or "") in ("upload", "manual")
                 and old_cover.get("path")
+                and Path(str(old_cover.get("path") or "")).is_file()
             ):
                 return dict(old_cover)
             info = cover_core.grab_frame(
@@ -11014,6 +11032,21 @@ class WorkbenchService:
         )
         if not out["frames"]:
             raise WBError("PROCESS_FAILED", "一帧都没抽出来，检查源视频是否还在")
+        keep_paths = [
+            str(frame.get("path") or "")
+            for frame in out["frames"]
+            if isinstance(frame, dict) and frame.get("path")
+        ]
+        current_cover = (candidate.get("copy") or {}).get("cover")
+        if isinstance(current_cover, dict) and current_cover.get("path"):
+            keep_paths.append(str(current_cover["path"]))
+        for stale in cover_core.frames_to_cleanup(
+            str(project.get("root_dir") or ""), keep_paths
+        ):
+            try:
+                Path(stale).unlink(missing_ok=True)
+            except OSError:
+                pass
         return {"candidate_id": candidate_id, **out}
 
     def clip_cover_upload(self, candidate_id: str = "", path: str = "") -> dict[str, Any]:
@@ -11053,6 +11086,7 @@ class WorkbenchService:
         vertical_mode: str = "",
         output_name: str = "",
         out_dir: str = "",
+        reserve: bool = True,
     ) -> dict[str, Any]:
         """导出一段要准备的东西：源文件、字幕、输出路径、文件名。"""
         project = self.repo.project_get(project_id)
@@ -11090,10 +11124,43 @@ class WorkbenchService:
         return {
             "project": project,
             "source": str(sources[0]["path"]),
-            "output": str(unique_path(target_dir / name)),
+            "output": str(
+                self._reserve_export_output(target_dir, name)
+                if reserve
+                else unique_path(target_dir / name)
+            ),
             "dir": str(target_dir),
             "custom_out_dir": custom_out_dir,
         }
+
+    @staticmethod
+    def _export_path_key(path: str) -> str:
+        return os.path.normcase(os.path.abspath(str(path or "")))
+
+    def _reserve_export_output(self, target_dir: Path, name: str) -> Path:
+        """进程内预留导出目标路径：即使文件尚未落盘，并发任务也不会撞同一 output。"""
+        base = unique_path(target_dir / name)
+        chosen = base
+        index = 2
+        with self._export_output_lock:
+            while self._export_path_key(str(chosen)) in self._export_reserved_outputs:
+                chosen = base.with_name(f"{base.stem} ({index}){base.suffix}")
+                index += 1
+            self._export_reserved_outputs.add(self._export_path_key(str(chosen)))
+        return chosen
+
+    def _release_export_output(self, output: str) -> None:
+        if not str(output or "").strip():
+            return
+        with self._export_output_lock:
+            self._export_reserved_outputs.discard(self._export_path_key(output))
+
+    def _on_job_finished_release_outputs(self, _job_id: str, job: dict[str, Any]) -> None:
+        if str((job or {}).get("type") or "") != "clip.export":
+            return
+        payload = (job or {}).get("payload")
+        if isinstance(payload, dict):
+            self._release_export_output(str(payload.get("output") or ""))
 
     def _clip_style_ass(
         self,
@@ -11158,8 +11225,26 @@ class WorkbenchService:
         # 横竖画幅错配时对齐参考方向，避免横屏预设导 9:16 被放大 1.78× 爆框。
         adapted = styles_core.adapt_style_for_canvas(style, width=width, height=want)
         vlayout = clip_refine.read_visual_layout(str(project.get("root_dir") or ""))
+        layout_fresh = False
+        if vlayout:
+            sources = [
+                a for a in self.repo.asset_list(project_id) if a.get("kind") == "source"
+            ]
+            fingerprint = None
+            if sources:
+                try:
+                    fingerprint = clip_refine._source_fingerprint(str(sources[0]["path"]))
+                except OSError:
+                    fingerprint = None
+            stored_fp = vlayout.get("source_fingerprint")
+            layout_fresh = (
+                True
+                if stored_fp is None
+                else bool(fingerprint and stored_fp == fingerprint)
+            )
         if (
             vlayout
+            and layout_fresh
             and vlayout.get("has_bottom_hardsub") is True
             and isinstance(vlayout.get("safe_subtitle_margin_v"), int)
         ):
@@ -11257,9 +11342,28 @@ class WorkbenchService:
             output_name=output_name,
             out_dir=out_dir,
         )
-        return {"job": self.jobs.submit("clip.export", str(candidate["project_id"]), payload)}
+        try:
+            job = self.jobs.submit("clip.export", str(candidate["project_id"]), payload)
+        except Exception:
+            self._release_export_output(str(payload.get("output") or ""))
+            raise
+        return {"job": job}
 
     def _clip_export_plan(
+        self, project_id: str, candidate: dict[str, Any], **kwargs: Any
+    ) -> dict[str, Any]:
+        """带路径预留回收的导出计划入口：规划失败释放已预留但未提交的 output。"""
+        reserved_paths: list[str] = []
+        try:
+            return self._clip_export_plan_impl(
+                project_id, candidate, _reservation_sink=reserved_paths, **kwargs
+            )
+        except Exception:
+            for output in reserved_paths:
+                self._release_export_output(output)
+            raise
+
+    def _clip_export_plan_impl(
         self,
         project_id: str,
         candidate: dict[str, Any],
@@ -11285,6 +11389,7 @@ class WorkbenchService:
         strip_punctuation: bool = False,
         output_name: str = "",
         out_dir: str = "",
+        _reservation_sink: list[str] | None = None,
     ) -> dict[str, Any]:
         """一段切片的导出计划（= 一个 ``clip.export`` 任务的 payload）。
 
@@ -11356,6 +11461,8 @@ class WorkbenchService:
             output_name=output_name,
             out_dir=out_dir,
         )
+        if _reservation_sink is not None:
+            _reservation_sink.append(str(planned.get("output") or ""))
         if self._ffmpeg.ffmpeg is None:
             raise WBError(
                 "DEPENDENCY_MISSING", "缺少 ffmpeg，导出需要它", msg_code="err.FFMPEG_REQUIRED"
@@ -11595,6 +11702,7 @@ class WorkbenchService:
             ),
             "hud_events": hud_events,
             "hud_mode": hud_mode if hud_enabled else "",
+            "hud_duration_sec": float(hud_duration_sec or 5.0),
             "hud_style": hud_style,
             "hud_position": hud_position,
             "loudnorm": bool(loudnorm),
@@ -11610,40 +11718,48 @@ class WorkbenchService:
 
     @staticmethod
     def _export_signature(job: dict[str, Any]) -> tuple[str, ...]:
-        """判断"这条候选已经用同样的参数导过了"要看的字段。
+        """判断"这条候选已经用同样的参数导过了"要看的字段（唯一 owner）。
 
-        P6-03 加了 BGM 与淡入淡出：换了配乐就是另一版片子，不能被 skip_exported 当成
-        "已经导过"直接跳过。
+        接受任务行 {"payload": ...} 或直接传 payload dict。所有参与 skip_exported
+        的调用方必须经这里计算，不另拼手算元组。
         """
-        body = job.get("payload") or {}
+        raw = job if isinstance(job, dict) else {}
+        body = raw.get("payload") if isinstance(raw.get("payload"), dict) else raw
+        hud_mode = str(body.get("hud_mode") or "")
+        mode = str(body.get("mode") or "precise")
+        if hud_mode or bool(body.get("loudnorm")) or bool(body.get("chapters_meta")):
+            mode = "precise"
+        raw_aspect = str(body.get("aspect") or "16x9")
+        try:
+            aspect = str(exporter.normalize_aspect(raw_aspect))
+        except (ValueError, WBError):
+            aspect = raw_aspect
+        try:
+            hud_duration = round(float(body.get("hud_duration_sec") or 5.0), 3)
+        except (TypeError, ValueError):
+            hud_duration = 5.0
         return (
             str(body.get("candidate_id") or ""),
-            str(body.get("mode") or ""),
+            mode,
             str(body.get("subtitle_mode") or ""),
-            str(body.get("aspect") or ""),
+            aspect,
             str(body.get("vertical_mode") or ""),
             str(body.get("bgm") or ""),
             str(int(body.get("fade_ms") or 0)),
-            # 换了样式就是另一版片子：不把 style_hash 算进去，改了字号再点导出
-            # 会被 skip_exported 当成"已经导过"，用户拿到的还是旧样式那一条。
             str(body.get("style_hash") or ""),
-            # 多段子区间增删或边界调整后必须重导，不能被旧成片缓存误命中
             str(body.get("ranges_hash") or ""),
             str(int(body.get("seam_crossfade_ms") or 0)),
-            # HUD / 响度 / 章节：与 clip_export_batch 里手算的 sig 逐字段同源。
-            # 少写一个，那条就永远匹配不上，skip_exported 会静默重导或误跳。
-            #
-            # hud_mode 必须取**真值**不是 bool()：chapter_card 与 card_and_badge
-            # 都是非空串，取布尔会把两种模式签成同一个。
-            # chapters_meta 取「有没有」而不是路径：路径里带 candidate_id，
-            # 两侧各自算出来的字符串不会逐字相同，取路径就永远匹配不上。
-            str(body.get("hud_mode") or ""),
+            hud_mode,
             str(body.get("hud_style") or ""),
             str(body.get("hud_position") or ""),
             str(bool(body.get("loudnorm"))),
             str(bool(body.get("chapters_meta"))),
             str(bool(body.get("strip_punctuation"))),
             str(body.get("out_dir") or ""),
+            str(round(reframe.clamp_x(body.get("crop_x")), 4)),
+            str(round(float(audio_mix.clamp_volume(body.get("bgm_volume"))), 4)),
+            str(bool(body.get("bgm_duck"))),
+            str(hud_duration),
         )
 
     def _export_estimate(self, project_id: str, candidates: list[dict[str, Any]]) -> int:
@@ -11714,19 +11830,15 @@ class WorkbenchService:
         custom_dir_path = (
             self._resolve_manual_out_dir(out_dir) if str(out_dir or "").strip() else None
         )
-        out_dir_sig = os.path.normcase(str(custom_dir_path)) if custom_dir_path is not None else ""
-        style_digest = (
-            self._style_digest(project_id, style_id)[1] if subtitle_mode != "none" else ""
-        )
         ids: list[str] = []
         for raw in candidate_ids or []:
             text = str(raw or "").strip()
-            if text and text not in ids:  # 重复勾选不算两条
+            if text and text not in ids:
                 ids.append(text)
         if not ids:
             raise WBError("VALIDATION", "先勾几条切片再批量导出")
 
-        done = set()
+        done_sigs: set[tuple[str, ...]] = set()
         if skip_exported:
             try:
                 exported = self.repo.job_list(limit=500, project_id=project_id)
@@ -11737,10 +11849,39 @@ class WorkbenchService:
                     continue
                 path = str((job.get("result") or {}).get("path") or "")
                 if path and Path(path).is_file():
-                    done.add(self._export_signature(job))
+                    done_sigs.add(self._export_signature(job))
+
+        def _plan_for(
+            candidate: dict[str, Any], batch_id_value: str = ""
+        ) -> dict[str, Any]:
+            return self._clip_export_plan(
+                project_id,
+                candidate,
+                mode=mode,
+                subtitle_mode=subtitle_mode,
+                aspect=aspect,
+                vertical_mode=vertical_mode,
+                crop_x=crop_x,
+                style_id=style_id,
+                batch_id=batch_id_value,
+                bgm=bgm,
+                bgm_volume=bgm_volume,
+                bgm_duck=bgm_duck,
+                fade_ms=fade_ms,
+                hud_enabled=hud_enabled,
+                hud_mode=hud_mode,
+                hud_style=hud_style,
+                hud_position=hud_position,
+                hud_duration_sec=hud_duration_sec,
+                loudnorm=loudnorm,
+                write_chapters=write_chapters,
+                strip_punctuation=strip_punctuation,
+                out_dir=out_dir,
+            )
 
         picked: list[dict[str, Any]] = []
         skipped: list[dict[str, Any]] = []
+        preview_plans: dict[str, dict[str, Any]] = {}
         for candidate_id in ids:
             candidate = self.repo.candidate_get(candidate_id)
             if not candidate:
@@ -11749,58 +11890,18 @@ class WorkbenchService:
             if str(candidate["project_id"]) != project_id:
                 skipped.append({"candidate_id": candidate_id, "reason": "候选不属于这个项目"})
                 continue
-            # 和计划函数保持同一口径：BGM 一律换算成解析后的绝对路径，
-            # 否则"已经导过"永远匹配不上（计划里存的是绝对路径）
-            bgm_sig = ""
-            if str(bgm or "").strip():
-                bgm_sig = str(Path(str(bgm).strip()).expanduser().resolve())
-            # 与 _export_signature 逐字段同源：少写一个字段，这条就永远匹配不上
-            plan_ranges = clip_ranges.normalize_ranges(
-                candidate.get("ranges")
-                or [
-                    {
-                        "start_ms": int(candidate["start_ms"]),
-                        "end_ms": int(candidate["end_ms"]),
-                    }
-                ]
-            )
-            plan_effective = max(1, clip_ranges.effective_duration_ms(plan_ranges))
-            plan_seam = self._multirange_seam_ms(
-                self._source_file_or_empty(project_id), plan_ranges
-            )
-            sig = (
-                candidate_id,
-                mode,
-                subtitle_mode,
-                aspect,
-                vertical_mode,
-                bgm_sig,
-                str(
-                    audio_mix.clamp_fade_ms(
-                        plan_effective,
-                        self.cfg.clip.fade_ms if fade_ms < 0 else fade_ms,
+            preview: dict[str, Any] | None = None
+            if done_sigs:
+                preview = _plan_for(candidate)
+                sig = self._export_signature(preview)
+                if sig in done_sigs:
+                    self._release_export_output(str(preview.get("output") or ""))
+                    skipped.append(
+                        {"candidate_id": candidate_id, "reason": "这条已经导出过（同参数）"}
                     )
-                ),
-                style_digest,
-                clip_ranges.ranges_hash(plan_ranges),
-                str(plan_seam),
-                # HUD / 响度 / 章节也要算进签名：不写这几项，用户改了卡片样式或
-                # 打开响度均衡再点导出，会被 skip_exported 当成「同参数已导过」
-                # 直接跳过，拿到的还是旧那一条。
-                #
-                # 形状必须与 _export_signature 逐字同形（顺序、取值口径都一样），
-                # 否则「已经导过」永远匹配不上，skip_exported 就成了摆设。
-                str(hud_mode if hud_enabled else ""),
-                str(hud_style),
-                str(hud_position),
-                str(bool(loudnorm)),
-                str(bool(write_chapters)),
-                str(bool(strip_punctuation)),
-                out_dir_sig,
-            )
-            if skip_exported and sig in done:
-                skipped.append({"candidate_id": candidate_id, "reason": "这条已经导出过（同参数）"})
-                continue
+                    continue
+            if preview is not None:
+                preview_plans[str(candidate["id"])] = preview
             picked.append(candidate)
         if not picked:
             return {
@@ -11824,33 +11925,19 @@ class WorkbenchService:
         payloads: list[dict[str, Any]] = []
         batch_id = new_id("batch")
         for candidate in picked:
-            payloads.append(
-                self._clip_export_plan(
-                    project_id,
-                    candidate,
-                    mode=mode,
-                    subtitle_mode=subtitle_mode,
-                    aspect=aspect,
-                    vertical_mode=vertical_mode,
-                    crop_x=crop_x,
-                    style_id=style_id,
-                    batch_id=batch_id,
-                    bgm=bgm,
-                    bgm_volume=bgm_volume,
-                    bgm_duck=bgm_duck,
-                    fade_ms=fade_ms,
-                    hud_enabled=hud_enabled,
-                    hud_mode=hud_mode,
-                    hud_style=hud_style,
-                    hud_position=hud_position,
-                    hud_duration_sec=hud_duration_sec,
-                    loudnorm=loudnorm,
-                    write_chapters=write_chapters,
-                    strip_punctuation=strip_punctuation,
-                    out_dir=out_dir,
-                )
+            cached_plan = preview_plans.pop(str(candidate["id"]), None)
+            if cached_plan is not None:
+                payloads.append({**cached_plan, "batch_id": batch_id})
+            else:
+                payloads.append(_plan_for(candidate, batch_id))
+        try:
+            jobs = self.jobs.submit_batch(
+                "clip.export", project_id, payloads, batch_id=batch_id
             )
-        jobs = self.jobs.submit_batch("clip.export", project_id, payloads, batch_id=batch_id)
+        except Exception:
+            for item in payloads:
+                self._release_export_output(str(item.get("output") or ""))
+            raise
         return {
             "batch_id": batch_id,
             "jobs": [
@@ -12550,7 +12637,11 @@ class WorkbenchService:
         # 这个键（它不是导出参数），所以在这里补进 payload——计划函数保持只管
         # ffmpeg 需要的字段，来源信息由调用方标注。
         payload["merged_from"] = list(merged.get("merged_from") or [])
-        job = self.jobs.submit("clip.export", project_id, payload)
+        try:
+            job = self.jobs.submit("clip.export", project_id, payload)
+        except Exception:
+            self._release_export_output(str(payload.get("output") or ""))
+            raise
         return {"job": job, "merged_from": payload["merged_from"]}
 
     def _clip_whole_project_candidate(self, project_id: str) -> dict[str, Any]:
@@ -12788,8 +12879,10 @@ class WorkbenchService:
         score_right = int(right.get("score") or 0)
         better, fallback = (left, right) if score_left >= score_right else (right, left)
         notes = dict(left.get("notes") or {})
-        notes["tier"] = "section"
-        notes.pop("chapter_key", None)
+        top_chapter = not str(left.get("parent_id") or "")
+        notes["tier"] = "chapter" if top_chapter else "section"
+        if not top_chapter:
+            notes.pop("chapter_key", None)
         subtitle = str(better.get("subtitle") or notes.get("subtitle") or "").strip()
         if not subtitle:
             subtitle = str(fallback.get("subtitle") or "").strip()
@@ -12919,8 +13012,7 @@ class WorkbenchService:
                 groups: dict[str, list[dict[str, Any]]] = {}
                 for item in items:
                     par = str(item.get("parent_id") or "")
-                    if par:
-                        groups.setdefault(par, []).append(item)
+                    groups.setdefault(par, []).append(item)
                 for group_items in groups.values():
                     for idx in range(len(group_items) - 1):
                         a, b = group_items[idx], group_items[idx + 1]
@@ -12949,6 +13041,7 @@ class WorkbenchService:
                     [a_id, b_id],
                     self._clip_compact_pair_title(a, b),
                     emit_event=False,
+                    reason="一键收敛合并 2 个小节",
                 )
                 new_row = merged_result["chapter"]
                 new_id = str(new_row["id"])

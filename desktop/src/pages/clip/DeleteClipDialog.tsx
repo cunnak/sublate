@@ -40,11 +40,15 @@ export function DeleteClipDialog({
   busy = false,
 }: DeleteClipDialogProps): ReactNode {
   const hasChildren = childCount > 0 && Boolean(onDeleteKeepChildren) && Boolean(onDeleteCascade);
+  const handleOpenChange = (next: boolean): void => {
+    if (!next && busy) return;
+    onOpenChange(next);
+  };
   return (
-    <DialogPrimitive.Root open={open} onOpenChange={onOpenChange}>
+    <DialogPrimitive.Root open={open} onOpenChange={handleOpenChange}>
       <DialogPrimitive.Portal>
         <DialogPrimitive.Overlay className="wb-dialog__overlay" />
-        <DialogPrimitive.Content className="wb-dialog__content" data-testid="clip-delete-dialog">
+        <DialogPrimitive.Content className="wb-dialog__content" data-testid="clip-delete-dialog" onEscapeKeyDown={(event) => { if (busy) event.preventDefault(); }} onPointerDownOutside={(event) => { if (busy) event.preventDefault(); }}>
           <div className="wb-dialog__header">
             <DialogPrimitive.Title className="wb-dialog__title">
               {hasChildren ? t("clip.delete.children.title") : t("clip.delete.title")}
@@ -80,7 +84,7 @@ export function DeleteClipDialog({
                 className="wb-button wb-button--secondary"
                 data-testid="clip-delete-cancel"
                 disabled={busy}
-                onClick={() => onOpenChange(false)}
+                onClick={() => handleOpenChange(false)}
               >
                 {t("dialog.close")}
               </button>
@@ -92,7 +96,7 @@ export function DeleteClipDialog({
                 className="wb-button wb-button--secondary"
                 data-testid="clip-delete-cancel"
                 disabled={busy}
-                onClick={() => onOpenChange(false)}
+                onClick={() => handleOpenChange(false)}
               >
                 {t("dialog.close")}
               </button>

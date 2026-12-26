@@ -154,6 +154,8 @@ export function SummaryPublishPanel({ projectId = "", summaryId = "", emptyMessa
   const rawDeltaRef = useRef<{ plain: string; delta: string }>({ plain: "", delta: "" });
   /** 保存 / 绑定 / 撤回之后 draftId 不变，用它逼一次 publish.get 重取门禁与视频视图。 */
   const [draftNonce, setDraftNonce] = useState<number>(0);
+  const draftReqSeqRef = useRef(0);
+  const loadedDraftContentIdRef = useRef("");
 
   const previewState = useAsyncData(async () => {
     if (!projectId) return null;
@@ -186,6 +188,7 @@ export function SummaryPublishPanel({ projectId = "", summaryId = "", emptyMessa
     setResolveError("");
     initKey.current = "";
     rawDeltaRef.current = { plain: "", delta: "" };
+    loadedDraftContentIdRef.current = "";
   }, [projectId, summaryId]);
 
   /**
@@ -229,15 +232,25 @@ export function SummaryPublishPanel({ projectId = "", summaryId = "", emptyMessa
       return undefined;
     }
     let cancelled = false;
+    const seq = ++draftReqSeqRef.current;
     void (async () => {
       try {
         const raw = asRecord(await callRawRpc("publish.get", { id: draftId, confirmed }));
-        if (cancelled) return;
+        if (cancelled || seq !== draftReqSeqRef.current) return;
         setGatesView(toGates(asRecord(raw.gates)));
         setVideoViewState(asRecord(raw.video));
         const note = asRecord(raw.note);
         setDraftStatus(pickString(note, ["status"]) || "draft");
         setNoteId(pickString(note, ["note_id"]));
+        if (loadedDraftContentIdRef.current !== draftId) {
+          const extracted = extractPlainText(note);
+          setTitle(pickString(note, ["title"]));
+          setContent(extracted.text);
+          setSanitized(extracted.sanitized);
+          rawDeltaRef.current = { plain: extracted.text, delta: readDelta(note) };
+          setDirty(false);
+          loadedDraftContentIdRef.current = draftId;
+        }
       } catch {
         /* 门禁刷新失败时保留上一份，错误走 run() 通道 */
       }
@@ -424,20 +437,14 @@ export function SummaryPublishPanel({ projectId = "", summaryId = "", emptyMessa
 
   const selectDraft = (id: string): void => {
     if (!id) return;
+    if (id === draftId) {
+      setDraftNonce((n) => n + 1);
+      return;
+    }
     setDraftId(id);
     setConfirmed(false);
-    void run(async () => {
-      const raw = asRecord(await callRawRpc("publish.get", { id, confirmed: false }));
-      const note = asRecord(raw.note);
-      setTitle(pickString(note, ["title"]));
-      const extracted = extractPlainText(note);
-      setContent(extracted.text);
-      setSanitized(extracted.sanitized);
-      rawDeltaRef.current = { plain: extracted.text, delta: readDelta(note) };
-      setDirty(false);
-      setBindValue("");
-      return t("publish.load.done");
-    });
+    setDirty(false);
+    setBindValue("");
   };
 
   const openVideo = (url: string): void => {
@@ -485,7 +492,8 @@ export function SummaryPublishPanel({ projectId = "", summaryId = "", emptyMessa
       .filter((row) => row.ok === false)
       .map((row) => formatPublishDurationText(pickString(row, ["text"])))
       .filter(Boolean);
-    return badItems.length > 0 ? name + " (" + badItems.join(t("common.enumSep")) + ")" : name;
+    if (badItems.length > 0) return name + " (" + badItems.join(t("common.enumSep")) + ")";
+    return gate.reason ? name + " (" + formatPublishDurationText(gate.reason) + ")" : name;
   });
   const blockerReasons: string[] = [];
   if (!draftId) blockerReasons.push(t("publish.publish.blocked.noDraft"));
@@ -506,7 +514,11 @@ export function SummaryPublishPanel({ projectId = "", summaryId = "", emptyMessa
       </div>
       {/* 逐条 items 已经在说「具体差在哪」，再印一遍 gate.reason 只是把同一件事讲两遍；
           只有后端一条明细都没给时才退回去显示这句总结。 */}
-      {gate.reason && gate.items.length === 0 ? <div className="wb-gate__reason">{formatPublishDurationText(gate.reason)}</div> : null}
+      {gate.reason &&
+      (gate.items.length === 0 ||
+        (gate.status !== "ok" && !gate.items.some((row) => row.ok === false))) ? (
+        <div className="wb-gate__reason">{formatPublishDurationText(gate.reason)}</div>
+      ) : null}
       <ul className="wb-gate__items">
         {gate.items.map((item, index) => (
           <li key={String(index)} data-ok={item.ok ? "true" : "false"}>

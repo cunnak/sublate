@@ -10,7 +10,7 @@ import { FolderOpen } from "lucide-react";
 import type { ReactNode } from "react";
 
 import { t } from "../../i18n";
-import type { JobProgressText, MergeHistoryRow } from "../merge-logic";
+import { formatMergeTimestamp, type JobProgressText, type MergeHistoryRow } from "../merge-logic";
 import { formatBytes } from "../business-shared";
 import { statusLabel, tKey } from "./types";
 
@@ -47,7 +47,7 @@ export function MergeHistory({ rows, onReveal }: MergeHistoryProps): ReactNode {
       <tbody>
         {rows.map((row) => (
           <tr key={row.id} data-testid="merge-history-row" data-merge-id={row.id}>
-            <td className="tnum">{row.createdAt || "—"}</td>
+            <td className="tnum">{formatMergeTimestamp(row.createdAt) || "—"}</td>
             <td title={row.outputPath || row.name}>
               {row.name || row.outputPath || "—"}
               {row.fallbackUsed ? (

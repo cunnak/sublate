@@ -120,7 +120,7 @@ export function ListTable({ rows, selectedId, checked, mediaReady, onSelect, onC
                         data-testid={"library-missing-" + row.id}
                         title={t("library.missing.hint", { paths: row.missing.join(" · ") })}
                       >
-                        {t("library.missing.badge", { count: row.missing.length })}
+                        {t(row.missing.length === 1 ? "library.missing.badge.one" : "library.missing.badge", { count: row.missing.length })}
                       </span>
                     ) : null}
                   </span>

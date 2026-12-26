@@ -69,7 +69,7 @@ function railTitle(panel: PanelId, mode: PanelMode, open: boolean, activity: Pan
     : open
       ? t("panel.rail.close", { title })
       : t("panel.rail.open", { title });
-  const parts = [base, t(PANEL_MODE_KEYS[mode])];
+  const parts = mode === "docked" ? [base] : [base, t(PANEL_MODE_KEYS[mode])];
   if (panel === "jobs") {
     if (activity.jobsRunning > 0) parts.push(t("panel.rail.badge.running", { count: activity.jobsRunning }));
     if (activity.jobsFailed > 0) parts.push(t("panel.rail.badge.failed", { count: activity.jobsFailed }));

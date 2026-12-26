@@ -103,6 +103,25 @@ export function localizeOnboardStep(step: OnboardStep): { title: string; detail:
  * 三个自带占位符的码（segment / step / canceled）不再重复拼数字；
  * 其余的码按 done/total、percent、detail 追加，跟后端 `_stage_code` 的拆解一一对应。
  */
+const RAW_STAGE_CODE_MAP: Record<string, string> = {
+  done: "job.stage.done",
+  completed: "job.stage.done",
+  succeeded: "job.stage.done",
+  queued: "job.stage.queued",
+  summarize: "job.stage.generate",
+  summary: "job.stage.generate",
+  summarizing: "job.stage.generate",
+  overview: "job.stage.overview",
+  critique: "job.stage.critique",
+  revise: "job.stage.revise",
+  asr: "job.stage.transcribing",
+  transcribe: "job.stage.transcribing",
+  transcribing: "job.stage.transcribing",
+  export: "job.stage.exporting",
+  exporting: "job.stage.exporting",
+  render: "job.stage.exporting",
+  rendering: "job.stage.exporting",
+};
 let stageCodeByZhCache: Map<string, string> | null = null;
 function stageCodeByZh(): Map<string, string> {
   if (stageCodeByZhCache) return stageCodeByZhCache;
@@ -132,7 +151,10 @@ export function localizeJobStage(
 ): string {
   const fallback = typeof stage === "string" ? stage : "";
   const explicitCode = typeof stageCode === "string" ? stageCode : "";
-  const code = explicitCode || (fallback ? stageCodeByZh().get(fallback) ?? "" : "");
+  const rawKey = fallback.trim().toLowerCase();
+  const rawMapped = !explicitCode && rawKey && RAW_STAGE_CODE_MAP[rawKey] ? RAW_STAGE_CODE_MAP[rawKey] : "";
+  const code =
+    explicitCode || (fallback ? stageCodeByZh().get(fallback) ?? "" : "") || rawMapped;
   const paramsForRender = { ...(stageParams ?? {}) };
   if (code === "job.stage.step" && typeof paramsForRender.label === "string") {
     paramsForRender.label = localizeModuleLabelText(paramsForRender.label);

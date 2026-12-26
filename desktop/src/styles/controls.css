@@ -618,3 +618,14 @@ input[type="radio"] { accent-color: var(--accent); }
   flex-shrink: 0;
   color: var(--accent);
 }
+
+.wb-button.wb-button--instant {
+  transition: none;
+}
+.wb-button.wb-button--instant:active:not(:disabled) {
+  transform: none;
+}
+
+.wb-select__item:focus-visible {
+  box-shadow: inset 0 0 0 1px var(--focus-ring);
+}

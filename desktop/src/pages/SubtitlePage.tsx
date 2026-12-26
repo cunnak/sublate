@@ -589,7 +589,8 @@ export function SubtitlePage(): ReactNode {
         dirtyRef.current = false;
         setDirty(false);
       }
-      return t("subtitle.save.done", { count: pickNumber(raw, ["count"]) ?? after.length });
+      const savedCount = pickNumber(raw, ["count"]) ?? after.length;
+      return t(savedCount === 1 ? "subtitle.save.done.one" : "subtitle.save.done", { count: savedCount });
     }, { reload: false });
   };
 
@@ -1192,7 +1193,7 @@ export function SubtitlePage(): ReactNode {
           <input className="wb-input wb-input--search" data-testid="subtitle-search" value={filter} placeholder={t("subtitle.search.placeholder")} onChange={(event) => setFilter(event.target.value)} />
           {/* 统计是中性事实：12px 灰字纯文本，不再占一颗带底色带描边的胶囊。 */}
           <span className="wb-page__stat" data-testid="subtitle-stats">
-            {t("subtitle.stats", {
+            {t(segments.length === 1 ? "subtitle.stats.one" : "subtitle.stats", {
               count: segments.length,
               // 后端没给 chars、或本地改过文本后它过期时，回退实时字数，不显示 0 字。
               chars:

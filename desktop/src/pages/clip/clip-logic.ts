@@ -301,6 +301,15 @@ export function chapterNodeTier(candidate: ClipCandidate): ClipChapterTier {
  * `candidate` 是节点自己；`chapter` 是与它同值的兼容别名，老调用方读
  * `node.chapter.id` 不会红。`children` 现在是递归节点数组（旧形状是候选数组）。
  */
+export function sortChapterChildrenByStart(nodes: readonly ClipChapterNode[]): ClipChapterNode[] {
+  const byStart = (a: ClipChapterNode, b: ClipChapterNode): number =>
+    (a.candidate.startMs ?? 0) - (b.candidate.startMs ?? 0);
+  return nodes.map((node) => ({
+    ...node,
+    children: sortChapterChildrenByStart([...node.children].sort(byStart)),
+  }));
+}
+
 export interface ClipChapterNode {
   candidate: ClipCandidate;
   /** 与 candidate 同值，只为兼容旧调用方；新代码请读 candidate。 */

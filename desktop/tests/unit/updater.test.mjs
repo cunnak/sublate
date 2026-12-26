@@ -1006,6 +1006,129 @@ try {
     "proxy session sets explicit fixed_servers mode",
     updaterSrc.includes("mode: \"fixed_servers\""),
   );
+  // ---------------------------------------------- B3 Track C updater regressions
+  {
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    const userDir = fs.mkdtempSync(path.join(TMP_ROOT, "user-b3-upd-"));
+    const userDir2 = fs.mkdtempSync(path.join(TMP_ROOT, "user-b3-upd2-"));
+    let mode = "ok";
+    let tagVersion = "v1.6.0";
+    const baseApi = "https://mock.local/api";
+    const fetchImpl = async (url) => {
+      const u = String(url);
+      if (u.includes("/releases/latest")) {
+        if (mode === "checkNetworkFail") throw Object.assign(new Error("socket hang up"), { code: "ECONNRESET" });
+        const base = "https://mock.local";
+        const payloadObj = {
+          tag_name: tagVersion,
+          name: "Sublate " + tagVersion,
+          body: "notes",
+          html_url: base + "/page",
+          draft: false,
+          prerelease: false,
+          assets: [
+            { name: NSIS_NAME, browser_download_url: base + "/download/nsis", size: PAYLOAD.length },
+            { name: "SHA256SUMS.txt", browser_download_url: base + "/SHA256SUMS.txt" },
+          ],
+        };
+        return new Response(JSON.stringify(payloadObj), { status: 200, headers: { "content-type": "application/json" } });
+      }
+      if (u.endsWith("/SHA256SUMS.txt")) {
+        return new Response(sha256(PAYLOAD) + "  " + NSIS_NAME + "\n", { status: 200 });
+      }
+      if (u.endsWith("/stall-reader")) {
+        const stream = new ReadableStream({ start(controller) { controller.enqueue(new Uint8Array([1, 2, 3])); } });
+        return new Response(stream, { status: 200 });
+      }
+      if (u.endsWith("/download/nsis")) {
+        if (mode === "resetBody") {
+          const stream = new ReadableStream({
+            start(controller) {
+              controller.enqueue(PAYLOAD.subarray(0, 4096));
+              controller.error(Object.assign(new Error("midstream reset"), { code: "ECONNRESET" }));
+            },
+          });
+          return new Response(stream, { status: 200, headers: { "content-length": String(PAYLOAD.length) } });
+        }
+        if (mode === "stallBody") {
+          const stream = new ReadableStream({
+            start(controller) { controller.enqueue(PAYLOAD.subarray(0, 4096)); },
+          });
+          return new Response(stream, { status: 200, headers: { "content-length": String(PAYLOAD.length) } });
+        }
+        return new Response(PAYLOAD, { status: 200, headers: { "content-length": String(PAYLOAD.length) } });
+      }
+      return new Response("not found", { status: 404 });
+    };
+    const mk = (dir) => {
+      const inst = new AppUpdater({
+        currentVersion: "1.5.2",
+        isPackaged: true,
+        execPath: makeInstallDir("nsis"),
+        userDataDir: dir,
+        releaseApiUrl: baseApi + "/releases/latest",
+        fallbackReleasePageUrl: "https://github.com/cunnak/sublate/releases",
+        getProxyUrl: () => "",
+        openExternal: () => {},
+        showItemInFolder: () => {},
+        requestQuit: () => {},
+        onStateChange: () => {},
+        requestTimeoutMs: 120,
+        fetchImpl,
+      });
+      updaters.push(inst);
+      return inst;
+    };
+    const u1 = mk(userDir);
+    const c0 = await u1.check({ manual: true });
+    check("B3U", "B3 initial check reaches available", c0.status === "available", c0);
+    const r0 = await u1.download();
+    check("B3U", "B3 initial download reaches ready", r0.status === "ready" && r0.sha256Verified === true && fs.existsSync(r0.downloadedPath), r0);
+    const readyPath = r0.downloadedPath;
+
+    // 1. fetchWithTimeout covers body read() hang and json() hang with ETIMEDOUT TimeoutError
+    const cleanups = [];
+    const stallRes = await u1.fetchWithTimeout("https://mock.local/stall-reader", { method: "GET" }, undefined, cleanups);
+    const reader = stallRes.body.getReader();
+    const first = await Promise.race([reader.read(), sleep(1500).then(() => "HUNG")]);
+    const second = await Promise.race([reader.read().then(() => "RESOLVED", (e) => e), sleep(1500).then(() => "HUNG")]);
+    check("B3U", "卡死的 body read() 在 requestTimeoutMs 内以 ETIMEDOUT TimeoutError reject",
+      first !== "HUNG" && second !== "HUNG" && second && second.code === "ETIMEDOUT" && second.name === "TimeoutError", { firstDone: first && first.done, code: second && second.code, name: second && second.name });
+    cleanups.forEach((fn) => fn());
+
+    // 2. check network failure after ready preserves ready
+    mode = "checkNetworkFail";
+    const cFail = await u1.check({ manual: true });
+    check("B3U", "ready 后手动 check 网络失败保持 ready/downloadedPath/sha256Verified",
+      cFail.status === "ready" && cFail.sha256Verified === true && cFail.downloadedPath === readyPath && fs.existsSync(readyPath), cFail);
+    mode = "ok";
+    const cSame = await u1.check({ manual: true });
+    check("B3U", "同版本同资源再次 check 保持 ready 安装包状态",
+      cSame.status === "ready" && cSame.sha256Verified === true && cSame.downloadedPath === readyPath, cSame);
+
+    // 3. non-abort mid-stream failure keeps existing finalPath and removes .part, restores ready
+    mode = "resetBody";
+    const dReset = await Promise.race([u1.download(), sleep(5000).then(() => ({ __timeout: true }))]);
+    check("B3U", "非中止中途写失败不删已有 finalPath、清 .part 且恢复 ready",
+      dReset.__timeout !== true && dReset.status === "ready" && dReset.sha256Verified === true &&
+      fs.existsSync(readyPath) && fs.readFileSync(readyPath).equals(PAYLOAD) && !fs.existsSync(readyPath + ".part"), dReset);
+
+    // 4. timeout mid-stream also settles and keeps prior finalPath
+    mode = "stallBody";
+    const dStall = await Promise.race([u1.download(), sleep(4000).then(() => ({ __timeout: true }))]);
+    check("B3U", "下载中途卡死按时超时收尾、不删已有 finalPath 且不残留 .part",
+      dStall.__timeout !== true && dStall.status === "ready" && fs.existsSync(readyPath) && !fs.existsSync(readyPath + ".part"), dStall);
+
+    // 5. failure without prior ready never leaves a bogus finalPath or .part
+    mode = "resetBody";
+    const u2 = mk(userDir2);
+    await u2.check({ manual: true });
+    const u2Final = path.join(userDir2, "updates", "1.6.0", NSIS_NAME);
+    const rFail = await u2.download();
+    check("B3U", "无历史 ready 时中途失败仅清 .part 且不产生 finalPath",
+      rFail.status === "error" && !fs.existsSync(u2Final) && !fs.existsSync(u2Final + ".part"), rFail);
+    mode = "ok";
+  }
 } finally {
   for (const instance of updaters) {
     try {

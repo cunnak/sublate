@@ -254,7 +254,7 @@ export function ExportQueuePanel(): ReactNode {
         type="button"
         className="wb-button wb-button--secondary"
         data-testid="export-queue-clear-done"
-        disabled={!hasDone}
+        disabled={!hasDone || items.length === 0}
         onClick={() => control("", "clear_done")}
       >
         {t("exportQueue.clearDone")}
@@ -263,7 +263,7 @@ export function ExportQueuePanel(): ReactNode {
         type="button"
         className="wb-button wb-button--secondary"
         data-testid="export-queue-retry-all"
-        disabled={!hasHwencFailure}
+        disabled={!hasHwencFailure || items.length === 0}
         onClick={() => retrySoftware("", true)}
       >
         {t("exportQueue.retryAll")}
@@ -383,6 +383,7 @@ export function ExportQueuePanel(): ReactNode {
                           type="button"
                           className="wb-button wb-button--secondary"
                           data-testid="export-queue-retry-software-all"
+                    disabled={items.length === 0}
                           onClick={() => retrySoftware("", true)}
                         >
                           {t("exportQueue.retrySoftwareAll")}

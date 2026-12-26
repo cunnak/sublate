@@ -2623,7 +2623,13 @@ export interface ClampBoundsResult {
 
 export type PopoutAction =
   | { kind: "focus-pending-merge"; pendingId: string }
-  | { kind: "focus-pending-review"; projectId: string };
+  | { kind: "focus-pending-review"; projectId: string }
+  | {
+      kind: "restore-recovery";
+      projectId: string;
+      stage: string;
+      snapshot?: JsonObject;
+    };
 
 export interface PopoutActionResult {
   ok: boolean;
@@ -2631,7 +2637,13 @@ export interface PopoutActionResult {
 
 export function normalizePopoutAction(input: unknown): PopoutAction | null {
   if (!input || typeof input !== "object") return null;
-  const raw = input as { kind?: unknown; pendingId?: unknown; projectId?: unknown };
+  const raw = input as {
+    kind?: unknown;
+    pendingId?: unknown;
+    projectId?: unknown;
+    stage?: unknown;
+    snapshot?: unknown;
+  };
   if (raw.kind === "focus-pending-merge" && typeof raw.pendingId === "string") {
     const pendingId = raw.pendingId.trim();
     return pendingId ? { kind: "focus-pending-merge", pendingId } : null;
@@ -2639,6 +2651,18 @@ export function normalizePopoutAction(input: unknown): PopoutAction | null {
   if (raw.kind === "focus-pending-review" && typeof raw.projectId === "string") {
     const projectId = raw.projectId.trim();
     return projectId ? { kind: "focus-pending-review", projectId } : null;
+  }
+  if (raw.kind === "restore-recovery" && typeof raw.projectId === "string") {
+    const projectId = raw.projectId.trim();
+    if (!projectId) return null;
+    const stage = typeof raw.stage === "string" && raw.stage.trim() ? raw.stage.trim() : "capture";
+    const snapshot =
+      raw.snapshot && typeof raw.snapshot === "object" && !Array.isArray(raw.snapshot)
+        ? (raw.snapshot as JsonObject)
+        : undefined;
+    return snapshot
+      ? { kind: "restore-recovery", projectId, stage, snapshot }
+      : { kind: "restore-recovery", projectId, stage };
   }
   return null;
 }

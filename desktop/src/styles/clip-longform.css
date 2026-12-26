@@ -82,9 +82,9 @@
 .wb-chapter {
   display: flex;
   flex-direction: column;
-  gap: var(--gap-1);
+  gap: 3px;
   min-width: 0;
-  padding: var(--gap-2);
+  padding: 6px 8px;
   border: 1px solid var(--line);
   border-radius: var(--radius-sm);
   background-color: var(--panel);
@@ -461,4 +461,18 @@
   color: var(--ember);
   font-size: var(--text-xs);
   line-height: 1.45;
+}
+
+.wb-chapter__meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px;
+  font-size: 12px;
+}
+.wb-clip-badges--inline {
+  display: inline-flex;
+  margin: 0;
+  gap: 4px;
+  margin-right: 4px;
 }

@@ -444,8 +444,15 @@ class JobManager:
         self.interrupted = self.repo.job_mark_interrupted()
         # 任务日志同时落盘：界面上关掉抽屉，日志还得留得住（用户回头要看"为什么失败"）
         self._logger = logger
+        self._finish_listeners: list[Callable[[str, dict[str, Any]], None]] = []
 
     # ------------------------------------------------------------- 注册
+
+    def add_finish_listener(
+        self, listener: Callable[[str, dict[str, Any]], None]
+    ) -> None:
+        """注册任务终态监听器（参数：job_id、job 行快照）；异常被隔离，不影响收尾。"""
+        self._finish_listeners.append(listener)
 
     def register(
         self,
@@ -811,6 +818,11 @@ class JobManager:
                 job["msg_code"] = finished_payload["msg_code"]
             if finished_payload["msg_params"]:
                 job["msg_params"] = finished_payload["msg_params"]
+        for listener in list(self._finish_listeners):
+            try:
+                listener(job_id, job)
+            except Exception:  # noqa: BLE001 - 监听器异常不得阻断其它监听器
+                _LOGGER.warning("任务 %s 终态监听器执行失败", job_id, exc_info=True)
         self.events.emit_now("job.finished", finished_payload)
 
     def _clean_tmp(self, job_id: str) -> None:

@@ -92,8 +92,10 @@ def make_batch_handler(
             for child in children:
                 try:
                     job = manager.get(child["job_id"])
-                except WBError:
+                except WBError as exc:
                     child["status"] = "failed"
+                    child["error"] = str(getattr(exc, "message", "") or exc)
+                    done += 1
                     continue
                 child["status"] = str(job.get("status") or "queued")
                 child_result = job.get("result") if isinstance(job.get("result"), dict) else {}

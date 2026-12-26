@@ -203,6 +203,12 @@ export function ClipPage(): ReactNode {
   /** 用户手动改过 HUD 位置后，版式推荐永远不再覆写。 */
   const hudPositionTouchedRef = useRef(false);
   const [layoutBusy, setLayoutBusy] = useState<boolean>(false);
+  const detectLayoutSeqRef = useRef(0);
+  useEffect(() => {
+    detectLayoutSeqRef.current += 1;
+    setLayoutBusy(false);
+    return () => { detectLayoutSeqRef.current += 1; };
+  }, [projectId]);
   const [mode, setMode] = useState<string>("precise");
   const [aspect, setAspect] = useState<string>("16x9");
   const [subtitleMode, setSubtitleMode] = useState<string>("none");
@@ -246,9 +252,12 @@ export function ClipPage(): ReactNode {
   }, [projectId, recommendedHudPosition]);
   const handleDetectLayout = async (): Promise<void> => {
     if (!projectId || layoutBusy) return;
+    const seq = ++detectLayoutSeqRef.current;
+    const pid = projectId;
     setLayoutBusy(true);
     try {
-      const res = asRecord(await callRawRpc("clip.visual.layout", { project_id: projectId, force: true }));
+      const res = asRecord(await callRawRpc("clip.visual.layout", { project_id: pid, force: true }));
+      if (seq !== detectLayoutSeqRef.current || projectIdRef.current !== pid) return;
       const detected = toClipVisualLayout(res.visual_layout);
       if (detected) {
         const pos = detected.recommendedHudPosition;
@@ -266,9 +275,10 @@ export function ClipPage(): ReactNode {
       }
       state.reload();
     } catch (caught) {
+      if (seq !== detectLayoutSeqRef.current || projectIdRef.current !== pid) return;
       setError(resolveUnknownError(caught));
     } finally {
-      setLayoutBusy(false);
+      if (seq === detectLayoutSeqRef.current && projectIdRef.current === pid) setLayoutBusy(false);
     }
   };
   const selected =
@@ -657,10 +667,6 @@ export function ClipPage(): ReactNode {
   useEffect(() => {
     setActiveRangeIndex(0);
   }, [selected?.id]);
-
-  useEffect(() => {
-    if (preciseLocked && mode !== "precise") setMode("precise");
-  }, [preciseLocked, mode]);
 
   /**
    * keymap 默认只绑了 Ctrl+Z / Ctrl+Shift+Z；多段编辑之后用户会按 Ctrl+Y 重做，
@@ -1110,7 +1116,7 @@ export function ClipPage(): ReactNode {
     aspect: aspect === "9x16" ? "9x16" : "16x9",
     vertical_mode: (verticalMode || "center") as ClipExportPresetConfig["vertical_mode"],
     crop_x: Math.round(Math.max(0, Math.min(1, cropX)) * 100),
-    mode: exportMode as ClipExportPresetConfig["mode"],
+    mode: mode as ClipExportPresetConfig["mode"],
     subtitle_mode: subtitleMode as ClipExportPresetConfig["subtitle_mode"],
     style_id: styleId === STYLE_DEFAULT ? "" : styleId,
     strip_punctuation: stripPunctuation,
@@ -1125,7 +1131,7 @@ export function ClipPage(): ReactNode {
     bgm_volume: bgmVolume,
     bgm_duck: bgmDuck,
     fade_ms: fadeMs,
-  }), [aspect, verticalMode, cropX, exportMode, subtitleMode, styleId, stripPunctuation, hud, bgm, bgmVolume, bgmDuck, fadeMs]);
+  }), [aspect, verticalMode, cropX, mode, subtitleMode, styleId, stripPunctuation, hud, bgm, bgmVolume, bgmDuck, fadeMs]);
 
   /** 选预设：把 18 项同步填进切片台状态（crop_x 百分比 → 0..1，style_id 空 → STYLE_DEFAULT）。 */
   const applyExportPreset = useCallback((config: ClipExportPresetConfig): void => {
@@ -1318,7 +1324,7 @@ export function ClipPage(): ReactNode {
         const skippedCount = pickNumber(raw, ["skipped_count"]) ?? 0;
         setDeleteOpen(false);
         setCheckedIds((prev) => prev.filter((item) => item !== id));
-        setSelectedId("");
+        setSelectedId((prev) => (prev === id ? "" : prev));
         const base = t("clip.delete.doneCount", { count: deletedCount });
         const detail = skippedCount > 0 ? t("clip.delete.skipped", { count: skippedCount }) : "";
         return detail ? base + " " + detail : base;
@@ -1487,7 +1493,7 @@ export function ClipPage(): ReactNode {
           variant={candidates.length === 0 ? "primary" : "secondary"}
           onSubmit={startAnalyze}
         />
-        <TopicCompileDialog chapters={chapterOptions} onSubmit={startTopicCompile} />
+        <TopicCompileDialog chapters={chapterOptions} onSubmit={startTopicCompile} projectId={projectId} />
         <button type="button" className="wb-button wb-button--secondary" data-testid="clip-create" onClick={create}>
           <Icon icon={Film} size={15} />
           <span>{t("clip.create")}</span>
@@ -1834,12 +1840,12 @@ export function ClipPage(): ReactNode {
               <div className="wb-clip-boundaries">
                 <span className="wb-field__label">{t("clip.field.start")}</span>
                 <ScrubbyNumberInput label={t("clip.field.start")} showLabel={false} value={startMs} defaultValue={0} min={0} max={Math.max(0, durationMs)} step={10} unit="ms" onChange={setStartMs} disabled={locked} testId="clip-start" />
-                <button type="button" className="wb-button wb-button--secondary" data-testid="clip-frame-start-prev" disabled={locked || payload.fps <= 0} onClick={() => nudge("start", -1)}>{t("clip.frame.prev")}</button>
-                <button type="button" className="wb-button wb-button--secondary" data-testid="clip-frame-start-next" disabled={locked || payload.fps <= 0} onClick={() => nudge("start", 1)}>{t("clip.frame.next")}</button>
+                <button type="button" className="wb-button wb-button--secondary wb-button--instant" data-testid="clip-frame-start-prev" disabled={locked || payload.fps <= 0} onClick={() => nudge("start", -1)}>{t("clip.frame.prev")}</button>
+                <button type="button" className="wb-button wb-button--secondary wb-button--instant" data-testid="clip-frame-start-next" disabled={locked || payload.fps <= 0} onClick={() => nudge("start", 1)}>{t("clip.frame.next")}</button>
                 <span className="wb-field__label">{t("clip.field.end")}</span>
                 <ScrubbyNumberInput label={t("clip.field.end")} showLabel={false} value={endMs} defaultValue={0} min={0} max={Math.max(0, durationMs)} step={10} unit="ms" onChange={setEndMs} disabled={locked} testId="clip-end" />
-                <button type="button" className="wb-button wb-button--secondary" data-testid="clip-frame-end-prev" disabled={locked || payload.fps <= 0} onClick={() => nudge("end", -1)}>{t("clip.frame.prev")}</button>
-                <button type="button" className="wb-button wb-button--secondary" data-testid="clip-frame-end-next" disabled={locked || payload.fps <= 0} onClick={() => nudge("end", 1)}>{t("clip.frame.next")}</button>
+                <button type="button" className="wb-button wb-button--secondary wb-button--instant" data-testid="clip-frame-end-prev" disabled={locked || payload.fps <= 0} onClick={() => nudge("end", -1)}>{t("clip.frame.prev")}</button>
+                <button type="button" className="wb-button wb-button--secondary wb-button--instant" data-testid="clip-frame-end-next" disabled={locked || payload.fps <= 0} onClick={() => nudge("end", 1)}>{t("clip.frame.next")}</button>
               </div>
              {/* 只留标题 + 帧率后缀：「1 帧约 40 毫秒」是算得出来的废话，占一行还让人以为有讲究。 */}
              <p className="wb-clip-hint">
@@ -2146,7 +2152,7 @@ export function ClipPage(): ReactNode {
 
       <DeleteClipDialog
         open={deleteOpen}
-        onOpenChange={setDeleteOpen}
+        onOpenChange={(open) => { if (!open && deleting) return; setDeleteOpen(open); }}
         title={selected?.title ?? ""}
         onConfirm={confirmDelete}
         childCount={selectedHasChildren ? selectedChildCount : 0}

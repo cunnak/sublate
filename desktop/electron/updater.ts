@@ -606,26 +606,116 @@ export class AppUpdater {
     const detach = (): void => {
       if (signal) signal.removeEventListener("abort", onAbort);
     };
+    let rejectTimeout!: (error: Error) => void;
+    const timeoutPromise = new Promise<never>((_, reject) => {
+      rejectTimeout = reject;
+    });
+    // A shared rejection source must never trigger unhandledRejection on its own.
+    timeoutPromise.catch(() => undefined);
+    const makeTimeoutError = (): Error => {
+      const err = new Error(mt("updater.error.timeout")) as Error & { code?: string };
+      err.name = "TimeoutError";
+      err.code = "ETIMEDOUT";
+      return err;
+    };
+    let finished = false;
+    const finishOnce = (): void => {
+      if (finished) return;
+      finished = true;
+      clearTimeout(timer);
+      detach();
+    };
     const timer = setTimeout(() => {
+      if (finished) return;
       timedOut = true;
       controller.abort();
+      rejectTimeout(makeTimeoutError());
     }, timeoutMs);
+    if (typeof timer === "object" && timer && "unref" in timer) {
+      (timer as { unref?: () => void }).unref?.();
+    }
+    const withBodyTimeout = <T,>(work: Promise<T>): Promise<T> => {
+      const raced = Promise.race([work, timeoutPromise]);
+      raced.catch(() => undefined);
+      return raced.finally(finishOnce);
+    };
+    const wrapReader = (reader: {
+      read: () => Promise<{ done: boolean; value?: unknown }>;
+      releaseLock?: () => void;
+      cancel?: (reason?: unknown) => Promise<unknown>;
+    }) => new Proxy(reader, {
+      get(rObj, rProp, rReceiver) {
+        if (rProp === "read") {
+          return () => {
+            const p = rObj.read();
+            return new Promise<{ done: boolean; value?: unknown }>((resolve, reject) => {
+              p.then((result) => {
+                if (result.done) finishOnce();
+                resolve(result);
+              }, (err) => {
+                finishOnce();
+                reject(err);
+              });
+              timeoutPromise.then(() => undefined, (err: Error) => reject(err));
+            });
+          };
+        }
+        if (rProp === "releaseLock") {
+          return (...args: unknown[]) => {
+            finishOnce();
+            return typeof rObj.releaseLock === "function" ? rObj.releaseLock() : undefined;
+          };
+        }
+        if (rProp === "cancel") {
+          return (...args: unknown[]) => {
+            finishOnce();
+            return typeof rObj.cancel === "function" ? rObj.cancel(args[0]) : Promise.resolve();
+          };
+        }
+        const rv = Reflect.get(rObj, rProp, rObj) as unknown;
+        return typeof rv === "function" ? (rv as (...x: unknown[]) => unknown).bind(rObj) : rv;
+      },
+    });
+    const wrapBodyStream = (stream: unknown): unknown => {
+      if (!stream || typeof (stream as { getReader?: unknown }).getReader !== "function") return stream;
+      const rawStream = stream as ReadableStream<Uint8Array>;
+      return new Proxy(rawStream, {
+        get(obj, prop) {
+          if (prop === "getReader") return () => wrapReader(obj.getReader());
+          const value = Reflect.get(obj, prop, obj) as unknown;
+          return typeof value === "function" ? (value as (...x: unknown[]) => unknown).bind(obj) : value;
+        },
+      });
+    };
+    const wrapBodyTarget = <T extends object>(target: T): T => {
+      return new Proxy(target, {
+        get(obj, prop) {
+          const value = Reflect.get(obj, prop, obj) as unknown;
+          if (prop === "body") return wrapBodyStream(value);
+          if (typeof value !== "function") return value;
+          if (prop === "json" || prop === "text" || prop === "arrayBuffer" || prop === "blob" || prop === "formData") {
+            return (...args: unknown[]) =>
+              withBodyTimeout(Promise.resolve((value as (...a: unknown[]) => unknown).apply(obj, args)));
+          }
+          return (value as (...x: unknown[]) => unknown).bind(obj);
+        },
+      });
+    };
     try {
       const fetchFn = await this.resolveFetch();
-      const response = await fetchFn(url, { ...init, signal: controller.signal });
-      if (cleanups) cleanups.push(detach);
-      else detach();
-      return response;
+      const rawFetch = fetchFn(url, { ...init, signal: controller.signal });
+      rawFetch.catch(() => undefined);
+      const response = await Promise.race([rawFetch, timeoutPromise]);
+      const wrapped = wrapBodyTarget(response);
+      if (cleanups) cleanups.push(finishOnce);
+      // Keep timer alive until body methods complete; cleanups can also finish it.
+      return wrapped;
     } catch (error) {
-      detach();
-      if (timedOut) {
-        const timeoutError = new Error(mt("updater.error.timeout"));
-        (timeoutError as Error & { code?: string }).code = "ETIMEDOUT";
-        throw timeoutError;
+      finishOnce();
+      if (timedOut || (error as { code?: string })?.code === "ETIMEDOUT") {
+        throw makeTimeoutError();
       }
       throw error;
-    } finally {
-      clearTimeout(timer);
     }
   }
 
@@ -703,6 +793,10 @@ export class AppUpdater {
     if (this.state.status === "downloading") return this.snapshot();
     this.checking = true;
     const previous = this.snapshot();
+    const priorReady =
+      previous.status === "ready" && previous.sha256Verified && Boolean(previous.downloadedPath)
+        ? { ...previous }
+        : null;
     if (manual) {
       this.patch({ status: "checking", errorMessage: "" });
     }
@@ -797,11 +891,19 @@ export class AppUpdater {
         }
         this.state = {
           ...this.state,
-          status: "error",
+          ...(priorReady
+            ? {
+                status: "ready" as const,
+                downloadedPath: priorReady.downloadedPath,
+                sha256Verified: true,
+                progress: priorReady.progress,
+                bytesDownloaded: priorReady.bytesDownloaded,
+              }
+            : {}),
           latestVersion: latest,
           releaseNotes: typeof release.body === "string" ? release.body : "",
           releaseUrl: release.html_url || this.options.fallbackReleasePageUrl,
-          assetName: "",
+          assetName: priorReady ? priorReady.assetName : "",
           assetKind: kind,
           errorMessage: message,
           checkedAt: now,
@@ -809,19 +911,24 @@ export class AppUpdater {
         this.persist();
         return this.patch({});
       }
+      const keepReady =
+        priorReady &&
+        priorReady.latestVersion === latest &&
+        priorReady.assetName === picked.asset.name &&
+        Boolean(priorReady.downloadedPath);
       this.state = {
         ...this.state,
-        status: "available",
+        status: keepReady ? "ready" : "available",
         latestVersion: latest,
         releaseNotes: typeof release.body === "string" ? release.body : "",
         releaseUrl: release.html_url || this.options.fallbackReleasePageUrl,
         assetName: picked.asset.name,
         assetKind: kind,
-        progress: 0,
-        bytesDownloaded: 0,
+        progress: keepReady ? 1 : 0,
+        bytesDownloaded: keepReady ? priorReady.bytesDownloaded : 0,
         bytesTotal: typeof picked.asset.size === "number" ? picked.asset.size : 0,
-        downloadedPath: "",
-        sha256Verified: false,
+        downloadedPath: keepReady ? priorReady.downloadedPath : "",
+        sha256Verified: keepReady ? true : false,
         errorMessage: "",
         checkedAt: now,
       };
@@ -837,7 +944,9 @@ export class AppUpdater {
         this.state = { ...previous };
         return this.snapshot();
       }
-      this.state = { ...this.state, status: "error", errorMessage: friendly, checkedAt: this.state.checkedAt };
+      this.state = priorReady
+        ? { ...priorReady, errorMessage: friendly }
+        : { ...this.state, status: "error", errorMessage: friendly, checkedAt: this.state.checkedAt };
       return this.patch({});
     } finally {
       this.checking = false;
@@ -876,19 +985,38 @@ export class AppUpdater {
   }
 
   private async runDownload(): Promise<UpdaterState> {
+    const startSnapshot = this.snapshot();
+    const priorReadyDownload =
+      startSnapshot.status === "ready" && startSnapshot.sha256Verified && Boolean(startSnapshot.downloadedPath)
+        ? startSnapshot
+        : null;
+    const restoreReadyExtra = priorReadyDownload
+      ? {
+          status: "ready" as const,
+          downloadedPath: priorReadyDownload.downloadedPath,
+          sha256Verified: true,
+          progress: priorReadyDownload.progress,
+          bytesDownloaded: priorReadyDownload.bytesDownloaded,
+          assetName: priorReadyDownload.assetName,
+          latestVersion: priorReadyDownload.latestVersion,
+          releaseUrl: priorReadyDownload.releaseUrl,
+        }
+      : undefined;
+    const failDownloadKeeping = (msg: string): UpdaterState =>
+      this.failDownload(msg, restoreReadyExtra);
     const asset = this.selectedAsset;
     const version = this.state.latestVersion;
     if (!asset || !version) {
-      return this.failDownload(mt("updater.error.noAsset"));
+      return failDownloadKeeping(mt("updater.error.noAsset"));
     }
     if (!isValidVersionTag(version)) {
-      return this.failDownload(mt("updater.error.invalidResponse"));
+      return failDownloadKeeping(mt("updater.error.invalidResponse"));
     }
     try {
       this.assertAllowedUrl(asset.browser_download_url);
       if (this.checksumsAsset) this.assertAllowedUrl(this.checksumsAsset.browser_download_url);
     } catch {
-      return this.failDownload(mt("updater.error.badUrl"));
+      return failDownloadKeeping(mt("updater.error.badUrl"));
     }
     const dir = path.join(this.options.userDataDir, "updates", version);
     const finalPath = path.join(dir, asset.name);
@@ -896,7 +1024,7 @@ export class AppUpdater {
     try {
       fs.mkdirSync(dir, { recursive: true });
     } catch (error) {
-      return this.failDownload(mt("updater.error.downloadFailed"));
+      return failDownloadKeeping(mt("updater.error.downloadFailed"));
     }
     const abort = new AbortController();
     this.downloadAbort = abort;
@@ -998,8 +1126,7 @@ export class AppUpdater {
       // Checksum manifest is mandatory: never trust an unverified installer.
       if (!this.checksumsAsset) {
         this.safeUnlink(partPath);
-        this.safeUnlink(finalPath);
-        return this.failDownload(mt("updater.error.shaMissing"));
+        return failDownloadKeeping(mt("updater.error.shaMissing"));
       }
       const sumsResponse = await this.fetchWithTimeout(
         this.checksumsAsset.browser_download_url,
@@ -1009,22 +1136,19 @@ export class AppUpdater {
       );
       if (!sumsResponse.ok) {
         this.safeUnlink(partPath);
-        this.safeUnlink(finalPath);
-        return this.failDownload(mt("updater.error.shaMissing"));
+        return failDownloadKeeping(mt("updater.error.shaMissing"));
       }
       const sumsText = await sumsResponse.text();
       const sums = parseSha256Sums(sumsText);
       const expected = sums.get(asset.name.toLowerCase()) ?? "";
       if (!expected) {
         this.safeUnlink(partPath);
-        this.safeUnlink(finalPath);
-        return this.failDownload(mt("updater.error.shaMissing"));
+        return failDownloadKeeping(mt("updater.error.shaMissing"));
       }
       const verified = await verifyFileSha256(partPath, expected);
       if (!verified.ok) {
         this.safeUnlink(partPath);
-        this.safeUnlink(finalPath);
-        return this.failDownload(mt("updater.error.shaMismatch"));
+        return failDownloadKeeping(mt("updater.error.shaMismatch"));
       }
       try {
         if (fs.existsSync(finalPath)) fs.unlinkSync(finalPath);
@@ -1075,12 +1199,12 @@ export class AppUpdater {
           downloadedPath: "",
           sha256Verified: false,
           errorMessage: "",
+          ...(restoreReadyExtra ?? {}),
         });
       }
       this.safeUnlink(partPath);
-      this.safeUnlink(finalPath);
       const message = this.describeFetchError(error, true) || mt("updater.error.downloadFailed");
-      return this.failDownload(message);
+      return failDownloadKeeping(message);
     } finally {
       for (const cleanup of abortCleanups) {
         try {

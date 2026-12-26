@@ -53,7 +53,7 @@ export function StageWorkspace({
         其余阶段顶栏导航已经把当前阶段高亮出来了，再单独印一遍「字幕台 / 切片台 /
         素材库 / 新建采集」是纯重复，白占 34px 纵向空间。
       */}
-      {stage === "summary" ? (
+      {stage === "summary" && summaryProjectView !== "publish" ? (
         <div className="wb-stage-head">
           <Icon icon={def.icon} size={14} />
           <span className="wb-stage-head__title" data-testid="wb-stage-title">

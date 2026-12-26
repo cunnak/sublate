@@ -110,7 +110,7 @@ export function UpdateCard({ fallbackVersion = "" }: { fallbackVersion?: string 
           <span>{t("updater.currentVersion")}</span>
           <span className="tnum">{currentVersion ? "v" + currentVersion : "—"}</span>
           <span className="about-update__meta-sep" aria-hidden="true">·</span>
-          <span>{t("updater.lastChecked")}</span>
+          <span>{t("updater.lastChecked")}{t("common.colon")}</span>
           <span className="tnum" data-testid="updater-checked-at">
             {updater.checkedAt ? new Date(updater.checkedAt).toLocaleString() : t("updater.neverChecked")}
           </span>

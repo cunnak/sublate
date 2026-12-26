@@ -10,7 +10,7 @@
 import type { ReactNode } from "react";
 
 import { t } from "../../i18n";
-import { formatEstimate, type MergeMode, type PreflightSummary } from "../merge-logic";
+import { formatEstimate, formatMergeTimestamp, localizeMergeNotice, type MergeMode, type PreflightSummary } from "../merge-logic";
 import { tKey, type PreflightItem } from "./types";
 
 export interface PreflightPanelProps {
@@ -46,10 +46,14 @@ export function PreflightPanel({ summary, items, estimate, mode }: PreflightPane
       <div className="wb-preflight-summary">
         <SummaryItem>{t("merge.preflight.count", { count: summary.count })}</SummaryItem>
         {summary.missing > 0 ? (
-          <SummaryItem tone="danger">{t("merge.preflight.missing", { count: summary.missing })}</SummaryItem>
+          <SummaryItem tone="danger">
+            {t(summary.missing === 1 ? "merge.preflight.missing.one" : "merge.preflight.missing", { count: summary.missing })}
+          </SummaryItem>
         ) : null}
         {summary.broken > 0 ? (
-          <SummaryItem tone="danger">{t("merge.preflight.broken", { count: summary.broken })}</SummaryItem>
+          <SummaryItem tone="danger">
+            {t(summary.broken === 1 ? "merge.preflight.broken.one" : "merge.preflight.broken", { count: summary.broken })}
+          </SummaryItem>
         ) : null}
         {summary.totalText ? (
           <SummaryItem>{t("merge.preflight.total", { size: summary.totalText })}</SummaryItem>
@@ -59,11 +63,13 @@ export function PreflightPanel({ summary, items, estimate, mode }: PreflightPane
             ? t("merge.preflight.target", { target: summary.targetText })
             : t("merge.preflight.targetUnknown")}
         </SummaryItem>
-        <SummaryItem tone={summary.canQuick ? undefined : "warn"}>
-          {summary.canQuick ? t("merge.preflight.canQuick") : t("merge.preflight.mustPrecise")}
-        </SummaryItem>
+        {summary.count >= 2 ? (
+          <SummaryItem tone={summary.canQuick ? undefined : "warn"}>
+            {summary.canQuick ? t("merge.preflight.canQuick") : t("merge.preflight.mustPrecise")}
+          </SummaryItem>
+        ) : null}
         {summary.checkedAt ? (
-          <SummaryItem>{t("merge.preflight.checkedAt", { time: summary.checkedAt })}</SummaryItem>
+          <SummaryItem>{t("merge.preflight.checkedAt", { time: formatMergeTimestamp(summary.checkedAt) || summary.checkedAt })}</SummaryItem>
         ) : null}
       </div>
 
@@ -86,7 +92,7 @@ export function PreflightPanel({ summary, items, estimate, mode }: PreflightPane
         <ul className="wb-warning-list" data-testid="merge-warning-list">
           {summary.warnings.map((warning, index) => (
             <li className="wb-warning-list__item" key={warning + "#" + index}>
-              {warning}
+              {localizeMergeNotice(warning)}
             </li>
           ))}
         </ul>
@@ -94,7 +100,7 @@ export function PreflightPanel({ summary, items, estimate, mode }: PreflightPane
 
       <div data-testid="merge-diff">
         <div className="wb-page__section-hint">{t("merge.diff.title")}</div>
-        {summary.differences.length === 0 ? (
+        {summary.count < 2 ? null : summary.differences.length === 0 ? (
           <div className="wb-page__empty-inline">{t("merge.diff.empty")}</div>
         ) : (
           <table className="wb-table wb-diff-table">
@@ -127,11 +133,18 @@ export function PreflightPanel({ summary, items, estimate, mode }: PreflightPane
           </thead>
           <tbody>
             {items.map((item, index) => (
-              <tr key={item.path + "#" + index} data-ok={item.ok ? "true" : "false"}>
-                <td title={item.path}>{item.name || item.path}</td>
+              <tr
+                key={item.path + "#" + index}
+                data-ok={item.ok ? "true" : "false"}
+                data-missing={!item.exists ? "true" : "false"}
+              >
+                <td title={item.path}>
+                  {item.name || item.path}
+                  {!item.exists ? <span className="wb-merge-missing-badge">{t("merge.sources.missing")}</span> : null}
+                </td>
                 <td>{item.ok ? t("merge.ok") : t("merge.bad")}</td>
                 <td className="wb-merge-list__reason" title={item.reason}>
-                  {item.reason}
+                  {localizeMergeNotice(item.reason)}
                 </td>
               </tr>
             ))}

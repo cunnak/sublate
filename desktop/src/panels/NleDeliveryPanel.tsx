@@ -15,6 +15,7 @@ import { hasI18nKey, t, type I18nKey } from "../i18n";
 import { resolveUnknownError } from "../i18n/error-message";
 import { callRawRpc, hasDesktopBridge } from "../system/rpc";
 import { Icon } from "../components/ui/Icon";
+import { useOptionalActiveProject } from "../workspace/active-project";
 
 /** nle.info 单通道：契约里的可选增量字段直接复用，旧后端四个基础字段即可。 */
 export interface NleChannel extends NleChannelInfo {}
@@ -213,6 +214,17 @@ export function NleDeliveryPanel({
   const [deliverPath, setDeliverPath] = useState<string>("");
   const [deliverNotes, setDeliverNotes] = useState<string[]>([]);
 
+  const activeProject = useOptionalActiveProject();
+  const resolvedProjectId = projectId || activeProject?.project?.id || "";
+
+  useEffect(() => {
+    setDeliverJobId("");
+    setDeliverPath("");
+    setDeliverNotes([]);
+    setMessage("");
+    setError(null);
+  }, [resolvedProjectId]);
+
   useEffect(() => {
     let alive = true;
     if (!hasDesktopBridge()) {
@@ -315,7 +327,7 @@ export function NleDeliveryPanel({
   const isMulti = selectedCandidateIds.length > 1;
 
   const deliver = (): void => {
-    if (!projectId || delivering) return;
+    if (!resolvedProjectId || delivering) return;
     const ids = selectedCandidateIds.length ? selectedCandidateIds : candidateId ? [candidateId] : [];
     if (!ids.length) return;
     setDelivering(true);
@@ -324,7 +336,7 @@ export function NleDeliveryPanel({
     setDeliverPath("");
     setDeliverNotes([]);
     const params: Record<string, unknown> = {
-      project_id: projectId,
+      project_id: resolvedProjectId,
       channel: selected,
       place_in_app: false,
     };
@@ -462,7 +474,7 @@ export function NleDeliveryPanel({
           {t("nle.multi.unsupported")}
         </p>
       ) : null}
-      {projectId && (candidateId || selectedCandidateIds.length > 0) ? (
+      {resolvedProjectId && (candidateId || selectedCandidateIds.length > 0) ? (
         <div className="wb-nle__deliver">
           <button
             type="button"

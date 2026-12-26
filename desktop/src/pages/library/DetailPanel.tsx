@@ -121,7 +121,7 @@ export function DetailPanel({ detail, proxy, onOpenStage, onTranscribe, onRunMod
             <span className="wb-mono">{formatBytes(pickNumber(asset, ["bytes"]))}</span>
             {asset.exists === false ? (
               <span className="wb-missing-badge" data-testid="library-asset-missing">
-                {t("library.missing.badge", { count: 1 })}
+                {t("library.missing.badge.one", { count: 1 })}
               </span>
             ) : null}
           </li>

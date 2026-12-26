@@ -23,6 +23,7 @@ import {
   isCandidateLocked,
   mergeBlockKey,
   mergeableSectionIds,
+  sortChapterChildrenByStart,
   type ClipCandidate,
   type ClipChapterNode,
 } from "./clip-logic";
@@ -182,7 +183,7 @@ function ChapterNode({
             data-candidate-id={candidate.id}
             aria-expanded={!isCollapsed}
             aria-label={t("clip.chapter.toggle")}
-            title={t("clip.chapter.childCount", { count: node.children.length })}
+            title={t(node.children.length === 1 ? "clip.chapter.childCount.one" : "clip.chapter.childCount", { count: node.children.length })}
             onClick={() => onToggleCollapsed(candidate.id)}
           >
             <Icon icon={isCollapsed ? ChevronRight : ChevronDown} size={14} />
@@ -211,9 +212,8 @@ function ChapterNode({
           {candidate.title}
         </button>
       </div>
-      {badges.length > 0 ? <div className="wb-clip-badges">{badges.slice(0, 2)}</div> : null}
-      {/* 时长 · 匹配度 · 子项数并成一行 12px 灰字：三项本来就是一个「这一章有多长多重」的读数。 */}
       <div className="wb-chapter__meta tnum" data-testid="clip-chapter-duration">
+        {badges.length > 0 ? <span className="wb-clip-badges wb-clip-badges--inline">{badges.slice(0, 2)}</span> : null}
         {showSaved
           ? t("clip.chapter.saved", {
               effective: formatTime(candidate.effectiveMs),
@@ -226,7 +226,7 @@ function ChapterNode({
         </span>
         {node.children.length > 0 ? (
           <span data-testid="clip-chapter-childcount">
-            {" · " + t("clip.chapter.childCount", { count: node.children.length })}
+            {" · " + t(node.children.length === 1 ? "clip.chapter.childCount.one" : "clip.chapter.childCount", { count: node.children.length })}
           </span>
         ) : null}
       </div>
@@ -466,7 +466,7 @@ export function ChapterTreeList({
         </div>
       ) : null}
       <ul className="wb-chapter-list" data-testid="clip-candidates">
-        {nodes.map((node, index) => (
+        {sortChapterChildrenByStart(nodes).map((node, index) => (
           <ChapterNode
             key={node.candidate.id + "#" + index}
             node={node}

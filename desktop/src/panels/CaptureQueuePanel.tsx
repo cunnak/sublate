@@ -222,7 +222,7 @@ export function CaptureQueuePanel({ panelId }: CaptureQueuePanelProps): ReactNod
                   <div className="wb-dock-panel__item-main">
                     <span className="wb-dock-panel__item-title">{pickString(item, ["title"]) || pendingId}</span>
                     <span className="wb-dock-panel__item-detail">
-                      {t("dock.queue.segments", { count: segments.length })}
+                      {t(segments.length === 1 ? "dock.queue.segments.one" : "dock.queue.segments", { count: segments.length })}
                       {pickString(item, ["mode"]) ? " · " + pickString(item, ["mode"]) : ""}
                     </span>
                   </div>

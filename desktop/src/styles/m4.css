@@ -1017,3 +1017,21 @@
   font-variant-numeric: tabular-nums;
   font-feature-settings: "tnum" 1;
 }
+
+.wb-queue__error-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+.wb-queue__error-btn {
+  font-size: 12px;
+  padding: 1px 6px;
+  flex-shrink: 0;
+}
+.wb-queue__error--expanded {
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-width: none;
+}
