@@ -32,6 +32,7 @@ import {
   type PipelineStepSlot,
 } from "../jobs-logic";
 import { jobKindKey } from "./job-labels";
+import { localizeModuleLabel } from "../../i18n/catalog-labels";
 
 function asRecord(value: unknown): Record<string, unknown> {
   if (value && typeof value === "object" && !Array.isArray(value)) return value as Record<string, unknown>;
@@ -88,7 +89,7 @@ function pipelineSummary(job: JobRow, stats: PipelineStats, expanded: boolean): 
   if (stats.running) {
     const percent = Math.round((Number(stats.running.progress) || 0) * 100);
     if (isMultiVideo(job)) return t("jobs.pipeline.runningMulti", { done: stats.done, total });
-    const label = String(stats.running.label || "") || t(jobKindKey(stats.running.module));
+    const label = localizeModuleLabel(String(stats.running.module ?? ""), String(stats.running.label || "") || t(jobKindKey(stats.running.module)));
     const index = Number(stats.running.step_index) || 0;
     const stepTotal = Number(stats.running.step_total) || 0;
     if (index > 0 && stepTotal > 0) {
@@ -147,8 +148,10 @@ function PipelineStepRow({
   const badge = stepStatusBadge(step.status);
   const action = stepActionOf(step);
   const percent = Math.round((Number(step.progress) || 0) * 100);
-  const label =
-    String(step.label || "") || t(jobKindKey(String(step.module ?? ""))) || String(step.module ?? "") || t("jobs.pipeline.stepFallback");
+  const label = localizeModuleLabel(
+    String(step.module ?? ""),
+    String(step.label || "") || t(jobKindKey(String(step.module ?? ""))) || String(step.module ?? "") || t("jobs.pipeline.stepFallback"),
+  );
   const note = isWaitingReview ? String(step.error_message || "") : String(step.error_message || step.stage || "");
   const showStatusPill = !(isSkipped && note) && !isWaitingReview;
   return (

@@ -23,7 +23,6 @@ import * as PopoverPrimitive from "@radix-ui/react-popover";
 import { t, type I18nKey } from "../i18n";
 import { resolveRpcError, resolveUnknownError } from "../i18n/error-message";
 import { localizeJobStage, type JsonPrimitive } from "../i18n/semantics";
-import { truncatePathMiddle } from "../../shared/path-utils";
 import { Icon } from "../components/ui/Icon";
 import { ContextMenu } from "../components/ui/ContextMenu";
 import { RefreshButton } from "../components/ui/RefreshButton";
@@ -52,6 +51,7 @@ import {
 import { PipelineCard } from "./jobs/PipelineCard";
 import { applyChildToParent, applyPipelineProgress, eventPatch, upsertJob } from "./jobs/job-events";
 import { jobKindKey } from "./jobs/job-labels";
+import { localizeJobError } from "../i18n/semantics";
 
 /** 事件可能丢（长任务收尾那一刻尤其容易），所以收尾类事件后再对账一次。 */
 const RECONCILE_MS = 400;
@@ -431,13 +431,13 @@ export function JobsPanel(_props: JobsPanelProps): ReactNode {
     const title = String(row.target_title ?? "").trim() || t(jobKindKey(kind)) || item.id;
     const errorText =
       item.errorMessage || item.errorCode
-        ? resolveRpcError({ code: item.errorCode, message: item.errorMessage })
+        ? localizeJobError({ code: item.errorCode, message: item.errorMessage })
         : "";
     const durationText = item.durationMs ? formatJobDuration(item.durationMs) : t("jobs.durationUnknown");
     const summaryText = item.outputPath
       ? t("jobs.summary", {
           duration: durationText,
-          artifact: truncatePathMiddle(item.outputPath, 36),
+          artifact: item.outputPath,
         })
       : t("jobs.summaryNoArtifact", { duration: durationText });
     const summaryTitle = item.outputPath
@@ -471,7 +471,7 @@ export function JobsPanel(_props: JobsPanelProps): ReactNode {
               {errorText ? (
                 <span className="wb-queue__error" title={errorText}>{errorText}</span>
               ) : item.outputPath ? (
-                <span className="wb-queue__path tnum" title={item.outputPath}>{truncatePathMiddle(item.outputPath, 48)}</span>
+                <span className="wb-queue__path tnum" title={item.outputPath}>{item.outputPath}</span>
               ) : null}
               {/* 活跃普通任务也要看得见进度：事件推进度时只有文字徽章变化太钝，
                   用户盯着一行「运行中」十几分钟分不清是在动还是卡住。 */}
@@ -520,14 +520,15 @@ export function JobsPanel(_props: JobsPanelProps): ReactNode {
               {item.outputPath && hasOpenOutputFolderAction() ? (
                 <button
                   type="button"
-                  className="wb-button wb-button--ghost"
+                  className="wb-button wb-button--ghost wb-button--icon"
+                  aria-label={t("menu.jobs.openOutput")}
+                  title={t("menu.jobs.openOutput")}
                   data-testid={"jobs-open-" + item.id}
                   onClick={() => {
                     void openOutputFolder(item.outputPath ?? "").then((result) => feedback.report(result));
                   }}
                 >
                   <Icon icon={FolderOpen} size={13} />
-                  <span>{t("menu.jobs.openOutput")}</span>
                 </button>
               ) : null}
             </span>

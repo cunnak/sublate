@@ -36,6 +36,8 @@ import {
   type LightRequest,
   type PendingSummaryDrop,
 } from "./summary-drop";
+import { localizeJobErrorFromRow, localizeJobStageFromRow } from "../i18n/semantics";
+import { summaryCollectionButtonVariant } from "./summary-collection-buttons";
 
 type SummaryOptions = {
   roles: Obj[];
@@ -279,9 +281,9 @@ function ProjectSummary({ activeJob, onJobStarted, onJobDone }: { activeJob: Job
         if (TERMINAL_JOB_STATUSES.has(status)) {
           if (!cancelled) {
             if (status === "failed") {
-              setError(pickString(raw, ["error_message"]) || t("summary.job.failed"));
+              setError(localizeJobErrorFromRow(raw, t("summary.job.failed")));
             } else if (status === "canceled" || status === "cancelled") {
-              setError(pickString(raw, ["error_message"]) || t("summary.job.canceled"));
+              setError(localizeJobErrorFromRow(raw, t("summary.job.canceled")));
             } else {
               setMessage(t("summary.job.done"));
             }
@@ -290,7 +292,7 @@ function ProjectSummary({ activeJob, onJobStarted, onJobDone }: { activeJob: Job
           }
           return;
         }
-        const nextStage = pickString(raw, ["stage"]) || pickString(raw, ["stage_code"]);
+        const nextStage = localizeJobStageFromRow(raw);
         if (!cancelled && nextStage) setJobStage(nextStage);
       } catch {
         // 事件通道是主通道；轮询只是兜底，单次失败不打断。
@@ -346,7 +348,7 @@ function ProjectSummary({ activeJob, onJobStarted, onJobDone }: { activeJob: Job
       const finished = asRecord(asRecord(event.payload).job);
       if (pickString(finished, ["type"]) !== "summary.run") return;
       if (pickString(finished, ["id"]) !== activeJob?.id) return;
-      setJobStage(pickString(finished, ["stage"]) || pickString(finished, ["stage_code"]));
+      setJobStage(localizeJobStageFromRow(finished));
     });
     return () => {
       if (typeof off === "function") off();
@@ -370,7 +372,7 @@ function ProjectSummary({ activeJob, onJobStarted, onJobDone }: { activeJob: Job
       const status = pickString(finished, ["status"]).toLowerCase();
       if (status === "failed" || status === "canceled" || status === "cancelled") {
         setMessage("");
-        setError(pickString(finished, ["error_message"]) || t("summary.job.failed"));
+        setError(localizeJobErrorFromRow(finished, t("summary.job.failed")));
       } else {
         setError("");
         setMessage(t("summary.job.done"));
@@ -855,8 +857,8 @@ function CollectionSummary(): ReactNode {
         const status = pickString(raw, ["status"]).toLowerCase();
         if (TERMINAL_JOB_STATUSES.has(status)) {
           if (!cancelled) {
-            if (status === "failed") setError(pickString(raw, ["error_message"]) || t("summary.collection.failed"));
-            else if (status === "canceled" || status === "cancelled") setError(pickString(raw, ["error_message"]) || t("summary.job.canceled"));
+            if (status === "failed") setError(localizeJobErrorFromRow(raw, t("summary.collection.failed")));
+            else if (status === "canceled" || status === "cancelled") setError(localizeJobErrorFromRow(raw, t("summary.job.canceled")));
             else setMessage(t("summary.collection.done"));
             detailState.reload();
             listState.reload();
@@ -919,7 +921,7 @@ function CollectionSummary(): ReactNode {
       const status = pickString(finished, ["status"]).toLowerCase();
       if (status === "failed" || status === "canceled" || status === "cancelled") {
         setMessage("");
-        setError(pickString(finished, ["error_message"]) || t("summary.collection.failed"));
+        setError(localizeJobErrorFromRow(finished, t("summary.collection.failed")));
       } else {
         setError("");
         setMessage(t("summary.collection.done"));
@@ -1055,7 +1057,7 @@ function CollectionSummary(): ReactNode {
           {t("summary.collection.progress", { summarized, total: children.length || (pickNumber(current ?? {}, ["items"]) ?? 0) })}
         </span>
         <span className="wb-page__spacer" />
-        <button type="button" className="wb-button wb-button--primary" onClick={generate} disabled={Boolean(job)} data-testid="summary-collection-generate">{t("summary.collection.generate")}</button>
+        <button type="button" className={"wb-button " + summaryCollectionButtonVariant(Boolean(overviewContent), "generate")} onClick={generate} disabled={Boolean(job)} data-testid="summary-collection-generate">{t("summary.collection.generate")}</button>
         <button type="button" className="wb-button wb-button--secondary" onClick={() => { detailState.reload(); listState.reload(); setReattachNonce((value) => value + 1); }} data-testid="summary-collection-refresh">{t("summary.refresh")}</button>
       </PageToolbar>
 
@@ -1082,7 +1084,7 @@ function CollectionSummary(): ReactNode {
           <button type="button" className="wb-button wb-button--ghost" onClick={pickOutDir} data-testid="summary-collection-pick-dir">{t("summary.export.pickDir")}</button>
           <span className="wb-note-export__dir" title={outDir || t("summary.export.outDirHint")}>{outDir || t("summary.export.outDirHint")}</span>
           <span className="wb-page__spacer" />
-          <button type="button" className="wb-button wb-button--primary" onClick={exportCollection} disabled={busy || !overviewContent} data-testid="summary-collection-export-submit">{busy ? t("summary.export.working") : t("summary.collection.export")}</button>
+          <button type="button" className={"wb-button " + summaryCollectionButtonVariant(Boolean(overviewContent), "export")} onClick={exportCollection} disabled={busy || !overviewContent} data-testid="summary-collection-export-submit">{busy ? t("summary.export.working") : t("summary.collection.export")}</button>
         </div>
       </div>
 

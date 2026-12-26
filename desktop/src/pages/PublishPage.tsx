@@ -25,7 +25,7 @@ import { callRawRpc } from "../system/rpc";
 import { useActiveProject } from "../workspace/active-project";
 import { asRecord, asRows, ErrorLine, PageFrame, PageSection, PageToolbar, pickNumber, pickString, useAsyncData, type Obj } from "./business-shared";
 import { PublishConfirmDialog } from "./publish/confirm-dialog";
-import { PublishCount, PublishOverview, PublishStatusBar } from "./publish/overview";
+import { formatPublishDurationText, PublishCount, publishGateLabel, PublishOverview, PublishStatusBar } from "./publish/overview";
 import { countBodyChars, countCodePoints, extractPlainText } from "./publish/plain-text";
 import { BODY_MAX_CHARS, TITLE_MAX_FALLBACK } from "./publish/types";
 import { useRefreshSpin } from "../components/ui/useRefreshSpin";
@@ -478,23 +478,27 @@ export function SummaryPublishPanel({ projectId = "", summaryId = "", emptyMessa
   /** 异常优先：未通过 / 待检查的项直接展开，已通过的收进一条可点开的摘要。 */
   const failedGates = gates.gates.filter((gate) => gate.status !== "ok");
   const passedGates = gates.gates.filter((gate) => gate.status === "ok");
-  const firstBlocker = failedGates[0]?.label ?? "";
-  /** Primary 禁用时挂在它旁边的说明：直接点名还差什么，而不是让用户去悬停猜。 */
+  /** Primary 禁用时挂在它旁边的说明：把右侧「发布门禁」里所有未通过项一并点名（含失败明细如「登录状态：未登录」），不再只报第一条门禁名。 */
+  const gateBlockerParts = failedGates.map((gate) => {
+    const name = publishGateLabel(gate);
+    const badItems = gate.items
+      .filter((row) => row.ok === false)
+      .map((row) => formatPublishDurationText(pickString(row, ["text"])))
+      .filter(Boolean);
+    return badItems.length > 0 ? name + " (" + badItems.join(t("common.enumSep")) + ")" : name;
+  });
+  const blockerReasons: string[] = [];
+  if (!draftId) blockerReasons.push(t("publish.publish.blocked.noDraft"));
+  if (dirty) blockerReasons.push(t("publish.publish.blocked.dirty"));
+  blockerReasons.push(...gateBlockerParts);
+  if (!confirmed && draftId) blockerReasons.push(t("publish.publish.blocked.unconfirmed"));
   const publishBlockNote = publishing || canPublish
     ? ""
-    : t("publish.publish.blocked", {
-      reason: !draftId
-        ? t("publish.publish.blocked.noDraft")
-        : !gates.ready
-          ? (firstBlocker || t("publish.publish.blocked.unconfirmed"))
-          : !confirmed
-            ? t("publish.publish.blocked.unconfirmed")
-            : t("publish.publish.blocked.dirty"),
-    });
+    : t("publish.publish.blocked", { reason: blockerReasons.join(t("common.enumSep")) || t("publish.publish.blocked.unconfirmed") });
   const renderGate = (gate: Gate): ReactNode => (
     <li key={gate.id} className="wb-gate" data-status={gate.status}>
       <div className="wb-gate__head">
-        <span className="wb-gate__label">{gate.label}</span>
+        <span className="wb-gate__label">{publishGateLabel(gate)}</span>
         <span className="wb-gate__status" data-tone={gate.status === "ok" ? "ok" : gate.status === "blocked" ? "danger" : "warn"}>
           <Icon icon={gateStatusIcon(gate.status)} size={12} />
           {gateStatusLabel(gate.status)}
@@ -502,14 +506,14 @@ export function SummaryPublishPanel({ projectId = "", summaryId = "", emptyMessa
       </div>
       {/* 逐条 items 已经在说「具体差在哪」，再印一遍 gate.reason 只是把同一件事讲两遍；
           只有后端一条明细都没给时才退回去显示这句总结。 */}
-      {gate.reason && gate.items.length === 0 ? <div className="wb-gate__reason">{gate.reason}</div> : null}
+      {gate.reason && gate.items.length === 0 ? <div className="wb-gate__reason">{formatPublishDurationText(gate.reason)}</div> : null}
       <ul className="wb-gate__items">
         {gate.items.map((item, index) => (
           <li key={String(index)} data-ok={item.ok ? "true" : "false"}>
             <span className="wb-gate__mark" aria-hidden="true">
               <Icon icon={item.ok ? Check : X} size={12} />
             </span>
-            {pickString(item, ["text"])}
+            {formatPublishDurationText(pickString(item, ["text"]))}
           </li>
         ))}
       </ul>

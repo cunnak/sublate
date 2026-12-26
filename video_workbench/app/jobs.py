@@ -72,6 +72,10 @@ _STAGE_CODES: dict[str, str] = {
     "写入元信息": "job.stage.write_meta",
     "下载中": "job.stage.downloading",
     "完成": "job.stage.done",
+    "已完成": "jobs.status.done",
+    "失败": "jobs.status.failed",
+    "编码失败": "job.stage.encodeFailed",
+    "已取消": "jobs.status.canceled",
     # -- 批量下载 ----------------------------------------------------------
     "排队": "job.stage.queued",
     # -- 转录 --------------------------------------------------------------
@@ -797,8 +801,16 @@ class JobManager:
             "pipeline_id": str(job.get("pipeline_id") or ""),
             "result": result,
             "error": error,
+            "error_code": (error or {}).get("code") or "",
+            "msg_code": (error or {}).get("msg_code") or "",
+            "msg_params": (error or {}).get("msg_params") or {},
             "job": job,
         }
+        if isinstance(job, dict):
+            if finished_payload["msg_code"]:
+                job["msg_code"] = finished_payload["msg_code"]
+            if finished_payload["msg_params"]:
+                job["msg_params"] = finished_payload["msg_params"]
         self.events.emit_now("job.finished", finished_payload)
 
     def _clean_tmp(self, job_id: str) -> None:

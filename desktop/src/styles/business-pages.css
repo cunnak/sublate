@@ -286,8 +286,8 @@ textarea.wb-input {
  * 固定列合计 30+28+94+92 = 244px；表自身 min-width 420px 保证文本列 >= 176px。 */
 .wb-table--subtitle { table-layout: fixed; width: 100%; min-width: 420px; }
 .wb-table--subtitle th:nth-child(1) { width: 28px; }
-.wb-table--subtitle th:nth-child(2) { width: 24px; padding-inline: 2px; text-align: center; }
-.wb-table--subtitle td:nth-child(2) { padding-inline: 2px; text-align: center; }
+.wb-table--subtitle th:nth-child(2) { width: 46px; min-width: 46px; padding-inline: 4px; text-align: left; }
+.wb-table--subtitle td:nth-child(2) { width: 46px; min-width: 46px; padding-inline: 4px; text-align: left; white-space: nowrap; overflow: visible; text-overflow: clip; }
 .wb-table--subtitle th:nth-child(3) { width: 86px; }
 .wb-table--subtitle th:nth-child(5) { width: 96px; padding-inline: 4px; }
 .wb-table--subtitle td:nth-child(5) { padding-inline: 4px; overflow: visible; text-overflow: clip; }
@@ -2848,8 +2848,8 @@ html[data-motion="reduced"] * { animation-duration: 0.001ms !important; transiti
 .wb-table--library { table-layout: fixed; width: 100%; }
 .wb-table--library th:nth-child(1) { width: 28px; }
 .wb-table--library th:nth-child(2) { width: auto; }
-.wb-table--library th:nth-child(3) { width: 82px; }
-.wb-table--library th:nth-child(4) { width: 58px; }
+.wb-table--library th:nth-child(3) { width: 126px; }
+.wb-table--library th:nth-child(4) { width: 76px; }
 .wb-table--library th:nth-child(5) { width: 88px; }
 .wb-table--library th:nth-child(6) { width: 96px; }
 .wb-table--library th,
@@ -2866,6 +2866,9 @@ html[data-motion="reduced"] * { animation-duration: 0.001ms !important; transiti
   text-overflow: clip;
 }
 .wb-table--library td:nth-child(2) { max-width: 0; }
+.wb-table--library td:nth-child(3),
+.wb-table--library td:nth-child(4) { white-space: nowrap; overflow: visible; text-overflow: clip; }
+.wb-table--library .wb-status-pill { max-width: none; white-space: nowrap; }
 .wb-table__title-cell {
   display: flex;
   align-items: center;
@@ -2874,8 +2877,16 @@ html[data-motion="reduced"] * { animation-duration: 0.001ms !important; transiti
   max-width: 100%;
 }
 .wb-table__title-cell .wb-table__title {
+  flex: 1 1 auto;
+  min-width: 64px;
+}
+.wb-table--library .wb-table__title-cell .wb-table__sub {
   flex: 0 1 auto;
+  max-width: 160px;
   min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .wb-table__title-cell .wb-missing-badge {
   flex: 0 0 auto;

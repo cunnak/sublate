@@ -40,6 +40,7 @@ export interface ClipChapterTextCardProps {
   checkedIds: readonly string[];
   onError: (message: string) => void;
   onCompacted?: (info: {
+    scope: Scope;
     deletedIds: string[];
     survivorCandidateId: string;
     survivorCandidateIds: string[];
@@ -65,6 +66,9 @@ export function ClipChapterTextCard({
   const [compactBusy, setCompactBusy] = useState<boolean>(false);
   const [compactNote, setCompactNote] = useState<string>("");
   const preserveCompactNoteRef = useRef<boolean>(false);
+  const loadSeqRef = useRef<number>(0);
+  const scopeRef = useRef<Scope>(scope);
+  scopeRef.current = scope;
   const copiedTimerRef = useRef<number | null>(null);
   const refreshSpin = useRefreshSpin();
   const [clipTick, setClipTick] = useState<number>(0);
@@ -75,7 +79,7 @@ export function ClipChapterTextCard({
     const off = bridge.onEvent((event) => {
       if (event.name !== "clip.updated") return;
       const pid = String(asRecord(event.payload).project_id ?? "");
-      if (!pid || pid === projectId) setClipTick((value) => value + 1);
+      if (pid && pid === projectId) setClipTick((value) => value + 1);
     });
     return typeof off === "function" ? off : undefined;
   }, [projectId]);
@@ -97,25 +101,31 @@ export function ClipChapterTextCard({
     overrideCandidateId?: string,
     overrideCheckedIds?: readonly string[],
   ): Promise<void> => {
+    const seq = ++loadSeqRef.current;
     if (!projectId) {
       setData(null);
       setFailed("");
+      setLoading(false);
       return;
     }
+    const targetScope = scopeRef.current;
     setLoading(true);
     try {
       const params: Record<string, unknown> = { project_id: projectId };
       const effCandidateId = overrideCandidateId ?? candidateId;
       const effCheckedIds = overrideCheckedIds ?? checkedIds;
-      if (scope === "merged") params.candidate_ids = [...effCheckedIds];
-      else if (scope === "candidate") params.candidate_id = effCandidateId;
-      setData(toClipChaptersText(asRecord(await callRawRpc("clip.chapters.text", params))));
+      if (targetScope === "merged") params.candidate_ids = [...effCheckedIds];
+      else if (targetScope === "candidate") params.candidate_id = effCandidateId;
+      const nextData = toClipChaptersText(asRecord(await callRawRpc("clip.chapters.text", params)));
+      if (seq !== loadSeqRef.current) return;
+      setData(nextData);
       setFailed("");
     } catch (caught: unknown) {
+      if (seq !== loadSeqRef.current) return;
       setData(null);
       setFailed(resolveUnknownError(caught));
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current) setLoading(false);
     }
   }, [projectId, candidateId, checkedIds, scope, clipTick]);
 
@@ -155,13 +165,13 @@ export function ClipChapterTextCard({
         if (scope === "candidate" && nextCandidateId !== candidateId) {
           preserveCompactNoteRef.current = true;
         }
-        onCompacted?.({ deletedIds, survivorCandidateId, survivorCandidateIds });
+        if (scopeRef.current === scope) onCompacted?.({ scope, deletedIds, survivorCandidateId, survivorCandidateIds });
         const nextCheckedIds = scope === "merged"
           ? (survivorCandidateIds.length > 0
               ? survivorCandidateIds
               : checkedIds.filter((id) => !deletedIds.includes(id)))
           : checkedIds;
-        await load(nextCandidateId, nextCheckedIds);
+        if (scopeRef.current === scope) await load(nextCandidateId, nextCheckedIds);
         setCompactNote(
           remainingOver > 0
             ? t("clip.chapters.compactPartial", { merged: mergedPairs, remaining: remainingOver })

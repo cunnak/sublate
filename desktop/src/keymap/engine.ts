@@ -463,13 +463,28 @@ export interface AttachKeymapOptions {
  *   - `document.activeElement` 在 Portal 场景下比 `event.target` 更可信，
  *     两者任一命中文本输入态就屏蔽（见 keys.isFocusIsolated）。
  */
+/** 模态弹窗选择器：弹窗打开期间拦截背景快捷键穿透（Escape 由弹窗自身监听处理）。 */
+export const MODAL_DIALOG_SELECTOR =
+  '[role="dialog"][aria-modal="true"], [data-radix-dialog-content], [role="alertdialog"]';
+
+export function isModalDialogOpen(doc?: Document | null): boolean {
+  const target = doc ?? (typeof document !== "undefined" ? document : null);
+  if (!target || typeof target.querySelector !== "function") return false;
+  try {
+    return Boolean(target.querySelector(MODAL_DIALOG_SELECTOR));
+  } catch {
+    return false;
+  }
+}
+
 export function attachKeymapListener(options: AttachKeymapOptions): () => void {
   const source: EventTarget | null = options.target ?? (typeof window !== "undefined" ? window : null);
   if (!source) return () => undefined;
 
   const listener = (raw: Event): void => {
     const event = raw as KeyboardEvent;
-    if (event.defaultPrevented && !event.ctrlKey && !event.metaKey) return;
+    if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
+    if (isModalDialogOpen()) return;
     const binding = bindingFromEvent(event as KeyEventLike);
     if (!binding) return;
 
@@ -489,7 +504,6 @@ export function attachKeymapListener(options: AttachKeymapOptions): () => void {
     // `global.commandPalette` 由 `useCommandPaletteHotkey` 那条固定入口**独占**：
     // 两边都注册在 window 的 capture 阶段，同一次按键会被各处理一遍，各自 toggle
     // 就成了"一开一关 = 按了没反应"。这里只放行事件，不再二次分发。
-    if (result.commandId === "global.commandPalette") return;
     const command = findCommand(result.commandId);
     if (!command) return;
     if (result.preventDefault) {

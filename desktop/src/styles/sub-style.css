@@ -149,7 +149,7 @@
 }
 
 /* 窄容器（弹窗 / 分屏）时预览掉到表单下面，不然两边都挤成一条线。 */
-@media (max-width: 1100px) {
+@media (max-width: 960px) {
   .sub-style__cols {
     grid-template-columns: minmax(0, 1fr);
   }

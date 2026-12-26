@@ -614,16 +614,27 @@
 
 /* 合并导出：宽/高成对不拆散；整组与同一行的 Select 控件底边对齐。 */
 .wb-merge-size-pair {
-  display: inline-flex;
-  flex: 0 0 auto;
-  align-items: center;
-  gap: var(--gap-3);
-  white-space: nowrap;
+  display: flex;
+  flex: 1 1 auto;
+  align-items: flex-end;
+  gap: var(--gap-2);
+  min-width: 0;
+  white-space: normal;
 }
 
 .wb-merge-size-pair .wb-scrubby {
-  flex: 0 0 auto;
+  flex: 1 1 0;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+  min-width: 0;
   min-height: var(--control-h);
+}
+
+.wb-merge-size-pair .wb-scrubby__value {
+  width: 100%;
+  min-width: 108px;
+  text-align: center;
 }
 
 /* 素材类型徽标：比默认 pill 更紧凑，四字类型（代理视频）也不挤压路径列。 */
@@ -959,6 +970,9 @@
 }
 
 .wb-queue__path {
+  display: block;
+  min-width: 0;
+  max-width: 100%;
   color: var(--dim);
   font-size: var(--text-xs);
   overflow: hidden;
@@ -972,6 +986,18 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.wb-jobs__actions {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.wb-job-summary {
+  min-width: 0;
+  max-width: 100%;
 }
 
 .wb-queue__status {

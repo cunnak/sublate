@@ -374,6 +374,10 @@ def test_job_stage_semantics_events_and_repo_decoration(cfg_path: Path) -> None:
     assert stage_semantics("") == ("", {})
     assert stage_semantics(None) == ("", {})
     assert stage_semantics("完全未知的自由文本") == ("", {})
+    assert stage_semantics("已完成") == ("jobs.status.done", {})
+    assert stage_semantics("失败") == ("jobs.status.failed", {})
+    assert stage_semantics("编码失败") == ("job.stage.encodeFailed", {})
+    assert stage_semantics("已取消") == ("jobs.status.canceled", {})
 
     # 事件 + repo 装饰真链路验证
     service = WorkbenchService(config_path=str(cfg_path), picker=None)

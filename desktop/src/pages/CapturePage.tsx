@@ -49,6 +49,7 @@ import { PendingMergeSection } from "./capture/PendingMergeSection";
 import { RecentDownloadsSection } from "./capture/RecentDownloadsSection";
 import { RunModeDialog } from "./library/RunModeDialog";
 import { useRefreshSpin } from "../components/ui/useRefreshSpin";
+import { localizeModuleLabel, localizeTaskModeName } from "../i18n/catalog-labels";
 
 /** 画质下拉选项：顺序即 `capture-logic.QUALITY_VALUES`（从高到低，1080P 居中）。 */
 const QUALITY_OPTIONS: readonly string[] = QUALITY_VALUES;
@@ -225,13 +226,13 @@ export function CapturePage(): ReactNode {
 
   const videos = useMemo(() => (resolved ? toResolvedVideos(resolved) : []), [resolved]);
   const moduleIndex = useMemo(() => indexModules(modules), [modules]);
-  const moduleLabel = (id: string): string => moduleIndex[id]?.label || id;
+  const moduleLabel = (id: string): string => localizeModuleLabel(id, moduleIndex[id]?.label || id);
   const currentMode = useMemo(
     () => modes.find((item) => String(item?.id ?? "") === modeId) ?? null,
     [modes, modeId],
   );
   const hasModeSteps = steps.length > 0;
-  const activeModeName = String(currentMode?.name ?? "");
+  const activeModeName = currentMode ? localizeTaskModeName(currentMode, String(currentMode.name ?? "")) : "";
   const modeHasOwnSteps = (currentMode?.steps?.length ?? 0) > 0;
   const baseFeedbackModeName =
     modeHasOwnSteps && activeModeName.trim()
@@ -999,7 +1000,7 @@ export function CapturePage(): ReactNode {
       const payload = await callRpc("task_mode.delete", { id: String(mode.id ?? "") });
       applyModePayload(payload);
       setEditorOpen(false);
-      return t("capture.mode.deleted", { name: String(mode.name ?? mode.id ?? "") });
+      return t("capture.mode.deleted", { name: localizeTaskModeName(mode, String(mode.name ?? mode.id ?? "")) });
     });
   };
 

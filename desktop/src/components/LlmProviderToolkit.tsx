@@ -537,7 +537,7 @@ export function LlmProviderToolkit({ mode = "settings", onProvidersChanged }: Ll
                 {state === "available" ? (
                   <button
                     type="button"
-                    className="wb-button wb-button--primary"
+                    className="wb-button wb-button--secondary"
                     onClick={() => void createFromProbe(service)}
                     disabled={Boolean(busy)}
                     data-testid={"llm-create-" + slugOf(name)}
@@ -818,7 +818,7 @@ export function LlmProviderToolkit({ mode = "settings", onProvidersChanged }: Ll
               <div className="settings-actions">
                 <button
                   type="button"
-                  className="wb-button wb-button--primary"
+                  className={active ? "wb-button wb-button--primary" : "wb-button wb-button--secondary"}
                   onClick={() => void patchCard(id, {})}
                   disabled={Boolean(busy)}
                   data-testid={"llm-provider-save-" + slug}

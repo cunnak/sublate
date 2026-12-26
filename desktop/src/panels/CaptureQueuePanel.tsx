@@ -185,7 +185,7 @@ export function CaptureQueuePanel({ panelId }: CaptureQueuePanelProps): ReactNod
                         count: failed.length,
                         titles: failed.slice(0, 2).map((row) => row.title || row.bvid).join(t("common.enumSep")),
                       })
-                      : t("capture.recent.complete")}
+                      : status === "failed" ? t("capture.recent.failedBatch") : status === "succeeded" ? t("capture.recent.complete") : ""}
                   </span>
                 </div>
                 <span className="wb-status-pill" data-tone={badge.tone}>{t(badge.key)}</span>

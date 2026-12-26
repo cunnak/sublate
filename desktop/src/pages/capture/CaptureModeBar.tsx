@@ -17,6 +17,7 @@ import { Select } from "../../components/ui/Select";
 import { t } from "../../i18n";
 import { PageSection } from "../business-shared";
 import type { TaskModeMode } from "../../../shared/ipc-contract";
+import { localizeTaskModeName } from "../../i18n/catalog-labels";
 
 export interface CaptureModeBarProps {
   /** 输出目录那一行（CaptureOutDirBar）插在这里：两张卡并成一张「采集设置」。 */
@@ -59,7 +60,7 @@ export function CaptureModeBar(props: CaptureModeBarProps): ReactNode {
             onValueChange={props.onSelectMode}
             options={modes.map((mode) => ({
               value: String(mode.id ?? ""),
-              label: String(mode.name || mode.id || "") + (mode.builtin ? t("capture.mode.builtin") : ""),
+              label: localizeTaskModeName(mode, String(mode.name || mode.id || "")) + (mode.builtin ? t("capture.mode.builtin") : ""),
             }))}
             placeholder={
               modesLoading

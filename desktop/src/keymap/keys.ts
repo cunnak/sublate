@@ -139,6 +139,22 @@ export function formatBindingForDisplay(binding: string, spaceLabel: string): st
   return normalized;
 }
 
+/** 顶栏命令面板角标：跟随当前 keymap 绑定，macOS 用符号拼合，其余平台用 `+` 分隔。 */
+export function formatCommandPaletteShortcut(binding: string, isMac: boolean, spaceLabel: string): string {
+  const normalized = normalizeBinding(binding);
+  if (!normalized) return "";
+  if (!isMac) return formatBindingForDisplay(normalized, spaceLabel);
+  const parts = normalized.split("+");
+  const key = parts[parts.length - 1] === "Space" ? spaceLabel : parts[parts.length - 1];
+  const glyphs = parts.slice(0, -1).map((part) => {
+    if (part === "Ctrl" || part === "Meta") return "⌘";
+    if (part === "Shift") return "⇧";
+    if (part === "Alt") return "⌥";
+    return part;
+  });
+  return glyphs.join("") + key;
+}
+
 /** 唯一可比较键：同上下文冲突检测与 Map 索引都用它。 */
 export function bindingIdentity(binding: string): string {
   return normalizeBinding(binding).toLowerCase();
@@ -247,10 +263,12 @@ export interface KeyEventLike {
   metaKey?: boolean;
   /** IME 组合中（`isComposing`）不产生热键，避免输入法候选里打字误触。 */
   isComposing?: boolean;
+  /** IE/旧内核 IME 上屏键码 229，与 isComposing 等价守卫。 */
+  keyCode?: number;
 }
 
 export function bindingFromEvent(event: KeyEventLike): string {
-  if (!event || event.isComposing) return "";
+  if (!event || event.isComposing || event.keyCode === 229) return "";
   const keyName = normalizeKeyName(String(event.key ?? ""));
   if (!keyName) return "";
   const modifiers: Modifier[] = [];

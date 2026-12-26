@@ -30,6 +30,7 @@ import type {
   TaskModeStep,
   WbJobSnapshot,
 } from "../../shared/ipc-contract";
+import { builtinStyleLabelKey } from "../i18n/catalog-labels";
 
 /* ------------------------------------------------------------------ 画质 */
 
@@ -597,7 +598,8 @@ export function resolveParamOptions(
     for (const style of catalog?.styles ?? []) {
       const id = String(style?.id ?? "");
       if (!id) continue;
-      options.push({ value: id, label: String(style?.name ?? "") || id });
+      const labelKey = builtinStyleLabelKey(id) ?? undefined;
+      options.push({ value: id, label: String(style?.name ?? "") || id, ...(labelKey ? { labelKey } : {}) });
     }
     return options;
   }

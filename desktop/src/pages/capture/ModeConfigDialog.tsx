@@ -58,6 +58,7 @@ import {
 import { AddStepPopover } from "./AddStepPopover";
 import { optionLabel } from "./param-field";
 import { StepInspector } from "./StepInspector";
+import { localizeModuleLabel } from "../../i18n/catalog-labels";
 
 export interface ModeConfigDialogProps {
   open: boolean;
@@ -168,7 +169,7 @@ export function ModeConfigDialog({
 
   const moduleIndex = useMemo(() => indexModules(modules), [modules]);
   const paramCatalog = useMemo<ParamCatalog>(() => ({ styles, models }), [styles, models]);
-  const moduleLabel = useCallback((id: string): string => moduleIndex[id]?.label || id, [moduleIndex]);
+  const moduleLabel = useCallback((id: string): string => localizeModuleLabel(id, moduleIndex[id]?.label || id), [moduleIndex]);
   const moduleLabelRef = useRef(moduleLabel);
   moduleLabelRef.current = moduleLabel;
   const emitNoticeRef = useRef(emitNotice);

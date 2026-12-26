@@ -225,7 +225,7 @@
   --shadow-drag: 0 14px 32px rgba(0, 0, 0, 0.36), 0 2px 8px rgba(0, 0, 0, 0.22);
   --shadow-pill: 0 1px 3px rgba(0, 0, 0, 0.24);
   --hover-wash: rgba(255, 255, 255, 0.055);
-  --active-wash: rgba(91, 155, 213, 0.16);
+  --active-wash: rgba(91, 155, 213, 0.22);
   --focus-ring: rgba(91, 155, 213, 0.72);
   --scroll-thumb: rgba(255, 255, 255, 0.16);
   /* 比 --line 更实的一档边界：滚动条滑块与「有未保存改动」的按钮描边用它。 */
@@ -262,7 +262,7 @@
   --shadow-drag: 0 16px 36px rgba(0, 0, 0, 0.48), 0 2px 8px rgba(0, 0, 0, 0.28);
   --shadow-pill: 0 1px 3px rgba(0, 0, 0, 0.32);
   --hover-wash: rgba(255, 255, 255, 0.06);
-  --active-wash: rgba(207, 232, 62, 0.14);
+  --active-wash: rgba(207, 232, 62, 0.20);
   --focus-ring: rgba(207, 232, 62, 0.72);
   --scroll-thumb: rgba(255, 255, 255, 0.16);
   --border-strong: rgba(255, 255, 255, 0.22);
@@ -286,9 +286,9 @@
   --on-accent: #FFFFFF;
   --ember: #A14B08;
   --danger: #B42318;
-  --ok: #2E7D32;
+  --ok: #0B7285;
 
-  --accent-hover: #5A7500;
+  --accent-hover: #364800;
   --shell-bg: rgba(255, 255, 255, 0.78);
   --shell-bg-mica: rgba(255, 255, 255, 0.52);
   --scrim: rgba(20, 23, 22, 0.35);
@@ -297,10 +297,10 @@
   --shadow-drag: 0 14px 32px rgba(20, 23, 22, 0.16), 0 2px 8px rgba(20, 23, 22, 0.08);
   --shadow-pill: 0 1px 3px rgba(20, 23, 22, 0.10);
   --hover-wash: rgba(0, 0, 0, 0.045);
-  --active-wash: rgba(72, 94, 0, 0.12);
-  --focus-ring: rgba(72, 94, 0, 0.55);
+  --active-wash: rgba(72, 94, 0, 0.18);
+  --focus-ring: rgba(72, 94, 0, 0.9);
   --scroll-thumb: rgba(0, 0, 0, 0.16);
-  --border-strong: rgba(0, 0, 0, 0.22);
+  --border-strong: rgba(0, 0, 0, 0.52);
   --swatch-inner-ring: rgba(0, 0, 0, 0.18);
 }
 
@@ -337,7 +337,7 @@
     --shadow-drag: 0 14px 32px rgba(0, 0, 0, 0.36), 0 2px 8px rgba(0, 0, 0, 0.22);
     --shadow-pill: 0 1px 3px rgba(0, 0, 0, 0.24);
     --hover-wash: rgba(255, 255, 255, 0.055);
-    --active-wash: rgba(91, 155, 213, 0.16);
+    --active-wash: rgba(91, 155, 213, 0.22);
     --focus-ring: rgba(91, 155, 213, 0.72);
     --scroll-thumb: rgba(255, 255, 255, 0.16);
     --border-strong: rgba(255, 255, 255, 0.22);
@@ -362,9 +362,9 @@
     --on-accent: #FFFFFF;
     --ember: #A14B08;
     --danger: #B42318;
-    --ok: #2E7D32;
+    --ok: #0B7285;
 
-    --accent-hover: #5A7500;
+    --accent-hover: #364800;
     --shell-bg: rgba(255, 255, 255, 0.78);
     --shell-bg-mica: rgba(255, 255, 255, 0.52);
     --scrim: rgba(20, 23, 22, 0.35);
@@ -373,10 +373,10 @@
     --shadow-drag: 0 14px 32px rgba(20, 23, 22, 0.16), 0 2px 8px rgba(20, 23, 22, 0.08);
     --shadow-pill: 0 1px 3px rgba(20, 23, 22, 0.10);
     --hover-wash: rgba(0, 0, 0, 0.045);
-    --active-wash: rgba(72, 94, 0, 0.12);
-    --focus-ring: rgba(72, 94, 0, 0.55);
+    --active-wash: rgba(72, 94, 0, 0.18);
+    --focus-ring: rgba(72, 94, 0, 0.9);
     --scroll-thumb: rgba(0, 0, 0, 0.16);
-    --border-strong: rgba(0, 0, 0, 0.22);
+    --border-strong: rgba(0, 0, 0, 0.52);
     --swatch-inner-ring: rgba(0, 0, 0, 0.18);
   }
 }

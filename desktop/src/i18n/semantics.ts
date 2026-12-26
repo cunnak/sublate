@@ -12,6 +12,8 @@
  */
 import { hasI18nKey, t, type I18nVars } from "./index";
 import { zhCN } from "./zh-CN";
+import { localizeModuleLabelText } from "./catalog-labels";
+import { resolveRpcError } from "./error-message";
 
 export type JsonPrimitive = string | number | boolean | null;
 
@@ -101,17 +103,44 @@ export function localizeOnboardStep(step: OnboardStep): { title: string; detail:
  * 三个自带占位符的码（segment / step / canceled）不再重复拼数字；
  * 其余的码按 done/total、percent、detail 追加，跟后端 `_stage_code` 的拆解一一对应。
  */
+let stageCodeByZhCache: Map<string, string> | null = null;
+function stageCodeByZh(): Map<string, string> {
+  if (stageCodeByZhCache) return stageCodeByZhCache;
+  const map = new Map<string, string>();
+  for (const key of Object.keys(zhCN)) {
+    if (!key.startsWith("job.stage.") && !key.startsWith("jobs.status.")) continue;
+    const value = (zhCN as Record<string, string>)[key];
+    if (value && !value.includes("{") && !map.has(value)) map.set(value, key);
+  }
+  stageCodeByZhCache = map;
+  return map;
+}
+
+function toPrimitiveVars(raw: unknown): Record<string, JsonPrimitive> {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+  const out: Record<string, JsonPrimitive> = {};
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (typeof v === "string" || typeof v === "number" || typeof v === "boolean" || v === null) out[k] = v;
+  }
+  return out;
+}
+
 export function localizeJobStage(
   stage?: string | null,
   stageCode?: string | null,
   stageParams?: Record<string, JsonPrimitive> | null,
 ): string {
   const fallback = typeof stage === "string" ? stage : "";
-  const code = typeof stageCode === "string" ? stageCode : "";
-  const base = render(code, toVars(stageParams));
+  const explicitCode = typeof stageCode === "string" ? stageCode : "";
+  const code = explicitCode || (fallback ? stageCodeByZh().get(fallback) ?? "" : "");
+  const paramsForRender = { ...(stageParams ?? {}) };
+  if (code === "job.stage.step" && typeof paramsForRender.label === "string") {
+    paramsForRender.label = localizeModuleLabelText(paramsForRender.label);
+  }
+  const base = render(code, toVars(paramsForRender));
   if (!base) return fallback;
 
-  const params = stageParams ?? {};
+  const params = paramsForRender;
   let text = base;
   if (code !== "job.stage.canceled" && isFiniteNumber(params.done) && isFiniteNumber(params.total)) {
     text += ` ${params.done}/${params.total}`;
@@ -267,4 +296,42 @@ export function localizeStageFacet(facet: {
   const key = asText(facet.key).trim();
   const count = isFiniteNumber(facet.count) ? Math.max(0, Math.trunc(facet.count)) : 0;
   return { key, label: localizeStageLabel(key, facet.label), count };
+}
+
+/** 任务失败原因本地化：msg_code -> err.<code> -> 后端原文。 */
+export function localizeJobErrorFromRow(row: object, fallback = ""): string {
+  const r = row as Record<string, unknown>;
+  const inner = r.error && typeof r.error === "object" ? (r.error as Record<string, unknown>) : {};
+  const pick = (...vals: unknown[]): string => {
+    for (const v of vals) if (typeof v === "string" && v.trim()) return v.trim();
+    return "";
+  };
+  return localizeJobError({
+    code: pick(r.error_code, r.code, inner.code),
+    message: pick(r.error_message, r.message, inner.message),
+    msgCode: pick(r.msg_code, inner.msg_code),
+    msgParams: toPrimitiveVars(r.msg_params ?? inner.msg_params),
+  }) || fallback;
+}
+
+export function localizeJobError(input: { code?: string; message?: string; msgCode?: string; msgParams?: Record<string, JsonPrimitive> | null }): string {
+  const code = String(input.code ?? "").trim();
+  const message = String(input.message ?? "").trim();
+  const msgCode = String(input.msgCode ?? "").trim();
+  if (!code && !message && !msgCode) return "";
+  return resolveRpcError({
+    ...(code ? { code } : {}),
+    ...(message ? { message } : {}),
+    ...(msgCode ? { msg_code: msgCode } : {}),
+    ...(input.msgParams ? { msg_params: input.msgParams } : {}),
+  });
+}
+
+export function localizeJobStageFromRow(row: object): string {
+  const r = row as Record<string, unknown>;
+  return localizeJobStage(
+    typeof r.stage === "string" ? r.stage : "",
+    typeof r.stage_code === "string" ? r.stage_code : "",
+    toPrimitiveVars(r.stage_params),
+  );
 }

@@ -105,8 +105,20 @@
   color: var(--danger);
 }
 
+.wb-player__badges .wb-player__badge {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.wb-player__head-actions {
+  flex-shrink: 0;
+  flex-wrap: nowrap;
+  gap: 4px;
+}
+
 .wb-player__head-actions .wb-button {
   flex: 0 0 auto;
+  padding-inline: 8px;
 }
 
 /* 16:9 稳定画幅：容器按宽度定高，切源/切项目不跳版。 */
@@ -133,6 +145,7 @@
   position: absolute;
   left: 50%;
   bottom: 12%;
+  width: max-content;
   max-width: 84%;
   padding: 4px 10px;
   border: 1px solid var(--line);

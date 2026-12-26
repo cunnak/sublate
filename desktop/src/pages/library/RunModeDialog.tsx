@@ -29,6 +29,7 @@ import { callRawRpc, callRpc } from "../../system/rpc";
 import { ErrorLine } from "../business-shared";
 import { indexModules } from "../capture-logic";
 import { ModeConfigDialog } from "../capture/ModeConfigDialog";
+import { localizeModuleLabel, localizeTaskModeName } from "../../i18n/catalog-labels";
 
 function cloneSteps(steps: readonly TaskModeStep[]): TaskModeStep[] {
   return (steps ?? []).map((step) => ({
@@ -125,7 +126,7 @@ export function RunModeDialog({
   );
   const moduleIndex = useMemo(() => indexModules(modules), [modules]);
   const modeOptions = useMemo(
-    () => modes.map((item) => ({ value: item.id, label: item.name || item.id })),
+    () => modes.map((item) => ({ value: item.id, label: localizeTaskModeName(item, item.name || item.id) })),
     [modes],
   );
 
@@ -331,7 +332,7 @@ export function RunModeDialog({
                   ) : (
                     steps.map((step, index) => {
                       const id = String(step.module ?? "");
-                      const label = moduleIndex[id]?.label || id;
+                      const label = localizeModuleLabel(id, moduleIndex[id]?.label || id);
                       const isManual = moduleIndex[id]?.manual === true;
                       return (
                         <Fragment key={id + ":" + index}>

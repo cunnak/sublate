@@ -285,7 +285,8 @@ def test_compact_project_scope_12_to_10_idempotent_and_hud_sync(service, tmp_pat
         "survivor_candidate_id",
         "survivor_candidate_ids",
     }
-    assert out["survivor_candidate_id"] == "" and out["survivor_candidate_ids"] == []
+    assert out["survivor_candidate_id"] and service.repo.candidate_get(out["survivor_candidate_id"]) is not None
+    assert out["survivor_candidate_ids"] == []
     assert all(service.repo.candidate_get(cid) is None for cid in out["deleted_ids"])
     clip_events = [e for e in emitted if e[0] == "clip.updated"]
     assert len(clip_events) == 1 and clip_events[0][1]["reason"] == "chapters_compact"
@@ -622,3 +623,17 @@ def test_compact_candidate_scope_leafless_chapter_reports_before_count_one(servi
     out = rpc(service, "clip.chapters.compact", {"project_id": pid, "candidate_id": solo["id"]})
     assert out["before_count"] == 1 and out["after_count"] == 1 and out["merged_pairs"] == 0
     assert out["survivor_candidate_id"] == solo["id"]
+
+
+def test_compact_project_scope_reports_real_survivor(service, tmp_path):
+    """project scope 合并后回填真实存在的幸存大章，再次幂等执行为空串。"""
+    project, _source = _make_project(service, tmp_path, "proj_surv")
+    pid = project["id"]
+    for i in range(12):
+        _seg(service, pid, i * 10_000, (i + 1) * 10_000, f"大章{i + 1}", notes={"tier": "chapter"})
+    out = rpc(service, "clip.chapters.compact", {"project_id": pid})
+    assert out["scope"] == "project" and out["merged_pairs"] >= 1
+    sid = out["survivor_candidate_id"]
+    assert sid and sid not in out["deleted_ids"] and service.repo.candidate_get(sid) is not None
+    out2 = rpc(service, "clip.chapters.compact", {"project_id": pid})
+    assert out2["merged_pairs"] == 0 and out2["survivor_candidate_id"] == ""

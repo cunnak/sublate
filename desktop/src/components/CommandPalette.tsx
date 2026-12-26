@@ -260,6 +260,7 @@ export function CommandPalette({
   useEffect(() => {
     if (!open) return undefined;
     const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.isComposing || event.keyCode === 229) return;
       if (event.key === "Escape") {
         event.preventDefault();
         event.stopPropagation();
@@ -404,30 +405,6 @@ function groupIcon(group: PaletteGroup) {
   if (group === "commands") return Command;
   if (group === "settings") return Settings2;
   return LayoutTemplate;
-}
-
-/**
- * 全局热键绑定（`Ctrl+Shift+P` 呼出）。
- *
- * 为什么要在这里也挂一份而不是只靠 Keymap 引擎：引擎把「按了什么」翻译成命令 ID，
- * 而「面板自己在不在」是面板自己的状态。两条路都能呼出（引擎那条走
- * `global.commandPalette` 命令 → `onCommand`），这里这条保证即使有人把那条命令
- * 重绑掉了，`Ctrl+Shift+P` 这个「行业共识键」依然能开面板——D7 把命令面板列为
- * 固定入口，不是可解绑的普通命令。
- */
-export function useCommandPaletteHotkey(enabled: boolean, toggle: () => void): void {
-  useEffect(() => {
-    if (!enabled) return undefined;
-    const onKeyDown = (event: KeyboardEvent): void => {
-      const chord = (event.ctrlKey || event.metaKey) && event.shiftKey && (event.key === "P" || event.key === "p");
-      if (!chord) return;
-      event.preventDefault();
-      event.stopPropagation();
-      toggle();
-    };
-    window.addEventListener("keydown", onKeyDown, { capture: true });
-    return () => window.removeEventListener("keydown", onKeyDown, { capture: true });
-  }, [enabled, toggle]);
 }
 
 /** 阶段标题的 i18n 键（命令面板展示用；未知阶段回落 `app.name`）。 */

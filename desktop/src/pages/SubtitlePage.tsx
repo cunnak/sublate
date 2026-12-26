@@ -221,6 +221,16 @@ export function SubtitlePage(): ReactNode {
   const [inspectorOpen, setInspectorOpen] = useState<boolean>(
     () => (typeof window === "undefined" ? true : window.innerWidth >= 1220),
   );
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+    const query = window.matchMedia("(max-width: 1160px)");
+    const collapse = (event: MediaQueryListEvent): void => {
+      if (event.matches) setInspectorOpen(false);
+    };
+    if (query.matches) setInspectorOpen(false);
+    query.addEventListener("change", collapse);
+    return () => query.removeEventListener("change", collapse);
+  }, []);
   const [inspectorTab, setInspectorTab] = useState<"export" | "qc" | "history">("export");
   const [optimizeOutcome, setOptimizeOutcome] = useState<{
     jobId: string;

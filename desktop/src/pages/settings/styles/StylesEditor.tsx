@@ -84,6 +84,7 @@ import type {
   StyleScope,
   StyleV2,
 } from "../../../../shared/ipc-contract";
+import { localizeBuiltinStyleById, localizeBuiltinStyleName } from "../../../i18n/catalog-labels";
 
 /**
  * 动态键入口：键名在运行时拼出来（下拉选项、字段表、标签元数据），
@@ -563,7 +564,7 @@ export function StylesEditor({
           setRenderImage(null);
           setRenderNote("");
           setError("");
-          setNote(t("subtitle.style.note.presetApplied", { name: style.name || id }));
+          setNote(t("subtitle.style.note.presetApplied", { name: localizeBuiltinStyleName(style, style.name || id) }));
           schedule();
         } catch (caught) {
           setError(resolveUnknownError(caught));
@@ -880,7 +881,7 @@ export function StylesEditor({
   const presetOptions = useMemo(() => {
     const options = rows.map((item) => ({
       value: item.id,
-      label: item.builtin ? item.name + t("subtitle.style.preset.builtinSuffix") : item.name || item.id,
+      label: item.builtin ? localizeBuiltinStyleById(item.id, item.name || item.id) + t("subtitle.style.preset.builtinSuffix") : item.name || item.id,
     }));
     // 草稿的 id 可能还没落库（新建 / 导入前），补一条让它显示得出来而不是空白。
     if (draft?.id && !options.some((item) => item.value === draft.id)) {

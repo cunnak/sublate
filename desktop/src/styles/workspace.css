@@ -467,6 +467,8 @@
 }
 
 .wb-stage-head__title {
+  flex: 0 0 auto;
+  white-space: nowrap;
   color: var(--text);
   font-size: var(--text-sm);
   font-weight: var(--weight-semibold);

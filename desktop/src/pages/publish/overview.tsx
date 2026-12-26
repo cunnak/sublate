@@ -7,7 +7,7 @@
  */
 import type { ReactNode } from "react";
 
-import { t } from "../../i18n";
+import { hasI18nKey, t } from "../../i18n";
 import { StatusPill } from "../business-shared";
 
 export function PublishStatusBar({
@@ -79,4 +79,27 @@ export function PublishCount({
       {label}
     </span>
   );
+}
+
+/** 门禁 ID -> 本地化门禁名（未知 / 自定义门禁原样透传后端 label）。 */
+export function publishGateLabel(gate: { id: string; label?: string }): string {
+  const key = "publish.gate.label." + gate.id;
+  return hasI18nKey(key) ? t(key) : String(gate.label || gate.id);
+}
+
+/** 把秒数压成两档以内的紧凑时长：≥1 天给「天 + 小时」，≥1 小时给「小时 + 分钟」，<60 秒保留秒。 */
+export function formatPublishSeconds(seconds: number): string {
+  const sec = Math.max(0, Math.round(seconds));
+  if (sec < 60) return t("publish.duration.seconds", { value: sec });
+  const days = Math.floor(sec / 86400);
+  const hours = Math.floor((sec % 86400) / 3600);
+  const mins = Math.floor((sec % 3600) / 60);
+  if (days > 0) return hours > 0 ? t("publish.duration.daysHours", { days, hours }) : t("publish.duration.days", { days });
+  if (hours > 0) return mins > 0 ? t("publish.duration.hoursMinutes", { hours, minutes: mins }) : t("publish.duration.hours", { hours });
+  return t("publish.duration.minutes", { minutes: Math.max(1, mins) });
+}
+
+/** 门禁 reason / item.text 中的「N 秒」换成易读时长（如 466353 秒 -> 5 天 9 小时 / 5d 9h）。 */
+export function formatPublishDurationText(text: string): string {
+  return String(text ?? "").replace(/(\d+)\s*\u79d2/g, (_match, raw) => formatPublishSeconds(Number(raw)));
 }

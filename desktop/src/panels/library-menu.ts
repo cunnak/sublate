@@ -142,7 +142,6 @@ export function buildLibraryMenu(
       id: "library.reveal",
       label: t("menu.library.reveal"),
       icon: FolderOpen,
-      shortcut: shortcutFor(rows, deps.bindings, "global.search"),
       onSelect: () => {
         void revealInFileManager(revealPath).then((result) => deps.onResult(result));
       },

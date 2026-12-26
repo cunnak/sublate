@@ -25,6 +25,7 @@ import {
   succeededProjectIdsOf,
   type PipelineSummary,
 } from "../capture-logic";
+import { localizeModuleLabelText, localizeTaskModeNameText } from "../../i18n/catalog-labels";
 
 /** 批次状态 → 徽章词条与色调（后端枚举是英文，界面不许直接显示）。 */
 const STATUS_MAP: Readonly<Record<string, { key: I18nKey; tone: "ok" | "warn" | "danger" | "muted" }>> = {
@@ -66,7 +67,7 @@ export interface RecentDownloadsSectionProps {
 }
 
 function pipelineSummaryText(summary: PipelineSummary): string {
-  const mode = summary.modeName || t("capture.recent.pipeline.fallbackMode");
+  const mode = summary.modeName ? localizeTaskModeNameText(summary.modeName) : t("capture.recent.pipeline.fallbackMode");
   if (summary.state === "waiting_review") return t("capture.recent.pipeline.waitingReview", { mode });
   if (summary.state === "waiting_merge") return t("capture.recent.pipeline.waitingMerge", { mode });
   if (summary.state === "succeeded") return t("capture.recent.pipeline.succeeded", { mode });
@@ -79,7 +80,7 @@ function pipelineSummaryText(summary: PipelineSummary): string {
         mode,
         index: summary.stepIndex,
         total: summary.stepTotal,
-        label: summary.stepLabel,
+        label: localizeModuleLabelText(summary.stepLabel),
         percent: summary.percent,
       });
     }
@@ -157,6 +158,8 @@ export function RecentDownloadsSection({
                 <span className="wb-capture-recent__note wb-muted">
                   {t("capture.recent.failed", { count: failed.length, titles })}
                 </span>
+              ) : status === "failed" ? (
+                <span className="wb-capture-recent__note wb-muted">{t("capture.recent.failedBatch")}</span>
               ) : status === "succeeded" ? (
                 <span className="wb-capture-recent__note wb-muted">{t("capture.recent.complete")}</span>
               ) : null}

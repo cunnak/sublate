@@ -13006,6 +13006,13 @@ class WorkbenchService:
                 )
             else:
                 survivor_candidate_id = candidate_id
+        elif scope == "project" and merged_pairs > 0:
+            # project scope 合并后回填真实幸存的章节 id（items 为合并循环后的存活列表）
+            for row in items:
+                rid = str(row.get("id") or "")
+                if rid and rid not in deleted_ids:
+                    survivor_candidate_id = rid
+                    break
 
         survivor_candidate_ids: list[str] = []
         if scope == "merged":

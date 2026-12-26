@@ -2618,10 +2618,12 @@ try {
       cl3.formatSourceDurationLabel(95000) === '01:35' && cl3.formatSourceDurationLabel(3661000) === '01:01:01' && cl3.formatSourceDurationLabel(0) === '00:00');
     const sbMod3 = await load('/src/system/shell-bridge.ts');
     const wsSrc3 = read('src/workspace/WorkbenchShell.tsx');
-    check('UI3', '非 macOS 顶栏快捷键显示 Ctrl K、macOS 显示 ⌘ K',
+    const keysModUi3 = await load("/src/keymap/keys.ts");
+    check('UI3', '顶栏快捷键随绑定动态渲染（Ctrl+Shift+P / ⌘⇧P），不写死 Ctrl K',
       sbMod3.isMacPlatform('win32') === false && sbMod3.isMacPlatform('linux') === false &&
       sbMod3.isMacPlatform('darwin') === true && sbMod3.isMacPlatform('MacIntel') === true &&
-      wsSrc3.includes('>Ctrl K</span>') && wsSrc3.includes('getDesktopShell()?.platform'));
+      !wsSrc3.includes('Ctrl K') && wsSrc3.includes('getDesktopShell()?.platform') &&
+      keysModUi3.formatCommandPaletteShortcut("Ctrl+Shift+P", false, "Space") === "Ctrl+Shift+P");
     const pu3 = await load('/shared/path-utils.ts');
     const seqSrc3 = read('src/pages/merge/SequenceList.tsx');
     const sep3 = String.fromCharCode(92);
@@ -2645,7 +2647,7 @@ try {
     const narrowMedia = wcssFix.slice(wcssFix.indexOf('@media (max-width: 1180px)'));
     check('UI3', '窄窗 ≤1180px 非 mac 命令面板保留 Search 图标不留空盒',
       wsFix.includes('icon={Search} size={13} className="wb-topbar__palette-icon"') &&
-      wsFix.includes('>Ctrl K</span>') && narrowMedia.includes('.wb-topbar__kbd'));
+      wsFix.includes('wb-topbar__kbd') && !wsFix.includes('Ctrl K') && narrowMedia.includes('.wb-topbar__kbd'));
     const obCssFix = read('src/styles/onboard.css');
     const obBodyRule = obCssFix.slice(obCssFix.indexOf('.onboard__body {'), obCssFix.indexOf('}', obCssFix.indexOf('.onboard__body {')));
     const obLayoutRule = obCssFix.slice(obCssFix.indexOf('.onboard__layout {'), obCssFix.indexOf('}', obCssFix.indexOf('.onboard__layout {')));
@@ -2938,6 +2940,216 @@ try {
       shellSrc2.includes("bridge.onAction((action)") &&
       shellSrc2.includes("setPendingFocusMergeId(action.pendingId)") &&
       shellSrc2.includes("openClipReview(action.projectId)"));
+  }
+
+  // ------------------------------------------------- Batch 2 (UI/UX/I18n 13 items)
+  {
+    const keysMod = await load("/src/keymap/keys.ts");
+    const engineMod = await load("/src/keymap/engine.ts");
+    const wsShell = read("src/workspace/WorkbenchShell.tsx");
+    const cpSrc = read("src/components/CommandPalette.tsx");
+    const engSrc = read("src/keymap/engine.ts");
+    check("B2-11", "顶栏快捷键随真实绑定动态渲染且不含硬编码 Ctrl K（Win Ctrl+Shift+P / Mac ⌘⇧P）",
+      !wsShell.includes("Ctrl K") &&
+      wsShell.includes("formatCommandPaletteShortcut(") &&
+      keysMod.formatCommandPaletteShortcut("Ctrl+Shift+P", false, "Space") === "Ctrl+Shift+P" &&
+      keysMod.formatCommandPaletteShortcut("Ctrl+Shift+P", true, "Space") === "⌘⇧P");
+    check("B2-11", "bindingFromEvent 过滤输入法 composing 与 keyCode 229",
+      keysMod.bindingFromEvent({ key: "p", ctrlKey: true, isComposing: true }) === "" &&
+      keysMod.bindingFromEvent({ key: "Process", keyCode: 229 }) === "" &&
+      keysMod.bindingFromEvent({ key: "p", ctrlKey: true }) === "Ctrl+P");
+    check("B2-11", "命令面板单一所有者：WorkbenchShell 不再挂 useCommandPaletteHotkey，引擎含模态守卫",
+      !wsShell.includes("useCommandPaletteHotkey(") &&
+      !cpSrc.includes("export function useCommandPaletteHotkey") &&
+      engSrc.includes("isModalDialogOpen()") && engSrc.includes("event.isComposing || event.keyCode === 229") &&
+      cpSrc.includes("event.isComposing || event.keyCode === 229") &&
+      typeof engineMod.isModalDialogOpen === "function");
+
+    const libMenuSrc = read("src/panels/library-menu.ts");
+    const revStart = libMenuSrc.indexOf('id: "library.reveal"');
+    const revBlock = libMenuSrc.slice(revStart, libMenuSrc.indexOf("});", revStart));
+    check("B2-12", "library.reveal 菜单项不再误绑 global.search 快捷键",
+      revStart > 0 && !revBlock.includes("shortcut") && !revBlock.includes("global.search"));
+
+    const tokCss = read("src/styles/tokens.css");
+    const exStart = tokCss.indexOf(':root[data-skin="exhibition"] {');
+    const exBlock = tokCss.slice(exStart, tokCss.indexOf("\n}\n", exStart));
+    const tokenVal = (name) => {
+      const m = exBlock.match(new RegExp(name + ":\\s*([^;]+);"));
+      return m ? m[1].trim() : "";
+    };
+    const parseCol = (str) => {
+      if (str.startsWith("#")) {
+        const n = parseInt(str.slice(1), 16);
+        return [(n >> 16) & 255, (n >> 8) & 255, n & 255, 1];
+      }
+      const nums = str.slice(str.indexOf("(") + 1, str.lastIndexOf(")")).split(",").map((x) => Number(x.trim()));
+      return [nums[0], nums[1], nums[2], nums.length > 3 ? nums[3] : 1];
+    };
+    const composite = (fg, bg) => {
+      const a = fg[3];
+      return [fg[0]*a + bg[0]*(1-a), fg[1]*a + bg[1]*(1-a), fg[2]*a + bg[2]*(1-a)];
+    };
+    const relLum = (rgb) => {
+      const f = (v) => { const c = v / 255; return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4); };
+      return 0.2126*f(rgb[0]) + 0.7152*f(rgb[1]) + 0.0722*f(rgb[2]);
+    };
+    const contrast = (a, b) => {
+      const l1 = relLum(a), l2 = relLum(b);
+      return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+    };
+    const toLab = (rgb) => {
+      const lin = (v) => { const c = v/255; return c <= 0.04045 ? c/12.92 : Math.pow((c+0.055)/1.055, 2.4); };
+      const [r,g,b] = rgb.map(lin);
+      const X = (0.4124*r + 0.3576*g + 0.1805*b)/0.95047;
+      const Y = 0.2126*r + 0.7152*g + 0.0722*b;
+      const Z = (0.0193*r + 0.1192*g + 0.9505*b)/1.08883;
+      const f = (t) => t > 0.008856 ? Math.cbrt(t) : 7.787*t + 16/116;
+      const fx = f(X), fy = f(Y), fz = f(Z);
+      return [116*fy - 16, 500*(fx - fy), 200*(fy - fz)];
+    };
+    const ciede2000 = (lab1, lab2) => {
+      const [L1,a1,b1] = lab1, [L2,a2,b2] = lab2;
+      const rad = (d) => d * Math.PI / 180;
+      const C1 = Math.hypot(a1, b1), C2 = Math.hypot(a2, b2);
+      const Cb = (C1 + C2) / 2;
+      const Cb7 = Math.pow(Cb, 7);
+      const G = 0.5 * (1 - Math.sqrt(Cb7 / (Cb7 + Math.pow(25, 7))));
+      const a1p = (1 + G) * a1, a2p = (1 + G) * a2;
+      const C1p = Math.hypot(a1p, b1), C2p = Math.hypot(a2p, b2);
+      const h1p = (C1p === 0 ? 0 : ((Math.atan2(b1, a1p) * 180 / Math.PI) % 360 + 360) % 360);
+      const h2p = (C2p === 0 ? 0 : ((Math.atan2(b2, a2p) * 180 / Math.PI) % 360 + 360) % 360);
+      const dLp = L2 - L1, dCp = C2p - C1p;
+      let dhp = 0; if (C1p * C2p !== 0) { dhp = h2p - h1p; if (dhp > 180) dhp -= 360; else if (dhp < -180) dhp += 360; }
+      const dHp = 2 * Math.sqrt(C1p * C2p) * Math.sin(rad(dhp / 2));
+      const Lbp = (L1 + L2) / 2, Cbp = (C1p + C2p) / 2;
+      let hbp = h1p + h2p; if (C1p * C2p !== 0) { if (Math.abs(h1p - h2p) <= 180) hbp = (h1p + h2p) / 2; else hbp = (h1p + h2p + (h1p + h2p < 360 ? 360 : -360)) / 2; }
+      const T = 1 - 0.17*Math.cos(rad(hbp - 30)) + 0.24*Math.cos(rad(2*hbp)) + 0.32*Math.cos(rad(3*hbp + 6)) - 0.2*Math.cos(rad(4*hbp - 63));
+      const Sl = 1 + (0.015*Math.pow(Lbp - 50, 2)) / Math.sqrt(20 + Math.pow(Lbp - 50, 2));
+      const Sc = 1 + 0.045*Cbp;
+      const Sh = 1 + 0.015*Cbp*T;
+      const Rt = -2 * Math.sqrt(Math.pow(Cbp, 7) / (Math.pow(Cbp, 7) + Math.pow(25, 7))) * Math.sin(rad(60 * Math.exp(-Math.pow((hbp - 275)/25, 2))));
+      const dL = dLp/Sl, dC = dCp/Sc, dH = dHp/Sh;
+      return Math.sqrt(dL*dL + dC*dC + dH*dH + Rt*dC*dH);
+    };
+    const bgRgb = parseCol(tokenVal("--bg")).slice(0, 3);
+    const panel2Rgb = parseCol(tokenVal("--panel-2")).slice(0, 3);
+    const panel3Rgb = parseCol(tokenVal("--panel-3")).slice(0, 3);
+    const accentRgb = parseCol(tokenVal("--accent")).slice(0, 3);
+    const okRgb = parseCol(tokenVal("--ok")).slice(0, 3);
+    const hoverRgb = parseCol(tokenVal("--accent-hover")).slice(0, 3);
+    const focusComp = composite(parseCol(tokenVal("--focus-ring")), bgRgb);
+    const borderComp = composite(parseCol(tokenVal("--border-strong")), bgRgb);
+    const okAccentDe = ciede2000(toLab(okRgb), toLab(accentRgb));
+    check("B2-19", "exhibition focus-ring 合成对比 ≥3.0 且 border-strong ≥3.0",
+      contrast(focusComp, bgRgb) >= 3.0 && contrast(borderComp, bgRgb) >= 3.0 && contrast(borderComp, panel3Rgb) >= 3.0,
+      { focus: contrast(focusComp, bgRgb), border: contrast(borderComp, bgRgb), borderP3: contrast(borderComp, panel3Rgb) });
+    check("B2-19", "exhibition --ok 在 panel-2/panel-3 对比 ≥4.5 且与 --accent 的 CIEDE2000 ΔE00 ≥35",
+      contrast(okRgb, panel2Rgb) >= 4.5 && contrast(okRgb, panel3Rgb) >= 4.5 && okAccentDe >= 35,
+      { okP2: contrast(okRgb, panel2Rgb), okP3: contrast(okRgb, panel3Rgb), de00: okAccentDe });
+    check("B2-19", "exhibition --accent-hover 对比度高于 --accent 且 active-wash 加深",
+      contrast(hoverRgb, bgRgb) > contrast(accentRgb, bgRgb) && tokenVal("--active-wash").includes("0.18"),
+      { hover: contrast(hoverRgb, bgRgb), accent: contrast(accentRgb, bgRgb) });
+    const controlsCss = read("src/styles/controls.css");
+    const dirtyStart = controlsCss.indexOf(".wb-button--secondary.wb-button--dirty {");
+    const dirtyBlock = controlsCss.slice(dirtyStart, controlsCss.indexOf("}", dirtyStart));
+    check("B2-19", "secondary dirty 态文字同为 accent 色", dirtyBlock.includes("color: var(--accent);"));
+
+    const subCss = read("src/styles/sub-style.css");
+    const wCss = read("src/styles/workspace.css");
+    const tCss = read("src/styles/timeline.css");
+    const bpCss = read("src/styles/business-pages.css");
+    const m4Css = read("src/styles/m4.css");
+    const nmsCss = read("src/styles/nle-multi-select.css");
+    check("B2-15", "子样式 1100px 不再提前塌单栏，960px 才单栏",
+      !subCss.includes("@media (max-width: 1100px)") && subCss.includes("@media (max-width: 960px)"));
+    const ruleBody = (css, sel) => { const i = css.indexOf(sel); return i < 0 ? "" : css.slice(i, css.indexOf("}", i)); };
+    check("B2-17", "页头标题 nowrap 不折行；字幕叠层 width:max-content 居中",
+      ruleBody(wCss, ".wb-stage-head__title {").includes("white-space: nowrap") &&
+      ruleBody(tCss, ".wb-player__subtitle {").includes("width: max-content") &&
+      ruleBody(tCss, ".wb-player__subtitle {").includes("max-width: 84%"));
+    check("B2-16", "工作台 toast 视口避开图标轨与状态栏 (right:56px bottom:36px)",
+      ruleBody(controlsCss, ':root[data-route="workbench"] .wb-toast__viewport {').includes("right: 56px") &&
+      ruleBody(controlsCss, ':root[data-route="workbench"] .wb-toast__viewport {').includes("bottom: 36px"));
+    check("B2-17", "字幕 # 列 46px、库 Stage/Duration 加宽、Merge 数字框 ≥108px、预览按钮不挤时间码、UP 名 160px",
+      bpCss.includes(".wb-table--subtitle th:nth-child(2) { width: 46px;") &&
+      bpCss.includes(".wb-table--library th:nth-child(3) { width: 126px; }") &&
+      bpCss.includes(".wb-table--library th:nth-child(4) { width: 76px; }") &&
+      bpCss.includes("max-width: 160px") &&
+      ruleBody(m4Css, ".wb-merge-size-pair .wb-scrubby__value {").includes("min-width: 108px") &&
+      ruleBody(tCss, ".wb-player__head-actions {").includes("flex-wrap: nowrap") &&
+      read("src/panels/JobsPanel.tsx").includes('aria-label={t("menu.jobs.openOutput")}') &&
+      !read("src/panels/JobsPanel.tsx").includes("truncatePathMiddle"));
+    check("B2-18", "排序选中态为 accent 描边 + active-wash + 粗体 text（三皮肤均达 WCAG AA/AAA）并配 radiogroup",
+      ruleBody(nmsCss, '.wb-clip-select__mode[aria-pressed="true"],').includes("border-color: var(--accent)") &&
+      ruleBody(nmsCss, '.wb-clip-select__mode[aria-pressed="true"],').includes("background-color: var(--active-wash)") &&
+      ruleBody(nmsCss, '.wb-clip-select__mode[aria-pressed="true"],').includes("color: var(--text)") &&
+      ruleBody(nmsCss, '.wb-clip-select__mode[aria-pressed="true"],').includes("font-weight: var(--weight-semibold)") &&
+      read("src/pages/ClipPage.tsx").includes('role="radiogroup"'));
+
+    const subPage = read("src/pages/SubtitlePage.tsx");
+    check("B2-16", "字幕台窄窗 (≤1160px) matchMedia 自动收起检查器",
+      subPage.includes('window.matchMedia("(max-width: 1160px)")') && subPage.includes("setInspectorOpen(false)"));
+
+    const colBtn = await load("/src/pages/summary-collection-buttons.ts");
+    check("B2-20", "合集总览生成/导出主按钮互斥：无总览主生成、有总览主导出",
+      colBtn.summaryCollectionButtonVariant(false, "generate") === "wb-button--primary" &&
+      colBtn.summaryCollectionButtonVariant(false, "export") === "wb-button--secondary" &&
+      colBtn.summaryCollectionButtonVariant(true, "generate") === "wb-button--secondary" &&
+      colBtn.summaryCollectionButtonVariant(true, "export") === "wb-button--primary");
+    check("B2-20", "LLM 配置面板不再一屏多枚固定 primary 按钮，文案为「生成总览」",
+      !read("src/components/LlmProviderToolkit.tsx").includes('className="wb-button wb-button--primary"') &&
+      (await load("/src/i18n/zh-CN.ts")).zhCN["summary.collection.generate"] === "生成总览");
+
+    const ovPub = await load("/src/pages/publish/overview.tsx");
+    const pubPageSrc = read("src/pages/PublishPage.tsx");
+    const catLabels = await load("/src/i18n/catalog-labels.ts");
+    const semMod = await load("/src/i18n/semantics.ts");
+    const i18nMod = await load("/src/i18n/index.ts");
+    const enDict = (await load("/src/i18n/en-US.ts")).enUS;
+    const prevLocale = i18nMod.getLocale();
+    try {
+      i18nMod.setLocale("en-US");
+      check("B2-13", "英文门禁秒数人类化：466353 -> 5d 9h，<60s 保持秒",
+        ovPub.formatPublishSeconds(466353) === "5d 9h" &&
+        ovPub.formatPublishDurationText("wait 466353 秒") === "wait 5d 9h" &&
+        ovPub.formatPublishSeconds(45) === "45s");
+      check("B2-13", "英文内置门禁标签本地化", ovPub.publishGateLabel({ id: "account", label: "x" }) === "Account & video");
+      const enMode = catLabels.localizeTaskModeName({ id: "download_only", name: "custom backend text", builtin: true });
+      const customMode = catLabels.localizeTaskModeName({ id: "tm_user1", name: "My custom mode", builtin: false });
+      const enStyle = catLabels.localizeBuiltinStyleById("clip-clean-16x9", "backend zh");
+      const customStyle = catLabels.localizeBuiltinStyleName({ id: "u-style", name: "My style", builtin: false });
+      const enMod = catLabels.localizeModuleLabel("transcribe", "backend zh");
+      const stageDone = semMod.localizeJobStage("已完成", "");
+      const stageStep = semMod.localizeJobStage("step", "job.stage.step", { index: 2, total: 5, label: "语音转录", percent: 55 });
+      const errCanceled = semMod.localizeJobError({ code: "CANCELED", message: "任务已取消" });
+      check("B2-21", "en-US 下内置模式/内置样式/内置模块显示英文，自定义原样透传",
+        enMode === "Download / import only" && customMode === "My custom mode" &&
+        enStyle === "Clean talk (16:9)" && customStyle === "My style" && enMod === "Speech transcription",
+        { enMode, customMode, enStyle, customStyle, enMod });
+      check("B2-21", "en-US 下任务阶段（含 step label）与错误原因不泄漏中文",
+        stageDone === enDict["jobs.status.done"] && !/[\u4e00-\u9fff]/.test(stageDone) &&
+        stageStep.includes("Speech transcription") && !/[\u4e00-\u9fff]/.test(stageStep) &&
+        errCanceled === enDict["err.CANCELED"] && !/[\u4e00-\u9fff]/.test(errCanceled),
+        { stageDone, stageStep, errCanceled });
+      i18nMod.setLocale("zh-CN");
+      check("B2-13", "中文门禁秒数人类化：466353 -> 5 天 9 小时", ovPub.formatPublishSeconds(466353) === "5 天 9 小时");
+    } finally {
+      i18nMod.setLocale(prevLocale);
+    }
+    check("B2-13", "发布顶栏汇总所有未通过门禁与失败明细项（含未登录项），折叠区默认收起",
+      pubPageSrc.includes("gateBlockerParts") && pubPageSrc.includes("badItems") &&
+      pubPageSrc.includes("publishGateLabel(gate)") && pubPageSrc.includes("useState<boolean>(false)") &&
+      pubPageSrc.includes("{passedOpen ? (") &&
+      read("src/panels/CaptureQueuePanel.tsx").includes('status === "failed" ? t("capture.recent.failedBatch")') &&
+      read("src/pages/capture/RecentDownloadsSection.tsx").includes('t("capture.recent.failedBatch")'));
+
+    const clipCardSrc = read("src/pages/clip/ClipChapterTextCard.tsx");
+    check("B2-14", "章节文本卡 load 带票号防竞态、严格 project_id 过滤、onCompacted 携带 scope 防跨范围误清空",
+      clipCardSrc.includes("++loadSeqRef.current") &&
+      clipCardSrc.includes("if (pid && pid === projectId)") &&
+      clipCardSrc.includes("scopeRef.current === scope") &&
+      read("src/pages/ClipPage.tsx").includes('compactScope === "merged"'));
   }
 } finally {
   await server.close();

@@ -94,6 +94,8 @@ import {
 import { recordClipSliceCommand, redoHistory } from "../history/store";
 import type { ClipCandidateState, ClipSliceSnapshot } from "../history/clip-command";
 import "../styles/clip-longform.css";
+import { localizeBuiltinStyleById } from "../i18n/catalog-labels";
+import { localizeJobError } from "../i18n/semantics";
 
 const EXPORT_MODES = [
   { value: "precise", labelKey: "clip.mode.precise" },
@@ -554,7 +556,7 @@ export function ClipPage(): ReactNode {
         ...rows
           .map((row) => ({
             value: pickString(row, ["id"]),
-            label: pickString(row, ["name"]) || pickString(row, ["id"]),
+            label: localizeBuiltinStyleById(pickString(row, ["id"]), pickString(row, ["name"]) || pickString(row, ["id"])),
           }))
           .filter((item) => Boolean(item.value)),
       ];
@@ -684,8 +686,9 @@ export function ClipPage(): ReactNode {
    * 任务终态统一处理。failed / canceled 的 error_message 必须摆到界面上——
    * 之前只 reload，用户看到的是「列表没变」，失败原因被静默吞掉。
    */
-  const onJobSettled = useCallback((jobId: string, jobType: string, status: string, errorMessage: string): void => {
-    if (status === "failed") setError(t("clip.job.failed", { message: errorMessage || "—" }));
+  const onJobSettled = useCallback((jobId: string, jobType: string, status: string, errorInfo: { message: string; code?: string; msgCode?: string }): void => {
+    const localized = localizeJobError({ code: errorInfo.code, message: errorInfo.message, msgCode: errorInfo.msgCode });
+    if (status === "failed") setError(t("clip.job.failed", { message: localized || errorInfo.message || "—" }));
     else if (status === "canceled") setError(t("clip.job.canceled", { id: jobId }));
     reloadCandidates();
     reloadExports();
@@ -786,7 +789,7 @@ export function ClipPage(): ReactNode {
             const status = pickString(raw, ["status"]);
             if (status !== "succeeded" && status !== "failed" && status !== "canceled") continue;
             setWatchedJobs((prev) => prev.filter((item) => item.id !== job.id));
-            onJobSettled(job.id, job.type, status, pickString(raw, ["error_message"]));
+            onJobSettled(job.id, job.type, status, { message: pickString(raw, ["error_message"]), code: pickString(raw, ["error_code"]), msgCode: pickString(raw, ["msg_code"]) });
           } catch {
             // 单次轮询失败不弹错：下一拍再试，job.finished 事件也会兜底。
           }
@@ -852,7 +855,7 @@ export function ClipPage(): ReactNode {
       if (jobProject && jobProject !== projectIdRef.current) return;
       if (WATCHED_JOB_TYPES.indexOf(jobType) < 0) return;
       setWatchedJobs((prev) => prev.filter((item) => item.id !== jobId));
-      onJobSettled(jobId, jobType, pickString(finished, ["status"]), pickString(finished, ["error_message"]));
+      onJobSettled(jobId, jobType, pickString(finished, ["status"]), { message: pickString(finished, ["error_message"]), code: pickString(finished, ["error_code"]), msgCode: pickString(finished, ["msg_code"]) });
     });
     return () => { off(); };
   }, [reloadCandidates, reloadExports, reloadFocus, onJobSettled, applyGranularity, syncGranularity, reloadPendingReviews]);
@@ -1673,7 +1676,7 @@ export function ClipPage(): ReactNode {
             >
               {t("clip.multi.clear")}
             </button>
-            <div className="wb-clip-select__order">
+            <div className="wb-clip-select__order" role="radiogroup" aria-label={t("clip.multi.order")}>
               <span className="wb-clip-select__label" title={t("clip.multi.orderHint")}>{t("clip.multi.order")}</span>
               <button
                 type="button"
@@ -2093,10 +2096,16 @@ export function ClipPage(): ReactNode {
                     candidateId={selected?.id ?? ""}
                     checkedIds={checkedIds}
                     onError={setError}
-                    onCompacted={({ deletedIds, survivorCandidateId, survivorCandidateIds }) => {
-                      if (survivorCandidateIds.length > 0) {
-                        setCheckedIds(survivorCandidateIds);
+                    onCompacted={({ scope: compactScope, deletedIds, survivorCandidateId, survivorCandidateIds }) => {
+                      if (compactScope === "merged" && survivorCandidateIds.length > 0) {
+                        setCheckedIds((prev) => {
+                          const nextSurvivors = prev
+                            .map((id) => (deletedIds.includes(id) ? survivorCandidateIds : [id]))
+                            .flat();
+                          return Array.from(new Set(nextSurvivors));
+                        });
                       } else if (deletedIds.length > 0) {
+                        // project / candidate 范围绝不拿幸存者列表覆盖用户已勾选的 merged 清单，只剔除确实被删的。
                         setCheckedIds((prev) => prev.filter((id) => !deletedIds.includes(id)));
                       }
                       if (survivorCandidateId) {

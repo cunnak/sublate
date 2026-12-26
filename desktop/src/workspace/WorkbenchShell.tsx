@@ -4,7 +4,7 @@
  * 三大全局活面板三态宿主 + 状态条。
  */
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { ArrowLeft, Command as CommandIcon, Info, Keyboard, Search, Settings } from "lucide-react";
+import { ArrowLeft, Info, Keyboard, Search, Settings } from "lucide-react";
 
 import type { PendingClipReviewItem, StageKey, WorkspaceLayoutPreset } from "../../shared/ipc-contract";
 import { t } from "../i18n";
@@ -13,11 +13,12 @@ import { Icon } from "../components/ui/Icon";
 import { SublateMark } from "../components/SublateMark";
 import { ThemeMenu } from "../components/ThemeMenu";
 import { KeymapModal } from "../components/KeymapModal";
-import { CommandPalette, useCommandPaletteHotkey } from "../components/CommandPalette";
+import { CommandPalette } from "../components/CommandPalette";
 import { GlobalDropLayer } from "../components/DropZone";
 import { TITLEBAR_HEIGHT, readTitleBarTheme } from "../theme/titlebar-theme";
 import { getPopoutBridge, getDesktopShell, callSilently, isMacPlatform } from "../system/shell-bridge";
 import { attachKeymapListener, scopesForStage } from "../keymap/engine";
+import { formatCommandPaletteShortcut } from "../keymap/keys";
 import { hydrateKeymap, registerCommandRunner, runCommand, useKeymap } from "../keymap/store";
 import { GlobalPanelHost } from "../panels/GlobalPanelHost";
 import { usePanelActivity } from "../panels/use-panel-activity";
@@ -259,10 +260,8 @@ function WorkbenchShellChrome(): ReactNode {
       return;
     }
     if (commandId === "global.commandPalette") {
-      // `Ctrl+Shift+P` 由下方 `useCommandPaletteHotkey` 那条固定入口**独占**。
-      // 原因：Keymap 引擎（engine.ts）与那个 hook 都注册在 window 的 capture 阶段，
-      // 同一次按键会被两边各处理一遍；两边都 toggle 就成了"一开一关 = 按了没反应"。
-      // 保留本分支只为让命令面板里"打开命令面板"这一条也能执行（幂等置开，不 toggle）。
+      // 快捷键与命令面板条目统一走 Keymap 单一分发，这里真正 toggle 开关。
+      setPaletteOpen((current) => !current);
       return;
     }
     if (commandId === "global.search") {
@@ -307,9 +306,6 @@ function WorkbenchShellChrome(): ReactNode {
     [],
   );
 
-  // 命令面板的固定入口：`Ctrl+Shift+P` 不依赖 Keymap 表（D7 把它列为共识键）。
-  const togglePalette = useCallback((): void => setPaletteOpen((current) => !current), []);
-  useCommandPaletteHotkey(!keymapOpen, togglePalette);
 
   // 素材库面板要的工作台级回调（切阶段 / 归档 / 删除 / 代理）。
   const openStageFromMenu = useCallback((next: StageKey | "subtitle" | "summary" | "clip", projectId?: string) => {
@@ -788,17 +784,14 @@ function WorkbenchShellChrome(): ReactNode {
             title={t("palette.trigger")}
             onClick={() => setPaletteOpen(true)}
           >
-            {isMacPlatform(getDesktopShell()?.platform ?? (typeof navigator !== "undefined" ? navigator.platform : "")) ? (
-              <>
-                <Icon icon={CommandIcon} size={14} />
-                <span className="wb-topbar__kbd" aria-hidden="true">K</span>
-              </>
-            ) : (
-              <>
-                <Icon icon={Search} size={13} className="wb-topbar__palette-icon" />
-                <span className="wb-topbar__kbd" aria-hidden="true">Ctrl K</span>
-              </>
-            )}
+            <Icon icon={Search} size={13} className="wb-topbar__palette-icon" />
+            <span className="wb-topbar__kbd" aria-hidden="true">
+              {formatCommandPaletteShortcut(
+                keymap.bindings["global.commandPalette"] || "Ctrl+Shift+P",
+                isMacPlatform(getDesktopShell()?.platform ?? (typeof navigator !== "undefined" ? navigator.platform : "")),
+                t("keymap.space"),
+              )}
+            </span>
           </button>
           <button
             type="button"
