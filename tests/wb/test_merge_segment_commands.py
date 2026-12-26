@@ -298,3 +298,155 @@ def test_a_zero_duration_stays_zero_instead_of_being_dropped():
     """真的探测不到时长时写 0 是可接受的（调用方自己决定要不要传），但不要静默改成别的值。"""
     text = merger.concat_list_text(["a.ts"], durations_ms=[0])
     assert text.splitlines() == ["file 'a.ts'", "duration 0.000000"]
+
+
+def test_merge_precise_writes_normalized_ts_durations_not_source_header_durations(
+    tmp_path, monkeypatch
+):
+    """精确合并的 segments.txt 必须写规范化 `.ts` 的现测时长，而不是源 FLV 的截断头时长。"""
+    from video_workbench.infra import ffmpeg as ffmpeg_mod
+
+    src_a = tmp_path / "a.flv"
+    src_b = tmp_path / "b.flv"
+    src_a.write_bytes(b"flv-a")
+    src_b.write_bytes(b"flv-b")
+    dest = tmp_path / "out.mp4"
+    work = tmp_path / "work"
+
+    engine = ffmpeg_mod.FFmpeg()
+    monkeypatch.setattr(engine, "require", lambda: ("ffmpeg", "ffprobe"))
+
+    def fake_probe(path):
+        p = Path(path)
+        # 源 FLV 头被整秒截断为 5000ms，规范化后的 .ts 实际为 5653ms
+        dur = 5653 if p.suffix == ".ts" else 5000
+        return ffmpeg_mod.MediaInfo(
+            duration_ms=dur,
+            width=1920,
+            height=1080,
+            fps=30.0,
+            vcodec="h264",
+            acodec="aac",
+            has_video=True,
+            has_audio=True,
+            bytes=1024,
+            pix_fmt="yuv420p",
+            sample_rate=48000,
+            channels=2,
+        )
+
+    monkeypatch.setattr(engine, "probe", fake_probe)
+
+    class _FakeProc:
+        def __init__(self, out_file: Path) -> None:
+            out_file.parent.mkdir(parents=True, exist_ok=True)
+            out_file.write_bytes(b"ts-bytes")
+            self.stdout = iter(["progress=end\n"])
+            self.stderr = iter([])
+            self.returncode = 0
+            self.pid = 1
+
+        def wait(self, timeout=None):
+            return 0
+
+    monkeypatch.setattr(
+        ffmpeg_mod.subprocess, "Popen", lambda args, **kw: _FakeProc(Path(args[-1]))
+    )
+
+    captured_listings: list[str] = []
+
+    def fake_run(args, **kw):
+        listing_path = Path(args[args.index("-i") + 1])
+        captured_listings.append(listing_path.read_text(encoding="utf-8"))
+        out = Path(args[-1])
+        out.write_bytes(b"mp4-bytes")
+        return ""
+
+    monkeypatch.setattr(engine, "run", fake_run)
+
+    plan = {"width": 1920, "height": 1080, "fps": 30.0, "sample_rate": 48000, "layout": "stereo"}
+    engine.merge_precise(
+        inputs=[src_a, src_b],
+        dest=dest,
+        plan=plan,
+        tmp_dir=work,
+        encoder="libx264",
+    )
+
+    assert len(captured_listings) == 1
+    assert "duration 5.653000" in captured_listings[0]
+    assert "duration 5.000000" not in captured_listings[0]
+
+
+def test_merge_precise_omits_duration_lines_when_ts_probe_returns_zero(tmp_path, monkeypatch):
+    """任一段 `.ts` 探测不出有效时长时，整份清单必须省略 `duration` 行，不能写 0 压塌后续段。"""
+    from video_workbench.infra import ffmpeg as ffmpeg_mod
+
+    src_a = tmp_path / "a.flv"
+    src_b = tmp_path / "b.flv"
+    src_a.write_bytes(b"flv-a")
+    src_b.write_bytes(b"flv-b")
+    dest = tmp_path / "out.mp4"
+    work = tmp_path / "work"
+
+    engine = ffmpeg_mod.FFmpeg()
+    monkeypatch.setattr(engine, "require", lambda: ("ffmpeg", "ffprobe"))
+
+    def fake_probe(path):
+        p = Path(path)
+        dur = 0 if p.name == "seg_0002.ts" else 5653
+        return ffmpeg_mod.MediaInfo(
+            duration_ms=dur,
+            width=1920,
+            height=1080,
+            fps=30.0,
+            vcodec="h264",
+            acodec="aac",
+            has_video=True,
+            has_audio=True,
+            bytes=1024,
+            pix_fmt="yuv420p",
+            sample_rate=48000,
+            channels=2,
+        )
+
+    monkeypatch.setattr(engine, "probe", fake_probe)
+
+    class _FakeProc:
+        def __init__(self, out_file: Path) -> None:
+            out_file.parent.mkdir(parents=True, exist_ok=True)
+            out_file.write_bytes(b"ts-bytes")
+            self.stdout = iter(["progress=end\n"])
+            self.stderr = iter([])
+            self.returncode = 0
+            self.pid = 1
+
+        def wait(self, timeout=None):
+            return 0
+
+    monkeypatch.setattr(
+        ffmpeg_mod.subprocess, "Popen", lambda args, **kw: _FakeProc(Path(args[-1]))
+    )
+
+    captured_listings: list[str] = []
+
+    def fake_run(args, **kw):
+        listing_path = Path(args[args.index("-i") + 1])
+        captured_listings.append(listing_path.read_text(encoding="utf-8"))
+        out = Path(args[-1])
+        out.write_bytes(b"mp4-bytes")
+        return ""
+
+    monkeypatch.setattr(engine, "run", fake_run)
+
+    plan = {"width": 1920, "height": 1080, "fps": 30.0, "sample_rate": 48000, "layout": "stereo"}
+    engine.merge_precise(
+        inputs=[src_a, src_b],
+        dest=dest,
+        plan=plan,
+        tmp_dir=work,
+        encoder="libx264",
+    )
+
+    assert len(captured_listings) == 1
+    assert "duration " not in captured_listings[0]

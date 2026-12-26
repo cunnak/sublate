@@ -246,10 +246,12 @@ def test_quick_merge_runs_and_records(service, tmp_path, monkeypatch):
     assert result["duration_ms"] == 6000
     assert Path(result["path"]).is_file()
 
-    # 清单写过、写的是可用的两条；跑完之后这个临时目录必须已经清掉
+    # 清单写过、写的是可用的两条，且快速拼接不写 `duration` 行（避免 FLV 截断头压塌接缝）；
+    # 跑完之后这个临时目录必须已经清掉
     list_path = fake.calls[0][1]
     assert list_path == Path(service.cfg.cache_root) / "tmp" / job["id"] / "concat.txt"
     assert fake.listings[0].count("file '") == 2
+    assert "duration " not in fake.listings[0]
     assert not list_path.exists(), "临时清单应该随任务收尾一起删掉"
 
     rows = service.repo.merge_list()

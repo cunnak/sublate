@@ -1408,14 +1408,23 @@ class FFmpeg:
                     active = nxt
 
             listing = work / "segments.txt"
-            # 每段真实时长要写进清单的 `duration` 行：concat demuxer 没有它时，输出容器的
-            # r_frame_rate 会算成怪值（实测 20fps 素材拼出来是 240/1）。声明值必须是真的，
-            # 短了/长了会把 avg_frame_rate 与容器 duration 一起带偏，所以宁可没有也别猜。
+            # 每段真实时长必须现测规范化后的 `.ts`（而不是重编码前源文件的 `infos`）：
+            # FLV 源头常见整秒截断 `onMetaData.duration`，写进 concat 清单会把接缝
+            # 强行压塌成 1-tick PTS 坍缩簇；规范化后 `.ts` 的 `format.duration` 覆盖
+            # 音视频较长流，既修正 MP4 的 `r_frame_rate` 元数据又零非单调 DTS。
+            # 若任一段 `.ts` 探测不到有效时长，整份退回不写 `duration` 行，绝不猜值。
+            ts_durations: list[int] = []
+            for ts_path in ts_paths:
+                try:
+                    ms = int(self.probe(ts_path).duration_ms or 0)
+                except WBError:
+                    ms = 0
+                if ms <= 0:
+                    ts_durations = []
+                    break
+                ts_durations.append(ms)
             listing.write_text(
-                merger_core.concat_list_text(
-                    ts_paths,
-                    [max(0, int(info.duration_ms or 0)) for info in infos],
-                ),
+                merger_core.concat_list_text(ts_paths, ts_durations),
                 encoding="utf-8",
             )
             emit(sum(spans), 0)

@@ -15149,16 +15149,12 @@ class WorkbenchService:
         try:
             if requested == "quick":
                 listing = tmp / "concat.txt"
-                # 时长齐全时才写 `duration` 行：缺一条就整份不写，宁可退回老形状，
-                # 也不拿 0 去冒充（声明值会被写进时间轴，猜错比没有更糟）。
-                quick_durations = (
-                    segments
-                    if len(segments) == len(paths) and all(ms > 0 for ms in segments)
-                    else ()
-                )
-                listing.write_text(
-                    merger.concat_list_text(paths, quick_durations), encoding="utf-8"
-                )
+                # 快速拼接绝不写 `duration` 行：FLV 等录播源的容器头常见整秒截断
+                # `onMetaData.duration`（比实际包短 0.25–1.0s），写进 concat 清单会
+                # 强行前移下一段起点、把接缝压成 1-tick PTS 坍缩簇（见
+                # docs/decisions-av-sync-and-merge-timestamps.md）。原样 `-c copy`
+                # 交给 demuxer 按真实包时间戳推进即可。
+                listing.write_text(merger.concat_list_text(paths), encoding="utf-8")
                 ctx.log(f"{len(paths)} 个片段，清单 {listing.name}")
                 ctx.check_cancel()
                 try:
