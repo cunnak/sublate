@@ -138,6 +138,49 @@ const EMPTY_FOCUS: ClipFocusState = {
   notes: [],
 };
 
+export interface ClipScopeResetState {
+  selectedId: string;
+  pendingSelectId: string;
+  checkedIds: string[];
+  startMs: number;
+  endMs: number;
+  title: string;
+  brief: string;
+  exportRows: ClipExportRow[];
+  activeRangeIndex: number;
+  collapsedChapterIds: string[];
+  hudPosition: ClipHudSettings["position"];
+}
+
+export function buildClipScopeReset(): ClipScopeResetState {
+  return {
+    selectedId: "",
+    pendingSelectId: "",
+    checkedIds: [],
+    startMs: 0,
+    endMs: 0,
+    title: "",
+    brief: "",
+    exportRows: [],
+    activeRangeIndex: 0,
+    collapsedChapterIds: [],
+    hudPosition: DEFAULT_CLIP_HUD_SETTINGS.position,
+  };
+}
+
+export function shouldApplyClipRangeEvent(
+  eventProjectId: unknown,
+  currentProjectId: string,
+): boolean {
+  if (eventProjectId === undefined) return true;
+  return (
+    typeof eventProjectId === "string" &&
+    eventProjectId.length > 0 &&
+    Boolean(currentProjectId) &&
+    eventProjectId === currentProjectId
+  );
+}
+
 export function ClipPage(): ReactNode {
   const { project, select, refresh } = useActiveProject();
   const projectId = project?.id ?? "";
@@ -234,13 +277,33 @@ export function ClipPage(): ReactNode {
    * 切项目即清场：上一条项目留下的「已保存 / 已导出」提示与报错都属于那个项目，
    * 留在新项目顶上会与下面的空态自相矛盾。
   */
+  const rangeBroadcastOwnerRef = useRef<string>(projectId);
   useEffect(() => {
+    const reset = buildClipScopeReset();
     pendingSawLoadingRef.current = false;
     hudPositionTouchedRef.current = false;
-    setPendingSelectId("");
+    rangeBroadcastOwnerRef.current = "";
+    setSelectedId(reset.selectedId);
+    setPendingSelectId(reset.pendingSelectId);
+    setCheckedIds(reset.checkedIds);
+    setStartMs(reset.startMs);
+    setEndMs(reset.endMs);
+    setTitle(reset.title);
+    setBrief(reset.brief);
+    setExportRows(reset.exportRows);
+    setActiveRangeIndex(reset.activeRangeIndex);
+    setCollapsedChapterIds(reset.collapsedChapterIds);
+    setHud((prev) =>
+      prev.position === reset.hudPosition ? prev : { ...prev, position: reset.hudPosition },
+    );
     setError("");
     setOutputName("");
     setOutDir("");
+    window.dispatchEvent(
+      new CustomEvent("wb:clip-range", {
+        detail: { projectId, startMs: null, endMs: null },
+      }),
+    );
   }, [projectId]);
 
   useEffect(() => {
@@ -278,12 +341,13 @@ export function ClipPage(): ReactNode {
 
   useEffect(() => {
     if (!selected) return;
+    rangeBroadcastOwnerRef.current = projectId;
     setSelectedId(selected.id);
     setStartMs(selected.startMs);
     setEndMs(selected.endMs);
     setTitle(selected.title);
     setBrief(selected.subtitle);
-  }, [selected?.id, selected?.startMs, selected?.endMs, selected?.title, selected?.subtitle]);
+  }, [projectId, selected?.id, selected?.startMs, selected?.endMs, selected?.title, selected?.subtitle]);
 
   useEffect(() => {
     if (!selectedId) return;
@@ -291,14 +355,18 @@ export function ClipPage(): ReactNode {
   }, [selectedId]);
 
   useEffect(() => {
-    if (endMs <= startMs) return;
-    window.dispatchEvent(new CustomEvent("wb:clip-range", { detail: { startMs, endMs } }));
-  }, [startMs, endMs]);
+    if (!projectId || !selectedId || endMs <= startMs) return;
+    if (rangeBroadcastOwnerRef.current !== projectId) return;
+    window.dispatchEvent(new CustomEvent("wb:clip-range", { detail: { projectId, startMs, endMs } }));
+  }, [projectId, selectedId, startMs, endMs]);
 
   useEffect(() => {
     const onTimelineRange = (event: Event): void => {
-      const detail = (event as CustomEvent<{ startMs?: number; endMs?: number }>).detail;
-      if (!detail || !Number.isFinite(detail.startMs) || !Number.isFinite(detail.endMs)) return;
+      const detail = (event as CustomEvent<{ projectId?: string; startMs?: number; endMs?: number }>).detail;
+      if (!detail) return;
+      if (!shouldApplyClipRangeEvent(detail.projectId, projectIdRef.current)) return;
+      if (!Number.isFinite(detail.startMs) || !Number.isFinite(detail.endMs)) return;
+      rangeBroadcastOwnerRef.current = projectIdRef.current;
       setStartMs(Math.max(0, Number(detail.startMs)));
       setEndMs(Math.max(0, Number(detail.endMs)));
     };
@@ -470,6 +538,40 @@ export function ClipPage(): ReactNode {
     showToast(text, "", tone);
   }, [showToast]);
 
+  const styleIdsRef = useRef<Set<string> | null>(null);
+  const styleIdRef = useRef<string>(styleId);
+  styleIdRef.current = styleId;
+
+  const refreshStyles = useCallback(async (): Promise<void> => {
+    try {
+      const raw = await callRawRpc("style.list", {});
+      const record = asRecord(raw);
+      const rows = Array.isArray(raw)
+        ? asRows(raw)
+        : asRows(record.items).length > 0 ? asRows(record.items) : asRows(record.styles);
+      const options = [
+        { value: STYLE_DEFAULT, label: t("clip.style.default") },
+        ...rows
+          .map((row) => ({
+            value: pickString(row, ["id"]),
+            label: pickString(row, ["name"]) || pickString(row, ["id"]),
+          }))
+          .filter((item) => Boolean(item.value)),
+      ];
+      const ids = new Set(options.map((item) => item.value).filter((value) => value !== STYLE_DEFAULT));
+      styleIdsRef.current = ids;
+      setStyleOptions(options);
+      const current = styleIdRef.current;
+      if (current !== STYLE_DEFAULT && !ids.has(current)) {
+        styleIdRef.current = STYLE_DEFAULT;
+        setStyleId(STYLE_DEFAULT);
+        pushMessage(t("clip.style.deletedFallback"), "info");
+      }
+    } catch {
+      /* Keep the last known options when style.list is temporarily unavailable. */
+    }
+  }, [pushMessage]);
+
   /** 从一份 settings 载荷里取 clip.chapter_granularity；取不到就保持现值。 */
   const applyGranularity = useCallback((settings: Obj): void => {
     const value = pickString(asRecord(settings.clip), ["chapter_granularity"]);
@@ -609,31 +711,17 @@ export function ClipPage(): ReactNode {
   }, []);
 
   useEffect(() => {
-    let cancelled = false;
-    void (async () => {
-      try {
-        const raw = await callRawRpc("style.list", {});
-        const record = asRecord(raw);
-        // 后端真实形状是 { items, active_id, default_id }；styles 与顶层数组只作旧后端兜底。
-        const rows = Array.isArray(raw)
-          ? asRows(raw)
-          : asRows(record.items).length > 0 ? asRows(record.items) : asRows(record.styles);
-        if (cancelled) return;
-        setStyleOptions([
-          { value: STYLE_DEFAULT, label: t("clip.style.default") },
-          ...rows
-            .map((row) => ({
-              value: pickString(row, ["id"]),
-              label: pickString(row, ["name"]) || pickString(row, ["id"]),
-            }))
-            .filter((item) => Boolean(item.value)),
-        ]);
-      } catch {
-        if (!cancelled) setStyleOptions([{ value: STYLE_DEFAULT, label: t("clip.style.default") }]);
-      }
-    })();
-    return () => { cancelled = true; };
-  }, []);
+    void refreshStyles();
+    const onRefreshStyles = (): void => {
+      void refreshStyles();
+    };
+    window.addEventListener("focus", onRefreshStyles);
+    window.addEventListener("wb:style:changed", onRefreshStyles);
+    return () => {
+      window.removeEventListener("focus", onRefreshStyles);
+      window.removeEventListener("wb:style:changed", onRefreshStyles);
+    };
+  }, [projectId, refreshStyles]);
 
   /**
    * 挂载 / 切项目都要把已落盘的 focus.json 读回来：之前只有事件与保存后才会重拉，
@@ -1043,7 +1131,17 @@ export function ClipPage(): ReactNode {
     setCropX(Math.max(0, Math.min(1, config.crop_x / 100)));
     setMode(config.mode);
     setSubtitleMode(config.subtitle_mode);
-    setStyleId(config.style_id || STYLE_DEFAULT);
+    const requestedStyleId = config.style_id || STYLE_DEFAULT;
+    if (
+      requestedStyleId !== STYLE_DEFAULT &&
+      styleIdsRef.current &&
+      !styleIdsRef.current.has(requestedStyleId)
+    ) {
+      setStyleId(STYLE_DEFAULT);
+      pushMessage(t("clip.style.deletedFallback"), "info");
+    } else {
+      setStyleId(requestedStyleId);
+    }
     setStripPunctuation(config.strip_punctuation);
     setHud({
       enabled: config.hud_enabled,
@@ -1058,7 +1156,7 @@ export function ClipPage(): ReactNode {
     setBgmVolume(config.bgm_volume);
     setBgmDuck(config.bgm_duck);
     setFadeMs(config.fade_ms);
-  }, []);
+  }, [pushMessage]);
 
   /**
    * 三个导出入口共用的 Phase 2 参数面。后端三项任一为真都会把模式静默升级到 precise，
@@ -1253,17 +1351,24 @@ export function ClipPage(): ReactNode {
   const mergeChapters = (sectionIds: string[], mergeTitle: string): void => {
     if (sectionIds.length < 2) return;
     void run(async () => {
-      const raw = asRecord(await submitChapterMerge(projectId, sectionIds, mergeTitle));
-      const newId = pickString(asRecord(raw.chapter), ["id"]) || pickString(asRecord(raw.candidate), ["id"]);
-      const merged = pickNumber(raw, ["merged"]) ?? sectionIds.length;
-      setCheckedIds([]);
-      if (newId) {
+      try {
+        const raw = asRecord(await submitChapterMerge(projectId, sectionIds, mergeTitle));
+        const newId = pickString(asRecord(raw.chapter), ["id"]) || pickString(asRecord(raw.candidate), ["id"]);
+        const merged = pickNumber(raw, ["merged"]) ?? sectionIds.length;
+        setCheckedIds([]);
+        if (newId) {
+          pendingSawLoadingRef.current = false;
+          setPendingSelectId(newId);
+          setSelectedId(newId);
+          await state.reload();
+        }
+        const text = t("clip.chapter.merge.done", { count: merged });
+        return text;
+      } catch (caught) {
         pendingSawLoadingRef.current = false;
-        setPendingSelectId(newId);
-        setSelectedId(newId);
+        setPendingSelectId("");
+        throw caught;
       }
-      const text = t("clip.chapter.merge.done", { count: merged });
-      return text;
     });
   };
 

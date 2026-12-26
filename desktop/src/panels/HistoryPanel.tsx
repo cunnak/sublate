@@ -13,7 +13,7 @@ import { t } from "../i18n";
 import { resolveUnknownError } from "../i18n/error-message";
 import { Icon } from "../components/ui/Icon";
 import { RecoveryModal } from "../components/RecoveryModal";
-import { useActiveProject } from "../workspace/active-project";
+import { storeActiveProjectId, useActiveProject } from "../workspace/active-project";
 import {
   AutoSaveController,
   bindRecoveryLifecycle,
@@ -51,7 +51,7 @@ function readString(source: JsonObject, key: string): string {
 
 export function HistoryPanel(): ReactNode {
   const history = useHistory();
-  const { project, projects, select } = useActiveProject();
+  const { project, select } = useActiveProject();
   const [envelope, setEnvelope] = useState<RecoveryEnvelope | null>(null);
   const [recoveryBusy, setRecoveryBusy] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
@@ -115,9 +115,12 @@ export function HistoryPanel(): ReactNode {
     if (!snapshot) return;
     setRecoveryBusy(true);
     setError(null);
-    const projectId = readString(snapshot, "project_id");
-    if (projectId && projects.some((item) => item.id === projectId)) select(projectId);
-    restoreRecoveryNavigation(snapshot);
+    const projectId = readString(snapshot, "project_id").trim();
+    if (projectId) {
+      storeActiveProjectId(projectId);
+      select(projectId);
+    }
+    restoreRecoveryNavigation(snapshot, projectId);
     void clearRecoveryEnvelope()
       .then(() => setEnvelope(null))
       .catch((caught: unknown) => setError(resolveUnknownError(caught)))

@@ -38,7 +38,8 @@ export const INITIAL_UPDATER_STATE: UpdaterState = {
 const ACTIVE_JOB_STATUSES = new Set(["queued", "pending", "running", "paused"]);
 
 let state: UpdaterState = { ...INITIAL_UPDATER_STATE };
-let started = false;
+let hydrated = false;
+let eventSubscribed = false;
 const listeners = new Set<() => void>();
 
 function emit(): void {
@@ -67,32 +68,54 @@ function applyState(next: unknown): void {
 
 /** 模块初始化 / 首次订阅时水合一次并挂事件监听；桥不存在时什么都不做。 */
 function ensureSubscribed(): void {
-  if (started) return;
   const bridge = getBridge();
-  if (!bridge) return;
-  started = true;
-  try {
-    const pending = bridge.getState();
-    if (pending && typeof (pending as Promise<UpdaterState>).then === "function") {
-      void (pending as Promise<UpdaterState>).then(applyState).catch(() => undefined);
+  if (!hydrated && bridge?.getState) {
+    try {
+      const pending = bridge.getState();
+      if (pending && typeof (pending as Promise<UpdaterState>).then === "function") {
+        void (pending as Promise<UpdaterState>).then(
+          (next) => {
+            hydrated = true;
+            applyState(next);
+          },
+          () => undefined,
+        );
+      } else {
+        hydrated = true;
+        applyState(pending);
+      }
+    } catch {
+      /* hydration failure can retry on the next subscription or action */
     }
-  } catch {
-    /* 水合失败时保持初始态，后续广播会补上 */
   }
-  try {
-    const onEvent = window.wbDesktop?.onEvent;
-    if (typeof onEvent !== "function") return;
-    onEvent((event: unknown) => {
-      const raw = event as { name?: unknown; payload?: unknown } | null;
-      if (!raw || raw.name !== "updater.state") return;
-      applyState(raw.payload);
-    });
-  } catch {
-    /* 旧 preload 没有 onEvent 时静默降级 */
+  if (!eventSubscribed) {
+    try {
+      const onEvent = window.wbDesktop?.onEvent;
+      if (typeof onEvent === "function") {
+        const stop = onEvent((event: unknown) => {
+          const raw = event as { name?: unknown; payload?: unknown } | null;
+          if (!raw || raw.name !== "updater.state") return;
+          applyState(raw.payload);
+        });
+        eventSubscribed = typeof stop === "function";
+      }
+    } catch {
+      eventSubscribed = false;
+    }
   }
 }
 
+function failActionState(error: unknown): void {
+  const message = error instanceof Error ? error.message : String(error ?? "");
+  applyState({
+    ...state,
+    status: "error",
+    errorMessage: message || "updater action failed",
+  });
+}
+
 export function getUpdaterState(): UpdaterState {
+  ensureSubscribed();
   return state;
 }
 
@@ -119,8 +142,8 @@ export async function checkForUpdates(manual = true): Promise<void> {
   if (!bridge?.check) return;
   try {
     applyState(await bridge.check({ manual }));
-  } catch {
-    /* 失败态由主进程广播回来 */
+  } catch (error) {
+    failActionState(error);
   }
 }
 
@@ -129,8 +152,8 @@ export async function downloadUpdate(): Promise<void> {
   if (!bridge?.download) return;
   try {
     applyState(await bridge.download());
-  } catch {
-    /* 失败态由主进程广播回来 */
+  } catch (error) {
+    failActionState(error);
   }
 }
 
@@ -139,8 +162,8 @@ export async function cancelUpdateDownload(): Promise<void> {
   if (!bridge?.cancelDownload) return;
   try {
     applyState(await bridge.cancelDownload());
-  } catch {
-    /* 失败态由主进程广播回来 */
+  } catch (error) {
+    failActionState(error);
   }
 }
 
@@ -149,8 +172,8 @@ export async function installUpdateAndRestart(): Promise<void> {
   if (!bridge?.installAndRestart) return;
   try {
     await bridge.installAndRestart();
-  } catch {
-    /* 主进程没拉起安装向导时保持当前状态 */
+  } catch (error) {
+    failActionState(error);
   }
 }
 

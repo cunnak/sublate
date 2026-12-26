@@ -326,6 +326,57 @@ export interface AppUpdaterOptions {
   /** Test seam: override the delay used by scheduleStartupCheck. */
   setTimeoutFn?: typeof setTimeout;
   clearTimeoutFn?: typeof clearTimeout;
+  /** Test seam: override the package file write stream factory. */
+  createWriteStream?: (filePath: string) => fs.WriteStream;
+}
+
+export interface BackpressureWriter {
+  write(chunk: Buffer): boolean;
+  on(event: string, listener: (...args: unknown[]) => void): unknown;
+  once(event: string, listener: (...args: unknown[]) => void): unknown;
+  off(event: string, listener: (...args: unknown[]) => void): unknown;
+}
+
+/** Write one chunk under backpressure; drain, error, and close always settle once. */
+export function writeChunkWithBackpressure(
+  writer: BackpressureWriter,
+  chunk: Uint8Array,
+): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    let settled = false;
+    const cleanup = (): void => {
+      writer.off("drain", onDrain);
+      writer.off("error", onError);
+      writer.off("close", onClose);
+    };
+    const done = (failure?: unknown): void => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (failure !== undefined) {
+        reject(failure instanceof Error ? failure : new Error(String(failure)));
+      } else {
+        resolve();
+      }
+    };
+    const onDrain = (): void => done();
+    const onError = (error: unknown): void => done(error ?? new Error("write stream error"));
+    const onClose = (): void => done(new Error("write stream closed before drain"));
+
+    writer.on("error", onError);
+    writer.once("close", onClose);
+    try {
+      const ready = writer.write(Buffer.from(chunk));
+      if (settled) return;
+      if (ready) {
+        done();
+        return;
+      }
+      writer.on("drain", onDrain);
+    } catch (error) {
+      done(error);
+    }
+  });
 }
 
 interface PersistedUpdaterState {
@@ -392,6 +443,7 @@ export class AppUpdater {
   private readonly nowFn: () => number;
   private readonly setTimeoutFn: typeof setTimeout;
   private readonly clearTimeoutFn: typeof clearTimeout;
+  private readonly createWriteStreamFn: (filePath: string) => fs.WriteStream;
 
   private state: UpdaterState;
   private release: ReleaseInfo | null = null;
@@ -444,6 +496,7 @@ export class AppUpdater {
     this.nowFn = options.now ?? (() => Date.now());
     this.setTimeoutFn = options.setTimeoutFn ?? setTimeout;
     this.clearTimeoutFn = options.clearTimeoutFn ?? clearTimeout;
+    this.createWriteStreamFn = options.createWriteStream ?? ((p) => fs.createWriteStream(p));
     this.stateFilePath = this.options.userDataDir
       ? path.join(this.options.userDataDir, "updater-state.json")
       : "";
@@ -873,21 +926,16 @@ export class AppUpdater {
       let downloaded = 0;
       let lastEmit = 0;
       let lastProgress = 0;
-      writeStream = fs.createWriteStream(partPath);
+      writeStream = this.createWriteStreamFn(partPath);
       const writer = writeStream;
       let writerError: Error | null = null;
       writer.on("error", (err: Error) => {
         writerError = err;
       });
-      const writeChunk = (chunk: Uint8Array): Promise<void> =>
-        new Promise((resolve, reject) => {
-          if (writerError) {
-            reject(writerError);
-            return;
-          }
-          if (writer.write(Buffer.from(chunk))) resolve();
-          else writer.once("drain", () => resolve());
-        });
+      const writeChunk = (chunk: Uint8Array): Promise<void> => {
+        if (writerError) return Promise.reject(writerError);
+        return writeChunkWithBackpressure(writer, chunk);
+      };
       const body = response.body as unknown as {
         getReader?: () => { read: () => Promise<{ done: boolean; value?: Uint8Array }>; cancel?: () => Promise<void>; releaseLock?: () => void };
         [Symbol.asyncIterator]?: () => AsyncIterator<Uint8Array>;

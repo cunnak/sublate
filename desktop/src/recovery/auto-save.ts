@@ -52,10 +52,29 @@ export function readRecoveryTimelineState(snapshot: JsonObject | null | undefine
  * 恢复事件可能发生在 TimelinePanel 重新挂载之前（hash 改变到 React 渲染之间），
  * 因此同时留一份一次性 pending：挂载时先消费，已挂载的面板再靠事件即时应用。
  */
-let pendingRecoveryTimeline: TimelineRecoveryState | null = null;
+export interface PendingRecoveryTimeline extends TimelineRecoveryState {
+  projectId: string;
+}
 
-export function consumeRecoveryTimelineState(): TimelineRecoveryState | null {
+let pendingRecoveryTimeline: PendingRecoveryTimeline | null = null;
+
+export function isRecoveryTimelineForProject(
+  pendingProjectId: unknown,
+  currentProjectId: unknown,
+): boolean {
+  if (typeof pendingProjectId !== "string" || typeof currentProjectId !== "string") return false;
+  return pendingProjectId.length > 0 && pendingProjectId === currentProjectId;
+}
+
+export function consumeRecoveryTimelineState(
+  expectedProjectId?: string,
+): PendingRecoveryTimeline | null {
   const pending = pendingRecoveryTimeline;
+  if (!pending) return null;
+  if (expectedProjectId !== undefined) {
+    const expected = expectedProjectId.trim();
+    if (pending.projectId !== expected) return null;
+  }
   pendingRecoveryTimeline = null;
   return pending;
 }
@@ -266,13 +285,27 @@ export function bindRecoveryLifecycle(controller: AutoSaveController): () => voi
 }
 
 /** 一键恢复时先回放阶段导航与时间轴现场；字幕内容已由 subtitle.save 持久化。 */
-export function restoreRecoveryNavigation(snapshot: JsonObject): string {
+export function restoreRecoveryNavigation(
+  snapshot: JsonObject,
+  projectIdOverride?: string,
+): string {
   const stage = typeof snapshot.stage === "string" && snapshot.stage ? snapshot.stage : "capture";
   const timeline = readRecoveryTimelineState(snapshot);
-  pendingRecoveryTimeline = timeline;
+  const rawPid =
+    projectIdOverride !== undefined
+      ? projectIdOverride
+      : typeof snapshot.project_id === "string"
+        ? snapshot.project_id
+        : "";
+  const projectId = rawPid.trim();
+  pendingRecoveryTimeline = { ...timeline, projectId };
   if (typeof window !== "undefined") {
     window.location.hash = "#/" + stage;
-    window.dispatchEvent(new CustomEvent("wb:recovery:restored", { detail: { snapshot, timeline } }));
+    window.dispatchEvent(
+      new CustomEvent("wb:recovery:restored", {
+        detail: { snapshot, timeline, projectId },
+      }),
+    );
   }
   return stage;
 }

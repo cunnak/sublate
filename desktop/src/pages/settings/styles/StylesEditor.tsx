@@ -94,6 +94,57 @@ function tKey(key: string, vars?: Record<string, string | number>): string {
   return t(key as I18nKey, vars);
 }
 
+export interface StyleSaveSnapshot {
+  pid: string;
+  config: StyleV2;
+  basePresetId: string;
+  revision: string;
+}
+
+export function captureStyleSaveSnapshot(input: {
+  closingProjectId: string;
+  dirty: boolean;
+  blocked: boolean;
+  draft: StyleV2 | null;
+  revision: string;
+}): StyleSaveSnapshot | null {
+  if (!input.dirty || input.blocked || !input.draft) return null;
+  const config = input.draft;
+  return {
+    pid: input.closingProjectId,
+    config,
+    basePresetId: config.base_preset_id || "",
+    revision: input.revision,
+  };
+}
+
+export function shouldApplyStyleLoad(input: {
+  ticket: number;
+  latestTicket: number;
+  pid: string;
+  activeProjectId: string;
+}): boolean {
+  return input.ticket === input.latestTicket && input.pid === input.activeProjectId;
+}
+
+export function shouldApplyStyleSave(input: {
+  seq: number;
+  latestSeq: number;
+  pid: string;
+  activeProjectId: string;
+}): boolean {
+  return input.seq === input.latestSeq && input.pid === input.activeProjectId;
+}
+
+function postStyleSnapshot(snapshot: StyleSaveSnapshot): Promise<unknown> {
+  return callRawRpc("style.effective.put", {
+    project_id: snapshot.pid,
+    config: snapshot.config,
+    base_preset_id: snapshot.basePresetId,
+    revision: snapshot.revision,
+  });
+}
+
 
 /** 自动保存防抖窗口。与旧 web 实现（styles.js 的 AUTOSAVE_MS）保持一致。 */
 const AUTOSAVE_MS = 400;
@@ -213,6 +264,7 @@ export function StylesEditor({
   const inFlightRef = useRef<boolean>(false);
   const queuedRef = useRef<boolean>(false);
   const seqRef = useRef<number>(0);
+  const loadSeqRef = useRef<number>(0);
   const dirtyRef = useRef<boolean>(false);
   const blockedRef = useRef<boolean>(false);
   /** 预设清单的镜像：`commitName` 是 useCallback，闭包里拿不到最新的 rows。 */
@@ -229,7 +281,32 @@ export function StylesEditor({
   const loadEffectiveRef = useRef<(() => Promise<void>) | null>(null);
   useEffect(() => {
     projectRef.current = projectId;
+    draftRef.current = null;
+    revisionRef.current = "";
+    setDraft(null);
+    dirtyRef.current = false;
+    blockedRef.current = false;
+    queuedRef.current = false;
     void loadEffectiveRef.current?.();
+    return () => {
+      if (timerRef.current !== null) {
+        clearTimeout(timerRef.current);
+        timerRef.current = null;
+      }
+      seqRef.current += 1;
+      loadSeqRef.current += 1;
+      const snapshot = captureStyleSaveSnapshot({
+        closingProjectId: projectId,
+        dirty: dirtyRef.current,
+        blocked: blockedRef.current,
+        draft: draftRef.current,
+        revision: revisionRef.current,
+      });
+      dirtyRef.current = false;
+      if (snapshot) {
+        void postStyleSnapshot(snapshot).catch(() => undefined);
+      }
+    };
   }, [projectId]);
 
   /**
@@ -274,23 +351,32 @@ export function StylesEditor({
       queuedRef.current = true;
       return;
     }
+    const scopePid = projectRef.current;
+    const snapshot = captureStyleSaveSnapshot({
+      closingProjectId: scopePid,
+      dirty: true,
+      blocked: false,
+      draft: current,
+      revision: revisionRef.current,
+    });
+    if (!snapshot) return;
     inFlightRef.current = true;
     dirtyRef.current = false;
     setSaving(true);
     seqRef.current += 1;
     const mine = seqRef.current;
+    const stillCurrentScope = (): boolean =>
+      shouldApplyStyleSave({
+        seq: mine,
+        latestSeq: seqRef.current,
+        pid: scopePid,
+        activeProjectId: projectRef.current,
+      });
     try {
-      const raw = asRecord(
-        await callRawRpc("style.effective.put", {
-          project_id: projectRef.current,
-          config: current,
-          base_preset_id: current.base_preset_id || "",
-          revision: revisionRef.current,
-        }),
-      );
-      // 乱序回来的旧响应一律丢弃：它会把 revision 拨回旧值，下一次保存必然 CONFLICT。
-      if (mine >= seqRef.current) {
-        revisionRef.current = pickString(raw, ["revision"]);
+      const raw = asRecord(await postStyleSnapshot(snapshot));
+      // 乱序或跨项目回来的旧响应一律丢弃。
+      if (stillCurrentScope()) {
+        revisionRef.current = pickString(raw, ["revision"]) || revisionRef.current;
         const nextScope = pickString(raw, ["scope"]) as StyleScope;
         if (nextScope) setScope(nextScope);
         setInherited(raw.inherited === true);
@@ -300,6 +386,7 @@ export function StylesEditor({
         setNote(t("subtitle.style.note.saved"));
       }
     } catch (caught) {
+      if (!stillCurrentScope()) return;
       // 失败保留草稿：清掉等于把用户刚打的字扔掉。
       dirtyRef.current = true;
       setError(resolveUnknownError(caught));
@@ -345,9 +432,19 @@ export function StylesEditor({
   /* ------------------------------------------------------------ 读取 */
 
   const loadEffective = useCallback(async (): Promise<void> => {
+    const pid = projectRef.current;
+    const mine = ++loadSeqRef.current;
+    const isCurrentLoad = (): boolean =>
+      shouldApplyStyleLoad({
+        ticket: mine,
+        latestTicket: loadSeqRef.current,
+        pid,
+        activeProjectId: projectRef.current,
+      });
     setLoading(true);
     try {
-      const raw = asRecord(await callRawRpc("style.effective.get", { project_id: projectRef.current }));
+      const raw = asRecord(await callRawRpc("style.effective.get", { project_id: pid }));
+      if (!isCurrentLoad()) return;
       const style = readStyle(raw.config);
       if (!style) {
         setError(t("subtitle.style.error.noStyle"));
@@ -370,11 +467,12 @@ export function StylesEditor({
       dirtyRef.current = false;
       applyCheck(validateDraft(style));
     } catch (caught) {
+      if (!isCurrentLoad()) return;
       setError(resolveUnknownError(caught));
       setDraft(null);
       draftRef.current = null;
     } finally {
-      setLoading(false);
+      if (isCurrentLoad()) setLoading(false);
     }
   }, [applyCheck]);
 
@@ -593,6 +691,9 @@ export function StylesEditor({
     void (async () => {
       try {
         await callRawRpc("style.delete", { id });
+        window.dispatchEvent(
+          new CustomEvent("wb:style:changed", { detail: { id, deleted: true } }),
+        );
         setNote(t("subtitle.style.note.deleted", { name: current.name || id }));
         await loadRows();
         // 删掉的是当前草稿的落库副本：重新读一份有效样式，避免草稿继续指向

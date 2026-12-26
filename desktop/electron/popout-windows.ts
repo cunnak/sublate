@@ -19,6 +19,8 @@ import {
   WB_POPOUT_MIN_WIDTH,
   type ClampBoundsResult,
   type DisplayInfo,
+  normalizePopoutAction,
+  type PopoutActionResult,
   type PopoutOpenOptions,
   type PopoutPanelId,
   type PopoutStatus,
@@ -34,6 +36,11 @@ const PREFERRED_WIDTH = 720;
 const PREFERRED_HEIGHT = 560;
 
 const PANEL_IDS: readonly PopoutPanelId[] = ["jobs", "history", "exportQueue"];
+
+export { normalizePopoutAction };
+export const POPOUT_ACTION_CHANNEL = "wb:popout:action";
+
+
 
 const EMPTY_BOUNDS: RectBounds = { x: 0, y: 0, width: 0, height: 0 };
 
@@ -325,6 +332,23 @@ export class PopoutWindowManager {
     }
   }
 
+  dispatchActionToMain(input: unknown): PopoutActionResult {
+    const action = normalizePopoutAction(input);
+    if (!action) {
+      this.log("warn", "popout action rejected: unsupported shape");
+      return { ok: false };
+    }
+    const main = this.getMainWindow();
+    if (!main || main.isDestroyed()) {
+      this.log("warn", "popout action dropped: main window unavailable");
+      return { ok: false };
+    }
+    if (main.isMinimized()) main.restore();
+    main.focus();
+    main.webContents.send(POPOUT_ACTION_CHANNEL, action);
+    return { ok: true };
+  }
+
   dispose(): void {
     this.closeWindow();
   }
@@ -423,6 +447,9 @@ export function registerPopoutIpc(host: PopoutIpcHost): void {
   ipcMain.handle("wb:popout:close", (_event, input: unknown) => manager()?.close(input) ?? closedPopoutStatus());
   ipcMain.handle("wb:popout:status", () => manager()?.getStatus() ?? closedPopoutStatus());
   ipcMain.handle("wb:popout:sync", (_event, input: unknown) => manager()?.sync(input) ?? closedPopoutStatus());
+  ipcMain.handle(POPOUT_ACTION_CHANNEL, (_event, action: unknown) => {
+    return manager()?.dispatchActionToMain(action) ?? { ok: false };
+  });
   ipcMain.handle("wb:popout:theme", (_event, input: unknown) => manager()?.setTheme(input) ?? closedPopoutStatus());
   ipcMain.handle("wb:layout:clamp-bounds", (_event, input: unknown) => clampBoundsFromIpc(input, host.log));
   ipcMain.handle("wb:layout:displays", () => listDisplays());

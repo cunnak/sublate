@@ -32,6 +32,8 @@ export interface FindReplaceBarProps {
   /** hits = 后端报告的替换命中数；0 也是合法结果（要如实告诉用户没命中）。 */
   onApplied: (hits: number) => void;
   onError: (message: string) => void;
+  /** 执行替换前先 await 的前置动作（如先落盘未保存的字幕编辑）；抛错则中止替换并走 onError。 */
+  beforeApply?: () => Promise<void>;
 }
 
 export function FindReplaceBar({
@@ -41,6 +43,7 @@ export function FindReplaceBar({
   disabled = false,
   onApplied,
   onError,
+  beforeApply,
 }: FindReplaceBarProps): ReactNode {
   const [pattern, setPattern] = useState<string>("");
   const [replacement, setReplacement] = useState<string>("");
@@ -57,6 +60,7 @@ export function FindReplaceBar({
     setBusy(true);
     void (async () => {
       try {
+        if (beforeApply) await beforeApply();
         const payload: Record<string, unknown> = {
           project_id: projectId,
           op: "replace",

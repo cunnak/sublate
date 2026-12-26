@@ -902,6 +902,7 @@ export function CapturePage(): ReactNode {
       // 清完立刻重拉一次对账，剩下那条由 applyPending 正常接续（认聚焦 id，否则取第一条）。
       const confirmedId = mergePendingId;
       clearMergeState();
+      setOutDir("");
       setPendingMerges((current) => current.filter((item) => String(item.id ?? "") !== confirmedId));
       try {
         const next = await callRpc("task_mode.pending_merges");

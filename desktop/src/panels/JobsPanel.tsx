@@ -33,6 +33,7 @@ import { Ban, Check, CheckCircle2, ChevronDown, FlaskConical, FolderOpen, Refres
 import { buildJobsMenu, type QueueItem } from "./queue-menu";
 import { useMenuFeedback } from "./use-menu-feedback";
 import { setPendingFocusMergeId } from "../pages/capture-logic";
+import { callSilently, getPopoutBridge } from "../system/shell-bridge";
 import { useOptionalActiveProject } from "../workspace/active-project";
 import {
   countByTab,
@@ -343,18 +344,32 @@ export function JobsPanel(_props: JobsPanelProps): ReactNode {
    * 采集页可能还没挂载（当前不在 capture），纯事件会漏接，slot 让它挂载时补消费一次。
    */
   const focusPendingMerge = (pendingId: string): void => {
+    const route = window.location.hash.replace(/^#\/?/, "").split("?")[0];
+    if (route === "popout") {
+      callSilently(() =>
+        getPopoutBridge()?.dispatchAction?.({ kind: "focus-pending-merge", pendingId }),
+      );
+      return;
+    }
     setPendingFocusMergeId(pendingId);
     window.dispatchEvent(new CustomEvent(FOCUS_EVENT, { detail: { pendingId } }));
     // 独立副窗里写 hash 会把这扇窗自己改路由，所以只在主窗里切阶段。
-    const route = window.location.hash.replace(/^#\/?/, "").split("?")[0];
-    if (route !== "popout" && window.location.hash !== "#/capture") window.location.hash = "#/capture";
+    if (window.location.hash !== "#/capture") window.location.hash = "#/capture";
   };
 
   const focusPendingReview = (projectId: string): void => {
     const id = String(projectId ?? "").trim();
-    if (id) activeProject?.select(id);
     const route = window.location.hash.replace(/^#\/?/, "").split("?")[0];
-    if (route !== "popout" && window.location.hash !== "#/clip") window.location.hash = "#/clip";
+    if (route === "popout") {
+      if (id) {
+        callSilently(() =>
+          getPopoutBridge()?.dispatchAction?.({ kind: "focus-pending-review", projectId: id }),
+        );
+      }
+      return;
+    }
+    if (id) activeProject?.select(id);
+    if (window.location.hash !== "#/clip") window.location.hash = "#/clip";
   };
 
   const submitDemo = (): void => {

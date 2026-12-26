@@ -377,6 +377,7 @@ export const enUSPages = {
   "clip.batch.empty": "Tick the clips to export first",
   "clip.style.label": "Subtitle style",
   "clip.style.default": "Follow default",
+  "clip.style.deletedFallback": "The selected subtitle style was deleted; reverted to the default style",
   "clip.exports.title": "Export history",
   "clip.exports.hint": "Grouped by batch; failed rows can be retried, finished files can be revealed.",
   "clip.exports.empty": "No export records yet.",

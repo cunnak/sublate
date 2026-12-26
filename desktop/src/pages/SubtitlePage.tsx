@@ -165,6 +165,35 @@ function toRows(payload: unknown): EditableRow[] {
   });
 }
 
+export function shouldFlushSubtitleScope(input: {
+  closingProjectId: string;
+  ownerProjectId: string;
+  dirty: boolean;
+}): boolean {
+  return Boolean(input.closingProjectId) && input.dirty && input.ownerProjectId === input.closingProjectId;
+}
+
+export function shouldClearAutosaveDirty(input: {
+  sentSeq: number;
+  currentSeq: number;
+  sentProjectId: string;
+  currentProjectId: string;
+}): boolean {
+  return input.sentSeq === input.currentSeq && input.sentProjectId === input.currentProjectId;
+}
+
+export function isSameSubtitleProject(
+  eventProjectId: unknown,
+  currentProjectId: string,
+): boolean {
+  return (
+    typeof eventProjectId === "string" &&
+    eventProjectId.length > 0 &&
+    Boolean(currentProjectId) &&
+    eventProjectId === currentProjectId
+  );
+}
+
 export function SubtitlePage(): ReactNode {
   const { project, select, refresh } = useActiveProject();
   const projectId = project?.id ?? "";
@@ -241,6 +270,8 @@ export function SubtitlePage(): ReactNode {
    */
   const dirtyRef = useRef(dirty);
   dirtyRef.current = dirty;
+  const segmentsOwnerProjectIdRef = useRef<string>("");
+  const editSeqRef = useRef(0);
 
   /**
    * 卸载即作废在飞票号：切到别的阶段后 import/prepare 可能还在飞，返回时若票号
@@ -261,11 +292,38 @@ export function SubtitlePage(): ReactNode {
    * 都属于那个项目，留在新项目上会与下面的「这个项目还没有字幕」自相矛盾。
    */
   useEffect(() => {
+    segmentsOwnerProjectIdRef.current = "";
+    editSeqRef.current += 1;
+    dirtyRef.current = false;
+    setDirty(false);
+    segmentsRef.current = [];
+    setSegments([]);
+    setOptimizeOutcome(null);
+    setTranslateOutcome(null);
+    setSplitOutcome(null);
+    setPendingOptimize(null);
+    setPendingSplit(null);
+    setFilter("");
+    setShiftMs(0);
     setMessage("");
     setError("");
     setSelected(new Set());
     setFindOpen(false);
     setQcFilter("");
+    return () => {
+      const closingProjectId = projectId;
+      const ownerProjectId = segmentsOwnerProjectIdRef.current;
+      const rowsSnapshot = segmentsRef.current.map(serializeSegment);
+      const wasDirty = dirtyRef.current;
+      editSeqRef.current += 1;
+      dirtyRef.current = false;
+      if (shouldFlushSubtitleScope({ closingProjectId, ownerProjectId, dirty: wasDirty })) {
+        void callRawRpc("subtitle.save", {
+          project_id: closingProjectId,
+          segments: rowsSnapshot,
+        }).catch(() => undefined);
+      }
+    };
   }, [projectId]);
 
   const state = useAsyncData(async () => {
@@ -295,13 +353,21 @@ export function SubtitlePage(): ReactNode {
   useEffect(() => {
     const raw = state.data;
     if (!raw) {
+      segmentsOwnerProjectIdRef.current = "";
+      segmentsRef.current = [];
       setSegments([]);
       setPendingOptimize(null);
       setPendingSplit(null);
       return;
     }
-    setSegments(toRows(raw.segments));
-    setDirty(false);
+    if (!(dirtyRef.current && segmentsOwnerProjectIdRef.current === projectId)) {
+      const nextRows = toRows(raw.segments);
+      segmentsRef.current = nextRows;
+      segmentsOwnerProjectIdRef.current = projectId;
+      dirtyRef.current = false;
+      setSegments(nextRows);
+      setDirty(false);
+    }
     /**
      * 上次没走完的复核要能捡回来：subtitle.get 会回 pending_optimize /
      * pending_split 两份摘要，只在首屏还原成摘要条（点「载入明细」才去
@@ -312,11 +378,17 @@ export function SubtitlePage(): ReactNode {
     setPendingOptimize(Object.keys(pendingOpt).length ? pendingOpt : null);
     const pendingSp = asRecord(raw.pending_split);
     setPendingSplit(Object.keys(pendingSp).length ? pendingSp : null);
-  }, [state.data]);
+  }, [state.data, projectId]);
 
   /** 断句 / 优化 / 平移之后，撤销栈与行表要一起更新 —— 只认后端派发的那一个事件。 */
   useEffect(() => {
-    const onChanged = (): void => {
+    const onChanged = (event: Event): void => {
+      const detail = (event as CustomEvent<{ projectId?: unknown; project_id?: unknown }>).detail;
+      const eventProjectId = detail?.projectId ?? detail?.project_id;
+      if (eventProjectId !== undefined && !isSameSubtitleProject(eventProjectId, projectIdRef.current)) {
+        return;
+      }
+      if (dirtyRef.current) return;
       state.reload();
     };
     window.addEventListener("wb:subtitle:changed", onChanged as EventListener);
@@ -345,7 +417,9 @@ export function SubtitlePage(): ReactNode {
       if (pickString(job, ["type"]) !== "transcribe") return;
       const status = pickString(job, ["status"]).toLowerCase();
       if (status && !TERMINAL_JOB_STATUSES.has(status)) return;
-      state.reload();
+      const jobProject = pickString(job, ["project_id", "projectId"]) || pickString(payload, ["project_id", "projectId"]);
+      if (!isSameSubtitleProject(jobProject, projectIdRef.current)) return;
+      if (!dirtyRef.current) state.reload();
       refresh();
     });
     return () => {
@@ -366,8 +440,8 @@ export function SubtitlePage(): ReactNode {
       if (String(event.name) !== "library.changed") return;
       const payload = asRecord(event.payload);
       const changed = pickString(payload, ["project_id", "projectId"]);
-      if (changed && projectId && changed !== projectId) return;
-      state.reload();
+      if (!isSameSubtitleProject(changed, projectIdRef.current)) return;
+      if (!dirtyRef.current) state.reload();
     });
     return () => {
       if (typeof off === "function") off();
@@ -407,23 +481,33 @@ export function SubtitlePage(): ReactNode {
     setSeekRequest({ ms: segment.startMs, seq: seekSeqRef.current });
   };
 
-  const run = async (task: () => Promise<string>): Promise<void> => {
+  const run = async (
+    task: () => Promise<string>,
+    options?: { reload?: boolean },
+  ): Promise<void> => {
+    const ownerProjectId = projectIdRef.current;
     setError("");
     setMessage("");
     try {
-      setMessage(await task());
-      state.reload();
+      const text = await task();
+      if (aliveRef.current && projectIdRef.current === ownerProjectId) {
+        setMessage(text);
+        if (options?.reload !== false) state.reload();
+      }
     } catch (caught) {
-      setError(resolveUnknownError(caught));
+      if (aliveRef.current && projectIdRef.current === ownerProjectId) {
+        setError(resolveUnknownError(caught));
+      }
     }
   };
 
   /** 轮询到终态；超时不算成功，返回空对象由调用方按「没有结果」处理。 */
-  const waitJob = useCallback(async (jobId: string): Promise<Obj> => {
+  const waitJob = useCallback(async (jobId: string, ownerProjectId = projectIdRef.current): Promise<Obj> => {
     if (!jobId) return {};
     for (let attempt = 0; attempt < 240; attempt += 1) {
-      if (!aliveRef.current) return {};
+      if (!aliveRef.current || projectIdRef.current !== ownerProjectId) return {};
       const raw = asRecord(await callRawRpc("job.get", { id: jobId }));
+      if (!aliveRef.current || projectIdRef.current !== ownerProjectId) return {};
       const status = pickString(raw, ["status"]).toLowerCase();
       if (TERMINAL_JOB_STATUSES.has(status)) {
         const result = asRecord(raw.result);
@@ -434,23 +518,69 @@ export function SubtitlePage(): ReactNode {
     return {};
   }, []);
 
+  const flushDirtyNow = useCallback(async (): Promise<void> => {
+    const ownerProjectId = projectIdRef.current;
+    if (
+      !ownerProjectId ||
+      !dirtyRef.current ||
+      segmentsOwnerProjectIdRef.current !== ownerProjectId
+    ) {
+      return;
+    }
+    const sentSeq = editSeqRef.current;
+    const rows = segmentsRef.current.map(serializeSegment);
+    try {
+      await callRawRpc("subtitle.save", { project_id: ownerProjectId, segments: rows });
+    } catch (caught) {
+      if (aliveRef.current && projectIdRef.current === ownerProjectId) {
+        setError(resolveUnknownError(caught));
+      }
+      throw caught;
+    }
+    if (
+      aliveRef.current &&
+      shouldClearAutosaveDirty({
+        sentSeq,
+        currentSeq: editSeqRef.current,
+        sentProjectId: ownerProjectId,
+        currentProjectId: projectIdRef.current,
+      })
+    ) {
+      dirtyRef.current = false;
+      setDirty(false);
+    }
+  }, []);
+
   const save = (): void => {
     void run(async () => {
+      const ownerProjectId = projectId;
+      const sentSeq = editSeqRef.current;
       const before = asRows(asRecord(state.data).segments).map((row) => ({ ...row }));
-      const after = segments.map(serializeSegment);
+      const after = segmentsRef.current.map(serializeSegment);
       const raw = asRecord(
-        await callRawRpc("subtitle.save", { project_id: projectId, segments: after }),
+        await callRawRpc("subtitle.save", { project_id: ownerProjectId, segments: after }),
       );
       recordSubtitleSnapshotCommand({
-        projectId,
+        projectId: ownerProjectId,
         label: t("subtitle.save"),
         summary: t("subtitle.history.summary", { before: before.length, after: after.length }),
         before,
         after,
       });
-      setDirty(false);
-      return t("subtitle.save.done", { count: pickNumber(raw, ["count"]) ?? segments.length });
-    });
+      if (
+        aliveRef.current &&
+        shouldClearAutosaveDirty({
+          sentSeq,
+          currentSeq: editSeqRef.current,
+          sentProjectId: ownerProjectId,
+          currentProjectId: projectIdRef.current,
+        })
+      ) {
+        dirtyRef.current = false;
+        setDirty(false);
+      }
+      return t("subtitle.save.done", { count: pickNumber(raw, ["count"]) ?? after.length });
+    }, { reload: false });
   };
 
   /**
@@ -458,31 +588,30 @@ export function SubtitlePage(): ReactNode {
    * 会把历史面板灌满，用户真正想撤销的那次编辑反而找不到。
    */
   useEffect(() => {
-    if (!dirty || !projectId) return undefined;
+    if (!dirty || !projectId || segmentsOwnerProjectIdRef.current !== projectId) return undefined;
     const timer = setTimeout(() => {
+      const sentProjectId = projectId;
+      const sentSeq = editSeqRef.current;
       const payload = segmentsRef.current.map(serializeSegment);
-      void callRawRpc("subtitle.save", { project_id: projectId, segments: payload })
+      void callRawRpc("subtitle.save", { project_id: sentProjectId, segments: payload })
         .then(() => {
-          if (aliveRef.current) setDirty(false);
+          if (
+            aliveRef.current &&
+            shouldClearAutosaveDirty({
+              sentSeq,
+              currentSeq: editSeqRef.current,
+              sentProjectId,
+              currentProjectId: projectIdRef.current,
+            })
+          ) {
+            dirtyRef.current = false;
+            setDirty(false);
+          }
         })
         .catch(() => undefined);
     }, AUTOSAVE_DELAY_MS);
     return () => clearTimeout(timer);
   }, [dirty, segments, projectId]);
-
-  /**
-   * 切项目 / 卸载前把没落盘的编辑冲掉，别让用户以为改过了。
-   * 依赖数组只能有 projectId：把 dirty 放进来时，save() 的 setDirty(false)
-   * 会让它「真 → 假」再触发一次清理，等于每次手动保存都多存一遍。
-   */
-  useEffect(() => {
-    return () => {
-      if (!dirtyRef.current) return;
-      const payload = segmentsRef.current.map(serializeSegment);
-      void callRawRpc("subtitle.save", { project_id: projectIdRef.current, segments: payload })
-        .catch(() => undefined);
-    };
-  }, [projectId]);
 
   /**
    * 行级操作（split / merge / delete / shift / update / insert / replace）统一入口。
@@ -494,15 +623,18 @@ export function SubtitlePage(): ReactNode {
    */
   const op = (name: string, extra: Obj): void => {
     void run(async () => {
-      const before = segments.map(serializeSegment);
+      await flushDirtyNow();
+      const ownerProjectId = projectIdRef.current;
+      if (!ownerProjectId) return "";
+      const before = segmentsRef.current.map(serializeSegment);
       const raw = asRecord(
-        await callRawRpc("subtitle.op", { project_id: projectId, op: name, ...extra }),
+        await callRawRpc("subtitle.op", { project_id: ownerProjectId, op: name, ...extra }),
       );
       const afterRaw = asRows(raw.segments);
       const after = afterRaw.length ? afterRaw.map((row) => ({ ...row })) : null;
       if (after) {
         recordSubtitleSnapshotCommand({
-          projectId,
+          projectId: ownerProjectId,
           label: t(OP_HISTORY_LABELS[name] ?? "subtitle.op.done"),
           summary: t("subtitle.history.summary", { before: before.length, after: after.length }),
           before,
@@ -612,13 +744,15 @@ export function SubtitlePage(): ReactNode {
   }), []);
 
   const startOptimize = (retryJobId?: string): void => {
+    const ownerProjectId = projectId;
+    const selectedIds = Array.from(selected);
     void run(async () => {
       setBusy(true);
       try {
         const payload: Obj = {
-          project_id: projectId,
+          project_id: ownerProjectId,
           batch_size: 0,
-          segment_ids: Array.from(selected),
+          segment_ids: selectedIds,
           auto_apply: optimizeAutoApply,
         };
         if (optimizeContext.trim()) payload.extra_context = optimizeContext.trim();
@@ -627,8 +761,10 @@ export function SubtitlePage(): ReactNode {
         // 直接用真值判断会把事件对象当 retry_job_id 发给后端。
         if (typeof retryJobId === "string" && retryJobId.trim()) payload.retry_job_id = retryJobId.trim();
         const raw = asRecord(await callRawRpc("subtitle.optimize", payload));
+        if (!aliveRef.current || projectIdRef.current !== ownerProjectId) return "";
         const jobId = pickString(asRecord(raw.job), ["id"]);
-        const result = await waitJob(jobId);
+        const result = await waitJob(jobId, ownerProjectId);
+        if (!aliveRef.current || projectIdRef.current !== ownerProjectId) return "";
         setOptimizeOutcome({
           jobId,
           rows: readReviewRows(result.changes, OPTIMIZE_AFTER_KEYS),
@@ -639,7 +775,7 @@ export function SubtitlePage(): ReactNode {
         });
         return t("subtitle.optimize.started", { id: jobId });
       } finally {
-        setBusy(false);
+        if (aliveRef.current && projectIdRef.current === ownerProjectId) setBusy(false);
       }
     });
   };
@@ -686,12 +822,14 @@ export function SubtitlePage(): ReactNode {
    * （面板自己带「重新翻译」按钮）。这是 P0-2 的另一半 —— 早先只能从头跑。
    */
   const loadTranslationDraft = (chosenTarget: string): void => {
+    const ownerProjectId = projectId;
     void run(async () => {
       setBusy(true);
       try {
         const raw = asRecord(
-          await callRawRpc("subtitle.translation", { project_id: projectId, target: chosenTarget }),
+          await callRawRpc("subtitle.translation", { project_id: ownerProjectId, target: chosenTarget }),
         );
+        if (!aliveRef.current || projectIdRef.current !== ownerProjectId) return "";
         const rows = readTranslateRows(raw);
         if (rows.length) {
           setTranslateOutcome({ rows, target: chosenTarget, layout });
@@ -705,29 +843,38 @@ export function SubtitlePage(): ReactNode {
   };
 
   const startTranslate = (): void => {
+    const ownerProjectId = projectId;
+    const chosenTarget = target;
+    const chosenLayout = layout;
     void run(async () => {
       setBusy(true);
       try {
         const payload: Obj = {
-          project_id: projectId,
-          target,
-          layout,
+          project_id: ownerProjectId,
+          target: chosenTarget,
+          layout: chosenLayout,
           batch_size: 0,
           segment_ids: Array.from(selected),
           mode: translateMode,
         };
         if (translateContext.trim()) payload.extra_context = translateContext.trim();
         const raw = asRecord(await callRawRpc("subtitle.translate", payload));
+        if (!aliveRef.current || projectIdRef.current !== ownerProjectId) return "";
         const jobId = pickString(asRecord(raw.job), ["id"]);
-        await waitJob(jobId);
+        await waitJob(jobId, ownerProjectId);
+        if (!aliveRef.current || projectIdRef.current !== ownerProjectId) return "";
         // 任务结果本身不带逐行译文，权威副本在 subtitle.translation 里。
         const rows = readTranslateRows(
-          await callRawRpc("subtitle.translation", { project_id: projectId, target }),
+          await callRawRpc("subtitle.translation", {
+            project_id: ownerProjectId,
+            target: chosenTarget,
+          }),
         );
-        setTranslateOutcome({ rows, target, layout });
+        if (!aliveRef.current || projectIdRef.current !== ownerProjectId) return "";
+        setTranslateOutcome({ rows, target: chosenTarget, layout: chosenLayout });
         return t("subtitle.translate.started", { id: jobId });
       } finally {
-        setBusy(false);
+        if (aliveRef.current && projectIdRef.current === ownerProjectId) setBusy(false);
       }
     });
   };
@@ -737,13 +884,15 @@ export function SubtitlePage(): ReactNode {
     overrides: Record<string, string>,
     chosenLayout: string,
   ): void => {
+    const outcome = translateOutcome;
+    if (!outcome) return;
     void run(async () => {
       setBusy(true);
       try {
         const raw = asRecord(
           await callRawRpc("subtitle.translation.apply", {
             project_id: projectId,
-            target,
+            target: outcome.target,
             layout: chosenLayout,
             accepted_ids: acceptedIds,
             overrides,
@@ -761,21 +910,24 @@ export function SubtitlePage(): ReactNode {
   };
 
   const startSplit = (allowNoWords?: string): void => {
+    const ownerProjectId = projectId;
     void run(async () => {
       setBusy(true);
       try {
         const payload: Obj = {
-          project_id: projectId,
+          project_id: ownerProjectId,
           segment_ids: Array.from(selected),
         };
         if (allowNoWords) payload.allow_no_words = allowNoWords;
         const raw = asRecord(await callRawRpc("subtitle.split", payload));
+        if (!aliveRef.current || projectIdRef.current !== ownerProjectId) return "";
         const jobId = pickString(asRecord(raw.job), ["id"]);
-        const result = await waitJob(jobId);
+        const result = await waitJob(jobId, ownerProjectId);
+        if (!aliveRef.current || projectIdRef.current !== ownerProjectId) return "";
         setSplitOutcome(readSplitOutcome({ ...result, job_id: jobId || pickString(result, ["job_id"]) }));
         return t("subtitle.split.started", { id: jobId });
       } finally {
-        setBusy(false);
+        if (aliveRef.current && projectIdRef.current === ownerProjectId) setBusy(false);
       }
     });
   };
@@ -1313,6 +1465,7 @@ export function SubtitlePage(): ReactNode {
           projectId={projectId}
           selectedIds={Array.from(selected)}
           beforeSegments={segments.map(serializeSegment)}
+          beforeApply={flushDirtyNow}
           disabled={busy}
           onApplied={(hits) => {
             setMessage(t("subtitle.find.done", { count: hits }));
@@ -1324,6 +1477,7 @@ export function SubtitlePage(): ReactNode {
 
       {splitOutcome ? (
         <SplitReviewPanel
+          key={`${projectId}:${splitOutcome.jobId}`}
           outcome={splitOutcome}
           busy={busy}
           onApply={applySplit}
@@ -1335,6 +1489,7 @@ export function SubtitlePage(): ReactNode {
 
       {optimizeOutcome ? (
         <OptimizeReviewPanel
+          key={`${projectId}:${optimizeOutcome.jobId}`}
           rows={optimizeOutcome.rows}
           jobId={optimizeOutcome.jobId}
           failed={optimizeOutcome.failed}
@@ -1351,6 +1506,7 @@ export function SubtitlePage(): ReactNode {
 
       {translateOutcome ? (
         <TranslateReviewPanel
+          key={`${projectId}:${translateOutcome.target}`}
           rows={translateOutcome.rows}
           target={translateOutcome.target}
           layout={translateOutcome.layout}
@@ -1473,9 +1629,14 @@ export function SubtitlePage(): ReactNode {
                       value={segment.text}
                       onChange={(event) => {
                         const value = event.target.value;
-                        setSegments((current) =>
-                          current.map((row) => (row.id === segment.id ? { ...row, text: value } : row)),
+                        const next = segmentsRef.current.map((row) =>
+                          row.id === segment.id ? { ...row, text: value } : row,
                         );
+                        segmentsRef.current = next;
+                        segmentsOwnerProjectIdRef.current = projectId;
+                        editSeqRef.current += 1;
+                        dirtyRef.current = true;
+                        setSegments(next);
                         setDirty(true);
                       }}
                     />

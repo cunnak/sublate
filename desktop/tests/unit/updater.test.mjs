@@ -11,6 +11,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
+import { EventEmitter } from "node:events";
 import os from "node:os";
 import path from "node:path";
 
@@ -164,6 +165,7 @@ try {
     verifyFileSha256,
     buildNsisLauncherScript,
     isValidVersionTag,
+    writeChunkWithBackpressure,
   } = updaterMod;
   const i18nMod = await server.ssrLoadModule("/electron/i18n.ts");
   const badUrlMessage = i18nMod.mt("updater.error.badUrl");
@@ -850,6 +852,131 @@ try {
   const cancelLeftover = fs.existsSync(cancelUpdatesDir) ? fs.readdirSync(cancelUpdatesDir) : [];
   check("10", "cancelled download leaves no .part file", cancelLeftover.length === 0, cancelLeftover);
   mock.opts.stallAfterFirstChunk = false;
+
+  // ---------------------------------------------- 10b. write backpressure error-before-drain
+  {
+    class ProbeWriter extends EventEmitter {
+      constructor() {
+        super();
+        this.closed = false;
+      }
+      write() {
+        return false;
+      }
+      end(cb) {
+        if (typeof cb === "function") cb();
+      }
+      destroy() {
+        if (this.closed) return;
+        this.closed = true;
+        queueMicrotask(() => this.emit("close"));
+      }
+    }
+
+    const withTimeout = (promise, ms, label) =>
+      Promise.race([
+        promise,
+        new Promise((resolve) => setTimeout(() => resolve({ __timeout: true, label }), ms)),
+      ]);
+
+    const failing = new ProbeWriter();
+    const pendingWrite = writeChunkWithBackpressure(failing, Buffer.from("chunk-a"));
+    const writeListenersAttached =
+      failing.listenerCount("drain") === 1 &&
+      failing.listenerCount("error") === 1 &&
+      failing.listenerCount("close") === 1;
+    const diskError = new Error("simulated disk write failure");
+    failing.emit("error", diskError);
+    const settledResult = await withTimeout(
+      pendingWrite.then(
+        () => ({ resolved: true }),
+        (err) => ({ rejected: true, sameError: err === diskError, message: String(err?.message || "") }),
+      ),
+      600,
+      "backpressure-write",
+    );
+    failing.emit("drain");
+    check(
+      "10b",
+      "error before drain rejects promptly with original error and cleans listeners",
+      writeListenersAttached &&
+        settledResult?.rejected === true &&
+        settledResult?.sameError === true &&
+        !settledResult?.__timeout &&
+        failing.listenerCount("drain") === 0 &&
+        failing.listenerCount("error") === 0 &&
+        failing.listenerCount("close") === 0,
+      { writeListenersAttached, settledResult, counts: [failing.listenerCount("drain"), failing.listenerCount("error"), failing.listenerCount("close")] },
+    );
+
+    const closing = new ProbeWriter();
+    const closingWrite = writeChunkWithBackpressure(closing, Buffer.from("chunk-b"));
+    closing.emit("close");
+    const closeResult = await withTimeout(
+      closingWrite.then(
+        () => ({ resolved: true }),
+        (err) => ({ rejected: true, message: String(err?.message || "") }),
+      ),
+      600,
+      "backpressure-close",
+    );
+    check(
+      "10b",
+      "close before drain also rejects and cleans listeners",
+      closeResult?.rejected === true && closeResult.message.includes("closed") &&
+        closing.listenerCount("drain") === 0 && closing.listenerCount("close") === 0,
+      closeResult,
+    );
+
+    const draining = new ProbeWriter();
+    const drainWrite = writeChunkWithBackpressure(draining, Buffer.from("chunk-c"));
+    draining.emit("drain");
+    const drainResult = await withTimeout(drainWrite.then(() => "ok", () => "fail"), 600, "backpressure-drain");
+    check("10b", "normal drain still resolves cleanly", drainResult === "ok" && draining.listenerCount("error") === 0, drainResult);
+
+    // Full AppUpdater.download() against a writer that errors before emitting drain.
+    mock.opts.stallAfterFirstChunk = false;
+    mock.opts.chunkDelayMs = 5;
+    const bpUserDir = fs.mkdtempSync(path.join(TMP_ROOT, "user-bp-error-"));
+    let fakeWriter = null;
+    const bpUpdater = new AppUpdater({
+      currentVersion: "1.5.2",
+      isPackaged: true,
+      execPath: nsisExe,
+      userDataDir: bpUserDir,
+      releaseApiUrl: mock.baseUrl + "/releases/latest",
+      getProxyUrl: () => "",
+      createWriteStream: () => {
+        fakeWriter = new ProbeWriter();
+        fakeWriter.write = () => {
+          if (!fakeWriter.__scheduled) {
+            fakeWriter.__scheduled = true;
+            setTimeout(() => fakeWriter.emit("error", new Error("simulated disk write failure")), 15);
+          }
+          return false;
+        };
+        return fakeWriter;
+      },
+    });
+    updaters.push(bpUpdater);
+    await bpUpdater.check({ manual: true });
+    const bpDownloadPromise = bpUpdater.download();
+    const bpState = await withTimeout(bpDownloadPromise, 4000, "download-promise");
+    const bpSettled = !bpState?.__timeout && bpState?.status !== "downloading";
+    const cancelAfterError = await withTimeout(bpUpdater.cancelDownload(), 1000, "cancel-after-error");
+    check(
+      "10b",
+      "AppUpdater.download settles into error (not stuck downloading) when write errors before drain",
+      bpSettled && bpState.status === "error" && String(bpState.errorMessage || "").length > 0,
+      bpState,
+    );
+    check(
+      "10b",
+      "cancelDownload after write failure also settles without hanging",
+      !cancelAfterError?.__timeout && cancelAfterError?.status !== "downloading",
+      cancelAfterError,
+    );
+  }
 
   // ---------------------------------------------- 11. static wiring assertions
   const mainSrc = fs.readFileSync(path.join(CWD, "electron", "main.ts"), "utf8");

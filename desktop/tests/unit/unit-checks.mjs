@@ -2659,6 +2659,286 @@ try {
     check('UI3', '播放器无视频源或出错时不渲染字幕叠层（杜绝叠字）',
       read('src/components/VideoPlayer.tsx').includes('{media.activePath && !mediaError && activeLine ? ('));
   }
+  // ------------------------------------------------------------- BLINDFIX-1
+  {
+    const subSrc = read("src/pages/SubtitlePage.tsx");
+    const subMod = await load("/src/pages/SubtitlePage.tsx");
+    check("BF", "P0-1 flush scope requires closing pid == dirty owner pid",
+      subMod.shouldFlushSubtitleScope({ closingProjectId: "A", ownerProjectId: "A", dirty: true }) === true &&
+      subMod.shouldFlushSubtitleScope({ closingProjectId: "A", ownerProjectId: "B", dirty: true }) === false &&
+      subMod.shouldFlushSubtitleScope({ closingProjectId: "", ownerProjectId: "", dirty: true }) === false &&
+      subMod.shouldFlushSubtitleScope({ closingProjectId: "A", ownerProjectId: "A", dirty: false }) === false);
+    check("BF", "P0-1 autosave only clears dirty for unchanged seq in the same project",
+      subMod.shouldClearAutosaveDirty({ sentSeq: 4, currentSeq: 4, sentProjectId: "A", currentProjectId: "A" }) === true &&
+      subMod.shouldClearAutosaveDirty({ sentSeq: 4, currentSeq: 5, sentProjectId: "A", currentProjectId: "A" }) === false &&
+      subMod.shouldClearAutosaveDirty({ sentSeq: 4, currentSeq: 4, sentProjectId: "A", currentProjectId: "B" }) === false);
+    check("BF", "P1-6 subtitle events match non-empty exact projectId only",
+      subMod.isSameSubtitleProject("p1", "p1") === true &&
+      subMod.isSameSubtitleProject("p1", "p2") === false &&
+      subMod.isSameSubtitleProject("", "") === false &&
+      subMod.isSameSubtitleProject(undefined, "p1") === false);
+    const opSlice = subSrc.slice(subSrc.indexOf("const op ="), subSrc.indexOf("const mergeAt ="));
+    const autoSaveSlice = subSrc.slice(subSrc.indexOf("if (!dirty || !projectId ||"), subSrc.indexOf("const op ="));
+    const findBarSlice = subSrc.slice(subSrc.indexOf("<FindReplaceBar"), subSrc.indexOf("<SplitReviewPanel"));
+    const findFrSrc = read("src/pages/subtitle/FindReplaceBar.tsx");
+    const findApplySrc = findFrSrc.slice(findFrSrc.indexOf("const apply ="), findFrSrc.indexOf("return ("));
+    check("BF", "P0-1 source wiring: cleanup closes over closingProjectId, never projectIdRef",
+      subSrc.includes("const closingProjectId = projectId;") &&
+      subSrc.includes("project_id: closingProjectId") &&
+      subSrc.includes("shouldFlushSubtitleScope({ closingProjectId, ownerProjectId, dirty: wasDirty })"));
+    check("BF", "P0-1 source wiring: autosave uses sentSeq and owner pid", 
+      autoSaveSlice.includes("sentSeq") && autoSaveSlice.includes("sentProjectId") &&
+      autoSaveSlice.includes("shouldClearAutosaveDirty"));
+    check("BF", "P0-1 source wiring: op flushes dirty rows before subtitle.op",
+      opSlice.includes("await flushDirtyNow()") &&
+      opSlice.indexOf("await flushDirtyNow()") < opSlice.indexOf('callRawRpc("subtitle.op"'));
+    check("BF", "P0-1 source wiring: FindReplace uses beforeApply contract before subtitle.op (no click capture)",
+      findBarSlice.includes("beforeApply={flushDirtyNow}") &&
+      !subSrc.includes("findBarWrapRef") && !subSrc.includes("onClickCapture=") &&
+      findFrSrc.includes("beforeApply?: () => Promise<void>") &&
+      findApplySrc.includes("if (beforeApply) await beforeApply();") &&
+      findApplySrc.indexOf("await beforeApply()") < findApplySrc.indexOf('callRawRpc("subtitle.op"'));
+    check("P1-6", "source wiring: review panels keyed by project and translate apply uses outcome.target",
+      subSrc.includes("splitOutcome.jobId}") && subSrc.includes("optimizeOutcome.jobId}") &&
+      subSrc.includes("translateOutcome.target}") &&
+      subSrc.includes("target: outcome.target") && subSrc.includes("target: chosenTarget") &&
+      subSrc.includes("const waitJob = useCallback(async (jobId: string, ownerProjectId") &&
+      subSrc.includes("projectIdRef.current !== ownerProjectId"));
+
+    const styleSrc = read("src/pages/settings/styles/StylesEditor.tsx");
+    const styleMod = await load("/src/pages/settings/styles/StylesEditor.tsx");
+    const draftA = { base_preset_id: "preset_1", layout: { fontSize: 60 } };
+    const snapA = styleMod.captureStyleSaveSnapshot({
+      closingProjectId: "proj_A", dirty: true, blocked: false, draft: draftA, revision: "rev-1",
+    });
+    draftA.layout.fontSize = 72;
+    check("BF", "P0-2 style snapshot binds closing pid, draft config, base preset and revision",
+      snapA !== null && snapA.pid === "proj_A" && snapA.basePresetId === "preset_1" &&
+      snapA.revision === "rev-1" && snapA.config === draftA);
+    check("BF", "P0-2 dirty/blocked/draft gates snapshot capture",
+      styleMod.captureStyleSaveSnapshot({ closingProjectId: "A", dirty: false, blocked: false, draft: draftA, revision: "r" }) === null &&
+      styleMod.captureStyleSaveSnapshot({ closingProjectId: "A", dirty: true, blocked: true, draft: draftA, revision: "r" }) === null &&
+      styleMod.captureStyleSaveSnapshot({ closingProjectId: "A", dirty: true, blocked: false, draft: null, revision: "r" }) === null);
+    check("BF", "P0-2 stale or cross-project load/save tickets rejected",
+      styleMod.shouldApplyStyleLoad({ ticket: 2, latestTicket: 2, pid: "A", activeProjectId: "A" }) === true &&
+      styleMod.shouldApplyStyleLoad({ ticket: 1, latestTicket: 2, pid: "A", activeProjectId: "A" }) === false &&
+      styleMod.shouldApplyStyleLoad({ ticket: 2, latestTicket: 2, pid: "A", activeProjectId: "B" }) === false &&
+      styleMod.shouldApplyStyleSave({ seq: 3, latestSeq: 4, pid: "A", activeProjectId: "A" }) === false &&
+      styleMod.shouldApplyStyleSave({ seq: 4, latestSeq: 4, pid: "B", activeProjectId: "A" }) === false &&
+      styleMod.shouldApplyStyleSave({ seq: 4, latestSeq: 4, pid: "A", activeProjectId: "A" }) === true);
+    const styleProjectEffectSlice = styleSrc.slice(styleSrc.indexOf("projectRef.current = projectId;"), styleSrc.indexOf("const loadEffective ="));
+    check("BF", "P0-2 switch clears draftRef/revisionRef before loadEffective resolves so mutate is blocked",
+      styleProjectEffectSlice.includes("draftRef.current = null;") &&
+      styleProjectEffectSlice.includes('revisionRef.current = "";') &&
+      styleProjectEffectSlice.indexOf("draftRef.current = null;") < styleProjectEffectSlice.indexOf("loadEffectiveRef.current"));
+    check("BF", "P0-2 source wiring: cleanup cancels timer, posts snapshot, loadEffective uses loadSeqRef",
+      styleSrc.includes("clearTimeout(timerRef.current)") &&
+      styleSrc.includes("postStyleSnapshot(snapshot)") &&
+      styleSrc.includes("project_id: snapshot.pid") &&
+      styleSrc.includes("const mine = ++loadSeqRef.current;") &&
+      styleSrc.includes('"wb:style:changed"'));
+
+    const clipMod = await load("/src/pages/ClipPage.tsx");
+    const clipReset = clipMod.buildClipScopeReset();
+    check("P1-5", "ClipPage scope reset clears selection, pending select, ranges, checked ids and HUD touch owner",
+      clipReset.selectedId === "" && clipReset.pendingSelectId === "" &&
+      clipReset.startMs === 0 && clipReset.endMs === 0 &&
+      clipReset.checkedIds.length === 0 && clipReset.exportRows.length === 0 &&
+      clipReset.collapsedChapterIds.length === 0 && clipReset.activeRangeIndex === 0 &&
+      typeof clipReset.hudPosition === "string" && clipReset.hudPosition.length > 0);
+    check("P1-7", "ClipPage range event requires matching non-empty projectId when present",
+      clipMod.shouldApplyClipRangeEvent("A", "A") === true &&
+      clipMod.shouldApplyClipRangeEvent("A", "B") === false &&
+      clipMod.shouldApplyClipRangeEvent("", "B") === false &&
+      clipMod.shouldApplyClipRangeEvent(undefined, "B") === true);
+    const clipSrc = read("src/pages/ClipPage.tsx");
+    const mergeSlice = clipSrc.slice(clipSrc.indexOf("const mergeChapters ="), clipSrc.indexOf("const nudge ="));
+    const applyPresetSlice = clipSrc.slice(clipSrc.indexOf("const applyExportPreset ="), clipSrc.indexOf("const hudExportParams ="));
+    check("P1-8", "mergeChapters awaits reload, restores pendingSawLoadingRef guard and cleans up on error",
+      mergeSlice.includes("await state.reload()") &&
+      !mergeSlice.includes('callRawRpc("clip.candidates"') &&
+      mergeSlice.includes("catch (caught)") &&
+      mergeSlice.includes('setPendingSelectId("")') &&
+      clipSrc.includes("pendingSawLoadingRef.current || Boolean(state.error)"));
+    check("P1-3", "ClipPage refreshes styles on focus/wb:style:changed and falls back for deleted style_id",
+      clipSrc.includes('"wb:style:changed"') && clipSrc.includes('"focus"') &&
+      applyPresetSlice.includes("styleIdsRef.current") &&
+      clipSrc.split("clip.style.deletedFallback").length - 1 >= 2);
+    check("P1-3", "clip.style.deletedFallback i18n bilingual entries non-empty",
+      typeof zh["clip.style.deletedFallback"] === "string" && zh["clip.style.deletedFallback"].trim().length > 0 &&
+      typeof en["clip.style.deletedFallback"] === "string" && en["clip.style.deletedFallback"].trim().length > 0);
+
+    const capSrc = read("src/pages/CapturePage.tsx");
+    const confirmSlice = capSrc.slice(capSrc.indexOf("const confirmMerge ="), capSrc.indexOf("const cancelMerge ="));
+    check("P1-9", "confirmMerge clears outDir on success after task_mode.confirm_merge",
+      confirmSlice.includes('task_mode.confirm_merge') &&
+      confirmSlice.indexOf('setOutDir("");') > confirmSlice.indexOf('task_mode.confirm_merge'));
+
+    // P1-7 behavior: per-project undo stacks and recovery projectId ownership.
+    const hadWindow = Object.prototype.hasOwnProperty.call(globalThis, "window");
+    const prevWindow = globalThis.window;
+    const hadCustomEvent = typeof globalThis.CustomEvent === "function";
+    if (!hadCustomEvent) {
+      globalThis.CustomEvent = class CustomEvent {
+        constructor(type, init) { this.type = type; this.detail = init ? init.detail : undefined; }
+      };
+    }
+    const fakeListeners = new Map();
+    const fakeStorage = new Map();
+    const fakeWindow = {
+      location: { hash: "#/clip" },
+      localStorage: {
+        getItem: (k) => (fakeStorage.has(k) ? fakeStorage.get(k) : null),
+        setItem: (k, v) => fakeStorage.set(k, String(v)),
+        removeItem: (k) => fakeStorage.delete(k),
+      },
+      addEventListener: (type, fn) => {
+        const arr = fakeListeners.get(type) || [];
+        arr.push(fn);
+        fakeListeners.set(type, arr);
+      },
+      removeEventListener: (type, fn) => {
+        fakeListeners.set(type, (fakeListeners.get(type) || []).filter((item) => item !== fn));
+      },
+      dispatchEvent: (evt) => {
+        for (const fn of (fakeListeners.get(evt.type) || []).slice()) fn(evt);
+        return true;
+      },
+    };
+    globalThis.window = fakeWindow;
+    try {
+      fakeWindow.localStorage.setItem("wb.workspace.activeProject", "proj_A");
+      const storeMod = await load("/src/history/store.tsx");
+      const autoSaveMod = await load("/src/recovery/auto-save.ts");
+      storeMod.resetHistoryForTests();
+      let undoneA = 0;
+      let undoneLateA = 0;
+      storeMod.pushHistoryCommand({
+        id: "cmd_a1", scope: "subtitle", label: "A edit", timestamp: 1,
+        undo: () => { undoneA += 1; }, redo: () => {},
+      });
+      check("P1-7", "command pushed in A is undoable while A active",
+        storeMod.getHistoryState().canUndo === true && storeMod.getHistoryState().entries.length === 1);
+
+      fakeWindow.localStorage.setItem("wb.workspace.activeProject", "proj_B");
+      fakeWindow.dispatchEvent(new CustomEvent("wb:active-project-changed", { detail: { projectId: "proj_B" } }));
+      const changedUnderB = await storeMod.undoHistory();
+      storeMod.pushHistoryCommand({
+        id: "cmd_a_late", scope: "subtitle", label: "late A", timestamp: 2,
+        undo: () => { undoneLateA += 1; }, redo: () => {},
+      }, "proj_A");
+      check("P1-7", "switching to B isolates undo and ignores late A push in visible stack",
+        changedUnderB === false && undoneA === 0 && undoneLateA === 0 &&
+        storeMod.getHistoryState().canUndo === false &&
+        storeMod.getHistoryState().entries.length === 0);
+
+      fakeWindow.localStorage.setItem("wb.workspace.activeProject", "proj_A");
+      fakeWindow.dispatchEvent(new CustomEvent("wb:active-project-changed", { detail: { projectId: "proj_A" } }));
+      const aEntries = storeMod.getHistoryState().entries.map((item) => item.id);
+      const changedBackA = await storeMod.undoHistory();
+      check("P1-7", "switching back to A restores both earlier and late A commands",
+        changedBackA === true && aEntries.includes("cmd_a1") && aEntries.includes("cmd_a_late") &&
+        undoneLateA === 1 && undoneA === 0,
+        { aEntries, undoneA, undoneLateA });
+
+      autoSaveMod.restoreRecoveryNavigation({
+        stage: "clip", project_id: "proj_B", playhead_sec: 14, in_point_sec: 3, out_point_sec: 9,
+      });
+      const wrongConsume = autoSaveMod.consumeRecoveryTimelineState("proj_A");
+      const rightConsume = autoSaveMod.consumeRecoveryTimelineState("proj_B");
+      const afterConsume = autoSaveMod.consumeRecoveryTimelineState("proj_B");
+      check("P1-7", "recovery timeline is consumed only by its owning project and then cleared",
+        wrongConsume === null &&
+        rightConsume !== null && rightConsume.projectId === "proj_B" &&
+        rightConsume.playheadSec === 14 && rightConsume.inPointSec === 3 &&
+        afterConsume === null &&
+        fakeWindow.location.hash === "#/clip");
+      check("P1-7", "isRecoveryTimelineForProject matches exact non-empty ids",
+        autoSaveMod.isRecoveryTimelineForProject("proj_B", "proj_B") === true &&
+        autoSaveMod.isRecoveryTimelineForProject("proj_B", "proj_A") === false &&
+        autoSaveMod.isRecoveryTimelineForProject("", "") === false);
+
+      // P1-4 frontend updater: bridge mounted late still hydrates/subscribes, action failure sets error.
+      let updaterEventHandler = null;
+      fakeWindow.wbDesktop = {
+        updater: {
+          getState: async () => ({ status: "checking", currentVersion: "1.7.3" }),
+          check: async () => { throw new Error("updater check offline"); },
+          download: async () => { throw new Error("updater download disk full"); },
+        },
+        onEvent: (fn) => {
+          updaterEventHandler = fn;
+          return () => { updaterEventHandler = null; };
+        },
+      };
+      const feUpdater = await load("/src/system/updater.ts");
+      feUpdater.getUpdaterState();
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      const hydratedStatus = feUpdater.getUpdaterState().status;
+      updaterEventHandler && updaterEventHandler({ name: "updater.state", payload: { status: "available" } });
+      const pushedStatus = feUpdater.getUpdaterState().status;
+      await feUpdater.checkForUpdates(true);
+      const checkFail = feUpdater.getUpdaterState();
+      await feUpdater.downloadUpdate();
+      const downloadFail = feUpdater.getUpdaterState();
+      check("P1-4", "frontend updater subscribes once bridge mounts late and applies snapshots",
+        hydratedStatus === "checking" && pushedStatus === "available" && typeof updaterEventHandler === "function",
+        { hydratedStatus, pushedStatus, hasHandler: Boolean(updaterEventHandler) });
+      check("P1-4", "frontend updater sets error status and message on rejected actions",
+        checkFail.status === "error" && checkFail.errorMessage === "updater check offline" &&
+        downloadFail.status === "error" && downloadFail.errorMessage === "updater download disk full",
+        { checkFail, downloadFail });
+    } finally {
+      if (hadWindow) globalThis.window = prevWindow;
+      else delete globalThis.window;
+      if (!hadCustomEvent) delete globalThis.CustomEvent;
+    }
+
+    const histPanelSrc = read("src/panels/HistoryPanel.tsx");
+    const timelineSrc = read("src/panels/TimelinePanel.tsx");
+    check("P1-7", "HistoryPanel restore switches project via storeActiveProjectId + select unconditionally",
+      histPanelSrc.includes("storeActiveProjectId(projectId)") &&
+      histPanelSrc.includes("select(projectId)") &&
+      !histPanelSrc.includes("projects.some((item) => item.id === projectId)") &&
+      timelineSrc.indexOf("setInPoint(null)") < timelineSrc.indexOf("consumeRecoveryTimelineState(expectedPid)") &&
+      timelineSrc.indexOf("consumeRecoveryTimelineState(expectedPid)") < timelineSrc.lastIndexOf("const applyTimelineRange =") &&
+      timelineSrc.includes("consumeRecoveryTimelineState(expectedPid)") &&
+      timelineSrc.includes("detail.projectId !== projectId") &&
+      timelineSrc.includes("projectId,"));
+    check("P1-7", "history store source uses per-project HistoryStack map and projectId-aware push",
+      read("src/history/store.tsx").includes("stacksByProject") &&
+      read("src/history/store.tsx").includes("pushHistoryCommand(command, options.projectId)") &&
+      read("src/history/store.tsx").includes("pushHistoryCommand(command, options.before.projectId)"));
+
+    // P1-10 popout cross-window action forwarding.
+    const popoutMod = await load("/shared/ipc-contract.ts");
+    const normMerge = popoutMod.normalizePopoutAction({ kind: "focus-pending-merge", pendingId: " pm_9 " });
+    const normReview = popoutMod.normalizePopoutAction({ kind: "focus-pending-review", projectId: " pj_1 " });
+    check("P1-10", "normalizePopoutAction accepts two action kinds and rejects malformed payloads",
+      normMerge && normMerge.kind === "focus-pending-merge" && normMerge.pendingId === "pm_9" &&
+      normReview && normReview.kind === "focus-pending-review" && normReview.projectId === "pj_1" &&
+      popoutMod.normalizePopoutAction({ kind: "focus-pending-merge", pendingId: "" }) === null &&
+      popoutMod.normalizePopoutAction({ kind: "focus-pending-merge", projectId: "x" }) === null &&
+      popoutMod.normalizePopoutAction({ kind: "evil", pendingId: "x" }) === null &&
+      popoutMod.normalizePopoutAction(null) === null);
+    const popoutElectronSrc = read("electron/popout-windows.ts");
+    const preloadSrc = read("electron/preload.ts");
+    const jobsSrc = read("src/panels/JobsPanel.tsx");
+    const shellSrc2 = read("src/workspace/WorkbenchShell.tsx");
+    check("P1-10", "main popout manager focuses main window and sends action to its webContents",
+      popoutElectronSrc.includes("main.focus()") &&
+      popoutElectronSrc.includes("main.webContents.send(POPOUT_ACTION_CHANNEL, action)") &&
+      popoutElectronSrc.includes('POPOUT_ACTION_CHANNEL = "wb:popout:action"') &&
+      preloadSrc.includes('ipcRenderer.invoke("wb:popout:action", action)') &&
+      preloadSrc.includes('listen<PopoutAction>("wb:popout:action", listener)'));
+    check("P1-10", "JobsPanel popout branch forwards both action types and Shell handles both",
+      jobsSrc.includes('route === "popout"') &&
+      jobsSrc.includes('kind: "focus-pending-merge", pendingId') &&
+      jobsSrc.includes('kind: "focus-pending-review", projectId: id') &&
+      shellSrc2.includes("bridge.onAction((action)") &&
+      shellSrc2.includes("setPendingFocusMergeId(action.pendingId)") &&
+      shellSrc2.includes("openClipReview(action.projectId)"));
+  }
 } finally {
   await server.close();
 }

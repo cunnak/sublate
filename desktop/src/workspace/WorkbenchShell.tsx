@@ -332,6 +332,27 @@ function WorkbenchShellChrome(): ReactNode {
     return () => window.removeEventListener("wb:open-clip-review", onOpenClipReview);
   }, [openClipReview]);
 
+  useEffect(() => {
+    const bridge = getPopoutBridge();
+    if (typeof bridge?.onAction !== "function") return undefined;
+    const stop = bridge.onAction((action) => {
+      if (action.kind === "focus-pending-merge") {
+        setPendingFocusMergeId(action.pendingId);
+        window.dispatchEvent(
+          new CustomEvent("wb:capture-focus-pending", {
+            detail: { pendingId: action.pendingId },
+          }),
+        );
+        changeStageRef.current("capture");
+        return;
+      }
+      if (action.kind === "focus-pending-review") {
+        openClipReview(action.projectId);
+      }
+    });
+    return typeof stop === "function" ? stop : undefined;
+  }, [openClipReview]);
+
   useEffect(
     () =>
       registerStagePanelHandlers({

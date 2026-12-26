@@ -1012,6 +1012,7 @@ export const zhCN = {
   "clip.batch.empty": "先勾选要导出的切片",
   "clip.style.label": "字幕样式",
   "clip.style.default": "跟随默认",
+  "clip.style.deletedFallback": "原样式已删除，已回退默认样式",
   "clip.exports.title": "导出历史",
   "clip.exports.hint": "按批次分组；失败行可单独重试，成片可在文件夹中显示。",
   "clip.exports.empty": "还没有导出记录。",

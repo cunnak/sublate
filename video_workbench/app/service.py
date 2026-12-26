@@ -11107,6 +11107,7 @@ class WorkbenchService:
         crossfade_ms: int = 0,
         width: int = 0,
         strip_punctuation: bool = False,
+        candidate_id: str = "",
     ) -> str:
         """按指定样式把当前字幕重写成一份 ASS，返回路径。
 
@@ -11179,19 +11180,22 @@ class WorkbenchService:
             width=width,
             strip_punctuation=bool(strip_punctuation),
         )
-        # 用毫秒/区间哈希而不是秒：不同切片或不同子段组合互不覆盖；开去标点附 .nopunct 防撞
+        # 文件名同时携带样式、候选、窗口、画幅与去标点标记，避免同起点或跨画幅互盖。
         punct_tag = ".nopunct" if strip_punctuation else ""
+        safe_style = re.sub(r"[^A-Za-z0-9_.-]+", "_", str(style.get("id") or style_id or "default"))
+        cand_token = (
+            re.sub(r"[^A-Za-z0-9_.-]+", "_", str(candidate_id or "")).strip("._")[:80] or "nocand"
+        )
+        canvas_width = int(width or round(want * 16 / 9))
         if multi_range:
-            name = (
-                f"subtitle.{style['id']}@{clip_ranges.ranges_hash(norm_ranges)}"
-                f"_{int(crossfade_ms or 0)}ms{punct_tag}.ass"
-            )
+            range_token = f"{clip_ranges.ranges_hash(norm_ranges)}_{int(crossfade_ms or 0)}ms"
         else:
-            name = (
-                f"subtitle.{style['id']}{punct_tag}.ass"
-                if not shift_ms
-                else f"subtitle.{style['id']}@{shift_ms}ms{punct_tag}.ass"
-            )
+            range_token = f"{int(start_ms or 0)}-{int(end_ms or 0)}"
+        shift_tag = f"@{shift_ms}ms" if shift_ms else ""
+        name = (
+            f"subtitle.{safe_style}.{cand_token}.{range_token}."
+            f"{canvas_width}x{want}{shift_tag}{punct_tag}.ass"
+        )
         target = Path(str(project["root_dir"])) / "export" / name
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(body, encoding="utf-8")
@@ -11371,7 +11375,10 @@ class WorkbenchService:
         # 有效样式只解析一次：硬字幕用它现生成 ASS，payload 里存快照 + 指纹。
         # 快照是「这个任务按哪一版样式烧的」的唯一凭据——之后再改样式，
         # 这一版成片不受影响。
-        style_snapshot, style_digest = self._style_digest(project_id, style_id)
+        if subtitle_mode != "none":
+            style_snapshot, style_digest = self._style_digest(project_id, style_id)
+        else:
+            style_snapshot, style_digest = {}, ""
         subtitle = ""
         if subtitle_mode != "none":
             subs = [a for a in self.repo.asset_list(project_id) if a.get("kind") == "subtitle"]
@@ -11394,6 +11401,7 @@ class WorkbenchService:
                         ranges=ranges if multi_range else None,
                         crossfade_ms=seam_crossfade_ms,
                         strip_punctuation=bool(strip_punctuation),
+                        candidate_id=str(candidate.get("id") or ""),
                     )
                 except WBError:
                     if multi_range:
@@ -11426,11 +11434,19 @@ class WorkbenchService:
                         for seg in items
                     ]
                 punct_tag = ".nopunct" if strip_punctuation else ""
+                cand_token = (
+                    re.sub(r"[^A-Za-z0-9_.-]+", "_", str(candidate.get("id") or "")).strip("._")[
+                        :80
+                    ]
+                    or "nocand"
+                )
                 project = self.repo.project_get(project_id) or {}
                 target = (
                     Path(str(project.get("root_dir") or ""))
                     / "export"
-                    / f"subtitle@{ranges_hash}_{seam_crossfade_ms}ms{punct_tag}.srt"
+                    / (
+                        f"subtitle.soft.{cand_token}.{ranges_hash}_{seam_crossfade_ms}ms{punct_tag}.srt"
+                    )
                 )
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_text(format_srt(items), encoding="utf-8")
@@ -11482,11 +11498,20 @@ class WorkbenchService:
                                 for seg in items
                             ]
                         punct_tag = ".nopunct" if strip_punctuation else ""
+                        cand_token = (
+                            re.sub(r"[^A-Za-z0-9_.-]+", "_", str(candidate.get("id") or "")).strip(
+                                "._"
+                            )[:80]
+                            or "nocand"
+                        )
                         project = self.repo.project_get(project_id) or {}
                         target = (
                             Path(str(project.get("root_dir") or ""))
                             / "export"
-                            / f"subtitle@{int(candidate['start_ms'])}ms{punct_tag}.srt"
+                            / (
+                                f"subtitle.{cand_token}@{int(candidate['start_ms'])}ms-"
+                                f"{int(candidate['end_ms'])}ms{punct_tag}.srt"
+                            )
                         )
                         target.parent.mkdir(parents=True, exist_ok=True)
                         target.write_text(format_srt(items), encoding="utf-8")
@@ -11690,6 +11715,9 @@ class WorkbenchService:
             self._resolve_manual_out_dir(out_dir) if str(out_dir or "").strip() else None
         )
         out_dir_sig = os.path.normcase(str(custom_dir_path)) if custom_dir_path is not None else ""
+        style_digest = (
+            self._style_digest(project_id, style_id)[1] if subtitle_mode != "none" else ""
+        )
         ids: list[str] = []
         for raw in candidate_ids or []:
             text = str(raw or "").strip()
@@ -11753,7 +11781,7 @@ class WorkbenchService:
                         self.cfg.clip.fade_ms if fade_ms < 0 else fade_ms,
                     )
                 ),
-                self._style_digest(project_id, style_id)[1],
+                style_digest,
                 clip_ranges.ranges_hash(plan_ranges),
                 str(plan_seam),
                 # HUD / 响度 / 章节也要算进签名：不写这几项，用户改了卡片样式或
@@ -12395,18 +12423,39 @@ class WorkbenchService:
         if not project:
             raise WBError("NOT_FOUND", "找不到这个项目")
         rows: list[dict[str, Any]] = []
-        for cid in candidate_ids or []:
-            row = self.repo.candidate_get(str(cid))
-            if not row:
-                raise WBError("NOT_FOUND", f"找不到候选 {cid}")
-            if str(row.get("project_id")) != str(project_id):
-                raise WBError("VALIDATION", "只能合并同一个项目里的切片")
-            rows.append(row)
-        if not rows:
+        if candidate_ids:
+            fetched: list[dict[str, Any]] = []
+            seen_requested: set[str] = set()
+            for raw_cid in candidate_ids:
+                cid = str(raw_cid or "").strip()
+                if not cid or cid in seen_requested:
+                    continue
+                seen_requested.add(cid)
+                row = self.repo.candidate_get(cid)
+                if not row:
+                    raise WBError("NOT_FOUND", f"找不到候选 {cid}")
+                if str(row.get("project_id")) != str(project_id):
+                    raise WBError("VALIDATION", "只能合并同一个项目里的切片")
+                fetched.append(row)
+            by_id = {str(row.get("id") or ""): row for row in fetched}
+            for row in fetched:
+                ancestor = str(row.get("parent_id") or "").strip()
+                visited: set[str] = set()
+                covered = False
+                while ancestor and ancestor not in visited:
+                    visited.add(ancestor)
+                    if ancestor in by_id:
+                        covered = True
+                        break
+                    parent_row = self.repo.candidate_get(ancestor)
+                    ancestor = str((parent_row or {}).get("parent_id") or "").strip()
+                if not covered:
+                    rows.append(row)
+        else:
             rows = [
                 row
                 for row in self.repo.candidate_list(project_id)
-                if str(row.get("kind")) == "segment"
+                if str(row.get("kind")) == "segment" and not str(row.get("parent_id") or "").strip()
             ]
             rows.sort(key=lambda r: int(r.get("start_ms") or 0))
         if not rows:

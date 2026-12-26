@@ -2621,8 +2621,35 @@ export interface ClampBoundsResult {
   moved: boolean;
 }
 
+export type PopoutAction =
+  | { kind: "focus-pending-merge"; pendingId: string }
+  | { kind: "focus-pending-review"; projectId: string };
+
+export interface PopoutActionResult {
+  ok: boolean;
+}
+
+export function normalizePopoutAction(input: unknown): PopoutAction | null {
+  if (!input || typeof input !== "object") return null;
+  const raw = input as { kind?: unknown; pendingId?: unknown; projectId?: unknown };
+  if (raw.kind === "focus-pending-merge" && typeof raw.pendingId === "string") {
+    const pendingId = raw.pendingId.trim();
+    return pendingId ? { kind: "focus-pending-merge", pendingId } : null;
+  }
+  if (raw.kind === "focus-pending-review" && typeof raw.projectId === "string") {
+    const projectId = raw.projectId.trim();
+    return projectId ? { kind: "focus-pending-review", projectId } : null;
+  }
+  return null;
+}
+
+
 export interface PopoutBridge {
   open: (options: PopoutOpenOptions) => Promise<PopoutStatus>;
+  /** Dispatch a navigation/review action from a popout window to the main window. */
+  dispatchAction: (action: PopoutAction) => Promise<PopoutActionResult>;
+  /** Main-window subscription to forwarded popout actions. */
+  onAction: (listener: (action: PopoutAction) => void) => () => void;
   close: (panel?: PopoutPanelId) => Promise<PopoutStatus>;
   getStatus: () => Promise<PopoutStatus>;
   sync: (state: PopoutSyncState) => Promise<PopoutStatus>;

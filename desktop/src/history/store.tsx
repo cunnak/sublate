@@ -25,11 +25,58 @@ export interface HistoryStoreState {
   canRedo: boolean;
 }
 
-let stack = new HistoryStack();
+const ACTIVE_STORAGE_KEY = "wb.workspace.activeProject";
+const ACTIVE_CHANGED_EVENT = "wb:active-project-changed";
+const stacksByProject = new Map<string, HistoryStack>();
+let activeProjectKey = readActiveProjectIdFromStorage();
+let stack = stackForProject(activeProjectKey);
 const listeners = new Set<() => void>();
 let state: HistoryStoreState = readState();
 let busy = false;
 let commandSeq = 0;
+let windowSyncInstalled = false;
+
+function readActiveProjectIdFromStorage(): string {
+  if (typeof window === "undefined") return "";
+  try {
+    return (window.localStorage.getItem(ACTIVE_STORAGE_KEY) ?? "").trim();
+  } catch {
+    return "";
+  }
+}
+
+function stackForProject(projectId: string): HistoryStack {
+  const key = projectId.trim();
+  let found = stacksByProject.get(key);
+  if (!found) {
+    found = new HistoryStack();
+    stacksByProject.set(key, found);
+  }
+  return found;
+}
+
+function syncActiveStack(projectIdHint?: string): void {
+  const nextKey = (
+    projectIdHint !== undefined ? projectIdHint : readActiveProjectIdFromStorage()
+  ).trim();
+  if (nextKey === activeProjectKey) return;
+  activeProjectKey = nextKey;
+  stack = stackForProject(nextKey);
+  refresh();
+}
+
+function ensureWindowSync(): void {
+  if (windowSyncInstalled || typeof window === "undefined") return;
+  windowSyncInstalled = true;
+  window.addEventListener(ACTIVE_CHANGED_EVENT, (event) => {
+    const detail = (event as CustomEvent<{ projectId?: unknown }>).detail;
+    syncActiveStack(typeof detail?.projectId === "string" ? detail.projectId : undefined);
+  });
+  window.addEventListener("storage", (event) => {
+    const storageEvent = event as StorageEvent;
+    if (storageEvent.key === ACTIVE_STORAGE_KEY) syncActiveStack();
+  });
+}
 
 function readState(): HistoryStoreState {
   const snapshot = stack.snapshot();
@@ -57,10 +104,14 @@ function refresh(): void {
 }
 
 export function getHistoryState(): HistoryStoreState {
+  ensureWindowSync();
+  syncActiveStack();
   return state;
 }
 
 export function subscribeHistory(listener: () => void): () => void {
+  ensureWindowSync();
+  syncActiveStack();
   listeners.add(listener);
   return () => {
     listeners.delete(listener);
@@ -77,13 +128,22 @@ export function notifyWorkspaceDirty(source: string = "history"): void {
   window.dispatchEvent(new CustomEvent("wb:workspace-dirty", { detail: { source } }));
 }
 
-export function pushHistoryCommand(command: UndoableCommand): void {
-  stack.push(command);
-  refresh();
+export function pushHistoryCommand(command: UndoableCommand, projectId?: string): void {
+  ensureWindowSync();
+  syncActiveStack();
+  const targetKey = (projectId ?? activeProjectKey).trim();
+  stackForProject(targetKey).push(command);
+  // Only expose commands belonging to the currently active project in the shared view.
+  if (targetKey === activeProjectKey) {
+    stack = stackForProject(targetKey);
+    refresh();
+  }
   notifyWorkspaceDirty(command.scope);
 }
 
 export async function undoHistory(): Promise<boolean> {
+  ensureWindowSync();
+  syncActiveStack();
   if (busy) return false;
   busy = true;
   try {
@@ -99,6 +159,8 @@ export async function undoHistory(): Promise<boolean> {
 }
 
 export async function redoHistory(): Promise<boolean> {
+  ensureWindowSync();
+  syncActiveStack();
   if (busy) return false;
   busy = true;
   try {
@@ -115,6 +177,8 @@ export async function redoHistory(): Promise<boolean> {
 
 /** 点击历史面板任意一步：按方向逐步跳到该位置，非破坏性保留整条链。 */
 export async function jumpHistoryTo(target: number): Promise<number> {
+  ensureWindowSync();
+  syncActiveStack();
   if (busy) return 0;
   busy = true;
   try {
@@ -135,7 +199,9 @@ export function clearHistory(): void {
 }
 
 export function resetHistoryForTests(): void {
-  stack = new HistoryStack();
+  stacksByProject.clear();
+  activeProjectKey = readActiveProjectIdFromStorage();
+  stack = stackForProject(activeProjectKey);
   state = readState();
   busy = false;
   commandSeq = 0;
@@ -212,21 +278,23 @@ export function recordSubtitleSnapshotCommand(
   options: SubtitleSnapshotCommandOptions,
 ): UndoableCommand {
   const command = createSubtitleSnapshotCommand(options);
-  pushHistoryCommand(command);
+  pushHistoryCommand(command, options.projectId);
   return command;
 }
 
 /** 时间轴入出点命令入口：只写快照，不改动 stack 的既有上限/截断/jumpTo 语义。 */
-export function recordTimelineRangeCommand(options: TimelineRangeCommandOptions): UndoableCommand {
+export function recordTimelineRangeCommand(
+  options: TimelineRangeCommandOptions & { projectId?: string },
+): UndoableCommand {
   const command = createTimelineRangeCommand(options);
-  pushHistoryCommand(command);
+  pushHistoryCommand(command, options.projectId);
   return command;
 }
 
 /** 切片调整命令入口：分割/删除等片段快照命令统一从这里入栈。 */
 export function recordClipSliceCommand(options: ClipSliceCommandOptions): UndoableCommand {
   const command = createClipSliceCommand(options);
-  pushHistoryCommand(command);
+  pushHistoryCommand(command, options.before.projectId);
   return command;
 }
 

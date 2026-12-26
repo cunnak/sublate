@@ -29,10 +29,11 @@ import { recordClipSliceCommand, recordTimelineRangeCommand } from "../history/s
 import type { TimelineRangeSnapshot } from "../history/range-command";
 import type { ClipCandidateState, ClipSliceSnapshot } from "../history/clip-command";
 import { callRpc, callRawRpc, hasDesktopBridge } from "../system/rpc";
-import { useActiveProject } from "../workspace/active-project";
+import { readActiveProjectId, useActiveProject } from "../workspace/active-project";
 import { publishClipDraft } from "../recovery/draft-registry";
 import {
   consumeRecoveryTimelineState,
+  isRecoveryTimelineForProject,
   readRecoveryTimelineState,
   type TimelineRecoveryState,
 } from "../recovery/auto-save";
@@ -231,6 +232,7 @@ export function TimelinePanel({
 
   const [playhead, setPlayhead] = useState<number>(0);
   const [inPoint, setInPoint] = useState<number | null>(null);
+  const rangeStateProjectRef = useRef<string>(projectId);
   const [outPoint, setOutPoint] = useState<number | null>(null);
   const [candidates, setCandidates] = useState<ClipCandidateState[]>([]);
   const [selectedCandidateId, setSelectedCandidateId] = useState<string | null>(null);
@@ -628,16 +630,35 @@ export function TimelinePanel({
   );
 
   useEffect(() => {
-    const pending = consumeRecoveryTimelineState();
-    if (pending) applyRecoveryTimeline(pending);
+    rangeStateProjectRef.current = "";
+    setInPoint(null);
+    setOutPoint(null);
+    const expectedPid = projectId || readActiveProjectId();
+    const pending = expectedPid ? consumeRecoveryTimelineState(expectedPid) : null;
+    if (pending && isRecoveryTimelineForProject(pending.projectId, expectedPid)) {
+      rangeStateProjectRef.current = expectedPid;
+      applyRecoveryTimeline(pending);
+    }
     const onRestored = (event: Event): void => {
-      const detail = (event as CustomEvent<{ snapshot?: JsonObject; timeline?: TimelineRecoveryState }>).detail;
+      const detail = (event as CustomEvent<{
+        snapshot?: JsonObject;
+        timeline?: TimelineRecoveryState;
+        projectId?: string;
+      }>).detail;
+      const eventPid = String(
+        detail?.projectId ??
+          (typeof detail?.snapshot?.project_id === "string" ? detail.snapshot.project_id : ""),
+      ).trim();
+      if (!eventPid || !isRecoveryTimelineForProject(eventPid, projectId)) return;
+      if (!isRecoveryTimelineForProject(eventPid, readActiveProjectId() || projectId)) return;
+      rangeStateProjectRef.current = eventPid;
+      consumeRecoveryTimelineState(expectedPid || undefined);
       const timeline = detail?.timeline ?? readRecoveryTimelineState(detail?.snapshot);
       applyRecoveryTimeline(timeline);
     };
     window.addEventListener("wb:recovery:restored", onRestored);
     return () => window.removeEventListener("wb:recovery:restored", onRestored);
-  }, [applyRecoveryTimeline]);
+  }, [applyRecoveryTimeline, projectId]);
 
   const seekToClientX = useCallback(
     (clientX: number): void => {
@@ -684,21 +705,41 @@ export function TimelinePanel({
   const toggleSnap = useCallback((): void => setSnapEnabled((value) => !value), []);
 
   const applyTimelineRange = useCallback((range: TimelineRangeSnapshot): void => {
+    rangeStateProjectRef.current = projectId;
     setInPoint(range.inPoint);
     setOutPoint(range.outPoint);
-  }, []);
+  }, [projectId]);
 
   useEffect(() => {
     if (inPoint === null || outPoint === null) return;
+    if (rangeStateProjectRef.current !== projectId) return;
+    if (!projectId) return;
     window.dispatchEvent(new CustomEvent("wb:timeline-range", {
-      detail: { startMs: Math.round(inPoint * 1000), endMs: Math.round(outPoint * 1000) },
+      detail: {
+        projectId,
+        startMs: Math.round(inPoint * 1000),
+        endMs: Math.round(outPoint * 1000),
+      },
     }));
-  }, [inPoint, outPoint]);
+  }, [inPoint, outPoint, projectId]);
 
   useEffect(() => {
     const onClipRange = (event: Event): void => {
-      const detail = (event as CustomEvent<{ startMs?: number; endMs?: number }>).detail;
-      if (!detail || !Number.isFinite(detail.startMs) || !Number.isFinite(detail.endMs)) return;
+      const detail = (event as CustomEvent<{
+        projectId?: string;
+        startMs?: number | null;
+        endMs?: number | null;
+      }>).detail;
+      if (!detail) return;
+      if (detail.projectId !== undefined && detail.projectId !== projectId) return;
+      if (detail.startMs === null || detail.endMs === null) {
+        rangeStateProjectRef.current = projectId;
+        setInPoint(null);
+        setOutPoint(null);
+        return;
+      }
+      if (!Number.isFinite(detail.startMs) || !Number.isFinite(detail.endMs)) return;
+      rangeStateProjectRef.current = projectId;
       const startSec = Math.max(0, Number(detail.startMs) / 1000);
       setInPoint(startSec);
       setOutPoint(Math.max(0, Number(detail.endMs) / 1000));
@@ -707,16 +748,23 @@ export function TimelinePanel({
     };
     window.addEventListener("wb:clip-range", onClipRange);
     return () => window.removeEventListener("wb:clip-range", onClipRange);
-  }, [broadcastSeek]);
+  }, [broadcastSeek, projectId]);
 
   const recordTimelineRange = useCallback(
     (after: TimelineRangeSnapshot, label: string, summary?: string): void => {
       const before: TimelineRangeSnapshot = { inPoint, outPoint };
       if (before.inPoint === after.inPoint && before.outPoint === after.outPoint) return;
       applyTimelineRange(after);
-      recordTimelineRangeCommand({ before, after, label, summary, apply: applyTimelineRange });
+      recordTimelineRangeCommand({
+        before,
+        after,
+        label,
+        summary,
+        projectId,
+        apply: applyTimelineRange,
+      });
     },
-    [applyTimelineRange, inPoint, outPoint],
+    [applyTimelineRange, inPoint, outPoint, projectId],
   );
 
   const setIn = useCallback((): void => {

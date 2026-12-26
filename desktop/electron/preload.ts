@@ -10,6 +10,7 @@ import type {
   LayoutBridge,
   McpConfigInfo,
   MockJobRequest,
+  PopoutAction,
   PopoutBridge,
   PopoutOpenOptions,
   PopoutPanelId,
@@ -136,6 +137,10 @@ const popout: PopoutBridge = {
     ipcRenderer.invoke("wb:popout:theme", theme) as Promise<PopoutStatus>,
   onSync: (listener) => listen<PopoutSyncState>("wb:popout:sync", listener),
   onClosed: (listener) => listen<PopoutStatus>("wb:popout:closed", listener),
+  dispatchAction: (action: PopoutAction) =>
+    ipcRenderer.invoke("wb:popout:action", action) as Promise<{ ok: boolean }>,
+  onAction: (listener: (action: PopoutAction) => void) =>
+    listen<PopoutAction>("wb:popout:action", listener),
 };
 
 // M3：断屏坐标回笼由主进程权威计算，渲染层不复制算法（D12 §12.3）。
