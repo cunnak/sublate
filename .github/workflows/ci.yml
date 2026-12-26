@@ -139,7 +139,7 @@ jobs:
       - name: 静态守卫 —— 零裸中文（desktop/src）
         run: |
           $ErrorActionPreference = 'Stop'
-          $out = python desktop/e2e/phase2/scan_bare_cjk.py --root desktop 2>&1 | Out-String
+          $out = python scripts/scan_bare_cjk.py --root desktop 2>&1 | Out-String
           Write-Host $out
           if ($LASTEXITCODE -ne 0) { Write-Host '::error::desktop/src 出现新的裸中文，文案要走 i18n 表'; exit $LASTEXITCODE }
           if ($out -notmatch 'BARE_CJK_NEW=0') {
@@ -150,7 +150,7 @@ jobs:
       - name: 静态守卫 —— 零裸中文（electron 主进程）
         run: |
           $ErrorActionPreference = 'Stop'
-          $out = python desktop/e2e/phase2/scan_bare_cjk.py --root desktop --electron 2>&1 | Out-String
+          $out = python scripts/scan_bare_cjk.py --root desktop --electron 2>&1 | Out-String
           Write-Host $out
           if ($LASTEXITCODE -ne 0) { Write-Host '::error::electron 主进程出现裸中文'; exit $LASTEXITCODE }
           if ($out -notmatch 'ELECTRON_BARE_CJK_VERDICT=PASS') {
@@ -161,7 +161,7 @@ jobs:
       - name: 静态守卫 —— 预埋五面
         run: |
           $ErrorActionPreference = 'Stop'
-          $out = python desktop/e2e/m6/scan_preburial.py --root desktop 2>&1 | Out-String
+          $out = python scripts/scan_preburial.py --root desktop 2>&1 | Out-String
           Write-Host $out
           if ($LASTEXITCODE -ne 0) { Write-Host '::error::scan_preburial 命中'; exit $LASTEXITCODE }
           if ($out -notmatch 'PREBURIAL_VERDICT PASS') {

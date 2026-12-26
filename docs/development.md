@@ -81,9 +81,7 @@ git config --system --get core.autocrlf
 
 **`ruff format --check` 不进 CI。** 现读读数（`ruff 0.17.3`，范围 `video_workbench scripts tests/wb`）：`7 files would be reformatted, 90 files already formatted`。七份是 `core/summary/roles.py`、`core/summary/summarizer.py`（这两份是字节锁，改不动）、`core/summary/__init__.py`（WB 自有的权威层）、`core/cuda_installer.py`、`core/prompt_source.py`、`scripts/link_bili_scribe.py`、`scripts/probe_frozen_mcp.py`；`infra/notecache.py` 已 formatted。只要有那两份字节锁在里面，这条命令在不改它们的前提下就永远过不去。要格式化只对显式文件列表跑，**`ruff format .` 全仓一律不许跑**。
 
-`ruff.toml` 的 `[lint] exclude` 现读内容（见该文件）：`.venv` / `build` / `dist` / `Temp` / `docs/screenshots` / `_tmp_imgs` / `tests/w?`，加 13 条 `scripts/` 下的一次性脚本（`accept_*.py`、`bench_*.py`、`build_wb.py`、`check_colors.py`、`make_wb_icon.py`、`sync_mirror*.py`、`verify_*.py` 等）。**里面没有 vendored `.py`、没有那六份 txt、也没有 `bili_scribe`** —— 那三份 vendored 文件是靠上面的 `--extend-exclude` 挡的，不是靠 `exclude`。**不许为了让某条规则过而去改 `exclude` 或加 `# noqa`** —— 那等于用格式闸改锁定面，会撞字节锁。
-
-唯一有意保留的例外是 `scripts/verify_cover_fix.py` 里两条 `E402`（`sys.path.insert` 之后的 import，挪了会真炸），已由 `exclude` 覆盖。
+`ruff.toml` 的 `[lint] exclude` 覆盖 `.venv` / `build` / `dist` / `Temp` / `docs/screenshots` / `_tmp_imgs` / `tests/w?` 及若干独立脚本。**里面没有 vendored `.py`、没有那六份 txt、也没有 `bili_scribe`** —— 那三份 vendored 文件是靠上面的 `--extend-exclude` 挡的，不是靠 `exclude`。**不许为了让某条规则过而去改 `exclude` 或加 `# noqa`** —— 那等于用格式闸改锁定面，会撞字节锁。
 
 **`ruff format .` 全仓一律不许跑** —— 只对显式文件列表格式化。
 
@@ -97,11 +95,11 @@ node tests/wb/frontend_test.js         # 前端 jsdom 测试，无需打包
 
 ```bash
 # 零裸中文（desktop/src，对照 baseline）
-.venv/Scripts/python.exe desktop/e2e/phase2/scan_bare_cjk.py --root desktop
+.venv/Scripts/python.exe scripts/scan_bare_cjk.py --root desktop
 # 零裸中文（electron 主进程，硬断言 0，不看 baseline）
-.venv/Scripts/python.exe desktop/e2e/phase2/scan_bare_cjk.py --root desktop --electron
+.venv/Scripts/python.exe scripts/scan_bare_cjk.py --root desktop --electron
 # 预埋五面扫描（P1 i18n 强类型 / P2 RPC 错误码 / P3 跨平台路径 / P4 平台适配边界 / P5 NLE 面板）
-.venv/Scripts/python.exe desktop/e2e/m6/scan_preburial.py --root desktop
+.venv/Scripts/python.exe scripts/scan_preburial.py --root desktop
 # 颜色零硬编码（只允许 tokens.css 写颜色）
 .venv/Scripts/python.exe scripts/check_colors.py --root desktop/src
 # 隐私扫描
@@ -110,14 +108,11 @@ node tests/wb/frontend_test.js         # 前端 jsdom 测试，无需打包
 
 `scan_bare_cjk.py` 与 `check_colors.py` 都收 `--root`，**不要传位置参数**。
 
-### 验收矩阵与体检
+### 启动体检
 
 ```bash
 .venv/Scripts/python.exe -m video_workbench.desktop --check   # 启动体检，一行 JSON
-.venv/Scripts/python.exe scripts/accept_p5_matrix.py           # 全量验收矩阵
 ```
-
-每条验收脚本用自己的隔离库（`build/accept/isolated/<script>/wb.db`），互不污染。
 
 ## 4. 起真 GUI
 

@@ -261,7 +261,6 @@ macOS and Linux are not currently built or tested.
 | [CHANGELOG.md](CHANGELOG.md) | Release history |
 | [SECURITY.md](SECURITY.md) | Threat model, data locations, SHA256 &amp; SmartScreen verification |
 | [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) | Bundled components, font licenses, FFmpeg provenance and hashes |
-| [docs/roadmap/00-overview.md](docs/roadmap/00-overview.md) | Roadmap index |
 
 ## Upstream Attribution
 

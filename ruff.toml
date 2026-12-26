@@ -20,17 +20,9 @@ exclude = [
   "tests/w?",
   "scripts/accept_*.py",
   "scripts/backfill_collection_index.py",
-  "scripts/bench_*.py",
   "scripts/build_wb.py",
   "scripts/check_colors.py",
-  "scripts/dirty_report.py",
-  "scripts/make_wb_icon.py",
-  "scripts/p502_child.py",
-  "scripts/probe_frozen_naming.py",
-  "scripts/shoot_wb.py",
-  "scripts/sync_mirror*.py",
-  "scripts/verify_cover_fix.py",
-  "scripts/verify_manual.py"
+  "scripts/dirty_report.py"
 ]
 
 [lint]

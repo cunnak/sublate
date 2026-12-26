@@ -71,7 +71,7 @@ CJK = re.compile(
 #: 正则字面量里的 CJK 是判据本身，不是文案。
 REGEX_CJK = re.compile(r"/[^/\n]*\\u[0-9a-fA-F]{4}")
 
-#: baseline 默认落点（<root>/e2e/phase2/bare_cjk_baseline.txt）。
+#: baseline 默认落点（与本脚本同目录，scripts/bare_cjk_baseline.txt）。
 BASELINE_NAME = "bare_cjk_baseline.txt"
 
 
@@ -308,7 +308,7 @@ def main(argv: list[str] | None = None) -> int:
 
     root = Path(args.root).resolve()
     baseline_path = (
-        Path(args.baseline) if args.baseline else root / "e2e" / "phase2" / BASELINE_NAME
+        Path(args.baseline) if args.baseline else Path(__file__).resolve().parent / BASELINE_NAME
     )
 
     if args.electron:

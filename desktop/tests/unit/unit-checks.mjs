@@ -2637,9 +2637,6 @@ try {
       !read('src/pages/library/DetailPanel.tsx').includes('wb-button wb-button--ghost') &&
       bcss3.includes('.wb-detail__actions > .wb-button { grid-column: span 2; min-width: 0; }') &&
       !bcss3.includes('.wb-detail__actions > .wb-button:nth-child(-n + 2)'));
-    const backlog3 = fs.readFileSync(path.join(CWD, "../docs/backlog-ui-polish-debt.md"), "utf8");
-    check('UI3', '历史债清单 6 项全部标记销账并含 Batch 3 记录',
-      backlog3.split('【已销账').length - 1 === 6 && backlog3.includes('Batch 3'));
   }
   {
     const wsFix = read('src/workspace/WorkbenchShell.tsx');

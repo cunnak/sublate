@@ -140,10 +140,6 @@ _ALLOWED_RULES: dict[str, frozenset[str]] = {
     "video_workbench/web/js/pages/settings.js": frozenset({"internal-tool", "internal-port"}),
     "video_workbench/web/js/mock.js": frozenset({"internal-tool", "internal-port"}),
     "video_workbench/web/css/app.css": frozenset({"internal-tool"}),
-    # 键名里带着内部工具名，所以和上面那批常量一样用拼接构造，否则扫描器扫到自己就红。
-    "scripts/accept_" + _TOOL_GATEWAY + ".py": frozenset({"internal-tool", "internal-port"}),
-    "scripts/accept_jsonfix.py": frozenset({"internal-tool", "internal-port"}),
-    "scripts/accept_jsonfix_quotes.py": frozenset({"internal-tool", "internal-port"}),
     "tests/wb/frontend_test.js": frozenset({"internal-tool", "internal-port"}),
 }
 

@@ -261,7 +261,6 @@ macOS 与 Linux 目前未构建、未测试。
 | [CHANGELOG.md](CHANGELOG.md) | 版本更新记录 |
 | [SECURITY.md](SECURITY.md) | 威胁模型、数据落点、SHA256 与 SmartScreen 校验 |
 | [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) | 内置组件、字体许可、FFmpeg 来源与哈希 |
-| [docs/roadmap/00-overview.md](docs/roadmap/00-overview.md) | 路线图索引 |
 
 ## 上游致谢
 

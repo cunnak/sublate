@@ -42,7 +42,7 @@
 2. **颜色零硬编码。** `scripts/check_colors.py` 守卫 `desktop/src/`（`.css` / `.ts` / `.tsx`），除唯一 Token 真源 `desktop/src/styles/tokens.css` 外零硬编码颜色；图标与 Canvas 绘图必须通过 `getComputedStyle` 读语义变量。
 3. **配置投影隔离。** `studio` / `system` 皮肤名、快捷键方案、Dockview 多屏布局、提示音设置一律写 `workbench.json`；回写共享 `config.yaml` 时必须把 `studio` 投影为 `ark`（`bili_scribe` 仅认 `ark` / `exhibition`），绝不写未知键。
 4. **协议与字体合规。** 全仓 MIT，严禁引入 GPLv3 / AGPL 依赖与禁分发字体；`MiSans` 不可改字形或单独拆包分发，且须保留 `THIRD_PARTY_NOTICES.md` 与「关于」页小米字体声明。
-5. **双轨回退基线。** 不得破坏 `video_workbench/desktop.py` 默认 pywebview 入口、`video_workbench/web/` 与 `scripts/accept_frozen_package.py`；每个阶段必须独立可构建、可测试、可回退。
+5. **双轨回退基线。** 不得破坏 `video_workbench/desktop.py` 默认 pywebview 入口与 `video_workbench/web/`；每个阶段必须独立可构建、可测试、可回退。
 
 ## 3. 配置与数据落点
 
@@ -57,8 +57,6 @@
 `config.wb.example.yaml` 是给人看的形状说明。拿它起手可以 `--config config.wb.example.yaml`：YAML 只作**只读导入源**，落盘仍是同目录的 `workbench.json`。
 
 配置 13 段：`app` / `ui` / `desktop` / `server` / `llm` / `storage` / `collect` / `download` / `transcribe` / `subtitle` / `clip` / `publish` / `legacy_import`。逐段关键项见 `config.wb.example.yaml` 的注释。
-
-> 别拿仓库根的 `config.example.yaml` 当 VideoWorkbench 模板 —— 那是 **bili-scribe 那份**（文件头逐字「# bili-scribe 配置示例」）。
 
 ### 从旧家只读导入（一次性）
 
@@ -130,10 +128,9 @@ desktop/                # Electron 壳
                         # preload.ts、smoke-runner.ts、job-object.ps1
   src/                  # React + TS 渲染进程（pages/ components/ panels/ workspace/
                         # timeline/ layout/ i18n/ styles/tokens.css）
-  e2e/                  # Playwright 端到端与静态扫描（含 scan_bare_cjk.py、scan_preburial.py）
 tests/wb/               # pytest 与前端 jsdom 测试
-scripts/                # 验收脚本、截图、矩阵、色值检查、打包入口
-docs/                   # 架构、开发、决策记录、路线图、报告、调研
+scripts/                # 构建、打包验收与静态门禁（含 scan_bare_cjk.py、scan_preburial.py、check_colors.py、scan_privacy.py、gpl_scan.py）
+docs/                   # 架构、开发文档与 README 媒体资产
 skills/videoworkbench/  # 给 Agent 看的 MCP 用法说明
 ```
 
@@ -165,5 +162,5 @@ skills/videoworkbench/  # 给 Agent 看的 MCP 用法说明
 
 - **六阶段工作区**：`Capture` / `Library` / `Subtitles` / `Summary` / `Clips` / `Merge`，文案在 `i18n/zh-CN.ts` 与 `i18n/en-US-shell.ts` 的 `stage.*.title`。
 - **颜色**：唯一真源 `styles/tokens.css`，其余一律引用 CSS 变量。
-- **零裸中文**：`desktop/e2e/phase2/scan_bare_cjk.py` 静态扫描，文案必须走 i18n 表。
+- **零裸中文**：`scripts/scan_bare_cjk.py` 静态扫描，文案必须走 i18n 表。
 - **pywebview 开发态前端**（`video_workbench/web/`）是另一套原生 ES Modules + CSS 变量实现，没有 Node 构建链，第三方库放 `web/vendor/`。两条前端轨道都要保持可用。
