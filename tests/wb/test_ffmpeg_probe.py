@@ -119,6 +119,8 @@ def test_thumbnail_without_output_raises(tmp_path, monkeypatch):
 
 
 def test_extract_audio_uses_whisper_defaults(tmp_path, monkeypatch):
+    from video_workbench.core import audio_mix
+
     calls: list[list[str]] = []
     ff = FFmpeg()
     monkeypatch.setattr(FFmpeg, "available", property(lambda self: True))
@@ -130,6 +132,7 @@ def test_extract_audio_uses_whisper_defaults(tmp_path, monkeypatch):
     args = calls[0]
     assert args[args.index("-ar") + 1] == "16000"
     assert args[args.index("-ac") + 1] == "1"
+    assert args[args.index("-af") + 1] == audio_mix.resync_filter(16000)
     assert out.name == "audio.wav"
 
 

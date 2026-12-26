@@ -910,8 +910,15 @@ class FFmpeg:
         sample_rate: int = 16000,
         channels: int = 1,
     ) -> Path:
-        """转录前的音频规整：16k 单声道 wav（faster-whisper 的标准输入）。"""
+        """转录前的音频规整：16k 单声道 wav（faster-whisper 的标准输入）。
+
+        统一走 `audio_mix.resync_filter()`，防止脏时间戳/PTS 坍缩簇把转录 WAV
+        拉长并与视频时间轴脱节。
+        """
+        from ..core.audio_mix import resync_filter
+
         ffmpeg, _ = self.require()
+        sr = int(sample_rate)
         out = Path(dest)
         out.parent.mkdir(parents=True, exist_ok=True)
         self.run(
@@ -926,10 +933,12 @@ class FFmpeg:
                 "-i",
                 str(src),
                 "-vn",
+                "-af",
+                resync_filter(sr),
                 "-ac",
                 str(int(channels)),
                 "-ar",
-                str(int(sample_rate)),
+                str(sr),
                 "-c:a",
                 "pcm_s16le",
                 str(out),
@@ -1532,7 +1541,9 @@ class FFmpeg:
         should_cancel: Any = None,
         on_proc: Any = None,
     ) -> Path:
-        """硬字幕：``ass`` 滤镜把样式画进画面，必须重编码视频；音频照抄。"""
+        """硬字幕：``ass`` 滤镜把样式画进画面，视频重编码；音频同步重编码并重同步 PTS，避免坍缩簇导致两轨错位。"""
+        from ..core.audio_mix import resync_filter
+
         self.require()
         output = Path(dest)
         output.parent.mkdir(parents=True, exist_ok=True)
@@ -1554,11 +1565,21 @@ class FFmpeg:
                 str(int(decode_threads)),
                 "-i",
                 str(src),
+                "-map",
+                "0:v:0",
+                "-map",
+                "0:a?",
                 "-vf",
                 subtitle_filter(subtitle),
                 *encoder_video_args(active, crf=crf, preset=preset, threads=encode_threads),
+                "-af",
+                resync_filter(48000),
                 "-c:a",
-                "copy",
+                "aac",
+                "-b:a",
+                "192k",
+                "-ar",
+                "48000",
                 "-movflags",
                 "+faststart",
                 str(output),

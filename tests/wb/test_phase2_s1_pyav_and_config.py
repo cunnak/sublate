@@ -189,13 +189,22 @@ def _run_normalize_and_capture(tmp_path: Path, monkeypatch) -> dict:
     tools = _fake_ffmpeg_dir(tmp_path)
     captured: dict = {}
 
-    def fake_run(_argv, **kwargs):
+    def fake_run(argv, **kwargs):
+        captured["argv"] = list(argv)
         captured.update(kwargs)
         return _OkProc()
 
     monkeypatch.setattr(W.subprocess, "run", fake_run)
     W._normalize_with_ffmpeg(str(audio), str(tools))
     return captured
+
+
+def test_normalize_applies_pts_resync_filter(tmp_path, monkeypatch):
+    from video_workbench.core import audio_mix
+
+    captured = _run_normalize_and_capture(tmp_path, monkeypatch)
+    argv = captured["argv"]
+    assert argv[argv.index("-af") + 1] == audio_mix.resync_filter(16000)
 
 
 def test_normalize_forwards_whatever_low_priority_flags_returns(tmp_path: Path, monkeypatch):

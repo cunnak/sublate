@@ -101,6 +101,7 @@ def _normalize_with_ffmpeg(path: str, ffmpeg_dir: str | None) -> Any:
 
     # 绝对导入：本文件被当脚本直接跑时（__package__ 为空）相对导入解析不了，
     # 而那时 sys.path 已经补上了仓库根。
+    from video_workbench.core.audio_mix import resync_filter
     from video_workbench.infra.ffmpeg import find_binary
 
     binary = find_binary("ffmpeg", ffmpeg_dir)
@@ -118,6 +119,8 @@ def _normalize_with_ffmpeg(path: str, ffmpeg_dir: str | None) -> Any:
         "-i",
         path,
         "-vn",
+        "-af",
+        resync_filter(16000),
         "-ac",
         "1",
         "-ar",

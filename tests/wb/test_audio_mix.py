@@ -197,3 +197,30 @@ def test_export_args_fade_without_source_audio_skips_audio_fade():
     joined = " ".join(args)
     assert "fade=t=in:st=0:d=0.200" in joined
     assert "afade" not in joined
+
+
+def test_clip_refine_audio_snippet_applies_resync_filter(tmp_path):
+    from pathlib import Path
+
+    from video_workbench.core import clip_refine
+
+    seen: list[list[str]] = []
+
+    class _FakeFF:
+        def require(self):
+            return ("ffmpeg", "ffprobe")
+
+        def run(self, args, timeout=None):
+            seen.append(list(args))
+            out = Path(args[-1])
+            out.write_bytes(b"RIFF")
+            return ""
+
+    dest = tmp_path / "snip.wav"
+    got = clip_refine.extract_audio_snippet(
+        _FakeFF(), tmp_path / "src.mp4", dest, start_ms=1000, end_ms=6000
+    )
+    assert got == dest
+    assert seen[0][seen[0].index("-af") + 1] == audio_mix.resync_filter(
+        clip_refine.AUDIO_SAMPLE_RATE
+    )

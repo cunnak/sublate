@@ -203,6 +203,11 @@ def test_burn_subtitle_falls_back_to_libx264(
     assert len(fake.calls) == 2
     second = fake.calls[1]
     assert second[_index_of(second, "-c:v") + 1] == SOFTWARE_ENCODER
+    assert second[_index_of(second, "-c:a") + 1] == "aac"
+    from video_workbench.core import audio_mix
+
+    assert second[_index_of(second, "-af") + 1] == audio_mix.resync_filter(48000)
+    assert "0:a?" in second
     assert logs and "硬件编码失败" in logs[0]
 
 

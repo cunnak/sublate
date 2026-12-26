@@ -117,9 +117,12 @@ def read_peaks(
     duration_ms: int | None = None,
 ) -> list[int]:
     """解码音频算峰值。ffmpeg 不在或解码失败时抛 ``RuntimeError``。"""
+    from .audio_mix import resync_filter
+
     binary = ffmpeg_bin or _ffmpeg_binary()
     if not binary:
         raise RuntimeError("找不到 ffmpeg，无法生成波形")
+    sr = sample_rate_for_duration(duration_ms)
     args = [
         binary,
         "-v",
@@ -129,10 +132,12 @@ def read_peaks(
         "-i",
         str(media),
         "-vn",
+        "-af",
+        resync_filter(sr),
         "-ac",
         "1",
         "-ar",
-        str(sample_rate_for_duration(duration_ms)),
+        str(sr),
         "-f",
         "s16le",
         "-",

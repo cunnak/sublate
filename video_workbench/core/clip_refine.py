@@ -399,6 +399,8 @@ def extract_audio_snippet(
     seconds: float = AUDIO_MAX_SECONDS,
 ) -> Path | None:
     """截一小段 wav（单声道 16k）。只为了算响度/静音比例，不做识别。"""
+    from .audio_mix import resync_filter
+
     ffmpeg_bin, _ = ffmpeg.require()
     out = Path(dest)
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -418,6 +420,8 @@ def extract_audio_snippet(
                 "-i",
                 str(source),
                 "-vn",
+                "-af",
+                resync_filter(AUDIO_SAMPLE_RATE),
                 "-ac",
                 "1",
                 "-ar",

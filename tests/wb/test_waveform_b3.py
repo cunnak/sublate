@@ -125,6 +125,9 @@ def test_read_peaks_uses_adaptive_sample_rate_and_keeps_threads_before_input(
     assert len(peaks) == 4
     args = seen[0]
     assert args[args.index("-ar") + 1] == expected_rate
+    from video_workbench.core import audio_mix
+
+    assert args[args.index("-af") + 1] == audio_mix.resync_filter(int(expected_rate))
     positions = [index for index, item in enumerate(args) if item == "-threads"]
     assert len(positions) == 1 and args[positions[0] + 1] == "2"
     assert positions[0] < args.index("-i")
