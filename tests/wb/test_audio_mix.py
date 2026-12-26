@@ -151,6 +151,47 @@ def test_export_args_fade_adds_video_and_audio_fades():
     assert "afade=t=in:st=0:d=0.200" in joined
 
 
+def test_resync_filter_uses_hard_comp_and_supports_low_sample_rates():
+    assert audio_mix.resync_filter() == "aresample=48000:async=1:min_hard_comp=0.02:first_pts=0"
+    assert (
+        audio_mix.resync_filter(44100) == "aresample=44100:async=1:min_hard_comp=0.02:first_pts=0"
+    )
+    assert (
+        audio_mix.resync_filter(16000) == "aresample=16000:async=1:min_hard_comp=0.02:first_pts=0"
+    )
+    assert audio_mix.resync_filter(2000) == "aresample=2000:async=1:min_hard_comp=0.02:first_pts=0"
+
+
+def test_export_args_resync_applies_to_reencode_not_copy():
+    precise = _args()
+    assert precise[precise.index("-af") + 1] == audio_mix.resync_filter(48000)
+
+    fast = _args(mode="fast")
+    assert "-af" not in fast
+    assert fast[fast.index("-c") + 1] == "copy"
+
+
+def test_export_args_resync_precedes_filter_complex_audio_chain():
+    args = _args(loudnorm=True, fade_ms=200)
+    assert "-af" not in args
+    fc = args[args.index("-filter_complex") + 1]
+    assert f"[0:a]{audio_mix.resync_filter(48000)}[aresync]" in fc
+    assert f"[aresync]{audio_mix.LOUDNORM_FILTER}[anorm]" in fc
+    assert "[0:a]" + audio_mix.LOUDNORM_FILTER not in fc
+
+
+def test_export_args_resync_keeps_af_when_only_video_uses_filter_complex():
+    args = _args(aspect="9x16", vertical_mode="blur")
+    assert "-filter_complex" in args
+    assert args[args.index("-af") + 1] == audio_mix.resync_filter(48000)
+
+
+def test_export_args_resync_skipped_when_no_source_audio():
+    args = _args(source_audio=False, loudnorm=True)
+    assert "-af" not in args
+    assert "aresample=" not in " ".join(args)
+
+
 def test_export_args_fade_without_source_audio_skips_audio_fade():
     args = _args(fade_ms=200, source_audio=False)
     joined = " ".join(args)

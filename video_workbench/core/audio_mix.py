@@ -30,6 +30,23 @@ DUCK_ATTACK_MS = 20
 DUCK_RELEASE_MS = 300
 #: EBU R128 响度均衡目标（网络流媒体/B站通用口径：-16 LUFS, TP -1.5 dBTP, LRA 11）
 LOUDNORM_FILTER = "loudnorm=I=-16:TP=-1.5:LRA=11"
+#: 音频时间轴重同步默认参数：偏移超 20ms（约 1 个 AAC 帧）立即硬裁/补静音，
+#: 避免大 async 软拉伸造成数秒变速变调；20ms 以内由 async=1 无感微调。
+RESYNC_ASYNC = 1
+RESYNC_MIN_HARD_COMP = 0.02
+
+
+def resync_filter(
+    sample_rate: int = 48000,
+    *,
+    async_samples: int = RESYNC_ASYNC,
+    min_hard_comp: float = RESYNC_MIN_HARD_COMP,
+) -> str:
+    """音频时间轴重同步滤镜串（消除录播/拼接的 PTS 坍缩与非零起点）。"""
+    sr = max(1000, int(sample_rate or 48000))
+    amt = max(1, int(async_samples or RESYNC_ASYNC))
+    hard = max(0.001, float(min_hard_comp or RESYNC_MIN_HARD_COMP))
+    return f"aresample={sr}:async={amt}:min_hard_comp={hard:g}:first_pts=0"
 
 
 def clamp_fade_ms(span_ms: int, fade_ms: Any) -> int:

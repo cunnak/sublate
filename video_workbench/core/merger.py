@@ -489,8 +489,10 @@ def precise_plan(
             f"fps={rate:g},format=yuv420p[v{index}]"
         )
         if item.get("has_audio"):
+            from .audio_mix import resync_filter
+
             parts.append(
-                f"[{index}:a]aresample={sr},"
+                f"[{index}:a]{resync_filter(sr)},"
                 f"aformat=sample_fmts=fltp:sample_rates={sr}:channel_layouts={layout}"
                 f"[a{index}]"
             )
@@ -539,13 +541,15 @@ def segment_video_filter(plan: dict[str, Any]) -> str:
 def segment_audio_filter(plan: dict[str, Any]) -> str:
     """单段的音频规范化滤镜：重采样到目标规格，并把时间戳归零。
 
-    `async=1:first_pts=0` 吃掉源音频的非零起点（同上，flv 那批），
-    否则拼接后整条音轨会往前顶一段。
+    复用 `audio_mix.resync_filter()`（`async=1:min_hard_comp=0.02:first_pts=0`）
+    同时吃掉源音频的非零起点与 PTS 坍缩簇，否则拼接后整条音轨会漂移。
     """
+    from .audio_mix import resync_filter
+
     sr = max(8000, int(plan.get("sample_rate") or 48000))
     layout = str(plan.get("layout") or "stereo")
     return (
-        f"aresample={sr}:async=1:first_pts=0,"
+        f"{resync_filter(sr)},"
         f"aformat=sample_fmts=fltp:sample_rates={sr}:channel_layouts={layout},"
         "asetpts=PTS-STARTPTS"
     )

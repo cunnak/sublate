@@ -461,6 +461,9 @@ def build_args(
         if burned:
             chains.append(f"{video_label or '[0:v]'}{burned}[vsub]")
             video_label = "[vsub]"
+        if source_audio and any("[0:a]" in chain for chain in audio_chains):
+            chains.append(f"[0:a]{audio_mix.resync_filter(SAMPLE_RATE)}[aresync]")
+            audio_chains = [chain.replace("[0:a]", "[aresync]") for chain in audio_chains]
         chains.extend(audio_chains)
         if video_label or audio_label:
             args = _replace_maps(
@@ -479,9 +482,13 @@ def build_args(
     if meta_index:
         args += ["-map_metadata", str(meta_index)]
 
+    resync_args = (
+        ["-af", audio_mix.resync_filter(SAMPLE_RATE)] if source_audio and not audio_label else []
+    )
     if mode == "precise":
         args += [
             *encoder_video_args(encoder, crf=crf, preset=preset, threads=encode_threads),
+            *resync_args,
             "-c:a",
             "aac",
             "-b:a",
@@ -497,6 +504,7 @@ def build_args(
         if graph or vf or audio_chains or vfade:
             args += [
                 *encoder_video_args(encoder, crf=crf, preset=preset, threads=encode_threads),
+                *resync_args,
                 "-c:a",
                 "aac",
                 "-b:a",
