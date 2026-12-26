@@ -333,14 +333,17 @@ def test_onboard_model_ready_with_env_models_root_in_browser(
     monkeypatch.setenv("USERPROFILE", str(home_dir))
     monkeypatch.setenv("WB_TEST_ENV_BASE", str(tmp_path))
 
-    # 真实目录落盘一个符合要求的 large-v3-turbo，但配置文件里写 %WB_TEST_ENV_BASE%/models
+    # 真实目录落盘一个符合要求的 large-v3-turbo（含伴生组件），但配置文件里写 %WB_TEST_ENV_BASE%/models
     models_root = tmp_path / "models"
-    model_dir = models_root / "faster-whisper" / "large-v3-turbo"
-    model_dir.mkdir(parents=True, exist_ok=True)
-    (model_dir / "config.json").write_text("{}", encoding="utf-8")
-    (model_dir / "tokenizer.json").write_text("{}", encoding="utf-8")
-    with open(model_dir / "model.bin", "wb") as fh:
-        fh.truncate(20 * models_mod.MB)
+    main_spec = models_mod.spec("large-v3-turbo")
+    for entry in (main_spec, *(models_mod.spec(cid) for cid in main_spec.companions)):
+        entry_dir = models_mod.model_dir(models_root, entry.name)
+        entry_dir.mkdir(parents=True, exist_ok=True)
+        for item in entry.required_files:
+            target = entry_dir.joinpath(*item.relpath.split("/"))
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with open(target, "wb") as fh:
+                fh.truncate(item.min_bytes)
 
     cfg_path = _temp_config(
         tmp_path,
