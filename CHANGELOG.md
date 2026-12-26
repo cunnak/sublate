@@ -4,6 +4,22 @@ All notable changes to **Sublate** *(formerly VideoWorkbench)* are documented in
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.7.5] - 2026-12-26
+
+「音画同步全链路修复」版本：根治 FLV 等录播源合并接缝 PTS 坍缩导致的累计音画漂移，统一 20ms 硬裁重同步滤镜，并全链路覆盖导出、合并、转录、波形、视觉精析与独立硬字幕烧录。
+
+### Fixed
+
+- **合并清单双口径修正，杜绝粗略容器头时长压塌接缝（`video_workbench/app/service.py`, `video_workbench/infra/ffmpeg.py`, `docs/decisions-av-sync-and-merge-timestamps.md`, `tests/wb/test_merge_quick.py`, `tests/wb/test_merge_segment_commands.py`）**：
+  - 快速拼接（`quick`）不再向 concat 清单写入 `duration` 行，避免 FLV 等录播源整秒截断的 `onMetaData.duration` 强行前移下一段起点并造成 1-tick PTS 坍缩簇。
+  - 规范化拼接（`precise` / `segment`）改为现测规范化后 `.ts` 分段的 `format.duration` 写入清单；任一段探测失败则整份退回不写 `duration` 行，绝不猜值。
+- **统一音频 PTS 重同步滤镜（20ms 硬裁）（`video_workbench/core/audio_mix.py`, `video_workbench/core/exporter.py`, `video_workbench/core/merger.py`, `tests/wb/test_audio_mix.py`）**：
+  - 在 `audio_mix.resync_filter()` 统一收口 `aresample=<sr>:async=1:min_hard_comp=0.02:first_pts=0`：20ms 内无感微调、超 20ms 立即硬裁/补静音，避免大 `async` 软拉伸引起变速变调。
+  - 接入导出器 `exporter.build_args()`（含 `filter_complex` 音频链与 `-af` 路径）与合并器 `merger.precise_plan()` / `segment_audio_filter()`。
+- **全链路补齐 ASR、波形、视觉精析与独立硬字幕烧录重同步（`video_workbench/infra/ffmpeg.py`, `video_workbench/workers/asr_worker.py`, `video_workbench/core/waveform.py`, `video_workbench/core/clip_refine.py`, `tests/wb/test_audio_mix.py`, `tests/wb/test_ffmpeg_probe.py`, `tests/wb/test_media_guardrails.py`, `tests/wb/test_phase2_s1_pyav_and_config.py`, `tests/wb/test_waveform_b3.py`）**：
+  - 为 `FFmpeg.normalize_audio`、`asr_worker._normalize_with_ffmpeg`、`waveform.read_peaks` 与 `clip_refine` 音频解码统一接入 `resync_filter()`，防止脏时间戳/PTS 坍缩簇导致转录字幕、波形与视频时间轴脱节。
+  - `FFmpeg.burn_subtitle()` 改用 `-map 0:v:0 -map 0:a?` 并将音频同步重编码为 48kHz 192k AAC + `resync_filter(48000)`，替代原 `-c:a copy`，避免独立硬字幕烧录后音画错位。
+
 ## [1.7.4] - 2026-12-26
 
 「全面盲审修复（B1–B3）与合并流水线续跑」版本：完成三轮跨端稳定性/隔离/界面/i18n 盲审加固，修复从合并发起的流水线在合并成功后无法续跑后续步骤的问题，并将任务中心反馈条置顶固定。
