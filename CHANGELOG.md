@@ -4,6 +4,24 @@ All notable changes to **Sublate** *(formerly VideoWorkbench)* are documented in
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.7.4] - 2026-12-26
+
+「全面盲审修复（B1–B3）与合并流水线续跑」版本：完成三轮跨端稳定性/隔离/界面/i18n 盲审加固，修复从合并发起的流水线在合并成功后无法续跑后续步骤的问题，并将任务中心反馈条置顶固定。
+
+### Fixed
+
+- **合并发起的流水线续跑与任务中心反馈条置顶（`video_workbench/core/task_modes.py`, `desktop/src/panels/JobsPanel.tsx`, `desktop/src/styles/context-menu.css`, `tests/wb/test_pipeline_run_e2e.py`, `desktop/tests/unit/unit-checks.mjs`）**：
+  - 允许 `source_kind == "merge"` 且合并已产出成片、仍有后续步骤的流水线直接从失败/中断处续跑后续步骤，`resumed_projects` 回填成片项目号。
+  - 若合并尚未产出成片或已无剩余步骤，返回明确的 `CONFLICT` 提示而非误导性的 `NOT_FOUND`。
+  - 将 `JobsPanel` 反馈条移至 `.wb-panel__body` 滚动区之外的固定槽位，避免长任务列表将其顶出视口。
+- **Blindfix B3 — 历史弹窗、时间轴标尺与全栈加固（`desktop/src/panels/HistoryPanel.tsx`, `desktop/src/panels/timeline-ruler.ts`, `desktop/electron/updater.ts`, `desktop/electron/shell-ipc.ts`, `desktop/electron/media-protocol.ts`, `desktop/electron/job-object.ps1`, `video_workbench/app/service.py`, `video_workbench/workers/asr_worker.py` 等）**：
+  - 修复历史弹窗、时间轴标尺刻度与项目切换上下文同步问题。
+  - 补齐模式参数标签（`param-labels.ts`）、合并提示（`merge-notices.ts`）与发布页中英双语 i18n，加固更新器、媒体协议、Job Object 与后端 worker 边界。
+- **Blindfix B2 — 1100px 窄屏布局、展厅对比度、快捷键/IME 与运行时 i18n（`desktop/src/keymap/engine.ts`, `desktop/src/i18n/catalog-labels.ts`, `desktop/src/i18n/semantics.ts`, `desktop/src/styles/tokens.css`, `desktop/src/pages/*`, `video_workbench/app/jobs.py` 等）**：
+  - 优化 1100px 视口下的采集、切片、发布、摘要等页面排版与展厅主题对比度，修正输入法组合态下的快捷键拦截与运行时 i18n 语义映射。
+- **Blindfix B1 — 跨项目状态隔离、字幕导出路径、更新背压与弹窗动作（`desktop/src/history/store.tsx`, `desktop/src/pages/SubtitlePage.tsx`, `desktop/src/pages/ClipPage.tsx`, `desktop/src/pages/settings/styles/StylesEditor.tsx`, `desktop/electron/updater.ts`, `desktop/electron/popout-windows.ts`, `desktop/src/recovery/auto-save.ts`, `video_workbench/app/service.py` 等）**：
+  - 隔离跨项目历史与自动保存状态，修复字幕导出路径、更新器下载背压与独立弹窗动作链路。
+
 ## [1.7.3] - 2026-12-26
 
 「切片 HUD 序号、合并大章、B 站十章规范与视觉精析 v2」版本：对齐 HUD 首卡 `01` 与空降章节、展平合并大章树并保留去水区间、落地 B 站 ≤10 章全链路规范与一键合并，重构视觉精析 v2（动作型输出、整片版式缓存避让与本地帧差/清晰度门控），并同步动态采集主按钮文案。
