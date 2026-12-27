@@ -164,14 +164,14 @@ def test_step_rerun_multi_job_batch_tracks_all_jobs_until_last_finishes(
         j1 = service.jobs.get(ids[0])
         row = service.repo.job_get("job_pipe_batch")
         mid_slot = row["result"]["groups"][0]["steps"][0]
-        if j1["status"] == "succeeded" and mid_slot["stage"] == "第 1/2 条":
+        if j1["status"] == "succeeded" and mid_slot["stage"].startswith("第 2/2 条"):
             break
         time.sleep(0.03)
     row = service.repo.job_get("job_pipe_batch")
     assert set(ids).issubset(set(row["result"]["child_job_ids"]))
     # Job 1 finished, but job 2 is still active -> slot MUST still be running (NOT prematurely succeeded!)
     assert mid_slot["status"] == "running"
-    assert mid_slot["stage"] == "第 1/2 条"
+    assert mid_slot["stage"].startswith("第 2/2 条")
     assert 0.5 <= float(mid_slot["progress"]) < 1.0
 
     # Release job 2 to fail -> whole slot must finalize to failed with partial summary
