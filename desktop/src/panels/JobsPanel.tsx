@@ -1,34 +1,22 @@
 /**
- * JobsPanel.tsx —— 任务中心（9 个分类 Tab + 父子流水线折叠抽屉 + 行内动作）。
+ * JobsPanel.tsx —— 任务中心（10 个分类 Tab + 父子流水线折叠抽屉 + 行内动作 + 删/清/重跑）。
  * ---------------------------------------------------------------------------
- * 早期只有分类 Tab 与一句空态说明；M4 补上真实任务列表与条目右键菜单；
- * Sublate Parity 批次 1 · #17 把它换成**事件驱动**：
- *
- *   - 同步：首次挂载读一次 `job.list`，之后只认事件（job.created / updated /
- *     finished、task_mode.progress / waiting_merge / pending_merges），窗口重新
- *     获得焦点或标签页重新可见时对账一次。**不再有 2.5s 无条件轮询**——面板不该
- *     在没人看的时候一直打后端。
- *   - 折叠：「全部」隐藏已归属流水线的子任务与单集 `download.batch`；单项 Tab 按
- *     `jobBucket` 平铺真实子任务，`pipeline.run` 不落任何单项 Tab。
- *   - 父卡：`pipeline.run` 走 `jobs/PipelineCard`，步骤快照在抽屉里就地刷新，
- *     父卡不重建、抽屉不折起。
- *
- * 纯逻辑一律调 `jobs-logic.ts`（折叠去重 / Tab 过滤 / 徽章 / 步骤动作），
- * 事件合并在 `jobs/job-events.ts`，类型词条在 `jobs/job-labels.ts`。
- * 切换分类不得改变面板外框尺寸（M3 门禁，M4 不放松）。
+ * 事件驱动同步（job.created / updated / finished / deleted、task_mode.*），
+ * 纯逻辑在 `jobs-logic.ts` 与 `jobs/*`，切换分类不改变面板外框尺寸。
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import * as PopoverPrimitive from "@radix-ui/react-popover";
 
+import type { JobClearScope } from "../../shared/ipc-contract";
 import { t, type I18nKey } from "../i18n";
-import { resolveRpcError, resolveUnknownError } from "../i18n/error-message";
-import { localizeJobStage, type JsonPrimitive } from "../i18n/semantics";
+import { resolveUnknownError } from "../i18n/error-message";
+import { localizeJobError, localizeJobStage } from "../i18n/semantics";
 import { Icon } from "../components/ui/Icon";
 import { ContextMenu } from "../components/ui/ContextMenu";
 import { RefreshButton } from "../components/ui/RefreshButton";
 import { callRawRpc, callRpc, hasDesktopBridge } from "../system/rpc";
 import { copyTextToClipboard, hasOpenOutputFolderAction, openOutputFolder } from "../system/os-actions";
-import { Ban, Check, CheckCircle2, ChevronDown, FlaskConical, FolderOpen, RefreshCw, RotateCcw } from "lucide-react";
+import { Ban, Check, CheckCircle2, ChevronDown, FlaskConical, FolderOpen, RefreshCw, RotateCcw, Trash2 } from "lucide-react";
 import { buildJobsMenu, type QueueItem } from "./queue-menu";
 import { useMenuFeedback } from "./use-menu-feedback";
 import { setPendingFocusMergeId } from "../pages/capture-logic";
@@ -37,7 +25,10 @@ import { useOptionalActiveProject } from "../workspace/active-project";
 import {
   countByTab,
   filterJobsByTab,
+  isFailedOrCanceledJobStatus,
   isJobMoreTab,
+  isSucceededJobStatus,
+  isTerminalJobStatus,
   JOB_MORE_TAB_IDS,
   JOB_PRIMARY_TAB_IDS,
   jobKind,
@@ -47,135 +38,33 @@ import {
   toJobRows,
   type JobRow,
   type JobTabId,
+  type PipelineStepSlot,
 } from "./jobs-logic";
 import { PipelineCard } from "./jobs/PipelineCard";
-import { applyChildToParent, applyPipelineProgress, eventPatch, upsertJob } from "./jobs/job-events";
+import { JobsClearMenu } from "./jobs/JobsClearMenu";
+import { applyChildToParent, applyPipelineProgress, eventPatch, removeDeletedJobs, upsertJob } from "./jobs/job-events";
 import { jobKindKey } from "./jobs/job-labels";
-import { localizeJobError } from "../i18n/semantics";
+import {
+  asRecord,
+  buildStepRerunRequest,
+  formatJobDuration,
+  JOB_TABS,
+  jobStatusKey,
+  jobTypeKey,
+  rowProgressPercent,
+  summarizeTerminalFlags,
+  toQueueItem,
+} from "./jobs/jobs-helpers";
+
+export { formatJobDuration, JOB_TABS, jobStatusKey, jobTypeKey, toQueueItem };
 
 /** 事件可能丢（长任务收尾那一刻尤其容易），所以收尾类事件后再对账一次。 */
 const RECONCILE_MS = 400;
 const FOCUS_EVENT = "wb:capture-focus-pending";
 
-function asRecord(value: unknown): Record<string, unknown> {
-  return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
-}
-
-interface JobTab {
-  id: string;
-  key: I18nKey;
-}
-
-export const JOB_TABS: JobTab[] = [
-  { id: "all", key: "jobs.tab.all" },
-  { id: "download", key: "jobs.tab.download" },
-  { id: "transcribe", key: "jobs.tab.transcribe" },
-  { id: "subtitle", key: "jobs.tab.subtitle" },
-  { id: "summary", key: "jobs.tab.summary" },
-  { id: "clip", key: "jobs.tab.clip" },
-  { id: "merge", key: "jobs.tab.merge" },
-  { id: "export", key: "jobs.tab.export" },
-  { id: "system", key: "jobs.tab.system" },
-];
-
-/** `job.list` 的一行 → 菜单/列表所需的最小形状（字段名多键兜底）。 */
-function pickString(source: Record<string, unknown>, keys: string[]): string {
-  for (const key of keys) {
-    const value = source[key];
-    if (typeof value === "string" && value) return value;
-  }
-  return "";
-}
-
-export function toQueueItem(raw: unknown): QueueItem | null {
-  if (!raw || typeof raw !== "object") return null;
-  const record = raw as Record<string, unknown>;
-  const id = pickString(record, ["id", "job_id"]);
-  if (!id) return null;
-  const type = pickString(record, ["type", "kind"]);
-  const startedAt = parseTime(record.started_at ?? record.created_at);
-  const finishedAt = parseTime(record.finished_at);
-  const durationMs = startedAt !== null && finishedAt !== null ? Math.max(0, finishedAt - startedAt) : null;
-  const resultRaw = record.result_json ?? record.result;
-  let result: unknown = resultRaw;
-  if (typeof resultRaw === "string") {
-    try {
-      result = JSON.parse(resultRaw);
-    } catch {
-      result = null;
-    }
-  }
-  const resultPath = pickResultPath(result);
-  const rawStageParams = record.stage_params;
-  return {
-    id,
-    title: pickString(record, ["title", "name"]) || type || id,
-    status: pickString(record, ["status", "state"]) || "queued",
-    type: type || undefined,
-    stage: pickString(record, ["stage", "step"]) || undefined,
-    stageCode: pickString(record, ["stage_code"]) || undefined,
-    stageParams:
-      rawStageParams && typeof rawStageParams === "object"
-        ? (rawStageParams as Record<string, JsonPrimitive>)
-        : null,
-    errorCode: pickString(record, ["error_code", "code"]) || undefined,
-    errorMessage: pickString(record, ["error_message", "message"]) || undefined,
-    outputPath: pickString(record, ["output_path", "output", "path"]) || resultPath || undefined,
-    durationMs,
-  };
-}
-
 export interface JobsPanelProps {
   /** 分类筛选用的 job kind；不传则只做前端 Tab 过滤。 */
   onRunCommand?: (commandId: string) => void;
-}
-
-/** 分类级任务类型 → 词条（后端 type 是英文枚举，界面不得直接显示）。行内徽章用 `jobKindKey` 的细粒度映射，这里是粗粒度兜底。 */
-export function jobTypeKey(type: string): I18nKey {
-  const known = new Set(["download", "transcribe", "subtitle", "summary", "clip", "merge", "export", "system", "proxy", "render", "publish"]);
-  return known.has(type) ? (`jobs.type.${type}` as I18nKey) : "jobs.type.unknown";
-}
-
-/** 毫秒 → "1 分 23 秒"；未知返回空串。 */
-/**
- * 普通任务行的进度百分比（0–100）。
- *
- * 后端 `progress` 有 0–1 与 0–100 两种历史形状（`job.list` 的旧行给 0–1，
- * 事件心跳里也可能直接是百分数），这里按「≤1 视为比例」归一。
- * 缺失/非数字一律当 0——进度条宁可停在 0，也不要 NaN 宽度把布局撑坏。
- */
-function rowProgressPercent(row: JobRow): number {
-  const raw = Number(row.progress);
-  if (!Number.isFinite(raw) || raw <= 0) return 0;
-  return raw <= 1 ? raw * 100 : raw;
-}
-
-export function formatJobDuration(ms: number): string {  if (!Number.isFinite(ms) || ms <= 0) return "";
-  const total = Math.round(ms / 1000);
-  const minutes = Math.floor(total / 60);
-  const seconds = total % 60;
-  if (minutes <= 0) return t("jobs.duration.seconds", { seconds });
-  return t("jobs.duration.minutes", { minutes, seconds });
-}
-
-function parseTime(value: unknown): number | null {
-  if (typeof value === "number" && Number.isFinite(value)) return value < 1e12 ? value * 1000 : value;
-  if (typeof value === "string" && value.trim()) {
-    const parsed = Date.parse(value);
-    return Number.isFinite(parsed) ? parsed : null;
-  }
-  return null;
-}
-
-function pickResultPath(result: unknown): string {
-  if (!result || typeof result !== "object") return "";
-  const record = result as Record<string, unknown>;
-  for (const key of ["output_path", "path", "out_dir", "dir", "file"]) {
-    const value = record[key];
-    if (typeof value === "string" && value) return value;
-  }
-  if (Array.isArray(record.files) && typeof record.files[0] === "string") return record.files[0];
-  return "";
 }
 
 export function JobsPanel(_props: JobsPanelProps): ReactNode {
@@ -189,6 +78,7 @@ export function JobsPanel(_props: JobsPanelProps): ReactNode {
   const feedback = useMenuFeedback();
   const reconcileTimer = useRef<number | null>(null);
   const [moreOpen, setMoreOpen] = useState<boolean>(false);
+  const [clearing, setClearing] = useState<boolean>(false);
   const [errorExpanded, setErrorExpanded] = useState<Record<string, boolean>>({});
 
   const load = useCallback(async (): Promise<void> => {
@@ -238,6 +128,13 @@ export function JobsPanel(_props: JobsPanelProps): ReactNode {
         // 子任务的事件还要写进父卡那一步——父卡不重建、抽屉不折起。
         if (patch) setJobs((rows) => applyChildToParent(upsertJob(rows, patch), patch));
         if (name === "job.finished") scheduleReconcile();
+        return;
+      }
+      if (name === "job.deleted") {
+        const payload = asRecord(event.payload);
+        const ids = Array.isArray(payload.ids) ? payload.ids : [];
+        setJobs((rows) => removeDeletedJobs(rows, ids));
+        scheduleReconcile();
         return;
       }
       if (name === "task_mode.progress") {
@@ -303,40 +200,62 @@ export function JobsPanel(_props: JobsPanelProps): ReactNode {
       .catch(() => setDevTools(false));
   }, []);
 
-  const cancelJob = (id: string): void => {
-    void callRpc("job.cancel", { id })
-      .then(() => loadRef.current())
-      .catch((caught: unknown) =>
-        feedback.reportText(resolveUnknownError(caught) || t("jobs.cancelFailed"), "danger"),
-      );
-  };
-
-  const retryJob = (id: string): void => {
-    void callRpc("job.retry", { id })
+  const runJobAction = (
+    task: Promise<unknown>,
+    okKey: I18nKey | null,
+    failKey: I18nKey,
+  ): void => {
+    void task
       .then(() => {
-        feedback.reportText(t("jobs.retried"), "ok");
+        if (okKey) feedback.reportText(t(okKey), "ok");
         return loadRef.current();
       })
       .catch((caught: unknown) =>
-        feedback.reportText(resolveUnknownError(caught) || t("jobs.retryFailed"), "danger"),
+        feedback.reportText(resolveUnknownError(caught) || t(failKey), "danger"),
       );
   };
 
-  /**
-   * 单步重试：**只重跑这一步**，不自动续跑下游。
-   *
-   * 必须明确告诉用户这一点：点了「重试单步」却什么都没发生时，用户会以为按钮坏了；
-   * 而若他以为整条流水线在续跑，就会一直等一个永远不会开始的下游。
-   */
-  const retrySingleStep = (id: string): void => {
-    void callRpc("job.retry", { id })
-      .then(() => {
-        feedback.reportText(t("jobs.retriedStep"), "ok");
+  const cancelJob = (id: string): void => runJobAction(callRpc("job.cancel", { id }), null, "jobs.cancelFailed");
+  const retryJob = (id: string): void => runJobAction(callRpc("job.retry", { id }), "jobs.retried", "jobs.retryFailed");
+  const retrySingleStep = (id: string): void =>
+    runJobAction(callRpc("job.retry", { id }), "jobs.retriedStep", "jobs.retryFailed");
+  const rerunJob = (id: string): void => runJobAction(callRpc("job.retry", { id }), "jobs.reran", "jobs.rerunFailed");
+
+  const rerunSingleStep = (pipelineId: string, step: PipelineStepSlot): void => {
+    const req = buildStepRerunRequest(pipelineId, step);
+    runJobAction(callRpc(req.method, req.params), "jobs.reranStep", "jobs.rerunFailed");
+  };
+
+  const deleteJob = (id: string): void => {
+    void callRpc("job.delete", { id })
+      .then((res) => {
+        const ids = Array.isArray(res?.deleted) && res.deleted.length ? res.deleted : [id];
+        setJobs((rows) => removeDeletedJobs(rows, ids));
+        feedback.reportText(t("jobs.deleted"), "ok");
         return loadRef.current();
       })
       .catch((caught: unknown) =>
-        feedback.reportText(resolveUnknownError(caught) || t("jobs.retryFailed"), "danger"),
+        feedback.reportText(resolveUnknownError(caught) || t("jobs.deleteFailed"), "danger"),
       );
+  };
+
+  const clearJobs = (scope: JobClearScope): void => {
+    setClearing(true);
+    void callRpc("job.clear", { scope })
+      .then((res) => {
+        const ids = Array.isArray(res?.deleted) ? res.deleted : [];
+        if (ids.length) setJobs((rows) => removeDeletedJobs(rows, ids));
+        const count = typeof res?.count === "number" ? res.count : ids.length;
+        feedback.reportText(
+          count > 0 ? t("jobs.cleared", { count }) : t("jobs.clearEmpty"),
+          "ok",
+        );
+        return loadRef.current();
+      })
+      .catch((caught: unknown) =>
+        feedback.reportText(resolveUnknownError(caught) || t("jobs.clearFailed"), "danger"),
+      )
+      .finally(() => setClearing(false));
   };
 
   /**
@@ -386,6 +305,7 @@ export function JobsPanel(_props: JobsPanelProps): ReactNode {
 
   const counts = useMemo(() => countByTab(jobs), [jobs]);
   const filtered = useMemo(() => filterJobsByTab(jobs, tab), [jobs, tab]);
+  const { hasTerminal, hasFailedOrCanceled } = useMemo(() => summarizeTerminalFlags(jobs), [jobs]);
   const primaryTabs = useMemo(() => JOB_TABS.filter((item) => JOB_PRIMARY_TAB_IDS.includes(item.id as JobTabId)), []);
   const moreTabs = useMemo(() => JOB_TABS.filter((item) => JOB_MORE_TAB_IDS.includes(item.id as JobTabId)), []);
   const moreTabActive = isJobMoreTab(tab);
@@ -413,6 +333,7 @@ export function JobsPanel(_props: JobsPanelProps): ReactNode {
             .then(() => load())
             .catch((caught: unknown) => feedback.reportText(resolveUnknownError(caught), "danger"));
         },
+        onDelete: deleteJob,
         onResult: feedback.report,
       },
       // 暂停/继续需要 M5 的队列控制，`job.*` 没有对应方法 → 整项不渲染。
@@ -427,6 +348,9 @@ export function JobsPanel(_props: JobsPanelProps): ReactNode {
     const special =
       badge.state === "waiting_merge" || badge.state === "waiting_review" || badge.state === "partial_ok";
     const running = item.status === "running" || item.status === "queued";
+    const succeeded = isSucceededJobStatus(item.status);
+    const failedOrCanceled = isFailedOrCanceledJobStatus(item.status);
+    const terminal = isTerminalJobStatus(item.status);
     /** 已完成给对勾而不是静止的刷新箭头：一行跑完的任务看上去不该还像在转。 */
     const rowIconKind = jobRowIconKind(item.status);
     const title = String(row.target_title ?? "").trim() || t(jobKindKey(kind)) || item.id;
@@ -517,7 +441,7 @@ export function JobsPanel(_props: JobsPanelProps): ReactNode {
                   </span>
                 </span>
               ) : null}
-              {["done", "completed", "success", "succeeded", "failed", "canceled"].includes(item.status) ? (
+              {terminal ? (
                 <span className="wb-job-summary" data-testid="jobs-terminal-summary" title={summaryTitle}>
                   {summaryText}
                 </span>
@@ -535,7 +459,7 @@ export function JobsPanel(_props: JobsPanelProps): ReactNode {
                   <span>{t("menu.jobs.cancel")}</span>
                 </button>
               ) : null}
-              {!running && (item.status === "failed" || item.status === "canceled") ? (
+              {!running && failedOrCanceled ? (
                 <button
                   type="button"
                   className="wb-button wb-button--ghost"
@@ -544,6 +468,17 @@ export function JobsPanel(_props: JobsPanelProps): ReactNode {
                 >
                   <Icon icon={RotateCcw} size={13} />
                   <span>{t("menu.jobs.retry")}</span>
+                </button>
+              ) : null}
+              {!running && succeeded ? (
+                <button
+                  type="button"
+                  className="wb-button wb-button--ghost"
+                  data-testid={"jobs-rerun-" + item.id}
+                  onClick={() => rerunJob(item.id)}
+                >
+                  <Icon icon={RotateCcw} size={13} />
+                  <span>{t("jobs.action.rerun")}</span>
                 </button>
               ) : null}
               {item.outputPath && hasOpenOutputFolderAction() ? (
@@ -558,6 +493,18 @@ export function JobsPanel(_props: JobsPanelProps): ReactNode {
                   }}
                 >
                   <Icon icon={FolderOpen} size={13} />
+                </button>
+              ) : null}
+              {terminal ? (
+                <button
+                  type="button"
+                  className="wb-button wb-button--ghost wb-button--icon wb-jobs__delete-btn"
+                  aria-label={t("menu.jobs.delete")}
+                  title={t("menu.jobs.delete")}
+                  data-testid={"jobs-delete-" + item.id}
+                  onClick={() => deleteJob(item.id)}
+                >
+                  <Icon icon={Trash2} size={13} />
                 </button>
               ) : null}
             </span>
@@ -585,8 +532,10 @@ export function JobsPanel(_props: JobsPanelProps): ReactNode {
         onToggle={() => setExpanded((current) => ({ ...current, [row.id]: !current[row.id] }))}
         onCancel={() => cancelJob(row.id)}
         onResume={() => retryJob(row.id)}
+        onDelete={() => deleteJob(row.id)}
         onStepCancel={cancelJob}
         onStepRetry={retrySingleStep}
+        onStepRerun={(step) => rerunSingleStep(row.id, step)}
         onFocusPending={focusPendingMerge}
         onFocusReview={focusPendingReview}
         menu={item ? menuFor(item) : []}
@@ -674,6 +623,12 @@ export function JobsPanel(_props: JobsPanelProps): ReactNode {
           title={t("jobs.refresh")}
           data-testid="jobs-refresh"
         />
+        <JobsClearMenu
+          hasTerminal={hasTerminal}
+          hasFailedOrCanceled={hasFailedOrCanceled}
+          busy={clearing}
+          onClear={clearJobs}
+        />
       </div>
       {feedback.node}
       <div className="wb-panel__body">
@@ -684,8 +639,12 @@ export function JobsPanel(_props: JobsPanelProps): ReactNode {
           </div>
         ) : !filtered.length ? (
           <div className="wb-empty" data-testid="jobs-empty">
-            <span className="wb-empty__title">{t(tab === "all" ? "jobs.empty.all" : "panel.empty.title")}</span>
-            <span className="wb-empty__hint">{t(tab === "all" ? "jobs.empty.hint" : "jobs.placeholder")}</span>
+            <span className="wb-empty__title">
+              {t(tab === "all" ? "jobs.empty.all" : tab === "active" ? "jobs.empty.active" : "panel.empty.title")}
+            </span>
+            <span className="wb-empty__hint">
+              {t(tab === "all" ? "jobs.empty.hint" : tab === "active" ? "jobs.empty.activeHint" : "jobs.placeholder")}
+            </span>
             {/* D5 §3：演示任务按钮**只在 dev_tools_visible === true 时出现**。
                 空态这个入口以前无条件渲染，等于绕过门控开了第二个开发入口。 */}
             {devTools ? (
@@ -707,15 +666,4 @@ export function JobsPanel(_props: JobsPanelProps): ReactNode {
       </div>
     </div>
   );
-}
-
-/** 后端状态枚举 → i18n 键（D5 第 3 条要求全站零英文原始枚举）。 */
-export function jobStatusKey(status: string): I18nKey {
-  if (status === "running") return "jobs.status.running";
-  if (status === "queued") return "jobs.status.queued";
-  if (status === "failed") return "jobs.status.failed";
-  if (status === "canceled") return "jobs.status.canceled";
-  if (status === "paused") return "jobs.status.paused";
-  if (status === "done" || status === "completed" || status === "success" || status === "succeeded") return "jobs.status.done";
-  return "jobs.status.unknown";
 }

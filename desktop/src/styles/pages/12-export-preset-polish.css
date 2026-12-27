@@ -370,26 +370,39 @@
   border-left-color: var(--danger);
 }
 
-/* Batch 2 D3：任务中心 340px 抽屉内 Tab 强制单行不换行 */
+/* Batch 2 D3 / B2a：任务中心 340px 抽屉内 Tab 强制单行不换行，右端刷新/清理按钮永不被裁切 */
 .wb-panel[data-panel="jobs"] .wb-tabs {
   flex-wrap: nowrap;
   align-items: center;
+  gap: 0;
   height: 28px;
   min-height: 28px;
+  padding-inline: 2px;
   overflow: hidden;
 }
 .wb-panel[data-panel="jobs"] .wb-tabs__item {
-  flex: 0 0 auto;
-  padding-inline: 5px;
+  flex: 0 1 auto;
+  min-width: 0;
+  padding-inline: 4px;
+  overflow: hidden;
 }
-.wb-panel[data-panel="jobs"] .wb-tabs__item .wb-tabs__count { margin-left: 3px; }
-.wb-panel[data-panel="jobs"] .wb-jobs-more { gap: 2px; flex: 0 1 auto; min-width: 44px; max-width: 104px; overflow: hidden; }
+.wb-panel[data-panel="jobs"] .wb-tabs__item > span:first-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wb-panel[data-panel="jobs"] .wb-tabs__item .wb-tabs__count { flex: 0 0 auto; margin-left: 2px; }
+.wb-panel[data-panel="jobs"] .wb-jobs-more { gap: 2px; flex: 0 1 auto; min-width: 38px; max-width: 96px; overflow: hidden; }
 .wb-panel[data-panel="jobs"] .wb-jobs-more__label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .wb-panel[data-panel="jobs"] .wb-jobs-more > svg { flex: 0 0 auto; }
 .wb-panel[data-panel="jobs"] .wb-jobs-more[data-more-active="true"] { color: var(--text); border-bottom-color: var(--accent); }
-.wb-panel[data-panel="jobs"] .wb-jobs-icon-tab { justify-content: center; padding-inline: 5px; color: var(--muted); }
+.wb-panel[data-panel="jobs"] .wb-jobs-icon-tab { flex: 0 0 auto; flex-shrink: 0; justify-content: center; padding-inline: 4px; color: var(--muted); }
+.wb-panel[data-panel="jobs"] .wb-jobs-icon-tab:disabled { opacity: 0.4; cursor: var(--cursor-not-allowed); }
 .wb-panel[data-panel="jobs"] .wb-jobs-refresh { flex: 0 0 auto; margin-left: auto; }
+.wb-panel[data-panel="jobs"] .wb-jobs-clear { flex: 0 0 auto; flex-shrink: 0; }
 .wb-jobs-more__menu { min-width: 132px; }
+.wb-jobs-clear__menu { min-width: 160px; }
 .wb-jobs-more__menu .wb-popover__item[data-selected="true"] { color: var(--accent); font-weight: var(--weight-medium); }
 .wb-jobs-pipe__review-btn { border-color: var(--accent); color: var(--accent); }
 

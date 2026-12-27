@@ -171,20 +171,24 @@ class PipelineRunTracker(PipelineRunTrackerStateMixin):
                         slot["can_cancel"] = False
         self.push(force=True)
 
-    def inherit(self, project_id: str, module: str) -> None:
+    def inherit(self, project_id: str, module: str, *, job_id: str = "") -> None:
         """续跑时继承「上次已经成功」的步骤：槽标成功，本次不再执行。
 
         group_key 不能直接用 project_id：合并产物那一步的槽挂在 merged 组下，
         按 project_id 找会静默找不到，于是「上次已完成」只剩内部集合生效、
         折叠栏里那一格还是 pending。
+        保留原 ``job_id`` 让继承步同样支持单步重跑。
         """
         self.inherited.setdefault(str(project_id), set()).add(str(module))
         slot = self.find_slot(self.group_key_for(str(project_id)), str(module))
         if slot is not None:
+            clean_jid = str(job_id or "").strip()
             with self._lock:
                 slot["status"] = "succeeded"
                 slot["progress"] = 1.0
                 slot["stage"] = "上次已完成"
+                if clean_jid:
+                    slot["job_id"] = clean_jid
 
     def enter_waiting_merge(self, pending_id: str) -> None:
         """D6-W1：父卡**保持 running**，只是快照里多一个 waiting_merge。

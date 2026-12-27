@@ -69,7 +69,7 @@ def test_rpc_baseline_preserved_exactly(tmp_path: pathlib.Path) -> None:
     try:
         routes = set(svc.router.names())
         expected = _expected_rpc_routes()
-        assert len(expected) == 180
+        assert len(expected) == 183
         assert routes == expected, (
             f"RPC mismatch: extra={sorted(routes - expected)} missing={sorted(expected - routes)}"
         )

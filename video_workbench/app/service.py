@@ -184,23 +184,24 @@ from video_workbench.app.schemas import (  # noqa: F401
     DesktopPrefsPutParams, DiagnosticsParams, DownloadParams, DownloadRetryParams, EmptyParams,
     ExportChangeOutputParams, ExportControlParams, ExportEnqueueParams,
     ExportRetrySoftwareParams, FsProbeDropParams, GlossaryCsvParams, GlossaryExportParams,
-    GlossaryPutParams, IdParams, ImportParams, LegacyCleanParams, LegacyImportRunParams,
-    LightPrepareParams, LightProbeParams, ListParams, LogTailParams, MAX_BATCH_PROJECTS,
-    MAX_DROP_PATHS, MergePreflightParams, MergeRevealOutputParams, MergeSourcesParams,
-    MergeStartParams, ModelImportParams, ModelParams, NleInfoParams, NoParams,
-    OnboardDoneParams, OpenUrlParams, OptimizeDismissParams, OptimizeParams, PeaksParams,
-    ProjectIdParams, ProxyEnsureParams, PublishDoParams, PublishGetParams, PublishListParams,
-    PublishNoteParams, PublishPreviewParams, PublishRecordsParams, PublishRegenerateParams,
-    PublishResolveVideoParams, PublishWithdrawParams, RailParams, RecoverySaveParams,
-    ResolveParams, RevealParams, RuntimeImportParams, RuntimeInstallParams, SOURCE_GROUPS,
-    SettingsPutParams, SkinParams, SplitDismissParams, SplitParams, StyleEffectiveParams,
-    StyleEffectivePutParams, StyleEffectiveResetParams, StyleFileParams, StyleKeyParams,
-    StyleRenderParams, StyleSaveParams, SubtitleExportParams, SubtitleGetParams,
-    SubtitleOpParams, SubtitleRevealExportParams, SubtitleSaveParams, SummaryExportParams,
-    SummaryGetParams, SummaryRefineParams, SummaryRestoreParams, SummaryStartParams,
-    TaskModeCancelMergeParams, TaskModeCancelReviewParams, TaskModeConfirmMergeParams,
-    TaskModeConfirmReviewParams, TaskModeDeleteParams, TaskModeRunProjectsParams,
-    TaskModeSaveParams, TaskModeSelectParams, TranscribeStartParams, TranslateParams,
+    GlossaryPutParams, IdParams, ImportParams, JobClearParams, LegacyCleanParams,
+    LegacyImportRunParams, LightPrepareParams, LightProbeParams, ListParams, LogTailParams,
+    MAX_BATCH_PROJECTS, MAX_DROP_PATHS, MergePreflightParams, MergeRevealOutputParams,
+    MergeSourcesParams, MergeStartParams, ModelImportParams, ModelParams, NleInfoParams,
+    NoParams, OnboardDoneParams, OpenUrlParams, OptimizeDismissParams, OptimizeParams,
+    PeaksParams, ProjectIdParams, ProxyEnsureParams, PublishDoParams, PublishGetParams,
+    PublishListParams, PublishNoteParams, PublishPreviewParams, PublishRecordsParams,
+    PublishRegenerateParams, PublishResolveVideoParams, PublishWithdrawParams, RailParams,
+    RecoverySaveParams, ResolveParams, RevealParams, RuntimeImportParams,
+    RuntimeInstallParams, SOURCE_GROUPS, SettingsPutParams, SkinParams, SplitDismissParams,
+    SplitParams, StyleEffectiveParams, StyleEffectivePutParams, StyleEffectiveResetParams,
+    StyleFileParams, StyleKeyParams, StyleRenderParams, StyleSaveParams,
+    SubtitleExportParams, SubtitleGetParams, SubtitleOpParams, SubtitleRevealExportParams,
+    SubtitleSaveParams, SummaryExportParams, SummaryGetParams, SummaryRefineParams,
+    SummaryRestoreParams, SummaryStartParams, TaskModeCancelMergeParams,
+    TaskModeCancelReviewParams, TaskModeConfirmMergeParams, TaskModeConfirmReviewParams,
+    TaskModeDeleteParams, TaskModeRunProjectsParams, TaskModeSaveParams,
+    TaskModeSelectParams, TaskModeStepRerunParams, TranscribeStartParams, TranslateParams,
     TranslationParams,
 )
 
@@ -682,6 +683,8 @@ class WorkbenchService(
         r.add("job.get", self.job_get, IdParams)
         r.add("job.cancel", self.job_cancel, IdParams)
         r.add("job.retry", self.job_retry, IdParams)
+        r.add("job.delete", self.job_delete, IdParams)
+        r.add("job.clear", self.job_clear, JobClearParams)
         r.add("job.demo.submit", self.job_demo_submit, DemoParams)
         r.add("bili.auth.status", self.bili_auth_status, BiliAuthStatusParams)
         r.add("bili.auth.qr.generate", self.bili_auth_qr_generate, NoParams)
@@ -823,12 +826,9 @@ class WorkbenchService(
         r.add("task_mode.cancel_merge", self.task_mode_cancel_merge, TaskModeCancelMergeParams)
         r.add("task_mode.run_projects", self.task_mode_run_projects, TaskModeRunProjectsParams)
         r.add("task_mode.pending_reviews", self.task_mode_pending_reviews)
-        r.add(
-            "task_mode.confirm_review",
-            self.task_mode_confirm_review,
-            TaskModeConfirmReviewParams,
-        )
+        r.add("task_mode.confirm_review", self.task_mode_confirm_review, TaskModeConfirmReviewParams)
         r.add("task_mode.cancel_review", self.task_mode_cancel_review, TaskModeCancelReviewParams)
+        r.add("task_mode.step.rerun", self.task_mode_step_rerun, TaskModeStepRerunParams)
         r.add("publish.resolve_video", self.publish_resolve_video, PublishResolveVideoParams)
         r.add("publish.preview", self.publish_preview, PublishPreviewParams)
         r.add("publish.note", self.publish_note, PublishNoteParams)
@@ -866,17 +866,8 @@ class WorkbenchService(
         r.add("export.queue.list", self.export_queue_list)
         r.add("export.queue.enqueue", self.export_queue_enqueue, ExportEnqueueParams)
         r.add("export.queue.control", self.export_queue_control, ExportControlParams)
-        r.add(
-            "export.queue.retry_software",
-            self.export_queue_retry_software,
-            ExportRetrySoftwareParams,
-        )
-        # D15-amend-1：第三条 additive RPC，保留原 11 条 + 前两条 additive 的历史语义。
-        r.add(
-            "export.queue.change_output",
-            self.export_queue_change_output,
-            ExportChangeOutputParams,
-        )
+        r.add("export.queue.retry_software", self.export_queue_retry_software, ExportRetrySoftwareParams)
+        r.add("export.queue.change_output", self.export_queue_change_output, ExportChangeOutputParams)
 
     def dispatch(
         self, method: str, params: Any = None, request_id: str | None = None

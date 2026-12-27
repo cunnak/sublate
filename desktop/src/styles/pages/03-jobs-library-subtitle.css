@@ -13,6 +13,8 @@
   white-space: nowrap;
 }
 .wb-jobs__actions .wb-button { height: 26px; padding-inline: 8px; font-size: var(--text-xs); }
+.wb-jobs__delete-btn { color: var(--muted); }
+.wb-jobs__delete-btn:hover:not(:disabled) { color: var(--danger); }
 .wb-jobs__type {
   flex: 0 0 auto;
   padding: 0 6px;
@@ -101,10 +103,10 @@
 .wb-jobs-pipe__step-row {
   display: flex;
   align-items: center;
-  gap: var(--gap-2);
+  gap: var(--gap-1);
   min-width: 0;
 }
-.wb-jobs-pipe__step-row .wb-button { height: 26px; padding-inline: 8px; font-size: var(--text-xs); }
+.wb-jobs-pipe__step-row .wb-button { height: 24px; padding-inline: 6px; font-size: var(--text-xs); flex: 0 0 auto; white-space: nowrap; }
 .wb-jobs-pipe__step-name {
   flex: 1 1 auto;
   min-width: 0;

@@ -54,6 +54,7 @@ export interface QueueMenuDeps {
   onPause: (id: string) => void;
   onResume: (id: string) => void;
   onCancel: (id: string) => void;
+  onDelete?: (id: string) => void;
   onResult: (result: OsActionResult, successText?: string) => void;
 }
 
@@ -65,19 +66,34 @@ export function buildJobsMenu(
 ): ContextMenuEntry[] {
   const failed = item.status === "failed";
   const running = item.status === "running";
-  const queued = item.status === "queued";
   const paused = item.status === "paused";
-  const terminal = item.status === "done" || item.status === "canceled";
+  const succeeded =
+    item.status === "done" ||
+    item.status === "completed" ||
+    item.status === "success" ||
+    item.status === "succeeded";
+  const failedOrCanceled = failed || item.status === "canceled";
+  const terminal = succeeded || failedOrCanceled;
+  const isPipeline = item.type === "pipeline.run";
 
   const items: ContextMenuEntry[] = [];
 
-  items.push({
-    id: "jobs.retry",
-    label: t("menu.jobs.retry"),
-    icon: RefreshCw,
-    disabled: !(failed || item.status === "canceled"),
-    onSelect: () => deps.onRetry(item.id),
-  });
+  if (succeeded && !isPipeline) {
+    items.push({
+      id: "jobs.rerun",
+      label: t("menu.jobs.rerun"),
+      icon: RotateCcw,
+      onSelect: () => deps.onRetry(item.id),
+    });
+  } else {
+    items.push({
+      id: "jobs.retry",
+      label: t("menu.jobs.retry"),
+      icon: RefreshCw,
+      disabled: !failedOrCanceled,
+      onSelect: () => deps.onRetry(item.id),
+    });
+  }
 
   if (options.retrySoftwareSupported && canFallbackToSoftware(item.errorCode)) {
     items.push({
@@ -114,6 +130,16 @@ export function buildJobsMenu(
     disabled: terminal,
     onSelect: () => deps.onCancel(item.id),
   });
+
+  if (terminal && deps.onDelete) {
+    items.push({
+      id: "jobs.delete",
+      label: t("menu.jobs.delete"),
+      icon: Trash2,
+      danger: true,
+      onSelect: () => deps.onDelete?.(item.id),
+    });
+  }
 
   // 打开输出目录：路径来自任务产物；桥不在或没有路径时整项隐藏。
   if (item.outputPath && hasOpenOutputFolderAction()) {

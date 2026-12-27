@@ -16,6 +16,20 @@
  * 颜色由 CSS 按 `data-tone` 映射到 token，文案由页面查字典。
  */
 import type { JsonObject, WbJobSnapshot } from "../../shared/ipc-contract";
+import { isActiveJobStatus } from "./jobs/jobs-status";
+export {
+  canForceRerunStep,
+  isActiveJobStatus,
+  isFailedOrCanceledJobStatus,
+  isSucceededJobStatus,
+  isTerminalJobStatus,
+  jobRowIconKind,
+  NON_RERUNNABLE_STEP_MODULES,
+  pipelineActionOf,
+  stepActionOf,
+  type JobRowIconKind,
+  type StepAction,
+} from "./jobs/jobs-status";
 
 /* --------------------------------------------------------------- 任务形状 */
 
@@ -44,9 +58,10 @@ export interface JobRow {
   error_message?: string | null;
 }
 
-/** 任务分类 Tab 的 id 集合（与 `JobsPanel.JOB_TABS` 一致，`all` 是聚合视图）。 */
+/** 任务分类 Tab 的 id 集合（与 `JobsPanel.JOB_TABS` 一致，`all` / `active` 是聚合视图）。 */
 export type JobTabId =
   | "all"
+  | "active"
   | "download"
   | "transcribe"
   | "subtitle"
@@ -56,8 +71,8 @@ export type JobTabId =
   | "export"
   | "system";
 
-/** 8 个单项 Tab（不含 `all`），顺序即界面顺序。 */
-export const JOB_SINGLE_TABS: readonly Exclude<JobTabId, "all">[] = [
+/** 8 个单项 Tab（不含 `all` / `active`），顺序即界面顺序。 */
+export const JOB_SINGLE_TABS: readonly Exclude<JobTabId, "all" | "active">[] = [
   "download",
   "transcribe",
   "subtitle",
@@ -68,10 +83,10 @@ export const JOB_SINGLE_TABS: readonly Exclude<JobTabId, "all">[] = [
   "system",
 ];
 
-/** 抽屉顶部直接展示的高频 Tab（顺序即界面顺序）。 */
-export const JOB_PRIMARY_TAB_IDS: readonly JobTabId[] = ["all", "download", "clip", "export"];
+/** 抽屉顶部直接展示的高频 Tab（Q1:A 保持 4 主 Tab + 更多单行）。 */
+export const JOB_PRIMARY_TAB_IDS: readonly JobTabId[] = ["all", "active", "download", "clip"];
 /** 收进「更多」Popover 的低频分类 Tab。 */
-export const JOB_MORE_TAB_IDS: readonly JobTabId[] = ["transcribe", "subtitle", "summary", "merge", "system"];
+export const JOB_MORE_TAB_IDS: readonly JobTabId[] = ["transcribe", "subtitle", "summary", "merge", "export", "system"];
 
 /** 判断某个 Tab 是否收在「更多」菜单里（选中态回显据此判定）。 */
 export function isJobMoreTab(tab: string): boolean {
@@ -126,7 +141,7 @@ export function toJobRows(raw: unknown): JobRow[] {
  *   - 底座安装 / 旧 CUDA 安装类与 `dev.demo` 归「系统」；
  *   - 其余按前缀归业务环节。
  */
-export function jobBucket(job: JobRow | null | undefined): Exclude<JobTabId, "all"> | null {
+export function jobBucket(job: JobRow | null | undefined): Exclude<JobTabId, "all" | "active"> | null {
   const kind = jobKind(job);
   if (!kind) return null;
   if (kind === PIPELINE_JOB_TYPE) return null;
@@ -260,12 +275,13 @@ export function findPipelineParentId(jobs: readonly JobRow[] | null | undefined,
  */
 export function filterJobsByTab(jobs: readonly JobRow[] | null | undefined, tab: string): JobRow[] {
   const rows = Array.isArray(jobs) ? jobs : [];
-  if (tab === "all") {
+  if (tab === "all" || tab === "active") {
     const folded = collectFoldedChildIds(rows);
     return rows.filter((job) => {
       if (!job || !job.id) return false;
       if (folded[String(job.id)]) return false;
       if (isHiddenSingleBatch(job)) return false;
+      if (tab === "active") return isActiveJobStatus(job.status);
       return true;
     });
   }
@@ -273,11 +289,12 @@ export function filterJobsByTab(jobs: readonly JobRow[] | null | undefined, tab:
   return rows.filter((job) => jobBucket(job) === tab);
 }
 
-/** 每个 Tab 的角标数：`all` 数顶层卡片，单项按 `jobBucket` 平铺计数。 */
+/** 每个 Tab 的角标数：`all`/`active` 数顶层卡片，单项按 `jobBucket` 平铺计数。 */
 export function countByTab(jobs: readonly JobRow[] | null | undefined): Record<JobTabId, number> {
   const rows = Array.isArray(jobs) ? jobs : [];
   const counts: Record<JobTabId, number> = {
     all: 0,
+    active: 0,
     download: 0,
     transcribe: 0,
     subtitle: 0,
@@ -290,7 +307,10 @@ export function countByTab(jobs: readonly JobRow[] | null | undefined): Record<J
   const folded = collectFoldedChildIds(rows);
   for (const job of rows) {
     if (!job || !job.id) continue;
-    if (!folded[String(job.id)] && !isHiddenSingleBatch(job)) counts.all += 1;
+    if (!folded[String(job.id)] && !isHiddenSingleBatch(job)) {
+      counts.all += 1;
+      if (isActiveJobStatus(job.status)) counts.active += 1;
+    }
     const bucket = jobBucket(job);
     if (bucket) counts[bucket] += 1;
   }
@@ -583,37 +603,6 @@ export function pipelineStats(job: JobRow | null | undefined): PipelineStats {
 }
 
 /**
- * 步骤行该给哪个操作按钮（`app.js:paintStepAction` 的等价物）。
- *
- * 返回 `null` 表示不给按钮。语义 id 而不是文案：
- *   - `waiting_merge` → `merge`（去确认合并，需要待合并 id）；
- *   - `running` / `queued` 且有 `job_id` → `cancel`；
- *   - `failed` / `canceled` 且有 `job_id` → `retry-step`（只重跑这一步，不续跑下游）。
- *
- * 为什么 `waiting_merge` 不需要 `job_id`：那一步是手动确认节点，本来就没有子任务。
- */
-export function stepActionOf(
-  step: PipelineStepSlot | null | undefined,
-): "merge" | "review" | "cancel" | "retry-step" | null {
-  if (!step) return null;
-  const status = String(step.status ?? "pending");
-  if (status === "waiting_merge") return "merge";
-  if (status === "waiting_review") return "review";
-  const hasJob = Boolean(step.job_id);
-  if ((status === "running" || status === "queued") && hasJob) return "cancel";
-  if ((status === "failed" || status === "canceled") && hasJob) return "retry-step";
-  return null;
-}
-
-/** 父卡该给哪个主操作（`app.js:paintPipelineAction` 的等价物）。 */
-export function pipelineActionOf(job: JobRow | null | undefined): "cancel" | "retry" | null {
-  const status = String(job?.status ?? "");
-  if (status === "running" || status === "queued") return "cancel";
-  if (status === "failed" || status === "canceled") return "retry";
-  return null;
-}
-
-/**
  * 待合并项 id（`waiting_merge` 步骤上「去确认合并」要带过去的那个）。
  *
  * 后端把 `pending_merge_id` 放在父任务 `result` 顶层；取不到时返回 `""`
@@ -650,19 +639,4 @@ export function jobRowToSnapshot(job: JobRow): WbJobSnapshot | null {
     stage: typeof job.stage === "string" ? job.stage : null,
     project_id: job.project_id ?? null,
   };
-}
-
-/**
- * 任务行左侧图标的语义分类。
- *
- * 已完成必须给一枚「对勾」而不是一枚静止的刷新箭头 —— 原来四种终态共用一个
- * `RefreshCw`，一行跑完的任务看上去还像在转。
- */
-export type JobRowIconKind = "failed" | "running" | "done" | "other";
-
-export function jobRowIconKind(status: string | null | undefined): JobRowIconKind {
-  if (status === "failed") return "failed";
-  if (status === "running" || status === "queued") return "running";
-  if (status === "done" || status === "completed" || status === "success" || status === "succeeded") return "done";
-  return "other";
 }

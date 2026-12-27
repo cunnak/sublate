@@ -115,6 +115,10 @@ class IdParams(BaseModel):
     id: str
 
 
+class JobClearParams(BaseModel):
+    scope: str = "terminal"
+
+
 class RevealParams(BaseModel):
     path: str
 

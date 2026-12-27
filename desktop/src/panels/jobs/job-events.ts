@@ -142,3 +142,15 @@ export function applyPipelineProgress(
     return next ?? row;
   });
 }
+
+/** 从本地列表中立即移除已删除的任务行（响应 `job.deleted` 事件与删/清 RPC 返回）。 */
+export function removeDeletedJobs(
+  rows: readonly JobRow[],
+  ids: readonly unknown[] | null | undefined,
+): JobRow[] {
+  const list = Array.isArray(rows) ? rows : [];
+  if (!Array.isArray(ids) || !ids.length) return list.slice();
+  const drop = new Set(ids.map((item) => String(item ?? "").trim()).filter(Boolean));
+  if (!drop.size) return list.slice();
+  return list.filter((row) => !drop.has(String(row?.id ?? "")));
+}

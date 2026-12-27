@@ -76,6 +76,8 @@ glossary.import_csv
 glossary.put
 import.local
 job.cancel
+job.clear
+job.delete
 job.demo.submit
 job.get
 job.list
@@ -163,6 +165,7 @@ task_mode.pending_reviews
 task_mode.run_projects
 task_mode.save
 task_mode.select
+task_mode.step.rerun
 transcribe.cancel
 transcribe.cuda.install
 transcribe.hardware

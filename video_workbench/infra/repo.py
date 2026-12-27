@@ -19,6 +19,7 @@ from typing import Any, Iterable, Sequence
 from video_workbench.app.errors import WBError
 from video_workbench.core.clip_ranges import effective_duration_ms, normalize_ranges
 from video_workbench.infra.db import DB_LOCK, now_iso
+from video_workbench.infra.repo_jobs import RepoJobsMixin
 
 
 def new_id(prefix: str) -> str:
@@ -378,12 +379,8 @@ class RepoClosed(RuntimeError):
     """连接已关闭后仍尝试读写数据库（退出竞态专用异常）。"""
 
 
-class Repo:
-    """薄封装。每个方法一个 SQL，不做 ORM。
-
-    用 ORM 的话，跨进程共享库（bili-scribe 也在写）出现 schema 漂移时
-    报错会发生在很隐蔽的地方；这里每条 SQL 都是明写的，出错点写在脸上。
-    """
+class Repo(RepoJobsMixin):
+    """薄封装。每个方法一个 SQL，不做 ORM；出错点写在脸上，避免跨进程共享库 schema 漂移。"""
 
     def __init__(self, conn: sqlite3.Connection) -> None:
         self.conn = conn

@@ -11,6 +11,8 @@
  * pipe naming, frame limit and event envelope are frozen.
  */
 
+import type { WbEventMapExtra, WbRpcMethodMapExtra } from "./ipc-contract-extra";
+export type { JobClearScope, JobDeleteResult } from "./ipc-contract-extra";
 export const WB_IPC_VERSION = 1 as const;
 export const WB_IPC_MAX_FRAME_BYTES = 32 * 1024 * 1024;
 export const WB_RPC_PIPE_PREFIX = "wb-rpc-";
@@ -1210,7 +1212,7 @@ export interface BiliAuthQrPollResult extends BiliAuthStatusResult {
   message: string;
 }
 
-export interface WbRpcMethodMap {
+export interface WbRpcMethodMap extends WbRpcMethodMapExtra {
   "bili.auth.status": { params?: { verify?: boolean }; result: BiliAuthStatusResult };
   "bili.auth.qr.generate": { params?: Record<string, never>; result: BiliAuthQrGenerateResult };
   "bili.auth.qr.poll": { params: { key: string }; result: BiliAuthQrPollResult };
@@ -2282,7 +2284,7 @@ export type WbRpcResult<M extends WbRpcMethod> = WbRpcMethodMap[M]["result"];
 
 /* -------------------------------------------------------------- event table */
 
-export interface WbEventMap {
+export interface WbEventMap extends WbEventMapExtra {
   "job.created": { job: JsonObject };
   "job.updated": JsonObject;
   "job.log": { id: string; lines: string[] };
@@ -2667,7 +2669,6 @@ export function normalizePopoutAction(input: unknown): PopoutAction | null {
   return null;
 }
 
-
 export interface PopoutBridge {
   open: (options: PopoutOpenOptions) => Promise<PopoutStatus>;
   /** Dispatch a navigation/review action from a popout window to the main window. */
@@ -2761,5 +2762,4 @@ declare global {
     wbDesktop: WbDesktopBridge;
   }
 }
-
 export {};

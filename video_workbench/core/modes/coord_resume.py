@@ -75,6 +75,7 @@ class CoordResumeMixin:
             raise WBError("NOT_FOUND", "项目或源视频已删除，无法续跑")
         dead = [pid for pid in project_ids if pid not in alive]
         done = self._succeeded_steps(groups)
+        done_jobs = self._succeeded_step_jobs(groups)
         skip_existing_value = bool(payload.get("skip_existing"))
         force_rerun_value = bool(payload.get("force_rerun"))
         run = self.create_pipeline(
@@ -109,8 +110,11 @@ class CoordResumeMixin:
                 # 下游会读空字幕然后失败，现场看起来像「续跑坏了」。
                 if not self._step_artifact_ok(pid, module):
                     continue
-                run.inherit(pid, module)
+                orig_job_id = done_jobs.get((pid, module), "")
+                run.inherit(pid, module, job_id=orig_job_id)
                 inherited.append({"project_id": pid, "module": module})
+        if inherited:
+            run.push(force=True)
         mode_id_value = str(payload.get("mode_id") or "")
         collection_value = str(payload.get("collection_title") or "")
         out_dir_value = str(payload.get("out_dir") or "")
@@ -150,6 +154,26 @@ class CoordResumeMixin:
             "skipped": dead,
             "inherited": inherited,
         }
+
+    @staticmethod
+    def _succeeded_step_jobs(groups: list[dict[str, Any]]) -> dict[tuple[str, str], str]:
+        """提取旧快照里已成功步骤的原 ``job_id``，供续跑继承后支持单步重跑。"""
+        mapping: dict[tuple[str, str], str] = {}
+        shared = {_TM._SHARED_DOWNLOAD_KEY, _TM._SHARED_MERGE_KEY, _TM._SHARED_COLLECTION_KEY}
+        for group in groups:
+            if str(group.get("group_key") or "") in shared:
+                continue
+            project_id = str(group.get("project_id") or "")
+            if not project_id:
+                continue
+            for slot in group.get("steps") or []:
+                if str(slot.get("status") or "") != "succeeded":
+                    continue
+                module = str(slot.get("module") or "")
+                jid = str(slot.get("job_id") or "").strip()
+                if module and jid:
+                    mapping[(project_id, module)] = jid
+        return mapping
 
     def attach_retried_child(
         self, pipeline_id: str, old_job_id: str, new_job: dict[str, Any]

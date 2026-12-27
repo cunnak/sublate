@@ -10,14 +10,16 @@
  * 这里只负责把语义键渲染成界面。
  */
 import { type ReactNode } from "react";
-import { Ban, ChevronRight, GitMerge, RotateCcw, Scissors, Workflow } from "lucide-react";
+import { Ban, ChevronRight, GitMerge, RotateCcw, Scissors, Trash2, Workflow } from "lucide-react";
 
 import { ContextMenu, type ContextMenuEntry } from "../../components/ui/ContextMenu";
 import { Icon } from "../../components/ui/Icon";
 import { t, type I18nKey } from "../../i18n";
 import {
   collectPipelineGroups,
+  isActiveJobStatus,
   isMultiProjectPipeline,
+  isTerminalJobStatus,
   jobKind,
   jobStatusBadge,
   pendingMergeIdOf,
@@ -125,8 +127,10 @@ interface StepRowProps {
   step: PipelineStepSlot;
   stepKey: string;
   pendingId: string;
+  pipelineActive: boolean;
   onCancel: (jobId: string) => void;
   onRetry: (jobId: string) => void;
+  onRerun: (step: PipelineStepSlot) => void;
   onFocusPending: (pendingId: string) => void;
   onFocusReview: (projectId: string) => void;
 }
@@ -135,8 +139,10 @@ function PipelineStepRow({
   step,
   stepKey,
   pendingId,
+  pipelineActive,
   onCancel,
   onRetry,
+  onRerun,
   onFocusPending,
   onFocusReview,
 }: StepRowProps): ReactNode {
@@ -214,11 +220,25 @@ function PipelineStepRow({
             type="button"
             className="wb-button wb-button--ghost"
             data-testid={"jobs-pipe-step-retry-" + stepKey}
-            title={t("jobs.action.retryStepHint")}
+            title={t(pipelineActive ? "jobs.action.rerunPipelineActive" : "jobs.action.retryStepHint")}
+            disabled={pipelineActive}
             onClick={() => onRetry(String(step.job_id ?? ""))}
           >
-            <Icon icon={RotateCcw} size={13} />
-            <span>{t("jobs.action.retryStep")}</span>
+            <Icon icon={RotateCcw} size={12} />
+            <span>{t("menu.jobs.retry")}</span>
+          </button>
+        ) : null}
+        {action === "rerun-step" ? (
+          <button
+            type="button"
+            className="wb-button wb-button--ghost"
+            data-testid={"jobs-pipe-step-rerun-" + stepKey}
+            title={t(pipelineActive ? "jobs.action.rerunPipelineActive" : "jobs.action.rerunStepHint")}
+            disabled={pipelineActive}
+            onClick={() => onRerun(step)}
+          >
+            <Icon icon={RotateCcw} size={12} />
+            <span>{t("jobs.action.rerunStep")}</span>
           </button>
         ) : null}
       </div>
@@ -243,8 +263,10 @@ export interface PipelineCardProps {
   onCancel: () => void;
   /** 父任务 `job.retry` = 从失败处续跑（后端 `resume_pipeline`）。 */
   onResume: () => void;
+  onDelete?: () => void;
   onStepCancel: (jobId: string) => void;
   onStepRetry: (jobId: string) => void;
+  onStepRerun: (step: PipelineStepSlot) => void;
   onFocusPending: (pendingId: string) => void;
   onFocusReview: (projectId: string) => void;
   menu: ContextMenuEntry[];
@@ -256,8 +278,10 @@ export function PipelineCard({
   onToggle,
   onCancel,
   onResume,
+  onDelete,
   onStepCancel,
   onStepRetry,
+  onStepRerun,
   onFocusPending,
   onFocusReview,
   menu,
@@ -267,6 +291,10 @@ export function PipelineCard({
   const stats = pipelineStats(job);
   const groups = collectPipelineGroups(job);
   const action = pipelineActionOf(job);
+  const pipelineActive =
+    isActiveJobStatus(job.status) &&
+    ((badge.state !== "waiting_review" && badge.state !== "waiting_merge") || stats.running !== null);
+  const terminal = isTerminalJobStatus(job.status);
   const pendingId = pendingMergeIdOf(job);
   const percent = Math.round((Number(job.progress) || 0) * 100);
   const kindLabel = t(jobKindKey(kind));
@@ -357,6 +385,18 @@ export function PipelineCard({
               <span>{t("jobs.action.resume")}</span>
             </button>
           ) : null}
+          {terminal && onDelete ? (
+            <button
+              type="button"
+              className="wb-button wb-button--ghost wb-button--icon wb-jobs__delete-btn"
+              aria-label={t("menu.jobs.delete")}
+              title={t("menu.jobs.delete")}
+              data-testid={"jobs-pipe-delete-" + job.id}
+              onClick={onDelete}
+            >
+              <Icon icon={Trash2} size={13} />
+            </button>
+          ) : null}
         </div>
       </ContextMenu>
 
@@ -389,8 +429,10 @@ export function PipelineCard({
                         step={step}
                         stepKey={stepKey}
                         pendingId={pendingId}
+                        pipelineActive={pipelineActive}
                         onCancel={onStepCancel}
                         onRetry={onStepRetry}
+                        onRerun={onStepRerun}
                         onFocusPending={onFocusPending}
                         onFocusReview={onFocusReview}
                       />

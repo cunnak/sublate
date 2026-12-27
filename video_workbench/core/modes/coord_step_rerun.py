@@ -1,0 +1,422 @@
+"""Single-step rerun (both backed jobs and unbacked/skipped steps) for pipelines."""
+
+from __future__ import annotations
+
+import threading
+import time
+from pathlib import Path
+from typing import Any
+
+from video_workbench.app.errors import WBError
+from video_workbench.app.jobs import PIPELINE_JOB_TYPE
+from video_workbench.core.modes._proxy import _TM
+from video_workbench.core.modes.coord_step_dispatch import (
+    SUPPORTED_UNBACKED_MODULES,
+    dispatch_unbacked_step,
+)
+
+_ACTIVE_STATUSES = frozenset({"queued", "running"})
+_TERMINAL_STATUSES = frozenset({"succeeded", "failed", "canceled"})
+
+_NON_RERUNNABLE_MODULES: dict[str, str] = {
+    "clip.review": "人工挑片步骤不支持单步重跑",
+    "merge.run": "合并片段步骤不支持单步重跑",
+    "download.batch": "批量下载步骤不支持单步重跑",
+}
+
+
+class CoordStepRerunMixin:
+    """Single-step rerun for backed or unbacked/skipped pipeline slots (never auto-runs downstream)."""
+
+    def step_rerun(
+        self, pipeline_id: str, project_id: str = "", module: str = ""
+    ) -> dict[str, Any]:
+        pid_job = str(pipeline_id or "").strip()
+        target_pid = str(project_id or "").strip()
+        mod = str(module or "").strip()
+        if not pid_job:
+            raise WBError("VALIDATION", "缺少 pipeline_id")
+        if not mod:
+            raise WBError("VALIDATION", "缺少 module")
+
+        pipeline_job = self.service.jobs.get(pid_job)
+        if str(pipeline_job.get("type") or "") != PIPELINE_JOB_TYPE:
+            raise WBError("VALIDATION", "目标任务不是自动化流水线")
+
+        run = self.get_run(pid_job)
+        if str(pipeline_job.get("status") or "") in _ACTIVE_STATUSES or (
+            run is not None and not run.finished
+        ):
+            raise WBError("CONFLICT", "流水线正在进行中，不能单步重跑")
+
+        if mod in _NON_RERUNNABLE_MODULES:
+            raise WBError("CONFLICT", _NON_RERUNNABLE_MODULES[mod])
+
+        snapshot = pipeline_job.get("result")
+        groups = snapshot.get("groups") if isinstance(snapshot, dict) else None
+        group, slot = self._find_step_slot(groups, target_pid, mod)
+        if slot is None or group is None:
+            raise WBError("NOT_FOUND", f"流水线中找不到目标步骤：{mod}")
+
+        if str(slot.get("status") or "") in _ACTIVE_STATUSES:
+            raise WBError("CONFLICT", "该步骤正在进行中，不能重跑")
+
+        group_key = str(group.get("group_key") or "")
+        resolved_pid = (
+            target_pid
+            or str(slot.get("project_id") or group.get("project_id") or "").strip()
+        )
+        pipeline_payload = (
+            pipeline_job.get("payload") if isinstance(pipeline_job.get("payload"), dict) else {}
+        )
+
+        slot_job_id = str(slot.get("job_id") or "").strip()
+        if slot_job_id:
+            existing = self.service.repo.job_get(slot_job_id)
+            if existing is not None:
+                if str(existing.get("status") or "") in _ACTIVE_STATUSES:
+                    raise WBError("CONFLICT", "该步骤正在进行中，不能重跑")
+                new_job = self._retry_backed_slot(
+                    pid_job, slot_job_id, existing, pipeline_payload
+                )
+                return {
+                    "job": new_job,
+                    "job_id": str(new_job.get("id") or ""),
+                    "pipeline_id": pid_job,
+                    "project_id": resolved_pid,
+                    "module": mod,
+                }
+
+        if mod not in SUPPORTED_UNBACKED_MODULES:
+            raise WBError("CONFLICT", f"步骤「{mod}」不支持单步强制重跑")
+        source_path = self._source_path(resolved_pid) if resolved_pid else ""
+        if (
+            not resolved_pid
+            or not self._project_alive(resolved_pid)
+            or not source_path
+            or not Path(source_path).is_file()
+        ):
+            raise WBError("NOT_FOUND", "项目或源视频已删除，无法重跑该步骤")
+
+        self.service._trust_persisted_payload(pipeline_payload)
+        step_params = self._step_params_for(pipeline_payload, mod)
+        pipeline_out_dir = str(pipeline_payload.get("out_dir") or "").strip()
+
+        with self.service.jobs.bind_pipeline(pid_job):
+            jobs, stage_note = dispatch_unbacked_step(
+                self, resolved_pid, mod, step_params, pipeline_out_dir
+            )
+
+        if jobs:
+            primary = jobs[0]
+            primary_id = str(primary.get("id") or "")
+            all_ids = [str(j.get("id") or "") for j in jobs if str(j.get("id") or "")]
+            self._attach_slot_jobs(pid_job, group_key, mod, primary, all_ids)
+            out: dict[str, Any] = {
+                "job": primary,
+                "job_id": primary_id,
+                "pipeline_id": pid_job,
+                "project_id": resolved_pid,
+                "module": mod,
+            }
+            if len(jobs) > 1:
+                out["jobs"] = jobs
+            return out
+
+        self._mark_slot_sync_done(pid_job, group_key, mod, stage_note or "已完成")
+        return {
+            "job": None,
+            "job_id": "",
+            "status": "succeeded",
+            "pipeline_id": pid_job,
+            "project_id": resolved_pid,
+            "module": mod,
+        }
+
+    @staticmethod
+    def _find_step_slot(
+        groups: Any, project_id: str, module: str
+    ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+        if not isinstance(groups, list):
+            return None, None
+        for group in groups:
+            if not isinstance(group, dict):
+                continue
+            g_pid = str(group.get("project_id") or "").strip()
+            g_key = str(group.get("group_key") or "").strip()
+            if project_id and project_id not in (g_pid, g_key):
+                continue
+            for slot in group.get("steps") or []:
+                if not isinstance(slot, dict):
+                    continue
+                if str(slot.get("module") or "") != module:
+                    continue
+                if project_id:
+                    s_pid = str(slot.get("project_id") or "").strip()
+                    if s_pid and s_pid != project_id and g_key != project_id:
+                        continue
+                return group, slot
+        return None, None
+
+    @staticmethod
+    def _step_params_for(pipeline_payload: dict[str, Any], module: str) -> dict[str, Any]:
+        for step in pipeline_payload.get("steps") or []:
+            if isinstance(step, dict) and str(step.get("module") or "") == module:
+                raw = step.get("params")
+                return dict(raw) if isinstance(raw, dict) else {}
+        return {}
+
+    def _retry_backed_slot(
+        self,
+        pipeline_id: str,
+        slot_job_id: str,
+        existing: dict[str, Any],
+        pipeline_payload: dict[str, Any],
+    ) -> dict[str, Any]:
+        orig_payload = existing.get("payload") if isinstance(existing.get("payload"), dict) else {}
+        self.service._trust_persisted_payload(pipeline_payload, orig_payload)
+        orig_pipeline_id = str(orig_payload.get("pipeline_id") or "").strip()
+        if orig_pipeline_id == pipeline_id:
+            return self.service.job_retry(slot_job_id)
+        if not orig_pipeline_id:
+            with self.service.jobs.bind_pipeline(pipeline_id):
+                return self.service.job_retry(slot_job_id)
+        # 继承自旧流水线的步骤：新任务必须挂到当前 pipeline_id 下，不能写回旧流水线。
+        retry_payload = dict(orig_payload)
+        retry_payload["pipeline_id"] = pipeline_id
+        new_job = self.service.jobs.submit(
+            str(existing.get("type") or ""),
+            existing.get("project_id"),
+            retry_payload,
+        )
+        new_id_value = str(new_job.get("id") or "")
+        self.service.repo.job_update(new_id_value, attempts=int(existing.get("attempts") or 0) + 1)
+        new_job = self.service.jobs.get(new_id_value)
+        self.attach_retried_child(pipeline_id, slot_job_id, new_job)
+        return new_job
+
+    def _attach_slot_jobs(
+        self,
+        pipeline_id: str,
+        group_key: str,
+        module: str,
+        primary_job: dict[str, Any],
+        all_job_ids: list[str],
+    ) -> None:
+        primary_id = str(primary_job.get("id") or "")
+        row = self.service.repo.job_get(pipeline_id)
+        if not row:
+            return
+        result = row.get("result") if isinstance(row.get("result"), dict) else {}
+        groups = result.get("groups")
+        if not isinstance(groups, list):
+            return
+        total = len(all_job_ids)
+        initial_stage = f"第 0/{total} 条" if total > 1 else ""
+        hit = False
+        for group in groups:
+            if not isinstance(group, dict) or str(group.get("group_key") or "") != group_key:
+                continue
+            for slot in group.get("steps") or []:
+                if not isinstance(slot, dict) or str(slot.get("module") or "") != module:
+                    continue
+                slot["job_id"] = primary_id
+                slot["status"] = "running" if total > 1 else str(primary_job.get("status") or "queued")
+                slot["progress"] = 0.0
+                slot["stage"] = initial_stage
+                slot["error_message"] = ""
+                slot["can_retry"] = False
+                slot["can_cancel"] = True
+                slot["retried_standalone"] = True
+                hit = True
+        if not hit:
+            return
+        children = [str(item) for item in (result.get("child_job_ids") or [])]
+        for jid in all_job_ids:
+            if jid not in children:
+                children.append(jid)
+        result["child_job_ids"] = list(dict.fromkeys(children))
+        self._recount_snapshot(result)
+        self.service.repo.job_update(pipeline_id, result=result)
+        self.service.events.emit_now(
+            "job.updated",
+            {
+                "id": pipeline_id,
+                "status": str(row.get("status") or ""),
+                "stage": str(row.get("stage") or ""),
+                "progress": row.get("progress") or 0.0,
+                "result": result,
+            },
+        )
+        if total == 1:
+            self._watch_retried_child_row(pipeline_id, "", primary_id)
+        else:
+            self._watch_batch_slot_jobs(pipeline_id, group_key, module, list(all_job_ids))
+
+    def _watch_batch_slot_jobs(
+        self, pipeline_id: str, group_key: str, module: str, job_ids: list[str]
+    ) -> None:
+        """聚合跟踪单步重跑派出的多条子任务，全部终态后再结算槽状态。"""
+        total = len(job_ids)
+
+        def _watch() -> None:
+            try:
+                while True:
+                    states: list[dict[str, Any]] = []
+                    for jid in job_ids:
+                        try:
+                            states.append(self.service.jobs.get(jid))
+                        except Exception:  # noqa: BLE001
+                            states.append({"id": jid, "status": "failed", "error_message": "子任务丢失"})
+                    active = [s for s in states if str(s.get("status") or "") in _ACTIVE_STATUSES]
+                    succeeded = sum(1 for s in states if str(s.get("status") or "") == "succeeded")
+                    failed = [s for s in states if str(s.get("status") or "") == "failed"]
+                    canceled = sum(1 for s in states if str(s.get("status") or "") == "canceled")
+                    done = total - len(active)
+                    agg_progress = (
+                        sum(
+                            1.0
+                            if str(s.get("status") or "") in _TERMINAL_STATUSES
+                            else max(0.0, min(1.0, float(s.get("progress") or 0.0)))
+                            for s in states
+                        )
+                        / total
+                    )
+                    if active:
+                        slot_status = "running"
+                        slot_progress = min(0.99, agg_progress)
+                        slot_stage = f"第 {done}/{total} 条"
+                        slot_error = ""
+                    elif failed:
+                        slot_status = "failed"
+                        slot_progress = min(0.99, agg_progress)
+                        first_err = str(failed[0].get("error_message") or "部分子任务失败")
+                        slot_error = f"{len(failed)}/{total} 条失败：{first_err}"
+                        slot_stage = (
+                            f"部分完成：{succeeded}/{total} 条成功，{len(failed)} 条失败"
+                            if succeeded > 0
+                            else slot_error
+                        )
+                    elif canceled:
+                        slot_status = "canceled"
+                        slot_progress = min(0.99, agg_progress)
+                        slot_stage = "已取消"
+                        slot_error = ""
+                    else:
+                        slot_status = "succeeded"
+                        slot_progress = 1.0
+                        slot_stage = f"已完成（{total}/{total} 条）"
+                        slot_error = ""
+                    self._patch_slot_row(
+                        pipeline_id,
+                        group_key,
+                        module,
+                        status=slot_status,
+                        progress=slot_progress,
+                        stage=slot_stage,
+                        error_message=slot_error,
+                        can_cancel=bool(active),
+                        can_retry=slot_status in ("failed", "canceled"),
+                    )
+                    if not active:
+                        if slot_status == "succeeded":
+                            self._clear_partial_row(pipeline_id)
+                        return
+                    time.sleep(self.POLL_SECONDS)
+            except Exception as exc:  # noqa: BLE001
+                _TM.logger.warning("批量单步重跑跟踪失败（%s）：%s", pipeline_id, _TM._err_text(exc))
+
+        thread = threading.Thread(
+            target=_watch, name=f"wb-pipeline-batch-rerun-{job_ids[0]}", daemon=True
+        )
+        with self._lock:
+            self._threads = [item for item in self._threads if item.is_alive()]
+            self._threads.append(thread)
+        thread.start()
+
+    def _patch_slot_row(
+        self,
+        pipeline_id: str,
+        group_key: str,
+        module: str,
+        *,
+        status: str,
+        progress: float,
+        stage: str,
+        error_message: str,
+        can_cancel: bool,
+        can_retry: bool,
+    ) -> None:
+        try:
+            row = self.service.repo.job_get(pipeline_id)
+        except Exception:  # noqa: BLE001
+            return
+        if not row:
+            return
+        result = row.get("result") if isinstance(row.get("result"), dict) else {}
+        groups = result.get("groups")
+        if not isinstance(groups, list):
+            return
+        hit = False
+        for group in groups:
+            if not isinstance(group, dict) or str(group.get("group_key") or "") != group_key:
+                continue
+            for slot in group.get("steps") or []:
+                if not isinstance(slot, dict) or str(slot.get("module") or "") != module:
+                    continue
+                slot["status"] = status
+                slot["progress"] = progress
+                slot["stage"] = stage
+                slot["error_message"] = error_message
+                slot["can_cancel"] = can_cancel
+                slot["can_retry"] = can_retry
+                hit = True
+        if not hit:
+            return
+        self._recount_snapshot(result)
+        try:
+            self.service.repo.job_update(pipeline_id, result=result)
+            self.service.events.emit("job.updated", {"id": pipeline_id, "result": result})
+        except Exception as exc:  # noqa: BLE001
+            _TM.logger.warning("单步重跑进度写入失败（%s）：%s", pipeline_id, _TM._err_text(exc))
+
+    def _mark_slot_sync_done(
+        self, pipeline_id: str, group_key: str, module: str, stage: str
+    ) -> None:
+        row = self.service.repo.job_get(pipeline_id)
+        if not row:
+            return
+        result = row.get("result") if isinstance(row.get("result"), dict) else {}
+        groups = result.get("groups")
+        if not isinstance(groups, list):
+            return
+        hit = False
+        for group in groups:
+            if not isinstance(group, dict) or str(group.get("group_key") or "") != group_key:
+                continue
+            for slot in group.get("steps") or []:
+                if not isinstance(slot, dict) or str(slot.get("module") or "") != module:
+                    continue
+                slot["status"] = "succeeded"
+                slot["progress"] = 1.0
+                slot["stage"] = stage
+                slot["error_message"] = ""
+                slot["can_cancel"] = False
+                slot["can_retry"] = False
+                slot["retried_standalone"] = True
+                hit = True
+        if not hit:
+            return
+        self._recount_snapshot(result)
+        self.service.repo.job_update(pipeline_id, result=result)
+        self.service.events.emit_now(
+            "job.updated",
+            {
+                "id": pipeline_id,
+                "status": str(row.get("status") or ""),
+                "stage": str(row.get("stage") or ""),
+                "progress": row.get("progress") or 0.0,
+                "result": result,
+            },
+        )
+        self._clear_partial_row(pipeline_id)

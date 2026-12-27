@@ -15,6 +15,7 @@ from video_workbench.core.modes.coord_restore import CoordRestoreMixin
 from video_workbench.core.modes.coord_resume import CoordResumeMixin
 from video_workbench.core.modes.coord_runner import CoordRunnerMixin
 from video_workbench.core.modes.coord_stages import CoordStagesMixin
+from video_workbench.core.modes.coord_step_rerun import CoordStepRerunMixin
 from video_workbench.core.modes.tracker import PipelineRunTracker
 
 
@@ -23,6 +24,7 @@ class PipelineCoordinator(
     CoordRestoreMixin,
     CoordLifecycleMixin,
     CoordResumeMixin,
+    CoordStepRerunMixin,
     CoordBatchMixin,
     CoordRunnerMixin,
     CoordStagesMixin,

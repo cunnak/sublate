@@ -293,3 +293,12 @@ class TaskModesMixin:
 
     def task_mode_cancel_review(self, review_id: str = "") -> dict[str, Any]:
         return self.pipelines.cancel_review(review_id=review_id)
+
+    def task_mode_step_rerun(
+        self, pipeline_id: str = "", project_id: str = "", module: str = ""
+    ) -> dict[str, Any]:
+        return self.pipelines.step_rerun(
+            pipeline_id=pipeline_id,
+            project_id=project_id,
+            module=module,
+        )

@@ -99,6 +99,12 @@ class TaskModeCancelReviewParams(BaseModel):
     review_id: str = ""
 
 
+class TaskModeStepRerunParams(BaseModel):
+    pipeline_id: str = ""
+    project_id: str = ""
+    module: str = ""
+
+
 class TaskModeConfirmMergeParams(BaseModel):
     """用户点「确认合并」。
 

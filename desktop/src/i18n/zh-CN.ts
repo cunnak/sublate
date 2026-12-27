@@ -27,7 +27,6 @@ export const zhCN = {
   "capture.mode.switchDirtyConfirm": "当前模式有未保存的调整，切换模式将丢弃这些修改。确定切换？",
   "app.offline": "后端未连接，界面处于离线状态",
   "app.rootMissing": "未找到根节点：请检查 index.html 是否提供 #root 容器",
-
   /* ----------------------------------------------------------------- 顶栏 */
   "topbar.stage.rail": "工作区阶段",
   "topbar.project.label": "当前激活项目",
@@ -48,7 +47,6 @@ export const zhCN = {
   "reviewReminder.projectFallback": "当前视频项目",
   "reviewReminder.openClip": "去切片台挑选",
   "reviewReminder.dismissLabel": "本次隐藏提醒",
-
   /* ------------------------------------------------------------ 外壳通用文案 */
   "titlebar.context.default": "工作台",
   "theme.menu.label": "皮肤",
@@ -72,7 +70,6 @@ export const zhCN = {
   "dialog.close.label": "关闭对话框",
   "toast.close.label": "关闭通知",
   "cleanFeed.waiting": "等待主窗画面…",
-
   /* --------------------------------------------------------- 6 阶段工作区（D17.1） */
   "stage.capture.title": "新建采集",
   "stage.library.title": "素材库",
@@ -81,7 +78,6 @@ export const zhCN = {
   "stage.clip.title": "切片台",
   "stage.merge.title": "合并导出",
   "stage.publish.title": "发布",
-
   "stage.summary.mode.label": "总结模式",
   "stage.summary.mode.project": "项目总结",
   "stage.summary.mode.light": "轻量总结",
@@ -96,7 +92,6 @@ export const zhCN = {
   "summary.projectView.publish.hint": "自动带入当前项目与正在查看的总结版本",
   "summary.projectView.publish.hintVersion": "自动带入当前项目与 v{version}（{state}）",
   "summary.projectView.publish.historical": "历史版",
-
   /* ------------------------------------------------------------- 工作区面板 */
   "workspace.view.page": "业务页",
   "workspace.view.layout": "自定义布局",
@@ -119,7 +114,6 @@ export const zhCN = {
   "workspace.panel.publish.checklist": "发布清单",
   "workspace.panel.publish.status": "发布状态",
   "workspace.activeProject.providerMissing": "当前项目必须在工作台上下文中使用",
-
   /* --------------------------------------------- 工作台真实面板（#20 · dock.*） */
   "dock.sources.url": "链接",
   "dock.sources.urlPlaceholder": "粘贴视频或合集链接",
@@ -142,7 +136,6 @@ export const zhCN = {
   "dock.sources.noModes": "后端没有返回任何任务模式",
   "dock.sources.needUrl": "先填一个链接",
   "dock.sources.needResolve": "先解析链接，再开始下载",
-
   "dock.queue.title": "下载批次",
   "dock.queue.refresh": "刷新",
   "dock.queue.loading": "正在读取队列…",
@@ -156,7 +149,6 @@ export const zhCN = {
   "dock.queue.cancel": "取消",
   "dock.queue.confirmed": "合并已启动，可在任务中心查看进度",
   "dock.queue.canceled": "已取消合并",
-
   "dock.outline.loading": "正在读取总结…",
   "dock.outline.noProject": "先在素材库选一个项目，再看结构大纲",
   "dock.outline.empty": "这个项目还没有总结",
@@ -166,7 +158,6 @@ export const zhCN = {
   "dock.outline.preview": "本节摘要",
   "dock.outline.emptyPreview": "这一节没有正文",
   "dock.outline.pickHint": "点一条大纲看摘要",
-
   /* -------------------------------------------------------------- NLE 通道 */
   "nle.fcpxml.label": "FCPXML 工程",
   "nle.otio.label": "达芬奇 OTIO",
@@ -219,7 +210,6 @@ export const zhCN = {
   "nle.deliver.path": "导出位置：{path}",
   "nle.deliver.notes": "交付说明",
   "nle.deliver.reveal": "打开导出目录",
-
   /* ------------------------------------------------------------ 三大活面板 */
   "panel.jobs.title": "任务中心",
   "panel.history.title": "历史记录栈",
@@ -238,8 +228,8 @@ export const zhCN = {
   "panel.empty.title": "暂无内容",
   "panel.empty.hint": "面板容器已就绪，明细在 M5/M6 接入。",
   "panel.floating.min": "浮动面板最小 560×440，切分类不改变外框尺寸",
-
   "jobs.tab.all": "全部",
+  "jobs.tab.active": "进行中",
   "jobs.tab.download": "下载",
   "jobs.tab.transcribe": "转录",
   "jobs.tab.subtitle": "字幕",
@@ -276,12 +266,10 @@ export const zhCN = {
   "jobs.status.paused": "已暂停",
   "jobs.status.done": "已完成",
   "jobs.status.unknown": "未知状态",
-
   "history.empty": "还没有可撤销的操作",
   "history.placeholder": "编辑动作会记录在这里。",
   "exportQueue.empty": "导出队列为空",
   "exportQueue.placeholder": "导出的任务会按顺序显示在这里。",
-
   /* -------------------------------------------------------------- 布局预设 */
   "layout.preset.label": "布局预设",
   "layout.preset.default": "单屏标准",
@@ -304,7 +292,6 @@ export const zhCN = {
   "layout.saved": "布局已保存",
   "layout.deleted": "布局已删除",
   "layout.clamped": "检测到显示器变化，窗口已回笼到主屏可见区域",
-
   /* ================================================================ M4-3 Keymap */
   "keymap.preset.label": "快捷键方案",
   "keymap.preset.premiere": "Premiere Pro",
@@ -313,7 +300,6 @@ export const zhCN = {
   "keymap.preset.premiere.hint": "行业默认，剪辑师肌肉记忆最多",
   "keymap.preset.resolve.hint": "调色出身的方案，分割在 Ctrl+B",
   "keymap.preset.capcut.hint": "移动端习惯，删除直接 Delete",
-
   "keymap.scope.global": "全局",
   "keymap.scope.transport": "播放控制",
   "keymap.scope.timeline": "时间轴与片段",
@@ -321,7 +307,6 @@ export const zhCN = {
   "keymap.scope.library": "素材库",
   "keymap.scope.queue": "任务与导出队列",
   "keymap.scope.workspace": "工作区切换",
-
   "keymap.cmd.transport.playPause": "播放 / 暂停",
   "keymap.cmd.transport.shuttleBack": "倒放 / 减速",
   "keymap.cmd.transport.shuttleBack.hint": "连续按逐级加速倒放",
@@ -356,7 +341,6 @@ export const zhCN = {
   "keymap.cmd.workspace.4": "切换到第 4 个工作区",
   "keymap.cmd.workspace.5": "切换到第 5 个工作区",
   "keymap.cmd.workspace.6": "切换到第 6 个工作区",
-
   "keymap.modal.title": "快捷键设置",
   "keymap.modal.description": "选一套顺手的方案，再按需双击单个命令重绑；冲突会用红框标出来。",
   "keymap.modal.open": "快捷键设置",
@@ -389,7 +373,6 @@ export const zhCN = {
   "keymap.modal.exported": "快捷键 JSON 已复制到剪贴板",
   "keymap.modal.export.failed": "导出失败：外壳未提供剪贴板通道",
   "keymap.modal.offline": "后端未连接，改动只在本次会话生效",
-
   "keymap.error.json.empty": "文件是空的，没有可导入的内容",
   "keymap.error.json.syntax": "不是合法的 JSON：{detail}",
   "keymap.error.json.shape": "顶层必须是一个对象",
@@ -398,9 +381,7 @@ export const zhCN = {
   "keymap.error.json.overrides": "overrides 必须是「命令 ID → 组合键」的对象",
   "keymap.error.json.binding": "命令「{detail}」的组合键无法解析",
   "keymap.error.json.conflict": "导入的键位存在同作用域冲突：{detail}",
-
   "keymap.space": "空格",
-
   /* ============================================================== M4-4 右键菜单 */
   "menu.library.openSubtitle": "打开字幕工作区",
   "menu.library.openSummary": "打开总结工作区",
@@ -414,7 +395,6 @@ export const zhCN = {
   "menu.library.unarchive": "取消归档",
   "menu.library.delete": "删除素材",
   "menu.library.delete.pending": "删除确认在 M6 接入，本次未执行",
-
   "menu.subtitle.split": "在此分割",
   "menu.subtitle.mergeNext": "与下一行合并",
   "menu.subtitle.insertAbove": "上方插入字幕",
@@ -425,7 +405,6 @@ export const zhCN = {
   "menu.subtitle.delete": "删除字幕行",
   "menu.subtitle.selected": "已选 {count} 行",
   "menu.subtitle.batchHint": "批量操作将作用于选中的 {count} 行",
-
   "menu.timeline.split": "在播放头分割片段",
   "menu.timeline.setIn": "设入点",
   "menu.timeline.setOut": "设出点",
@@ -433,8 +412,9 @@ export const zhCN = {
   "menu.timeline.delete": "删除片段",
   "menu.timeline.export": "导出此片段",
   "menu.timeline.revealSource": "定位源文件",
-
   "menu.jobs.retry": "重试",
+  "menu.jobs.rerun": "重跑",
+  "menu.jobs.delete": "删除记录",
   "menu.jobs.retrySoftware": "改用软解重试",
   "menu.jobs.pause": "暂停",
   "menu.jobs.resume": "继续",
@@ -442,7 +422,6 @@ export const zhCN = {
   "menu.jobs.openOutput": "打开输出目录",
   "menu.jobs.copyError": "复制错误详情",
   "menu.jobs.copyId": "复制任务 ID",
-
   "menu.queue.retry": "重试",
   "menu.queue.retrySoftware": "软解重试",
   "menu.queue.pause": "暂停",
@@ -452,7 +431,6 @@ export const zhCN = {
   "menu.queue.openOutputUnavailable": "该条目还没有输出文件",
   "menu.queue.copyError": "复制错误详情",
   "menu.queue.retryAllSoftware": "后续全部降级软解",
-
   "menu.empty.title": "没有可用的操作",
   "menu.action.failed": "操作失败：{message}",
   "menu.action.unavailable": "外壳未提供该平台能力",
@@ -2205,6 +2183,10 @@ export const zhCN = {
   "jobs.action.resume": "从失败处续跑",
   "jobs.action.retryStep": "重试单步",
   "jobs.action.retryStepHint": "仅重跑该单步，不自动续跑后续步骤",
+  "jobs.action.rerun": "重跑",
+  "jobs.action.rerunStep": "重跑",
+  "jobs.action.rerunStepHint": "仅重跑该单步，不自动续跑后续步骤",
+  "jobs.action.rerunPipelineActive": "流程运行中，结束后可重跑单步",
   "jobs.action.merge": "去确认合并",
   "jobs.action.mergeHint": "关闭任务中心并定位到待合并清单",
   "jobs.action.review": "去切片台挑选",
@@ -2217,10 +2199,23 @@ export const zhCN = {
   "jobs.retried": "已重新提交任务",
   /* 单步重试必须说清「只重跑这一步」，否则用户会等一个不会开始的下游。 */
   "jobs.retriedStep": "已重试该单步（不会自动续跑后续步骤）",
+  "jobs.reran": "已重新提交任务",
+  "jobs.reranStep": "已重跑该单步（不会自动续跑后续步骤）",
+  "jobs.rerunFailed": "重跑失败",
+  "jobs.deleted": "已删除任务记录",
+  "jobs.deleteFailed": "删除失败",
+  "jobs.clear.trigger": "清理已结束任务",
+  "jobs.clear.terminal": "清理全部已结束",
+  "jobs.clear.failedCanceled": "仅清理失败与已取消",
+  "jobs.cleared": "已清理 {count} 条已结束任务",
+  "jobs.clearEmpty": "没有可清理的已结束任务",
+  "jobs.clearFailed": "清理失败",
   "jobs.demoSubmitted": "演示任务已提交，进度会出现在状态条与这里",
   "jobs.demoFailed": "提交失败",
   "jobs.empty.all": "还没有任务",
   "jobs.empty.hint": "下载 / 转录 / 导出跑起来之后会出现在这里，可以取消、重试、看进度。",
+  "jobs.empty.active": "暂无进行中的任务",
+  "jobs.empty.activeHint": "当前没有正在运行或排队中的任务。",
   /* ---------- Sublate Parity 批次 2：字幕台闭环 + 双入口转录 ---------- */
   "menu.library.transcribe": "转录字幕",
   "library.transcribe": "转录",

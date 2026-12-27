@@ -195,6 +195,180 @@ class AppSettingsMixin:
             self.pipelines.attach_retried_child(pipeline_id, id, new_job)
         return new_job
 
+    _JOB_ACTIVE_STATUSES = frozenset({"queued", "running"})
+    _JOB_CLEAR_SCOPES: dict[str, frozenset[str]] = {
+        "terminal": frozenset({"succeeded", "failed", "canceled"}),
+        "failed_canceled": frozenset({"failed", "canceled"}),
+        "succeeded": frozenset({"succeeded"}),
+    }
+
+    def _prune_deleted_jobs_cache(self, deleted_ids: list[str]) -> None:
+        if not deleted_ids:
+            return
+        with self.jobs._lock:
+            for jid in deleted_ids:
+                self.jobs._logs.pop(jid, None)
+                self.jobs._procs.pop(jid, None)
+
+    @staticmethod
+    def _pipeline_referenced_job_ids(row: dict[str, Any]) -> set[str]:
+        """收集一条 pipeline.run 引用到的所有 job_id（含 child_job_ids 与各步骤槽 job_id）。"""
+        refs: set[str] = set()
+        rid = str(row.get("id") or "").strip()
+        result = row.get("result")
+        if not isinstance(result, dict):
+            return refs
+        for cid in result.get("child_job_ids") or []:
+            cid_s = str(cid or "").strip()
+            if cid_s and cid_s != rid:
+                refs.add(cid_s)
+        for group in result.get("groups") or []:
+            if not isinstance(group, dict):
+                continue
+            for slot in group.get("steps") or []:
+                if not isinstance(slot, dict):
+                    continue
+                jid = str(slot.get("job_id") or "").strip()
+                if jid and jid != rid:
+                    refs.add(jid)
+        return refs
+
+    def job_delete(self, id: str) -> dict[str, Any]:
+        """删除单条已结束任务（仅删 wb_job 行，绝不碰磁盘文件）。"""
+        job = self.jobs.get(id)
+        if str(job.get("status") or "") in self._JOB_ACTIVE_STATUSES:
+            raise _S.WBError("CONFLICT", "进行中的任务不能删除，请先取消")
+        target_id = str(job["id"])
+        to_delete: list[str] = [target_id]
+        try:
+            if str(job.get("type") or "") == _S.PIPELINE_JOB_TYPE:
+                child_ids: list[str] = []
+                result = job.get("result")
+                if isinstance(result, dict):
+                    for cid in result.get("child_job_ids") or []:
+                        cid_s = str(cid or "").strip()
+                        if cid_s and cid_s != target_id:
+                            child_ids.append(cid_s)
+                for row in self.repo.job_find_children_by_pipeline(target_id):
+                    cid_s = str(row.get("id") or "").strip()
+                    if cid_s and cid_s != target_id:
+                        child_ids.append(cid_s)
+                child_ids = list(dict.fromkeys(child_ids))
+                if child_ids:
+                    child_rows = self.repo.job_get_many(child_ids)
+                    for crow in child_rows:
+                        if str(crow.get("status") or "") in self._JOB_ACTIVE_STATUSES:
+                            raise _S.WBError("CONFLICT", "进行中的任务不能删除，请先取消")
+                    # 保护被其他仍存活流水线引用（如续跑 inherit 继承）的子任务行。
+                    surviving_refs: set[str] = set()
+                    for prow in self.repo.job_list_pipelines_cleanup():
+                        if str(prow.get("id") or "") == target_id:
+                            continue
+                        surviving_refs.update(self._pipeline_referenced_job_ids(prow))
+                    to_delete.extend(
+                        str(crow["id"])
+                        for crow in child_rows
+                        if str(crow["id"]) not in surviving_refs
+                    )
+            deleted = self.repo.job_delete_many(to_delete)
+        except _S.RepoClosed:
+            raise _S.exit_conflict_error() from None
+        self._prune_deleted_jobs_cache(deleted)
+        if deleted:
+            self.events.emit("job.deleted", {"ids": deleted})
+        return {"deleted": deleted, "count": len(deleted)}
+
+    def job_clear(self, scope: str = "terminal") -> dict[str, Any]:
+        """按范围批量清理已结束任务（仅删 wb_job 行，绝不碰磁盘文件）。"""
+        key = str(scope or "").strip()
+        target_statuses = self._JOB_CLEAR_SCOPES.get(key)
+        if target_statuses is None:
+            raise _S.WBError(
+                "VALIDATION",
+                f"不支持的清理范围：{scope}",
+                "可选：terminal / failed_canceled / succeeded",
+            )
+        try:
+            rows = self.repo.job_all_cleanup_rows()
+        except _S.RepoClosed:
+            raise _S.exit_conflict_error() from None
+        by_id = {str(r["id"]): r for r in rows}
+        pipeline_children: dict[str, set[str]] = {}
+        pipeline_refs: dict[str, set[str]] = {}
+        for row in rows:
+            rid = str(row["id"])
+            if str(row.get("type") or "") == _S.PIPELINE_JOB_TYPE:
+                children = pipeline_children.setdefault(rid, set())
+                result = row.get("result")
+                if isinstance(result, dict):
+                    for cid in result.get("child_job_ids") or []:
+                        cid_s = str(cid or "").strip()
+                        if cid_s and cid_s != rid and cid_s in by_id:
+                            children.add(cid_s)
+                pipeline_refs[rid] = self._pipeline_referenced_job_ids(row) & set(by_id)
+        for row in rows:
+            rid = str(row["id"])
+            if str(row.get("type") or "") == _S.PIPELINE_JOB_TYPE:
+                continue
+            payload = row.get("payload")
+            if isinstance(payload, dict):
+                pid = str(payload.get("pipeline_id") or "").strip()
+                if pid and pid in pipeline_children:
+                    pipeline_children[pid].add(rid)
+
+        deleted_pipelines: set[str] = set()
+        kept_pipelines: set[str] = set()
+        for pid, children in pipeline_children.items():
+            prow = by_id[pid]
+            p_status = str(prow.get("status") or "")
+            has_active_child = any(
+                str(by_id[cid].get("status") or "") in self._JOB_ACTIVE_STATUSES
+                for cid in children
+                if cid in by_id
+            )
+            if p_status in target_statuses and not has_active_child:
+                deleted_pipelines.add(pid)
+            else:
+                kept_pipelines.add(pid)
+
+        protected_children: set[str] = set()
+        for pid in kept_pipelines:
+            protected_children.update(pipeline_children.get(pid, ()))
+            protected_children.update(pipeline_refs.get(pid, ()))
+
+        cascade_children: set[str] = set()
+        for pid in deleted_pipelines:
+            for cid in pipeline_children.get(pid, ()):
+                if (
+                    cid not in protected_children
+                    and str(by_id[cid].get("status") or "") not in self._JOB_ACTIVE_STATUSES
+                ):
+                    cascade_children.add(cid)
+
+        to_delete: list[str] = []
+        for row in rows:
+            rid = str(row["id"])
+            status = str(row.get("status") or "")
+            if status in self._JOB_ACTIVE_STATUSES:
+                continue
+            if str(row.get("type") or "") == _S.PIPELINE_JOB_TYPE:
+                if rid in deleted_pipelines:
+                    to_delete.append(rid)
+                continue
+            if rid in protected_children:
+                continue
+            if rid in cascade_children or status in target_statuses:
+                to_delete.append(rid)
+
+        try:
+            deleted = self.repo.job_delete_many(to_delete)
+        except _S.RepoClosed:
+            raise _S.exit_conflict_error() from None
+        self._prune_deleted_jobs_cache(deleted)
+        if deleted:
+            self.events.emit("job.deleted", {"ids": deleted})
+        return {"deleted": deleted, "count": len(deleted)}
+
     def job_demo_submit(self, seconds: float = 10.0) -> dict[str, Any]:
         return self.jobs.submit("dev.demo", payload={"seconds": float(seconds)})
 

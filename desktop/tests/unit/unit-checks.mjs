@@ -2426,11 +2426,11 @@ try {
     const primary = Array.from(jl.JOB_PRIMARY_TAB_IDS);
     const more = Array.from(jl.JOB_MORE_TAB_IDS);
     const union = Array.from(new Set([...primary, ...more])).sort();
-    check("UI2", "D3 高频 4 Tab + 更多 5 Tab（transcribe 入 More）无交集且并集为全部 9 个分类",
-      JSON.stringify(primary) === JSON.stringify(["all", "download", "clip", "export"]) &&
-      JSON.stringify(more) === JSON.stringify(["transcribe", "subtitle", "summary", "merge", "system"]) &&
-      primary.length + more.length === 9 &&
-      JSON.stringify(union) === JSON.stringify(["all", "clip", "download", "export", "merge", "subtitle", "summary", "system", "transcribe"]));
+    check("UI2", "D3/B2a 高频 4 Tab（含 active）+ 更多 6 Tab（export 入 More）无交集且并集为全部 10 个分类",
+      JSON.stringify(primary) === JSON.stringify(["all", "active", "download", "clip"]) &&
+      JSON.stringify(more) === JSON.stringify(["transcribe", "subtitle", "summary", "merge", "export", "system"]) &&
+      primary.length + more.length === 10 &&
+      JSON.stringify(union) === JSON.stringify(["active", "all", "clip", "download", "export", "merge", "subtitle", "summary", "system", "transcribe"]));
     check("UI2", "isJobMoreTab 覆盖全部低频 Tab 且排除高频 Tab",
       more.every((id) => jl.isJobMoreTab(id) === true) && primary.every((id) => jl.isJobMoreTab(id) === false));
 

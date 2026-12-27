@@ -23,6 +23,7 @@ from video_workbench.app.schemas.common import (
     FsProbeDropParams,
     IdParams,
     ImportParams,
+    JobClearParams,
     LegacyImportRunParams,
     ListParams,
     LogTailParams,
@@ -137,6 +138,7 @@ from video_workbench.app.schemas.merge_modes import (
     TaskModeRunProjectsParams,
     TaskModeSaveParams,
     TaskModeSelectParams,
+    TaskModeStepRerunParams,
 )
 
 __all__ = [
@@ -197,6 +199,7 @@ __all__ = [
     "GlossaryPutParams",
     "IdParams",
     "ImportParams",
+    "JobClearParams",
     "LegacyCleanParams",
     "LegacyImportRunParams",
     "LightPrepareParams",
@@ -265,6 +268,7 @@ __all__ = [
     "TaskModeRunProjectsParams",
     "TaskModeSaveParams",
     "TaskModeSelectParams",
+    "TaskModeStepRerunParams",
     "TranscribeStartParams",
     "TranslateParams",
     "TranslationParams",

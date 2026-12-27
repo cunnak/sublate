@@ -412,7 +412,7 @@ def test_e2_b_retrying_the_parent_does_not_rerun_succeeded_steps(service, monkey
     inherited_slot = _slot(groups, "transcribe")
     assert inherited_slot["status"] == "succeeded", inherited_slot
     assert inherited_slot["stage"] == "上次已完成", inherited_slot
-    assert inherited_slot["job_id"] == "", inherited_slot
+    assert inherited_slot["job_id"] == _slot(_row(service, pipeline_id)["result"]["groups"], "transcribe")["job_id"], inherited_slot
     assert _slot(groups, "subtitle.split")["status"] == "failed"
     assert resumed_row["status"] == "failed"
     assert resumed_row["attempts"] == 1, resumed_row

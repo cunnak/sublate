@@ -806,7 +806,7 @@ export class AppUpdater {
         this.persist();
         return this.patch({});
       }
-      const latest = normalizeVersionTag(release.tag_name);
+      const latest = normalizeVersionTag(release.tag_name ?? "");
       // A release tag flows into updates/<version>/<asset>; reject anything that
       // is not a strict semver (path traversal, separators, control chars).
       if (!isValidVersionTag(latest)) {
