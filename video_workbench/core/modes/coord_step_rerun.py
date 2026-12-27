@@ -212,7 +212,7 @@ class CoordStepRerunMixin:
         if not isinstance(groups, list):
             return
         total = len(all_job_ids)
-        initial_stage = f"第 0/{total} 条" if total > 1 else ""
+        initial_stage = f"第 1/{total} 条" if total > 1 else ""
         hit = False
         for group in groups:
             if not isinstance(group, dict) or str(group.get("group_key") or "") != group_key:
@@ -224,6 +224,8 @@ class CoordStepRerunMixin:
                 slot["status"] = "running" if total > 1 else str(primary_job.get("status") or "queued")
                 slot["progress"] = 0.0
                 slot["stage"] = initial_stage
+                slot["batch_total"] = total if total > 1 else 0
+                slot["batch_done"] = 0
                 slot["error_message"] = ""
                 slot["can_retry"] = False
                 slot["can_cancel"] = True
@@ -285,7 +287,7 @@ class CoordStepRerunMixin:
                     if active:
                         slot_status = "running"
                         slot_progress = min(0.99, agg_progress)
-                        slot_stage = f"第 {done}/{total} 条"
+                        slot_stage = _TM._format_batch_stage(min(done + 1, total), total)
                         slot_error = ""
                     elif failed:
                         slot_status = "failed"
@@ -317,6 +319,8 @@ class CoordStepRerunMixin:
                         error_message=slot_error,
                         can_cancel=bool(active),
                         can_retry=slot_status in ("failed", "canceled"),
+                        batch_total=total,
+                        batch_done=done,
                     )
                     if not active:
                         if slot_status == "succeeded":
@@ -346,6 +350,8 @@ class CoordStepRerunMixin:
         error_message: str,
         can_cancel: bool,
         can_retry: bool,
+        batch_total: int | None = None,
+        batch_done: int | None = None,
     ) -> None:
         try:
             row = self.service.repo.job_get(pipeline_id)
@@ -370,6 +376,10 @@ class CoordStepRerunMixin:
                 slot["error_message"] = error_message
                 slot["can_cancel"] = can_cancel
                 slot["can_retry"] = can_retry
+                if batch_total is not None:
+                    slot["batch_total"] = int(batch_total)
+                if batch_done is not None:
+                    slot["batch_done"] = int(batch_done)
                 hit = True
         if not hit:
             return

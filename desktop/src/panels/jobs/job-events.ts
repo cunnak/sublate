@@ -104,6 +104,14 @@ export function applyChildToParent(rows: readonly JobRow[], child: JobRow | null
     const next = patchParentSteps(row, (step) => {
       if (String(step.job_id ?? "") !== String(child.id)) return null;
       const failed = String(child.status ?? "") === "failed";
+      // 批次步骤（batch_total > 1）由父任务 job.updated 聚合进度权威驱动；
+      // 单个子任务心跳不覆盖 step.progress / step.status / step.stage。
+      if (Number(step.batch_total) > 1) {
+        if (failed && child.error_message && !step.error_message) {
+          return { ...step, error_message: child.error_message };
+        }
+        return null;
+      }
       return {
         ...step,
         status: child.status ?? step.status,

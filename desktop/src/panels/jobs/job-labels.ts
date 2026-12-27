@@ -47,7 +47,12 @@ const KIND_KEYS: Readonly<Record<string, I18nKey>> = {
   "dev.demo": "jobs.kind.dev.demo",
 };
 
+/** 是否属于已知的后端 job type 枚举。 */
+export function isKnownJobKind(type: string): boolean {
+  return Object.prototype.hasOwnProperty.call(KIND_KEYS, String(type ?? "").trim());
+}
+
 /** 后端 job type → 词条 key；认不出的回落「任务」。 */
 export function jobKindKey(type: string): I18nKey {
-  return KIND_KEYS[String(type ?? "")] ?? "jobs.type.unknown";
+  return KIND_KEYS[String(type ?? "").trim()] ?? "jobs.type.unknown";
 }

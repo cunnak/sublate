@@ -1019,7 +1019,7 @@ def test_run_step_split_passes_the_skipped_reason_through(service, monkeypatch):
     status = service.pipelines._run_step("p1", "subtitle.split", {}, state)
 
     assert status == "skipped"
-    assert state["skipped"] == [{"module": "subtitle.split", "reason": "no_word_timestamps"}]
+    assert state["skipped"] == [{"module": "subtitle.split", "reason": "缺少词级时间戳，已跳过断句"}]
     assert applied == []
 
 

@@ -83,9 +83,8 @@ class CoordStagesMixin:
             raise WBError("CONFLICT", "智能断句失败")
         res = done.get("result") or {}
         if res.get("skipped"):
-            state["skipped"].append(
-                {"module": "subtitle.split", "reason": str(res.get("reason") or "")}
-            )
+            reason = _TM._localize_skip_reason(str(res.get("reason") or ""))
+            state["skipped"].append({"module": "subtitle.split", "reason": reason})
             return "skipped"
         service.subtitle_split_apply(project_id, job_id=jid)
         return "succeeded"

@@ -525,8 +525,8 @@ export const zhCN = {
   "statusbar.progress.idle": "空闲",
   "statusbar.progress.summary": "{count} 个任务 · {step}",
   "statusbar.progress.percent": "{percent}%",
-  "statusbar.progress.eta": "ETA {eta}",
-  "statusbar.progress.eta.none": "ETA --",
+  "statusbar.progress.eta": "剩余 {eta}",
+  "statusbar.progress.eta.none": "剩余 --",
   "statusbar.hardware.diagnose": "打开硬件诊断",
   /* 底栏硬件区是纯文本只读状态：编码与转录两件事各说各的，不并排 4 枚徽章。 */
   "statusbar.hardware.summary": "{encode} · {transcribe}",
@@ -1823,6 +1823,8 @@ export const zhCN = {
   "job.stage.step": "第 {index}/{total} 步 · {label} {percent}%",
   "job.stage.canceled": "已取消（已完成 {done}/{total} 步）",
   "job.stage.read_items": "读 {count} 集总结",
+  "job.stage.no_word_timestamps": "缺少词级时间戳，已跳过断句",
+  "job.stage.batch_item": "{label} {current}/{total}",
 
   /* ======================= Phase 3 · S2 后端 summary.role.* 语义码（19 条） */
   "summary.role.standard.name": "标准",

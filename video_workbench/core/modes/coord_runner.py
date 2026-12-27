@@ -219,7 +219,10 @@ class CoordRunnerMixin:
                 continue
             reason = ""
             if status == "skipped":
-                reason = str((state["skipped"][-1] if state["skipped"] else {}).get("reason") or "")
+                raw_reason = str(
+                    (state["skipped"][-1] if state["skipped"] else {}).get("reason") or ""
+                )
+                reason = _TM._localize_skip_reason(raw_reason)
             if run is not None:
                 run.end_step(slot_key, status)
                 if reason:

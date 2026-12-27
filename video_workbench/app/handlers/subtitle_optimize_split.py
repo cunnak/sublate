@@ -475,8 +475,11 @@ class SubtitleOptimizeSplitMixin:
             reason = str(result.get("reason") or "")
             if reason == "no_word_timestamps":
                 ctx.log("没有词级时间戳，按设置跳过断句")
+                ctx.progress(1.0, stage="缺少词级时间戳，已跳过断句")
             else:
                 ctx.log(f"断句跳过：{reason}")
+                if reason:
+                    ctx.progress(1.0, stage=f"已跳过：{reason}")
             return result
         failed = result.get("failed") or []
         if failed:

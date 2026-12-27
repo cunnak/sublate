@@ -14,6 +14,7 @@ import { hasI18nKey, t, type I18nVars } from "./index";
 import { zhCN } from "./zh-CN";
 import { localizeModuleLabelText } from "./catalog-labels";
 import { resolveRpcError } from "./error-message";
+import { isKnownJobKind, jobKindKey } from "../panels/jobs/job-labels";
 
 export type JsonPrimitive = string | number | boolean | null;
 
@@ -121,6 +122,9 @@ const RAW_STAGE_CODE_MAP: Record<string, string> = {
   exporting: "job.stage.exporting",
   render: "job.stage.exporting",
   rendering: "job.stage.exporting",
+  no_word_timestamps: "job.stage.no_word_timestamps",
+  waiting_merge: "job.stage.waiting_merge",
+  waiting_review: "job.stage.waiting_review",
 };
 let stageCodeByZhCache: Map<string, string> | null = null;
 function stageCodeByZh(): Map<string, string> {
@@ -151,10 +155,12 @@ export function localizeJobStage(
 ): string {
   const fallback = typeof stage === "string" ? stage : "";
   const explicitCode = typeof stageCode === "string" ? stageCode : "";
-  const rawKey = fallback.trim().toLowerCase();
+  const trimmed = fallback.trim();
+  const rawKey = trimmed.toLowerCase();
   const rawMapped = !explicitCode && rawKey && RAW_STAGE_CODE_MAP[rawKey] ? RAW_STAGE_CODE_MAP[rawKey] : "";
+  const kindMapped = !explicitCode && !rawMapped && trimmed && isKnownJobKind(trimmed) ? jobKindKey(trimmed) : "";
   const code =
-    explicitCode || (fallback ? stageCodeByZh().get(fallback) ?? "" : "") || rawMapped;
+    explicitCode || (fallback ? stageCodeByZh().get(fallback) ?? "" : "") || rawMapped || kindMapped;
   const paramsForRender = { ...(stageParams ?? {}) };
   if (code === "job.stage.step" && typeof paramsForRender.label === "string") {
     paramsForRender.label = localizeModuleLabelText(paramsForRender.label);

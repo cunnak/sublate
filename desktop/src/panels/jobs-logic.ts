@@ -486,6 +486,9 @@ export interface PipelineStepSlot {
   retried_standalone: boolean;
   step_index: number;
   step_total: number;
+  batch_total?: number;
+  stage_code?: string;
+  stage_params?: Record<string, string | number | boolean | null> | null;
 }
 
 /** 流水线快照里的一个分组（`snapshot().groups`）。 */

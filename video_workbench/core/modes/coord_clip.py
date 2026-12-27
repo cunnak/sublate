@@ -103,20 +103,33 @@ class CoordClipMixin:
         module: str,
         label: str,
         state: dict[str, Any],
+        job_ids: list[str] | None = None,
     ) -> str:
         run = self._current_run()
+        slot_key = run.current_slot() if run is not None else ""
+        total = len(items)
+        batch_active = bool(run is not None and slot_key and total > 1)
+        if batch_active and run is not None:
+            run.begin_batch(slot_key, total, job_ids=job_ids)
         succeeded = 0
         failures: list[dict[str, Any]] = []
-        for item in items:
-            if run is not None and run.is_canceled():
-                raise WBError("CANCELED", "流水线已取消")
-            try:
-                fn(item)
-                succeeded += 1
-            except Exception as exc:  # noqa: BLE001 - 单条容错：记录后继续下一条
-                if isinstance(exc, WBError) and exc.code == "CANCELED":
-                    raise
-                failures.append({"item": item, "reason": _TM._err_text(exc)})
+        try:
+            for index, item in enumerate(items):
+                if run is not None and run.is_canceled():
+                    raise WBError("CANCELED", "流水线已取消")
+                try:
+                    fn(item)
+                    succeeded += 1
+                except Exception as exc:  # noqa: BLE001 - 单条容错：记录后继续下一条
+                    if isinstance(exc, WBError) and exc.code == "CANCELED":
+                        raise
+                    failures.append({"item": item, "reason": _TM._err_text(exc)})
+                if batch_active and run is not None:
+                    run.advance_batch(slot_key, succeeded + len(failures), index + 1)
+        finally:
+            if batch_active and run is not None:
+                done_stage = f"已完成（{total}/{total} 条）" if (succeeded == total and not failures) else ""
+                run.end_batch(slot_key, stage=done_stage)
         if succeeded == 0 and failures:
             raise WBError(
                 "CONFLICT",

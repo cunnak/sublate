@@ -139,6 +139,7 @@ class CoordExportMixin:
         jobs = list((res or {}).get("jobs") or []) if isinstance(res, dict) else []
         if not jobs:
             return "succeeded"
+        batch_job_ids = [_TM._job_id(item) for item in jobs if _TM._job_id(item)]
 
         def _wait_one(item: Any) -> None:
             done = self._wait_job(_TM._job_id(item))
@@ -152,6 +153,7 @@ class CoordExportMixin:
             module="clip.export",
             label="切片视频导出",
             state=state,
+            job_ids=batch_job_ids,
         )
 
     def _clip_deliver_step(

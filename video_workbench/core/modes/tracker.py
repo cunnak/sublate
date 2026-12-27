@@ -55,6 +55,7 @@ class PipelineRunTracker(PipelineRunTrackerStateMixin):
         self.resumed_from = str(resumed_from or "")
         self.groups: list[dict[str, Any]] = []
         self._index: dict[str, dict[str, Any]] = {}
+        self._batches: dict[str, dict[str, Any]] = {}
         self.child_job_ids: list[str] = []
         self.waiting_merge = False
         self.pending_merge_id = ""
@@ -128,6 +129,8 @@ class PipelineRunTracker(PipelineRunTrackerStateMixin):
         slot = self._index.get(str(slot_key))
         if slot is None:
             return
+        if self._note_batch_child(slot_key, job):
+            return
         job_id = str(job.get("id") or "")
         status = str(job.get("status") or "")
         with self._lock:
@@ -141,7 +144,7 @@ class PipelineRunTracker(PipelineRunTrackerStateMixin):
                 slot["progress"] = 1.0
             elif status in ("running", "queued"):
                 slot["progress"] = max(0.0, min(1.0, float(job.get("progress") or 0.0)))
-            slot["stage"] = str(job.get("stage") or "")
+            slot["stage"] = _TM._localize_skip_reason(str(job.get("stage") or ""))
             if status == "failed":
                 slot["error_message"] = str(job.get("error_message") or "")
             slot["can_cancel"] = status in ("running", "queued")

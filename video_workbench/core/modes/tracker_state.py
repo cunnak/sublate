@@ -242,11 +242,14 @@ class PipelineRunTrackerStateMixin:
         if slot is None:
             return ""
         with self._lock:
+            self._batches.pop(str(slot["_key"]), None)
             slot["status"] = status
             if status == "running":
                 slot["progress"] = 0.0
             slot["stage"] = ""
             slot["error_message"] = ""
+            slot["batch_total"] = 0
+            slot["batch_done"] = 0
             slot["can_cancel"] = status in ("running", "queued")
             slot["can_retry"] = False
         self._local.slot = str(slot["_key"])
@@ -260,9 +263,12 @@ class PipelineRunTrackerStateMixin:
         if slot is None:
             return
         with self._lock:
+            self._batches.pop(str(slot_key), None)
             slot["status"] = str(status)
             if status in ("succeeded", "skipped"):
                 slot["progress"] = 1.0
+                if int(slot.get("batch_total") or 0) > 1:
+                    slot["batch_done"] = int(slot["batch_total"])
             elif status == "failed":
                 slot["error_message"] = str(error or "")
             slot["can_cancel"] = False
@@ -270,6 +276,222 @@ class PipelineRunTrackerStateMixin:
         if str(getattr(self._local, "slot", "")) == str(slot_key):
             self._local.slot = ""
         self.push(force=True)
+
+    def begin_batch(
+        self, slot_key: str, total: int, job_ids: list[str] | None = None
+    ) -> None:
+        """开启批量步骤槽的聚合进度跟踪（total > 1 时启用，并立即登记全部子任务 ID）。"""
+        key = str(slot_key or "")
+        total_i = int(total or 0)
+        clean_ids = list(
+            dict.fromkeys(
+                str(jid or "").strip() for jid in (job_ids or []) if str(jid or "").strip()
+            )
+        )
+        if not key:
+            return
+        if total_i <= 1:
+            if len(clean_ids) == 1:
+                self.attach_job(key, clean_ids[0])
+            return
+        slot = self._index.get(key)
+        if slot is None:
+            return
+        with self._lock:
+            for jid in clean_ids:
+                if jid not in self.child_job_ids:
+                    self.child_job_ids.append(jid)
+            if clean_ids and not slot.get("job_id"):
+                slot["job_id"] = clean_ids[0]
+            eff_total = max(total_i, len(clean_ids))
+            self._batches[key] = {
+                "total": eff_total,
+                "completed": 0,
+                "current_index": 0,
+                "job_ids": clean_ids,
+                "last_progress": 0.0,
+            }
+            slot["batch_total"] = eff_total
+            slot["batch_done"] = 0
+            slot["stage"] = _TM._format_batch_stage(1, eff_total)
+            slot["can_cancel"] = True
+            if not clean_ids:
+                slot["status"] = "running"
+                slot["progress"] = 0.0
+        if clean_ids:
+            self._sync_batch_jobs(key, force=True)
+        else:
+            self.push(force=True)
+
+    def advance_batch(
+        self, slot_key: str, completed: int, current_index: int | None = None
+    ) -> None:
+        """批量循环完成一条后推进聚合进度与序号。"""
+        key = str(slot_key or "")
+        if not key:
+            return
+        has_job_ids = False
+        changed = False
+        with self._lock:
+            batch = self._batches.get(key)
+            slot = self._index.get(key)
+            if batch is None or slot is None:
+                return
+            total = int(batch["total"])
+            done = max(0, min(total, int(completed)))
+            batch["completed"] = done
+            if current_index is not None:
+                batch["current_index"] = max(0, min(total - 1, int(current_index)))
+            else:
+                batch["current_index"] = min(done, total - 1)
+            has_job_ids = bool(batch["job_ids"])
+            if not has_job_ids:
+                raw_agg = done / max(1, total)
+                agg = max(float(batch["last_progress"]), min(0.99, max(0.0, raw_agg)))
+                batch["last_progress"] = agg
+                prev_done = int(slot.get("batch_done") or 0)
+                slot["batch_total"] = total
+                slot["batch_done"] = done
+                slot["status"] = "running"
+                slot["progress"] = agg
+                slot["stage"] = (
+                    _TM._format_batch_stage(min(done + 1, total), total)
+                    if done < total
+                    else f"已完成（{total}/{total} 条）"
+                )
+                slot["can_cancel"] = done < total
+                changed = done != prev_done
+        if has_job_ids:
+            self._sync_batch_jobs(key, force=True)
+        else:
+            self.push(force=changed)
+
+    def end_batch(self, slot_key: str, *, stage: str = "") -> None:
+        """结束批量上下文，保留 batch_total 供完成态展示与前端防覆盖校验。"""
+        key = str(slot_key or "")
+        if not key:
+            return
+        with self._lock:
+            batch = self._batches.pop(key, None)
+            slot = self._index.get(key)
+            if batch is not None and slot is not None:
+                slot["batch_total"] = int(batch["total"])
+                if stage:
+                    slot["stage"] = str(stage)
+
+    def _sync_batch_jobs(
+        self,
+        slot_key: str,
+        current_job: dict[str, Any] | None = None,
+        *,
+        force: bool = False,
+    ) -> None:
+        """按预提交的全部子任务 ID 汇总批量槽进度（不依赖子任务执行顺序）。"""
+        key = str(slot_key or "")
+        with self._lock:
+            batch = self._batches.get(key)
+            if batch is None or not batch.get("job_ids"):
+                return
+            job_ids = list(batch["job_ids"])
+            total = max(int(batch["total"]), len(job_ids))
+        cur_id = str((current_job or {}).get("id") or "")
+        states: list[dict[str, Any]] = []
+        for jid in job_ids:
+            if cur_id and jid == cur_id and isinstance(current_job, dict):
+                states.append(current_job)
+                continue
+            try:
+                states.append(self.service.jobs.get(jid))
+            except Exception:  # noqa: BLE001 - 子任务缺失时按排队兜底
+                states.append({"id": jid, "status": "queued", "progress": 0.0, "stage": ""})
+        terminal_statuses = ("succeeded", "failed", "canceled")
+        terminal_count = 0
+        active_progress = 0.0
+        running_jobs: list[dict[str, Any]] = []
+        for item in states:
+            st = str(item.get("status") or "")
+            if st in terminal_statuses:
+                terminal_count += 1
+            else:
+                active_progress += max(0.0, min(1.0, float(item.get("progress") or 0.0)))
+                if st == "running":
+                    running_jobs.append(item)
+        raw_agg = (terminal_count + active_progress) / max(1, total)
+        slot_status = "running" if (running_jobs or terminal_count > 0) else "queued"
+        rep_job = running_jobs[0] if running_jobs else (current_job or {})
+        rep_status = str(rep_job.get("status") or "")
+        child_stage = "" if rep_status in terminal_statuses else str(rep_job.get("stage") or "")
+        item_no = min(terminal_count + 1, total)
+        stage_text = _TM._format_batch_stage(item_no, total, child_stage)
+        milestone = False
+        with self._lock:
+            batch = self._batches.get(key)
+            slot = self._index.get(key)
+            if batch is None or slot is None:
+                return
+            agg = max(float(batch["last_progress"]), min(0.99, max(0.0, raw_agg)))
+            batch["last_progress"] = agg
+            prev_status = str(slot.get("status") or "")
+            prev_done = int(slot.get("batch_done") or 0)
+            rep_id = str(rep_job.get("id") or "")
+            if rep_id:
+                slot["job_id"] = rep_id
+                if rep_id not in self.child_job_ids:
+                    self.child_job_ids.append(rep_id)
+            slot["batch_total"] = total
+            slot["batch_done"] = terminal_count
+            slot["status"] = slot_status
+            slot["progress"] = agg
+            slot["stage"] = stage_text
+            slot["can_cancel"] = True
+            milestone = (prev_status != slot_status) or (prev_done != terminal_count)
+        self.push(force=force or milestone)
+
+    def _note_batch_child(self, slot_key: str, job: dict[str, Any]) -> bool:
+        """若当前槽处于批量上下文，按聚合口径更新并返回 True；否则返回 False。"""
+        key = str(slot_key or "")
+        with self._lock:
+            batch = self._batches.get(key)
+            if batch is None or int(batch.get("total") or 0) <= 1:
+                return False
+            has_job_ids = bool(batch.get("job_ids"))
+        if has_job_ids:
+            self._sync_batch_jobs(key, current_job=job)
+            return True
+        job_id = str(job.get("id") or "")
+        status = str(job.get("status") or "")
+        is_terminal = status in ("succeeded", "failed", "canceled")
+        child_p = 1.0 if is_terminal else max(0.0, min(1.0, float(job.get("progress") or 0.0)))
+        milestone = False
+        with self._lock:
+            batch = self._batches.get(key)
+            slot = self._index.get(key)
+            if batch is None or slot is None:
+                return False
+            if job_id:
+                slot["job_id"] = job_id
+                if job_id not in self.child_job_ids:
+                    self.child_job_ids.append(job_id)
+            total = int(batch["total"])
+            completed = int(batch["completed"])
+            raw_agg = (completed + child_p) / max(1, total)
+            agg = max(float(batch["last_progress"]), min(0.99, max(0.0, raw_agg)))
+            batch["last_progress"] = agg
+            batch_done = min(total, completed + (1 if is_terminal else 0))
+            item_no = min(batch_done + 1, total) if is_terminal else min(completed + 1, total)
+            child_stage = "" if is_terminal else str(job.get("stage") or "")
+            stage_text = _TM._format_batch_stage(item_no, total, child_stage)
+            prev_status = str(slot.get("status") or "")
+            prev_done = int(slot.get("batch_done") or 0)
+            slot["batch_total"] = total
+            slot["batch_done"] = batch_done
+            slot["status"] = "running"
+            slot["progress"] = agg
+            slot["stage"] = stage_text
+            slot["can_cancel"] = True
+            milestone = (prev_status != "running") or (prev_done != batch_done)
+        self.push(force=milestone)
+        return True
 
     def mark(self, group_key: str, module: str, **fields: Any) -> None:
         slot = self.find_slot(group_key, module)

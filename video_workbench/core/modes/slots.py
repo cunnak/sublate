@@ -40,6 +40,35 @@ _SUMMARY_KEYS = (
     "pending",
 )
 
+#: 子任务 / 阶段返回的裸英文跳过原因码 → 面向用户的中文步骤说明。
+_SKIP_REASON_LABELS: dict[str, str] = {
+    "no_word_timestamps": "缺少词级时间戳，已跳过断句",
+    "empty_segments": "没有可处理的字幕段落，已跳过",
+    "no_transcript": "前置语音转录未完成，已跳过",
+    "no_summary": "前置内容总结未完成，已跳过",
+    "already_done": "已有产物，已跳过",
+    "reused_subtitle": "已复用平台字幕，已跳过",
+}
+
+
+def _localize_skip_reason(reason: str) -> str:
+    """把已知的裸英文原因码翻译为中文，其它文案原样透传。"""
+    text = str(reason or "").strip()
+    if not text:
+        return ""
+    return _SKIP_REASON_LABELS.get(text, text)
+
+
+def _format_batch_stage(item_no: int, total: int, child_stage: str = "") -> str:
+    """批量步骤进度文案：统一显示「第 k/N 条」，有非冗余子阶段时追加说明。"""
+    total_i = max(1, int(total or 1))
+    current_i = max(1, min(int(item_no or 1), total_i))
+    prefix = f"第 {current_i}/{total_i} 条"
+    detail = _localize_skip_reason(str(child_stage or "").strip())
+    if not detail or detail in ("完成", "已完成", prefix) or detail.startswith(prefix):
+        return prefix
+    return f"{prefix} · {detail}"
+
 
 def _slot_contribution(slot: dict[str, Any]) -> float:
     """一个步骤槽对总进度的贡献（D6-6A 等权）。
@@ -186,6 +215,9 @@ def _slot(
         # 这一步在所属分组里是第几步（收起态那句「第 2/5 步」靠它）。
         "step_index": int(step_index),
         "step_total": int(step_total),
+        # 批量子任务槽（>1 时启用聚合进度，前端 applyChildToParent 据此避免单子覆盖）。
+        "batch_total": 0,
+        "batch_done": 0,
     }
 
 

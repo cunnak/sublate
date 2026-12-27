@@ -35,6 +35,7 @@ import {
 } from "../jobs-logic";
 import { jobKindKey } from "./job-labels";
 import { localizeModuleLabel } from "../../i18n/catalog-labels";
+import { localizeJobStage } from "../../i18n/semantics";
 
 function asRecord(value: unknown): Record<string, unknown> {
   if (value && typeof value === "object" && !Array.isArray(value)) return value as Record<string, unknown>;
@@ -113,14 +114,14 @@ function pipelineSummary(job: JobRow, stats: PipelineStats, expanded: boolean): 
     const reason =
       String(failedStep?.error_message || "") ||
       String(job.error_message || "") ||
-      String(failedStep?.stage || "");
+      localizeJobStage(failedStep?.stage, failedStep?.stage_code, failedStep?.stage_params);
     if (reason) return reason;
   }
   if (status === "canceled") {
     return t("job.stage.canceled", { done: countOf(result, "succeeded", stats.done), total });
   }
   if (status === "queued") return t("jobs.pipeline.queued", { total });
-  return String(job.stage || "") || t("jobs.pipeline.fallback");
+  return localizeJobStage(job.stage) || t("jobs.pipeline.fallback");
 }
 
 interface StepRowProps {
@@ -158,7 +159,12 @@ function PipelineStepRow({
     String(step.module ?? ""),
     String(step.label || "") || t(jobKindKey(String(step.module ?? ""))) || String(step.module ?? "") || t("jobs.pipeline.stepFallback"),
   );
-  const note = isWaitingReview ? String(step.error_message || "") : String(step.error_message || step.stage || "");
+  const rawError = String(step.error_message || "");
+  const errorNote = isSkipped ? localizeJobStage(rawError) : rawError;
+  const stageNote = !errorNote && !isWaitingReview
+    ? localizeJobStage(step.stage, step.stage_code, step.stage_params)
+    : "";
+  const note = isWaitingReview ? rawError : errorNote || stageNote;
   const showStatusPill = !(isSkipped && note) && !isWaitingReview;
   return (
     <div

@@ -76,4 +76,6 @@ export const enUS: Record<I18nKey, string> = {
   "jobs.cleared": "Cleared {count} finished task(s)",
   "jobs.clearEmpty": "No finished tasks to clear",
   "jobs.clearFailed": "Clear failed",
+  "job.stage.no_word_timestamps": "No word timestamps; split skipped",
+  "job.stage.batch_item": "{label} {current}/{total}",
 };

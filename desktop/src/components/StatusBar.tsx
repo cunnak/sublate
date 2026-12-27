@@ -23,14 +23,24 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import type { HardwareSummary, StageKey } from "../../shared/ipc-contract";
 import { t, useLocale, type I18nKey } from "../i18n";
 import { resolveUnknownError } from "../i18n/error-message";
-import { localizeJobStage, type JsonPrimitive } from "../i18n/semantics";
 import { Icon } from "../components/ui/Icon";
 import { Dialog } from "../components/ui/Dialog";
 import { callRpc, callRawRpc, hasDesktopBridge } from "../system/rpc";
 import { PANEL_IDS, PANEL_TITLE_KEYS, type PanelId, type PanelMode } from "../panels/types";
 import type { PanelActivity } from "../panels/use-panel-activity";
 import { STAGES } from "../workspace/stages";
+import {
+  extractJobEventPatch,
+  normalizeJobList,
+  removeJobEntries,
+  summarizeStatusBarJobs,
+  toJobEntry,
+  upsertJobEntry,
+  type JobEntry,
+} from "./statusbar-jobs";
 import "../styles/m5.css";
+
+export { toJobEntry, type JobEntry };
 
 export interface StatusBarProps {
   /** 当前工作区（顶栏切换的 6 阶段之一）。 */
@@ -51,23 +61,6 @@ const PANEL_SHORT_KEYS: Record<PanelId, I18nKey> = {
   exportQueue: "statusbar.panels.exportQueue",
 };
 
-/** \`job.list\` / \`job.updated\` 投影后的最小任务形状。 */
-interface JobEntry {
-  id: string;
-  title: string;
-  status: string;
-  stage: string;
-  /** S2 语义码：英文界面下阶段名走字典，不再漏后端中文。 */
-  stageCode: string;
-  stageParams: Record<string, JsonPrimitive> | null;
-  progress: number;
-  speed: string;
-  eta: string;
-}
-
-/** 后端任务状态里算"活跃"的那几个。 */
-const ACTIVE_STATUSES = new Set(["queued", "pending", "running", "paused"]);
-
 /**
  * 底栏硬件区的一句话纯文本状态（Q6）。
  *
@@ -85,60 +78,6 @@ export function hardwareStatusText(hardware: HardwareSummary | null): string {
     ? t("statusbar.hardware.transcribe.gpu")
     : t("statusbar.hardware.transcribe.cpu");
   return t("statusbar.hardware.summary", { encode, transcribe });
-}
-
-function pickString(source: Record<string, unknown>, keys: string[]): string {
-  for (const key of keys) {
-    const value = source[key];
-    if (typeof value === "string" && value) return value;
-  }
-  return "";
-}
-
-function pickNumber(source: Record<string, unknown>, keys: string[]): number {
-  for (const key of keys) {
-    const value = source[key];
-    if (typeof value === "number" && Number.isFinite(value)) return value;
-    if (typeof value === "string" && value.trim()) {
-      const parsed = Number(value);
-      if (Number.isFinite(parsed)) return parsed;
-    }
-  }
-  return 0;
-}
-
-/** 把后端任务行投影成本组件要的形状；没有 id 的行直接丢弃。 */
-export function toJobEntry(raw: unknown): JobEntry | null {
-  if (!raw || typeof raw !== "object") return null;
-  const record = raw as Record<string, unknown>;
-  const id = pickString(record, ["id", "job_id"]);
-  if (!id) return null;
-  const rawParams = record.stage_params;
-  return {
-    id,
-    title: pickString(record, ["title", "name", "kind", "type"]) || id,
-    status: pickString(record, ["status", "state"]) || "queued",
-    stage: pickString(record, ["stage", "step"]),
-    stageCode: pickString(record, ["stage_code"]),
-    stageParams: rawParams && typeof rawParams === "object" ? (rawParams as Record<string, JsonPrimitive>) : null,
-    progress: Math.max(0, Math.min(1, pickNumber(record, ["progress", "percent"]))),
-    speed: pickString(record, ["speed", "rate"]),
-    eta: pickString(record, ["eta", "remaining"]),
-  };
-}
-
-function normalizeJobList(raw: unknown): JobEntry[] {
-  const items = Array.isArray(raw)
-    ? raw
-    : Array.isArray((raw as { items?: unknown })?.items)
-      ? ((raw as { items: unknown[] }).items ?? [])
-      : [];
-  const out: JobEntry[] = [];
-  for (const item of items) {
-    const entry = toJobEntry(item);
-    if (entry) out.push(entry);
-  }
-  return out;
 }
 
 /** 字节数 → 人类可读（GB/TB）；取不到时返回空串，由调用方显示缺省文本。 */
@@ -196,7 +135,7 @@ export function StatusBar({ stage, modes, activity, openPanel, onTogglePanel }: 
     void loadJobs();
   }, [loadHardware, loadJobs]);
 
-  // 事件驱动：job.updated 带 stage/progress/speed/eta，job.finished 带终态。
+  // 事件驱动：job.updated 带 stage/progress/speed/eta，job.finished 带终态，job.deleted 立即移除。
   useEffect(() => {
     const bridge = window.wbDesktop;
     if (!bridge?.onEvent) return undefined;
@@ -205,24 +144,15 @@ export function StatusBar({ stage, modes, activity, openPanel, onTogglePanel }: 
       if (!name.startsWith("job.")) return;
       const payload = event.payload as Record<string, unknown> | null;
       if (!payload || typeof payload !== "object") return;
-      const id = pickString(payload, ["id", "job_id"]);
-      if (!id) return;
-      setJobs((current) => {
-        const index = current.findIndex((item) => item.id === id);
-        const previous = index >= 0 ? current[index] : null;
-        const merged = toJobEntry({ ...(previous ?? {}), ...payload, id });
-        if (!merged) return current;
-        const next = [...current];
-        if (index >= 0 && previous) {
-          next[index] = { ...previous, ...merged, title: merged.title || previous.title };
-        } else if (index >= 0) {
-          next[index] = merged;
-        } else {
-          next.unshift(merged);
-        }
-        return next;
-      });
-      if (name === "job.finished" || name === "job.queued") {
+      if (name === "job.deleted") {
+        const ids = Array.isArray(payload.ids) ? payload.ids : [];
+        setJobs((current) => removeJobEntries(current, ids));
+        return;
+      }
+      const patch = extractJobEventPatch(name, payload);
+      if (!patch) return;
+      setJobs((current) => upsertJobEntry(current, patch));
+      if (name === "job.finished" || name === "job.queued" || name === "job.created") {
         // 终态/新任务时补一次全量，把标题与状态对齐（事件载荷不带全部字段）。
         if (reloadTimer.current !== null) window.clearTimeout(reloadTimer.current);
         reloadTimer.current = window.setTimeout(() => {
@@ -240,26 +170,12 @@ export function StatusBar({ stage, modes, activity, openPanel, onTogglePanel }: 
     };
   }, [loadJobs]);
 
-  const activeJobs = useMemo(
-    () => jobs.filter((job) => ACTIVE_STATUSES.has(job.status.toLowerCase())),
-    [jobs],
-  );
-
-  // 阶段文案由 localizeJobStage 内部 t() 现取：语言变了要重算。
+  // 阶段文案由 localizeJobStage / t() 现取：语言变了要重算。
   const locale = useLocale();
   const summary = useMemo(() => {
-    if (activeJobs.length === 0) return null;
-    const total = activeJobs.reduce((sum, job) => sum + job.progress, 0);
-    const percent = Math.round((total / activeJobs.length) * 1000) / 10;
-    const lead = activeJobs[0];
-    return {
-      count: activeJobs.length,
-      step: localizeJobStage(lead.stage, lead.stageCode, lead.stageParams) || lead.title,
-      percent,
-      speed: lead.speed,
-      eta: lead.eta,
-    };
-  }, [activeJobs, locale]);
+    void locale;
+    return summarizeStatusBarJobs(jobs);
+  }, [jobs, locale]);
 
   const stageTitle = t(STAGES.find((item) => item.key === stage)?.titleKey ?? "app.name");
  const activeEncoder = hardware ? hardware.encoder_active : null;
