@@ -339,7 +339,7 @@ def web_base_url():
     Handler = type(
         "QuietHandler",
         (http.server.SimpleHTTPRequestHandler,),
-        {"log_message": lambda self, *args: None},
+        {"protocol_version": "HTTP/1.1", "log_message": lambda self, *args: None},
     )
 
     def handler_factory(*args, **kwargs):

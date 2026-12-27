@@ -39,13 +39,19 @@ def web_base_url():
     Handler = type(
         "QuietHandler",
         (http.server.SimpleHTTPRequestHandler,),
-        {"log_message": lambda self, *args: None},
+        {"protocol_version": "HTTP/1.1", "log_message": lambda self, *args: None},
     )
 
     def handler_factory(*args, **kwargs):
         return Handler(*args, **kwargs, directory=str(WEB_DIR))
 
-    with http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler_factory) as httpd:
+    Server = type(
+        "WideQueueHTTPServer",
+        (http.server.ThreadingHTTPServer,),
+        {"request_queue_size": 64},
+    )
+
+    with Server(("127.0.0.1", 0), handler_factory) as httpd:
         port = httpd.server_address[1]
         thread = threading.Thread(target=httpd.serve_forever, daemon=True)
         thread.start()
