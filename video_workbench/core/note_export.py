@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import math
 import os
 import re
@@ -31,11 +32,10 @@ from typing import Any
 
 from video_workbench.app.errors import WBError
 from video_workbench.infra.files import (
-    atomic_write_text,
-    ensure_free_space,
-    sanitize_name,
-    unique_path,
+    atomic_write_text, ensure_free_space, sanitize_name, unique_path,
 )
+
+logger = logging.getLogger(__name__)
 
 #: 一版总结最多导出多少张截图（RPC 参数硬上限）。
 MAX_EXPORT_FRAMES = 64
@@ -43,16 +43,8 @@ MAX_EXPORT_FRAMES = 64
 DEFAULT_FRAME_COUNT = 16
 #: frontmatter 固定键序。顺序就是用户看到的顺序，测试也按这个顺序钉。
 FRONTMATTER_KEYS = (
-    "title",
-    "source_url",
-    "platform",
-    "author",
-    "duration",
-    "role",
-    "model",
-    "summary_version",
-    "exported_at",
-    "tags",
+    "title", "source_url", "platform", "author", "duration",
+    "role", "model", "summary_version", "exported_at", "tags",
 )
 
 _TIME_PREFIX = re.compile(r"^\s*[\[\(]?(\d{1,2}:\d{2}(?::\d{2})?)[\]\)]?\s*[-—:：]?\s*(.*)$")
@@ -154,6 +146,7 @@ def _node_text(value: Any) -> str:
         try:
             return json.dumps(value, ensure_ascii=False)
         except (TypeError, ValueError):
+            logger.debug("时间线节点文本 JSON 序列化降级为 str", exc_info=True)
             return str(value)
     return str(value).replace("\r", " ").replace("\n", " ").strip()
 
@@ -196,6 +189,7 @@ def normalize_timeline(items: Any) -> list[TimelineNode]:
             else:
                 text = item.strip()
         else:
+            logger.debug("跳过未知形状的时间线节点（index=%d, type=%s）", order, type(item).__name__)
             continue
         label = format_timecode(seconds)
         if not text and not label:
@@ -625,6 +619,7 @@ def _copy_assets(assets: list[str] | tuple[str, ...], assets_dir: Path) -> list[
     for asset in assets:
         source = Path(str(asset))
         if not source.is_file():
+            logger.debug("笔记导出跳过不存在的截图资源：%s", source)
             continue
         target = assets_dir / source.name
         shutil.copyfile(source, target)
@@ -703,6 +698,9 @@ def write_note_package(
             try:
                 zip_tmp.unlink()
             except OSError:
-                pass
+                logger.debug("清理笔记导出临时压缩包失败：%s", zip_tmp, exc_info=True)
         if staging is not None:
-            shutil.rmtree(staging, ignore_errors=True)
+            try:
+                shutil.rmtree(staging)
+            except OSError:
+                logger.debug("清理笔记导出临时目录失败：%s", staging, exc_info=True)

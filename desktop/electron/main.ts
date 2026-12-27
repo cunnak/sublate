@@ -12,28 +12,22 @@ import { MediaProtocol, parseMediaRoots, registerMediaScheme } from "./media-pro
 import { PopoutWindowManager, registerPopoutIpc } from "./popout-windows";
 import { isNonMacOSPlatform, isWindowsPlatform } from "./platform";
 import { PowerSaveController } from "./power-save";
-import { SidecarClient, resolveBundledFfmpegDir, resolveSidecarExecutable } from "./sidecar-client";
+import { SidecarClient, resolveBundledFfmpegDir, resolveSidecarExecutable, type SidecarProcessExitInfo } from "./sidecar-client";
 import { ShellIpcController, type ShellRunMode } from "./shell-ipc";
 import { runHold, runSmoke, type SmokeContext } from "./smoke-runner";
 import { AppUpdater } from "./updater";
 
-// Must run before app.whenReady(): wb-media is a privileged, secure, streaming
-// scheme with fetch support. bypassCSP stays false — the renderer CSP in
-// index.html remains authoritative.
+// Must run before app.whenReady(): privileged, secure, streaming scheme with fetch support.
+// bypassCSP stays false (the renderer CSP in index.html remains authoritative).
 registerMediaScheme();
 
 const APP_USER_MODEL_ID = "com.videoworkbench.desktop";
 
 /**
  * 开发态默认 Python 解释器（纯函数，只吃入参 + 一次 fs 探测）。
- *
- * 公开仓不能把某个人的本机绝对路径写进产品码，所以改成按仓库布局现探：
- * 仓库根下的 `.venv`（Windows 是 `.venv/Scripts/python.exe`，POSIX 是
- * `.venv/bin/python`）存在就用它，否则回退到 PATH 上的 `python`。
- *
- * 优先级链不受影响：WB_SIDECAR_EXE > WB_PYTHON_EXE > packaged > 本函数产出的
- * dev-default（见 sidecar-client.ts 的 resolveSidecarExecutable）。repoRoot 为空
- * 或探测失败一律回退 "python"，绝不抛异常 —— 启动编排不能因为找不到虚拟环境而中断。
+ * 按仓库根 `.venv` 现探（Windows `.venv/Scripts/python.exe`，POSIX `.venv/bin/python`），
+ * 不存在或探测失败一律回退 PATH 上的 `"python"`，绝不抛异常中断启动编排。
+ * 优先级链：WB_SIDECAR_EXE > WB_PYTHON_EXE > packaged > dev-default。
  */
 export function resolveDefaultDevPython(repoRoot: string): string {
   const root = String(repoRoot ?? "").trim();
@@ -84,9 +78,8 @@ let updater: AppUpdater | null = null;
 let updaterStartupScheduled = false;
 let secondInstanceCount = 0;
 
-// M2-2: requestSingleInstanceLock must run before app.whenReady(). Smoke/hold
-// modes are allowed to skip it so parallel test processes do not fight over
-// the same lock and never spawn a second sidecar by accident.
+// requestSingleInstanceLock must run before app.whenReady(); smoke/hold modes skip it so
+// parallel test processes never fight over the lock or spawn a second sidecar.
 const singleInstanceRequired = runMode === "app";
 const hasSingleInstanceLock = singleInstanceRequired ? app.requestSingleInstanceLock() : true;
 
@@ -311,11 +304,22 @@ async function startSidecar(waitForReady: boolean): Promise<void> {
     const text = chunk.toString("utf8").trim();
     if (text) log("warn", `[sidecar stderr] ${text.slice(0, 4000)}`);
   });
+  // Unexpected sidecar death (not during shutdown): stop probing the dead pipe, fail pending
+  // RPCs/waiters now, and notify the renderer once per child process.
+  let exitReported = false;
+  const onSidecarGone = (info: SidecarProcessExitInfo): void => {
+    if (exitReported || shuttingDown || sidecarProcess !== child) return;
+    exitReported = true;
+    sidecar?.markProcessExited(info);
+    broadcastEvent("app.sidecar-exited", info);
+  };
   child.once("exit", (code, signal) => {
     log("warn", `sidecar exited code=${code ?? "null"} signal=${signal ?? "null"}`);
+    onSidecarGone({ code, signal });
   });
   child.once("error", (error) => {
     log("error", `sidecar spawn error: ${error.message}`);
+    onSidecarGone({ code: null, signal: null, reason: error.message });
   });
 
   if (JobObjectKeeper.supported && child.pid) {
@@ -334,18 +338,16 @@ async function startSidecar(waitForReady: boolean): Promise<void> {
     jobKeeper.assignTree(child.pid);
   }
 
-  // Every successful (re)connect refreshes shell state and re-binds the job
-  // object tree. app mode cannot rely on the initial boot calls: the named
-  // pipe is usually still connecting when boot() returns.
+  // Every successful (re)connect refreshes shell state and re-binds the job object tree
+  // (app mode cannot rely on the initial boot calls: the pipe is still connecting then).
   sidecar.on("connected", () => {
     log("info", `sidecar pipe connected; syncing shell state (mode=${runMode})`);
     if (jobKeeper && child.pid) {
       jobKeeper.assignTree(child.pid);
       log("info", `job object process tree assigned for pid ${child.pid}`);
     }
-    // refreshDesktopPrefs is the single owner of app.desktop_prefs.get (it also
-    // pushes auto_check_updates into the updater), so wait for it before arming
-    // the startup check; otherwise the silent check could run on a stale flag.
+    // refreshDesktopPrefs owns app.desktop_prefs.get (and feeds auto_check_updates to the
+    // updater): wait for it before arming the startup check to avoid a stale flag.
     const prefsReady = shell?.refreshDesktopPrefs() ?? Promise.resolve();
     void prefsReady.finally(() => {
       if (runMode === "app" && updater && !updaterStartupScheduled) {
@@ -355,7 +357,9 @@ async function startSidecar(waitForReady: boolean): Promise<void> {
     });
     void shell?.hydrateJobs();
   });
-  sidecar.start();
+  if (!exitReported && child.exitCode === null && child.signalCode === null) {
+    sidecar.start();
+  }
 
   if (waitForReady) {
     await sidecar.waitForConnection(60_000);
@@ -558,24 +562,11 @@ async function runPackageProbe(context: SmokeContext): Promise<number> {
     add("wb-media:// 206 Range", range.status === 206, JSON.stringify(range.headers));
     add("wb-media:// 403 unauthorized", denied.status === 403, String(denied.status));
 
-    /* ---------------------------------------------- 打包态 demo 端到端闭环
-     * kickoff 第 130-135 行标了 ★ 的必测项，加第 145 行的 onboard 状态。
-     *
-     * 为什么单独一段、不并进上面 app.info/prefs 那一段：这组会真的写盘
-     * （拷素材到 media_root、生成缩略图），失败隔离在这里，不会把安全开关
-     * 那几条一起拖红——那种「一红全红」的读数分不清是哪一层坏了。
-     *
-     * 三个方法签名都现读过，不是猜的：
-     *   library.get   ← service.py  `r.add("library.get", self.library_get, IdParams)`
-     *                   `class IdParams: id: str` ⇒ 参数是 { id }，写 { project_id }
-     *                   会被 pydantic 挡掉直接抛；返回 { project: {...} }，资产在
-     *                   project.assets 里，不是顶层。
-     *   app.onboard   ← `def app_onboard(self, runtime: str = "")`，runtime 由窗口
-     *                   外壳传。Electron 壳自带浏览器内核，必须传 "electron"，
-     *                   否则 WebView2 那项被判成阻塞，结果与真实运行态不一致。
-     *   llm.local.probe ← 无参数模型，自己读配置。隔离配置下没有本地模型，
-     *                   所以只断「没抛、返回了对象」，不断 ok===true（会假红）。
-     *                   kickoff 原文也只要求「正常返回」。
+    /* 打包态 demo 端到端闭环（kickoff ★ 必测项 + onboard 状态）：
+     * 独立于安全开关检查（会真实写 media_root 与缩略图）。签名约定：
+     * - library.get({ id }) -> { project: { assets: [...] } }
+     * - app.onboard({ runtime: "electron" }) -> 避免 WebView2 项误判阻塞
+     * - llm.local.probe() -> 隔离配置无本地模型，只断返回非空对象不抛异常
      */
     const demoScript = [
       "(async () => {",

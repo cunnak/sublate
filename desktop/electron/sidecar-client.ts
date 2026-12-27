@@ -112,6 +112,23 @@ export interface SidecarClientOptions {
   log?: SidecarLog;
   heartbeatMs?: number;
   requestTimeoutMs?: number;
+  /** Upper bound of the exponential reconnect backoff (default 5000ms). */
+  maxReconnectDelayMs?: number;
+  /** Pong silence limit before the pipe is reset (default max(heartbeatMs * 2, 15000)). */
+  pongTimeoutMs?: number;
+}
+
+/** Info reported by the owner of the sidecar OS process when it exits. */
+export interface SidecarProcessExitInfo {
+  code: number | null;
+  signal: NodeJS.Signals | null;
+  reason?: string;
+}
+
+interface ConnectWaiter {
+  resolve: () => void;
+  reject: (err: Error) => void;
+  timer: NodeJS.Timeout;
 }
 
 interface PendingRequest {
@@ -121,7 +138,14 @@ interface PendingRequest {
   method: string;
 }
 
-const RECONNECT_DELAY_MS = 400;
+const RECONNECT_BASE_DELAY_MS = 400;
+const RECONNECT_MAX_DELAY_MS = 5000;
+
+/** Bounded exponential backoff: 400 -> 800 -> 1600 -> 3200 -> 5000 (cap). */
+export function computeReconnectDelay(attempt: number, maxMs: number = RECONNECT_MAX_DELAY_MS): number {
+  const exp = RECONNECT_BASE_DELAY_MS * 2 ** Math.min(Math.max(0, attempt), 20);
+  return Math.min(exp, Math.max(1, maxMs));
+}
 
 /**
  * Node-side client for the Python named-pipe sidecar.
@@ -131,7 +155,9 @@ const RECONNECT_DELAY_MS = 400;
  */
 export class SidecarClient extends EventEmitter {
   readonly pipePath: string;
-  private readonly options: Required<Pick<SidecarClientOptions, "heartbeatMs" | "requestTimeoutMs">> &
+  private readonly options: Required<
+    Pick<SidecarClientOptions, "heartbeatMs" | "requestTimeoutMs" | "maxReconnectDelayMs">
+  > &
     SidecarClientOptions;
   private socket: net.Socket | null = null;
   private buffer: Buffer = Buffer.alloc(0);
@@ -141,7 +167,10 @@ export class SidecarClient extends EventEmitter {
   private connecting = false;
   private heartbeatTimer: NodeJS.Timeout | null = null;
   private reconnectTimer: NodeJS.Timeout | null = null;
-  private waiters: Array<() => void> = [];
+  private waiters: ConnectWaiter[] = [];
+  private reconnectAttempts = 0;
+  private awaitingPongSince: number | null = null;
+  private processExitedError: Error | null = null;
   private log: SidecarLog;
 
   constructor(options: SidecarClientOptions) {
@@ -149,6 +178,7 @@ export class SidecarClient extends EventEmitter {
     this.options = {
       heartbeatMs: 5000,
       requestTimeoutMs: 90_000,
+      maxReconnectDelayMs: RECONNECT_MAX_DELAY_MS,
       ...options,
     };
     this.pipePath = options.pipeName.startsWith("\\\\")
@@ -163,30 +193,97 @@ export class SidecarClient extends EventEmitter {
 
   start(): void {
     this.stopped = false;
+    this.resetProcessState();
     this.connect();
   }
 
-  async waitForConnection(timeoutMs = 30_000): Promise<void> {
-    if (this.connected) return;
-    await new Promise<void>((resolve, reject) => {
-      const timer = setTimeout(() => {
-        this.waiters = this.waiters.filter((w) => w !== onReady);
-        reject(new Error(`named pipe ${this.pipePath} not connected within ${timeoutMs}ms`));
-      }, timeoutMs);
-      const onReady = () => {
-        clearTimeout(timer);
-        resolve();
+  /** Clear the terminal process-exit state (a fresh sidecar process is being started). */
+  resetProcessState(): void {
+    this.processExitedError = null;
+    this.reconnectAttempts = 0;
+  }
+
+  /**
+   * The owner of the sidecar OS process reports an unexpected exit: stop probing the dead
+   * pipe and fail every waiter / in-flight RPC immediately with a descriptive error.
+   */
+  markProcessExited(info: SidecarProcessExitInfo): void {
+    if (this.stopped || this.processExitedError) return;
+    const detail = `sidecar process exited (code=${info.code ?? "null"}, signal=${info.signal ?? "null"})`;
+    const error = new Error(info.reason ? `${detail}: ${info.reason}` : detail);
+    this.processExitedError = error;
+    this.log("error", error.message);
+    this.clearTimers();
+    const wasConnected = this.connected;
+    this.dropSocket();
+    this.failAll(error);
+    if (wasConnected) this.emit("disconnected");
+    this.emit("process-exited", info);
+  }
+
+  waitForConnection(timeoutMs = 30_000): Promise<void> {
+    if (this.connected) return Promise.resolve();
+    const dead = this.terminalError();
+    if (dead) return Promise.reject(dead);
+    return new Promise<void>((resolve, reject) => {
+      const entry: ConnectWaiter = {
+        resolve,
+        reject,
+        timer: setTimeout(() => {
+          this.waiters = this.waiters.filter((w) => w !== entry);
+          reject(new Error(`named pipe ${this.pipePath} not connected within ${timeoutMs}ms`));
+        }, timeoutMs),
       };
-      this.waiters.push(onReady);
+      this.waiters.push(entry);
     });
+  }
+
+  waitUntilConnected(timeoutMs = 30_000): Promise<void> {
+    return this.waitForConnection(timeoutMs);
+  }
+
+  private terminalError(): Error | null {
+    if (this.processExitedError) return this.processExitedError;
+    if (this.stopped) return new Error("sidecar client stopped while waiting for connection");
+    return null;
+  }
+
+  private failAll(error: Error): void {
+    const waiters = this.waiters.splice(0);
+    for (const entry of waiters) {
+      clearTimeout(entry.timer);
+      entry.reject(error);
+    }
+    for (const [id, pending] of this.pending) {
+      clearTimeout(pending.timer);
+      pending.reject(error);
+      this.pending.delete(id);
+    }
+  }
+
+  private dropSocket(): void {
+    if (this.socket) {
+      const sock = this.socket;
+      this.socket = null;
+      sock.removeAllListeners();
+      sock.on("error", () => {});
+      sock.destroy();
+    }
+    this.connected = false;
+    this.connecting = false;
+    this.buffer = Buffer.alloc(0);
+    this.awaitingPongSince = null;
   }
 
   request<T = unknown>(method: string, params?: unknown, timeoutMs?: number): Promise<T> {
     return new Promise<T>((resolve, reject) => {
       const attempt = async () => {
         if (!this.connected) {
-          await this.waitForConnection(30_000);
+          const connectBudget = timeoutMs !== undefined ? Math.min(timeoutMs, 30_000) : 30_000;
+          await this.waitForConnection(connectBudget);
         }
+        const dead = this.terminalError();
+        if (dead) throw dead;
         const id = crypto.randomUUID();
         const frame: RpcRequestFrame = {
           v: WB_IPC_VERSION,
@@ -217,6 +314,10 @@ export class SidecarClient extends EventEmitter {
     });
   }
 
+  call<T = unknown>(method: string, params?: unknown, timeoutMs?: number): Promise<T> {
+    return this.request<T>(method, params, timeoutMs);
+  }
+
   send(frame: WbFrame): void {
     if (!this.socket || !this.connected) {
       throw new Error("sidecar pipe is not connected");
@@ -233,30 +334,37 @@ export class SidecarClient extends EventEmitter {
   stop(): void {
     this.stopped = true;
     this.clearTimers();
+    const waiters = this.waiters.splice(0);
+    for (const entry of waiters) {
+      clearTimeout(entry.timer);
+      entry.reject(new Error("sidecar client stopped while waiting for connection"));
+    }
     for (const [id, pending] of this.pending) {
       clearTimeout(pending.timer);
       pending.reject(new Error(`sidecar stopped while ${pending.method} was in flight`));
       this.pending.delete(id);
     }
-    if (this.socket) {
-      this.socket.removeAllListeners();
-      this.socket.destroy();
-      this.socket = null;
-    }
-    this.connected = false;
+    this.dropSocket();
+    this.reconnectAttempts = 0;
   }
 
   private connect(): void {
-    if (this.stopped || this.connecting || this.socket) return;
+    if (this.stopped || this.processExitedError || this.connecting || this.socket) return;
     this.connecting = true;
     const socket = net.createConnection(this.pipePath, () => {
+      if (this.socket !== socket || this.stopped || this.processExitedError) return;
       this.connecting = false;
       this.connected = true;
       this.buffer = Buffer.alloc(0);
+      this.reconnectAttempts = 0;
+      this.awaitingPongSince = null;
       this.log("info", `connected ${this.pipePath}`);
       this.startHeartbeat();
       const waiters = this.waiters.splice(0);
-      for (const waiter of waiters) waiter();
+      for (const entry of waiters) {
+        clearTimeout(entry.timer);
+        entry.resolve();
+      }
       this.emit("connected");
     });
     this.socket = socket;
@@ -271,6 +379,7 @@ export class SidecarClient extends EventEmitter {
       this.connecting = false;
       this.socket = null;
       this.buffer = Buffer.alloc(0);
+      this.awaitingPongSince = null;
       this.clearHeartbeat();
       for (const [id, pending] of this.pending) {
         clearTimeout(pending.timer);
@@ -286,11 +395,14 @@ export class SidecarClient extends EventEmitter {
   }
 
   private scheduleReconnect(): void {
-    if (this.stopped || this.reconnectTimer) return;
+    if (this.stopped || this.processExitedError || this.reconnectTimer) return;
+    const delay = computeReconnectDelay(this.reconnectAttempts, this.options.maxReconnectDelayMs);
+    this.reconnectAttempts += 1;
+    this.emit("reconnect-scheduled", this.reconnectAttempts, delay);
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null;
       this.connect();
-    }, RECONNECT_DELAY_MS);
+    }, delay);
     this.reconnectTimer.unref?.();
   }
 
@@ -318,6 +430,8 @@ export class SidecarClient extends EventEmitter {
   }
 
   private dispatch(frame: WbFrame): void {
+    // Any valid inbound frame proves the sidecar is alive.
+    this.awaitingPongSince = null;
     if (frame.type === "res") {
       this.handleResponse(frame);
       return;
@@ -373,9 +487,17 @@ export class SidecarClient extends EventEmitter {
     this.clearHeartbeat();
     this.heartbeatTimer = setInterval(() => {
       if (!this.connected) return;
+      const limit = this.options.pongTimeoutMs ?? Math.max(this.options.heartbeatMs * 2, 15_000);
+      if (this.awaitingPongSince !== null && Date.now() - this.awaitingPongSince > limit) {
+        this.log("warn", "sidecar heartbeat pong timeout; resetting pipe");
+        this.awaitingPongSince = null;
+        this.socket?.destroy();
+        return;
+      }
       try {
         const ping: RpcPingFrame = { v: WB_IPC_VERSION, type: "ping", ts: Date.now() };
         this.send(ping);
+        if (this.awaitingPongSince === null) this.awaitingPongSince = Date.now();
         this.emit("heartbeat");
       } catch {
         /* connection state is handled by socket events */
@@ -385,6 +507,7 @@ export class SidecarClient extends EventEmitter {
   }
 
   private clearHeartbeat(): void {
+    this.awaitingPongSince = null;
     if (this.heartbeatTimer) {
       clearInterval(this.heartbeatTimer);
       this.heartbeatTimer = null;

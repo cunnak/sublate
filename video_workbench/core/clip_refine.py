@@ -25,18 +25,26 @@ from __future__ import annotations
 
 import base64
 import json
+import logging
 import math
 import re
 import shutil
+import struct
 import wave
 from pathlib import Path
 from typing import Any, Callable, Sequence
 
 from video_workbench.app.errors import WBError
 from video_workbench.core import chapters_export, clip_ranges
+from video_workbench.core.prompt_loader import (
+    PROMPTS_DIR,
+    load_prompt_file,
+    resolve_prompt_path,
+)
 from video_workbench.infra.jsonfix import parse_json
 
-PROMPT_PATH = Path(__file__).resolve().parent.parent / "resources" / "prompts" / "clip_refine.md"
+logger = logging.getLogger(__name__)
+PROMPT_PATH = PROMPTS_DIR / "clip_refine.md"
 
 #: 每个候选抽几帧。3 帧（头/中/尾）是性价比拐点：再多，模型也只是在看同一张幻灯片。
 FRAME_COUNT = 3
@@ -199,10 +207,7 @@ def build_image_input_error(model: str, *, used_default: bool) -> WBError:
 
 
 def load_prompt() -> str:
-    try:
-        return PROMPT_PATH.read_text(encoding="utf-8")
-    except OSError as exc:  # pragma: no cover - 文件缺失属于装坏了
-        raise WBError("DEPENDENCY_MISSING", f"缺少提示词文件：{PROMPT_PATH.name}") from exc
+    return load_prompt_file(resolve_prompt_path(PROMPT_PATH, "clip_refine.md"))
 
 
 def stamp(ms: int) -> str:
@@ -302,7 +307,8 @@ def analyze_frames_local(
     try:
         import numpy as np  # noqa: PLC0415 - 本地轻量门控按需加载
         from PIL import Image  # noqa: PLC0415
-    except Exception:  # noqa: BLE001 - 缺图像库时退化为不跳过的原精析
+    except (ImportError, OSError):
+        logger.debug("跳过本地静态帧预筛：缺少 numpy 或 Pillow", exc_info=True)
         return result
 
     items: list[tuple[int, float, float, Any]] = []
@@ -312,6 +318,7 @@ def analyze_frames_local(
                 gray = im.convert("L").resize((160, 90))
                 arr = np.asarray(gray, dtype=np.float32)
         except Exception:  # noqa: BLE001 - 假字节/坏帧不计入可解码帧
+            logger.debug("本地预筛解码单帧失败：%s", raw_path, exc_info=True)
             continue
         at_ms = int(offsets_ms[index]) if index < len(offsets_ms) else fallback_ms
         luma = float(np.mean(arr))
@@ -363,13 +370,10 @@ def extract_frames(
         dest = out / f"{stem}_{index}.jpg"
         try:
             ffmpeg.thumbnail(
-                source,
-                dest,
-                at=at_ms / 1000.0,
-                width=FRAME_WIDTH,
-                quality=FRAME_QUALITY,
+                source, dest, at=at_ms / 1000.0, width=FRAME_WIDTH, quality=FRAME_QUALITY
             )
         except Exception:  # noqa: BLE001 - 单帧失败不该毁掉整次精析
+            logger.debug("精析抽帧失败：source=%s at_ms=%s", source, at_ms, exc_info=True)
             continue
         if dest.is_file() and dest.stat().st_size:
             paths.append(dest)
@@ -433,6 +437,7 @@ def extract_audio_snippet(
             timeout=60,
         )
     except Exception:  # noqa: BLE001 - 没音轨/解码失败都只是"没有响度信息"
+        logger.debug("提取精析音频片段失败：source=%s", source, exc_info=True)
         return None
     return out if out.is_file() and out.stat().st_size else None
 
@@ -444,7 +449,8 @@ def audio_features(wav_path: str | Path) -> dict[str, float]:
     """
     try:
         import numpy as np  # noqa: PLC0415 - 只在真要看音频时才需要
-    except Exception:  # noqa: BLE001
+    except (ImportError, OSError):
+        logger.debug("跳过音频响度特征：numpy 不可用", exc_info=True)
         return {}
     file = Path(wav_path)
     if not file.is_file():
@@ -456,7 +462,8 @@ def audio_features(wav_path: str | Path) -> dict[str, float]:
         if width != 2 or not frames:
             return {}
         data = np.frombuffer(frames, dtype="<i2").astype("float32") / 32768.0
-    except Exception:  # noqa: BLE001
+    except (OSError, wave.Error, ValueError, EOFError, struct.error):
+        logger.debug("解析精析音频特征失败：%s", file, exc_info=True)
         return {}
     if data.size == 0:
         return {}
@@ -715,45 +722,27 @@ def refine_candidates(
     """
     rows = [dict(item) for item in (candidates or [])]
     notes: list[str] = []
-    if not rows:
+    def _skip(model_out: str = model) -> dict[str, Any]:
         return {
-            "candidates": [],
+            "candidates": rows,
             "refined": 0,
             "failed": 0,
             "notes": notes,
-            "model": model,
+            "model": model_out,
             "audio": 0,
         }
+
+    if not rows:
+        return _skip()
     if client is None:
         notes.append("没配 vision 模型，跳过画面精析（分数仍按字幕与弹幕热度算）")
-        return {
-            "candidates": rows,
-            "refined": 0,
-            "failed": 0,
-            "notes": notes,
-            "model": "",
-            "audio": 0,
-        }
+        return _skip("")
     if not str(source_path or "").strip() or not Path(str(source_path)).is_file():
         notes.append("找不到源视频文件，跳过画面精析")
-        return {
-            "candidates": rows,
-            "refined": 0,
-            "failed": 0,
-            "notes": notes,
-            "model": model,
-            "audio": 0,
-        }
+        return _skip()
     if ffmpeg is None or not getattr(ffmpeg, "available", False):
         notes.append("FFmpeg 不可用，抽不出画面，跳过精析")
-        return {
-            "candidates": rows,
-            "refined": 0,
-            "failed": 0,
-            "notes": notes,
-            "model": model,
-            "audio": 0,
-        }
+        return _skip()
 
     root = Path(work_dir or ".") / "refine"
     picked = min(len(rows), max(1, int(topn)))
@@ -854,6 +843,7 @@ def refine_candidates(
                         raise build_image_input_error(
                             model, used_default=(vision_source == "default")
                         ) from exc
+                    logger.debug("候选视觉精析请求失败（stem=%s）", stem, exc_info=True)
                     failed += 1
                     notes.append(
                         f"「{item.get('title') or stem}」精析请求失败：{type(exc).__name__}"
@@ -864,6 +854,7 @@ def refine_candidates(
                     raise build_image_input_error(
                         model, used_default=(vision_source == "default")
                     ) from exc
+                logger.debug("候选视觉精析请求失败（stem=%s）", stem, exc_info=True)
                 failed += 1
                 notes.append(f"「{item.get('title') or stem}」精析请求失败：{type(exc).__name__}")
                 continue
@@ -921,7 +912,8 @@ def read_visual_layout(root_dir: str | Path) -> dict[str, Any] | None:
         return None
     try:
         data = json.loads(target.read_text(encoding="utf-8"))
-    except Exception:  # noqa: BLE001 - 坏 JSON 视为无缓存
+    except (OSError, ValueError, TypeError):
+        logger.debug("读取视觉版式缓存失败，按无缓存处理：%s", target, exc_info=True)
         return None
     return data if isinstance(data, dict) else None
 
@@ -1001,7 +993,8 @@ def analyze_video_layout(
             try:
                 raw_cached = json.loads(cache_file.read_text(encoding="utf-8"))
                 cached = raw_cached if isinstance(raw_cached, dict) else None
-            except Exception:  # noqa: BLE001
+            except (OSError, ValueError, TypeError):
+                logger.debug("读取自定义版式缓存失败：%s", cache_file, exc_info=True)
                 cached = None
         if (
             cached
@@ -1016,6 +1009,7 @@ def analyze_video_layout(
             probe = ffmpeg.probe(str(src))
             total_ms = int(getattr(probe, "duration_ms", 0) or 0)
         except Exception:  # noqa: BLE001
+            logger.debug("版式检测探测视频时长失败，回退默认 60s：%s", src, exc_info=True)
             total_ms = 0
     if total_ms <= 0:
         total_ms = 60_000
@@ -1043,6 +1037,7 @@ def analyze_video_layout(
             try:
                 ffmpeg.thumbnail(src, dest, at=ms / 1000.0, width=480, quality=6)
             except Exception:  # noqa: BLE001 - 单帧失败跳过
+                logger.debug("版式检测抽帧失败：source=%s at_ms=%s", src, ms, exc_info=True)
                 continue
             url = data_url(dest)
             if url:
@@ -1055,7 +1050,7 @@ def analyze_video_layout(
             else:
                 base_tmp.rmdir()
         except OSError:
-            pass
+            logger.debug("清理版式检测临时目录失败：%s", base_tmp, exc_info=True)
     if len(parts) < 2:
         raise WBError("PROCESS_FAILED", "版式检测抽帧全部失败")
     messages = [

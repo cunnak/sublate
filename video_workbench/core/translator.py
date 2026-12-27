@@ -26,19 +26,17 @@ import hashlib
 import json
 import re
 import time
-from pathlib import Path
 from typing import Any, Callable, Iterable
 
 from ..config import BILINGUAL_MODES, TRANSLATE_TARGETS
 from ..infra.jsonfix import parse_json_array
 from ..infra.llm import ChatClient, ChatError, thinking_warning
 from ..infra.subtitle_cache import SubtitleCache
+from .prompt_loader import PROMPTS_DIR, load_prompt_file, resolve_prompt_path
 from .subtitle_concurrency import RateLimitSignal, run_batches_concurrently
 
-PROMPT_PATH = Path(__file__).resolve().parents[1] / "resources" / "prompts" / "translate.md"
-REFLECT_PROMPT_PATH = (
-    Path(__file__).resolve().parents[1] / "resources" / "prompts" / "translate_reflect.md"
-)
+PROMPT_PATH = PROMPTS_DIR / "translate.md"
+REFLECT_PROMPT_PATH = PROMPTS_DIR / "translate_reflect.md"
 
 # 批量缓存的名字空间；同一个 SubtitleCache 根下按它分目录。
 CACHE_NAMESPACE = "translate"
@@ -182,11 +180,11 @@ def _hash_text(text: str) -> str:
 
 
 def load_prompt() -> str:
-    return PROMPT_PATH.read_text(encoding="utf-8")
+    return load_prompt_file(resolve_prompt_path(PROMPT_PATH, "translate.md"))
 
 
 def load_reflect_prompt() -> str:
-    return REFLECT_PROMPT_PATH.read_text(encoding="utf-8")
+    return load_prompt_file(resolve_prompt_path(REFLECT_PROMPT_PATH, "translate_reflect.md"))
 
 
 def _line(seg: dict[str, Any]) -> str:

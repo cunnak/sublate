@@ -17,15 +17,15 @@ import difflib
 import hashlib
 import re
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Any, Callable
 
 from ..infra.llm import ChatClient, ChatError, thinking_warning
 from ..infra.subtitle_cache import SubtitleCache
 from . import subtitles
+from .prompt_loader import PROMPTS_DIR, load_prompt_file, resolve_prompt_path
 from .subtitle_concurrency import RateLimitSignal, run_batches_concurrently
 
-PROMPT_PATH = Path(__file__).resolve().parents[1] / "resources" / "prompts" / "subtitle_split.md"
+PROMPT_PATH = PROMPTS_DIR / "subtitle_split.md"
 
 MAX_STEPS = 2
 SIMILARITY_THRESHOLD = 0.96
@@ -304,7 +304,7 @@ def _chunk_ranges(units: list[CharUnit], chunk_chars: int) -> list[tuple[int, in
 
 
 def load_prompt() -> str:
-    return PROMPT_PATH.read_text(encoding="utf-8")
+    return load_prompt_file(resolve_prompt_path(PROMPT_PATH, "subtitle_split.md"))
 
 
 def build_prompt(

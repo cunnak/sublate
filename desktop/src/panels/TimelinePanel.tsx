@@ -76,6 +76,13 @@ import { buildTimelineMenu, snapToNearestBoundary } from "./timeline-menu";
 import { useMenuFeedback } from "./use-menu-feedback";
 import { Magnet, Maximize2, Scissors, X } from "lucide-react";
 import { formatRulerLabel, placeRulerLabel } from "./timeline-ruler";
+import {
+  drawPlayheadOverlay,
+  drawTimelineInOutRange,
+  drawTimelineSubranges,
+  drawTimelineWaveform,
+  prepareStageCanvas,
+} from "../timeline/playhead-overlay";
 
 /** 主画布 CSS 高度（px）：刻度尺 18 + 波形 44 + 入出点带 24 + 余量。 */
 const STAGE_HEIGHT = 96;
@@ -249,6 +256,7 @@ export function TimelinePanel({
 
   const stageRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const playheadCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const minimapRef = useRef<HTMLDivElement | null>(null);
   const dragRef = useRef<DragState | null>(null);
   const playheadRef = useRef<number>(0);
@@ -1273,28 +1281,18 @@ export function TimelinePanel({
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const width = Math.max(1, Math.round(stageWidth));
-    const ratio = Math.max(1, Math.min(4, Number.isFinite(dpr) && dpr > 0 ? dpr : 1));
-    const pixelWidth = Math.round(width * ratio);
-    const pixelHeight = Math.round(STAGE_HEIGHT * ratio);
-    if (canvas.width !== pixelWidth) canvas.width = pixelWidth;
-    if (canvas.height !== pixelHeight) canvas.height = pixelHeight;
-    canvas.style.width = width + "px";
-    canvas.style.height = STAGE_HEIGHT + "px";
-
-    const context = canvas.getContext("2d");
-    if (!context) return;
-    context.setTransform(ratio, 0, 0, ratio, 0, 0);
-    context.clearRect(0, 0, width, STAGE_HEIGHT);
+    const prepared = prepareStageCanvas(canvas, stageWidth, STAGE_HEIGHT, dpr);
+    if (!prepared) return;
+    const { context, width } = prepared;
 
     const styles = getComputedStyle(document.documentElement);
     const line = readToken(styles, "--line");
-   const muted = readToken(styles, "--muted");
+    const muted = readToken(styles, "--muted");
     /* 刻度字走 --text-2：--muted 在浅色 exhibition 下实测只有 3.58:1（暗色 4.30:1），
        不达 WCAG AA 4.5:1；--text-2 三套皮肤下都稳过。字号也从 10px 抬到 --text-xs（12px）。 */
     const rulerText = readToken(styles, "--text-2");
     const rulerFontPx = readToken(styles, "--text-xs") || "12px";
-   const accent = readToken(styles, "--accent");
+    const accent = readToken(styles, "--accent");
     const wash = readToken(styles, "--active-wash");
     const panel2 = readToken(styles, "--panel-2");
 
@@ -1329,112 +1327,66 @@ export function TimelinePanel({
       context.textAlign = "left";
     }
 
-    // 波形
-    if (peaks.length > 0 && duration > 0) {
-      const centerY = WAVE_TOP + WAVE_HEIGHT / 2;
-      const amplitude = (WAVE_HEIGHT / 2) * 0.92;
-      context.strokeStyle = accent;
-      context.globalAlpha = 0.75;
-      context.beginPath();
-      for (let x = 0; x < width; x += 1) {
-        const time = xToTime(viewport, x);
-        if (time < 0 || time > duration) continue;
-        const index = Math.min(peaks.length - 1, Math.max(0, Math.floor((time / duration) * peaks.length)));
-        const value = Math.max(0, Math.min(255, peaks[index])) / 255;
-        const height = Math.max(0.5, value * amplitude);
-        context.moveTo(x + 0.5, centerY - height);
-        context.lineTo(x + 0.5, centerY + height);
-      }
-      context.stroke();
-      context.globalAlpha = 1;
-    }
-
-    // 入出点高亮
-    if (inPoint !== null || outPoint !== null) {
-      const startTime = inPoint ?? 0;
-      const endTime = outPoint ?? (duration > 0 ? duration : viewport.start + width * viewport.secondsPerPixel);
-      const left = Math.max(0, Math.min(width, timeToX(viewport, startTime)));
-      const right = Math.max(0, Math.min(width, timeToX(viewport, endTime)));
-      if (right > left) {
-        context.fillStyle = wash;
-        context.fillRect(left, RANGE_TOP, right - left, RANGE_HEIGHT);
-        context.strokeStyle = accent;
-        context.beginPath();
-        context.moveTo(Math.round(left) + 0.5, RANGE_TOP);
-        context.lineTo(Math.round(left) + 0.5, RANGE_TOP + RANGE_HEIGHT);
-        context.moveTo(Math.round(right) + 0.5, RANGE_TOP);
-        context.lineTo(Math.round(right) + 0.5, RANGE_TOP + RANGE_HEIGHT);
-        context.stroke();
-      }
-    }
-
-    // 多段子段带（Batch 5）：激活段用强调色，其余保留段用淡强调色。
-    if (shownRanges.length > 0) {
-      for (let index = 0; index < shownRanges.length; index += 1) {
-        const row = shownRanges[index];
-        const left = Math.max(0, Math.min(width, timeToX(viewport, row.startMs / 1000)));
-        const right = Math.max(0, Math.min(width, timeToX(viewport, row.endMs / 1000)));
-        if (right <= left) continue;
-        const isActive = index === activeIndex;
-        context.globalAlpha = isActive ? 0.85 : 0.32;
-        context.fillStyle = isActive ? accent : wash;
-        context.fillRect(left, RANGE_TOP, right - left, RANGE_HEIGHT);
-        context.globalAlpha = 1;
-        context.strokeStyle = accent;
-        context.lineWidth = isActive ? 2 : 1;
-        context.strokeRect(Math.round(left) + 0.5, RANGE_TOP + 0.5, Math.max(1, right - left - 1), RANGE_HEIGHT - 1);
-        context.lineWidth = 1;
-      }
-    }
-
-    // 已剔除水段：低透明度灰底 + 斜纹，悬停理由交给 DOM 覆盖层的 title。
-    if (shownDropped.length > 0) {
-      for (const row of shownDropped) {
-        const left = Math.max(0, Math.min(width, timeToX(viewport, row.startMs / 1000)));
-        const right = Math.max(0, Math.min(width, timeToX(viewport, row.endMs / 1000)));
-        if (right <= left) continue;
-        context.globalAlpha = 0.16;
-        context.fillStyle = muted;
-        context.fillRect(left, RANGE_TOP, right - left, RANGE_HEIGHT);
-        context.globalAlpha = 0.4;
-        context.strokeStyle = muted;
-        context.beginPath();
-        for (let x = left; x < right; x += 6) {
-          context.moveTo(x, RANGE_TOP + RANGE_HEIGHT);
-          context.lineTo(Math.min(right, x + 6), RANGE_TOP);
-        }
-        context.stroke();
-        context.globalAlpha = 1;
-      }
-    }
-
-    // 播放头（红/强调线，与 DOM 游标同坐标）
-    const playheadX = Math.round(timeToX(viewport, playhead)) + 0.5;
-    if (playheadX >= 0 && playheadX <= width) {
-      context.strokeStyle = accent;
-      context.lineWidth = 1;
-      context.beginPath();
-      context.moveTo(playheadX, 0);
-      context.lineTo(playheadX, STAGE_HEIGHT);
-      context.stroke();
-    }
-    context.lineWidth = 1;
-    context.globalAlpha = 1;
+    drawTimelineWaveform(context, {
+      peaks,
+      duration,
+      viewport,
+      width,
+      waveTop: WAVE_TOP,
+      waveHeight: WAVE_HEIGHT,
+      accentColor: accent,
+    });
+    drawTimelineInOutRange(context, {
+      inPoint,
+      outPoint,
+      duration,
+      viewport,
+      width,
+      rangeTop: RANGE_TOP,
+      rangeHeight: RANGE_HEIGHT,
+      washColor: wash,
+      accentColor: accent,
+    });
+    drawTimelineSubranges(context, {
+      shownRanges,
+      activeIndex,
+      shownDropped,
+      viewport,
+      width,
+      rangeTop: RANGE_TOP,
+      rangeHeight: RANGE_HEIGHT,
+      accentColor: accent,
+      washColor: wash,
+      mutedColor: muted,
+    });
   }, [
     activeIndex,
-    bounds,
     dpr,
     duration,
     inPoint,
     outPoint,
     peaks,
-    playhead,
     shownDropped,
     shownRanges,
     skinTick,
     stageWidth,
     viewport,
   ]);
+
+  useEffect(() => {
+    const overlay = playheadCanvasRef.current;
+    if (!overlay) return;
+    const styles = getComputedStyle(document.documentElement);
+    const accent = readToken(styles, "--accent");
+    drawPlayheadOverlay(overlay, {
+      viewport,
+      playhead,
+      stageWidth,
+      stageHeight: STAGE_HEIGHT,
+      dpr,
+      accentColor: accent,
+    });
+  }, [playhead, viewport, stageWidth, dpr, skinTick]);
 
   /* ------------------------------------------------------------------ 派生值 */
 
@@ -1706,6 +1658,13 @@ export function TimelinePanel({
             onPointerCancel={endDrag}
           >
             <canvas ref={canvasRef} className="wb-timeline__canvas" data-testid="timeline-canvas" />
+            <canvas
+              ref={playheadCanvasRef}
+              className="wb-timeline__canvas"
+              data-testid="timeline-playhead-canvas"
+              aria-hidden="true"
+              style={{ position: "absolute", inset: 0, pointerEvents: "none" }}
+            />
             <div
               className="wb-timeline__cursor"
               data-testid="timeline-playhead-line"

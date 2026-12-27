@@ -19,17 +19,19 @@ from __future__ import annotations
 
 import json
 import re
-from pathlib import Path
 from typing import Any
 
 from video_workbench.app.errors import WBError
+from video_workbench.core.prompt_loader import (
+    PROMPTS_DIR,
+    load_prompt_file,
+    resolve_prompt_path,
+)
 from video_workbench.core.summarizer import DEFAULT_ROLE, SummaryLLM, resolve_summary_language
 from video_workbench.infra.llm import ChatClient
 
 #: 提示词文件。缺文件是打包错误，要立刻炸而不是悄悄少一段规矩。
-PROMPT_PATH = (
-    Path(__file__).resolve().parent.parent / "resources" / "prompts" / "collection_overview.md"
-)
+PROMPT_PATH = PROMPTS_DIR / "collection_overview.md"
 
 #: 少于两集就不叫合集。服务层也拦一次，这里再拦一次是因为这层可能被脚本直接调。
 MIN_ITEMS = 2
@@ -45,7 +47,7 @@ _FENCE_RE = re.compile(r"^\s*```(?:json)?\s*|\s*```\s*$", re.IGNORECASE)
 
 
 def load_prompt() -> str:
-    return PROMPT_PATH.read_text(encoding="utf-8")
+    return load_prompt_file(resolve_prompt_path(PROMPT_PATH, "collection_overview.md"))
 
 
 def _clip(text: Any, limit: int) -> str:

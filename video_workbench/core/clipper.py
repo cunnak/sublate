@@ -19,16 +19,18 @@ from __future__ import annotations
 
 import json
 import re
-from pathlib import Path
 from typing import Any, Callable, Iterable, Sequence
 
 from video_workbench.app.errors import WBError
+from video_workbench.core.prompt_loader import (
+    PROMPTS_DIR,
+    load_prompt_file,
+    resolve_prompt_path,
+)
 from video_workbench.core.subtitle_concurrency import RateLimitSignal
 from video_workbench.infra.jsonfix import parse_json
 
-PROMPT_PATH = (
-    Path(__file__).resolve().parent.parent / "resources" / "prompts" / "clip_candidates.md"
-)
+PROMPT_PATH = PROMPTS_DIR / "clip_candidates.md"
 
 # 时长区间（方案书 §5.7.1）
 RANGES: dict[str, tuple[int, int]] = {
@@ -54,10 +56,7 @@ _FENCE = re.compile(r"```(?:json)?\s*(.*?)```", re.S)
 
 
 def load_prompt() -> str:
-    try:
-        return PROMPT_PATH.read_text(encoding="utf-8")
-    except OSError as exc:  # pragma: no cover - 装机缺失才可能触发
-        raise WBError("DEPENDENCY_MISSING", f"缺少提示词文件：{PROMPT_PATH.name}") from exc
+    return load_prompt_file(resolve_prompt_path(PROMPT_PATH, "clip_candidates.md"))
 
 
 def stamp(ms: int) -> str:

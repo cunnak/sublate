@@ -10,12 +10,10 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
-  AlertTriangle,
   ChevronDown,
   ChevronRight,
   Ellipsis,
   Languages,
-  ListTree,
   Mic,
   PanelRightClose,
   PanelRightOpen,
@@ -24,7 +22,6 @@ import {
   Save,
   Scissors,
   Sparkles,
-  Trash2,
 } from "lucide-react";
 
 import { DropZone, type DropHandled } from "../components/DropZone";
@@ -46,10 +43,8 @@ import {
   asRecord,
   asRows,
   ErrorLine,
-  formatTime,
   PageFrame,
   PageSection,
-  PageToolbar,
   pickNumber,
   pickString,
   useAsyncData,
@@ -58,7 +53,6 @@ import {
 import {
   collectQcKinds,
   filterQcIssues,
-  hasUnalignedWordsFlag,
   isUnalignedWordsIssue,
   parseSubtitleQc,
   qcKindMeta,
@@ -91,6 +85,12 @@ import {
 } from "./subtitle/OptimizeReviewPanel";
 import { TranslateReviewPanel, readTranslateRows } from "./subtitle/TranslateReviewPanel";
 import { SplitReviewPanel, readSplitOutcome, type SplitOutcome } from "./subtitle/SplitReviewPanel";
+import {
+  SubtitleRowItem,
+  SubtitleSpacerRow,
+  useSubtitleRowCallbacks,
+  useSubtitleTableWindow,
+} from "./subtitle/SubtitleRowItem";
 import { useRefreshSpin } from "../components/ui/useRefreshSpin";
 
 type EditableRow = ReturnType<typeof toEditableSegment>;
@@ -256,6 +256,7 @@ export function SubtitlePage(): ReactNode {
    */
   const [pendingOptimize, setPendingOptimize] = useState<Obj | null>(null);
   const [pendingSplit, setPendingSplit] = useState<Obj | null>(null);
+  const tableRef = useRef<HTMLTableElement | null>(null);
   const seekSeqRef = useRef(0);
   const aliveRef = useRef(true);
   /**
@@ -481,15 +482,19 @@ export function SubtitlePage(): ReactNode {
   const durationMs =
     pickNumber(asRecord(state.data), ["duration_ms"]) ??
     Math.round((project?.durationSec ?? 0) * 1000);
-  const activeSegment = useMemo(
-    () => findActiveSubtitle(segments, currentMs),
-    [segments, currentMs],
-  );
+  const activeSegment = useMemo(() => findActiveSubtitle(segments, currentMs), [segments, currentMs]);
+  const timelineBoundaries = useMemo(() => segments.map((s) => s.startMs / 1000), [segments]);
+  const activeSegmentId = activeSegment?.id ?? "";
+  const { virtualWindow, scrollToSegmentId, onEditFocus, onEditBlur, resetEditing } =
+    useSubtitleTableWindow({ visible, activeSegmentId, selected, tableRef });
 
-  const seekToSegment = (segment: { startMs: number }): void => {
+  useEffect(() => { resetEditing(); }, [projectId, resetEditing]);
+
+  const seekToSegment = useCallback((segment: { id?: string; startMs: number }): void => {
     seekSeqRef.current += 1;
     setSeekRequest({ ms: segment.startMs, seq: seekSeqRef.current });
-  };
+    scrollToSegmentId(segment.id);
+  }, [scrollToSegmentId]);
 
   const run = async (
     task: () => Promise<string>,
@@ -671,6 +676,26 @@ export function SubtitlePage(): ReactNode {
     const at = resolveSplitAtMs(segment.startMs, segment.endMs, currentMs, 80);
     op("split", { segment_id: segment.id, at_ms: at });
   };
+
+  const rowCallbacks = useSubtitleRowCallbacks({
+    split: splitAtPlayhead,
+    mergeAt,
+    remove: (id) => op("delete", { segment_ids: [id] }),
+    toggleSelect: (id, checked) => setSelected((cur) => {
+      const next = new Set(cur);
+      if (checked) next.add(id); else next.delete(id);
+      return next;
+    }),
+    textChange: (id, value) => {
+      const next = segmentsRef.current.map((row) => (row.id === id ? { ...row, text: value } : row));
+      segmentsRef.current = next;
+      segmentsOwnerProjectIdRef.current = projectIdRef.current;
+      editSeqRef.current += 1;
+      dirtyRef.current = true;
+      setSegments(next);
+      setDirty(true);
+    },
+  });
 
   /**
    * #9 字幕台快捷键（D7 焦点隔离）。
@@ -1579,7 +1604,7 @@ export function SubtitlePage(): ReactNode {
             </PageSection>
 
             <PageSection className="wb-vb__pane" title={t("subtitle.table.title")} testId="subtitle-table-section">
-            <table className="wb-table wb-table--subtitle" data-testid="subtitle-table">
+            <table ref={tableRef} className="wb-table wb-table--subtitle" data-testid="subtitle-table">
             <thead>
               <tr>
                 <th className="wb-table__check"><input type="checkbox" aria-label={t("subtitle.selectAll")} checked={allChecked} onChange={(event) => setSelected(event.target.checked ? new Set(segments.map((segment) => segment.id)) : new Set())} /></th>
@@ -1590,76 +1615,28 @@ export function SubtitlePage(): ReactNode {
               </tr>
             </thead>
             <tbody>
-              {visible.map((item) => {
+              {virtualWindow.virtualized ? <SubtitleSpacerRow height={virtualWindow.topPad} /> : null}
+              {virtualWindow.indices.map((visibleIdx) => {
+                const item = visible[visibleIdx];
+                if (!item) return null;
                 const segment = item.segment;
                 return (
-                <tr
-                  key={segment.id}
-                  className="wb-subtitle-row"
-                  data-segment-id={segment.id}
-                  data-active={activeSegment?.id === segment.id ? "true" : undefined}
-                  onClick={(event) => {
-                    const node = event.target as HTMLElement;
-                    if (node.closest("button, a, select, textarea")) return;
-                    if (node instanceof HTMLInputElement && node.type === "checkbox") return;
-                    seekToSegment(segment);
-                  }}
-                >
-                  <td className="wb-table__check"><input type="checkbox" aria-label={segment.id} checked={selected.has(segment.id)} onChange={(event) => setSelected((current) => { const next = new Set(current); if (event.target.checked) next.add(segment.id); else next.delete(segment.id); return next; })} /></td>
-                  <td className="wb-mono">
-                    {item.fullIndex + 1}
-                    {/* 段级 / 词级 qa_flags 含 unaligned_words：行内黄标，只读、不假装可点。 */}
-                    {hasUnalignedWordsFlag(segment.raw) ? (
-                      <span
-                        className="wb-subtitle-row__qa"
-                        title={t("subtitle.qc.rowFlag")}
-                        aria-label={t("subtitle.qc.rowFlag")}
-                        data-testid={"subtitle-row-qa-" + segment.id}
-                      >
-                        <Icon icon={AlertTriangle} size={11} />
-                      </span>
-                    ) : null}
-                  </td>
-                  <td className="wb-mono wb-nowrap">
-                    <button
-                      type="button"
-                      className="wb-subtitle-time"
-                      data-testid="subtitle-seek-row"
-                      data-segment-id={segment.id}
-                      aria-label={t("subtitle.seekRow", { time: formatTime(segment.startMs) })}
-                      title={formatTime(segment.startMs) + " → " + formatTime(segment.endMs)}
-                      onClick={() => seekToSegment(segment)}
-                    >
-                      {formatTime(segment.startMs)}
-                    </button>
-                  </td>
-                  <td>
-                    <input
-                      className="wb-input wb-input--block"
-                      title={segment.text}
-                      value={segment.text}
-                      onChange={(event) => {
-                        const value = event.target.value;
-                        const next = segmentsRef.current.map((row) =>
-                          row.id === segment.id ? { ...row, text: value } : row,
-                        );
-                        segmentsRef.current = next;
-                        segmentsOwnerProjectIdRef.current = projectId;
-                        editSeqRef.current += 1;
-                        dirtyRef.current = true;
-                        setSegments(next);
-                        setDirty(true);
-                      }}
-                    />
-                  </td>
-                  <td className="wb-nowrap">
-                    <button type="button" className="wb-icon-btn" aria-label={t("subtitle.split")} title={t("subtitle.split")} onClick={() => splitAtPlayhead(segment)} data-testid={"subtitle-row-split-" + segment.id}><Scissors size={13} /></button>
-                    <button type="button" className="wb-icon-btn" aria-label={t("subtitle.merge")} title={t("subtitle.merge")} disabled={item.fullIndex >= segments.length - 1} onClick={() => mergeAt(item.fullIndex)} data-testid={"subtitle-row-merge-" + segment.id}><ListTree size={13} /></button>
-                    <button type="button" className="wb-icon-btn" aria-label={t("subtitle.delete")} title={t("subtitle.delete")} onClick={() => op("delete", { segment_ids: [segment.id] })} data-testid={"subtitle-row-delete-" + segment.id}><Trash2 size={13} /></button>
-                  </td>
-                </tr>
+                  <SubtitleRowItem
+                    key={segment.id}
+                    segment={segment}
+                    fullIndex={item.fullIndex}
+                    isLastSegment={item.fullIndex >= segments.length - 1}
+                    isActive={activeSegmentId === segment.id}
+                    isSelected={selected.has(segment.id)}
+                    title={segment.text}
+                    onSeek={seekToSegment}
+                    onEditFocus={onEditFocus}
+                    onEditBlur={onEditBlur}
+                    {...rowCallbacks}
+                  />
                 );
               })}
+              {virtualWindow.virtualized ? <SubtitleSpacerRow height={virtualWindow.bottomPad} /> : null}
             </tbody>
           </table>
             </PageSection>
@@ -1668,7 +1645,7 @@ export function SubtitlePage(): ReactNode {
           {/* 下区固定高度：波形时间轴定锚，不再被长列表顶飞。 */}
           <div className="wb-vb__lower">
             <div className="wb-vb__pane wb-vb__pane--timeline wb-timeline-dock" data-testid="subtitle-timeline-section">
-              <TimelinePanel boundaries={segments.map((segment) => segment.startMs / 1000)} />
+              <TimelinePanel boundaries={timelineBoundaries} />
             </div>
           </div>
         </div>

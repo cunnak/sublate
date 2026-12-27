@@ -21,7 +21,7 @@
     "test:m2": "npm run build:electron && node electron/m2-selftest.cjs",
     "test:contracts": "node src/tests/asr-phase4b.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "node tests/unit/unit-checks.mjs && node tests/unit/updater.test.mjs"
+    "test": "node tests/unit/unit-checks.mjs && node tests/unit/updater.test.mjs && node tests/unit/sidecar-client.test.mjs && node tests/unit/virtual-window.test.mjs"
   },
   "dependencies": {},
   "devDependencies": {

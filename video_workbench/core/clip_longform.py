@@ -14,11 +14,13 @@ from __future__ import annotations
 import json
 import logging
 import re
-from pathlib import Path
 from typing import Any, Callable, Sequence
 
 from video_workbench.app.errors import WBError
 from video_workbench.core import chapters_export, clip_ranges, clipper
+from video_workbench.core.prompt_loader import (
+    PROMPTS_DIR, load_prompt_file, prompt_path, resolve_prompt_path,
+)
 from video_workbench.core.subtitle_concurrency import RateLimitSignal, run_batches_concurrently
 from video_workbench.infra.jsonfix import parse_json
 
@@ -28,7 +30,8 @@ logger = logging.getLogger(__name__)
 LONGFORM_DURATION_MS = 20 * 60 * 1000
 LONGFORM_SEGMENT_COUNT = 600
 
-_PROMPT_PATH = Path(__file__).resolve().parent.parent / "resources" / "prompts" / "clip_chapters.md"
+PROMPT_PATH = PROMPTS_DIR / "clip_chapters.md"
+_PROMPT_PATH = PROMPT_PATH
 _FENCE = re.compile(chr(96) * 3 + r"(?:json)?\s*(.*?)" + chr(96) * 3, re.S)
 
 
@@ -49,11 +52,8 @@ def recommend_analyze_mode(segments: Sequence[dict[str, Any]], duration_ms: int 
 
 
 def resolve_analyze_mode(
-    segments: Sequence[dict[str, Any]],
-    duration_ms: int = 0,
-    *,
-    requested_mode: str = "",
-    config_mode: str = "auto",
+    segments: Sequence[dict[str, Any]], duration_ms: int = 0, *,
+    requested_mode: str = "", config_mode: str = "auto",
 ) -> str:
     """把本次请求 / 配置 / 自动推荐收敛成一个实际执行模式。
 
@@ -65,9 +65,7 @@ def resolve_analyze_mode(
     want = str(requested_mode or "").strip()
     cfg = str(config_mode or "auto").strip()
     if want not in valid:
-        raise WBError(
-            "VALIDATION", f"mode 只能是 auto / single / chunked，收到：{requested_mode!r}"
-        )
+        raise WBError("VALIDATION", f"mode 只能是 auto / single / chunked，收到：{requested_mode!r}")
     if cfg not in valid:
         raise WBError("VALIDATION", f"配置 analyze_mode 非法：{config_mode!r}")
     if want in ("single", "chunked"):
@@ -194,11 +192,13 @@ def build_time_chunks(
 # ------------------------------------------------------------------- 提示词与解析
 
 
+def load_prompt() -> str:
+    target = _PROMPT_PATH if _PROMPT_PATH != PROMPTS_DIR / "clip_chapters.md" else PROMPT_PATH
+    return load_prompt_file(resolve_prompt_path(target, "clip_chapters.md"))
+
+
 def _load_templates() -> tuple[str, str]:
-    try:
-        raw = _PROMPT_PATH.read_text(encoding="utf-8")
-    except OSError as exc:  # pragma: no cover - 装机缺文件才会触发
-        raise WBError("DEPENDENCY_MISSING", f"缺少提示词文件：{_PROMPT_PATH.name}") from exc
+    raw = load_prompt()
     if "<!-- REDUCE -->" not in raw:
         raise WBError("DEPENDENCY_MISSING", "clip_chapters.md 缺少 <!-- REDUCE --> 分隔标记")
     map_part, reduce_part = raw.split("<!-- REDUCE -->", 1)
@@ -1217,15 +1217,12 @@ _COMPACT_GUIDE = {
     "aggressive": "只保留核心论点、关键论据/案例与结论收束，最大化信息密度。",
 }
 
-_PROMPTS_DIR = Path(__file__).resolve().parent.parent / "resources" / "prompts"
+_PROMPTS_DIR = PROMPTS_DIR
 
 
 def _load_prompt_file(name: str) -> str:
-    path = _PROMPTS_DIR / name
-    try:
-        return path.read_text(encoding="utf-8")
-    except OSError as exc:  # pragma: no cover - 装机缺文件才会触发
-        raise WBError("DEPENDENCY_MISSING", f"缺少提示词文件：{name}") from exc
+    target = prompt_path(name) if _PROMPTS_DIR == PROMPTS_DIR else _PROMPTS_DIR / name
+    return load_prompt_file(target)
 
 
 def _range_total(ranges: Sequence[dict[str, Any]]) -> int:

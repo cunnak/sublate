@@ -20,6 +20,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import tempfile
 from datetime import datetime
@@ -27,6 +28,8 @@ from pathlib import Path
 from typing import Any, Iterable
 
 from .stages import STAGE_ORDER
+
+logger = logging.getLogger(__name__)
 
 # 阶段顺序的唯一 owner 在 `core/stages.py`：这里**只 import，不复制第二份**。
 # 保留本模块的同名属性是因为 `recover()` / `recover_stage()` 一直从模块全局取它，
@@ -196,6 +199,7 @@ def _now_iso() -> str:
 def _envelope(raw: Any) -> dict[str, Any]:
     """把任意读到的 JSON 收成信封形状；形状不对就当空信封（坏文件不该挡住启动）。"""
     if not isinstance(raw, dict):
+        logger.debug("会话恢复信封顶层不是对象（type=%s），按空信封回退", type(raw).__name__)
         return dict(_EMPTY_ENVELOPE)
     snapshot = raw.get("snapshot")
     out: dict[str, Any] = {
@@ -217,11 +221,15 @@ def read_session_recovery(recovery_path: str | Path) -> dict[str, Any]:
     path = Path(recovery_path)
     try:
         text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return dict(_EMPTY_ENVELOPE)
     except (OSError, ValueError):
+        logger.debug("读取会话恢复文件失败，按空信封回退：%s", path, exc_info=True)
         return dict(_EMPTY_ENVELOPE)
     try:
         raw = json.loads(text)
     except ValueError:
+        logger.debug("解析会话恢复 JSON 失败，按空信封回退：%s", path, exc_info=True)
         return dict(_EMPTY_ENVELOPE)
     return _envelope(raw)
 
@@ -253,7 +261,7 @@ def write_session_recovery(
         try:
             os.unlink(tmp)
         except OSError:
-            pass
+            logger.debug("清理会话恢复临时文件失败：%s", tmp, exc_info=True)
         raise
     return envelope
 

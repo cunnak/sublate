@@ -212,7 +212,11 @@ CREATE INDEX IF NOT EXISTS idx_wb_asset_project ON wb_asset(project_id);
 CREATE INDEX IF NOT EXISTS idx_wb_job_status ON wb_job(status, created_at);
 CREATE INDEX IF NOT EXISTS idx_wb_candidate_project ON wb_candidate(project_id, score DESC);
 CREATE INDEX IF NOT EXISTS idx_wb_clip_project ON wb_clip(project_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_wb_subtitle_project_kind_lang ON wb_subtitle(project_id, kind, language, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_wb_summary_project_scope ON wb_summary(project_id, scope, version DESC);
+CREATE INDEX IF NOT EXISTS idx_wb_publish_note_project ON wb_publish_note(project_id, created_at DESC);
 """
+_SCHEMA_DDL = _DDL
 
 # 元信息表。用它记 schema_version 而不是单独一张单列表：
 # 以后要加「上次清理时间」「上次备份路径」之类的东西不用再建表。
@@ -494,6 +498,18 @@ def migrate(conn: sqlite3.Connection, db_path: str | Path | None = None) -> dict
     # 整个迁移连备份都白做。
     conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_wb_candidate_parent ON wb_candidate(project_id, parent_id)"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_wb_subtitle_project_kind_lang"
+        " ON wb_subtitle(project_id, kind, language, updated_at DESC)"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_wb_summary_project_scope"
+        " ON wb_summary(project_id, scope, version DESC)"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_wb_publish_note_project"
+        " ON wb_publish_note(project_id, created_at DESC)"
     )
 
     stamp = now_iso()

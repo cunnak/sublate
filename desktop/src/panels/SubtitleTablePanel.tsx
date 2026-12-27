@@ -7,10 +7,10 @@
  *   - 每个编辑动作成功且内容确实变化后，记录一条可撤销的 Command Pattern 快照；
  *   - 历史栈 undo/redo 通过 subtitle.save 整份恢复后，由 wb:subtitle:changed 事件重新拉取。
  */
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { AlertTriangle, Captions, Check } from "lucide-react";
 
-import { t, type I18nKey } from "../i18n";
+import { t, useLocale, type I18nKey } from "../i18n";
 import { resolveUnknownError } from "../i18n/error-message";
 import { Icon } from "../components/ui/Icon";
 import { ContextMenu } from "../components/ui/ContextMenu";
@@ -30,6 +30,9 @@ import { recordSubtitleSnapshotCommand } from "../history/store";
 import { publishSubtitleDraft } from "../recovery/draft-registry";
 import { asRecord, pickString } from "../pages/business-shared";
 import { hasUnalignedWordsFlag } from "../pages/subtitle-logic";
+import { useVirtualWindow } from "./useVirtualWindow";
+
+const SUBTITLE_PANEL_ROW_HEIGHT = 30;
 
 /** 后端字幕段的一个可渲染形状（subtitle.get 的 segments）。 */
 interface RawSegment {
@@ -117,6 +120,105 @@ function rowsEqual(before: readonly SubtitleMenuRow[], after: readonly SubtitleM
   });
 }
 
+interface SubtitleTableRowActions {
+  onSplit: (rowId: string) => void;
+  onOptimize: (ids: string[]) => void;
+  onToggleKey: (ids: string[], next: boolean) => void;
+  onMergeNext: (ids: string[]) => void;
+  onInsert: (rowId: string, where: "above" | "below") => void;
+  onDelete: (ids: string[]) => void;
+  prepareContext: (rowId: string) => void;
+  handleRowClick: (event: React.MouseEvent<HTMLDivElement>, rowId: string) => void;
+  toggleRowKey: (rowId: string) => void;
+  onRowFocus: (rowId: string) => void;
+  onRowBlur: (rowId: string) => void;
+}
+
+interface SubtitleTableRowProps {
+  row: SubtitleMenuRow;
+  rows: SubtitleMenuRow[];
+  selected: boolean;
+  bulkSelected: readonly string[] | null;
+  actions: SubtitleTableRowActions;
+}
+
+const SubtitleTableRow = memo(function SubtitleTableRow({
+  row,
+  rows,
+  selected,
+  bulkSelected,
+  actions,
+}: SubtitleTableRowProps): ReactNode {
+  const locale = useLocale();
+  const items = useMemo(
+    () =>
+      buildSubtitleMenu({
+        selected: bulkSelected ? [...bulkSelected] : [row.id],
+        rows,
+        onSplit: actions.onSplit,
+        onOptimize: actions.onOptimize,
+        onToggleKey: actions.onToggleKey,
+        onMergeNext: actions.onMergeNext,
+        onInsert: actions.onInsert,
+        onDelete: actions.onDelete,
+      }),
+    [actions, bulkSelected, locale, row.id, rows],
+  );
+
+  return (
+    <ContextMenu
+      items={items}
+      contentTestId="subtitle-context-menu"
+      maxWidth={300}
+      triggerTestId={"subtitle-row-" + row.id}
+    >
+      <div
+        className="wb-subtitle__row"
+        data-seg-id={row.id}
+        data-selected={selected ? "true" : undefined}
+        role="option"
+        aria-selected={selected}
+        tabIndex={0}
+        onFocus={() => actions.onRowFocus(row.id)}
+        onBlur={() => actions.onRowBlur(row.id)}
+        onMouseDown={(event) => {
+          if (event.button === 2) {
+            actions.prepareContext(row.id);
+            return;
+          }
+          if (event.button === 0) actions.handleRowClick(event, row.id);
+        }}
+        onContextMenu={() => actions.prepareContext(row.id)}
+        onKeyDown={(event) => {
+          if (event.key === " " || event.key === "Enter") {
+            event.preventDefault();
+            actions.toggleRowKey(row.id);
+          }
+        }}
+      >
+        <span className="wb-subtitle__tc tnum">{formatTimecode(row.start)}</span>
+        <span className="wb-subtitle__text">{row.text}</span>
+        {row.keyMarked ? (
+          <span className="wb-subtitle__key" aria-hidden="true">
+            <Icon icon={Check} size={11} />
+          </span>
+        ) : null}
+        {/* 词级时间戳为估算值：行内黄标，只读、克制，不占一整条状态药丸。 */}
+        {row.unaligned ? (
+          <span
+            className="wb-subtitle__qa"
+            title={t("subtitle.qc.rowFlag")}
+            aria-label={t("subtitle.qc.rowFlag")}
+            data-testid={"subtitle-row-qa-" + row.id}
+          >
+            <Icon icon={AlertTriangle} size={11} />
+          </span>
+        ) : null}
+      </div>
+    </ContextMenu>
+  );
+});
+
 export function SubtitleTablePanel(): ReactNode {
   const { project, offline, error: projectError } = useActiveProject();
   const feedback = useMenuFeedback();
@@ -124,6 +226,7 @@ export function SubtitleTablePanel(): ReactNode {
   const [selection, setSelection] = useState<SelectionState>(emptySelection);
   const [loading, setLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
+  const [focusedRowId, setFocusedRowId] = useState<string>("");
   const rawRef = useRef<RawSubtitleRow[]>([]);
   const loadFailedRef = useRef<boolean>(false);
 
@@ -311,17 +414,61 @@ export function SubtitleTablePanel(): ReactNode {
     );
   };
 
-  const menuGroups = (rowId: string) =>
-    buildSubtitleMenu({
-      selected: selection.selected.includes(rowId) ? selection.selected : [rowId],
-      rows,
-      onSplit,
-      onOptimize,
-      onToggleKey,
-      onMergeNext,
-      onInsert,
-      onDelete,
-    });
+  const selectedSet = useMemo(() => new Set(selection.selected), [selection.selected]);
+  const bulkSelected = selection.selected.length > 1 ? selection.selected : null;
+
+  const pinnedIndices = useMemo(() => {
+    const pins: number[] = [];
+    if (focusedRowId) {
+      const idx = rows.findIndex((item) => item.id === focusedRowId);
+      if (idx >= 0) pins.push(idx);
+    }
+    if (selection.anchor) {
+      const idx = rows.findIndex((item) => item.id === selection.anchor);
+      if (idx >= 0) pins.push(idx);
+    }
+    return pins;
+  }, [focusedRowId, rows, selection.anchor]);
+
+  const virtualWindow = useVirtualWindow<HTMLDivElement>({
+    count: rows.length,
+    rowHeight: SUBTITLE_PANEL_ROW_HEIGHT,
+    pinnedIndices,
+  });
+
+  const latestHandlersRef = useRef<SubtitleTableRowActions | null>(null);
+  latestHandlersRef.current = {
+    onSplit,
+    onOptimize,
+    onToggleKey,
+    onMergeNext,
+    onInsert,
+    onDelete,
+    prepareContext,
+    handleRowClick,
+    toggleRowKey: (rowId: string) => {
+      setSelection((current) => applySelection(current, rowIds, rowId, "toggle"));
+    },
+    onRowFocus: (rowId: string) => setFocusedRowId(rowId),
+    onRowBlur: (rowId: string) => setFocusedRowId((prev) => (prev === rowId ? "" : prev)),
+  };
+
+  const rowActions = useMemo<SubtitleTableRowActions>(
+    () => ({
+      onSplit: (id) => latestHandlersRef.current?.onSplit(id),
+      onOptimize: (ids) => latestHandlersRef.current?.onOptimize(ids),
+      onToggleKey: (ids, next) => latestHandlersRef.current?.onToggleKey(ids, next),
+      onMergeNext: (ids) => latestHandlersRef.current?.onMergeNext(ids),
+      onInsert: (id, where) => latestHandlersRef.current?.onInsert(id, where),
+      onDelete: (ids) => latestHandlersRef.current?.onDelete(ids),
+      prepareContext: (id) => latestHandlersRef.current?.prepareContext(id),
+      handleRowClick: (event, id) => latestHandlersRef.current?.handleRowClick(event, id),
+      toggleRowKey: (id) => latestHandlersRef.current?.toggleRowKey(id),
+      onRowFocus: (id) => latestHandlersRef.current?.onRowFocus(id),
+      onRowBlur: (id) => latestHandlersRef.current?.onRowBlur(id),
+    }),
+    [],
+  );
 
   if (offline || projectError) {
     return (
@@ -357,61 +504,35 @@ export function SubtitleTablePanel(): ReactNode {
           </div>
         ) : null}
         {rows.length ? (
-          <div className="wb-subtitle__list" role="listbox" aria-multiselectable="true" data-testid="subtitle-rows">
-            {rows.map((row) => {
-              const selected = selection.selected.includes(row.id);
+          <div
+            ref={virtualWindow.containerRef}
+            onScroll={virtualWindow.onScroll}
+            className="wb-subtitle__list"
+            role="listbox"
+            aria-multiselectable="true"
+            data-testid="subtitle-rows"
+          >
+            {virtualWindow.virtualized && virtualWindow.topPad > 0 ? (
+              <div aria-hidden="true" style={{ flex: "0 0 auto", height: virtualWindow.topPad + "px" }} />
+            ) : null}
+            {virtualWindow.indices.map((index) => {
+              const row = rows[index];
+              if (!row) return null;
+              const isSelected = selectedSet.has(row.id);
               return (
-                <ContextMenu
+                <SubtitleTableRow
                   key={row.id}
-                  items={menuGroups(row.id)}
-                  contentTestId="subtitle-context-menu"
-                  maxWidth={300}
-                  triggerTestId={"subtitle-row-" + row.id}
-                >
-                  <div
-                    className="wb-subtitle__row"
-                    data-seg-id={row.id}
-                    data-selected={selected ? "true" : undefined}
-                    role="option"
-                    aria-selected={selected}
-                    tabIndex={0}
-                    onMouseDown={(event) => {
-                      if (event.button === 2) {
-                        prepareContext(row.id);
-                        return;
-                      }
-                      if (event.button === 0) handleRowClick(event, row.id);
-                    }}
-                    onContextMenu={() => prepareContext(row.id)}
-                    onKeyDown={(event) => {
-                      if (event.key === " " || event.key === "Enter") {
-                        event.preventDefault();
-                        setSelection((current) => applySelection(current, rowIds, row.id, "toggle"));
-                      }
-                    }}
-                  >
-                    <span className="wb-subtitle__tc tnum">{formatTimecode(row.start)}</span>
-                    <span className="wb-subtitle__text">{row.text}</span>
-                    {row.keyMarked ? (
-                      <span className="wb-subtitle__key" aria-hidden="true">
-                        <Icon icon={Check} size={11} />
-                      </span>
-                    ) : null}
-                    {/* 词级时间戳为估算值：行内黄标，只读、克制，不占一整条状态药丸。 */}
-                    {row.unaligned ? (
-                      <span
-                        className="wb-subtitle__qa"
-                        title={t("subtitle.qc.rowFlag")}
-                        aria-label={t("subtitle.qc.rowFlag")}
-                        data-testid={"subtitle-row-qa-" + row.id}
-                      >
-                        <Icon icon={AlertTriangle} size={11} />
-                      </span>
-                    ) : null}
-                  </div>
-                </ContextMenu>
+                  row={row}
+                  rows={rows}
+                  selected={isSelected}
+                  bulkSelected={isSelected ? bulkSelected : null}
+                  actions={rowActions}
+                />
               );
             })}
+            {virtualWindow.virtualized && virtualWindow.bottomPad > 0 ? (
+              <div aria-hidden="true" style={{ flex: "0 0 auto", height: virtualWindow.bottomPad + "px" }} />
+            ) : null}
           </div>
         ) : null}
         {error ? <p className="wb-muted">{error}</p> : null}

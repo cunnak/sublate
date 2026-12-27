@@ -23,15 +23,15 @@ import hashlib
 import json
 import re
 import time
-from pathlib import Path
 from typing import Any, Callable, Iterable
 
 from ..infra.jsonfix import parse_json_array
 from ..infra.llm import ChatClient, ChatError, thinking_warning
 from ..infra.subtitle_cache import SubtitleCache
+from .prompt_loader import PROMPTS_DIR, load_prompt_file, resolve_prompt_path
 from .subtitle_concurrency import RateLimitSignal, run_batches_concurrently
 
-PROMPT_PATH = Path(__file__).resolve().parents[1] / "resources" / "prompts" / "subtitle_optimize.md"
+PROMPT_PATH = PROMPTS_DIR / "subtitle_optimize.md"
 DEFAULT_BATCH = 25
 MAX_GROWTH = 2.0  # 超过原文两倍＝模型在扩写，直接判失败
 MIN_RATIO = 0.25  # 掉到四分之一以下＝模型在丢内容
@@ -48,7 +48,7 @@ Change = dict[str, Any]
 
 
 def load_prompt() -> str:
-    return PROMPT_PATH.read_text(encoding="utf-8")
+    return load_prompt_file(resolve_prompt_path(PROMPT_PATH, "subtitle_optimize.md"))
 
 
 def _reference_block(reference: str) -> str:

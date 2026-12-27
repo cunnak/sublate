@@ -41,31 +41,11 @@ _LOGGER = logging.getLogger(__name__)
 #: 突然多出一张孤立卡片"，不会报错。
 PIPELINE_JOB_TYPE = "pipeline.run"
 
-#: 写进 ``wb_job.error_message`` 那一列的文本怎么拼。**只有一个出处**。
-#:
-#: 为什么要拼在这一列：``wb_job`` 只有 ``error_code`` / ``error_message`` 两格，
-#: 没有 detail 格（`pragma table_info(wb_job)` 现读），而 detail 里恰恰放着唯一能自修
-#: 的那句原文（``finish_reason=length，思考用了 16384 tokens``）。以前只存 message ⇒
-#: 总结页读错键、其他页只看见一句「生成失败」，用户连原因都拿不到。拼进这一列
-#: = 零 schema 迁移、零事件订阅（``job.finished`` 那条不算：后台跑完时页面可能没开着）。
+#: 写进 ``wb_job.error_message`` 的分隔符（把 detail 尾部单行拼进错误消息，免 schema 迁移）。
 ERROR_DETAIL_JOINER = " —— "
 ERROR_MESSAGE_MAX_CHARS = 600
 
-#: 进度阶段文案 → 语义码。**这是这件事唯一的出处**。
-#:
-#: 为什么要这张表：stage 那一列存的是**中文成品句**（「第 3/6 段 42%」「下载中 12%」），
-#: 前端拿到只能原样显示，切不了语言。语义码是**追加**字段：stage 一个字都不改
-#: （既有界面与既有用例按原文比过它），前端认码就本地化、不认就继续显示原文。
-#:
-#: 三条口径：
-#: 1. 表里放的是**阶段名的字面量**，不是正则；带数字的那些（下载中 12%）在
-#:    _stage_code 里按前缀 + 后缀拆参数，拆不出来就整串当 job.stage.detail 的
-#:    detail 参数带走 —— 宁可让前端拿到原文，也不许在这里编一个错的码。
-#: 2. 命中顺序按**从具体到一般**：先整串精确命中，再试带数字的几种形状，最后才是
-#:    「阶段名 · 附加原文」。顺序错了不会报错，只会让前端少一段信息，所以顺序本身
-#:    是契约：第 3/6 段 42% 若先撞上比例式，就会丢掉百分比。
-#: 3. 认不出来就返回 ("", {}) —— 空码表示「这条没有语义码」，前端走原文兜底。
-#:    不许回落成某个通用码，那会让「码存在」这件事失去意义。
+#: 进度阶段文案 → 语义码（从具体到一般匹配；未命中返回空码走原文兜底）。
 _STAGE_CODES: dict[str, str] = {
     # -- 下载 --------------------------------------------------------------
     "准备目录": "job.stage.prepare_dir",
@@ -247,16 +227,7 @@ def stage_semantics(stage: str | None) -> tuple[str, dict[str, Any]]:
         return "", {}
 
 
-#: 失败/取消收尾那一刻要不要往日志文件补一行「为什么」。
-#:
-#: **默认关**。第 1 步量到的事实（都带命令，写在交付里）决定了这个默认值：
-#: `error_message` 那一列**今天已经在库里、界面上已经逐字显示它**，而那一列**不过 `redact`**
-#: —— 直接把库文件按字节扫一遍，`sk-` 开头的哨兵原文命中、`***` 不命中。所以「接」并不新增
-#: 明文落盘的性质，但也不换来任何新东西：多出来的一份只是同一句话的第二次抄写，
-#: 只是这一份反倒过了码。要不要在日志里留一份打过码的收尾原因，是产品决定，
-#: 现在由这个开关决定；关掉 = 现状，一个字都不写。
-#:
-#: 开关每次调用现读环境变量，不缓存到 import（`_parity_strict` 同族理由）。
+#: 失败/取消收尾是否往日志文件补一行原因（默认关，每次现读环境变量）。
 FAILURE_LOG_ENV = "WB_JOB_FAILURE_LOG"
 
 
@@ -401,6 +372,34 @@ class JobContext:
         return {"should_cancel": self.should_cancel, "on_proc": self.register_process}
 
 
+class _CancellableBoundedSemaphore(threading.BoundedSemaphore):
+    """共享 Condition 的有界信号量：槽位释放、取消或关闭时立刻唤醒排队线程。"""
+
+    def __init__(self, value: int, cond: threading.Condition) -> None:
+        super().__init__(value)
+        self._cond = cond
+
+    def acquire_until(self, should_abort: Callable[[], bool]) -> bool:
+        with self._cond:
+            while self._value == 0:
+                if should_abort():
+                    return False
+                self._cond.wait()
+            if should_abort():
+                return False
+            self._value -= 1
+            return True
+
+    def release(self, n: int = 1) -> None:
+        if n < 1:
+            raise ValueError("n must be one or more")
+        with self._cond:
+            if self._value + n > self._initial_value:
+                raise ValueError("Semaphore released too many times")
+            self._value += n
+            self._cond.notify_all()
+
+
 class JobManager:
     def __init__(
         self,
@@ -417,13 +416,14 @@ class JobManager:
         self._handlers: dict[str, Handler] = {}
         self._limits: dict[str, int] = dict(limits or {})
         self._default_limit = default_limit
-        self._sems: dict[str, threading.BoundedSemaphore] = {}
+        self._slot_cond = threading.Condition(threading.Lock())
+        self._sems: dict[str, _CancellableBoundedSemaphore] = {}
         # 全局重型池：默认只放一个 heavy（并发 1，WB_HEAVY_CONCURRENCY 可覆盖）。
         # 按池名而不是按类型算——转录和导出抢的是同一份显存/CPU，必须共用一把锁。
         self._pool_limits: dict[str, int] = (
             {"heavy": heavy_concurrency()} if pool_limits is None else dict(pool_limits)
         )
-        self._pool_sems: dict[str, threading.BoundedSemaphore] = {}
+        self._pool_sems: dict[str, _CancellableBoundedSemaphore] = {}
         self._pools: dict[str, str] = {}
         self._cancel: dict[str, threading.Event] = {}
         self._threads: dict[str, threading.Thread] = {}
@@ -475,21 +475,20 @@ class JobManager:
         else:
             self._pools.pop(job_type, None)
 
-    def _sem(self, job_type: str) -> threading.BoundedSemaphore:
-        # 延迟创建：注册顺序不影响并发上限
+    def _sem(self, job_type: str) -> _CancellableBoundedSemaphore:
         with self._lock:
             sem = self._sems.get(job_type)
             if sem is None:
-                sem = threading.BoundedSemaphore(self._limits.get(job_type, self._default_limit))
+                limit = self._limits.get(job_type, self._default_limit)
+                sem = _CancellableBoundedSemaphore(limit, self._slot_cond)
                 self._sems[job_type] = sem
             return sem
 
-    def _pool_sem(self, pool: str) -> threading.BoundedSemaphore:
-        # 池信号量按池名共享：不同类型同属 heavy 时共用一把，默认 1 路
+    def _pool_sem(self, pool: str) -> _CancellableBoundedSemaphore:
         with self._lock:
             sem = self._pool_sems.get(pool)
             if sem is None:
-                sem = threading.BoundedSemaphore(self._pool_limits.get(pool, 1))
+                sem = _CancellableBoundedSemaphore(self._pool_limits.get(pool, 1), self._slot_cond)
                 self._pool_sems[pool] = sem
             return sem
 
@@ -646,26 +645,22 @@ class JobManager:
         # 途中时盲目释放会让 BoundedSemaphore 计数虚增，之后所有并发闸都失效。
         acquired_type = False
         acquired_pool = False
+
+        def should_abort() -> bool:
+            return self._is_canceled(job_id) or self._closed
+
         try:
-            # 等信号量期间也允许取消：排队中被取消，不该等到轮到它才响应
-            while not type_sem.acquire(timeout=0.2):
-                if self._is_canceled(job_id) or self._closed:
+            if not type_sem.acquire_until(should_abort):
+                self._finish(job_id, "canceled", {"code": "CANCELED", "message": "排队期间被取消"})
+                return
+            acquired_type = True
+
+            if pool_sem is not None:
+                if not pool_sem.acquire_until(should_abort):
                     self._finish(
                         job_id, "canceled", {"code": "CANCELED", "message": "排队期间被取消"}
                     )
                     return
-            acquired_type = True
-
-            if pool_sem is not None:
-                # 重型池排队同样每 0.2s 看一眼取消：不能阻塞在 acquire() 上一直等
-                while not pool_sem.acquire(timeout=0.2):
-                    if self._is_canceled(job_id) or self._closed:
-                        self._finish(
-                            job_id,
-                            "canceled",
-                            {"code": "CANCELED", "message": "排队期间被取消"},
-                        )
-                        return
                 acquired_pool = True
 
             ctx = JobContext(self, job_id, job_type, project_id, payload)
@@ -971,6 +966,8 @@ class JobManager:
         event = self._cancel.get(job_id)
         if event is not None:
             event.set()
+        with self._slot_cond:
+            self._slot_cond.notify_all()
         self._kill_processes(job_id)
         self._write_job(job_id, cancel_requested=True)
         return self._read_job(job_id) or job
@@ -1012,19 +1009,7 @@ class JobManager:
             raise exit_conflict_error() from None
 
     def shutdown(self) -> None:
-        """停止接受新任务，并给在跑的任务一点时间收尾。
-
-        **光置 cancel event 是不够的**：handler 常卡在 `for line in proc.stdout` 上，
-        要等子进程出口才醒——而子进程正是那个要跑十分钟的东西。所以这里和 `cancel()`
-        一样要把子进程杀掉，否则下面那个 join 每次都会超时，连接随后被关掉，
-        收尾那一腿就撞上「closed database」。
-
-        `_closed` / `_cancel` / `_threads` 三处写入全在 `self._lock` 里（`submit()`
-        也在同一把锁里登记并 `start()`），所以这里拍快照既不会撞上「dictionary changed
-        size during iteration」，也捞不到一条还没 start 的线程（那会让 `join()` 抛
-        `RuntimeError`）。杀进程与 join 一律放在锁外：join 要等 handler 收尾，握着锁等
-        它就会把并发进来的 `submit()` 一起卡死。
-        """
+        """停止接受新任务，立刻唤醒排队线程，并杀掉在跑任务的子进程等待收尾。"""
         with self._lock:
             self._closed = True
             events = list(self._cancel.values())
@@ -1032,14 +1017,14 @@ class JobManager:
             threads = list(self._threads.values())
         for event in events:
             event.set()
+        with self._slot_cond:
+            self._slot_cond.notify_all()
         for job_id in job_ids:
             self._kill_processes(job_id)
-        # 给 handler 一点时间走完 except/finally，避免退出时把库写坏
         for thread in threads:
             try:
                 thread.join(timeout=2.0)
             except RuntimeError:
-                # 理论上到不了这里（登记与 start() 是同一个临界区）。留这一层是因为
-                # shutdown() 在退出路径上，它自己抛异常会把 events.close() /
-                # repo.close() 一起跳过——那正是这条缺陷最初的形态。
                 continue
+
+    close = shutdown

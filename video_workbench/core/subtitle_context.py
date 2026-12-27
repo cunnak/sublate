@@ -16,13 +16,13 @@ from __future__ import annotations
 
 import hashlib
 import re
-from pathlib import Path
 from typing import Any, Iterable
 
 from ..infra.jsonfix import parse_json
 from ..infra.subtitle_cache import SubtitleCache
+from .prompt_loader import PROMPTS_DIR, load_prompt_file, resolve_prompt_path
 
-PROMPT_PATH = Path(__file__).resolve().parents[1] / "resources" / "prompts" / "subtitle_glossary.md"
+PROMPT_PATH = PROMPTS_DIR / "subtitle_glossary.md"
 NAMESPACE = "context"
 SAMPLE_MAX_CHARS = 2800
 DESCRIPTION_LIMIT = 300
@@ -36,7 +36,7 @@ def _sha256_text(text: str) -> str:
 
 
 def load_prompt() -> str:
-    return PROMPT_PATH.read_text(encoding="utf-8")
+    return load_prompt_file(resolve_prompt_path(PROMPT_PATH, "subtitle_glossary.md"))
 
 
 def fingerprint_segments(segments: Iterable[dict[str, Any]]) -> str:

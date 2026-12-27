@@ -35,15 +35,24 @@ def _dumps(value: Any) -> str | None:
 
 
 def _loads(value: Any) -> Any:
-    if value is None or value == "":
+    if value is None or value == "" or value == "null":
         return None
     if not isinstance(value, str):
         return value
+    if value == "[]":
+        return []
+    if value == "{}":
+        return {}
+    stripped = value.strip()
+    if not stripped or stripped == "null":
+        return None
+    if stripped == "[]":
+        return []
+    if stripped == "{}":
+        return {}
     try:
-        return json.loads(value)
+        return json.loads(stripped)
     except (TypeError, ValueError):
-        # 库里出现非 JSON 时不要让整个列表接口 500：
-        # 返回原文，前端至少还能显示出来
         return value
 
 
@@ -144,17 +153,7 @@ _JOB_COUNT_SEP = " · "
 
 
 def _batch_item_titles(row: dict[str, Any], payload: dict[str, Any]) -> list[str]:
-    """``download.batch`` 的条目标题，按「payload 优先、result 兜底」取。
-
-    两个来源都要看，因为它们出现的时机不同：任务**排队/进行中**时 result 还是空的，
-    标题只在 payload 里；任务**完成**后 payload 可能被裁剪或重试时换了形状，但
-    result.items 是 handler 自己写的汇总，一定在。只看一边会让任务在某个阶段
-    突然丢掉标题。
-
-    result 在库里是 ``result_json`` 字符串，job_get/job_list 读出来时已经解析成
-    ``row["result"]``；但 ``_job_target_title`` 也可能被直接喂原始行（测试、导出），
-    所以两种形状都认。
-    """
+    """``download.batch`` 的条目标题，按「payload 优先、result 兜底」取。"""
     for source in (payload.get("items"), _row_result(row).get("items")):
         titles = [
             str(item.get("title") or "").strip()
@@ -176,12 +175,7 @@ def _row_result(row: dict[str, Any]) -> dict[str, Any]:
 
 
 def _batch_items_title(row: dict[str, Any], payload: dict[str, Any]) -> str:
-    """没有合集名时，用批次里的条目标题凑一个能认出来的名字。
-
-    一集就显示那一集的标题；多集显示「第一集 等 N 集」——和 merge.run 的
-    「成片.mp4 · 3 段」同一个取向：**先让人认出来，再谈精确**。
-    一条都取不到才返回空串（调用方据此不挂 target_title 键）。
-    """
+    """没有合集名时，用批次里的条目标题凑出「单集名」或「第一集 等 N 集」。"""
     titles = _batch_item_titles(row, payload)
     if not titles:
         return ""
@@ -287,18 +281,7 @@ def _stage_semantics(stage: Any) -> tuple[str, dict[str, Any]]:
 
 
 def _decorate_job(row: dict[str, Any], project_titles: dict[str, str]) -> dict[str, Any]:
-    """给一条任务行补上给人看的字段。**不写库、不改 schema**。
-
-    装饰只活在内存里的返回值上：库里 wb_job 一列都不加，取不到就整个键不出现。
-    这样"任务列表能不能显示片名"永远由这一处决定，不依赖历史数据有没有回填。
-
-    ``stage_code`` / ``stage_params`` 也走这条路（S2-B）：阶段原文那一列是中文成品句，
-    前端要本地化就得有语义码；码由 :func:`video_workbench.app.jobs.stage_semantics`
-    从同一列的原文现推，**不落库**——所以事件里的码和这里的码必然一致，
-    也不会为了加一个派生字段去动 ``SCHEMA_VERSION``。
-    空码（认不出来的阶段、或本来就没有阶段）**不挂键**，与 ``target_title`` 同一口径：
-    挂空值会让「把这段装饰删掉」这件事在测试里永远验不红。
-    """
+    """给任务行补上内存派生字段（target_title / pipeline_id / batch_total / stage_code）。"""
     title = _job_target_title(row, project_titles)
     if title:
         row["target_title"] = title
@@ -392,14 +375,7 @@ def _project_where(
 
 
 class RepoClosed(RuntimeError):
-    """连接已经关掉之后还来写库。
-
-    只在一个地方真的会出现：退出竞态——`JobManager.shutdown()` 的 join 有超时，
-    超时后仍活着的任务线程走到 `_finish` 时，`WorkbenchService.close()` 已经把连接关了。
-    这时抛 sqlite3.ProgrammingError: Cannot operate on a closed database 会把整个线程
-    带着 traceback 打死，而真正的损失是**失败原因没写进库**。所以这里给一个自己的异常，
-    让调用方按「退出中」这一支处理。
-    """
+    """连接已关闭后仍尝试读写数据库（退出竞态专用异常）。"""
 
 
 class Repo:
@@ -476,13 +452,13 @@ class Repo:
         return self.job_get(job_id) or {}
 
     def _project_titles(self, rows: Sequence[dict[str, Any]]) -> dict[str, str]:
-        """一次查回这些任务行引用的项目标题。
-
-        job_list 一次最多 100 行，逐行查会变成 100 条 SQL；这里合成一条 IN 查询。
-        空 project_id 先剔掉——IN (NULL) 永远匹配不到东西，混进去只是噪音。
-        """
+        """一次查回这些任务行引用的项目标题（仅限真读项目标题的任务类型）。"""
         wanted = list(
-            dict.fromkeys(str(row["project_id"]) for row in rows if row.get("project_id"))
+            dict.fromkeys(
+                str(row["project_id"])
+                for row in rows
+                if row.get("project_id") and str(row.get("type") or "") in _PROJECT_TITLE_JOB_TYPES
+            )
         )
         if not wanted:
             return {}
@@ -584,7 +560,9 @@ class Repo:
         with DB_LOCK:
             self._guard()
             rows = self.conn.execute(
-                "SELECT id, type, result_json FROM wb_job WHERE status IN ('running','queued')"
+                "SELECT id, type,"
+                " CASE WHEN type='pipeline.run' THEN result_json END AS result_json"
+                " FROM wb_job WHERE status IN ('running','queued')"
             ).fetchall()
             to_mark: list[str] = []
             for row in rows:
@@ -1012,31 +990,20 @@ class Repo:
     def asset_upsert_singleton(
         self, project_id: str, kind: str, path: str, **fields: Any
     ) -> dict[str, Any]:
-        """**单例 kind** 专用（``source`` 这类"一个项目只该有一份"的资产）。
-
-        身份键是 ``(project_id, kind)``，**不含 path**。为什么不能沿用 :meth:`asset_upsert`：
-        它的去重条件带 path，而媒体文件名现在跟着视频标题走——UP 改标题、换下载后端、
-        换扩展名都会插出第二行 ``kind=source``。而 :meth:`asset_list` 按 ``created_at``
-        **升序**返回，读取侧（``service._decorate`` 的 ``setdefault``、各处 ``next(...)``）
-        取的是**最早**那行 → 指向死文件的旧行会遮蔽真实文件：素材库标红 missing，
-        转录/剪辑/导出拿到不存在的路径，且不报任何错。
-
-        这里把同 kind 的所有行统一改写到新路径（不删行：``wb_transcript.asset_id``
-        外键指向资产行，删行会把转录记录的来源抹成 ``NULL``）。多值 kind
-        （``subtitle`` / ``export``）不该用这个方法——它们的身份确实含 path。
-        """
+        """单例 kind（如 ``source``）专用：按 ``(project_id, kind)`` 原地改写路径，不删行保外键。"""
         values = {k: v for k, v in fields.items() if k in self.ASSET_FIELDS}
-        rows = self._all(
-            "SELECT * FROM wb_asset WHERE project_id=? AND kind=? ORDER BY created_at DESC, id DESC",
+        existing = self._one(
+            "SELECT id FROM wb_asset WHERE project_id=? AND kind=?"
+            " ORDER BY created_at DESC, id DESC LIMIT 1",
             (project_id, kind),
         )
-        if rows:
+        if existing:
             sets = ", ".join(["path=?", *(f"{k}=?" for k in values)])
             self._exec(
                 f"UPDATE wb_asset SET {sets} WHERE project_id=? AND kind=?",
                 [path, *values.values(), project_id, kind],
             )
-            return self._one("SELECT * FROM wb_asset WHERE id=?", (rows[0]["id"],)) or rows[0]
+            return self._one("SELECT * FROM wb_asset WHERE id=?", (existing["id"],)) or existing
 
         asset_id = new_id("as")
         data = {
@@ -1479,7 +1446,15 @@ class Repo:
         ``note_pk`` 给的是**行 id**（``note_xxx``）；``note_id`` 是 B站 侧的笔记 id，
         只有发布成功才会有。两者刻意分开：把平台 id 当本地主键，撤回时就找不到行了。
         """
-        existing = self.publish_get(note_pk) if note_pk else self.publish_for_project(project_id)
+        existing = (
+            self._one("SELECT id, project_id, status FROM wb_publish_note WHERE id=?", (note_pk,))
+            if note_pk
+            else self._one(
+                "SELECT id, project_id, status FROM wb_publish_note"
+                " WHERE project_id=? ORDER BY created_at DESC LIMIT 1",
+                (project_id,),
+            )
+        )
         # 兜底：note_pk 指向别的项目的行时不当成「要改的那份」，免得 UPDATE 把
         # 另一个项目的草稿覆盖掉（服务层已有同类校验，这里防直接调 repo 的路径）。
         if existing and str(existing.get("project_id") or "") != str(project_id):
@@ -1693,7 +1668,6 @@ class Repo:
             return self.candidate_get(candidate_id) or {}
         sets: list[str] = []
         params: list[Any] = []
-        current = self.candidate_get(candidate_id) or {}
 
         if "ranges" in target:
             norm = normalize_ranges(target.pop("ranges") or [])
@@ -1734,7 +1708,17 @@ class Repo:
         # 一致性：只改 start_ms/end_ms 而未显式给 ranges 时，若原候选是单段，
         # 必须把 ranges_json 一起刷新；否则 _candidate_row 会读出过期的旧区间。
         if "ranges" not in fields and ("start_ms" in target or "end_ms" in target):
-            cur_ranges = current.get("ranges") or []
+            current = (
+                self._one(
+                    "SELECT start_ms, end_ms, ranges_json FROM wb_candidate WHERE id=?",
+                    (candidate_id,),
+                )
+                or {}
+            )
+            raw_cur_ranges = _loads(current.get("ranges_json"))
+            cur_ranges = (
+                normalize_ranges(raw_cur_ranges) if isinstance(raw_cur_ranges, list) else []
+            )
             if len(cur_ranges) <= 1:
                 new_start = target.get("start_ms", current.get("start_ms"))
                 new_end = target.get("end_ms", current.get("end_ms"))
@@ -1888,8 +1872,10 @@ class Repo:
         return row
 
     def style_upsert(self, style_id: str, name: str, mode: str, config: Any) -> dict[str, Any]:
-        builtin_style = self.style_get(style_id)
-        if builtin_style and builtin_style.get("builtin"):
+        builtin_row = self._one(
+            "SELECT builtin FROM wb_style WHERE id=? OR name=?", (style_id, style_id)
+        )
+        if builtin_row and bool(builtin_row.get("builtin")):
             raise WBError("CONFLICT", "内置样式不可修改")
         self._exec(
             "INSERT INTO wb_style (id, name, mode, config_json, builtin, created_at)"

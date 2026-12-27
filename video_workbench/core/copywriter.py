@@ -15,8 +15,9 @@ from pathlib import Path
 from typing import Any, Callable, Sequence
 
 from ..app.errors import WBError
+from .prompt_loader import PROMPTS_DIR, load_prompt_file, resolve_prompt_path
 
-PROMPT_PATH = Path(__file__).resolve().parents[1] / "resources" / "prompts" / "clip_copy.md"
+PROMPT_PATH = PROMPTS_DIR / "clip_copy.md"
 
 TITLE_MAX = 30
 DESC_MAX = 120
@@ -50,11 +51,8 @@ class CopyError(WBError):
 
 
 def load_prompt(path: Path | None = None) -> str:
-    target = Path(path) if path else PROMPT_PATH
-    try:
-        return target.read_text(encoding="utf-8")
-    except OSError as exc:
-        raise CopyError("INTERNAL", "读不到文案提示词模板", str(exc)) from exc
+    target = Path(path) if path else resolve_prompt_path(PROMPT_PATH, "clip_copy.md")
+    return load_prompt_file(target)
 
 
 # ------------------------------------------------------------------ 文本工具

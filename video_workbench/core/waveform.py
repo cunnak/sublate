@@ -12,10 +12,13 @@
 from __future__ import annotations
 
 import array
+import contextlib
 import json
 import os
 import subprocess
 import sys
+import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -27,6 +30,10 @@ SAMPLE_RATE = 8000
 #: 峰值包络的形状不受影响，解码与扫描量却降到 1/4，避免撞 RPC 超时。
 LONG_DURATION_MS = 30 * 60 * 1000
 LONG_SAMPLE_RATE = 2000
+#: 流式读取单块字节数（64KB = 32768 个 s16le 采样）。
+STREAM_CHUNK_BYTES = 65536
+_INIT_BLOCK_SAMPLES = 256
+_MAX_STDERR_BYTES = 65536
 CACHE_NAME = "peaks.json"
 CACHE_VERSION = 1
 
@@ -108,6 +115,236 @@ def _spawn(args: list[str], timeout: float) -> tuple[int, bytes, bytes]:
     return proc.returncode, raw, err
 
 
+_DEFAULT_SPAWN = _spawn
+
+
+class _StreamPeakReducer:
+    """流式 16 位有符号 PCM 峰值归约器（O(1) 内存上限，兼容奇数字节跨块拼接）。"""
+
+    def __init__(self, buckets: int = BUCKETS) -> None:
+        self._buckets = max(1, int(buckets))
+        self._max_blocks = max(65_536, self._buckets * 16)
+        self._raw_limit = max(393_216, self._buckets * _INIT_BLOCK_SAMPLES)
+        self._carry_byte = b""
+        self._raw: array.array[int] | None = array.array("h")
+        self._blocks = array.array("H")
+        self._tail = array.array("h")
+        self._block_size = 1
+        self._total_samples = 0
+
+    def feed_bytes(self, chunk: bytes) -> None:
+        if not chunk:
+            return
+        if self._carry_byte:
+            chunk = self._carry_byte + chunk
+            self._carry_byte = b""
+        if len(chunk) & 1:
+            self._carry_byte = chunk[-1:]
+            chunk = chunk[:-1]
+        if not chunk:
+            return
+        samples = array.array("h")
+        samples.frombytes(chunk)
+        if sys.byteorder == "big":  # pragma: no cover - Windows/Linux x86 都是小端
+            samples.byteswap()
+        self.feed_samples(samples)
+
+    def feed_samples(self, samples: array.array[int]) -> None:
+        count = len(samples)
+        if count == 0:
+            return
+        self._total_samples += count
+        if self._raw is not None:
+            self._raw.extend(samples)
+            if len(self._raw) <= self._raw_limit:
+                return
+            raw = self._raw
+            self._raw = None
+            self._block_size = _INIT_BLOCK_SAMPLES
+            self._append_blocks(raw)
+            return
+        self._append_blocks(samples)
+
+    def _append_blocks(self, samples: array.array[int]) -> None:
+        bs = self._block_size
+        offset = 0
+        if self._tail:
+            need = bs - len(self._tail)
+            if len(samples) < need:
+                self._tail.extend(samples)
+                return
+            self._tail.extend(samples[:need])
+            hi = max(self._tail)
+            lo = min(self._tail)
+            self._blocks.append(hi if hi >= -lo else -lo)
+            del self._tail[:]
+            offset = need
+        limit = len(samples) - bs
+        append = self._blocks.append
+        while offset <= limit:
+            sub = samples[offset : offset + bs]
+            hi = max(sub)
+            lo = min(sub)
+            append(hi if hi >= -lo else -lo)
+            offset += bs
+        if offset < len(samples):
+            self._tail.extend(samples[offset:])
+        while len(self._blocks) >= self._max_blocks:
+            self._halve()
+
+    def _halve(self) -> None:
+        bs = self._block_size
+        if len(self._blocks) & 1:
+            odd_peak = self._blocks.pop()
+            rep = -32768 if odd_peak >= 32768 else odd_peak
+            prefix = array.array("h", [0]) * bs
+            prefix[0] = rep
+            if self._tail:
+                prefix.extend(self._tail)
+            self._tail = prefix
+        evens = self._blocks[0::2]
+        odds = self._blocks[1::2]
+        self._blocks = array.array("H", (a if a >= b else b for a, b in zip(evens, odds)))
+        self._block_size = bs * 2
+
+    def finish(self) -> list[int]:
+        if self._raw is not None:
+            return bucketize(self._raw, self._buckets)
+        out = [0] * self._buckets
+        total = self._total_samples
+        if total == 0:
+            return out
+        blocks = array.array("H", self._blocks)
+        if self._tail:
+            hi = max(self._tail)
+            lo = min(self._tail)
+            blocks.append(hi if hi >= -lo else -lo)
+        bs = self._block_size
+        size = max(1, total // self._buckets)
+        n_blocks = len(blocks)
+        for index in range(self._buckets):
+            start = index * size
+            if start >= total:
+                break
+            end = min(total, start + size)
+            b0 = start // bs
+            if b0 >= n_blocks:
+                break
+            b1 = (end + bs - 1) // bs
+            if b1 <= b0:
+                b1 = b0 + 1
+            if b1 > n_blocks:
+                b1 = n_blocks
+            peak = max(blocks[b0:b1])
+            out[index] = min(255, peak * 255 // 32768)
+        return out
+
+
+def _stream_peaks(
+    args: list[str],
+    *,
+    buckets: int,
+    timeout: float,
+    chunk_bytes: int = STREAM_CHUNK_BYTES,
+) -> list[int]:
+    """按固定块流式读取 ffmpeg stdout 并边读边归约峰值，后台线程排空 stderr。"""
+    from video_workbench.infra.resources import low_priority_flags
+
+    try:
+        proc = subprocess.Popen(
+            args,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            creationflags=low_priority_flags() if sys.platform == "win32" else 0,
+        )
+    except OSError as exc:
+        raise RuntimeError(f"找不到 ffmpeg，无法生成波形：{exc}") from exc
+
+    err_tail = bytearray()
+    timed_out = threading.Event()
+
+    def _drain_stderr() -> None:
+        stream = proc.stderr
+        if stream is None:
+            return
+        try:
+            while True:
+                piece = stream.read(8192)
+                if not piece:
+                    break
+                err_tail.extend(piece)
+                if len(err_tail) > _MAX_STDERR_BYTES:
+                    del err_tail[:-_MAX_STDERR_BYTES]
+        except (OSError, ValueError):
+            pass
+
+    def _kill_on_timeout() -> None:
+        timed_out.set()
+        with contextlib.suppress(OSError):
+            proc.kill()
+
+    err_thread = threading.Thread(target=_drain_stderr, name="wb-waveform-stderr", daemon=True)
+    err_thread.start()
+    budget = max(0.0, float(timeout))
+    deadline = time.monotonic() + budget
+    timer = threading.Timer(budget, _kill_on_timeout)
+    timer.daemon = True
+    timer.start()
+    reducer = _StreamPeakReducer(buckets=buckets)
+    read_size = max(1, int(chunk_bytes))
+    try:
+        stdout = proc.stdout
+        if stdout is not None:
+            while True:
+                if timed_out.is_set() or time.monotonic() >= deadline:
+                    _kill_on_timeout()
+                    break
+                chunk = stdout.read(read_size)
+                if not chunk:
+                    break
+                if timed_out.is_set() or time.monotonic() >= deadline:
+                    _kill_on_timeout()
+                    break
+                reducer.feed_bytes(chunk)
+
+        timer.cancel()
+        if timed_out.is_set():
+            _kill_on_timeout()
+            with contextlib.suppress(Exception):
+                proc.wait(timeout=2.0)
+            err_thread.join(timeout=1.0)
+            raise RuntimeError("生成波形超时")
+
+        remaining = max(0.05, deadline - time.monotonic())
+        try:
+            proc.wait(timeout=remaining)
+        except subprocess.TimeoutExpired:
+            _kill_on_timeout()
+            with contextlib.suppress(Exception):
+                proc.wait(timeout=2.0)
+            err_thread.join(timeout=1.0)
+            raise RuntimeError("生成波形超时") from None
+
+        err_thread.join(timeout=1.0)
+    finally:
+        timer.cancel()
+        if proc.poll() is None:
+            with contextlib.suppress(OSError):
+                proc.kill()
+            with contextlib.suppress(Exception):
+                proc.wait(timeout=1.0)
+        err_thread.join(timeout=1.0)
+        for pipe in (proc.stdout, proc.stderr):
+            if pipe is not None:
+                with contextlib.suppress(OSError, ValueError):
+                    pipe.close()
+
+    if proc.returncode != 0:
+        message = bytes(err_tail).decode("utf-8", "replace").strip().splitlines()
+        raise RuntimeError(f"ffmpeg 解码失败：{message[-1] if message else proc.returncode}")
+    return reducer.finish()
+
+
 def read_peaks(
     media: str | Path,
     *,
@@ -142,16 +379,18 @@ def read_peaks(
         "s16le",
         "-",
     ]
-    code, raw, err = _spawn(args, timeout)
-    if code != 0:
-        message = err.decode("utf-8", "replace").strip().splitlines()
-        raise RuntimeError(f"ffmpeg 解码失败：{message[-1] if message else code}")
+    if _spawn is not _DEFAULT_SPAWN:
+        code, raw, err = _spawn(args, timeout)
+        if code != 0:
+            message = err.decode("utf-8", "replace").strip().splitlines()
+            raise RuntimeError(f"ffmpeg 解码失败：{message[-1] if message else code}")
 
-    samples = array.array("h")
-    samples.frombytes(raw[: len(raw) - (len(raw) % 2)])
-    if sys.byteorder == "big":  # pragma: no cover - Windows/Linux x86 都是小端
-        samples.byteswap()
-    return bucketize(samples, buckets)
+        samples = array.array("h")
+        samples.frombytes(raw[: len(raw) - (len(raw) % 2)])
+        if sys.byteorder == "big":  # pragma: no cover - Windows/Linux x86 都是小端
+            samples.byteswap()
+        return bucketize(samples, buckets)
+    return _stream_peaks(args, buckets=buckets, timeout=timeout)
 
 
 def get_peaks(
