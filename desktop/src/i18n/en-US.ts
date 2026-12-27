@@ -78,4 +78,8 @@ export const enUS: Record<I18nKey, string> = {
   "jobs.clearFailed": "Clear failed",
   "job.stage.no_word_timestamps": "No word timestamps; split skipped",
   "job.stage.batch_item": "{label} {current}/{total}",
+  "capture.exportPreset.outputMode.whole_chapters": "Whole video with chapters",
+  "capture.exportPreset.wholeChaptersScopeHint": "Automatically exports all top-level chapters; scope is ignored.",
+  "capture.exportPreset.wholeChaptersScopeBadge": "All top-level chapters",
+  "capture.exportPreset.wholeChaptersLocked": "MP4 chapter markers are enabled automatically for whole-video chapter export.",
 };

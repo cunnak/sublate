@@ -13,6 +13,11 @@ export const BUILTIN_TASK_MODE_KEYS: Readonly<Record<string, I18nKey>> = {
   knowledge_obsidian: "task.mode.knowledge_obsidian",
 };
 
+/** `clip.export` `output_mode` value -> dictionary key. */
+export const CLIP_OUTPUT_MODE_KEYS: Readonly<Record<string, I18nKey>> = {
+  whole_chapters: "capture.exportPreset.outputMode.whole_chapters",
+};
+
 /** Built-in subtitle style id -> dictionary key. */
 export const BUILTIN_STYLE_KEY_BY_ID: Readonly<Record<string, string>> = {
   default: "style.builtin.name.default",
@@ -80,6 +85,15 @@ export function localizeBuiltinStyleName(
 export function localizeModuleLabel(moduleId: string, fallbackLabel?: string): string {
   const id = String(moduleId ?? "").trim();
   const key = id ? "task.module." + id : "";
+  if (key && hasI18nKey(key)) return t(key);
+  const raw = String(fallbackLabel ?? "");
+  return raw || id;
+}
+
+/** Localize a `clip.export` `output_mode` option value (`whole_chapters`, etc.). */
+export function localizeClipOutputMode(value: string, fallbackLabel?: string): string {
+  const id = String(value ?? "").trim();
+  const key = CLIP_OUTPUT_MODE_KEYS[id];
   if (key && hasI18nKey(key)) return t(key);
   const raw = String(fallbackLabel ?? "");
   return raw || id;

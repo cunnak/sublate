@@ -15,6 +15,7 @@ import type {
 import { pathBasename } from "../../../shared/path-utils";
 import { Select } from "../../components/ui/Select";
 import { t, type I18nKey } from "../../i18n";
+import { localizeClipOutputMode } from "../../i18n/catalog-labels";
 import { localizeParamText } from "../../i18n/param-labels";
 import { resolveUnknownError } from "../../i18n/error-message";
 import { resolvePickedPaths } from "../../system/pick-result";
@@ -234,7 +235,13 @@ export function ParamField({
   } else {
     const options = resolveParamOptions(moduleId, paramKey, spec, roles, catalog, { afterReview });
     if (!options.length) return null;
-    const selectOptions = options.map((option) => ({ value: option.value, label: optionLabel(option) }));
+    const selectOptions = options.map((option) => ({
+      value: option.value,
+      label:
+        moduleId === "clip.export" && paramKey === "output_mode"
+          ? localizeClipOutputMode(option.value, optionLabel(option))
+          : optionLabel(option),
+    }));
     const currentLabel = selectOptions.find((option) => option.value === raw)?.label;
     control = (
       <Select

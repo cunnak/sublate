@@ -243,7 +243,11 @@ CLIP_MODULE_SPECS: dict[str, dict[str, Any]] = {
         "params": {
             "export_preset_id": _export_preset("", label="导出规格预设", tier="primary"),
             "output_mode": _select(
-                [("batch", "逐条批量"), ("merged", "合并为一条")],
+                [
+                    ("batch", "逐条批量"),
+                    ("merged", "合并为一条"),
+                    ("whole_chapters", "整片带章"),
+                ],
                 "batch",
                 label="输出方式",
                 tier="primary",

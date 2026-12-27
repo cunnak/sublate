@@ -136,6 +136,7 @@ const PARAM_TEXT_EN: Readonly<Record<string, string>> = {
   "FCPXML 工程": "FCPXML project",
   "Premiere XML": "Premiere XML",
   "合并为一条": "Merge into one",
+  "整片带章": "Whole video with chapters",
   "快剪": "Quick",
   "主体跟随": "Subject tracking",
   "秒": "s"

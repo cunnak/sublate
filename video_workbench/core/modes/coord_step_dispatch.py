@@ -328,13 +328,24 @@ def _dispatch_clip_batch(
 def _dispatch_clip_export(
     coord: Any, project_id: str, params: dict[str, Any], state: dict[str, Any]
 ) -> list[dict[str, Any]]:
-    ids = coord._resolve_clip_scope(
-        project_id, params, state, default_scope="all", eligible_kinds={"segment", "highlight"}
-    )
-    if not ids:
-        raise WBError("CONFLICT", "没有可导出的切片候选")
     service = coord.service
-    output_mode = str(params.get("output_mode") or "batch")
+    output_mode = str(params.get("output_mode") or "batch").strip() or "batch"
+    ids: list[str] | None = None
+    if output_mode == "whole_chapters":
+        top_chapters = [
+            row
+            for row in (service.repo.candidate_list(project_id) or [])
+            if str(row.get("kind") or "") == "segment"
+            and not str(row.get("parent_id") or "").strip()
+        ]
+        if not top_chapters:
+            raise WBError("CONFLICT", "这个项目还没有可用于整片带章导出的顶层章节")
+    else:
+        ids = coord._resolve_clip_scope(
+            project_id, params, state, default_scope="all", eligible_kinds={"segment", "highlight"}
+        )
+        if not ids:
+            raise WBError("CONFLICT", "没有可导出的切片候选")
     effective_out_dir = str(params.get("out_dir") or state.get("out_dir", "") or "").strip()
     presets = clip_presets.all_presets(getattr(service.cfg.clip, "export_presets", None))
     try:
@@ -346,10 +357,12 @@ def _dispatch_clip_export(
     resolved, _notes = clip_presets.resolve_clip_export_params(
         params, presets, service.cfg.clip, valid_style_ids=valid_style_ids
     )
+    mode = "precise" if output_mode == "whole_chapters" else str(resolved["mode"])
+    write_chapters = True if output_mode == "whole_chapters" else bool(resolved["write_chapters"])
     common_kwargs: dict[str, Any] = {
         "project_id": project_id,
-        "candidate_ids": ids,
-        "mode": str(resolved["mode"]),
+        "candidate_ids": None if output_mode == "whole_chapters" else ids,
+        "mode": mode,
         "subtitle_mode": str(resolved["subtitle_mode"]),
         "aspect": str(resolved["aspect"]),
         "vertical_mode": str(resolved["vertical_mode"]),
@@ -366,10 +379,10 @@ def _dispatch_clip_export(
         "hud_duration_sec": float(resolved["hud_duration_sec"]),
         "strip_punctuation": bool(resolved["strip_punctuation"]),
         "loudnorm": bool(resolved["loudnorm"]),
-        "write_chapters": bool(resolved["write_chapters"]),
+        "write_chapters": write_chapters,
         "out_dir": effective_out_dir,
     }
-    if output_mode == "merged":
+    if output_mode in ("merged", "whole_chapters"):
         res = service.clip_export_merged(
             **common_kwargs,
             output_name=str(params.get("output_name") or "").strip(),

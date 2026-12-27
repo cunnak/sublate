@@ -16,25 +16,23 @@ import type {
   TaskModeRole,
   TaskModeStep,
 } from "../../../shared/ipc-contract";
-import { pathBasename } from "../../../shared/path-utils";
 import { Select } from "../../components/ui/Select";
 import { t } from "../../i18n";
 import { resolveUnknownError } from "../../i18n/error-message";
-import { resolvePickedPaths } from "../../system/pick-result";
-import { callRawRpc, callRpc } from "../../system/rpc";
+import { callRpc } from "../../system/rpc";
 import {
   findClipExportPreset,
   isClipExportPreciseLocked,
   listPresetOverrideKeys,
   resolveEffectiveClipExportConfig,
-  resolveParamOptions,
   withClipExportConfig,
   withClipExportField,
   withoutClipExportOverrides,
   type ClipExportPresetKey,
   type ParamCatalog,
 } from "../capture-logic";
-import { InspectorSection, optionLabel, ParamField } from "./param-field";
+import { ExportField } from "./ClipExportField";
+import { InspectorSection, localizeParamText, ParamField } from "./param-field";
 
 const EXPORT_MODULE = "clip.export";
 
@@ -69,167 +67,6 @@ export interface ClipExportStepFormProps {
   onError: (message: string) => void;
 }
 
-interface ExportFieldProps {
-  paramKey: ClipExportPresetKey;
-  spec: TaskModeModuleParam | undefined;
-  value: JsonPrimitive;
-  roles: readonly TaskModeRole[];
-  catalog?: ParamCatalog;
-  hint?: string;
-  disabled?: boolean;
-  onChange: (value: JsonPrimitive) => void;
-  onError: (message: string) => void;
-}
-
-/** 18 项里的单个字段：控件种类跟随后端 spec.kind，标题用后端 spec.label。 */
-function ExportField({
-  paramKey,
-  spec,
-  value,
-  roles,
-  catalog,
-  hint,
-  disabled,
-  onChange,
-  onError,
-}: ExportFieldProps): ReactNode {
-  const [pickBusy, setPickBusy] = useState<boolean>(false);
-  if (!spec) return null;
-  const testId = "capture-step-param-" + EXPORT_MODULE + "-" + paramKey;
-  const label = spec.label || paramKey;
-  const text = value === null || value === undefined ? "" : String(value);
-
-  let control: ReactNode = null;
-  if (spec.kind === "bool") {
-    control = (
-      <input
-        type="checkbox"
-        className="wb-capture-inspector__check"
-        data-testid={testId}
-        aria-label={label}
-        checked={text === "true"}
-        onChange={(event) => onChange(event.target.checked)}
-      />
-    );
-  } else if (spec.kind === "number") {
-    const numberInput = (
-      <input
-        type="number"
-        className="wb-input wb-capture-inspector__num"
-        data-testid={testId}
-        aria-label={label}
-        min={spec.min}
-        max={spec.max}
-        step={spec.step}
-        value={text}
-        onChange={(event) => {
-          const raw = event.target.value;
-          if (!raw.trim()) {
-            onChange("");
-            return;
-          }
-          const parsed = Number(raw);
-          if (Number.isFinite(parsed)) onChange(parsed);
-        }}
-      />
-    );
-    /* 数字框收敛到 96px，单位跟在右侧，不再拉满整列留白。 */
-    control = spec.unit ? (
-      <div className="wb-capture-inspector__num-wrap">
-        {numberInput}
-        <span className="wb-capture-inspector__unit">{spec.unit}</span>
-      </div>
-    ) : (
-      numberInput
-    );
-  } else if (spec.kind === "range") {
-    const numeric = Number(text);
-    const fallback = Number(spec.default ?? 0);
-    const current = Number.isFinite(numeric) ? numeric : Number.isFinite(fallback) ? fallback : 0;
-    control = (
-      <div className="wb-capture-inspector__range">
-        <input
-          type="range"
-          className="wb-clip-slider"
-          data-testid={testId}
-          aria-label={label}
-          min={spec.min ?? 0}
-          max={spec.max ?? 100}
-          step={spec.step ?? 1}
-          value={current}
-          onChange={(event) => onChange(Number(event.target.value))}
-        />
-        <span className="wb-capture-inspector__range-value">{current + (spec.unit ?? "")}</span>
-      </div>
-    );
-  } else if (spec.kind === "file_audio") {
-    const pick = async (): Promise<void> => {
-      setPickBusy(true);
-      try {
-        const picked = await callRawRpc("fs.pick", { kind: "audio" });
-        const [path] = resolvePickedPaths(picked);
-        if (path) onChange(path);
-      } catch (caught: unknown) {
-        onError(resolveUnknownError(caught));
-      } finally {
-        setPickBusy(false);
-      }
-    };
-    control = (
-      <div className="wb-capture-inspector__file">
-        <span className="wb-capture-inspector__file-name" data-testid={testId + "-name"}>
-          {text ? pathBasename(text) : t("capture.exportPreset.bgmNone")}
-        </span>
-        <button
-          type="button"
-          className="wb-button wb-button--secondary"
-          data-testid={testId + "-pick"}
-          disabled={pickBusy}
-          onClick={() => {
-            void pick();
-          }}
-        >
-          {text ? t("capture.exportPreset.bgmReplace") : t("capture.exportPreset.bgmPick")}
-        </button>
-        {text ? (
-          <button
-            type="button"
-            className="wb-button wb-button--ghost"
-            data-testid={testId + "-clear"}
-            disabled={pickBusy}
-            onClick={() => onChange("")}
-          >
-            {t("capture.exportPreset.bgmClear")}
-          </button>
-        ) : null}
-      </div>
-    );
-  } else {
-    const options = resolveParamOptions(EXPORT_MODULE, paramKey, spec, roles, catalog);
-    if (!options.length) return null;
-    control = (
-      <Select
-        value={text}
-        onValueChange={(next) => onChange(next)}
-        options={options.map((option) => ({ value: option.value, label: optionLabel(option) }))}
-        ariaLabel={label}
-        triggerTestId={testId}
-        disabled={disabled}
-      />
-    );
-  }
-
-  return (
-    <div className="wb-capture-inspector__row" data-param={paramKey}>
-      <div className="wb-capture-inspector__row-text">
-        <span className="wb-capture-inspector__row-title">{label}</span>
-        {hint ? <span className="wb-capture-inspector__row-hint">{hint}</span> : null}
-      </div>
-      <div className="wb-capture-inspector__row-control">{control}</div>
-    </div>
-  );
-}
-
 export function ClipExportStepForm({
   step,
   moduleMeta,
@@ -258,11 +95,16 @@ export function ClipExportStepForm({
   const preset = findClipExportPreset(presets, presetId);
   const config = resolveEffectiveClipExportConfig(params, presets);
   const overrideKeys = listPresetOverrideKeys(params, preset);
-  const preciseLocked = isClipExportPreciseLocked(config);
+  const outputMode = String(params.output_mode ?? "batch");
+  const isWholeChapters = outputMode === "whole_chapters";
+  const preciseLocked = isClipExportPreciseLocked(config) || isWholeChapters;
   const specOf = (key: string): TaskModeModuleParam | undefined => moduleMeta?.params?.[key];
-  /** 生效显示值：mode 被锁成 precise 时不再露出已被禁用的 fast。 */
-  const displayValue = (key: ClipExportPresetKey): JsonPrimitive =>
-    key === "mode" && preciseLocked ? "precise" : (config[key] as JsonPrimitive);
+  /** 生效显示值：mode 被锁成 precise 时不再露出已被禁用的 fast；整片带章自动开启章节标记。 */
+  const displayValue = (key: ClipExportPresetKey): JsonPrimitive => {
+    if (key === "mode" && preciseLocked) return "precise";
+    if (key === "write_chapters" && isWholeChapters) return true;
+    return config[key] as JsonPrimitive;
+  };
 
   const setField = (key: ClipExportPresetKey, value: JsonPrimitive): void => {
     onParamsChange(withClipExportField(params, key, value, preset));
@@ -349,7 +191,6 @@ export function ClipExportStepForm({
   const isHardSubtitle = config.subtitle_mode === "hard";
   const hudOn = config.hud_enabled === true;
   const hasBgm = Boolean(String(config.bgm ?? "").trim());
-  const outputMode = String(params.output_mode ?? "batch");
   const hudAspect: "16x9" | "9x16" = isVertical ? "9x16" : "16x9";
 
   useEffect(() => {
@@ -511,8 +352,30 @@ export function ClipExportStepForm({
       </div>
 
       <InspectorSection title={t("capture.exportPreset.group.basic")}>
-        {stepField("scope")}
         {stepField("output_mode")}
+        {isWholeChapters ? (
+          <div
+            className="wb-capture-inspector__row"
+            data-param="scope"
+            data-testid="capture-export-whole-chapters-scope-hint"
+          >
+            <div className="wb-capture-inspector__row-text">
+              <span className="wb-capture-inspector__row-title">
+                {localizeParamText(specOf("scope")?.label || "scope")}
+              </span>
+              <span className="wb-capture-inspector__row-hint">
+                {t("capture.exportPreset.wholeChaptersScopeHint")}
+              </span>
+            </div>
+            <div className="wb-capture-inspector__row-control">
+              <span className="wb-capture-export__badge">
+                {t("capture.exportPreset.wholeChaptersScopeBadge")}
+              </span>
+            </div>
+          </div>
+        ) : (
+          stepField("scope")
+        )}
         {exportField("aspect")}
         {exportField("mode", preciseLocked ? t("capture.exportPreset.preciseLocked") : undefined, preciseLocked)}
         {outputMode === "batch" ? stepField("skip_exported") : stepField("output_name")}
@@ -602,7 +465,11 @@ export function ClipExportStepForm({
 
       <InspectorSection title={t("capture.exportPreset.group.enhance")}>
         {exportField("loudnorm", t("capture.exportPreset.loudnormHint"))}
-        {exportField("write_chapters")}
+        {exportField(
+          "write_chapters",
+          isWholeChapters ? t("capture.exportPreset.wholeChaptersLocked") : undefined,
+          isWholeChapters,
+        )}
       </InspectorSection>
 
       <InspectorSection title={t("capture.exportPreset.group.bgm")}>

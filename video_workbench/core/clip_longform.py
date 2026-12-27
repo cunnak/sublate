@@ -17,7 +17,7 @@ import re
 from typing import Any, Callable, Sequence
 
 from video_workbench.app.errors import WBError
-from video_workbench.core import chapters_export, clip_ranges, clipper
+from video_workbench.core import chapters_export, clip_longform_balance, clip_ranges, clipper
 from video_workbench.core.prompt_loader import (
     PROMPTS_DIR, load_prompt_file, prompt_path, resolve_prompt_path,
 )
@@ -232,9 +232,11 @@ def _parse_chapters(raw: str) -> list[dict[str, Any]]:
 
 
 def _window_text(chunk: dict[str, Any], total_chunks: int) -> str:
+    start_ms = int(chunk["start_ms"])
+    end_ms = int(chunk["end_ms"])
     return (
         f"第 {chunk['chunk_index'] + 1}/{total_chunks} 块，"
-        f"[{clipper.stamp(chunk['start_ms'])}–{clipper.stamp(chunk['end_ms'])}]"
+        f"[{clipper.stamp(start_ms)}–{clipper.stamp(end_ms)}]（{start_ms}–{end_ms} ms）"
     )
 
 
@@ -267,12 +269,22 @@ def _draft(
     window_start: int,
     window_end: int,
     origin: str,
+    parsed_bounds: tuple[int, int] | None = None,
 ) -> dict[str, Any] | None:
-    try:
-        start = int(float(item.get("start_hint_ms", item.get("start_ms", window_start))))
-        end = int(float(item.get("end_hint_ms", item.get("end_ms", window_end))))
-    except (TypeError, ValueError):
-        return None
+    if parsed_bounds is not None:
+        start, end = int(parsed_bounds[0]), int(parsed_bounds[1])
+    else:
+        raw_start = item.get("start_hint_ms", item.get("start_ms", window_start))
+        raw_end = item.get("end_hint_ms", item.get("end_ms", window_end))
+        parsed_start = clip_longform_balance.parse_time_hint_ms(
+            raw_start, window_start, window_end
+        )
+        parsed_end = clip_longform_balance.parse_time_hint_ms(
+            raw_end, window_start, window_end
+        )
+        if parsed_start is None or parsed_end is None:
+            return None
+        start, end = parsed_start, parsed_end
     start = max(window_start, min(start, window_end))
     end = max(window_start, min(end, window_end))
     if end <= start:
@@ -401,24 +413,32 @@ def granularity_guide(chapter_granularity: str = "natural") -> str:
     return _GRANULARITY_GUIDE[key]
 
 
-def _group_sections(
+def _group_sections_with_stats(
     sections: Sequence[dict[str, Any]],
     groups: Sequence[dict[str, Any]],
     *,
     fallback_title: str = "全片",
-) -> list[dict[str, Any]]:
-    """把 REDUCE 给出的 section_ids 聚类落成「大章」，起止由子小节包络硬算。
+    max_count: int = chapters_export.BILIBILI_CHAPTER_MAX_COUNT,
+) -> tuple[list[dict[str, Any]], dict[str, int]]:
+    """把 REDUCE 给出的 section_ids 聚类落成「大章」并返回孤儿处理统计。
 
-    三条硬约束（决策 #7）：
+    三条硬约束（决策 #7 + 均衡保护）：
     1. **坐标只从子小节来**：大章的 start_ms / end_ms 一律取子小节 min/max，
        LLM 即使自己编了起止也不采信。
-    2. **孤儿安全归属**：REDUCE 漏掉的小节按时间顺序补进它前面最近的大章
-       （没有前驱就并进第一组），绝不让任何一节凭空消失。
+    2. **孤儿按连续段处理**：小段孤儿就近并入相邻大章，大段连续孤儿按时长拆成
+       独立大章，绝不丢节也不把后半段全塞进最后一章。
     3. **重复编号只认第一次**：同一 section_id 出现在多个大章里时保留首个归属。
     """
+    empty_stats = {
+        "orphan_count": 0,
+        "merged_orphans": 0,
+        "split_orphans": 0,
+        "split_chapters": 0,
+        "initial_groups": 0,
+    }
     count = len(sections)
     if count <= 0:
-        return []
+        return [], empty_stats
     owners: dict[int, int] = {}
     normalized: list[dict[str, Any]] = []
     for group in groups or []:
@@ -436,17 +456,15 @@ def _group_sections(
             continue
         normalized.append({"group": group, "ids": ids})
     if not normalized:
-        return []
+        return [], empty_stats
 
-    # 孤儿补齐：按时间序找每个未归属小节，塞进它前面最近一个已归属小节的组。
-    order = sorted(range(count), key=lambda i: (int(sections[i]["start_ms"]), i))
-    last_ids = normalized[0]["ids"]
-    for index in order:
-        if index in owners:
-            last_ids = normalized[owners[index]]["ids"]
-            continue
-        owners[index] = owners[last_ids[0]]
-        last_ids.append(index)
+    orphan_stats = clip_longform_balance.assign_orphan_sections(
+        sections,
+        normalized,
+        owners,
+        max_count=max_count,
+        fallback_title=fallback_title,
+    )
 
     out: list[dict[str, Any]] = []
     for entry in normalized:
@@ -490,7 +508,17 @@ def _group_sections(
         chapter["chapter_key"] = key
         for member in chapter["sections"]:
             member["chapter_key"] = key
-    return out
+    return out, orphan_stats
+
+
+def _group_sections(
+    sections: Sequence[dict[str, Any]],
+    groups: Sequence[dict[str, Any]],
+    *,
+    fallback_title: str = "全片",
+) -> list[dict[str, Any]]:
+    grouped, _stats = _group_sections_with_stats(sections, groups, fallback_title=fallback_title)
+    return grouped
 
 
 def premerge_chunk_chapters(
@@ -652,79 +680,7 @@ def _finalize_chapters(
     return out, dropped
 
 
-def _compact_top_chapters(
-    chapters: Sequence[dict[str, Any]],
-    *,
-    max_count: int = chapters_export.BILIBILI_CHAPTER_MAX_COUNT,
-) -> tuple[list[dict[str, Any]], int]:
-    """REDUCE 后置兜底：顶层大章超过 B 站上限时，按最短相邻跨度确定性合并。
-
-    反复挑选「合并后包络总时长最短」的相邻一对大章归并（下标平局取靠前者），
-    `section_indexes` 取并集、score 取较高值、标题保留较长有效标题并截到 ≤16 字，
-    直到大章数 ≤ max_count，绝不丢弃任何小节下标。
-    """
-    limit = max(1, int(max_count))
-    ordered = sorted(
-        (dict(item) for item in chapters or []),
-        key=lambda item: (int(item.get("start_ms") or 0), int(item.get("end_ms") or 0)),
-    )
-    merged_pairs = 0
-    while len(ordered) > limit and len(ordered) >= 2:
-        best_idx = 0
-        best_key: tuple[int, int] | None = None
-        for idx in range(len(ordered) - 1):
-            left, right = ordered[idx], ordered[idx + 1]
-            span = max(int(left["end_ms"]), int(right["end_ms"])) - min(
-                int(left["start_ms"]), int(right["start_ms"])
-            )
-            key = (span, idx)
-            if best_key is None or key < best_key:
-                best_key = key
-                best_idx = idx
-        a, b = ordered[best_idx], ordered[best_idx + 1]
-        ta = str(a.get("title") or "").strip()
-        tb = str(b.get("title") or "").strip()
-        raw_title = ta if ta and len(ta) >= len(tb) else (tb or ta or "章节")
-        title = (
-            chapters_export.sanitize_bilibili_title(
-                raw_title, max_len=chapters_export.BILIBILI_CHAPTER_TITLE_MAX
-            )
-            or "章节"
-        )
-        indexes = sorted(
-            {int(i) for i in (a.get("section_indexes") or [])}
-            | {int(i) for i in (b.get("section_indexes") or [])}
-        )
-        tags = list(dict.fromkeys(list(a.get("tags") or []) + list(b.get("tags") or [])))[:8]
-        thesis_parts = [
-            str(item.get("thesis") or "").strip()
-            for item in (a, b)
-            if str(item.get("thesis") or "").strip()
-        ]
-        subtitle = str(a.get("subtitle") or "").strip() or str(b.get("subtitle") or "").strip()
-        merged = {
-            **a,
-            "start_ms": min(int(a["start_ms"]), int(b["start_ms"])),
-            "end_ms": max(int(a["end_ms"]), int(b["end_ms"])),
-            "title": title,
-            "thesis": "；".join(dict.fromkeys(thesis_parts))[:300],
-            "subtitle": subtitle,
-            "tags": tags,
-            "score": max(int(a.get("score") or 0), int(b.get("score") or 0)),
-            "section_indexes": indexes,
-        }
-        ordered[best_idx : best_idx + 2] = [merged]
-        merged_pairs += 1
-    for key, item in enumerate(ordered):
-        item["chapter_key"] = key
-        item["title"] = (
-            chapters_export.sanitize_bilibili_title(
-                str(item.get("title") or "").strip(),
-                max_len=chapters_export.BILIBILI_CHAPTER_TITLE_MAX,
-            )
-            or "章节"
-        )
-    return ordered, merged_pairs
+_compact_top_chapters = clip_longform_balance.compact_top_chapters
 
 
 def analyze_chapters(
@@ -803,16 +759,23 @@ def analyze_chapters(
                 propagate_rate_limit=True,
             )
             parsed = _parse_chapters(text)
+            bounds = clip_longform_balance.parse_chunk_time_hints(
+                parsed,
+                window_start=int(chunk["start_ms"]),
+                window_end=int(chunk["end_ms"]),
+            )
             drafts = [
                 d
-                for item in parsed
-                if (
+                for item, pair in zip(parsed, bounds)
+                if pair is not None
+                and (
                     d := _draft(
                         item,
                         chunk_index=chunk["chunk_index"],
                         window_start=chunk["start_ms"],
                         window_end=chunk["end_ms"],
                         origin="llm",
+                        parsed_bounds=pair,
                     )
                 )
             ]
@@ -929,13 +892,17 @@ def analyze_chapters(
             groups = [
                 item for item in _parse_chapters(text) if isinstance(item.get("section_ids"), list)
             ]
-            grouped = _group_sections(ordered, groups)
+            grouped, orphan_stats = _group_sections_with_stats(ordered, groups)
             if grouped:
-                # 只校验「小节有没有被丢掉」：坐标由程序硬算，不再比覆盖率。
-                covered = {id(m) for chapter in grouped for m in chapter["sections"]}
-                missing = [d for d in ordered if id(d) not in covered]
-                if missing:
-                    notes.append(f"归并漏掉 {len(missing)} 个小节，已按时间顺序并入相邻大章")
+                if orphan_stats["split_chapters"] > 0:
+                    notes.append(
+                        f"归并漏掉 {orphan_stats['orphan_count']} 个小节，"
+                        f"已按时间拆分为 {orphan_stats['split_chapters']} 个补充大章"
+                    )
+                elif orphan_stats["orphan_count"] > 0 and orphan_stats["initial_groups"] >= 2:
+                    notes.append(
+                        f"归并漏掉 {orphan_stats['orphan_count']} 个小节，已按时间顺序并入相邻大章"
+                    )
                 chapters = grouped
             else:
                 notes.append("归并模型没给出可用聚类，已退化为单层小节结构")
@@ -960,10 +927,19 @@ def analyze_chapters(
         raise WBError("LLM_BAD_RESPONSE", "分块分章没有产出任何有效章节")
     # 大章的起止必须跟着**吸附后**的小节走，否则父子坐标会在吸附处错位。
     chapters = _realign_chapters(chapters, candidates)
-    chapters, reduce_merged_pairs = _compact_top_chapters(chapters)
-    if reduce_merged_pairs:
+    chapters, balance_stats = clip_longform_balance.rebalance_top_chapters(
+        chapters, candidates, max_count=chapters_export.BILIBILI_CHAPTER_MAX_COUNT
+    )
+    chapters, extra_merged = _compact_top_chapters(chapters)
+    clip_longform_balance.sync_candidate_chapter_keys(chapters, candidates)
+    total_merged_pairs = int(balance_stats["merged_pairs"]) + int(extra_merged)
+    if balance_stats["split_chapters"]:
         notes.append(
-            f"大章数超 B 站 10 章上限，已确定性合并 {reduce_merged_pairs} 对相邻大章收敛至 ≤10 章"
+            f"检测到单章时长占比过高，已拆分 {balance_stats['split_chapters']} 个超长大章并重平衡至 ≤10 章"
+        )
+    elif total_merged_pairs:
+        notes.append(
+            f"大章数超 B 站 10 章上限，已确定性合并 {total_merged_pairs} 对相邻大章收敛至 ≤10 章"
         )
     _emit_ratio(1.0, "分章完成")
     return {

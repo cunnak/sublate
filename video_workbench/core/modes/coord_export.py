@@ -14,25 +14,42 @@ class CoordExportMixin:
     def _clip_export_step(
         self, project_id: str, params: dict[str, Any], state: dict[str, Any]
     ) -> str:
-        scope_ids = self._resolve_clip_scope(
-            project_id,
-            params,
-            state,
-            default_scope="all",
-            eligible_kinds={"segment", "highlight"},
-        )
-        if not scope_ids:
-            reason = self._empty_scope_reason(
-                "clip.export",
+        service = self.service
+        output_mode = str(params.get("output_mode") or "batch").strip() or "batch"
+        scope_ids: list[str] = []
+        if output_mode == "whole_chapters":
+            top_chapters = [
+                row
+                for row in (service.repo.candidate_list(project_id) or [])
+                if str(row.get("kind") or "") == "segment"
+                and not str(row.get("parent_id") or "").strip()
+            ]
+            if not top_chapters:
+                state["skipped"].append(
+                    {
+                        "module": "clip.export",
+                        "reason": "这个项目还没有可用于整片带章导出的顶层章节，已跳过",
+                    }
+                )
+                return "skipped"
+        else:
+            scope_ids = self._resolve_clip_scope(
+                project_id,
                 params,
                 state,
                 default_scope="all",
                 eligible_kinds={"segment", "highlight"},
             )
-            state["skipped"].append({"module": "clip.export", "reason": reason})
-            return "skipped"
-        service = self.service
-        output_mode = str(params.get("output_mode") or "batch")
+            if not scope_ids:
+                reason = self._empty_scope_reason(
+                    "clip.export",
+                    params,
+                    state,
+                    default_scope="all",
+                    eligible_kinds={"segment", "highlight"},
+                )
+                state["skipped"].append({"module": "clip.export", "reason": reason})
+                return "skipped"
         effective_out_dir = str(params.get("out_dir") or state.get("out_dir", "") or "").strip()
         presets = clip_presets.all_presets(getattr(service.cfg.clip, "export_presets", None))
         try:
@@ -67,6 +84,9 @@ class CoordExportMixin:
         hud_duration_sec = float(resolved["hud_duration_sec"])
         loudnorm = bool(resolved["loudnorm"])
         write_chapters = bool(resolved["write_chapters"])
+        if output_mode == "whole_chapters":
+            write_chapters = True
+            mode = "precise"
         strip_punctuation = bool(resolved["strip_punctuation"])
         skip_exported = _TM._to_bool(params.get("skip_exported"), False)
         output_name = str(params.get("output_name") or "").strip()
@@ -81,10 +101,10 @@ class CoordExportMixin:
                 _TM.logger.warning("project=%s %s", project_id, note)
                 state["notes"].append(note)
 
-        if output_mode == "merged":
+        if output_mode in ("merged", "whole_chapters"):
             res = service.clip_export_merged(
                 project_id=project_id,
-                candidate_ids=scope_ids,
+                candidate_ids=None if output_mode == "whole_chapters" else scope_ids,
                 mode=mode,
                 subtitle_mode=subtitle_mode,
                 aspect=aspect,

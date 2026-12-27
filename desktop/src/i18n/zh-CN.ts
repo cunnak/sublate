@@ -441,7 +441,6 @@ export const zhCN = {
   "menu.edit.copy": "复制",
   "menu.edit.paste": "粘贴",
   "menu.edit.selectAll": "全选",
-
   /* ============================================================ M4-5 拖拽直入 */
   "drop.overlay.title": "松手即可导入",
   "drop.overlay.hint": "{stage}：接受 {kinds}",
@@ -461,7 +460,6 @@ export const zhCN = {
   "drop.stageHint.clip": "拖入视频/音频到切片台媒体箱",
   "drop.stageHint.merge": "拖入素材加入合并队列",
   "drop.stageHint.publish": "该工作区不接受拖入",
-
   /* ============================================================ M4-5 命令面板 */
   "palette.trigger": "命令面板",
   "palette.placeholder": "搜索命令、工作区、项目或布局…",
@@ -481,7 +479,6 @@ export const zhCN = {
   "palette.action.switchProject": "切换到项目「{project}」",
   "palette.action.applyLayout": "应用布局「{layout}」",
   "palette.unbound": "未绑定",
-
   /* =========================================================== M4-5 Scrubby 数值 */
   "scrubby.reset": "双击恢复默认值 {value}",
   "scrubby.drag": "按住左右拖拽调值（Shift 粗调 / Alt 精调）",
@@ -492,7 +489,6 @@ export const zhCN = {
   "scrubby.param.threshold": "句边界阈值",
   "workspace.params.title": "参数区",
   "workspace.params.hint": "标签按住左右拖拽调值；双击恢复默认",
-
   /* ============================================ M5-2 专业时间轴 + 底栏状态条 */
   "timeline.cache.state.none": "未缓存",
   "timeline.cache.state.building": "计算中",
@@ -2029,6 +2025,10 @@ export const zhCN = {
   "capture.exportPreset.hudPreviewBadge": "开场卡 + 常驻角标 · {seconds} 秒",
   "capture.exportPreset.loudnormHint": "按 -16 LUFS 标准归一化响度",
   "capture.exportPreset.writeChaptersHint": "往 MP4 里写章节标记。",
+  "capture.exportPreset.outputMode.whole_chapters": "整片带章",
+  "capture.exportPreset.wholeChaptersScopeHint": "自动按全部顶层章节导出，不受作用范围限制。",
+  "capture.exportPreset.wholeChaptersScopeBadge": "全部顶层章节",
+  "capture.exportPreset.wholeChaptersLocked": "整片带章导出时自动写入 MP4 章节标记。",
   "capture.exportPreset.bgmNone": "未选择音频",
   "capture.exportPreset.bgmPick": "挑选音频文件",
   "capture.exportPreset.bgmReplace": "更换",
