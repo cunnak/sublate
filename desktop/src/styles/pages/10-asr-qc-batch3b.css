@@ -1,0 +1,348 @@
+/* =========================================================================
+   Phase 4B —— ASR 多引擎 / 热词覆盖 / QC 第 8 类 的界面承载
+   ---------------------------------------------------------------------
+   三条硬约束写在这里，改这段的人先读：
+     ① 颜色只取 tokens.css 的语义变量（scripts/check_colors.py 也守这里）；
+     ② 无渐变、无发光、无毛玻璃；卡片只有一层；
+     ③ 字号只用 --text-xs / --text-sm，最小 12px。
+   ========================================================================= */
+
+/* ---------- 设置页 · 引擎能力说明与热词编辑 ---------- */
+.settings-asr__note {
+  display: block;
+  padding: var(--gap-2) var(--gap-3);
+  border-top: 1px solid var(--line);
+  color: var(--muted);
+  font-size: var(--text-xs);
+  line-height: 1.6;
+}
+/* 水平内边距必须与 .settings-asr__row 的 var(--gap-3) 一致：
+   .styles__card 默认是 var(--gap-4)，差出的 4px 会让「保存热词」右缘比上方下拉/开关靠左一截。 */
+.settings-asr__hotwords { max-width: 720px; padding-inline: var(--gap-3); }
+.settings-asr__hotwords-control {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--gap-2);
+  width: 100%;
+}
+.settings-asr__hotwords-input {
+  width: 100%;
+  min-height: 72px;
+  padding: var(--gap-2);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background-color: var(--panel);
+  color: var(--text);
+  font-family: var(--font-sans);
+  font-size: var(--text-sm);
+  line-height: 1.6;
+  resize: vertical;
+}
+.settings-asr__hotwords-input:focus-visible {
+  border-color: var(--accent);
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+.settings-asr__hotwords-count { color: var(--muted); }
+.settings-asr__hotwords-count[data-over="true"] { color: var(--ember); }
+.settings-asr__hotwords-error { color: var(--danger); }
+.settings-asr__hotwords-warn { color: var(--ember); }
+/* 计数条在左、按钮在右：按钮保持常规内容宽度，不再拉满整卡宽。 */
+.settings-asr__hotwords-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--gap-3);
+  width: 100%;
+}
+.settings-asr__hotwords-footer > .wb-button { flex: 0 0 auto; }
+.settings-asr__hotwords-hint { display: block; }
+
+/* ---------- 转录弹窗 · 本次热词覆盖 ---------- */
+.wb-transcribe-hotwords {
+  width: 100%;
+  min-height: 68px;
+  padding: var(--gap-2);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background-color: var(--panel);
+  color: var(--text);
+  font-family: var(--font-sans);
+  font-size: var(--text-sm);
+  line-height: 1.6;
+  /* 原生拖拽抓手会在右下角啃掉一截边框，和「四条边都对齐」的控件簇不对付。 */
+  resize: none;
+}
+.wb-transcribe-hotwords::placeholder { color: var(--muted); }
+.wb-transcribe-hotwords:focus-visible {
+  border-color: var(--accent);
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+.wb-transcribe-hotwords:disabled { color: var(--dim); cursor: var(--cursor-not-allowed); }
+
+/* ---------- QC 面板 · 按 kind 筛选 / 本地化标签 / 估算词级时间戳黄标 ---------- */
+.wb-subtitle-qc__filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--gap-1);
+  padding-block: var(--gap-1);
+}
+.wb-subtitle-qc__chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding-inline: 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-pill);
+  background-color: transparent;
+  color: var(--muted);
+  font-size: var(--text-xs);
+  cursor: var(--cursor-pointer);
+}
+.wb-subtitle-qc__chip:hover { background-color: var(--hover-wash); }
+/* 选中态是 accent：--ember 只留给告警语义，筛选片选中不是告警。 */
+.wb-subtitle-qc__chip[data-active="true"] {
+  border-color: var(--accent);
+  background-color: var(--active-wash);
+  color: var(--text);
+}
+.wb-subtitle-qc__chip-count { color: var(--dim); }
+.wb-subtitle-qc__chip[data-active="true"] .wb-subtitle-qc__chip-count { color: var(--text-2); }
+/* 一条 issue = 头行（级别 + kind 名 + 靠右的定位按钮）+ 下面挂字典说明 / 后端明细。 */
+/* kind 标题必须能收缩换行：窄侧栏里 flex:0 0 auto 会把 Locate 顶出卡片、
+   文字被裁成半句。overflow-wrap:anywhere 保证再长的英文单词也断得开。 */
+.wb-subtitle-qc__kind {
+  flex: 1 1 0;
+  min-width: 0;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+  font-weight: var(--weight-semibold);
+}
+.wb-subtitle-qc__hint { color: var(--muted); }
+/* warn 级（含 unaligned_words）整行给一条黄色左轨：醒目，但不做底色铺满。 */
+.wb-subtitle-qc__item[data-tone="warn"] {
+  border-left: 2px solid var(--ember);
+  padding-left: var(--gap-2);
+}
+/* 行内黄标：表格视图与列表视图共用，只读、克制，不占一整颗状态药丸。 */
+.wb-subtitle-row__qa,
+.wb-subtitle__qa {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 5px;
+  color: var(--ember);
+  vertical-align: middle;
+}
+
+/* ---------------- Batch 3B：素材库运行处理模式弹窗 + 切片台人工挑片确认条 */
+.wb-run-mode-dialog__body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-3);
+  min-width: 0;
+}
+.wb-run-mode-dialog__field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-1);
+  min-width: 0;
+}
+.wb-run-mode-dialog__label {
+  color: var(--text-2);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-medium);
+}
+.wb-run-mode-dialog__row {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-2);
+  min-width: 0;
+}
+.wb-run-mode-dialog__row .wb-select__trigger {
+  flex: 1 1 0;
+  min-width: 0;
+}
+.wb-run-mode-dialog__row > .wb-button {
+  flex: 0 0 auto;
+}
+.wb-run-mode-dialog__steps {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--gap-1);
+  padding: var(--gap-2) var(--gap-3);
+  border-radius: var(--radius-sm);
+  background-color: var(--panel-2);
+  min-height: 36px;
+}
+.wb-run-mode-dialog__step {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px var(--gap-2);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-pill);
+  background-color: var(--panel);
+  color: var(--text);
+  font-size: var(--text-xs);
+  line-height: 1.4;
+}
+.wb-run-mode-dialog__step--manual {
+  border-style: dashed;
+  border-color: var(--ember);
+}
+.wb-run-mode-dialog__sep {
+  display: inline-flex;
+  align-items: center;
+  color: var(--muted);
+}
+.wb-run-mode-dialog__outdir {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-2);
+  min-width: 0;
+}
+.wb-run-mode-dialog__outdir .wb-input {
+  flex: 1 1 0;
+  min-width: 0;
+}
+.wb-run-mode-dialog__hint {
+  color: var(--muted);
+  font-size: var(--text-xs);
+  line-height: 1.4;
+}
+
+.wb-clip-review-banner {
+  position: relative;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-1);
+  padding: var(--gap-2) var(--gap-3) var(--gap-2) calc(var(--gap-3) + 4px);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background-color: var(--panel-2);
+  overflow: hidden;
+  margin-bottom: var(--gap-2);
+}
+.wb-clip-review-banner::before {
+  content: "";
+  position: absolute;
+  left: 4px;
+  top: 6px;
+  bottom: 6px;
+  width: 3px;
+  border-radius: var(--radius-pill);
+  background-color: var(--ember);
+}
+.wb-clip-review-banner__top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--gap-2);
+}
+.wb-clip-review-banner__info {
+  display: flex;
+  align-items: center;
+  flex: 1 1 200px;
+  flex-wrap: wrap;
+  gap: var(--gap-2);
+  min-width: 0;
+}
+.wb-clip-review-banner__title {
+  color: var(--text);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-semibold);
+  white-space: nowrap;
+}
+.wb-clip-review-banner__queue {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding-inline: 6px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-pill);
+  background-color: var(--panel-3);
+  color: var(--text-2);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.wb-clip-review-banner__sep {
+  color: var(--muted);
+  font-size: var(--text-xs);
+}
+.wb-clip-review-banner__breakdown {
+  color: var(--text);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-medium);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.wb-clip-review-banner__preview {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--gap-2);
+  min-width: 0;
+}
+.wb-clip-review-banner__meta {
+  color: var(--text-2);
+  font-size: var(--text-xs);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wb-clip-review-banner__skip {
+  color: var(--ember);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-medium);
+}
+.wb-clip-review-banner__actions {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--gap-1);
+  flex: 0 0 auto;
+}
+.wb-clip-review-banner__actions .wb-button {
+  height: 28px;
+  padding-inline: var(--gap-2);
+  font-size: var(--text-xs);
+}
+.wb-clip-review-banner__filter[aria-pressed="true"] {
+  border-color: var(--border-strong);
+  background-color: var(--active-wash);
+  color: var(--text);
+}
+.wb-clip-review-next {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--gap-2);
+  padding: var(--gap-2) var(--gap-3);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background-color: var(--panel-2);
+  margin-bottom: var(--gap-2);
+}
+.wb-clip-review-next__text {
+  color: var(--text-2);
+  font-size: var(--text-xs);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wb-clip-review-next__actions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--gap-1);
+  flex: 0 0 auto;
+}
+

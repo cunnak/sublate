@@ -1,23 +1,4 @@
-/**
- * tests/unit/unit-checks.mjs —— Sublate Phase 1 前端改动的无头单测。
- * ---------------------------------------------------------------------------
- * 仓库没有 vitest / jest / jsdom（node_modules 里都没有），所以这里用 Vite 的 SSR
- * 加载器把 `src/**` 的 .ts / .tsx 当模块拉进来，React 与 react-dom/server 由 runner
- * 直接 import（走 node 解析，和 ssrLoadModule 拿到的是同一份实例，hooks 才不会炸）。
- *
- * 覆盖：
- *   A. refresh-spin 纯逻辑核（500ms 下限 / Promise 未 settle 持续转 / 减少动态效果 /
- *      dispose / 同步抛错收尾重抛 / remainingSpinMs / prefersReducedMotion）
- *   B. zh-CN 与 en-US 键集完全相等
- *   C. clipSpecSummaryKeys 三段映射与未知回落
- *   D. thinkingProtocolLabelKey 五个取值 + unknown 回落，标签里不漏裸枚举
- *   E. jobRowIconKind 四分类
- *   F. SSR 渲染 RecentDownloadsSection：空 target_title 回落「下载批次」，job_xxx 不进可见文案
- *   G. 静态契约：ClipPage / timeline.css / business-pages.css 的必需与禁用标记
- *   H. 红线：src/styles 除 tokens.css 外零硬编码颜色；src 下零原生 <select>
- *
- * 输出沿用仓库 e2e 各批次 unit-checks.mjs 的 `ok=N red=M` 风格。
- */
+/** tests/unit/unit-checks.mjs — Sublate 前端无头单测（Vite SSR 加载 src/**，输出 ok=N red=M）。 */
 import fs from "node:fs";
 import path from "node:path";
 
@@ -46,7 +27,23 @@ const server = await createServer({
   appType: "custom",
 });
 const load = (specifier) => server.ssrLoadModule(specifier);
-const read = (relative) => fs.readFileSync(path.join(CWD, relative), "utf8");
+const readRaw = (relative) => fs.readFileSync(path.join(CWD, relative), "utf8");
+const inlineCssImports = (relative) =>
+  readRaw(relative).replace(/@import\s+["'](\.[^"']+)["'];/g, (_, target) =>
+    inlineCssImports(path.posix.join(path.posix.dirname(relative.replace(/\\/g, "/")), target)),
+  );
+const readSplitDir = (pageRel, dirRel) => {
+  const dir = path.join(CWD, dirRel);
+  const children = fs.readdirSync(dir).filter((name) => /\.(?:ts|tsx)$/.test(name)).sort();
+  return [readRaw(pageRel), ...children.map((name) => readRaw(path.posix.join(dirRel, name)))].join("\n");
+};
+const read = (relative) => {
+  const norm = relative.replace(/\\/g, "/");
+  if (norm === "src/styles/business-pages.css") return inlineCssImports(norm);
+  if (norm === "src/pages/ClipPage.tsx") return readSplitDir(norm, "src/pages/clip");
+  if (norm === "src/pages/SubtitlePage.tsx") return readSplitDir(norm, "src/pages/subtitle");
+  return readRaw(relative);
+};
 
 try {
   // ------------------------------------------------------------------ A

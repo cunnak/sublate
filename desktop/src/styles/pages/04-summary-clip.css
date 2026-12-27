@@ -1,0 +1,550 @@
+/* ------------------------------------------------------------------ 总结台 */
+/* 项目总结的二级视图切换：总结草稿 / 发布到 B 站（原独立发布台并入后） */
+.wb-summary-subviews {
+  display: flex;
+  align-items: center;
+  flex: 0 0 auto;
+  gap: var(--gap-2);
+  min-width: 0;
+}
+.wb-summary-subviews__hint {
+  overflow: hidden;
+  color: var(--muted);
+  font-size: var(--text-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* D4：总结台与合集综述共用的内联导出条（不另开页面） */
+.wb-note-export {
+  flex: 0 0 auto;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background-color: var(--panel-2);
+}
+.wb-note-export__controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--gap-2);
+}
+.wb-note-export__actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--gap-2);
+  margin-top: 6px;
+}
+.wb-note-export__field {
+  display: flex;
+  align-items: center;
+  flex: 0 0 auto;
+  gap: 6px;
+  color: var(--muted);
+  font-size: var(--text-xs);
+}
+.wb-note-export__number {
+  width: 64px;
+  padding: 4px 6px;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+.wb-note-export__dir {
+  flex: 1 1 220px;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: var(--text-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wb-page__hint {
+  color: var(--muted);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+}
+/* ------------------------------------------------------------------ 总结台：B2-3 */
+.wb-danmaku-bar {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-2);
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background-color: var(--panel-2);
+}
+.wb-danmaku-bar__dot {
+  flex: 0 0 auto;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background-color: var(--ok);
+}
+.wb-danmaku-bar[data-available="false"] .wb-danmaku-bar__dot { background-color: var(--muted); }
+.wb-danmaku-bar__body {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  gap: 2px;
+  min-width: 0;
+}
+.wb-danmaku-bar__note {
+  color: var(--muted);
+  font-size: var(--text-xs);
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.wb-summary-side {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-3);
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+}
+.wb-summary-side > .wb-page__section { flex: 0 0 auto; }
+.wb-summary-history {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: var(--gap-2);
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background-color: var(--active-wash);
+}
+.wb-summary-history__text {
+  flex: 1 1 240px;
+  color: var(--text);
+  font-size: var(--text-xs);
+  line-height: 1.5;
+}
+.wb-summary-history__actions { display: flex; flex: 0 0 auto; gap: var(--gap-2); }
+.wb-version-list__item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  width: 100%;
+  padding: 7px 4px;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  border-radius: 0;
+  background-color: transparent;
+  color: var(--text);
+  font-family: inherit;
+  font-size: var(--text-xs);
+  text-align: left;
+  cursor: var(--cursor-pointer);
+}
+.wb-version-list__item:hover { background-color: var(--panel-2); }
+.wb-version-list__item[data-viewing="true"] { background-color: var(--active-wash); }
+/* 当前版：左侧 2px 竖条 + 极浅底色；状态文字一律 muted，不用强调色描边药丸。 */
+.wb-version-list__item[data-current="true"] { box-shadow: inset 2px 0 0 var(--accent); background-color: var(--hover-wash); }
+.wb-version-list__main {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--gap-2);
+  min-width: 0;
+}
+.wb-version-list__title { font-weight: var(--weight-semibold); }
+.wb-version-list__item[data-current="true"] .wb-version-list__title { color: var(--text); }
+.wb-version-list__meta {
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+.wb-version-list__badge {
+  flex: 0 0 auto;
+  color: var(--muted);
+  font-size: var(--text-xs);
+  line-height: 1.5;
+}
+.wb-version-list__sub {
+  flex-basis: 100%;
+  overflow: hidden;
+  color: var(--muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wb-usage { display: flex; flex-direction: column; gap: var(--gap-2); font-size: var(--text-xs); }
+.wb-usage__empty { margin: 0; color: var(--muted); font-size: var(--text-xs); }
+.wb-usage__group { display: flex; flex-direction: column; gap: 4px; }
+.wb-usage__group + .wb-usage__group { padding-top: var(--gap-2); border-top: 1px solid var(--line); }
+.wb-usage__group-title { color: var(--muted); font-weight: var(--weight-regular); }
+.wb-usage__group--total .wb-usage__group-title { color: var(--text); font-weight: var(--weight-semibold); }
+.wb-usage__rows { display: flex; flex-direction: column; gap: 3px; margin: 0; }
+.wb-usage__row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) max-content;
+  align-items: baseline;
+  gap: var(--gap-2);
+}
+.wb-usage__row dt { color: var(--muted); }
+.wb-usage__row dd {
+  margin: 0;
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+.wb-usage__row--total dt,
+.wb-usage__row--total dd {
+  color: var(--ember);
+  font-weight: var(--weight-semibold);
+}
+.wb-markdown {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  color: var(--text);
+  font-size: var(--text-sm);
+  line-height: 1.75;
+}
+.wb-markdown h1,
+.wb-markdown h2,
+.wb-markdown h3 { margin: 0 0 8px; color: var(--text); font-weight: var(--weight-semibold); line-height: 1.35; }
+.wb-markdown h1 { font-size: var(--text-lg); }
+.wb-markdown h2 { font-size: var(--text-md); }
+.wb-markdown h3 { font-size: var(--text-sm); }
+.wb-markdown p { margin: 0 0 10px; }
+.wb-markdown p:last-child { margin-bottom: 0; }
+.wb-markdown ul,
+.wb-markdown ol { margin: 0 0 10px; padding-left: 20px; }
+.wb-markdown li { margin: 2px 0; }
+.wb-markdown blockquote {
+  margin: 0 0 10px;
+  padding: 6px 10px;
+  border-left: 2px solid var(--ember);
+  background-color: var(--panel-2);
+  color: var(--muted);
+}
+.wb-markdown blockquote p { margin: 0; }
+.wb-markdown hr { margin: 12px 0; border: 0; border-top: 1px solid var(--line); }
+.wb-markdown code {
+  padding: 1px 4px;
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  background-color: var(--panel-2);
+  font-family: var(--font-mono);
+  font-size: 0.95em;
+}
+.wb-markdown strong { font-weight: var(--weight-semibold); }
+.wb-light-params {
+  display: flex;
+  align-items: flex-end;
+  flex-wrap: wrap;
+  gap: var(--gap-2);
+}
+.wb-light-param { display: flex; flex-direction: column; gap: var(--gap-1); }
+.wb-light-param .wb-select__trigger { min-width: 150px; }
+.wb-light-params__spacer { flex: 1 1 auto; min-width: var(--gap-2); }
+
+.wb-summary-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  flex: 1 1 auto;
+  gap: var(--gap-3);
+  min-height: 0;
+}
+/* 总结台由页面接管纵向滚动：卡片不参与 flex 压缩，卡片内不再出现第二层滚动条。 */
+.wb-page--summary,
+.wb-page--summary-light { overflow-y: auto; }
+.wb-page--summary > *,
+.wb-page--summary-light > * { flex-shrink: 0; }
+.wb-page--summary > .wb-summary-grid { grid-template-rows: auto; }
+.wb-page--summary .wb-page__section-body,
+.wb-page--summary-light .wb-page__section-body { overflow: visible; }
+/* 正文卡片按内容长高：页面自己纵向滚动，卡片里不再套第二层滚动条。 */
+.wb-summary-content {
+  flex: 0 0 auto;
+  min-height: 0;
+  margin: 0;
+  overflow: visible;
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  line-height: 1.7;
+  white-space: pre-wrap;
+}
+.wb-version-list { display: flex; flex-direction: column; gap: 1px; margin: 0; padding: 0; list-style: none; }
+.wb-summary-refine { display: flex; align-items: center; gap: var(--gap-2); }
+.wb-summary-refine .wb-input { flex: 1 1 auto; min-width: 0; }
+.wb-light-row { display: flex; align-items: flex-end; flex-wrap: wrap; gap: var(--gap-2); }
+.wb-light-row__field { display: flex; flex-direction: column; flex: 1 1 360px; gap: var(--gap-1); min-width: 240px; }
+.wb-light-row__input { width: 100%; height: var(--control-h); }
+.wb-light-row__button { flex: 0 0 auto; }
+.wb-track-list { display: flex; flex-direction: column; gap: 2px; margin: 0; padding: 0; list-style: none; font-size: var(--text-xs); }
+.wb-track-list__item { display: flex; justify-content: space-between; gap: var(--gap-2); padding: 4px 0; border-bottom: 1px solid var(--line); }
+
+/* ------------------------------------------------------------------ 切片台 */
+.wb-clip-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr);
+  grid-template-rows: minmax(0, 1fr);
+  flex: 1 1 auto;
+  gap: var(--gap-3);
+  min-height: 0;
+}
+.wb-candidate-list { display: flex; flex-direction: column; gap: 1px; margin: 0; padding: 0; overflow: auto; list-style: none; }
+.wb-candidate {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto 44px;
+  align-items: center;
+  gap: var(--gap-2);
+  width: 100%;
+  padding: 7px 8px;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  background-color: transparent;
+  color: var(--text);
+  text-align: left;
+  cursor: var(--cursor-pointer);
+}
+.wb-candidate:hover { background-color: var(--hover-wash); }
+.wb-candidate[data-selected="true"] { background-color: var(--active-wash); }
+.wb-candidate__title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wb-candidate__meta { color: var(--muted); }
+.wb-candidate__score { text-align: right; }
+.wb-clip-editor { display: flex; flex-direction: column; gap: var(--gap-3); }
+/* 破坏性「删除」推到操作行右端，与高频「保存时间 / 锁定」拉开物理距离防误点。 */
+.wb-clip-editor .wb-clip-actions > .wb-button--ghost-danger { margin-inline-start: auto; }
+/* 起终点与帧微调并成两行栅格：标签 / 数值框 / -1 帧 / +1 帧 四列跨两行严格对齐，
+   窄栏下不再拆成「两个数值框 + 两个帧微调行」四行。 */
+.wb-clip-boundaries {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: var(--gap-1) var(--gap-2);
+  min-width: 0;
+}
+.wb-clip-boundaries > .wb-scrubby { min-width: 0; }
+.wb-clip-boundaries > .wb-button { height: 28px; min-width: 56px; padding-inline: 10px; font-size: var(--text-xs); }
+/* 导出规格三行：标签定宽成第一列，三个下拉框左缘严格对齐。
+   原先每行是内容宽（「导出模式」比「画幅」长），下拉框起点参差约 24px，
+   且 flex-wrap 会把三行折成两排。 */
+.wb-clip-options { display: flex; flex-direction: column; gap: var(--gap-2); }
+.wb-clip-options > .wb-field--inline {
+  display: grid;
+  grid-template-columns: 72px minmax(0, 1fr);
+  align-items: center;
+  gap: var(--gap-3);
+  width: 100%;
+}
+.wb-clip-options > .wb-field--inline > .wb-field__label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.wb-clip-options > .wb-field--inline > .wb-select__trigger { width: 100%; min-width: 0; }
+.wb-clip-options > .wb-field--inline > .wb-input { width: 100%; min-width: 0; }
+.wb-clip-options > .wb-field--inline > .wb-clip-outdir {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-1);
+  width: 100%;
+  min-width: 0;
+}
+.wb-clip-outdir > .wb-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  width: 0;
+  cursor: pointer;
+  text-overflow: ellipsis;
+}
+.wb-clip-outdir > .wb-button--icon { flex: 0 0 auto; }
+.wb-clip-options > .wb-field--inline > .wb-scrubby { width: 100%; min-width: 0; }
+.wb-clip-options > .wb-field--inline > .wb-scrubby .wb-scrubby__value,
+.wb-clip-options > .wb-field--inline > .wb-scrubby .wb-scrubby__input {
+  flex: 1 1 auto;
+  width: 100%;
+  height: var(--control-h);
+}
+/* --------------------------------------------- Post-M6 B3 切片台上双栏 + 全宽时间轴 */
+.wb-clip-top {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+  align-items: start;
+  gap: var(--gap-3);
+  min-width: 0;
+}
+.wb-clip-side {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-3);
+  min-width: 0;
+}
+.wb-clip-side > .wb-page__section {
+  min-width: 0;
+}
+.wb-clip-side > .wb-page__section:first-child > .wb-page__section-body {
+  max-height: 300px;
+}
+.wb-clip-timeline {
+  width: 100%;
+  min-width: 0;
+}
+
+/* Post-M6 B3 视觉修复：字幕台/切片台由 .wb-page 自己纵向滚动。
+ * 页面是定高 flex 容器，子项默认 flex-shrink:1 会把时间轴卡片压成表头高度；
+ * 这里固定页面直接子项不收缩，并给时间轴卡片保底高度 + body 不裁切，
+ * 让 96px 波形画布在 1920 首屏完整可见。 */
+.wb-page--subtitle > *,
+.wb-page--clip > * {
+  flex-shrink: 0;
+}
+.wb-page--subtitle > .wb-page__section[data-testid="subtitle-timeline-section"],
+.wb-page--clip > .wb-page__section[data-testid="clip-timeline-section"] {
+  flex: 0 0 auto;
+  min-height: 190px;
+}
+.wb-page--subtitle > .wb-page__section[data-testid="subtitle-timeline-section"] > .wb-page__section-body,
+.wb-page--clip > .wb-page__section[data-testid="clip-timeline-section"] > .wb-page__section-body {
+  overflow: visible;
+}
+
+
+/* ------------------------------------------- 批次 6 · 切片台 #15 / #16 补齐 */
+.wb-clip-badges { display: flex; flex-wrap: wrap; align-items: center; gap: var(--gap-1); min-width: 0; }
+.wb-candidate .wb-clip-badges { grid-column: 1 / -1; }
+.wb-clip-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px var(--gap-1);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-pill);
+  color: var(--muted);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+}
+.wb-clip-badge[data-tone="accent"] { border-color: var(--accent); color: var(--accent); }
+.wb-clip-badge[data-tone="danger"] { border-color: var(--danger); color: var(--danger); }
+.wb-clip-badge[data-tone="ok"] { border-color: var(--ok); color: var(--ok); }
+.wb-clip-badge[data-tone="warn"] { border-color: var(--ember); color: var(--ember); }
+.wb-clip-hint { margin: 0; color: var(--muted); font-size: var(--text-xs); line-height: 1.6; }
+.wb-clip-hint__meta { margin-left: var(--gap-2); color: var(--dim); }
+.wb-clip-option-check {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--gap-2);
+  font-size: var(--text-xs);
+  color: var(--text-2);
+  cursor: var(--cursor-pointer);
+}
+.wb-clip-warn-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--gap-2);
+  padding: var(--gap-1) var(--gap-2);
+  border: 1px solid var(--ember);
+  border-radius: var(--radius-sm);
+  background: var(--panel-2);
+  font-size: var(--text-xs);
+  line-height: 1.4;
+  color: var(--ember);
+}
+.wb-clip-warn-bar__text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wb-clip-warn-bar__action {
+  flex: 0 0 auto;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  font: inherit;
+  font-weight: var(--weight-medium);
+  cursor: var(--cursor-pointer);
+  white-space: nowrap;
+}
+.wb-clip-warn-bar__action:hover { text-decoration: underline; }
+.wb-clip-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
+.wb-clip-advanced {
+  display: grid;
+  /* min(320px, 100%)：Inspector 只有 288–320px 宽，写死 320px 的最小列会横向撑出面板，
+     把最右那个按钮切掉一半。 */
+  grid-template-columns: repeat(auto-fit, minmax(min(320px, 100%), 1fr));
+  gap: var(--gap-3);
+  min-width: 0;
+}
+.wb-clip-stack { display: flex; flex-direction: column; gap: var(--gap-3); min-width: 0; }
+/* 「封面与文案」Tab 是三块竖排的表单，1280×800 首屏必须把最底下那排「生成文案 / 保存文案」
+   完整放进面板：区块内行距 12 → 8、封面与文案之间 12 → 8。
+   实测改前这两颗按钮被面板底边裁掉 11px（genCutPx=11.38）。 */
+[data-testid="clip-publish-section"] .wb-clip-stack { gap: var(--gap-2); }
+[data-testid="clip-publish-section"] .wb-clip-advanced { gap: var(--gap-2); }
+.wb-clip-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--gap-2); min-width: 0; }
+.wb-clip-row > .wb-field { flex: 1 1 180px; min-width: 160px; }
+.wb-clip-slider { display: block; width: 100%; margin: 0; box-sizing: border-box; }
+.wb-clip-summary { margin: 0; color: var(--muted); font-size: var(--text-xs); line-height: 1.6; }
+.wb-clip-file {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-2);
+  font-size: var(--text-xs);
+}
+.wb-clip-exports { display: flex; flex-direction: column; gap: var(--gap-2); min-width: 0; }
+.wb-clip-exports__group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-1);
+  padding-top: var(--gap-2);
+  border-top: 1px solid var(--line);
+}
+.wb-clip-exports__group:first-child { padding-top: 0; border-top: 0; }
+.wb-clip-exports__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--gap-2);
+}
+.wb-clip-exports__list { display: flex; flex-direction: column; gap: 1px; margin: 0; padding: 0; list-style: none; }
+.wb-clip-exports__row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--gap-2);
+  padding: 6px 0;
+  border-bottom: 1px solid var(--line);
+}
+.wb-clip-exports__main { display: flex; flex-direction: column; gap: var(--gap-0); min-width: 0; flex: 1 1 240px; }
+.wb-clip-exports__name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wb-clip-exports__specs { display: flex; flex-wrap: wrap; gap: var(--gap-1); }
+.wb-clip-exports__spec { color: var(--muted); font-size: var(--text-xs); }
+.wb-clip-exports__note { margin: 0; color: var(--muted); font-size: var(--text-xs); }
+.wb-clip-exports__note[data-tone="danger"] { color: var(--danger); }
+.wb-clip-exports__actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--gap-2); }
+.wb-clip-cover__frames { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--gap-2); }
+.wb-clip-cover__frame {
+  display: block;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background-color: var(--panel-2);
+  overflow: hidden;
+  cursor: var(--cursor-pointer);
+}
+.wb-clip-cover__frame:hover { border-color: var(--accent); }
+.wb-clip-cover__image { display: block; width: 100%; height: auto; }
+.wb-clip-cover__preview {
+  display: block;
+  max-width: 160px;
+  height: auto;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+}
+.wb-clip-copy__problems { margin: 0; padding-left: var(--gap-4); color: var(--ember); font-size: var(--text-xs); }
+.wb-clip-dialog__actions { display: flex; justify-content: flex-end; gap: var(--gap-2); margin-top: var(--gap-3); }
+/* 有子节点时的删除二选一：三个选项竖排，各自撑满，避免长文案把按钮挤成两行。 */
+.wb-clip-dialog__actions--stack { flex-direction: column; align-items: stretch; }
+

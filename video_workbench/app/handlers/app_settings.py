@@ -1,0 +1,213 @@
+"""WorkbenchService handler mixin: app_settings."""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+from video_workbench.app.handlers._proxy import _S
+
+if TYPE_CHECKING:
+    from typing import Any
+    from video_workbench.app.jobs import JobContext
+
+
+class AppSettingsMixin:
+    def app_info(self) -> dict[str, Any]:
+        """首屏需要的一切元信息。
+
+        ``deps`` 报的是"装了没有"，不是"能用"——真实可用性要等到真调用才知道，
+        但先把"没装"标出来能省掉一大半"点了没反应"的困惑。
+        """
+        return {
+            "name": _S.APP_NAME,
+            "version": _S.__version__,
+            "config_path": self.cfg.source_path,
+            "db_path": self.cfg.db_path,
+            "legacy_import": _S.legacy_import.view(self.cfg, self.repo.conn),
+            "log_dir": self.logs["dir"],
+            "log_file": self.logs["file"],
+            "media_root": self.cfg.media_root,
+            # 代理视频落 `<cache_root>/proxies/`：桌面壳要把这个根也加进
+            # wb-media:// 白名单，否则代理预览必吃 403。
+            "cache_root": self.cfg.cache_root,
+            "skin": self.cfg.ui.skin,
+            # 界面语言：桌面壳据此切换文案；旧字段缺省时前端按 zh-CN 处理。
+            "language": self.cfg.app.language,
+            "rail_collapsed": self.cfg.ui.rail_collapsed,
+            # 首屏据此决定要不要浮出"五件事体检"（看过就不再弹）
+            "onboarded": self.cfg.ui.onboarded,
+            "uptime": round(_S.time.time() - self.started_at, 1),
+            # 上次退出留下的东西收拾了多少：界面据此决定要不要提醒"有 N 个任务被中断"
+            "recovery": getattr(self, "recovery", {}),
+            # 生效配置里「bili-scribe 不认识的键」的**键名**（值一律不给，里面可能有密钥）。
+            # `load()` 以前会把这些键顺手重写掉，现在只报（见 config.py 那段注释），所以
+            # 这里必须给一个能看见的地方：`info` / `--check` 的 json 里能看到，
+            # 启动日志里同一条是 warning。空列表 = 干净，界面无需为此多画一栏。
+            "foreign_keys": list(getattr(self.cfg, "foreign_keys", [])),
+            # 素材盘剩余空间：状态条那一格今天恒显示「磁盘 —」，因为从来没人给过数。
+            # 探测失败一律 None（盘拔了 / 网络盘断线 / 目录权限被改），界面画成
+            # 「磁盘 ?」——看得懂是「读不到」，不是「没空间」。绝不在这里抛：
+            # app.info 一挂，界面连"哪里出错"都显示不出来。
+            "disk": _S.disk_usage(self.cfg.media_root),
+            "deps": {
+                "ffmpeg": bool(self._ffmpeg.ffmpeg),
+                "yt_dlp": _S.find_spec("yt_dlp") is not None,
+                # **``faster_whisper`` 这个键曾用 ``find_spec`` 判 Python 包在不在。
+                # Batch 3 之后那个包已经不需要了（CrispASR 是外部二进制），继续
+                # ``find_spec`` 会**恒为 False**，界面就一直挂着「缺 faster-whisper」
+                # ——那是个真 bug，不是文案问题。
+                # 现在判的是「推理底座装好没有」，键名换成 ``asr_runtime``。
+                "asr_runtime": bool(self._runtime_status().get("ready")),
+                # 旧键保留并指向同一个值：外部脚本/旧前端读它不会拿到 KeyError，
+                # 而拿到的布尔也终于是对的。
+                "faster_whisper": bool(self._runtime_status().get("ready")),
+            },
+        }
+
+    def app_bootstrap(self) -> dict[str, Any]:
+        """首屏一次拿全。分四次调用会让界面在弱机器上闪四帧空状态。"""
+        return {
+            "info": self.app_info(),
+            "settings": self.cfg.public_view(),
+            "library": self.library_list("", 50, 0),
+            "jobs": self.jobs.list(limit=100),
+            "styles": self.style_list(),
+        }
+
+    def app_legacy_import_run(self, include_credential: bool = False) -> dict[str, Any]:
+        """把旧目录的 12 张 wb_* 表分层只读复制进当前连接。"""
+        with _S.DB_LOCK:
+            result = _S.legacy_import.run(
+                self.cfg,
+                self.repo.conn,
+                include_credential=include_credential,
+            )
+        if result["credential_imported"]:
+            # Store 刚拿到旧 key 与 credential 行，重建登录链路让登录态免重启生效。
+            self._gateway = _S.default_gateway(self.cfg.db_path, self.cfg.key_path)
+            self._resolver = _S.resolver_mod.Resolver(self._gateway)
+        self.events.toast("已从旧目录导入", "success")
+        return result
+
+    def settings_get(self) -> dict[str, Any]:
+        return self.cfg.settings_view()
+
+    def settings_put(self, values: dict[str, Any]) -> dict[str, Any]:
+        _S._reject_dotted(values)
+        restarted = self.cfg.apply(values)
+        saved = self.cfg.save()
+        self._reload_ffmpeg_if_needed(values)
+        # 先落盘再通知：通知里带着新皮肤，界面会立刻重绘；
+        # 如果落盘失败，前面已经 raise，界面不会显示成"已保存"。
+        self.events.emit_now(
+            "app.settings",
+            {"settings": self.cfg.public_view(), "saved": saved, "restart": restarted},
+        )
+        if restarted:
+            self.events.toast("服务端配置已保存，重开程序后生效", "warning")
+        else:
+            self.events.toast("设置已保存", "success")
+        return {"settings": self.cfg.settings_view(), "saved": saved, "restart": restarted}
+
+    def _reload_ffmpeg_if_needed(self, values: dict[str, Any]) -> bool:
+        """改过 FFmpeg 目录就重建 ``self._ffmpeg``，并把两处编码器缓存清空。
+
+        为什么必须在保存后立刻做：``self._ffmpeg`` 是装配时按当时的
+        ``cfg.ffmpeg_dir`` 造好的，编码器探测结果（``_active_encoder`` /
+        ``_software_encoder``）也一起缓存在实例上。用户在设置页把目录指到另一份
+        FFmpeg 之后，若不重建，界面会一直显示「重开程序后生效」，而实际上
+        抽帧/合成会继续用旧那份二进制——那是两个不同版本的 FFmpeg 在跑同一份任务。
+
+        返回是否真的重建了（测试要能拿到布尔读数，不必去猜内部状态）。
+        """
+        storage = values.get("storage") if isinstance(values, dict) else None
+        if not isinstance(storage, dict) or "ffmpeg_dir" not in storage:
+            return False
+        self._ffmpeg = _S.FFmpeg(prefer_dir=self.cfg.ffmpeg_dir)
+        self._active_encoder = ""
+        self._software_encoder = ""
+        return True
+
+    def desktop_prefs_get(self) -> dict[str, Any]:
+        """返回完整的桌面壳偏好对象（workbench.json -> desktop）。"""
+        return self.cfg.desktop_prefs_view()
+
+    def desktop_prefs_put(self, **patch: Any) -> dict[str, Any]:
+        """局部更新桌面偏好；只有显式给出的字段才会被改动。"""
+        clean = {key: value for key, value in patch.items() if value is not None}
+        result = self.cfg.apply_desktop_prefs(clean)
+        # 先改内存再落盘：save 失败会抛，界面不会看到“已保存”。
+        self.cfg.save()
+        return result
+
+    def skin_set(self, skin: str) -> dict[str, Any]:
+        """切皮肤是高频操作，走独立接口：不整份提交设置，也不弹"已保存"。
+
+        仍然要落盘——否则下次启动会闪一下默认皮肤。
+        """
+        if skin == self.cfg.ui.skin:
+            return {"skin": skin}
+        self.cfg.apply({"ui": {"skin": skin}})
+        self.cfg.save()
+        self.events.emit_now("app.skin", {"skin": skin})
+        return {"skin": skin}
+
+    def rail_set(self, collapsed: bool) -> dict[str, Any]:
+        self.cfg.apply({"ui": {"rail_collapsed": bool(collapsed)}})
+        self.cfg.save()
+        return {"collapsed": bool(collapsed)}
+
+    def job_list(self) -> list[dict[str, Any]]:
+        # 任务中心一屏要看的是"最近干了什么"。批量下载一次能生出几十条子任务，
+        # 50 条不到一天就被翻过去，用户会以为更早的任务丢了。100 条是上限：
+        # wb_job 每行只有几百字节，一次 100 行仍然是一次索引扫描。
+        # app_bootstrap 的首屏摘要同样走 100：状态条只数内存里那份 jobs，
+        # 首屏若只给 20 条，排在第 21 位之后的长任务会让底栏误报「无进行中任务」。
+        return self.jobs.list(limit=100)
+
+    def job_get(self, id: str) -> dict[str, Any]:
+        return self.jobs.get(id)
+
+    def job_cancel(self, id: str) -> dict[str, Any]:
+        """取消。pipeline.run 要连带撤掉它派出去的一整串子任务。
+
+        为什么不直接走 jobs.cancel：父任务不在 JobManager 的线程表里
+        （它自己写库、不占信号量），jobs.cancel 只能把库里那行标一下，
+        真正在跑的下载/转录一条都不会停。
+        """
+        job = self.jobs.get(id)
+        if str(job.get("type") or "") == _S.PIPELINE_JOB_TYPE:
+            return self.pipelines.cancel_pipeline(id)
+        return self.jobs.cancel(id)
+
+    def job_retry(self, id: str) -> dict[str, Any]:
+        """重试。父任务走「续跑」，子任务走「重试 + 回挂」。"""
+        job = self.jobs.get(id)
+        if str(job.get("type") or "") == _S.PIPELINE_JOB_TYPE:
+            return self.pipelines.resume_pipeline(id)
+        new_job = self.jobs.retry(id)
+        payload = new_job.get("payload") if isinstance(new_job.get("payload"), dict) else {}
+        pipeline_id = str((payload or {}).get("pipeline_id") or "")
+        if pipeline_id:
+            # 单步重试出来的新任务必须接回原父卡，否则折叠栏里会多一张孤立卡片。
+            self.pipelines.attach_retried_child(pipeline_id, id, new_job)
+        return new_job
+
+    def job_demo_submit(self, seconds: float = 10.0) -> dict[str, Any]:
+        return self.jobs.submit("dev.demo", payload={"seconds": float(seconds)})
+
+    def _demo_job(self, ctx: JobContext, payload: dict[str, Any]) -> dict[str, Any]:
+        """Phase 0 的验收替身：验证进度 / 取消 / 重试三条链路都通。
+
+        Phase 1 起真实任务（download / transcribe / …）陆续注册进同一个 JobManager，
+        这个 handler 保留为"环境自检"入口。
+        """
+        total = max(0.5, float(payload.get("seconds", 10.0)))
+        steps = max(1, int(total * 10))
+        for index in range(steps + 1):
+            ctx.check_cancel()
+            ctx.progress(index / steps, stage=f"演示任务 {index * 100 // steps}%")
+            if index % 10 == 0:
+                ctx.log(f"[demo] {index // 10}s / {total:.0f}s")
+            _S.time.sleep(0.1)
+        return {"seconds": total}

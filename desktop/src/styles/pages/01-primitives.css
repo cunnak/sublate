@@ -1,0 +1,445 @@
+/* ============================================================================
+ * business-pages.css —— 七大业务页 + 设置 / 关于
+ * ----------------------------------------------------------------------------
+ * 表面层级：页面画布 --bg → 卡片 --panel → 表头 / 次级信息条 --panel-2。
+ * 所有颜色、圆角、间距、字号只引用 tokens.css 的语义变量。
+ * ========================================================================= */
+
+/* ------------------------------------------------------------------ 页面骨架 */
+.wb-page {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-3);
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  padding: var(--gap-4) var(--page-pad);
+  overflow-x: hidden;
+  overflow-y: auto;
+  background-color: var(--bg);
+  color: var(--text);
+  font-size: var(--text-sm);
+}
+
+.wb-page__spacer { flex: 1 1 auto; min-width: var(--gap-2); }
+.wb-page__meta {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--gap-1);
+  padding: 3px 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background-color: var(--panel-2);
+  color: var(--muted);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+}
+/* 中性读数：12px 灰字纯文本，无边框无底色（区别于 .wb-page__meta 那颗胶囊）。 */
+.wb-page__stat {
+  color: var(--muted);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+}
+.wb-page__notice {
+  flex: 0 0 auto;
+  padding: 7px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background-color: var(--panel-2);
+  color: var(--text-2);
+  font-size: var(--text-xs);
+}
+.wb-page__empty-inline {
+  padding: var(--gap-2) 0;
+  color: var(--muted);
+  font-size: var(--text-xs);
+}
+.wb-page__actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--gap-2);
+  padding-top: var(--gap-2);
+}
+.wb-page__error {
+  flex: 0 0 auto;
+  padding: 7px 10px;
+  border: 1px solid var(--danger);
+  border-radius: var(--radius-sm);
+  color: var(--danger);
+  font-size: var(--text-xs);
+}
+
+/* 页面顶栏工具条：一张扁平卡片，与下方内容卡片分层 */
+.wb-page__toolbar {
+  display: flex;
+  align-items: center;
+  flex: 0 0 auto;
+  flex-wrap: wrap;
+  gap: var(--gap-2);
+  min-height: 46px;
+  padding: var(--gap-1) var(--gap-3);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background-color: var(--panel);
+}
+.wb-page__toolbar .wb-toolbar {
+  flex-wrap: wrap;
+  padding: 0;
+  border: 0;
+  background-color: transparent;
+}
+.wb-page__toolbar .wb-toolbar__group {
+  flex-wrap: wrap;
+}
+
+/* ------------------------------------------------------------------ 卡片 */
+.wb-page__section {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-2);
+  min-width: 0;
+  min-height: 0;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background-color: var(--panel);
+}
+.wb-page__section-head {
+  display: flex;
+  align-items: center;
+  flex: 0 0 auto;
+  gap: var(--gap-2);
+  min-height: 28px;
+  margin: -12px -14px 0;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--line);
+  border-radius: var(--radius-sm) var(--radius-sm) 0 0;
+  background-color: var(--panel-2);
+}
+.wb-page__section-title {
+  margin: 0;
+  color: var(--text);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-semibold);
+  line-height: 1.3;
+  white-space: nowrap;
+}
+.wb-page__section-hint {
+  overflow: hidden;
+  color: var(--muted);
+  font-size: var(--text-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wb-page__section-info {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  color: var(--muted);
+}
+.wb-page__section-spacer { flex: 1 1 auto; min-width: var(--gap-2); }
+.wb-page__section-head .wb-button { flex: 0 0 auto; }
+.wb-page__section-body {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  gap: var(--gap-2);
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+}
+.wb-page__section-body > .wb-panel {
+  flex: 1 1 auto;
+  height: auto;
+  min-height: 0;
+}
+.wb-page__section-body > .wb-table { flex: 0 0 auto; }
+
+/* LoadingLine */
+.wb-page__loading {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-2);
+  padding: var(--gap-2) 0;
+  color: var(--muted);
+  font-size: var(--text-xs);
+}
+.wb-page__spin { animation: wb-rotate-360 900ms linear infinite; }
+/* 刷新按钮共享的「至少转满一圈」：周期与 useRefreshSpin 的 500ms 下限同值，
+   所以转满 500ms 正好是完整的一圈，不会只转半圈就停。 */
+.wb-refresh-spin { animation: wb-rotate-360 500ms linear infinite; }
+.wb-button:disabled:has(.wb-refresh-spin) { opacity: 0.82; }
+.wb-spin { animation: wb-rotate-360 900ms linear infinite; }
+
+/* ------------------------------------------------------------------ 表单 */
+.wb-input,
+.wb-textarea {
+  width: 100%;
+  height: var(--control-h);
+  padding: 0 var(--gap-2);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background-color: var(--panel-2);
+  color: var(--text);
+  font-family: inherit;
+  font-size: var(--text-sm);
+}
+.wb-input:hover:not(:disabled),
+.wb-textarea:hover:not(:disabled) { border-color: var(--muted); }
+.wb-input:focus-visible,
+.wb-textarea:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
+.wb-input--search { flex: 0 1 240px; max-width: 240px; }
+.wb-input--num {
+  flex: 0 0 96px;
+  width: 96px;
+  text-align: right;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+.wb-input--block {
+  height: 28px;
+  padding: 0 6px;
+  border-color: transparent;
+  background-color: transparent;
+}
+.wb-input--block:hover:not(:disabled) { border-color: var(--line); background-color: var(--panel-2); }
+.wb-input--block:focus-visible { border-color: var(--accent); background-color: var(--panel-2); }
+.wb-textarea {
+  height: auto;
+  padding: 7px var(--gap-2);
+  line-height: 1.6;
+  resize: vertical;
+}
+/* `textarea.wb-input` 同样不吃 --control-h：`.wb-input` 写死 32px 高，会把 `rows`
+   整个废掉 —— 「简介」声明 rows=4 却只渲染一行，章节文本域靠 min-height 撑到 72px，
+   内容盒不是「行数 × 行高」的整数倍，最后一行必然露出半行。
+   改成 height:auto + 最小一行，rows 重新成为唯一的高度来源。 */
+textarea.wb-input {
+  height: auto;
+  min-height: var(--control-h);
+  padding-block: 7px;
+  line-height: 1.6;
+  resize: vertical;
+}
+.wb-nowrap { white-space: nowrap; }
+
+.wb-field__text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.wb-field__control { display: flex; align-items: center; gap: var(--gap-2); min-width: 0; }
+.wb-field__control > .wb-input,
+.wb-field__control > .wb-textarea,
+.wb-field__control > .wb-select__trigger { width: 100%; }
+.wb-field--inline { flex-direction: row; align-items: center; gap: var(--gap-2); }
+
+.wb-inline { display: flex; align-items: center; gap: var(--gap-2); min-width: 0; }
+.wb-mono {
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ------------------------------------------------------------------ 表格 */
+.wb-table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  font-size: var(--text-xs);
+}
+.wb-table th,
+.wb-table td {
+  height: 33px;
+  padding: 0 10px;
+  overflow: hidden;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+  text-overflow: ellipsis;
+  vertical-align: middle;
+  white-space: nowrap;
+}
+.wb-table th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  height: 34px;
+  background-color: var(--panel-2);
+  color: var(--muted);
+  font-weight: var(--weight-medium);
+}
+.wb-table tbody tr {
+  background-color: transparent;
+  transition: background-color var(--motion-fast) var(--motion-ease);
+}
+.wb-table tbody tr:hover { background-color: var(--hover-wash); }
+.wb-table tbody tr[data-selected="true"] { background-color: var(--active-wash); }
+.wb-table tbody tr[data-selected="true"] td:first-child { box-shadow: inset 2px 0 0 var(--accent); }
+.wb-table tr:last-child td { border-bottom: 0; }
+.wb-table--clickable tbody tr { cursor: var(--cursor-pointer); }
+.wb-table--clickable { table-layout: fixed; }
+.wb-table--clickable th:nth-child(1) { width: 34px; }
+.wb-table--clickable th:nth-child(3) { width: 76px; }
+.wb-table--clickable th:nth-child(4) { width: 64px; }
+.wb-table--clickable th:nth-child(5) { width: 88px; }
+.wb-table--clickable th:nth-child(6) { width: 96px; }
+/* Batch C · C3 返修：非文本列收紧，文本列拿保底，1280×800 展开检查器与 1100×720 下均无横向溢出。
+ * 时间列只留起点（区间在悬停 title 里），162 → 94px，这 68px 全给文本列。
+ * 固定列合计 30+28+94+92 = 244px；表自身 min-width 420px 保证文本列 >= 176px。 */
+.wb-table--subtitle { table-layout: fixed; width: 100%; min-width: 420px; }
+.wb-table--subtitle th:nth-child(1) { width: 28px; }
+.wb-table--subtitle th:nth-child(2) { width: 46px; min-width: 46px; padding-inline: 4px; text-align: left; }
+.wb-table--subtitle td:nth-child(2) { width: 46px; min-width: 46px; padding-inline: 4px; text-align: left; white-space: nowrap; overflow: visible; text-overflow: clip; }
+.wb-table--subtitle th:nth-child(3) { width: 86px; }
+.wb-table--subtitle th:nth-child(5) { width: 96px; padding-inline: 4px; }
+.wb-table--subtitle td:nth-child(5) { padding-inline: 4px; overflow: visible; text-overflow: clip; }
+.wb-table--subtitle td { height: 34px; padding: 0 8px; }
+.wb-table--subtitle th:nth-child(3),
+.wb-table--subtitle td:nth-child(3) { padding-inline: 6px; }
+.wb-table--subtitle td:nth-child(4) { overflow: visible; }
+.wb-table--subtitle td:nth-child(4) .wb-input { min-width: 0; width: 100%; }
+/* Batch C · C3 抛光：勾选列被 `.wb-table th` 的 `padding: 0 10px` + `text-overflow:
+ * ellipsis` 压成「□...」（32px 列宽扣掉 20px 内边距只剩 12px，容不下 13px 的复选框）。
+ * 这里把勾选列内边距归零、省略号关掉，让复选框居中且不出现任何截断。 */
+.wb-table--subtitle th.wb-table__check,
+.wb-table--subtitle td.wb-table__check {
+  width: 28px;
+  padding-inline: 0;
+  overflow: visible;
+  text-align: center;
+  text-overflow: clip;
+}
+.wb-table--capture { table-layout: fixed; }
+.wb-table--capture th:nth-child(1) { width: 36px; }
+.wb-table--capture th:nth-child(3) { width: 104px; }
+.wb-table--capture th:nth-child(4) { width: 76px; }
+.wb-table--capture th:nth-child(5) { width: 84px; }
+.wb-table__check { width: 36px; padding-inline: 4px; text-align: center; }
+.wb-table__check input { margin: 0; vertical-align: middle; }
+.wb-table__sub { color: var(--muted); font-weight: var(--weight-regular); }
+/* 标题列：缩略图 + 标题 + 父目录 + 缺失徽标挤在一格里，标题自己负责截断，
+   否则中文长标题会把「· 父目录」和徽标顶出 1100×720 的列宽。 */
+.wb-table__title { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: middle; }
+
+/* ------------------------------------------------------------------ 状态 */
+.wb-status-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-pill);
+  color: var(--muted);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+}
+.wb-status-pill[data-tone="ok"] { border-color: var(--ok); color: var(--ok); }
+.wb-status-pill[data-tone="warn"] { border-color: var(--ember); color: var(--ember); }
+.wb-status-pill[data-tone="danger"] { border-color: var(--danger); color: var(--danger); }
+.wb-status-pill[data-tone="muted"] { border-color: var(--line); color: var(--muted); }
+
+.wb-check { display: flex; align-items: flex-start; gap: var(--gap-2); color: var(--text); font-size: var(--text-xs); }
+.wb-check input { margin-top: 2px; }
+/* 转录弹窗里三条左基线必须落在同一条垂线上：原生 checkbox 的 UA 默认 margin
+   （3px 3px 3px 4px）会把框往右推 4px，.wb-check 的 align-items: flex-start 又让框
+   相对标签文字下沉 2px。归零 + 垂直居中 + 16px 方框，一次把错位和热区都解决掉。 */
+.wb-transcribe-body .wb-check { align-items: center; }
+.wb-transcribe-body .wb-inline { gap: var(--gap-5); }
+.wb-transcribe-body .wb-check input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  flex: 0 0 auto;
+}
+/* 原生复选框的默认蓝（#98C8F8 一带）不在本仓色板里，是全站唯一一处漏进来的硬色。
+   accent-color 让浏览器用自己的强调色画勾选态，颜色真源仍是 tokens.css。 */
+.wb-check input[type="checkbox"] { accent-color: var(--accent); }
+.wb-check--strong {
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background-color: var(--panel-2);
+}
+
+/* 阶段业务页容器：页面画布用 --bg，与卡片拉开反差 */
+.wb-workspace__page {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background-color: var(--bg);
+}
+.wb-workspace__page > .wb-drop { flex: 1 1 auto; min-height: 0; }
+.wb-workspace__page > .wb-drop > .wb-page { flex: 1 1 auto; height: auto; min-height: 0; }
+
+/* ------------------------------------------------------------------ 页面修饰 */
+.wb-page--capture,
+.wb-page--library,
+.wb-page--subtitle,
+.wb-page--summary,
+.wb-page--summary-light,
+.wb-page--clip,
+.wb-page--merge,
+.wb-page--publish { min-width: 0; }
+
+.wb-page--capture > .wb-page__toolbar,
+.wb-page--capture > .wb-page__notice,
+.wb-page--capture > .wb-page__error,
+.wb-page--capture > .wb-page__section,
+.wb-page--capture > .wb-capture-merge,
+.wb-page--summary-light > .wb-summary-subviews,
+.wb-page--summary-light > .wb-page__toolbar,
+.wb-page--summary-light > .wb-page__notice,
+.wb-page--summary-light > .wb-page__error,
+.wb-page--summary-light > .wb-page__section,
+.wb-page--subtitle > .wb-page__toolbar,
+.wb-page--subtitle > .wb-page__notice,
+.wb-page--subtitle > .wb-page__error,
+.wb-page--subtitle > .wb-page__section,
+.wb-page--subtitle > .wb-subtitle-options,
+.wb-page--subtitle > .wb-find-bar,
+.wb-page--subtitle > .wb-pending,
+.wb-page--subtitle > .wb-review {
+  width: 100%;
+  max-width: 1120px;
+  margin-inline: auto;
+}
+
+/**
+ * 采集页的卡片**不许被 flex 压缩**。
+ *
+ * `.wb-page` 是 `flex-direction: column; height: 100%; overflow-y: auto`，
+ * 而 `.wb-page__section` 带 `min-height: 0`。两者凑在一起，当卡片总高超过视口时
+ * flexbox 会把每个 section 强行 shrink 到 40–70px，于是下拉框/输入框/按钮被拦腰
+ * 裁切、卡片内部还冒出微型滚动条（真窗 1280×800 与 1100×720 实测）。
+ * `flex: 0 0 auto` 让卡片保持内容高度，超出的部分交给外层 `.wb-page` 纵向滚动。
+ * `.wb-capture-merge` 因为原本没设 `min-height: 0` 才躲过一劫，这里一并钉住。
+ */
+.wb-page--capture > .wb-page__section,
+.wb-page--capture > .wb-capture-merge {
+  flex: 0 0 auto;
+}
+
+/**
+ * 采集页卡片内部不做垂直裁切，但宽表格仍要能横向滚。
+ *
+ * `.wb-page__section-body` 全局是 `overflow: auto`（两轴都裁）。在采集页里它会把
+ * 内容高度也裁掉，等于把上面那条 `flex: 0 0 auto` 的效果又抹平一半。
+ * 纵向交还给外层滚动，横向留给宽表（解析结果的表格可能比卡片宽）。
+ */
+.wb-page--capture .wb-page__section > .wb-page__section-body {
+  overflow-y: visible;
+  overflow-x: auto;
+}
+
+/* 合并页与采集页同为纵滚列布局：预检卡与历史卡不得被 flex 压扁裁断。 */
+.wb-page--merge > .wb-page__section {
+  flex: 0 0 auto;
+}
+.wb-page--merge > .wb-page__section > .wb-page__section-body {
+  overflow-y: visible;
+  overflow-x: auto;
+}
+

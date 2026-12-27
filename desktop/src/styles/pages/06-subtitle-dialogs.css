@@ -1,0 +1,234 @@
+/* =========================================================================
+   Sublate Parity 批次 2：字幕台复核 / 转录弹窗 / 导出区 / 查找条
+   ---------------------------------------------------------------------
+   新类一律只在这里追加，颜色只取 tokens.css 的语义变量。
+   ========================================================================= */
+
+/* ---------- 转录弹窗 ---------- */
+/* 字段之间 24px（--gap-5），字段内部 label→控件 4px、控件→hint 收到 2px：
+   视觉上每条 hint 明确归属它上面那个控件，而不是飘在两个字段中间。 */
+.wb-transcribe-body { display: flex; flex-direction: column; gap: var(--gap-5); }
+.wb-transcribe-body .wb-field { gap: var(--gap-1); }
+/* 字段标签不能比它下面的复选框标签更暗：标签是这一栏的层级锚点，
+   压暗之后整栏读起来像「说明文字 → 控件」而不是「标题 → 控件」。 */
+.wb-transcribe-body .wb-field__label { color: var(--text-2); }
+.wb-transcribe-body .wb-field > .wb-field__hint { margin-top: -2px; }
+.wb-transcribe-scope { display: flex; align-items: center; gap: var(--gap-2); color: var(--muted); font-size: var(--text-xs); }
+/* 覆盖警告：左侧加粗的 ember 轨 + 图标 + 半粗字重，不再像一个空白输入框。 */
+.wb-transcribe-warn {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--gap-2);
+  padding: var(--gap-2) var(--gap-3);
+  border: 1px solid var(--ember);
+  border-left-width: 3px;
+  border-radius: var(--radius-sm);
+  background-color: var(--panel-2);
+  color: var(--text);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-semibold);
+  line-height: 1.6;
+}
+.wb-transcribe-warn__icon { flex: 0 0 auto; margin-top: 2px; color: var(--ember); }
+
+/* ---------- 查找 / 替换条 ---------- */
+.wb-find-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--gap-2);
+  padding: var(--gap-2) var(--gap-3);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background-color: var(--panel-2);
+}
+/* 全局 .wb-input 是 width:100%，在查找条里会把查找/替换/三个复选框/替换按钮挤成三行。
+   这里改回按内容伸展、只剩一个下限，整条压回一行，给下方字幕表腾出高度。 */
+.wb-find-bar .wb-input {
+  flex: 1 1 140px;
+  width: auto;
+  min-width: 120px;
+}
+
+/* ---------- 复核面板（优化 / 翻译 / 断句共用） ---------- */
+.wb-review {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-2);
+  padding: var(--gap-3);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background-color: var(--panel);
+}
+.wb-review__head { display: flex; flex: 0 0 auto; flex-wrap: wrap; align-items: center; gap: var(--gap-2); }
+.wb-review__title { color: var(--text); font-size: var(--text-sm); font-weight: var(--weight-semibold); }
+.wb-review__warnings,
+.wb-review__samples,
+.wb-review__notice {
+  display: flex;
+  flex: 0 0 auto;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--gap-2);
+  margin: 0;
+  padding: var(--gap-2) var(--gap-3);
+  border-left: 2px solid var(--ember);
+  background-color: var(--panel-2);
+  color: var(--text);
+  font-size: var(--text-xs);
+  line-height: 1.6;
+  list-style: none;
+}
+.wb-review__samples,
+.wb-review__warnings {
+  flex-direction: column;
+  flex-wrap: nowrap;
+  align-items: stretch;
+  gap: var(--gap-1);
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
+}
+.wb-review__samples { max-height: 112px; }
+.wb-review__warnings { max-height: 84px; }
+.wb-review__rows {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  gap: var(--gap-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
+}
+.wb-review__samples::-webkit-scrollbar,
+.wb-review__warnings::-webkit-scrollbar,
+.wb-review__rows::-webkit-scrollbar { width: 8px; height: 8px; }
+.wb-review__samples::-webkit-scrollbar-track,
+.wb-review__warnings::-webkit-scrollbar-track,
+.wb-review__rows::-webkit-scrollbar-track { background-color: transparent; }
+.wb-review__samples::-webkit-scrollbar-thumb,
+.wb-review__warnings::-webkit-scrollbar-thumb,
+.wb-review__rows::-webkit-scrollbar-thumb {
+  border-radius: var(--radius-pill);
+  background-color: var(--border-strong);
+}
+.wb-review__row {
+  display: grid;
+  grid-template-columns: minmax(0, 200px) minmax(0, 1fr);
+  gap: var(--gap-2);
+  align-items: start;
+  padding: var(--gap-2);
+  border-bottom: 1px solid var(--line);
+}
+.wb-review__id { color: var(--muted); font-size: var(--text-xs); }
+.wb-review__text { display: flex; flex-direction: column; gap: var(--gap-1); min-width: 0; }
+.wb-review__before { color: var(--muted); font-size: var(--text-xs); text-decoration: line-through; }
+.wb-review__after { color: var(--text); font-size: var(--text-sm); }
+.wb-review__foot {
+  display: flex;
+  flex: 0 0 auto;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--gap-2);
+  padding-top: var(--gap-2);
+  border-top: 1px solid var(--line);
+}
+
+/* ---------- 导出区 ---------- */
+.wb-export { display: flex; flex-direction: column; gap: var(--gap-2); }
+.wb-export__row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--gap-2); }
+.wb-export__group { display: flex; flex-direction: column; gap: var(--gap-2); padding-block: var(--gap-2); }
+.wb-export__group:first-child { padding-block-start: 0; }
+.wb-export__group + .wb-export__group { border-top: 1px solid var(--line); }
+.wb-export__label { flex: 0 0 auto; min-width: 96px; color: var(--muted); font-size: var(--text-xs); }
+.wb-export__problems,
+.wb-export__files {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-1);
+  margin: 0;
+  padding: var(--gap-2) var(--gap-3);
+  border-left: 2px solid var(--danger);
+  background-color: var(--panel-2);
+  color: var(--text);
+  font-size: var(--text-xs);
+  line-height: 1.6;
+  list-style: none;
+}
+.wb-export__files { border-left-color: var(--ok); }
+.wb-export__actions { display: flex; flex-wrap: wrap; gap: var(--gap-2); }
+
+/* ---------- 字幕台空态提示与质检清单 ---------- */
+.wb-subtitle-hint { color: var(--muted); font-size: var(--text-xs); line-height: 1.6; }
+.wb-subtitle-qc__toggle {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-2);
+  width: 100%;
+  min-height: 26px;
+  padding: 0;
+  border: 0;
+  background-color: transparent;
+  color: var(--text);
+  font-size: var(--text-xs);
+  text-align: left;
+  cursor: var(--cursor-pointer);
+}
+.wb-subtitle-qc__toggle:disabled { cursor: var(--cursor-default); }
+.wb-subtitle-qc__list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-1);
+  max-height: 240px;
+  overflow-y: auto;
+  /* 窄侧栏（约 240px）里长 kind 标题会把整行撑宽：这里绝不许出现横向滚动条。 */
+  overflow-x: hidden;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border-top: 1px solid var(--line);
+  padding-top: var(--gap-1);
+}
+.wb-subtitle-qc__item {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 2px;
+  padding: var(--gap-1) 0;
+  border-bottom: 1px solid var(--line);
+  color: var(--text);
+  font-size: var(--text-xs);
+  line-height: 1.6;
+  text-align: left;
+}
+/* 头行：级别药丸 + kind 名在左，定位按钮靠右；说明与明细整整齐齐落在下面。 */
+.wb-subtitle-qc__head {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-2);
+  /* flex 项默认 min-width:auto，不加这行子项永远收不到内容宽度以下。 */
+  min-width: 0;
+}
+/* 级别药丸与定位按钮都不许被压扁：只有中间的 kind 标题可以收缩换行。 */
+.wb-subtitle-qc__head > .wb-status-pill { flex: 0 0 auto; }
+.wb-subtitle-qc__head > .wb-subtitle-qc__jump { flex: 0 0 auto; margin-left: auto; }
+.wb-subtitle-qc__msg {
+  min-width: 0;
+  text-align: left;
+}
+.wb-subtitle-qc__jump {
+  flex: 0 0 auto;
+  margin-left: auto;
+  height: 26px;
+  padding-inline: 8px;
+  font-size: var(--text-xs);
+}
+
+@media (max-width: 900px) {
+  .wb-review__row { grid-template-columns: minmax(0, 1fr); }
+}
+
