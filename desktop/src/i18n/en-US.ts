@@ -82,4 +82,10 @@ export const enUS: Record<I18nKey, string> = {
   "capture.exportPreset.wholeChaptersScopeHint": "Automatically exports all top-level chapters; scope is ignored.",
   "capture.exportPreset.wholeChaptersScopeBadge": "All top-level chapters",
   "capture.exportPreset.wholeChaptersLocked": "MP4 chapter markers are enabled automatically for whole-video chapter export.",
+  "publish.publish.blocked.confirmRight": "check the pre-publish confirmation",
+  "publish.blocker.jumpTitle": "Click to jump to the pending item",
+  "publish.confirm.hint.highlight": "All other checks passed. Check this box to enable Publish above.",
+  "publish.confirm.hint.pending": "Resolve the pending checks above and check this box before publishing.",
+  "publish.confirm.hint.ready": "Confirmed and ready. Click Publish above to submit.",
+  "publish.confirm.hint.checkedBlocked": "Confirmed. Resolve the remaining blockers above to enable Publish.",
 };

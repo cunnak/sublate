@@ -42,9 +42,9 @@ const read = (relative) => {
   if (norm === "src/styles/business-pages.css") return inlineCssImports(norm);
   if (norm === "src/pages/ClipPage.tsx") return readSplitDir(norm, "src/pages/clip");
   if (norm === "src/pages/SubtitlePage.tsx") return readSplitDir(norm, "src/pages/subtitle");
+  if (norm === "src/pages/PublishPage.tsx") return readSplitDir(norm, "src/pages/publish");
   return readRaw(relative);
 };
-
 try {
   // ------------------------------------------------------------------ A
   const spin = await load("/src/components/ui/refresh-spin.ts");

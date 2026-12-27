@@ -13,7 +13,7 @@
  * `PublishPage` 仅作为旧路由/旧调用的薄壳保留；顶栏已不再提供独立发布 Tab。
  */
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { AlertCircle, Check, ChevronDown, ChevronRight, Ellipsis, RefreshCw, Save, Send, X, type LucideIcon } from "lucide-react";
+import { Ellipsis, RefreshCw, Save, Send } from "lucide-react";
 
 import { Icon } from "../components/ui/Icon";
 import { Popover } from "../components/ui/Popover";
@@ -25,45 +25,14 @@ import { callRawRpc } from "../system/rpc";
 import { useActiveProject } from "../workspace/active-project";
 import { asRecord, asRows, ErrorLine, PageFrame, PageSection, PageToolbar, pickNumber, pickString, useAsyncData, type Obj } from "./business-shared";
 import { PublishConfirmDialog } from "./publish/confirm-dialog";
-import { formatPublishDurationText, PublishCount, publishGateLabel, PublishOverview, PublishStatusBar } from "./publish/overview";
+import { computePublishBlockerGuidance, toPublishGates } from "./publish/gate-logic";
+import { PublishCount, PublishOverview, PublishStatusBar } from "./publish/overview";
 import { countBodyChars, countCodePoints, extractPlainText } from "./publish/plain-text";
-import { BODY_MAX_CHARS, TITLE_MAX_FALLBACK } from "./publish/types";
+import { PublishGateSection } from "./publish/PublishGateSection";
+import { BODY_MAX_CHARS, TITLE_MAX_FALLBACK, type PublishGates } from "./publish/types";
 import { useRefreshSpin } from "../components/ui/useRefreshSpin";
 
-interface Gate {
-  id: string;
-  label: string;
-  status: string;
-  reason: string;
-  items: Obj[];
-}
-
-function toGates(raw: Obj): { ready: boolean; gates: Gate[] } {
-  return {
-    ready: Boolean(raw.ready),
-    gates: asRows(raw.gates).map((gate, index) => ({
-      id: pickString(gate, ["id"]) || String(index),
-      label: pickString(gate, ["label"]),
-      status: pickString(gate, ["status"]),
-      reason: pickString(gate, ["reason"]),
-      items: asRows(gate.items),
-    })),
-  };
-}
-
-function gateStatusLabel(status: string): string {
-  if (status === "ok") return t("publish.gate.ok");
-  if (status === "blocked") return t("publish.gate.blocked");
-  if (status === "todo") return t("publish.gate.todo");
-  return status || "-";
-}
-
-/** 状态不只靠颜色：每种状态配一颗不同的 12px 图标，色盲用户也能分辨。 */
-function gateStatusIcon(status: string): LucideIcon {
-  if (status === "ok") return Check;
-  if (status === "blocked") return X;
-  return AlertCircle;
-}
+const ATTENTION_HIGHLIGHT_MS = 1200;
 
 function recordStatusLabel(status: string): string {
   if (status === "published") return t("publish.status.published");
@@ -134,7 +103,7 @@ export function SummaryPublishPanel({ projectId = "", summaryId = "", emptyMessa
   const [sanitized, setSanitized] = useState<boolean>(false);
   const [draftStatus, setDraftStatus] = useState<string>("draft");
   const [noteId, setNoteId] = useState<string>("");
-  const [gatesView, setGatesView] = useState<{ ready: boolean; gates: Gate[] } | null>(null);
+  const [gatesView, setGatesView] = useState<PublishGates | null>(null);
   const [videoViewState, setVideoViewState] = useState<Obj | null>(null);
   const [resolved, setResolved] = useState<Obj | null>(null);
   const [resolveError, setResolveError] = useState<string>("");
@@ -143,8 +112,13 @@ export function SummaryPublishPanel({ projectId = "", summaryId = "", emptyMessa
   const [deleteOpen, setDeleteOpen] = useState<boolean>(false);
   const [withdrawOpen, setWithdrawOpen] = useState<boolean>(false);
   const [withdrawTarget, setWithdrawTarget] = useState<string>("");
-  /** Batch C · C4：门禁「已通过」项默认折叠；异常项永远直接展开。 */
-  const [passedOpen, setPassedOpen] = useState<boolean>(false);
+  const [attentionTarget, setAttentionTarget] = useState<"none" | "confirm" | "gates">("none");
+  const panelRef = useRef<HTMLDivElement | null>(null);
+  const bindInputRef = useRef<HTMLInputElement | null>(null);
+  const confirmCardRef = useRef<HTMLLabelElement | null>(null);
+  const confirmInputRef = useRef<HTMLInputElement | null>(null);
+  const gatesListRef = useRef<HTMLUListElement | null>(null);
+  const attentionTimerRef = useRef<number | null>(null);
   const initKey = useRef<string>("");
   /**
    * 正文有两副形态：后端存的是 Quill Delta JSON（带标题 / 粗体 / 列表），编辑框里是纯文本。
@@ -237,7 +211,7 @@ export function SummaryPublishPanel({ projectId = "", summaryId = "", emptyMessa
       try {
         const raw = asRecord(await callRawRpc("publish.get", { id: draftId, confirmed }));
         if (cancelled || seq !== draftReqSeqRef.current) return;
-        setGatesView(toGates(asRecord(raw.gates)));
+        setGatesView(toPublishGates(asRecord(raw.gates)));
         setVideoViewState(asRecord(raw.video));
         const note = asRecord(raw.note);
         setDraftStatus(pickString(note, ["status"]) || "draft");
@@ -458,6 +432,19 @@ export function SummaryPublishPanel({ projectId = "", summaryId = "", emptyMessa
     })();
   };
 
+  useEffect(() => () => {
+    if (attentionTimerRef.current !== null) window.clearTimeout(attentionTimerRef.current);
+  }, []);
+
+  const triggerAttention = (kind: "confirm" | "gates"): void => {
+    if (attentionTimerRef.current !== null) window.clearTimeout(attentionTimerRef.current);
+    setAttentionTarget(kind);
+    attentionTimerRef.current = window.setTimeout(() => {
+      setAttentionTarget("none");
+      attentionTimerRef.current = null;
+    }, ATTENTION_HIGHLIGHT_MS);
+  };
+
   if (!projectId) {
     return (
       <div className="wb-publish-panel" data-testid="summary-publish-panel">
@@ -466,7 +453,7 @@ export function SummaryPublishPanel({ projectId = "", summaryId = "", emptyMessa
     );
   }
 
-  const gates = gatesView ?? toGates(asRecord(preview?.gates));
+  const gates = gatesView ?? toPublishGates(asRecord(preview?.gates));
   const videoView = videoViewState ?? asRecord(preview?.video);
   const isYoutubeSource = pickString(videoView, ["platform"]) === "youtube";
   const boundBvid = pickString(videoView, ["bvid"]);
@@ -482,58 +469,34 @@ export function SummaryPublishPanel({ projectId = "", summaryId = "", emptyMessa
   const canPublish = Boolean(draftId) && confirmed && gates.ready && !dirty && !publishing;
   const canDelete = Boolean(draftId) && (draftStatus === "draft" || draftStatus === "failed");
   const canWithdraw = draftStatus === "published" && noteId.length > 0;
-  /** 异常优先：未通过 / 待检查的项直接展开，已通过的收进一条可点开的摘要。 */
-  const failedGates = gates.gates.filter((gate) => gate.status !== "ok");
-  const passedGates = gates.gates.filter((gate) => gate.status === "ok");
-  /** Primary 禁用时挂在它旁边的说明：把右侧「发布门禁」里所有未通过项一并点名（含失败明细如「登录状态：未登录」），不再只报第一条门禁名。 */
-  const gateBlockerParts = failedGates.map((gate) => {
-    const name = publishGateLabel(gate);
-    const badItems = gate.items
-      .filter((row) => row.ok === false)
-      .map((row) => formatPublishDurationText(pickString(row, ["text"])))
-      .filter(Boolean);
-    if (badItems.length > 0) return name + " (" + badItems.join(t("common.enumSep")) + ")";
-    return gate.reason ? name + " (" + formatPublishDurationText(gate.reason) + ")" : name;
-  });
-  const blockerReasons: string[] = [];
-  if (!draftId) blockerReasons.push(t("publish.publish.blocked.noDraft"));
-  if (dirty) blockerReasons.push(t("publish.publish.blocked.dirty"));
-  blockerReasons.push(...gateBlockerParts);
-  if (!confirmed && draftId) blockerReasons.push(t("publish.publish.blocked.unconfirmed"));
-  const publishBlockNote = publishing || canPublish
-    ? ""
-    : t("publish.publish.blocked", { reason: blockerReasons.join(t("common.enumSep")) || t("publish.publish.blocked.unconfirmed") });
-  const renderGate = (gate: Gate): ReactNode => (
-    <li key={gate.id} className="wb-gate" data-status={gate.status}>
-      <div className="wb-gate__head">
-        <span className="wb-gate__label">{publishGateLabel(gate)}</span>
-        <span className="wb-gate__status" data-tone={gate.status === "ok" ? "ok" : gate.status === "blocked" ? "danger" : "warn"}>
-          <Icon icon={gateStatusIcon(gate.status)} size={12} />
-          {gateStatusLabel(gate.status)}
-        </span>
-      </div>
-      {/* 逐条 items 已经在说「具体差在哪」，再印一遍 gate.reason 只是把同一件事讲两遍；
-          只有后端一条明细都没给时才退回去显示这句总结。 */}
-      {gate.reason &&
-      (gate.items.length === 0 ||
-        (gate.status !== "ok" && !gate.items.some((row) => row.ok === false))) ? (
-        <div className="wb-gate__reason">{formatPublishDurationText(gate.reason)}</div>
-      ) : null}
-      <ul className="wb-gate__items">
-        {gate.items.map((item, index) => (
-          <li key={String(index)} data-ok={item.ok ? "true" : "false"}>
-            <span className="wb-gate__mark" aria-hidden="true">
-              <Icon icon={item.ok ? Check : X} size={12} />
-            </span>
-            {formatPublishDurationText(pickString(item, ["text"]))}
-          </li>
-        ))}
-      </ul>
-    </li>
-  );
+  const blockerGuidance = computePublishBlockerGuidance({ draftId, dirty, confirmed, publishing, gates });
+
+  const handleBlockerAction = (): void => {
+    if (blockerGuidance.target === "save") {
+      const saveBtn = panelRef.current?.querySelector<HTMLButtonElement>('[data-testid="publish-save"]');
+      saveBtn?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      saveBtn?.focus();
+      return;
+    }
+    if (blockerGuidance.target === "bind") {
+      bindInputRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      bindInputRef.current?.focus();
+      return;
+    }
+    if (blockerGuidance.target === "confirm") {
+      confirmCardRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
+      confirmInputRef.current?.focus();
+      triggerAttention("confirm");
+      return;
+    }
+    if (blockerGuidance.target === "gates") {
+      gatesListRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      triggerAttention("gates");
+    }
+  };
 
   return (
-    <div className="wb-publish-panel" data-testid="summary-publish-panel" data-project-id={projectId} data-summary-id={summaryId}>
+    <div ref={panelRef} className="wb-publish-panel" data-testid="summary-publish-panel" data-project-id={projectId} data-summary-id={summaryId}>
       <PageToolbar>
         <span className="wb-page__meta" data-testid="publish-meta">
           <PublishCount label={t("publish.title.count", { count: titleCount, max: titleMax })} over={titleCount > titleMax} testId="publish-title-count" />
@@ -552,7 +515,10 @@ export function SummaryPublishPanel({ projectId = "", summaryId = "", emptyMessa
             title: dirty ? t("publish.draft.dirtyBlock") : undefined,
             testId: "publish-submit",
           }}
-          primaryNote={publishBlockNote}
+          primaryNote={blockerGuidance.note}
+          onPrimaryNoteClick={blockerGuidance.target !== "none" ? handleBlockerAction : undefined}
+          primaryNoteTestId="publish-blocker-action"
+          primaryNoteTitle={blockerGuidance.target !== "none" ? t("publish.blocker.jumpTitle") : undefined}
           secondary={[
             { id: "save", label: t("publish.save"), icon: Save, onSelect: saveDraft, testId: "publish-save" },
             {
@@ -591,6 +557,7 @@ export function SummaryPublishPanel({ projectId = "", summaryId = "", emptyMessa
             <span className="wb-field__label">{t("publish.binding.label")}</span>
             <div className="wb-inline">
               <input
+                ref={bindInputRef}
                 className="wb-input"
                 data-testid="publish-bind-input"
                 value={bindValue}
@@ -653,40 +620,18 @@ export function SummaryPublishPanel({ projectId = "", summaryId = "", emptyMessa
           </div>
         </PageSection>
 
-        <PageSection title={t("publish.checklist.title")} testId="publish-checklist-section">
-          <ul className="wb-gate-list" data-testid="publish-gates">
-            {failedGates.map(renderGate)}
-            {gates.gates.length === 0 ? <li className="wb-page__empty-inline">{t("publish.checklist.empty")}</li> : null}
-          </ul>
-          {passedGates.length > 0 ? (
-            <div className="wb-gate-passed" data-open={passedOpen ? "true" : "false"}>
-              <button
-                type="button"
-                className="wb-gate-passed__summary"
-                aria-expanded={passedOpen}
-                data-testid="publish-gates-passed-toggle"
-                onClick={() => setPassedOpen((open) => !open)}
-              >
-                <span>
-                  {failedGates.length === 0
-                    ? t("publish.gates.allPassed", { count: passedGates.length })
-                    : t("publish.gates.passed", { count: passedGates.length })}
-                </span>
-                {passedOpen ? <ChevronDown size={13} aria-hidden="true" /> : <ChevronRight size={13} aria-hidden="true" />}
-              </button>
-              {passedOpen ? (
-                <ul className="wb-gate-list" data-testid="publish-gates-passed">
-                  {passedGates.map(renderGate)}
-                </ul>
-              ) : null}
-            </div>
-          ) : null}
-          {/* 裸复选框：外面那圈描边让它看起来像一个可点的按钮，但它不是。 */}
-          <label className="wb-check">
-            <input type="checkbox" data-testid="publish-confirm" checked={confirmed} onChange={(event) => setConfirmed(event.target.checked)} />
-            <span>{t("publish.confirm")}</span>
-          </label>
-        </PageSection>
+        <PublishGateSection
+          gates={gates}
+          confirmed={confirmed}
+          canPublish={canPublish}
+          onlyNeedsConfirm={blockerGuidance.onlyNeedsConfirm}
+          confirmAttention={attentionTarget === "confirm"}
+          gatesAttention={attentionTarget === "gates"}
+          onConfirmedChange={setConfirmed}
+          confirmCardRef={confirmCardRef}
+          confirmInputRef={confirmInputRef}
+          gatesListRef={gatesListRef}
+        />
       </div>
 
       <div className="wb-publish-grid">

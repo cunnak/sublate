@@ -33,6 +33,10 @@ export interface ToolbarProps {
    * 而用户恰恰是在「点不动」的那一刻最需要知道还差什么。
    */
   primaryNote?: string;
+  /** 可选：点击禁用原因时引导并聚焦到对应待处理控件；未传时保持纯文本显示。 */
+  onPrimaryNoteClick?: () => void;
+  primaryNoteTestId?: string;
+  primaryNoteTitle?: string;
 }
 
 function actionClass(variant: "primary" | "secondary" | "ghost" | "danger"): string {
@@ -60,7 +64,17 @@ function ActionButton({ action, variant }: { action: ToolbarAction; variant: "pr
   );
 }
 
-export function Toolbar({ label = t("toolbar.label"), primary, secondary = [], more = [], moreTestId, primaryNote }: ToolbarProps) {
+export function Toolbar({
+  label = t("toolbar.label"),
+  primary,
+  secondary = [],
+  more = [],
+  moreTestId,
+  primaryNote,
+  onPrimaryNoteClick,
+  primaryNoteTestId,
+  primaryNoteTitle,
+}: ToolbarProps) {
   return (
     <div className="wb-toolbar" role="toolbar" aria-label={label}>
       {primary ? <ActionButton action={primary} variant="primary" /> : null}
@@ -73,7 +87,21 @@ export function Toolbar({ label = t("toolbar.label"), primary, secondary = [], m
       ) : null}
       <span className="wb-toolbar__spacer" />
       {/* 禁用原因放最右：夹在 primary 与 secondary 之间会把两颗按钮读成一句有先后的流程。 */}
-      {primaryNote ? <span className="wb-toolbar__note">{primaryNote}</span> : null}
+      {primaryNote ? (
+        onPrimaryNoteClick ? (
+          <button
+            type="button"
+            className="wb-toolbar__note wb-toolbar__note--action"
+            data-testid={primaryNoteTestId}
+            title={primaryNoteTitle ?? primaryNote}
+            onClick={onPrimaryNoteClick}
+          >
+            <span>{primaryNote}</span>
+          </button>
+        ) : (
+          <span className="wb-toolbar__note" data-testid={primaryNoteTestId}>{primaryNote}</span>
+        )
+      ) : null}
       {more.length > 0 ? (
         <>
           <span className="wb-toolbar__divider" aria-hidden="true" />

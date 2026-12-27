@@ -1,9 +1,4 @@
-/**
- * zh-CN.ts —— 换壳期唯一字典真源（零依赖强类型 i18n）。
- * ---------------------------------------------------------------------------
- * 键名统一 2–3 段小写点分 <scope>.<module>.<item>；变量插值统一 {name}。
- * 自 M3 起所有新写界面文案一律走 t("...")，禁止在组件 JSX 里裸写中文。
- */
+/** zh-CN.ts —— 唯一字典真源（零依赖强类型 i18n；键名 2–3 段点分，插值 {name}）。 */
 export const zhCN = {
   /* ------------------------------------------------------------------ 应用 */
   "app.name": "Sublate",
@@ -1196,7 +1191,9 @@ export const zhCN = {
   "publish.publish.blocked": "还差：{reason}",
   "publish.publish.blocked.noDraft": "先保存一份草稿",
   "publish.publish.blocked.unconfirmed": "勾选发布前确认",
+  "publish.publish.blocked.confirmRight": "勾选发布前确认框",
   "publish.publish.blocked.dirty": "先把改动存成草稿",
+  "publish.blocker.jumpTitle": "点击定位到待处理项",
   "publish.publish.done": "已提交发布",
   "publish.save": "保存草稿",
   "publish.save.done": "草稿已保存",
@@ -1286,6 +1283,10 @@ export const zhCN = {
   "publish.gates.passed": "已通过 {count} 项",
   "publish.gates.allPassed": "全部 {count} 项已通过",
   "publish.confirm": "我已核对标题、正文与视频信息，确认发布。",
+  "publish.confirm.hint.highlight": "其他检查均已通过，勾选此处即可点击上方「发布」",
+  "publish.confirm.hint.pending": "请先完成上方待处理门禁项，并勾选此处确认发布",
+  "publish.confirm.hint.ready": "已确认并全部通过，点击上方「发布」即可提交",
+  "publish.confirm.hint.checkedBlocked": "已勾选确认，完成其余待处理项后即可发布",
   "publish.drafts.title": "草稿",
   "publish.drafts.hint": "共 {count} 份",
   "publish.drafts.empty": "还没有草稿。",
@@ -3444,11 +3445,7 @@ export const zhCN = {
   "settings.autoCheckUpdates.hint": "每 24 小时最多在后台静默检查一次，不会自动下载或安装。",
 } as const;
 
-/**
- * 素材文件类型 → 中文。
- * 对齐旧版 `video_workbench/web/js/components/ui.js` 的 ASSET_KINDS，
- * 并补上 M5/M6 新写入的 proxy / danmaku 与未知兜底。
- */
+/** 素材文件类型 → 中文（对齐 ASSET_KINDS 与 M5/M6 新增类型）。 */
 export const ASSET_KIND_LABELS = {
   source: "源文件",
   thumb: "封面",
@@ -3461,7 +3458,5 @@ export const ASSET_KIND_LABELS = {
   danmaku: "弹幕",
   unknown: "未知",
 } as const;
-
 export type AssetKind = keyof typeof ASSET_KIND_LABELS;
-
 export type I18nKey = keyof typeof zhCN;
