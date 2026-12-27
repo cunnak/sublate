@@ -249,6 +249,7 @@ class DownloadMixin:
         retry_steps = list(old_pipeline_payload.get("steps") or [])
         retry_mode_id = str(old_pipeline_payload.get("mode_id") or "")
         retry_out_dir = str(old_pipeline_payload.get("out_dir") or "")
+        self._trust_persisted_payload(payload, old_pipeline_payload)
         retry_run = None
         if retry_steps:
             retry_run = self.pipelines.create_pipeline(

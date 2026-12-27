@@ -40,6 +40,7 @@ const ZH = {
   "updater.error.downloadFailed": "下载安装包失败",
   "updater.error.cancelled": "下载已取消",
   "updater.error.badUrl": "更新地址无效（仅允许 HTTPS）",
+  "updater.error.rateLimit": "GitHub 访问频率受限（当前出口 IP 请求过多），备用通道也不可用，请稍后重试或更换代理",
 } as const;
 
 export type MainI18nKey = keyof typeof ZH;
@@ -72,6 +73,7 @@ const EN: Record<MainI18nKey, string> = {
   "updater.error.downloadFailed": "Failed to download the installer",
   "updater.error.cancelled": "Download cancelled",
   "updater.error.badUrl": "Invalid update URL (HTTPS only)",
+  "updater.error.rateLimit": "GitHub rate limit reached for this network exit IP and the web fallback is unavailable; try again later or switch proxy",
 };
 
 const DICTS: Record<MainLocale, Record<MainI18nKey, string>> = {

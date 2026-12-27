@@ -11,6 +11,12 @@ if TYPE_CHECKING:
 
 
 class TaskModesMixin:
+    def _pipeline_out_dir(self, out_dir: str) -> str:
+        """流水线入口先过输出目录四条判据：落进任务 payload 的 out_dir 之后会在续跑/重试时
+        被自动信任，所以必须是「启动时确实校验过」的值。"""
+        text = str(out_dir or "").strip()
+        return str(self._resolve_manual_out_dir(text)) if text else ""
+
     def task_mode_list(self) -> dict[str, Any]:
         """处理模式清单：内置 + 自定义 + 可选模块目录 + 分组 + 总结角色 + 样式/模型/引擎。"""
         engine_labels = {
@@ -247,6 +253,7 @@ class TaskModesMixin:
         post_steps: list[dict[str, Any]] | None = None,
         out_dir: str = "",
     ) -> dict[str, Any]:
+        out_dir = self._pipeline_out_dir(out_dir)
         return self.pipelines.confirm_merge(
             pending_id=pending_id,
             paths=paths,
@@ -267,6 +274,7 @@ class TaskModesMixin:
         out_dir: str = "",
         force_rerun: bool = False,
     ) -> dict[str, Any]:
+        out_dir = self._pipeline_out_dir(out_dir)
         return self.pipelines.run_for_existing_projects(
             project_ids or [],
             mode_id=mode_id,

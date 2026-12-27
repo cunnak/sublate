@@ -114,6 +114,7 @@ from video_workbench.infra import fonts as fonts_mod  # noqa: F401
 from video_workbench.infra import languages  # noqa: F401
 from video_workbench.infra import log as log_mod  # noqa: F401
 from video_workbench.infra import models as models_mod  # noqa: F401
+from video_workbench.infra import picked_dirs as picked_dirs_mod  # noqa: F401
 from video_workbench.infra import resources as resources_mod  # noqa: F401
 from video_workbench.infra.db import DB_LOCK, open_and_migrate, schema_version  # noqa: F401
 from video_workbench.infra.db import now_iso as db_now_iso  # noqa: F401
@@ -402,13 +403,12 @@ class WorkbenchService(
         # picker 由桌面层注入（需要 webview 窗口句柄才能弹系统对话框）。
         # 调试模式下为 None，相关接口直接报 UNSUPPORTED。
         self.picker = picker
-        # 用户从系统对话框亲手选过的目录（进程内）。merge.start 接受「允许根之外」
-        # 的输出目录只有这一条通道：选过才算数，页面递一个字符串过来不算。
-        # 只活在内存里——重启即清，与「重启恢复默认」的产品决策一致。
-        self._picked_dirs: list[str] = []
+        # 系统对话框选过的目录落盘在 workbench.json 的 picked_dirs；库内历史任务信任另存集合。
         self._cookie_file: str | None = None
 
         self.cfg = WorkbenchConfig.load(config_path)
+        self._picked_dirs: list[str] = picked_dirs_mod.load_valid(self.cfg.picked_dirs)
+        self._trusted_persisted_dirs: set[str] = set()
         # 日志要在打开数据库之前就位：迁移失败正是最需要日志的时候
         # 用 cfg.cache_root（已展开的 property），不是 cfg.storage.cache_root——
         # 后者是原始字符串，`%APPDATA%` 没展开会把日志写进当前工作目录下的

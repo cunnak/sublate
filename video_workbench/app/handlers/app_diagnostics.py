@@ -56,21 +56,53 @@ class AppDiagnosticsMixin:
         return [_S.os.path.abspath(r) for r in roots if r]
 
     def _remember_picked_dir(self, path: str | None) -> None:
-        """记下用户从系统对话框亲手选的目录（进程内，最多留 32 个）。
+        """记下用户从系统对话框亲手选的目录（最多留 32 个），并落盘到 workbench.json。
 
         **为什么要有这份名单。** 输出目录可以落在工作区外（用户的素材盘），
         但 `merge_start` 不能因此接受页面递来的任意字符串——那就成了一个
         「往任意目录写文件」的原语。判据是「这个人真的在系统对话框里点过它」，
         而对话框是桌面层弹的，只有服务端这边记得住。
+
+        落盘只发生在这里（对话框 / `sidecar.register_picked_dir` 两个入口），
+        页面经 `app.settings.put` / `app.desktop_prefs.put` 写不进 `picked_dirs`。
+        落盘失败只记日志：这次选择在进程内照样生效。
         """
-        raw = str(path or "").strip()
-        if not raw:
+        target = _S.picked_dirs_mod.normalize(path)
+        if not target:
             return
-        target = _S.os.path.normcase(_S.os.path.abspath(_S.os.path.expandvars(_S.os.path.expanduser(raw))))
-        if target in self._picked_dirs:
-            self._picked_dirs.remove(target)
-        self._picked_dirs.append(target)
-        del self._picked_dirs[:-32]
+        _S.picked_dirs_mod.push(self._picked_dirs, target)
+        cfg = getattr(self, "cfg", None)
+        if cfg is None or not cfg.source_path:
+            return
+        saved = list(cfg.picked_dirs)
+        _S.picked_dirs_mod.push(saved, target)
+        cfg.picked_dirs = saved
+        try:
+            cfg.save()
+        except Exception as exc:  # noqa: BLE001 - 落盘失败不该拦住用户这次选择
+            self.logger.warning("已选输出目录写入配置失败：%s", exc)
+
+    def _trust_persisted_out_dir(self, out_dir: str | None) -> bool:
+        """把库里已落盘任务的 `out_dir` 重新登记为可信（进独立内存集合，不挤占 A 层 32 槽）。
+
+        续跑 / 重启恢复 / 重试走的是「早先已校验过」的路径，不是页面新递来的字符串；
+        进名单前仍要过三条判据：绝对、非设备路径、此刻确实存在的目录。
+        """
+        target = _S.picked_dirs_mod.usable_dir(out_dir)
+        if not target:
+            return False
+        self._trusted_persisted_dirs.add(target)
+        return True
+
+    def _trusted_dirs(self) -> set[str]:
+        """合并 A 层系统对话框目录与 B 层库内历史任务目录，供各导出边界统一查询。"""
+        trusted = getattr(self, "_trusted_persisted_dirs", None)
+        return set(self._picked_dirs) | (set(trusted) if trusted else set())
+
+    def _trust_persisted_payload(self, *payloads: Any) -> None:
+        """对任务 payload / 复核上下文里的 `out_dir`（含 `state.out_dir`）逐个登记可信。"""
+        for out_dir in _S.picked_dirs_mod.out_dirs_of(*payloads):
+            self._trust_persisted_out_dir(out_dir)
 
     def _resolve_manual_out_dir(self, out_dir: str) -> Path:
         """校验用户手选/手填的输出目录，返回规范化后的 Path。
@@ -93,7 +125,7 @@ class AppDiagnosticsMixin:
         if not _S.os.path.isdir(target):
             raise _S.WBError("VALIDATION", "输出目录不存在，先在资源管理器里建好", target)
         in_roots = any(is_within(root, target) for root in self._allowed_roots())
-        picked = _S.os.path.normcase(target) in self._picked_dirs
+        picked = _S.os.path.normcase(target) in self._trusted_dirs()
         if not (in_roots or picked):
             raise _S.WBError(
                 "VALIDATION",

@@ -185,6 +185,8 @@ class AppSettingsMixin:
         job = self.jobs.get(id)
         if str(job.get("type") or "") == _S.PIPELINE_JOB_TYPE:
             return self.pipelines.resume_pipeline(id)
+        # 子任务 payload 里落盘的 out_dir（当初校验过）重启后要重新登记。
+        self._trust_persisted_payload(job.get("payload"))
         new_job = self.jobs.retry(id)
         payload = new_job.get("payload") if isinstance(new_job.get("payload"), dict) else {}
         pipeline_id = str((payload or {}).get("pipeline_id") or "")

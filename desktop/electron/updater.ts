@@ -14,6 +14,16 @@ import * as os from "node:os";
 import * as path from "node:path";
 
 import { mt } from "./i18n";
+import {
+  SHA256SUMS_ASSET_NAME,
+  assertOfficialReleaseUrl,
+  fetchLatestRelease,
+  isLocalMockApiUrl,
+  isOfficialReleaseUrl,
+  isValidVersionTag,
+  normalizeVersionTag,
+} from "./updater-release";
+import type { ReleaseAsset, ReleaseInfo } from "./updater-release";
 import type {
   UpdaterAssetKind,
   UpdaterInstallResult,
@@ -23,6 +33,8 @@ import type {
 } from "../shared/ipc-contract";
 
 export type { UpdaterAssetKind, UpdaterInstallResult, UpdaterState, UpdaterStatus, UpdaterBridge };
+export type { ReleaseAsset, ReleaseInfo };
+export { SHA256SUMS_ASSET_NAME, isValidVersionTag };
 
 export const DEFAULT_RELEASE_API_URL = "https://api.github.com/repos/cunnak/sublate/releases/latest";
 export const DEFAULT_RELEASE_PAGE_URL = "https://github.com/cunnak/sublate/releases";
@@ -31,23 +43,6 @@ export const DEFAULT_AUTO_CHECK_THROTTLE_MS = 24 * 60 * 60 * 1000;
 export const DEFAULT_STARTUP_CHECK_DELAY_MS = 5_000;
 export const DEFAULT_NSIS_WAIT_TIMEOUT_SEC = 30;
 export const SIDECAR_EXE_NAME = "VideoWorkbenchSidecar.exe";
-export const SHA256SUMS_ASSET_NAME = "SHA256SUMS.txt";
-
-export interface ReleaseAsset {
-  name: string;
-  browser_download_url: string;
-  size?: number;
-}
-
-export interface ReleaseInfo {
-  tag_name?: string;
-  name?: string;
-  body?: string;
-  html_url?: string;
-  draft?: boolean;
-  prerelease?: boolean;
-  assets?: ReleaseAsset[];
-}
 
 /* ----------------------------------------------------------- pure helpers */
 
@@ -130,25 +125,6 @@ export function parseSha256Sums(content: string): Map<string, string> {
     map.set(base.toLowerCase(), hex);
   }
   return map;
-}
-
-function normalizeVersionTag(version: string): string {
-  let text = String(version ?? "").trim();
-  if (text.startsWith("v") || text.startsWith("V")) text = text.slice(1);
-  return text;
-}
-
-const STRICT_VERSION_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
-
-/**
- * Strict version gate for values that flow into filesystem paths.
- * Rejects path traversal ("..", "/", "\\") and anything outside semver-ish form.
- */
-export function isValidVersionTag(version: string): boolean {
-  const text = String(version ?? "").trim();
-  if (!text) return false;
-  if (text.includes("..") || text.includes("/") || text.includes("\\")) return false;
-  return STRICT_VERSION_RE.test(text);
 }
 
 /**
@@ -763,10 +739,7 @@ export class AppUpdater {
       throw Object.assign(new Error(mt("updater.error.badUrl")), { code: "EBADURL" });
     }
     if (parsed.protocol === "https:") return;
-    if (parsed.protocol === "http:") {
-      const api = String(this.options.releaseApiUrl || "").trim();
-      if (/^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?(\/|$)/i.test(api)) return;
-    }
+    if (parsed.protocol === "http:" && isLocalMockApiUrl(this.options.releaseApiUrl)) return;
     throw Object.assign(new Error(mt("updater.error.badUrl")), { code: "EBADURL" });
   }
 
@@ -774,6 +747,7 @@ export class AppUpdater {
     const code = String((error as { code?: string })?.code ?? "");
     const message = String((error as Error)?.message ?? error ?? "");
     if (code === "EBADURL") return mt("updater.error.badUrl");
+    if (code === "ERATELIMIT") return mt("updater.error.rateLimit");
     if (code === "ETIMEDOUT" || /timeout|timed out/i.test(message)) {
       return mt("updater.error.timeout");
     }
@@ -801,27 +775,14 @@ export class AppUpdater {
       this.patch({ status: "checking", errorMessage: "" });
     }
     try {
-      const headers: Record<string, string> = {
-        Accept: "application/vnd.github+json",
-        "User-Agent": "Sublate-Updater/" + this.options.currentVersion,
-      };
-      const response = await this.fetchWithTimeout(this.options.releaseApiUrl, { method: "GET", headers });
-      if (!response.ok) {
-        throw Object.assign(new Error("HTTP " + response.status), { code: "EHTTP" });
-      }
-      let release: ReleaseInfo;
-      try {
-        release = (await response.json()) as ReleaseInfo;
-      } catch {
-        const invalid = new Error(mt("updater.error.invalidResponse"));
-        (invalid as Error & { code?: string }).code = "EINVALID";
-        throw invalid;
-      }
-      if (!release || typeof release !== "object" || typeof release.tag_name !== "string") {
-        const invalid = new Error(mt("updater.error.invalidResponse"));
-        (invalid as Error & { code?: string }).code = "EINVALID";
-        throw invalid;
-      }
+      // API first; HTTP 403/429 (shared-IP rate limit) falls back to GitHub web.
+      const release: ReleaseInfo = await fetchLatestRelease({
+        fetch: (url, init) => this.fetchWithTimeout(url, init),
+        releaseApiUrl: this.options.releaseApiUrl,
+        fallbackReleasePageUrl: this.options.fallbackReleasePageUrl,
+        userAgent: "Sublate-Updater/" + this.options.currentVersion,
+        log: (level, message) => this.log(level, message),
+      });
       const now = this.nowFn();
       if (release.draft || release.prerelease) {
         this.release = null;
@@ -1012,13 +973,21 @@ export class AppUpdater {
     if (!isValidVersionTag(version)) {
       return failDownloadKeeping(mt("updater.error.invalidResponse"));
     }
+    const allowLocalAssets = isLocalMockApiUrl(this.options.releaseApiUrl);
     try {
       this.assertAllowedUrl(asset.browser_download_url);
       if (this.checksumsAsset) this.assertAllowedUrl(this.checksumsAsset.browser_download_url);
+      if (this.release?.source === "web") {
+        // Web-fallback links come from scraped HTML: official GitHub hosts only.
+        assertOfficialReleaseUrl(asset.browser_download_url, allowLocalAssets);
+        if (this.checksumsAsset) assertOfficialReleaseUrl(this.checksumsAsset.browser_download_url, allowLocalAssets);
+      }
     } catch {
       return failDownloadKeeping(mt("updater.error.badUrl"));
     }
     const dir = path.join(this.options.userDataDir, "updates", version);
+    const redirectOk = (finalUrl: string): boolean =>
+      this.release?.source !== "web" || !finalUrl || isOfficialReleaseUrl(finalUrl, allowLocalAssets);
     const finalPath = path.join(dir, asset.name);
     const partPath = finalPath + ".part";
     try {
@@ -1049,6 +1018,7 @@ export class AppUpdater {
       if (!response.ok) {
         throw Object.assign(new Error("HTTP " + response.status), { code: "EHTTP" });
       }
+      if (!redirectOk(response.url)) throw Object.assign(new Error(mt("updater.error.badUrl")), { code: "EBADURL" });
       const contentLength = Number(response.headers.get("content-length") ?? "");
       const total = Number.isFinite(contentLength) && contentLength > 0 ? contentLength : this.state.bytesTotal;
       let downloaded = 0;
@@ -1134,6 +1104,10 @@ export class AppUpdater {
         abort.signal,
         abortCleanups,
       );
+      if (!redirectOk(sumsResponse.url)) {
+        this.safeUnlink(partPath);
+        return failDownloadKeeping(mt("updater.error.badUrl"));
+      }
       if (!sumsResponse.ok) {
         this.safeUnlink(partPath);
         return failDownloadKeeping(mt("updater.error.shaMissing"));

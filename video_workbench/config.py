@@ -35,6 +35,7 @@ import yaml
 from video_workbench.app.errors import WBError
 from video_workbench.core import task_modes as task_modes_mod
 from video_workbench.core import clip_presets as clip_presets_mod
+from video_workbench.infra import picked_dirs as picked_dirs_mod
 
 logger = logging.getLogger(__name__)
 
@@ -802,6 +803,10 @@ class WorkbenchConfig:
     # 本次 load 读到未知键时，把这些**键名**记在这里（只放键名不放值）。
     foreign_keys: ClassVar[list[str]] = []
 
+    # 用户在系统对话框选过的输出目录：不是配置段，`apply`/`asdict`/各视图都看不见，
+    # 页面写不进来；只有 `service._remember_picked_dir` 赋值（整份替换，不原地改）。
+    picked_dirs: ClassVar[list[str]] = []
+
     # ------------------------------------------------------- 服务商归一
 
     def override_llm(self, *, base_url: str = "", api_key: str = "", model: str = "") -> None:
@@ -1003,17 +1008,7 @@ class WorkbenchConfig:
             if given.suffix.lower() == ".json":
                 target = given
                 if given.exists():
-                    try:
-                        loaded = json.loads(given.read_text(encoding="utf-8"))
-                    except (OSError, ValueError) as exc:
-                        raise WBError(
-                            "VALIDATION",
-                            "workbench.json 解析失败",
-                            f"{given}: {exc}",
-                        ) from exc
-                    if not isinstance(loaded, dict):
-                        raise WBError("VALIDATION", "workbench.json 顶层必须是映射结构", str(given))
-                    raw = loaded
+                    raw = _read_config_json(given)
             else:
                 if not given.exists():
                     raise FileNotFoundError(f"配置文件不存在：{given}")
@@ -1023,17 +1018,7 @@ class WorkbenchConfig:
         else:
             target = default_home() / CONFIG_FILE_NAME
             if target.exists():
-                try:
-                    loaded = json.loads(target.read_text(encoding="utf-8"))
-                except (OSError, ValueError) as exc:
-                    raise WBError(
-                        "VALIDATION",
-                        "workbench.json 解析失败",
-                        f"{target}: {exc}",
-                    ) from exc
-                if not isinstance(loaded, dict):
-                    raise WBError("VALIDATION", "workbench.json 顶层必须是映射结构", str(target))
-                raw = loaded
+                raw = _read_config_json(target)
             else:
                 origin: Path | None = None
                 for candidate in (
@@ -1182,6 +1167,7 @@ class WorkbenchConfig:
             # 搬家必须在 save() 之前重定到新家默认，否则新库会继续打开旧库。
             _reroot_legacy_storage(cfg.storage)
         cfg.foreign_keys = sorted(set(foreign))
+        cfg.picked_dirs = picked_dirs_mod.clean_config_list(migrated_raw.get("picked_dirs"))
         for key in cfg.foreign_keys:
             logger.warning("配置包含未知键，已忽略：%s", key)
         if migrated_from is not None:
@@ -1296,6 +1282,8 @@ class WorkbenchConfig:
         data = dataclasses.asdict(self)
         data.pop("source_path", None)
         payload = {"schema_version": CONFIG_SCHEMA_VERSION, **data}
+        if self.picked_dirs:
+            payload["picked_dirs"] = list(self.picked_dirs)
         tmp = target.with_name(target.name + ".tmp")
         with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
             json.dump(payload, fh, ensure_ascii=False, indent=2)
@@ -1465,7 +1453,7 @@ def foreign_keys(raw: Any) -> list[str]:
     if not isinstance(raw, dict):
         return []
     out: list[str] = []
-    filtered = {key: value for key, value in raw.items() if key != "schema_version"}
+    filtered = {k: v for k, v in raw.items() if k not in ("schema_version", "picked_dirs")}
     _collect_unknown(WorkbenchConfig, filtered, "", out)
     return sorted(out)
 
@@ -1482,6 +1470,17 @@ def _read_json(path: Path) -> dict[str, Any]:
     except (OSError, ValueError):
         return {}
     return data if isinstance(data, dict) else {}
+
+
+def _read_config_json(path: Path) -> dict[str, Any]:
+    """读 workbench.json：解析失败/顶层不是映射都按 VALIDATION 报。"""
+    try:
+        loaded = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise WBError("VALIDATION", "workbench.json 解析失败", f"{path}: {exc}") from exc
+    if not isinstance(loaded, dict):
+        raise WBError("VALIDATION", "workbench.json 顶层必须是映射结构", str(path))
+    return loaded
 
 
 def _read_yaml(path: Path) -> dict[str, Any]:

@@ -201,6 +201,8 @@ class CoordRestoreMixin:
                     "force_rerun": bool(ctx.get("force_rerun")),
                 }
                 pub = _TM._public_review(entry)
+                # 仅对项目仍存活的待恢复上下文重新登记落盘 out_dir，不为孤儿项目扩大白名单。
+                self.service._trust_persisted_payload(payload, entry)
                 with self._lock:
                     self._pending_reviews[rid] = entry
                 run.waiting_reviews[pid] = pub

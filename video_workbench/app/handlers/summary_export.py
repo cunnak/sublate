@@ -76,7 +76,7 @@ class SummaryExportMixin:
             norm = _S.os.path.normcase(str(target))
             in_roots = any(_S.is_within(item, str(target)) for item in self._allowed_roots())
             under_project = bool(root) and _S.is_within(root, str(target))
-            if not (in_roots or under_project or norm in self._picked_dirs):
+            if not (in_roots or under_project or norm in self._trusted_dirs()):
                 raise _S.WBError(
                     "VALIDATION",
                     "导出目录要在工作区内，或者用「选择目录」按钮选一次",

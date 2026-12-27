@@ -23,6 +23,8 @@ class CoordResumeMixin:
         if status in ("queued", "running"):
             raise WBError("CONFLICT", "流水线正在进行中，不能续跑")
         payload = old.get("payload") if isinstance(old.get("payload"), dict) else {}
+        # 重启后名单是空的：原流水线落盘的 out_dir 是启动时校验过的，续跑时重新登记。
+        self.service._trust_persisted_payload(payload)
         steps = [dict(step) for step in (payload.get("steps") or []) if isinstance(step, dict)]
         if not steps:
             raise WBError("CONFLICT", "这条流水线没有可续跑的步骤")

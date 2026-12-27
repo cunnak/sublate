@@ -512,10 +512,11 @@ class SubtitleExportMixin:
             norm_dir = norm_target
 
         in_roots = any(_S.is_within(root, target) for root in self._allowed_roots())
+        trusted = self._trusted_dirs()
         in_picked = (
-            norm_target in self._picked_dirs
-            or norm_dir in self._picked_dirs
-            or any(_S.is_within(p, target) for p in self._picked_dirs)
+            norm_target in trusted
+            or norm_dir in trusted
+            or any(_S.is_within(p, target) for p in trusted)
         )
         in_assets = False
         if not (in_roots or in_picked):
