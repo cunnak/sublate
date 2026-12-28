@@ -82,6 +82,8 @@ jobs:
             'scripts/link_bili_scribe.py',
             'scripts/build_desktop_release.py',
             'scripts/accept_desktop_package.py',
+            'scripts/probe_frozen_mcp.py',
+            'scripts/probe_frozen_mcp_session.py',
             'scripts/check_colors.py',
             'scripts/scan_privacy.py',
             'scripts/gpl_scan.py',
