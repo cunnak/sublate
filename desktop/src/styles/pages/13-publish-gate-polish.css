@@ -1,0 +1,310 @@
+/* ============================================================================
+ * 13-publish-gate-polish.css —— 发布台双栏纵排、扁平 4 项门禁卡与记录表样式
+ * ----------------------------------------------------------------------------
+ * 拆自 08-summary-publish-polish.css（严守单文件 <= 600 行与零硬编码色值约束）。
+ * ========================================================================= */
+
+/* 发布台双栏独立纵排：左栏（稿件编辑 + 草稿），右栏（紧凑门禁 + 发布记录），消除门禁下方死区并齐平栏底。 */
+.wb-publish-columns {
+  display: grid;
+  grid-template-columns: minmax(0, 1.06fr) minmax(0, 1fr);
+  gap: var(--gap-3);
+  align-items: stretch;
+}
+.wb-publish-col {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-3);
+  min-width: 0;
+}
+.wb-publish-col > .wb-page__section,
+.wb-publish-grid > .wb-page__section { min-width: 0; }
+.wb-publish-grid--bottom { align-items: start; }
+.wb-publish-records-section {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+}
+.wb-publish-records-section > .wb-page__section-body {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+}
+
+/* ------------------------------------------- 发布台 · 发布记录表格零溢出单行 */
+.wb-publish-records-table { width: 100%; border-collapse: collapse; table-layout: fixed; }
+.wb-publish-records-table th,
+.wb-publish-records-table td { padding: 7px 6px; vertical-align: middle; }
+.wb-publish-records-table th:first-child,
+.wb-publish-records-table td:first-child { padding-left: 4px; }
+.wb-publish-records-table th:last-child,
+.wb-publish-records-table td:last-child { padding-right: 4px; }
+.wb-publish-records__col-title { width: auto; }
+.wb-publish-records__col-id { width: 66px; }
+.wb-publish-records__col-status { width: 78px; }
+.wb-publish-records__col-time { width: 92px; }
+.wb-publish-records__col-actions { width: 164px; }
+.wb-publish-records__title-cell { min-width: 0; }
+.wb-publish-records__title-text {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wb-publish-records__id-cell { white-space: nowrap; font-size: var(--text-xs); }
+.wb-publish-records__status-cell { white-space: nowrap; }
+.wb-publish-records__time-cell { white-space: nowrap; font-size: var(--text-xs); color: var(--text-2); }
+.wb-publish-records__actions-col { white-space: nowrap; text-align: right; }
+.wb-publish-records__actions-cell { white-space: nowrap; text-align: right; }
+.wb-publish-records__actions {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 2px;
+  white-space: nowrap;
+}
+.wb-publish-records__btn {
+  padding: 2px 5px;
+  font-size: var(--text-xs);
+  white-space: nowrap;
+}
+.wb-publish-records__btn--danger {
+  color: color-mix(in srgb, var(--danger) 82%, var(--text-2));
+}
+.wb-publish-records__btn--danger:hover {
+  color: var(--danger);
+}
+.wb-publish-records__hint {
+  margin: auto 0 0;
+  padding-top: var(--gap-2);
+  color: var(--muted);
+  font-size: var(--text-xs);
+}
+
+/* ------------------------------------------- 发布台 · 顶栏可点击引导与扁平 4 项门禁卡 */
+.wb-toolbar__note--action {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--gap-1);
+  max-width: 100%;
+  padding: 3px 8px;
+  border: 1px solid color-mix(in srgb, var(--ember) 35%, transparent);
+  border-radius: var(--radius-sm);
+  background-color: color-mix(in srgb, var(--ember) 8%, transparent);
+  color: color-mix(in srgb, var(--ember) 85%, var(--text));
+  font-family: inherit;
+  font-size: var(--text-xs);
+  font-weight: var(--weight-medium);
+  text-align: left;
+  cursor: var(--cursor-pointer);
+  transition:
+    background-color var(--motion-fast) var(--motion-ease),
+    border-color var(--motion-fast) var(--motion-ease),
+    color var(--motion-fast) var(--motion-ease);
+}
+.wb-toolbar__note--action > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wb-toolbar__note--action:hover {
+  border-color: var(--ember);
+  background-color: color-mix(in srgb, var(--ember) 14%, var(--panel-2));
+}
+.wb-toolbar__note--action:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+
+.wb-publish-gate-section {
+  flex: 0 0 auto;
+}
+.wb-publish-gate-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--gap-3);
+}
+.wb-publish-gate-progress {
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-semibold);
+}
+.wb-publish-gate-progress[data-tone="ok"] { color: color-mix(in srgb, var(--ok) 72%, var(--text)); }
+.wb-publish-gate-progress[data-tone="warn"] { color: color-mix(in srgb, var(--ember) 85%, var(--text)); }
+.wb-publish-gate-progress[data-tone="danger"] { color: var(--danger); }
+
+.wb-publish-gate-stack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-2);
+}
+.wb-gate-list--stable {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+.wb-gate-list--stable:focus { outline: none; }
+.wb-gate-list--details {
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background-color: var(--panel-2);
+}
+.wb-gate-summary-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 36px;
+  padding: 7px 0;
+  font-size: var(--text-xs);
+}
+.wb-gate-summary-row + .wb-gate-summary-row,
+.wb-gate + .wb-gate-summary-row {
+  border-top: 1px solid var(--line);
+}
+.wb-gate-summary-row__mark {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  color: color-mix(in srgb, var(--ok) 72%, var(--text));
+}
+.wb-gate-summary-row__label {
+  flex: 0 0 auto;
+  color: var(--text);
+  font-weight: var(--weight-medium);
+}
+.wb-gate-summary-row__detail {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-2);
+}
+
+.wb-gate-confirm-row {
+  border-top: 1px solid var(--line);
+  padding-top: 8px;
+}
+/* 恒定几何尺寸与外框：勾选前后不跳变高度、不突兀增删警示框，仅平滑切换左侧状态条与微淡底色。 */
+.wb-publish-confirm-card {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 40px;
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-left: 2px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background-color: color-mix(in srgb, var(--panel-2) 55%, var(--panel));
+  color: var(--text);
+  cursor: var(--cursor-pointer);
+  transition:
+    background-color var(--motion-fast) var(--motion-ease),
+    border-color var(--motion-fast) var(--motion-ease),
+    box-shadow var(--motion-base) var(--motion-ease);
+}
+.wb-publish-confirm-card:hover {
+  background-color: var(--hover-wash);
+}
+.wb-publish-confirm-card:focus-within {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+.wb-publish-confirm-card__input {
+  flex: 0 0 auto;
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: var(--cursor-pointer);
+}
+.wb-publish-confirm-card__title {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--text);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-medium);
+  line-height: 1.4;
+}
+.wb-publish-confirm-card__badge {
+  flex: 0 0 auto;
+  font-size: var(--text-xs);
+  font-weight: var(--weight-medium);
+  white-space: nowrap;
+}
+.wb-publish-confirm-card__badge[data-tone="ok"] {
+  color: color-mix(in srgb, var(--ok) 72%, var(--text));
+}
+.wb-publish-confirm-card__badge[data-tone="warn"] {
+  color: color-mix(in srgb, var(--ember) 85%, var(--text));
+}
+.wb-publish-confirm-card__badge[data-tone="muted"] {
+  color: var(--muted);
+}
+.wb-publish-confirm-card[data-state="highlight"] {
+  border-left-color: var(--ember);
+  background-color: color-mix(in srgb, var(--ember) 7%, var(--panel));
+}
+.wb-publish-confirm-card[data-state="highlight"]:hover {
+  background-color: color-mix(in srgb, var(--ember) 11%, var(--panel));
+}
+.wb-publish-confirm-card[data-state="ready"] {
+  border-left-color: var(--ok);
+  background-color: color-mix(in srgb, var(--ok) 6%, var(--panel));
+}
+.wb-publish-confirm-card[data-state="checked-blocked"] {
+  border-left-color: var(--border-strong);
+}
+.wb-publish-confirm-card[data-attention="true"] {
+  box-shadow: 0 0 0 2px var(--focus-ring);
+}
+
+.wb-publish-gate-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--gap-3);
+  margin-top: var(--gap-1);
+  padding-top: var(--gap-3);
+  border-top: 1px solid var(--line);
+}
+.wb-publish-gate-footer__hint {
+  min-width: 0;
+  color: var(--muted);
+  font-size: var(--text-xs);
+}
+.wb-publish-gate-footer__hint[data-state="ready"] {
+  color: color-mix(in srgb, var(--ok) 72%, var(--text));
+}
+.wb-publish-gate-submit {
+  flex: 0 0 auto;
+  min-width: 108px;
+  height: var(--control-h);
+  padding: 0 18px;
+  border-radius: var(--radius-sm);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-semibold);
+  justify-content: center;
+}
+.wb-publish-gate-submit:disabled {
+  border: 1px solid var(--border-strong);
+  background-color: var(--panel-2);
+  color: var(--muted);
+  opacity: 1;
+}
+.wb-gate-list[data-attention="true"] {
+  border-radius: var(--radius-sm);
+  box-shadow: 0 0 0 2px var(--focus-ring);
+  transition: box-shadow var(--motion-base) var(--motion-ease);
+}
+.wb-page--summary .wb-publish-panel .wb-page__section-body {
+  overflow-x: auto;
+  min-width: 0;
+}
+@media (max-width: 1279px) {
+  .wb-publish-columns,
+  .wb-publish-grid { grid-template-columns: minmax(0, 1fr); }
+}

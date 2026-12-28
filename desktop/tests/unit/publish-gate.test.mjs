@@ -111,6 +111,14 @@ try {
       "publish.confirm.hint.pending",
       "publish.confirm.hint.ready",
       "publish.confirm.hint.checkedBlocked",
+      "publish.col.actions",
+      "publish.binding.update",
+      "publish.binding.boundTag",
+      "publish.gates.details",
+      "publish.gates.progress",
+      "publish.gate.contentSummaryOk",
+      "publish.gate.pendingConfirm",
+      "publish.gate.confirmed",
     ];
     check(
       "B4-#5",
@@ -261,31 +269,39 @@ try {
       { clickableToolbarHtml, staticToolbarHtml },
     );
 
-    // 8. PublishGateSection SSR: highlight state, ordering (confirm card BEFORE passed toggle), attention, testids
+    // 8. PublishGateSection SSR: highlight state, header progress & details toggle, deduplicated content summary, bottom confirm + submit
     const highlightHtml = renderToStaticMarkup(
       React.createElement(gateSectionMod.PublishGateSection, {
         gates: { ready: false, gates: [CONTENT_ONLY_CONFIRM, ACCOUNT_OK, PACE_OK] },
         confirmed: false,
         canPublish: false,
         onlyNeedsConfirm: true,
+        onPublish: () => {},
         confirmAttention: true,
         onConfirmedChange: () => {},
       }),
     );
-    const confirmCardPos = highlightHtml.indexOf('data-testid="publish-confirm-card"');
+    const progressPos = highlightHtml.indexOf('data-testid="publish-gate-progress"');
     const passedTogglePos = highlightHtml.indexOf('data-testid="publish-gates-passed-toggle"');
+    const confirmCardPos = highlightHtml.indexOf('data-testid="publish-confirm-card"');
+    const submitPos = highlightHtml.indexOf('data-testid="publish-submit"');
     check(
       "B4-#5",
-      "PublishGateSection renders highlight confirm card BEFORE passed-gates toggle with intact testids & attention",
-      confirmCardPos > 0 &&
-        passedTogglePos > confirmCardPos &&
+      "PublishGateSection renders unified progress counter, deduplicated content summary, highlight confirm card, and bottom in-card submit",
+      progressPos > 0 &&
+        passedTogglePos > progressPos &&
+        confirmCardPos > passedTogglePos &&
+        submitPos > confirmCardPos &&
+        highlightHtml.includes("3/4 已通过") &&
+        highlightHtml.includes(zh["publish.gate.contentSummaryOk"]) &&
+        !highlightHtml.includes("标题 18 / 80 字") &&
         highlightHtml.includes('data-state="highlight"') &&
         highlightHtml.includes('data-attention="true"') &&
         highlightHtml.includes('data-testid="publish-confirm"') &&
         highlightHtml.includes('data-testid="publish-gates"') &&
-        highlightHtml.includes('data-pending="true"') &&
+        !highlightHtml.includes("已阅读并确认标题与正文") &&
         highlightHtml.includes(zh["publish.confirm.hint.highlight"]),
-      { confirmCardPos, passedTogglePos },
+      { progressPos, passedTogglePos, confirmCardPos, submitPos },
     );
 
     // 9. PublishGateSection SSR: ready, pending, and checked-blocked states
@@ -318,10 +334,12 @@ try {
     );
     check(
       "B4-#5",
-      "PublishGateSection renders ready, pending, and checked-blocked states with matching hints",
+      "PublishGateSection renders ready (4/4), pending, and checked-blocked states with matching hints",
       readyHtml.includes('data-state="ready"') &&
+        readyHtml.includes("4/4 已通过") &&
         readyHtml.includes(zh["publish.confirm.hint.ready"]) &&
         pendingHtml.includes('data-state="pending"') &&
+        pendingHtml.includes("2/4 已通过") &&
         pendingHtml.includes(zh["publish.confirm.hint.pending"]) &&
         checkedBlockedHtml.includes('data-state="checked-blocked"') &&
         checkedBlockedHtml.includes(zh["publish.confirm.hint.checkedBlocked"]),

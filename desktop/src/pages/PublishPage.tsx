@@ -13,22 +13,22 @@
  * `PublishPage` 仅作为旧路由/旧调用的薄壳保留；顶栏已不再提供独立发布 Tab。
  */
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { Ellipsis, RefreshCw, Save, Send } from "lucide-react";
+import { Check, Ellipsis, RefreshCw, Save } from "lucide-react";
 
 import { Icon } from "../components/ui/Icon";
 import { Popover } from "../components/ui/Popover";
-import { Toolbar } from "../components/ui/Toolbar";
 import { t } from "../i18n";
 import { resolveUnknownError } from "../i18n/error-message";
 import { copyTextToClipboard } from "../system/os-actions";
 import { callRawRpc } from "../system/rpc";
 import { useActiveProject } from "../workspace/active-project";
-import { asRecord, asRows, ErrorLine, PageFrame, PageSection, PageToolbar, pickNumber, pickString, useAsyncData, type Obj } from "./business-shared";
+import { asRecord, asRows, ErrorLine, PageFrame, PageSection, pickNumber, pickString, useAsyncData, type Obj } from "./business-shared";
 import { PublishConfirmDialog } from "./publish/confirm-dialog";
 import { computePublishBlockerGuidance, toPublishGates } from "./publish/gate-logic";
-import { PublishCount, PublishOverview, PublishStatusBar } from "./publish/overview";
+import { PublishCount, PublishStatusBar } from "./publish/overview";
 import { countBodyChars, countCodePoints, extractPlainText } from "./publish/plain-text";
 import { PublishGateSection } from "./publish/PublishGateSection";
+import { PublishRecordsSection } from "./publish/PublishRecordsSection";
 import { BODY_MAX_CHARS, TITLE_MAX_FALLBACK, type PublishGates } from "./publish/types";
 import { useRefreshSpin } from "../components/ui/useRefreshSpin";
 
@@ -98,6 +98,7 @@ export function SummaryPublishPanel({ projectId = "", summaryId = "", emptyMessa
   const [message, setMessage] = useState<string>("");
   const [error, setError] = useState<string>("");
   const [bindValue, setBindValue] = useState<string>("");
+  const bindSyncedBvidRef = useRef<string>("");
   const [binding, setBinding] = useState<boolean>(false);
   const [dirty, setDirty] = useState<boolean>(false);
   const [sanitized, setSanitized] = useState<boolean>(false);
@@ -158,6 +159,8 @@ export function SummaryPublishPanel({ projectId = "", summaryId = "", emptyMessa
     setNoteId("");
     setGatesView(null);
     setVideoViewState(null);
+    setBindValue("");
+    bindSyncedBvidRef.current = "";
     setResolved(null);
     setResolveError("");
     initKey.current = "";
@@ -305,7 +308,6 @@ export function SummaryPublishPanel({ projectId = "", summaryId = "", emptyMessa
       const id = pickString(note, ["id"]);
       if (id) setDraftId(id);
       rawDeltaRef.current = { plain: content, delta: readDelta(note) || contentPayload };
-      setBindValue("");
       setResolved(null);
       setDirty(false);
       return t("publish.binding.done");
@@ -457,7 +459,16 @@ export function SummaryPublishPanel({ projectId = "", summaryId = "", emptyMessa
   const videoView = videoViewState ?? asRecord(preview?.video);
   const isYoutubeSource = pickString(videoView, ["platform"]) === "youtube";
   const boundBvid = pickString(videoView, ["bvid"]);
-  const boundAid = pickString(videoView, ["aid"]);
+
+  useEffect(() => {
+    if (!boundBvid) return;
+    if (bindSyncedBvidRef.current === boundBvid) return;
+    bindSyncedBvidRef.current = boundBvid;
+    setBindValue(boundBvid);
+  }, [boundBvid]);
+
+  const trimmedBind = bindValue.trim();
+  const bindUnchanged = Boolean(boundBvid) && trimmedBind === boundBvid;
   const limits = asRecord(preview?.limits);
   const titleMax = pickNumber(limits, ["title"]) ?? TITLE_MAX_FALLBACK;
   const titleCount = countCodePoints(title.trim());
@@ -470,6 +481,7 @@ export function SummaryPublishPanel({ projectId = "", summaryId = "", emptyMessa
   const canDelete = Boolean(draftId) && (draftStatus === "draft" || draftStatus === "failed");
   const canWithdraw = draftStatus === "published" && noteId.length > 0;
   const blockerGuidance = computePublishBlockerGuidance({ draftId, dirty, confirmed, publishing, gates });
+  const hasBannerNotice = Boolean(message || error || previewState.error || dirty || isYoutubeSource);
 
   const handleBlockerAction = (): void => {
     if (blockerGuidance.target === "save") {
@@ -491,207 +503,207 @@ export function SummaryPublishPanel({ projectId = "", summaryId = "", emptyMessa
     }
     if (blockerGuidance.target === "gates") {
       gatesListRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      gatesListRef.current?.focus({ preventScroll: true });
       triggerAttention("gates");
     }
   };
 
   return (
     <div ref={panelRef} className="wb-publish-panel" data-testid="summary-publish-panel" data-project-id={projectId} data-summary-id={summaryId}>
-      <PageToolbar>
-        <span className="wb-page__meta" data-testid="publish-meta">
-          <PublishCount label={t("publish.title.count", { count: titleCount, max: titleMax })} over={titleCount > titleMax} testId="publish-title-count" />
-          <span aria-hidden="true">·</span>
-          <PublishCount label={t("publish.content.count", { count: bodyCount }) + " / " + BODY_MAX_CHARS} over={bodyCount > BODY_MAX_CHARS} testId="publish-content-count" />
-        </span>
-        <span className="wb-page__spacer" />
-        <Toolbar
-          label={t("publish.toolbar.label")}
-          primary={{
-            id: "publish",
-            label: t("publish.publish"),
-            icon: Send,
-            onSelect: requestPublish,
-            disabled: !canPublish,
-            title: dirty ? t("publish.draft.dirtyBlock") : undefined,
-            testId: "publish-submit",
-          }}
-          primaryNote={blockerGuidance.note}
-          onPrimaryNoteClick={blockerGuidance.target !== "none" ? handleBlockerAction : undefined}
-          primaryNoteTestId="publish-blocker-action"
-          primaryNoteTitle={blockerGuidance.target !== "none" ? t("publish.blocker.jumpTitle") : undefined}
-          secondary={[
-            { id: "save", label: t("publish.save"), icon: Save, onSelect: saveDraft, testId: "publish-save" },
-            {
-              id: "refresh",
-              label: t("publish.refresh"),
-              icon: RefreshCw,
-              iconClassName: refreshSpin.spinClassName,
-              onSelect: () => refreshSpin.trigger(previewState.reload),
-              testId: "publish-refresh",
-            },
-          ]}
-        />
-      </PageToolbar>
-
-      {/* Batch C · C4：原来各占一行的 4 层状态/提示条并成一条，窄窗靠 flex-wrap 换行而不是截断。 */}
-      <PublishStatusBar statusText={recordStatusLabel(draftStatus)} tone={draftTone(draftStatus)} dirty={dirty}>
-        <PublishOverview bvid={boundBvid} aid={boundAid} summaryVersion={summaryVersion} />
-        {message ? <span className="wb-publish-statusbar__note" data-testid="publish-message">{message}</span> : null}
-        {error ? <ErrorLine message={error} /> : null}
-        {previewState.error ? <ErrorLine message={previewState.error} /> : null}
-        {dirty ? <span className="wb-publish-statusbar__note">{t("publish.draft.dirtyBlock")}</span> : null}
-        {isYoutubeSource ? (
-          <span className="wb-publish-statusbar__note" data-testid="publish-youtube-boundary" data-tone="warn">
-            <strong>{t("publish.youtube.title")}</strong> {t("publish.youtube.boundary")}
+      <div className="wb-publish-topstrip" role="toolbar" aria-label={t("publish.toolbar.label")}>
+        <div className="wb-publish-topmeta" data-testid="publish-meta">
+          <span className="wb-publish-status-inline" data-tone={draftTone(draftStatus)}>
+            <span className="wb-publish-status-dot" aria-hidden="true" />
+            <span>{t("publish.draft.statusBar", { status: recordStatusLabel(draftStatus) })}</span>
           </span>
-        ) : null}
-      </PublishStatusBar>
-
-      <div className="wb-publish-grid">
-        <PageSection title={t("publish.editor.title")} testId="publish-editor-section">
-          <label className="wb-field">
-            <span className="wb-field__label">{t("publish.field.title")}</span>
-            <input className="wb-input" data-testid="publish-title" value={title} onChange={(event) => { setTitle(event.target.value); setDirty(true); }} />
-          </label>
-          <label className="wb-field">
-            <span className="wb-field__label">{t("publish.binding.label")}</span>
-            <div className="wb-inline">
-              <input
-                ref={bindInputRef}
-                className="wb-input"
-                data-testid="publish-bind-input"
-                value={bindValue}
-                placeholder={t("publish.binding.placeholder")}
-                onChange={(event) => setBindValue(event.target.value)}
-                onKeyDown={(event) => {
-                  if (event.key !== "Enter") return;
-                  event.preventDefault();
-                  resolveVideo();
-                }}
-              />
-              <button type="button" className="wb-button wb-button--secondary" data-testid="publish-resolve-video" onClick={resolveVideo} disabled={!bindValue.trim()}>{t("publish.resolveVideo")}</button>
-              <button type="button" className="wb-button wb-button--secondary" data-testid="publish-bind" onClick={bindVideo} disabled={!bindValue.trim() || binding}>{t("publish.binding.action")}</button>
-            </div>
-            {boundBvid ? <span className="wb-page__meta" data-testid="publish-bound">{t("publish.binding.current", { bvid: boundBvid })}</span> : null}
-            {resolved ? (
-              <span className="wb-page__meta">
-                {pickString(resolved, ["bvid"])} / av{pickString(resolved, ["aid"])} / {pickString(resolved, ["title"])} / {pickString(resolved, ["up_name"])}
+          {summaryVersion > 0 ? (
+            <>
+              <span aria-hidden="true" className="wb-publish-sep">·</span>
+              <span className="wb-publish-count" data-testid="publish-summary-ver">
+                {t("publish.draft.summarySource")} v{summaryVersion}
               </span>
-            ) : null}
-            {resolveError ? <ErrorLine message={resolveError} /> : null}
-          </label>
-          <label className="wb-field">
-            <span className="wb-field__label">{t("publish.field.content")}</span>
-            <textarea className="wb-textarea" data-testid="publish-content" rows={8} value={content} onChange={(event) => { setContent(event.target.value); setDirty(true); }} />
-          </label>
-          {sanitized ? <div className="wb-page__notice" data-testid="publish-note-sanitized">{t("publish.note.sanitized")}</div> : null}
-          <div className="wb-publish-actions">
-            <button type="button" className="wb-button wb-button--secondary wb-publish-copy" data-testid="publish-copy" onClick={copyBody} disabled={!content.trim()}>{t("publish.copy")}</button>
-            <button type="button" className="wb-button wb-button--secondary" data-testid="publish-regenerate" onClick={() => regenerate("all")} disabled={!draftId}>{t("publish.regenerate")}</button>
-            {/* 低频动作收进 ···：正文下方原来并排 5 颗同样厚描边的按钮，主次完全读不出来。 */}
-            <Popover
-              align="end"
-              triggerTestId="publish-actions-more"
-              contentTestId="publish-actions-more-popover"
-              trigger={
-                <button
-                  type="button"
-                  className="wb-button wb-button--secondary wb-button--icon"
-                  aria-label={t("toolbar.more")}
-                  title={t("toolbar.more")}
-                >
-                  <Icon icon={Ellipsis} size={16} />
-                </button>
-              }
-            >
-              <div role="menu" aria-label={t("toolbar.more")}>
-                <button type="button" role="menuitem" className="wb-popover__item" data-testid="publish-regenerate-title" onClick={() => regenerate("title")} disabled={!draftId}>
-                  <span className="wb-popover__item-label">{t("publish.regenerate.title")}</span>
-                </button>
-                <button type="button" role="menuitem" className="wb-popover__item" data-testid="publish-withdraw" onClick={() => requestWithdraw(draftId)} disabled={!canWithdraw}>
-                  <span className="wb-popover__item-label">{t("publish.withdraw")}</span>
-                </button>
-              </div>
-            </Popover>
-            <span className="wb-page__spacer" />
-            {/* 删除草稿留在按钮栏最右、保持可直接点击（parity-b5 真窗直接点这个 testid）；
-                视觉上用幽灵键 + 危险红字和左边两颗次级按钮彻底分开。 */}
-            <button type="button" className="wb-button wb-button--ghost wb-button--ghost-danger" data-testid="publish-delete" onClick={() => setDeleteOpen(true)} disabled={!canDelete}>{t("publish.delete")}</button>
-          </div>
-        </PageSection>
-
-        <PublishGateSection
-          gates={gates}
-          confirmed={confirmed}
-          canPublish={canPublish}
-          onlyNeedsConfirm={blockerGuidance.onlyNeedsConfirm}
-          confirmAttention={attentionTarget === "confirm"}
-          gatesAttention={attentionTarget === "gates"}
-          onConfirmedChange={setConfirmed}
-          confirmCardRef={confirmCardRef}
-          confirmInputRef={confirmInputRef}
-          gatesListRef={gatesListRef}
-        />
+            </>
+          ) : null}
+          <span aria-hidden="true" className="wb-publish-sep">·</span>
+          <PublishCount label={t("publish.title.count", { count: titleCount, max: titleMax })} over={titleCount > titleMax} testId="publish-title-count" />
+          <span aria-hidden="true" className="wb-publish-sep">·</span>
+          <PublishCount label={t("publish.content.count", { count: bodyCount }) + " / " + BODY_MAX_CHARS} over={bodyCount > BODY_MAX_CHARS} testId="publish-content-count" />
+        </div>
+        <span className="wb-page__spacer" />
+        {blockerGuidance.note && !blockerGuidance.onlyNeedsConfirm ? (
+          <button
+            type="button"
+            className="wb-toolbar__note wb-toolbar__note--action"
+            data-testid="publish-blocker-action"
+            title={blockerGuidance.target !== "none" ? t("publish.blocker.jumpTitle") : undefined}
+            onClick={blockerGuidance.target !== "none" ? handleBlockerAction : undefined}
+          >
+            <span>{blockerGuidance.note}</span>
+          </button>
+        ) : null}
+        <button
+          type="button"
+          className="wb-button wb-button--ghost wb-publish-refresh-btn"
+          data-testid="publish-refresh"
+          onClick={() => refreshSpin.trigger(previewState.reload)}
+        >
+          <Icon icon={RefreshCw} size={13} className={refreshSpin.spinClassName} />
+          <span>{t("publish.refresh")}</span>
+        </button>
       </div>
 
-      <div className="wb-publish-grid">
-        <PageSection title={t("publish.drafts.title")} hint={t("publish.drafts.hint", { count: drafts.length })} testId="publish-drafts-section">
-          <ul className="wb-draft-list" data-testid="publish-drafts">
-            {drafts.map((draft) => (
-              <li key={pickString(draft, ["id"])}>
-                <button type="button" className="wb-draft" data-selected={draftId === pickString(draft, ["id"]) ? "true" : undefined} onClick={() => selectDraft(pickString(draft, ["id"]))}>
-                  <span className="wb-draft__title">{pickString(draft, ["title"]) || t("publish.untitled")}</span>
-                  <span className="wb-mono">{pickNumber(draft, ["chars"]) ?? 0} {t("publish.chars")}</span>
-                </button>
-              </li>
-            ))}
-            {drafts.length === 0 ? <li className="wb-page__empty-inline">{t("publish.drafts.empty")}</li> : null}
-          </ul>
-        </PageSection>
+      {hasBannerNotice ? (
+        <PublishStatusBar statusText={recordStatusLabel(draftStatus)} tone={draftTone(draftStatus)} dirty={dirty}>
+          {message ? <span className="wb-publish-statusbar__note" data-testid="publish-message">{message}</span> : null}
+          {error ? <ErrorLine message={error} /> : null}
+          {previewState.error ? <ErrorLine message={previewState.error} /> : null}
+          {dirty ? <span className="wb-publish-statusbar__note">{t("publish.draft.dirtyBlock")}</span> : null}
+          {isYoutubeSource ? (
+            <span className="wb-publish-statusbar__note" data-testid="publish-youtube-boundary" data-tone="warn">
+              <strong>{t("publish.youtube.title")}</strong> {t("publish.youtube.boundary")}
+            </span>
+          ) : null}
+        </PublishStatusBar>
+      ) : null}
 
-        <PageSection title={t("publish.records.title")} hint={t("publish.records.hint", { published: pickNumber(counts, ["published"]) ?? 0, failed: pickNumber(counts, ["failed"]) ?? 0 })} testId="publish-records-section">
-          <table className="wb-table" data-testid="publish-records">
-            <thead>
-              <tr>
-                <th>{t("publish.col.title")}</th>
-                <th>{t("publish.col.note")}</th>
-                <th>{t("publish.col.status")}</th>
-                <th>{t("publish.col.time")}</th>
-                <th />
-              </tr>
-            </thead>
-            <tbody>
-              {records.map((record, index) => {
-                const id = pickString(record, ["id"]);
-                const status = pickString(record, ["status"]);
-                const rowNoteId = pickString(record, ["note_id"]);
-                const url = pickString(record, ["url"]);
-                const failure = pickString(record, ["error"]);
-                const stamp = pickString(record, ["withdrawn_at"]) || pickString(record, ["published_at"]) || pickString(record, ["created_at"]);
-                return (
-                  <tr key={id || String(index)}>
-                    <td>
-                      {pickString(record, ["title"]) || "-"}
-                      {failure ? <div className="wb-page__meta">{failure}</div> : null}
-                    </td>
-                    <td className="wb-mono">{rowNoteId || "-"}</td>
-                    <td><span className="wb-status-pill" data-tone={recordTone(status)}>{recordStatusLabel(status)}</span></td>
-                    <td className="wb-mono">{stamp || "-"}</td>
-                    <td>
-                      <div className="wb-publish-actions">
-                        <button type="button" className="wb-button wb-button--ghost" onClick={() => openVideo(url)} disabled={!url}>{t("publish.records.openVideo")}</button>
-                        <button type="button" className="wb-button wb-button--ghost" onClick={() => selectDraft(id)} disabled={!id}>{t("publish.records.detail")}</button>
-                        <button type="button" className="wb-button wb-button--ghost" data-testid="publish-withdraw-row" onClick={() => requestWithdraw(id)} disabled={status !== "published" || !rowNoteId}>{t("publish.withdraw")}</button>
-                      </div>
-                    </td>
-                  </tr>
-                );
-              })}
-              {records.length === 0 ? <tr><td colSpan={5} className="wb-page__empty-inline">{t("publish.records.empty")}</td></tr> : null}
-            </tbody>
-          </table>
-          <div className="wb-page__meta">{t("publish.records.withdrawHint")}</div>
-        </PageSection>
+      <div className="wb-publish-columns">
+        <div className="wb-publish-col wb-publish-col--main">
+          <PageSection title={t("publish.editor.title")} testId="publish-editor-section">
+            <label className="wb-field">
+              <span className="wb-field__label">{t("publish.field.title")}</span>
+              <input className="wb-input" data-testid="publish-title" value={title} onChange={(event) => { setTitle(event.target.value); setDirty(true); }} />
+            </label>
+            <label className="wb-field">
+              <span className="wb-field__label wb-publish-bind-head">
+                <span>{t("publish.binding.label")}</span>
+                {boundBvid ? (
+                  <span className="wb-publish-bound-tag" data-testid="publish-bound">
+                    <Icon icon={Check} size={12} />
+                    <span>{t("publish.binding.boundTag")}</span>
+                  </span>
+                ) : null}
+              </span>
+              <div className="wb-inline">
+                <input
+                  ref={bindInputRef}
+                  className="wb-input wb-mono wb-publish-bind-input"
+                  data-testid="publish-bind-input"
+                  value={bindValue}
+                  placeholder={t("publish.binding.placeholder")}
+                  onChange={(event) => setBindValue(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key !== "Enter") return;
+                    event.preventDefault();
+                    resolveVideo();
+                  }}
+                />
+                <button type="button" className="wb-button wb-button--secondary" data-testid="publish-resolve-video" onClick={resolveVideo} disabled={!trimmedBind}>{t("publish.resolveVideo")}</button>
+                <button
+                  type="button"
+                  className="wb-button wb-button--secondary"
+                  data-testid="publish-bind"
+                  onClick={bindVideo}
+                  disabled={!trimmedBind || binding || bindUnchanged}
+                >
+                  {boundBvid ? t("publish.binding.update") : t("publish.binding.action")}
+                </button>
+              </div>
+              {resolved ? (
+                <span className="wb-page__meta">
+                  {pickString(resolved, ["bvid"])} / av{pickString(resolved, ["aid"])} / {pickString(resolved, ["title"])} / {pickString(resolved, ["up_name"])}
+                </span>
+              ) : null}
+              {resolveError ? <ErrorLine message={resolveError} /> : null}
+            </label>
+            <label className="wb-field">
+              <span className="wb-field__label">{t("publish.field.content")}</span>
+              <textarea className="wb-textarea wb-publish-textarea" data-testid="publish-content" rows={10} value={content} onChange={(event) => { setContent(event.target.value); setDirty(true); }} />
+            </label>
+            {sanitized ? <div className="wb-page__notice" data-testid="publish-note-sanitized">{t("publish.note.sanitized")}</div> : null}
+            <div className="wb-publish-actions">
+              <button
+                type="button"
+                className="wb-button wb-button--secondary wb-publish-save-btn"
+                data-testid="publish-save"
+                data-dirty={dirty ? "true" : undefined}
+                onClick={saveDraft}
+              >
+                <Icon icon={Save} size={14} />
+                <span>{t("publish.save")}</span>
+              </button>
+              <button type="button" className="wb-button wb-button--secondary wb-publish-copy" data-testid="publish-copy" onClick={copyBody} disabled={!content.trim()}>{t("publish.copy")}</button>
+              <button type="button" className="wb-button wb-button--secondary" data-testid="publish-regenerate" onClick={() => regenerate("all")} disabled={!draftId}>{t("publish.regenerate")}</button>
+              <Popover
+                align="end"
+                triggerTestId="publish-actions-more"
+                contentTestId="publish-actions-more-popover"
+                trigger={
+                  <button
+                    type="button"
+                    className="wb-button wb-button--secondary wb-button--icon"
+                    aria-label={t("toolbar.more")}
+                    title={t("toolbar.more")}
+                  >
+                    <Icon icon={Ellipsis} size={16} />
+                  </button>
+                }
+              >
+                <div role="menu" aria-label={t("toolbar.more")}>
+                  <button type="button" role="menuitem" className="wb-popover__item" data-testid="publish-regenerate-title" onClick={() => regenerate("title")} disabled={!draftId}>
+                    <span className="wb-popover__item-label">{t("publish.regenerate.title")}</span>
+                  </button>
+                  <button type="button" role="menuitem" className="wb-popover__item" data-testid="publish-withdraw" onClick={() => requestWithdraw(draftId)} disabled={!canWithdraw}>
+                    <span className="wb-popover__item-label">{t("publish.withdraw")}</span>
+                  </button>
+                  <button type="button" role="menuitem" className="wb-popover__item wb-popover__item--danger" data-testid="publish-delete" onClick={() => setDeleteOpen(true)} disabled={!canDelete}>
+                    <span className="wb-popover__item-label">{t("publish.delete")}</span>
+                  </button>
+                </div>
+              </Popover>
+            </div>
+          </PageSection>
+
+          <PageSection title={t("publish.drafts.title")} hint={t("publish.drafts.hint", { count: drafts.length })} className="wb-publish-drafts-section" testId="publish-drafts-section">
+            <ul className="wb-draft-list" data-testid="publish-drafts">
+              {drafts.map((draft) => (
+                <li key={pickString(draft, ["id"])}>
+                  <button type="button" className="wb-draft" data-selected={draftId === pickString(draft, ["id"]) ? "true" : undefined} onClick={() => selectDraft(pickString(draft, ["id"]))}>
+                    <span className="wb-draft__title">{pickString(draft, ["title"]) || t("publish.untitled")}</span>
+                    <span className="wb-mono">{pickNumber(draft, ["chars"]) ?? 0} {t("publish.chars")}</span>
+                  </button>
+                </li>
+              ))}
+              {drafts.length === 0 ? <li className="wb-page__empty-inline">{t("publish.drafts.empty")}</li> : null}
+            </ul>
+          </PageSection>
+        </div>
+
+        <div className="wb-publish-col wb-publish-col--side">
+          <PublishGateSection
+            gates={gates}
+            confirmed={confirmed}
+            canPublish={canPublish}
+            onlyNeedsConfirm={blockerGuidance.onlyNeedsConfirm}
+            dirty={dirty}
+            onPublish={requestPublish}
+            confirmAttention={attentionTarget === "confirm"}
+            gatesAttention={attentionTarget === "gates"}
+            onConfirmedChange={setConfirmed}
+            confirmCardRef={confirmCardRef}
+            confirmInputRef={confirmInputRef}
+            gatesListRef={gatesListRef}
+          />
+
+          <PublishRecordsSection
+            records={records}
+            counts={counts}
+            recordStatusLabel={recordStatusLabel}
+            recordTone={recordTone}
+            onOpenVideo={openVideo}
+            onSelectDraft={selectDraft}
+            onRequestWithdraw={requestWithdraw}
+          />
+        </div>
       </div>
 
       <PublishConfirmDialog

@@ -656,7 +656,7 @@ export const enUSPages = {
   "publish.status.published": "Published",
   "publish.status.withdrawn": "Withdrawn",
   "publish.status.failed": "Publish failed",
-  "publish.status.draft": "Draft",
+  "publish.status.draft": "Unpublished",
   "publish.checklist.empty": "No gate items yet; save a draft first.",
   "publish.gates.passed": "{count} passed",
   "publish.gates.allPassed": "All {count} items passed",
