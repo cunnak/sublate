@@ -4,6 +4,43 @@ All notable changes to **Sublate** *(formerly VideoWorkbench)* are documented in
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.7.6] - 2026-12-29
+
+「10 项用户缺陷全量修复（B1–B4）与发布台双栏精修」版本：覆盖更新检查 403/429 网页回退、外置输出目录持久化、任务中心「进行中」标签与删除/清空/单步重跑、状态栏与步骤文案本地化、批处理导出进度聚合、处理模式「整片带章」导出、≤10 章全片均衡覆盖以及发布门禁确认卡与双栏视觉精修。
+
+### Added
+
+- **B2a — 任务中心「进行中」标签、历史删除/清空与单步重跑（`video_workbench/infra/repo_jobs.py`, `video_workbench/app/handlers/app_settings.py`, `video_workbench/app/handlers/task_modes.py`, `video_workbench/core/modes/coord_step_dispatch.py`, `video_workbench/core/modes/coord_step_rerun.py`, `desktop/shared/ipc-contract.ts`, `desktop/shared/ipc-contract-extra.ts`, `desktop/src/panels/JobsPanel.tsx`, `desktop/src/panels/jobs/JobsClearMenu.tsx`, `desktop/src/panels/jobs/jobs-helpers.ts`, `desktop/src/panels/jobs/jobs-status.ts`, `desktop/src/panels/queue-menu.ts`, `tests/wb/rpc_baseline.txt`, `tests/wb/test_jobs_delete_and_step_rerun.py`, `tests/wb/test_b2a_review_regressions.py`, `desktop/tests/unit/jobs-b2a.test.mjs`）**：
+  - 在任务中心 `全部` 后新增 `进行中`（`active`）标签，将 `导出` 移入「更多」以维持 340px 单行顶栏，并沿用流水线折叠与单批去重口径筛选运行中/排队中（含 `waiting_merge`、`waiting_review`）任务。
+  - 新增 `job.delete`（删除单条终态任务，删 `pipeline.run` 时连带清理子任务记录，拒绝进行中任务且绝不删除媒体文件）与 `job.clear`（按状态范围批量清理终态任务），并同步 IPC 契约、RPC 基线、右键菜单与清空菜单组件。
+  - 新增已完成任务与流水线步骤的单步重跑入口；`inherit()` 保留原 `job_id`，并新增 `task_mode.step.rerun` RPC 支持重跑可执行的 `skipped`/未挂账步骤（拒绝 `clip.review`/`merge.run` 人工闸门与活跃流水线，绝不自动续跑下游）。
+- **B3 — 处理模式「整片带章」导出（`video_workbench/core/modes/specs_clip.py`, `video_workbench/core/modes/coord_export.py`, `video_workbench/core/modes/coord_step_dispatch.py`, `desktop/src/pages/capture/ClipExportField.tsx`, `desktop/src/pages/capture/ClipExportStepForm.tsx`, `desktop/src/pages/capture/param-field.tsx`, `desktop/src/i18n/catalog-labels.ts`, `desktop/src/i18n/param-labels.ts`, `tests/wb/test_mode_whole_chapters.py`, `desktop/tests/unit/whole-chapters.test.mjs`）**：
+  - 在 `clip.export` 的 `output_mode` 新增 `whole_chapters`（整片带章）选项；`coord_export.py` 直接调用 `service.clip_export_merged(..., candidate_ids=None, write_chapters=True)` 导出带章节元数据的整片成片，不再混入高光切片；同步前端模式配置表单与中英双语标签。
+- **B4 — 发布门禁确认卡交互引导与发布记录独立分区（`desktop/src/pages/publish/PublishGateSection.tsx`, `desktop/src/pages/publish/PublishRecordsSection.tsx`, `desktop/src/pages/publish/gate-logic.ts`, `desktop/src/components/ui/Toolbar.tsx`, `desktop/tests/unit/publish-gate.test.mjs`）**：
+  - 拆分独立的发布门禁逻辑、门禁确认卡与发布记录表格组件；顶部阻塞提示可点击并滚动高亮待处理控件，已通过门禁默认折叠置于待办项下方，去重重复的 `confirmed` 阻塞文案。
+
+### Changed
+
+- **B4 — 发布台双栏独立纵排与视觉层级精修（`desktop/src/pages/PublishPage.tsx`, `desktop/src/pages/publish/PublishGateSection.tsx`, `desktop/src/pages/publish/PublishRecordsSection.tsx`, `desktop/src/styles/business-pages.css`, `desktop/src/styles/pages/08-summary-publish-polish.css`, `desktop/src/styles/pages/13-publish-gate-polish.css`, `desktop/src/i18n/zh-CN.ts`, `desktop/src/i18n/en-US.ts`, `desktop/src/i18n/en-US-pages.ts`）**：
+  - 拆分独立样式 `13-publish-gate-polish.css`（全量复用 `tokens.css` 语义色值），采用双栏独立纵排对齐（左栏稿件编辑 + 草稿，右栏紧凑 4 项门禁确认卡 + 发布记录表），消除门禁卡下方留白并对齐两栏底部。
+  - 发布记录表采用固定列宽单行防溢出排布，状态列改为平铺色点 + 文本，仅对可用操作渲染按钮（无链接不显示「打开视频」，未发布/失败行不显示「撤回」），并更新对应中英文案与单测断言。
+
+### Fixed
+
+- **B1 — 更新检查 GitHub API 403/429 网页回退（`desktop/electron/updater-release.ts`, `desktop/electron/updater.ts`, `desktop/electron/i18n.ts`, `desktop/tests/unit/updater-release.test.mjs`）**：
+  - 抽离发布探测模块 `updater-release.ts`：优先请求 `api.github.com/repos/cunnak/sublate/releases/latest`，遇 HTTP `403`/`429` 自动回退至 GitHub 网页版 Release 重定向与 `expanded_assets` HTML 解析。
+  - 回退下载强制校验 HTTPS + GitHub 官方域名白名单与 `SHA256SUMS.txt`，并细化限流错误提示与双路径失败/非法域名拒绝单测。
+- **B1 — 外置输出目录跨重启持久化与可信恢复（`video_workbench/infra/picked_dirs.py`, `video_workbench/config.py`, `video_workbench/app/handlers/app_diagnostics.py`, `video_workbench/app/handlers/app_settings.py`, `video_workbench/app/handlers/download.py`, `video_workbench/app/handlers/subtitle_export.py`, `video_workbench/app/handlers/summary_export.py`, `video_workbench/app/handlers/task_modes.py`, `video_workbench/core/modes/coord_restore.py`, `video_workbench/core/modes/coord_resume.py`, `video_workbench/app/service.py`, `tests/wb/test_picked_dirs_persistence.py`）**：
+  - 通过唯一配置源 `~/.video-workbench/workbench.json` 持久化系统弹窗选中的外部目录（上限 32 条规范化绝对路径），启动时自动回载至 `service._picked_dirs` 并安全忽略失效条目。
+  - 在 `resume_pipeline`、`restore_waiting_reviews` 与 `job_retry` 中重新登记已落盘且通过绝对路径/非设备路径/目录存在性校验的 `payload.out_dir`，同时维持未授权任意路径拒绝（`VALIDATION`）。
+- **B2b — 状态栏与步骤状态裸英文文案本地化（`desktop/src/components/StatusBar.tsx`, `desktop/src/components/statusbar-jobs.ts`, `desktop/src/i18n/semantics.ts`, `desktop/src/i18n/zh-CN.ts`, `desktop/src/i18n/en-US.ts`, `desktop/src/panels/jobs/job-labels.ts`, `desktop/src/panels/jobs/job-events.ts`, `video_workbench/app/handlers/subtitle_optimize_split.py`, `tests/wb/test_batch_progress_and_stage_i18n.py`, `desktop/tests/unit/statusbar-batch.test.mjs`）**：
+  - `StatusBar` 保留 `type` 与 `target_title`，缺失标题时回退至 `t(jobKindKey(lead.type))` 而非原始 `clip.export` 等键名；补全 `statusbar.progress.eta*` 中文翻译与 `no_word_timestamps` 等裸英文步骤备注本地化。
+- **B2b — 批处理导出进度聚合与状态栏去重（`video_workbench/core/modes/coord_clip.py`, `video_workbench/core/modes/coord_export.py`, `video_workbench/core/modes/coord_runner.py`, `video_workbench/core/modes/coord_stages.py`, `video_workbench/core/modes/coord_step_rerun.py`, `video_workbench/core/modes/slots.py`, `video_workbench/core/modes/tracker.py`, `video_workbench/core/modes/tracker_state.py`, `video_workbench/core/task_modes.py`, `desktop/src/panels/jobs-logic.ts`, `desktop/src/panels/jobs/PipelineCard.tsx`, `desktop/src/components/statusbar-jobs.ts`, `tests/wb/test_batch_progress_and_stage_i18n.py`, `desktop/tests/unit/statusbar-batch.test.mjs`）**：
+  - 在批处理隔离执行与 `PipelineRunTracker` 中按 `(completed + current_progress) / total` 聚合进度并输出 `第 k/N 条` 阶段文本，登记全部批处理子任务 ID；防止前端 `applyChildToParent` 用单子项进度覆盖聚合进度。
+  - 状态栏按折叠子任务去重并稳定汇总批处理进度，优先以 `running` 任务作为主标签显示；对齐多任务单步重跑阶段序号断言为 1-based 批处理索引（`tests/wb/test_b2a_review_regressions.py`）。
+- **B3 — 长视频分章 ≤10 章全片均衡覆盖（`video_workbench/core/clip_longform.py`, `video_workbench/core/clip_longform_balance.py`, `tests/wb/test_clip_longform_balance.py`）**：
+  - 拆分均衡模块 `clip_longform_balance.py`：修复 `_group_sections` 孤立小节归并策略，将连续遗漏小节拆分为受控候选章节而非堆积至末章，并在 REDUCE 后增加确定性均衡兜底，确保新分析结果在 ≤10 章上限内均匀覆盖整片时长，且不改动只读章节文本接口。
+
 ## [1.7.5] - 2026-12-26
 
 「音画同步全链路修复」版本：根治 FLV 等录播源合并接缝 PTS 坍缩导致的累计音画漂移，统一 20ms 硬裁重同步滤镜，并全链路覆盖导出、合并、转录、波形、视觉精析与独立硬字幕烧录。
