@@ -70,26 +70,11 @@ def _guard_cli_url(url: str) -> str:
 # 1080P/720P 明确要 avc1，因为剪辑软件对 hevc 支持参差；4K/1080P+ 才放开编码，
 # 但导出前会统一转 H.264（Phase 3 的事）。
 QUALITY_FORMATS: dict[str, str] = {
-    "720P": (
-        "bv*[aspect_ratio<1][width<=720][vcodec^=avc1]+ba/"
-        "bv*[height<=720][vcodec^=avc1]+ba/"
-        "b[aspect_ratio<1][width<=720]/b[height<=720]"
-    ),
-    "1080P": (
-        "bv*[aspect_ratio<1][width<=1080][vcodec^=avc1]+ba/"
-        "bv*[height<=1080][vcodec^=avc1]+ba/"
-        "b[aspect_ratio<1][width<=1080]/b[height<=1080]"
-    ),
-    "1080P+": (
-        "bv*[aspect_ratio<1][width<=1080]+ba/"
-        "bv*[height<=1080]+ba/"
-        "b[aspect_ratio<1][width<=1080]/b[height<=1080]"
-    ),
-    "4K": (
-        "bv*[aspect_ratio<1][width<=2160]+ba/"
-        "bv*[height<=2160]+ba/"
-        "b[aspect_ratio<1][width<=2160]/b[height<=2160]"
-    ),
+    "480P": "bv*[aspect_ratio<1][width<=480][vcodec^=avc1]+ba/bv*[height<=480][vcodec^=avc1]+ba/b[aspect_ratio<1][width<=480]/b[height<=480]",
+    "720P": "bv*[aspect_ratio<1][width<=720][vcodec^=avc1]+ba/bv*[height<=720][vcodec^=avc1]+ba/b[aspect_ratio<1][width<=720]/b[height<=720]",
+    "1080P": "bv*[aspect_ratio<1][width<=1080][vcodec^=avc1]+ba/bv*[height<=1080][vcodec^=avc1]+ba/b[aspect_ratio<1][width<=1080]/b[height<=1080]",
+    "1080P+": "bv*[aspect_ratio<1][width<=1080]+ba/bv*[height<=1080]+ba/b[aspect_ratio<1][width<=1080]/b[height<=1080]",
+    "4K": "bv*[aspect_ratio<1][width<=2160]+ba/bv*[height<=2160]+ba/b[aspect_ratio<1][width<=2160]/b[height<=2160]",
 }
 DEFAULT_QUALITY = "1080P"
 
@@ -537,7 +522,7 @@ def build_bbdown_command(
     safe_url = _guard_cli_url(url)
     argv: list[str] = [binary, safe_url, "--work-dir", str(Path(home))]
     quality_key = str(quality or "").strip().upper()
-    if quality_key in {"720P", "1080P", "1080P+", "4K"}:
+    if quality_key in {"480P", "720P", "1080P", "1080P+", "4K"}:
         argv += ["-q", quality_key]
     if cookie_file:
         argv += ["--cookie", str(cookie_file)]

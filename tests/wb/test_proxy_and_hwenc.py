@@ -22,7 +22,7 @@ import pytest
 from video_workbench.app.errors import WBError
 from video_workbench.core import exporter, ffmpeg_errors, proxy, recovery
 from video_workbench.infra import resources
-from video_workbench.infra.ffmpeg import FFmpeg
+from video_workbench.infra.ffmpeg import FFmpeg, detect_software_encoder
 
 
 class _CollectingBus:
@@ -217,6 +217,8 @@ def _require_real_ffmpeg() -> FFmpeg:
 
 def _make_one_second_source(runner: FFmpeg, dest: Path) -> None:
     ffmpeg_bin, _ = runner.require()
+    sw_enc = detect_software_encoder(ffmpeg_bin)
+    v_args = resources.encoder_video_args(sw_enc, crf=23, preset="ultrafast")
     runner.run(
         [
             ffmpeg_bin,
@@ -233,12 +235,7 @@ def _make_one_second_source(runner: FFmpeg, dest: Path) -> None:
             "lavfi",
             "-i",
             "sine=frequency=440:sample_rate=48000:duration=1",
-            "-c:v",
-            "libx264",
-            "-preset",
-            "ultrafast",
-            "-pix_fmt",
-            "yuv420p",
+            *v_args,
             "-c:a",
             "aac",
             "-b:a",
@@ -259,8 +256,9 @@ def test_run_proxy_real_ffmpeg_generates_720p_proxy(tmp_path: Path):
     assert (source_info.width, source_info.height) == (1920, 1080)
 
     ffmpeg_bin, _ = runner.require()
+    sw_enc = detect_software_encoder(ffmpeg_bin)
     dest = proxy.proxy_output_path(tmp_path / "cache", "pj_real", source)
-    # 故意从硬编入口起跑：无 GPU/无该编码器时 run_proxy 必须按产品逻辑降级 libx264。
+    # 故意从硬编入口起跑：无 GPU/无该编码器时 run_proxy 必须按产品逻辑降级软件编码器。
     encoder = "h264_nvenc"
     result = proxy.run_proxy(
         run=runner.run,
@@ -268,14 +266,15 @@ def test_run_proxy_real_ffmpeg_generates_720p_proxy(tmp_path: Path):
         dest=dest,
         ffmpeg_bin=ffmpeg_bin,
         encoder=encoder,
+        software_encoder=sw_enc,
         width=source_info.width,
         height=source_info.height,
         duration_ms=source_info.duration_ms,
         timeout=120,
     )
 
-    assert result["encoder"] in {encoder, proxy.SOFTWARE_ENCODER}
-    if result["encoder"] == proxy.SOFTWARE_ENCODER:
+    assert result["encoder"] in {encoder, sw_enc}
+    if result["encoder"] == sw_enc and sw_enc != encoder:
         assert result["fallback"] is True
         assert result["diagnosis"] is not None
         assert result["diagnosis"].code in ffmpeg_errors.SOFTWARE_RETRYABLE

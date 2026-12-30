@@ -104,7 +104,9 @@ def export_from_client(client: Any, path: str | Path) -> Path | None:
     if not isinstance(cookies, Mapping):
         return None
     picked = filter_bili(cookies)
-    if not picked:
+    # 仅有 buvid3/buvid4/sid 的匿名游客态不算已登录：不落盘 cookies.bili.txt，
+    # 避免 download_worker 误判 logged_in=True 错把未登录降级归因为大会员。
+    if not picked or not str(picked.get("SESSDATA") or "").strip():
         return None
     try:
         return write_netscape(path, picked)

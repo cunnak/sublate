@@ -778,7 +778,7 @@ class FFmpeg:
             return stdout
         finally:
             if proc is not None:
-                for pipe in (proc.stdout, proc.stderr):
+                for pipe in (getattr(proc, "stdout", None), getattr(proc, "stderr", None)):
                     close = getattr(pipe, "close", None)
                     if callable(close):
                         try:

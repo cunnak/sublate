@@ -424,23 +424,21 @@ def _find_bin_dir(root: Path) -> Path | None:
 
 
 def sync_ffmpeg(source_bin: Path, probe: dict, problems: list[str]) -> None:
-    """把 LGPL 的 `ffmpeg.exe` + `ffprobe.exe` 逐个复制到 `desktop/ffmpeg/bin/`。
-
-    **逐个 copy，不用 `copytree`**：BtbN 的目录里还有 `ffplay.exe`（141,929,472 B）
-    以及 LICENSE 等一堆东西，`copytree` 会把它们一起搬进发行包。
-    `--ffmpeg-dir` 复用分支与下载分支都调这一个函数，所以两条路不会漂移。
-    """
-    release = probe["release"]
+    """逐个复制 ffmpeg.exe + ffprobe.exe 到 desktop/ffmpeg/bin/（同目录时仅原地校验与清多余文件）。"""
     expected = {
-        "ffmpeg.exe": release["ffmpeg_exe_sha256"].lower(),
-        "ffprobe.exe": release["ffprobe_exe_sha256"].lower(),
+        "ffmpeg.exe": probe["release"]["ffmpeg_exe_sha256"].lower(),
+        "ffprobe.exe": probe["release"]["ffprobe_exe_sha256"].lower(),
     }
-
     target = DESKTOP_FFMPEG / "bin"
-    if target.exists():
-        shutil.rmtree(target)
-    target.mkdir(parents=True)
-
+    same_dir = target.exists() and source_bin.resolve() == target.resolve()
+    if same_dir:
+        for entry in list(target.iterdir()):
+            if entry.name.lower() not in expected:
+                (shutil.rmtree if entry.is_dir() else entry.unlink)(entry)
+    else:
+        if target.exists():
+            shutil.rmtree(target)
+        target.mkdir(parents=True)
     for name, want in expected.items():
         src = source_bin / name
         if not src.is_file():
@@ -450,7 +448,8 @@ def sync_ffmpeg(source_bin: Path, probe: dict, problems: list[str]) -> None:
         if got != want:
             _fail(problems, f"{name} 的 SHA256 不符：期望 {want} 实得 {got}")
             return
-        shutil.copy2(src, target / name)
+        if not same_dir:
+            shutil.copy2(src, target / name)
         copied = _sha256(target / name)
         if copied != want:
             _fail(problems, f"{name} 复制后 SHA256 不符：期望 {want} 实得 {copied}")

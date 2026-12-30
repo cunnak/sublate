@@ -349,8 +349,8 @@ def run_frozen_mcp_probe(
     pid_alive: Callable[[int], bool],
 ) -> dict[str, Any]:
     """跑两条腿（sidecar 直拉 / cmd 壳），把读数汇总成 dict 交给 artifacts["frozen_mcp"]。"""
-    resources_dir = Path(resources_dir)
-    repo_root = Path(repo_root)
+    resources_dir = Path(resources_dir).resolve()
+    repo_root = Path(repo_root).resolve()
     work = repo_root / "build" / "accept" / "phase3_s4" / ("mcp-probe-%d" % os.getpid())
     shutil.rmtree(work, ignore_errors=True)
     work.mkdir(parents=True, exist_ok=True)

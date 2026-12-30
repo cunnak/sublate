@@ -240,7 +240,7 @@ def test_run_passes_low_priority_creationflags(
     monkeypatch.setattr(ffmpeg_mod, "low_priority_flags", lambda: 0x42)
     monkeypatch.setattr(ffmpeg_mod.subprocess, "Popen", _fake_popen)
 
-    assert FFmpeg().run(["ffmpeg-fake", "-version"]) == ""
+    assert FFmpeg().run(["ffmpeg", "-version"]) == ""
     assert captured["creationflags"] == 0x42
 
 
@@ -323,7 +323,7 @@ def test_timeout_does_not_fallback_to_libx264_in_burn_or_clip_export(
 
 
 def test_run_streaming_emits_progress_and_handles_timeout_and_cancel(tmp_path: Path) -> None:
-    ff = FFmpeg(timeout=10)
+    ff = FFmpeg(ffmpeg=sys.executable, timeout=10)
     seen: list[int] = []
     ff.run(
         [

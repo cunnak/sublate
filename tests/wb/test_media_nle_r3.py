@@ -206,11 +206,16 @@ def test_downloader_formats_cover_portrait_video():
     # Portrait branches are gated and first: an ungated height<=1080 branch would
     # accept 480x852 before a portrait-only width<=1080 branch is ever tried.
     assert downloader.QUALITY_FORMATS == {
+        "480P": "bv*[aspect_ratio<1][width<=480][vcodec^=avc1]+ba/bv*[height<=480][vcodec^=avc1]+ba/b[aspect_ratio<1][width<=480]/b[height<=480]",
         "720P": "bv*[aspect_ratio<1][width<=720][vcodec^=avc1]+ba/bv*[height<=720][vcodec^=avc1]+ba/b[aspect_ratio<1][width<=720]/b[height<=720]",
         "1080P": "bv*[aspect_ratio<1][width<=1080][vcodec^=avc1]+ba/bv*[height<=1080][vcodec^=avc1]+ba/b[aspect_ratio<1][width<=1080]/b[height<=1080]",
         "1080P+": "bv*[aspect_ratio<1][width<=1080]+ba/bv*[height<=1080]+ba/b[aspect_ratio<1][width<=1080]/b[height<=1080]",
         "4K": "bv*[aspect_ratio<1][width<=2160]+ba/bv*[height<=2160]+ba/b[aspect_ratio<1][width<=2160]/b[height<=2160]",
     }
+    assert downloader.format_selector("480P") == downloader.QUALITY_FORMATS["480P"]
+    from video_workbench.infra import cookies as cookies_mod
+    guest = SimpleNamespace(cookies={"buvid3": "guest-only", "buvid4": "g4"})
+    assert cookies_mod.export_from_client(guest, Path("unused.txt")) is None
 
 
 def test_finalize_source_accepts_only_explicit_staging(tmp_path):
