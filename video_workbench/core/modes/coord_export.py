@@ -125,6 +125,7 @@ class CoordExportMixin:
                 write_chapters=write_chapters,
                 output_name=output_name,
                 out_dir=effective_out_dir,
+                whole_chapters=(output_mode == "whole_chapters"),
             )
             job = res.get("job") if isinstance(res, dict) else res
             done = self._wait_job(_TM._job_id(job))

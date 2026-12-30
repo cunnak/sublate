@@ -136,21 +136,23 @@ class CoordClipMixin:
                 f"{label}全部失败（{len(failures)} 条）：{failures[0]['reason']}",
             )
         if succeeded > 0 and failures:
+            message = (
+                f"部分完成：{succeeded}/{succeeded + len(failures)} 条成功，"
+                f"{len(failures)} 条失败"
+            )
             state["partial_failures"].append(
                 {
                     "module": module,
                     "succeeded": succeeded,
                     "failed": len(failures),
                     "errors": failures,
+                    "message": message,
                 }
             )
             if run is not None:
                 run.partial_ok = True
-                run.mark(
-                    run.group_key_for(project_id),
-                    module,
-                    stage=f"部分完成：{succeeded}/{succeeded + len(failures)} 条成功，{len(failures)} 条失败",
-                )
+                run.mark(run.group_key_for(project_id), module, stage=message)
+            return "failed"
         return "succeeded"
 
     def _clip_compact_batch(

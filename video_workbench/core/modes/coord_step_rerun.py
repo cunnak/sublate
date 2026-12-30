@@ -17,6 +17,7 @@ from video_workbench.core.modes.coord_step_dispatch import (
 
 _ACTIVE_STATUSES = frozenset({"queued", "running"})
 _TERMINAL_STATUSES = frozenset({"succeeded", "failed", "canceled"})
+_SUB_APPLY_MODULES = frozenset({"subtitle.split", "subtitle.optimize", "subtitle.translate"})
 
 _NON_RERUNNABLE_MODULES: dict[str, str] = {
     "clip.review": "人工挑片步骤不支持单步重跑",
@@ -54,13 +55,19 @@ class CoordStepRerunMixin:
 
         snapshot = pipeline_job.get("result")
         groups = snapshot.get("groups") if isinstance(snapshot, dict) else None
-        group, slot = self._find_step_slot(groups, target_pid, mod)
-        if slot is None or group is None:
+        targets = self._collect_rerun_targets(groups, target_pid, mod)
+        if not targets:
             raise WBError("NOT_FOUND", f"流水线中找不到目标步骤：{mod}")
+        for _g, _s in targets:
+            if str(_s.get("status") or "") in _ACTIVE_STATUSES:
+                raise WBError("CONFLICT", "该步骤正在进行中，不能重跑")
+        batch_mode = len(targets) > 1 or any(
+            int(_s.get("batch_total") or 0) > 1 for _g, _s in targets
+        )
+        if batch_mode:
+            return self._redispatch_rerun_targets(pid_job, targets, mod, pipeline_job, snapshot)
 
-        if str(slot.get("status") or "") in _ACTIVE_STATUSES:
-            raise WBError("CONFLICT", "该步骤正在进行中，不能重跑")
-
+        group, slot = targets[0]
         group_key = str(group.get("group_key") or "")
         resolved_pid = (
             target_pid
@@ -69,6 +76,7 @@ class CoordStepRerunMixin:
         pipeline_payload = (
             pipeline_job.get("payload") if isinstance(pipeline_job.get("payload"), dict) else {}
         )
+        saved_ids = self._saved_review_selection(snapshot, resolved_pid)
 
         slot_job_id = str(slot.get("job_id") or "").strip()
         if slot_job_id:
@@ -104,14 +112,21 @@ class CoordStepRerunMixin:
 
         with self.service.jobs.bind_pipeline(pid_job):
             jobs, stage_note = dispatch_unbacked_step(
-                self, resolved_pid, mod, step_params, pipeline_out_dir
+                self,
+                resolved_pid,
+                mod,
+                step_params,
+                pipeline_out_dir,
+                state_seed={"selected_candidate_ids": saved_ids},
             )
 
         if jobs:
             primary = jobs[0]
             primary_id = str(primary.get("id") or "")
             all_ids = [str(j.get("id") or "") for j in jobs if str(j.get("id") or "")]
-            self._attach_slot_jobs(pid_job, group_key, mod, primary, all_ids)
+            self._attach_slot_jobs(
+                pid_job, group_key, mod, primary, all_ids, project_id=resolved_pid
+            )
             out: dict[str, Any] = {
                 "job": primary,
                 "job_id": primary_id,
@@ -133,6 +148,41 @@ class CoordStepRerunMixin:
             "module": mod,
         }
 
+    @staticmethod
+    def _saved_review_selection(snapshot: Any, project_id: str) -> list[str]:
+        if not isinstance(snapshot, dict) or not project_id:
+            return []
+        raw = snapshot.get("review_selections")
+        if not isinstance(raw, dict):
+            return []
+        ids = raw.get(project_id)
+        return [str(cid) for cid in ids if str(cid)] if isinstance(ids, list) else []
+
+    @staticmethod
+    def _collect_rerun_targets(
+        groups: Any, project_id: str, module: str
+    ) -> list[tuple[dict[str, Any], dict[str, Any]]]:
+        targets: list[tuple[dict[str, Any], dict[str, Any]]] = []
+        if not isinstance(groups, list):
+            return targets
+        for group in groups:
+            if not isinstance(group, dict):
+                continue
+            g_pid = str(group.get("project_id") or "").strip()
+            g_key = str(group.get("group_key") or "").strip()
+            if project_id and project_id not in (g_pid, g_key):
+                continue
+            for slot in group.get("steps") or []:
+                if not isinstance(slot, dict):
+                    continue
+                if str(slot.get("module") or "") != module:
+                    continue
+                if project_id:
+                    s_pid = str(slot.get("project_id") or "").strip()
+                    if s_pid and s_pid != project_id and g_key != project_id:
+                        continue
+                targets.append((group, slot))
+        return targets
     @staticmethod
     def _find_step_slot(
         groups: Any, project_id: str, module: str
@@ -176,14 +226,23 @@ class CoordStepRerunMixin:
         orig_payload = existing.get("payload") if isinstance(existing.get("payload"), dict) else {}
         self.service._trust_persisted_payload(pipeline_payload, orig_payload)
         orig_pipeline_id = str(orig_payload.get("pipeline_id") or "").strip()
+        # 流水线里的字幕优化默认 auto_apply=False 再由下一步应用；单步重跑时没有
+        # 上层继续调 apply，所以强制让任务自身落库，避免「成功了但字幕没变」。
+        overrides = (
+            {"auto_apply": True}
+            if str(existing.get("type") or "") == "subtitle.optimize"
+            else None
+        )
         if orig_pipeline_id == pipeline_id:
-            return self.service.job_retry(slot_job_id)
+            return self.service.job_retry(slot_job_id, payload_overrides=overrides)
         if not orig_pipeline_id:
             with self.service.jobs.bind_pipeline(pipeline_id):
-                return self.service.job_retry(slot_job_id)
+                return self.service.job_retry(slot_job_id, payload_overrides=overrides)
         # 继承自旧流水线的步骤：新任务必须挂到当前 pipeline_id 下，不能写回旧流水线。
         retry_payload = dict(orig_payload)
         retry_payload["pipeline_id"] = pipeline_id
+        if overrides:
+            retry_payload.update(overrides)
         new_job = self.service.jobs.submit(
             str(existing.get("type") or ""),
             existing.get("project_id"),
@@ -202,6 +261,22 @@ class CoordStepRerunMixin:
         module: str,
         primary_job: dict[str, Any],
         all_job_ids: list[str],
+        *,
+        project_id: str = "",
+    ) -> None:
+        with self._pipeline_state_guard(pipeline_id):
+            self._attach_slot_jobs_locked(
+                pipeline_id, group_key, module, primary_job, all_job_ids, project_id
+            )
+
+    def _attach_slot_jobs_locked(
+        self,
+        pipeline_id: str,
+        group_key: str,
+        module: str,
+        primary_job: dict[str, Any],
+        all_job_ids: list[str],
+        project_id: str,
     ) -> None:
         primary_id = str(primary_job.get("id") or "")
         row = self.service.repo.job_get(pipeline_id)
@@ -251,12 +326,43 @@ class CoordStepRerunMixin:
             },
         )
         if total == 1:
-            self._watch_retried_child_row(pipeline_id, "", primary_id)
+            self._watch_retried_child_row(
+                pipeline_id, "", primary_id, module=module, project_id=project_id
+            )
         else:
-            self._watch_batch_slot_jobs(pipeline_id, group_key, module, list(all_job_ids))
+            self._watch_batch_slot_jobs(
+                pipeline_id, group_key, module, list(all_job_ids), project_id=project_id
+            )
+
+    def _apply_rerun_post_steps(
+        self, module: str, project_id: str, job: dict[str, Any]
+    ) -> dict[str, Any]:
+        """单步重跑后补上原流水线里由上层调用的字幕落库步骤。"""
+        if module not in _SUB_APPLY_MODULES:
+            return job
+        jid = str(job.get("id") or "")
+        res = job.get("result") if isinstance(job.get("result"), dict) else {}
+        if module == "subtitle.split":
+            if not res.get("skipped") and project_id and jid:
+                self.service.subtitle_split_apply(project_id, job_id=jid)
+        elif module == "subtitle.optimize":
+            changes = res.get("changes") or []
+            if changes and not res.get("auto_applied") and project_id:
+                self.service.subtitle_optimize_apply(project_id, changes=changes, job_id=jid)
+        elif module == "subtitle.translate":
+            target = str(res.get("target") or "").strip()
+            if target and project_id:
+                self.service.subtitle_translation_apply(project_id, target=target)
+        return job
 
     def _watch_batch_slot_jobs(
-        self, pipeline_id: str, group_key: str, module: str, job_ids: list[str]
+        self,
+        pipeline_id: str,
+        group_key: str,
+        module: str,
+        job_ids: list[str],
+        *,
+        project_id: str = "",
     ) -> None:
         """聚合跟踪单步重跑派出的多条子任务，全部终态后再结算槽状态。"""
         total = len(job_ids)
@@ -305,10 +411,28 @@ class CoordStepRerunMixin:
                         slot_stage = "已取消"
                         slot_error = ""
                     else:
-                        slot_status = "succeeded"
-                        slot_progress = 1.0
-                        slot_stage = f"已完成（{total}/{total} 条）"
-                        slot_error = ""
+                        post_error = ""
+                        if module in _SUB_APPLY_MODULES:
+                            for state_item in states:
+                                if str(state_item.get("status") or "") != "succeeded":
+                                    continue
+                                try:
+                                    self._apply_rerun_post_steps(
+                                        module, project_id, state_item
+                                    )
+                                except Exception as exc:  # noqa: BLE001 - 后处理失败要让槽可见
+                                    post_error = f"后处理失败：{_TM._err_text(exc)}"
+                                    break
+                        if post_error:
+                            slot_status = "failed"
+                            slot_progress = min(0.99, agg_progress)
+                            slot_stage = post_error
+                            slot_error = post_error
+                        else:
+                            slot_status = "succeeded"
+                            slot_progress = 1.0
+                            slot_stage = f"已完成（{total}/{total} 条）"
+                            slot_error = ""
                     self._patch_slot_row(
                         pipeline_id,
                         group_key,
@@ -339,6 +463,36 @@ class CoordStepRerunMixin:
         thread.start()
 
     def _patch_slot_row(
+        self,
+        pipeline_id: str,
+        group_key: str,
+        module: str,
+        *,
+        status: str,
+        progress: float,
+        stage: str,
+        error_message: str,
+        can_cancel: bool,
+        can_retry: bool,
+        batch_total: int | None = None,
+        batch_done: int | None = None,
+    ) -> None:
+        with self._pipeline_state_guard(pipeline_id):
+            self._patch_slot_row_locked(
+                pipeline_id,
+                group_key,
+                module,
+                status=status,
+                progress=progress,
+                stage=stage,
+                error_message=error_message,
+                can_cancel=can_cancel,
+                can_retry=can_retry,
+                batch_total=batch_total,
+                batch_done=batch_done,
+            )
+
+    def _patch_slot_row_locked(
         self,
         pipeline_id: str,
         group_key: str,
@@ -391,6 +545,12 @@ class CoordStepRerunMixin:
             _TM.logger.warning("单步重跑进度写入失败（%s）：%s", pipeline_id, _TM._err_text(exc))
 
     def _mark_slot_sync_done(
+        self, pipeline_id: str, group_key: str, module: str, stage: str
+    ) -> None:
+        with self._pipeline_state_guard(pipeline_id):
+            self._mark_slot_sync_done_locked(pipeline_id, group_key, module, stage)
+
+    def _mark_slot_sync_done_locked(
         self, pipeline_id: str, group_key: str, module: str, stage: str
     ) -> None:
         row = self.service.repo.job_get(pipeline_id)

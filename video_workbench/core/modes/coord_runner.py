@@ -111,6 +111,10 @@ class CoordRunnerMixin:
         # run 必须在**本线程**里取：_spawn 给每条线程单独 bind，父线程闭包捕获
         # 的那份是父线程的绑定（甚至可能是 None）。
         run = self._current_run()
+        if run is not None:
+            saved_ids = run.review_selections.get(project_id)
+            if saved_ids and not state.get("selected_candidate_ids"):
+                state["selected_candidate_ids"] = list(saved_ids)
         inherited = run.inherited_for(project_id) if run is not None else set()
         # D7-6b：下载复用的项目才按项目粒度 skip_existing（同批新下载的照常执行）。
         skip_this_project = bool(skip_existing) or (
@@ -223,8 +227,16 @@ class CoordRunnerMixin:
                     (state["skipped"][-1] if state["skipped"] else {}).get("reason") or ""
                 )
                 reason = _TM._localize_skip_reason(raw_reason)
+            elif status == "failed":
+                partial = [
+                    item
+                    for item in state.get("partial_failures") or []
+                    if str(item.get("module") or "") == module
+                ]
+                reason = str((partial[-1] if partial else {}).get("message") or "")
+                reason = reason or "部分子任务失败"
             if run is not None:
-                run.end_step(slot_key, status)
+                run.end_step(slot_key, status, reason if status == "failed" else "")
                 if reason:
                     # 跳过原因必须留在槽上：「跳过」和「不知道为啥跳过」是两件事。
                     run.mark(group_key, module, stage=reason)

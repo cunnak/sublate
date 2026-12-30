@@ -10,6 +10,8 @@ from video_workbench.app.errors import WBError
 
 from video_workbench.core.modes._proxy import _TM
 
+_SUB_APPLY_MODULES = frozenset({"subtitle.split", "subtitle.optimize", "subtitle.translate"})
+
 
 class CoordResumeMixin:
     def resume_pipeline(self, pipeline_id: str) -> dict[str, Any]:
@@ -95,6 +97,13 @@ class CoordResumeMixin:
         )
         if run is None:
             raise WBError("CONFLICT", "续跑没能建立父任务")
+        saved_selections = result.get("review_selections")
+        if isinstance(saved_selections, dict):
+            run.review_selections = {
+                str(pid): [str(cid) for cid in (ids or []) if str(cid)]
+                for pid, ids in saved_selections.items()
+                if str(pid) and isinstance(ids, list)
+            }
         self.service.repo.job_update(run.pipeline_id, attempts=int(old.get("attempts") or 0) + 1)
         # D12 下半：失效项目只跳过自己那几组，其余照常跑。
         for pid in dead:
@@ -189,9 +198,13 @@ class CoordResumeMixin:
         """
         run = self.get_run(pipeline_id)
         new_id_value = str(new_job.get("id") or "")
+        module = str(new_job.get("type") or "")
+        project_id = str(new_job.get("project_id") or "")
         if run is None:
             if self._attach_retried_child_row(pipeline_id, old_job_id, new_job):
-                self._watch_retried_child_row(pipeline_id, old_job_id, new_id_value)
+                self._watch_retried_child_row(
+                    pipeline_id, old_job_id, new_id_value, module=module, project_id=project_id
+                )
             return
         slot_key = run.rebind_job(old_job_id, new_job)
         if not slot_key:
@@ -206,8 +219,15 @@ class CoordResumeMixin:
                         current = self.service.jobs.get(new_id_value)
                     except Exception:  # noqa: BLE001
                         return
+                    status_text = str(current.get("status") or "")
+                    if status_text == "succeeded" and module in _SUB_APPLY_MODULES:
+                        try:
+                            current = self._apply_rerun_post_steps(module, project_id, current)
+                        except Exception as exc:  # noqa: BLE001 - 子任务成功但落库失败
+                            run.end_step(slot_key, "failed", _TM._err_text(exc))
+                            break
                     run.note_child(slot_key, current)
-                    if str(current.get("status") or "") in ("succeeded", "failed", "canceled"):
+                    if status_text in ("succeeded", "failed", "canceled"):
                         break
                     time.sleep(self.POLL_SECONDS)
             finally:
@@ -231,6 +251,12 @@ class CoordResumeMixin:
         thread.start()
 
     def _attach_retried_child_row(
+        self, pipeline_id: str, old_job_id: str, new_job: dict[str, Any]
+    ) -> bool:
+        with self._pipeline_state_guard(pipeline_id):
+            return self._attach_retried_child_row_locked(pipeline_id, old_job_id, new_job)
+
+    def _attach_retried_child_row_locked(
         self, pipeline_id: str, old_job_id: str, new_job: dict[str, Any]
     ) -> bool:
         """父卡已终结时的回挂：只改库里的快照，不复活 run。
@@ -303,7 +329,15 @@ class CoordResumeMixin:
                 slots.extend(slot for slot in (group.get("steps") or []) if isinstance(slot, dict))
         result["summary"] = _TM._summary_of(slots)
 
-    def _watch_retried_child_row(self, pipeline_id: str, old_job_id: str, new_job_id: str) -> None:
+    def _watch_retried_child_row(
+        self,
+        pipeline_id: str,
+        old_job_id: str,
+        new_job_id: str,
+        *,
+        module: str = "",
+        project_id: str = "",
+    ) -> None:
         """父卡已终结：后台跟到新任务终态，每圈把读数写回库里那格。
 
         这一路**不受父卡 finished 阻挡**——父卡终态是历史，重试是现在。
@@ -318,6 +352,16 @@ class CoordResumeMixin:
                     except Exception:  # noqa: BLE001
                         return
                     status = str(current.get("status") or "")
+                    if status == "succeeded" and module in _SUB_APPLY_MODULES:
+                        try:
+                            current = self._apply_rerun_post_steps(module, project_id, current)
+                        except Exception as exc:  # noqa: BLE001 - 后处理失败要把槽标失败
+                            failed = dict(current)
+                            failed["status"] = "failed"
+                            failed["error_message"] = f"后处理失败：{_TM._err_text(exc)}"
+                            failed["stage"] = str(failed["error_message"])
+                            self._patch_retried_row(pipeline_id, new_job_id, failed)
+                            return
                     self._patch_retried_row(pipeline_id, new_job_id, current)
                     if status in ("succeeded", "failed", "canceled"):
                         if status == "succeeded":
@@ -336,6 +380,12 @@ class CoordResumeMixin:
         thread.start()
 
     def _patch_retried_row(self, pipeline_id: str, new_job_id: str, child: dict[str, Any]) -> None:
+        with self._pipeline_state_guard(pipeline_id):
+            self._patch_retried_row_locked(pipeline_id, new_job_id, child)
+
+    def _patch_retried_row_locked(
+        self, pipeline_id: str, new_job_id: str, child: dict[str, Any]
+    ) -> None:
         try:
             row = self.service.repo.job_get(pipeline_id)
         except Exception:  # noqa: BLE001
@@ -369,11 +419,11 @@ class CoordResumeMixin:
             _TM.logger.warning("重试回挂进度写入失败（%s）：%s", pipeline_id, _TM._err_text(exc))
 
     def _clear_partial_row(self, pipeline_id: str) -> None:
-        """全部步骤都成功/跳过了：把「部分完成」那道旧伤从库里抹掉。
+        """全部步骤都成功/跳过了：把「部分完成」那道旧伤从库里抹掉。"""
+        with self._pipeline_state_guard(pipeline_id):
+            self._clear_partial_row_locked(pipeline_id)
 
-        只对原本是 PIPELINE_PARTIAL 的卡生效——一条真的失败过的流水线
-        不该因为一次单步重试就变成「成功」。
-        """
+    def _clear_partial_row_locked(self, pipeline_id: str) -> None:
         try:
             row = self.service.repo.job_get(pipeline_id)
         except Exception:  # noqa: BLE001

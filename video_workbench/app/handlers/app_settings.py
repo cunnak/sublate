@@ -177,14 +177,16 @@ class AppSettingsMixin:
             return self.pipelines.cancel_pipeline(id)
         return self.jobs.cancel(id)
 
-    def job_retry(self, id: str) -> dict[str, Any]:
+    def job_retry(
+        self, id: str, payload_overrides: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
         """重试。父任务走「续跑」，子任务走「重试 + 回挂」。"""
         job = self.jobs.get(id)
         if str(job.get("type") or "") == _S.PIPELINE_JOB_TYPE:
             return self.pipelines.resume_pipeline(id)
         # 子任务 payload 里落盘的 out_dir（当初校验过）重启后要重新登记。
         self._trust_persisted_payload(job.get("payload"))
-        new_job = self.jobs.retry(id)
+        new_job = self.jobs.retry(id, payload_overrides=payload_overrides)
         payload = new_job.get("payload") if isinstance(new_job.get("payload"), dict) else {}
         pipeline_id = str((payload or {}).get("pipeline_id") or "")
         if pipeline_id:
@@ -206,6 +208,52 @@ class AppSettingsMixin:
             for jid in deleted_ids:
                 self.jobs._logs.pop(jid, None)
                 self.jobs._procs.pop(jid, None)
+
+    @staticmethod
+    def _job_parent_link(job: dict[str, Any]) -> str:
+        payload = job.get("payload")
+        job_id = str(job.get("id") or "")
+        if not isinstance(payload, dict):
+            return ""
+        for key in ("parent_job_id", "batch_job_id", "pipeline_id"):
+            parent_id = str(payload.get(key) or "").strip()
+            if parent_id and parent_id != job_id:
+                return parent_id
+        return ""
+
+    def _job_active_parent(self, job: dict[str, Any]) -> str:
+        parent_id = self._job_parent_link(job)
+        if not parent_id:
+            return ""
+        try:
+            parent = self.repo.job_get(parent_id)
+        except Exception:  # noqa: BLE001 - 读不到父行时不阻断删除
+            return ""
+        if parent and str(parent.get("status") or "") in self._JOB_ACTIVE_STATUSES:
+            return parent_id
+        return ""
+
+    @staticmethod
+    def _batch_children_map(rows: list[dict[str, Any]]) -> dict[str, set[str]]:
+        by_id = {str(row.get("id") or ""): row for row in rows}
+        children: dict[str, set[str]] = {}
+        for row in rows:
+            rid = str(row.get("id") or "")
+            payload = row.get("payload")
+            if isinstance(payload, dict):
+                for key in ("parent_job_id", "batch_job_id"):
+                    pid = str(payload.get(key) or "").strip()
+                    if pid and pid != rid and pid in by_id:
+                        children.setdefault(pid, set()).add(rid)
+            result = row.get("result")
+            if isinstance(result, dict):
+                for item in result.get("items") or []:
+                    if not isinstance(item, dict):
+                        continue
+                    jid = str(item.get("job_id") or "").strip()
+                    if jid and jid != rid and jid in by_id:
+                        children.setdefault(rid, set()).add(jid)
+        return children
 
     @staticmethod
     def _pipeline_referenced_job_ids(row: dict[str, Any]) -> set[str]:
@@ -238,6 +286,9 @@ class AppSettingsMixin:
         target_id = str(job["id"])
         to_delete: list[str] = [target_id]
         try:
+            if str(job.get("type") or "") != _S.PIPELINE_JOB_TYPE:
+                if self._job_active_parent(job):
+                    raise _S.WBError("CONFLICT", "所属批次仍在进行，不能删除其中的子任务")
             if str(job.get("type") or "") == _S.PIPELINE_JOB_TYPE:
                 child_ids: list[str] = []
                 result = job.get("result")
@@ -267,6 +318,15 @@ class AppSettingsMixin:
                         for crow in child_rows
                         if str(crow["id"]) not in surviving_refs
                     )
+            else:
+                rows = self.repo.job_all_cleanup_rows()
+                children = self._batch_children_map(rows).get(target_id, set())
+                by_id = {str(row.get("id") or ""): row for row in rows}
+                for cid in children:
+                    crow = by_id.get(cid) or {}
+                    if str(crow.get("status") or "") in self._JOB_ACTIVE_STATUSES:
+                        raise _S.WBError("CONFLICT", "批次内仍有进行中的子任务，不能删除")
+                to_delete.extend(cid for cid in children if cid not in to_delete)
             deleted = self.repo.job_delete_many(to_delete)
         except _S.RepoClosed:
             raise _S.exit_conflict_error() from None
@@ -314,6 +374,7 @@ class AppSettingsMixin:
                 pid = str(payload.get("pipeline_id") or "").strip()
                 if pid and pid in pipeline_children:
                     pipeline_children[pid].add(rid)
+        batch_children = self._batch_children_map(rows)
 
         deleted_pipelines: set[str] = set()
         kept_pipelines: set[str] = set()
@@ -335,12 +396,42 @@ class AppSettingsMixin:
             protected_children.update(pipeline_children.get(pid, ()))
             protected_children.update(pipeline_refs.get(pid, ()))
 
+        # 批次父子关联（download.batch / 其他派生子任务的父卡）：父任务仍在跑、
+        # 未被选中清理、或仍有活跃子任务时必须保留其子任务行。
+        for parent_id, children in batch_children.items():
+            prow = by_id.get(parent_id)
+            if not prow:
+                continue
+            p_status = str(prow.get("status") or "")
+            has_active_child = any(
+                str((by_id.get(cid) or {}).get("status") or "") in self._JOB_ACTIVE_STATUSES
+                for cid in children
+            )
+            if p_status in self._JOB_ACTIVE_STATUSES or has_active_child or p_status not in target_statuses:
+                protected_children.update(children)
+                if has_active_child:
+                    protected_children.add(parent_id)
+
         cascade_children: set[str] = set()
         for pid in deleted_pipelines:
             for cid in pipeline_children.get(pid, ()):
                 if (
                     cid not in protected_children
                     and str(by_id[cid].get("status") or "") not in self._JOB_ACTIVE_STATUSES
+                ):
+                    cascade_children.add(cid)
+        for parent_id, children in batch_children.items():
+            if parent_id in protected_children or parent_id in cascade_children:
+                continue
+            prow = by_id.get(parent_id) or {}
+            p_status = str(prow.get("status") or "")
+            if p_status in self._JOB_ACTIVE_STATUSES or p_status not in target_statuses:
+                continue
+            for cid in children:
+                if (
+                    cid not in protected_children
+                    and str((by_id.get(cid) or {}).get("status") or "")
+                    not in self._JOB_ACTIVE_STATUSES
                 ):
                     cascade_children.add(cid)
 

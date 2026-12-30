@@ -399,6 +399,15 @@ class ClipCandidatesMixin:
                 if str(row.get("kind")) == "segment" and not row.get("parent_id")
             ]
             source_rows.sort(key=lambda r: int(r.get("start_ms") or 0))
+            # 整片合成体导出平台章节元数据最多 10 条：取时长最长的前 10 章，再按时间排序。
+            # 普通项目范围预览/压缩（clip.chapters.text / compact）仍须看到全部 12 章。
+            is_whole_candidate = str(candidate.get("id") or "") == f"whole_{project_id}" and bool(candidate.get("merged_from"))
+            if is_whole_candidate and len(source_rows) > 10:
+                picked = sorted(
+                    source_rows,
+                    key=lambda r: (-(int(r.get("end_ms") or 0) - int(r.get("start_ms") or 0)), str(r.get("id") or "")),
+                )[:10]
+                source_rows = sorted(picked, key=lambda r: int(r.get("start_ms") or 0))
         elif merged_from:
             added: set[str] = set()
             for cid in merged_from:

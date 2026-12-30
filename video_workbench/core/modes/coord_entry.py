@@ -336,6 +336,14 @@ class CoordEntryMixin:
         self._emit_pending_reviews()
         pipeline_id = str(entry.get("pipeline_id") or "")
         run = self.get_run(pipeline_id) if pipeline_id else None
+        if run is not None:
+            run.review_selections[project_id] = list(clean_ids)
+        self._persist_review_selection(pipeline_id, project_id, clean_ids)
+        if run is not None:
+            try:
+                run.push(force=True)
+            except Exception as exc:  # noqa: BLE001 - 快照推送失败不阻断确认
+                _TM.logger.warning("挑片结果写入快照失败：%s", _TM._err_text(exc))
         post_steps = list(entry.get("post_steps") or [])
         stage_msg = f"已确认 {len(clean_ids)} 条候选"
         if run is not None:
@@ -374,6 +382,30 @@ class CoordEntryMixin:
             "selected_count": len(clean_ids),
             "resumed": True,
         }
+
+    def _persist_review_selection(
+        self, pipeline_id: str, project_id: str, clean_ids: list[str]
+    ) -> None:
+        """把人工挑片结果写进父任务快照，续跑/单步重跑/重启恢复都靠它还原选择。"""
+        pid = str(pipeline_id or "").strip()
+        if not pid or not project_id:
+            return
+        try:
+            with self._pipeline_state_guard(pid):
+                row = self.service.repo.job_get(pid)
+                if not row:
+                    return
+                result = row.get("result") if isinstance(row.get("result"), dict) else {}
+                selections = (
+                    dict(result.get("review_selections"))
+                    if isinstance(result.get("review_selections"), dict)
+                    else {}
+                )
+                selections[str(project_id)] = list(clean_ids)
+                result["review_selections"] = selections
+                self.service.repo.job_update(pid, result=result)
+        except Exception as exc:  # noqa: BLE001 - 持久化失败只记日志
+            _TM.logger.warning("挑片结果持久化失败（%s）：%s", pid, _TM._err_text(exc))
 
     def cancel_review(self, review_id: str) -> dict[str, Any]:
         rid = str(review_id or "").strip()

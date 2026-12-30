@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import threading
 import time
@@ -67,6 +68,8 @@ class PipelineRunTracker(PipelineRunTrackerStateMixin):
         # D7-6b：下载复用（reused=True）的项目才按项目粒度跳过已有产物，
         # 同批新下载的项目照常执行。_watch_download 在 add_projects 后填入。
         self.skip_existing_project_ids: set[str] = set()
+        self.collections_done: set[str] = set()
+        self.review_selections: dict[str, list[str]] = {}
         self._lock = threading.RLock()
         self._write_lock = threading.Lock()
         self._local = threading.local()
@@ -295,6 +298,13 @@ class PipelineRunTracker(PipelineRunTrackerStateMixin):
                 dict.fromkeys(str(cid) for cid in (snapshot.get("child_job_ids") or []) if str(cid))
             )
             self.partial_ok = bool(snapshot.get("partial_ok"))
+            raw_selections = snapshot.get("review_selections")
+            if isinstance(raw_selections, dict):
+                self.review_selections = {
+                    str(pid): [str(cid) for cid in (ids or []) if str(cid)]
+                    for pid, ids in raw_selections.items()
+                    if str(pid) and isinstance(ids, list)
+                }
             self._started = True
 
     def skip_steps_after(self, project_id: str, after_module: str, reason: str) -> None:
@@ -364,6 +374,11 @@ class PipelineRunTracker(PipelineRunTrackerStateMixin):
                 if str(rid)
             }
             partial_ok = bool(self.partial_ok)
+            review_selections = {
+                str(pid): list(ids or [])
+                for pid, ids in self.review_selections.items()
+                if str(pid)
+            }
         slots = [slot for group in groups for slot in group["steps"]]
         return {
             "schema_version": _TM._PIPELINE_SCHEMA_VERSION,
@@ -375,6 +390,7 @@ class PipelineRunTracker(PipelineRunTrackerStateMixin):
             "pending_reviews": list(waiting_review_items),
             "review_contexts": review_contexts,
             "partial_ok": partial_ok,
+            "review_selections": review_selections,
             "summary": _TM._summary_of(slots),
             "child_job_ids": child_job_ids,
             "groups": groups,
@@ -403,20 +419,23 @@ class PipelineRunTracker(PipelineRunTrackerStateMixin):
             if not force and now - self._last_push < _TM._PIPELINE_PUSH_SECONDS:
                 return
             self._last_push = now
-            snapshot = self.snapshot()
-            stage = self.stage_text()
-            progress = self.progress()
-            try:
-                self.service.repo.job_update(
-                    self.pipeline_id,
-                    status="running",
-                    stage=stage,
-                    progress=progress,
-                    result=snapshot,
-                )
-            except Exception as exc:  # noqa: BLE001 - 写不进去不该打断流水线
-                _TM.logger.warning("流水线快照写入失败（%s）：%s", self.pipeline_id, _TM._err_text(exc))
-                return
+            guard_fn = getattr(self.coordinator, "_pipeline_state_guard", None)
+            guard = guard_fn(self.pipeline_id) if callable(guard_fn) else contextlib.nullcontext()
+            with guard:
+                snapshot = self.snapshot()
+                stage = self.stage_text()
+                progress = self.progress()
+                try:
+                    self.service.repo.job_update(
+                        self.pipeline_id,
+                        status="running",
+                        stage=stage,
+                        progress=progress,
+                        result=snapshot,
+                    )
+                except Exception as exc:  # noqa: BLE001 - 写不进去不该打断流水线
+                    _TM.logger.warning("流水线快照写入失败（%s）：%s", self.pipeline_id, _TM._err_text(exc))
+                    return
         self._emit("job.updated", "running", stage, progress, snapshot)
 
     def _emit(
@@ -447,66 +466,69 @@ class PipelineRunTracker(PipelineRunTrackerStateMixin):
         否则"取消"与"失败"会按调用点不同而漂移。
         """
         with self._write_lock:
-            with self._lock:
-                if self.finished:
-                    return
-                self.finished = True
-                self.waiting_merge = False
-                self.pending_merge_id = ""
-                self.waiting_reviews.clear()
-                self.review_contexts.clear()
-            snapshot = self.snapshot()
-            summary = snapshot["summary"]
-            if status == "auto":
-                if self.canceled.is_set():
-                    status = "canceled"
-                elif summary["failed"] or summary["canceled"]:
-                    status = "failed"
-                else:
-                    status = "succeeded"
-            if not error_code:
-                if status == "succeeded":
-                    error_code = ""
-                elif status == "canceled":
-                    error_code = "CANCELED"
-                    error_message = error_message or "已取消"
-                elif summary["failed"]:
-                    # 判据只有「有没有任何一步真的成功」。只有跳过（比如前置失败导致
-                    # 整条链都跳过）不算部分完成——用户什么都没拿到，说「部分完成」
-                    # 只会让他去翻一个空文件夹。
-                    if summary["succeeded"]:
-                        error_code = "PIPELINE_PARTIAL"
-                        self.partial_ok = True
-                        snapshot["partial_ok"] = True
-                        error_message = error_message or (
-                            f"部分完成：{summary['succeeded']}/{summary['total']} 步成功，"
-                            f"{summary['failed']} 步失败"
-                        )
+            guard_fn = getattr(self.coordinator, "_pipeline_state_guard", None)
+            guard = guard_fn(self.pipeline_id) if callable(guard_fn) else contextlib.nullcontext()
+            with guard:
+                with self._lock:
+                    if self.finished:
+                        return
+                    self.finished = True
+                    self.waiting_merge = False
+                    self.pending_merge_id = ""
+                    self.waiting_reviews.clear()
+                    self.review_contexts.clear()
+                snapshot = self.snapshot()
+                summary = snapshot["summary"]
+                if status == "auto":
+                    if self.canceled.is_set():
+                        status = "canceled"
+                    elif summary["failed"] or summary["canceled"]:
+                        status = "failed"
                     else:
-                        error_code = "PIPELINE_FAILED"
-                        first = next(
-                            (slot for slot in self.slots() if str(slot.get("status")) == "failed"),
-                            {},
-                        )
-                        error_message = error_message or str(
-                            first.get("error_message") or "流水线失败"
-                        )
-            progress = 1.0 if status == "succeeded" else _TM._overall_progress(self.slots())
-            stage = _TM._pipeline_stage(
-                self.slots(), waiting_merge=False, canceled=status == "canceled"
-            )
-            try:
-                self.service.repo.job_update(
-                    self.pipeline_id,
-                    status=status,
-                    stage=stage,
-                    progress=progress,
-                    result=snapshot,
-                    error_code=error_code or None,
-                    error_message=error_message or None,
+                        status = "succeeded"
+                if not error_code:
+                    if status == "succeeded":
+                        error_code = ""
+                    elif status == "canceled":
+                        error_code = "CANCELED"
+                        error_message = error_message or "已取消"
+                    elif summary["failed"]:
+                        # 判据只有「有没有任何一步真的成功」。只有跳过（比如前置失败导致
+                        # 整条链都跳过）不算部分完成——用户什么都没拿到，说「部分完成」
+                        # 只会让他去翻一个空文件夹。
+                        if summary["succeeded"]:
+                            error_code = "PIPELINE_PARTIAL"
+                            self.partial_ok = True
+                            snapshot["partial_ok"] = True
+                            error_message = error_message or (
+                                f"部分完成：{summary['succeeded']}/{summary['total']} 步成功，"
+                                f"{summary['failed']} 步失败"
+                            )
+                        else:
+                            error_code = "PIPELINE_FAILED"
+                            first = next(
+                                (slot for slot in self.slots() if str(slot.get("status")) == "failed"),
+                                {},
+                            )
+                            error_message = error_message or str(
+                                first.get("error_message") or "流水线失败"
+                            )
+                progress = 1.0 if status == "succeeded" else _TM._overall_progress(self.slots())
+                stage = _TM._pipeline_stage(
+                    self.slots(), waiting_merge=False, canceled=status == "canceled"
                 )
-            except Exception as exc:  # noqa: BLE001
-                _TM.logger.warning("流水线终态写入失败（%s）：%s", self.pipeline_id, _TM._err_text(exc))
+                try:
+                    self.service.repo.job_update(
+                        self.pipeline_id,
+                        status=status,
+                        stage=stage,
+                        progress=progress,
+                        result=snapshot,
+                        error_code=error_code or None,
+                        error_message=error_message or None,
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    _TM.logger.warning("流水线终态写入失败（%s）：%s", self.pipeline_id, _TM._err_text(exc))
         try:
             self.service.events.emit(
                 "job.finished",

@@ -272,9 +272,10 @@ class CoordBatchMixin:
         summarized = {
             str(state.get("project_id") or "") for state in states if state.get("has_summary")
         }
+        done_keys = run.collections_done if run is not None else self._legacy_collections_done
         if not reason:
             with self._lock:
-                if key in self._collections_done:
+                if key in done_keys:
                     reason = "本批已生成过合集总览"
             if not reason and len(summarized) < 2:
                 reason = "同一合集里有总结的条目不足两条"
@@ -309,7 +310,7 @@ class CoordBatchMixin:
                         run.end_step(slot_key, "failed", text)
                     return
             with self._lock:
-                self._collections_done.add(key)
+                done_keys.add(key)
         if run is not None:
             if reason:
                 run.end_step(slot_key, "skipped", reason)
@@ -378,6 +379,13 @@ class CoordBatchMixin:
     ) -> None:
         if len(segments) < 2:
             self._toast("待合并的片段不足两段，合并步骤已跳过", "warning")
+            run = self._current_run()
+            if run is not None:
+                slot_key = run.begin_step(_TM._SHARED_MERGE_KEY, "merge.run")
+                run.end_step(slot_key, "failed", "待合并的片段不足两段，合并步骤无法执行")
+                with run._lock:
+                    run._started = True
+                self._maybe_finish(run)
             return
         pending = {
             "id": f"pm_{uuid.uuid4().hex[:10]}",
@@ -422,9 +430,8 @@ class CoordBatchMixin:
         if not job_id:
             self._toast("合并任务没起来，后续步骤已跳过", "error")
             if run is not None:
-                run.mark(
-                    _TM._SHARED_MERGE_KEY, "merge.run", status="failed", error_message="合并任务没起来"
-                )
+                slot_key = run.begin_step(_TM._SHARED_MERGE_KEY, "merge.run")
+                run.end_step(slot_key, "failed", "合并任务没起来")
             return
         slot_key = run.begin_step(_TM._SHARED_MERGE_KEY, "merge.run") if run is not None else ""
         try:
@@ -443,20 +450,27 @@ class CoordBatchMixin:
         merged_path = str((result or {}).get("path") or "")
         if not merged_path:
             self._toast("合并完成但找不到产物，后续步骤已跳过", "error")
+            if run is not None:
+                run.end_step(slot_key, "failed", "合并完成但找不到产物")
             return
         try:
             imported = self.service.import_local([merged_path])
         except Exception as exc:  # noqa: BLE001
             self._toast(f"合并产物导入失败：{_TM._err_text(exc)}", "error")
+            if run is not None:
+                run.end_step(slot_key, "failed", f"合并产物导入失败：{_TM._err_text(exc)}")
             return
         ids = _TM._extract_project_ids(imported)
         if not ids:
             self._toast("合并产物没导入成项目，后续步骤已跳过", "error")
+            if run is not None:
+                run.end_step(slot_key, "failed", "合并产物没导入成项目")
             return
         merged_id = ids[0]
         project_title = str(title or "").strip() or Path(merged_path).stem
         if run is not None:
             run.merged_project(merged_id, project_title)
+            run.end_step(slot_key, "succeeded")
         try:
             self.service.repo.project_update(merged_id, title=project_title)
         except Exception:  # noqa: BLE001 - 改名失败不影响主流程

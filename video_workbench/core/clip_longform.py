@@ -457,6 +457,12 @@ def _group_sections_with_stats(
         normalized.append({"group": group, "ids": ids})
     if not normalized:
         return [], empty_stats
+    # 归属条目按最早小节时间排序：REDUCE 输出的组顺序不代表时间顺序，
+    # 孤儿并入「相邻大章」必须看归一化后的时间顺序，否则会并错邻居。
+    normalized.sort(
+        key=lambda entry: min(int(sections[i].get("start_ms") or 0) for i in entry["ids"])
+    )
+    owners = {idx: pos for pos, entry in enumerate(normalized) for idx in entry["ids"]}
 
     orphan_stats = clip_longform_balance.assign_orphan_sections(
         sections,
@@ -818,7 +824,7 @@ def analyze_chapters(
         logger.warning(note)
         if on_progress is not None:
             on_progress(note)
-        return index, [], False, [note]
+        return index, _rule_chunk_chapters(chunk, min_chapter_ms), False, [note]
 
     results, map_canceled = run_batches_concurrently(
         list(chunks),

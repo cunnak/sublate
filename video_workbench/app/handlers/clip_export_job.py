@@ -316,6 +316,58 @@ class ClipExportJobMixin:
         merged["end_ms"] = max(int(s["end_ms"]) for s in flat)
         return merged
 
+    def _clip_whole_export_candidate(self, project_id: str) -> dict[str, Any]:
+        """整片带章导出用的合成候选：单一区间 [0, 片长]，保留项目身份。
+
+        不能复用 _clip_merged_candidate 的 `id = rows[0]["id"]`：那会把成片的
+        身份记到第一章头上，HUD 缓存与章节元数据文件也会跟着串到第一章。
+        """
+        project = self.repo.project_get(project_id)
+        if not project:
+            raise _S.WBError("NOT_FOUND", "找不到这个项目")
+        all_segments = [
+            row
+            for row in self.repo.candidate_list(project_id)
+            if str(row.get("kind") or "") == "segment"
+        ]
+        top_rows = [row for row in all_segments if not str(row.get("parent_id") or "").strip()]
+        rows = top_rows or all_segments
+        rows.sort(key=lambda r: int(r.get("start_ms") or 0))
+        if not rows:
+            raise _S.WBError(
+                "CONFLICT",
+                "这个项目还没有可用于整片带章导出的顶层章节",
+                msg_code="err.CLIP_HUD_NO_CHAPTERS",
+            )
+        total_ms = 0
+        sources = [a for a in self.repo.asset_list(project_id) if a.get("kind") == "source"]
+        source_path = str((sources[0] if sources else {}).get("path") or "")
+        if source_path:
+            try:
+                total_ms = int(getattr(self._ffmpeg.probe(source_path), "duration_ms", 0) or 0)
+            except Exception:  # noqa: BLE001 - probe 失败退回章节末尾
+                total_ms = 0
+        if total_ms <= 0:
+            total_ms = max(int(row.get("end_ms") or 0) for row in rows)
+        if total_ms <= 0:
+            raise _S.WBError("CONFLICT", "无法确定整片时长，暂不能整片导出")
+        whole = dict(rows[0])
+        whole.update(
+            {
+                "id": f"whole_{project_id}",
+                "project_id": project_id,
+                "title": str(project.get("title") or "整片带章"),
+                "kind": "segment",
+                "parent_id": "",
+                "chapter_scope": "project",
+                "ranges": [{"start_ms": 0, "end_ms": total_ms}],
+                "merged_from": [str(row["id"]) for row in rows],
+                "start_ms": 0,
+                "end_ms": total_ms,
+            }
+        )
+        return whole
+
     def clip_export_merged(
         self,
         project_id: str = "",
@@ -340,6 +392,7 @@ class ClipExportJobMixin:
         strip_punctuation: bool = False,
         output_name: str = "",
         out_dir: str = "",
+        whole_chapters: bool = False,
     ) -> dict[str, Any]:
         """把多个切片合并成**一条**成片导出（异步任务）。
 
@@ -351,7 +404,10 @@ class ClipExportJobMixin:
         project = self.repo.project_get(project_id)
         if not project:
             raise _S.WBError("NOT_FOUND", "找不到这个项目")
-        merged = self._clip_merged_candidate(project_id, candidate_ids)
+        if whole_chapters:
+            merged = self._clip_whole_export_candidate(project_id)
+        else:
+            merged = self._clip_merged_candidate(project_id, candidate_ids)
         flat = merged["ranges"]
         # 合并成片天然是多段，fast 的 `-c copy` 做不了；计划层还会再挡一次，
         # 但这里先升级，用户不必为「勾了合并又选了 fast」跑一次报错。

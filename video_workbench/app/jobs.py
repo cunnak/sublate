@@ -27,6 +27,7 @@ from typing import Any, Callable
 
 from video_workbench.app.errors import WBError
 from video_workbench.app.events import EventBus
+from video_workbench.app.job_finish_fields import fill_finished_job, log_repo_closed
 from video_workbench.app.jobs_errors import classify_job_failure
 from video_workbench.infra.db import now_iso
 from video_workbench.infra.log import redact as _redact, redact_obj as _redact_obj
@@ -432,6 +433,9 @@ class JobManager:
         self._threads: dict[str, threading.Thread] = {}
         self._procs: dict[str, set[Any]] = {}
         self._logs: dict[str, deque[str]] = {}
+        # 任务提交时的类型/项目/payload 兜底副本：收尾监听器（例如导出产物预留释放）
+        # 依赖 type 与 payload.output，而任务行可能在运行期间被清理或被改写。
+        self._job_meta: dict[str, dict[str, Any]] = {}
         self._lock = threading.Lock()
         self._closed = False
         # 当前线程绑定的自动化流水线 id（栈式，可嵌套）。为什么用线程局部而不是参数：
@@ -567,6 +571,12 @@ class JobManager:
             if isinstance(exc, RepoClosed):
                 raise exit_conflict_error() from None
             raise
+        with self._lock:
+            self._job_meta[job_id] = {
+                "type": job_type,
+                "project_id": project_id,
+                "payload": dict(body),
+            }
         thread = threading.Thread(
             target=self._run,
             args=(job_id, job_type, project_id, body, effective_pool),
@@ -721,6 +731,7 @@ class JobManager:
             lines = list(self._logs.pop(job_id, ()) or ())
             self._procs.pop(job_id, None)
             self._finished_ids.append(job_id)
+            meta = self._job_meta.pop(job_id, None) or {}
         if status != "succeeded" and lines:
             # 先把攒着的日志发出去，避免"任务已失败但日志还差最后几行"
             self.events.flush_logs()
@@ -754,20 +765,10 @@ class JobManager:
             self.repo.job_update(job_id, **payload)
             job = self.repo.job_get(job_id) or {}
         except RepoClosed:
-            if self._logger is not None:
-                try:
-                    self._logger(
-                        f"{job_log_prefix(job_id)}收尾没写进库（程序正在退出）："
-                        f"status={status} code={(error or {}).get('code') or '-'}"
-                    )
-                except Exception:  # noqa: BLE001 - 日志不能反过来把退出路径搞挂
-                    pass
-            _LOGGER.warning(
-                "任务 %s 收尾时数据库已关闭，状态没写进库（status=%s code=%s）",
-                job_id,
-                status,
-                (error or {}).get("code"),
-            )
+            log_repo_closed(job_id, status, error, self._logger, job_log_prefix(job_id))
+        except Exception:  # noqa: BLE001 - 写库失败也要走完监听器/终态事件
+            _LOGGER.warning("任务 %s 收尾写库失败（status=%s）", job_id, status, exc_info=True)
+        job = fill_finished_job(job, job_id, status, meta)
         # 完成是状态跃迁，必须立即发，不节流
         self._clean_tmp(job_id)
         finished_payload: dict[str, Any] = {
@@ -956,7 +957,9 @@ class JobManager:
         self._write_job(job_id, cancel_requested=True)
         return self._read_job(job_id) or job
 
-    def retry(self, job_id: str) -> dict[str, Any]:
+    def retry(
+        self, job_id: str, payload_overrides: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
         """重试 = 用同样的类型和 payload 起一个新任务。
 
         不复活原记录：历史失败记录本身有价值（同一素材反复失败说明素材有问题），
@@ -974,6 +977,8 @@ class JobManager:
             pipeline_id = str(payload.get("pipeline_id") or "") or self.current_pipeline()
             if pipeline_id:
                 payload["pipeline_id"] = pipeline_id
+        if payload_overrides:
+            payload.update(dict(payload_overrides))
         new_job = self.submit(job["type"], job.get("project_id"), payload)
         self._write_job(new_job["id"], attempts=int(job.get("attempts") or 0) + 1)
         # 回读再返回：submit 的快照是"加 attempt 之前"的，直接把旧字典交出去，

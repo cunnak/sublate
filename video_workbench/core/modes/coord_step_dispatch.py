@@ -70,13 +70,17 @@ def dispatch_unbacked_step(
     module: str,
     params: dict[str, Any],
     pipeline_out_dir: str,
+    state_seed: dict[str, Any] | None = None,
 ) -> tuple[list[dict[str, Any]], str]:
     """Dispatch a single unbacked/skipped step without auto-running downstream."""
     service = coord.service
+    seed = state_seed if isinstance(state_seed, dict) else {}
     state: dict[str, Any] = {
         "project_id": project_id,
         "out_dir": pipeline_out_dir,
-        "selected_candidate_ids": [],
+        "selected_candidate_ids": [
+            str(cid) for cid in (seed.get("selected_candidate_ids") or []) if str(cid)
+        ],
         "generated_highlight_ids": [],
         "skipped": [],
         "notes": [],
@@ -385,6 +389,7 @@ def _dispatch_clip_export(
     if output_mode in ("merged", "whole_chapters"):
         res = service.clip_export_merged(
             **common_kwargs,
+            whole_chapters=(output_mode == "whole_chapters"),
             output_name=str(params.get("output_name") or "").strip(),
         )
         return _collect_jobs(res)

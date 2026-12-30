@@ -111,46 +111,57 @@ def parse_chunk_time_hints(
     window_start: int,
     window_end: int,
 ) -> list[tuple[int, int] | None]:
-    """整块级时间提示解析，附带块内相对偏移自动恢复。
+    """整块级时间提示解析：统一按整块对绝对毫秒/块内相对毫秒/绝对秒三候选打分。
 
-    当块起点 ``window_start >= max(120_000, span)`` 且块内全部条目均落在
-    ``0 <= start < end <= span + 60_000``（且并非整块合法绝对秒数）时，
-    判定为模型输出了块内相对毫秒，统一加 ``window_start`` 还原绝对坐标。
+    避免单值启发式把首块正常毫秒（如 300..400ms 或 1000..300000ms）误乘 1000，
+    同时能准确恢复首块绝对秒数、后续块绝对秒数与宽块（w_start < span）相对毫秒。
     """
     w_start = int(window_start)
     w_end = int(window_end)
-    span = max(0, w_end - w_start)
+    span = max(1, w_end - w_start)
+    lo = float(w_start - SECONDS_MARGIN_MS)
+    hi = float(w_end + SECONDS_MARGIN_MS)
     raw_parsed: list[tuple[tuple[float, bool] | None, tuple[float, bool] | None]] = []
     for item in items or []:
         raw_s = item.get("start_hint_ms", item.get("start_ms", w_start))
         raw_e = item.get("end_hint_ms", item.get("end_ms", w_end))
         raw_parsed.append((_parse_raw_ms_or_number(raw_s), _parse_raw_ms_or_number(raw_e)))
 
-    if raw_parsed and w_start >= max(120_000, span):
-        valid_pairs = [
-            (ps[0], ps[1], pe[0], pe[1])
-            for ps, pe in raw_parsed
-            if ps is not None and pe is not None
-        ]
-        if valid_pairs:
-            all_relative_range = all(
-                0.0 <= s < e <= float(span + SECONDS_MARGIN_MS)
-                for s, _sn, e, _en in valid_pairs
-            ) and min(s for s, _sn, _e, _en in valid_pairs) < float(w_start)
-            all_absolute_seconds = all(
-                sn
-                and en
-                and _in_seconds_window(s, w_start, w_end)
-                and _in_seconds_window(e, w_start, w_end)
-                for s, sn, e, en in valid_pairs
-            )
-            if all_relative_range and not all_absolute_seconds:
-                return [
-                    (int(round(ps[0])) + w_start, int(round(pe[0])) + w_start)
-                    if ps is not None and pe is not None
-                    else None
-                    for ps, pe in raw_parsed
-                ]
+    valid_pairs = [
+        (ps[0], ps[1], pe[0], pe[1])
+        for ps, pe in raw_parsed
+        if ps is not None and pe is not None
+    ]
+    if valid_pairs and w_end >= 120_000:
+        def _block_stats(pairs: list[tuple[float, float]]) -> tuple[int, float]:
+            inside = [(a, b) for a, b in pairs if lo <= a < b <= hi]
+            if not inside:
+                return 0, 0.0
+            cov = min(1.0, (max(b for _, b in inside) - min(a for a, _ in inside)) / float(span))
+            return len(inside), cov
+
+        n_valid = len(valid_pairs)
+        abs_ms_pairs = [(s, e) for s, _sn, e, _en in valid_pairs]
+        abs_ms_in, abs_ms_cov = _block_stats(abs_ms_pairs)
+
+        all_numeric = all(sn and en for _s, sn, _e, en in valid_pairs)
+        abs_sec_pairs = [(s * 1000.0, e * 1000.0) for s, _sn, e, _en in valid_pairs]
+        abs_sec_in, abs_sec_cov = _block_stats(abs_sec_pairs) if all_numeric else (0, 0.0)
+
+        rel_ok = (
+            w_start > 0
+            and all(0.0 <= s < e <= float(span + SECONDS_MARGIN_MS) for s, _sn, e, _en in valid_pairs)
+            and min(s for s, _sn, _e, _en in valid_pairs) < float(w_start)
+        )
+        rel_ms_pairs = [(s + w_start, e + w_start) for s, _sn, e, _en in valid_pairs]
+        rel_ms_in, rel_ms_cov = _block_stats(rel_ms_pairs) if rel_ok else (0, 0.0)
+
+        if abs_sec_in == n_valid and abs_sec_cov >= 0.5 and (abs_ms_in < n_valid or abs_ms_cov < 0.01):
+            return [(int(round(ps[0] * 1000.0)), int(round(pe[0] * 1000.0))) if ps and pe else None for ps, pe in raw_parsed]
+        if rel_ms_in == n_valid and abs_ms_in < n_valid and not (abs_sec_in == n_valid and abs_sec_cov >= 0.5 and rel_ms_cov < 0.01):
+            return [(int(round(ps[0])) + w_start, int(round(pe[0])) + w_start) if ps and pe else None for ps, pe in raw_parsed]
+        if abs_ms_in == n_valid:
+            return [(int(round(ps[0])), int(round(pe[0]))) if ps and pe else None for ps, pe in raw_parsed]
 
     out: list[tuple[int, int] | None] = []
     for ps, pe in raw_parsed:
@@ -470,8 +481,30 @@ def rebalance_top_chapters(
     - 多章分布中若存在某章子小节 ≥4 且时长同时 ≥35% 总跨度与 ≥2× 目标均长，
       按其子小节时间边界拆成 ~target_span 的子章，再走最短相邻跨度合并收敛。
     """
+    from video_workbench.core.clip_longform_cluster import cluster_candidates_fallback
+
     limit = max(1, int(max_count))
-    if len(chapters or []) < 2:
+    chapter_list = list(chapters or [])
+    cand_count = len(candidates or [])
+    if not chapter_list:
+        if cand_count > limit:
+            clustered = cluster_candidates_fallback(candidates, max_count=limit)
+            if clustered:
+                return clustered, {"split_chapters": 0, "merged_pairs": 0}
+        return [], {"split_chapters": 0, "merged_pairs": 0}
+    if len(chapter_list) == 1:
+        only = chapter_list[0]
+        span = max(0, int(only.get("end_ms") or 0) - int(only.get("start_ms") or 0))
+        valid_idx = {
+            int(i)
+            for i in (only.get("section_indexes") or [])
+            if 0 <= int(i) < cand_count
+        }
+        coverage = (len(valid_idx) / cand_count) if cand_count else 1.0
+        if span >= 3_600_000 and cand_count > limit and coverage >= 0.8:
+            clustered = cluster_candidates_fallback(candidates, max_count=limit)
+            if clustered:
+                return clustered, {"split_chapters": 0, "merged_pairs": 0}
         return list(chapters or []), {"split_chapters": 0, "merged_pairs": 0}
 
     ordered = sorted(

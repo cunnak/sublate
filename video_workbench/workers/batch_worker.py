@@ -54,6 +54,7 @@ def make_batch_handler(
 
         quality = str(payload.get("quality") or "1080P").upper()
         shared = {
+            "parent_job_id": str(getattr(ctx, "job_id", "") or ""),
             "quality": quality,
             "up_name": str(payload.get("up_name") or ""),
             "collection_title": str(payload.get("collection_title") or ""),

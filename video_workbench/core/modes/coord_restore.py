@@ -115,7 +115,9 @@ class CoordRestoreMixin:
                             "out_dir": str(payload.get("out_dir") or ""),
                             "skipped": [],
                             "failed": [],
-                            "selected_candidate_ids": [],
+                            "selected_candidate_ids": list(
+                                (result.get("review_selections") or {}).get(pid) or []
+                            ),
                             "generated_highlight_ids": [],
                             "partial_failures": [],
                             "notes": [],

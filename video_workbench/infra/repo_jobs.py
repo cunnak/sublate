@@ -247,7 +247,8 @@ class RepoJobsMixin:
                     chunk = wanted[start : start + _DELETE_CHUNK]
                     marks = ",".join("?" for _ in chunk)
                     rows = self.conn.execute(
-                        f"SELECT id FROM wb_job WHERE id IN ({marks})",
+                        f"SELECT id FROM wb_job WHERE id IN ({marks})"
+                        " AND status NOT IN ('queued','running')",
                         chunk,
                     ).fetchall()
                     for row in rows:
@@ -256,7 +257,11 @@ class RepoJobsMixin:
                 for start in range(0, len(to_delete), _DELETE_CHUNK):
                     chunk = to_delete[start : start + _DELETE_CHUNK]
                     marks = ",".join("?" for _ in chunk)
-                    self.conn.execute(f"DELETE FROM wb_job WHERE id IN ({marks})", chunk)
+                    self.conn.execute(
+                        f"DELETE FROM wb_job WHERE id IN ({marks})"
+                        " AND status NOT IN ('queued','running')",
+                        chunk,
+                    )
                 self.conn.execute("COMMIT")
             except Exception:
                 self.conn.execute("ROLLBACK")
