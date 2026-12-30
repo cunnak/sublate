@@ -108,6 +108,11 @@ def make_batch_handler(
                 )
                 child["reused"] = bool(child_result.get("reused"))
                 child["error"] = job.get("error_message") or ""
+                child["quality_requested"] = str(child_result.get("quality_requested") or "")
+                child["quality_actual"] = str(child_result.get("quality_actual") or "")
+                child["quality_downgraded"] = bool(child_result.get("quality_downgraded"))
+                child["source_capped"] = bool(child_result.get("source_capped"))
+                child["quality_message"] = str(child_result.get("quality_message") or "")
                 if child["status"] in TERMINAL:
                     done += 1
                 else:
@@ -169,6 +174,11 @@ def _build_batch_result_item(child: dict[str, Any]) -> dict[str, Any]:
             "status": child["status"],
             "error": child.get("error", ""),
             "reused": bool(child.get("reused")),
+            "quality_requested": str(child.get("quality_requested") or ""),
+            "quality_actual": str(child.get("quality_actual") or ""),
+            "quality_downgraded": bool(child.get("quality_downgraded")),
+            "source_capped": bool(child.get("source_capped")),
+            "quality_message": str(child.get("quality_message") or ""),
         },
         item,
     )

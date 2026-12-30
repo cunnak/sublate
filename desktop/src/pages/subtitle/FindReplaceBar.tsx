@@ -9,7 +9,7 @@
  * 范围二选一：全部 / 选中段。选「选中段」但没有勾选时按钮禁用，
  * 而不是悄悄退化成「全部替换」（那是不可撤销的破坏性差异）。
  */
-import { useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { Replace } from "lucide-react";
 
 import { Icon } from "../../components/ui/Icon";
@@ -51,18 +51,22 @@ export function FindReplaceBar({
   const [caseSensitive, setCaseSensitive] = useState<boolean>(false);
   const [onlySelected, setOnlySelected] = useState<boolean>(false);
   const [busy, setBusy] = useState<boolean>(false);
+  const projectIdRef = useRef(projectId);
+  projectIdRef.current = projectId;
 
   const blocked =
     disabled || !projectId || busy || !pattern.trim() || (onlySelected && !selectedIds.length);
 
   const apply = (): void => {
     if (blocked) return;
+    const ownerProjectId = projectIdRef.current;
     setBusy(true);
     void (async () => {
       try {
         if (beforeApply) await beforeApply();
+        if (projectIdRef.current !== ownerProjectId) return;
         const payload: Record<string, unknown> = {
-          project_id: projectId,
+          project_id: ownerProjectId,
           op: "replace",
           pattern,
           replacement,
@@ -73,13 +77,14 @@ export function FindReplaceBar({
         // 这里显式传空数组反而会把语义压成「一段都不替换」。
         if (onlySelected) payload.segment_ids = selectedIds;
         const raw = asRecord(await callRawRpc("subtitle.op", payload));
+        if (projectIdRef.current !== ownerProjectId) return;
         const hits = pickNumber(raw, ["hits"]) ?? 0;
         // subtitle.op 会把替换后的完整段表放在 segments 里；替换前那份由上层传。
         // 只有真替换成功（hits > 0 且后端回了新表）才记历史，空命中不占撤销栈。
         const after = asRows(raw.segments);
         if (hits > 0 && after.length) {
           recordSubtitleSnapshotCommand({
-            projectId,
+            projectId: ownerProjectId,
             label: t("subtitle.history.replace"),
             summary: t("subtitle.history.summary", {
               before: beforeSegments.length,
@@ -91,6 +96,7 @@ export function FindReplaceBar({
         }
         onApplied(hits);
       } catch (caught) {
+        if (projectIdRef.current !== ownerProjectId) return;
         onError(resolveUnknownError(caught));
       } finally {
         setBusy(false);

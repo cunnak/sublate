@@ -42,7 +42,7 @@ import {
 } from "./jobs-logic";
 import { PipelineCard } from "./jobs/PipelineCard";
 import { JobsClearMenu } from "./jobs/JobsClearMenu";
-import { applyChildToParent, applyPipelineProgress, eventPatch, removeDeletedJobs, upsertJob } from "./jobs/job-events";
+import { applyChildToParent, applyPipelineProgress, eventPatch, mergeLoadedJobs, removeDeletedJobs, upsertJob } from "./jobs/job-events";
 import { jobKindKey } from "./jobs/job-labels";
 import {
   asRecord,
@@ -80,29 +80,48 @@ export function JobsPanel(_props: JobsPanelProps): ReactNode {
   const [moreOpen, setMoreOpen] = useState<boolean>(false);
   const [clearing, setClearing] = useState<boolean>(false);
   const [errorExpanded, setErrorExpanded] = useState<Record<string, boolean>>({});
+  const jobsSeqRef = useRef(0);
+  const deletedIdsRef = useRef<Set<string>>(new Set());
 
   const load = useCallback(async (): Promise<void> => {
     if (!hasDesktopBridge()) {
       setLoading(false);
       return;
     }
+    const seq = ++jobsSeqRef.current;
     try {
       // `job_list()` 在 service.py 里**不接受任何参数**（上限 100 是后端常量）。
       // 早先传了 `{ limit: 100 }`，后端按参数签名校验直接抛
       // 「got an unexpected keyword argument 'limit'」——被 catch 住没崩，
       // 但每次进面板都会在控制台刷一条 error。这里按真实签名调。
       const result = await callRpc("job.list");
-      setJobs(toJobRows(result));
+      if (seq !== jobsSeqRef.current) return;
+      const loaded = toJobRows(result).filter((row) => !deletedIdsRef.current.has(String(row.id)));
+      setJobs((rows) => mergeLoadedJobs(rows, loaded));
       setError(null);
     } catch (caught) {
+      if (seq !== jobsSeqRef.current) return;
       setError(resolveUnknownError(caught));
     } finally {
-      setLoading(false);
+      if (seq === jobsSeqRef.current) setLoading(false);
     }
   }, []);
 
   const loadRef = useRef(load);
   loadRef.current = load;
+
+  const rememberDeleted = useCallback((ids: readonly unknown[]): void => {
+    for (const item of ids) {
+      const id = String(item ?? "").trim();
+      if (!id) continue;
+      deletedIdsRef.current.add(id);
+      while (deletedIdsRef.current.size > 500) {
+        const oldest = deletedIdsRef.current.values().next().value;
+        if (oldest === undefined) break;
+        deletedIdsRef.current.delete(oldest);
+      }
+    }
+  }, []);
 
   /** 事件驱动同步（A）：实时合并事件包，收尾类事件再对账一次。 */
   const scheduleReconcile = useCallback((): void => {
@@ -124,6 +143,7 @@ export function JobsPanel(_props: JobsPanelProps): ReactNode {
       const name = String(event.name);
       if (name === "job.created" || name === "job.updated" || name === "job.finished") {
         const patch = eventPatch(name, asRecord(event.payload));
+        if (patch && deletedIdsRef.current.has(String(patch.id ?? ""))) return;
         // 合并进度包走 mergeJobEventPatch（MERGE_KEEP 八键不被扁平心跳抹掉），
         // 子任务的事件还要写进父卡那一步——父卡不重建、抽屉不折起。
         if (patch) setJobs((rows) => applyChildToParent(upsertJob(rows, patch), patch));
@@ -133,6 +153,8 @@ export function JobsPanel(_props: JobsPanelProps): ReactNode {
       if (name === "job.deleted") {
         const payload = asRecord(event.payload);
         const ids = Array.isArray(payload.ids) ? payload.ids : [];
+        rememberDeleted(ids);
+        jobsSeqRef.current += 1;
         setJobs((rows) => removeDeletedJobs(rows, ids));
         scheduleReconcile();
         return;
@@ -165,7 +187,7 @@ export function JobsPanel(_props: JobsPanelProps): ReactNode {
     return () => {
       if (typeof off === "function") off();
     };
-  }, [scheduleReconcile]);
+  }, [rememberDeleted, scheduleReconcile]);
 
   // 对账：窗口重新获得焦点 / 标签页重新可见时拉一次真状态（事件可能丢）。
   useEffect(() => {
@@ -230,6 +252,7 @@ export function JobsPanel(_props: JobsPanelProps): ReactNode {
     void callRpc("job.delete", { id })
       .then((res) => {
         const ids = Array.isArray(res?.deleted) && res.deleted.length ? res.deleted : [id];
+        rememberDeleted(ids);
         setJobs((rows) => removeDeletedJobs(rows, ids));
         feedback.reportText(t("jobs.deleted"), "ok");
         return loadRef.current();
@@ -244,6 +267,7 @@ export function JobsPanel(_props: JobsPanelProps): ReactNode {
     void callRpc("job.clear", { scope })
       .then((res) => {
         const ids = Array.isArray(res?.deleted) ? res.deleted : [];
+        rememberDeleted(ids);
         if (ids.length) setJobs((rows) => removeDeletedJobs(rows, ids));
         const count = typeof res?.count === "number" ? res.count : ids.length;
         feedback.reportText(
@@ -337,7 +361,8 @@ export function JobsPanel(_props: JobsPanelProps): ReactNode {
         onResult: feedback.report,
       },
       // 暂停/继续需要 M5 的队列控制，`job.*` 没有对应方法 → 整项不渲染。
-      { pauseSupported: false, retrySoftwareSupported: true },
+      // Q9 Option 1：软解重试只在 ExportQueuePanel 出现，任务中心右键不再提供。
+      { pauseSupported: false, retrySoftwareSupported: false },
     );
 
   const renderRow = (row: JobRow): ReactNode => {

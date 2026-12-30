@@ -17,6 +17,7 @@ import { localizeJobStage, type JsonPrimitive } from "../i18n/semantics";
 import {
   collectFoldedChildIds,
   isHiddenSingleBatch,
+  isTerminalJobStatus,
   PIPELINE_JOB_TYPE,
   type JobRow,
 } from "../panels/jobs-logic";
@@ -246,7 +247,7 @@ export function mergeJobEntry(
     type: parsed.type || prev.type,
     title: parsed.title || prev.title,
     targetTitle: parsed.targetTitle || prev.targetTitle,
-    status: hasStatus ? parsed.status : prev.status,
+    status: hasStatus && !(isTerminalJobStatus(prev.status) && !isTerminalJobStatus(parsed.status)) ? parsed.status : prev.status,
     stage,
     stageCode,
     stageParams,
@@ -274,6 +275,18 @@ export function upsertJobEntry(
   if (index >= 0) next[index] = merged;
   else next.unshift(merged);
   return next;
+}
+
+/** 全量 `job.list` 回填：终态单调，迟到的旧快照不能把终态行翻回 running。 */
+export function mergeStatusBarList(
+  current: readonly JobEntry[],
+  loaded: readonly JobEntry[],
+): JobEntry[] {
+  const prevById = new Map(current.map((entry) => [entry.id, entry] as const));
+  return loaded.map((entry) => {
+    const prev = prevById.get(entry.id);
+    return prev && isTerminalJobStatus(prev.status) && !isTerminalJobStatus(entry.status) ? prev : entry;
+  });
 }
 
 /** 响应 `job.deleted` 立即移除底栏里对应的任务。 */
@@ -392,16 +405,17 @@ export function summarizeStatusBarJobs(jobs: readonly JobEntry[]): StatusBarJobS
       handledBatches.add(batchId);
       const activeInBatch = group.filter((item) => isActiveStatus(item.status));
       if (activeInBatch.length === 0) continue;
-      const terminalCount = group.length - activeInBatch.length;
+      const batchTotal = Math.max(group.length, ...group.map((item) => (item.batchTotal > 0 ? item.batchTotal : 0)));
+      const terminalCount = Math.max(0, batchTotal - activeInBatch.length);
       const activeProgress = activeInBatch.reduce((sum, item) => sum + item.progress, 0);
-      const batchProgress = Math.max(0, Math.min(1, (terminalCount + activeProgress) / group.length));
+      const batchProgress = Math.max(0, Math.min(1, (terminalCount + activeProgress) / batchTotal));
       const batchLead = activeInBatch.find((item) => isRunningStatus(item.status)) ?? activeInBatch[0];
-      const current = Math.min(group.length, terminalCount + 1);
+      const current = Math.min(batchTotal, terminalCount + 1);
       const baseLabel = resolveJobStepLabel(batchLead);
-      const ratioToken = `${current}/${group.length}`;
+      const ratioToken = `${current}/${batchTotal}`;
       const step = baseLabel.includes(ratioToken)
         ? baseLabel
-        : t("job.stage.batch_item", { label: baseLabel, current, total: group.length });
+        : t("job.stage.batch_item", { label: baseLabel, current, total: batchTotal });
       logicalActive.push({
         status: batchLead.status,
         progress: batchProgress,

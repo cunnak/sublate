@@ -17,6 +17,14 @@ import {
 import type { ChapterGranularity } from "./clip-longform-actions";
 import { EMPTY_FOCUS, WATCHED_JOB_TYPES } from "./clip-page-helpers";
 
+/** job.get 对已删除的 job 抛 NOT_FOUND：这类 id 要从 watchedJobs 里摘掉，不能永远占着轮询。 */
+function isNotFoundError(caught: unknown): boolean {
+  if (!caught || typeof caught !== "object") return false;
+  const code = String((caught as { code?: unknown }).code ?? "").toUpperCase();
+  if (code === "NOT_FOUND") return true;
+  return String((caught as { message?: unknown }).message ?? "").includes("[NOT_FOUND]");
+}
+
 interface UseClipJobsAndEventsInput {
   projectId: string;
   projectIdRef: MutableRefObject<string>;
@@ -59,9 +67,11 @@ export function useClipJobsAndEvents({
   }, []);
 
   const reloadFocus = useCallback(async (): Promise<void> => {
-    if (!projectIdRef.current) return;
+    const ownerProjectId = projectIdRef.current;
+    if (!ownerProjectId) return;
     try {
-      const raw = asRecord(await callRawRpc("clip.focus", { project_id: projectIdRef.current }));
+      const raw = asRecord(await callRawRpc("clip.focus", { project_id: ownerProjectId }));
+      if (projectIdRef.current !== ownerProjectId) return;
       setFocusState(toClipFocusState(raw));
     } catch {
       // 轨迹读不到就保持上一份：一次读取失败不该把界面上的轨迹清空。
@@ -174,8 +184,9 @@ export function useClipJobsAndEvents({
               code: pickString(raw, ["error_code"]),
               msgCode: pickString(raw, ["msg_code"]),
             });
-          } catch {
-            // 单次轮询失败不弹错：下一拍再试。
+          } catch (caught) {
+            // 单次轮询失败不弹错：下一拍再试。NOT_FOUND 的 id 已经不在库里了，直接摘掉。
+            if (isNotFoundError(caught)) setWatchedJobs((prev) => prev.filter((item) => item.id !== job.id));
           }
         }
       })();
@@ -187,6 +198,11 @@ export function useClipJobsAndEvents({
     const bridge = window.wbDesktop;
     if (!bridge || typeof bridge.onEvent !== "function") return;
     const off = bridge.onEvent((event) => {
+      if (event.name === "job.deleted") {
+        const deleted = asRecord(event.payload).ids;
+        if (Array.isArray(deleted)) setWatchedJobs((prev) => prev.filter((job) => !deleted.includes(job.id)));
+        return;
+      }
       if (event.name === "app.settings") {
         applyGranularity(asRecord(asRecord(event.payload).settings));
         return;

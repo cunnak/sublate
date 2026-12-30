@@ -78,16 +78,25 @@ try {
       count: COUNT, scrollTop: 52500, viewportHeight: VIEW_H, rowHeight: ROW_H, overscan: 24,
       pinnedIndices: [-3, 4, 4, 1505, 2992, 9999],
     });
-    const conserved = res.topPad + res.indices.length * ROW_H + res.bottomPad === COUNT * ROW_H;
-    const visualStartOffset = res.topPad + res.indices.indexOf(res.start) * ROW_H;
+    let cursor = 0;
+    let runsConserved = Array.isArray(res.runs) && res.runs.length === 3;
+    for (const run of res.runs) {
+      runsConserved = runsConserved && run.top === run.start * ROW_H &&
+        run.spacerBefore === Math.max(0, run.top - cursor);
+      cursor = run.end * ROW_H;
+    }
+    const conserved = runsConserved && cursor + res.bottomPad === COUNT * ROW_H &&
+      res.runs.reduce((n, run) => n + (run.end - run.start), 0) === res.indices.length;
+    const startRun = res.runs.find((run) => run.start === res.start);
     check(
       "VW-3",
-      "pinned leading/in-window/trailing indices stay mounted and conserve offset + height",
+      "pinned leading/in-window/trailing indices stay mounted and contiguous runs conserve offsets",
       res.virtualized &&
         res.indices.includes(4) && res.indices.includes(1505) && res.indices.includes(2992) &&
         !res.indices.includes(-3) && !res.indices.includes(9999) &&
-        isStrictlyAscending(res.indices) && conserved && visualStartOffset === res.start * ROW_H,
-      { start: res.start, visualStartOffset, expected: res.start * ROW_H },
+        isStrictlyAscending(res.indices) && conserved && Boolean(startRun) &&
+        startRun.top === res.start * ROW_H && res.topPad === res.runs[0].spacerBefore,
+      { start: res.start, runs: res.runs, bottomPad: res.bottomPad },
     );
   }
 

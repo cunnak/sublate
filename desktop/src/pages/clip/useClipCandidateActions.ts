@@ -1,7 +1,7 @@
 /**
  * useClipCandidateActions.ts —— 切片台候选 CRUD、长录播分析/去水/高光/精析/主题聚合与待审确认动作。
  */
-import type { Dispatch, SetStateAction } from "react";
+import { useRef, type Dispatch, type SetStateAction } from "react";
 
 import type { PendingClipReviewItem } from "../../../shared/ipc-contract";
 import type { ClipCandidateState, ClipSliceSnapshot } from "../../history/clip-command";
@@ -85,8 +85,11 @@ export function useClipCandidateActions({
   setError,
   run,
 }: UseClipCandidateActionsInput) {
+  const projectIdRef = useRef(projectId);
+  projectIdRef.current = projectId;
   const confirmPendingReview = (): void => {
     if (!activeReview || checkedIds.length === 0 || reviewBusy) return;
+    const ownerProjectId = projectIdRef.current;
     const reviewId = activeReview.review_id;
     const pickedIds = checkedIds.slice();
     const remainingOther = pendingReviews.filter(
@@ -96,6 +99,7 @@ export function useClipCandidateActions({
     setError("");
     void callRpc("task_mode.confirm_review", { review_id: reviewId, candidate_ids: pickedIds })
       .then(() => {
+        if (projectIdRef.current !== ownerProjectId) return;
         setPendingReviews((prev) => prev.filter((item) => item.review_id !== reviewId));
         setOnlyChecked(false);
         setNextReviewPrompt(remainingOther[0] ?? null);
@@ -107,11 +111,13 @@ export function useClipCandidateActions({
 
   const cancelPendingReview = (): void => {
     if (!activeReview || reviewBusy) return;
+    const ownerProjectId = projectIdRef.current;
     const reviewId = activeReview.review_id;
     setReviewBusy(true);
     setError("");
     void callRpc("task_mode.cancel_review", { review_id: reviewId })
       .then((res) => {
+        if (projectIdRef.current !== ownerProjectId) return;
         const nextItems = Array.isArray(res?.items)
           ? res.items
           : pendingReviews.filter((item) => item.review_id !== reviewId);
@@ -125,32 +131,42 @@ export function useClipCandidateActions({
   };
 
   const startAnalyze = (request: Omit<AnalyzeRequest, "projectId">): void => {
+    const ownerProjectId = projectIdRef.current;
     void run(async () => {
       watchJob(await submitAnalyze({ ...request, projectId }), "clip.analyze");
+      if (projectIdRef.current !== ownerProjectId) return "";
       return t("clip.analyze.started");
     });
   };
   const startCompact = (candidateId: string, level: CompactLevel): void => {
+    const ownerProjectId = projectIdRef.current;
     void run(async () => {
       watchJob(await submitCompact(candidateId, level), "clip.compact");
+      if (projectIdRef.current !== ownerProjectId) return "";
       return t("clip.compact.started");
     });
   };
   const startHighlights = (candidateId: string): void => {
+    const ownerProjectId = projectIdRef.current;
     void run(async () => {
       watchJob(await submitHighlights(candidateId, 5), "clip.highlights");
+      if (projectIdRef.current !== ownerProjectId) return "";
       return t("clip.highlights.started");
     });
   };
   const startRefine = (candidateId: string): void => {
+    const ownerProjectId = projectIdRef.current;
     void run(async () => {
       watchJob(await submitRefine(candidateId), "clip.refine");
+      if (projectIdRef.current !== ownerProjectId) return "";
       return t("clip.refine.started");
     });
   };
   const startTopicCompile = (topic: string, maxDurationSec: number, chapterIds: string[] | null): void => {
+    const ownerProjectId = projectIdRef.current;
     void run(async () => {
       watchJob(await submitTopicCompile(projectId, topic, maxDurationSec, chapterIds), "clip.topic.compile");
+      if (projectIdRef.current !== ownerProjectId) return "";
       return t("clip.topic.started");
     });
   };
@@ -195,8 +211,10 @@ export function useClipCandidateActions({
   };
 
   const create = (): void => {
+    const ownerProjectId = projectIdRef.current;
     void run(async () => {
       const raw = asRecord(await callRawRpc("clip.create", { project_id: projectId, kind: "highlight", start_ms: startMs, end_ms: endMs, title }));
+      if (projectIdRef.current !== ownerProjectId) return "";
       const newId = pickString(asRecord(raw.candidate), ["id"]) || pickString(raw, ["id"]);
       if (newId) {
         setSelectedId(newId);
@@ -233,11 +251,13 @@ export function useClipCandidateActions({
 
   const deleteWithCascade = (cascade: boolean, clearSelected = false): void => {
     if (!selected) return;
+    const ownerProjectId = projectIdRef.current;
     const id = selected.id;
     setDeleting(true);
     void run(async () => {
       try {
         const raw = asRecord(await submitDeleteCandidate(id, cascade));
+        if (projectIdRef.current !== ownerProjectId) return "";
         const deletedCount = pickNumber(raw, ["deleted_count"]) ?? 1;
         const skippedCount = pickNumber(raw, ["skipped_count"]) ?? 0;
         setDeleteOpen(false);

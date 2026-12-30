@@ -67,6 +67,8 @@ export function ClipChapterTextCard({
   const [compactNote, setCompactNote] = useState<string>("");
   const preserveCompactNoteRef = useRef<boolean>(false);
   const loadSeqRef = useRef<number>(0);
+  const projectIdRef = useRef<string>(projectId);
+  projectIdRef.current = projectId;
   const scopeRef = useRef<Scope>(scope);
   scopeRef.current = scope;
   const copiedTimerRef = useRef<number | null>(null);
@@ -102,6 +104,7 @@ export function ClipChapterTextCard({
     overrideCheckedIds?: readonly string[],
   ): Promise<void> => {
     const seq = ++loadSeqRef.current;
+    const ownerProjectId = projectIdRef.current;
     if (!projectId) {
       setData(null);
       setFailed("");
@@ -117,15 +120,15 @@ export function ClipChapterTextCard({
       if (targetScope === "merged") params.candidate_ids = [...effCheckedIds];
       else if (targetScope === "candidate") params.candidate_id = effCandidateId;
       const nextData = toClipChaptersText(asRecord(await callRawRpc("clip.chapters.text", params)));
-      if (seq !== loadSeqRef.current) return;
+      if (seq !== loadSeqRef.current || ownerProjectId !== projectIdRef.current) return;
       setData(nextData);
       setFailed("");
     } catch (caught: unknown) {
-      if (seq !== loadSeqRef.current) return;
+      if (seq !== loadSeqRef.current || ownerProjectId !== projectIdRef.current) return;
       setData(null);
       setFailed(resolveUnknownError(caught));
     } finally {
-      if (seq === loadSeqRef.current) setLoading(false);
+      if (seq === loadSeqRef.current && ownerProjectId === projectIdRef.current) setLoading(false);
     }
   }, [projectId, candidateId, checkedIds, scope, clipTick]);
 
@@ -145,6 +148,7 @@ export function ClipChapterTextCard({
    */
   const compactChapters = useCallback((): void => {
     if (compactBusy || !projectId) return;
+    const ownerProjectId = projectIdRef.current;
     void (async () => {
       setCompactBusy(true);
       try {
@@ -152,6 +156,7 @@ export function ClipChapterTextCard({
         if (scope === "merged") params.candidate_ids = [...checkedIds];
         else if (scope === "candidate") params.candidate_id = candidateId;
         const raw = asRecord(await callRawRpc("clip.chapters.compact", params));
+        if (projectIdRef.current !== ownerProjectId) return;
         const mergedPairs = Number(raw.merged_pairs ?? 0);
         const remainingOver = Number(raw.remaining_over_limit ?? 0);
         const deletedIds = Array.isArray(raw.deleted_ids) ? raw.deleted_ids.map(String) : [];
@@ -178,6 +183,7 @@ export function ClipChapterTextCard({
             : t("clip.chapters.compactDone", { merged: mergedPairs })
         );
       } catch (caught: unknown) {
+        if (projectIdRef.current !== ownerProjectId) return;
         onError(resolveUnknownError(caught));
       } finally {
         setCompactBusy(false);

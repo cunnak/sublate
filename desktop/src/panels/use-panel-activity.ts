@@ -10,10 +10,11 @@
  *
  * 只读：这里不发任何写操作，也不改面板形态。
  */
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { callRawRpc, exportQueueRpc, hasDesktopBridge } from "../system/rpc";
 import { useHistory } from "../history/store";
+import { collectFoldedChildIds, isHiddenSingleBatch, toJobRows } from "./jobs-logic";
 
 /** 任务/队列里算「活跃」的状态；其余一律当终态。 */
 const ACTIVE_STATUSES = new Set(["queued", "pending", "running", "paused"]);
@@ -49,10 +50,14 @@ function rowsOf(raw: unknown): Record<string, unknown>[] {
 }
 
 function countJobs(rows: Record<string, unknown>[]): { running: number; failed: number } {
+  const jobRows = toJobRows(rows);
+  const folded = collectFoldedChildIds(jobRows);
   let running = 0;
   let failed = 0;
-  for (const row of rows) {
-    const status = pickString(row, ["status", "state"]).toLowerCase();
+  for (const job of jobRows) {
+    if (folded[job.id]) continue;
+    if (isHiddenSingleBatch(job)) continue;
+    const status = pickString(job as unknown as Record<string, unknown>, ["status", "state"]).toLowerCase();
     if (ACTIVE_STATUSES.has(status)) running += 1;
     else if (status === "failed" || status === "error") failed += 1;
   }
@@ -72,11 +77,15 @@ export function usePanelActivity(): PanelActivity {
   const history = useHistory();
   const [jobCounts, setJobCounts] = useState<{ running: number; failed: number }>({ running: 0, failed: 0 });
   const [exportActive, setExportActive] = useState<number>(0);
+  const jobReloadTimer = useRef<number | null>(null);
+  const jobsSeqRef = useRef(0);
 
   const loadJobs = useCallback(async (): Promise<void> => {
     if (!hasDesktopBridge()) return;
+    const seq = ++jobsSeqRef.current;
     try {
-      setJobCounts(countJobs(rowsOf(await callRawRpc("job.list"))));
+      const counts = countJobs(rowsOf(await callRawRpc("job.list")));
+      if (seq === jobsSeqRef.current) setJobCounts(counts);
     } catch {
       // 读不到就保持上一次快照：一次失败不该把角标清零。
     }
@@ -103,7 +112,11 @@ export function usePanelActivity(): PanelActivity {
     const off = bridge.onEvent((event) => {
       const name = String(event.name);
       if (name.startsWith("job.")) {
-        void loadJobs();
+        if (jobReloadTimer.current !== null) window.clearTimeout(jobReloadTimer.current);
+        jobReloadTimer.current = window.setTimeout(() => {
+          jobReloadTimer.current = null;
+          void loadJobs();
+        }, 120);
         return;
       }
       if (name === "export.queue.updated") {
@@ -112,6 +125,10 @@ export function usePanelActivity(): PanelActivity {
     });
     return () => {
       if (typeof off === "function") off();
+      if (jobReloadTimer.current !== null) {
+        window.clearTimeout(jobReloadTimer.current);
+        jobReloadTimer.current = null;
+      }
     };
   }, [loadJobs]);
 

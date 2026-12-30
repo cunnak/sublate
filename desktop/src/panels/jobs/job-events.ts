@@ -13,7 +13,7 @@
  * 折叠去重、Tab 过滤、徽章、步骤动作全部走 `jobs-logic.ts`，这里不重写第二份。
  */
 import type { JobRow } from "../jobs-logic";
-import { findPipelineParentId, mergeJobEventPatch } from "../jobs-logic";
+import { findPipelineParentId, isTerminalJobStatus, mergeJobEventPatch } from "../jobs-logic";
 
 function asRecord(value: unknown): Record<string, unknown> {
   if (value && typeof value === "object" && !Array.isArray(value)) return value as Record<string, unknown>;
@@ -46,8 +46,19 @@ export function upsertJob(rows: readonly JobRow[], patch: JobRow | null | undefi
   if (!patch || !patch.id) return next;
   const index = next.findIndex((row) => String(row?.id ?? "") === String(patch.id));
   if (index < 0) return [patch, ...next];
+  // 终态是单调的：迟到的进度心跳（running）不能把已 succeeded/failed/canceled 的行翻回去。
+  if (isStaleJobStatusPatch(next[index], patch)) return next;
   next[index] = mergeJobEventPatch(next[index], patch) ?? patch;
   return next;
+}
+
+/** True when a patch would demote an already-terminal row back to an active status. */
+export function isStaleJobStatusPatch(prev: JobRow | undefined, patch: JobRow | null | undefined): boolean {
+  if (!prev || !patch) return false;
+  const before = String(prev.status ?? "");
+  const after = String(patch.status ?? "");
+  if (!before || !after || before === after) return false;
+  return isTerminalJobStatus(before) && !isTerminalJobStatus(after);
 }
 
 /** 事件载荷 → 一条任务补丁（三种事件形状都收）。 */
@@ -161,4 +172,13 @@ export function removeDeletedJobs(
   const drop = new Set(ids.map((item) => String(item ?? "").trim()).filter(Boolean));
   if (!drop.size) return list.slice();
   return list.filter((row) => !drop.has(String(row?.id ?? "")));
+}
+
+/** Full-list reconcile: never let a late snapshot demote a terminal row back to active. */
+export function mergeLoadedJobs(prev: readonly JobRow[], loaded: readonly JobRow[]): JobRow[] {
+  const byId = new Map(prev.map((row) => [String(row?.id ?? ""), row] as const));
+  return loaded.map((row) => {
+    const old = byId.get(String(row?.id ?? ""));
+    return old && isStaleJobStatusPatch(old, row) ? old : row;
+  });
 }

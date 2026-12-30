@@ -4,7 +4,6 @@
  */
 import { useEffect, useMemo, useRef, useState, type ClipboardEvent, type ReactNode } from "react";
 import { Download, FolderOpen, Link2, ListPlus, RefreshCw, Trash2 } from "lucide-react";
-
 import type {
   ClipExportPreset,
   DownloadBackendsResult,
@@ -50,10 +49,8 @@ import { RecentDownloadsSection } from "./capture/RecentDownloadsSection";
 import { RunModeDialog } from "./library/RunModeDialog";
 import { useRefreshSpin } from "../components/ui/useRefreshSpin";
 import { localizeModuleLabel, localizeTaskModeName } from "../i18n/catalog-labels";
-
 /** 画质下拉选项：顺序即 `capture-logic.QUALITY_VALUES`（从高到低，1080P 居中）。 */
 const QUALITY_OPTIONS: readonly string[] = QUALITY_VALUES;
-
 /** 跨页「去确认合并」的自定义事件名（任务中心派发，本页接收）。 */
 const FOCUS_EVENT = "wb:capture-focus-pending";
 /** 待合并区高亮时长：与旧版 `focusMergeCard` 的 1600ms 一致。 */
@@ -65,9 +62,7 @@ const RECENT_RELOAD_DEBOUNCE_MS = 400;
 /** 键盘输入自动解析防抖：与 D2 决策的 500ms 一致。 */
 const RESOLVE_DEBOUNCE_MS = 500;
 const DOWNLOAD_BATCH_TYPE = "download.batch";
-
 type CaptureTab = "link" | "local";
-
 interface ResolvedVideo {
   key: string;
   bvid: string;
@@ -82,7 +77,6 @@ interface ResolvedVideo {
   /** 原始 resolve 条目：aid / cid / page_count / collection_index 必须原样带给 download.start。 */
   raw: Obj;
 }
-
 function toResolvedVideos(value: Obj): ResolvedVideo[] {
   return asRows(value.items).map((item, index) => {
     const bvid = pickString(item, ["bvid"]);
@@ -104,7 +98,6 @@ function toResolvedVideos(value: Obj): ResolvedVideo[] {
     };
   });
 }
-
 /** 步骤深拷贝：改参数与排序时不能就地改后端给的载荷。 */
 function cloneSteps(rows: readonly TaskModeStep[] | null | undefined): TaskModeStep[] {
   return (rows ?? []).map((step) => ({
@@ -112,7 +105,6 @@ function cloneSteps(rows: readonly TaskModeStep[] | null | undefined): TaskModeS
     params: { ...(step?.params ?? {}) },
   }));
 }
-
 /** `job.list` 里最近 4 条下载批次（与旧版 `loadRecent` 同一口径）。 */
 function pickDownloadBatches(jobs: unknown): WbJobSnapshot[] {
   const rows = Array.isArray(jobs) ? jobs : [];
@@ -717,6 +709,14 @@ export function CapturePage(): ReactNode {
       if (name === "job.created" || name === "job.updated" || name === "job.finished") {
         scheduleRecentReload();
       }
+      if (name === "job.deleted") {
+        const deleted = asRecord(event.payload).ids;
+        const gone = new Set((Array.isArray(deleted) ? deleted : []).map((id) => String(id)));
+        setRecentJobs((rows) => rows.filter((row) => !gone.has(String(row.id))));
+        setRecentRows((rows) => rows.filter((row) => !gone.has(String(row.id))));
+        return;
+      }
+      if (name === "download.backends.changed") { void callRpc("download.backends").then(setBackends).catch(() => undefined); }
     });
     return () => {
       if (typeof off === "function") off();

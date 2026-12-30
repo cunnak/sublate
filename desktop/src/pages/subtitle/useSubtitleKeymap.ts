@@ -10,6 +10,8 @@ import type { EditableRow } from "./subtitle-page-helpers";
 interface UseSubtitleKeymapInput {
   segments: EditableRow[];
   selected: Set<string>;
+  /** 过滤/QC 过滤后当前可见的行（与屏幕顺序一致）——上下导航只能在这些行里走。 */
+  visibleSegments: EditableRow[];
   activeSegment: EditableRow | null | undefined;
   save: () => void;
   setFindOpen: (open: boolean) => void;
@@ -72,14 +74,16 @@ export function useSubtitleKeymap(input: UseSubtitleKeymapInput): void {
     }
     if (commandId === "subtitle.selectPrev" || commandId === "subtitle.selectNext") {
       const step = commandId === "subtitle.selectPrev" ? -1 : 1;
+      const visibleSegments = input.visibleSegments;
+      const visibleAt = (id: string): number => visibleSegments.findIndex((item) => item.id === id);
       const target = focused();
-      const at = target ? indexOf(target.id) : -1;
+      const at = target ? visibleAt(target.id) : -1;
       const next =
         at < 0
           ? step > 0
-            ? segments[0]
-            : segments[segments.length - 1]
-          : segments[Math.min(segments.length - 1, Math.max(0, at + step))];
+            ? visibleSegments[0]
+            : visibleSegments[visibleSegments.length - 1]
+          : visibleSegments[Math.min(visibleSegments.length - 1, Math.max(0, at + step))];
       if (!next) return true;
       input.setSelected(new Set([next.id]));
       input.seekToSegment(next);

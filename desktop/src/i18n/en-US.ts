@@ -1,12 +1,16 @@
 import type { I18nKey } from "./zh-CN";
+import { enUSErrorCodes } from "./en-US-errors";
 import { enUSShell } from "./en-US-shell";
 import { enUSPages } from "./en-US-pages";
 import { enUSPhase3 } from "./en-US-phase3";
 
 export const enUS: Record<I18nKey, string> = {
+  ...enUSErrorCodes,
   ...enUSShell,
   ...enUSPages,
   ...enUSPhase3,
+  "capture.recent.quality.downgraded": "Quality downgraded for {count} item(s): requested {requested}, got {actual}",
+  "capture.recent.quality.sourceCapped": "Source capped for {count} item(s): source max {actual} (requested {requested})",
   "capture.enqueueAndProcess": "Download and Process",
   "capture.enqueue.doneWithMode": "Task submitted (Download + {mode}); check progress in Jobs",
   "clip.chapters.overLimitWarn": "Currently {current} chapters, exceeding the Bilibili {max}-chapter limit by {over}",

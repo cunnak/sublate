@@ -24,20 +24,15 @@ from video_workbench.core.quality_guard import (
 from video_workbench.infra.db import now_iso
 from video_workbench.workers import download_worker as W
 
-
 class FakeCtx:
     def __init__(self):
         self.logs: list[str] = []
-
     def log(self, line):
         self.logs.append(str(line))
-
     def progress(self, *a, **k):
         return None
-
     def check_cancel(self):
         return None
-
     def should_cancel(self):
         return False
 
@@ -251,6 +246,9 @@ def test_warn_policy_passes_and_marks_quality_downgraded(service, tmp_path):
     assert sidecar["quality_downgraded"] is True
     assert sidecar["source_max_quality"] == "1080P+"
     assert sidecar["quality_actual"] == "480P"
+    assert out["quality_downgraded"] is True
+    assert out["source_capped"] is False
+    assert out["quality_message"]
 
 
 def test_source_capped_old_480p_passes_in_block_policy(service, tmp_path):
@@ -269,6 +267,8 @@ def test_source_capped_old_480p_passes_in_block_policy(service, tmp_path):
     assert sidecar["source_max_quality"] == "480P"
     assert sidecar["quality_downgraded"] is False
     assert service.repo.project_get(out["project_id"])["stage"] == "downloaded"
+    assert out["source_capped"] is True
+    assert out["quality_downgraded"] is False
 
 
 # ------------------------------------------------------------- #9 复用校验与覆盖联动

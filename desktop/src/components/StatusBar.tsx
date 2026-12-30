@@ -32,6 +32,7 @@ import { STAGES } from "../workspace/stages";
 import {
   extractJobEventPatch,
   normalizeJobList,
+  mergeStatusBarList,
   removeJobEntries,
   summarizeStatusBarJobs,
   toJobEntry,
@@ -100,6 +101,8 @@ export function StatusBar({ stage, modes, activity, openPanel, onTogglePanel }: 
   const [hardwareError, setHardwareError] = useState<string | null>(null);
   const [hardwareLoading, setHardwareLoading] = useState<boolean>(false);
   const reloadTimer = useRef<number | null>(null);
+  const jobsSeqRef = useRef(0);
+  const deletedIdsRef = useRef<Set<string>>(new Set());
 
   const loadHardware = useCallback(async (): Promise<void> => {
     if (!hasDesktopBridge()) {
@@ -122,9 +125,12 @@ export function StatusBar({ stage, modes, activity, openPanel, onTogglePanel }: 
 
   const loadJobs = useCallback(async (): Promise<void> => {
     if (!hasDesktopBridge()) return;
+    const seq = ++jobsSeqRef.current;
     try {
       const raw = await callRawRpc("job.list");
-      setJobs(normalizeJobList(raw));
+      if (seq !== jobsSeqRef.current) return;
+      const loaded = normalizeJobList(raw).filter((entry) => !deletedIdsRef.current.has(entry.id));
+      setJobs((current) => mergeStatusBarList(current, loaded));
     } catch {
       // 任务中心读不到不影响底栏其余读数；保持上一次快照，不清空成"无任务"。
     }
@@ -146,11 +152,24 @@ export function StatusBar({ stage, modes, activity, openPanel, onTogglePanel }: 
       if (!payload || typeof payload !== "object") return;
       if (name === "job.deleted") {
         const ids = Array.isArray(payload.ids) ? payload.ids : [];
+        for (const item of ids) {
+          const id = String(item ?? "").trim();
+          if (!id) continue;
+          deletedIdsRef.current.add(id);
+          while (deletedIdsRef.current.size > 500) {
+            const oldest = deletedIdsRef.current.values().next().value;
+            if (oldest === undefined) break;
+            deletedIdsRef.current.delete(oldest);
+          }
+        }
+        jobsSeqRef.current += 1;
         setJobs((current) => removeJobEntries(current, ids));
         return;
       }
       const patch = extractJobEventPatch(name, payload);
       if (!patch) return;
+      const patchId = String((patch as Record<string, unknown>).id ?? (patch as Record<string, unknown>).job_id ?? "");
+      if (patchId && deletedIdsRef.current.has(patchId)) return;
       setJobs((current) => upsertJobEntry(current, patch));
       if (name === "job.finished" || name === "job.queued" || name === "job.created") {
         // 终态/新任务时补一次全量，把标题与状态对齐（事件载荷不带全部字段）。

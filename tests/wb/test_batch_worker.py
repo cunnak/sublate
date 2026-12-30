@@ -92,6 +92,29 @@ def test_partial_failure_keeps_parent_successful():
     assert result["items"][1]["error"] == "大会员专享"
 
 
+class QualityManager(FakeManager):
+    def get(self, job_id):
+        row = super().get(job_id)
+        row["result"] = {
+            "quality_requested": "1080P",
+            "quality_actual": "480P",
+            "quality_downgraded": True,
+            "source_capped": False,
+            "quality_message": "warn",
+        }
+        return row
+
+
+def test_batch_item_surfaces_quality_downgrade_fields():
+    result = run(QualityManager(final=["succeeded"]), payload={"items": items("a")})
+    item = result["items"][0]
+    assert item["quality_requested"] == "1080P"
+    assert item["quality_actual"] == "480P"
+    assert item["quality_downgraded"] is True
+    assert item["source_capped"] is False
+    assert item["quality_message"] == "warn"
+
+
 def test_all_failed_marks_parent_failed():
     manager = FakeManager(final=["failed", "failed", "failed"], fail_titles={"a", "b", "c"})
     with pytest.raises(WBError) as info:

@@ -434,11 +434,15 @@ def make_download_handler(
                     sub_mode,
                     0,
                 )
+            reused_sidecar = read_sidecar(layout.sidecar)
             return {
                 "project_id": project_id,
                 "path": str(existing),
                 "reused": True,
-                "quality_actual": read_sidecar(layout.sidecar).get("quality_actual", ""),
+                "quality_requested": quality,
+                "quality_actual": reused_sidecar.get("quality_actual", ""),
+                "quality_downgraded": bool(reused_sidecar.get("quality_downgraded")),
+                "source_capped": bool(reused_sidecar.get("source_capped")),
             }
         had_existing = existing is not None and existing.is_file()
         old_source_path = existing
@@ -766,6 +770,9 @@ def make_download_handler(
             "reused": False,
             "quality_requested": quality,
             "quality_actual": str(decision.get("quality_actual") or actual_label or ""),
+            "quality_downgraded": bool(decision.get("quality_downgraded")),
+            "source_capped": bool(decision.get("source_capped")),
+            "quality_message": str(decision.get("message") or ""),
             "elapsed_s": getattr(result, "elapsed_s", None),
             "batch_id": payload.get("batch_id"),
             "subtitle": subtitle_result,

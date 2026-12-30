@@ -2,7 +2,7 @@
  * SubtitleWorkspace.tsx —— 字幕台主双栏工作区（播放器 / 虚拟化字幕表 / 时间轴 / 右侧检查器）。
  * 保留 Wave 2 SubtitleRowItem memoization 与 34/34 行高虚拟窗口。
  */
-import type { ReactNode, RefObject } from "react";
+import { Fragment, type ReactNode, type RefObject } from "react";
 
 import { VideoPlayer, type VideoSeekRequest } from "../../components/VideoPlayer";
 import { t } from "../../i18n";
@@ -101,27 +101,31 @@ export function SubtitleWorkspace({
                 </tr>
               </thead>
               <tbody>
-                {virtualWindow.virtualized ? <SubtitleSpacerRow height={virtualWindow.topPad} /> : null}
-                {virtualWindow.indices.map((visibleIdx) => {
-                  const item = visible[visibleIdx];
-                  if (!item) return null;
-                  const segment = item.segment;
-                  return (
-                    <SubtitleRowItem
-                      key={segment.id}
-                      segment={segment}
-                      fullIndex={item.fullIndex}
-                      isLastSegment={item.fullIndex >= segmentsCount - 1}
-                      isActive={activeSegmentId === segment.id}
-                      isSelected={selected.has(segment.id)}
-                      title={segment.text}
-                      onSeek={onSeek}
-                      onEditFocus={onEditFocus}
-                      onEditBlur={onEditBlur}
-                      {...rowCallbacks}
-                    />
-                  );
-                })}
+                {virtualWindow.runs.map((run) => (
+                  <Fragment key={"run-" + run.start}>
+                    {virtualWindow.virtualized && run.spacerBefore > 0 ? <SubtitleSpacerRow height={run.spacerBefore} /> : null}
+                    {virtualWindow.indices.filter((i) => i >= run.start && i < run.end).map((visibleIdx) => {
+                      const item = visible[visibleIdx];
+                      if (!item) return null;
+                      const segment = item.segment;
+                      return (
+                        <SubtitleRowItem
+                          key={segment.id}
+                          segment={segment}
+                          fullIndex={item.fullIndex}
+                          isLastSegment={item.fullIndex >= segmentsCount - 1}
+                          isActive={activeSegmentId === segment.id}
+                          isSelected={selected.has(segment.id)}
+                          title={segment.text}
+                          onSeek={onSeek}
+                          onEditFocus={onEditFocus}
+                          onEditBlur={onEditBlur}
+                          {...rowCallbacks}
+                        />
+                      );
+                    })}
+                  </Fragment>
+                ))}
                 {virtualWindow.virtualized ? <SubtitleSpacerRow height={virtualWindow.bottomPad} /> : null}
               </tbody>
             </table>

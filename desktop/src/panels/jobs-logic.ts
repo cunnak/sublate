@@ -96,7 +96,7 @@ export function isJobMoreTab(tab: string): boolean {
 export const PIPELINE_JOB_TYPE = "pipeline.run";
 
 /** 导出类前缀：这些前缀归「导出」，必须先于业务前缀判断。 */
-const EXPORT_PREFIXES = ["clip.export", "merge", "publish", "nle", "video.export"] as const;
+const EXPORT_PREFIXES = ["clip.export", "merge.export", "publish", "nle", "video.export"] as const;
 
 /* --------------------------------------------------------------- 基础读法 */
 
@@ -152,15 +152,15 @@ export function jobBucket(job: JobRow | null | undefined): Exclude<JobTabId, "al
   if (kind === "cuda.install") return "system";
   if (kind === "transcribe.cuda.install") return "system";
   if (kind === "dev.demo") return "system";
+  for (const prefix of EXPORT_PREFIXES) {
+    if (kind.startsWith(prefix)) return "export";
+  }
   if (kind.startsWith("download")) return "download";
   if (kind.startsWith("transcribe")) return "transcribe";
   if (kind.startsWith("subtitle")) return "subtitle";
   if (kind.startsWith("summary")) return "summary";
   if (kind.startsWith("clip")) return "clip";
   if (kind.startsWith("merge")) return "merge";
-  for (const prefix of EXPORT_PREFIXES) {
-    if (kind.startsWith(prefix)) return "export";
-  }
   return null;
 }
 

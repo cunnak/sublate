@@ -1,5 +1,7 @@
 /** zh-CN.ts —— 唯一字典真源（零依赖强类型 i18n；键名 2–3 段点分，插值 {name}）。 */
+import { zhCNErrorCodes } from "./zh-CN-errors";
 export const zhCN = {
+  ...zhCNErrorCodes,
   /* ------------------------------------------------------------------ 应用 */
   "app.name": "Sublate",
   "dock.queue.segments.one": "{count} 段",
@@ -24,7 +26,8 @@ export const zhCN = {
   "app.rootMissing": "未找到根节点：请检查 index.html 是否提供 #root 容器",
   "sidecar.exited.title": "后台引擎已意外退出",
   "sidecar.exited.body": "与本地处理引擎的连接已中断，请重启应用以恢复下载、转录与导出功能。",
-  "sidecar.exited.detail": "退出信息：{detail}", "sidecar.exited.dismiss": "忽略提示",
+  "sidecar.exited.detail": "退出信息：{detail}",
+  "sidecar.exited.dismiss": "忽略提示",
   /* ----------------------------------------------------------------- 顶栏 */
   "topbar.stage.rail": "工作区阶段",
   "topbar.project.label": "当前激活项目",
@@ -514,7 +517,6 @@ export const zhCN = {
   "timeline.clip.exported": "片段导出已开始",
   "timeline.clip.defaultTitle": "切片",
   "timeline.clip.tailSuffix": "·后段",
-
   "statusbar.progress.idle": "空闲",
   "statusbar.progress.summary": "{count} 个任务 · {step}",
   "statusbar.progress.percent": "{percent}%",
@@ -544,7 +546,6 @@ export const zhCN = {
   "statusbar.hardware.dialog.disk": "磁盘剩余",
   "statusbar.hardware.dialog.none": "未探测到",
   "statusbar.disk.refresh": "点击刷新磁盘与硬件状态",
-
   /* ---------------------------------------------------------------- 错误码 */
   "err.UNKNOWN": "操作失败：{message}",
   "err.YT_BOT_CHECK": "YouTube 要求确认不是机器人：请在设置页选择可用的 cookies.txt 后重试",
@@ -571,7 +572,6 @@ export const zhCN = {
   "err.SUMMARY_EXPORT_NOT_FOUND": "找不到要导出的项目或合集",
   "err.SUMMARY_EXPORT_NO_SUMMARY": "这个项目还没有可导出的总结，先生成一版",
   "err.SUMMARY_EXPORT_NO_COLLECTION": "这个合集还没有可导出的综述，先生成一版合集总览",
-
   /* ------------------------------------------------------------- 历史栈 M5-3 */
   "history.initial": "初始状态",
   "history.position": "第 {current} / {total} 步",
@@ -583,7 +583,6 @@ export const zhCN = {
   "history.scope.clip": "剪辑",
   "history.scope.merge": "合并",
   "history.emptyHint": "编辑字幕或时间轴后，这里会出现可撤销的动作",
-
   /* --------------------------------------------------------- 崩溃恢复 M5-3 */
   "recovery.title": "恢复上次会话",
   "recovery.description": "检测到上次退出时还有未保存的编辑。可以一键恢复工作区，或放弃并清除恢复记录。",
@@ -599,7 +598,6 @@ export const zhCN = {
   "recovery.discarding": "正在清除…",
   "recovery.close": "关闭",
   "recovery.empty": "没有可恢复的会话",
-
   /* ------------------------------------------------------- 导出队列 M5-3 */
   "exportQueue.clearDone": "清除已完成",
   "exportQueue.refresh": "刷新队列",
@@ -2111,6 +2109,8 @@ export const zhCN = {
   "capture.recent.retryBbdown": "用 BBDown 重试",
   "capture.recent.failed": "失败 {count} 集：{titles}",
   "capture.recent.complete": "批次完整结束",
+  "capture.recent.quality.downgraded": "画质降级 {count} 项：请求 {requested}，实得 {actual}",
+  "capture.recent.quality.sourceCapped": "片源封顶 {count} 项：该片最高 {actual}（请求 {requested}）",
   "capture.recent.noBbdown": "有失败项，但没检测到 BBDown。可到「设置 → 下载与网络」点「一键下载安装」，或手动选择本地 BBDown 后点「刷新」，这里会多出「用 BBDown 重试」。",
   "capture.recent.retryDone": "已重新提交失败项",
   "capture.recent.retryDoneWithId": "已重新提交失败项，可在任务中心查看进度",

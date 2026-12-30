@@ -232,6 +232,8 @@ export function TimelinePanel({
   const rangeStateProjectRef = useRef<string>(projectId);
   const [outPoint, setOutPoint] = useState<number | null>(null);
   const [candidates, setCandidates] = useState<ClipCandidateState[]>([]);
+  const candidateSeqRef = useRef(0); const candidateProjectIdRef = useRef<string>(projectId);
+  candidateProjectIdRef.current = projectId;
   const [selectedCandidateId, setSelectedCandidateId] = useState<string | null>(null);
   const [candidateSourcePath, setCandidateSourcePath] = useState<string>("");
   const [lastExportJobId, setLastExportJobId] = useState<string>("");
@@ -364,15 +366,17 @@ export function TimelinePanel({
   // 切片台的数据源只有一个：clip.candidates 返回的 wb_candidate 行。前端不维护
   // 第二份候选数据库，也不在本地生成 id；分割/删除/导出的唯一写入口是 clip.* RPC。
   const readCandidates = useCallback(async (): Promise<ClipCandidateState[]> => {
+    const seq = ++candidateSeqRef.current; const reqProjectId = projectId;
     if (!projectId || !hasDesktopBridge()) {
       setCandidates([]);
       setSelectedCandidateId(null);
       setCandidateSourcePath("");
-      publishClipDraft(projectId, 0);
+      publishClipDraft(reqProjectId, 0);
       return [];
     }
     try {
-      const raw = await callRawRpc("clip.candidates", { id: projectId });
+      const raw = await callRawRpc("clip.candidates", { id: reqProjectId });
+      if (seq !== candidateSeqRef.current || reqProjectId !== candidateProjectIdRef.current) return [];
       const payload = (raw ?? {}) as ClipCandidatesPayload;
       const list = Array.isArray(payload.candidates)
         ? payload.candidates.map(asCandidateState).filter((item): item is ClipCandidateState => item !== null)
@@ -389,13 +393,14 @@ export function TimelinePanel({
         if (current && list.some((candidate) => candidate.id === current)) return current;
         return list[0] ? list[0].id : null;
       });
-      publishClipDraft(projectId, list.length);
+      publishClipDraft(reqProjectId, list.length);
       return list;
     } catch {
+      if (seq !== candidateSeqRef.current || reqProjectId !== candidateProjectIdRef.current) return [];
       setCandidates([]);
       setSelectedCandidateId(null);
       setCandidateSourcePath("");
-      publishClipDraft(projectId, 0);
+      publishClipDraft(reqProjectId, 0);
       return [];
     }
   }, [projectId]);
@@ -413,13 +418,13 @@ export function TimelinePanel({
     return () => window.removeEventListener("wb:clip-select", onSelect);
   }, []);
 
+  const selectedCandidate = candidates.find((candidate) => candidate.id === selectedCandidateId) ?? null;
+  const selectedCandidateRangeKey = selectedCandidate ? [selectedCandidate.id, selectedCandidate.startMs, selectedCandidate.endMs].join(":") : "";
   useEffect(() => {
-    const selected = candidates.find((candidate) => candidate.id === selectedCandidateId);
-    if (!selected) return;
-    setInPoint(selected.startMs / 1000);
-    setOutPoint(selected.endMs / 1000);
-    setPlayhead(Math.min(selected.startMs / 1000, Math.max(0, duration - 1 / DEFAULT_FPS)));
-  }, [candidates, selectedCandidateId, duration]);
+    if (!selectedCandidate) return;
+    setInPoint(selectedCandidate.startMs / 1000); setOutPoint(selectedCandidate.endMs / 1000);
+    setPlayhead(Math.min(selectedCandidate.startMs / 1000, Math.max(0, duration - 1 / DEFAULT_FPS)));
+  }, [selectedCandidateRangeKey, duration]);
 
   useEffect(() => {
     const bridge = window.wbDesktop;
@@ -1004,7 +1009,7 @@ export function TimelinePanel({
             return true;
           }
           case "transport.stepFwd": {
-            const next = Math.max(0, stepFrame(playheadRef.current, 1, DEFAULT_FPS));
+            const next = clampTime(stepFrame(playheadRef.current, 1, DEFAULT_FPS));
             setPlayhead(next);
             broadcastSeek(next);
             return true;
@@ -1037,7 +1042,7 @@ export function TimelinePanel({
             return false;
         }
       }),
-    [broadcastSeek, deleteSelectedClip, fitToAll, setIn, setOut, splitAtPlayhead, toggleSnap, zoomBy],
+    [broadcastSeek, clampTime, deleteSelectedClip, fitToAll, setIn, setOut, splitAtPlayhead, toggleSnap, zoomBy],
   );
 
   // S / N 是磁吸的两个剪辑师同义键（PR 用 S、Resolve/剪映用 N）。三套方案都只绑
@@ -1664,11 +1669,6 @@ export function TimelinePanel({
               data-testid="timeline-playhead-canvas"
               aria-hidden="true"
               style={{ position: "absolute", inset: 0, pointerEvents: "none" }}
-            />
-            <div
-              className="wb-timeline__cursor"
-              data-testid="timeline-playhead-line"
-              style={{ left: Math.round(timeToX(viewport, playhead)) + "px" }}
             />
             {stageWidth > 0
               ? shownRanges.map((row, index) => {

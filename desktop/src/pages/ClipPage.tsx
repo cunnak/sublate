@@ -137,11 +137,15 @@ export function ClipPage(): ReactNode {
   const hasSegments = useMemo(() => candidates.some((item) => item.kind === "segment"), [candidates]);
 
   const run = useCallback(async (task: () => Promise<string>): Promise<void> => {
+    const ownerProjectId = projectIdRef.current;
     setError("");
     try {
-      pushMessage(await task());
+      const text = await task();
+      if (projectIdRef.current !== ownerProjectId) return;
+      pushMessage(text);
       state.reload();
     } catch (caught) {
+      if (projectIdRef.current !== ownerProjectId) return;
       setError(resolveUnknownError(caught));
     }
   }, [pushMessage, state.reload]);
@@ -303,9 +307,11 @@ export function ClipPage(): ReactNode {
 
   const mergeChapters = (sectionIds: string[], mergeTitle: string): void => {
     if (sectionIds.length < 2) return;
+    const ownerProjectId = projectIdRef.current;
     void run(async () => {
       try {
         const raw = asRecord(await submitChapterMerge(projectId, sectionIds, mergeTitle));
+        if (projectIdRef.current !== ownerProjectId) return "";
         const newId = pickString(asRecord(raw.chapter), ["id"]) || pickString(asRecord(raw.candidate), ["id"]);
         const merged = pickNumber(raw, ["merged"]) ?? sectionIds.length;
         setCheckedIds([]);
@@ -326,6 +332,7 @@ export function ClipPage(): ReactNode {
 
   const nudge = (edge: "start" | "end", direction: number): void => {
     if (!selected || isCandidateLocked(selected) || payload.fps <= 0) return;
+    const ownerProjectId = projectIdRef.current;
     const step = payload.frameMs * direction;
     const nextStart = edge === "start" ? Math.max(0, startMs + step) : startMs;
     const nextEnd = edge === "end" ? Math.max(0, endMs + step) : endMs;
@@ -333,6 +340,7 @@ export function ClipPage(): ReactNode {
     else setEndMs(nextEnd);
     void run(async () => {
       await callRawRpc("clip.update", { id: selected.id, start_ms: nextStart, end_ms: nextEnd, align: "frame" });
+      if (projectIdRef.current !== ownerProjectId) return "";
       seekSeqRef.current += 1;
       setSeekRequest({ ms: edge === "start" ? nextStart : nextEnd, seq: seekSeqRef.current });
       return t("clip.update.done");

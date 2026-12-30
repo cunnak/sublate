@@ -1093,7 +1093,7 @@ export interface ClipHudExportParams {
   /** 3–10 秒，默认 5.0；越界由后端夹紧。 */
   hud_duration_sec?: number;
   loudnorm?: boolean;
-  write_chapters?: boolean;
+  write_chapters?: boolean; strip_punctuation?: boolean;
 }
 
 /**
@@ -1493,7 +1493,7 @@ export interface WbRpcMethodMap extends WbRpcMethodMapExtra {
       project_id?: string;
       formats?: string[];
       mode?: string;
-      height?: number;
+      height?: number; width?: number;
       style_id?: string;
       language?: string;
       out_dir?: string;
@@ -1721,7 +1721,7 @@ export interface WbRpcMethodMap extends WbRpcMethodMapExtra {
   };
   "summary.versions": { params: { id: string }; result: JsonObject };
   "summary.refine": {
-    params: { project_id?: string; requirement?: string; role?: string; summary_id?: string };
+    params: { project_id?: string; requirement?: string; role?: string; summary_id?: string; model?: string };
     result: { job: WbJobSnapshot; requirement: string; base: JsonValue };
   };
   "summary.restore": { params: { project_id?: string; summary_id?: string }; result: JsonObject };
@@ -2199,7 +2199,7 @@ export interface WbRpcMethodMap extends WbRpcMethodMapExtra {
    *
    * 素材不在就报 `skipped_reason`、**不抛**：示例素材是加分项不是可用前提。
    */
-  "app.demo.import": { params: undefined; result: DemoImportResult };
+  "app.demo.import": { params?: { language?: string }; result: DemoImportResult };
   /** Phase 0：从旧目录只读导入（第 147 条 RPC；D2.2 1A：参数/结果精确形状）。 */
   "app.legacy_import.run": {
     params: { include_credential?: boolean };

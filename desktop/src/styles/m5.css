@@ -231,14 +231,6 @@ button.wb-timeline__snap[data-state="on"] {
   width: 100%;
 }
 
-.wb-timeline__cursor {
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  width: 1px;
-  background-color: var(--accent);
-  pointer-events: none;
-}
 
 .wb-timeline__wave-hint {
   position: absolute;

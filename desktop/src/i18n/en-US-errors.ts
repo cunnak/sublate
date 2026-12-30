@@ -1,0 +1,30 @@
+/** en-US-errors.ts —— ERROR_CODES 的 err.<CODE> 英文文案。 */
+import { zhCNErrorCodes } from "./zh-CN-errors";
+
+export const enUSErrorCodes: Record<keyof typeof zhCNErrorCodes, string> = {
+  "err.CONFLICT": "State conflict: {message}",
+  "err.AUTH_REQUIRED": "Login or authorization required: {message}",
+  "err.DEPENDENCY_MISSING": "Missing external dependency: {message}",
+  "err.PROCESS_FAILED": "External process failed: {message}",
+  "err.LLM_ERROR": "Model call failed: {message}",
+  "err.LLM_FORBIDDEN": "Rejected by gateway (403): {message}",
+  "err.LLM_EMPTY": "The model returned no content",
+  "err.LLM_BAD_RESPONSE": "The model returned malformed content",
+  "err.LLM_AUTH": "Model authentication failed",
+  "err.LLM_RATE_LIMIT": "Model rate limited; try again later",
+  "err.LLM_BAD_REQUEST": "The model rejected this request",
+  "err.LLM_UPSTREAM": "Model service error",
+  "err.LLM_TIMEOUT": "Model response timed out",
+  "err.LLM_FAILED": "Model call failed",
+  "err.BILI_ERROR": "Bilibili API returned an error",
+  "err.QUALITY_DOWNGRADED": "Actual quality is below the requested quality",
+  "err.GEO_BLOCKED": "Region restricted; the current network is unavailable",
+  "err.RATE_LIMITED": "Rate limited; try again later",
+  "err.NETWORK": "Network unavailable or timed out",
+  "err.IO": "File read/write failed",
+  "err.ALL_FAILED": "All batch tasks failed",
+  "err.INTERRUPTED": "Interrupted on last exit (you can retry)",
+  "err.UNSUPPORTED": "Not supported in this environment",
+  "err.CACHE_ERROR": "Subtitle cache read/write failed",
+  "err.TRANSCRIBE_ENGINE": "Unsupported transcription engine: {message}",
+};

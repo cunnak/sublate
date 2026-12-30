@@ -4,11 +4,10 @@
  * 快捷键、整窗拖入与工具条/检查器/工作区视图已拆入 ./subtitle/*。
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-
 import { DropZone } from "../components/DropZone";
 import type { VideoSeekRequest } from "../components/VideoPlayer";
 import { findActiveSubtitle } from "../components/video-player-logic";
-import { recordSubtitleSnapshotCommand } from "../history/store";
+import { recordSubtitleSnapshotCommand, type SubtitleSnapshotRow } from "../history/store";
 import { t } from "../i18n";
 import { resolveUnknownError } from "../i18n/error-message";
 import { callRawRpc } from "../system/rpc";
@@ -53,9 +52,7 @@ import { useSubtitleDrop } from "./subtitle/useSubtitleDrop";
 import { useSubtitleEvents } from "./subtitle/useSubtitleEvents";
 import { useSubtitleJobs } from "./subtitle/useSubtitleJobs";
 import { useSubtitleKeymap } from "./subtitle/useSubtitleKeymap";
-
 export { isSameSubtitleProject, shouldClearAutosaveDirty, shouldFlushSubtitleScope };
-
 export function SubtitlePage(): ReactNode {
   const { project, select, refresh } = useActiveProject();
   const projectId = project?.id ?? "";
@@ -88,7 +85,6 @@ export function SubtitlePage(): ReactNode {
     return () => query.removeEventListener("change", collapse);
   }, []);
   const [inspectorTab, setInspectorTab] = useState<"export" | "qc" | "history">("export");
-
   const tableRef = useRef<HTMLTableElement | null>(null);
   const seekSeqRef = useRef(0);
   const aliveRef = useRef(true);
@@ -99,7 +95,7 @@ export function SubtitlePage(): ReactNode {
   const dirtyRef = useRef(dirty);
   dirtyRef.current = dirty;
   const segmentsOwnerProjectIdRef = useRef<string>("");
-  const editSeqRef = useRef(0);
+  const editSeqRef = useRef(0); const lastSavedSegmentsRef = useRef<SubtitleSnapshotRow[]>([]);
 
   useEffect(() => {
     aliveRef.current = true;
@@ -149,6 +145,7 @@ export function SubtitlePage(): ReactNode {
     dirtyRef.current = false;
     setDirty(false);
     segmentsRef.current = [];
+    lastSavedSegmentsRef.current = [];
     setSegments([]);
     jobs.resetOutcomes();
     setFilter("");
@@ -202,6 +199,7 @@ export function SubtitlePage(): ReactNode {
       const nextRows = toRows(raw.segments);
       segmentsRef.current = nextRows;
       segmentsOwnerProjectIdRef.current = projectId;
+      lastSavedSegmentsRef.current = nextRows.map(serializeSegment);
       dirtyRef.current = false;
       setSegments(nextRows);
       setDirty(false);
@@ -265,6 +263,7 @@ export function SubtitlePage(): ReactNode {
     const rows = segmentsRef.current.map(serializeSegment);
     try {
       await callRawRpc("subtitle.save", { project_id: ownerProjectId, segments: rows });
+      if (aliveRef.current && projectIdRef.current === ownerProjectId) lastSavedSegmentsRef.current = rows;
     } catch (caught) {
       if (aliveRef.current && projectIdRef.current === ownerProjectId) {
         setError(resolveUnknownError(caught));
@@ -289,11 +288,13 @@ export function SubtitlePage(): ReactNode {
     void run(async () => {
       const ownerProjectId = projectId;
       const sentSeq = editSeqRef.current;
-      const before = asRows(asRecord(state.data).segments).map((row) => ({ ...row }));
+      const before = lastSavedSegmentsRef.current.map((row) => ({ ...row }));
       const after = segmentsRef.current.map(serializeSegment);
       const raw = asRecord(
         await callRawRpc("subtitle.save", { project_id: ownerProjectId, segments: after }),
       );
+      if (!aliveRef.current || projectIdRef.current !== ownerProjectId) return "";
+      lastSavedSegmentsRef.current = after;
       recordSubtitleSnapshotCommand({
         projectId: ownerProjectId,
         label: t("subtitle.save"),
@@ -326,6 +327,8 @@ export function SubtitlePage(): ReactNode {
       const payload = segmentsRef.current.map(serializeSegment);
       void callRawRpc("subtitle.save", { project_id: sentProjectId, segments: payload })
         .then(() => {
+          if (!aliveRef.current || projectIdRef.current !== sentProjectId) return;
+          lastSavedSegmentsRef.current = payload;
           if (
             aliveRef.current &&
             shouldClearAutosaveDirty({
@@ -339,7 +342,9 @@ export function SubtitlePage(): ReactNode {
             setDirty(false);
           }
         })
-        .catch(() => undefined);
+        .catch((caught: unknown) => {
+          if (aliveRef.current && projectIdRef.current === sentProjectId) setError(resolveUnknownError(caught));
+        });
     }, AUTOSAVE_DELAY_MS);
     return () => clearTimeout(timer);
   }, [dirty, segments, projectId]);
@@ -349,7 +354,7 @@ export function SubtitlePage(): ReactNode {
       await flushDirtyNow();
       const ownerProjectId = projectIdRef.current;
       if (!ownerProjectId) return "";
-      const before = segmentsRef.current.map(serializeSegment);
+      const before = lastSavedSegmentsRef.current.map((row) => ({ ...row }));
       const raw = asRecord(
         await callRawRpc("subtitle.op", { project_id: ownerProjectId, op: name, ...extra }),
       );
@@ -404,6 +409,7 @@ export function SubtitlePage(): ReactNode {
 
   useSubtitleKeymap({
     segments,
+    visibleSegments: visible.map((item) => item.segment),
     selected,
     activeSegment,
     save,

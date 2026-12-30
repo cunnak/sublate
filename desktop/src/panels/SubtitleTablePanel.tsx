@@ -7,7 +7,7 @@
  *   - 每个编辑动作成功且内容确实变化后，记录一条可撤销的 Command Pattern 快照；
  *   - 历史栈 undo/redo 通过 subtitle.save 整份恢复后，由 wb:subtitle:changed 事件重新拉取。
  */
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { AlertTriangle, Captions, Check } from "lucide-react";
 
 import { t, useLocale, type I18nKey } from "../i18n";
@@ -231,33 +231,50 @@ export function SubtitleTablePanel(): ReactNode {
   const loadFailedRef = useRef<boolean>(false);
 
   const projectId = project?.id ?? "";
+  const loadSeqRef = useRef<number>(0);
+  const projectIdRef = useRef<string>(projectId);
+  const rawOwnerProjectIdRef = useRef<string>("");
+  projectIdRef.current = projectId;
 
   const load = useCallback(async (): Promise<SubtitleMenuRow[]> => {
     loadFailedRef.current = false;
+    const seq = ++loadSeqRef.current;
+    const reqProjectId = projectId;
     if (!projectId || !hasDesktopBridge()) {
       setRows([]);
       rawRef.current = [];
+      rawOwnerProjectIdRef.current = "";
       return [];
     }
     setLoading(true);
     try {
-      const result = await callRawRpc("subtitle.get", { project_id: projectId });
+      const result = await callRawRpc("subtitle.get", { project_id: reqProjectId });
+      if (seq !== loadSeqRef.current || reqProjectId !== projectIdRef.current) return [];
       const raw = extractSubtitleSegments(result);
       const next = normalizeSegments(raw);
       rawRef.current = raw;
+      rawOwnerProjectIdRef.current = reqProjectId;
       setRows(next);
-      publishSubtitleDraft(projectId, next.length);
+      publishSubtitleDraft(reqProjectId, next.length);
       setError(null);
       return next;
     } catch (caught) {
+      if (seq !== loadSeqRef.current || reqProjectId !== projectIdRef.current) return [];
       loadFailedRef.current = true;
       setRows([]);
       rawRef.current = [];
+      rawOwnerProjectIdRef.current = "";
       setError(resolveUnknownError(caught));
       return [];
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current && reqProjectId === projectIdRef.current) setLoading(false);
     }
+  }, [projectId]);
+
+  useEffect(() => {
+    loadSeqRef.current += 1;
+    rawRef.current = [];
+    rawOwnerProjectIdRef.current = "";
   }, [projectId]);
 
   useEffect(() => {
@@ -298,11 +315,15 @@ export function SubtitleTablePanel(): ReactNode {
     summaryKey?: I18nKey,
   ): Promise<void> => {
     if (!projectId) return;
+    const ownerProjectId = projectIdRef.current;
+    if (rawOwnerProjectIdRef.current !== ownerProjectId) return;
     const beforeRows = rows;
     const beforeRaw = rawRef.current.map((row) => ({ ...row }));
     try {
-      await callRawRpc("subtitle.op", { project_id: projectId, ...payload });
+      await callRawRpc("subtitle.op", { project_id: ownerProjectId, ...payload });
+      if (projectIdRef.current !== ownerProjectId) return;
       const afterRows = await load();
+      if (projectIdRef.current !== ownerProjectId) return;
       if (loadFailedRef.current || rowsEqual(beforeRows, afterRows)) return;
       const afterRaw = rawRef.current.map((row) => ({ ...row }));
       const summary = summaryKey
@@ -316,6 +337,7 @@ export function SubtitleTablePanel(): ReactNode {
         after: afterRaw,
       });
     } catch (caught: unknown) {
+      if (projectIdRef.current !== ownerProjectId) return;
       feedback.reportText(resolveUnknownError(caught), "danger");
     }
   };
@@ -340,13 +362,16 @@ export function SubtitleTablePanel(): ReactNode {
    */
   const onOptimize = (ids: string[]): void => {
     if (!projectId || !ids.length) return;
+    if (rawOwnerProjectIdRef.current !== projectIdRef.current) return;
+    const ownerProjectId = projectIdRef.current;
     void callRawRpc("subtitle.optimize", {
-      project_id: projectId,
+      project_id: ownerProjectId,
       segment_ids: ids,
       batch_size: 0,
       auto_apply: false,
     })
       .then((raw) => {
+        if (projectIdRef.current !== ownerProjectId) return;
         const jobId = pickString(asRecord(raw), ["job_id"]) || pickString(asRecord(asRecord(raw).job), ["id"]);
         feedback.reportText(
           jobId
@@ -355,19 +380,26 @@ export function SubtitleTablePanel(): ReactNode {
           "ok",
         );
       })
-      .catch((caught: unknown) => feedback.reportText(resolveUnknownError(caught), "danger"));
+      .catch((caught: unknown) => {
+        if (projectIdRef.current !== ownerProjectId) return;
+        feedback.reportText(resolveUnknownError(caught), "danger");
+      });
   };
 
   const onToggleKey = (ids: string[], next: boolean): void => {
     if (!projectId || !ids.length) return;
+    if (rawOwnerProjectIdRef.current !== projectIdRef.current) return;
+    const ownerProjectId = projectIdRef.current;
     const beforeRows = rows;
     const beforeRaw = rawRef.current.map((row) => ({ ...row }));
     const afterRaw = beforeRaw.map((row) =>
       ids.includes(String(row.id ?? "")) ? { ...row, key: next } : row,
     );
-    void callRawRpc("subtitle.save", { project_id: projectId, segments: afterRaw })
+    void callRawRpc("subtitle.save", { project_id: ownerProjectId, segments: afterRaw })
       .then(async () => {
+        if (projectIdRef.current !== ownerProjectId) return;
         const afterRows = await load();
+        if (projectIdRef.current !== ownerProjectId) return;
         if (loadFailedRef.current || rowsEqual(beforeRows, afterRows)) return;
         recordSubtitleSnapshotCommand({
           projectId,
@@ -377,7 +409,10 @@ export function SubtitleTablePanel(): ReactNode {
           after: afterRaw,
         });
       })
-      .catch((caught: unknown) => feedback.reportText(resolveUnknownError(caught), "danger"));
+      .catch((caught: unknown) => {
+        if (projectIdRef.current !== ownerProjectId) return;
+        feedback.reportText(resolveUnknownError(caught), "danger");
+      });
   };
 
   const onMergeNext = (ids: string[]): void => {
@@ -512,24 +547,28 @@ export function SubtitleTablePanel(): ReactNode {
             aria-multiselectable="true"
             data-testid="subtitle-rows"
           >
-            {virtualWindow.virtualized && virtualWindow.topPad > 0 ? (
-              <div aria-hidden="true" style={{ flex: "0 0 auto", height: virtualWindow.topPad + "px" }} />
-            ) : null}
-            {virtualWindow.indices.map((index) => {
-              const row = rows[index];
-              if (!row) return null;
-              const isSelected = selectedSet.has(row.id);
-              return (
-                <SubtitleTableRow
-                  key={row.id}
-                  row={row}
-                  rows={rows}
-                  selected={isSelected}
-                  bulkSelected={isSelected ? bulkSelected : null}
-                  actions={rowActions}
-                />
-              );
-            })}
+            {virtualWindow.runs.map((run) => (
+              <Fragment key={"table-run-" + run.start}>
+                {virtualWindow.virtualized && run.spacerBefore > 0 ? (
+                  <div aria-hidden="true" style={{ flex: "0 0 auto", height: run.spacerBefore + "px" }} />
+                ) : null}
+                {virtualWindow.indices.filter((i) => i >= run.start && i < run.end).map((index) => {
+                  const row = rows[index];
+                  if (!row) return null;
+                  const isSelected = selectedSet.has(row.id);
+                  return (
+                    <SubtitleTableRow
+                      key={row.id}
+                      row={row}
+                      rows={rows}
+                      selected={isSelected}
+                      bulkSelected={isSelected ? bulkSelected : null}
+                      actions={rowActions}
+                    />
+                  );
+                })}
+              </Fragment>
+            ))}
             {virtualWindow.virtualized && virtualWindow.bottomPad > 0 ? (
               <div aria-hidden="true" style={{ flex: "0 0 auto", height: virtualWindow.bottomPad + "px" }} />
             ) : null}

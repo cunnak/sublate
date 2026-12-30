@@ -97,8 +97,8 @@ try {
       "countByTab.active matches folded active count and countByTab.export still counts export jobs",
       counts.active === activeIds.length &&
         counts.all === jl.filterJobsByTab(sampleJobs, "all").length &&
-        counts.export === 1 &&
-        counts.clip === 2,
+        counts.export === 2 &&
+        counts.clip === 1,
       counts,
     );
   }

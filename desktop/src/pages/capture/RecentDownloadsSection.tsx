@@ -26,6 +26,7 @@ import {
   type PipelineSummary,
 } from "../capture-logic";
 import { localizeModuleLabelText, localizeTaskModeNameText } from "../../i18n/catalog-labels";
+import { downloadQualityNoticeOf } from "./download-quality";
 
 /** 批次状态 → 徽章词条与色调（后端枚举是英文，界面不许直接显示）。 */
 const STATUS_MAP: Readonly<Record<string, { key: I18nKey; tone: "ok" | "warn" | "danger" | "muted" }>> = {
@@ -136,6 +137,7 @@ export function RecentDownloadsSection({
         const badge = STATUS_MAP[status] ?? { key: "capture.recent.status.unknown" as I18nKey, tone: "muted" as const };
         const jobId = String(job.id ?? "");
         const succeededIds = succeededProjectIdsOf(resultOf(job));
+        const qualityNotice = downloadQualityNoticeOf(resultOf(job));
         const summary = pipelineSummaryOf(pipelineForBatch(jobs, jobId));
         /** 后端没给 target_title 时回落到中文「下载批次」——绝不把 job_xxx 裸显给用户。 */
         const batchTitle = String(job.target_title ?? "").trim() || t("capture.recent.batchFallback");
@@ -162,6 +164,22 @@ export function RecentDownloadsSection({
                 <span className="wb-capture-recent__note wb-muted">{t("capture.recent.failedBatch")}</span>
               ) : status === "succeeded" ? (
                 <span className="wb-capture-recent__note wb-muted">{t("capture.recent.complete")}</span>
+              ) : null}
+              {qualityNotice ? (
+                <span
+                  className="wb-status-pill"
+                  data-tone={qualityNotice.kind === "downgraded" ? "warn" : "muted"}
+                  data-testid={"capture-recent-quality-" + job.id}
+                  title={qualityNotice.message || undefined}
+                >
+                  {qualityNotice.kind === "downgraded"
+                    ? t("capture.recent.quality.downgraded", {
+                        count: qualityNotice.count, requested: qualityNotice.requested, actual: qualityNotice.actual,
+                      })
+                    : t("capture.recent.quality.sourceCapped", {
+                        count: qualityNotice.count, requested: qualityNotice.requested, actual: qualityNotice.actual,
+                      })}
+                </span>
               ) : null}
               {summary ? (
                 <span

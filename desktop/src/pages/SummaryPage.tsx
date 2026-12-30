@@ -4,7 +4,6 @@
  */
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { HelpCircle, Play, RefreshCw, Sparkles } from "lucide-react";
-
 import { DropZone, type DropHandled } from "../components/DropZone";
 import { Select } from "../components/ui/Select";
 import { Toolbar } from "../components/ui/Toolbar";
@@ -38,7 +37,6 @@ import {
 } from "./summary-drop";
 import { localizeJobErrorFromRow, localizeJobStageFromRow } from "../i18n/semantics";
 import { summaryCollectionButtonVariant } from "./summary-collection-buttons";
-
 type SummaryOptions = {
   roles: Obj[];
   defaultRole: string;
@@ -53,14 +51,11 @@ type SummaryOptions = {
   retired: string[];
   retiredLabels: Obj[];
 };
-
 type JobRef = {
   id: string;
   projectId: string;
 };
-
 const TERMINAL_JOB_STATUSES = new Set(["succeeded", "failed", "canceled", "cancelled", "interrupted", "skipped"]);
-
 /**
  * 正文开头那一行标题如果与结构化「核心结论」的 oneLine 逐字相同，就把它跳掉：
  * 同一句话连着出现两次（上面一句结论、下面一个 # 标题）不带任何新信息。
@@ -72,7 +67,6 @@ function stripLeadHeadingDuplicate(markdown: string, oneLine: string): string {
   if (!head || head[1].trim() !== oneLine.trim()) return markdown;
   return lines.slice(1).join("\n").replace(/^\n+/, "");
 }
-
 /** 清掉 yt-dlp 偶尔把语言码粘在显示名后的尾巴（Englishen → English）。 */
 function cleanTrackLabel(label: string, lan: string): string {
   const code = lan.trim().toLowerCase().replace(/_/g, "-").split("-")[0];
@@ -83,7 +77,6 @@ function cleanTrackLabel(label: string, lan: string): string {
   }
   return text || label || lan;
 }
-
 /**
  * 后端给的是裸 ISO UTC（`2026-04-12T08:15:00Z`）。展示前转成**本地**时间，
  * 解析失败就原样回落 —— 绝不吐 "Invalid Date"，也不编一个时间出来。
@@ -101,7 +94,6 @@ function formatLocalTime(raw: string): string {
     ":" + pad(parsed.getMinutes())
   );
 }
-
 function exportNoteText(raw: Obj): string {
   const code = pickString(raw, ["note_code"]);
   if (code === "summary.export.note.cache") return t("summary.export.note.cache");
@@ -113,7 +105,6 @@ function exportNoteText(raw: Obj): string {
   const first = notes.find((item) => typeof item === "string" && item.trim());
   return typeof first === "string" ? first.trim() : "";
 }
-
 async function loadSummaryOptions(): Promise<SummaryOptions> {
   const [rolesRaw, modelsRaw] = await Promise.all([
     callRawRpc("summary.roles"),
@@ -136,7 +127,6 @@ async function loadSummaryOptions(): Promise<SummaryOptions> {
     retiredLabels: asRows(roles.retired_labels),
   };
 }
-
 /** 角色下拉选项：显示名优先走 summary.role.<key>.name，没有词条才用后端原文。 */
 function roleOptions(roles: Obj[]): { value: string; label: string }[] {
   return roles.map((item) => {
@@ -146,10 +136,8 @@ function roleOptions(roles: Obj[]): { value: string; label: string }[] {
     return { value: key, label: rolePasses(item) >= 3 ? base + " · " + t("summary.role.threePass") : base };
   });
 }
-
 /** 「跟随设置」哨兵：选中它时给后端发空串，让后端用自己的默认模型。 */
 const FOLLOW_MODEL = "__follow__";
-
 /** 模型下拉：第一位永远是「跟随设置」，其余显示 provider_name · model。 */
 function modelOptions(options: SummaryOptions | null): { value: string; label: string }[] {
   const rows: { value: string; label: string }[] = [{ value: FOLLOW_MODEL, label: t("summary.model.follow") }];
@@ -160,7 +148,6 @@ function modelOptions(options: SummaryOptions | null): { value: string; label: s
   }
   return rows;
 }
-
 /** 当前选中角色的标语 / 备注，加上「配置里的角色被退役或写错」的回落提示。 */
 function roleMetaFor(
   options: SummaryOptions | null,
@@ -180,13 +167,11 @@ function roleMetaFor(
     hint: localizeConfiguredRoleHint(options.configuredHintCode, options.configuredHintParams, options.configuredHint),
   };
 }
-
 export function SummaryPage(): ReactNode {
   const { mode, setMode } = useSummaryMode();
   const [activeJob, setActiveJob] = useState<JobRef | null>(null);
   const [pendingDrop, setPendingDrop] = useState<PendingSummaryDrop | null>(null);
   const dropSeq = useRef<number>(0);
-
   /**
    * 整窗拖放的接收点必须挂在**父组件**上：`GlobalDropLayer` 只把 `wb:global-drop`
    * 广播给已挂载的 `<DropZone onFiles>`，而轻量总结在 `mode === "project"` 时根本
@@ -223,6 +208,7 @@ function ProjectSummary({ activeJob, onJobStarted, onJobDone }: { activeJob: Job
   const { project, refresh } = useActiveProject();
   const { projectView, setProjectView } = useSummaryMode();
   const projectId = project?.id ?? "";
+  const projectIdRef = useRef(projectId); projectIdRef.current = projectId;
   const [role, setRole] = useState<string>("");
   /** 全站共享的刷新旋转：点一下至少转满一圈，summaryState.reload 没回来就继续转。 */
   const refreshSpin = useRefreshSpin();
@@ -345,10 +331,12 @@ function ProjectSummary({ activeJob, onJobStarted, onJobDone }: { activeJob: Job
     if (!bridge?.onEvent) return undefined;
     const off = bridge.onEvent((event) => {
       if (String(event.name) !== "job.updated") return;
-      const finished = asRecord(asRecord(event.payload).job);
-      if (pickString(finished, ["type"]) !== "summary.run") return;
-      if (pickString(finished, ["id"]) !== activeJob?.id) return;
-      setJobStage(localizeJobStageFromRow(finished));
+      const payload = asRecord(event.payload);
+      const nested = asRecord(payload.job);
+      const row = Object.keys(nested).length > 0 ? nested : payload;
+      if (pickString(row, ["type"]) !== "summary.run") return;
+      if (pickString(row, ["id"]) !== activeJob?.id) return;
+      setJobStage(localizeJobStageFromRow(row));
     });
     return () => {
       if (typeof off === "function") off();
@@ -446,12 +434,16 @@ function ProjectSummary({ activeJob, onJobStarted, onJobDone }: { activeJob: Job
     .join(t("common.listSep"));
 
   const run = async (task: () => Promise<string>): Promise<void> => {
+    const ownerProjectId = projectIdRef.current;
     setError("");
     setMessage("");
     try {
-      setMessage(await task());
+      const text = await task();
+      if (projectIdRef.current !== ownerProjectId) return;
+      setMessage(text);
       summaryState.reload();
     } catch (caught) {
+      if (projectIdRef.current !== ownerProjectId) return;
       setError(resolveUnknownError(caught));
     }
   };
@@ -485,6 +477,7 @@ function ProjectSummary({ activeJob, onJobStarted, onJobDone }: { activeJob: Job
 
   const exportNotes = (): void => {
     if (!content || exportBusy) return;
+    const ownerProjectId = projectIdRef.current;
     void (async () => {
       setExportBusy(true);
       setError("");
@@ -499,6 +492,7 @@ function ProjectSummary({ activeJob, onJobStarted, onJobDone }: { activeJob: Job
         if (selectedSummaryId) params.summary_id = selectedSummaryId;
         if (exportDir.trim()) params.out_dir = exportDir.trim();
         const raw = asRecord(await callRawRpc("summary.export", params));
+        if (projectIdRef.current !== ownerProjectId) return;
         const path = pickString(raw, ["path"]);
         const frames = pickNumber(raw, ["frames_count"]) ?? 0;
         const note = exportNoteText(raw) || (Boolean(raw.degraded) ? t("summary.export.note.noFrames") : "");
@@ -800,6 +794,7 @@ function ProjectSummary({ activeJob, onJobStarted, onJobDone }: { activeJob: Job
 
 function CollectionSummary(): ReactNode {
   const [selectedTitle, setSelectedTitle] = useState<string>("");
+  const collectionTitleRef = useRef(selectedTitle); collectionTitleRef.current = selectedTitle;
   const [format, setFormat] = useState<"folder" | "zip">("folder");
   const [outDir, setOutDir] = useState<string>("");
   const [message, setMessage] = useState<string>("");
@@ -828,6 +823,7 @@ function CollectionSummary(): ReactNode {
     const exists = rows.some((row) => pickString(row, ["title"]) === selectedTitle);
     if (!selectedTitle || !exists) setSelectedTitle(pickString(rows[0], ["title"]));
   }, [listState.data, selectedTitle]);
+  useEffect(() => { setViewVersion(null); }, [selectedTitle]);
 
   const rows = listState.data ?? [];
   const current = rows.find((row) => pickString(row, ["title"]) === selectedTitle);
@@ -956,6 +952,7 @@ function CollectionSummary(): ReactNode {
 
   const generate = (): void => {
     if (!selectedTitle) return;
+    const ownerTitle = collectionTitleRef.current;
     setError("");
     setMessage("");
     void (async () => {
@@ -967,6 +964,7 @@ function CollectionSummary(): ReactNode {
           model: effectiveModel || undefined,
           extra: extra.trim() || undefined,
         }));
+        if (collectionTitleRef.current !== ownerTitle) return;
         const jobId = pickString(asRecord(raw.job), ["id"]);
         if (jobId) setJob({ id: jobId });
         setMessage(t("summary.collection.started", { id: jobId }));
@@ -989,6 +987,7 @@ function CollectionSummary(): ReactNode {
 
   const exportCollection = (): void => {
     if (!selectedTitle || busy) return;
+    const ownerTitle = collectionTitleRef.current;
     void (async () => {
       setBusy(true);
       setError("");
@@ -1000,6 +999,7 @@ function CollectionSummary(): ReactNode {
         };
         if (outDir.trim()) params.out_dir = outDir.trim();
         const raw = asRecord(await callRawRpc("summary.export", params));
+        if (collectionTitleRef.current !== ownerTitle) return;
         setMessage(t("summary.collection.export.done", { path: pickString(raw, ["path"]) }));
       } catch (caught) {
         setError(resolveUnknownError(caught));

@@ -27,10 +27,19 @@ export interface VirtualWindowRange {
   start: number;
   end: number;
   indices: number[];
+  runs: VirtualWindowRun[];
   topPad: number;
   bottomPad: number;
   totalHeight: number;
   virtualized: boolean;
+}
+
+/** One contiguous visible row run placed at its true offset in the full list. */
+export interface VirtualWindowRun {
+  start: number;
+  end: number;
+  top: number;
+  spacerBefore: number;
 }
 
 /** Pure virtual window calculator with height conservation across pinned offscreen rows. */
@@ -51,6 +60,7 @@ export function computeVirtualWindow(input: VirtualWindowInput): VirtualWindowRa
       start: 0,
       end: count,
       indices: Array.from({ length: count }, (_, idx) => idx),
+      runs: count > 0 ? [{ start: 0, end: count, top: 0, spacerBefore: 0 }] : [],
       topPad: 0,
       bottomPad: 0,
       totalHeight,
@@ -86,12 +96,25 @@ export function computeVirtualWindow(input: VirtualWindowInput): VirtualWindowRa
   for (let idx = start; idx < end; idx += 1) indices.push(idx);
   for (const idx of trailing) indices.push(idx);
 
+  const runs: VirtualWindowRun[] = [];
+  for (const idx of indices) {
+    const last = runs[runs.length - 1];
+    if (last && idx === last.end) last.end = idx + 1;
+    else runs.push({ start: idx, end: idx + 1, top: idx * rowHeight, spacerBefore: 0 });
+  }
+  let cursor = 0;
+  for (const run of runs) {
+    run.spacerBefore = Math.max(0, run.top - cursor);
+    cursor = run.end * rowHeight;
+  }
+
   return {
     start,
     end,
     indices,
-    topPad: Math.max(0, (start - leading.length) * rowHeight),
-    bottomPad: Math.max(0, (count - end - trailing.length) * rowHeight),
+    runs,
+    topPad: runs.length > 0 ? runs[0].spacerBefore : 0,
+    bottomPad: Math.max(0, totalHeight - cursor),
     totalHeight,
     virtualized: true,
   };

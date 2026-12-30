@@ -130,6 +130,8 @@ export function SummaryPublishPanel({ projectId = "", summaryId = "", emptyMessa
   /** 保存 / 绑定 / 撤回之后 draftId 不变，用它逼一次 publish.get 重取门禁与视频视图。 */
   const [draftNonce, setDraftNonce] = useState<number>(0);
   const draftReqSeqRef = useRef(0);
+  const projectIdRef = useRef(projectId); projectIdRef.current = projectId;
+  const aliveRef = useRef(true);
   const loadedDraftContentIdRef = useRef("");
 
   const previewState = useAsyncData(async () => {
@@ -254,21 +256,26 @@ export function SummaryPublishPanel({ projectId = "", summaryId = "", emptyMessa
   }, [draftsState.reload, recordsState.reload]);
 
   const run = async (task: () => Promise<string>): Promise<void> => {
+    const ownerProjectId = projectIdRef.current;
     setError("");
     setMessage("");
     try {
-      setMessage(await task());
+      const text = await task();
+      if (!aliveRef.current || projectIdRef.current !== ownerProjectId) return;
+      setMessage(text);
       previewState.reload();
       draftsState.reload();
       recordsState.reload();
       setDraftNonce((value) => value + 1);
     } catch (caught) {
+      if (!aliveRef.current || projectIdRef.current !== ownerProjectId) return;
       setError(resolveUnknownError(caught));
     }
   };
 
   const saveDraft = (): void => {
     void run(async () => {
+      const ownerProjectId = projectIdRef.current;
       const contentPayload = content === rawDeltaRef.current.plain && rawDeltaRef.current.delta
         ? rawDeltaRef.current.delta
         : textToDelta(content);
@@ -279,6 +286,7 @@ export function SummaryPublishPanel({ projectId = "", summaryId = "", emptyMessa
         title,
         content: contentPayload,
       }));
+      if (!aliveRef.current || projectIdRef.current !== ownerProjectId) return "";
       const note = asRecord(raw.note);
       const id = pickString(note, ["id"]);
       if (id) setDraftId(id);
@@ -293,6 +301,7 @@ export function SummaryPublishPanel({ projectId = "", summaryId = "", emptyMessa
     if (!video || binding) return;
     setBinding(true);
     void run(async () => {
+      const ownerProjectId = projectIdRef.current;
       const contentPayload = content === rawDeltaRef.current.plain && rawDeltaRef.current.delta
         ? rawDeltaRef.current.delta
         : textToDelta(content);
@@ -304,6 +313,7 @@ export function SummaryPublishPanel({ projectId = "", summaryId = "", emptyMessa
         content: contentPayload,
         video,
       }));
+      if (!aliveRef.current || projectIdRef.current !== ownerProjectId) return "";
       const note = asRecord(raw.note);
       const id = pickString(note, ["id"]);
       if (id) setDraftId(id);
@@ -311,20 +321,23 @@ export function SummaryPublishPanel({ projectId = "", summaryId = "", emptyMessa
       setResolved(null);
       setDirty(false);
       return t("publish.binding.done");
-    }).finally(() => setBinding(false));
+    }).finally(() => { if (aliveRef.current) setBinding(false); });
   };
 
   /** 只读核验：不写库、不覆盖草稿标题，用户看清解析结果再决定要不要真绑。 */
   const resolveVideo = (): void => {
     const video = bindValue.trim();
     if (!video) return;
+    const ownerProjectId = projectIdRef.current;
     setResolveError("");
     void (async () => {
       try {
         const raw = asRecord(await callRawRpc("publish.resolve_video", { video }));
+        if (projectIdRef.current !== ownerProjectId) return;
         setResolved(raw);
         setMessage(t("publish.resolveVideo.done", { bvid: pickString(raw, ["bvid"]) || "-" }));
       } catch (caught) {
+        if (projectIdRef.current !== ownerProjectId) return;
         setResolved(null);
         setResolveError(resolveUnknownError(caught));
       }
@@ -332,8 +345,10 @@ export function SummaryPublishPanel({ projectId = "", summaryId = "", emptyMessa
   };
 
   const copyBody = (): void => {
+    const ownerProjectId = projectIdRef.current;
     void (async () => {
       const result = await copyTextToClipboard(content);
+      if (projectIdRef.current !== ownerProjectId) return;
       if (result.status === "ok") {
         setError("");
         setMessage(t("publish.copy.done"));
@@ -347,7 +362,9 @@ export function SummaryPublishPanel({ projectId = "", summaryId = "", emptyMessa
   const regenerate = (part: "all" | "title"): void => {
     if (!draftId) return;
     void run(async () => {
+      const ownerProjectId = projectIdRef.current;
       const raw = asRecord(await callRawRpc("publish.regenerate", { id: draftId, part }));
+      if (!aliveRef.current || projectIdRef.current !== ownerProjectId) return "";
       const draft = asRecord(raw.draft);
       setTitle(pickString(draft, ["title"]));
       if (part === "all") {
@@ -365,7 +382,9 @@ export function SummaryPublishPanel({ projectId = "", summaryId = "", emptyMessa
   const removeDraft = (): void => {
     if (!draftId) return;
     void run(async () => {
+      const ownerProjectId = projectIdRef.current;
       await callRawRpc("publish.delete", { id: draftId });
+      if (!aliveRef.current || projectIdRef.current !== ownerProjectId) return "";
       setDeleteOpen(false);
       setDraftId("");
       setTitle("");
@@ -389,7 +408,9 @@ export function SummaryPublishPanel({ projectId = "", summaryId = "", emptyMessa
   const confirmWithdraw = (): void => {
     if (!withdrawTarget) return;
     void run(async () => {
+      const ownerProjectId = projectIdRef.current;
       await callRawRpc("publish.withdraw", { id: withdrawTarget });
+      if (!aliveRef.current || projectIdRef.current !== ownerProjectId) return "";
       setWithdrawOpen(false);
       setWithdrawTarget("");
       return t("publish.withdraw.done");
@@ -405,10 +426,12 @@ export function SummaryPublishPanel({ projectId = "", summaryId = "", emptyMessa
     if (!draftId || publishing) return;
     setPublishing(true);
     void run(async () => {
+      const ownerProjectId = projectIdRef.current;
       await callRawRpc("publish.publish", { id: draftId, confirmed: true });
+      if (!aliveRef.current || projectIdRef.current !== ownerProjectId) return "";
       setPublishOpen(false);
       return t("publish.publish.done");
-    }).finally(() => setPublishing(false));
+    }).finally(() => { if (aliveRef.current) setPublishing(false); });
   };
 
   const selectDraft = (id: string): void => {
@@ -425,17 +448,23 @@ export function SummaryPublishPanel({ projectId = "", summaryId = "", emptyMessa
 
   const openVideo = (url: string): void => {
     if (!url) return;
+    const ownerProjectId = projectIdRef.current;
     void (async () => {
       try {
         await callRawRpc("app.open_url", { url });
       } catch (caught) {
+        if (projectIdRef.current !== ownerProjectId) return;
         setError(resolveUnknownError(caught));
       }
     })();
   };
 
-  useEffect(() => () => {
-    if (attentionTimerRef.current !== null) window.clearTimeout(attentionTimerRef.current);
+  useEffect(() => {
+    aliveRef.current = true;
+    return () => {
+      aliveRef.current = false;
+      if (attentionTimerRef.current !== null) window.clearTimeout(attentionTimerRef.current);
+    };
   }, []);
 
   const triggerAttention = (kind: "confirm" | "gates"): void => {
@@ -447,17 +476,7 @@ export function SummaryPublishPanel({ projectId = "", summaryId = "", emptyMessa
     }, ATTENTION_HIGHLIGHT_MS);
   };
 
-  if (!projectId) {
-    return (
-      <div className="wb-publish-panel" data-testid="summary-publish-panel">
-        <div className="wb-page__empty-inline" data-testid="publish-empty">{emptyMessage || t("page.noProject")}</div>
-      </div>
-    );
-  }
-
-  const gates = gatesView ?? toPublishGates(asRecord(preview?.gates));
   const videoView = videoViewState ?? asRecord(preview?.video);
-  const isYoutubeSource = pickString(videoView, ["platform"]) === "youtube";
   const boundBvid = pickString(videoView, ["bvid"]);
 
   useEffect(() => {
@@ -467,6 +486,16 @@ export function SummaryPublishPanel({ projectId = "", summaryId = "", emptyMessa
     setBindValue(boundBvid);
   }, [boundBvid]);
 
+  if (!projectId) {
+    return (
+      <div className="wb-publish-panel" data-testid="summary-publish-panel">
+        <div className="wb-page__empty-inline" data-testid="publish-empty">{emptyMessage || t("page.noProject")}</div>
+      </div>
+    );
+  }
+
+  const gates = gatesView ?? toPublishGates(asRecord(preview?.gates));
+  const isYoutubeSource = pickString(videoView, ["platform"]) === "youtube";
   const trimmedBind = bindValue.trim();
   const bindUnchanged = Boolean(boundBvid) && trimmedBind === boundBvid;
   const limits = asRecord(preview?.limits);
