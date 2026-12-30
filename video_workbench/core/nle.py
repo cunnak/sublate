@@ -36,6 +36,7 @@ from typing import Any, Iterable, Sequence
 
 from ..app.errors import WBError
 from ..infra.files import atomic_write_text, ensure_free_space, sanitize_name, unique_path
+from .nle_xml import _premiere_rate  # noqa: F401
 
 # ---------------------------------------------------------------- 常量
 
@@ -896,7 +897,7 @@ def fcpxml_document(
             "format": "r1",
             "duration": frames_to_rational(timeline_frames, num, den),
             "tcStart": "0s",
-            "tcFormat": "DF" if is_ntsc else "NDF",
+            "tcFormat": "DF" if (num, den) in {(30000, 1001), (60000, 1001)} else "NDF",
         },
     )
     spine = ET.SubElement(sequence, "spine")
@@ -922,12 +923,6 @@ def write_fcpxml(path: str | Path, xml_text: str) -> dict[str, Any]:
     target = Path(path)
     atomic_write_text(target, xml_text)
     return {"path": str(target), "bytes": target.stat().st_size}
-
-
-def _premiere_rate(parent: ET.Element, timebase: int, is_ntsc: bool) -> None:
-    rate = ET.SubElement(parent, "rate")
-    ET.SubElement(rate, "timebase").text = str(timebase)
-    ET.SubElement(rate, "ntsc").text = "TRUE" if is_ntsc else "FALSE"
 
 
 def _premiere_file(
@@ -986,13 +981,18 @@ def premiere_xml_document(
     _premiere_rate(sequence, timebase, is_ntsc)
     media = ET.SubElement(sequence, "media")
     video = ET.SubElement(media, "video")
+    seq_format = ET.SubElement(video, "format")
+    seq_sample = ET.SubElement(seq_format, "samplecharacteristics")
+    _premiere_rate(seq_sample, timebase, is_ntsc)
+    ET.SubElement(seq_sample, "width").text = str(width)
+    ET.SubElement(seq_sample, "height").text = str(height)
     video_track = ET.SubElement(video, "track")
     for index, segment in enumerate(segments):
         number = index + 1
         item = ET.SubElement(video_track, "clipitem", {"id": f"clipitem-v-{number}"})
         ET.SubElement(item, "name").text = segment["name"] or f"clip-{number}"
         ET.SubElement(item, "enabled").text = "TRUE"
-        ET.SubElement(item, "duration").text = str(segment["duration_frames"])
+        ET.SubElement(item, "duration").text = str(total_source_frames)
         _premiere_rate(item, timebase, is_ntsc)
         ET.SubElement(item, "start").text = str(segment["offset"])
         ET.SubElement(item, "end").text = str(segment["offset"] + segment["duration_frames"])
@@ -1026,7 +1026,7 @@ def premiere_xml_document(
             item = ET.SubElement(audio_track, "clipitem", {"id": f"clipitem-a-{number}"})
             ET.SubElement(item, "name").text = segment["name"] or f"clip-{number}"
             ET.SubElement(item, "enabled").text = "TRUE"
-            ET.SubElement(item, "duration").text = str(segment["duration_frames"])
+            ET.SubElement(item, "duration").text = str(total_source_frames)
             _premiere_rate(item, timebase, is_ntsc)
             ET.SubElement(item, "start").text = str(segment["offset"])
             ET.SubElement(item, "end").text = str(segment["offset"] + segment["duration_frames"])

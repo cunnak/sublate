@@ -578,7 +578,8 @@ def segment_normalize_command(
     extradata 的字节级一致性要求，`-c copy` 才不会因为 SPS 差异崩掉。
 
     没有音轨的片段不能直接 `0:a:0`（那是"流不存在"，不是静音），所以补一路
-    `anullsrc` 等长静音当第二输入，视频仍取 `0:v:0`，音频改取 `1:a:0` 并 `-shortest`。
+    `anullsrc` 无限静音当第二输入，视频仍取 `0:v:0`，音频改取 `1:a:0` 并由输出端 `-shortest`
+    随视频结束收口。不给 lavfi 输入加 `-t`：输入选项会移位消费后续参数，且固定时长易截短慢启动视频。
     """
     sr = max(8000, int(plan.get("sample_rate") or 48000))
     layout = str(plan.get("layout") or "stereo")
@@ -591,12 +592,9 @@ def segment_normalize_command(
         args += ["-threads", str(int(decode_threads))]
     args += ["-i", str(source)]
     if not has_audio:
-        seconds = max(0.05, round(int(duration_ms or 0) / 1000.0, 3))
         args += [
             "-f",
             "lavfi",
-            "-t",
-            f"{seconds:g}",
             "-i",
             f"anullsrc=r={sr}:cl={layout}",
         ]

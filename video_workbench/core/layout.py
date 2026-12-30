@@ -25,6 +25,7 @@
 from __future__ import annotations
 
 import json
+import os
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -168,7 +169,13 @@ def source_stem(title: str, part_title: str = "") -> str:
     return sanitize_name(text)
 
 
-def finalize_source(root: str | Path, produced: str | Path, *, stem: str) -> Path:
+def finalize_source(
+    root: str | Path,
+    produced: str | Path,
+    *,
+    stem: str,
+    source_root: str | Path | None = None,
+) -> Path:
     """把下载产物改成正式文件名 ``<stem><原扩展名>``，返回最终路径。
 
     两个后端（yt-dlp / BBDown）都在这一个函数汇合，保证命名一致。产物不在本目录时
@@ -180,15 +187,15 @@ def finalize_source(root: str | Path, produced: str | Path, *, stem: str) -> Pat
     """
     home = Path(str(root))
     src = Path(str(produced))
-    if not src.is_file() or src.parent != home:
+    staging = Path(str(source_root)) if source_root is not None else None
+    if not src.is_file() or (src.parent != home and (staging is None or src.parent != staging)):
         return src
     target = home / f"{stem}{src.suffix.lower()}"
     if target == src:
         return target
     try:
-        if target.exists():
-            target.unlink()
-        src.replace(target)
+        # os.replace 原子覆盖旧源；重下暂存目录与正式根可能跨卷，失败时保留 src 给调用方。
+        os.replace(src, target)
     except OSError:
         # 改名失败不判下载失败：文件确实在盘上，DB 记真实路径就行（读侧走 DB 优先）。
         return src

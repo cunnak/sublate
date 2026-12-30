@@ -26,6 +26,7 @@ import threading
 from pathlib import Path
 from typing import Any, Callable
 
+from ..app.errors import WBError
 from ..infra.resources import SOFTWARE_ENCODER, encoder_video_args
 from . import ffmpeg_errors
 
@@ -517,7 +518,18 @@ def run_proxy(
     active = str(encoder or fallback_encoder)
     diagnosis: ffmpeg_errors.FFmpegErrorDiagnosis | None = None
     fallback = False
+
+    def _cancelled() -> bool:
+        if should_cancel is None:
+            return False
+        try:
+            return bool(should_cancel())
+        except Exception:  # noqa: BLE001 - 判取消出岔子按未取消处理
+            return False
+
     while True:
+        if _cancelled():
+            raise WBError("CANCELED", "代理构建已取消")
         args = build_proxy_ffmpeg_args(
             source,
             target,
@@ -545,6 +557,8 @@ def run_proxy(
         except Exception as exc:  # noqa: BLE001 - 归因要看到全部失败形状
             found = ffmpeg_errors.diagnose_error(exc, encoder=active)
             diagnosis = found
+            if _cancelled() or getattr(exc, "code", "") == "CANCELED":
+                raise WBError("CANCELED", "代理构建已取消") from exc
             if (
                 found.can_retry_software
                 and active != fallback_encoder
@@ -560,4 +574,6 @@ def run_proxy(
                     pass
                 continue
             raise
+        if _cancelled():
+            raise WBError("CANCELED", "代理构建已取消")
         return {"encoder": active, "fallback": fallback, "diagnosis": diagnosis}

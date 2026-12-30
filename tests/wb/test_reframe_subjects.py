@@ -363,3 +363,37 @@ def test_ascii_model_path_keeps_ascii_path(tmp_path: Path):
     model.parent.mkdir(parents=True)
     model.write_bytes(b"x")
     assert reframe.ascii_model_path(model) == model
+
+
+def test_smooth_chunk_respects_frame_height_and_interval_ms():
+    points = [{"t_ms": 0, "x": 0.0}, {"t_ms": 500, "x": 1.0}]
+    landscape = reframe._smooth_chunk(
+        points, frame_width=1920, clip_span_ms=1000, frame_height=1080, interval_ms=500
+    )
+    portrait = reframe._smooth_chunk(
+        points, frame_width=1080, clip_span_ms=1000, frame_height=1920, interval_ms=500
+    )
+    slower = reframe._smooth_chunk(
+        points, frame_width=1920, clip_span_ms=1000, frame_height=1080, interval_ms=1000
+    )
+    # Landscape: room=1920-1080*9/16=1312.5, 8px/frame * 12.5 frames / room.
+    assert landscape[1]["x"] == pytest.approx(0.0762, abs=1e-5)
+    # Portrait 1080x1920: real height fills the available width, so room=1 and the move is unclipped.
+    assert portrait[1]["x"] == 1.0
+    # A 1000ms sample interval allows twice the per-sample travel of 500ms.
+    assert slower[1]["x"] == pytest.approx(0.1524, abs=1e-5)
+
+
+def test_rebuild_focus_forwards_frame_height_and_interval(monkeypatch):
+    seen = {}
+
+    def spy(points, **kwargs):
+        seen.update(kwargs)
+        return [{"t_ms": p["t_ms"], "x": p["x"]} for p in points]
+
+    monkeypatch.setattr(reframe, "smooth_track", spy)
+    out = reframe.rebuild_focus(
+        [{"id": "sub_a", "track": [{"t_ms": 0, "x": 0.2}, {"t_ms": 500, "x": 0.8}]}],
+        subject_id="sub_a", span_ms=1000, frame_width=1080, frame_height=1920, interval_ms=250,
+    )
+    assert out and seen["frame_height"] == 1920 and seen["interval_ms"] == 250 and seen["frame_width"] == 1080

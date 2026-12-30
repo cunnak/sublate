@@ -60,6 +60,9 @@ def make_batch_handler(
             "page_count": int(payload.get("page_count") or len(items)),
             "use_auto_subtitle": bool(payload.get("use_auto_subtitle")),
         }
+        backend = str(payload.get("backend") or "").strip()
+        if backend:
+            shared["backend"] = backend
         # 父批次若属于某条自动化流水线，子项也必须带上同一个 pipeline_id：
         # 「全部」视图靠它把 download.item 折进父卡，否则一次 40 集会散成 40 张卡片。
         pipeline_id = str(payload.get("pipeline_id") or "")

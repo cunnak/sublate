@@ -365,10 +365,18 @@ class SystemCoreMixin:
         name = str(action or "").strip()
         if name not in _S.exporter.QUEUE_ACTIONS:
             raise _S.WBError("VALIDATION", f"未知队列操作：{action}")
+        before = self._export_queue.raw(str(id or "")) or {}
+        was_running = str(before.get("status") or "") == "running"
+        job_id = str(before.get("job_id") or "")
         try:
             self._export_queue.control(str(id or ""), name)
         except ValueError as exc:
             raise _S.WBError("VALIDATION", str(exc)) from exc
+        if name == "cancel" and was_running and job_id:
+            try:
+                self.jobs.cancel(job_id)
+            except Exception:  # noqa: BLE001 - 任务可能刚结束，队列取消已生效
+                pass
         if name == "resume":
             self._export_queue.pump()
         return {"ok": True}

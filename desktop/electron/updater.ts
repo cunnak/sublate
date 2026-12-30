@@ -14,6 +14,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 
 import { mt } from "./i18n";
+import { fetchWithStreamTimeouts } from "./updater-http";
 import {
   SHA256SUMS_ASSET_NAME,
   assertOfficialReleaseUrl,
@@ -39,6 +40,7 @@ export { SHA256SUMS_ASSET_NAME, isValidVersionTag };
 export const DEFAULT_RELEASE_API_URL = "https://api.github.com/repos/cunnak/sublate/releases/latest";
 export const DEFAULT_RELEASE_PAGE_URL = "https://github.com/cunnak/sublate/releases";
 export const DEFAULT_REQUEST_TIMEOUT_MS = 15_000;
+export const DEFAULT_STREAM_IDLE_TIMEOUT_MS = 30_000;
 export const DEFAULT_AUTO_CHECK_THROTTLE_MS = 24 * 60 * 60 * 1000;
 export const DEFAULT_STARTUP_CHECK_DELAY_MS = 5_000;
 export const DEFAULT_NSIS_WAIT_TIMEOUT_SEC = 30;
@@ -289,6 +291,7 @@ export interface AppUpdaterOptions {
   fallbackReleasePageUrl?: string;
   getProxyUrl?: () => string | Promise<string>;
   requestTimeoutMs?: number;
+  streamIdleTimeoutMs?: number;
   openExternal?: (url: string) => Promise<void> | void;
   showItemInFolder?: (filePath: string) => void;
   spawnInstaller?: (scriptPath: string, installerPath: string) => void;
@@ -404,6 +407,7 @@ export class AppUpdater {
       | "releaseApiUrl"
       | "fallbackReleasePageUrl"
       | "requestTimeoutMs"
+      | "streamIdleTimeoutMs"
     >
   >;
   private readonly getProxyUrl: () => string | Promise<string>;
@@ -444,6 +448,10 @@ export class AppUpdater {
         typeof options.requestTimeoutMs === "number" && options.requestTimeoutMs > 0
           ? options.requestTimeoutMs
           : DEFAULT_REQUEST_TIMEOUT_MS,
+      streamIdleTimeoutMs:
+        typeof options.streamIdleTimeoutMs === "number" && options.streamIdleTimeoutMs > 0
+          ? options.streamIdleTimeoutMs
+          : DEFAULT_STREAM_IDLE_TIMEOUT_MS,
     };
     this.getProxyUrl = options.getProxyUrl ?? (() => "");
     this.openExternalFn = options.openExternal ?? ((url) => {
@@ -559,11 +567,11 @@ export class AppUpdater {
   }
 
   /**
-   * Runs a request with a header timeout. The timeout timer is cleared once the
-   * Response resolves, but the external signal -> internal controller bridge
-   * stays attached when a cleanups array is supplied, so cancelling a stalled
-   * body stream (blocked on reader.read()) actually aborts the fetch. The
-   * caller owns the returned cleanup list and must run it when the stream ends.
+   * Response headers are bounded by requestTimeoutMs. Once headers arrive that
+   * timer is cleared; body reads are guarded separately by streamIdleTimeoutMs,
+   * reset for each non-empty chunk, so a slow large installer is never killed
+   * by the short header deadline. The external signal stays bridged to the
+   * fetch controller (and every pending read) so manual cancel remains instant.
    */
   private async fetchWithTimeout(
     url: string,
@@ -572,128 +580,18 @@ export class AppUpdater {
     cleanups?: Array<() => void>,
   ): Promise<Response> {
     this.assertAllowedUrl(url);
-    const controller = new AbortController();
-    const timeoutMs = this.options.requestTimeoutMs;
-    let timedOut = false;
-    const onAbort = (): void => controller.abort();
-    if (signal) {
-      if (signal.aborted) controller.abort();
-      else signal.addEventListener("abort", onAbort, { once: true });
-    }
-    const detach = (): void => {
-      if (signal) signal.removeEventListener("abort", onAbort);
-    };
-    let rejectTimeout!: (error: Error) => void;
-    const timeoutPromise = new Promise<never>((_, reject) => {
-      rejectTimeout = reject;
-    });
-    // A shared rejection source must never trigger unhandledRejection on its own.
-    timeoutPromise.catch(() => undefined);
-    const makeTimeoutError = (): Error => {
-      const err = new Error(mt("updater.error.timeout")) as Error & { code?: string };
-      err.name = "TimeoutError";
-      err.code = "ETIMEDOUT";
-      return err;
-    };
-    let finished = false;
-    const finishOnce = (): void => {
-      if (finished) return;
-      finished = true;
-      clearTimeout(timer);
-      detach();
-    };
-    const timer = setTimeout(() => {
-      if (finished) return;
-      timedOut = true;
-      controller.abort();
-      rejectTimeout(makeTimeoutError());
-    }, timeoutMs);
-    if (typeof timer === "object" && timer && "unref" in timer) {
-      (timer as { unref?: () => void }).unref?.();
-    }
-    const withBodyTimeout = <T,>(work: Promise<T>): Promise<T> => {
-      const raced = Promise.race([work, timeoutPromise]);
-      raced.catch(() => undefined);
-      return raced.finally(finishOnce);
-    };
-    const wrapReader = (reader: {
-      read: () => Promise<{ done: boolean; value?: unknown }>;
-      releaseLock?: () => void;
-      cancel?: (reason?: unknown) => Promise<unknown>;
-    }) => new Proxy(reader, {
-      get(rObj, rProp, rReceiver) {
-        if (rProp === "read") {
-          return () => {
-            const p = rObj.read();
-            return new Promise<{ done: boolean; value?: unknown }>((resolve, reject) => {
-              p.then((result) => {
-                if (result.done) finishOnce();
-                resolve(result);
-              }, (err) => {
-                finishOnce();
-                reject(err);
-              });
-              timeoutPromise.then(() => undefined, (err: Error) => reject(err));
-            });
-          };
-        }
-        if (rProp === "releaseLock") {
-          return (...args: unknown[]) => {
-            finishOnce();
-            return typeof rObj.releaseLock === "function" ? rObj.releaseLock() : undefined;
-          };
-        }
-        if (rProp === "cancel") {
-          return (...args: unknown[]) => {
-            finishOnce();
-            return typeof rObj.cancel === "function" ? rObj.cancel(args[0]) : Promise.resolve();
-          };
-        }
-        const rv = Reflect.get(rObj, rProp, rObj) as unknown;
-        return typeof rv === "function" ? (rv as (...x: unknown[]) => unknown).bind(rObj) : rv;
+    const fetchFn = await this.resolveFetch();
+    return fetchWithStreamTimeouts(
+      fetchFn,
+      url,
+      init,
+      {
+        requestTimeoutMs: this.options.requestTimeoutMs,
+        streamIdleTimeoutMs: this.options.streamIdleTimeoutMs,
       },
-    });
-    const wrapBodyStream = (stream: unknown): unknown => {
-      if (!stream || typeof (stream as { getReader?: unknown }).getReader !== "function") return stream;
-      const rawStream = stream as ReadableStream<Uint8Array>;
-      return new Proxy(rawStream, {
-        get(obj, prop) {
-          if (prop === "getReader") return () => wrapReader(obj.getReader());
-          const value = Reflect.get(obj, prop, obj) as unknown;
-          return typeof value === "function" ? (value as (...x: unknown[]) => unknown).bind(obj) : value;
-        },
-      });
-    };
-    const wrapBodyTarget = <T extends object>(target: T): T => {
-      return new Proxy(target, {
-        get(obj, prop) {
-          const value = Reflect.get(obj, prop, obj) as unknown;
-          if (prop === "body") return wrapBodyStream(value);
-          if (typeof value !== "function") return value;
-          if (prop === "json" || prop === "text" || prop === "arrayBuffer" || prop === "blob" || prop === "formData") {
-            return (...args: unknown[]) =>
-              withBodyTimeout(Promise.resolve((value as (...a: unknown[]) => unknown).apply(obj, args)));
-          }
-          return (value as (...x: unknown[]) => unknown).bind(obj);
-        },
-      });
-    };
-    try {
-      const fetchFn = await this.resolveFetch();
-      const rawFetch = fetchFn(url, { ...init, signal: controller.signal });
-      rawFetch.catch(() => undefined);
-      const response = await Promise.race([rawFetch, timeoutPromise]);
-      const wrapped = wrapBodyTarget(response);
-      if (cleanups) cleanups.push(finishOnce);
-      // Keep timer alive until body methods complete; cleanups can also finish it.
-      return wrapped;
-    } catch (error) {
-      finishOnce();
-      if (timedOut || (error as { code?: string })?.code === "ETIMEDOUT") {
-        throw makeTimeoutError();
-      }
-      throw error;
-    }
+      signal,
+      cleanups,
+    );
   }
 
   private async resolveFetch(): Promise<(url: string, init?: RequestInit) => Promise<Response>> {

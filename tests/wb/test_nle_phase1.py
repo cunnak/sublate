@@ -492,14 +492,14 @@ def test_premiere_multi_segment_audio_video_links(tmp_path: Path):
     audio_items = sequence.findall("./media/audio/track/clipitem")
     assert len(video_items) == 3
     assert len(audio_items) == 3
-
+    num, den, _ntsc = nle.rational_fps(23.976); source_frames = nle.round_half_up(10_000 * num / (1000 * den)); timeline_end = max(int(item.findtext("end")) for item in video_items); total_source_frames = max(source_frames, timeline_end)
     offset = 0
     for index, (video_item, audio_item) in enumerate(zip(video_items, audio_items), 1):
         assert video_item.attrib["id"] == f"clipitem-v-{index}"
         assert audio_item.attrib["id"] == f"clipitem-a-{index}"
         assert int(video_item.findtext("start")) == offset
-        assert int(video_item.findtext("duration")) == int(audio_item.findtext("duration"))
-        offset += int(video_item.findtext("duration"))
+        assert int(video_item.findtext("duration")) == int(audio_item.findtext("duration")) == total_source_frames
+        offset = int(video_item.findtext("end"))
         v_link = video_item.find("link")
         a_link = audio_item.find("link")
         assert v_link is not None and a_link is not None

@@ -21,13 +21,13 @@ import os
 import re
 import shutil
 import threading
-import traceback
 from collections import deque
 from pathlib import Path
 from typing import Any, Callable
 
 from video_workbench.app.errors import WBError
 from video_workbench.app.events import EventBus
+from video_workbench.app.jobs_errors import classify_job_failure
 from video_workbench.infra.db import now_iso
 from video_workbench.infra.log import redact as _redact, redact_obj as _redact_obj
 from video_workbench.infra.repo import Repo, RepoClosed, new_id
@@ -696,23 +696,9 @@ class JobManager:
                 self._finish(job_id, "canceled", {"code": "CANCELED", "message": "任务已取消"})
             else:
                 self._finish(job_id, "succeeded", None, result=result)
-        except WBError as exc:
-            status = "canceled" if exc.code == "CANCELED" else "failed"
-            partial_result = (
-                exc.detail if exc.code == "ALL_FAILED" and isinstance(exc.detail, dict) else None
-            )
-            self._finish(job_id, status, exc.to_payload(), result=partial_result)
         except Exception as exc:  # noqa: BLE001 - 任何未捕获异常都必须落到任务状态上
-            detail = traceback.format_exc()
-            self._finish(
-                job_id,
-                "failed",
-                {
-                    "code": "INTERNAL",
-                    "message": str(exc) or exc.__class__.__name__,
-                    "detail": detail,
-                },
-            )
+            status, error, partial_result = classify_job_failure(exc, self._is_canceled(job_id))
+            self._finish(job_id, status, error, result=partial_result)
         finally:
             if acquired_pool:
                 pool_sem.release()

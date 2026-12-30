@@ -3,7 +3,7 @@
 真源契约（AGY 真机实测 ``x/player/playurl`` ``qn=120&fnval=4048&fourk=1``）：
 - ``accept_quality`` 最大值是片源画质上限 ``source_max_qn``（如现代 1080P+ 片源为 112，老片 480P 为 32）；
 - ``dash.video`` 里可选流的最大 ``id`` 是当前账号实得可选上限 ``available_max_qn``（未登录常见为 32）；
-- 画质秩直接用 QN 单调序：``16(360P) < 32(480P) < 64(720P) < 80(1080P) < 112(1080P+) < 120(4K)``。
+- 画质秩直接用 QN 单调序：``16(360P) < 32(480P) < 64(720P) < 80(1080P) < 112(1080P+) < 116(1080P60) < 120(4K)``。
 
 本模块只做纯计算与文案构造，不做网络请求，方便 worker 与单测共同复用。
 """
@@ -19,11 +19,11 @@ QN_BY_LABEL = {
     "480P": 32,
     "720P": 64,
     "1080P": 80,
+    "1080P60": 116,
     "1080P+": 112,
     "4K": 120,
 }
 
-_EXTRA_QN = {"1440P": 116}
 _LABEL_BY_QN = {qn: label for label, qn in QN_BY_LABEL.items()}
 
 _ALIASES = {
@@ -32,10 +32,11 @@ _ALIASES = {
     "2160": "4K",
     "1080P+": "1080P+",
     "1080+": "1080P+",
+    "1080P60": "1080P60",
+    "1080P60FPS": "1080P60",
+    "1080P60HZ": "1080P60",
     "1080P": "1080P",
     "1080": "1080P",
-    "1440P": "1440P",
-    "1440": "1440P",
     "720P": "720P",
     "720": "720P",
     "480P": "480P",
@@ -54,13 +55,13 @@ def label_from_resolution(width: Any, height: Any) -> str:
     if w <= 0 or h <= 0:
         return ""
     long_side, short_side = max(w, h), min(w, h)
-    if long_side >= 3840 or short_side >= 2160:
+    if long_side >= 3840 * 0.97 or short_side >= 2160 * 0.97:
         return "4K"
-    if long_side >= 1920 or short_side >= 1080:
+    if long_side >= 1920 * 0.97 or short_side >= 1080 * 0.97:
         return "1080P"
-    if long_side >= 1280 or short_side >= 720:
+    if long_side >= 1280 * 0.97 or short_side >= 720 * 0.97:
         return "720P"
-    if long_side >= 852 or short_side >= 480:
+    if long_side >= 852 * 0.97 or short_side >= 480 * 0.97:
         return "480P"
     return "360P"
 
@@ -87,7 +88,7 @@ def normalize_quality_label(value: Any) -> str:
         if nominal >= 2160:
             return "4K"
         if nominal >= 1440:
-            return "1440P"
+            return ""  # 1440P 不是平台档位；QN 116 专指 1080P60
         if nominal >= 1080:
             return "1080P"
         if nominal >= 720:
@@ -100,12 +101,20 @@ def normalize_quality_label(value: Any) -> str:
     return ""
 
 
+def _format_tokens(format_id: Any) -> set[str]:
+    """Split DASH format ids into exact tokens (never substring-match qn)."""
+    text = str(format_id or "")
+    for sep in "+-/,;":
+        text = text.replace(sep, " ")
+    return set(text.split())
+
+
 def quality_rank(value: Any) -> int:
     """返回画质秩（等价于 QN）；未知标签返回 0。"""
     if isinstance(value, int):
         return max(0, int(value))
     label = normalize_quality_label(value)
-    return QN_BY_LABEL.get(label, _EXTRA_QN.get(label, 0))
+    return QN_BY_LABEL.get(label, 0)
 
 
 def qn_to_label(qn: Any) -> str:
@@ -118,7 +127,7 @@ def qn_to_label(qn: Any) -> str:
     if n >= 120:
         return "4K"
     if n >= 116:
-        return "1440P"
+        return "1080P60"
     if n >= 112:
         return "1080P+"
     if n >= 80:
@@ -200,6 +209,7 @@ def evaluate_post_download(
     req_rank = quality_rank(req_label)
     act_rank = quality_rank(act_label)
     src_rank = quality_rank(src_label)
+    avail_rank = quality_rank(avail_label)
 
     base: dict[str, Any] = {
         "allowed": True,
@@ -213,20 +223,32 @@ def evaluate_post_download(
     }
     if req_rank <= 0:
         return base
-    # 1080P+ 高码率物理分辨率同样是 1920x1080：结合 playurl 可选最高档 / format_id / 登录态补认。
-    if req_label == "1080P+" and act_rank >= quality_rank("1080P"):
-        fid = str(format_id or "")
-        fid_says_1080p_plus = "112" in fid or "30112" in fid
-        if fid_says_1080p_plus:
-            is_plus = True
-        elif avail_label:
-            is_plus = quality_rank(avail_label) >= quality_rank("1080P+")
-        else:
-            is_plus = bool(logged_in)
-        if is_plus:
-            act_label = "1080P+"
-            act_rank = quality_rank("1080P+")
-            base["quality_actual"] = "1080P+"
+    # 只在格式 id 明确给出高码率 qn，或实得低于请求的高码率档且格式未写明
+    # 普通 1080P 时，才根据账号可选档/登录态补认。普通 1080P 实得绝不能因为
+    # 账号能开 1080P+ 就被写成 1080P+，否则侧车会让后续高码率请求误复用。
+    fid_tokens = _format_tokens(format_id)
+    if act_rank >= quality_rank("1080P"):
+        explicit = ""
+        if fid_tokens & {"116", "30116"}:
+            explicit = "1080P60"
+        elif fid_tokens & {"112", "30112"}:
+            explicit = "1080P+"
+        inferred = explicit
+        plain_1080 = bool(fid_tokens & {"80", "30080"})
+        if (
+            not inferred
+            and act_rank < req_rank
+            and not plain_1080
+            and req_label in {"1080P+", "1080P60"}
+        ):
+            if avail_rank >= quality_rank("1080P+"):
+                inferred = "1080P60" if avail_label == "1080P60" else "1080P+"
+            elif req_label == "1080P+" and not avail_label and logged_in:
+                inferred = "1080P+"
+        if inferred and quality_rank(inferred) > act_rank:
+            act_label = inferred
+            act_rank = quality_rank(inferred)
+            base["quality_actual"] = inferred
     if act_rank >= req_rank:
         return base
     if act_rank <= 0:
@@ -245,7 +267,11 @@ def evaluate_post_download(
             f"画质降级告警：请求 {req_label}，实得 {act_label}，已按「仅告警继续」策略放行。"
         )
         return base
-    code, message = downgrade_error(requested=req_label, actual=act_label, logged_in=logged_in)
+    auth_lost = \
+        req_label in {"720P", "1080P"} and 0 < avail_rank <= 32 and src_rank >= 64
+    code, message = downgrade_error(
+        requested=req_label, actual=act_label, logged_in=False if auth_lost else logged_in
+    )
     base["allowed"] = False
     base["code"] = code
     base["message"] = message
@@ -281,7 +307,10 @@ def evaluate_pre_download(
         return decision
     if src_rank > 0 and avail_rank >= src_rank and src_rank >= req_rank:
         return decision
-    code, message = downgrade_error(requested=req_label, actual=avail_label, logged_in=logged_in)
+    auth_lost = req_label in {"720P", "1080P"} and 0 < avail_rank <= 32 and src_rank >= 64
+    code, message = downgrade_error(
+        requested=req_label, actual=avail_label, logged_in=False if auth_lost else logged_in
+    )
     decision["allowed"] = False
     decision["kind"] = "downgraded"
     decision["code"] = code

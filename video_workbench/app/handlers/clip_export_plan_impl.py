@@ -74,7 +74,7 @@ class ClipExportPlanImplMixin:
         # 能做的。这里**静默升级到 precise** 而不是报错：用户勾了「加章节卡」却因为
         # 忘了改模式而被拒，是纯粹的坏体验；而 fast 模式的语义本来就是「能快就快」，
         # 快不了就老实重编码。
-        if hud_enabled or loudnorm or write_chapters:
+        if hud_enabled or loudnorm or write_chapters or subtitle_mode == "hard":
             mode = "precise"
         if hud_enabled:
             from video_workbench.core import hud_overlay

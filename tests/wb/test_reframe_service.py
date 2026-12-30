@@ -179,6 +179,7 @@ def test_analyze_writes_subject_sidecar(service, tmp_path, monkeypatch):
     assert [row["id"] for row in state["subjects"]] == ["sub_a", "sub_b"]
     assert state["cuts"] == [2000]
     assert state["frame_width"] == 1920
+    assert state["frame_height"] == 1080
 
     meta = json.loads((Path(project["root_dir"]) / "focus.json").read_text(encoding="utf-8"))
     assert meta["subject"] == "sub_a"
@@ -207,7 +208,14 @@ def test_switch_subject_rebuilds_without_detecting(service, tmp_path, monkeypatc
     add_source(service, project["id"], tmp_path)
     analyze(service, project["id"])
     assert len(calls) == 1
+    original = reframe.rebuild_focus
+    rebuilds: list[dict] = []
 
+    def spy_rebuild(*args, **kwargs):
+        rebuilds.append(kwargs)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(reframe, "rebuild_focus", spy_rebuild)
     data = call(service, "clip.focus.subject", {"project_id": project["id"], "subject": "sub_b"})
     assert data["subject"] == "sub_b"
     assert data["label"] == "右边那位"
@@ -218,6 +226,29 @@ def test_switch_subject_rebuilds_without_detecting(service, tmp_path, monkeypatc
     assert meta["cuts"] == [2000]
     # sub_b 在假数据里只有 t=0 一个点，重建后轨迹从 0.8 起
     assert data["focus"][0]["x"] == 0.8
+    assert rebuilds and rebuilds[0]["frame_height"] == 1080
+
+
+def test_vision_pick_rebuild_forwards_detected_frame_height(service, tmp_path, monkeypatch):
+    calls: list[dict] = []
+    monkeypatch.setattr(reframe, "detect_focus", fake_detect(calls))
+    monkeypatch.setattr(service, "_vision_client", lambda: (object(), "vision-x"))
+    monkeypatch.setattr(reframe, "vision_pick_subject", lambda *a, **k: {"subject": "sub_b", "reason": "test"})
+    original = reframe.rebuild_focus
+    rebuilds: list[dict] = []
+
+    def spy_rebuild(*args, **kwargs):
+        rebuilds.append(kwargs)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(reframe, "rebuild_focus", spy_rebuild)
+    project = make_project(service)
+    add_source(service, project["id"], tmp_path)
+    job = analyze(service, project["id"])
+    assert job["status"] == "succeeded", job.get("error_message")
+    assert rebuilds and rebuilds[0]["frame_height"] == 1080
+    state = json.loads((Path(project["root_dir"]) / "focus.subjects.json").read_text(encoding="utf-8"))
+    assert state["frame_width"] == 1920 and state["frame_height"] == 1080
 
 
 def test_switch_subject_unknown_id_is_not_found(service, tmp_path, monkeypatch):

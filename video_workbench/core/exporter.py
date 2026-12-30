@@ -20,6 +20,7 @@ from typing import Any, Callable, Sequence
 
 from ..infra.files import disk_usage, sanitize_name
 from ..infra.resources import SOFTWARE_ENCODER, encoder_video_args
+from .exporter_view import ITEM_KEYS, _EDITABLE, item_view, offset_note  # noqa: F401
 
 #: 导出模式：精确重编码（默认）/ 关键帧快速切
 EXPORT_MODES = ("precise", "fast")
@@ -501,7 +502,7 @@ def build_args(
     else:
         # 快速模式：不重编码。软字幕仍要把字幕编成 mov_text，所以这条路径只对
         # 视频/音频是 copy；带滤镜时 copy 会失败，所以竖屏/硬字幕强制走重编码。
-        if graph or vf or audio_chains or vfade:
+        if graph or vf or burned or audio_chains or vfade:
             args += [
                 *encoder_video_args(encoder, crf=crf, preset=preset, threads=encode_threads),
                 *resync_args,
@@ -860,36 +861,6 @@ QUEUE_STATUSES = ("queued", "running", "paused", "done", "failed", "canceled")
 QUEUE_TERMINAL = frozenset({"done", "failed", "canceled"})
 #: `export.queue.control` 的六个动作（D15 §15.5 逐字）。
 QUEUE_ACTIONS = ("pause", "resume", "cancel", "up", "down", "clear_done")
-#: 对外字段（顺序即 `ExportQueueItem` 的声明顺序）。
-ITEM_KEYS = (
-    "id",
-    "project_id",
-    "title",
-    "status",
-    "progress",
-    "estimated_bytes",
-    "output_path",
-    "encoder",
-    "error_code",
-    "error_message",
-)
-#: 允许由 `update()` 改的内部字段（其余只能由队列自己动）。
-_EDITABLE = frozenset(
-    {"status", "progress", "encoder", "error_code", "error_message", "estimated_bytes"}
-)
-
-
-def item_view(item: dict[str, Any]) -> dict[str, Any]:
-    """内部条目 → `ExportQueueItem`。`force_software` 恒为布尔（可选字段给足值）。"""
-    view = {key: item.get(key) for key in ITEM_KEYS}
-    view["progress"] = max(0, min(100, int(item.get("progress") or 0)))
-    view["estimated_bytes"] = (
-        None if item.get("estimated_bytes") is None else int(item["estimated_bytes"])
-    )
-    view["force_software"] = bool(item.get("force_software"))
-    return view
-
-
 class ExportQueue:
     """导出/合并任务的独立有序队列（D9 §3）。
 
@@ -907,12 +878,14 @@ class ExportQueue:
         id_factory: Callable[[], str] | None = None,
         launch: Callable[[dict[str, Any]], Any] | None = None,
         on_change: Callable[[list[dict[str, Any]]], None] | None = None,
+        cancel_job: Callable[[str], Any] | None = None,
     ) -> None:
         self._items: list[dict[str, Any]] = []
         self._lock = threading.Lock()
         self._id_factory = id_factory or (lambda: "q_" + uuid.uuid4().hex[:12])
         self.launch = launch
         self.on_change = on_change
+        self.cancel_job = cancel_job
 
     # ------------------------------------------------------------ 读
 
@@ -975,6 +948,7 @@ class ExportQueue:
             # 内部字段：供 change_output 重建时复用；item_view() 不外泄。
             "duration_sec": float(duration_sec or 0.0),
             "bitrate_bps": bitrate_bps,
+            "job_id": "",
         }
         with self._lock:
             self._items.append(item)
@@ -1035,6 +1009,7 @@ class ExportQueue:
                 "params": params,
                 "duration_sec": duration_sec,
                 "bitrate_bps": bitrate_bps,
+                "job_id": "",
             }
             if source["status"] in {"queued", "paused"}:
                 source["status"] = "canceled"
@@ -1149,7 +1124,7 @@ class ExportQueue:
             target["progress"] = 0
             snapshot = item_view(target)
         try:
-            self.launch(snapshot)
+            launched = self.launch(snapshot)
         except Exception as exc:  # noqa: BLE001 - 起不来要落成 failed，不能永远 running
             self.update(
                 snapshot["id"],
@@ -1158,16 +1133,22 @@ class ExportQueue:
                 error_message=str(exc) or exc.__class__.__name__,
             )
             return None
+        job_id = ""
+        if isinstance(launched, dict):
+            job_id = str(launched.get("id") or "")
+        elif isinstance(launched, str):
+            job_id = launched
+        cancel_now = False
+        with self._lock:
+            current = self._find(snapshot["id"])
+            if current is not None:
+                current["job_id"] = job_id
+                # 启动与取消撞车：取消先到，job_id 后到；补一刀取消刚提交的任务。
+                cancel_now = bool(job_id) and current["status"] == "canceled"
+        if cancel_now and self.cancel_job is not None:
+            try:
+                self.cancel_job(job_id)
+            except Exception:  # noqa: BLE001 - 任务可能已自然结束
+                pass
         self._changed()
         return snapshot
-
-
-def offset_note(mode: str, delta_ms: int) -> str:
-    """导出结果上要多写一句人话，别让用户以为快速模式切得准。"""
-    if mode != "fast":
-        return ""
-    if delta_ms == 0:
-        return "快速模式：这次切点正好落在关键帧上，时长与要求一致"
-    if delta_ms > 0:
-        return f"快速模式：成片比要求长 {delta_ms} ms（切点吸到关键帧，开头会多带一点）"
-    return f"快速模式：成片比要求短 {-delta_ms} ms（片尾吸到关键帧）"

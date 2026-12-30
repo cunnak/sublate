@@ -1073,7 +1073,7 @@ try {
         showItemInFolder: () => {},
         requestQuit: () => {},
         onStateChange: () => {},
-        requestTimeoutMs: 120,
+        requestTimeoutMs: 120, streamIdleTimeoutMs: 120,
         fetchImpl,
       });
       updaters.push(inst);

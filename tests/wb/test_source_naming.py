@@ -147,10 +147,12 @@ def test_finalize_source_leaves_foreign_dir_alone(tmp_path):
 
 def test_finalize_source_survives_failure(tmp_path, monkeypatch):
     """改名失败不判下载失败：DB 记的是真实存在的暂存名路径。"""
+    from video_workbench.core import layout as layout_mod
+
     staged = tmp_path / "source.mp4"
     staged.write_bytes(b"x")
     monkeypatch.setattr(
-        Path, "replace", lambda self, target: (_ for _ in ()).throw(OSError("锁住了"))
+        layout_mod.os, "replace", lambda _src, _target: (_ for _ in ()).throw(OSError("锁住了"))
     )
     assert finalize_source(tmp_path, staged, stem="标题") == staged
 

@@ -18,6 +18,10 @@ Haar 级联文件不内置（方案书 §0 第 3 条：模型按需下载），�
 
 from __future__ import annotations
 
+from .reframe_smoothing import _smooth_chunk, smooth_track  # noqa: F401
+
+
+
 import hashlib
 import json
 import os
@@ -385,56 +389,6 @@ def limit_step(values: Sequence[float], *, max_step: float) -> list[float]:
     return out
 
 
-def _smooth_chunk(
-    points: Sequence[dict[str, Any]], *, frame_width: int, clip_span_ms: int
-) -> list[dict[str, Any]]:
-    if not points:
-        return []
-    xs = [point_x(p) for p in points]
-    smoothed = median_smooth(xs)
-    crop_width = max(1.0, frame_width * ASPECT)
-    room = max(1.0, frame_width - crop_width)
-    max_step = (MAX_STEP_PX * max(1.0, clip_span_ms / 1000.0) / 0.5) / room
-    max_step = max(0.002, min(1.0, max_step))
-    limited = limit_step(smoothed, max_step=max_step)
-    return [{"t_ms": point_t(p), "x": round(clamp_x(v), 4)} for p, v in zip(points, limited)]
-
-
-def smooth_track(
-    points: Sequence[dict[str, Any]],
-    *,
-    frame_width: int,
-    clip_span_ms: int,
-    cuts: Sequence[int] = (),
-) -> list[dict[str, Any]]:
-    """中值滤波 + 限速，返回 `[{t_ms, x}]`。
-
-    限速的单位是"每帧 8px"，采样间隔是 0.5 秒，所以一个采样点允许的位移 =
-    8px × 该间隔折算的帧数。这里是保守估计：按 25fps 算 0.5 秒 = 12.5 帧。
-
-    `cuts` 是镜头切换点：平滑按切点分段，**跨切点既不做中值也不限速**。否则一次换镜头
-    会被"限速"拉成几秒钟的横移，观众看到的是画面缓慢地飘过去。
-    """
-    if not points:
-        return []
-    rows = sorted(points, key=point_t)
-    marks = sorted({int(c) for c in cuts if 0 < int(c) < max(1, int(clip_span_ms))})
-    if not marks:
-        return _smooth_chunk(rows, frame_width=frame_width, clip_span_ms=clip_span_ms)
-    bounds = [0] + marks + [max(1, int(clip_span_ms))]
-    out: list[dict[str, Any]] = []
-    for index in range(len(bounds) - 1):
-        low, high = bounds[index], bounds[index + 1]
-        last = index == len(bounds) - 2
-        chunk = [
-            p
-            for p in rows
-            if point_t(p) >= low and (point_t(p) < high or (last and point_t(p) <= high))
-        ]
-        out.extend(_smooth_chunk(chunk, frame_width=frame_width, clip_span_ms=clip_span_ms))
-    return out
-
-
 def fill_gaps(
     points: Sequence[dict[str, Any]],
     *,
@@ -773,7 +727,7 @@ def _detect_focus_single(
     hits = 0
     try:
         for t_ms in range(0, span, interval):
-            capture.set(cv2.CAP_PROP_POS_MSEC, (int(start_ms) + t_ms) / 1000.0)
+            capture.set(cv2.CAP_PROP_POS_MSEC, float(int(start_ms) + t_ms))
             ok, frame = capture.read()
             if not ok or frame is None:
                 raw.append({"t_ms": t_ms, "x": None})
@@ -797,7 +751,9 @@ def _detect_focus_single(
     if not hits:
         notes.append("这段里没检测到人脸，按居中裁切")
     filled = fill_gaps(hits_rows, interval_ms=interval, span_ms=span)
-    smoothed = smooth_track(filled, frame_width=width, clip_span_ms=span)
+    smoothed = smooth_track(
+        filled, frame_width=width, clip_span_ms=span, frame_height=height, interval_ms=interval
+    )
     return {
         "focus": smoothed,
         "detector": detector,
@@ -1163,7 +1119,7 @@ def _haar_sampler(
     previous = None
     try:
         for t_ms in range(0, max(1, int(span_ms)), interval):
-            capture.set(cv2.CAP_PROP_POS_MSEC, (int(start_ms) + t_ms) / 1000.0)
+            capture.set(cv2.CAP_PROP_POS_MSEC, float(int(start_ms) + t_ms))
             ok, frame = capture.read()
             if not ok or frame is None:
                 continue
@@ -1260,7 +1216,14 @@ def detect_subjects(
     focus: list[dict[str, Any]] = []
     if selected:
         filled = fill_gaps(selected["track"], interval_ms=interval, span_ms=span)
-        focus = smooth_track(filled, frame_width=int(width), clip_span_ms=span, cuts=cuts)
+        focus = smooth_track(
+            filled,
+            frame_width=int(width),
+            clip_span_ms=span,
+            cuts=cuts,
+            frame_height=int(height),
+            interval_ms=interval,
+        )
     # `unavailable` 要原样传上去（缺 cv2/级联）；只有"跑通了但一张脸没见着"才叫 no_face
     if detector == "haar" and not subjects:
         detector = "no_face"
@@ -1294,13 +1257,19 @@ def rebuild_focus(
     frame_width: int,
     cuts: Sequence[int] = (),
     interval_ms: int = DETECT_INTERVAL_MS,
+    frame_height: int | None = None,
 ) -> list[dict[str, Any]]:
     track = track_of(subjects, subject_id)
     if not track:
         return []
     filled = fill_gaps(track, interval_ms=interval_ms, span_ms=max(1, int(span_ms)))
     return smooth_track(
-        filled, frame_width=max(1, int(frame_width)), clip_span_ms=max(1, int(span_ms)), cuts=cuts
+        filled,
+        frame_width=max(1, int(frame_width)),
+        clip_span_ms=max(1, int(span_ms)),
+        cuts=cuts,
+        frame_height=frame_height,
+        interval_ms=interval_ms,
     )
 
 

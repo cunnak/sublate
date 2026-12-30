@@ -125,9 +125,12 @@ def test_extract_audio_uses_whisper_defaults(tmp_path, monkeypatch):
     ff = FFmpeg()
     monkeypatch.setattr(FFmpeg, "available", property(lambda self: True))
     monkeypatch.setattr(FFmpeg, "require", lambda self: ("ffmpeg", "ffprobe"))
-    monkeypatch.setattr(
-        FFmpeg, "run", lambda self, args, timeout=None: calls.append(list(args)) or ""
-    )
+    def fake_run(self, args, timeout=None, **kw):
+        calls.append(list(args))
+        Path(args[-1]).write_bytes(b"wav")
+        return ""
+
+    monkeypatch.setattr(FFmpeg, "run", fake_run)
     out = ff.extract_audio(tmp_path / "in.mp4", tmp_path / "audio.wav")
     args = calls[0]
     assert args[args.index("-ar") + 1] == "16000"

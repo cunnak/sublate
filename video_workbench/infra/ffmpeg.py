@@ -540,6 +540,15 @@ def _is_timeout_error(exc: WBError) -> bool:
     return bool(getattr(exc, "timed_out", False))
 
 
+def _cancel_requested(callback: Any) -> bool:
+    if callback is None:
+        return False
+    try:
+        return bool(callback())
+    except Exception:  # noqa: BLE001 - 判取消出岔子按未取消处理
+        return False
+
+
 def _next_fallback_encoder(
     active: str, attempted: Sequence[str], ffmpeg_bin: str | Path
 ) -> str | None:
@@ -682,6 +691,7 @@ class FFmpeg:
         self._validate_run_binary(args)
         limit = float(timeout if timeout is not None else self.timeout)
         run_args, script_path = _prepare_filter_complex_script(args)
+        proc: subprocess.Popen[str] | None = None
         try:
             if _WIN:
                 cmdline_len = len(subprocess.list2cmdline(run_args))
@@ -739,13 +749,7 @@ class FFmpeg:
                     stdout, stderr = proc.communicate(timeout=0.2)
                     break
                 except subprocess.TimeoutExpired:
-                    canceled = False
-                    if should_cancel is not None:
-                        try:
-                            canceled = bool(should_cancel())
-                        except Exception:  # noqa: BLE001 - 判取消出岔子就当没取消
-                            canceled = False
-                    if canceled:
+                    if _cancel_requested(should_cancel):
                         kill_tree(proc.pid)
                         self._reap(proc)
                         raise WBError("CANCELED", "任务已取消")
@@ -758,6 +762,11 @@ class FFmpeg:
                             retryable=True,
                             timed_out=True,
                         )
+            if _cancel_requested(should_cancel):
+                if proc.poll() is None:
+                    kill_tree(proc.pid)
+                    self._reap(proc)
+                raise WBError("CANCELED", "任务已取消")
             if proc.returncode != 0:
                 tail = (stderr or stdout or "").strip().splitlines()[-15:]
                 raise WBError(
@@ -768,6 +777,14 @@ class FFmpeg:
                 )
             return stdout
         finally:
+            if proc is not None:
+                for pipe in (proc.stdout, proc.stderr):
+                    close = getattr(pipe, "close", None)
+                    if callable(close):
+                        try:
+                            close()
+                        except OSError:
+                            pass
             if script_path is not None:
                 try:
                     script_path.unlink(missing_ok=True)
@@ -823,11 +840,7 @@ class FFmpeg:
         timed_out = False
         try:
             while proc.poll() is None:
-                if should_cancel is not None:
-                    try:
-                        canceled = bool(should_cancel())
-                    except Exception:  # noqa: BLE001
-                        canceled = False
+                canceled = _cancel_requested(should_cancel)
                 if canceled:
                     kill_tree(proc.pid)
                     self._reap(proc)
@@ -841,7 +854,16 @@ class FFmpeg:
         finally:
             out_reader.join(timeout=2)
             err_reader.join(timeout=2)
+            for pipe in (proc.stdout, proc.stderr):
+                close = getattr(pipe, "close", None)
+                if callable(close):
+                    try:
+                        close()
+                    except OSError:
+                        pass
 
+        if not canceled and not timed_out and _cancel_requested(should_cancel):
+            canceled = True
         if canceled:
             raise WBError("CANCELED", "任务已取消")
         if timed_out:
@@ -936,6 +958,8 @@ class FFmpeg:
         *,
         sample_rate: int = 16000,
         channels: int = 1,
+        should_cancel: Any = None,
+        on_proc: Any = None,
     ) -> Path:
         """转录前的音频规整：16k 单声道 wav（faster-whisper 的标准输入）。
 
@@ -948,8 +972,15 @@ class FFmpeg:
         sr = int(sample_rate)
         out = Path(dest)
         out.parent.mkdir(parents=True, exist_ok=True)
-        self.run(
-            [
+        tmp = out.with_name(f"{out.stem}.tmp{out.suffix or '.wav'}")
+        run_kwargs: dict[str, Any] = {}
+        if should_cancel is not None:
+            run_kwargs["should_cancel"] = should_cancel
+        if on_proc is not None:
+            run_kwargs["on_proc"] = on_proc
+        try:
+            self.run(
+                [
                 ffmpeg,
                 "-hide_banner",
                 "-loglevel",
@@ -968,9 +999,19 @@ class FFmpeg:
                 str(sr),
                 "-c:a",
                 "pcm_s16le",
-                str(out),
-            ]
-        )
+                "-f",
+                "wav",
+                str(tmp),
+                ],
+                **run_kwargs,
+            )
+            os.replace(tmp, out)
+        except BaseException:
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise
         return out
 
     # ------------------------------------------------------------ 切片导出
@@ -1019,6 +1060,8 @@ class FFmpeg:
             except WBError as exc:
                 if exc.code == "CANCELED" or _is_timeout_error(exc):
                     raise
+                if _cancel_requested(should_cancel):
+                    raise WBError("CANCELED", "任务已取消") from exc
                 nxt = _next_fallback_encoder(active, attempted, ffmpeg)
                 if nxt is None:
                     if len(attempted) > 1:
@@ -1241,7 +1284,6 @@ class FFmpeg:
         统一决定，不再由调用方传。
         """
         from video_workbench.core import merger as merger_core
-        from video_workbench.core.downloader import kill_tree
 
         ffmpeg, _ = self.require()
         target = Path(dest)
@@ -1286,79 +1328,38 @@ class FFmpeg:
                 pass
 
         def run_one(args: list[str], ts_path: Path, done_ms: int, limit: float) -> None:
-            proc = subprocess.Popen(  # noqa: S603 —— 参数为列表，不经 shell
-                args,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                bufsize=1,
-                creationflags=_LOW_PRIORITY_FLAGS,
-            )
-            if on_proc:
-                try:
-                    on_proc(proc)
-                except Exception:
-                    pass
-            tail: list[str] = []
-
-            def drain() -> None:
-                assert proc.stderr is not None
-                for line in proc.stderr:
-                    tail.append(line.rstrip("\n"))
-                    del tail[:-40]
-
-            reader = threading.Thread(target=drain, name="wb-merge-seg-stderr", daemon=True)
-            reader.start()
-
-            deadline = time.monotonic() + max(1.0, float(limit))
-            canceled = False
-            timed_out = False
             try:
-                assert proc.stdout is not None
-                for line in proc.stdout:
-                    fields = merger_core.parse_progress_line(line)
-                    stamp = fields.get("out_time_us") or fields.get("out_time_ms")
-                    if stamp is not None:
-                        try:
-                            micros = int(stamp)
-                        except ValueError:
-                            micros = 0
-                        emit(done_ms, micros)
-                    if should_cancel and should_cancel():
-                        canceled = True
-                        # kill_tree 收 pid、不收 Popen：传对象时 taskkill 拿到的是
-                        # "<subprocess.Popen object at 0x...>"，静默失败后 wait 会一直等。
-                        kill_tree(proc.pid)
-                        break
-                    if time.monotonic() > deadline:
-                        timed_out = True
-                        kill_tree(proc.pid)
-                        break
-                if canceled or timed_out:
-                    self._reap(proc)
-                else:
-                    proc.wait(timeout=max(1.0, deadline - time.monotonic()))
-            except subprocess.TimeoutExpired:
-                timed_out = True
-                kill_tree(proc.pid)
-                self._reap(proc)
-            finally:
-                reader.join(timeout=2)
-
-            if canceled:
-                raise WBError("CANCELED", "已取消合并")
-            if timed_out:
+                self.run(
+                    args,
+                    timeout=max(1.0, float(limit)),
+                    should_cancel=should_cancel,
+                    on_proc=on_proc,
+                    on_progress=lambda micros: emit(done_ms, micros),
+                )
+            except WBError as exc:
+                if exc.code == "CANCELED":
+                    raise
+                if getattr(exc, "timed_out", False):
+                    raise WBError(
+                        "PROCESS_FAILED",
+                        "分段重编码超时，已中止",
+                        exc.detail or exc.message,
+                        retryable=True,
+                        timed_out=True,
+                    ) from exc
                 raise WBError(
                     "PROCESS_FAILED",
-                    "分段重编码超时，已中止",
-                    f"{Path(ffmpeg).name} 超过 {int(limit)}s",
+                    "分段重编码失败",
+                    exc.detail or exc.message,
+                    retryable=exc.retryable,
+                ) from exc
+            if not ts_path.is_file():
+                raise WBError(
+                    "PROCESS_FAILED",
+                    "分段重编码失败",
+                    f"未生成 {ts_path.name}",
                     retryable=True,
                 )
-            if proc.returncode != 0 or not ts_path.is_file():
-                detail = "\n".join(tail[-15:]) or f"exit {proc.returncode}"
-                raise WBError("PROCESS_FAILED", "分段重编码失败", detail, retryable=True)
             if ts_path.stat().st_size <= 0:
                 raise WBError(
                     "PROCESS_FAILED", "分段重编码产出空文件", str(ts_path), retryable=True
@@ -1412,6 +1413,8 @@ class FFmpeg:
                 except WBError as exc:
                     if exc.code == "CANCELED" or _is_timeout_error(exc):
                         raise
+                    if _cancel_requested(should_cancel):
+                        raise WBError("CANCELED", "已取消合并") from exc
                     nxt = _next_fallback_encoder(active, attempted, ffmpeg)
                     if nxt is None:
                         if len(attempted) > 1:

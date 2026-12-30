@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import shutil
 import time
 from pathlib import Path
 from typing import Any, Callable
@@ -27,6 +28,7 @@ from ..core.quality_guard import (
     quality_rank,
 )
 from ..infra.db import now_iso
+from .download_worker_utils import _eta_text, _speed_text, _upsert_project  # noqa: F401
 
 # 复用门槛：太小说明上次下到一半（或者文件被截断），不能当"已下载"
 MIN_REUSE_BYTES = 64 * 1024
@@ -302,7 +304,11 @@ def make_download_handler(
             quality = "1080P"
         # 任务里写的后端优先（用户点「用 BBDown 重试」会带 bbdown），否则用配置默认。
         # 认不出的值退回 yt-dlp：宁可下不了，也不能静默换后端。
-        use_backend = str(payload.get("backend") or backend or "ytdlp").strip().lower()
+        if live_cfg is not None and hasattr(live_cfg, "backend"):
+            configured_backend = str(getattr(live_cfg, "backend", "") or "")
+        else:
+            configured_backend = str(backend or "")
+        use_backend = str(payload.get("backend") or configured_backend or "ytdlp").strip().lower()
         if use_backend not in downloader_mod.BACKENDS:
             use_backend = "ytdlp"
         if use_backend == "bbdown":
@@ -476,6 +482,20 @@ def make_download_handler(
         ctx.progress(0.05, stage="下载中")
         last_reported = 0.0
 
+        # 重下先写进同目录的隔离暂存区：拦截/取消/崩溃都不会覆盖旧源片。
+        redownload_dir: Path | None = None
+        if had_existing:
+            raw_job = str(getattr(ctx, "job_id", "") or "job")
+            safe_job = "".join(c if c.isalnum() or c in "-_" else "_" for c in raw_job)[:80] or "job"
+            redownload_dir = layout.root / f".redownload-{safe_job}"
+            shutil.rmtree(redownload_dir, ignore_errors=True)
+            redownload_dir.mkdir(parents=True, exist_ok=True)
+        download_home = redownload_dir or layout.root
+
+        def cleanup_redownload() -> None:
+            if redownload_dir is not None:
+                shutil.rmtree(redownload_dir, ignore_errors=True)
+
         def on_event(event: dict[str, Any]) -> None:
             nonlocal last_reported
             if event.get("type") != "progress":
@@ -517,10 +537,13 @@ def make_download_handler(
                 extra["ffmpeg_dir"] = resolved_ffmpeg_dir
             else:
                 ctx.log(f"[ffmpeg] 配置的目录里没有 ffmpeg：{raw_ffmpeg_dir}，改用自动探测")
+        on_proc = getattr(ctx, "register_process", None)
+        if callable(on_proc):
+            extra["on_proc"] = on_proc
         try:
             result = run_download(
                 url=target_url,
-                home=layout.root,
+                home=download_home,
                 quality=quality,
                 cookie_file=cookie_file,
                 proxy=live_proxy or proxy,
@@ -533,6 +556,7 @@ def make_download_handler(
                 **extra,
             )
         except WBError as exc:
+            cleanup_redownload()
             _mark_failed(repo, project_id, "下载失败")
             # 失败原因得能看见：detail 里是 yt-dlp 最后几十行输出，不写进日志的话
             # 用户只看到「yt-dlp 执行失败」六个字，既不知道是登录态还是网络。
@@ -540,69 +564,99 @@ def make_download_handler(
             for line in tail.splitlines()[-12:]:
                 ctx.log(f"[{exc.code}] {line}")
             raise
+        except BaseException:
+            cleanup_redownload()
+            raise
 
-        ctx.check_cancel()
-        ctx.progress(0.96, stage="写入元信息")
-        # 改名只在这一步、只有一个归属：下载器全程写暂存名 source.<ext>（断点续传的
-        # .part 名要稳定），下完之后换成视频标题。**以 result.path 为唯一真相**，
-        # 不按 mtime / 体积去猜产物——名字跟标题走之后，那些启发式会从兜底变成主路径，
-        # 有把 B 视频记到 A 项目名下且不报错的风险。
-        raw_path = Path(str(result.path))
-        asset_fields: dict[str, Any] = {"bytes": raw_path.stat().st_size}
-        probed_w = probed_h = 0
-        if prober is not None:
+        preserve_redownload = False
+        try:
             try:
-                info = prober(raw_path)
-                asset_fields.update(_probe_fields(info))
-                probed_w = int(asset_fields.get("width") or 0)
-                probed_h = int(asset_fields.get("height") or 0)
-            except Exception as exc:  # noqa: BLE001 —— 元信息失败不该让下载判负
-                ctx.log(f"[probe] 读取视频信息失败（不影响下载）：{exc}")
-
-        # 实测宽高优先：宽银幕 1920x720 不能被 yt-dlp 的 height=720 误压成 720P。
-        if probed_w > 0 and probed_h > 0:
-            actual_label = label_from_resolution(probed_w, probed_h)
-        else:
-            actual_label = normalize_quality_label(getattr(result, "quality_actual", ""))
-        source_max_label = str(probe_info.get("source_max_quality") or "")
-        if platform == "bilibili":
-            decision = evaluate_post_download(
-                requested=quality,
-                actual=actual_label,
-                source_max=source_max_label,
-                available_max=str(probe_info.get("available_max_quality") or ""),
-                format_id=str(getattr(result, "format_id", "") or ""),
-                policy=live_policy,
-                logged_in=bool(probe_info.get("logged_in")) or bool(cookie_file),
-            )
-        else:
-            decision = {
-                "allowed": True,
-                "kind": "ok",
-                "source_capped": False,
-                "quality_downgraded": False,
-                "source_max_quality": "",
-                "quality_actual": actual_label,
-                "code": "",
-                "message": "",
-            }
-        if not decision["allowed"]:
-            msg = str(decision["message"])
-            ctx.log(f"[quality] 下载后拦截可避免降级，仅删除本次临时下载文件：{msg}")
-            try:
-                raw_path.unlink(missing_ok=True)
-            except OSError as exc:
-                ctx.log(f"[quality] 删除本次临时文件失败：{raw_path}（{exc}）")
-            if not had_existing or old_source_path is None or not old_source_path.is_file():
+                ctx.check_cancel()
+            except BaseException:
+                cleanup_redownload()
+                raise
+            ctx.progress(0.96, stage="写入元信息")
+            # 改名只在这一步、只有一个归属：下载器全程写暂存名 source.<ext>（断点续传的
+            # .part 名要稳定），下完之后换成视频标题。**以 result.path 为唯一真相**，
+            # 不按 mtime / 体积去猜产物——名字跟标题走之后，那些启发式会从兜底变成主路径，
+            # 有把 B 视频记到 A 项目名下且不报错的风险。
+            raw_path = Path(str(result.path))
+            asset_fields: dict[str, Any] = {"bytes": raw_path.stat().st_size}
+            probed_w = probed_h = 0
+            if prober is not None:
                 try:
-                    layout.sidecar.unlink(missing_ok=True)
-                except OSError as exc:
-                    ctx.log(f"[quality] 清理侧车失败：{exc}")
-            _fail_quality_project(repo, project_id, msg)
-            raise WBError(str(decision["code"]), msg, retryable=False)
+                    info = prober(raw_path)
+                    asset_fields.update(_probe_fields(info))
+                    probed_w = int(asset_fields.get("width") or 0)
+                    probed_h = int(asset_fields.get("height") or 0)
+                except Exception as exc:  # noqa: BLE001 —— 元信息失败不该让下载判负
+                    ctx.log(f"[probe] 读取视频信息失败（不影响下载）：{exc}")
 
-        # 确认放行后再正式命名落位（拦截路径不触碰旧源片与旧侧车）。
-        source_path = finalize_source(layout.root, raw_path, stem=stem)
+            # 实测宽高优先：宽银幕 1920x720 不能被 yt-dlp 的 height=720 误压成 720P。
+            if probed_w > 0 and probed_h > 0:
+                actual_label = label_from_resolution(probed_w, probed_h)
+            else:
+                actual_label = normalize_quality_label(getattr(result, "quality_actual", ""))
+            source_max_label = str(probe_info.get("source_max_quality") or "")
+            if platform == "bilibili":
+                decision = evaluate_post_download(
+                    requested=quality,
+                    actual=actual_label,
+                    source_max=source_max_label,
+                    available_max=str(probe_info.get("available_max_quality") or ""),
+                    format_id=str(getattr(result, "format_id", "") or ""),
+                    policy=live_policy,
+                    logged_in=bool(probe_info.get("logged_in")) or bool(cookie_file),
+                )
+            else:
+                decision = {
+                    "allowed": True,
+                    "kind": "ok",
+                    "source_capped": False,
+                    "quality_downgraded": False,
+                    "source_max_quality": "",
+                    "quality_actual": actual_label,
+                    "code": "",
+                    "message": "",
+                }
+            if not decision["allowed"]:
+                msg = str(decision["message"])
+                ctx.log(f"[quality] 下载后拦截可避免降级，仅删除本次临时下载文件：{msg}")
+                try:
+                    raw_path.unlink(missing_ok=True)
+                except OSError as exc:
+                    ctx.log(f"[quality] 删除本次临时文件失败：{raw_path}（{exc}）")
+                if not had_existing or old_source_path is None or not old_source_path.is_file():
+                    try:
+                        layout.sidecar.unlink(missing_ok=True)
+                    except OSError as exc:
+                        ctx.log(f"[quality] 清理侧车失败：{exc}")
+                cleanup_redownload()
+                _fail_quality_project(repo, project_id, msg)
+                raise WBError(str(decision["code"]), msg, retryable=False)
+
+            # 确认放行后再正式命名落位（拦截路径不触碰旧源片与旧侧车）。
+            source_path = finalize_source(
+                layout.root,
+                raw_path,
+                stem=stem,
+                source_root=redownload_dir,
+            )
+            if redownload_dir is not None:
+                if source_path.parent != layout.root:
+                    preserve_redownload = True
+                    raise WBError(
+                        "PROCESS_FAILED",
+                        f"重下产物未能原子落位，已保留暂存文件：{source_path}",
+                        retryable=False,
+                    )
+                # 旧源与旧侧车在原处，新片已经原子覆盖正式路径；暂存目录此时为空。
+                shutil.rmtree(redownload_dir, ignore_errors=True)
+        except BaseException:
+            if redownload_dir is not None and not preserve_redownload:
+                cleanup_redownload()
+            raise
+
         if source_path.name != raw_path.name:
             ctx.log(f"[name] 源文件命名为：{source_path.name}")
         if decision.get("message"):
@@ -723,32 +777,6 @@ def make_download_handler(
 # ------------------------------------------------------------------ 小工具
 
 
-def _speed_text(speed: Any) -> str | None:
-    try:
-        value = float(speed)
-    except (TypeError, ValueError):
-        return None
-    if value <= 0:
-        return None
-    from ..infra.files import human_bytes
-
-    return f"{human_bytes(value)}/s"
-
-
-def _eta_text(eta: Any) -> str | None:
-    try:
-        seconds = int(float(eta))
-    except (TypeError, ValueError):
-        return None
-    if seconds < 0:
-        return None
-    if seconds < 60:
-        return f"{seconds}s"
-    if seconds < 3600:
-        return f"{seconds // 60}m{seconds % 60:02d}s"
-    return f"{seconds // 3600}h{(seconds % 3600) // 60:02d}m"
-
-
 def _probe_fields(info: Any) -> dict[str, Any]:
     """把 MediaInfo（或任何有同名属性的对象）摊成 asset 列。"""
     fields: dict[str, Any] = {}
@@ -765,40 +793,6 @@ def _probe_fields(info: Any) -> dict[str, Any]:
         if value not in (None, ""):
             fields[column] = value
     return fields
-
-
-def _upsert_project(repo: Any, **fields: Any) -> dict[str, Any]:
-    """同一集只该有一个项目。已有就更新目录与状态，没有才新建。"""
-    bvid = fields.get("bvid") or ""
-    cid = fields.get("cid")
-    platform = str(fields.get("platform") or "bilibili").lower()
-    external_id = str(fields.get("external_id") or "")
-    if platform == "youtube":
-        existing = repo.project_find_by_external(platform, external_id) if external_id else None
-    else:
-        existing = repo.project_find_by_bvid(bvid, cid) if bvid else None
-    if existing:
-        repo.project_update(
-            existing["id"],
-            title=fields.get("title") or existing.get("title"),
-            platform=fields.get("platform") or existing.get("platform") or "bilibili",
-            external_id=fields.get("external_id") or existing.get("external_id"),
-            source_url=fields.get("source_url") or existing.get("source_url"),
-            # 老项目这一列是 NULL，重新下载一次就把 aid 补回来
-            aid=fields.get("aid") or existing.get("aid"),
-            root_dir=fields.get("root_dir") or existing.get("root_dir"),
-            status=fields.get("status") or existing.get("status"),
-            # 只在这次真的带了序号时才写：从单集链接重下同一集时 payload 没有
-            # collection_index，写成 NULL 会把老项目在合集里的位置抹掉。
-            collection_index=(
-                fields["collection_index"]
-                if fields.get("collection_index") is not None
-                else existing.get("collection_index")
-            ),
-            error=None,
-        )
-        return repo.project_get(existing["id"]) or existing
-    return repo.project_create(**fields)
 
 
 _DOWNSTREAM_STAGES = {"transcribed", "subtitle", "summarized", "clipped", "merged", "published"}

@@ -73,7 +73,8 @@ def test_only_the_missing_audio_case_adds_a_second_input():
     args = build(has_audio=False, duration_ms=5000)
     first, second = positions(args, "-i")
     assert args[first + 1] == "src.mp4"
-    assert args[second - 4 : second] == ["-f", "lavfi", "-t", "5"]
+    assert args[second - 2 : second + 1] == ["-f", "lavfi", "-i"]
+    assert "-t" not in args[second - 2 : second + 1]
     assert args[second + 1].startswith("anullsrc=")
 
 
@@ -153,13 +154,13 @@ def test_cpu_threads_is_capped_at_four_and_floored_at_two(monkeypatch, cores, ex
 # ------------------------------------------------------------ 缺音轨与音画对齐
 
 
-def test_a_segment_without_audio_gets_a_length_matched_silent_filler():
-    """没有音轨的片段不能直接取 0:a:0（那是流不存在，不是静音），必须补等长静音并改取 1:a:0。"""
+def test_a_segment_without_audio_gets_a_silent_filler_bounded_by_shortest():
+    """没有音轨时补无限 lavfi 静音，由输出端 -shortest 随视频收口，输入侧不写 -t。"""
     plan = make_plan()
     args = build(has_audio=False, duration_ms=5000, plan=plan)
     filler = [t for t in args if t.startswith("anullsrc=")]
     assert filler == [f"anullsrc=r={plan['sample_rate']}:cl={plan['layout']}"]
-    assert args[args.index("-t") + 1] == "5"
+    assert "-t" not in args
     video_map, audio_map = positions(args, "-map")
     assert args[video_map + 1] == "0:v:0"
     assert args[audio_map + 1] == "1:a:0"
@@ -356,8 +357,9 @@ def test_merge_precise_writes_normalized_ts_durations_not_source_header_duration
     captured_listings: list[str] = []
 
     def fake_run(args, **kw):
-        listing_path = Path(args[args.index("-i") + 1])
-        captured_listings.append(listing_path.read_text(encoding="utf-8"))
+        input_path = Path(args[args.index("-i") + 1])
+        if input_path.suffix == ".txt":
+            captured_listings.append(input_path.read_text(encoding="utf-8"))
         out = Path(args[-1])
         out.write_bytes(b"mp4-bytes")
         return ""
@@ -431,8 +433,9 @@ def test_merge_precise_omits_duration_lines_when_ts_probe_returns_zero(tmp_path,
     captured_listings: list[str] = []
 
     def fake_run(args, **kw):
-        listing_path = Path(args[args.index("-i") + 1])
-        captured_listings.append(listing_path.read_text(encoding="utf-8"))
+        input_path = Path(args[args.index("-i") + 1])
+        if input_path.suffix == ".txt":
+            captured_listings.append(input_path.read_text(encoding="utf-8"))
         out = Path(args[-1])
         out.write_bytes(b"mp4-bytes")
         return ""

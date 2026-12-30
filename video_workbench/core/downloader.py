@@ -17,6 +17,7 @@ import urllib.parse
 
 from ..app.errors import WBError
 from ..infra.ffmpeg import resolve_binary
+from .downloader_runner import default_runner
 
 ALLOWED_DOWNLOAD_DOMAINS: tuple[str, ...] = (
     "bilibili.com",
@@ -69,10 +70,26 @@ def _guard_cli_url(url: str) -> str:
 # 1080P/720P 明确要 avc1，因为剪辑软件对 hevc 支持参差；4K/1080P+ 才放开编码，
 # 但导出前会统一转 H.264（Phase 3 的事）。
 QUALITY_FORMATS: dict[str, str] = {
-    "720P": "bv*[height<=720][vcodec^=avc1]+ba/b[height<=720]",
-    "1080P": "bv*[height<=1080][vcodec^=avc1]+ba/b[height<=1080]",
-    "1080P+": "bv*[height<=1080]+ba/b[height<=1080]",
-    "4K": "bv*[height<=2160]+ba/b[height<=2160]",
+    "720P": (
+        "bv*[aspect_ratio<1][width<=720][vcodec^=avc1]+ba/"
+        "bv*[height<=720][vcodec^=avc1]+ba/"
+        "b[aspect_ratio<1][width<=720]/b[height<=720]"
+    ),
+    "1080P": (
+        "bv*[aspect_ratio<1][width<=1080][vcodec^=avc1]+ba/"
+        "bv*[height<=1080][vcodec^=avc1]+ba/"
+        "b[aspect_ratio<1][width<=1080]/b[height<=1080]"
+    ),
+    "1080P+": (
+        "bv*[aspect_ratio<1][width<=1080]+ba/"
+        "bv*[height<=1080]+ba/"
+        "b[aspect_ratio<1][width<=1080]/b[height<=1080]"
+    ),
+    "4K": (
+        "bv*[aspect_ratio<1][width<=2160]+ba/"
+        "bv*[height<=2160]+ba/"
+        "b[aspect_ratio<1][width<=2160]/b[height<=2160]"
+    ),
 }
 DEFAULT_QUALITY = "1080P"
 
@@ -266,12 +283,17 @@ def kill_tree(pid: int) -> None:
     单独抽出来是为了能被测试替换掉——否则测"取消"就得真的起一个进程。
     """
     if os.name == "nt":
-        subprocess.run(
-            ["taskkill", "/F", "/T", "/PID", str(pid)],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            check=False,
-        )
+        try:
+            subprocess.run(
+                ["taskkill", "/F", "/T", "/PID", str(pid)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=False,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000),
+                timeout=10,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            pass
         return
     try:
         os.killpg(os.getpgid(pid), 15)
@@ -595,40 +617,13 @@ def _resolve_bbdown(bbdown_bin: str | Path | None, *, managed_dir: str | Path | 
 
 
 def _default_runner(
-    cmd: list[str], cwd: str | None, on_line: Callable[[str], None], cancel: Callable[[], bool]
+    cmd: list[str],
+    cwd: str | None,
+    on_line: Callable[[str], None],
+    cancel: Callable[[], bool],
+    on_proc: Callable[[Any], None] | None = None,
 ) -> tuple[int, str]:
-    """起子进程、逐行回调、可取消。返回 ``(returncode, 全部输出)``。"""
-    started = time.time()
-    proc = subprocess.Popen(  # noqa: S603 —— 参数是列表，不经 shell
-        cmd,
-        cwd=cwd,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        bufsize=1,
-        creationflags=0x00000200 if os.name == "nt" else 0,  # CREATE_NEW_PROCESS_GROUP
-    )
-    lines: list[str] = []
-    canceled = False
-    assert proc.stdout is not None
-    for line in proc.stdout:
-        lines.append(line.rstrip("\n"))
-        on_line(line.rstrip("\n"))
-        if cancel() and not canceled:
-            canceled = True
-            kill_tree(proc.pid)
-            break
-    try:
-        code = proc.wait(timeout=15)
-    except subprocess.TimeoutExpired:
-        kill_tree(proc.pid)
-        code = -1
-    if canceled:
-        code = -2
-    _ = started
-    return code, "\n".join(lines)
+    return default_runner(cmd, cwd, on_line, cancel, on_proc, kill_tree_fn=kill_tree)
 
 
 def download(
@@ -649,6 +644,7 @@ def download(
     bbdown_bin: str | None = None,
     bbdown_args: str = "",
     bbdown_managed_dir: str | Path | None = None,
+    on_proc: Callable[[Any], None] | None = None,
 ) -> DownloadResult:
     """下载一集到 ``home/source.<ext>``（暂存名）；取消时杀进程树、清 .part 并抛 CANCELED。"""
     home_path = Path(home)
@@ -743,8 +739,12 @@ def download(
         if event.get("type") == "progress":
             emit(event)
 
-    run = runner or _default_runner
-    code, output = run(argv, str(home_path), handle, cancel)
+    if runner is None:
+        code, output = _default_runner(
+            argv, str(home_path), handle, cancel, on_proc=on_proc
+        )
+    else:
+        code, output = runner(argv, str(home_path), handle, cancel)
 
     if code == -2 or (cancel() and code != 0):
         cleanup_partials(home_path)

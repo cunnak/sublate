@@ -159,6 +159,7 @@ from video_workbench.workers.batch_worker import (  # noqa: F401
 )
 from video_workbench.workers.download_worker import make_download_handler  # noqa: F401
 from video_workbench.core.quality_guard import PLAYURL_ENDPOINT, parse_playurl_quality  # noqa: F401
+from video_workbench.app.service_progress import _make_ffmpeg_progress  # noqa: F401
 from video_workbench.app.handlers import (
     SystemCoreMixin, AppSettingsMixin, AppDiagnosticsMixin, LibraryMixin, StylesMixin,
     BiliAuthMixin, DownloadMixin, TranscribeMixin, SubtitleCoreMixin, SubtitleGlossaryMixin,
@@ -207,36 +208,6 @@ from video_workbench.app.schemas import (  # noqa: F401
 
 #: NLE 专业通道「选路径 + 写工程 + 写伴生 SRT」的进程内临界区。
 _NLE_EXPORT_LOCK = threading.Lock()
-
-
-def _make_ffmpeg_progress(
-    ctx: JobContext,
-    *,
-    total_ms: int,
-    start: float,
-    end: float,
-    stage: str | None = None,
-) -> Callable[[int], None] | None:
-    """把 ffmpeg ``out_time_us`` 映射成 ``[start, end]`` 任务进度，带 1% / 1s 节流。"""
-    if total_ms <= 0 or end <= start:
-        return None
-    lock = threading.Lock()
-    state = {"ratio": float(start), "at": 0.0}
-
-    def report(out_time_us: int) -> None:
-        done_ms = max(0, int(out_time_us)) / 1000.0
-        frac = min(1.0, max(0.0, done_ms / float(total_ms)))
-        ratio = round(start + (end - start) * frac, 4)
-        now = time.monotonic()
-        with lock:
-            reset = out_time_us <= 0 and state["ratio"] > start
-            if not reset and abs(ratio - state["ratio"]) < 0.01 and (now - state["at"]) < 1.0:
-                return
-            state["ratio"] = ratio
-            state["at"] = now
-        ctx.progress(ratio, stage)
-
-    return report
 
 
 def natural_key(text: str) -> tuple[tuple[int, str], ...]:
@@ -637,6 +608,7 @@ class WorkbenchService(
         self._export_queue = exporter.ExportQueue(
             launch=self._launch_export_item,
             on_change=self._broadcast_export_queue,
+            cancel_job=self.jobs.cancel,
         )
         self.jobs.register("media.proxy", self._proxy_job, limit=1, pool="heavy")
         self.jobs.register("export.queue.item", self._export_item_job, limit=1, pool="heavy")
@@ -893,6 +865,7 @@ class WorkbenchService(
         encoder = self._encoder_name()
         duration_ms = int(payload.get("duration_ms") or 0)
         last = {"progress": -1}
+        tmp = Path(str(dest) + ".tmp.mp4")
 
         def report(progress: int) -> None:
             if progress >= 99 or progress - last["progress"] >= 2:
@@ -901,44 +874,52 @@ class WorkbenchService(
             ctx.progress(0.02 + max(0, min(99, progress)) / 100.0 * 0.9)
 
         try:
-            result = proxy_core.run_proxy(
-                run=self._ffmpeg.run,
-                source=source,
-                dest=dest,
-                ffmpeg_bin=self._ffmpeg.ffmpeg or "ffmpeg",
-                encoder=encoder,
-                software_encoder=self._software_encoder_name(),
-                width=int(payload.get("width") or 0),
-                height=int(payload.get("height") or 0),
-                duration_ms=duration_ms,
-                on_progress=report,
-                on_log=ctx.log,
-                should_cancel=ctx.should_cancel,
-                on_proc=ctx.register_process,
-                timeout=media_timeout(duration_ms / 1000.0),
-            )
-        except Exception as exc:  # noqa: BLE001 - 归因后再抛，失败态必须落到状态表
-            found = ffmpeg_errors_core.diagnose_error(exc, encoder=encoder)
-            self._proxy.mark_error(pid, reason=f"{found.code}：{found.human_reason}", codec=codec)
-            raise
-        ctx.progress(0.96, "校验代理")
-        if not dest.is_file() or dest.stat().st_size <= 0:
-            self._proxy.mark_error(pid, reason="代理文件没有生成成功", codec=codec)
-            raise WBError("PROCESS_FAILED", "代理文件没有生成成功", str(dest))
-        try:
-            info = self._ffmpeg.probe(dest)
-        except Exception as exc:  # noqa: BLE001 - 与编码失败同一条归因出口
-            found = ffmpeg_errors_core.diagnose_error(exc, encoder=encoder)
-            self._proxy.mark_error(pid, reason=f"{found.code}：{found.human_reason}", codec=codec)
-            raise
-        self._proxy.mark_ready(pid, proxy_path=dest, codec=str(info.vcodec or codec))
-        ctx.progress(1.0, "代理就绪")
-        return {
-            "proxy_path": str(dest),
-            "encoder": result.get("encoder"),
-            "fallback": bool(result.get("fallback")),
-            "codec": str(info.vcodec or codec),
-        }
+            try:
+                result = proxy_core.run_proxy(
+                    run=self._ffmpeg.run,
+                    source=source,
+                    dest=tmp,
+                    ffmpeg_bin=self._ffmpeg.ffmpeg or "ffmpeg",
+                    encoder=encoder,
+                    software_encoder=self._software_encoder_name(),
+                    width=int(payload.get("width") or 0),
+                    height=int(payload.get("height") or 0),
+                    duration_ms=duration_ms,
+                    on_progress=report,
+                    on_log=ctx.log,
+                    should_cancel=ctx.should_cancel,
+                    on_proc=ctx.register_process,
+                    timeout=media_timeout(duration_ms / 1000.0),
+                )
+            except Exception as exc:  # noqa: BLE001 - 归因后再抛，失败态必须落到状态表
+                found = ffmpeg_errors_core.diagnose_error(exc, encoder=encoder)
+                self._proxy.mark_error(pid, reason=f"{found.code}：{found.human_reason}", codec=codec)
+                raise
+            ctx.progress(0.96, "校验代理")
+            if not tmp.is_file() or tmp.stat().st_size <= 0:
+                self._proxy.mark_error(pid, reason="代理文件没有生成成功", codec=codec)
+                raise WBError("PROCESS_FAILED", "代理文件没有生成成功", str(tmp))
+            try:
+                info = self._ffmpeg.probe(tmp)
+            except Exception as exc:  # noqa: BLE001 - 与编码失败同一条归因出口
+                found = ffmpeg_errors_core.diagnose_error(exc, encoder=encoder)
+                self._proxy.mark_error(pid, reason=f"{found.code}：{found.human_reason}", codec=codec)
+                raise
+            os.replace(tmp, dest)
+            self._proxy.mark_ready(pid, proxy_path=dest, codec=str(info.vcodec or codec))
+            ctx.progress(1.0, "代理就绪")
+            return {
+                "proxy_path": str(dest),
+                "encoder": result.get("encoder"),
+                "fallback": bool(result.get("fallback")),
+                "codec": str(info.vcodec or codec),
+            }
+        finally:
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
+
     def _export_item_job(self, ctx: JobContext, payload: dict[str, Any]) -> dict[str, Any]:
         """执行一条导出队列条目。失败按 ffmpeg_errors 归因后落到条目上。"""
         item_id = str(payload.get("item_id") or "")
@@ -1010,12 +991,13 @@ class WorkbenchService(
             code, reason = found.code, found.human_reason
             if isinstance(exc, WBError) and exc.code in {"NOT_FOUND", "VALIDATION", "CANCELED"}:
                 code, reason = exc.code, exc.message
+            canceled = code == "CANCELED"
             self._export_queue.update(
                 item_id,
-                status="failed",
+                status="canceled" if canceled else "failed",
                 progress=0,
                 encoder=encoder,
-                error_code=code,
+                error_code="CANCELED" if canceled else code,
                 error_message=reason,
             )
             raise

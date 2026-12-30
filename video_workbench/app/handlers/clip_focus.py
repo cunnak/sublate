@@ -181,6 +181,7 @@ class ClipFocusMixin:
             subject_id=chosen,
             span_ms=span_ms,
             frame_width=frame_width,
+            frame_height=int(state.get("frame_height") or 0) or None,
             cuts=cuts,
         )
         if not focus:
@@ -223,6 +224,7 @@ class ClipFocusMixin:
         info = self._ffmpeg.probe(source)
         duration_ms = int(getattr(info, "duration_ms", 0) or 0)
         width = int(getattr(info, "width", 0) or 0)
+        height = int(getattr(info, "height", 0) or 0)
         enhance = payload.get("enhance")
         if enhance is None:
             enhance = bool(getattr(self.cfg.clip, "follow_enhance", True))
@@ -241,6 +243,7 @@ class ClipFocusMixin:
             enhance=enhance,
             subject=str(payload.get("subject") or ""),
         )
+        height = height or int(result.get("height") or 0)
         ctx.progress(0.7)
         span_ms = duration_ms or 1
         notes = list(result.get("notes") or [])
@@ -270,6 +273,7 @@ class ClipFocusMixin:
                             subject_id=subject_id,
                             span_ms=span_ms,
                             frame_width=max(1, width),
+                            frame_height=height or None,
                             cuts=cuts,
                         )
                         label = (_S.reframe.subject_by_id(subjects, subject_id) or {}).get("label")
@@ -307,6 +311,7 @@ class ClipFocusMixin:
                 "notes": notes,
                 "span_ms": span_ms,
                 "frame_width": width,
+                "frame_height": height,
                 "subjects": subjects,
                 "vision_model": vision_model,
                 "updated_at": _S.db_now_iso(),
