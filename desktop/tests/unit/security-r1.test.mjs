@@ -168,13 +168,14 @@ try {
   fs.writeFileSync(logFile, "log");
   const logExe = path.join(logDir, "helper.exe");
   fs.writeFileSync(logExe, "x");
+  const realLogDir = fs.realpathSync.native(logDir).toLowerCase();
   const guardInfo = new ShellPathGuard();
   guardInfo.absorbRpcResult("app.info", { log_dir: logDir, log_file: path.join(logDir, "app.log") });
-  check("shell-ipc", "app.info adds log_dir to allowedRoots", guardInfo.getRoots().some((r) => r.toLowerCase() === path.resolve(logDir).toLowerCase()), guardInfo.getRoots());
+  check("shell-ipc", "app.info adds log_dir to allowedRoots", guardInfo.getRoots().some((r) => r.toLowerCase() === realLogDir), guardInfo.getRoots());
   check("shell-ipc", "log_dir allows non-executable log path but blocks .exe", guardInfo.isAllowed(logFile) && !guardInfo.isAllowedForOpenPath(logExe).ok);
   const guardBoot = new ShellPathGuard();
   guardBoot.absorbRpcResult("app.bootstrap", { info: { log_dir: logDir }, settings: {} });
-  check("shell-ipc", "app.bootstrap info.log_dir adds log_dir to allowedRoots", guardBoot.getRoots().some((r) => r.toLowerCase() === path.resolve(logDir).toLowerCase()));
+  check("shell-ipc", "app.bootstrap info.log_dir adds log_dir to allowedRoots", guardBoot.getRoots().some((r) => r.toLowerCase() === realLogDir));
 
   // ------------------------------------------------ 2. SidecarClient authToken handshake
   const { SidecarClient } = await vite.ssrLoadModule("/electron/sidecar-client.ts");
