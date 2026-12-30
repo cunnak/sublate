@@ -32,6 +32,7 @@ import http.client
 import os
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -135,8 +136,59 @@ def _content_length(response: Any) -> int:
 
 
 def _urlopen(request: urllib.request.Request, timeout: float) -> Any:
-    """``urlopen`` 的唯一出口。抽成函数是为了让离线单测能换掉它而不打全局补丁。"""
+    """urlopen 的唯一出口（离线单测替换此函数）。"""
     return urllib.request.urlopen(request, timeout=timeout)
+
+
+_ORIGINAL_URL_OPEN = _urlopen
+
+
+def _check_redirect_target(url: str, allowed_hosts: set[str], allow_loopback: bool) -> None:
+    parsed = urllib.parse.urlsplit(str(url or ""))
+    scheme = (parsed.scheme or "").lower()
+    host = (parsed.hostname or "").lower()
+    scheme_ok = scheme == "https" or (allow_loopback and scheme == "http")
+    if not scheme_ok or not host or host not in allowed_hosts:
+        raise WBError("VALIDATION", "下载重定向到非官方或不安全的地址", str(url))
+
+
+class _RedirectPolicyHandler(urllib.request.HTTPRedirectHandler):
+    def __init__(self, allowed_hosts: set[str], allow_loopback: bool) -> None:
+        self.allowed_hosts = allowed_hosts
+        self.allow_loopback = allow_loopback
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        resolved = urllib.parse.urljoin(req.full_url, str(newurl or ""))
+        _check_redirect_target(resolved, self.allowed_hosts, self.allow_loopback)
+        return super().redirect_request(req, fp, code, msg, headers, resolved)
+
+
+def _open_for_source(
+    request: urllib.request.Request,
+    timeout: float,
+    redirect_hosts: Iterable[str] | None,
+    source_url: str,
+) -> Any:
+    if redirect_hosts is None:
+        return _urlopen(request, timeout)
+    source_host = (urllib.parse.urlsplit(source_url).hostname or "").lower()
+    allow_loopback = source_host in {"127.0.0.1", "localhost", "::1"}
+    allowed = {str(h).strip().lower() for h in redirect_hosts if str(h).strip()} | {source_host}
+    if _urlopen is _ORIGINAL_URL_OPEN:
+        handler = _RedirectPolicyHandler(allowed, allow_loopback)
+        response = urllib.request.build_opener(handler).open(request, timeout=timeout)
+    else:
+        response = _urlopen(request, timeout)
+    try:
+        getter = getattr(response, "geturl", None)
+        final_url = str(getter()) if callable(getter) else source_url
+        _check_redirect_target(final_url, allowed, allow_loopback)
+    except Exception:
+        close = getattr(response, "close", None)
+        if callable(close):
+            close()
+        raise
+    return response
 
 
 class _ProgressGate:
@@ -200,8 +252,9 @@ def _stream_once(
     cancel: Cancel | None,
     timeout: float,
     headers: dict[str, str],
+    redirect_hosts: Iterable[str] | None = None,
 ) -> int:
-    """对一个 URL 做一次流式写入，返回 ``.part`` 落盘后的字节数。"""
+    """对一个 URL 做一次流式写入，返回 .part 落盘后的字节数。"""
     offset = part.stat().st_size if part.is_file() else 0
     want_total = int(expected_bytes or 0)
     if want_total > 0 and offset > want_total:
@@ -218,7 +271,7 @@ def _stream_once(
     request = urllib.request.Request(url, headers=hdrs)
 
     try:
-        response = _urlopen(request, timeout)
+        response = _open_for_source(request, timeout, redirect_hosts, url)
     except urllib.error.HTTPError as exc:
         # **真实 urllib 在 416 时抛 HTTPError，不会把响应交给我们。** 旧写法只在
         # ``with _urlopen(...) as response`` 之后判 ``response.status == 416``，那条
@@ -279,6 +332,7 @@ def _fetch_source(
     cancel: Cancel | None,
     timeout: float,
     headers: dict[str, str],
+    redirect_hosts: Iterable[str] | None = None,
 ) -> int:
     """在一个源上做有限次指数退避重试；用尽后抛 ``_SourceFailed`` 让调用方切源。"""
     attempts = max(0, int(max_retries_per_url)) + 1
@@ -293,7 +347,10 @@ def _fetch_source(
                 cancel=cancel,
                 timeout=timeout,
                 headers=headers,
+                redirect_hosts=redirect_hosts,
             )
+        except WBError:
+            raise
         except _Retry as exc:
             last = str(exc)
         except (urllib.error.URLError, OSError, http.client.HTTPException) as exc:
@@ -317,6 +374,7 @@ def download_file(
     max_retries_per_url: int = 2,
     backoff_base: float = 0.6,
     headers: dict[str, str] | None = None,
+    redirect_hosts: Iterable[str] | None = None,
 ) -> DownloadResult:
     """把一个文件下到 ``dest``：多源顺序回退 + 断点续传 + 强制 SHA256。
 
@@ -347,6 +405,7 @@ def download_file(
                 cancel=cancel,
                 timeout=float(timeout),
                 headers=dict(headers or {}),
+                redirect_hosts=redirect_hosts,
             )
         except _SourceFailed as exc:
             failures.append(f"{url} → {exc}")

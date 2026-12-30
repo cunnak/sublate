@@ -5,8 +5,10 @@ import { Readable } from "node:stream";
 
 import { WB_MEDIA_SCHEME } from "../shared/ipc-contract";
 import { isWindowsPlatform } from "./platform";
+import { hasUnsafeWindowsPathSyntax, isUncOrDevicePath } from "./platform/fs-path-policy";
 import { isInside } from "./media-paths";
 export { isInside } from "./media-paths";
+export { isUncOrDevicePath } from "./platform/fs-path-policy";
 
 export const MEDIA_SCHEME = WB_MEDIA_SCHEME;
 
@@ -16,21 +18,44 @@ const MIME_BY_EXT: Record<string, string> = {
   ".webm": "video/webm",
   ".mkv": "video/x-matroska",
   ".mov": "video/quicktime",
+  ".avi": "video/x-msvideo",
+  ".flv": "video/x-flv",
+  ".ts": "video/mp2t",
   ".m4a": "audio/mp4",
   ".aac": "audio/aac",
   ".mp3": "audio/mpeg",
   ".wav": "audio/wav",
   ".flac": "audio/flac",
   ".ogg": "audio/ogg",
+  ".opus": "audio/opus",
   ".png": "image/png",
   ".jpg": "image/jpeg",
   ".jpeg": "image/jpeg",
   ".webp": "image/webp",
   ".gif": "image/gif",
-  ".svg": "image/svg+xml",
+  ".wma": "audio/x-ms-wma",
+  ".aif": "audio/aiff",
+  ".aiff": "audio/aiff",
+  ".bmp": "image/bmp",
+  ".tif": "image/tiff",
+  ".tiff": "image/tiff",
+  ".heic": "image/heic",
+  ".avif": "image/avif",
   ".srt": "text/plain; charset=utf-8",
   ".vtt": "text/vtt; charset=utf-8",
+  ".ass": "text/plain; charset=utf-8",
+  ".ssa": "text/plain; charset=utf-8",
 };
+
+/** Safe media/preview extensions allowed through wb-media:// (excludes .svg, .txt, .json, .db, executables). */
+export function isAllowedMediaExtension(filePath: string): boolean {
+  const trimmed = String(filePath ?? "").trim();
+  if (!trimmed || isUncOrDevicePath(trimmed) || hasUnsafeWindowsPathSyntax(trimmed)) {
+    return false;
+  }
+  const ext = path.extname(trimmed).toLowerCase();
+  return Object.prototype.hasOwnProperty.call(MIME_BY_EXT, ext);
+}
 
 export interface MediaRequestRecord {
   url: string;
@@ -107,8 +132,9 @@ export class MediaProtocol {
   addRoot(root: string | null | undefined): void {
     if (!root) return;
     const trimmed = String(root).trim();
-    if (!trimmed || !path.isAbsolute(trimmed)) return;
+    if (!trimmed || isUncOrDevicePath(trimmed) || !path.isAbsolute(trimmed)) return;
     const normalized = normalizePath(trimmed);
+    if (isUncOrDevicePath(normalized)) return;
     if (!this.roots.includes(normalized)) {
       this.roots.push(normalized);
     }
@@ -116,17 +142,29 @@ export class MediaProtocol {
 
   /** Explicitly imported single file path (drag/drop, dialog, project import). */
   allowFile(filePath: string): void {
-    if (!filePath || !path.isAbsolute(filePath)) return;
-    this.importedFiles.add(normalizePath(filePath));
+    if (!filePath) return;
+    const trimmed = String(filePath).trim();
+    if (!trimmed || isUncOrDevicePath(trimmed) || !path.isAbsolute(trimmed)) return;
+    const normalized = normalizePath(trimmed);
+    if (isUncOrDevicePath(normalized)) return;
+    this.importedFiles.add(normalized);
   }
 
   getRoots(): string[] {
     return [...this.roots];
   }
 
+  getAllowedFiles(): string[] {
+    return Array.from(this.importedFiles);
+  }
+
   isAllowed(filePath: string): boolean {
-    if (!filePath || !path.isAbsolute(filePath)) return false;
-    const normalized = normalizePath(filePath);
+    if (!filePath) return false;
+    const trimmed = String(filePath).trim();
+    if (!trimmed || isUncOrDevicePath(trimmed) || !path.isAbsolute(trimmed)) return false;
+    if (!isAllowedMediaExtension(trimmed)) return false;
+    const normalized = normalizePath(trimmed);
+    if (isUncOrDevicePath(normalized) || !isAllowedMediaExtension(normalized)) return false;
     if (this.importedFiles.has(normalized)) return true;
     return this.roots.some((root) => isInside(normalized, root));
   }

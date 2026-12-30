@@ -1,28 +1,4 @@
-"""CrispASR 推理底座管理器：版本锁定、多源下载、安全解压、活体探活与 Vulkan 降级保险丝。
-
-**为什么底座要「按需下载」而不是打进安装包。** 决策档 D0.1 的第三维是主安装包体积：
-CrispASR 的 Vulkan 版解压后带 ``ggml-vulkan.dll`` 与整套 Vulkan 运行时，CPU 版带
-``openblas.dll``——把它们冻进 Sidecar 等于让每个只用 CPU 的用户白背 36 MB。底座放
-``<models_root>/runtimes/crispasr/<variant>/``，与权重目录（``<models_root>/crispasr/``）
-物理分开：底座是「可执行文件」，权重是「数据」，两者的升级节奏与校验方式都不同。
-
-**为什么必须有 Vulkan → CPU 的自动降级保险丝。** 实测（决策档 D1.2）：CrispASR 的 Vulkan
-版在异常显卡驱动上**不会自己退回 CPU**，而是直接非零退出或枚举不到设备。用户看到的
-会是「转录一点就失败」，而真正该做的是换 10 MB 的 CPU 版跑通。所以 ``install_runtime
-(variant="auto")`` 在探活失败时会写 ``vulkan_unhealthy`` 并**立刻自动装 CPU 版**——
-这不是「多一层兜底」，是把这个已知的驱动生态问题挡在用户视野之外。
-
-**为什么解压要自己写而不是 ``zipfile.extractall``。** ``extractall`` 会忠实还原
-``../../evil.exe`` 这种成员名（zip-slip），而底座的 zip 来自多个镜像——包括用户自配的
-自托管镜像。所以这里逐成员校验：拒绝绝对路径、拒绝 ``..``、拒绝符号链接，先解到同级临时
-目录、确认 ``required_files`` 齐全，再用 ``os.replace`` 原子切换。半截目录比没有目录更糟：
-它会让「已安装」判定为真，然后用户点转录得到一个 ``FileNotFoundError``。
-
-**为什么探活要跑 ``--diagnostics`` 而不是猜。** 有 ``vulkan-1.dll`` 不等于有可用设备
-（虚拟机、远程桌面、驱动装歪的机器都齐备但没有设备）。真正的判据是让二进制自己枚举一遍，
-并且**不传任何联网参数**（``--auto-download`` 之类一律不传）、``stdin=DEVNULL``，
-严守决策档 D0.2 的「子进程禁私自联网」。
-"""
+"""CrispASR 推理底座管理器：版本锁定、多源下载、安全解压、活体探活与 Vulkan 降级保险丝。"""
 
 from __future__ import annotations
 
@@ -30,21 +6,27 @@ import json
 import os
 import re
 import shutil
-import stat
 import subprocess
 import sys
 import zipfile
+import zlib
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from typing import Any, Callable, Iterable
 
 from ..app.errors import WBError
+from .crispasr_zip import _plan_members
 from .http_download import download_file, sha256_file
 from .resources import low_priority_flags
 
 Progress = Callable[[float, str], None]
 Cancel = Callable[[], bool]
+
+MAX_RUNTIME_MEMBERS = 200
+MAX_RUNTIME_MEMBER_BYTES = 250 * 1024 * 1024
+MAX_RUNTIME_EXTRACT_BYTES = 300 * 1024 * 1024
+_EXTRACT_CHUNK = 256 * 1024
 
 #: 锁定的上游 Release 标签与仓库。改标签等于换底座，必须同步改 ``RUNTIME_SPECS`` 的
 #: 字节数与 SHA256，并重跑 ``import_runtime_zip`` 的真盘验收。
@@ -56,6 +38,7 @@ CRISPASR_REPO = "CrispStrobe/CrispASR"
 
 #: 官方 Release 直链前缀。所有镜像都受同一份 SHA256 约束，镜像只是「换条路取同样的字节」。
 RELEASE_BASE = f"https://github.com/{CRISPASR_REPO}/releases/download/{CRISPASR_RELEASE_TAG}"
+CRISPASR_REDIRECT_HOSTS = frozenset({"github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com"})
 
 #: 状态文件名。放在 ``runtimes/crispasr/`` 而不是每个变体目录里：降级状态是**跨变体**的，
 #: 写进 vulkan 自己的目录会在切到 cpu 之后读不到它。
@@ -473,81 +456,27 @@ def probe_binary(exe_path: str | os.PathLike[str], timeout: float = 15.0) -> dic
     }
 
 
-def _normalize_member(name: str) -> PurePosixPath | None:
-    """把 zip 成员名归一成安全的相对路径；不安全一律 ``None``。
-
-    zip-slip 的三个入口全在这里挡：绝对路径（``/etc/x``、``C:/x``）、``..`` 段、
-    以及 Windows 上会被当成分隔符的反斜杠（``..\\x``）。
-    """
-    text = str(name or "").replace("\\", "/").strip()
-    if not text or text.endswith("/"):
-        return None
-    if text.startswith("/"):
-        return None
-    if re.match(r"^[A-Za-z]:", text):
-        return None
-    parts = [part for part in text.split("/") if part not in ("", ".")]
-    if not parts or any(part == ".." for part in parts):
-        return None
-    return PurePosixPath(*parts)
-
-
-def _is_symlink_member(info: zipfile.ZipInfo) -> bool:
-    mode = (info.external_attr >> 16) & 0xFFFF
-    return bool(mode) and stat.S_ISLNK(mode)
-
-
-def _plan_members(
-    archive: zipfile.ZipFile,
-) -> tuple[list[tuple[zipfile.ZipInfo, PurePosixPath]], list[str], bool]:
-    """规划「每个成员解到哪」，并顺手剥掉单层顶层包装目录。
-
-    上游的 zip 是 ``crispasr-windows-x86_64-vulkan/crispasr.exe`` 这种形状，而我们要的是
-    ``<variant>/crispasr.exe`` 直接可执行。判据是「所有成员共享同一个第一段且没有文件
-    落在根部」——只有这种情况剥，别把恰好只有一个目录的包误剥成空目录。
-    """
-    entries: list[tuple[zipfile.ZipInfo, PurePosixPath]] = []
-    rejected: list[str] = []
-    for info in archive.infolist():
-        if info.is_dir():
-            continue
-        if _is_symlink_member(info):
-            rejected.append(f"{info.filename}（符号链接）")
-            continue
-        rel = _normalize_member(info.filename)
-        if rel is None:
-            rejected.append(f"{info.filename}（非法路径）")
-            continue
-        entries.append((info, rel))
-
-    if not entries:
-        return [], rejected, False
-
-    tops = {rel.parts[0] for _info, rel in entries}
-    nested = all(len(rel.parts) > 1 for _info, rel in entries)
-    if not (len(tops) == 1 and nested):
-        return entries, rejected, False
-    return [(info, PurePosixPath(*rel.parts[1:])) for info, rel in entries], rejected, True
-
 
 def extract_runtime_zip(
     zip_path: str | os.PathLike[str], target_dir: str | os.PathLike[str]
 ) -> dict[str, Any]:
-    """安全解压到 ``target_dir``（**不含**原子切换，切换由 ``_install_extracted`` 做）。
-
-    返回 ``{"files": [...], "stripped": bool, "rejected": [...]}``。``rejected`` 非空不算
-    失败：一个恶意成员不该让整包报废，但它一定不会落在目标目录里。
-    """
+    """安全解压到 ``target_dir``（含路径归属强校验、成员数与解压体积上限）。"""
     source = Path(zip_path)
     target = Path(target_dir)
     if not source.is_file():
         raise WBError("VALIDATION", "底座压缩包不存在", str(source))
     try:
         archive = zipfile.ZipFile(source)
-    except (OSError, zipfile.BadZipFile) as exc:
+    except (OSError, zipfile.BadZipFile, zlib.error) as exc:
         raise WBError("VALIDATION", "底座压缩包损坏", f"{source}：{exc}") from exc
 
     with archive:
+        if len(archive.infolist()) > MAX_RUNTIME_MEMBERS:
+            raise WBError(
+                "VALIDATION",
+                f"底座压缩包成员数超过安全上限（>{MAX_RUNTIME_MEMBERS}）",
+                str(source),
+            )
         planned, rejected, stripped = _plan_members(archive)
         if not planned:
             raise WBError(
@@ -555,13 +484,38 @@ def extract_runtime_zip(
                 "底座压缩包为空或成员全被拒绝",
                 f"{source}：{rejected}",
             )
+        target.mkdir(parents=True, exist_ok=True)
+        target_root = target.resolve()
         written: list[str] = []
+        total_bytes = 0
         for info, rel in planned:
+            if int(info.file_size or 0) > MAX_RUNTIME_MEMBER_BYTES:
+                raise WBError("VALIDATION", "底座压缩包单文件体积超限", info.filename)
             destination = target.joinpath(*rel.parts)
+            if not destination.resolve().is_relative_to(target_root):
+                raise WBError("VALIDATION", "底座压缩包成员试图越界落盘", info.filename)
             try:
                 destination.parent.mkdir(parents=True, exist_ok=True)
+                if not destination.resolve().is_relative_to(target_root):
+                    raise WBError("VALIDATION", "底座压缩包成员试图越界落盘", info.filename)
+                member_bytes = 0
                 with archive.open(info) as reader, open(destination, "wb") as writer:
-                    shutil.copyfileobj(reader, writer, 1024 * 1024)
+                    while True:
+                        chunk = reader.read(_EXTRACT_CHUNK)
+                        if not chunk:
+                            break
+                        member_bytes += len(chunk)
+                        total_bytes += len(chunk)
+                        if (
+                            member_bytes > MAX_RUNTIME_MEMBER_BYTES
+                            or total_bytes > MAX_RUNTIME_EXTRACT_BYTES
+                        ):
+                            raise WBError("VALIDATION", "底座压缩包解压体积超限", info.filename)
+                        writer.write(chunk)
+            except WBError:
+                raise
+            except (zipfile.BadZipFile, zlib.error) as exc:
+                raise WBError("VALIDATION", "底座压缩包损坏", f"{info.filename}：{exc}") from exc
             except OSError as exc:
                 raise WBError("IO", "底座解压失败", f"{destination}：{exc}") from exc
             written.append(str(rel))
@@ -639,6 +593,7 @@ def _download_variant(
         progress=progress,
         cancel=cancel,
         timeout=30.0,
+        redirect_hosts=CRISPASR_REDIRECT_HOSTS,
     )
     return Path(result.path)
 

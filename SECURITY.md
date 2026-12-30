@@ -38,7 +38,7 @@ Sublate（原 VideoWorkbench）是一个**本地优先**的桌面视频工作台
 
 - 本软件**不含任何统计、埋点、崩溃上报或使用行为上报**。没有 Google Analytics、没有 Sentry、没有任何自建上报端点。
 - 你生成的转录、字幕、总结、切片、封面、导出文件，全部只写在你本机的目录里（`~/.video-workbench/` 与你自己选的项目目录）。本软件**绝不创建、绝不写入** `~/.bili-scribe/` —— 那是上游 bili-scribe 自己的家。
-- 唯一的「向外说话」都是**你主动触发的**：下载视频、拉取语音模型、调用你自己配置的大模型 API、检查更新（如果该版本开启了这一项）。这些请求的目标地址由你的配置决定，不经过我们的服务器 —— 我们没有服务器。
+- 向外请求包括你主动触发的动作（下载视频、拉取语音模型、调用你自己配置的大模型 API），以及**默认开启的自动检查更新**：桌面版默认每 24 小时最多一次向 GitHub Releases（`api.github.com/repos/cunnak/sublate/releases/latest`，限流时回退 `github.com` 官方发布页）发起只读 HTTPS 查询。自动检查**只读取版本元数据**，不携带素材、Cookie 或大模型 Key，也不会自动下载或安装更新。你可以在 **设置 → 更新** 关闭「启动时自动检查更新」（`desktop.auto_check_updates=false`）彻底停止这项后台请求。所有请求都不经过我们的自建服务器 —— 我们没有服务器。
 
 ### 零 TCP 监听端口
 
@@ -48,7 +48,7 @@ Sublate（原 VideoWorkbench）是一个**本地优先**的桌面视频工作台
 
 ### 严格 CSP
 
-- 渲染进程的 Content-Security-Policy 是 `connect-src 'none'`：页面本身**不允许发起任何 fetch / XHR / WebSocket**。所有网络动作都在 Python 侧完成，且只在你主动操作时发生。
+- 渲染进程的 Content-Security-Policy 是 `connect-src 'none'`：页面本身**不允许发起任何 fetch / XHR / WebSocket**。渲染器自身的网络动作被 CSP 禁掉；主进程更新器在默认设置下每 24 小时最多一次检查 GitHub Releases（可在设置中关闭），其余业务网络请求只在你主动操作时发生。
 - `nodeIntegration` 关闭、`contextIsolation` 开启，渲染进程只能通过 preload 暴露的白名单 IPC 接口访问主进程能力。
 
 ### 数据落点

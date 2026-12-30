@@ -14,42 +14,60 @@ from __future__ import annotations
 import os
 from typing import Any
 
+from video_workbench.infra.files import is_device_or_unc_path, is_drive_root
+
 #: 名单上限；与进程内名单一致。
 MAX_PICKED_DIRS = 32
-
-_DEVICE_PREFIXES = ("\\\\?\\", "\\\\.\\")
 
 
 def _expand(raw: Any) -> str:
     return os.path.expandvars(os.path.expanduser(str(raw or "").strip()))
 
 
-def normalize(raw: Any) -> str:
-    """展开并规范成绝对路径（Windows 下再 normcase）；空串返回空串。"""
-    text = _expand(raw)
-    return os.path.normcase(os.path.abspath(text)) if text else ""
-
-
 def _is_plain_abs(text: str) -> bool:
-    return bool(text) and os.path.isabs(text) and not text.startswith(_DEVICE_PREFIXES)
+    if not text or "\x00" in text:
+        return False
+    if is_device_or_unc_path(text):
+        return False
+    try:
+        if not os.path.isabs(text):
+            return False
+    except (TypeError, ValueError):
+        return False
+    if is_drive_root(text):
+        return False
+    return True
 
 
-def usable_dir(raw: Any) -> str:
-    """绝对、非设备命名空间、当前确实存在的目录 -> 规范路径；否则空串。"""
+def normalize(raw: Any) -> str:
+    """展开并规范成真实绝对路径（Windows 下再 normcase）；空串/设备/UNC/盘符根返回空串。"""
     text = _expand(raw)
     if not _is_plain_abs(text):
         return ""
-    target = os.path.abspath(text)
-    return os.path.normcase(target) if os.path.isdir(target) else ""
+    try:
+        real = os.path.realpath(os.path.abspath(text))
+    except OSError:
+        return ""
+    if is_device_or_unc_path(real) or is_drive_root(real):
+        return ""
+    return os.path.normcase(real)
+
+
+def usable_dir(raw: Any) -> str:
+    """绝对、非设备/UNC、非盘符根、当前确实存在的目录 -> realpath 规范路径；否则空串。"""
+    target = normalize(raw)
+    return target if target and os.path.isdir(target) else ""
 
 
 def clean_config_list(raw: Any) -> list[str]:
-    """读盘清洗：只留绝对、非设备的字符串，去重（保留最后一次），最多 32 条。不查盘。"""
+    """读盘清洗：只留绝对、非设备/UNC、非盘符根的字符串，去重（保留最后一次），最多 32 条。"""
     out: list[str] = []
     for item in raw if isinstance(raw, list) else []:
-        text = _expand(item)
-        if isinstance(item, str) and _is_plain_abs(text):
-            push(out, os.path.normcase(os.path.abspath(text)))
+        if not isinstance(item, str):
+            continue
+        normed = normalize(item)
+        if normed:
+            push(out, normed)
     return out
 
 

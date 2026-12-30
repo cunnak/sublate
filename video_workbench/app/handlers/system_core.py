@@ -5,6 +5,12 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from video_workbench.app.handlers._proxy import _S
+from video_workbench.app.handlers.app_diagnostics import (
+    _abs_is_within,
+    _is_device_or_unc,
+    _is_drive_root,
+    _real_is_within,
+)
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -183,28 +189,145 @@ class SystemCoreMixin:
     def export_queue_list(self) -> list[dict[str, Any]]:
         return self._export_queue.items()
 
+    def _validate_export_queue_output(self, output_path: str, source_path: str = "") -> str:
+        """校验导出队列目标文件路径：防设备/UNC、越界写盘、符号链接逃逸与覆盖源文件。"""
+        raw = str(output_path or "").strip()
+        if not raw:
+            raise _S.WBError("VALIDATION", "输出路径不能为空")
+        expanded = _S.os.path.expandvars(_S.os.path.expanduser(raw))
+        if _is_device_or_unc(expanded):
+            raise _S.WBError("VALIDATION", "输出路径不能是设备或网络共享路径", raw)
+        if not _S.os.path.isabs(expanded):
+            raise _S.WBError("VALIDATION", "输出路径要给绝对路径", raw)
+        target_abs = _S.os.path.abspath(expanded)
+        if _is_device_or_unc(target_abs) or _is_drive_root(target_abs):
+            raise _S.WBError("VALIDATION", "输出路径不能是设备、网络共享或盘符根目录", raw)
+        target_name = _S.Path(target_abs).name
+        parent_abs = _S.os.path.dirname(target_abs)
+        if not target_name or not parent_abs or parent_abs == target_abs:
+            raise _S.WBError("VALIDATION", "输出路径缺少文件名", raw)
+
+        roots = self._allowed_roots()
+        trusted = self._trusted_dirs()
+        allowed_bases: list[str] = []
+        for base in [*roots, *trusted]:
+            if not base:
+                continue
+            allowed_bases.append(base)
+            try:
+                allowed_bases.append(_S.os.path.realpath(base))
+            except OSError:
+                pass
+        if not any(_abs_is_within(base, parent_abs) for base in allowed_bases):
+            raise _S.WBError(
+                "VALIDATION",
+                "输出目录要在工作区内，或者用「选择输出目录」按钮选一次",
+                parent_abs,
+            )
+
+        try:
+            parent_real = _S.os.path.realpath(parent_abs)
+            target_real = _S.os.path.realpath(target_abs)
+        except OSError as exc:
+            raise _S.WBError("VALIDATION", "输出路径无法解析", str(exc)) from exc
+        if _is_device_or_unc(parent_real) or _is_device_or_unc(target_real) or _is_drive_root(target_real):
+            raise _S.WBError("VALIDATION", "输出路径不能指向设备、网络共享或盘符根目录", raw)
+        in_workspace = any(_real_is_within(root, parent_real) for root in roots) and any(
+            _real_is_within(root, target_real) for root in roots
+        )
+        matched_trusted = next(
+            (
+                td
+                for td in trusted
+                if _real_is_within(td, parent_real) and _real_is_within(td, target_real)
+            ),
+            "",
+        )
+        if not (in_workspace or matched_trusted):
+            raise _S.WBError(
+                "VALIDATION",
+                "输出目录要在工作区内，或者用「选择输出目录」按钮选一次",
+                parent_real,
+            )
+
+        if _S.os.path.isdir(target_real):
+            raise _S.WBError("VALIDATION", "输出路径指向了一个目录", target_real)
+        if _S.os.path.isfile(parent_real):
+            raise _S.WBError("VALIDATION", "输出目录指向的是一个文件，不是文件夹", parent_real)
+        if _S.os.path.isdir(parent_real):
+            if in_workspace or _S.os.path.normcase(parent_real) in {
+                _S.os.path.normcase(_S.os.path.realpath(td)) for td in trusted if td
+            }:
+                self._resolve_manual_out_dir(parent_real)
+            else:
+                self._resolve_manual_out_dir(matched_trusted)
+        else:
+            probe = _S.Path(parent_real)
+            while not probe.exists() and probe.parent != probe:
+                probe = probe.parent
+            if probe.is_file():
+                raise _S.WBError("VALIDATION", "输出目录指向的是一个文件，不是文件夹", str(probe))
+            if in_workspace and any(_real_is_within(root, str(probe)) for root in roots):
+                self._resolve_manual_out_dir(str(probe))
+            elif matched_trusted:
+                self._resolve_manual_out_dir(matched_trusted)
+            else:
+                raise _S.WBError(
+                    "VALIDATION",
+                    "输出目录不存在，请先创建或重新选择信任目录",
+                    parent_real,
+                )
+
+        src_raw = str(source_path or "").strip()
+        if src_raw:
+            src_expanded = _S.os.path.expandvars(_S.os.path.expanduser(src_raw))
+            if _S.os.path.normcase(_S.os.path.realpath(src_expanded)) == _S.os.path.normcase(
+                target_real
+            ):
+                raise _S.WBError("VALIDATION", "输出路径不能与源文件相同", target_real)
+        return target_real
+
     def export_queue_enqueue(self, items: list[dict[str, Any]] | None = None) -> dict[str, Any]:
-        """整批校验后入队；缺字段整批拒绝，磁盘不足的条目单独落 failed。"""
+        """整批校验后入队；缺字段或非法路径整批拒绝，磁盘不足的条目单独落 failed。"""
         rows = list(items or [])
         if not rows:
             raise _S.WBError("VALIDATION", "入队清单为空")
         problems: list[str] = []
+        validated_rows: list[tuple[dict[str, Any], str, dict[str, Any]]] = []
         for index, row in enumerate(rows, start=1):
             if not isinstance(row, dict):
                 problems.append(f"第 {index} 条不是对象")
                 continue
-            for key in ("project_id", "title", "output_path"):
-                if not str(row.get(key) or "").strip():
-                    problems.append(f"第 {index} 条缺少 {key}")
+            missing = [key for key in ("project_id", "title", "output_path") if not str(row.get(key) or "").strip()]
+            if missing:
+                problems.extend(f"第 {index} 条缺少 {key}" for key in missing)
+                continue
+            raw_params = row.get("params")
+            if raw_params is not None and not isinstance(raw_params, dict):
+                problems.append(f"第 {index} 条 params 必须是对象")
+                continue
+            params = dict(raw_params or {})
+            if "args" in params:
+                problems.append(f"第 {index} 条不允许传入 args")
+                continue
+            try:
+                safe_output = self._validate_export_queue_output(
+                    str(row["output_path"]),
+                    source_path=str(params.get("source") or ""),
+                )
+            except _S.WBError as exc:
+                problems.append(f"第 {index} 条：{exc.message}")
+                continue
+            validated_rows.append((row, safe_output, params))
         if problems:
             raise _S.WBError("VALIDATION", "导出队列参数不合法", "；".join(problems))
         encoder = self._encoder_name()
         queued: list[str] = []
-        for row in rows:
+        for row, safe_output, params in validated_rows:
             duration_sec = float(row.get("duration_sec") or 0)
             bitrate_bps = row.get("bitrate_bps")
             estimated = _S.exporter.estimate_output_bytes(duration_sec, bitrate_bps)
-            ok, free, _shortfall = _S.exporter.check_disk_headroom(str(row["output_path"]), estimated)
+            ok, free, _shortfall = _S.exporter.check_disk_headroom(safe_output, estimated)
             if not ok:
                 diagnosis = _S.ffmpeg_errors_core.disk_full_diagnosis(
                     free, int(estimated * _S.exporter.DISK_HEADROOM_FACTOR)
@@ -212,13 +335,13 @@ class SystemCoreMixin:
                 self._export_queue.add(
                     project_id=str(row["project_id"]),
                     title=str(row["title"]),
-                    output_path=str(row["output_path"]),
+                    output_path=safe_output,
                     estimated_bytes=estimated,
                     encoder=encoder,
                     status="failed",
                     error_code=diagnosis.code,
                     error_message=diagnosis.human_reason,
-                    params=dict(row.get("params") or {}),
+                    params=params,
                     duration_sec=duration_sec,
                     bitrate_bps=bitrate_bps,
                 )
@@ -226,10 +349,10 @@ class SystemCoreMixin:
             added = self._export_queue.add(
                 project_id=str(row["project_id"]),
                 title=str(row["title"]),
-                output_path=str(row["output_path"]),
+                output_path=safe_output,
                 estimated_bytes=estimated,
                 encoder=encoder,
-                params=dict(row.get("params") or {}),
+                params=params,
                 duration_sec=duration_sec,
                 bitrate_bps=bitrate_bps,
             )
@@ -270,12 +393,32 @@ class SystemCoreMixin:
         source = self._export_queue.raw(str(item_id or ""))
         if source is None:
             raise _S.WBError("NOT_FOUND", "导出队列条目不存在", str(item_id))
+        params = dict(source.get("params") or {})
+        if "args" in params:
+            raise _S.WBError("VALIDATION", "导出队列条目不允许包含 args")
+        safe_target = self._validate_export_queue_output(
+            target, source_path=str(params.get("source") or "")
+        )
+        duration_sec = float(source.get("duration_sec") or 0.0)
+        if duration_sec <= 0:
+            start_ms = float(params.get("start_ms") or 0)
+            end_ms = float(params.get("end_ms") or 0)
+            if end_ms > start_ms:
+                duration_sec = (end_ms - start_ms) / 1000.0
+        bitrate_bps = source.get("bitrate_bps")
+        estimated = _S.exporter.estimate_output_bytes(duration_sec, bitrate_bps)
+        if estimated <= 0:
+            estimated = int(source.get("estimated_bytes") or 0)
+        ok, free, _shortfall = _S.exporter.check_disk_headroom(safe_target, estimated)
+        if not ok:
+            diagnosis = _S.ffmpeg_errors_core.disk_full_diagnosis(
+                free, int(estimated * _S.exporter.DISK_HEADROOM_FACTOR)
+            )
+            raise _S.WBError("DISK_FULL", diagnosis.human_reason, safe_target, retryable=False)
         was_running = str(source.get("status") or "") == "running"
-        changed = self._export_queue.change_output(str(item_id or ""), target)
+        changed = self._export_queue.change_output(str(item_id or ""), safe_target)
         if changed is None:
             raise _S.WBError("NOT_FOUND", "导出队列条目不存在", str(item_id))
-        # running 条目只在后端异步收尾，不在这里并发启动新条目；其 finally
-        # 会再次 pump，把新条目接上。其余情况立即尝试启动。
         if not was_running:
             self._export_queue.pump()
         return {"id": str(changed.get("id") or "")}

@@ -10,7 +10,7 @@ import type { ReactNode } from "react";
 import { t } from "../../i18n";
 import { SummaryMarkdown } from "../SummaryMarkdown";
 import type { Obj } from "../business-shared";
-import { safeLines, safeRows, safeText, type StructuredRow } from "./format";
+import { safeHttpHref, safeLines, safeRows, safeText, type StructuredRow } from "./format";
 
 export interface StructuredSection {
   id: string;
@@ -141,20 +141,23 @@ function SectionBody({ item }: { item: StructuredSection }): ReactNode {
       ) : null}
       {item.rows.length > 0 ? (
         <ol>
-          {item.rows.map((row) => (
-            <li key={item.id + "-row-" + row.key}>
-              <strong>{row.title}</strong>
-              {row.detail ? <> — <span>{row.detail}</span></> : null}
-              {row.href ? (
-                <>
-                  {" "}
-                  <a href={row.href} target="_blank" rel="noreferrer">
-                    {row.href}
-                  </a>
-                </>
-              ) : null}
-            </li>
-          ))}
+          {item.rows.map((row) => {
+            const safeHref = safeHttpHref(row.href);
+            return (
+              <li key={item.id + "-row-" + row.key}>
+                <strong>{row.title}</strong>
+                {row.detail ? <> — <span>{row.detail}</span></> : null}
+                {safeHref ? (
+                  <>
+                    {" "}
+                    <a href={safeHref} target="_blank" rel="noopener noreferrer">
+                      {safeHref}
+                    </a>
+                  </>
+                ) : null}
+              </li>
+            );
+          })}
         </ol>
       ) : null}
     </div>

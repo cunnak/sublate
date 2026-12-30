@@ -47,6 +47,18 @@ export interface StructuredRow {
   href: string;
 }
 
+/** 仅放行 http:// 与 https:// 合法链接，拒绝 javascript:/file:/data: 等危险协议。 */
+export function safeHttpHref(raw: string): string {
+  const trimmed = String(raw ?? "").trim();
+  if (!trimmed) return "";
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === "http:" || parsed.protocol === "https:" ? trimmed : "";
+  } catch {
+    return "";
+  }
+}
+
 /** 对象数组（时间线 / 观看顺序 / 分集条目 / 覆盖）：保留标题 + 说明 + 可选链接。 */
 export function safeRows(value: unknown, titleKeys: string[], detailKeys: string[]): StructuredRow[] {
   if (!Array.isArray(value)) return [];
@@ -60,7 +72,7 @@ export function safeRows(value: unknown, titleKeys: string[], detailKeys: string
     const record = asRecord(item);
     const title = pickString(record, titleKeys);
     const detail = pickString(record, detailKeys);
-    const href = pickString(record, ["url", "href", "link"]);
+    const href = safeHttpHref(pickString(record, ["url", "href", "link"]));
     if (!title && !detail) return;
     out.push({ key: String(index), title: title || detail, detail: title ? detail : "", href });
   });

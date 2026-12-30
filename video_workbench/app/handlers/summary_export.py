@@ -47,42 +47,23 @@ class SummaryExportMixin:
         )
 
     def _notes_export_base(self, root: str = "", out_dir: str = "") -> Path:
-        """笔记包根目录：显式选择优先，否则配置 export_dir，最后项目/媒体根下 export/notes。"""
+        """笔记包根目录：先校验设备/UNC 与白名单归属，再做文件系统检查与 mkdir。"""
         raw = str(out_dir or "").strip()
         if raw:
             expanded = _S.os.path.expandvars(_S.os.path.expanduser(raw))
             if not _S.os.path.isabs(expanded):
-                raise _S.WBError(
-                    "VALIDATION",
-                    "导出目录要给绝对路径",
-                    raw,
-                    msg_code="err.SUMMARY_EXPORT_OUT_DIR",
-                )
-            if expanded.startswith("\\\\?\\") or expanded.startswith("\\\\.\\"):
-                raise _S.WBError(
-                    "VALIDATION",
-                    "导出目录不能是设备路径",
-                    raw,
-                    msg_code="err.SUMMARY_EXPORT_OUT_DIR",
-                )
+                raise _S.WBError("VALIDATION", "导出目录要给绝对路径", raw, msg_code="err.SUMMARY_EXPORT_OUT_DIR")
+            from video_workbench.infra.files import is_device_or_unc_path, is_drive_root
+            if is_device_or_unc_path(expanded) or is_drive_root(expanded):
+                raise _S.WBError("VALIDATION", "导出目录不能是设备或盘符根路径", raw, msg_code="err.SUMMARY_EXPORT_OUT_DIR")
             target = _S.Path(_S.os.path.abspath(expanded))
-            if target.exists() and not target.is_dir():
-                raise _S.WBError(
-                    "VALIDATION",
-                    "导出目录指向的是一个文件",
-                    str(target),
-                    msg_code="err.SUMMARY_EXPORT_OUT_DIR",
-                )
             norm = _S.os.path.normcase(str(target))
             in_roots = any(_S.is_within(item, str(target)) for item in self._allowed_roots())
             under_project = bool(root) and _S.is_within(root, str(target))
             if not (in_roots or under_project or norm in self._trusted_dirs()):
-                raise _S.WBError(
-                    "VALIDATION",
-                    "导出目录要在工作区内，或者用「选择目录」按钮选一次",
-                    str(target),
-                    msg_code="err.SUMMARY_EXPORT_OUT_DIR",
-                )
+                raise _S.WBError("VALIDATION", "导出目录要在工作区内，或者用「选择目录」按钮选一次", str(target), msg_code="err.SUMMARY_EXPORT_OUT_DIR")
+            if target.exists() and not target.is_dir():
+                raise _S.WBError("VALIDATION", "导出目录指向的是一个文件", str(target), msg_code="err.SUMMARY_EXPORT_OUT_DIR")
             try:
                 target.mkdir(parents=True, exist_ok=True)
             except OSError as exc:

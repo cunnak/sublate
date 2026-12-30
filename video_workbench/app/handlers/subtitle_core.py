@@ -184,6 +184,11 @@ class SubtitleCoreMixin:
         内存里的配置必须跟磁盘一致，否则界面回显与文件对不上。
         """
         base_url = (base_url or "").strip()
+        if base_url:
+            from urllib.parse import urlsplit
+            parts = urlsplit(base_url)
+            if parts.scheme.lower() not in ("http", "https") or not parts.netloc:
+                raise _S.WBError("VALIDATION", "大模型 base_url 只允许 http:// 或 https://", base_url)
         api_key = (api_key or "").strip()
         if provider:
             # 指名了某一家的情形，**不许**静默退到「当前生效服务商」：

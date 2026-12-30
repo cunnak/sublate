@@ -1,19 +1,13 @@
-/**
- * en-US-shell.ts —— 外壳层英文字典（app / 顶栏 / 外壳 / 6 阶段工作区 / 工作区面板 /
- * NLE 通道 / 三大活面板 / 布局预设 / Keymap / 右键菜单 / 拖拽直入 / 命令面板 /
- * Scrubby / 时间轴 / 状态条 / err.* / 历史栈 / 崩溃恢复 / 导出队列 / 字幕命令 /
- * common.* / page.*）。
- * ---------------------------------------------------------------------------
- * 逐条对应 `zh-CN.ts` 第 1–562 行（`app.name` → `page.retry`）的全部 500 个键。
- * 业务页词条（562 行之后）由 `en-US-pages.ts` 负责，Phase 3 新增词条由
- * `en-US-phase3.ts` 负责；本文件一个键都不重复。
- * 插值变量 `{xxx}` 与 `zh-CN.ts` 完全同名，不增不减。
- */
+/** en-US-shell.ts —— 外壳层英文字典，与 zh-CN.ts 逐键对称（插值 {xxx} 完全同名）。 */
 export const enUSShell = {
   /* ------------------------------------------------------------------ 应用 */
   "app.name": "Sublate",
   "app.offline": "Backend disconnected — the UI is offline",
   "app.rootMissing": "Root node not found: check that index.html provides a #root container",
+  "sidecar.exited.title": "Background engine exited unexpectedly",
+  "sidecar.exited.body": "Connection to the local processing engine was lost. Restart the app to restore downloading, transcription, and export.",
+  "sidecar.exited.detail": "Exit details: {detail}",
+  "sidecar.exited.dismiss": "Dismiss notice",
 
   /* ----------------------------------------------------------------- 顶栏 */
   "topbar.stage.rail": "Workspace Stages",

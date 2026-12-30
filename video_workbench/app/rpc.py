@@ -25,6 +25,7 @@ from typing import Any, Callable
 
 from pydantic import BaseModel, ValidationError
 
+from video_workbench.infra.log import redact as _log_redact
 from video_workbench.app.errors import WBError
 
 Method = Callable[..., Any]
@@ -96,4 +97,8 @@ class Router:
 
     @staticmethod
     def _error(exc: WBError, request_id: str | None) -> dict[str, Any]:
-        return {"ok": False, "error": exc.to_payload(), "request_id": request_id}
+        payload = exc.to_payload()
+        payload["message"] = _log_redact(str(payload.get("message") or ""))
+        if isinstance(payload.get("detail"), str):
+            payload["detail"] = _log_redact(payload["detail"])
+        return {"ok": False, "error": payload, "request_id": request_id}

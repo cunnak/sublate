@@ -571,6 +571,7 @@ export class AppUpdater {
     signal?: AbortSignal,
     cleanups?: Array<() => void>,
   ): Promise<Response> {
+    this.assertAllowedUrl(url);
     const controller = new AbortController();
     const timeoutMs = this.options.requestTimeoutMs;
     let timedOut = false;
@@ -729,18 +730,9 @@ export class AppUpdater {
     throw new Error(mt("updater.error.network"));
   }
 
-  /** Only https is allowed; http is tolerated solely for the local mock server. */
+  /** Only official HTTPS release hosts (or local mock HTTP) are allowed. */
   private assertAllowedUrl(rawUrl: string): void {
-    const text = String(rawUrl ?? "").trim();
-    let parsed: URL;
-    try {
-      parsed = new URL(text);
-    } catch {
-      throw Object.assign(new Error(mt("updater.error.badUrl")), { code: "EBADURL" });
-    }
-    if (parsed.protocol === "https:") return;
-    if (parsed.protocol === "http:" && isLocalMockApiUrl(this.options.releaseApiUrl)) return;
-    throw Object.assign(new Error(mt("updater.error.badUrl")), { code: "EBADURL" });
+    assertOfficialReleaseUrl(String(rawUrl ?? "").trim(), isLocalMockApiUrl(this.options.releaseApiUrl));
   }
 
   private describeFetchError(error: unknown, manual: boolean): string {
@@ -976,18 +968,17 @@ export class AppUpdater {
     const allowLocalAssets = isLocalMockApiUrl(this.options.releaseApiUrl);
     try {
       this.assertAllowedUrl(asset.browser_download_url);
-      if (this.checksumsAsset) this.assertAllowedUrl(this.checksumsAsset.browser_download_url);
-      if (this.release?.source === "web") {
-        // Web-fallback links come from scraped HTML: official GitHub hosts only.
-        assertOfficialReleaseUrl(asset.browser_download_url, allowLocalAssets);
-        if (this.checksumsAsset) assertOfficialReleaseUrl(this.checksumsAsset.browser_download_url, allowLocalAssets);
+      assertOfficialReleaseUrl(asset.browser_download_url, allowLocalAssets);
+      if (this.checksumsAsset) {
+        this.assertAllowedUrl(this.checksumsAsset.browser_download_url);
+        assertOfficialReleaseUrl(this.checksumsAsset.browser_download_url, allowLocalAssets);
       }
     } catch {
       return failDownloadKeeping(mt("updater.error.badUrl"));
     }
     const dir = path.join(this.options.userDataDir, "updates", version);
     const redirectOk = (finalUrl: string): boolean =>
-      this.release?.source !== "web" || !finalUrl || isOfficialReleaseUrl(finalUrl, allowLocalAssets);
+      !finalUrl || isOfficialReleaseUrl(finalUrl, allowLocalAssets);
     const finalPath = path.join(dir, asset.name);
     const partPath = finalPath + ".part";
     try {
@@ -1263,8 +1254,9 @@ export class AppUpdater {
 
   async openReleasePage(): Promise<void> {
     const url = String(this.state.releaseUrl || this.options.fallbackReleasePageUrl || "").trim();
-    if (!/^https:\/\//i.test(url)) {
-      this.log("warn", "updater refused non-https release url");
+    const allowLocal = isLocalMockApiUrl(this.options.releaseApiUrl);
+    if (!isOfficialReleaseUrl(url, allowLocal)) {
+      this.log("warn", "updater refused non-official release url");
       return;
     }
     await this.openExternalFn(url);

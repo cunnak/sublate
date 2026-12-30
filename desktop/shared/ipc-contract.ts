@@ -73,14 +73,14 @@ export interface RpcPingFrame {
   type: "ping";
   ts?: number;
 }
-
 export interface RpcPongFrame {
   v: typeof WB_IPC_VERSION;
   type: "pong";
   ts?: number;
 }
-
-export type WbFrame = RpcRequestFrame | RpcResponseFrame | RpcEventFrame | RpcPingFrame | RpcPongFrame;
+export interface RpcAuthFrame { v: typeof WB_IPC_VERSION; type: "auth"; token: string; }
+export interface RpcAuthOkFrame { v: typeof WB_IPC_VERSION; type: "auth_ok"; }
+export type WbFrame = RpcRequestFrame | RpcResponseFrame | RpcEventFrame | RpcPingFrame | RpcPongFrame | RpcAuthFrame | RpcAuthOkFrame;
 
 /** 4-byte big-endian payload length + UTF-8 JSON bytes. */
 export interface FrameCodec {
@@ -2300,6 +2300,7 @@ export interface WbEventMap extends WbEventMapExtra {
   };
   "app.notification-click": { jobId?: string; projectId?: string; focus: true };
   "app.sound": { mode: "all" | "background" | "muted"; kind: "success" | "failure" };
+  "app.sidecar-exited": { code: number | null; signal: string | null; reason?: string };
   "shell.native-theme": { shouldUseDarkColors: boolean; themeSource: string };
   "shell.displays-changed": DisplayInfo[];
   "library.changed": JsonObject;
@@ -2309,7 +2310,6 @@ export interface WbEventMap extends WbEventMapExtra {
   "media.proxy.status": MediaProxyStatus;
   /** M5 additive（D15 §15.2）：导出队列任何状态变更后的完整队列快照。 */
   "export.queue.updated": ExportQueueItem[];
-
   /* D18 批次 1（#17 任务中心）：4 条 sidecar 与主进程均已无过滤透传的事件。
    * 与既有 `job.created` / `job.updated` 并存——`job.updated` 是扁平心跳，
    * `job.finished` 是终态跃迁（`jobs.py` 的 `emit_now`，不节流）。 */

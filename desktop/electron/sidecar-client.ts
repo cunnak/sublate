@@ -7,6 +7,7 @@ import { EventEmitter } from "node:events";
 import {
   WB_IPC_MAX_FRAME_BYTES,
   WB_IPC_VERSION,
+  type RpcAuthFrame,
   type RpcErrorPayload,
   type RpcEventFrame,
   type RpcPingFrame,
@@ -108,6 +109,8 @@ export interface SidecarLog {
 
 export interface SidecarClientOptions {
   pipeName: string;
+  /** Optional shared secret for first-frame Named Pipe auth handshake (never logged). */
+  authToken?: string;
   onEvent?: (name: string, payload: unknown) => void;
   log?: SidecarLog;
   heartbeatMs?: number;
@@ -165,6 +168,8 @@ export class SidecarClient extends EventEmitter {
   private stopped = false;
   private connected = false;
   private connecting = false;
+  private authenticating = false;
+  private authTimer: NodeJS.Timeout | null = null;
   private heartbeatTimer: NodeJS.Timeout | null = null;
   private reconnectTimer: NodeJS.Timeout | null = null;
   private waiters: ConnectWaiter[] = [];
@@ -271,6 +276,8 @@ export class SidecarClient extends EventEmitter {
     }
     this.connected = false;
     this.connecting = false;
+    this.authenticating = false;
+    this.clearAuthTimer();
     this.buffer = Buffer.alloc(0);
     this.awaitingPongSince = null;
   }
@@ -322,13 +329,17 @@ export class SidecarClient extends EventEmitter {
     if (!this.socket || !this.connected) {
       throw new Error("sidecar pipe is not connected");
     }
+    this.writeFrame(this.socket, frame);
+  }
+
+  private writeFrame(socket: net.Socket, frame: WbFrame): void {
     const json = Buffer.from(JSON.stringify(frame), "utf8");
     if (json.length > WB_IPC_MAX_FRAME_BYTES) {
       throw new Error(`frame exceeds ${WB_IPC_MAX_FRAME_BYTES} bytes`);
     }
     const header = Buffer.allocUnsafe(4);
     header.writeUInt32BE(json.length, 0);
-    this.socket.write(Buffer.concat([header, json]));
+    socket.write(Buffer.concat([header, json]));
   }
 
   stop(): void {
@@ -354,18 +365,22 @@ export class SidecarClient extends EventEmitter {
     const socket = net.createConnection(this.pipePath, () => {
       if (this.socket !== socket || this.stopped || this.processExitedError) return;
       this.connecting = false;
-      this.connected = true;
       this.buffer = Buffer.alloc(0);
-      this.reconnectAttempts = 0;
       this.awaitingPongSince = null;
-      this.log("info", `connected ${this.pipePath}`);
-      this.startHeartbeat();
-      const waiters = this.waiters.splice(0);
-      for (const entry of waiters) {
-        clearTimeout(entry.timer);
-        entry.resolve();
+      const token = this.options.authToken;
+      if (token) {
+        this.authenticating = true;
+        this.startAuthTimer(socket);
+        try {
+          const authFrame: RpcAuthFrame = { v: WB_IPC_VERSION, type: "auth", token };
+          this.writeFrame(socket, authFrame);
+        } catch (error) {
+          this.log("warn", `sidecar auth write failed: ${(error as Error).message}`);
+          socket.destroy();
+        }
+        return;
       }
-      this.emit("connected");
+      this.completeConnect();
     });
     this.socket = socket;
 
@@ -377,6 +392,8 @@ export class SidecarClient extends EventEmitter {
       const wasConnected = this.connected;
       this.connected = false;
       this.connecting = false;
+      this.authenticating = false;
+      this.clearAuthTimer();
       this.socket = null;
       this.buffer = Buffer.alloc(0);
       this.awaitingPongSince = null;
@@ -392,6 +409,42 @@ export class SidecarClient extends EventEmitter {
       }
       this.scheduleReconnect();
     });
+  }
+
+  private completeConnect(): void {
+    this.authenticating = false;
+    this.clearAuthTimer();
+    this.connected = true;
+    this.reconnectAttempts = 0;
+    this.awaitingPongSince = null;
+    this.log("info", `connected ${this.pipePath}`);
+    this.startHeartbeat();
+    const waiters = this.waiters.splice(0);
+    for (const entry of waiters) {
+      clearTimeout(entry.timer);
+      entry.resolve();
+    }
+    this.emit("connected");
+  }
+
+  private startAuthTimer(socket: net.Socket): void {
+    this.clearAuthTimer();
+    const limit = Math.min(this.options.pongTimeoutMs ?? 10_000, 10_000);
+    this.authTimer = setTimeout(() => {
+      this.authTimer = null;
+      if (this.socket === socket && this.authenticating) {
+        this.log("warn", "sidecar auth handshake timeout; closing pipe");
+        socket.destroy();
+      }
+    }, Math.max(100, limit));
+    this.authTimer.unref?.();
+  }
+
+  private clearAuthTimer(): void {
+    if (this.authTimer) {
+      clearTimeout(this.authTimer);
+      this.authTimer = null;
+    }
   }
 
   private scheduleReconnect(): void {
@@ -430,6 +483,16 @@ export class SidecarClient extends EventEmitter {
   }
 
   private dispatch(frame: WbFrame): void {
+    if (this.authenticating) {
+      if (frame.type === "auth_ok") {
+        this.completeConnect();
+        return;
+      }
+      this.log("warn", "sidecar auth handshake rejected or unexpected frame; closing pipe");
+      this.socket?.destroy();
+      return;
+    }
+    if (frame.type === "auth_ok") return;
     // Any valid inbound frame proves the sidecar is alive.
     this.awaitingPongSince = null;
     if (frame.type === "res") {
@@ -515,6 +578,7 @@ export class SidecarClient extends EventEmitter {
   }
 
   private clearTimers(): void {
+    this.clearAuthTimer();
     this.clearHeartbeat();
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);

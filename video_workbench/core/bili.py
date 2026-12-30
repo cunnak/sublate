@@ -11,8 +11,12 @@
 
 from __future__ import annotations
 
+import json
+import os
+import sqlite3
 import threading
 import time
+from pathlib import Path
 from typing import Any, Callable
 
 from bili_scribe.infra.bili_client import BiliClient, BiliError
@@ -83,6 +87,66 @@ class TtlCache:
         return len(self._data)
 
 
+class _EncryptedStore(Store):
+    """Refuse Store's plaintext fallback when cryptography is unavailable."""
+
+    def save_credential(self, cookies: dict[str, str], mid: str = "", uname: str = "") -> None:
+        if getattr(self, "_cipher", None) is None:
+            raise WBError("DEPENDENCY_MISSING", "缺少 cryptography，拒绝明文写入 B 站凭据")
+        super().save_credential(cookies, mid=mid, uname=uname)
+
+
+def read_local_credential(db_path: str, key_path: str = "") -> dict[str, Any] | None:
+    """Pure offline read of wb.db's credential row (no Store init, key creation, or network)."""
+    if not db_path or not os.path.isfile(db_path):
+        return None
+    uri = Path(db_path).resolve().as_uri() + "?mode=ro"
+    try:
+        with sqlite3.connect(uri, uri=True, timeout=2) as conn:
+            row = conn.execute(
+                "SELECT payload, encrypted, mid, uname FROM credential WHERE id = 1"
+            ).fetchone()
+    except (sqlite3.Error, OSError):
+        return None
+    if not row:
+        return None
+    payload, encrypted, mid, uname = row
+    try:
+        if encrypted:
+            from cryptography.fernet import Fernet
+
+            key = Path(key_path).read_bytes().strip() if key_path and os.path.isfile(key_path) else b""
+            if not key:
+                return None
+            raw = Fernet(key).decrypt(bytes(payload))
+            cookies = json.loads(raw.decode("utf-8"))
+        else:
+            cookies = json.loads(payload.decode("utf-8") if isinstance(payload, bytes) else str(payload))
+    except Exception:  # noqa: BLE001 - corrupt/undecryptable credential reads as absent
+        return None
+    if not isinstance(cookies, dict):
+        return None
+    return {
+        "cookies": cookies,
+        "mid": str(mid or cookies.get("DedeUserID") or ""),
+        "uname": str(uname or ""),
+    }
+
+
+def read_local_login_status(db_path: str, key_path: str = "") -> dict[str, Any]:
+    cred = read_local_credential(db_path, key_path) or {}
+    cookies = cred.get("cookies") or {}
+    logged = bool(cookies.get("SESSDATA") and cookies.get("bili_jct"))
+    return {
+        "logged_in": logged,
+        "mid": str(cred.get("mid") or "") if logged else "",
+        "uname": str(cred.get("uname") or "") if logged else "",
+        "face": "",
+        "vip_status": 0,
+        "vip_label": "",
+    }
+
+
 class BiliGateway:
     """工作台唯一的 B站入口：给一个客户端，外加一层错误翻译与缓存。
 
@@ -94,13 +158,21 @@ class BiliGateway:
         self,
         client_factory: Callable[[], Any],
         cache: TtlCache | None = None,
+        db_path: str = "",
+        key_path: str = "",
     ) -> None:
         self._factory = client_factory
+        self._db_path = db_path
+        self._key_path = key_path
         self._client: Any | None = None
         self._lock = threading.Lock()
         self.cache = cache if cache is not None else TtlCache()
 
     # ------------------------------------------------------------- 客户端
+
+    def local_credential_status(self) -> dict[str, Any]:
+        """Offline local login status; never calls the client factory."""
+        return read_local_login_status(self._db_path, self._key_path)
 
     def client(self) -> Any:
         """懒建单例。首次调用会读凭据；失败包成 WBError 而不是把栈抛给前端。"""
@@ -168,10 +240,13 @@ class BiliGateway:
 
 
 def default_gateway(db_path: str, key_path: str, cache: TtlCache | None = None) -> BiliGateway:
-    """按 bili-scribe 的库与密钥路径造网关（共用登录态，不另存一份）。"""
+    """按库与密钥路径造网关；写凭据强制加密并传 logger。"""
+    from video_workbench.infra.log import get_logger
+
+    logger = get_logger("bili").info
 
     def factory() -> BiliClient:
-        store = Store(db_path, key_path)
-        return BiliClient(store)
+        store = _EncryptedStore(db_path, key_path, logger=logger)
+        return BiliClient(store, logger=logger)
 
-    return BiliGateway(factory, cache=cache)
+    return BiliGateway(factory, cache=cache, db_path=db_path, key_path=key_path)

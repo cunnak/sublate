@@ -241,7 +241,7 @@ python -m video_workbench.cli clip <project_id> --count 6 --export 3 # pick cand
   (The output should be empty.)
 - **Strict CSP.** The renderer runs `connect-src 'none'` — the page cannot `fetch`, `XHR`, or open a WebSocket. `nodeIntegration` is off and `contextIsolation` is on.
 - **Data locations.** Config `~/.video-workbench/workbench.json` (single source of truth with `schema_version`), database `~/.video-workbench/wb.db`, Bilibili credentials `~/.video-workbench/key.bin`. Sublate **never creates and never writes** `~/.bili-scribe/`.
-- **Outbound traffic is user-initiated only**: downloading a video, fetching a Whisper model, calling your configured LLM endpoint, or checking for updates.
+- **Outbound traffic**: downloading a video, fetching a Whisper model, or calling your configured LLM endpoint happens when you use those features. **By default, the desktop app checks GitHub Releases for updates once every 24 hours** (read-only version check; never auto-downloads or installs, sends no media/cookies/API keys). You can turn it off anytime via **Settings → Check for updates at startup** (`auto_check_updates=false`).
 
 Threat model and release verification steps: [SECURITY.md](SECURITY.md).
 

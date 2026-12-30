@@ -22,6 +22,9 @@ export const zhCN = {
   "capture.mode.switchDirtyConfirm": "当前模式有未保存的调整，切换模式将丢弃这些修改。确定切换？",
   "app.offline": "后端未连接，界面处于离线状态",
   "app.rootMissing": "未找到根节点：请检查 index.html 是否提供 #root 容器",
+  "sidecar.exited.title": "后台引擎已意外退出",
+  "sidecar.exited.body": "与本地处理引擎的连接已中断，请重启应用以恢复下载、转录与导出功能。",
+  "sidecar.exited.detail": "退出信息：{detail}", "sidecar.exited.dismiss": "忽略提示",
   /* ----------------------------------------------------------------- 顶栏 */
   "topbar.stage.rail": "工作区阶段",
   "topbar.project.label": "当前激活项目",
@@ -159,8 +162,7 @@ export const zhCN = {
   "nle.premiere_xml.label": "Premiere XML",
   "nle.bundle.label": "通用降级包",
   "nle.jianying.label": "剪映草稿",
-  "nle.jianying.v5_limit":
-    "仅支持剪映 5.9.x 或 CapCut 国际版；大陆版 6.0+ 草稿已加密，优先推荐使用 FCPXML / OTIO / Premiere XML 等专业通道。",
+  "nle.jianying.v5_limit": "仅支持剪映 5.9.x 或 CapCut 国际版；大陆版 6.0+ 草稿已加密，优先推荐使用 FCPXML / OTIO / Premiere XML 等专业通道。",
   "nle.fcpxml.detected": "已检测到达芬奇，用「文件 → 导入 → 时间线」打开 .fcpxml",
   "nle.fcpxml.fallback": "没检测到达芬奇；.fcpxml 可导入达芬奇 18+ 或 Final Cut Pro",
   "nle.otio.detected": "已检测到达芬奇，用「文件 → 导入 → 时间线」打开 .otio",
@@ -3375,7 +3377,6 @@ export const zhCN = {
   "library.runMode.submit": "开始运行",
   "library.runMode.submitting": "正在提交…",
   "library.runMode.started": "已提交 {count} 个素材的处理模式任务",
-
   "clip.review.bannerTitle": "流程等待挑片",
   "clip.review.queueCount": "第 {current}/{total} 项待挑",
   "clip.review.switchNext": "下一条",
@@ -3452,7 +3453,6 @@ export const zhCN = {
   "settings.autoCheckUpdates.title": "启动时自动检查更新",
   "settings.autoCheckUpdates.hint": "每 24 小时最多在后台静默检查一次，不会自动下载或安装。",
 } as const;
-
 /** 素材文件类型 → 中文（对齐 ASSET_KINDS 与 M5/M6 新增类型）。 */
 export const ASSET_KIND_LABELS = {
   source: "源文件",

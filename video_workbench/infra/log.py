@@ -18,6 +18,7 @@ import os
 import platform
 import re
 import sys
+import traceback
 import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
@@ -31,6 +32,10 @@ DATE_FMT = "%Y-%m-%d %H:%M:%S"
 SECRET_KEYS = (
     "api_key",
     "apikey",
+    "api-key",
+    "x-api-key",
+    "extra_headers",
+    "proxy",
     "token",
     "access_token",
     "refresh_token",
@@ -45,9 +50,15 @@ SECRET_KEYS = (
     "dedeuserid",
 )
 
-# 文本里的凭据形态。顺序有意义：先打掉长 token，再打 bearer 头。
+_URL_USERPASS_RE = re.compile(r"([a-zA-Z][a-zA-Z0-9+.-]*://)([^/\s:@]+):([^/\s@]+)@")
+_URL_USERINFO_RE = re.compile(r"([a-zA-Z][a-zA-Z0-9+.-]*://)(?!\*\*\*@)([^/\s:@]+)@")
+
+# 文本里的凭据形态。顺序有意义：先打掉 URL 凭据与长 token，再打 Authorization / Bearer 头。
 SECRET_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
-    (re.compile(r"(sk-[A-Za-z0-9_\-]{8})[A-Za-z0-9_\-]{4,}"), r"\1***"),
+    (_URL_USERPASS_RE, r"\1***:***@"),
+    (_URL_USERINFO_RE, r"\1***@"),
+    (re.compile(r"sk-[A-Za-z0-9_\-]{8,}"), "sk-***"),
+    (re.compile(r"(?i)(authorization\s*:\s*(?:bearer|basic|token)\s+)\S+"), r"\1***"),
     (re.compile(r"(?i)\b(bearer\s+)[A-Za-z0-9._\-]{6,}"), r"\1***"),
     (
         re.compile(r"(?i)\b(SESSDATA|bili_jct|buvid3|DedeUserID|access_key)=([^;&\s\"']{4,})"),
@@ -55,7 +66,9 @@ SECRET_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     ),
     # JSON / YAML 两种写法：值前面可能还有一个引号
     (
-        re.compile(r"(?i)((?:api[_-]?key|token|secret|password)\"?\s*[:=]\s*\"?)([^\s,;\"'}]{6,})"),
+        re.compile(
+            r"(?i)((?:x-api-key|api[_-]?key|token|secret|password)\"?\s*[:=]\s*\"?)([^\s,;\"'}]{6,})"
+        ),
         r"\1***",
     ),
     (re.compile(r"(?i)(cookie\s*:\s*)([^\r\n]{8,})"), r"\1***"),
@@ -63,6 +76,14 @@ SECRET_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
 
 
 # ------------------------------------------------------------------ 脱敏
+
+
+def redact_url_credentials(url: str) -> str:
+    """仅抹掉 URL 中内嵌的 user:pass@ 或 token@ 凭据段，保留协议、主机与端口。"""
+    if not url:
+        return ""
+    out = _URL_USERPASS_RE.sub(r"\1***:***@", str(url))
+    return _URL_USERINFO_RE.sub(r"\1***@", out)
 
 
 def redact(text: str) -> str:
@@ -84,7 +105,16 @@ def redact_obj(value: Any, *, _depth: int = 0) -> Any:
         for key, item in value.items():
             lowered = str(key).lower()
             if any(secret in lowered for secret in SECRET_KEYS):
-                out[key] = "***" if item not in (None, "") else ""
+                if isinstance(item, dict):
+                    out[key] = {
+                        k: ("***" if v not in (None, "") else "")
+                        for k, v in item.items()
+                    }
+                elif lowered == "proxy" and isinstance(item, str) and "://" in item:
+                    redacted = redact_url_credentials(item)
+                    out[key] = redacted if redacted != item else "***"
+                else:
+                    out[key] = "***" if item not in (None, "") else ""
             else:
                 out[key] = redact_obj(item, _depth=_depth + 1)
         return out
@@ -93,6 +123,29 @@ def redact_obj(value: Any, *, _depth: int = 0) -> Any:
     if isinstance(value, str):
         return redact(value)
     return value
+
+
+class _RedactFilter(logging.Filter):
+    """统一日志脱敏过滤器：覆盖 logger.info/warning/error 与 exc_info/stack_info。"""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        try:
+            rendered = record.getMessage()
+        except Exception:  # noqa: BLE001
+            rendered = str(record.msg)
+        record.msg = redact(rendered)
+        record.args = ()
+        if record.exc_text:
+            record.exc_text = redact(str(record.exc_text))
+        elif isinstance(record.exc_info, tuple) and record.exc_info[0] is not None:
+            try:
+                formatted_exc = "".join(traceback.format_exception(*record.exc_info))
+            except Exception:  # noqa: BLE001
+                formatted_exc = str(record.exc_info)
+            record.exc_text = redact(formatted_exc.rstrip("\r\n"))
+        if record.stack_info:
+            record.stack_info = redact(str(record.stack_info))
+        return True
 
 
 # ------------------------------------------------------------------ 落盘
@@ -134,15 +187,18 @@ def setup_logging(
                 pass
 
     formatter = logging.Formatter(FILE_FMT, DATE_FMT)
+    redact_filter = _RedactFilter()
 
     file_handler = logging.FileHandler(file_path, encoding="utf-8")
     file_handler.setFormatter(formatter)
+    file_handler.addFilter(redact_filter)
     file_handler._wb_owned = True  # type: ignore[attr-defined]
     logger.addHandler(file_handler)
 
     if console and sys.stderr is not None:
         stream = logging.StreamHandler(sys.stderr)
         stream.setFormatter(formatter)
+        stream.addFilter(redact_filter)
         stream._wb_owned = True  # type: ignore[attr-defined]
         logger.addHandler(stream)
 

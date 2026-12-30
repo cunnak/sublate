@@ -87,6 +87,8 @@ class SubtitleGlossaryMixin:
     def glossary_export_csv(self, path: str = "") -> dict[str, Any]:
         """导出术语表 CSV。不给路径就写到项目媒体根目录下，方便直接拿走出去。"""
         target_path = _S.Path(path) if path else _S.Path(self.cfg.media_root) / "glossary.csv"
+        parent = self._resolve_manual_out_dir(str(target_path.parent))
+        target_path = parent / target_path.name
         rows = [["source", "target"]]
         for source, dest in _S.translator.parse_glossary(self.cfg.subtitle.translate.glossary):
             rows.append([source, dest])

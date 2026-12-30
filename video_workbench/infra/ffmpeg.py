@@ -34,6 +34,14 @@ from .resources import (
 )
 
 _WIN = os.name == "nt"
+_ALLOWED_BARE_BINARIES = frozenset({"ffmpeg", "ffmpeg.exe", "ffprobe", "ffprobe.exe"})
+
+
+def _reject_same_path(src: str | Path, dest: str | Path) -> None:
+    if not str(src or "").strip() or not str(dest or "").strip():
+        return
+    if os.path.normcase(os.path.realpath(str(src))) == os.path.normcase(os.path.realpath(str(dest))):
+        raise WBError("VALIDATION", "输出路径不能与源文件相同", str(dest))
 
 
 @dataclass(frozen=True)
@@ -627,6 +635,35 @@ class FFmpeg:
             raise WBError("DEPENDENCY_MISSING", "缺少 ffmpeg / ffprobe，请放到工具目录或加进 PATH")
         return self.ffmpeg or "", self.ffprobe or ""
 
+    def _validate_run_binary(self, args: Sequence[str]) -> None:
+        """纵深防线：只允许执行已解析的 ffmpeg/ffprobe 路径或标准二进制名，阻断任意命令执行。"""
+        if not args:
+            raise WBError("VALIDATION", "缺少外部命令参数")
+        exe = str(args[0] or "").strip()
+        if not exe or any(ord(ch) < 32 for ch in exe):
+            raise WBError("VALIDATION", "外部命令可执行文件路径不合法")
+        is_bare = "/" not in exe and "\\" not in exe and ":" not in exe
+        if is_bare and exe.lower() in _ALLOWED_BARE_BINARIES:
+            return
+        allowed: set[str] = set()
+        for resolved in (self.ffmpeg, self.ffprobe):
+            if not resolved:
+                continue
+            allowed.add(os.path.normcase(os.path.abspath(resolved)))
+            try:
+                allowed.add(os.path.normcase(os.path.realpath(resolved)))
+            except OSError:
+                pass
+        if not is_bare and allowed:
+            cand_abs = os.path.normcase(os.path.abspath(exe))
+            try:
+                cand_real = os.path.normcase(os.path.realpath(exe))
+            except OSError:
+                cand_real = cand_abs
+            if cand_abs in allowed or cand_real in allowed:
+                return
+        raise WBError("VALIDATION", f"不允许执行的外部命令：{Path(exe).name}", exe)
+
     # ------------------------------------------------------------ 执行
 
     def run(
@@ -638,22 +675,10 @@ class FFmpeg:
         on_proc: Any = None,
         on_progress: Any = None,
     ) -> str:
-        """跑一条命令，返回 stdout。非 0 一律抛 PROCESS_FAILED 并带上末尾输出。
-
-        **为什么要自己 Popen**：导出、mux、烧字幕、快速拼接都是几十秒到几分钟的命令。
-        用 `subprocess.run` 的话，"取消"只能等它跑完才生效——用户点了取消，进度条
-        还在动，只能去任务管理器杀。这里每 0.2 秒看一次：取消就杀掉整棵进程树并抛
-        CANCELED，超时就杀掉并抛 PROCESS_FAILED（``timed_out=True``）。
-
-        `on_proc` 拿到刚起的 Popen：`JobManager` 用它登记，取消时兜底杀——
-        有些 handler 会卡在 `readline` 上，光靠检查点是退不出来的。
-
-        传入 ``on_progress`` 时改为后台双线程流式读 ``stdout``/``stderr``，解析
-        ``-progress pipe:1`` 的 ``out_time_us`` 并回调，同时主循环每 0.2 秒继续检查
-        取消与总超时，避免长时间命令界面进度冻结或被误杀。
-        """
+        """跑一条 ffmpeg/ffprobe 命令，支持取消、超时、进度流与纵深二进制校验。"""
         from video_workbench.core.downloader import kill_tree
 
+        self._validate_run_binary(args)
         limit = float(timeout if timeout is not None else self.timeout)
         run_args, script_path = _prepare_filter_complex_script(args)
         try:
@@ -761,6 +786,7 @@ class FFmpeg:
     ) -> str:
         from video_workbench.core.merger import parse_progress_line
 
+        self._validate_run_binary(args)
         tail: list[str] = []
 
         def drain_stderr() -> None:
@@ -1057,19 +1083,12 @@ class FFmpeg:
         should_cancel: Any = None,
         on_proc: Any = None,
     ) -> Path:
-        """按切点导出一段（P3-05）。
-
-        精确模式重编码（切点准，慢）；快速模式 `-c copy`（快，切点吸到关键帧）。
-        命令拼装放在 `core/exporter.build_args`，这里只负责跑与建目录。
-        竖屏参数（aspect/vertical_mode/crop_x/focus）透传下去，本层不解释。
-
-        P6-03 的 BGM/淡入淡出要先知道源片有没有音轨：`afade`/`asplit` 指向
-        `[0:a]` 时，无音轨素材会直接报 "matches no streams"，所以只有在真要动
-        音频时才多花一次 ffprobe。
-        """
+        """按切点导出一段（P3-05）。命令拼装收口在 `core/exporter.build_args`。"""
         from ..core.exporter import build_args
 
         self.require()
+        _reject_same_path(src, dest)
+        _reject_same_path(subtitle, dest)
         output = Path(dest)
         source_audio = True
         if bgm or fade_ms or loudnorm:
@@ -1173,12 +1192,7 @@ class FFmpeg:
         return target
 
     def _reap(self, proc: subprocess.Popen, grace: float = 5.0) -> None:
-        """等被杀的子进程真的走掉；不走就硬杀一次。
-
-        `proc.wait()` 在没有超时的时候会一直等下去：taskkill 失败（pid 传错、进程已
-        被别的东西接管）时，界面上的"取消"就成了摆设——点完之后进度条还在动，用户只
-        能去任务管理器里杀。所以取消路径不走 `wait()`，先轮询 `poll()`，超时就 kill。
-        """
+        """等被杀的子进程退出；超时仍未退则强制 kill。"""
         deadline = time.monotonic() + grace
         while time.monotonic() < deadline:
             if proc.poll() is not None:
@@ -1488,12 +1502,10 @@ class FFmpeg:
         should_cancel: Any = None,
         on_proc: Any = None,
     ) -> Path:
-        """软字幕：视频/音频一律 ``-c copy``，只把字幕编成 ``mov_text``。
-
-        MP4 里能放的字幕编码只有 ``mov_text``，样式（字体/字号/描边）**全部丢失**——
-        这是容器限制，不是偷懒；界面必须说清楚，别让人以为软字幕能保住样式。
-        """
+        """软字幕：视频/音频一律 ``-c copy``，只把字幕编成 ``mov_text``。"""
         ffmpeg, _ = self.require()
+        _reject_same_path(src, dest)
+        _reject_same_path(subtitle, dest)
         output = Path(dest)
         output.parent.mkdir(parents=True, exist_ok=True)
         args = [
@@ -1545,6 +1557,8 @@ class FFmpeg:
         from ..core.audio_mix import resync_filter
 
         self.require()
+        _reject_same_path(src, dest)
+        _reject_same_path(subtitle, dest)
         output = Path(dest)
         output.parent.mkdir(parents=True, exist_ok=True)
         total_ms = int(duration_ms or 0)
@@ -1639,25 +1653,7 @@ def mirror_for_filter(path: Path) -> Path:
 
 
 def filter_path(path: str | Path) -> str:
-    """把路径塞进 ``-vf`` 的 filtergraph，返回**带引号**的转义结果。
-
-    filtergraph 里 ``:`` 是参数分隔符、``\\`` 是转义符，Windows 路径
-    ``C:\\x\\y.ass`` 直接拼进去会被当作「第二个参数」——实测报的是
-    ``Unable to parse "original_size" option value "/Users/.../x.ass"``，
-    完全看不出问题是路径。
-
-    实测结论（同一台机器逐一跑过）：
-
-    - ``ass=C:/x.ass``、``ass='C:/x.ass'`` 都失败——引号挡不住冒号；
-    - ``ass='C\\:/x.ass'`` 成功。
-
-    所以：整体加单引号 + 冒号转义。反斜杠统一成正斜杠，免得被当成转义前缀。
-
-    名字里带 `'`、`,`、`[`、`]`、`;` 的走另一条路：先镜像到临时目录再引用
-    （见 `mirror_for_filter`）。这些字符在 filtergraph 里各有含义，而引号内
-    不认反斜杠转义——`\\'` 会把引号提前关掉，`'\\''` 这种 shell 写法 ffmpeg
-    也不接（都实测过），与其猜解析器不如把文件名洗干净。
-    """
+    """把路径塞进 ``-vf`` 的 filtergraph，返回带单引号与冒号转义的路径；含特殊字符先镜像。"""
     real = Path(path).resolve()
     if any(ch in str(real) for ch in FILTER_UNSAFE_CHARS):
         real = mirror_for_filter(real)

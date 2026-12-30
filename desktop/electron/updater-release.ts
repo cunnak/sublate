@@ -56,6 +56,7 @@ export function isValidVersionTag(version: string): boolean {
 /* ------------------------------------------------------------ URL policy */
 
 const OFFICIAL_HOSTS = new Set([
+  "api.github.com",
   "github.com",
   "objects.githubusercontent.com",
   "release-assets.githubusercontent.com",
@@ -189,6 +190,8 @@ function isRateLimitStatus(status: number): boolean {
 }
 
 async function probeApi(deps: ReleaseProbeDeps): Promise<ReleaseInfo> {
+  const allowLocal = isLocalMockApiUrl(deps.releaseApiUrl);
+  assertOfficialReleaseUrl(deps.releaseApiUrl, allowLocal);
   const response = await deps.fetch(deps.releaseApiUrl, {
     method: "GET",
     headers: { Accept: "application/vnd.github+json", "User-Agent": deps.userAgent },
@@ -196,6 +199,7 @@ async function probeApi(deps: ReleaseProbeDeps): Promise<ReleaseInfo> {
   if (!response.ok) {
     throw codedError("HTTP " + response.status, "EHTTP", response.status);
   }
+  if (response.url) assertOfficialReleaseUrl(response.url, allowLocal);
   let release: ReleaseInfo;
   try {
     release = (await response.json()) as ReleaseInfo;

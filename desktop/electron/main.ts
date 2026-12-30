@@ -16,19 +16,14 @@ import { SidecarClient, resolveBundledFfmpegDir, resolveSidecarExecutable, type 
 import { ShellIpcController, type ShellRunMode } from "./shell-ipc";
 import { runHold, runSmoke, type SmokeContext } from "./smoke-runner";
 import { AppUpdater } from "./updater";
+import { attachWebContentsGuards } from "./web-navigation-guard";
 
-// Must run before app.whenReady(): privileged, secure, streaming scheme with fetch support.
-// bypassCSP stays false (the renderer CSP in index.html remains authoritative).
+// Privileged read-only wb-media:// scheme; renderer CSP remains authoritative.
 registerMediaScheme();
 
 const APP_USER_MODEL_ID = "com.videoworkbench.desktop";
 
-/**
- * 开发态默认 Python 解释器（纯函数，只吃入参 + 一次 fs 探测）。
- * 按仓库根 `.venv` 现探（Windows `.venv/Scripts/python.exe`，POSIX `.venv/bin/python`），
- * 不存在或探测失败一律回退 PATH 上的 `"python"`，绝不抛异常中断启动编排。
- * 优先级链：WB_SIDECAR_EXE > WB_PYTHON_EXE > packaged > dev-default。
- */
+/** 开发态默认 Python 解释器（优先级：WB_SIDECAR_EXE > WB_PYTHON_EXE > packaged > dev-default）。 */
 export function resolveDefaultDevPython(repoRoot: string): string {
   const root = String(repoRoot ?? "").trim();
   if (!root) return "python";
@@ -162,7 +157,7 @@ function installDisplayWatchers(): void {
   screen.on("display-metrics-changed", onChange);
 }
 
-function resolveSidecarCommand(): { command: string; args: string[]; env: NodeJS.ProcessEnv; mode: string } {
+function resolveSidecarCommand(authToken?: string): { command: string; args: string[]; env: NodeJS.ProcessEnv; mode: string } {
   const pipeArgs = ["--sidecar-pipe", pipeName];
   if (runMode === "app") {
     if (process.env.WB_CONFIG) {
@@ -176,6 +171,7 @@ function resolveSidecarCommand(): { command: string; args: string[]; env: NodeJS
   }
   if (process.env.WB_SMOKE_STUB === "1") {
     const stubEnv: NodeJS.ProcessEnv = { ...process.env };
+    delete stubEnv.WB_SIDECAR_TOKEN;
     if (smokeDir) stubEnv.WB_STUB_MEDIA_ROOT = smokeDir;
     if (smokeConfigPath) stubEnv.WB_STUB_CONFIG_PATH = smokeConfigPath;
     return {
@@ -185,16 +181,12 @@ function resolveSidecarCommand(): { command: string; args: string[]; env: NodeJS
       mode: "stub",
     };
   }
-  // 打包态优先解析 process.resourcesPath/sidecar/VideoWorkbenchSidecar.exe；
-  // WB_SIDECAR_EXE / WB_PYTHON_EXE 等环境变量可覆盖（开发与验收都必须能注入）。
   const resolved = resolveSidecarExecutable({
     isPackaged: app.isPackaged,
     resourcesPath: process.resourcesPath,
     defaultPython: resolveDefaultDevPython(repoRoot),
   });
   const pythonExe = resolved.command;
-  // S1-A1：把内置 FFmpeg 的 bin 目录（打包态 resources/ffmpeg/bin）显式交给 sidecar，
-  // 两种启动模式都带；解析结果为空串时不写这个键，保持"没有内置 FFmpeg"的原语义。
   const bundledFfmpegDir = resolveBundledFfmpegDir({
     isPackaged: app.isPackaged,
     resourcesPath: process.resourcesPath,
@@ -203,25 +195,22 @@ function resolveSidecarCommand(): { command: string; args: string[]; env: NodeJS
   if (bundledFfmpegDir) {
     log("info", `bundled ffmpeg dir: ${bundledFfmpegDir}`);
   }
-  const withFfmpegDir = (base: NodeJS.ProcessEnv): NodeJS.ProcessEnv => {
+  const withSidecarEnv = (base: NodeJS.ProcessEnv): NodeJS.ProcessEnv => {
     const env: NodeJS.ProcessEnv = { ...base };
     if (bundledFfmpegDir) env.WB_BUNDLED_FFMPEG_DIR = bundledFfmpegDir;
+    if (authToken) env.WB_SIDECAR_TOKEN = authToken;
     return env;
   };
   if (resolved.mode === "packaged-sidecar") {
     if (app.isPackaged && resolved.source === "packaged" && !fs.existsSync(pythonExe)) {
       throw new Error(`packaged sidecar not found: ${pythonExe}; set WB_SIDECAR_EXE or WB_PYTHON_EXE for development`);
     }
-    return { command: pythonExe, args: pipeArgs, env: withFfmpegDir(process.env), mode: "packaged-sidecar" };
+    return { command: pythonExe, args: pipeArgs, env: withSidecarEnv(process.env), mode: "packaged-sidecar" };
   }
   return {
     command: pythonExe,
-    // 开发态必须用 sidecar 专用入口：`video_workbench.desktop` 顶层 `import webview`，
-    // 在没装 pywebview 的本机 Python 上会直接 ModuleNotFoundError 起不来。
-    // `sidecar_entry` 零 webview、支持同样的 `--sidecar-pipe` / `--config`，
-    // 也正是打包态 `video_workbench_sidecar.spec` 的入口。
     args: ["-m", "video_workbench.sidecar_entry", ...pipeArgs],
-    env: withFfmpegDir({ ...process.env, PYTHONIOENCODING: "utf-8" }),
+    env: withSidecarEnv({ ...process.env, PYTHONIOENCODING: "utf-8" }),
     mode: "python",
   };
 }
@@ -277,12 +266,14 @@ function cleanupSmokeConfig(): void {
 
 async function startSidecar(waitForReady: boolean): Promise<void> {
   pipeName = `wb-rpc-${process.pid}-${crypto.randomBytes(4).toString("hex")}`;
-  const command = resolveSidecarCommand();
+  const authToken = process.env.WB_SMOKE_STUB === "1" ? undefined : crypto.randomBytes(32).toString("hex");
+  const command = resolveSidecarCommand(authToken);
   sidecarMode = command.mode;
   log("info", `starting sidecar mode=${command.mode} command=${command.command} args=${JSON.stringify(command.args)} pipe=${pipeName}`);
 
   sidecar = new SidecarClient({
     pipeName,
+    ...(authToken ? { authToken } : {}),
     onEvent: (name, payload) => shell?.handleSidecarEvent(name, payload),
     log: (level, message) => log(level, message),
   });
@@ -552,7 +543,7 @@ async function runPackageProbe(context: SmokeContext): Promise<number> {
 
     let videoPath = process.env.WB_SMOKE_VIDEO || "";
     if (!videoPath) {
-      videoPath = path.join(os.tmpdir(), `wb-package-probe-${process.pid}.bin`);
+      videoPath = path.join(os.tmpdir(), `wb-package-probe-${process.pid}.mp4`);
       fs.writeFileSync(videoPath, Buffer.alloc(4096, 0x11));
     }
     context.media.allowFile(videoPath);
@@ -907,6 +898,15 @@ async function boot(): Promise<void> {
   const hold = await runHold(context);
   log("info", `hold mode active: ${hold.holdPath}`);
 }
+
+app.on("web-contents-created", (_event, contents) => {
+  attachWebContentsGuards(contents, {
+    getAppRoot: () => appRoot,
+    allowSmokeHtml: () => runMode !== "app",
+    openExternal: (url) => electronShell.openExternal(url),
+    log,
+  });
+});
 
 app.on("before-quit", (event) => {
   if (shuttingDown) return;

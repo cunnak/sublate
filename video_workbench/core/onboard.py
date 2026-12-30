@@ -243,27 +243,27 @@ def model_state(cfg: Any) -> dict[str, Any]:
     }
 
 
-def bili_state(gateway: Any) -> dict[str, Any]:
-    """B 站登录态。注意我们**复用 bili-scribe 的登录**，这里只报告，不发起登录。"""
-    try:
-        logged = bool(gateway.is_logged_in())
-    except Exception:  # noqa: BLE001 - 登录态查不到按未登录处理，别让向导崩
-        logged = False
-    who = ""
-    if logged:
+def bili_state(gateway: Any, cfg: Any = None) -> dict[str, Any]:
+    """Offline local B 站登录态；真实 gateway 走本地库，测试 mock 走其离线方法。"""
+    if hasattr(gateway, "local_credential_status"):
         try:
-            identity = gateway.identity() or {}
-            if isinstance(identity, dict):
-                for key in ("name", "uname", "nickname", "username"):
-                    if identity.get(key):
-                        who = str(identity[key])
-                        break
-            else:  # 万一以后换成对象
-                who = str(getattr(identity, "name", "") or "")
+            data = gateway.local_credential_status() or {}
+            return {"logged_in": bool(data.get("logged_in")), "who": str(data.get("uname") or "")}
         except Exception:  # noqa: BLE001
-            who = ""
+            return {"logged_in": False, "who": ""}
+    storage = getattr(cfg, "storage", None)
+    db_path = str(getattr(cfg, "db_path", "") or (getattr(storage, "db_path", "") if storage else ""))
+    if db_path:
+        from video_workbench.core.bili import read_local_login_status
+        data = read_local_login_status(db_path, str(getattr(cfg, "key_path", "") or getattr(storage, "key_path", "") or ""))
+        return {"logged_in": bool(data.get("logged_in")), "who": str(data.get("uname") or "")}
+    try:  # offline test doubles (FakeGateway)
+        logged = bool(gateway.is_logged_in())
+        identity = (gateway.identity() or {}) if logged else {}
+        who = str(identity.get("name") or identity.get("uname") or "") if isinstance(identity, dict) else ""
+    except Exception:  # noqa: BLE001
+        logged, who = False, ""
     return {"logged_in": logged, "who": who}
-
 
 def llm_state(cfg: Any) -> dict[str, Any]:
     key = str(getattr(cfg.llm, "api_key", "") or "")
@@ -519,7 +519,7 @@ def report(*, cfg: Any, gateway: Any, command_line: str = "", runtime: str = "")
     #
     # 保留一个空步骤只会让用户在首启时以为还要额外跑一趟 500–700 MB 的安装。
 
-    bili = bili_state(gateway)
+    bili = bili_state(gateway, cfg)
     steps.append(
         _step(
             "bili",

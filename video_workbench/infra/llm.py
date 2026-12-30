@@ -28,6 +28,9 @@ from typing import Any, Callable, Iterable, Mapping, Protocol
 from urllib.parse import urlsplit
 
 from ..app.errors import WBError
+from .http_policy import SafeRedirectHandler, read_text_limited, require_http_url
+
+_PROBE_FLAGS = threading.local()
 
 # 传输层签名：(url, payload_bytes, headers, timeout) -> (status, body_text)
 Transport = Callable[[str, bytes, Mapping[str, str], float], tuple[int, str]]
@@ -69,11 +72,11 @@ def _urllib_transport(proxy: str = "") -> Transport:
         opener = _opener_for(proxy, url)
         try:
             with opener.open(request, timeout=timeout) as resp:
-                return int(resp.status), resp.read().decode("utf-8", "replace")
+                return int(resp.status), read_text_limited(resp)
         except urllib.error.HTTPError as exc:  # 4xx/5xx 也带响应体，读出来才看得懂原因
             body = ""
             try:
-                body = exc.read().decode("utf-8", "replace")
+                body = read_text_limited(exc)
             except Exception:  # noqa: BLE001
                 body = ""
             return int(exc.code), body
@@ -161,25 +164,26 @@ def _is_loopback_url(url: str) -> bool:
 
 
 def _opener_for(proxy: str, url: str) -> urllib.request.OpenerDirector:
-    """按「目标地址 + llm.proxy」装配 opener，**不让环境变量偷偷决定走向**。
-
-    Windows 上 ``urllib`` 的两半是分裂的：``getproxies()`` 认 ``HTTP_PROXY`` 环境变量，
-    而 ``proxy_bypass()`` 读的是 IE/注册表设置、**不认 ``NO_PROXY``**。于是
-    「发了 ``HTTP_PROXY=127.0.0.1:8080``、又写了 ``NO_PROXY=127.0.0.1``」这种最常见的配置，
-    发往本机网关的请求仍会被塞进代理，最后拿回一个 Cloudflare 403 ——
-    报的是「CDN 判定你是机器人」，跟真实原因（请求根本没到本机）隔着一整条链路。
-
-    所以：本机/内网地址一律 ``ProxyHandler({})`` 直连；对端是公网时才按 ``llm.proxy`` 走，
-    没配就沿用环境变量（那是用户唯一能表达「我要走代理」的地方）。
-    """
+    """Explicit opener: http/https only, no file/ftp/data handlers, safe redirects."""
+    require_http_url(url)
     proxy = (proxy or "").strip()
+    allow_redirects = not getattr(_PROBE_FLAGS, "no_redirect", False)
+    handlers = [
+        urllib.request.HTTPHandler(), urllib.request.HTTPSHandler(),
+        urllib.request.HTTPDefaultErrorHandler(),
+        SafeRedirectHandler(allow_redirects=allow_redirects),
+        urllib.request.HTTPErrorProcessor(),
+    ]
     if _is_local_url(url):
-        return urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    if proxy:
-        return urllib.request.build_opener(
-            urllib.request.ProxyHandler({"http": proxy, "https": proxy})
-        )
-    return urllib.request.build_opener()
+        handlers.insert(0, urllib.request.ProxyHandler({}))
+    elif proxy:
+        handlers.insert(0, urllib.request.ProxyHandler({"http": proxy, "https": proxy}))
+    else:
+        handlers.insert(0, urllib.request.ProxyHandler())
+    opener = urllib.request.OpenerDirector()
+    for handler in handlers:
+        opener.add_handler(handler)
+    return opener
 
 
 def _urllib_get(proxy: str = "") -> Getter:
@@ -190,11 +194,11 @@ def _urllib_get(proxy: str = "") -> Getter:
         opener = _opener_for(proxy, url)
         try:
             with opener.open(request, timeout=timeout) as resp:
-                return int(resp.status), resp.read().decode("utf-8", "replace")
+                return int(resp.status), read_text_limited(resp)
         except urllib.error.HTTPError as exc:
             body = ""
             try:
-                body = exc.read().decode("utf-8", "replace")
+                body = read_text_limited(exc)
             except Exception:  # noqa: BLE001
                 body = ""
             return int(exc.code), body
@@ -315,19 +319,7 @@ def _unwrap_probe_error(exc: BaseException) -> BaseException:
 
 
 def _probe_reason(exc: BaseException) -> str:
-    """把探测失败翻成一句能直接显示给用户的话。
-
-    **每一个分支都要回答「用户下一步该干什么」**，只回一句 "连不上：timed out"
-    等于把排查工作丢回给用户。这里按真实成因分五类：
-
-    1. 超时 —— 端口有东西在听但不应答（防火墙丢包、服务卡死、只监听 IPv6）；
-    2. 连接被拒 —— 端口没人听，最常见的就是「服务没启动」；
-    3. 域名解析失败 —— 写错了主机名（回环地址正常不会走到这里）；
-    4. HTTP 错误状态 —— 服务在跑但接口不对（版本不匹配、路径改了、要鉴权）；
-    5. 其他 —— 原样带上类型名，别把未知伪装成已知。
-
-    socket.timeout 在 3.10+ 就是 TimeoutError 的别名，所以这里不额外 import socket。
-    """
+    """把探测失败翻成一句能直接显示给用户的话（超时/拒连/解析/HTTP/其他）。"""
     root = _unwrap_probe_error(exc)
 
     # 4) 服务活着但接口不对：HTTPError 是 URLError 的子类，必须排在它前面判。
@@ -407,10 +399,14 @@ def _probe_one(
     if not _is_loopback_url(url):
         return _fail(f"只允许探测本机回环地址（127.0.0.1 / localhost），已拒绝：{url}")
 
+    _PROBE_FLAGS.no_redirect = True
     try:
         status, text = getter(url, {"Accept": "application/json"}, timeout)
     except Exception as exc:  # noqa: BLE001 —— 连不上/超时/系统错误都只是「没开」
+        _PROBE_FLAGS.no_redirect = False
         return _fail(_probe_reason(exc))
+    finally:
+        _PROBE_FLAGS.no_redirect = False
 
     out["latency_ms"] = int((time.monotonic() - started) * 1000)
     out["reachable"] = True
@@ -517,7 +513,7 @@ class ChatClient:
         default_json_mode: bool = False,
         provider_profile: str = "cloud_standard",
     ) -> None:
-        self.base_url = (base_url or "").rstrip("/")
+        self.base_url = (require_http_url(base_url) if (base_url or "").strip() else "").rstrip("/")
         self.api_key = api_key or ""
         self.model = model or ""
         # 服务商名字只为报错文案与「测试连接」回显服务。它有值不代表能用，
@@ -871,7 +867,8 @@ class ChatClient:
         }
 
     def _error_for(self, status: int, text: str) -> ChatError:
-        snippet = (text or "").strip()[:400]
+        from video_workbench.infra.log import redact as _redact
+        snippet = _redact((text or "").strip())[:400]
         if status == 401:
             return ChatError(
                 "LLM_AUTH", "大模型鉴权失败（api_key 不对或没有权限）", snippet, status

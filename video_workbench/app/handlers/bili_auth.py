@@ -104,9 +104,13 @@ class BiliAuthMixin:
         }
 
     def bili_auth_status(self, verify: bool = False) -> dict[str, Any]:
-        """查询当前 Sublate 独立凭据库（wb.db + key.bin）中的 B 站登录态。绝不抛错。"""
+        """verify=False 纯离线只读查 wb.db；verify=True 才实例化客户端联网核验。绝不抛错。"""
         try:
-            return self._bili_status_dict(verify=bool(verify))
+            if not verify:
+                from video_workbench.core.bili import read_local_login_status
+
+                return read_local_login_status(self.cfg.db_path, self.cfg.key_path)
+            return self._bili_status_dict(verify=True)
         except Exception:  # noqa: BLE001 - 状态口永远容错返回，不让设置页打不开
             return {
                 "logged_in": False,
@@ -214,17 +218,8 @@ class BiliAuthMixin:
         return {"logged_in": False}
 
     def _cookie_path(self) -> str:
-        """导出的明文 Cookie 落点：缓存目录，不是系统临时目录。
-
-        以前写在 ``tempfile.gettempdir()`` 下、固定名 ``video-workbench-cookies.txt``，
-        两个问题：① 那是**全机器共用**的目录，任何本机进程都能读到 SESSDATA；
-        ② ``close()`` 从来不删它，docstring 承诺的"退出即失效"从没兑现
-        （实测 ``$TEMP/video-workbench-cookies.txt`` 715 B、7 个键全非空）。
-        现在落到 ``cache_root``（跟着配置走，隔离夹具能把它关在临时目录里），
-        写入走 ``infra/cookies.write_netscape``（原子替换 + chmod 0600），
-        退出时 ``close()`` 删掉。
-        """
-        return str(_S.Path(self.cfg.cache_root) / "cookies.bili.txt")
+        """Runtime cookie file lives in private .runtime beside key.bin (not cache_root)."""
+        return str(_S.Path(self.cfg.key_path).parent / ".runtime" / "cookies.bili.txt")
 
     def _cookies(self) -> str | None:
         """把共用的登录态导成 Netscape cookie 文件，路径交给 yt-dlp。

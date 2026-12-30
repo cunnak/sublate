@@ -15,6 +15,7 @@ import { ThemeMenu } from "../components/ThemeMenu";
 import { KeymapModal } from "../components/KeymapModal";
 import { CommandPalette } from "../components/CommandPalette";
 import { GlobalDropLayer } from "../components/DropZone";
+import { SidecarExitBanner } from "../components/SidecarExitBanner";
 import { TITLEBAR_HEIGHT, readTitleBarTheme } from "../theme/titlebar-theme";
 import { getPopoutBridge, getDesktopShell, callSilently, isMacPlatform } from "../system/shell-bridge";
 import { attachKeymapListener, scopesForStage } from "../keymap/engine";
@@ -98,16 +99,7 @@ function clampFloatRect(rect: FloatRect): FloatRect {
 
 /**
  * WorkbenchShell —— 6 阶段工作台外壳（M3 唯一生产主界面 / D17.1）。
- *
- * 这里**不包 `<ActiveProjectProvider>`**：Provider 由外层 `App.tsx` 的 workbench
- * 分支提供，必须在 `WorkbenchShellChrome` 之上——因为 Chrome 的函数体里要调
- * `useActiveProject()`，而 hook 只能读到**祖先** Provider 的值。
- * 早期写法把 Provider 写在 Chrome 自己的 return JSX 里，hook 就落到了 Provider 之上，
- * 首次 render 直接抛「useActiveProject 必须在 ActiveProjectProvider 内使用」，
- * React 树卸载 ⇒ 整页白屏（M4 P0 回归）。
- *
- * 拆两层的另一个好处：Provider 挂在路由层后，clean-feed / popout 等独立
- * 路由不会多跑一份 `library.list` 拉取与事件订阅。
+ * ActiveProjectProvider 由外层 App.tsx 挂在路由层，确保 Chrome 内 useActiveProject 读到祖先 Provider。
  */
 export function WorkbenchShell(): ReactNode {
   return <WorkbenchShellChrome />;
@@ -862,6 +854,7 @@ function WorkbenchShellChrome(): ReactNode {
         </div>
         <div className="wb-topbar__reserve" aria-hidden="true" />
       </header>
+      <SidecarExitBanner />
       <div className="wb-workspace" data-testid="wb-workspace">
         <StageWorkspace
           stage={stage}

@@ -29,6 +29,7 @@ from typing import Any, Callable
 from video_workbench.app.errors import WBError
 from video_workbench.app.events import EventBus
 from video_workbench.infra.db import now_iso
+from video_workbench.infra.log import redact as _redact, redact_obj as _redact_obj
 from video_workbench.infra.repo import Repo, RepoClosed, new_id
 from video_workbench.infra.resources import heavy_concurrency
 
@@ -746,7 +747,6 @@ class JobManager:
             merged["log"] = lines
             result = merged
 
-        # 失败/取消那一刻，把「为什么」补进行日志文件。默认关，见 `FAILURE_LOG_ENV` 那段。
         #
         # 这一行刻意不新增任何 owner：句子从 `error_message_for_row` 拿（多行的 detail
         # 已经由 `_detail_tail` 收成最后一条非空行 ⇒ **恒一个物理行**，不是我手塞 traceback
@@ -760,6 +760,7 @@ class JobManager:
             except Exception:  # 与 `_log` 同一口径：日志不能反过来把任务搞挂
                 pass
 
+        error = _redact_obj(error) if error else error
         payload = {
             "status": status,
             "finished_at": now_iso(),
@@ -894,13 +895,12 @@ class JobManager:
 
     def _log(self, job_id: str, line: str) -> None:
         # 日志每条都要到（用户会复制它排错），所以不节流；靠 handler 自己控制频率
-        text = str(line)
+        text = _redact(str(line))
         with self._lock:
             bucket = self._logs.get(job_id)
             if bucket is not None:
                 bucket.append(text)
-        # 攒批（默认 200ms 一条事件）：一次任务每秒几十行 stderr，
-        # 逐行推等于把 UI 线程耗在序列化上。见 `events.EventBus.log`。
+        # 攒批（默认 200ms）推送日志事件，避免逐行序列化拖慢 UI 线程。
         self.events.log(job_id, text)
         if self._logger is not None:
             try:

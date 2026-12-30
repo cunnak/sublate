@@ -299,6 +299,7 @@ def _llm_code(exc: Exception) -> str:
         "LLM_BAD_REQUEST",
         "LLM_TIMEOUT",
         "NETWORK",
+        "VALIDATION",
     }
     if code in keep and code in ERROR_CODES:
         return code
@@ -408,6 +409,7 @@ class WorkbenchService(
         self._cookie_file: str | None = None
 
         self.cfg = WorkbenchConfig.load(config_path)
+        self._picked_dirs_lock = threading.RLock()
         self._picked_dirs: list[str] = picked_dirs_mod.load_valid(self.cfg.picked_dirs)
         self._trusted_persisted_dirs: set[str] = set()
         # 日志要在打开数据库之前就位：迁移失败正是最需要日志的时候
@@ -469,7 +471,6 @@ class WorkbenchService(
         # 两次并发点「发布」会各自读到 status=draft、各自 POST 一次。这里用非阻塞锁
         # 把 check-then-act 串起来，第二个请求直接拿到 CONFLICT（D2）。
         self._publish_lock = threading.Lock()
-
         limits = {
             # 下载可并行：网络 IO，互不争用。上限取配置值。
             "download": max(1, int(self.cfg.download.concurrency)),
@@ -940,7 +941,6 @@ class WorkbenchService(
             "fallback": bool(result.get("fallback")),
             "codec": str(info.vcodec or codec),
         }
-
     def _export_item_job(self, ctx: JobContext, payload: dict[str, Any]) -> dict[str, Any]:
         """执行一条导出队列条目。失败按 ffmpeg_errors 归因后落到条目上。"""
         item_id = str(payload.get("item_id") or "")
@@ -950,28 +950,35 @@ class WorkbenchService(
         if self._export_queue.raw(item_id) is None:
             return {"skipped": True, "reason": "队列条目已不存在"}
         encoder = self._encoder_name()
+        tmp_out: Path | None = None
         try:
-            args = params.get("args")
-            if not args:
-                source = str(params.get("source") or "")
-                if not source or not Path(source).is_file():
-                    raise WBError("NOT_FOUND", "导出源文件不在了", source)
-                args = exporter.build_args(
-                    self._ffmpeg.ffmpeg or "ffmpeg",
-                    src=source,
-                    dest=output,
-                    start_ms=int(params.get("start_ms") or 0),
-                    end_ms=int(params.get("end_ms") or 0),
-                    mode=str(params.get("mode") or "precise"),
-                    subtitle=str(params.get("subtitle") or ""),
-                    subtitle_mode=str(params.get("subtitle_mode") or "none"),
-                    aspect=str(params.get("aspect") or "16x9"),
-                    encoder=encoder,
-                    software_encoder=self._software_encoder_name(),
-                    force_software=force or bool(params.get("force_software")),
-                )
-            if not isinstance(args, list) or not args:
-                raise WBError("VALIDATION", "导出参数不合法：args 必须是非空字符串数组")
+            source = str(params.get("source") or "").strip()
+            if not source or not Path(source).is_file():
+                raise WBError("NOT_FOUND", "导出源文件不在了", source)
+            if not output.strip():
+                raise WBError("VALIDATION", "导出输出路径不能为空")
+            out_path = Path(output)
+            if out_path.is_dir():
+                raise WBError("VALIDATION", "输出路径指向了一个目录", output)
+            if os.path.normcase(os.path.realpath(source)) == os.path.normcase(os.path.realpath(output)):
+                raise WBError("VALIDATION", "输出路径不能与源文件相同", output)
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            safe_jid = re.sub(r"[^A-Za-z0-9_-]", "", str(getattr(ctx, "job_id", "") or item_id))[:24] or "tmp"
+            tmp_out = out_path.with_name(f"{out_path.stem}.wb-tmp-{safe_jid}{out_path.suffix or '.mp4'}")
+            args = exporter.build_args(
+                self._ffmpeg.ffmpeg or "ffmpeg",
+                src=source,
+                dest=str(tmp_out),
+                start_ms=int(params.get("start_ms") or 0),
+                end_ms=int(params.get("end_ms") or 0),
+                mode=str(params.get("mode") or "precise"),
+                subtitle=str(params.get("subtitle") or ""),
+                subtitle_mode=str(params.get("subtitle_mode") or "none"),
+                aspect=str(params.get("aspect") or "16x9"),
+                encoder=encoder,
+                software_encoder=self._software_encoder_name(),
+                force_software=force or bool(params.get("force_software")),
+            )
             duration_ms = int(params.get("duration_ms") or 0)
             on_progress = None
             if duration_ms > 0:
@@ -986,9 +993,10 @@ class WorkbenchService(
                 should_cancel=ctx.should_cancel,
                 on_proc=ctx.register_process,
             )
-            size = Path(output).stat().st_size if Path(output).is_file() else 0
+            size = tmp_out.stat().st_size if tmp_out.is_file() else 0
             if size <= 0:
                 raise WBError("PROCESS_FAILED", "导出文件没有生成成功", output)
+            os.replace(tmp_out, out_path)
             self._export_queue.update(
                 item_id,
                 status="done",
@@ -1003,8 +1011,6 @@ class WorkbenchService(
             found = ffmpeg_errors_core.diagnose_error(exc, encoder=encoder)
             code, reason = found.code, found.human_reason
             if isinstance(exc, WBError) and exc.code in {"NOT_FOUND", "VALIDATION", "CANCELED"}:
-                # 这些不是 ffmpeg 的归因范围，保留原始业务码，界面才能说清是
-                # 「源文件不在了」而不是笼统的「FFmpeg 执行失败」。
                 code, reason = exc.code, exc.message
             self._export_queue.update(
                 item_id,
@@ -1016,11 +1022,14 @@ class WorkbenchService(
             )
             raise
         finally:
+            if tmp_out is not None and tmp_out.exists():
+                try:
+                    tmp_out.unlink()
+                except OSError:
+                    pass
             self._export_queue.pump()
-
     def close(self) -> None:
         """退出：先让任务线程停手，再关事件线程，最后关库。
-
         顺序不能换。`shutdown()` 会杀掉在跑任务的子进程并等它们收尾（有超时）；
         超时后仍活着的线程走到收尾那一腿时，库必须**还在**——否则它连「为什么失败」
         都写不进去。所以关库放在最后，并且走 `Repo.close()`：它与所有写入共用同一把

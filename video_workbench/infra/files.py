@@ -12,13 +12,21 @@ r"""路径与文件名安全（方案书 5.3.3）。
 
 from __future__ import annotations
 
+import ctypes
+import logging
 import os
 import re
 import shutil
+import subprocess
 import tempfile
+import threading
 from pathlib import Path
 
 from video_workbench.app.errors import WBError
+
+_logger = logging.getLogger(__name__)
+_USER_SID_LOCK = threading.Lock()
+_USER_SID_CACHE: str | None = None
 
 # Win32 文件名禁用字符。控制字符另算（\x00-\x1f）。
 _INVALID = set('<>:"/\\|?*')
@@ -83,18 +91,228 @@ def resolve_under(root: str | os.PathLike, rel: str) -> Path:
 
     base = Path(root)
     target = base.joinpath(*parts)
-    # 二次确认：normpath 之后再比前缀，防止 "a/./b" / 大小写 / 短名等绕法。
-    base_n = os.path.normcase(os.path.abspath(base))
-    target_n = os.path.normcase(os.path.abspath(target))
-    if target_n != base_n and not target_n.startswith(base_n + os.sep):
+    # 二次确认：realpath + commonpath，防止 symlink/junction、短名与盘符根边界绕过。
+    if not is_within(base, target):
         raise WBError("VALIDATION", f"路径越界：{text}")
     return target
 
 
+def is_device_or_unc_path(raw: str) -> bool:
+    """拦截 Win32 设备命名空间（\\\\?\\ / \\\\.\\ / //?/ / //./ / \\??\\）与 UNC 共享路径。"""
+    text = str(raw or "").strip()
+    if not text:
+        return False
+    norm = text.replace("\\", "/")
+    return norm.startswith("//") or norm.startswith("/??/")
+
+
+def is_drive_root(raw: str | os.PathLike) -> bool:
+    """判断路径是否指向盘符根目录（如 C:\\ / D:/ / C:）或 POSIX 根目录 /。"""
+    text = os.path.expandvars(os.path.expanduser(str(raw or "").strip()))
+    if not text or "\x00" in text:
+        return False
+    if re.fullmatch(r"[A-Za-z]:[/\\]*", text):
+        return True
+    try:
+        abs_path = Path(os.path.abspath(text))
+        if abs_path.parent == abs_path:
+            return True
+        real_path = Path(os.path.realpath(str(abs_path)))
+        return real_path.parent == real_path
+    except OSError:
+        return False
+
+
 def is_within(root: str | os.PathLike, target: str | os.PathLike) -> bool:
-    base_n = os.path.normcase(os.path.abspath(root))
-    target_n = os.path.normcase(os.path.abspath(target))
-    return target_n == base_n or target_n.startswith(base_n + os.sep)
+    """判断 target 是否落在 root 之内（含 root 本身）；防跨盘、盘符根前缀错判与符号链接逃逸。"""
+    try:
+        base_r = os.path.normcase(os.path.realpath(os.path.abspath(root)))
+        target_r = os.path.normcase(os.path.realpath(os.path.abspath(target)))
+        return os.path.commonpath([base_r, target_r]) == base_r
+    except (ValueError, OSError):
+        return False
+
+
+def current_user_sid() -> str:
+    """返回当前 Windows 进程令牌用户的 SID 字符串（如 S-1-5-21-...）；非 Windows 或失败返回空串。"""
+    global _USER_SID_CACHE
+    if os.name != "nt":
+        return ""
+    if _USER_SID_CACHE is not None:
+        return _USER_SID_CACHE
+    with _USER_SID_LOCK:
+        if _USER_SID_CACHE is not None:
+            return _USER_SID_CACHE
+        sid = _query_windows_user_sid()
+        _USER_SID_CACHE = sid
+        return sid
+
+
+def _query_windows_user_sid() -> str:
+    if os.name != "nt":
+        return ""
+    try:
+        from ctypes import wintypes
+
+        advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+
+        advapi32.OpenProcessToken.argtypes = [
+            wintypes.HANDLE,
+            wintypes.DWORD,
+            ctypes.POINTER(wintypes.HANDLE),
+        ]
+        advapi32.OpenProcessToken.restype = wintypes.BOOL
+        advapi32.GetTokenInformation.argtypes = [
+            wintypes.HANDLE,
+            ctypes.c_int,
+            ctypes.c_void_p,
+            wintypes.DWORD,
+            ctypes.POINTER(wintypes.DWORD),
+        ]
+        advapi32.GetTokenInformation.restype = wintypes.BOOL
+        advapi32.ConvertSidToStringSidW.argtypes = [
+            ctypes.c_void_p,
+            ctypes.POINTER(ctypes.c_void_p),
+        ]
+        advapi32.ConvertSidToStringSidW.restype = wintypes.BOOL
+        kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+        kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+        kernel32.LocalFree.restype = ctypes.c_void_p
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel32.CloseHandle.restype = wintypes.BOOL
+
+        token = wintypes.HANDLE()
+        if not advapi32.OpenProcessToken(
+            kernel32.GetCurrentProcess(), 0x0008, ctypes.byref(token)
+        ):
+            return ""
+        try:
+            needed = wintypes.DWORD(0)
+            advapi32.GetTokenInformation(token, 1, None, 0, ctypes.byref(needed))
+            if needed.value <= 0:
+                return ""
+            buf = ctypes.create_string_buffer(needed.value)
+            if not advapi32.GetTokenInformation(
+                token, 1, buf, needed.value, ctypes.byref(needed)
+            ):
+                return ""
+            sid_ptr = ctypes.c_void_p.from_buffer(buf)
+            str_ptr = ctypes.c_void_p()
+            if not advapi32.ConvertSidToStringSidW(sid_ptr, ctypes.byref(str_ptr)):
+                return ""
+            try:
+                return str(ctypes.wstring_at(str_ptr.value) or "")
+            finally:
+                kernel32.LocalFree(str_ptr)
+        finally:
+            kernel32.CloseHandle(token)
+    except Exception:  # noqa: BLE001 - best-effort SID lookup
+        return ""
+
+
+def _restrict_windows_acl(target: Path) -> bool:
+    """用 Win32 SetNamedSecurityInfoW 把文件 DACL 收到仅当前用户 + SYSTEM（零子进程开销）。"""
+    sid = current_user_sid()
+    if not sid:
+        return False
+    try:
+        from ctypes import wintypes
+
+        advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW.argtypes = [
+            ctypes.c_wchar_p,
+            wintypes.DWORD,
+            ctypes.POINTER(ctypes.c_void_p),
+            ctypes.POINTER(wintypes.ULONG),
+        ]
+        advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW.restype = wintypes.BOOL
+        advapi32.GetSecurityDescriptorDacl.argtypes = [
+            ctypes.c_void_p,
+            ctypes.POINTER(wintypes.BOOL),
+            ctypes.POINTER(ctypes.c_void_p),
+            ctypes.POINTER(wintypes.BOOL),
+        ]
+        advapi32.GetSecurityDescriptorDacl.restype = wintypes.BOOL
+        advapi32.SetNamedSecurityInfoW.argtypes = [
+            ctypes.c_wchar_p,
+            wintypes.DWORD,
+            wintypes.DWORD,
+            ctypes.c_void_p,
+            ctypes.c_void_p,
+            ctypes.c_void_p,
+            ctypes.c_void_p,
+        ]
+        advapi32.SetNamedSecurityInfoW.restype = wintypes.DWORD
+        kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+        kernel32.LocalFree.restype = ctypes.c_void_p
+
+        sddl = f"D:P(A;;FA;;;{sid})(A;;FA;;;SY)"
+        sd = ctypes.c_void_p()
+        if not advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            sddl, 1, ctypes.byref(sd), None
+        ):
+            return False
+        try:
+            dacl_present = wintypes.BOOL()
+            dacl_ptr = ctypes.c_void_p()
+            dacl_defaulted = wintypes.BOOL()
+            if not advapi32.GetSecurityDescriptorDacl(
+                sd,
+                ctypes.byref(dacl_present),
+                ctypes.byref(dacl_ptr),
+                ctypes.byref(dacl_defaulted),
+            ):
+                return False
+            if not dacl_present.value or not dacl_ptr.value:
+                return False
+            # SE_FILE_OBJECT=1, DACL_SECURITY_INFORMATION=4, PROTECTED_DACL_SECURITY_INFORMATION=0x80000000
+            rc = int(
+                advapi32.SetNamedSecurityInfoW(
+                    str(target), 1, 0x00000004 | 0x80000000, None, None, dacl_ptr, None
+                )
+            )
+            return rc == 0
+        finally:
+            kernel32.LocalFree(sd)
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def restrict_file_to_current_user(path: str | os.PathLike) -> None:
+    """把敏感文件权限收到仅当前用户（Windows 加 SYSTEM）可读；best-effort，绝不抛异常。"""
+    try:
+        target = Path(path)
+        if not target.exists():
+            return
+        if os.name != "nt":
+            os.chmod(target, 0o600)
+            return
+        if _restrict_windows_acl(target):
+            return
+        # Win32 API 不可用时的兜底：icacls 无窗口调用，仅保留当前用户 SID 与 SYSTEM。
+        sid = current_user_sid()
+        icacls = shutil.which("icacls")
+        if not sid or not icacls:
+            return
+        creationflags = int(getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        subprocess.run(
+            [
+                icacls,
+                str(target),
+                "/inheritance:r",
+                "/grant:r",
+                f"*{sid}:(F)",
+                "*S-1-5-18:(F)",
+            ],
+            capture_output=True,
+            timeout=5,
+            creationflags=creationflags,
+            check=False,
+        )
+    except Exception as exc:  # noqa: BLE001 - 权限收紧是纵深防御，不因沙箱/文件系统差异崩业务
+        _logger.debug("restrict_file_to_current_user skipped for %s: %s", path, exc)
 
 
 def unique_path(path: str | os.PathLike) -> Path:

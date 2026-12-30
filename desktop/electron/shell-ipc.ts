@@ -1,8 +1,4 @@
-/**
- * M2 shell IPC 与状态组装。
- * main.ts 只负责应用生命周期、sidecar 与启动编排；窗口、标题栏、任务栏、
- * Toast/提示音、Mock 任务与 shell IPC 全部收口到这里。
- */
+/** M2 shell IPC 与状态组装（窗口、标题栏、任务栏、Toast/提示音、shell IPC）。 */
 import {
   app,
   BrowserWindow,
@@ -42,6 +38,8 @@ import {
   revealInFileManager,
 } from "./platform";
 import type { PowerSaveController } from "./power-save";
+import { ShellPathGuard } from "./shell-path-guard";
+export { ShellPathGuard } from "./shell-path-guard";
 import type { AppUpdater, UpdaterState } from "./updater";
 import { resolveSidecarExecutable, type SidecarClient } from "./sidecar-client";
 import {
@@ -170,11 +168,7 @@ export interface ShellIpcHost {
   log(level: "info" | "warn" | "error", message: string): void;
   /** S3-A：外部 MCP 接线信息需要的只读环境；缺省时按当前进程环境兜底。 */
   getMcpConfigOptions?(): McpConfigOptions;
-  /**
-   * Phase 4 S1：主窗口图标绝对路径（dev 读 desktop/build/icon.ico，打包态读
-   * resources/icon.ico）。缺省或返回 undefined 时不传 icon，系统用 Electron 默认图标
-   * —— 主进程不在这里判断平台布局，解析逻辑只住在 electron/app-icon.ts。
-   */
+  /** Phase 4 S1：主窗口图标绝对路径；解析逻辑住在 electron/app-icon.ts。 */
   getWindowIconPath?(): string | undefined;
 }
 
@@ -198,13 +192,7 @@ function allowFileValue(media: MediaAllowList, value: unknown): void {
   media.allowFile(trimmed);
 }
 
-/**
- * 根据 RPC 返回值把合法的媒体路径补进 wb-media:// 白名单。
- *
- * 只处理 sidecar 已授权的业务载荷（app.info/bootstrap、library.get、
- * clip.candidates、subtitle.get、media.proxy.status）；相对路径、空值与
- * 未在此列出的方法一律不碰——协议层 isAllowed 仍然负责最终 403 判定。
- */
+/** 根据 RPC 返回值把合法的媒体路径补进 wb-media:// 白名单；协议层 isAllowed 负责最终 403 判定。 */
 export function allowMediaPathsFromRpc(
   media: MediaAllowList | null | undefined,
   method: string,
@@ -219,7 +207,9 @@ export function allowMediaPathsFromRpc(
         : payload;
     if (info && typeof info === "object") {
       allowRootValue(media, info.media_root);
-      allowRootValue(media, info.cache_root);
+      if (typeof info.cache_root === "string" && info.cache_root.trim()) {
+        allowRootValue(media, path.join(info.cache_root.trim(), "proxies"));
+      }
     }
     return;
   }
@@ -310,22 +300,12 @@ function allFilesFilter(): { name: string; extensions: string[] } {
   return { name: mt("dialog.filter.all"), extensions: ["*"] };
 }
 
-/**
- * 内部方法闸：渲染进程不许直接调 sidecar 的退出/登记这类传输层命令。
- *
- * `app.shutdown` 由主进程在退出编排里直接发；`sidecar.*` 是传输层控制命令
- * （见 `video_workbench/app/sidecar.py` 的 `sidecar.register_picked_dir`），
- * 都不属于渲染进程能碰的业务 RPC。
- */
+/** 内部方法闸：渲染进程不许直接调 app.shutdown 或 sidecar.* 传输层命令。 */
 export function isInternalSidecarMethod(method: string): boolean {
   return method === "app.shutdown" || method.startsWith("sidecar.");
 }
 
-/**
- * 把渲染层给的 `kind` 折成 Electron 对话框参数（D17.3）。
- *
- * `dir` 是默认值：任何未知/缺省 `kind` 都当"选目录"，与旧 `fs.pick` 行为一致。
- */
+/** 把渲染层给的 `kind` 折成 Electron 对话框参数（D17.3；默认 dir）。 */
 export function buildOpenDialogOptions(kind?: string): Electron.OpenDialogOptions {
   const normalized = typeof kind === "string" ? kind.trim().toLowerCase() : "";
   if (normalized === "files") {
@@ -372,16 +352,7 @@ export interface FsPickResult {
   paths: string[];
 }
 
-/**
- * 真弹系统对话框并把它翻译成契约里的 `{ path, paths }`（D17.3）。
- *
- * - 取消 / 空数组 → `{ path: "", paths: [] }`；
- * - `dir` → 先 `registerPickedDir`（Python 侧 `_picked_dirs` 记账，`merge.start`
- *   才肯往工作区外写），再把这一条作为 `path` 与 `paths[0]` 返回；
- * - `files` → 每条绝对路径都进 `wb-media://` 白名单（视频预览要用），
- *   `path` 用 `|` 拼接给只读 `path` 的旧调用点；
- * - `file` / `audio` / `subtitle` → 只放行第一条。
- */
+/** 真弹系统对话框并翻译成 { path, paths }（D17.3）；选目录登记回 sidecar，选文件放行媒体白名单。 */
 export async function executeFsPick(params: unknown, deps: FsPickDeps): Promise<FsPickResult> {
   const kind =
     params && typeof params === "object" && typeof (params as Record<string, unknown>).kind === "string"
@@ -436,6 +407,7 @@ function listDisplays(): DisplayInfo[] {
 
 export class ShellIpcController {
   readonly jobTracker = new JobActivityTracker();
+  readonly pathGuard = new ShellPathGuard();
   private readonly reviewAlerts = new WaitingReviewAlertTracker();
   private mainWindow: BrowserWindow | null = null;
   private readonly titleBarThemeByWindow = new Map<number, TitleBarTheme>();
@@ -547,6 +519,7 @@ export class ShellIpcController {
     if (!sidecar?.isConnected) return;
     try {
       const jobs = await sidecar.request<unknown>("job.list");
+      this.pathGuard.absorbJobs(jobs);
       this.jobTracker.hydrate(jobs);
       this.reviewAlerts.seedFromJobs(jobs);
       this.applyTaskbar(this.jobTracker.aggregate());
@@ -559,7 +532,14 @@ export class ShellIpcController {
 
   handleSidecarEvent(name: string, payload: unknown): void {
     broadcastEvent(name, payload);
-    if (name === "app.settings") void this.refreshDesktopPrefs();
+    if (name === "app.settings") {
+      this.pathGuard.absorbSettings(payload);
+      void this.refreshDesktopPrefs();
+    } else if (name === "job.created" || name === "job.updated" || name === "job.finished") {
+      this.pathGuard.absorbJobEvent(payload);
+    } else if (name === "export.queue.updated") {
+      this.pathGuard.absorbExportQueue(payload);
+    }
     this.jobTracker.handleEvent(name, payload);
     this.applyTaskbar(this.jobTracker.aggregate());
     this.host.getPowerSave()?.refresh(this.jobTracker.hasHeavyActive() ? "heavy-jobs-active" : "idle");
@@ -734,18 +714,23 @@ export class ShellIpcController {
     });
     ipcMain.handle("wb:clean-feed:status", () => this.host.getCleanFeed()?.getStatus() ?? this.buildCleanFeedClosedStatus());
 
-    // M4 / D14 §14.2：OS 平台动作。平台分支与前置校验全部住在 electron/platform/，
-    // 这里只做入参防呆（非 string 直接 ok:false，不抛）后委托语义方法。
+    // M4 / P0-02：OS 平台动作受 ShellPathGuard 白名单与安全扩展名双重闸门保护。
     ipcMain.handle("wb:shell:reveal-in-file-manager", (_event, absPath: unknown) => {
-      if (typeof absPath !== "string") return { ok: false };
+      if (typeof absPath !== "string" || !this.pathGuard.isAllowed(absPath, this.host.getMedia())) {
+        return { ok: false };
+      }
       return revealInFileManager(absPath);
     });
     ipcMain.handle("wb:shell:open-output-folder", (_event, absPath: unknown) => {
-      if (typeof absPath !== "string") return { ok: false };
+      if (typeof absPath !== "string" || !this.pathGuard.isAllowed(absPath, this.host.getMedia())) {
+        return { ok: false, error: "forbidden-path" };
+      }
       return openOutputFolder(absPath);
     });
     ipcMain.handle("wb:shell:open-path", (_event, absPath: unknown) => {
-      if (typeof absPath !== "string") return { ok: false };
+      if (typeof absPath !== "string") return { ok: false, error: "forbidden-path" };
+      const verdict = this.pathGuard.isAllowedForOpenPath(absPath, this.host.getMedia());
+      if (!verdict.ok) return verdict;
       return openWithSystemDefault(absPath);
     });
     ipcMain.handle("wb:shell:copy-text", (_event, text: unknown) => {
@@ -809,15 +794,18 @@ export class ShellIpcController {
         showOpenDialog: (options) =>
           win && !win.isDestroyed() ? dialog.showOpenDialog(win, options) : dialog.showOpenDialog(options),
         registerPickedDir: async (picked: string) => {
+          this.pathGuard.addRoot(picked);
           await sidecar.request("sidecar.register_picked_dir", { path: picked });
         },
         allowFile: (picked: string) => {
           this.host.getMedia()?.allowFile(picked);
+          this.pathGuard.allowFile(picked);
         },
       });
     }
     const result = await sidecar.request(method, params);
     allowMediaPathsFromRpc(this.host.getMedia(), method, result);
+    this.pathGuard.absorbRpcResult(method, result);
     if (method === "app.desktop_prefs.put") void this.refreshDesktopPrefs();
     if (method === "app.info" && result && typeof result === "object") {
       const configPath = (result as Record<string, unknown>).config_path;

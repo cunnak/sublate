@@ -25,6 +25,7 @@ import json
 import logging
 import os
 import re
+import threading
 from dataclasses import dataclass, field
 from dataclasses import fields as dataclass_fields
 from pathlib import Path
@@ -36,6 +37,9 @@ from video_workbench.app.errors import WBError
 from video_workbench.core import task_modes as task_modes_mod
 from video_workbench.core import clip_presets as clip_presets_mod
 from video_workbench.infra import picked_dirs as picked_dirs_mod
+from video_workbench.infra import config_security as config_security_mod
+
+_CONFIG_LOCK = threading.RLock()
 
 logger = logging.getLogger(__name__)
 
@@ -186,16 +190,8 @@ def _points_into_legacy_home(raw: str) -> bool:
 
 
 def _reroot_legacy_storage(storage: StorageConfig) -> None:
-    """旧 YAML 搬家时，把仍指向旧家的库/密钥/缓存路径重定到新家默认。
-
-    只改真正指向 legacy_home 的三项；用户写在别处的绝对路径原样保留。
-    """
-    if _points_into_legacy_home(storage.db_path):
-        storage.db_path = "~/.video-workbench/wb.db"
-    if _points_into_legacy_home(storage.key_path):
-        storage.key_path = "~/.video-workbench/key.bin"
-    if _points_into_legacy_home(storage.cache_root):
-        storage.cache_root = "~/.video-workbench/cache"
+    """旧 YAML 搬家时把所有指向旧家的 storage.* 重定到新目录默认。"""
+    config_security_mod.reroot_legacy_storage(storage, legacy_home())
 
 
 def __getattr__(name: str) -> Any:
@@ -947,7 +943,7 @@ class WorkbenchConfig:
             if allow_empty
             else bool(self.llm.api_key)
         )
-        return data
+        return config_security_mod.redact_public_view(data)
 
     def settings_view(self) -> dict[str, Any]:
         """设置页面用的完整视图，含明文 api_key。调用点只有一个，别扩大。"""
@@ -960,6 +956,17 @@ class WorkbenchConfig:
         return dataclasses.asdict(self.desktop)
 
     def apply_desktop_prefs(self, patch: dict[str, Any]) -> dict[str, Any]:
+        with _CONFIG_LOCK:
+            return self._apply_desktop_prefs_unlocked(patch)
+
+    def apply_desktop_prefs_and_save(self, patch: dict[str, Any]) -> dict[str, Any]:
+        """desktop_prefs_put：校验、应用与落盘在同一把 _CONFIG_LOCK 内原子完成。"""
+        with _CONFIG_LOCK:
+            result = self._apply_desktop_prefs_unlocked(patch)
+            self.save()
+            return result
+
+    def _apply_desktop_prefs_unlocked(self, patch: dict[str, Any]) -> dict[str, Any]:
         """局部更新 desktop 偏好，含类型/枚举校验；失败整体回滚。"""
         if not isinstance(patch, dict):
             raise WBError("VALIDATION", "desktop 偏好必须是映射结构", repr(patch))
@@ -1189,6 +1196,20 @@ class WorkbenchConfig:
     # ------------------------------------------------------- 应用
 
     def apply(self, values: dict[str, Any]) -> list[str]:
+        with _CONFIG_LOCK:
+            return self._apply_unlocked(values)
+
+    def apply_and_save(
+        self, values: dict[str, Any]
+    ) -> tuple[list[str], dict[str, Any]]:
+        """settings_put：存储校验、配置校验、应用与原子落盘共用一把锁，防并发交错。"""
+        with _CONFIG_LOCK:
+            config_security_mod.validate_storage_patch(values)
+            restarted = self._apply_unlocked(values)
+            saved = self.save()
+            return restarted, saved
+
+    def _apply_unlocked(self, values: dict[str, Any]) -> list[str]:
         """把设置页提交的值原地写回。返回「需要重启才生效」的段落名。
 
         全有或全无：任一段校验失败就整体回滚。
@@ -1267,36 +1288,16 @@ class WorkbenchConfig:
     # ------------------------------------------------------- 回写
 
     def save(self, path: str | os.PathLike | None = None) -> dict[str, Any]:
-        """只原子写单个 workbench.json；绝不生成 / 更新 config.yaml 或 .bak。"""
-        target_raw = path if path is not None else self.source_path
-        if not target_raw:
-            raise WBError("VALIDATION", "不知道要写到哪里：配置没有 source_path")
-        target = Path(self._abs(str(target_raw)))
-        if target.is_dir() or target.suffix.lower() in (".yaml", ".yml"):
-            target = (
-                target / CONFIG_FILE_NAME if target.is_dir() else target.with_name(CONFIG_FILE_NAME)
-            )
-        target.parent.mkdir(parents=True, exist_ok=True)
-        # 写盘前归一一次：调用方可能只改了扁平字段（脚本、测试都这么干）。
-        self.sync_providers()
-        data = dataclasses.asdict(self)
-        data.pop("source_path", None)
-        payload = {"schema_version": CONFIG_SCHEMA_VERSION, **data}
-        if self.picked_dirs:
-            payload["picked_dirs"] = list(self.picked_dirs)
-        tmp = target.with_name(target.name + ".tmp")
-        with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
-            json.dump(payload, fh, ensure_ascii=False, indent=2)
-            fh.write("\n")
-        os.replace(tmp, target)
-        self.source_path = str(target)
-        return {
-            "path": str(target),
-            "ext": None,
-            "backup": None,
-            "bytes": target.stat().st_size,
-            "schema_version": CONFIG_SCHEMA_VERSION,
-        }
+        """加锁原子写 workbench.json（mkstemp 唯一临时文件 + fsync + ACL 收紧）。"""
+        with _CONFIG_LOCK:
+            target_raw = path if path is not None else self.source_path
+            if not target_raw:
+                raise WBError("VALIDATION", "不知道要写到哪里：配置没有 source_path")
+            target = Path(self._abs(str(target_raw)))
+            if target.is_dir() or target.suffix.lower() in (".yaml", ".yml"):
+                target = target / CONFIG_FILE_NAME if target.is_dir() else target.with_name(CONFIG_FILE_NAME)
+            self.sync_providers()
+            return config_security_mod.save_config_atomic(self, target, CONFIG_SCHEMA_VERSION)
 
 
 _SECTION_NAMES = (
@@ -1885,15 +1886,7 @@ def validate(cfg: WorkbenchConfig) -> None:
     for name in ("source_days", "audio_days", "frames_days", "subtitle_days", "export_days"):
         _range(getattr(cfg.storage.retention, name), 0, None, f"storage.retention.{name}")
 
-    raw_export_dir = str(getattr(cfg.storage, "export_dir", "") or "").strip()
-    if raw_export_dir:
-        expanded_export_dir = os.path.expanduser(os.path.expandvars(raw_export_dir))
-        if (
-            expanded_export_dir.startswith("\\\\?\\")
-            or expanded_export_dir.startswith("\\\\.\\")
-            or os.path.abspath(expanded_export_dir).startswith(("\\\\?\\", "\\\\.\\"))
-        ):
-            raise WBError("VALIDATION", "storage.export_dir 不能是设备路径", raw_export_dir)
+    config_security_mod.validate_storage_config(cfg.storage, legacy_home())
 
     _range(cfg.publish.max_comment_chars, 1, 1000, "publish.max_comment_chars")
     _range(cfg.publish.max_summary_chars, 1, 2000, "publish.max_summary_chars")
@@ -1909,5 +1902,5 @@ def render_config_text(cfg: WorkbenchConfig) -> str:
     data = dataclasses.asdict(cfg)
     data.pop("source_path", None)
     data.pop("foreign_keys", None)
-    body = yaml.safe_dump(data, allow_unicode=True, sort_keys=False)
+    body = config_security_mod.render_snapshot_yaml(data)
     return "# VideoWorkbench 配置快照\n" + body

@@ -214,14 +214,18 @@ def test_bili_auth_status_never_throws_and_falls_back_to_saved_meta(service, fak
     assert out2["data"]["uname"] == "小村测试号" and out2["data"]["mid"] == "88001"
     assert out2["data"]["vip_status"] == 1 and out2["data"]["vip_label"]
 
-    # 3. identity() 网络超时抛错 -> 回落 store 里已保存的 mid/uname
-    fake_client.save_session()
+    # 3. 纯离线回落：直接读 wb.db 里已持久化的 mid/uname（不经过 fake_client）
+    from video_workbench.core.bili import _EncryptedStore
+
+    _EncryptedStore(service.cfg.db_path, service.cfg.key_path).save_credential(
+        {"SESSDATA": "sess-offline", "bili_jct": "csrf-offline"}, "88001", "小村测试号"
+    )
     fake_client.identity_exc = TimeoutError("nav request timed out")
     out3 = service.dispatch("bili.auth.status", {"verify": False})
     assert out3["ok"] is True and out3["data"]["logged_in"] is True
     assert out3["data"]["uname"] == "小村测试号" and out3["data"]["mid"] == "88001"
 
-    # 4. 网关客户端初始化失败也不抛错
+    # 4. 网关客户端初始化失败也不影响离线状态读取
     service._gateway._client = None
 
     def boom():
@@ -229,7 +233,7 @@ def test_bili_auth_status_never_throws_and_falls_back_to_saved_meta(service, fak
 
     service._gateway._factory = boom
     out4 = service.dispatch("bili.auth.status", {})
-    assert out4["ok"] is True and out4["data"]["logged_in"] is False
+    assert out4["ok"] is True and out4["data"]["logged_in"] is True
 
 
 def test_bili_auth_qr_generate_returns_decodable_local_svg_data_url(service, fake_client):
@@ -340,6 +344,11 @@ def test_bili_auth_logout_clears_credential_and_cookie_cache(service, fake_clien
 def test_bili_auth_status_verify_flag_controls_identity_network_call(service, fake_client):
     fake_client._set_logged_in(mid="88001", uname="本地已存用户", vip=True)
     fake_client.save_session()
+    from video_workbench.core.bili import _EncryptedStore
+
+    _EncryptedStore(service.cfg.db_path, service.cfg.key_path).save_credential(
+        dict(fake_client.cookies), "88001", "本地已存用户"
+    )
     fake_client.identity_calls = 0
 
     local = service.dispatch("bili.auth.status", {"verify": False})["data"]
@@ -351,16 +360,17 @@ def test_bili_auth_status_verify_flag_controls_identity_network_call(service, fa
     assert online["logged_in"] is True and online["uname"] == "本地已存用户"
     assert fake_client.identity_calls == 1, "verify=True 必须调用一次 identity()"
 
-    # 本地缺少 mid/uname 时，即使 verify=False 也要查一次以补全身份
-    fake_client.store.cred = {
-        "cookies": dict(fake_client.cookies),
-        "mid": "",
-        "uname": "",
-    }
+    # 纯离线契约：verify=False 即使本地缺 mid/uname 也绝不联网补全，留待 verify=True
+    from video_workbench.core.bili import _EncryptedStore
+
+    _EncryptedStore(service.cfg.db_path, service.cfg.key_path).save_credential(
+        {"SESSDATA": "sess-only", "bili_jct": "csrf-only"}, "", ""
+    )
     fake_client.identity_calls = 0
-    filled = service.dispatch("bili.auth.status", {"verify": False})["data"]
-    assert filled["mid"] == "88001" and filled["uname"] == "本地已存用户"
-    assert fake_client.identity_calls == 1
+    offline_missing = service.dispatch("bili.auth.status", {"verify": False})["data"]
+    assert offline_missing["logged_in"] is True
+    assert offline_missing["mid"] == "" and offline_missing["uname"] == ""
+    assert fake_client.identity_calls == 0
 
 
 def test_bili_auth_qr_poll_non_confirmed_skips_status_and_identity(service, fake_client):

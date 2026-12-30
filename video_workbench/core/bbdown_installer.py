@@ -1,16 +1,8 @@
-"""BBDown 软件内一键下载与托管安装（Batch 4 / #6，决策档 D7）。
-
-纯标准库实现（``urllib`` / ``zipfile``），绝不污染全局 ``os.environ``，零 TCP 监听。
-
-- Release 探测双路径：GitHub API ``releases/latest`` 优先，撞 ``403`` / ``429`` 匿名限流时
-  自动回落 ``releases/latest`` 302 最终 URL + ``expanded_assets/<tag>`` HTML 解析；
-- 下载链接宿主严格限定官方 GitHub 域名白名单；
-- 流式 ``.zip.part`` 下载（进度 + 可取消）→ 逐成员防 zip-slip / 绝对路径 / 符号链接 →
-  同级临时目录校验 → 原子替换（保留旧版备份，失败自动回滚）。
-"""
+"""BBDown 软件内一键下载与托管安装（Batch 4 / #6，决策档 D7）。"""
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import platform
@@ -22,22 +14,35 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
+import zlib
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable
 
 from ..app.errors import WBError
 from ..config import default_home
+from .bbdown_net import (
+    build_opener,
+    download_zip,
+    network_hint_message,
+    validate_asset_url,
+    _ensure_http_proxy,
+    _parse_sha256_digest,
+    _read_body,
+    _request,
+    _response_url,
+)
 
 GITHUB_API_LATEST = "https://api.github.com/repos/nilaoda/BBDown/releases/latest"
 GITHUB_HTML_LATEST = "https://github.com/nilaoda/BBDown/releases/latest"
 GITHUB_EXPANDED = "https://github.com/nilaoda/BBDown/releases/expanded_assets"
+MAX_ZIP_MEMBERS = 200
+MAX_MEMBER_BYTES = 200 * 1024 * 1024
+MAX_TOTAL_EXTRACT_BYTES = 300 * 1024 * 1024
 
-ALLOWED_DOWNLOAD_HOSTS = frozenset(
-    {
-        "github.com",
-        "objects.githubusercontent.com",
-        "release-assets.githubusercontent.com",
-    }
+_WIN_RESERVED_NAMES = frozenset(
+    {"CON", "PRN", "AUX", "NUL"}
+    | {f"COM{i}" for i in range(1, 10)}
+    | {f"LPT{i}" for i in range(1, 10)}
 )
 
 META_FILENAME = "bbdown.meta.json"
@@ -49,13 +54,6 @@ _ASSET_HREF_RE = re.compile(
     r"(?:https://github\.com)?(/nilaoda/BBDown/releases/download/[^\"'>\s]+?\.zip)"
 )
 
-
-def network_hint_message(detail: str = "") -> str:
-    tail = f"（{detail}）" if detail else ""
-    return (
-        "下载 BBDown 网络连接失败" + tail + "：请检查网络或在「代理地址」配置代理后重试，"
-        "也可展开「工具路径」手动选择本地 BBDown。"
-    )
 
 
 def managed_bbdown_dir(data_dir: str | Path | None = None) -> Path:
@@ -89,60 +87,6 @@ def platform_target(
     return f"{plat}-{arch}", exe_name
 
 
-def _ensure_http_proxy(proxy: str) -> None:
-    """urllib 不支持 socks://（本机无 PySocks）：明确归因到仅支持 HTTP 代理。"""
-    text = str(proxy or "").strip().lower()
-    scheme = text.split("://", 1)[0].strip() if "://" in text else ""
-    if scheme.startswith("socks"):
-        raise WBError(
-            "NETWORK",
-            f"BBDown 一键下载安装暂不支持 SOCKS 代理（{scheme}://）：当前仅支持 http:// 或 https:// 代理"
-            "（例如 http://127.0.0.1:8080）。请改用 HTTP 代理后重试，也可展开「工具路径」手动选择本地 BBDown。",
-        )
-
-
-def build_opener(proxy: str = "", opener: Any | None = None) -> Any:
-    """局部代理 opener：显式 proxy 写进局部 ProxyHandler，空串自然继承环境变量。"""
-    _ensure_http_proxy(proxy)
-    if opener is not None:
-        return opener
-    text = str(proxy or "").strip()
-    if text:
-        handler = urllib.request.ProxyHandler({"http": text, "https": text})
-    else:
-        handler = urllib.request.ProxyHandler()
-    return urllib.request.build_opener(handler)
-
-
-def validate_asset_url(url: str) -> str:
-    """严格校验下载地址走 https 且宿主属于官方 GitHub 域名白名单。"""
-    parsed = urllib.parse.urlparse(str(url or "").strip())
-    host = (parsed.hostname or "").lower()
-    if parsed.scheme.lower() != "https" or host not in ALLOWED_DOWNLOAD_HOSTS:
-        raise WBError("VALIDATION", f"拒绝非官方 GitHub 域名或非法协议的下载地址：{url}")
-    return str(url).strip()
-
-
-def _request(url: str, *, accept: str = "") -> urllib.request.Request:
-    headers = {"User-Agent": _USER_AGENT}
-    if accept:
-        headers["Accept"] = accept
-    return urllib.request.Request(url, headers=headers)
-
-
-def _response_url(resp: Any, fallback: str) -> str:
-    getter = getattr(resp, "geturl", None)
-    return str(getter() if callable(getter) else fallback)
-
-
-def _read_body(resp: Any) -> bytes:
-    try:
-        return resp.read()
-    finally:
-        close = getattr(resp, "close", None)
-        if callable(close):
-            close()
-
 
 def _is_http_limit(exc: Exception) -> bool:
     code = getattr(exc, "code", None)
@@ -171,13 +115,17 @@ def _pick_api_asset(data: dict[str, Any], asset_suffix: str) -> dict[str, str] |
     if not tag or chosen is None:
         return None
     url = validate_asset_url(str(chosen.get("browser_download_url") or ""))
-    return {
+    out = {
         "tag": tag,
         "version": tag[1:] if tag.lower().startswith("v") else tag,
         "asset_name": str(chosen.get("name") or ""),
         "url": url,
         "source_url": url,
     }
+    raw_digest = str(chosen.get("digest") or "").strip()
+    if raw_digest.lower().startswith("sha256:"):
+        out["digest"] = "sha256:" + _parse_sha256_digest(raw_digest)
+    return out
 
 
 def _resolve_from_api(op: Any, asset_suffix: str) -> dict[str, str]:
@@ -295,74 +243,39 @@ def resolve_release(
         raise WBError("NETWORK", network_hint_message(hint), detail=str(api_exc or exc)) from exc
 
 
-def download_zip(
-    url: str,
-    dest_part: str | Path,
-    *,
-    proxy: str = "",
-    opener: Any | None = None,
-    progress: Callable[[float], None] | None = None,
-    cancel: Callable[[], bool] | None = None,
-) -> Path:
-    """流式下载到 ``.zip.part``，带进度回调与取消检查。"""
-    _ensure_http_proxy(proxy)
-    safe_url = validate_asset_url(url)
-    target = Path(dest_part)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    op = build_opener(proxy, opener)
-    received = 0
-    try:
-        resp = op.open(_request(safe_url), timeout=60)
-        try:
-            total = 0
-            headers = getattr(resp, "headers", None)
-            if headers is not None and hasattr(headers, "get"):
-                try:
-                    total = int(headers.get("Content-Length") or 0)
-                except (TypeError, ValueError):
-                    total = 0
-            if not total:
-                total = int(getattr(resp, "length", 0) or 0)
-            with open(target, "wb") as fh:
-                while True:
-                    if cancel is not None and cancel():
-                        raise WBError("CANCELED", "BBDown 下载已取消")
-                    chunk = resp.read(_CHUNK)
-                    if not chunk:
-                        break
-                    fh.write(chunk)
-                    received += len(chunk)
-                    if progress is not None and total > 0:
-                        progress(min(1.0, received / total))
-        finally:
-            close = getattr(resp, "close", None)
-            if callable(close):
-                close()
-    except WBError:
-        target.unlink(missing_ok=True)
-        raise
-    except Exception as exc:  # noqa: BLE001 —— 网络中断/代理拒绝统一成 NETWORK
-        target.unlink(missing_ok=True)
-        raise WBError("NETWORK", network_hint_message(str(exc)), detail=str(exc)) from exc
-    if received <= 0:
-        target.unlink(missing_ok=True)
-        raise WBError("NETWORK", network_hint_message("下载内容为空"))
-    return target
-
-
 def _check_member(info: zipfile.ZipInfo) -> PurePosixPath | None:
-    name = str(info.filename or "").replace("\\", "/")
-    if not name or name.endswith("/"):
-        return None
-    if name.startswith("/") or re.match(r"^[A-Za-z]:", name):
-        raise WBError("VALIDATION", f"BBDown 压缩包包含绝对路径成员：{info.filename}")
-    parts = PurePosixPath(name).parts
-    if not parts or ".." in parts:
-        raise WBError("VALIDATION", f"BBDown 压缩包包含路径穿越（..）成员：{info.filename}")
     mode = (int(info.external_attr or 0) >> 16) & 0xFFFF
     if mode and stat.S_ISLNK(mode):
         raise WBError("VALIDATION", f"BBDown 压缩包包含符号链接成员：{info.filename}")
-    return PurePosixPath(*[p for p in parts if p != "."])
+    raw_name = str(info.filename or "")
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in raw_name):
+        raise WBError("VALIDATION", f"BBDown 压缩包包含控制字符成员：{info.filename!r}")
+    name = raw_name.replace("\\", "/")
+    if not name:
+        return None
+    if name.startswith("/"):
+        raise WBError("VALIDATION", f"BBDown 压缩包包含绝对路径成员：{info.filename}")
+    is_dir = name.endswith("/")
+    check_text = name.rstrip("/") if is_dir else name
+    if not check_text:
+        return None
+    raw_parts = check_text.split("/")
+    clean: list[str] = []
+    for seg in raw_parts:
+        if not seg:
+            raise WBError("VALIDATION", f"BBDown 压缩包包含空路径段：{info.filename}")
+        if seg == ".." or ":" in seg:
+            raise WBError("VALIDATION", f"BBDown 压缩包包含路径穿越或盘符/ADS 成员：{info.filename}")
+        if seg == ".":
+            continue
+        if seg.rstrip(" .").split(".", 1)[0].upper() in _WIN_RESERVED_NAMES:
+            raise WBError("VALIDATION", f"BBDown 压缩包包含 Windows 保留设备名：{info.filename}")
+        clean.append(seg)
+    if is_dir:
+        return None
+    if not clean:
+        raise WBError("VALIDATION", f"BBDown 压缩包成员路径为空：{info.filename}")
+    return PurePosixPath(*clean)
 
 
 def _locate_exe_dir(staging: Path, exe_name: str) -> Path:
@@ -405,17 +318,45 @@ def install_from_zip(
     raw_stage.mkdir(parents=True, exist_ok=False)
 
     try:
-        with zipfile.ZipFile(str(zip_path)) as zf:
-            members: list[tuple[zipfile.ZipInfo, PurePosixPath]] = []
-            for info in zf.infolist():
-                rel = _check_member(info)
-                if rel is not None:
-                    members.append((info, rel))
-            for info, rel in members:
-                dest = raw_stage.joinpath(*rel.parts)
-                dest.parent.mkdir(parents=True, exist_ok=True)
-                with zf.open(info, "r") as src, open(dest, "wb") as out:
-                    shutil.copyfileobj(src, out)
+        raw_root = raw_stage.resolve()
+        try:
+            with zipfile.ZipFile(str(zip_path)) as zf:
+                infolist = zf.infolist()
+                if len(infolist) > MAX_ZIP_MEMBERS:
+                    raise WBError("VALIDATION", f"BBDown 压缩包成员数超限（>{MAX_ZIP_MEMBERS}）")
+                members: list[tuple[zipfile.ZipInfo, PurePosixPath]] = []
+                for info in infolist:
+                    rel = _check_member(info)
+                    if rel is not None:
+                        members.append((info, rel))
+                total_written = 0
+                for info, rel in members:
+                    if int(info.file_size or 0) > MAX_MEMBER_BYTES:
+                        raise WBError("VALIDATION", f"BBDown 压缩包单文件体积超限：{info.filename}")
+                    dest = raw_stage.joinpath(*rel.parts)
+                    if not dest.resolve().is_relative_to(raw_root):
+                        raise WBError("VALIDATION", f"BBDown 压缩包成员试图越界落盘：{info.filename}")
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    if not dest.resolve().is_relative_to(raw_root):
+                        raise WBError("VALIDATION", f"BBDown 压缩包成员试图越界落盘：{info.filename}")
+                    member_written = 0
+                    with zf.open(info, "r") as src, open(dest, "wb") as out:
+                        while True:
+                            chunk = src.read(_CHUNK)
+                            if not chunk:
+                                break
+                            member_written += len(chunk)
+                            total_written += len(chunk)
+                            if (
+                                member_written > MAX_MEMBER_BYTES
+                                or total_written > MAX_TOTAL_EXTRACT_BYTES
+                            ):
+                                raise WBError(
+                                    "VALIDATION", f"BBDown 压缩包解压体积超限：{info.filename}"
+                                )
+                            out.write(chunk)
+        except (zipfile.BadZipFile, zlib.error) as exc:
+            raise WBError("VALIDATION", f"BBDown 压缩包损坏或格式非法：{exc}") from exc
 
         exe_dir = _locate_exe_dir(raw_stage, expected_exe)
         candidate = exe_dir / expected_exe
@@ -539,6 +480,7 @@ def install_bbdown(
         def zip_progress(ratio: float) -> None:
             report(min(0.82, 0.08 + 0.74 * float(ratio)))
 
+        digest = str(release.get("digest") or "").strip()
         if zip_downloader is not None:
             part_path = Path(
                 zip_downloader(
@@ -548,15 +490,24 @@ def install_bbdown(
                     cancel=cancel or (lambda: False),
                 )
             )
+            want_sha = _parse_sha256_digest(digest)
+            if want_sha:
+                h = hashlib.sha256()
+                with open(part_path, "rb") as fh:
+                    for block in iter(lambda: fh.read(_CHUNK), b""):
+                        h.update(block)
+                if h.hexdigest().lower() != want_sha:
+                    raise WBError("VALIDATION", "BBDown 下载包 SHA-256 完整性校验失败")
         else:
-            download_zip(
-                release["url"],
-                part_path,
-                proxy=proxy,
-                opener=opener,
-                progress=zip_progress,
-                cancel=cancel,
-            )
+            dl_kwargs: dict[str, Any] = {
+                "proxy": proxy,
+                "opener": opener,
+                "progress": zip_progress,
+                "cancel": cancel,
+            }
+            if digest:
+                dl_kwargs["expected_sha256"] = digest
+            download_zip(release["url"], part_path, **dl_kwargs)
         if cancel is not None and cancel():
             raise WBError("CANCELED", "BBDown 安装已取消")
         report(0.86)

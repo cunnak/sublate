@@ -37,14 +37,89 @@ from .probe import (
 Prober = Callable[[Path], Any]
 ThumbMaker = Callable[..., Any]
 
+MAX_DEPTH = 8
+MAX_ENTRIES = 5000
 
-def scan_folder(folder: str | Path, recursive: bool = True) -> list[Path]:
-    """列出文件夹里的视频，按名字排序（排序稳定，用户看到的顺序每次都一样）。"""
+
+def _is_link_or_junction(entry: os.DirEntry[str]) -> bool:
+    try:
+        if entry.is_symlink():
+            return True
+    except OSError:
+        return True
+    is_junction = getattr(os.path, "isjunction", None)
+    if callable(is_junction):
+        try:
+            if is_junction(entry.path):
+                return True
+        except OSError:
+            return True
+    return False
+
+
+def scan_folder(
+    folder: str | Path,
+    recursive: bool = True,
+    *,
+    max_depth: int = MAX_DEPTH,
+    max_entries: int = MAX_ENTRIES,
+) -> list[Path]:
+    """列出文件夹里的视频，受深度与条目双上限保护，且绝不跟随循环符号链接。"""
     root = Path(folder)
     if not root.exists():
         raise WBError("NOT_FOUND", "目录不存在", str(root))
-    pattern = "**/*" if recursive else "*"
-    files = [p for p in root.glob(pattern) if p.is_file() and is_video(p)]
+    if not root.is_dir():
+        return []
+    limit_depth = max(0, int(max_depth))
+    if not recursive:
+        limit_depth = min(1, limit_depth)
+    limit_entries = max(0, int(max_entries))
+    if limit_depth <= 0 or limit_entries <= 0:
+        return []
+
+    files: list[Path] = []
+    visited = 0
+    seen_dirs: set[str] = set()
+    try:
+        seen_dirs.add(str(root.resolve()).lower())
+    except OSError:
+        seen_dirs.add(str(root).lower())
+
+    queue: list[tuple[Path, int]] = [(root, 0)]
+    while queue and visited < limit_entries:
+        current, depth = queue.pop(0)
+        try:
+            with os.scandir(current) as scan:
+                entries = sorted(scan, key=lambda entry: entry.name.lower())
+        except OSError:
+            continue
+        subdirs: list[tuple[Path, int]] = []
+        for entry in entries:
+            if visited >= limit_entries:
+                break
+            visited += 1
+            if _is_link_or_junction(entry):
+                continue
+            try:
+                if entry.is_dir(follow_symlinks=False):
+                    child_depth = depth + 1
+                    if child_depth < limit_depth:
+                        child_path = Path(entry.path)
+                        try:
+                            key = str(child_path.resolve()).lower()
+                        except OSError:
+                            key = str(child_path).lower()
+                        if key not in seen_dirs:
+                            seen_dirs.add(key)
+                            subdirs.append((child_path, child_depth))
+                    continue
+                if entry.is_file(follow_symlinks=False):
+                    path = Path(entry.path)
+                    if is_video(path):
+                        files.append(path)
+            except OSError:
+                continue
+        queue.extend(subdirs)
     return sorted(files, key=lambda p: (str(p.parent).lower(), p.name.lower()))
 
 
@@ -160,8 +235,8 @@ IMAGE_EXTS = (".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".tif", ".tiff",
 #: 探测结果里的分类取值，与 ``desktop/shared/ipc-contract.ts`` 的 ``FsProbeDropKind`` 同集。
 PROBE_KINDS = ("video", "audio", "subtitle", "image", "other")
 
-PROBE_DROP_MAX_DEPTH = 8
-PROBE_DROP_MAX_ENTRIES = 5000
+PROBE_DROP_MAX_DEPTH = MAX_DEPTH
+PROBE_DROP_MAX_ENTRIES = MAX_ENTRIES
 
 
 def classify_suffix(suffix: str) -> str:

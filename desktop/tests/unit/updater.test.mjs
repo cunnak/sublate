@@ -1013,12 +1013,12 @@ try {
     const userDir2 = fs.mkdtempSync(path.join(TMP_ROOT, "user-b3-upd2-"));
     let mode = "ok";
     let tagVersion = "v1.6.0";
-    const baseApi = "https://mock.local/api";
+    const baseApi = "https://api.github.com/repos/cunnak/sublate";
     const fetchImpl = async (url) => {
       const u = String(url);
       if (u.includes("/releases/latest")) {
         if (mode === "checkNetworkFail") throw Object.assign(new Error("socket hang up"), { code: "ECONNRESET" });
-        const base = "https://mock.local";
+        const base = "https://github.com/cunnak/sublate";
         const payloadObj = {
           tag_name: tagVersion,
           name: "Sublate " + tagVersion,
@@ -1088,7 +1088,7 @@ try {
 
     // 1. fetchWithTimeout covers body read() hang and json() hang with ETIMEDOUT TimeoutError
     const cleanups = [];
-    const stallRes = await u1.fetchWithTimeout("https://mock.local/stall-reader", { method: "GET" }, undefined, cleanups);
+    const stallRes = await u1.fetchWithTimeout("https://github.com/cunnak/sublate/stall-reader", { method: "GET" }, undefined, cleanups);
     const reader = stallRes.body.getReader();
     const first = await Promise.race([reader.read(), sleep(1500).then(() => "HUNG")]);
     const second = await Promise.race([reader.read().then(() => "RESOLVED", (e) => e), sleep(1500).then(() => "HUNG")]);

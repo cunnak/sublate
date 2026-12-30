@@ -73,6 +73,15 @@ class DownloadMixin:
             str(self._resolve_manual_out_dir(out_dir)) if str(out_dir or "").strip() else ""
         )
         rows = [dict(i) for i in (items or []) if isinstance(i, dict)]
+        if items is not None and len(rows) != len(items):
+            raise _S.WBError("VALIDATION", "下载条目格式不合法")
+        for row in rows:
+            for url_key in ("source_url", "url"):
+                raw_item_url = row.get(url_key)
+                if raw_item_url not in (None, ""):
+                    if not isinstance(raw_item_url, str):
+                        raise _S.WBError("VALIDATION", f"下载条目 {url_key} 必须是字符串")
+                    row[url_key] = _S.downloader_mod.validate_download_url(raw_item_url)
         title = ""
         page_count = len(rows)
         if not rows:
@@ -224,6 +233,12 @@ class DownloadMixin:
         todo = _S.failed_items(result if isinstance(result, dict) else {})
         if not todo:
             raise _S.WBError("CONFLICT", "这个任务没有失败项")
+        for row in todo:
+            raw_item_url = row.get("source_url")
+            if raw_item_url not in (None, ""):
+                if not isinstance(raw_item_url, str):
+                    raise _S.WBError("VALIDATION", "下载条目 source_url 必须是字符串")
+                row["source_url"] = _S.downloader_mod.validate_download_url(raw_item_url)
         payload = job.get("payload") or {}
         if isinstance(payload, str):
             try:

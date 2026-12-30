@@ -1,31 +1,4 @@
-"""MCP stdio 服务端：把工作台的 RPC 面翻译成 12 个 MCP 工具。
-
-为什么另起一个文件、而不是给桌面壳加个开关：MCP 客户端（Claude Desktop / Cursor /
-Codex）只会用 stdio 拉起子进程、逐行读写 JSON-RPC，它们既不会载入 pywebview，也不会
-连 Named Pipe。桌面壳那条链路（desktop.py + --sidecar-pipe）已经按"零端口、只走管道"
-定死，所以面向 Agent 生态的入口必须是另一条独立进程：
-python -m video_workbench.mcp_server，或打包后的 VideoWorkbenchSidecar.exe --mcp。
-
-三条硬约束，改这个文件前先读：
-
-1. 零第三方依赖、零 TCP 监听。只用标准库，且只碰 stdin/stdout/stderr。
-   "顺手起个本地 HTTP 方便调试"会直接破坏 7.1 的第一条不变量。
-2. stdout 只准出现合法 JSON-RPC 行。日志一律走 stderr——stdout 里混一行 print
-   就会让客户端把整条连接判成协议错误，而且错得很随机（取决于谁先刷缓冲）。
-3. 薄映射，不重写业务。每个工具只做三件事：参数改名、调
-   service.router.dispatch、把返回包成 MCP 的 content/structuredContent。校验、
-   状态机、并发规则全在 app/service.py 里，这里再判一次就有两套真源，改一处漏一处。
-
-懒装配：initialize / tools/list / ping 不建库、不写盘。客户端启动时先握手再列工具，
-如果握手就顺手装配服务，那么"只是想看看有哪些工具"的客户端也会在用户机器上落一个
-数据库和 logs 目录。真正要干活的第一次调用才
-WorkbenchService(config_path=..., picker=None)。
-
-零孤儿进程：下载/转录/总结背后是 ffmpeg / asr_worker / yt-dlp 子进程。客户端断开时
-通常只是关掉 stdin，进程收不到任何信号；所以 stdin EOF、KeyboardInterrupt、SIGTERM
-三条路都要把本进程创建过的 job 全部 cancel，再 service.close()。漏掉这一步，用户会在
-任务管理器里看到一堆僵着的 ffmpeg。
-"""
+"""MCP stdio 服务端：把工作台的 RPC 面翻译成 12 个 MCP 工具（零端口、纯 stdio、懒装配、零孤儿进程）。"""
 
 from __future__ import annotations
 
@@ -176,12 +149,7 @@ _TYPE_MAP: dict[str, Any] = {
 
 
 def check_args(tool_name: str, schema: dict[str, Any], args: dict[str, Any]) -> None:
-    """按 schema 做最浅的一层校验。
-
-    只拦"类型都不对"这种必然失败的调用，并把它们报成 -32602——让客户端知道是自己
-    传错了，而不是服务端业务失败。未知键直接忽略：MCP 客户端会随协议版本加字段，
-    这里硬拦会让升级后的客户端全线报错。
-    """
+    """按 schema 做最浅的一层参数校验（类型/必填/枚举错报 -32602，未知键忽略）。"""
     if not isinstance(args, dict):
         raise _InvalidParams(tool_name + ": 'arguments' must be a JSON object")
     props = schema.get("properties") or {}
@@ -207,11 +175,7 @@ def check_args(tool_name: str, schema: dict[str, Any], args: dict[str, Any]) -> 
 
 
 def clamp_wait(value: Any) -> float:
-    """把 wait_seconds 钳进 [0, 120]。
-
-    负数按 0（调用方想表达"不等"，不是"报错"）；超上限钳到 120——单个 MCP 请求
-    挂太久会被客户端判超时，比返回 timed_out 更糟。
-    """
+    """把 wait_seconds 钳进 [0, 120]（负数/NaN 按 0）。"""
     if value is None:
         return 0.0
     try:
@@ -226,11 +190,7 @@ def clamp_wait(value: Any) -> float:
 
 
 def percent_of(progress: Any) -> float:
-    """把 job 的 0.0..1.0 进度换成 0..100 的百分数（保留一位小数）。
-
-    换算只发生在 notifications/progress 这一处。工具载荷里的 ``progress`` 一律保持
-    service 的原样 0.0..1.0，别在两个地方各换一次——那会让同一个数字有两种口径。
-    """
+    """把 0.0..1.0 进度换算成 notifications/progress 用的 0..100 百分数。"""
     try:
         value = float(progress or 0)
     except (TypeError, ValueError):
@@ -252,11 +212,7 @@ def progress_token(params: dict[str, Any]) -> Any:
 
 
 def error_payload(error: dict[str, Any]) -> dict[str, Any]:
-    """把 service 的错误信封翻成工具结果里的错误体。
-
-    code/message/retryable/next_action 四件套是给 Agent 读的：前两个说明发生了什么，
-    后两个说明该不该、以及怎么再来一次。
-    """
+    """把 service 的错误信封翻成 code/message/retryable/next_action 工具错误体。"""
     code = str(error.get("code") or "INTERNAL")
     message = str(error.get("message") or "unknown error")
     detail = str(error.get("detail") or "")
@@ -272,12 +228,7 @@ def error_payload(error: dict[str, Any]) -> dict[str, Any]:
 
 
 def job_ids_of(payload: dict[str, Any]) -> list[str]:
-    """从工具载荷里抠出 job id，用于轮询与关停时兜底取消。
-
-    三种形状都要认：顶层的 ``job_id``、``job_ids`` 列表，以及 service 原样透传的
-    ``job`` 对象里的 ``id``。漏掉最后一种，``export_nle`` 起的任务就不在
-    ``_jobs_seen`` 里，EOF 关停时不会被取消，子进程留在后台继续跑。
-    """
+    """从工具载荷里提取 job_id / job.id / job_ids，用于轮询与关停取消。"""
     found: list[str] = []
     single = payload.get("job_id")
     if isinstance(single, str) and single and single not in found:
@@ -303,11 +254,7 @@ def job_next_action(job_ids: list[str]) -> str:
 
 
 def terminal_next_action(job_id: str, status: str, error_code: Any) -> str:
-    """终结任务的下一步：不再叫人来轮询。
-
-    轮询对已终结的任务毫无意义——照抄一句 "Call get_job_status" 会让 Agent 白跑一圈，
-    而失败任务真正需要的是读 error_message 后决定重试还是改参数。
-    """
+    """终结任务的下一步提示（不再建议继续轮询）。"""
     if status == "failed":
         code = str(error_code or "")
         return (
@@ -339,10 +286,7 @@ def failed_job_ids(payload: dict[str, Any]) -> list[str]:
 
 
 def cold_start_action(pending: list[dict[str, Any]], project_total: int) -> dict[str, Any]:
-    """冷启动引导：缺组件 → 报缺哪一步；没项目 → 让先导入；否则去列项目。
-
-    机器可读（kind/tool/step），Agent 不用解析中文提示就能决定下一步调谁。
-    """
+    """冷启动引导：缺阻塞组件 → onboard；无项目 → ingest；否则 → list。"""
     if pending:
         step = pending[0]
         # action 原样透传：onboard 的 action 是一个 dict（{"kind": "note", "label": …}），
@@ -387,11 +331,7 @@ def project_next_action(project_id: str, has_transcript: bool, has_summary: bool
 
 
 def subtitle_overview(server: "_McpServer", project_id: str, preview: bool) -> dict[str, Any]:
-    """字幕概要：只给计数与统计，绝不把整份 segments 灌进上下文。
-
-    一条 40 分钟的视频有几千段字幕，整段回灌会直接吃掉 Agent 的上下文预算，
-    而 Agent 真正需要的只是"有没有字幕、多少段、什么语言"。
-    """
+    """字幕概要：只返回计数与统计，不倾倒全量 segments。"""
     try:
         data = server.rpc("subtitle.get", {"project_id": project_id})
     except _BusinessError as exc:
@@ -526,6 +466,99 @@ def tool_get_project(server: "_McpServer", args: dict[str, Any]) -> dict[str, An
     }
 
 
+_ITEM_MATCH_KEYS = (
+    "index",
+    "collection_index",
+    "bvid",
+    "cid",
+    "page",
+    "external_id",
+    "source_url",
+    "url",
+)
+
+
+def _norm_match_str(value: Any) -> str | None:
+    if not isinstance(value, str) or any(ord(ch) < 32 or ord(ch) == 127 for ch in value):
+        return None
+    return value.strip(" ")
+
+
+def _norm_match_int(value: Any) -> int | None:
+    if isinstance(value, bool):
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _item_matches(req: dict[str, Any], cand: dict[str, Any], pos: int) -> bool:
+    for key in _ITEM_MATCH_KEYS:
+        if key not in req or req[key] in (None, ""):
+            continue
+        val = req[key]
+        if key in ("bvid", "external_id", "source_url", "url"):
+            req_s = _norm_match_str(val)
+            cand_s = _norm_match_str(cand.get(key) or "")
+            if not req_s or req_s != cand_s:
+                return False
+        elif key == "index":
+            req_i = _norm_match_int(val)
+            if req_i is None:
+                return False
+            if cand.get("index") is not None:
+                if _norm_match_int(cand.get("index")) != req_i:
+                    return False
+            elif req_i != pos:
+                return False
+        else:
+            req_i = _norm_match_int(val)
+            cand_i = _norm_match_int(cand.get(key))
+            if req_i is None or cand_i is None or req_i != cand_i:
+                return False
+    return True
+
+
+def _select_resolved_items(
+    requested: list[Any], resolved_items: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """按当次 download.resolve 的结果做白名单匹配，拒绝外部伪造条目或 source_url。"""
+    if not requested:
+        raise _BusinessError(
+            {"code": "VALIDATION", "message": "items cannot be empty", "retryable": False}
+        )
+    selected: list[dict[str, Any]] = []
+    seen: set[int] = set()
+    for req in requested:
+        if not isinstance(req, dict) or not any(
+            req.get(k) not in (None, "") for k in _ITEM_MATCH_KEYS
+        ):
+            raise _BusinessError(
+                {
+                    "code": "VALIDATION",
+                    "message": "each item must be an object matching resolved items",
+                    "retryable": False,
+                }
+            )
+        hit = next(
+            (i for i, cand in enumerate(resolved_items) if _item_matches(req, cand, i)),
+            None,
+        )
+        if hit is None:
+            raise _BusinessError(
+                {
+                    "code": "VALIDATION",
+                    "message": "item not in resolved list or contains forged source_url",
+                    "retryable": False,
+                }
+            )
+        if hit not in seen:
+            seen.add(hit)
+            selected.append(dict(resolved_items[hit]))
+    return selected
+
+
 def tool_ingest_video(server: "_McpServer", args: dict[str, Any]) -> dict[str, Any]:
     """把视频弄进工作台：本地文件走 import.local，链接走 resolve + download.start。"""
     file_path = str(args.get("file_path") or "").strip()
@@ -553,18 +586,16 @@ def tool_ingest_video(server: "_McpServer", args: dict[str, Any]) -> dict[str, A
             ),
         }
     resolved = server.rpc("download.resolve", {"url": url})
+    resolved_items = [dict(item) for item in (resolved.get("items") or []) if isinstance(item, dict)]
     params = {"url": url}
     for key in ("quality", "backend"):
         value = args.get(key)
         if value:
             params[key] = value
-    # 把 resolve 的结果原样递下去（items / up_name / collection_title）。
-    # 少传这三样，download.start 发现 rows 为空会自己再 resolve 一次：同一个链接
-    # 打两遍网络，选集和 UP 名还可能跟调用方刚看到的那份不一致。
     if args.get("items") is not None:
-        params["items"] = args["items"]
+        params["items"] = _select_resolved_items(args["items"], resolved_items)
     else:
-        params["items"] = [dict(item) for item in (resolved.get("items") or [])]
+        params["items"] = resolved_items
     params["up_name"] = str(resolved.get("up_name") or "")
     params["collection_title"] = str(resolved.get("collection_title") or "")
     started = server.rpc("download.start", params)
@@ -607,13 +638,7 @@ def tool_transcribe_video(server: "_McpServer", args: dict[str, Any]) -> dict[st
 
 
 def tool_summarize_video(server: "_McpServer", args: dict[str, Any]) -> dict[str, Any]:
-    """起总结任务。
-
-    extra_prompt 与 summary_language 都真实转发：前者是 config.llm.extra_prompt 那个
-    布尔开关，False 是**明确的选择**，不能因为"假值"就当没传；后者非空时必须落在
-    SUMMARY_LANGUAGES 里，非法值由 summary.start 抛 VALIDATION（不在这里另判一遍，
-    免得两处白名单各自漂移）。
-    """
+    """起总结任务，原样转发 extra_prompt（含 False）与 summary_language。"""
     params: dict[str, Any] = {"project_id": str(args["project_id"])}
     for key in ("role", "model", "use_danmaku"):
         value = args.get(key)
@@ -1050,11 +1075,7 @@ TOOLS: dict[str, dict[str, Any]] = {
 
 
 class _McpServer:
-    """一行一条 JSON-RPC 的 stdio 服务端。
-
-    实例状态只有三样：懒装配出来的 service、本进程创建过的 job id 集合、输出流。
-    没有后台线程——MCP 的请求是串行的，多一个线程只会让关停时的顺序更难保证。
-    """
+    """一行一条 JSON-RPC 的 stdio 服务端（懒装配 service，串行处理）。"""
 
     def __init__(self, config_path: str | None = None, out: Any = None) -> None:
         self._config_path = config_path
@@ -1239,12 +1260,7 @@ class _McpServer:
     # ------------------------------------------------------------ 轮询
 
     def wait_jobs(self, job_ids: list[str], seconds: float, token: Any) -> dict[str, Any] | None:
-        """轮询到全部终结或超时。超时不取消任务，只把控制权还给调用方。
-
-        全部终结时返回**终结载荷**而不是 None：调用方等的就是结果，交回 None 会让
-        工具结果停在最初那份 ``queued`` 占位上——result 是空的、next_action 还在叫
-        人继续轮询、失败任务还挂着 isError=False。
-        """
+        """轮询到全部终结或超时；超时不取消任务，终结返回真实载荷。"""
         deadline = time.monotonic() + seconds
         seen_progress: dict[str, Any] = {}
         while True:
@@ -1279,12 +1295,7 @@ class _McpServer:
     def emit_progress(
         self, token: Any, job_id: str, status: str, progress: Any, seen: dict[str, Any]
     ) -> None:
-        """进度变化才发通知。没有令牌就不发——发了客户端也不认。
-
-        job 的 progress 是 **0.0..1.0** 的浮点（``app/jobs.py`` 成功时写 1.0），
-        而 MCP 的 notifications/progress 按 0..100 理解（配合 ``total: 100``）。
-        这里做唯一一次换算：不换算的话 50% 会被发成 0.5/100，客户端画出来是空的。
-        """
+        """进度变化才发通知（将 0.0..1.0 换算为 0..100，无令牌不发）。"""
         if token is None:
             return
         if seen.get(job_id) == progress:
@@ -1306,13 +1317,7 @@ class _McpServer:
     def terminal_payload(
         self, snapshot: list[dict[str, Any]], latest: dict[str, dict[str, Any]]
     ) -> dict[str, Any]:
-        """全部终结时的载荷：把真结果交回去，而不是留调用方在占位上。
-
-        snapshot 只带四个展示字段（job_id/status/progress/stage），真正的
-        result / error_code / error_message 在 latest 里那份 job.get 原始记录上。
-        少拼这一步，调用方等了 wait_seconds 拿到的仍是最初那份 queued 占位：
-        result 是空的、失败任务还挂着 isError=False。
-        """
+        """全部终结时的载荷：合并 latest 中的 result / error 字段。"""
         first = snapshot[0]
         status = str(first["status"] or "")
         error_code = (latest.get(first["job_id"]) or {}).get("error_code")
@@ -1389,11 +1394,7 @@ class _McpServer:
     # ------------------------------------------------------------ 关停
 
     def shutdown(self) -> None:
-        """取消本进程创建过的所有 job，再关 service。顺序不能反。
-
-        取消在前：service.close() 会先关 job manager，之后再 cancel 就找不到记录了，
-        子进程也就留在那儿。job.cancel 对终态是幂等 no-op，所以整批扫一遍最省事。
-        """
+        """先取消本进程创建过的全部 job，再关 service。"""
         if self._closed and self._service is None:
             return
         self._closed = True
@@ -1417,12 +1418,7 @@ class _McpServer:
 
 
 def prepare_stdio() -> None:
-    """把 stdin/stdout/stderr 钉成 UTF-8。
-
-    Windows 控制台默认是 GBK，中文标题写出去会变成 UnicodeEncodeError 或乱码；
-    协议行一旦编码坏掉，客户端读到的就是坏 JSON。打包版由 sidecar 自己 bind，
-    这里再 reconfigure 一次是幂等的。
-    """
+    """把 stdin/stdout/stderr 钉成 UTF-8。"""
     for stream in (sys.stdin, sys.stdout, sys.stderr):
         reconfigure = getattr(stream, "reconfigure", None)
         if reconfigure is None:
@@ -1434,10 +1430,7 @@ def prepare_stdio() -> None:
 
 
 def parse_args(argv: list[str]) -> tuple[str | None, bool]:
-    """只认 --config PATH / --config=PATH / -h。
-
-    不用 argparse：它出错时会往 stdout/stderr 打自己的用法，而 stdout 是协议通道。
-    """
+    """只认 --config PATH / --config=PATH / -h（不用 argparse，避免污染 stdout）。"""
     config_path: str | None = None
     index = 0
     while index < len(argv):

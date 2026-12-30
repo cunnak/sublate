@@ -1,21 +1,4 @@
-"""下载 worker：把"一个待下载单位"落成磁盘上的一集（P1-02 / P1-03 / P1-07）。
-
-这个文件只做编排，不实现下载与目录规则——那两件事分别在
-``core/downloader.py``（怎么下）与 ``core/layout.py``（下到哪）。
-
-三个决定值得写下来：
-
-**1. 已下载就复用，不重下。** 用户从合集点进来、上次中断过、或者手滑点了两次，
-   都会重复触发同一集。判据不是"目录存在"，而是"侧车里的 bvid+cid 就是这一集
-   且文件还在"——目录还存在但视频被删了，那必须重下。
-
-**2. 进度从 0.05 起跳。** 下载占了整个任务 5%→95% 的区间，剩下的 5% 留给
-   "写侧车 / 抽元信息 / 入库"。这样进度条到 100% 的时候，库里已经有东西了，
-   不会出现"进度满格但列表里找不到"。
-
-**3. 失败要落到项目上。** 任务失败由 JobManager 记账，但用户是在素材库里看这一集
-   的，所以 project.status/error 也必须同步——否则列表里它还是"就绪"。
-"""
+"""下载 worker：把"一个待下载单位"落成磁盘上的一集（P1-02 / P1-03 / P1-07）。"""
 
 from __future__ import annotations
 
@@ -325,6 +308,22 @@ def make_download_handler(
         if use_backend == "bbdown":
             ctx.log("[bbdown] 本次用 BBDown 下载（yt-dlp 失败后的兜底）")
 
+        raw_explicit = (
+            payload.get("url")
+            if payload.get("url") not in (None, "")
+            else item.get("source_url")
+        )
+        if raw_explicit not in (None, "") and not isinstance(raw_explicit, str):
+            raise WBError("VALIDATION", "下载链接必须是字符串")
+        target_url = downloader_mod.validate_download_url(
+            raw_explicit
+            if isinstance(raw_explicit, str) and raw_explicit != ""
+            else (
+                f"https://www.youtube.com/watch?v={external_id}"
+                if platform == "youtube"
+                else watch_url(bvid, page_no)
+            )
+        )
         ctx.check_cancel()
         ctx.progress(0.02, stage="准备目录")
         # 标题是外部可控字段，清洗与截断都在 source_stem 里收口；目录名和文件名用同一个
@@ -520,15 +519,7 @@ def make_download_handler(
                 ctx.log(f"[ffmpeg] 配置的目录里没有 ffmpeg：{raw_ffmpeg_dir}，改用自动探测")
         try:
             result = run_download(
-                url=str(
-                    payload.get("url")
-                    or item.get("source_url")
-                    or (
-                        f"https://www.youtube.com/watch?v={external_id}"
-                        if platform == "youtube"
-                        else watch_url(bvid, page_no)
-                    )
-                ),
+                url=target_url,
                 home=layout.root,
                 quality=quality,
                 cookie_file=cookie_file,

@@ -1,23 +1,12 @@
-r"""Windows Named Pipe JSON-RPC sidecar。
+r"""Windows Named Pipe JSON-RPC sidecar（零 TCP 监听，4 字节大端长度 + UTF-8 JSON）。
 
-为什么不是 HTTP。桌面壳要求全链路零监听端口：渲染进程 CSP 是
-connect-src 'none'，页面与后端的唯一通道就是这条 Named Pipe。管道名由
-Electron 主进程生成（\\.\pipe\wb-rpc-<pid>-<hex8>）并通过
---sidecar-pipe 传进来；本模块不解析任何 TCP 地址，也不启动任何服务端 socket。
-
-帧格式。每条消息是 4 字节大端 payload 长度 + UTF-8 JSON。长度前缀
-解决粘包/半包；单帧上限 32 MiB（冻结契约见 desktop/shared/ipc-contract.ts），
-超限的帧在编码端直接拒绝、在解码端只读 4 字节头就拒绝，不会按声明长度分配内存。
-
-并发模型。连接句柄以 FILE_FLAG_OVERLAPPED 打开；读、写各自用 OVERLAPPED +
-事件等待，读循环不会被一次写操作堵住。请求交给 ThreadPoolExecutor 分发；
-响应与 EventBus 推送统一进入一个专用写队列线程，保证一帧不会被另一帧从
-中间切开，也不会因为客户端暂时不读而把后台事件线程卡死。
+帧上限 32 MiB；OVERLAPPED 读写 + 串行写队列；断连只重建连接，app.shutdown 才停进程。
 """
 
 from __future__ import annotations
 
 import ctypes
+import hmac
 import json
 import os
 import queue
@@ -26,8 +15,12 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, BinaryIO, Mapping
 
+from video_workbench.infra import files
+from video_workbench.infra.pipe_security import FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_REJECT_REMOTE_CLIENTS, PipeSecurityDescriptor
+
 PROTOCOL_VERSION = 1
 MAX_FRAME_BYTES = 32 * 1024 * 1024
+_AUTH_TIMEOUT_SECONDS = 5.0
 
 # Named Pipe 常量（winbase.h）
 PIPE_ACCESS_DUPLEX = 0x00000003
@@ -56,13 +49,8 @@ _INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
 class _Overlapped(ctypes.Structure):
     """OVERLAPPED 的最小布局；不依赖 ctypes.wintypes（它没有这个类型）。"""
 
-    _fields_ = [
-        ("Internal", ctypes.c_size_t),
-        ("InternalHigh", ctypes.c_size_t),
-        ("Offset", ctypes.c_uint32),
-        ("OffsetHigh", ctypes.c_uint32),
-        ("hEvent", ctypes.c_void_p),
-    ]
+    _fields_ = [("Internal", ctypes.c_size_t), ("InternalHigh", ctypes.c_size_t), ("Offset", ctypes.c_uint32),
+                ("OffsetHigh", ctypes.c_uint32), ("hEvent", ctypes.c_void_p)]
 
 
 _KERNEL32: Any = None
@@ -153,7 +141,7 @@ def read_frame(stream: BinaryIO) -> dict[str, Any] | None:
 
 
 def _kernel32() -> Any:
-    """懒加载 kernel32，避免在非 Windows 上 import 时炸掉。"""
+    """懒加载 kernel32。"""
     global _KERNEL32
     if _KERNEL32 is not None:
         return _KERNEL32
@@ -183,21 +171,10 @@ def _kernel32() -> Any:
         lib.ConnectNamedPipe.restype = bool_int
         lib.DisconnectNamedPipe.argtypes = [handle]
         lib.DisconnectNamedPipe.restype = bool_int
-        lib.ReadFile.argtypes = [
-            handle,
-            ctypes.c_void_p,
-            dword,
-            ctypes.POINTER(dword),
-            ctypes.POINTER(_Overlapped),
-        ]
+        io_args = [handle, ctypes.c_void_p, dword, ctypes.POINTER(dword), ctypes.POINTER(_Overlapped)]
+        lib.ReadFile.argtypes = io_args
         lib.ReadFile.restype = bool_int
-        lib.WriteFile.argtypes = [
-            handle,
-            ctypes.c_void_p,
-            dword,
-            ctypes.POINTER(dword),
-            ctypes.POINTER(_Overlapped),
-        ]
+        lib.WriteFile.argtypes = io_args
         lib.WriteFile.restype = bool_int
         lib.GetOverlappedResult.argtypes = [
             handle,
@@ -245,18 +222,17 @@ def _overlapped_result(api: Any, handle: int, overlapped: _Overlapped) -> int:
     return int(transferred.value)
 
 
-def _create_pipe_instance(pipe_name: str) -> int:
+def _create_pipe_instance(pipe_name: str, first_instance: bool = True) -> int:
     api = _kernel32()
-    handle = api.CreateNamedPipeW(
-        pipe_name,
-        PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED,
-        PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
-        PIPE_UNLIMITED_INSTANCES,
-        _BUFFER_SIZE,
-        _BUFFER_SIZE,
-        0,
-        None,
-    )
+    open_mode = PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED
+    if first_instance:
+        open_mode |= FILE_FLAG_FIRST_PIPE_INSTANCE
+    pipe_mode = PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS
+    with PipeSecurityDescriptor() as security:
+        handle = api.CreateNamedPipeW(
+            pipe_name, open_mode, pipe_mode, PIPE_UNLIMITED_INSTANCES,
+            _BUFFER_SIZE, _BUFFER_SIZE, 0, security.pointer,
+        )
     if not handle or int(handle) == _INVALID_HANDLE_VALUE:
         raise ctypes.WinError(ctypes.get_last_error())
     return int(handle)
@@ -280,6 +256,7 @@ def _connect_pipe(api: Any, handle: int, stop_event: threading.Event | None = No
                     if stop_event.is_set():
                         if hasattr(api, "CancelIoEx"):
                             api.CancelIoEx(handle, ctypes.byref(overlapped))
+                            api.WaitForSingleObject(event, INFINITE)
                         return False
                     continue
                 raise ctypes.WinError(ctypes.get_last_error())
@@ -457,7 +434,7 @@ class _FrameWriter:
             request = item
             try:
                 _write_all_handle(self._handle, request.data, self._api)
-            except BaseException as exc:  # noqa: BLE001 - 写失败要通知所有等待者并停服务
+            except BaseException as exc:  # noqa: BLE001 - 写失败只断当前连接，不杀进程
                 self._error = exc
                 request.error = exc
                 try:
@@ -470,13 +447,46 @@ class _FrameWriter:
                 request.done.set()
 
 
+class _EitherStop:
+    def __init__(self, *events: threading.Event) -> None:
+        self._events = events
+
+    def is_set(self) -> bool:
+        return any(event.is_set() for event in self._events)
+
+
+def _authenticate_pipe(
+    writer: _FrameWriter, handle: int, api: Any, token: str, stop_event: threading.Event,
+) -> bool:
+    if not token:
+        return True
+    auth_timeout = threading.Event()
+    timer = threading.Timer(_AUTH_TIMEOUT_SECONDS, auth_timeout.set)
+    timer.start()
+    try:
+        frame = _read_frame_handle(handle, api, _EitherStop(stop_event, auth_timeout))
+        given = str(frame.get("token") or "").encode("utf-8") if frame else b""
+        ok = bool(frame and frame.get("type") == "auth" and isinstance(frame.get("token"), str))
+        ok = ok and hmac.compare_digest(given, token.encode("utf-8"))
+        if not ok:
+            return False
+        writer.send({"v": PROTOCOL_VERSION, "type": "auth_ok"}, wait=True)
+        return True
+    except Exception:  # noqa: BLE001 - 鉴权失败或超时立即断连
+        return False
+    finally:
+        timer.cancel()
+
+
 def _serve_connection(
     service: Any,
     handle: int,
     api: Any,
     stop_event: threading.Event,
+    auth_token: str = "",
 ) -> None:
-    writer = _FrameWriter(handle, api, stop_event)
+    conn_stop = threading.Event()
+    writer = _FrameWriter(handle, api, conn_stop)
 
     def sink(name: str, body: str) -> None:
         try:
@@ -484,27 +494,22 @@ def _serve_connection(
         except (TypeError, ValueError):
             payload = body
         try:
-            writer.send(
-                {
-                    "v": PROTOCOL_VERSION,
-                    "type": "evt",
-                    "name": name,
-                    "payload": payload,
-                }
-            )
+            writer.send({"v": PROTOCOL_VERSION, "type": "evt", "name": name, "payload": payload})
         except Exception:  # noqa: BLE001 - 事件是旁路，不能反过来杀任务
             pass
 
-    try:
-        service.events.set_sink(sink)
-    except Exception:  # noqa: BLE001
-        pass
-
     pool = ThreadPoolExecutor(max_workers=8, thread_name_prefix="wb-sidecar")
     try:
-        while not stop_event.is_set():
+        if not _authenticate_pipe(writer, handle, api, auth_token, stop_event):
+            return
+        try:
+            service.events.set_sink(sink)
+        except Exception:  # noqa: BLE001
+            pass
+        read_stop = _EitherStop(conn_stop, stop_event)
+        while not stop_event.is_set() and not conn_stop.is_set():
             try:
-                frame = _read_frame_handle(handle, api, stop_event)
+                frame = _read_frame_handle(handle, api, read_stop)
             except FrameError:
                 break
             except OSError:
@@ -558,18 +563,7 @@ _PICKED_DIR_INVALID = {
 
 
 def _register_picked_dir_envelope(service: Any, params: Any) -> dict[str, Any]:
-    """校验 `sidecar.register_picked_dir` 的入参并登记一个用户手选目录。
-
-    这是**传输层控制命令**，不是业务 RPC：它不进 `service.dispatch` 的路由表，
-    所以 RPC 基线仍然是 146 条。只有 Electron 主进程（经 Named Pipe）能调它，
-    渲染进程在 `shell-ipc.ts` 的 `wb:rpc` 就被挡掉了。
-
-    为什么必须有这一条：`fs.pick` 现在由 Electron 的 `dialog.showOpenDialog`
-    接管，Python 侧再也看不到"用户真的在系统对话框里点过哪个目录"这件事；
-    而 `merge.start` 只肯往工作区内或本进程登记过的目录写文件（见
-    `service._resolve_manual_out_dir`）。没有这个登记口，用户在工作区外选一次
-    输出目录就会被判 VALIDATION。
-    """
+    """传输层命令：登记 Electron 系统对话框选过的目录（不进 service.dispatch）。 """
     raw = params.get("path") if isinstance(params, Mapping) else None
     candidate = raw.strip() if isinstance(raw, str) else ""
     if candidate:
@@ -577,8 +571,7 @@ def _register_picked_dir_envelope(service: Any, params: Any) -> dict[str, Any]:
             absolute = os.path.isabs(candidate)
         except (TypeError, ValueError):  # 含 NUL 等非法字符时 isabs 自己会抛
             absolute = False
-        device = candidate.startswith("\\\\?\\") or candidate.startswith("\\\\.\\")
-        if not absolute or device:
+        if not absolute or files.is_device_or_unc_path(candidate):
             candidate = ""
     if not candidate:
         return {"ok": False, "error": dict(_PICKED_DIR_INVALID)}
@@ -685,29 +678,36 @@ def _handle_frame(
     )
 
 
-def _serve_forever(pipe_name: str, service: Any, stop_event: threading.Event) -> None:
+def _serve_forever(
+    pipe_name: str, service: Any, stop_event: threading.Event, auth_token: str = "",
+) -> None:
     api = _kernel32()
+    first_instance = True
     while not stop_event.is_set():
-        handle: int | None = _create_pipe_instance(pipe_name)
+        handle: int | None = _create_pipe_instance(pipe_name, first_instance=first_instance)
+        first_instance = False
         try:
             if not _connect_pipe(api, handle, stop_event):
                 break
-            _serve_connection(service, handle, api, stop_event)
+            _serve_connection(service, handle, api, stop_event, auth_token=auth_token)
         finally:
             if handle is not None:
                 api.CloseHandle(handle)
 
 
-def serve_pipe(pipe_name: str, config_path: str | None = None) -> int:
+def serve_pipe(
+    pipe_name: str, config_path: str | None = None, auth_token: str | None = None,
+) -> int:
     """以 sidecar 模式运行，直到收到 app.shutdown；返回进程退出码。"""
     from video_workbench.app.service import WorkbenchService
 
     resolved = normalize_pipe_name(pipe_name)
+    token = os.environ.get("WB_SIDECAR_TOKEN", "").strip() if auth_token is None else auth_token.strip()
     service = WorkbenchService(config_path=config_path)
     stop_event = threading.Event()
     try:
         service.logger.info("sidecar: Named Pipe 就绪 %s", resolved)
-        _serve_forever(resolved, service, stop_event)
+        _serve_forever(resolved, service, stop_event, auth_token=token)
         return 0
     finally:
         try:

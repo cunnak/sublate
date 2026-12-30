@@ -16,6 +16,19 @@ import { clipboard, shell } from "electron";
 import * as fs from "node:fs";
 import * as path from "node:path";
 
+import {
+  DANGEROUS_OPEN_EXTENSIONS,
+  SAFE_OPEN_EXTENSIONS,
+  isSafeOpenPathExtension,
+  isUncOrDevicePath,
+} from "./fs-path-policy";
+export {
+  DANGEROUS_OPEN_EXTENSIONS,
+  SAFE_OPEN_EXTENSIONS,
+  isSafeOpenPathExtension,
+  isUncOrDevicePath,
+} from "./fs-path-policy";
+
 export interface FsActionOk {
   ok: boolean;
 }
@@ -62,30 +75,32 @@ function isMacOSPlatform(): boolean {
 }
 
 /**
- * 平台无关的绝对路径判定。
+ * 平台无关的本地绝对路径判定（P0-02 收紧）。
  *
- * Windows 侧额外认 UNC 与 `\\?\` 长路径前缀：`path.win32.isAbsolute("\\\\?\\C:\\a")`
- * 在 Node 里本就是 true，这里显式写出理由，避免将来有人把它"简化"成只看盘符。
+ * 显式拒绝 UNC 共享路径（`\\host\share` / `//host/share`）与 Win32 设备命名空间
+ * （`\\?\` / `\\.\` / `//?/` / `//./`）及 NUL 字节，防止资源管理器或系统默认打开
+ * 触发远程 SMB 凭据泄露或设备节点访问。
  */
 export function isAbsolutePathCandidate(value: unknown): value is string {
   if (typeof value !== "string") return false;
   const trimmed = value.trim();
-  if (!trimmed) return false;
+  if (!trimmed || isUncOrDevicePath(trimmed)) return false;
   return isWindowsPlatform() ? path.win32.isAbsolute(trimmed) : path.posix.isAbsolute(trimmed);
 }
 
 /**
- * 统一前置校验：非空 string、绝对路径、真实存在。
+ * 统一前置校验：非空 string、本地绝对路径（非 UNC/设备路径）、真实存在且
+ * realpath 后仍不落到 UNC/设备命名空间。
  *
  * 不抛错、不抛异常：任何一项不满足都返回 false，调用方据此返回 `ok:false`。
- * 这里故意**不创建**任何文件/目录，也不做 statSync（符号链接、权限问题都算"不存在"，
- * 交给下面的 shell 调用兜底）——只保证"不把明显无效的字符串喂给 shell"。
  */
 export function isExistingAbsolutePath(absPath: unknown): absPath is string {
   if (!isAbsolutePathCandidate(absPath)) return false;
   const trimmed = absPath.trim();
   try {
-    return fs.existsSync(trimmed);
+    if (!fs.existsSync(trimmed)) return false;
+    const real = fs.realpathSync.native(trimmed);
+    return !isUncOrDevicePath(real);
   } catch {
     return false;
   }
@@ -126,13 +141,25 @@ export async function openOutputFolder(absPath: string): Promise<FsActionResult>
 }
 
 /**
- * 系统默认程序打开（D14 §14.2）。
+ * 系统默认程序打开（D14 §14.2 + P0-02 安全收紧）。
+ * 仅允许白名单内的非可执行文件扩展名，拒绝目录、可执行脚本与符号链接伪装。
  * `shell.openPath` 的返回值是 error string：空串视为成功，非空原样透传。
  */
 export async function openWithSystemDefault(absPath: string): Promise<FsActionResult> {
   if (!isExistingAbsolutePath(absPath)) return { ok: false };
+  const trimmed = absPath.trim();
+  if (!isSafeOpenPathExtension(trimmed)) {
+    return { ok: false, error: "forbidden-extension" };
+  }
   try {
-    const failure = await shell.openPath(absPath.trim());
+    const realPath = fs.realpathSync.native(trimmed);
+    if (isUncOrDevicePath(realPath) || !isSafeOpenPathExtension(realPath)) {
+      return { ok: false, error: "forbidden-extension" };
+    }
+    if (fs.statSync(realPath).isDirectory()) {
+      return { ok: false, error: "forbidden-extension" };
+    }
+    const failure = await shell.openPath(realPath);
     if (typeof failure === "string" && failure.length > 0) {
       return { ok: false, error: failure };
     }

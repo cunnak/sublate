@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from typing import TYPE_CHECKING
 
 from video_workbench.app.handlers._proxy import _S
@@ -9,6 +10,47 @@ from video_workbench.app.handlers._proxy import _S
 if TYPE_CHECKING:
     from pathlib import Path
     from typing import Any
+
+
+def _is_device_or_unc(text: str) -> bool:
+    """判定设备命名空间（\\\\?\\ / \\\\.\\ / //?/ / //./）、UNC 网络共享与空字节路径。"""
+    raw = str(text or "").strip()
+    if not raw or "\x00" in raw:
+        return True
+    return raw.replace("/", "\\").startswith("\\\\")
+
+
+def _is_drive_root(path_str: str) -> bool:
+    """判定是否为盘符根目录（如 C:\\、D:/、/）。"""
+    try:
+        norm = os.path.normpath(os.path.abspath(path_str))
+        return os.path.dirname(norm) == norm
+    except (OSError, ValueError):
+        return True
+
+
+def _abs_is_within(root: str, target: str) -> bool:
+    """纯字符串 abspath + commonpath 包含判定（不触盘）。"""
+    if not root or not target:
+        return False
+    try:
+        base = os.path.normcase(os.path.abspath(root))
+        cand = os.path.normcase(os.path.abspath(target))
+        return os.path.commonpath([base, cand]) == base
+    except (OSError, ValueError):
+        return False
+
+
+def _real_is_within(root: str, target: str) -> bool:
+    """基于 realpath + commonpath 的防符号链接越界判定。"""
+    if not root or not target:
+        return False
+    try:
+        base = os.path.normcase(os.path.realpath(root))
+        cand = os.path.normcase(os.path.realpath(target))
+        return os.path.commonpath([base, cand]) == base
+    except (OSError, ValueError):
+        return False
 
 
 class AppDiagnosticsMixin:
@@ -55,49 +97,67 @@ class AppDiagnosticsMixin:
             roots.append(_S.os.path.abspath(self.cfg.export_dir))
         return [_S.os.path.abspath(r) for r in roots if r]
 
+    def _get_picked_dirs_lock(self) -> Any:
+        lock = getattr(self, "_picked_dirs_lock", None)
+        if lock is None:
+            lock = _S.threading.RLock()
+            self._picked_dirs_lock = lock
+        return lock
+
+    def _picked_dirs_snapshot(self) -> list[str]:
+        with self._get_picked_dirs_lock():
+            return list(getattr(self, "_picked_dirs", ()) or ())
+
     def _remember_picked_dir(self, path: str | None) -> None:
-        """记下用户从系统对话框亲手选的目录（最多留 32 个），并落盘到 workbench.json。
-
-        **为什么要有这份名单。** 输出目录可以落在工作区外（用户的素材盘），
-        但 `merge_start` 不能因此接受页面递来的任意字符串——那就成了一个
-        「往任意目录写文件」的原语。判据是「这个人真的在系统对话框里点过它」，
-        而对话框是桌面层弹的，只有服务端这边记得住。
-
-        落盘只发生在这里（对话框 / `sidecar.register_picked_dir` 两个入口），
-        页面经 `app.settings.put` / `app.desktop_prefs.put` 写不进 `picked_dirs`。
-        落盘失败只记日志：这次选择在进程内照样生效。
-        """
-        target = _S.picked_dirs_mod.normalize(path)
-        if not target:
+        """记下用户从系统对话框亲手选的目录（最多留 32 个），并落盘到 workbench.json。"""
+        raw = _S.os.path.expandvars(_S.os.path.expanduser(str(path or "").strip()))
+        if not raw or _is_device_or_unc(raw) or not _S.os.path.isabs(raw):
             return
-        _S.picked_dirs_mod.push(self._picked_dirs, target)
-        cfg = getattr(self, "cfg", None)
-        if cfg is None or not cfg.source_path:
-            return
-        saved = list(cfg.picked_dirs)
-        _S.picked_dirs_mod.push(saved, target)
-        cfg.picked_dirs = saved
         try:
-            cfg.save()
-        except Exception as exc:  # noqa: BLE001 - 落盘失败不该拦住用户这次选择
-            self.logger.warning("已选输出目录写入配置失败：%s", exc)
+            real = _S.os.path.realpath(raw)
+        except OSError:
+            return
+        if _is_device_or_unc(real) or _is_drive_root(real) or not _S.os.path.isdir(real):
+            return
+        target = _S.os.path.normcase(real)
+        with self._get_picked_dirs_lock():
+            _S.picked_dirs_mod.push(self._picked_dirs, target)
+            cfg = getattr(self, "cfg", None)
+            if cfg is None or not cfg.source_path:
+                return
+            saved = list(cfg.picked_dirs)
+            _S.picked_dirs_mod.push(saved, target)
+            cfg.picked_dirs = saved
+            try:
+                cfg.save()
+            except Exception as exc:  # noqa: BLE001 - 落盘失败不该拦住用户这次选择
+                self.logger.warning("已选输出目录写入配置失败：%s", exc)
 
     def _trust_persisted_out_dir(self, out_dir: str | None) -> bool:
-        """把库里已落盘任务的 `out_dir` 重新登记为可信（进独立内存集合，不挤占 A 层 32 槽）。
-
-        续跑 / 重启恢复 / 重试走的是「早先已校验过」的路径，不是页面新递来的字符串；
-        进名单前仍要过三条判据：绝对、非设备路径、此刻确实存在的目录。
-        """
-        target = _S.picked_dirs_mod.usable_dir(out_dir)
-        if not target:
+        """把库里已落盘任务的 `out_dir` 重新登记为可信（进独立内存集合，不挤占 A 层 32 槽）。"""
+        raw = _S.os.path.expandvars(_S.os.path.expanduser(str(out_dir or "").strip()))
+        if not raw or _is_device_or_unc(raw) or not _S.os.path.isabs(raw):
             return False
-        self._trusted_persisted_dirs.add(target)
+        try:
+            real = _S.os.path.realpath(raw)
+        except OSError:
+            return False
+        if _is_device_or_unc(real) or _is_drive_root(real) or not _S.os.path.isdir(real):
+            return False
+        target = _S.os.path.normcase(real)
+        with self._get_picked_dirs_lock():
+            trusted = getattr(self, "_trusted_persisted_dirs", None)
+            if trusted is None:
+                trusted = set()
+                self._trusted_persisted_dirs = trusted
+            trusted.add(target)
         return True
 
     def _trusted_dirs(self) -> set[str]:
         """合并 A 层系统对话框目录与 B 层库内历史任务目录，供各导出边界统一查询。"""
-        trusted = getattr(self, "_trusted_persisted_dirs", None)
-        return set(self._picked_dirs) | (set(trusted) if trusted else set())
+        with self._get_picked_dirs_lock():
+            trusted = getattr(self, "_trusted_persisted_dirs", None)
+            return set(self._picked_dirs) | (set(trusted) if trusted else set())
 
     def _trust_persisted_payload(self, *payloads: Any) -> None:
         """对任务 payload / 复核上下文里的 `out_dir`（含 `state.out_dir`）逐个登记可信。"""
@@ -107,32 +167,71 @@ class AppDiagnosticsMixin:
     def _resolve_manual_out_dir(self, out_dir: str) -> Path:
         """校验用户手选/手填的输出目录，返回规范化后的 Path。
 
-        四条判据缺一不可：绝对路径、不是设备命名空间伪路径、是已存在的目录、
-        在工作区内或本次进程里被对话框选过。失败一律 `VALIDATION`——这是用户
-        能自己改的错，不该报成内部错误。
+        顺序强约束：先拒设备/UNC 与未命中白名单的路径，再做符号链接 realpath 复核，
+        最后才触盘判 isfile/isdir，杜绝白名单前的磁盘探测与 SMB 外连。
         """
-        from video_workbench.infra.files import is_within
-
         raw = str(out_dir or "").strip()
         expanded = _S.os.path.expandvars(_S.os.path.expanduser(raw))
+        if not expanded:
+            raise _S.WBError("VALIDATION", "输出目录要给绝对路径", raw)
+        if _is_device_or_unc(expanded):
+            raise _S.WBError("VALIDATION", "输出目录不能是设备或网络共享路径", raw)
         if not _S.os.path.isabs(expanded):
             raise _S.WBError("VALIDATION", "输出目录要给绝对路径", raw)
-        if expanded.startswith("\\\\?\\") or expanded.startswith("\\\\.\\"):
-            raise _S.WBError("VALIDATION", "输出目录不能是设备路径", raw)
-        target = _S.os.path.abspath(expanded)
-        if _S.os.path.isfile(target):
-            raise _S.WBError("VALIDATION", "输出目录指向的是一个文件，不是文件夹", target)
-        if not _S.os.path.isdir(target):
-            raise _S.WBError("VALIDATION", "输出目录不存在，先在资源管理器里建好", target)
-        in_roots = any(is_within(root, target) for root in self._allowed_roots())
-        picked = _S.os.path.normcase(target) in self._trusted_dirs()
-        if not (in_roots or picked):
+        target_abs = _S.os.path.abspath(expanded)
+        if _is_device_or_unc(target_abs):
+            raise _S.WBError("VALIDATION", "输出目录不能是设备或网络共享路径", raw)
+        if _is_drive_root(target_abs):
+            raise _S.WBError("VALIDATION", "输出目录不能是盘符根目录", target_abs)
+
+        roots = self._allowed_roots()
+        trusted = self._trusted_dirs()
+        root_candidates: list[str] = []
+        for root in roots:
+            root_candidates.append(root)
+            try:
+                root_candidates.append(_S.os.path.realpath(root))
+            except OSError:
+                pass
+        trusted_candidates: set[str] = set()
+        for item in trusted:
+            if not item:
+                continue
+            trusted_candidates.add(_S.os.path.normcase(_S.os.path.abspath(item)))
+            try:
+                trusted_candidates.add(_S.os.path.normcase(_S.os.path.realpath(item)))
+            except OSError:
+                pass
+
+        in_roots_abs = any(_abs_is_within(root, target_abs) for root in root_candidates)
+        picked_abs = _S.os.path.normcase(target_abs) in trusted_candidates
+        if not (in_roots_abs or picked_abs):
             raise _S.WBError(
                 "VALIDATION",
                 "输出目录要在工作区内，或者用「选择输出目录」按钮选一次",
-                target,
+                target_abs,
             )
-        return _S.Path(target)
+
+        try:
+            real = _S.os.path.realpath(target_abs)
+        except OSError as exc:
+            raise _S.WBError("VALIDATION", "输出目录路径无法解析", str(exc)) from exc
+        if _is_device_or_unc(real) or _is_drive_root(real):
+            raise _S.WBError("VALIDATION", "输出目录不能指向设备、网络共享或盘符根目录", real)
+        in_roots_real = any(_real_is_within(root, real) for root in roots)
+        picked_real = _S.os.path.normcase(real) in trusted_candidates
+        if not (in_roots_real or picked_real):
+            raise _S.WBError(
+                "VALIDATION",
+                "输出目录要在工作区内，或者用「选择输出目录」按钮选一次",
+                real,
+            )
+
+        if _S.os.path.isfile(real):
+            raise _S.WBError("VALIDATION", "输出目录指向的是一个文件，不是文件夹", real)
+        if not _S.os.path.isdir(real):
+            raise _S.WBError("VALIDATION", "输出目录不存在，先在资源管理器里建好", real)
+        return _S.Path(real)
 
     def _resolve_export_out_dir(self, out_dir: str = "") -> tuple[Path, bool]:
         """解析字幕/视频导出目录，返回 ``(目标目录 Path, 是否为自定义目录 bool)``。"""
@@ -144,16 +243,11 @@ class AppDiagnosticsMixin:
         if raw_cfg_dir or cfg_dir:
             raw_val = cfg_dir or raw_cfg_dir
             expanded = _S.os.path.expandvars(_S.os.path.expanduser(raw_val))
-            if (
-                not expanded
-                or not _S.os.path.isabs(expanded)
-                or expanded.startswith("\\\\?\\")
-                or expanded.startswith("\\\\.\\")
-            ):
+            if not expanded or _is_device_or_unc(expanded) or not _S.os.path.isabs(expanded):
                 raise _S.WBError("VALIDATION", "默认导出目录路径不合法", raw_val)
-            target = _S.os.path.abspath(expanded)
-            if target.startswith("\\\\?\\") or target.startswith("\\\\.\\"):
-                raise _S.WBError("VALIDATION", "默认导出目录不能是设备路径", raw_val)
+            target = _S.os.path.realpath(_S.os.path.abspath(expanded))
+            if _is_device_or_unc(target) or _is_drive_root(target):
+                raise _S.WBError("VALIDATION", "默认导出目录不能是设备、网络共享或盘符根目录", raw_val)
             if _S.os.path.isfile(target):
                 raise _S.WBError("VALIDATION", "默认导出目录指向的是一个文件，不是文件夹", target)
             if not _S.os.path.isdir(target):
@@ -165,20 +259,22 @@ class AppDiagnosticsMixin:
     def fs_reveal(self, path: str) -> dict[str, Any]:
         """在资源管理器里定位一个文件。
 
-        **只允许已存在的、落在已知根目录内的路径。** 这个接口的参数来自页面，
-        不加约束的话它就是一个"打开任意路径"的原语——虽然只是打开，
-        但足以用来探测本机目录结构。
+        **只允许已存在的、落在已知根目录内的路径。**
         """
-        from video_workbench.infra.files import is_within
-
-        target = _S.os.path.abspath(_S.os.path.expandvars(_S.os.path.expanduser(str(path))))
-        if not any(is_within(root, target) for root in self._allowed_roots()):
+        expanded = _S.os.path.expandvars(_S.os.path.expanduser(str(path or "").strip()))
+        if not expanded or _is_device_or_unc(expanded) or not _S.os.path.isabs(expanded):
+            raise _S.WBError("VALIDATION", "只允许打开工作区内的路径")
+        target_abs = _S.os.path.abspath(expanded)
+        roots = self._allowed_roots()
+        if not any(_abs_is_within(root, target_abs) for root in roots):
+            raise _S.WBError("VALIDATION", "只允许打开工作区内的路径")
+        target = _S.os.path.realpath(target_abs)
+        if _is_device_or_unc(target) or not any(_real_is_within(root, target) for root in roots):
             raise _S.WBError("VALIDATION", "只允许打开工作区内的路径")
         if not _S.os.path.exists(target):
             raise _S.WBError("NOT_FOUND", "路径不存在", target)
         try:
             if _S.os.name == "nt":
-                # /select 会打开父目录并选中该文件，比单纯 open 更符合"定位到"的意图
                 _S.os.startfile(  # noqa: S606 - 本机 GUI 应用，非不可信输入
                     _S.os.path.dirname(target) if _S.os.path.isfile(target) else target
                 )
@@ -370,10 +466,17 @@ class AppDiagnosticsMixin:
         """
         target = str(path or "").strip()
         if target:
-            resolved = _S.Path(_S.os.path.abspath(_S.os.path.expanduser(target)))
-            inside = any(_S.is_within(root, str(resolved)) for root in self._allowed_roots())
-            if not inside:
-                raise _S.WBError("VALIDATION", "诊断包只能写到媒体/缓存/日志目录里", str(resolved))
+            expanded = _S.os.path.expandvars(_S.os.path.expanduser(target))
+            if _is_device_or_unc(expanded) or not _S.os.path.isabs(expanded):
+                raise _S.WBError("VALIDATION", "诊断包只能写到媒体/缓存/日志目录里", target)
+            target_abs = _S.os.path.abspath(expanded)
+            roots = self._allowed_roots()
+            if not any(_abs_is_within(root, target_abs) for root in roots):
+                raise _S.WBError("VALIDATION", "诊断包只能写到媒体/缓存/日志目录里", target_abs)
+            real = _S.os.path.realpath(target_abs)
+            if _is_device_or_unc(real) or not any(_real_is_within(root, real) for root in roots):
+                raise _S.WBError("VALIDATION", "诊断包只能写到媒体/缓存/日志目录里", real)
+            resolved = _S.Path(real)
             if resolved.suffix.lower() != ".zip":
                 resolved = resolved.with_suffix(".zip")
         else:

@@ -241,7 +241,7 @@ python -m video_workbench.cli clip <project_id> --count 6 --export 3 # 选 6 条
   （结果应为空。）
 - **严格 CSP。** 渲染进程锁定 `connect-src 'none'`，页面本身无法发起 fetch / XHR / WebSocket；`nodeIntegration` 关闭、`contextIsolation` 开启。
 - **数据落点。** 配置 `~/.video-workbench/workbench.json`（单文件、唯一真源、顶层带 `schema_version`），数据库 `~/.video-workbench/wb.db`，B 站凭据 `~/.video-workbench/key.bin`。Sublate **绝不创建、绝不写入** `~/.bili-scribe/`。
-- **向外连接只由你触发**：下载视频、拉取语音模型、调用你自己配的大模型、检查更新。链路上没有我们的服务器。
+- **向外连接说明**：下载视频、拉取语音模型、调用你自己配的大模型由你使用时触发。**默认每 24 小时最多一次向 GitHub Releases 自动检查更新**（只读版本查询，不携带素材/Cookie/API Key，不自动下载或安装）；可在 **设置 → 启动时自动检查更新** 关闭（`auto_check_updates=false`）。链路上没有我们的服务器。
 
 威胁模型与校验流程见 [SECURITY.md](SECURITY.md)。
 

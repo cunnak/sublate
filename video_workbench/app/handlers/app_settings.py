@@ -94,8 +94,7 @@ class AppSettingsMixin:
 
     def settings_put(self, values: dict[str, Any]) -> dict[str, Any]:
         _S._reject_dotted(values)
-        restarted = self.cfg.apply(values)
-        saved = self.cfg.save()
+        restarted, saved = self.cfg.apply_and_save(values)
         self._reload_ffmpeg_if_needed(values)
         # 先落盘再通知：通知里带着新皮肤，界面会立刻重绘；
         # 如果落盘失败，前面已经 raise，界面不会显示成"已保存"。
@@ -135,9 +134,7 @@ class AppSettingsMixin:
     def desktop_prefs_put(self, **patch: Any) -> dict[str, Any]:
         """局部更新桌面偏好；只有显式给出的字段才会被改动。"""
         clean = {key: value for key, value in patch.items() if value is not None}
-        result = self.cfg.apply_desktop_prefs(clean)
-        # 先改内存再落盘：save 失败会抛，界面不会看到“已保存”。
-        self.cfg.save()
+        result = self.cfg.apply_desktop_prefs_and_save(clean)
         return result
 
     def skin_set(self, skin: str) -> dict[str, Any]:

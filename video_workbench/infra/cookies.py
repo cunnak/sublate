@@ -4,17 +4,20 @@
 ``--cookies cookies.txt``（Netscape 格式）。我们复用的是 bili-scribe 的加密凭据库，
 不能把 ``key.bin`` 直接喂给 yt-dlp——那是自家格式，喂过去等于没登录。
 
-**为什么写到缓存目录而不是数据目录。** 这是从凭据库里**解出来的明文**，
-放在 ``cache_root/cookies.bili.txt`` 里，过期就删；不放进 ``data/``，
-避免用户把整个 data 目录拷给别人时顺手把 Cookie 也送出去。
+**为什么写到独立运行目录而非缓存根目录。** 这是从凭据库里**解出来的明文**，
+落到 `key_path` 同级的私有 `.runtime/cookies.bili.txt`，彻底远离 `wb-media://`
+可达目录，写后立刻收紧当前用户 ACL，过期或进程退出即删。
 """
 
 from __future__ import annotations
 
 import os
+import tempfile
 import time
 from pathlib import Path
 from typing import Any, Iterable, Mapping
+
+from video_workbench.infra.files import restrict_file_to_current_user
 
 HEADER = (
     "# Netscape HTTP Cookie File\n"
@@ -66,19 +69,27 @@ def filter_bili(cookies: Mapping[str, Any]) -> dict[str, Any]:
 def write_netscape(
     path: str | Path, cookies: Mapping[str, Any], domain: str = DEFAULT_DOMAIN
 ) -> Path:
-    """写文件。权限收到 0600——除了当前用户不该有人读得到。"""
+    """原子写 Netscape Cookie 文件并把权限收到仅当前用户可读。"""
     target = Path(path)
     body = to_netscape(cookies, domain=domain)
     if not body:
         raise ValueError("没有可导出的 Cookie")
     target.parent.mkdir(parents=True, exist_ok=True)
-    tmp = target.with_suffix(target.suffix + ".tmp")
-    tmp.write_text(body, encoding="utf-8")
-    os.replace(tmp, target)
+    fd, tmp_name = tempfile.mkstemp(
+        dir=str(target.parent), prefix="." + target.name + ".", suffix=".tmp"
+    )
+    tmp = Path(tmp_name)
     try:
-        os.chmod(target, 0o600)
-    except OSError:  # pragma: no cover - Windows 上 chmod 只改只读位
-        pass
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(body)
+        os.replace(tmp, target)
+    except BaseException:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+    restrict_file_to_current_user(target)
     return target
 
 

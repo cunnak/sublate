@@ -1,15 +1,4 @@
-"""yt-dlp 下载器（方案书 5.3.4）。
-
-设计上只有三个决定，其余都是执行细节：
-
-1. **子进程 + JSON 行进度**。不 ``import yt_dlp``（那是把它当库用，一旦它阻塞或
-   崩掉，整个界面跟着假死）。父进程只读 stdout，一行一个事件。
-2. **取消要杀进程树**。yt-dlp 会 fork 出 ffmpeg 做合并；只 kill 父进程会留下
-   一个占着文件句柄的 ffmpeg，于是 ``.part`` 删不掉、目录被锁。Windows 上用
-   ``taskkill /T /F``。
-3. **失败要分类**。用户看到"下载失败"和看到"需要大会员"是完全两种反应。
-   分类只做一件事：把 yt-dlp 的英文 stderr 映射到我们自己的错误码。
-"""
+"""yt-dlp 下载器（方案书 5.3.4）：子进程 + JSON 进度、进程树取消与失败分类。"""
 
 from __future__ import annotations
 
@@ -24,9 +13,57 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Iterable
+import urllib.parse
 
 from ..app.errors import WBError
 from ..infra.ffmpeg import resolve_binary
+
+ALLOWED_DOWNLOAD_DOMAINS: tuple[str, ...] = (
+    "bilibili.com",
+    "b23.tv",
+    "bili2233.cn",
+    "youtube.com",
+    "youtu.be",
+    "youtube-nocookie.com",
+)
+_BARE_TARGET_RE = re.compile(r"^[A-Za-z0-9]+$")
+
+
+def validate_download_url(url: str) -> str:
+    """校验下载链接：禁控制字符/空白/连字符前缀，仅允许白名单域名的 http(s) URL。"""
+    if not isinstance(url, str):
+        raise WBError("VALIDATION", "下载链接必须是字符串")
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in url):
+        raise WBError("VALIDATION", "下载链接包含非法控制字符")
+    text = url.strip(" ")
+    if not text or text.startswith("-") or any(ch.isspace() for ch in text):
+        raise WBError("VALIDATION", "下载链接格式不合法", text[:200])
+    try:
+        parsed = urllib.parse.urlparse(text)
+    except ValueError as exc:
+        raise WBError("VALIDATION", "下载链接格式不合法", str(exc)) from exc
+    if parsed.scheme.lower() not in {"http", "https"}:
+        raise WBError("VALIDATION", "下载链接仅支持 http/https 协议", text[:200])
+    if parsed.username or parsed.password:
+        raise WBError("VALIDATION", "下载链接不允许携带凭据", text[:200])
+    host = (parsed.hostname or "").lower()
+    if not host or not any(host == d or host.endswith("." + d) for d in ALLOWED_DOWNLOAD_DOMAINS):
+        raise WBError("VALIDATION", f"不允许的下载域名：{host or text[:120]}")
+    return text
+
+
+def _guard_cli_url(url: str) -> str:
+    """CLI 入口校验：拒绝 `-` 开头/控制字符/空白；带协议或路径字符时强走 URL 白名单。"""
+    if not isinstance(url, str):
+        raise WBError("VALIDATION", "下载目标必须是字符串")
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in url):
+        raise WBError("VALIDATION", "下载目标包含非法控制字符")
+    text = url.strip(" ")
+    if not text or text.startswith("-") or any(ch.isspace() for ch in text):
+        raise WBError("VALIDATION", "下载目标格式不合法", text[:200])
+    if _BARE_TARGET_RE.fullmatch(text):
+        return text
+    return validate_download_url(text)
 
 # 画质 → 格式选择器（方案书 5.3.4）。
 # 1080P/720P 明确要 avc1，因为剪辑软件对 hevc 支持参差；4K/1080P+ 才放开编码，
@@ -114,15 +151,14 @@ def build_command(
     single: bool = True,
 ) -> list[str]:
     """拼 yt-dlp 命令行。纯函数，测试直接对参数断言。"""
+    safe_url = _guard_cli_url(url)
     cmd: list[str] = [
         yt_dlp_bin,
         "--newline",
         "--no-colors",
         "--no-warnings",
-        # 进度用 JSON 打出来：自己解析 "[download] 12.3%" 这种人类输出迟早被改版打断
         "--progress-template",
         f"{_PROGRESS_PREFIX}%(progress)j",
-        # 下完打一行元信息，用来回填"实际画质"
         "--print",
         f"after_move:{_PRINT_PREFIX}%(height)s|%(format_id)s|%(filepath)s",
         "--merge-output-format",
@@ -142,11 +178,10 @@ def build_command(
         cmd += ["--cookies", str(cookie_file)]
     proxy_text = str(proxy or "").strip()
     if proxy_text:
-        # 留空不传，让 yt-dlp 继承进程环境 HTTP_PROXY/HTTPS_PROXY（D3.5）。
         cmd += ["--proxy", proxy_text]
     if ffmpeg_dir:
         cmd += ["--ffmpeg-location", ffmpeg_dir]
-    cmd.append(url)
+    cmd += ["--", safe_url]
     return cmd
 
 
@@ -358,18 +393,11 @@ def _bbdown_candidates(
 
 
 def ytdlp_info(configured: str | Path | None = None) -> dict[str, Any]:
-    """yt-dlp 的探测结果，形状与 :func:`bbdown_info` 对齐（设置页并排显示）。
-
-    **状态查询，永不抛。** :func:`find_ytdlp` 在「配置了路径但文件不在」时会抛
-    ``DEPENDENCY_MISSING``（用户填错路径必须当场看得见），但设置页要的恰恰是
-    「没找到 + 你填的那个路径有问题」这行字，抛出去只会变成一句「内部错误」。
-    所以这里把那个异常收成 ``found=False`` + ``hint``。
-    """
+    """yt-dlp 的探测结果，形状与 :func:`bbdown_info` 对齐；状态查询永不抛。"""
     module = _module_available("yt_dlp")
     try:
         path = find_ytdlp(configured)
     except WBError as exc:
-        # hint 里带上用户填的原文，他才知道该改哪一格。
         return {
             "found": False,
             "path": str(configured or ""),
@@ -392,13 +420,7 @@ def ytdlp_info(configured: str | Path | None = None) -> dict[str, Any]:
 
 
 def find_ytdlp(configured: str | Path | None = None) -> str:
-    """找到可用的 yt-dlp 启动命令；找不到返回空串。
-
-    配置了 ``download.yt_dlp_path`` 时以它为准：先展开环境变量与 ``~``，
-    再确认文件真的在。**写错路径必须抛错，不许静默回落**——否则用户明明
-    填了一个不存在的 exe，界面却继续用 PATH 上那个旧版本，排查时完全看不出来。
-    留空时保持原有的内置/PATH/模块三级探测不变。
-    """
+    """找到可用的 yt-dlp 启动命令；配置了显式路径但不存在时直接抛 DEPENDENCY_MISSING。"""
     raw = str(configured or "").strip()
     if raw:
         expanded = os.path.expanduser(os.path.expandvars(raw))
@@ -424,7 +446,6 @@ def find_ytdlp(configured: str | Path | None = None) -> str:
     return ""
 
 
-#: find_ytdlp 可能返回的模块启动尾巴。顺序有意义：先匹配更长的 -m yt_dlp。
 MODULE_LAUNCH_SUFFIXES: tuple[tuple[str, list[str]], ...] = (
     (" -m yt_dlp", ["-m", "yt_dlp"]),
     (" --ytdlp", ["--ytdlp"]),
@@ -432,16 +453,7 @@ MODULE_LAUNCH_SUFFIXES: tuple[tuple[str, list[str]], ...] = (
 
 
 def ytdlp_argv(binary: str) -> list[str]:
-    """把 find_ytdlp 的返回值拆成 argv。
-
-    真实 exe 路径（尤其 C:/Program Files/...）必须原样保留；只有
-    "<python> -m yt_dlp" / "<python> --ytdlp" 这种模块启动串才拆成
-    [解释器路径, 模块标志]。解释器路径本身也可能带空格（例如装在
-    Program Files 下的 python.exe），不能交给 text.split() 按空格截断。
-
-    这里是唯一一份实现：下载链路与 youtube 都从它取 argv，别再各写一遍——
-    两份拷贝里只要有一份退化成 .split()，带空格的路径就会在那一侧静默炸掉。
-    """
+    """把 find_ytdlp 返回值拆成 argv（带空格 exe 路径原样保留，仅拆分模块启动后缀）。"""
     text = str(binary or "").strip()
     if not text:
         return []
@@ -499,18 +511,13 @@ def build_bbdown_command(
     cookie_file: str | Path | None = None,
     extra_args: str = "",
 ) -> list[str]:
-    """组装 BBDown 命令行。
-
-    BBDown 与 yt-dlp 的参数名不同：``--work-dir`` 指定落盘目录，画质用 ``-q`` 传它自己的
-    优先级串。只传"确定存在"的几个参数，其余交给用户用 ``download.bbdown_args`` 追加
-    ——不猜不认识的旗标，猜错的表现是"下载成功但文件在别处"。
-    """
-    argv: list[str] = [binary, url, "--work-dir", str(Path(home))]
+    """组装 BBDown 命令行。"""
+    safe_url = _guard_cli_url(url)
+    argv: list[str] = [binary, safe_url, "--work-dir", str(Path(home))]
     quality_key = str(quality or "").strip().upper()
     if quality_key in {"720P", "1080P", "1080P+", "4K"}:
         argv += ["-q", quality_key]
     if cookie_file:
-        # BBDown 认浏览器导出的 cookie 文本，我们手上的 key.bin 已导成 Netscape 格式。
         argv += ["--cookie", str(cookie_file)]
     extra = str(extra_args or "").strip()
     if extra:
@@ -643,22 +650,7 @@ def download(
     bbdown_args: str = "",
     bbdown_managed_dir: str | Path | None = None,
 ) -> DownloadResult:
-    """下载一集到 ``home/source.<ext>``——这是**暂存名**，不是最终文件名。
-
-    调用方（``workers/download_worker``）拿到返回路径后交给
-    ``layout.finalize_source`` 改成视频标题名。这里固定用暂存名是刻意的：
-    断点续传的 ``.part`` 文件名必须稳定，而 yt-dlp 自己的清洗规则和
-    ``sanitize_name`` 不一致，让它按标题写会留下两个名字对不上的现场。
-
-    ``backend`` 两种：``ytdlp``（默认）与 ``bbdown``（兜底，P1-08）。兜底**只在调用方
-    明确指定时**才走——不在这里做"失败了自动换一个"的静默切换。
-
-    ``yt_dlp_path`` 是配置里的 ``download.yt_dlp_path``（原始值，未展开）。留空则完全
-    沿用历史查找链；非空则交给 :func:`find_ytdlp`，**填错路径会让任务当场失败**，
-    而不是悄悄换用 PATH 上那个旧版本。
-
-    取消时：杀进程树 → 删 ``.part`` → 抛 ``CANCELED``。**不会**删已经下完的文件。
-    """
+    """下载一集到 ``home/source.<ext>``（暂存名）；取消时杀进程树、清 .part 并抛 CANCELED。"""
     home_path = Path(home)
     home_path.mkdir(parents=True, exist_ok=True)
 
