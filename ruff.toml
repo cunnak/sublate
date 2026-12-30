@@ -8,6 +8,7 @@
 #     video_workbench scripts tests/wb
 #
 # 验收时显式传路径，不依赖全仓扫描；请勿对字节锁文件加 # noqa。
+# tests/wb 全量在扫描域内（旧的 `tests/w?` 整目录 exclude 已删除）。
 
 line-length = 100
 target-version = "py310"
@@ -20,11 +21,14 @@ exclude = [
   "Temp",
   "docs/screenshots",
   "_tmp_imgs",
-  "tests/w?",
 ]
 
 [lint]
 select = ["E4", "E7", "E9", "F"]
+
+[lint.per-file-ignores]
+# 唯一豁免：该文件在 try/except playwright 条件导入之后才有模块级 import，E402 是有意为之。
+"tests/wb/test_summary_retired_roles.py" = ["E402"]
 
 [format]
 exclude = [

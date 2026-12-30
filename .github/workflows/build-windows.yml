@@ -92,6 +92,8 @@ jobs:
             'desktop/package.json',
             'desktop/package-lock.json',
             'desktop/electron-builder.yml',
+            'desktop/scripts/verify-pure-logic.mjs',
+            'desktop/scripts/bundle-logic.mjs',
             'scripts/scan_bare_cjk.py',
             'scripts/bare_cjk_baseline.txt',
             'scripts/check_file_sizes.py',
@@ -158,9 +160,21 @@ jobs:
         working-directory: desktop
         run: npm ci
 
-      - name: 前端类型检查（快速门禁，先红在这里比红在打包末尾便宜）
+      - name: 桌面端测试门禁（typecheck / 单测 / M2 自检 / 契约 / 纯逻辑）
         working-directory: desktop
-        run: npm run typecheck
+        run: |
+          $ErrorActionPreference = 'Stop'
+          npm run typecheck
+          if ($LASTEXITCODE -ne 0) { Write-Host '::error::typecheck 失败'; exit $LASTEXITCODE }
+          npm test
+          if ($LASTEXITCODE -ne 0) { Write-Host '::error::npm test 失败'; exit $LASTEXITCODE }
+          npm run test:m2
+          if ($LASTEXITCODE -ne 0) { Write-Host '::error::npm run test:m2 失败'; exit $LASTEXITCODE }
+          npm run test:contracts
+          if ($LASTEXITCODE -ne 0) { Write-Host '::error::npm run test:contracts 失败'; exit $LASTEXITCODE }
+          node scripts/verify-pure-logic.mjs
+          if ($LASTEXITCODE -ne 0) { Write-Host '::error::verify-pure-logic.mjs 失败'; exit $LASTEXITCODE }
+          Write-Host '[ok] 桌面端测试门禁通过（typecheck / unit / m2 / contracts / pure-logic）'
 
       - name: 下载并校验锁定的 BtbN LGPL FFmpeg
         run: |

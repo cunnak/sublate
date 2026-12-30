@@ -5,7 +5,7 @@
 ## 1. 它由两个进程组成
 
 ```
-┌──────────────────────────── VideoWorkbench.exe (Electron) ────────────────────────────┐
+┌──────────────────────────────── Sublate.exe (Electron) ────────────────────────────────┐
 │  main process (desktop/electron/main.ts)                                             │
 │    · 建窗、菜单、快捷键、Dockview 布局                                                 │
 │    · 起 sidecar 子进程，建命名管道                                                    │
@@ -40,7 +40,7 @@
 
 1. **零端口与严格 CSP。** 桌面壳严禁监听任何 TCP / HTTP / WS 端口。唯一通信渠道是 Windows 命名管道（`--sidecar-pipe`）与白名单只读 `wb-media://` 协议；渲染进程 `connect-src 'none'` 不可放宽。MCP 进程同样零端口，只走 stdin/stdout。
 2. **颜色零硬编码。** `scripts/check_colors.py` 守卫 `desktop/src/`（`.css` / `.ts` / `.tsx`），除唯一 Token 真源 `desktop/src/styles/tokens.css` 外零硬编码颜色；图标与 Canvas 绘图必须通过 `getComputedStyle` 读语义变量。
-3. **配置投影隔离。** `studio` / `system` 皮肤名、快捷键方案、Dockview 多屏布局、提示音设置一律写 `workbench.json`；回写共享 `config.yaml` 时必须把 `studio` 投影为 `ark`（`bili_scribe` 仅认 `ark` / `exhibition`），绝不写未知键。
+3. **单一配置 owner。** 运行时只写 `~/.video-workbench/workbench.json`（同目录 `wb.db`、`key.bin`）：`studio` / `system` 皮肤名、快捷键方案、Dockview 多屏布局、提示音设置都在这里。**绝不创建、绝不写入 `~/.bili-scribe/`，也不生成 `config.yaml` 或 `.bak`**。
 4. **协议与字体合规。** 全仓 MIT，严禁引入 GPLv3 / AGPL 依赖与禁分发字体；`MiSans` 不可改字形或单独拆包分发，且须保留 `THIRD_PARTY_NOTICES.md` 与「关于」页小米字体声明。
 5. **双轨回退基线。** 不得破坏 `video_workbench/desktop.py` 默认 pywebview 入口与 `video_workbench/web/`；每个阶段必须独立可构建、可测试、可回退。
 
@@ -138,7 +138,7 @@ skills/videoworkbench/  # 给 Agent 看的 MCP 用法说明
 
 ### RPC 面
 
-所有前端能力都走 `app/service.py` 的 `dispatch`。RPC 基线共 **150 条**，登记在 `tests/wb/rpc_baseline.txt`，由测试守住不漂移。加一条 RPC 就要同步那份基线。
+所有前端能力都走 `app/service.py` 的 `dispatch`。RPC 基线共 **183 条**，登记在 `tests/wb/rpc_baseline.txt`，由测试守住不漂移。加一条 RPC 就要同步那份基线。
 
 ### LLM 调用
 

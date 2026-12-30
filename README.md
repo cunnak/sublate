@@ -152,12 +152,12 @@ cd desktop && npm ci && npm run build && npm start       # main Electron desktop
 ### Input
 
 - **Bilibili** — `BV` / `av` / `ep` / `ss` / collection links, with optional logged-in quality tiers.
-- **YouTube as a first-class citizen** — single video (`watch?v=`, `youtu.be/`, `shorts/`, `live/`) and playlists (`playlist?list=`). Chapters are parsed and stored. Official human subtitles are reused by default (original → Chinese → English track priority), skipping local Whisper; auto-generated subtitles go through local Whisper unless you opt into reuse.
+- **YouTube as a first-class citizen** — single video (`watch?v=`, `youtu.be/`, `shorts/`, `live/`) and playlists (`playlist?list=`). Chapters are parsed and stored. Official human subtitles are reused by default (original → Chinese → English track priority), skipping local ASR; auto-generated subtitles go through local ASR unless you opt into reuse.
 - **Local video and audio files.**
 
 ### Local ASR and Subtitles
 
-`faster-whisper` runs locally. CUDA is used when present; otherwise it falls back to CPU with a thread cap and records `gpu_fallback` in the job notes. Subtitle editing includes QA checks, AI-assisted optimization, translation (with optional bilingual output and a glossary), and style presets.
+`CrispASR` runs locally (its inference runtime is downloaded on demand). Vulkan GPU acceleration is used when available, with automatic CPU fallback. Subtitle editing includes QA checks, AI-assisted optimization, translation (with optional bilingual output and a glossary), and style presets.
 
 ### AI Summary and Obsidian Note Package
 
@@ -241,7 +241,7 @@ python -m video_workbench.cli clip <project_id> --count 6 --export 3 # pick cand
   (The output should be empty.)
 - **Strict CSP.** The renderer runs `connect-src 'none'` — the page cannot `fetch`, `XHR`, or open a WebSocket. `nodeIntegration` is off and `contextIsolation` is on.
 - **Data locations.** Config `~/.video-workbench/workbench.json` (single source of truth with `schema_version`), database `~/.video-workbench/wb.db`, Bilibili credentials `~/.video-workbench/key.bin`. Sublate **never creates and never writes** `~/.bili-scribe/`.
-- **Outbound traffic**: downloading a video, fetching a Whisper model, or calling your configured LLM endpoint happens when you use those features. **By default, the desktop app checks GitHub Releases for updates once every 24 hours** (read-only version check; never auto-downloads or installs, sends no media/cookies/API keys). You can turn it off anytime via **Settings → Check for updates at startup** (`auto_check_updates=false`).
+- **Outbound traffic**: downloading a video, fetching a speech model or the CrispASR runtime, or calling your configured LLM endpoint happens when you use those features. **By default, the desktop app checks GitHub Releases for updates once every 24 hours** (read-only version check; never auto-downloads or installs, sends no media/cookies/API keys). You can turn it off anytime via **Settings → Check for updates at startup** (`auto_check_updates=false`).
 
 Threat model and release verification steps: [SECURITY.md](SECURITY.md).
 

@@ -152,12 +152,12 @@ cd desktop && npm ci && npm run build && npm start       # 主桌面壳（Electr
 ### 输入
 
 - **B 站** —— BV / av / ep / ss / 合集链接，可选登录态画质。
-- **YouTube 一等支持** —— 单视频（`watch?v=`、`youtu.be/`、`shorts/`、`live/`）与播放列表（`playlist?list=`）。解析时读取并保存 Chapters；检测到官方人工字幕时默认复用（原声 → 中文 → 英文选轨）跳过本地 Whisper，只有自动字幕时默认走本地 Whisper（界面提供「复用自动字幕」开关）。
+- **YouTube 一等支持** —— 单视频（`watch?v=`、`youtu.be/`、`shorts/`、`live/`）与播放列表（`playlist?list=`）。解析时读取并保存 Chapters；检测到官方人工字幕时默认复用（原声 → 中文 → 英文选轨）跳过本地 ASR，只有自动字幕时默认走本地 ASR（界面提供「复用自动字幕」开关）。
 - **本地视频与音频文件。**
 
 ### 本地转录与字幕
 
-`faster-whisper` 在本机运行。有 N 卡走 CUDA，没有则退回 CPU 并限制线程数，同时在任务备注记 `gpu_fallback`。字幕编辑含质检、AI 辅助优化、翻译（可双语输出与术语表）与样式预设。
+`CrispASR` 在本机运行（推理底座按需下载）。有显卡时走 Vulkan 加速，GPU 通路失败会自动降级 CPU。字幕编辑含质检、AI 辅助优化、翻译（可双语输出与术语表）与样式预设。
 
 ### AI 总结与 Obsidian 笔记包
 

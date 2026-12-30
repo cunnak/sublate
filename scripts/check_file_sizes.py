@@ -21,7 +21,7 @@ from pathlib import Path
 
 MAX_NEW_FILE_LINES = 600
 
-SOURCE_EXTS = frozenset({".py", ".ts", ".tsx", ".js", ".mjs", ".css"})
+SOURCE_EXTS = frozenset({".py", ".ts", ".tsx", ".js", ".mjs", ".cjs", ".css"})
 
 SKIP_PREFIXES = (
     "third_party/",

@@ -110,7 +110,7 @@ def test_step_rerun_multi_job_batch_tracks_all_jobs_until_last_finishes(
     proj, _ = _seed_project(service, tmp_path)
     pid = proj["id"]
     c1 = service.repo.candidate_insert(pid, kind="segment", start_ms=0, end_ms=20_000, title="章一")
-    c2 = service.repo.candidate_insert(pid, kind="segment", start_ms=20_000, end_ms=40_000, title="章二")
+    service.repo.candidate_insert(pid, kind="segment", start_ms=20_000, end_ms=40_000, title="章二")
 
     gate_second = threading.Event()
     second_started = threading.Event()

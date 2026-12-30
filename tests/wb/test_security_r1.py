@@ -242,7 +242,6 @@ def test_llm_opener_default_env_proxy_for_remote_and_no_proxy_for_local(monkeypa
     ph = [h for h in remote.handlers if isinstance(h, urllib.request.ProxyHandler)]
     assert len(ph) == 1 and "envproxy.invalid:8080" in ph[0].proxies.get("https", "")
     local = llm._opener_for("", "http://127.0.0.1:11434/v1")
-    lph = [h for h in local.handlers if isinstance(h, urllib.request.ProxyHandler)]
     assert all(not getattr(h, "proxies", {}) for h in local.handlers)
 
 def test_llm_transport_and_probe_do_not_follow_forbidden_302():

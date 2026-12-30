@@ -29,7 +29,8 @@ def touch(path: Path) -> Path:
 
 
 def test_running_job_becomes_interrupted_retryable(service):
-    job = service.repo.job_create("job_recover_1", "clip.export", None, {"a": 1})
+    # owner_pid=0 模拟上一次已退出/无主进程留下的孤儿任务（存活本进程 PID 受租约保护）
+    job = service.repo.job_create("job_recover_1", "clip.export", None, {"a": 1}, owner_pid=0)
     service.repo.job_update(job["id"], status="running", progress=0.4)
 
     stats = recovery.recover(service.repo)
@@ -42,7 +43,7 @@ def test_running_job_becomes_interrupted_retryable(service):
 
 
 def test_queued_job_also_counted(service):
-    job = service.repo.job_create("job_recover_2", "merge.run", None, {})
+    job = service.repo.job_create("job_recover_2", "merge.run", None, {}, owner_pid=0)
     service.repo.job_update(job["id"], status="queued")
 
     recovery.recover(service.repo)
@@ -60,7 +61,7 @@ def test_succeeded_job_is_untouched(service):
 
 
 def test_running_merge_marked_failed(service):
-    row = service.repo.merge_insert(items=[{"path": "a.mp4"}], mode="quick", status="running")
+    row = service.repo.merge_insert(items=[{"path": "a.mp4"}], mode="quick", status="running", owner_pid=0)
 
     stats = recovery.recover(service.repo)
 

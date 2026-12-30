@@ -72,16 +72,16 @@ git config --system --get core.autocrlf
     video_workbench scripts tests/wb
 ```
 
-**这两组参数都不能省，裸写 `ruff check video_workbench scripts tests/wb` 会报 5 个错。**
+**按上面的写法跑完才是 0 errors；裸写 `ruff check video_workbench scripts tests/wb` 会报 2 个错（全是字节锁文件自带的 F401 / F402）。**
 
-- `--force-exclude` 让 `ruff.toml` 的 `exclude` 对**你显式点名的路径**也生效。不带它时，显式列出的路径会绕过 `exclude`，于是 `tests/w?` 那一条失效，`tests/wb/test_asr_guardrails.py` 与 `tests/wb/test_cuda_installer.py` 里三条 `sys.path.insert` 之后的 `E402` 就冒出来了。
+- `--force-exclude` 让配置里的 exclude 对**你显式点名的路径**也生效。`tests/wb` 自 P2-13 起全量在扫描域内，不要再给它加整目录 exclude —— 唯一豁免是 `ruff.toml` 的 `[lint.per-file-ignores]` 里 `tests/wb/test_summary_retired_roles.py` 的 `E402`（playwright 条件导入之后的模块级 import）。
 - 三条 `--extend-exclude` 跳过字节锁定的 vendored 文件（`core/summary/roles.py`、`core/summary/summarizer.py`、`infra/notecache.py`）。它们带着上游的 `F401` / `F402`，而你没有权限去改 —— 改了会撞字节锁。
 
-实测四种组合（`ruff 0.17.3`，范围 `video_workbench scripts tests/wb`）：裸命令 `Found 5 errors`；只加 `--force-exclude` `Found 2 errors`；只加三条 `--extend-exclude` `Found 3 errors`；**两者都加 `All checks passed!`**。`ci.yml` 里用的就是最后这一条。
+实测四种组合（`ruff 0.17.3`，范围 `video_workbench scripts tests/wb`）：裸命令 `Found 2 errors`；只加 `--force-exclude` `Found 2 errors`；只加三条 `--extend-exclude` `All checks passed!`；**两者都加 `All checks passed!`**。`ci.yml` 里用的就是最后这一条。
 
-**`ruff format --check` 不进 CI。** 现读读数（`ruff 0.17.3`，范围 `video_workbench scripts tests/wb`）：`7 files would be reformatted, 90 files already formatted`。七份是 `core/summary/roles.py`、`core/summary/summarizer.py`（这两份是字节锁，改不动）、`core/summary/__init__.py`（WB 自有的权威层）、`core/cuda_installer.py`、`core/prompt_source.py`、`scripts/link_bili_scribe.py`、`scripts/probe_frozen_mcp.py`；`infra/notecache.py` 已 formatted。只要有那两份字节锁在里面，这条命令在不改它们的前提下就永远过不去。要格式化只对显式文件列表跑，**`ruff format .` 全仓一律不许跑**。
+**`ruff format --check` 不进 CI。** 原因在于仓库包含字节锁定的 vendored 文件（`core/summary/roles.py`、`core/summary/summarizer.py`）与历史文件，不做全仓重格式化（v1.8.0 实测 `ruff format --check --no-cache video_workbench scripts tests/wb` 为 `104 files would be reformatted, 332 files already formatted`）。要格式化只对显式文件列表跑，**`ruff format .` 全仓一律不许跑**。
 
-`ruff.toml` 的 `[lint] exclude` 覆盖 `.venv` / `build` / `dist` / `Temp` / `docs/screenshots` / `_tmp_imgs` / `tests/w?` 及若干独立脚本。**里面没有 vendored `.py`、没有那六份 txt、也没有 `bili_scribe`** —— 那三份 vendored 文件是靠上面的 `--extend-exclude` 挡的，不是靠 `exclude`。**不许为了让某条规则过而去改 `exclude` 或加 `# noqa`** —— 那等于用格式闸改锁定面，会撞字节锁。
+`ruff.toml` 的 `[lint] exclude` 覆盖 `.venv` / `build` / `dist` / `Temp` / `docs/screenshots` / `_tmp_imgs` 及若干独立脚本（**已删除 `tests/w?` 整目录 exclude，tests/wb 全量在扫描域内**）。**里面没有 vendored `.py`、没有那六份 txt、也没有 `bili_scribe`** —— 那三份 vendored 文件是靠上面的 `--extend-exclude` 挡的，不是靠 `exclude`。**不许为了让某条规则过而去改 `exclude` 或加 `# noqa`** —— 那等于用格式闸改锁定面，会撞字节锁。
 
 **`ruff format .` 全仓一律不许跑** —— 只对显式文件列表格式化。
 

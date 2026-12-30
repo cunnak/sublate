@@ -81,6 +81,25 @@ hiddenimports = [
     "video_workbench.workers.asr_engines.lid",
     # `--mcp` 只在 sidecar_entry._run_mcp() 的函数体内 import，静态分析看不到
     "video_workbench.mcp_server",
+    # R1–R5 新增的安全/并发/媒体子模块（静态 import，显式兜底；与 video_workbench.spec 同步）。
+    "video_workbench.infra.config_security",
+    "video_workbench.infra.pipe_security",
+    "video_workbench.infra.process_lease",
+    "video_workbench.infra.http_policy",
+    "video_workbench.infra.crispasr_zip",
+    "video_workbench.infra.picked_dirs",
+    "video_workbench.app.job_finish_fields",
+    "video_workbench.app.jobs_errors",
+    "video_workbench.app.service_progress",
+    "video_workbench.core.bbdown_net",
+    "video_workbench.core.clip_longform_cluster",
+    "video_workbench.core.downloader_runner",
+    "video_workbench.core.exporter_view",
+    "video_workbench.core.modes.coord_step_rerun_redispatch",
+    "video_workbench.core.nle_xml",
+    "video_workbench.core.reframe_smoothing",
+    "video_workbench.core.transcriber_runner",
+    "video_workbench.workers.download_worker_utils",
 ]
 
 # 子进程与下载腿要用的重依赖：装了就收，没装就别拦着构建（会打一条警告）。

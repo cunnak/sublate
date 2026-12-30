@@ -4,6 +4,26 @@ All notable changes to **Sublate** *(formerly VideoWorkbench)* are documented in
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.8.0] - 2026-12-30
+
+「红队整改六批（R1–R6）与 v1.8.0 发布准备」版本：收口安全信任边界、进程租约与并发、更新器与媒体管线、处理模式与章节、桌面前端竞态五批缺陷，并补齐 CI／lint／打包门禁与文档同步。
+
+### Changed
+
+- **R6 — 打包规格同步（`video_workbench.spec`, `video_workbench_sidecar.spec`）**：主程序 spec 的 `hiddenimports` 与 `video_workbench_sidecar.spec` 对齐（补 `video_workbench.app.sidecar`、`video_workbench.app.service`、`video_workbench.config`、ASR worker / CrispASR 引擎链与 `video_workbench.mcp_server` 等），`excludes` 补齐 `sherpa_onnx` / `tokenizers` / `torch` / `torchaudio` / `av`；两份 spec 并列入 R1–R5 新增子模块的兜底条目。`check_file_sizes.py` 的 `SOURCE_EXTS` 纳入 `.cjs`。
+- **R6 — CI / Lint 门禁**：`ruff.toml` 删除 `tests/w?` 整目录 exclude（`tests/wb` 全量纳入扫描，227 个文件），唯一豁免改为 `[lint.per-file-ignores]` 的 `tests/wb/test_summary_retired_roles.py: E402`，并清掉 `tests/wb` 里 11 处既有 lint 错；`ci.yml` 新增 `node scripts/verify-pure-logic.mjs` 与 `node tests/wb/frontend_test.js`（jsdom）两道门禁；`build-windows.yml` 的桌面前端门禁从只跑 `typecheck` 扩为 `typecheck` / `npm test` / `test:m2` / `test:contracts` / `verify-pure-logic` 全跑。
+- **R6 — 文档对齐**：`docs/architecture.md` 第 3 条不变量改为单一配置 owner（只写 `~/.video-workbench/workbench.json`，绝不触碰 `~/.bili-scribe/` 或 `config.yaml`），RPC 基线 150 → 183，窗口示意改 `Sublate.exe`；`AGENTS.md` 同步 RPC 数与 `.cjs`；`README.md` / `README.zh-CN.md` / `SECURITY.md` / `CONTRIBUTING.md` / `docs/development.md` 的 `faster-whisper` 与旧 ruff 读数同步为 CrispASR 与当前实测；`scripts/file_size_baseline.txt` 执行 `--tighten`（23 条下调、2 条剪枝）。
+- **R2 — fast-pytest 解耦**：`desktop.py` 延迟 import `webview`；`tests/wb/test_summary_retired_roles.py` 在无 playwright 时优雅跳过采集。
+- **版本号**：`video_workbench/__init__.py`、`desktop/package.json`、`desktop/package-lock.json` 由 `1.7.6` → `1.8.0`。
+
+### Fixed
+
+- **R1 — 安全信任边界**：`export.queue` 不再透传 `params.args`，`FFmpeg.run` 增加可执行文件校验与输出边界；`wb:shell:open-path` 等 IPC 加 allowlist 与非可执行扩展名白名单（拒绝 UNC/设备路径）；MCP `ingest_video` / `download.start` 的 `source_url` 加 HTTPS＋域名白名单、downloader 加 `--`；`bbdown_installer` / `crispasr_runtime` 修 Zip-Slip、重定向校验、大小/成员上限与 BadZipFile；`llm.py` 移除 FileHandler/FTPHandler/DataHandler 并限 `http(s)`、限制重定向与响应体；`WorkbenchConfig.save()` 与 `_picked_dirs` 加锁并改用唯一临时文件；`wb-media://` 收紧到 `cache_root/proxies` 与媒体扩展白名单并迁移/清理 `cookies.bili.txt`；sidecar 断连≠退出（`WaitForSingleObject`）并上前端退出横幅；Electron 加 `will-navigate` / `setWindowOpenHandler` 与安全 `href`；`config.validate` 禁止 `~/.bili-scribe/` 与盘根、`settings.put` 限可信目录；`public_view` 脱敏 `extra_headers`/`proxy`，Named Pipe 加 `PIPE_REJECT_REMOTE_CLIENTS` / `FILE_FLAG_FIRST_PIPE_INSTANCE` / `WB_SIDECAR_TOKEN` 与当前用户 NTFS ACL，updater 限官方 host；`picked_dirs` `//?/` 归一、`is_within` 用 `commonpath`+`realpath` 并先 allowlist 后 stat；日志脱敏凭据；`onboard` / `bili.auth.status` 完全离线并在 SECURITY/README 披露更新检查。
+- **R2 — 租约与并发**：`wb_job` / `wb_merge` 加 `owner_pid` 租约与 PID 存活探针、`_sweep_tmp` 按 `job_id` 限定，MCP 跳过全局恢复；`JobManager.submit` 预注册 `_cancel` 并在取消/关闭时立即 kill，`EventBus.cancel_pending`、`set_sink` 加锁、SQLite `BEGIN IMMEDIATE` 事务覆盖 4 处写入。
+- **R3 — 更新器与媒体管线**：`updater.ts` 把响应头超时与按块重置的流空闲超时分离；`batch_worker` 透传 `backend`、`download_worker` 读实时 `cfg.backend`、`reframe.py` 修 `CAP_PROP_POS_MSEC`/`_smooth_chunk`；`exporter.build_args` 快速重编带上 `burned`、`merge_precise` 的 `timed_out` 与 `anullsrc` 的 `-t` 修复；`quality_guard` 修 `qn=116`、±3% 容差、竖屏格式选择与登录过期归因，并先在隔离临时目录重下再原子 `os.replace`；FFmpeg 取消检查与 `ExportQueue` 取消贯到底层、transcriber 排干 stderr 并可取消原子抽音、downloader 非阻塞取消、代理临时文件原子化；Premiere XMEML 的 `<duration>`/`<format>` 与 FCPXML 23.976 `NDF` 修正。
+- **R4 — 模式与章节**：`job.clear`/`job.delete` 保护活跃 `download.batch` 子任务并补 SQL 活跃检查；`step.rerun` 在 `batch_total > 1` 时整批重派并发后重放 `subtitle.*_apply`；`whole_chapters` 改为真正单趟 `[0, duration_ms]` + `chapter_scope="project"` + `whole_<pid>` 虚拟 ID；`clip_longform_balance` 修相对毫秒/绝对秒、孤立章节归并；`_run_batch_isolated` 明确部分失败语义、<2 段合并失败、持久化 `clip.review` 选中 ID 与每次 `_collections_done`。
+- **R5 — 桌面前端**：`PublishPage` 的 `useEffect` 移到提前 return 前（修 hook 次序崩溃）；`SubtitleTablePanel` 加 `loadSeqRef`/`projectIdRef`/`rawOwnerProjectIdRef` 防跨项目串写；`useVirtualWindow` 改连续段 spacer 并修 `TimelinePanel` 的 `clampTime`/候选序号/playhead；`JobsPanel` 隐藏 `retrySoftwareSupported` 并加 tombstone/单调守卫，`statusbar-jobs` 稳定批处理分母、`use-panel-activity` 折叠加数去抖、`jobs-logic` 的 `EXPORT_PREFIXES` 排序；`SummaryPage`/Publish/Clip/ClipChapterTextCard 跨项目守卫并清 `watchedJobs`；`ipc-contract` 补齐 5 方法/5 参数/2 事件与 `err.TRANSCRIBE_ENGINE` 等 23 条 i18n；`SubtitlePage` 自动保存错误提示/撤销/键位，`CapturePage` 监听 `job.deleted`。
+
 ## [1.7.6] - 2026-12-29
 
 「10 项用户缺陷全量修复（B1–B4）与发布台双栏精修」版本：覆盖更新检查 403/429 网页回退、外置输出目录持久化、任务中心「进行中」标签与删除/清空/单步重跑、状态栏与步骤文案本地化、批处理导出进度聚合、处理模式「整片带章」导出、≤10 章全片均衡覆盖以及发布门禁确认卡与双栏视觉精修。

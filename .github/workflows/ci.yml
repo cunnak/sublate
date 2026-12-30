@@ -10,9 +10,9 @@
 #
 # 2. ruff check 必须带 --force-exclude，并且逐个 --extend-exclude 三个字节锁文件。
 #    理由（本地实测，不是猜的）：
-#      · ruff.toml 的 exclude 里有 `tests/w?`，它覆盖 tests/wb。
-#        不带 --force-exclude 时，显式传进命令行的路径会绕过 exclude，
-#        于是 tests/wb 被扫进来，冒出 E402（test_asr_guardrails.py、test_cuda_installer.py）。
+#      · ruff.toml 已删除 `tests/w?` 整目录 exclude —— tests/wb 全量在扫描域内（227 个文件）。
+#        唯一 per-file-ignore 是 tests/wb/test_summary_retired_roles.py 的 E402
+#        （playwright 条件导入之后的模块级 import，有意为之）。
 #      · video_workbench/core/summary/roles.py 与 summarizer.py 是逐字节锁定的 vendored
 #        副本，它们自带 F401 / F402（上游原样），不许为了让 lint 过而改一个字节。
 #      · infra/notecache.py 同理。
@@ -99,7 +99,7 @@ jobs:
             --extend-exclude video_workbench/infra/notecache.py `
             video_workbench scripts tests/wb
           if ($LASTEXITCODE -ne 0) {
-            Write-Host '::error::ruff check 有剩余问题。不要改 ruff.toml 的 exclude、也不要加 # noqa —— 那等于用格式闸改锁定面。'
+            Write-Host '::error::ruff check 有剩余问题。不要加 # noqa、也不要把 tests/wb 放回 exclude —— 那等于用格式闸改锁定面。'
             exit $LASTEXITCODE
           }
           Write-Host '[ok] ruff check 0 errors'
@@ -146,7 +146,18 @@ jobs:
           if ($LASTEXITCODE -ne 0) { Write-Host '::error::npm run test:m2 失败'; exit $LASTEXITCODE }
           npm run test:contracts
           if ($LASTEXITCODE -ne 0) { Write-Host '::error::npm run test:contracts 失败'; exit $LASTEXITCODE }
+          node scripts/verify-pure-logic.mjs
+          if ($LASTEXITCODE -ne 0) { Write-Host '::error::verify-pure-logic.mjs 失败'; exit $LASTEXITCODE }
           Write-Host '[ok] 前端单测与契约门禁通过'
+
+      - name: 前端骨架验收（tests/wb/frontend_test.js，jsdom）
+        run: |
+          $ErrorActionPreference = 'Stop'
+          npm ci
+          if ($LASTEXITCODE -ne 0) { Write-Host '::error::根目录 npm ci（jsdom）失败'; exit $LASTEXITCODE }
+          node tests/wb/frontend_test.js
+          if ($LASTEXITCODE -ne 0) { Write-Host '::error::tests/wb/frontend_test.js 失败'; exit $LASTEXITCODE }
+          Write-Host '[ok] tests/wb/frontend_test.js 通过'
 
       - name: 静态守卫 —— 零裸中文（desktop/src）
         run: |

@@ -80,9 +80,9 @@ $ cd desktop && npm run typecheck
 > tsc -p tsconfig.json --noEmit
 ```
 
-Both ruff flags matter, and the four measured combinations say why (`ruff 0.17.3`, scope `video_workbench scripts tests/wb`): bare `Found 5 errors`; `--force-exclude` alone `Found 2 errors`; the three `--extend-exclude` alone `Found 3 errors`; both together `All checks passed!`.
+Both ruff flags matter, and the four measured combinations say why (`ruff 0.17.3`, scope `video_workbench scripts tests/wb`): bare `Found 2 errors`; `--force-exclude` alone `Found 2 errors`; the three `--extend-exclude` alone `All checks passed!`; both together `All checks passed!`.
 
-- `--force-exclude` makes `ruff.toml`'s `exclude` apply to paths you named explicitly. Without it, `tests/w?` stops matching, and three `E402` in `tests/wb/test_asr_guardrails.py` and `tests/wb/test_cuda_installer.py` come back — those imports sit after `sys.path.insert` on purpose.
+- `--force-exclude` makes `ruff.toml`'s `exclude` apply to paths you named explicitly. `tests/wb` is fully in the lint scope (blanket `tests/w?` exclude removed, 227 files); the only exemption is the `tests/wb/test_summary_retired_roles.py` `E402` entry in `[lint.per-file-ignores]` (playwright conditional import followed by module-level imports).
 - The three `--extend-exclude` entries skip the byte-locked vendored files (`core/summary/roles.py` carries an upstream `F401`, `core/summary/summarizer.py` an upstream `F402`). Editing them to satisfy a lint rule breaks the byte lock.
 
 If you did not run something, say so explicitly. "Not verified: full pytest suite, because …" is a fine sentence. Silently omitting it is not.
@@ -173,9 +173,9 @@ $ cd desktop && npm run typecheck
 > tsc -p tsconfig.json --noEmit
 ```
 
-两处 ruff 参数都不能省，四种组合的实测读数说明了原因（`ruff 0.17.3`，范围 `video_workbench scripts tests/wb`）：裸命令 `Found 5 errors`；只加 `--force-exclude` `Found 2 errors`；只加三条 `--extend-exclude` `Found 3 errors`；两者都加 `All checks passed!`。
+两处 ruff 参数都不能省，四种组合的实测读数说明了原因（`ruff 0.17.3`，范围 `video_workbench scripts tests/wb`）：裸命令 `Found 2 errors`；只加 `--force-exclude` `Found 2 errors`；只加三条 `--extend-exclude` `All checks passed!`；两者都加 `All checks passed!`。
 
-- `--force-exclude` 让 `ruff.toml` 的 `exclude` 对你显式点名的路径也生效。不带它时 `tests/w?` 那一条失效，`tests/wb/test_asr_guardrails.py` 与 `tests/wb/test_cuda_installer.py` 里三条写在 `sys.path.insert` 之后的 `E402` 就回来了 —— 那三处是刻意的，挪走会真炸。
+- `--force-exclude` 让 `ruff.toml` 的 `exclude` 对你显式点名的路径也生效。`tests/wb` 全量在 lint 扫描域内（已删 `tests/w?` 整目录 exclude，227 个文件）；唯一豁免是 `[lint.per-file-ignores]` 里 `tests/wb/test_summary_retired_roles.py` 的 `E402`（playwright 条件导入之后的模块级 import）。
 - 三条 `--extend-exclude` 跳过字节锁定的 vendored 文件（`core/summary/roles.py` 带着上游的 `F401`，`core/summary/summarizer.py` 带着上游的 `F402`）。为了让某条 lint 规则过而去改它们，就是撞字节锁。
 
 没跑的就明说。「未验证：全量 pytest，因为……」是一句好话，悄悄省略不是。

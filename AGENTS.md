@@ -30,7 +30,7 @@ Read [docs/architecture.md](docs/architecture.md), [docs/development.md](docs/de
    - `third_party/bili-scribe` must never be modified.
    - Byte-locked vendored files (do not edit or add `# noqa`): `video_workbench/core/summary/roles.py`, `video_workbench/core/summary/summarizer.py`, `video_workbench/infra/notecache.py`.
    - SHA-locked prompt templates (do not edit; `-text` in `.gitattributes`): `video_workbench/resources/prompts/*.txt`.
-   - Preserve the registered RPC contract in `tests/wb/rpc_baseline.txt` (180 methods; add new routes there in the same change) and static imports needed by PyInstaller (`video_workbench_sidecar.spec`, `video_workbench.spec`).
+   - Preserve the registered RPC contract in `tests/wb/rpc_baseline.txt` (183 methods; add new routes there in the same change) and static imports needed by PyInstaller (`video_workbench_sidecar.spec`, `video_workbench.spec`).
 
 ## 3. Verification Commands
 
@@ -72,7 +72,7 @@ export PATH="/c/Program Files/Git/cmd:$PATH"
 
 ## 4. File-Size Ratchet & Anti-Bloat Rules
 
-- `scripts/check_file_sizes.py` enforces a deterministic line-count ratchet on tracked `.py`, `.ts`, `.tsx`, `.js`, `.mjs`, and `.css` files (excluding `third_party/`, `video_workbench/web/vendor/`, `desktop/sidecar/`, `docs/assets/`, and the 3 byte-locked `.py` files).
+- `scripts/check_file_sizes.py` enforces a deterministic line-count ratchet on tracked `.py`, `.ts`, `.tsx`, `.js`, `.mjs`, `.cjs`, and `.css` files (excluding `third_party/`, `video_workbench/web/vendor/`, `desktop/sidecar/`, `docs/assets/`, and the 3 byte-locked `.py` files).
 - **New/unlisted files ceiling:** `MAX_NEW_FILE_LINES = 600`.
 - **Legacy oversized files:** exact current limits are frozen in `scripts/file_size_baseline.txt`. Shrinking or deleting a baseline file passes automatically; run `python scripts/check_file_sizes.py --tighten` to lower or prune entries afterward.
 - **Do not raise limits or expand the baseline** to bypass a failure — split oversized modules behind stable facades and preserve monkeypatch targets with explicit static imports.

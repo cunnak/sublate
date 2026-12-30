@@ -28,7 +28,7 @@ Sublate（原 VideoWorkbench）是一个**本地优先**的桌面视频工作台
 
 **在范围内**：桌面应用本体（Electron 主进程与渲染进程）、Python Sidecar、内置 FFmpeg 的调用方式、`wb-media://` 协议、安装器与卸载器、构建产物与 GitHub Actions 工作流。
 
-**通常不在范围内**：上游第三方组件自身的漏洞（FFmpeg、Electron、faster-whisper、yt-dlp 等 —— 请报给上游，我们会跟进升级）、需要攻击者已经拿到本机管理员权限或物理接触设备才能利用的问题、你自己机器上被改过的构建产物。
+**通常不在范围内**：上游第三方组件自身的漏洞（FFmpeg、Electron、CrispASR、yt-dlp 等 —— 请报给上游，我们会跟进升级）、需要攻击者已经拿到本机管理员权限或物理接触设备才能利用的问题、你自己机器上被改过的构建产物。
 
 ---
 

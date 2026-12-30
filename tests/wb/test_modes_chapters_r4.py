@@ -2,19 +2,15 @@
 
 from __future__ import annotations
 
-import json
 import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
-import pytest
-
 from video_workbench.app.errors import WBError
 from video_workbench.app.jobs import PIPELINE_JOB_TYPE
 from video_workbench.core import clip_longform, clip_longform_balance, task_modes
-from video_workbench.core.modes.tracker import PipelineRunTracker
 
 
 def _seed_project(service, tmp_path: Path, *, title: str = "演示视频") -> tuple[dict[str, Any], Path]:
@@ -158,7 +154,6 @@ def test_step_rerun_batch_total_gt1_redispatches_all_targets(service, tmp_path: 
             service.repo.candidate_insert(proj["id"], kind="segment", start_ms=idx * 1000, end_ms=idx * 1000 + 900, title=f"第{idx + 1}章")
 
     def fake_compact(*, candidate_id: str = "", **kwargs):
-        jid = service.repo.job_create
         # 用真实 JobManager 建任务，但把项目号放进 payload 便于断言。
         row = service.jobs.submit("clip.compact", None, {"cid": candidate_id})
         return {"job": row}
@@ -270,7 +265,7 @@ def test_whole_chapters_export_single_pass_isolated_candidate_and_top10_cap(serv
         row = service.repo.candidate_insert(pid, kind="segment", start_ms=idx * 50_000, end_ms=idx * 50_000 + dur, title=f"第{idx + 1}章")
         ids.append(row["id"])
     # 子小节与高光不能进入整片章节列表。
-    child = service.repo.candidate_insert(pid, kind="segment", start_ms=10_000, end_ms=20_000, title="子小节", parent_id=ids[0])
+    service.repo.candidate_insert(pid, kind="segment", start_ms=10_000, end_ms=20_000, title="子小节", parent_id=ids[0])
     service.repo.candidate_insert(pid, kind="highlight", start_ms=10_000, end_ms=15_000, title="高光")
 
     class _StubFF:
