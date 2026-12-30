@@ -16,6 +16,8 @@ GetWindowRect，见 docs/decisions-product-defaults.md 的窄窗节）负责，
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 from video_workbench import desktop
 
 
@@ -49,7 +51,13 @@ def test_create_window_passes_the_module_min_size_untouched(monkeypatch):
         captured.update(kwargs)
         return _FakeWindow()
 
-    monkeypatch.setattr(desktop.webview, "create_window", fake_create_window)
+    monkeypatch.setattr(desktop, "webview", SimpleNamespace(create_window=fake_create_window))
+    monkeypatch.setattr(desktop, "_bs_desktop", lambda: SimpleNamespace(
+            _dark_title_bar=lambda *a: None,
+            _enable_context_menu=lambda *a: None,
+            _patch_webview_settings_hook=lambda: None,
+            skin_window_bg=lambda skin: "#181818",
+        ))
     # 界面文件必须真存在，否则 `create_window` 在建窗前就抛 FileNotFoundError。
     monkeypatch.setattr(desktop, "_ui_index", lambda: desktop.Path(__file__).resolve())
 

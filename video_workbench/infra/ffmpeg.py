@@ -603,15 +603,16 @@ def _fallback_log_line(active: str, nxt: str, exc: WBError) -> str:
 class FFmpeg:
     """命令行封装。每个方法都只做一件事，方便单独替换/跳过。"""
 
-    def __init__(self, prefer_dir: str | None = None, timeout: float = 600.0) -> None:
+    def __init__(self, prefer_dir=None, timeout=600.0, *, ffmpeg=None):
         self.prefer_dir = prefer_dir
         self.timeout = timeout
+        self._ffmpeg_override = ffmpeg  # 显式可执行文件覆盖（测试替身）；仍走运行白名单
 
     # ------------------------------------------------------------ 可用性
 
     @property
     def ffmpeg(self) -> str | None:
-        return find_binary("ffmpeg", self.prefer_dir)
+        return self._ffmpeg_override or find_binary("ffmpeg", self.prefer_dir)
 
     @property
     def ffprobe(self) -> str | None:

@@ -90,11 +90,29 @@ def validate_storage_patch(values: dict[str, Any], legacy_home: Path | None = No
             )
 
 
+#: 旧配置搬家时仍指向旧家的三项重定目标（与原 _reroot_legacy_storage 契约一致）。
+_LEGACY_REROUTE_DEFAULTS = {
+    "db_path": "~/.video-workbench/wb.db",
+    "key_path": "~/.video-workbench/key.bin",
+    "cache_root": "~/.video-workbench/cache",
+}
+
+
+def _points_into_legacy_home(raw: Any, legacy_home: Path) -> bool:
+    text = os.path.expanduser(os.path.expandvars(str(raw or "").strip()))
+    if not text:
+        return False
+    path = Path(os.path.abspath(text))
+    root = Path(os.path.abspath(str(legacy_home)))
+    return path == root or root in path.parents
+
+
 def reroot_legacy_storage(storage: Any, legacy_home: Path) -> None:
-    for field in STORAGE_STRING_FIELDS:
+    """旧配置搬家：只重定位向旧家的库/密钥/缓存；用户写在别处的路径原样保留。"""
+    for field, default in _LEGACY_REROUTE_DEFAULTS.items():
         current = getattr(storage, field, "")
-        if current and is_legacy_storage_path(current, legacy_home):
-            setattr(storage, field, STORAGE_DEFAULTS[field])
+        if current and _points_into_legacy_home(current, legacy_home):
+            setattr(storage, field, default)
 
 
 def _redact_proxy(raw: str) -> str:

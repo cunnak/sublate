@@ -190,7 +190,7 @@ def _points_into_legacy_home(raw: str) -> bool:
 
 
 def _reroot_legacy_storage(storage: StorageConfig) -> None:
-    """旧 YAML 搬家时把所有指向旧家的 storage.* 重定到新目录默认。"""
+    """旧配置加载时把指向旧家的库/密钥/缓存平滑重定到 ~/.video-workbench 默认。"""
     config_security_mod.reroot_legacy_storage(storage, legacy_home())
 
 
@@ -1169,10 +1169,9 @@ class WorkbenchConfig:
             if "cache_root" not in storage_dict:
                 cfg.storage.cache_root = str(target.parent / "cache")
         cfg.migrated_from = migrated_from
-        if migrated_from is not None:
-            # 旧 YAML 里的 storage 可能仍指着 ~/.bili-scribe（共用旧库/旧密钥）。
-            # 搬家必须在 save() 之前重定到新家默认，否则新库会继续打开旧库。
-            _reroot_legacy_storage(cfg.storage)
+        # 既有配置里的历史 ~/.bili-scribe 路径先平滑重定到新家，再交给 validate 把关；
+        # 迁移落盘之前也要先重定，否则新库会继续打开旧库。
+        _reroot_legacy_storage(cfg.storage)
         cfg.foreign_keys = sorted(set(foreign))
         cfg.picked_dirs = picked_dirs_mod.clean_config_list(migrated_raw.get("picked_dirs"))
         for key in cfg.foreign_keys:

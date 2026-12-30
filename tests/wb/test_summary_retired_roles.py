@@ -1,80 +1,47 @@
 """已退役角色键的可达性：生成入口、导出、界面、真库历史行。
 
-配套产品：`video_workbench/core/summarizer.py:106-139`（`resolve_role` 的两支）、
-`:1062-1073`（`to_markdown` 的角色那行）、`video_workbench/core/summary/__init__.py:205`
-（`role_label`，给界面用）、`video_workbench/web/js/pages/summary.js:190-195`（`roleText`）。
+`test_summary_drift.py` 与 `test_summary_parity.py` 现读 `RETIRED_ROLES` 推共有段；
+身份信息（`{standard, xueshu, shipin}`）只在本文件钉一份。
 
-## 这个文件是「退役集合等于哪三个键」的唯一 owner
-
-`test_summary_drift.py` 与 `test_summary_parity.py` 都需要「共有段」这个概念，
-它们**现读** `RETIRED_ROLES` 来推那段名单；身份信息（等于 `{standard, xueshu, shipin}`）
-只在这里钉一份。这样退役一个角色时只改一处，其它文件跟着动——
-本仓库已经因为「名单在四个文件里各写一份」在 task-24 红 5 条、task-31 红 15 条。
-
-## 三种口径必须分开，它们是三件事
-
-| 口径 | 谁负责 | 说什么 |
-|---|---|---|
-| 生成入口（显式提交） | `resolve_role` A 支 `:138` | 抛 `VALIDATION`：这是用户此刻的意图，悄悄改写＝替他改主意 |
-| 生成入口（配置/历史兜底） | `resolve_role` B 支 `:136-137` | 回落默认角色 + 把原因写进日志：脏数据不是此刻的意图 |
-| 展示 | `role_label`；页面 `adoptRole` 那句「注意」chip（`:661-666`）、`roleText`（`:190-195`） | 说人话：「学术分析（已停用）」 |
-| 出处 | `to_markdown` | 按**存进库的 key** 对回那一行：`角色：xueshu（已停用）` |
-
-**现读到的产品事实（决定界面腿钉在哪）**：单视频的版本行 meta 只有「日期 · 模型 · 字数」，
-**不含角色**（`summary.js:783`）；`roleText` 只用在合集总览行（`:1034`）与总览脚注（`:1114`）。
-所以界面上「历史行角色不可用」的可见形式是页头那颗「注意」chip——
-句子由 `adoptRole`（`:200-219`）生成，同时带上原 key、「已停用/已经不在角色列表里」、
-以及改用哪个角色。三条腿都钉（退役 / 未知 / 现役不该冒提示）。
-
-「已停用」与「未知角色」不许并成一类：前者用户要做的是换个角色，后者是把配置里那一行改对。
-所以每一层都有**两条**断言（退役键 + `zzz-not-a-role`），只写前者等于允许实现用同一个 `else` 兜住。
-
-## 为什么历史行必须用 Temp 夹具造，而不是查真库
-
-真库 `summary_version` 现存分布（现读）：`wengao 79 / shensi 4 / xiezuo 1 / standard 1 / fenxi 1`——
-**没有 xueshu 也没有 shipin 的行**（那两个角色退役前用户没生成过）。
-所以「退役键的历史行仍可读」这件事只能在 Temp 库里造行验证，交付里也如实写「夹具造」。
-真库那 1 条 `standard` 真行留在 `test_the_real_database_row_for_standard_is_still_readable`
-做**只读对照**（跑前跑后 sha 必须一致），它证明的是「真数据没被迁移脚本改写过」，不是「降级逻辑跑过」。
-
-## 牙齿（三条，各自只红它该红的那条）
-
-驱动器在 `%TEMP%` 下我自己带哨兵名的目录里做（禁碰仓库工作区文件）：
-
-* **T-1 `RETIRED_ROLES` 改回只含 `standard`**（即 `xueshu`/`shipin` 不再登记退役）→
-  必须红：本文件的身份集合那条、A/B 两支的样本角色（退役键变成现役键，行为整个翻掉）、
-  以及 drift/parity 里两处**现读**共有段（现读不等于没牙：锚点是逐字节锁定的 bs 原件，
-  退役少配一键会让共有段变长而公开面没变短）。
-* **T-2 把 `to_markdown` 的 `if shown not in ROLE_KEYS` 改成 `if False`**（即导出永不标注）→
-  只红导出的退役腿与未知腿两条；现役腿仍绿（它本来就不该标注）。
-* **T-3 把 `to_markdown` 里的三元后缀并成一个 `（已停用）`**（丢掉「未知角色」那一类）→
-  只红未知腿（现役腿与退役腿仍绿）。这条的存在理由就是文件头那句「两类不许并成一类」。
-* **T-4 把页面 `adoptRole` 的 `why` 也并成一个「已停用」**（Temp web 副本，`WB_WEB_ROOT` 指过去）→
-  只红界面那条未知腿；顺带证明界面腿读的确实是桥后面的真数据，不是 mock。
-  （同族坏法还有第二种：`state.roleNotice` 只在 `state.roleRetired` 非空时才赋值——
-  那会让未知键不冒提示，红的是未知腿，而退役腿仍绿。牙齿至少要有这两形，不能只坏合同点名的那一形。）
-
-实跑读数见交付里的命令原文。
+- 生成入口显式提交（`resolve_role` A 支）抛 `VALIDATION`；配置/历史兜底（B 支）回落默认并记日志。
+- `role_label` / 页面 chip 显示「学术分析（已停用）」；`to_markdown` 写 `角色：xueshu（已停用）`。
+- 「已停用」与「未知角色」不并类：每层各钉退役键与 `zzz-not-a-role` 两条断言。
+- 历史行在 Temp 库造行验证（真库无 xueshu/shipin 行），真库 standard 行只读对照 sha。
+- 牙齿 T-1..T-4 只在 %TEMP% 哨兵副本上改坏 `RETIRED_ROLES` / `to_markdown` / `adoptRole`。
 """
 
 from __future__ import annotations
 
 import hashlib
+import importlib.util
 import json
 import os
 import sqlite3
 from pathlib import Path
 
 import pytest
-from playwright._impl._errors import Error as PlaywrightError  # noqa: E402
 from test_summary import GOOD, FakeCtx, StubClient, _cfg  # 同目录、无 __init__.py
 from test_summary_parity import SHORT_BODY  # noqa: F401  造历史行时复用同一份正文形状
-from test_summary_real_backend_ui import (  # noqa: F401  两个 fixture 由 pytest 注入
-    browser as browser,
+
+_HAS_PLAYWRIGHT = importlib.util.find_spec("playwright") is not None
+PlaywrightError = (
+    __import__("playwright._impl._errors", fromlist=["Error"]).Error
+    if _HAS_PLAYWRIGHT
+    else RuntimeError
 )
-from test_summary_real_backend_ui import (
-    web_base_url as web_base_url,
-)
+
+if _HAS_PLAYWRIGHT:
+    from test_summary_real_backend_ui import browser as browser  # noqa: F401,E402
+    from test_summary_real_backend_ui import web_base_url as web_base_url  # noqa: F401,E402
+else:
+
+    @pytest.fixture(name="browser")
+    def _missing_pw_browser():
+        pytest.fail("playwright is required for browser tests")
+
+    @pytest.fixture(name="web_base_url")
+    def _missing_pw_web_base_url():
+        pytest.fail("playwright is required for browser tests")
 
 from video_workbench.core import summarizer as ad
 from video_workbench.core.summary import (
@@ -378,13 +345,14 @@ def _assert_notice_chip_visible(page) -> None:
     那套前置（b79 判据①的适用条件在这里不成立——写清楚，免得下一个人照抄展开步骤，
     也免得他以为我在用收起态的 `inner_text` 冒充可见）。
     """
-    from playwright.sync_api import expect
+    expect = __import__("playwright.sync_api", fromlist=["expect"]).expect
 
     expect(page.locator("#sum-chips span", has_text="上一版的角色").first).to_be_visible(
         timeout=10000
     )
 
 
+@pytest.mark.playwright
 def test_the_page_says_a_retired_history_role_is_stopped_and_what_it_switched_to(
     tmp_path, browser, web_base_url
 ):
@@ -411,6 +379,7 @@ def test_the_page_says_a_retired_history_role_is_stopped_and_what_it_switched_to
         page.close()
 
 
+@pytest.mark.playwright
 def test_the_page_keeps_an_unknown_history_role_a_different_message(
     tmp_path, browser, web_base_url
 ):
@@ -433,6 +402,7 @@ def test_the_page_keeps_an_unknown_history_role_a_different_message(
 # ------------------------------------------------------------- 6. 真库只读对照
 
 
+@pytest.mark.playwright
 def test_a_live_history_role_produces_no_switch_notice(tmp_path, browser, web_base_url):
     """现役角色的历史行**不该**冒任何「注意」提示——否则这条降级逻辑就在乱报。
 
@@ -493,6 +463,7 @@ def test_the_page_does_not_read_the_label_rows_the_cli_consumes():
     )
 
 
+@pytest.mark.playwright
 def test_the_mock_payload_has_every_key_the_real_service_sends(browser, web_base_url, tmp_path):
     """判据 5（task-41）：演示态载荷的**键集合**必须等于真服务那一份，两边都现读。
 

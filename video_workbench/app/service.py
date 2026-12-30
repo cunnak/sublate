@@ -400,6 +400,7 @@ class WorkbenchService(
         self,
         config_path: str | None = None,
         picker: Callable[[str], str | None] | None = None,
+        skip_recovery: bool = False,
     ) -> None:
         self.started_at = time.time()
         # picker 由桌面层注入（需要 webview 窗口句柄才能弹系统对话框）。
@@ -506,16 +507,14 @@ class WorkbenchService(
             # 每个任务的临时目录由 JobManager 在收尾时删：handler 里漏一个 finally
             # 就会在用户盘上留一堆中间文件，清理不该靠每个 handler 自己记得。
             tmp_root=Path(self.cfg.cache_root) / "tmp",
-            # 任务日志同时落盘（界面抽屉关掉之后还得留得住）
             logger=log_mod.log_line,
+            mark_interrupted=not skip_recovery,
         )
         self._export_output_lock = threading.Lock()
         self._export_reserved_outputs: set[str] = set()
         self.jobs.add_finish_listener(self._on_job_finished_release_outputs)
         self.jobs.register("dev.demo", self._demo_job)
-        # 上次崩/被杀留下的临时目录在这里清掉（`JobManager` 已把残留任务标失败，
-        # 所以此刻 cache/tmp 里的一切都是垃圾）
-        self.tmp_swept = self._sweep_tmp()
+        self.tmp_swept = [] if skip_recovery else self._sweep_tmp()
         # 服务端抽帧的磁盘缓存也在开机时清一次：正常路径的本地腿自己收尾，但服务端腿
         # 的缓存要跨任务复用，不能任务结束就删（并发采集会互删）。frames_days <= 0
         # 表示不自动清理，语义与配置 retention 的文案一致。
@@ -523,11 +522,10 @@ class WorkbenchService(
             Path(str(self.cfg.cache_root)) / "frames",
             int(getattr(self.cfg.storage.retention, "frames_days", 0) or 0),
         )
-        # 重启恢复：任务标 interrupted、合并记录收尾、项目阶段按产物回退。
-        # 放在这里而不是后台线程里跑——它是"打开窗口"的一部分，
-        # 界面第一眼看到的阶段必须是收敛后的结果。
-        self.recovery = recovery_core.recover(
-            self.repo, jobs=getattr(self.jobs, "interrupted", None)
+        self.recovery = (
+            {"jobs": 0, "merges": 0, "projects": 0, "rolled": []}
+            if skip_recovery
+            else recovery_core.recover(self.repo, jobs=getattr(self.jobs, "interrupted", None))
         )
 
         # 真实业务：单集下载 + 批量下载。并发由 limits 里的 semaphore 控制，
@@ -646,8 +644,8 @@ class WorkbenchService(
         # 自定义处理模式的流水线编排。它只借 jobs/repo/events，不持有自己的队列：
         # 任务终态仍由 JobManager 唯一说了算，这里只负责「按顺序把它们串起来」。
         self.pipelines = task_modes_mod.PipelineCoordinator(self)
-        # D4：自动恢复上次退出/崩溃前处于人工挑片挂起态（waiting_review=True）的流水线。
-        self.pipelines.restore_waiting_reviews()
+        if not skip_recovery:
+            self.pipelines.restore_waiting_reviews()
 
         self.router = Router()
         self._register_rpc()

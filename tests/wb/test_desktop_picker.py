@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 PROJ = Path(__file__).resolve().parents[2]
 if str(PROJ) not in sys.path:
@@ -30,7 +31,11 @@ class FakeWindow:
 
 def use_window(monkeypatch, result):
     window = FakeWindow(result)
-    monkeypatch.setattr(desktop.webview, "windows", [window], raising=False)
+    monkeypatch.setattr(
+        desktop,
+        "webview",
+        SimpleNamespace(OPEN_DIALOG="open", FOLDER_DIALOG="folder", windows=[window]),
+    )
     return window
 
 
@@ -76,5 +81,6 @@ def test_empty_items_are_dropped_before_joining(monkeypatch):
     assert desktop._make_picker()("files") == "C:/a.mp4"
 
 
-def test_no_window_returns_none():
+def test_no_window_returns_none(monkeypatch):
+    monkeypatch.setattr(desktop, "webview", SimpleNamespace(windows=[]))
     assert desktop._make_picker()("files") is None

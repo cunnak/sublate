@@ -32,20 +32,25 @@ import traceback
 from pathlib import Path
 from typing import Any, Callable
 
-import webview
+try:
+    import webview
+except ImportError:
+    webview = None
 
-# 标题栏配色、右键菜单/快捷键开关：这三件事在 bili-scribe 里是三轮实测换来的
-# （详见 bili_scribe/desktop.py 的注释）。复用它而不是抄一份，因为一旦 pywebview
-# 升级、`on_webview_ready` 的签名或 sender 语义变了，要改的只有一处。
-from bili_scribe.desktop import (
-    _dark_title_bar,
-    _enable_context_menu,
-    _patch_webview_settings_hook,
-    skin_window_bg,
-)
 from video_workbench import APP_NAME, __version__
 from video_workbench.app.service import WorkbenchService, roles_payload
 from video_workbench.config import WorkbenchConfig
+
+
+def _bs_desktop() -> Any:
+    from bili_scribe import desktop as bs_desktop
+    return bs_desktop
+
+
+def _require_webview() -> Any:
+    if webview is None:
+        raise ModuleNotFoundError("pywebview is required for legacy desktop GUI")
+    return webview
 
 WINDOW_TITLE = APP_NAME
 WINDOW_SIZE = (1360, 860)
@@ -271,11 +276,11 @@ class DesktopApi:
     def attach(self, window: webview.Window) -> None:
         self._window = window
         # 标题栏与右键菜单都要等 HWND / CoreWebView2 就绪，`shown` 是那个时刻。
-        window.events.shown += _dark_title_bar
-        window.events.shown += _enable_context_menu
+        bs = _bs_desktop()
+        window.events.shown += bs._dark_title_bar
+        window.events.shown += bs._enable_context_menu
         window.events.shown += _hook_dpi_changed
-        # 必须在 `webview.start()` 之前打补丁：窗口一建，`on_webview_ready` 就在跑了。
-        _patch_webview_settings_hook()
+        bs._patch_webview_settings_hook()
         # 事件出口。EventBus 的 sink 签名是 (name, payload_json)。
         self._service.events.set_sink(self._on_event)
 
@@ -550,6 +555,7 @@ def _roles(config_path: str | None = None) -> int:
 
 def create_window(service: WorkbenchService, api: DesktopApi) -> webview.Window:
     """建窗并挂桥。单独抽出来是为了让测试能在没有 `webview.start()` 的情况下检查参数。"""
+    _require_webview()
     index = _ui_index()
     if not index.exists():
         raise FileNotFoundError(f"找不到界面文件：{index}")
@@ -570,7 +576,7 @@ def create_window(service: WorkbenchService, api: DesktopApi) -> webview.Window:
         # 单窗口应用：关窗即退出，不要"确定关闭？"那一次多余确认。
         confirm_close=False,
         # 和界面当前皮肤底色一致，否则窗口出现一瞬间会闪一下白/黑。
-        background_color=skin_window_bg(service.cfg.ui.skin),
+        background_color=_bs_desktop().skin_window_bg(service.cfg.ui.skin),
         text_select=True,
     )
     api.attach(window)
@@ -655,9 +661,7 @@ def _bind_stdio() -> None:
 
 def main(argv: list[str] | None = None) -> int:
     raw = list(sys.argv[1:] if argv is None else argv)
-    # 一进来就收拾子进程的窗口：GUI 主进程与 --ytdlp / --asr-worker 两个入口都要
     _hide_console_children()
-    # 必须排在 argparse 与 _ensure_streams 之前：子进程要的是管道，不是日志文件
     if raw and raw[0] == "--asr-worker":
         _bind_stdio()
         return _run_asr_worker(raw[1:])
@@ -687,18 +691,14 @@ def main(argv: list[str] | None = None) -> int:
         help="以 Named Pipe sidecar 模式运行（PIPE 为 wb-rpc-<pid>-<hex8>，不开窗口）",
     )
     args = parser.parse_args(argv)
-
     if args.check:
         return _check(args.config)
-
     if args.roles:
         return _roles(args.config)
-
     if args.sidecar_pipe:
         from video_workbench.app.sidecar import serve_pipe
-
         return serve_pipe(args.sidecar_pipe, args.config)
-
+    _require_webview()
     try:
         service = WorkbenchService(config_path=args.config)
     except Exception as exc:  # noqa: BLE001 - 配置错必须当场说清楚

@@ -7,6 +7,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from video_workbench.core import exporter
 
 CONTRACT_FIELDS = {
@@ -173,10 +175,13 @@ def test_change_output_leaves_running_source_running():
 
 def test_change_output_rpc_returns_new_id_and_preserves_params(service):
     service._export_queue.launch = None
+    media_root = Path(service.cfg.media_root)
+    before_path = str(media_root / "before.mp4")
+    after_path = str(media_root / "after.mp4")
     source = service._export_queue.add(
         project_id="pj",
         title="RPC 换输出",
-        output_path="C:/out/before.mp4",
+        output_path=before_path,
         params={"source": "C:/media/a.mp4"},
         duration_sec=5,
         bitrate_bps=8_000_000,
@@ -186,7 +191,7 @@ def test_change_output_rpc_returns_new_id_and_preserves_params(service):
 
     result = service.dispatch(
         "export.queue.change_output",
-        {"item_id": str(source["id"]), "output_path": "C:/out/after.mp4"},
+        {"item_id": str(source["id"]), "output_path": after_path},
     )
     assert result["ok"] is True
     new_id = result["data"]["id"]

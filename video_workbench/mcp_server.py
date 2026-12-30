@@ -1091,7 +1091,9 @@ class _McpServer:
         if self._service is None:
             from .app.service import WorkbenchService
 
-            self._service = WorkbenchService(config_path=self._config_path, picker=None)
+            self._service = WorkbenchService(
+                config_path=self._config_path, picker=None, skip_recovery=True
+            )
         return self._service
 
     def rpc(self, method: str, params: dict[str, Any] | None = None) -> Any:

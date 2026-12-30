@@ -66,6 +66,12 @@ class AppDiagnosticsMixin:
         if not root.is_dir():
             return removed
         for entry in root.iterdir():
+            # layout-* 是 clip_compact_refine 的共享工作目录（名字不是 job_id），绝不清理。
+            if entry.name.startswith("layout-"):
+                continue
+            # 每个目录删除前复核实时活跃集合，避免用过期快照误删刚启动任务的临时目录。
+            if entry.name in self.repo.active_live_job_ids():
+                continue
             try:
                 if entry.is_dir():
                     for child in entry.rglob("*"):

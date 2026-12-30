@@ -17,8 +17,10 @@ import shutil
 import sqlite3
 import threading
 import time
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Iterator
 
 from video_workbench.app.errors import WBError
 
@@ -159,7 +161,8 @@ CREATE TABLE IF NOT EXISTS wb_merge (
   output_path TEXT,
   status TEXT NOT NULL,
   error TEXT,
-  created_at TEXT NOT NULL
+  created_at TEXT NOT NULL,
+  owner_pid INTEGER DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS wb_publish_note (
@@ -200,6 +203,7 @@ CREATE TABLE IF NOT EXISTS wb_job (
   error_message TEXT,
   attempts INTEGER DEFAULT 0,
   cancel_requested INTEGER DEFAULT 0,
+  owner_pid INTEGER DEFAULT 0,
   created_at TEXT NOT NULL,
   started_at TEXT,
   finished_at TEXT
@@ -266,6 +270,22 @@ def now_iso() -> str:
 #: 两处引用同一个常量：`connect()` 的参数与下面那条 `PRAGMA busy_timeout`，
 #: 改一处就够，不会出现"参数是 5、pragma 还是 3000"这种自相矛盾的读数。
 _DB_TIMEOUT_S = 5.0
+
+
+@contextmanager
+def atomic_write(conn: sqlite3.Connection) -> Iterator[None]:
+    """在 DB_LOCK 内执行 BEGIN IMMEDIATE ... COMMIT，异常完整 ROLLBACK。"""
+    with DB_LOCK:
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            yield
+            conn.execute("COMMIT")
+        except BaseException:
+            try:
+                conn.execute("ROLLBACK")
+            except sqlite3.Error:
+                pass
+            raise
 
 
 def connect(db_path: str | Path) -> sqlite3.Connection:
@@ -388,6 +408,12 @@ _ALL_COLUMN_BUCKETS = (
     _V9_COLUMNS,
 )
 
+# R2 进程租约列：幂等补列，不改 SCHEMA_VERSION（既有 v9 库直接就地补列）。
+_LEASE_COLUMNS = {
+    "wb_job": {"owner_pid": "INTEGER DEFAULT 0"},
+    "wb_merge": {"owner_pid": "INTEGER DEFAULT 0"},
+}
+
 
 def _assert_column_buckets() -> None:
     """schema 版本与补列桶的绑定检查。
@@ -411,7 +437,7 @@ _assert_column_buckets()
 def _merged_columns() -> dict[str, dict[str, str]]:
     """所有桶按版本顺序合并成 {表: {列: 类型}}。"""
     merged: dict[str, dict[str, str]] = {}
-    for bucket in _ALL_COLUMN_BUCKETS:
+    for bucket in (*_ALL_COLUMN_BUCKETS, _LEASE_COLUMNS):
         for table, columns in bucket.items():
             merged.setdefault(table, {}).update(columns)
     return merged
@@ -459,7 +485,13 @@ def _add_missing_columns(conn: sqlite3.Connection) -> list[str]:
         for name, kind in columns.items():
             if name in have:
                 continue
-            conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {kind}")
+            try:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {kind}")
+            except sqlite3.OperationalError as exc:
+                # 并发迁移可能已经抢先补上同一列；幂等忽略并继续。
+                if "duplicate column name" in str(exc).lower():
+                    continue
+                raise
             added.append(f"{table}.{name}")
     return added
 

@@ -272,6 +272,8 @@ class AppSettingsMixin:
             raise _S.exit_conflict_error() from None
         self._prune_deleted_jobs_cache(deleted)
         if deleted:
+            for jid in deleted:
+                self.events.mark_terminal(f"job.updated:{jid}")
             self.events.emit("job.deleted", {"ids": deleted})
         return {"deleted": deleted, "count": len(deleted)}
 
@@ -363,6 +365,8 @@ class AppSettingsMixin:
             raise _S.exit_conflict_error() from None
         self._prune_deleted_jobs_cache(deleted)
         if deleted:
+            for jid in deleted:
+                self.events.mark_terminal(f"job.updated:{jid}")
             self.events.emit("job.deleted", {"ids": deleted})
         return {"deleted": deleted, "count": len(deleted)}
 

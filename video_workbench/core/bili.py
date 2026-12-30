@@ -87,6 +87,33 @@ class TtlCache:
         return len(self._data)
 
 
+def _ensure_local_key(key_path: str) -> None:
+    """首次凭据探测时确保本地加密密钥存在（只建密钥，不初始化 Store、不联网）。"""
+    if not key_path:
+        return
+    path = Path(key_path).expanduser()
+    if path.exists():
+        return
+    try:
+        from cryptography.fernet import Fernet
+    except ImportError:
+        return
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except OSError:
+        return
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(Fernet.generate_key())
+        try:
+            os.chmod(path, 0o600)
+        except OSError:
+            pass
+    except OSError:
+        pass
+
+
 class _EncryptedStore(Store):
     """Refuse Store's plaintext fallback when cryptography is unavailable."""
 
@@ -172,6 +199,8 @@ class BiliGateway:
 
     def local_credential_status(self) -> dict[str, Any]:
         """Offline local login status; never calls the client factory."""
+        # 与既有冷启动契约一致：首次凭据探测确保 key.bin 已生成（不建 Store）。
+        _ensure_local_key(self._key_path)
         return read_local_login_status(self._db_path, self._key_path)
 
     def client(self) -> Any:

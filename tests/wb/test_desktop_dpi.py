@@ -5,6 +5,7 @@ from __future__ import annotations
 import ctypes
 import xml.etree.ElementTree as ET
 from pathlib import Path
+from types import SimpleNamespace
 
 from video_workbench import desktop
 
@@ -127,7 +128,13 @@ def test_create_window_enables_high_dpi_before_creating_window(monkeypatch):
 
     monkeypatch.setattr(desktop, "_enable_high_dpi", fake_dpi)
     monkeypatch.setattr(desktop, "_ui_index", lambda: Path(__file__).resolve())
-    monkeypatch.setattr(desktop.webview, "create_window", fake_create_window)
+    monkeypatch.setattr(desktop, "webview", SimpleNamespace(create_window=fake_create_window))
+    monkeypatch.setattr(desktop, "_bs_desktop", lambda: SimpleNamespace(
+            _dark_title_bar=lambda *a: None,
+            _enable_context_menu=lambda *a: None,
+            _patch_webview_settings_hook=lambda: None,
+            skin_window_bg=lambda skin: "#181818",
+        ))
 
     class _Service:
         class events:

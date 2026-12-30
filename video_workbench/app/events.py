@@ -54,6 +54,8 @@ class EventBus:
         self._sink: Sink | None = None
         self._last: dict[str, float] = {}
         self._pending: dict[str, tuple[str, dict[str, Any]]] = {}
+        # 已终态/已删除 key 的墓碑：清掉待补发并拒绝迟到 emit 重新入队（有界）
+        self._terminal: set[str] = set()
         # 关窗后没有 sink 时事件只能丢；记一条 warning 和累计丢弃数，不逐条刷屏
         self._drop_warned = False
         self._dropped = 0
@@ -63,15 +65,17 @@ class EventBus:
     # ---------------------------------------------------------- 装配
 
     def set_sink(self, sink: Sink | None) -> None:
-        self._sink = sink
+        with self._lock:
+            self._sink = sink
         if sink is not None:
             self._ensure_thread()
 
     def _ensure_thread(self) -> None:
-        if self._thread is not None and self._thread.is_alive():
-            return
-        self._thread = threading.Thread(target=self._loop, name="wb-events", daemon=True)
-        self._thread.start()
+        with self._lock:
+            if self._thread is not None and self._thread.is_alive():
+                return
+            self._thread = threading.Thread(target=self._loop, name="wb-events", daemon=True)
+            self._thread.start()
 
     def _loop(self) -> None:
         while not self._closed:
@@ -84,11 +88,15 @@ class EventBus:
         due: list[tuple[str, str, dict[str, Any]]] = []
         with self._lock:
             for key in list(self._pending):
+                if key in self._terminal:
+                    del self._pending[key]
+                    continue
                 name, payload = self._pending[key]
                 if now - self._last.get(key, 0.0) >= self._throttle:
                     due.append((key, name, payload))
                     del self._pending[key]
                     self._last[key] = now
+            self._trim_last_locked()
         for _key, name, payload in due:
             self._deliver(name, payload)
 
@@ -112,7 +120,8 @@ class EventBus:
             _LOGGER.warning("事件没有 sink 可送，丢弃: %s（之后只累计条数，不再逐条记）", name)
 
     def _deliver(self, name: str, payload: dict[str, Any]) -> None:
-        sink = self._sink
+        with self._lock:
+            sink = self._sink
         if sink is None:
             self._note_drop(name)
             return
@@ -147,11 +156,35 @@ class EventBus:
         token = f"{name}:{key}"
         now = time.monotonic()
         with self._lock:
+            if token in self._terminal:
+                return
             if now - self._last.get(token, 0.0) < self._throttle:
                 self._pending[token] = (name, body)
                 return
             self._last[token] = now
+            self._trim_last_locked()
         self._deliver(name, body)
+
+    def _trim_last_locked(self) -> None:
+        if len(self._last) > 2048:
+            for old_key in list(self._last)[:1024]:
+                self._last.pop(old_key, None)
+
+    def cancel_pending(self, key: str) -> None:
+        """取消某 key 的节流补发并清除节流时间戳（任务终态前调用）。"""
+        with self._lock:
+            self._pending.pop(key, None)
+            self._last.pop(key, None)
+
+    def mark_terminal(self, key: str) -> None:
+        """标记 key 已终态：清掉待补发事件，并拒绝该 key 后续迟到的 emit 重新入队。"""
+        with self._lock:
+            self._pending.pop(key, None)
+            self._last.pop(key, None)
+            self._terminal.add(key)
+            if len(self._terminal) > 2048:
+                for old_key in list(self._terminal)[:1024]:
+                    self._terminal.discard(old_key)
 
     def log(self, job_id: str, line: str) -> None:
         """攒一行任务日志。窗口到点（默认 200ms）合成一条事件发出去。
@@ -224,5 +257,6 @@ class EventBus:
                 self._deliver(name, payload)
         except Exception:
             pass
-        self._closed = True
-        self._sink = None
+        with self._lock:
+            self._closed = True
+            self._sink = None

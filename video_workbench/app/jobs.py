@@ -411,6 +411,7 @@ class JobManager:
         default_limit: int = 1,
         tmp_root: str | Path | None = None,
         logger: Callable[[str], None] | None = None,
+        mark_interrupted: bool = True,
     ) -> None:
         self.repo = repo
         self.events = events
@@ -427,6 +428,7 @@ class JobManager:
         self._pool_sems: dict[str, _CancellableBoundedSemaphore] = {}
         self._pools: dict[str, str] = {}
         self._cancel: dict[str, threading.Event] = {}
+        self._finished_ids: deque[str] = deque(maxlen=2048)
         self._threads: dict[str, threading.Thread] = {}
         self._procs: dict[str, set[Any]] = {}
         self._logs: dict[str, deque[str]] = {}
@@ -442,7 +444,7 @@ class JobManager:
         # 上次进程异常退出留下的 running 任务，开机就标失败，否则会永远卡着
         # 先记下「收拾了几个」，再交给启动恢复去汇总——否则统计永远是 0：
         # 等恢复跑到那一步，库里已经没有 running 的活了。
-        self.interrupted = self.repo.job_mark_interrupted()
+        self.interrupted = self.repo.job_mark_interrupted() if mark_interrupted else 0
         # 任务日志同时落盘：界面上关掉抽屉，日志还得留得住（用户回头要看"为什么失败"）
         self._logger = logger
         self._finish_listeners: list[Callable[[str, dict[str, Any]], None]] = []
@@ -533,23 +535,18 @@ class JobManager:
         pool: str | None = None,
         job_id: str = "",
     ) -> dict[str, Any]:
-        """提交一条任务；pool 可按单条任务临时改走哪个并发池。
-
-        传入 job_id 只有一种场景：父卡要先落库、子任务号又必须写在父卡里
-        （自动化流水线的 download.batch）。调用方先自己取一个号交给父任务，
-        再用同一个号提交，父子两边的 job_id 从第一刻起就是同一串字符。
-
-        - 默认（None）沿用 register(pool=...) 登记的池；
-        - 传空串显式不走池（临时跳过注册时绑定的并发池）；
-        - 其它名字必须是已配置的池，写错按无池处理——单条任务的笔误不该把活卡死。
-        """
+        """提交一条任务；_cancel 在入库与 emit 前先登记，窗口内取消可直接收尾。"""
         if job_type not in self._handlers:
             raise WBError("UNSUPPORTED", f"未知任务类型：{job_type}")
+        job_id = str(job_id or "").strip() or new_id("job")
+        cancel_event = threading.Event()
         with self._lock:
             if self._closed:
                 raise exit_conflict_error()
+            if job_id in self._cancel:
+                raise WBError("CONFLICT", "任务正在进行中，不能重复提交")
+            self._cancel[job_id] = cancel_event
 
-        # 池在提交时定死：之后改登记表也不影响已提交任务排的是哪条队。
         if pool is None:
             effective_pool: str = self._pools.get(job_type) or ""
         elif pool == "":
@@ -557,10 +554,6 @@ class JobManager:
         else:
             effective_pool = pool if pool in self._pool_limits else ""
 
-        wanted_id = str(job_id or "").strip()
-        job_id = wanted_id or new_id("job")
-        # 复制一份再注入：调用方可能在复用同一个 payload 字典（retry 直接拿库里那份），
-        # 就地改它等于悄悄改写历史记录。
         body = dict(payload or {})
         if job_type != PIPELINE_JOB_TYPE and "pipeline_id" not in body:
             bound = self.current_pipeline()
@@ -568,36 +561,37 @@ class JobManager:
                 body["pipeline_id"] = bound
         try:
             job = self.repo.job_create(job_id, job_type, project_id, body)
-        except RepoClosed:
-            # 与上面那个 _closed 检查是同一条竞态的另一半：检查通过之后、写库之前
-            # 连接被关掉。对界面来说两种情况都是「程序正在退出」。
-            raise exit_conflict_error() from None
+        except BaseException as exc:
+            with self._lock:
+                self._cancel.pop(job_id, None)
+            if isinstance(exc, RepoClosed):
+                raise exit_conflict_error() from None
+            raise
         thread = threading.Thread(
             target=self._run,
             args=(job_id, job_type, project_id, body, effective_pool),
             name=f"wb-job-{job_type}-{job_id[-4:]}",
             daemon=True,
         )
-        # 事件必须在 start() 之前发（界面靠它插第一行），但不能在 _lock 里发：
-        # emit_now 会走到 EventBus 自己的锁，两把锁叠在一起是白送的死锁面。
         created_row = dict(job)
         pipeline_id_text = str(body.get("pipeline_id") or "").strip()
         if pipeline_id_text:
             created_row["pipeline_id"] = pipeline_id_text
         self.events.emit_now("job.created", {"job": created_row})
 
-        # 登记与 start() 必须在同一个临界区：shutdown() 也在这把锁里拍快照。
-        # 拆成两段就会出现「已登记、没起来」的线程被 join（RuntimeError），
-        # 或者「起来了、没登记」的线程从快照后面溜过去（跑到 repo.close() 之后）。
+        # 登记与 start() 必须在同一个临界区，且不能覆盖窗口内已被置位的 cancel Event。
         with self._lock:
             if self._closed:
-                # 上面那次检查之后、这里登记之前 shutdown() 已经开跑：这条线程
-                # 不在它的快照里，起来就没人 kill/join。库里那行留给下次启动的
-                # job_mark_interrupted() 收，不在这里加第二条清理路径。
+                self._cancel.pop(job_id, None)
                 raise exit_conflict_error()
-            self._cancel[job_id] = threading.Event()
-            self._threads[job_id] = thread
-            thread.start()
+            already_canceled = cancel_event.is_set()
+            if not already_canceled:
+                self._threads[job_id] = thread
+                thread.start()
+        if already_canceled:
+            with self._lock:
+                self._cancel.pop(job_id, None)
+            self._finish(job_id, "canceled", {"code": "CANCELED", "message": "任务已取消"})
         return job
 
     def submit_batch(
@@ -740,6 +734,7 @@ class JobManager:
         with self._lock:
             lines = list(self._logs.pop(job_id, ()) or ())
             self._procs.pop(job_id, None)
+            self._finished_ids.append(job_id)
         if status != "succeeded" and lines:
             # 先把攒着的日志发出去，避免"任务已失败但日志还差最后几行"
             self.events.flush_logs()
@@ -747,11 +742,7 @@ class JobManager:
             merged["log"] = lines
             result = merged
 
-        #
-        # 这一行刻意不新增任何 owner：句子从 `error_message_for_row` 拿（多行的 detail
-        # 已经由 `_detail_tail` 收成最后一条非空行 ⇒ **恒一个物理行**，不是我手塞 traceback
-        # 原文拼出来的），脱敏从 `log_line` 体内的 `redact` 拿，前缀从 `job_log_prefix` 拿。
-        # 在这三处再各写一遍，就是第二个 owner——那份明细本来就在 `error_message` 列里。
+        # 不新增 owner：句子/脱敏/前缀分别只从 error_message_for_row、redact、job_log_prefix 拿。
         if status != "succeeded" and self._logger is not None and failure_log_enabled():
             reason = error_message_for_row(error) or "（无错误文案）"
             code = (error or {}).get("code") or "-"
@@ -770,12 +761,8 @@ class JobManager:
         }
         if status == "succeeded":
             payload["progress"] = 1.0
-        # 退出竞态：shutdown() 的 join 有超时，超时后连接可能已经被关。此时写库必然抛
-        # sqlite3.ProgrammingError: Cannot operate on a closed database，而那个异常会把整个
-        # 任务线程带着 traceback 打死（全量回归里表现为一条 PytestUnhandledThreadException
-        # Warning，真正的损失是「失败原因没写进库」）。跳过写库，把没写成的那件事写进日志。
-        # 库里那一行留在 running，下次开机由 job_mark_interrupted 标成 INTERRUPTED——
-        # 那本来就是「上次退出时没跑完」的既定语义，不需要第二条 owner。
+        # 退出竞态：连接可能已关，写库会抛；跳过写库并把未写成记进日志，
+        # 库里留在 running 的行由下次开机的 job_mark_interrupted 标成 INTERRUPTED。
         job: dict[str, Any] = {}
         try:
             self.repo.job_update(job_id, **payload)
@@ -819,6 +806,7 @@ class JobManager:
                 listener(job_id, job)
             except Exception:  # noqa: BLE001 - 监听器异常不得阻断其它监听器
                 _LOGGER.warning("任务 %s 终态监听器执行失败", job_id, exc_info=True)
+        self.events.mark_terminal(f"job.updated:{job_id}")
         self.events.emit_now("job.finished", finished_payload)
 
     def _clean_tmp(self, job_id: str) -> None:
@@ -916,7 +904,17 @@ class JobManager:
 
     def _register_process(self, job_id: str, proc: Any) -> None:
         with self._lock:
-            self._procs.setdefault(job_id, set()).add(proc)
+            event = self._cancel.get(job_id)
+            dead = self._closed or job_id in self._finished_ids or (event is not None and event.is_set())
+            if not dead:
+                self._procs.setdefault(job_id, set()).add(proc)
+                return
+        from video_workbench.core.downloader import kill_tree
+
+        try:
+            kill_tree(int(proc.pid))
+        except Exception:  # noqa: BLE001 - 迟到子进程可能已自行退出
+            pass
 
     def _kill_processes(self, job_id: str) -> int:
         """杀掉这个任务还活着的子进程（整棵树）。返回杀了几个。

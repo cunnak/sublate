@@ -725,8 +725,8 @@ def test_e6_shutdown_and_resume_returns_to_waiting_review_without_rerunning_pre_
     old_row = _row(service, old_pipeline_id)
     assert old_row["status"] == "running", old_row
     assert old_row["result"]["waiting_review"] is True, old_row["result"]
-
-    # 模拟重开软件启动扫描：job_mark_interrupted 豁免该父任务，新协调器原样恢复
+    # 模拟重开软件启动扫描：owner 已死（跨进程重启）时仍豁免 waiting_review 父任务
+    service.repo.conn.execute("UPDATE wb_job SET owner_pid=0x7FFFFFF0 WHERE id=?", (old_pipeline_id,))
     assert service.repo.job_mark_interrupted() == 0
     calls["transcribe"] = 0
     calls["analyze"] = 0

@@ -48,13 +48,13 @@ def _alive(pid: int) -> bool:
 
 
 def test_run_returns_stdout(tmp_path):
-    ff = FFmpeg(timeout=10)
+    ff = FFmpeg(ffmpeg=sys.executable, timeout=10)
     out = ff.run([sys.executable, "-c", "print('hello')"])
     assert out.strip() == "hello"
 
 
 def test_run_reports_nonzero_with_tail(tmp_path):
-    ff = FFmpeg(timeout=10)
+    ff = FFmpeg(ffmpeg=sys.executable, timeout=10)
     with pytest.raises(WBError) as caught:
         ff.run([sys.executable, "-c", "import sys; sys.stderr.write('boom\\n'); sys.exit(3)"])
     assert caught.value.code == "PROCESS_FAILED"
@@ -64,7 +64,7 @@ def test_run_reports_nonzero_with_tail(tmp_path):
 
 def test_run_cancel_kills_process_tree(tmp_path):
     """取消要在亚秒级返回，并且那个进程真的死掉。"""
-    ff = FFmpeg(timeout=60)
+    ff = FFmpeg(ffmpeg=sys.executable, timeout=60)
     started: list[int] = []
 
     def should_cancel() -> bool:
@@ -87,7 +87,7 @@ def test_run_cancel_kills_process_tree(tmp_path):
 
 
 def test_run_timeout_kills_and_reports(tmp_path):
-    ff = FFmpeg(timeout=60)
+    ff = FFmpeg(ffmpeg=sys.executable, timeout=60)
     t0 = time.monotonic()
     with pytest.raises(WBError) as caught:
         ff.run(_sleep_script(tmp_path), timeout=0.5)

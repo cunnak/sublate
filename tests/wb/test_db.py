@@ -97,7 +97,8 @@ def test_interrupted_jobs_become_failed(tmp_path: Path):
     conn = wbdb.open_and_migrate(tmp_path / "wb.sqlite")
     repo = Repo(conn)
     try:
-        job = repo.job_create("job_x1", "dev.demo", None, {"seconds": 1})
+        # 租约语义：只有 owner 已死的任务才由新进程回收（本进程活着的任务不算）。
+        job = repo.job_create("job_x1", "dev.demo", None, {"seconds": 1}, owner_pid=0x7FFFFFF0)
         assert job["status"] == "queued"
         repo.job_update("job_x1", status="running")
 

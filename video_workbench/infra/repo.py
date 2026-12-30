@@ -18,7 +18,7 @@ from typing import Any, Iterable, Sequence
 
 from video_workbench.app.errors import WBError
 from video_workbench.core.clip_ranges import effective_duration_ms, normalize_ranges
-from video_workbench.infra.db import DB_LOCK, now_iso
+from video_workbench.infra.db import DB_LOCK, atomic_write, now_iso
 from video_workbench.infra.repo_jobs import RepoJobsMixin
 
 
@@ -432,22 +432,6 @@ class Repo(RepoJobsMixin):
 
     # ------------------------------------------------------------- 任务
 
-    def job_create(
-        self,
-        job_id: str,
-        job_type: str,
-        project_id: str | None = None,
-        payload: Any = None,
-    ) -> dict[str, Any]:
-        stamp = now_iso()
-        self._exec(
-            "INSERT INTO wb_job (id, project_id, type, status, stage, progress,"
-            " payload_json, attempts, cancel_requested, created_at)"
-            " VALUES (?,?,?,'queued',NULL,0,?,0,0,?)",
-            (job_id, project_id, job_type, _dumps(payload), stamp),
-        )
-        return self.job_get(job_id) or {}
-
     def _project_titles(self, rows: Sequence[dict[str, Any]]) -> dict[str, str]:
         """一次查回这些任务行引用的项目标题（仅限真读项目标题的任务类型）。"""
         wanted = list(
@@ -483,6 +467,7 @@ class Repo(RepoJobsMixin):
             "error_message",
             "attempts",
             "cancel_requested",
+            "owner_pid",
             "started_at",
             "finished_at",
         }
@@ -502,18 +487,6 @@ class Repo(RepoJobsMixin):
             return
         params.append(job_id)
         self._exec(f"UPDATE wb_job SET {', '.join(sets)} WHERE id=?", params)
-
-    def merge_mark_interrupted(self) -> int:
-        """把上次退出时还在跑的合并记录标成失败。
-
-        不标的话那行永远停在 ``running``：合并页会显示"合并中"，用户既等不到结果，
-        也没有重试入口——比直接报失败更让人无措。
-        """
-        cur = self._exec(
-            "UPDATE wb_merge SET status='failed', error=? WHERE status='running'",
-            ("上次退出时这次合并还没跑完（可以重新开始）",),
-        )
-        return int(cur.rowcount or 0)
 
     def job_list(
         self,
@@ -542,42 +515,6 @@ class Repo(RepoJobsMixin):
             row["cancel_requested"] = bool(row.get("cancel_requested"))
         _decorate_jobs(rows, self._project_titles(rows))
         return rows
-
-    def job_mark_interrupted(self) -> int:
-        """把上次进程退出时还在 running 的任务标为失败。
-
-        不标的话它们会永远停在"处理中"，而用户看到的表现是"进度条卡住"，
-        没有任何地方能点重试。
-
-        D4 豁免：``type == 'pipeline.run'`` 且 ``result_json`` 中
-        ``waiting_review`` 为 ``True`` 的父任务处于人工挑片挂起态，
-        留给启动后的 ``PipelineCoordinator.restore_waiting_reviews()`` 自动恢复。
-        """
-        stamp = now_iso()
-        with DB_LOCK:
-            self._guard()
-            rows = self.conn.execute(
-                "SELECT id, type,"
-                " CASE WHEN type='pipeline.run' THEN result_json END AS result_json"
-                " FROM wb_job WHERE status IN ('running','queued')"
-            ).fetchall()
-            to_mark: list[str] = []
-            for row in rows:
-                if str(row["type"] or "") == "pipeline.run":
-                    parsed = _loads(row["result_json"])
-                    if isinstance(parsed, dict) and parsed.get("waiting_review") is True:
-                        continue
-                to_mark.append(str(row["id"]))
-            if not to_mark:
-                return 0
-            marks = ",".join("?" for _ in to_mark)
-            cur = self.conn.execute(
-                f"UPDATE wb_job SET status='failed', error_code='INTERRUPTED',"
-                f" error_message='上次退出时这个任务还没跑完（可以重试）', finished_at=?"
-                f" WHERE id IN ({marks})",
-                [stamp, *to_mark],
-            )
-            return int(cur.rowcount or 0)
 
     # ------------------------------------------------------------- 项目
 
@@ -1046,22 +983,23 @@ class Repo(RepoJobsMixin):
         P2-03 的编辑器不知道该编辑哪一份。历史留在磁盘上的 transcript.json，
         数据库只认最新的。
         """
-        self._exec("DELETE FROM wb_transcript WHERE project_id=?", (project_id,))
-        row = {
-            "id": new_id("tr"),
-            "project_id": project_id,
-            "asset_id": asset_id,
-            "language": language,
-            "model": model,
-            "segments_json": _dumps(segments),
-            "srt_path": srt_path,
-            "status": status,
-            "created_at": now_iso(),
-        }
-        columns = ",".join(row)
-        marks = ",".join("?" for _ in row)
-        self._exec(f"INSERT INTO wb_transcript ({columns}) VALUES ({marks})", list(row.values()))
-        return self.transcript_get(project_id) or {}
+        with atomic_write(self.conn):
+            self._exec("DELETE FROM wb_transcript WHERE project_id=?", (project_id,))
+            row = {
+                "id": new_id("tr"),
+                "project_id": project_id,
+                "asset_id": asset_id,
+                "language": language,
+                "model": model,
+                "segments_json": _dumps(segments),
+                "srt_path": srt_path,
+                "status": status,
+                "created_at": now_iso(),
+            }
+            columns = ",".join(row)
+            marks = ",".join("?" for _ in row)
+            self._exec(f"INSERT INTO wb_transcript ({columns}) VALUES ({marks})", list(row.values()))
+            return self.transcript_get(project_id) or {}
 
     def transcript_get(self, project_id: str) -> dict[str, Any] | None:
         row = self._one(
@@ -1108,14 +1046,15 @@ class Repo(RepoJobsMixin):
             "status": status,
             "updated_at": now_iso(),
         }
-        self._exec(
-            "DELETE FROM wb_subtitle WHERE project_id=? AND kind=? AND language=?",
-            (project_id, kind, language),
-        )
-        columns = ",".join(row)
-        marks = ",".join("?" for _ in row)
-        self._exec(f"INSERT INTO wb_subtitle ({columns}) VALUES ({marks})", list(row.values()))
-        return self.subtitle_get(project_id, kind=kind, language=language) or {}
+        with atomic_write(self.conn):
+            self._exec(
+                "DELETE FROM wb_subtitle WHERE project_id=? AND kind=? AND language=?",
+                (project_id, kind, language),
+            )
+            columns = ",".join(row)
+            marks = ",".join("?" for _ in row)
+            self._exec(f"INSERT INTO wb_subtitle ({columns}) VALUES ({marks})", list(row.values()))
+            return self.subtitle_get(project_id, kind=kind, language=language) or {}
 
     def subtitle_get(
         self, project_id: str, *, kind: str, language: str = ""
@@ -1192,28 +1131,29 @@ class Repo(RepoJobsMixin):
         collection_id: str | None = None,
         version: int | None = None,
     ) -> dict[str, Any]:
-        number = version or self.summary_next_version(project_id, scope)
-        row = {
-            "id": new_id("sum"),
-            "project_id": project_id,
-            "collection_id": collection_id,
-            "scope": scope,
-            "role": role,
-            "version": number,
-            "content_md": content_md,
-            "content_json": _dumps(content),
-            "model": model,
-            "usage_json": _dumps(usage) if usage is not None else "",
-            "status": status,
-            "created_at": now_iso(),
-        }
-        columns = ",".join(row)
-        marks = ",".join("?" for _ in row)
-        self._exec(f"INSERT INTO wb_summary ({columns}) VALUES ({marks})", list(row.values()))
-        saved = self.summary_get(str(row["id"])) or {}
-        subject_id = str(collection_id or project_id or "")
-        self.summary_set_current(subject_id, str(saved.get("id") or ""), scope)
-        return saved
+        with atomic_write(self.conn):
+            number = version or self.summary_next_version(project_id, scope)
+            row = {
+                "id": new_id("sum"),
+                "project_id": project_id,
+                "collection_id": collection_id,
+                "scope": scope,
+                "role": role,
+                "version": number,
+                "content_md": content_md,
+                "content_json": _dumps(content),
+                "model": model,
+                "usage_json": _dumps(usage) if usage is not None else "",
+                "status": status,
+                "created_at": now_iso(),
+            }
+            columns = ",".join(row)
+            marks = ",".join("?" for _ in row)
+            self._exec(f"INSERT INTO wb_summary ({columns}) VALUES ({marks})", list(row.values()))
+            saved = self.summary_get(str(row["id"])) or {}
+            subject_id = str(collection_id or project_id or "")
+            self.summary_set_current(subject_id, str(saved.get("id") or ""), scope)
+            return saved
 
     def summary_get(self, summary_id: str) -> dict[str, Any] | None:
         row = self._one("SELECT * FROM wb_summary WHERE id=?", (summary_id,))
@@ -1374,27 +1314,28 @@ class Repo(RepoJobsMixin):
         status: str = "ready",
         version: int | None = None,
     ) -> dict[str, Any]:
-        number = version or self.collection_summary_next_version(collection_id)
-        row = {
-            "id": new_id("sum"),
-            "project_id": None,
-            "collection_id": collection_id,
-            "scope": "collection",
-            "role": role,
-            "version": number,
-            "content_md": content_md,
-            "content_json": _dumps(content),
-            "model": model,
-            "usage_json": _dumps(usage) if usage is not None else "",
-            "status": status,
-            "created_at": now_iso(),
-        }
-        columns = ",".join(row)
-        marks = ",".join("?" for _ in row)
-        self._exec(f"INSERT INTO wb_summary ({columns}) VALUES ({marks})", list(row.values()))
-        saved = self.summary_get(str(row["id"])) or {}
-        self.summary_set_current(collection_id, str(saved.get("id") or ""), "collection")
-        return saved
+        with atomic_write(self.conn):
+            number = version or self.collection_summary_next_version(collection_id)
+            row = {
+                "id": new_id("sum"),
+                "project_id": None,
+                "collection_id": collection_id,
+                "scope": "collection",
+                "role": role,
+                "version": number,
+                "content_md": content_md,
+                "content_json": _dumps(content),
+                "model": model,
+                "usage_json": _dumps(usage) if usage is not None else "",
+                "status": status,
+                "created_at": now_iso(),
+            }
+            columns = ",".join(row)
+            marks = ",".join("?" for _ in row)
+            self._exec(f"INSERT INTO wb_summary ({columns}) VALUES ({marks})", list(row.values()))
+            saved = self.summary_get(str(row["id"])) or {}
+            self.summary_set_current(collection_id, str(saved.get("id") or ""), "collection")
+            return saved
 
     def collection_summary_latest(self, collection_id: str) -> dict[str, Any] | None:
         current = self.summary_current(collection_id, "collection")
@@ -1786,37 +1727,6 @@ class Repo(RepoJobsMixin):
         return cursor.rowcount
 
     # ------------------------------------------------------------- 合并
-
-    def merge_insert(
-        self,
-        *,
-        items: list[Any],
-        mode: str,
-        preflight: Any = None,
-        project_id: str | None = None,
-        status: str = "running",
-        output_path: str = "",
-    ) -> dict[str, Any]:
-        """记一条合并。`fallback_used` 留给 P4-03：快速失败切精确时置 1。"""
-        merge_id = new_id("mg")
-        self._exec(
-            "INSERT INTO wb_merge"
-            " (id, project_id, items_json, mode, preflight_json, fallback_used,"
-            "  output_path, status, error, created_at)"
-            " VALUES (?,?,?,?,?,0,?,?,?,?)",
-            (
-                merge_id,
-                project_id,
-                _dumps(items) or "[]",
-                mode,
-                _dumps(preflight),
-                output_path,
-                status,
-                "",
-                now_iso(),
-            ),
-        )
-        return self.merge_get(merge_id) or {}
 
     def merge_update(self, merge_id: str, **fields: Any) -> dict[str, Any]:
         allowed = {

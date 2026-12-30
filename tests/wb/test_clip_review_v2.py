@@ -578,9 +578,8 @@ def test_cross_restart_recovery_preserves_waiting_review_and_resumes_on_new_serv
     ch_a, ch_b = str(rows[0]["id"]), str(rows[1]["id"])
 
     # 再造一条普通 running 任务，证明 job_mark_interrupted 仍然照常把它标 INTERRUPTED
-    other_job = svc1.repo.job_create("job_normal_inflight", "dev.demo", pid, {"seconds": 5})
+    other_job = svc1.repo.job_create("job_normal_inflight", "dev.demo", pid, {"seconds": 5}, owner_pid=0x7FFFFFF0)
     svc1.repo.job_update(other_job["id"], status="running")
-
     steps = [
         {"module": "transcribe", "params": {}},
         {"module": "clip.analyze", "params": {"stage": "chapters"}},
@@ -611,8 +610,8 @@ def test_cross_restart_recovery_preserves_waiting_review_and_resumes_on_new_serv
     assert row_before["status"] == "running"
     assert row_before["result"]["waiting_review"] is True
     assert review_before["review_id"] in row_before["result"]["review_contexts"]
-
     # 模拟进程关闭（clean close）后再全新启动 WorkbenchService（内部自动跑 job_mark_interrupted + restore_waiting_reviews）
+    svc1.repo.conn.execute("UPDATE wb_job SET owner_pid=0x7FFFFFF0 WHERE id=?", (pipeline_id,))  # 死 owner 模拟跨进程重启
     svc1.close()
 
     svc2 = WorkbenchService(config_path=cfg_path)
@@ -729,9 +728,10 @@ def test_crash_recovery_via_job_mark_interrupted_and_new_coordinator(
             what="崩溃用例进入 waiting_review",
         )
 
-        # 不调 shutdown()，模拟直接强杀进程后库里还留着一条普通 running 任务与该 waiting_review 父任务
-        svc.repo.job_create("job_crash_sibling", "dev.demo", pid, {"seconds": 3})
+        # 不调 shutdown()：模拟强杀后库里留着普通 running 任务与 waiting_review 父任务（死 owner）。
+        svc.repo.job_create("job_crash_sibling", "dev.demo", pid, {"seconds": 3}, owner_pid=0x7FFFFFF0)
         svc.repo.job_update("job_crash_sibling", status="running")
+        svc.repo.conn.execute("UPDATE wb_job SET owner_pid=0x7FFFFFF0 WHERE id=?", (pipeline_id,))
 
         marked = svc.repo.job_mark_interrupted()
         assert marked == 1
